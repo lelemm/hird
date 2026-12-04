@@ -116,6 +116,31 @@ fn budget_card(app: &YaacApp, key: &ThreadKey, text: &str) -> Value {
         "tone": if exhausted { "warning" } else { "muted" }, "actions": actions })
 }
 
+fn approval_action_layout(app: &YaacApp, actions: &[Value]) -> Value {
+    use yaac_core::design::{control, sheet::ButtonVariant, text};
+    if actions.is_empty() || app.ctx.cumulative_pass_nr() == 0 { return Value::Null; }
+    app.ctx.fonts_mut(|fonts| {
+        let mut measure = |label: &str, font| fonts.layout_no_wrap(label.to_owned(), font, egui::Color32::WHITE).size().x;
+        let helper = actions.last().filter(|action| action["helper"] == true).map(|action| {
+            (measure(string(action, "label"), crate::ux::font(text::CAPTION)) + 2.0 * control::PAD_X_SMALL).ceil()
+        });
+        let decisions = &actions[..actions.len() - usize::from(helper.is_some())];
+        let widths: Vec<_> = decisions.iter().map(|action| {
+            let variant = if action["primary"] == true { ButtonVariant::Primary } else { ButtonVariant::Quiet };
+            let button = crate::ux::ButtonText { variant, label: string(action, "label"), hint: action["key"].as_str() };
+            crate::ux::button_width(&button, &mut measure)
+        }).collect();
+        let pair = decisions.iter().position(|action| action["key"] == "Enter")
+            .zip(decisions.iter().position(|action| action["key"] == "Esc"));
+        json!({
+            "widths": widths, "helperWidth": helper,
+            "plans": yaac_core::shell_layout::action_row_breakpoints(&widths, pair, helper).into_iter().map(|(width, plan)| {
+                json!({"width":width,"rows":plan.rows,"helperTrailing":plan.helper_trailing})
+            }).collect::<Vec<_>>(),
+        })
+    })
+}
+
 fn card(app: &YaacApp, viewing: &ThreadKey, key: &ThreadKey, transcript: &Transcript, item: &Item, request: &RequestItem) -> Value {
     let state = &app.client.state;
     let local = transcript.local_answers.get(&request.request_id);
@@ -133,7 +158,10 @@ fn card(app: &YaacApp, viewing: &ThreadKey, key: &ThreadKey, transcript: &Transc
             "tone": "muted", "disclosureName": "approval", "copyText": text });
     }
     let pending = matches!(status, CardState::Pending { actionable: true });
-    let (label, tone) = match status {
+    let is_pending = matches!(status, CardState::Pending { .. });
+    let mut approval = Value::Null;
+    let place = yaac_core::copies::answered_where(state, key, request, viewing);
+    let (label, tone) = match &status {
         CardState::Pending { actionable: true } => ("Waiting for you".to_owned(), "warning"),
         CardState::Pending { actionable: false } => (
             "Waiting for an answer in the other program".to_owned(),
@@ -141,58 +169,78 @@ fn card(app: &YaacApp, viewing: &ThreadKey, key: &ThreadKey, transcript: &Transc
         ),
         CardState::Submitted { summary } => (format!("Submitted\nYou chose: {summary}\nSent · waiting for the agent to confirm"), "muted"),
         CardState::Confirmed { summary, when } => (
-            when.map_or_else(|| format!("Confirmed\nAnswered by you · {summary}"), |w| format!("Confirmed\nAnswered by you · {summary} · {w}")),
+            when.as_deref().map_or_else(|| format!("Confirmed\nAnswered by you · {summary}"), |w| format!("Confirmed\nAnswered by you · {summary} · {w}")),
             "success",
         ),
-        CardState::ResolvedElsewhere { text } => (text, "muted"),
+        CardState::ResolvedElsewhere { text } => (text.clone(), "muted"),
         CardState::Expired => ("Expired\nNo longer needed · the turn ended before this was answered.".to_owned(), "muted"),
         CardState::OutcomeUnknown => ("Outcome unknown\nYAAC lost contact while sending your answer. It may or may not have arrived. Your answer will not be sent again.".to_owned(), "warning"),
-        CardState::Other(s) => (s, "muted"),
-        CardState::Automatic { text, .. } => (text, "muted"),
+        CardState::Other(s) => (s.clone(), "muted"),
+        CardState::Automatic { text, .. } => (text.clone(), "muted"),
     };
     let mut actions = vec![];
-    let mut parts = vec![];
     let mut questions = vec![];
     let mut fields = vec![];
     let mut dialog = None;
     let (kind, title, text) = match &request.body {
         RequestBody::Approval(a) => {
-            if let Some(cmd) = &a.command {
-                if let Some(warning) = requests::command_warning(cmd, a.cwd.as_ref().map(|v| v.as_str()), state.project_of(key).map(|p| p.folder.as_str())) {
-                    parts.push(json!({ "kind": "text", "text": format!("⚠ {warning}"), "tone": "warning" }));
+            let mut lines = vec![];
+            if is_pending {
+                if let Some(command) = &a.command {
+                    if let Some(warning) = requests::command_warning(command, a.cwd.as_ref().map(|v| v.as_str()), state.project_of(key).map(|p| p.folder.as_str()).filter(|_| pending)) {
+                        lines.push(json!({"kind":"warning", "text":warning}));
+                    }
+                    let fold = requests::approval_command_fold(command).map(|(preview, all, fewer)| {
+                        json!({"preview":preview,"all":all,"fewer":fewer})
+                    });
+                    lines.push(json!({"kind":"command","text":command,"fold":fold,"copy":requests::COMMAND_COPY,
+                        "copied":requests::COMMAND_COPIED,"copiedSeconds":requests::COMMAND_COPIED_SECONDS}));
                 }
-                let (preview, label) = requests::command_preview(cmd);
-                parts.push(json!({ "kind": "code", "text": cmd, "preview": preview, "label": label, "expanded": false }));
-            }
-            for f in &a.changes {
-                parts.push(json!({ "kind": "diff", "text": f.diff.as_deref().unwrap_or(f.path.as_str()), "label": f.path }));
+                if let Some(explanation) = &a.command_explanation {
+                    lines.push(json!({"kind":"explanation","label":requests::EXPLANATION_LABEL,"text":explanation}));
+                }
             }
             if pending {
-                if a.command_explanation.is_none() && requests::explanation_input(a).is_some() && state.hub.explanations.main.is_none() {
-                    actions.push(json!({"id":"chooseExplanation","label":requests::CHOOSE_EXPLANATION,"enabled":true}));
+                let explaining = a.command_explanation.is_none() && requests::explanation_input(a).is_some()
+                    && state.hub.explanations.main.is_some() && transcript.explanations.get(&request.request_id) != Some(&false);
+                for line in requests::approval_lines(a, explaining, requests::started_by_agent(transcript, &item.turn_id)) {
+                    lines.push(match line {
+                        requests::ApprovalLine::Explaining => json!({"kind":"note","text":requests::EXPLAINING}),
+                        requests::ApprovalLine::Change(change) => json!({"kind":"change","text":change}),
+                        requests::ApprovalLine::Note(note) => json!({"kind":"note","text":note}),
+                        requests::ApprovalLine::Metadata { folder, actor } => json!({"kind":"metadata","folder":folder,"actor":actor}),
+                    });
                 }
-                let keys = requests::decision_keys(&a.decisions);
-                for (d, key) in a.decisions.iter().zip(keys) {
-                    let key = key.map(|k| if k == "Esc" { "Escape" } else { k });
+                for (d, key) in a.decisions.iter().zip(requests::decision_keys(&a.decisions)) {
                     actions.push(json!({
                         "id": format!("approval:{}", d.id), "label": d.label, "enabled": true, "detail": d.description,
                         "primary": key == Some("Enter"), "key": key,
                     }));
                 }
+                if a.command_explanation.is_none() && requests::explanation_input(a).is_some() && state.hub.explanations.main.is_none() {
+                    actions.push(json!({"id":"chooseExplanation","label":requests::CHOOSE_EXPLANATION,"enabled":true,"helper":true}));
+                }
+            } else if is_pending {
+                lines.push(json!({"kind":"note","text":requests::WAITING_ELSEWHERE}));
             }
-            (
-                "approval",
-                requests::approval_title(a).to_owned(),
-                [a.command_explanation.as_ref().map(|text| format!("{}\n{text}", requests::EXPLANATION_LABEL)),
-                    (pending && a.command_explanation.is_none() && requests::explanation_input(a).is_some() && state.hub.explanations.main.is_some() && transcript.explanations.get(&request.request_id) != Some(&false)).then(|| "Explaining…".to_owned()),
-                    requests::approval_reason(a), a.cwd.as_ref().map(|cwd| format!("Working directory · {}", cwd.as_str())), a.scope.clone(),
-                    (pending && requests::started_by_agent(transcript, &item.turn_id)).then(|| "Started by an agent, not by you".to_owned())]
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            )
+            let (title, icon) = match &status {
+                CardState::Pending { .. } => (requests::approval_title(a), Some("terminal")),
+                CardState::Submitted { .. } => (requests::SUBMITTED_TITLE, None),
+                CardState::Confirmed { .. } => (requests::CONFIRMED_TITLE, Some("check")),
+                CardState::Expired => (requests::EXPIRED_TITLE, None),
+                CardState::ResolvedElsewhere { .. } => (requests::ELSEWHERE_TITLE, None),
+                CardState::OutcomeUnknown => (requests::UNKNOWN_TITLE, Some("question")),
+                _ => ("", None),
+            };
+            if !is_pending {
+                let detail = label.strip_prefix(title).unwrap_or(&label).trim_start();
+                lines.push(json!({"kind":"note","text":detail}));
+            }
+            approval = json!({"lines":lines,"title":title,"icon":icon,"place":place,
+                "edge": if is_pending { "warning" } else { tone }});
+            ("approval", title.to_owned(), String::new())
         }
+
         RequestBody::Question(q) => {
             if pending {
                 questions = q.questions.iter().map(|q| json!({
@@ -263,10 +311,11 @@ fn card(app: &YaacApp, viewing: &ThreadKey, key: &ThreadKey, transcript: &Transc
             true,
         ));
     }
-    let label = yaac_core::copies::answered_where(state, key, request, viewing)
+    let approval_layout = (!approval.is_null()).then(|| approval_action_layout(app, &actions));
+    let label = place
         .map_or_else(|| label.clone(), |place| format!("{label}\n{place}"));
-    json!({ "requestLocation": (request.state == RequestState::Pending).then(|| json!({ "target":key.target,"threadId":key.thread,"requestId":request.request_id })), "kind": kind, "title": title, "text": text, "tone": tone, "status": label,
-        "actions": actions, "parts": parts, "questions": questions, "fields": fields, "dialog": dialog })
+    json!({ "approval": approval, "approvalLayout": approval_layout, "requestId": request.request_id, "requestLocation": (request.state == RequestState::Pending).then(|| json!({ "target":key.target,"threadId":key.thread,"requestId":request.request_id })), "kind": kind, "title": title, "text": text, "tone": tone, "status": label,
+        "actions": actions, "questions": questions, "fields": fields, "dialog": dialog })
 }
 
 fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Transcript, item: &Item, markdown: &mut super::markdown_view::MarkdownView, task: bool) -> Option<Value> {
@@ -457,7 +506,10 @@ fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
         }
         ItemBody::MeshReceived(m) => {
             if task {
-                json!({ "kind": "task", "title": "From", "text": m.message.text, "taskPeer": peer_action(app, map, &m.from, false) })
+                let mut peer = peer_action(app, map, &m.from, false);
+                peer["headingPrefix"] = json!(requests::WORKER_FROM);
+                peer["anchor"] = json!(format!("transcript.agent.{}.from", item.id));
+                json!({ "kind": "task", "text": m.message.text, "taskPeer": peer })
             } else {
                 json!({ "kind": "call", "mark": "↙", "heading": "From", "message": m.message.text,
                     "receipt": yaac_core::time::ago(app.now(), &m.message.sent_at).map(|ago| format!("Sent {ago}")),
@@ -701,7 +753,8 @@ impl Projection<'_> {
                 let id = yaac_core::copies::copy_id(&worker, &item);
                 row["id"] = json!(id);
                 row["actionId"] = json!(id);
-                let mut peer = sidebar_view::action("openWorker", "Open", true);
+                let mut peer = sidebar_view::action("openWorker", requests::OPEN_WORKER, true);
+                peer["detail"] = json!(requests::OPEN_WORKER_TOOLTIP);
                 peer["heading"] = json!(origin.text);
                 peer["headingPrefix"] = json!(&origin.text[..range.start]);
                 peer["inlineName"] = json!(&origin.text[range.clone()]);
@@ -1512,11 +1565,15 @@ mod tests {
         let card = render(&app, &map, &key, transcript, &item, &mut markdown, false).unwrap();
         assert_eq!(card["kind"], "approval");
         assert_eq!(card["title"], "Run a command");
-        assert_eq!(card["parts"][0]["label"], "Show command (1 line)");
-        assert_eq!(card["parts"][0]["expanded"], false);
-        assert_eq!(card["parts"][0]["text"], "setsid sleep 30 &");
-        assert!(card["text"].as_str().unwrap().contains("AI explanation — check the command\nStarts a 30-second wait in the background."));
-        assert!(card["text"].as_str().unwrap().contains("What 'setsid' starts can't be checked before it runs"), "{card}");
+        let lines = card["approval"]["lines"].as_array().unwrap();
+        let command = lines.iter().find(|line| line["kind"] == "command").unwrap();
+        assert_eq!(command["text"], "setsid sleep 30 &");
+        assert!(command["fold"].is_null());
+        let explanation = lines.iter().find(|line| line["kind"] == "explanation").unwrap();
+        assert_eq!(explanation["label"], requests::EXPLANATION_LABEL);
+        assert_eq!(explanation["text"], "Starts a 30-second wait in the background.");
+        assert!(lines.iter().any(|line| line["text"].as_str().is_some_and(|text| text.contains("What 'setsid' starts can't be checked before it runs"))));
+
 
         request.state = RequestState::Resolved;
         request.resolution = Some(RequestResolution {

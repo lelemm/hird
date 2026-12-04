@@ -1758,13 +1758,15 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
             let ItemBody::MeshReceived(r) = &item.body else { return };
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                ui.label(widgets::secondary("From", &p));
+                ui.label(widgets::secondary(yaac_core::requests::WORKER_FROM, &p));
                 peer_link(ui, &p, v.state, v.attention, &r.from, Some(&r.message.id), false,
                     &format!("transcript.agent.{}.from", item.id), actions);
                 ui.label(widgets::secondary(yaac_core::agentcall::peer_suffix(&r.from), &p));
             });
-            ui.add_space(4.0);
-            widgets::faint_frame(&p).inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
+            use yaac_core::design::{space, transcript};
+            ui.add_space(space::XS);
+            widgets::faint_frame(&p).corner_radius(transcript::TASK_RADIUS)
+                .inner_margin(Margin::symmetric(transcript::TASK_PAD_X as i8, transcript::TASK_PAD_Y as i8)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 let parsed = v.md.get(&item.id, &r.message.text, true).clone();
                 let refs: Vec<&markdown::Block> = parsed.blocks().collect();

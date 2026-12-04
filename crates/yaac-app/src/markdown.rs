@@ -766,7 +766,7 @@ pub(crate) const FORCE_COPY_BUTTONS: &str = "force-copy-buttons";
 
 /// The width of the `Copy` button (a small quiet button, caption text).
 pub(crate) fn copy_width(ui: &egui::Ui) -> f32 {
-    let g = ui.fonts_mut(|f| f.layout_no_wrap("Copied".to_owned(), theme::ui(yaac_core::design::text::CAPTION.size), Color32::WHITE));
+    let g = ui.fonts_mut(|f| f.layout_no_wrap(yaac_core::requests::COMMAND_COPIED.to_owned(), theme::ui(yaac_core::design::text::CAPTION.size), Color32::WHITE));
     g.size().x + yaac_core::design::control::PAD_X_SMALL * 2.0
 }
 
@@ -779,11 +779,11 @@ pub(crate) fn copy_button(ui: &mut egui::Ui, p: &Palette, block: egui::Rect, tex
 
 pub(crate) fn copy_button_box(ui: &mut egui::Ui, p: &Palette, block: egui::Rect, text: &str, id: egui::Id) -> Option<crate::ux::Painted> {
     use yaac_core::design::{control, space, text as tx};
-    const SHOWN_FOR: f64 = 1.5;
+    const SHOWN_FOR: f64 = yaac_core::requests::COMMAND_COPIED_SECONDS;
     let now = ui.input(|i| i.time);
     let copied_at: Option<f64> = ui.data(|d| d.get_temp(id));
     let copied = copied_at.is_some_and(|t| now - t < SHOWN_FOR);
-    let label = if copied { "Copied" } else { "Copy" };
+    let label = if copied { yaac_core::requests::COMMAND_COPIED } else { yaac_core::requests::COMMAND_COPY };
     let size = egui::vec2(copy_width(ui), control::HEIGHT_SMALL);
     let rect = egui::Rect::from_min_size(egui::pos2(block.right() - size.x - space::S, block.top() + space::S), size);
     let resp = crate::ux::interact(ui, rect, id, egui::Sense::click());

@@ -194,7 +194,15 @@ public partial class MainWindow
             var id = AutomationProperties.GetAutomationId(element);
             if (id.StartsWith("timeline.", StringComparison.Ordinal) || id.StartsWith("transcript.compaction.", StringComparison.Ordinal))
                 Surface(id, element, element is Button, (element as Views.TranscriptRowView)?.CompactionCaptionForCapture);
-            if (id.StartsWith("transcript.agent.", StringComparison.Ordinal) ||
+            if (id.StartsWith("transcript.card.", StringComparison.Ordinal) && IsIncludedInCapture(element, root))
+            {
+                var clip = Rect.Intersect(BoundsIn(TranscriptPane.Rows, root), new Rect(size));
+                var label = element as TextBlock ?? CaptureDescendant<TextBlock>(element, "AgentLabel");
+                var text = label is null ? (Rect?)null : Rect.Intersect(TextBounds(label, root), clip);
+                var visual = element is TextBlock && text.HasValue ? text.Value : Rect.Intersect(BoundsIn(element, root), clip);
+                Record(id, visual, element is Button, text);
+            }
+            else if (id.StartsWith("transcript.agent.", StringComparison.Ordinal) ||
                 id.StartsWith("transcript.row.", StringComparison.Ordinal) && id.Contains(".agent.", StringComparison.Ordinal))
                 Surface(id, element, element is Button, id.EndsWith(".logo", StringComparison.Ordinal)
                     ? null : CaptureDescendant<TextBlock>(element, "AgentLabel"));

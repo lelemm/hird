@@ -683,17 +683,19 @@ fn button_font(v: ButtonVariant) -> FontId {
 }
 
 pub(crate) fn button_size(ui: &Ui, b: &ButtonText<'_>) -> Vec2 {
-    let mut w = control::PAD_X * 2.0 + width(ui, b.label, button_font(b.variant));
+    vec2(button_width(b, |label, font| width(ui, label, font)), control::HEIGHT)
+}
+
+pub(crate) fn button_width(b: &ButtonText<'_>, mut measure: impl FnMut(&str, FontId) -> f32) -> f32 {
+    let mut w = control::PAD_X * 2.0 + measure(b.label, button_font(b.variant));
     if let Some(h) = b.hint {
         w += row::GAP
             + match h.strip_suffix(RETURN) {
-                // A chord ending in Enter draws the return glyph for it (`Ctrl+↵`).
-                Some(prefix) => width(ui, prefix, font(text::CAPTION)) + text::CAPTION.size,
-                None => width(ui, h, font(text::CAPTION)),
+                Some(prefix) => measure(prefix, font(text::CAPTION)) + text::CAPTION.size,
+                None => measure(h, font(text::CAPTION)),
             };
     }
-    // Whole units, as in every renderer.
-    vec2(w.ceil(), control::HEIGHT)
+    w.ceil()
 }
 
 /// A button's size in `room` wide, and the width its label wraps at when it is wider than the

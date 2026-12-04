@@ -202,6 +202,39 @@ pub fn action_rows(room: f32, widths: &[f32], decision_pair: Option<(usize, usiz
     ActionRows { rows: wrap_rows(room, widths, space::XS, order), helper_trailing }
 }
 
+/// Width thresholds at which the measured action layout can change.
+pub fn action_row_breakpoints(widths: &[f32], pair: Option<(usize, usize)>, helper: Option<f32>) -> Vec<(f32, ActionRows)> {
+    let order: Vec<_> = (0..widths.len()).collect();
+    let mut thresholds = vec![0.0];
+    let mut add = |order: &[usize]| {
+        for start in 0..order.len() {
+            let mut width = 0.0;
+            for (index, &button) in order[start..].iter().enumerate() {
+                width += if index == 0 { widths[button] } else { space::XS + widths[button] };
+                thresholds.push(width);
+            }
+        }
+    };
+    add(&order);
+    if let Some((allow, deny)) = pair {
+        let compact: Vec<_> = [allow, deny].into_iter().chain(order.into_iter().filter(|&i| i != allow && i != deny)).collect();
+        add(&compact);
+    }
+    if let Some(helper) = helper {
+        thresholds.push(widths.iter().sum::<f32>() + space::XS * widths.len().saturating_sub(1) as f32 + space::M + helper);
+    }
+    thresholds.sort_by(f32::total_cmp);
+    thresholds.dedup();
+    let mut plans = Vec::new();
+    for width in thresholds {
+        let plan = action_rows(width, widths, pair, helper);
+        if plans.last().is_none_or(|(_, previous)| *previous != plan) {
+            plans.push((width, plan));
+        }
+    }
+    plans
+}
+
 /// Wrap measured controls in the requested order with the surface's horizontal gap.
 pub fn wrap_rows(room: f32, widths: &[f32], gap: f32, order: impl IntoIterator<Item = usize>) -> Vec<Vec<usize>> {
     let mut rows = Vec::new();
@@ -232,6 +265,21 @@ fn measured_action_rows_move_the_helper_first_and_keep_the_decisions_together() 
     assert_eq!(action_rows(288., &[117., 140., 82.], Some((0, 2)), None).rows, vec![vec![0, 2], vec![1]]);
     assert_eq!(action_rows(440., &[117., 140., 82.], Some((0, 2)), None).rows, vec![vec![0, 1, 2]]);
     assert_eq!(action_rows(288., &[117., 400.], None, None).rows, vec![vec![0], vec![1]]);
+}
+
+
+#[cfg(test)]
+#[test]
+fn action_breakpoints_match_the_shared_layout_at_intermediate_widths() {
+    let widths = [117., 153., 82.];
+    let pair = Some((0, 2));
+    let helper = Some(220.);
+    let plans = action_row_breakpoints(&widths, pair, helper);
+    for room in 0..600 {
+        let room = room as f32;
+        let (_, plan) = plans.iter().rev().find(|(width, _)| *width <= room).unwrap();
+        assert_eq!(*plan, action_rows(room, &widths, pair, helper));
+    }
 }
 
 
