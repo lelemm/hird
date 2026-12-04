@@ -108,6 +108,15 @@ public partial class MainWindow
         foreach (var target in sidebarFooter.Get("targets").Elements())
             contents.Children.Add(CaptionLine(target.Text()));
 
+        Button? highlighted = null;
+        void Highlight(Button button)
+        {
+            if (ReferenceEquals(highlighted, button)) return;
+            highlighted?.ClearValue(BackgroundProperty);
+            button.SetResourceReference(BackgroundProperty, "YaacRaisedHover");
+            highlighted = button;
+        }
+
         var entries = sidebarFooter.Get("actions").Elements().ToArray();
         if (entries.Length > 0) contents.Children.Add(Gap());
         foreach (var action in entries)
@@ -124,6 +133,7 @@ public partial class MainWindow
             };
             AutomationProperties.SetAutomationId(button, "menu.item." + id);
             AutomationProperties.SetName(button, Text(action, "label"));
+            button.GotKeyboardFocus += (_, _) => Highlight(button);
             button.Click += (_, _) =>
             {
                 DismissDialogMenu();
@@ -211,11 +221,11 @@ public partial class MainWindow
             opener.Background = new SolidColorBrush(pressed);
         DialogMenuCanvas.Children.Add(plate);
         DialogMenuLayer.Visibility = Visibility.Visible;
-        // The capture renders away from the keyboard. Preserve the same un-focused appearance as egui.
+        var chosen = actions.FirstOrDefault(a => AutomationProperties.GetAutomationId(a) == focus)
+            ?? actions.FirstOrDefault();
+        if (chosen is not null) Highlight(chosen);
         if (captureFile is not null) return;
-        if ((actions.FirstOrDefault(a => AutomationProperties.GetAutomationId(a) == focus)
-            ?? actions.FirstOrDefault()) is { } chosen)
-            chosen.Focus();
+        if (chosen is not null) chosen.Focus();
         else menu.Focus();
     }
 

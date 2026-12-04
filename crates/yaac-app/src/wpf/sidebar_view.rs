@@ -248,6 +248,7 @@ fn wpf_first_run_disables_sidebar_search() {
 fn footer(app: &YaacApp, now: i64) -> Value {
     use yaac_core::design::usage;
     use yaac_core::limits::{self, Segment};
+    let palette = app.palette_for(&app.ctx);
     let state = &app.client.state;
     let names = |target: &TargetId| state.target(target).map_or_else(|| target.to_string(), |r| r.entry.name.to_string());
     let panel = limits::panel(&state.rate_limits.accounts, &names, now, app.zone);
@@ -265,13 +266,13 @@ fn footer(app: &YaacApp, now: i64) -> Value {
                 Segment::Empty => 0.0,
             }),
         });
-        let colour = crate::limits_ui::colour(group.kind.as_str(), &app.p);
+        let colour = crate::limits_ui::colour(group.kind.as_str(), &palette);
         Some(json!({
             "label": group.kind, "tooltip": group.tooltip, "opacity": if group.stale { usage::STALE } else { 1.0 },
             "bars": group.bars.iter().map(bar_view).collect::<Vec<_>>(), "tightest": bar_view(tightest), "color": hex(colour),
             "logo": logo.map(|(logo, _)| crate::logos::source(logo).0),
-            "logoColor": hex(if group.stale { app.p.unavailable } else {
-                logo.and_then(|(_, colour)| colour).unwrap_or(app.p.text)
+            "logoColor": hex(if group.stale { palette.unavailable } else {
+                logo.and_then(|(_, colour)| colour).unwrap_or(palette.text)
             }),
         }))
     }).collect();
@@ -298,8 +299,8 @@ fn footer(app: &YaacApp, now: i64) -> Value {
         "settingsHelp": crate::commander::tip(app, sidebar::SETTINGS_LABEL, yaac_core::commands::Cmd::Settings),
         "label": sidebar::STATUS_LABEL,
         "railHelp": hub.rail_help(),
-        "pressedColor": hex(app.p.pressed),
-        "raisedPressedColor": hex(app.p.on_raised().pressed),
+        "pressedColor": hex(palette.pressed),
+        "raisedPressedColor": hex(palette.on_raised().pressed),
         "accounts": accounts,
         "priority": limits::footer_parts(&percentages),
         "usageHeading": sidebar::USAGE_HEADING,
