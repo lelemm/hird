@@ -159,10 +159,12 @@ internal sealed class FilesPane : DockPanel
         if (kind == "files")
         {
             var eye = ActionButton("pane.files.ignored", () => Command?.Invoke("ignored", new { show = !ignored }));
+            eye.SetResourceReference(MarginProperty, "Design.space.xs.right");
             if (ignored) eye.SetResourceReference(BackgroundProperty, "YaacSelected");
             AutomationProperties.SetItemStatus(eye, ignored ? "On" : "Off");
             AutomationProperties.SetAutomationId(eye, "pane.files.ignored");
-            ActionButton("pane.files.refresh", () => Command?.Invoke("refresh", null));
+            ActionButton("pane.files.refresh", () => Command?.Invoke("refresh", null))
+                .SetResourceReference(MarginProperty, "Design.space.xs.right");
             var collapse = ActionButton("pane.files.collapse.all", () => Command?.Invoke("collapse", null));
             AutomationProperties.SetAutomationId(collapse, "pane.files.collapse.all");
             collapse.IsEnabled = canCollapse;

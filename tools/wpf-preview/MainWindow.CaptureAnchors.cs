@@ -201,10 +201,21 @@ public partial class MainWindow
                 foreach (var element in CaptureControls(pane))
                 {
                     var id = AutomationProperties.GetAutomationId(element);
-                    if (id.StartsWith("pane.files.", StringComparison.Ordinal) ||
+                    if (id.StartsWith("pane.files.row.", StringComparison.Ordinal) &&
+                        element is Border && IsIncludedInCapture(element, root))
+                    {
+                        var row = Rect.Intersect(BoundsIn(element, root), new Rect(size));
+                        var hit = row;
+                        if (!hit.IsEmpty && CaptureDescendant<Button>(element, "FileGitAction") is { } git &&
+                            IsIncludedInCapture(git, root))
+                            hit.Width = Math.Max(0, BoundsIn(git, root).Left - hit.Left);
+                        var label = CaptureDescendant<TextBlock>(element, "FileRowLabel");
+                        Record(id, row, true, label is null ? null : TextBounds(label, root), hitBounds: hit);
+                    }
+                    else if (id.StartsWith("pane.files.", StringComparison.Ordinal) ||
                         id.StartsWith("pane.diff.", StringComparison.Ordinal) ||
                         id == "pane.document.reload")
-                        Surface(id, element, element.IsEnabled, CaptureDescendant<TextBlock>(element, "FileRowLabel"));
+                        Surface(id, element, element.IsEnabled, CaptureDescendant<TextBlock>(element, "FileGitLabel"));
                 }
             }
             foreach (var element in CaptureControls(pane))

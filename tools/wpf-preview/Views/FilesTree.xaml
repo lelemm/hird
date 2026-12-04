@@ -1,7 +1,7 @@
 <UserControl x:Class="Yaac.WpfPreview.Views.FilesTree"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-  <TreeView x:Name="Tree" BorderThickness="0" Padding="5"
+  <TreeView x:Name="Tree" BorderThickness="0"
             AutomationProperties.Name="Worktree files"
             Background="{DynamicResource YaacCanvas}" Foreground="{DynamicResource YaacText}"
             VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
@@ -19,7 +19,7 @@
                         AutomationProperties.AutomationId="{Binding Path, StringFormat=pane.files.row.{0}}">
                   <ContentPresenter ContentSource="Header" VerticalAlignment="Center"/>
                 </Border>
-                <ItemsPresenter x:Name="Children" Margin="{DynamicResource Design.row.indent.left}"/>
+                <ItemsPresenter x:Name="Children" />
               </StackPanel>
               <ControlTemplate.Triggers>
                 <DataTrigger Binding="{Binding Directory}" Value="True"><Setter TargetName="Row" Property="Cursor" Value="Hand"/></DataTrigger>
@@ -43,25 +43,18 @@
     </TreeView.ItemContainerStyle>
     <TreeView.ItemTemplate>
       <HierarchicalDataTemplate ItemsSource="{Binding Children}">
-        <StackPanel Orientation="Horizontal">
-          <Button AutomationProperties.Name="{Binding Name}" Style="{StaticResource YaacQuietButton}"
-                  Height="{DynamicResource Design.row.one}"
-                  Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=TreeViewItem}}"
-                  HorizontalContentAlignment="Left" Padding="3,1" ToolTip="{Binding Path}"
-                  IsEnabled="{Binding CanOpen}" Click="OpenName" PreviewMouseDown="MiddleName">
-            <StackPanel Orientation="Horizontal">
-              <TextBlock Text="{Binding Glyph}" Width="{DynamicResource Design.row.slot}"
-                         FontFamily="{DynamicResource YaacIconFont}" FontSize="{DynamicResource Design.row.icon}"
-                         Margin="{DynamicResource Design.row.gap.right}"
-                         Foreground="{DynamicResource YaacMuted}" VerticalAlignment="Center"/>
-              <TextBlock x:Name="FileRowLabel" Text="{Binding Name}" VerticalAlignment="Center"
-                         FontSize="{DynamicResource Design.type.ui.size}" TextTrimming="CharacterEllipsis"/>
-            </StackPanel>
+        <DockPanel>
+          <Button x:Name="FileGitAction" DockPanel.Dock="Right" Style="{StaticResource YaacQuietButton}"
+                  Width="{DynamicResource Design.row.iconHit}" Height="{DynamicResource Design.row.iconHit}"
+                  Visibility="{Binding MarkVisibility}" Foreground="{Binding MarkBrush}" Padding="0"
+                  ToolTip="{Binding MarkLabel}" AutomationProperties.Name="{Binding MarkLabel}"
+                  AutomationProperties.AutomationId="{Binding Path, StringFormat=pane.files.row.{0}.git}"
+                  Click="OpenMark" PreviewMouseDown="MiddleMark">
+            <TextBlock x:Name="FileGitLabel" Text="{Binding Mark}" FontSize="{DynamicResource Design.type.caption.size}" />
           </Button>
-          <TextBlock Text="●" Foreground="{DynamicResource YaacWarning}" Margin="4,0"
-                     FontSize="8" VerticalAlignment="Center" ToolTip="Contains changes">
-            <TextBlock.Style>
-              <Style TargetType="TextBlock">
+          <Grid DockPanel.Dock="Right" Width="{DynamicResource Design.row.iconHit}" IsHitTestVisible="False">
+            <Grid.Style>
+              <Style TargetType="Grid">
                 <Setter Property="Visibility" Value="Collapsed" />
                 <Style.Triggers>
                   <DataTrigger Binding="{Binding ChangedFolder}" Value="True">
@@ -69,14 +62,25 @@
                   </DataTrigger>
                 </Style.Triggers>
               </Style>
-            </TextBlock.Style>
-          </TextBlock>
-          <Button Content="{Binding Mark}" Style="{StaticResource YaacQuietButton}"
-                  Visibility="{Binding MarkVisibility}" Foreground="{Binding MarkBrush}" Padding="4,1"
-                  ToolTip="{Binding MarkLabel}" AutomationProperties.Name="{Binding MarkLabel}"
-                  AutomationProperties.AutomationId="{Binding Path, StringFormat=pane.files.row.{0}.git}"
-                  Click="OpenMark" PreviewMouseDown="MiddleMark" />
-        </StackPanel>
+            </Grid.Style>
+            <TextBlock Text="●" Foreground="{DynamicResource YaacWarning}" FontSize="8"
+                       HorizontalAlignment="Center" VerticalAlignment="Center" ToolTip="Contains changes" />
+          </Grid>
+          <Button AutomationProperties.Name="{Binding Name}" Style="{StaticResource YaacQuietButton}"
+                  Height="{DynamicResource Design.row.one}"
+                  Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=TreeViewItem}}"
+                  HorizontalContentAlignment="Stretch" Padding="{Binding NamePadding}" ToolTip="{Binding Path}"
+                  IsEnabled="{Binding CanOpen}" Click="OpenName" PreviewMouseDown="MiddleName">
+            <DockPanel>
+              <TextBlock Text="{Binding Glyph}" Width="{DynamicResource Design.row.slot}" TextAlignment="Center"
+                         FontFamily="{DynamicResource YaacIconFont}" FontSize="{DynamicResource Design.row.icon}"
+                         Margin="{DynamicResource Design.row.gap.right}"
+                         Foreground="{DynamicResource YaacMuted}" VerticalAlignment="Center"/>
+              <TextBlock x:Name="FileRowLabel" Text="{Binding Name}" VerticalAlignment="Center"
+                         FontSize="{DynamicResource Design.type.ui.size}" TextTrimming="CharacterEllipsis"/>
+            </DockPanel>
+          </Button>
+        </DockPanel>
       </HierarchicalDataTemplate>
     </TreeView.ItemTemplate>
   </TreeView>
