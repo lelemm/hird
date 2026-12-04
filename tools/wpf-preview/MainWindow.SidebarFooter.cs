@@ -225,8 +225,13 @@ public partial class MainWindow
             ?? actions.FirstOrDefault();
         if (chosen is not null) Highlight(chosen);
         if (captureFile is not null) return;
-        if (chosen is not null) chosen.Focus();
-        else menu.Focus();
+        // The scroll viewer attaches its action children when its template is arranged.
+        await Dispatcher.InvokeAsync(() =>
+        {
+            if (!ReferenceEquals(dialogMenu, menu)) return;
+            if (chosen is not null) chosen.Focus();
+            else menu.Focus();
+        }, System.Windows.Threading.DispatcherPriority.Loaded);
     }
 
     private void OpenSidebarStory(UsageMeter opener)
