@@ -6,11 +6,14 @@
 // Threads are removed only when the harness positively reports them gone (or YAAC deletes
 // them); a failed or incomplete scan marks the instance stale and keeps its threads.
 
+import { createHash } from "node:crypto";
+import { promises as fs } from "node:fs";
 import * as path from "node:path";
 import type { ThreadSummary, ThreadSyncResult } from "../protocol/generated/types.js";
 import { canonical } from "../protocol/json.js";
-import { randomId, readJson } from "../util/fsx.js";
+import { randomId, sha256Hex } from "../util/fsx.js";
 import { Persistence } from "../util/persist.js";
+import { natural, recoveryObject } from "../util/recovery.js";
 
 /** Who holds a thread, for rendering `control` relative to each client. */
 export interface Holder {
@@ -36,37 +39,50 @@ interface IndexFile {
   stale: string[];
 }
 
+export interface IndexCheckpoint { digest: string; dev: string; ino: string }
+
 export const SYNC_PAGE_MAX = 64 * 1024;
 const MAX_TOMBSTONES = 10000;
+const SAVE_MS = 2000;
 
 export class ThreadIndex {
-  private data: IndexFile;
+  private data: IndexFile = { generation: randomId("", 6), counter: 0, entries: {}, tombstones: {}, stale: [] };
   private readonly file: string;
   private saveTimer: NodeJS.Timeout | null = null;
+  private saving?: Promise<void>;
+  private closing?: Promise<IndexCheckpoint | undefined>;
+  private dirty = false;
+  private started = false;
   private closed = false;
 
-  constructor(home: string, cleanStart: boolean, private readonly persistence = new Persistence(() => {})) {
+  constructor(home: string, private readonly persistence = new Persistence(() => {})) {
     this.file = path.join(home, "index.json");
-    let loaded: IndexFile | undefined;
+  }
+
+  /** Cached tokens survive only a positively verified checkpoint from this inode. */
+  async restore(seal: unknown): Promise<void> {
+    if (!recoveryObject(seal) || typeof seal.digest !== "string" || !/^[a-f0-9]{64}$/.test(seal.digest)
+      || typeof seal.dev !== "string" || typeof seal.ino !== "string") return;
     try {
-      loaded = readJson<IndexFile>(this.file);
-    } catch {
-      loaded = undefined;
-    }
-    // Process inventory needs a fresh observation after a daemon restart. Move the token
-    // forward for clients that cached a running row before the restart.
-    if (loaded) {
+      const handle = await fs.open(this.file, "r");
+      let bytes: Buffer;
+      try {
+        const stat = await handle.stat({ bigint: true });
+        if (!stat.isFile() || seal.dev !== String(stat.dev) || seal.ino !== String(stat.ino)) return;
+        bytes = await handle.readFile();
+        if (BigInt(bytes.length) !== stat.size || sha256Hex(bytes) !== seal.digest) return;
+      } finally { await handle.close(); }
+      const loaded: IndexFile = JSON.parse(bytes.toString("utf8"));
+      if (!recoveryObject(loaded) || typeof loaded.generation !== "string" || !natural(loaded.counter)
+        || !recoveryObject(loaded.entries) || !recoveryObject(loaded.tombstones) || !Array.isArray(loaded.stale)) return;
+      // Process inventory needs a fresh observation after restart.
       for (const entry of Object.values(loaded.entries)) {
         if (!entry.summary.runningCommands?.length) continue;
         delete entry.summary.runningCommands;
         entry.changeSeq = ++loaded.counter;
       }
-    }
-    this.data = loaded ?? { generation: randomId("", 6), counter: 0, entries: {}, tombstones: {}, stale: [] };
-    // After an unclean stop the counter on disk may be behind tokens already handed out:
-    // a new generation makes every old token a full listing.
-    if (loaded && !cleanStart) this.data.generation = randomId("", 6);
-    this.save();
+      if (!this.closed) this.data = loaded;
+    } catch { /* The authoritative records rebuild an unavailable cache. */ }
   }
 
   get token(): string {
@@ -109,8 +125,9 @@ export class ThreadIndex {
 
   setStale(instance: string, stale: boolean): void {
     const has = this.data.stale.includes(instance);
-    if (stale && !has) this.data.stale.push(instance);
-    if (!stale && has) this.data.stale = this.data.stale.filter((s) => s !== instance);
+    if (has === stale) return;
+    if (stale) this.data.stale.push(instance);
+    else this.data.stale = this.data.stale.filter((s) => s !== instance);
     this.scheduleSave();
   }
 
@@ -171,30 +188,72 @@ export class ThreadIndex {
   }
 
   private scheduleSave(): void {
-    if (this.closed || this.saveTimer) return;
+    this.dirty = true;
+    if (!this.started || this.closed || this.saveTimer || this.saving) return;
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
-      try { this.save(); }
-      catch (error) { this.persistence.failed("thread index checkpoint", error); }
-    }, 50);
+      void this.saveCache();
+    }, SAVE_MS);
+    this.saveTimer.unref();
   }
 
-  save(): void {
+  async publish(): Promise<void> {
     if (this.closed) return;
-    if (this.saveTimer) {
-      clearTimeout(this.saveTimer);
-      this.saveTimer = null;
-    }
-    this.persistence.replaceSync(this.file, "index.json", JSON.stringify(this.data), false);
+    this.started = true;
+    await this.saveCache();
   }
 
-  close(persist: boolean): void {
-    try {
-      if (persist) this.save();
-    } finally {
-      this.closed = true;
-      if (this.saveTimer) clearTimeout(this.saveTimer);
-      this.saveTimer = null;
+  private saveCache(): Promise<void> {
+    this.dirty = false;
+    const work = this.persistence.replaceStream(this.file, "index.json", this.snapshot(), false)
+      .catch((error: unknown) => this.persistence.failed("thread index cache", error))
+      .finally(() => {
+        this.saving = undefined;
+        if (this.dirty) this.scheduleSave();
+      });
+    this.saving = work;
+    return work;
+  }
+
+  close(persist: boolean): Promise<IndexCheckpoint | undefined> {
+    this.closed = true;
+    if (this.saveTimer) clearTimeout(this.saveTimer);
+    this.saveTimer = null;
+    return this.closing ??= this.seal(persist);
+  }
+
+  private async seal(persist: boolean): Promise<IndexCheckpoint | undefined> {
+    await this.saving;
+    if (!persist) return;
+    const digest = createHash("sha256");
+    const parts = this.snapshot();
+    function* checked(): Generator<string> {
+      for (const part of parts) { digest.update(part); yield part; }
     }
+    await this.persistence.replaceStream(this.file, "index.json", checked());
+    const stat = await fs.stat(this.file, { bigint: true });
+    return { digest: digest.digest("hex"), dev: String(stat.dev), ino: String(stat.ino) };
+  }
+
+  private snapshot(): Iterable<string> {
+    const { generation, counter } = this.data;
+    const entries = Object.entries(this.data.entries);
+    const tombstones = Object.entries(this.data.tombstones);
+    const stale = JSON.stringify(this.data.stale);
+    return (function* () {
+      yield `{"generation":${JSON.stringify(generation)},"counter":${counter},"entries":{`;
+      yield* indexRows(entries);
+      yield '},"tombstones":{';
+      yield* indexRows(tombstones);
+      yield `},"stale":${stale}}`;
+    })();
+  }
+}
+
+function* indexRows(rows: ReadonlyArray<[string, unknown]>): Generator<string> {
+  let separator = "";
+  for (const [id, value] of rows) {
+    yield `${separator}${JSON.stringify(id)}:${JSON.stringify(value)}`;
+    separator = ",";
   }
 }

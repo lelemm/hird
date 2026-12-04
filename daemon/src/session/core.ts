@@ -102,7 +102,7 @@ import { CommandExplanations } from "./command-explanations.js";
 import { Journal, lastSeqOf, type JournalEntry, type JournalOptions } from "./journal.js";
 import { NotActed, OpLog, type Reconciler } from "./ops.js";
 import { PendingWriteUncertain } from "./pending-ledger.js";
-import { ThreadIndex, type Holder } from "./thread-index.js";
+import { ThreadIndex, type Holder, type IndexCheckpoint } from "./thread-index.js";
 import { ThreadRuntime, threadDirName, type Driver, type MeshPermissionDecision, type OutputTrack, type PlacementRecord, type QueuedEntry, type RequestRecord, type ThreadRecord, type Work } from "./thread.js";
 import { UploadStore } from "./uploads.js";
 import { HANDOFF_ITEM_BYTES, boundTranscript, cutoffTurn, itemsThrough, preamble, previewOf, renderTranscript, type AttachmentLookup, type RenderedTranscript } from "./handoff.js";
@@ -157,6 +157,7 @@ export interface CoreOptions {
   journal: JournalOptions;
   /** The previous daemon stopped cleanly. */
   cleanStart: boolean;
+  indexCheckpoint?: unknown;
   tempDir?: string;
   /** The slow git-status refresh for watched checkouts; 0 turns it off. */
   gitRefreshMs?: number;
@@ -537,7 +538,7 @@ export class Core {
       (bytes, name) => this.storeToolImage(bytes, name), opts.persistence,
       (instance, store) => this.providerIngress!.source(instance, store), this.providerDecode);
     for (const f of opts.factories) this.registry.registerKind(f);
-    this.index = new ThreadIndex(opts.home, opts.cleanStart, opts.persistence);
+    this.index = new ThreadIndex(opts.home, opts.persistence);
     this.retention = new RetentionJournal(opts.home, opts.log, Date.now,
       () => opts.persistence.assertWritable("housekeeping/ops/thread-family.jsonl"));
     this.channels = new Channels(opts.home, {
@@ -611,6 +612,10 @@ export class Core {
     this.opts.journal.appliedIngress = () => ingress.storage.progress.applied;
     this.loadThreads();
     for (const rt of this.threads.values()) rt.openJournal(this.opts.journal, false);
+    if (![...this.threads.values()].some(rt => rt.journal?.needsInheritedSeal)) {
+      await this.index.restore(this.opts.indexCheckpoint);
+    }
+    for (const id of this.index.ids()) if (!this.threads.has(id)) this.index.remove(id);
     for (const rt of this.threads.values()) await this.rememberSubagentParent(rt);
     this.registry.load();
     await ingress.drain();
@@ -619,6 +624,7 @@ export class Core {
     for (const gap of ingress.gaps) this.showProviderGap(gap);
     await this.channels.restore();
     await this.scanAll();
+    await this.index.publish();
     for (const rt of this.threads.values()) this.scheduleOutputSweep(rt);
     // Queued user messages are delivered with no window attached.
     for (const rt of this.allThreads()) {
@@ -7106,7 +7112,7 @@ export class Core {
     this.voice.shutdown();
     this.calls.shutdown();
     this.gitStatus.close();
-    this.index.close(false);
+    await this.index.close(false);
     for (const rt of this.threads.values()) {
       await rt.journal?.drain();
       rt.journal?.abandon();
@@ -7170,7 +7176,7 @@ export class Core {
    * Seals the stores after their sources have stopped. Git status is a cache.
    */
   async close(onInheritedProgress?: (done: number, total: number) => void): Promise<{
-    clean: boolean; legacyReplaySafe: boolean; unmergedPendingWork: boolean;
+    clean: boolean; legacyReplaySafe: boolean; unmergedPendingWork: boolean; indexCheckpoint?: IndexCheckpoint;
   }> {
     const providersQuiesced = await this.quiesce();
     await this.spoolSweep;
@@ -7241,12 +7247,17 @@ export class Core {
       this.opts.log(`stop: could not seal the threads directory: ${(error as Error).message}`);
       journalsSealed = false;
     }
-    this.index.close(true);
+    let indexCheckpoint: IndexCheckpoint | undefined;
+    try { indexCheckpoint = await this.index.close(true); }
+    catch (error) {
+      this.opts.log(`stop: could not seal the thread index: ${(error as Error).message}`);
+      journalsSealed = false;
+    }
     if (!await this.ops.close()) {
       this.opts.log("stop: an incomplete operation-log write prevented a clean checkpoint");
       journalsSealed = false;
     }
-    return { clean: journalsSealed, legacyReplaySafe, unmergedPendingWork };
+    return { clean: journalsSealed, legacyReplaySafe, unmergedPendingWork, indexCheckpoint };
   }
 
   /** Expose for tests: the last journal sequence of a thread. */

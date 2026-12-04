@@ -599,6 +599,8 @@ offering a peer message. Supported harnesses queue it at a tool or turn boundary
 harnesses keep it in the YAAC mailbox until the thread is idle. A terminal that YAAC does not
 control can take ownership independently. Positive evidence of another holder blocks the
 handoff. When `yaacd` cannot tell, it applies the usual [takeover rule](05-threads.md#detecting-it).
+The index is a view of the target's committed records. Mailbox delivery uses the
+thread's durable state and the committed mesh transaction state.
 The daemon commits the covered provider observation to ingress, then makes the worker's
 completed turn durable in its journal before publishing its
 result. A parent waiting on a worker it is stopping can receive the result after that

@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { test } from "node:test";
+import { promisify } from "node:util";
+import type { ThreadSummary, ThreadSyncResult } from "../src/protocol/generated/types.js";
 import { MeshStore, type MessageRecord } from "../src/mesh/store.js";
 import { meshTransactionsDir } from "../src/mesh/transactions.js";
 import { ChildrenFile, inspectIdentity, systemProcesses, systemStartTime } from "../src/providers/claude/children.js";
@@ -13,6 +16,7 @@ import { Core } from "../src/session/core.js";
 import { Journal } from "../src/session/journal.js";
 import { listenExclusive, SealBusy, socketPathFor, WriterBusy } from "../src/session/server.js";
 import { threadDirName } from "../src/session/thread.js";
+import { ThreadIndex } from "../src/session/thread-index.js";
 import { UploadStore } from "../src/session/uploads.js";
 import { fsio, sha256Hex, writeAtomic } from "../src/util/fsx.js";
 import { Persistence } from "../src/util/persist.js";
@@ -24,6 +28,116 @@ function gate(): { promise: Promise<void>; resolve: () => void } {
   const promise = new Promise<void>((done) => { resolve = done; });
   return { promise, resolve };
 }
+
+test("a crash before the index checkpoint rebuilds current rows with the providers offline", { skip: process.platform !== "linux" }, async (t) => {
+  const home = tmpHome("yaac-index-crash-");
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const seeded = await startDaemon(home);
+  const host = await client(seeded);
+  let kept: string;
+  let removed: string;
+  let oldToken: string;
+  try {
+    kept = (await startThread(host, "/fake say initial title")).threadId;
+    removed = (await startThread(host, "/fake say will be removed")).threadId;
+    await until(() => [kept, removed].every(id => seeded.core.thread(id)?.lastStatus === "completed"));
+    const listed = await host.request<ThreadSyncResult>("thread/sync", {});
+    assert.ok(listed.changed?.some(row => row.id === removed));
+    oldToken = listed.token;
+  } finally {
+    await host.close();
+    await seeded.stop("seed the stale cache");
+  }
+  const child = `
+    import fs from "node:fs";
+    import { join } from "node:path";
+    import { Persistence } from ${JSON.stringify(new URL("../src/util/persist.js", import.meta.url).href)};
+    import { client, opId, startDaemon, startThread, until } from ${JSON.stringify(new URL("./helpers.js", import.meta.url).href)};
+    const [home, kept, removed] = process.argv.slice(1);
+    const daemon = await startDaemon(home);
+    const c = await client(daemon);
+    const replace = Persistence.prototype.replaceStream;
+    Persistence.prototype.replaceStream = function(file, kind, parts, durable) {
+      if (kind === "index.json" && durable === false) return new Promise(() => {});
+      return replace.call(this, file, kind, parts, durable);
+    };
+    const { project } = await c.request("project/create", { opId: opId(), folder: home, name: "Fixture" });
+    await c.request("thread/rename", { opId: opId(), threadId: kept, title: "Current title" });
+    await c.request("thread/move", { opId: opId(), threadId: kept, project: project.id });
+    await c.request("thread/update", { opId: opId(), threadId: kept, held: true });
+    await c.request("thread/delete", { opId: opId(), threadId: removed, alsoInHarness: false });
+    const question = (await startThread(c, "/fake ask Keep this question? | Yes | No")).threadId;
+    await until(() => daemon.core.thread(question).pendingRequestCount() === 1);
+    const current = await c.request("thread/sync", {});
+    fs.writeFileSync(join(home, "index-crash.json"), JSON.stringify({ question, project: project.id, token: current.token }));
+    process.kill(process.pid, "SIGKILL");
+  `;
+  await assert.rejects(promisify(execFile)(process.execPath, ["--input-type=module", "-e", child, home, kept, removed], { timeout: 15_000 }), { signal: "SIGKILL" });
+  const { question, project, token } = JSON.parse(fs.readFileSync(path.join(home, "index-crash.json"), "utf8"));
+  const offline = await startDaemon(home, { env: { YAAC_FAKE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0" } });
+  const observer = await client(offline);
+  try {
+    for (const cursor of [oldToken, token]) {
+      const sync = await observer.request<ThreadSyncResult>("thread/sync", { token: cursor });
+      assert.equal(sync.full, true);
+      const preserved = sync.changed?.find(row => row.id === kept);
+      assert.equal(preserved?.title, "Current title");
+      assert.equal(preserved?.hold?.label, "the user");
+      assert.equal(preserved?.placement?.project, project);
+      assert.equal(sync.changed?.find(row => row.id === question)?.state, "needsAttention");
+      assert.ok(!sync.changed?.some(row => row.id === removed));
+    }
+  } finally {
+    await observer.close();
+    await offline.stop("test");
+  }
+});
+
+test("the final index waits for an older cache write and verifies its own inode", async (t) => {
+  const home = tmpHome("yaac-index-seal-");
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const owner = new Persistence(() => {});
+  const index = new ThreadIndex(home, owner);
+  const hold = gate();
+  const parked = gate();
+  const replaced = owner.replaceStream.bind(owner);
+  const write = t.mock.method(owner, "replaceStream", async (...args: Parameters<typeof replaced>) => {
+    if (args[3] === false) { parked.resolve(); await hold.promise; }
+    await replaced(...args);
+  });
+  const at = new Date().toISOString();
+  const row: ThreadSummary = { id: "fixture", instance: "pi_fake", nativeId: "native", title: "First", cwd: home,
+    originKind: "yaac", control: "free", state: "idle", turnActive: false, permissionMode: null, preview: "",
+    createdAt: at, updatedAt: at, archived: false, agents: "ask" };
+  try {
+    index.upsert(row, {});
+    const old = index.publish();
+    await parked.promise;
+    index.upsert({ ...row, title: "Final" }, {});
+    const sealing = index.close(true);
+    hold.resolve();
+    await old;
+    const seal = await sealing;
+    assert.ok(seal);
+    const file = path.join(home, "index.json");
+    assert.equal(seal.digest, sha256Hex(fs.readFileSync(file)));
+    const reopened = new ThreadIndex(home, owner);
+    await reopened.restore(seal);
+    assert.equal(reopened.token, index.token);
+    assert.equal(reopened.get(row.id)?.summary.title, "Final");
+    fs.copyFileSync(file, `${file}.copy`);
+    fs.renameSync(`${file}.copy`, file);
+    const copied = new ThreadIndex(home, owner);
+    await copied.restore(seal);
+    assert.notEqual(copied.token.split(":")[0], index.token.split(":")[0]);
+    assert.equal(copied.sync(index.token, undefined, summary => summary).full, true);
+  } finally {
+    hold.resolve();
+    write.mock.restore();
+    await index.close(false);
+    await owner.close();
+  }
+});
 
 test("a turn awaiting its journal barrier is absent from the roster and subscription state", async (t) => {
   const home = tmpHome();

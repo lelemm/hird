@@ -90,6 +90,7 @@ interface StateFile {
   legacyJournalGap?: true;
   legacyPendingWork?: true;
   journalSeal?: 1;
+  indexCheckpoint?: unknown;
   restoreFence?: RestoreFence;
   restoreLockRecoveredAt?: string;
 }
@@ -355,6 +356,7 @@ export class Daemon implements FrozenCoreHost {
     readonly config: DaemonConfig & { env: NodeJS.ProcessEnv; idleTimeoutMs: number },
     cleanStart: boolean,
     trustPreviousSeal: boolean,
+    indexCheckpoint: unknown,
     meshStore: TransactionalMeshStore,
     private readonly persistence: Persistence,
   ) {
@@ -382,6 +384,7 @@ export class Daemon implements FrozenCoreHost {
         owner: persistence,
       },
       cleanStart,
+      indexCheckpoint,
       ...(config.tempDir ? { tempDir: config.tempDir } : {}),
       ...(config.controlRefreshMs !== undefined ? { controlRefreshMs: config.controlRefreshMs } : {}),
       ...(config.takeOverWaitMs !== undefined ? { takeOverWaitMs: config.takeOverWaitMs } : {}),
@@ -465,7 +468,8 @@ export class Daemon implements FrozenCoreHost {
         stateFormat: STATE_FORMAT, clean: false, meshMigration, restoreFence: state?.restoreFence, restoreLockRecoveredAt,
       };
       await persistence.replace(stateFile, "state.json", JSON.stringify(opening));
-      daemon = new Daemon(config, state?.clean === true, state?.journalSeal === 1, meshStore, persistence);
+      daemon = new Daemon(config, state?.clean === true, state?.journalSeal === 1,
+        state?.clean ? state.indexCheckpoint : undefined, meshStore, persistence);
       daemon.meshMigration = meshMigration;
       for (const socket of waiting) accept(daemon, socket);
       waiting.clear();
@@ -813,6 +817,7 @@ export class Daemon implements FrozenCoreHost {
             return JSON.stringify({
               stateFormat: STATE_FORMAT, clean, meshMigration: this.meshMigration, restoreFence: this.restoreFence,
               restoreLockRecoveredAt: this.restoreLockRecoveredAt, ...(clean ? { journalSeal: 1 as const } : {}),
+              ...(clean && journals.indexCheckpoint ? { indexCheckpoint: journals.indexCheckpoint } : {}),
               ...(clean && !journals.legacyReplaySafe ? { legacyJournalGap: true as const } : {}),
               ...(clean && journals.unmergedPendingWork ? { legacyPendingWork: true as const } : {}),
             } satisfies StateFile);

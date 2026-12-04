@@ -303,6 +303,10 @@ from the queue. After a crash, an unresolved dispatch is visible as uncertain.
 Stream operation-log pruning under the existing writer budget. Check once per minute
 and rotate at an idle opportunity. Keep the verified old log on a pre-rename maintenance
 failure. The new writer must publish its name before any subsequent operation effect.
+Keep the thread index as a derived cache. Delay routine writes by two seconds and
+stream them without fsync. Seal the final snapshot's data and name at shutdown and
+keep its checksum and inode in the clean-stop marker. An unverifiable snapshot or
+inherited journal lineage starts a new generation rebuilt from durable records.
 
 **P564. Proposed.** Bound the wait for provider disposal during shutdown to five seconds.
 On failure or timeout, fence both the registry and native ingress, drain accepted storage

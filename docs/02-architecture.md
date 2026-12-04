@@ -839,7 +839,8 @@ object on Windows, a distro shutdown on WSL. Each is specified and tested on its
 | --- | --- | --- |
 | Conversation transcripts | The **harness** (Codex rollouts, Claude session files) | Single source of truth. `yaacd` does not keep a second transcript. |
 | Thread registry: instance bindings, fork lineage, title overrides, provider-instance config | **Target**, in `~/.yaac/` | It describes things on that machine, and a second host should see the same picture. |
-| Journals and the thread index | **Target**, in `~/.yaac/` | What the host has not seen yet. |
+| Journals | **Target**, in `~/.yaac/` | Durable replay for host cursors. |
+| Thread index | **Target**, in `~/.yaac/index.json` | A derived cache of the target's thread records and pending work. |
 | Uploaded attachments | **Target**, in the system temp directory | The harness reads them there; the operating system cleans them up. |
 | Fork handoff transcripts | **Target**, in `~/.yaac/` | A forked thread's inherited history must outlive a reboot. |
 | Targets (SSH and WSL connections, how each SSH connection was set up), appearance, UI preferences | **Host** settings file | They describe this host's view of the world. |
@@ -907,6 +908,10 @@ handoff without a confirmed outcome visible as uncertain and withholds another s
 The operation ledger streams its retained snapshot during startup or an idle maintenance
 window. Calls admitted during rotation wait for the selected writer. Diagnostics report
 the retained count and whether maintenance is waiting, rotating or stalled.
+The thread index writes a coalesced cache asynchronously at most every two seconds.
+A clean stop syncs its final file before certifying its checksum and inode. When
+that checkpoint cannot be verified, the next daemon builds a fresh generation
+from the durable thread records and pending work before clients can sync.
 
 Run `yaacd load` on a target to print its latest sample with the current downgrade status.
 The command reads the current durable stop marker and checks that the daemon has released

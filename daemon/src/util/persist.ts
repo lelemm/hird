@@ -310,8 +310,8 @@ export class Persistence {
   }
 
   /** The caller owns its deferred input. Only active workers allocate an encoding buffer. */
-  replaceStream(file: string, kind: string, parts: Iterable<string>): Promise<void> {
-    return this.submitReplacement(file, kind, parts, true, false).then(() => {});
+  replaceStream(file: string, kind: string, parts: Iterable<string>, durable = true): Promise<void> {
+    return this.submitReplacement(file, kind, parts, durable, false).then(() => {});
   }
 
   /** Ledger recovery owns a separate immutable copy and verifies the primary before rewriting it. */
