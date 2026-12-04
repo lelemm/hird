@@ -29,7 +29,7 @@ public partial class SettingsView
             if (maximumSize.Length > 0)
                 ApplySizeStepper(maximumSize, Str(row, "statusAnchor"));
             if (fields.Count > 0 && Str(row, "id") == "themeMode")
-                foreach (var field in fields.Values) field.AlignAppearanceSelector();
+                foreach (var field in fields.Values) field.AlignSettingSelector();
         }
 
         private void ApplyAppearanceSample(JsonElement row, string anchor)
@@ -61,7 +61,7 @@ public partial class SettingsView
             Root.Margin = new Thickness(0, Flag(row, "sampleLeadingGap") ? Metric("space.s") : 0, 0, 0);
             Grid.SetColumn(actionHost, 1);
             actionHost.Margin = new Thickness(0, 0, Metric("space.s"), 0);
-            foreach (var field in fields.Values) field.AlignAppearanceSelector();
+            foreach (var field in fields.Values) field.AlignSettingSelector();
             foreach (var action in actions.Values) action.Root.Width = TargetActionWidth(action);
             Say(appearanceText!, Str(row, "fontSample"));
             Say(appearanceSymbols!, Str(row, "fontSymbols"));

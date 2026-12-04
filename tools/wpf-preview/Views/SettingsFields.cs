@@ -546,7 +546,7 @@ public partial class SettingsView
             return checkedOption;
         }
 
-        public void AlignAppearanceSelector()
+        public void AlignSettingSelector()
         {
             Root.Margin = new Thickness(0, 0, -Metric("space.s"), 0);
             if (selector is null) return;

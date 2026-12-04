@@ -355,7 +355,8 @@ public partial class SettingsView
             var sharedHeader = setting && inlineActions;
             var appearanceHeader = Str(section, "id") == "customThemes";
             var auxiliaryHeader = sharedHeader && Flag(section, "flushRows");
-            var titleOwnsAnchor = appearanceHeader || auxiliaryHeader;
+            var labelHeader = sharedHeader && Flag(section, "labelHeader");
+            var titleOwnsAnchor = appearanceHeader || auxiliaryHeader || labelHeader;
             title.Name = sharedHeader ? "SettingName" : "";
             AutomationProperties.SetAutomationId(title, sharedHeader && !titleOwnsAnchor ? "" : IsPanel && anchor.Length > 0 ? anchor + ".title" : anchor);
             AutomationProperties.SetAutomationId(titleRow, sharedHeader && !titleOwnsAnchor ? anchor : "");
@@ -369,11 +370,11 @@ public partial class SettingsView
             }
             header.Apply(section, true);
             if (sharedHeader)
-                header.PositionSectionActions();
+                header.PositionSectionActions(!labelHeader);
             if (titleOwnsAnchor)
             {
-                header.Root.Margin = new Thickness(0, 0, -Metric("control.padX"), 0);
-                title.Margin = new Thickness(0, 0, Metric(auxiliaryHeader ? "space.l" : "space.s"), 0);
+                header.Root.Margin = new Thickness(0, 0, labelHeader ? 0 : -Metric("control.padX"), 0);
+                title.Margin = new Thickness(0, 0, Metric(auxiliaryHeader || labelHeader ? "space.l" : "space.s"), 0);
                 title.Height = Metric("control.height");
                 title.Padding = new Thickness(0, (title.Height - title.LineHeight) / 2, 0, 0);
             }
@@ -521,7 +522,7 @@ public partial class SettingsView
         private string resetKey = "";
         private (string Slot, string Label)[] savedHubSlots = [];
         private string statusSample = "";
-        private bool columnToggle;
+        private bool columnToggle, providerInstance;
         private bool applying;
 
         public bool IsTarget { get; private set; }
@@ -588,6 +589,7 @@ public partial class SettingsView
                         return;
                     }
                     IsTarget = Flag(row, "targetRow");
+                    providerInstance = Flag(row, "providerInstance");
                     savedHubSlots = Items(row, "columnActions").Select(item => (Str(item, "id"), Str(item, "label"))).ToArray();
                     statusSample = Str(row, "statusSample");
                     columnToggle = Flag(row, "columnToggle");
@@ -595,10 +597,18 @@ public partial class SettingsView
                     var rowDetail = Str(row, "detail");
                     if (layout == "setting")
                         PresentSetting(row, rowDetail.Length > 0);
+                    if (providerInstance || Flag(row, "providerIndent"))
+                        Root.Margin = new Thickness(Flag(row, "providerIndent") ? Metric("space.l") : 0,
+                            Flag(row, "instanceGap") ? Metric("space.l") : 0, 0, 0);
                     lines.Opacity = Flag(row, "dimmed") ? 0.65 : 1.0;
                     Say(label, rowLabel);
                     SayStatus(Str(row, "status"), Str(row, "tone"));
                     owner.SayDetail(detail, layout == "code" ? "" : rowDetail);
+                    if (providerInstance)
+                    {
+                        detail.MinHeight = Metric("type.caption.line");
+                        detail.Visibility = Visibility.Visible;
+                    }
                     if (Flag(row, "targetNote"))
                     {
                         Root.Margin = new Thickness(0, Flag(row, "noteGap") ? Metric("space.s") : 0, 0, 0);
@@ -611,6 +621,8 @@ public partial class SettingsView
                         item => new Field(owner, DraftChanged, Str(item, "id"), PreviewAppearanceFont), (field, item) => field.Apply(item, reset),
                         field => field.Root, field => field.Detach());
                     PositionActions(layout);
+                    if (Flag(row, "providerSelector"))
+                        AlignProviderSelector();
                     var sample = Str(row, "fontSample");
                     Say(fontSample, Str(row, "sampleAnchor").Length == 0 ? sample : "");
                     var fontKey = Flag(row, "codeFontSample") ? YaacFonts.CodeResource : YaacFonts.UiResource;
@@ -651,9 +663,9 @@ public partial class SettingsView
             status.Foreground = owner.Tone(tone.Length == 0 ? "accent" : tone);
         }
 
-        public void PositionSectionActions()
+        public void PositionSectionActions(bool reserveLeadingGap = true)
         {
-            var gap = Metric("space.s");
+            var gap = reserveLeadingGap ? Metric("space.s") : 0;
             foreach (var action in actions.Values)
             {
                 action.Root.Width = TargetActionWidth(action);
@@ -675,6 +687,7 @@ public partial class SettingsView
             var inline = showFields && layout == "inline";
             var rightChoice = showFields && layout == "setting";
             var form = (showFields && !inline && !rightChoice) || layout == "form";
+            var disclosure = layout == "disclosure";
             fieldHost.Visibility = showFields ? Visibility.Visible : Visibility.Collapsed;
             if (layout == "setting")
             {
@@ -686,19 +699,22 @@ public partial class SettingsView
             Grid.SetColumn(fieldHost, rightChoice ? 2 : 0);
             Grid.SetColumnSpan(fieldHost, rightChoice ? 1 : inline ? 2 : 3);
             fieldHost.VerticalAlignment = rightChoice ? VerticalAlignment.Center : VerticalAlignment.Top;
-            actionHost.MaxWidth = form ? double.PositiveInfinity : 345;
-            actionHost.HorizontalAlignment = form ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+            actionHost.MaxWidth = form || disclosure ? double.PositiveInfinity : 345;
+            actionHost.HorizontalAlignment = disclosure ? HorizontalAlignment.Stretch : form ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+            actionHost.Orientation = disclosure ? Orientation.Vertical : Orientation.Horizontal;
             Grid.SetRow(actionHost, form ? 2 : inline ? 1 : 0);
-            Grid.SetColumn(actionHost, form ? 0 : 2);
-            Grid.SetColumnSpan(actionHost, form ? 3 : 1);
+            Grid.SetColumn(actionHost, form || disclosure ? 0 : 2);
+            Grid.SetColumnSpan(actionHost, form || disclosure ? 3 : 1);
             Grid.SetColumnSpan(lines, form || inline ? 3 : layout == "setting" ? 1 : 2);
         }
 
         private void PresentSetting(JsonElement row, bool withCaption)
         {
             var anchor = Str(row, "anchor");
-            AutomationProperties.SetAutomationId(Root, savedHubSlots.Length == 0 ? anchor : "");
-            AutomationProperties.SetAutomationId(lines, savedHubSlots.Length > 0 ? anchor : "");
+            var labelColumn = providerInstance || Flag(row, "labelColumn");
+            Root.Tag = labelColumn ? "settings-label-column" : null;
+            AutomationProperties.SetAutomationId(Root, labelColumn || savedHubSlots.Length == 0 ? anchor : "");
+            AutomationProperties.SetAutomationId(lines, !labelColumn && savedHubSlots.Length > 0 ? anchor : "");
             AutomationProperties.SetAutomationId(detail, anchor + ".caption");
             AutomationProperties.SetAutomationId(status, anchor + ".status");
             label.Name = "SettingName";
@@ -738,7 +754,10 @@ public partial class SettingsView
                 Root.Children.Add(selectionMark);
             }
             selectionMark.Visibility = check.ValueKind == JsonValueKind.True ? Visibility.Visible : Visibility.Collapsed;
-            lines.Margin = new Thickness(hasMark ? Metric("control.height") : 0, 0, Metric("space.l"), 0);
+            var labelGap = Metric("space.l");
+            if (labelColumn && !providerInstance && Items(row, "actions").Any(action => Flag(action, "iconOnly")))
+                labelGap -= Metric("space.xs");
+            lines.Margin = new Thickness(hasMark ? Metric("control.height") : 0, 0, labelGap, 0);
             detail.Margin = new Thickness();
             label.FontWeight = nameButton is not null || Flag(row, "bold") ? FontWeights.Bold : FontWeights.Normal;
             foreach (var (block, role) in new[] { (label, "ui"), (detail, "caption"), (status, "caption") })
@@ -760,6 +779,13 @@ public partial class SettingsView
             status.HorizontalAlignment = HorizontalAlignment.Right;
         }
 
+        private void AlignProviderSelector()
+        {
+            foreach (var field in fields.Values) field.AlignSettingSelector();
+            Grid.SetColumnSpan(lines, 3);
+            lines.Margin = new Thickness(0, 0, Metric("settings.choiceMax") + Metric("space.l"), 0);
+        }
+
         public void ResizeSavedHub(double width)
         {
             if (savedHubSlots.Length == 0) return;
@@ -773,7 +799,7 @@ public partial class SettingsView
         public void ResizeColumns(RowColumns columns)
         {
             var one = Metric("row.one");
-            var nameHeight = detail.Visibility == Visibility.Visible ? Metric("row.two") : one;
+            var nameHeight = providerInstance || detail.Visibility == Visibility.Visible ? Metric("row.two") : one;
             var gap = Metric("space.l");
             var toggleWidth = Metric("control.toggleW");
             var actionsWidth = columns.Actions.Sum(column => column.Width);
@@ -788,9 +814,10 @@ public partial class SettingsView
             lines.VerticalAlignment = VerticalAlignment.Top;
             var hub = !columns.HasToggle;
             var labelTop = hub ? nameTop : 0;
-            lines.Margin = new Thickness(hub ? one : 0, hub ? 0 : nameTop, hub || !columns.Stacked ? nameInset : 0, 0);
+            lines.Margin = new Thickness(hub ? one : 0, hub ? 0 : nameTop,
+                hub || providerInstance || !columns.Stacked ? nameInset : 0, 0);
             lines.Height = hub ? nameHeight : double.NaN;
-            label.Margin = new Thickness(0, labelTop, !hub && columns.Stacked ? nameInset : 0, 0);
+            label.Margin = new Thickness(0, labelTop, !hub && !providerInstance && columns.Stacked ? nameInset : 0, 0);
             Grid.SetColumn(status, 0);
             Grid.SetColumnSpan(status, 3);
             status.TextAlignment = TextAlignment.Right;
