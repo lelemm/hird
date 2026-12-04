@@ -515,9 +515,10 @@ test("stop_thread stops the whole subtree and holds it: notices, a real outcome 
     // The stopper's message starts it again (and the queued one goes with it).
     const back = await call(s.d, a, "send_message", { to: addressOf(s.d, w1), text: "/fake say resumed" });
     assert.equal(back.isError, false, back.text);
-    await until(() => !s.d.core.thread(w1)!.record.hold, "the hold released");
-    await untilIdle(s.d, w1);
-    const said = texts(await itemsOf(s.c, w1), "agentMessage");
+    const said = await until(async () => {
+      const output = texts(await itemsOf(s.c, w1), "agentMessage");
+      return output.includes("resumed") && output.includes("from other") ? output : undefined;
+    }, "both messages to appear after the durable hold release");
     assert.ok(said.includes("resumed") && said.includes("from other"), said.join(" | "));
   } finally {
     await s.done();

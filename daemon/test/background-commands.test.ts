@@ -24,7 +24,10 @@ test("background processes outlive the turn in the summary, and the next turn ru
     const synced = async () => ((await c.request<any>("thread/sync", {})).changed as any[]).find((s) => s.id === threadId);
 
     // The turn is over; the process is not.
-    let s = await synced();
+    let s = await until(async () => {
+      const row = await synced();
+      return row?.state === "idle" && row.runningCommands?.length ? row : undefined;
+    }, "the idle summary with its background processes");
     assert.equal(s.state, "idle");
     assert.equal(s.turnActive, false);
     assert.deepEqual(s.runningCommands.map((r: any) => r.command), ["npm run dev"]);
