@@ -111,15 +111,16 @@ export function serveBridge(socket: Socket, handle: (ticket: string, call: MeshT
           question: msg.question, deferQuestionHandoff: true,
         })
           .catch((e): MeshToolResult => ({ text: readable(e), isError: true }))
-          .then((r) => {
-            inflight.delete(id);
+          .then(async (r) => {
             if (socket.destroyed || abort.signal.aborted) return;
             const { questionHandoff, ...result } = r;
             if (!questionHandoff) {
               write({ t: "result", id, ...result });
               return;
             }
-            if (!questionHandoff.begin?.()) {
+            const begun = await questionHandoff.begin?.();
+            if (socket.destroyed || abort.signal.aborted) return;
+            if (!begun) {
               write({ t: "result", id, text: "The answer is saved in YAAC. Its delivery is still pending.", isError: true });
               return;
             }
@@ -131,7 +132,10 @@ export function serveBridge(socket: Socket, handle: (ticket: string, call: MeshT
               // A socket write is not an acknowledgement from the waiter.
               write({ t: "result", id, ...result });
             }
-          });
+          }).catch((error) => {
+            log(`mcp bridge: could not publish tool result: ${readable(error)}`);
+            if (!abort.signal.aborted) write({ t: "result", id, text: readable(error), isError: true });
+          }).finally(() => inflight.delete(id));
       }
     }
   });

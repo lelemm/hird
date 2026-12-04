@@ -1,8 +1,11 @@
+import { recordCount, recordTime } from "../util/load.js";
+import { recoveryJson, RecoveryError, recoveryObject } from "../util/recovery.js";
+import { incomingBytes, StorageBackpressure, type InputAdmission, type Persistence } from "../util/persist.js";
 import { Troubleshooter } from "./troubleshoot.js";
 import { chooseWorkerMode, exceeds, neverAsks } from "../mesh/modes.js";
-import { scheduledWakeFrame } from "../mesh/format.js";
+import { scheduledWakeFrame, scheduledWakeId } from "../mesh/format.js";
 import { BRIDGE_DISCONNECTED } from "../mesh/link.js";
-import { hasQuestionReceipt, recordQuestionReceipt } from "../mesh/question-receipt.js";
+import { hasQuestionReceipt, saveQuestionReceipt } from "../mesh/question-receipt.js";
 import { answersByQuestion, validateQuestionAnswers } from "../mesh/user-questions.js";
 import type { ThreadSetModeParams } from "../protocol/generated/types.js";
 import { Terminals } from "./terminals.js";
@@ -30,6 +33,7 @@ import type {
   Item,
   JournalPosition,
   ModelId,
+  MessageSource,
   ProviderDescriptor,
   QuestionRequest,
   RequestResolution,
@@ -87,20 +91,23 @@ import { RpcError } from "../protocol/rpc.js";
 import { InputOutcomeUnknown, PeerInputDenied } from "../providers/types.js";
 import type { ExternalControl, HarnessProvider, MeshInputMessage, MeshToolResult, RaisedRequest, NativeArchiveMember, NativeDeleteMember, NativeId, NativeThreadInfo, ProviderEvent, ProviderFactory, ProviderInput, StartThreadParams, TurnOverrides } from "../providers/types.js";
 import { CompactionUnconfirmed } from "../providers/types.js";
-import { ProviderRegistry, type Instance } from "../providers/registry.js";
+import { ProviderRegistry, type Instance, type ProviderEventBinding } from "../providers/registry.js";
+import { ProviderIngress, type CoverageGap } from "../providers/ingress.js";
+import { DecodeBudget } from "../providers/ingress-byte-stream.js";
+import type { Positioned } from "../providers/ingress-log.js";
 import { withoutSkillCatalog } from "../providers/markup.js";
 import { restoreGeneratedImage } from "../providers/codex/mapping.js";
 import { Emitter } from "../util/emitter.js";
-import { ensureDir, nowIso, randomId, readJson, sha256Hex, syncDirectory, writeJsonAtomic } from "../util/fsx.js";
+import { ensureDir, nowIso, randomId, sha256Hex, syncDirectory, writeCompleteSync } from "../util/fsx.js";
+import { GenerationClosed } from "../util/generation.js";
 import { OUTPUT_HEAD_BYTES, Projection, applyDelta, clone, utf8Head } from "./items.js";
 import { generateThreadTitle } from "./thread-title.js";
 import { CommandExplanations } from "./command-explanations.js";
-import { lastSeqOf, type JournalEntry, type JournalOptions, type WakeNotice } from "./journal.js";
+import { Journal, lastSeqOf, type JournalEntry, type JournalOptions, type WakeNotice } from "./journal.js";
 import { NotActed, OpLog, type Reconciler } from "./ops.js";
 import { PendingWriteUncertain } from "./pending-ledger.js";
-import { ThreadIndex, type Holder } from "./thread-index.js";
-import type { MessageSource } from "../protocol/generated/types.js";
-import { ThreadRuntime, threadDirName, type Driver, type PlacementRecord, type QueuedEntry, type RequestRecord, type ThreadRecord, type Work } from "./thread.js";
+import { ThreadIndex, type Holder, type IndexCheckpoint } from "./thread-index.js";
+import { ThreadRuntime, threadDirName, type Driver, type MeshPermissionDecision, type OutputTrack, type PlacementRecord, type QueuedEntry, type RequestRecord, type ThreadRecord, type Work } from "./thread.js";
 import { UploadStore } from "./uploads.js";
 import { HANDOFF_ITEM_BYTES, boundTranscript, cutoffTurn, itemsThrough, preamble, previewOf, renderTranscript, type AttachmentLookup, type RenderedTranscript } from "./handoff.js";
 import { expandHomeAlias, normaliseRemote } from "./fsinfo.js";
@@ -115,8 +122,7 @@ export const ITEM_READ_MAX = 512 * 1024;
 const SNAPSHOT_TTL_MS = 10 * 60 * 1000;
 /** The longest a stop waits for git status computations in flight. */
 const CLOSE_GIT_WAIT_MS = 2000;
-/** The longest a stop waits for the providers to close. */
-const CLOSE_DISPOSE_WAIT_MS = 5000;
+const PROVIDER_DISPOSE_WAIT_MS = 5000;
 
 /** Whether `p` settled within `ms` (it is not cancelled either way). */
 async function within(p: Promise<unknown>, ms: number): Promise<boolean> {
@@ -143,6 +149,7 @@ const OLDER_MEMO_MAX = 5000;
 const DEFAULT_CAPS: DiscoveryCaps = { autoDiscover: true, enabled: true, maxAgeDays: 30, maxThreads: 50 };
 
 export interface CoreOptions {
+  persistence: Persistence;
   home: string;
   env: NodeJS.ProcessEnv;
   factories: ProviderFactory[];
@@ -154,6 +161,7 @@ export interface CoreOptions {
   journal: JournalOptions;
   /** The previous daemon stopped cleanly. */
   cleanStart: boolean;
+  indexCheckpoint?: unknown;
   tempDir?: string;
   /** The slow git-status refresh for watched checkouts; 0 turns it off. */
   gitRefreshMs?: number;
@@ -195,6 +203,15 @@ interface Snapshot {
   at: number;
 }
 
+interface CommittedThreadView {
+  summary: ThreadSummary;
+  holder: Holder;
+  activeTurn: TurnId | null;
+  takeOverBlocked?: string;
+  effective: ThreadEffective | null;
+  queued: QueuedMessage[];
+}
+
 // ── Agent mesh wiring (WP7) ──────────────────────────────────────────────────────────────
 /**
  * What the agent mesh (`../mesh/`) hears from the session core. Every call site is guarded
@@ -204,24 +221,24 @@ export interface CoreMeshHooks {
   /** Attach bounded catalog discovery to provider input, leaving the visible message intact. */
   catalogInput?(threadKey: string, text: string, origin: TurnOrigin, continuation: boolean): Promise<string>;
   /** A turn began (journaled already). */
-  turnStarted(rt: ThreadRuntime, turnId: TurnId, origin: TurnOrigin): void;
+  turnStarted(rt: ThreadRuntime, turnId: TurnId, origin: TurnOrigin): void | Promise<void>;
   /** Record which messages started a turn, before its opening is committed. */
-  turnInput(rt: ThreadRuntime, turnId: TurnId, items: Item[]): void;
+  turnInput(rt: ThreadRuntime, turnId: TurnId, items: Item[]): void | Promise<void>;
   /**
    * A person gave the thread input — a message (started, queued, sent now, steered) or an
    * answer to one of its requests — before it is acted on (D164).
    */
-  humanInput?(rt: ThreadRuntime): void;
-  /** A user message is saved in the composer queue. */
+  humanInput?(rt: ThreadRuntime): void | Promise<void>;
+  /** A committed composer queue change may unblock a waiting turn. */
   userMessageQueued?(rt: ThreadRuntime): void;
   /** Store any automatic reports before closing the turn in the journal. */
-  turnFinishing(rt: ThreadRuntime, turnId: TurnId, status: string, error: string | null): void;
+  turnFinishing(rt: ThreadRuntime, turnId: TurnId, status: string, error: string | null): Promise<void>;
   /** A turn ended (journaled already), before queued work is dispatched. */
-  turnCompleted(rt: ThreadRuntime, turnId: TurnId, at: string): void;
+  turnCompleted(rt: ThreadRuntime, turnId: TurnId, at: string): void | Promise<void>;
   cancelWake?(rt: ThreadRuntime, wakeId?: string): void;
   checkWakeEligibility?(rt: ThreadRuntime): void;
-  /** Supplies daemon-authored notices whose transcript entries have been trimmed. */
-  transcriptNotices(rt: ThreadRuntime): Item[];
+  /** Recovers durable mesh items missing from the retained journal. */
+  transcriptItems(rt: ThreadRuntime, includeNotices: boolean): Item[];
   /** An item reached its final state. */
   itemCompleted(rt: ThreadRuntime, item: Item): void;
   /** A request was raised and journaled. */
@@ -230,10 +247,11 @@ export interface CoreMeshHooks {
   decorate(rt: ThreadRuntime, summary: ThreadSummary): void;
   /** Answers a request the mesh raised (`meshPermission`). */
   respond(rt: ThreadRuntime, rec: RequestRecord, response: RequestResponse, client: ClientLink): Promise<void>;
+  applyPermissionDecision?(rt: ThreadRuntime, decision: MeshPermissionDecision): void | Promise<void>;
   /** The thread's summary changed. */
   stateChanged(rt: ThreadRuntime): void;
   /** The thread is about to be forgotten (deleted). */
-  threadRemoved(rt: ThreadRuntime): void;
+  threadRemoved(rt: ThreadRuntime): void | Promise<void>;
   /** Whether the thread is part of a live orchestration (never cut by the discovery caps). */
   keeps?(rt: ThreadRuntime): boolean;
   /** The thread's hold was released (a message from its stopper, or the user). */
@@ -305,7 +323,7 @@ export interface AgentDispatch {
   /** The harness accepted the turn: record its id. */
   onStarted?: (turnId: TurnId) => void | Promise<void>;
   /** The harness refused or failed. The dispatch is not retried automatically. */
-  onFailed?: (error: Error) => void;
+  onFailed?: (error: Error) => void | Promise<void>;
   /** Items journaled at the turn's start instead of a user message (`meshReceived`). */
   journalItems?: Item[];
   /** The agent messages, sender and body apart, for the provider. */
@@ -373,8 +391,9 @@ class NativeIndex {
   }
 
   /** With the instance's store unknown (`now` null), any; else only one of that store, or unbound. */
-  get(instance: string, native: string, now: string | null): string | undefined {
+  get(instance: string, native: string, now: string | null, exact = false): string | undefined {
     const list = this.map.get(this.key(instance, native)) ?? [];
+    if (exact) return list.find((e) => e.store === now)?.id;
     if (now === null) return list.at(-1)?.id;
     return (list.find((e) => e.store === now) ?? list.find((e) => e.store === null))?.id;
   }
@@ -417,6 +436,33 @@ type MeshQuestionAnswer = {
 };
 
 export class Core {
+  private admissionStopped = false;
+  private closing = false;
+  private readonly dispatches = new Set<Promise<void>>();
+  private readonly providerEvents = new Set<Promise<void>>();
+  private providerDetachIssue?: string;
+  private readonly providerTails = new Map<string, Promise<void>>();
+  private readonly attachedJournals = new WeakSet<ThreadRuntime>();
+  private readonly journalsDue = new Set<ThreadRuntime>();
+  private journalMaintenance?: Promise<void>;
+  private journalMaintenanceReady = false;
+  private readonly threadViews = new WeakMap<ThreadRuntime, CommittedThreadView>();
+  private readonly journalPreviews = new WeakMap<ThreadRuntime, { text: string }>();
+  private readonly deferredIndex = new WeakSet<ThreadRuntime>();
+  private readonly scheduledIndex = new WeakSet<ThreadRuntime>();
+  private readonly spoolFilesSeen = new WeakSet<ThreadRuntime>();
+  private readonly spoolSweepDue = new Set<ThreadRuntime>();
+  private readonly spoolSweepDeferred = new Set<ThreadRuntime>();
+  private readonly spoolSizes = new Map<string, number>();
+  private readonly spoolMeasuredAt = new WeakMap<ThreadRuntime, number>();
+  private spoolSweep?: Promise<void>;
+  private readonly turnBegins = new WeakMap<ThreadRuntime, { turnId: TurnId; committed: Promise<void>; settled: boolean; published: boolean }>();
+  private readonly requestWrites = new WeakMap<ThreadRuntime, Promise<unknown>>();
+  private readonly queueWrites = new WeakMap<ThreadRuntime, Promise<unknown>>();
+  private readonly queueDeliveries = new WeakSet<ThreadRuntime>();
+  private readonly requestConfirmations = new WeakMap<RequestRecord, Promise<void>>();
+  private quiescing?: Promise<boolean>;
+  private providerInputFailed = false;
   readonly troubleshooter: Troubleshooter;
   readonly terminals = new Terminals(() => this.uploads.allocateStream(), () => this.activity.emit());
   /** Voice input streams (docs/plan/voice.md). */
@@ -451,17 +497,35 @@ export class Core {
   private readonly legacyNativeDeletes = new Set<string>();
   private readonly questionWaiters = new Map<RequestRecord, (result: MeshQuestionAnswer | null) => void>();
   private readonly acknowledgedQuestionAnswers = new WeakSet<RequestRecord>();
+  private readonly meshAnswerWork = new WeakMap<RequestRecord, Promise<string | null>>();
+  private readonly stopTimings = new WeakMap<ThreadRuntime, { turn: TurnId; invoked: number }>();
+  private readonly approvalTimings = new WeakMap<RequestRecord, number>();
   /** Only observed changes with no durable copy are retained in memory here. */
-  private readonly requestStorage = new Map<ThreadRuntime, Map<string, RequestRecord>>();
+  private readonly requestStorage = new Map<ThreadRuntime, { pending?: {
+    record: RequestRecord; resolve(): void; reject(error: unknown): void;
+  } }>();
   private requestStorageTimer: NodeJS.Timeout | undefined;
+  private requestStorageWork?: Promise<void>;
   private closingRequestStorage = false;
+  private readonly projectionReaders = new WeakMap<ThreadRuntime, Set<() => void>>();
+  private readonly familyWork = new Set<Promise<unknown>>();
+  private readonly reconcilingQueues = new WeakSet<ThreadRuntime>();
 
   private byNative = new NativeIndex();
   /** Harness sub-agents (D151) of each parent, by `nativeKey(instance, parent native)`: thread ids. */
   private subagentKids = new Map<string, Set<string>>();
   private snapshots = new Map<string, Snapshot>();
   private pendingStarts = new Map<string, number>();
-  private buffered = new Map<string, ProviderEvent[]>();
+  private threadCreations = new Map<string, Promise<ThreadRuntime>>();
+  private threadOpenings = new WeakMap<ThreadRuntime, { wait: Promise<void>; release: () => void }>();
+  private readonly discoveryScans = new Map<string, Promise<void>>();
+  private readonly ingressStarts = new Map<string, Set<() => void>>();
+  private readonly providerGapNotices = new Set<string>();
+  private providerIngress?: ProviderIngress;
+  private readonly arrivingRequests = new WeakMap<ThreadRuntime, number>();
+  private readonly providerDecode = new DecodeBudget();
+  private buffered = new Map<string, Array<{ event: ProviderEvent; admission: InputAdmission; binding: ProviderEventBinding }>>();
+  private readonly pressureReported = new Set<string>();
   private metadataReads = new WeakMap<ThreadRuntime, { pending: Promise<void> | null; failedAt?: number }>();
   private readonly threadsDir: string;
   private readonly git: GitRunner;
@@ -485,37 +549,43 @@ export class Core {
   constructor(readonly opts: CoreOptions) {
     this.threadsDir = path.join(opts.home, "threads");
     ensureDir(this.threadsDir);
-    this.uploads = new UploadStore(opts.tempDir);
+    syncDirectory(opts.home);
+    this.uploads = new UploadStore(opts.tempDir, undefined, opts.persistence);
     this.registry = new ProviderRegistry(opts.home, opts.env, opts.log, (id) => this.clearInstanceCommands(id),
-      (bytes, name) => this.uploads.storeToolImage(bytes, name));
+      (bytes, name) => this.storeToolImage(bytes, name), opts.persistence,
+      (instance, store) => this.providerIngress!.source(instance, store), this.providerDecode);
     for (const f of opts.factories) this.registry.registerKind(f);
-    this.index = new ThreadIndex(opts.home, opts.cleanStart);
-    this.ops = new OpLog(path.join(opts.home, "ops.jsonl"), (method, opId, previous) => this.reconcileQueueOperation(method, opId, previous));
-    this.retention = new RetentionJournal(opts.home, opts.log);
+    this.index = new ThreadIndex(opts.home, opts.persistence);
+    this.retention = new RetentionJournal(opts.home, opts.log, Date.now,
+      () => opts.persistence.assertWritable("housekeeping/ops/thread-family.jsonl"));
     this.deletedQuestions = new DeletedQuestions(opts.home, request => {
       this.broadcast("inbox/updated", { request });
       this.activity.emit();
-    }, opts.log);
+    }, opts.log, opts.persistence);
     this.channels = new Channels(opts.home, {
       thread: (id, nativeThreadId) => {
         const rt = id ? this.threads.get(id) : this.threadForDialog(nativeThreadId);
         return rt && !rt.deleted ? { id: rt.id, turnId: rt.activeTurn ?? "" } : undefined;
       },
-      publishThread: (threadId, item, started) => {
+      publishThread: async (threadId, item, started) => {
         const rt = this.threads.get(threadId)!;
-        this.append(rt, { type: started ? "itemStarted" : "itemUpdated", item }, undefined, true);
-        this.updateIndex(rt);
+        await this.appendDurable(rt, { type: started ? "itemStarted" : "itemUpdated", item });
+      },
+      threadChanged: (threadId) => {
+        const rt = this.threads.get(threadId);
+        if (rt && !rt.deleted) this.updateIndex(rt);
       },
       broadcast: (method, params) => this.broadcast(method, params),
       activity: () => setImmediate(() => this.activity.emit()),
       log: opts.log,
-    });
-    this.projects = new ProjectStore(path.join(opts.home, "projects.json"));
-    this.folderTrust = new FolderTrust(path.join(opts.home, "folder-trust.json"), opts.log);
+    }, opts.persistence);
+    syncDirectory(opts.home);
+    this.projects = new ProjectStore(path.join(opts.home, "projects.json"), opts.persistence);
+    this.folderTrust = new FolderTrust(path.join(opts.home, "folder-trust.json"), opts.log, opts.persistence);
     this.git = gitRunner(opts.env);
     this.gitLimiter = new Limiter(Math.max(1, opts.gitConcurrency ?? 2));
-    this.gitStatus = new GitStatusStore(path.join(opts.home, "git-status.json"), this.git, this.gitLimiter, (root) => this.onGitChanged(root));
-    this.registry.onEvent((instance, event) => this.onProviderEvent(instance, event));
+    this.gitStatus = new GitStatusStore(path.join(opts.home, "git-status.json"), this.git, this.gitLimiter, (root) => this.onGitChanged(root), opts.persistence);
+    this.registry.onEvent((instance, event, binding) => this.onProviderEvent(instance, event, binding));
     this.commandExplanations = new CommandExplanations(this.registry);
     this.troubleshooter = new Troubleshooter(this.registry);
     this.registry.onDescriptor((d) => {
@@ -526,52 +596,69 @@ export class Core {
           || (rt.record.metadataPending || this.subagentReadOnly(rt))
           || (rt.effective.capabilities ?? []).includes("voiceCall") === hasCall) continue;
         void this.computeEffective(rt).then((effective) => {
-          if (!rt.deleted) this.append(rt, { type: "settingsChanged", effective });
+          if (!this.closing && !rt.deleted) this.append(rt, { type: "settingsChanged", effective });
         });
       }
     });
     this.capsFile = path.join(opts.home, "discovery.json");
-    let stored: Partial<DiscoveryCaps> | undefined;
-    try {
-      stored = readJson<{ caps?: Partial<DiscoveryCaps> }>(this.capsFile)?.caps;
-    } catch {
-      stored = undefined;
+    const discovery = recoveryJson<{ caps?: Partial<DiscoveryCaps> }>(this.capsFile);
+    if (discovery !== undefined && (!recoveryObject(discovery) || (discovery.caps !== undefined && !recoveryObject(discovery.caps)))) {
+      throw new RecoveryError(this.capsFile, "invalid discovery settings");
     }
-    this.caps = { ...DEFAULT_CAPS, ...(stored ?? {}) };
+    this.caps = { ...DEFAULT_CAPS, ...discovery?.caps };
     this.forgottenFile = path.join(opts.home, "forgotten.json");
-    try {
-      const stored = readJson<{ natives?: string[]; deleted?: string[] }>(this.forgottenFile);
-      this.forgotten = new Set(stored?.natives ?? []);
-      for (const key of stored?.deleted ?? []) this.standaloneDeleted.add(key);
-    } catch {
-      this.forgotten = new Set();
+    const forgotten = recoveryJson<{ natives?: string[]; deleted?: string[] }>(this.forgottenFile);
+    if (forgotten !== undefined && (!recoveryObject(forgotten)
+      || [forgotten.natives, forgotten.deleted].some(ids => ids !== undefined
+        && (!Array.isArray(ids) || ids.some(id => typeof id !== "string"))))) {
+      throw new RecoveryError(this.forgottenFile, "invalid forgotten-thread list");
     }
+    this.forgotten = new Set(forgotten?.natives);
+    for (const key of forgotten?.deleted ?? []) this.standaloneDeleted.add(key);
     this.keepFile = path.join(opts.home, "keep.json");
-    try {
-      this.kept = new Set(readJson<{ threadIds?: string[] }>(this.keepFile)?.threadIds ?? []);
-    } catch {
-      this.kept = new Set();
+    const keep = recoveryJson<{ threadIds: string[] }>(this.keepFile);
+    if (keep !== undefined && (!recoveryObject(keep) || !Array.isArray(keep.threadIds) || keep.threadIds.some((id) => typeof id !== "string"))) {
+      throw new RecoveryError(this.keepFile, "invalid retained thread list");
     }
+    this.kept = new Set(keep?.threadIds);
+    this.ops = new OpLog(path.join(opts.home, "ops.jsonl"), opts.persistence,
+      (method, opId, previous) => this.reconcileQueueOperation(method, opId, previous), !opts.cleanStart);
   }
 
   // ── Start-up ───────────────────────────────────────────────────────────────────────────
 
   async start(): Promise<void> {
+    await this.ops.ready;
+    const ingress = await ProviderIngress.open(this.opts.home, (record, live) => this.applyIngress(record, live), this.opts.log,
+      (gap) => this.showProviderGap(gap));
+    this.providerIngress = ingress;
+    this.opts.journal.appliedIngress = () => ingress.storage.progress.applied;
     this.loadThreads();
-    for (const rt of this.threads.values()) this.rememberSubagentParent(rt);
+    for (const rt of this.threads.values()) this.enableJournalMaintenance(rt);
+    if (![...this.threads.values()].some(rt => rt.journal?.needsInheritedSeal)) {
+      await this.index.restore(this.opts.indexCheckpoint);
+    }
+    for (const id of this.index.ids()) if (!this.threads.has(id)) this.index.remove(id);
+    for (const rt of this.threads.values()) await this.rememberSubagentParent(rt);
     this.registry.load();
+    await ingress.drain();
     await this.registry.probe();
     await this.reconcileAfterRestart();
-    this.channels.restore();
+    for (const gap of ingress.gaps) this.showProviderGap(gap);
+    await this.channels.restore();
     await this.scanAll();
+    await this.index.publish();
+    this.journalMaintenanceReady = true;
+    this.runJournalMaintenance();
+    for (const rt of this.threads.values()) this.scheduleOutputSweep(rt);
     // Queued user messages are delivered with no window attached.
     for (const rt of this.allThreads()) {
       this.resumeMeshAnswers(rt);
       if (rt.userQueue.length > 0) this.pump(rt);
     }
-    void this.refreshProjectRepos();
+    void this.refreshProjectRepos().catch((error) => this.opts.log(`could not refresh project repositories: ${error}`));
     // Resolve older records and retry previous misses in the background.
-    for (const rt of this.allThreads()) if (!rt.record.repoResolved || !rt.record.repo) void this.resolveProject(rt);
+    for (const rt of this.allThreads()) if (!rt.record.repoResolved || !rt.record.repo) this.refreshProjectInBackground(rt);
     const every = this.opts.gitRefreshMs ?? DEFAULT_GIT_REFRESH_MS;
     if (every > 0) {
       this.gitTimer = setInterval(() => this.refreshWatchedGit(), every);
@@ -591,7 +678,7 @@ export class Core {
    * answers them from one look at the harness (Claude Code: one `claude agents`).
    */
   async refreshHeldThreads(): Promise<void> {
-    if (this.controlTicking) return;
+    if (this.admissionStopped || this.controlTicking) return;
     this.controlTicking = true;
     try {
       const due = this.allThreads().filter((rt) => {
@@ -608,14 +695,19 @@ export class Core {
   private loadThreads(): void {
     for (const name of fs.readdirSync(this.threadsDir)) {
       const dir = path.join(this.threadsDir, name);
-      let record: ThreadRecord | undefined;
-      try {
-        record = readJson<ThreadRecord>(path.join(dir, "thread.json"));
-      } catch {
-        record = undefined;
+      const file = path.join(dir, "thread.json");
+      const record = recoveryJson<ThreadRecord>(file);
+      if (record === undefined) {
+        if (["runtime.json", "requests.json", "queue.json", "journal"].some((name) => fs.lstatSync(path.join(dir, name), { throwIfNoEntry: false }))) {
+          throw new RecoveryError(file, "thread recovery data exists without its binding record");
+        }
+        continue;
       }
-      if (!record) continue;
-      const rt = new ThreadRuntime(record, dir);
+      if (!recoveryObject(record) || typeof record.id !== "string" || typeof record.instance !== "string"
+        || typeof record.native !== "string" || typeof record.cwd !== "string") {
+        throw new RecoveryError(file, "invalid thread record");
+      }
+      const rt = new ThreadRuntime(record, dir, this.opts.persistence);
       rt.loadRequests();
       rt.loadQueue();
       const runtime = rt.loadRuntime();
@@ -649,20 +741,20 @@ export class Core {
   }
 
   /** The parent conversation of a harness sub-agent, when YAAC knows it. */
-  private subagentParent(rt: ThreadRuntime): ThreadRuntime | undefined {
-    const parent = rt.record.nativeParent;
+  private subagentParent(rt: ThreadRuntime, record = rt.record): ThreadRuntime | undefined {
+    const parent = record.nativeParent;
     if (!parent) return undefined;
-    const id = this.byNative.get(rt.record.instance, parent, rt.record.storeKey);
+    const id = this.byNative.get(record.instance, parent, record.storeKey);
     const p = id ? this.threads.get(id) : undefined;
-    return p && !p.deleted && !p.record.metadataPending && p.record.storeKey === rt.record.storeKey ? p : undefined;
+    return p && !p.deleted && !p.committedRecord.metadataPending && p.committedRecord.storeKey === record.storeKey ? p : undefined;
   }
 
-  private rememberSubagentParent(rt: ThreadRuntime): void {
+  private async rememberSubagentParent(rt: ThreadRuntime): Promise<void> {
     const parent = this.subagentParent(rt);
     if (!parent?.record.storeKey || parent.record.instance !== rt.record.instance || rt.record.nativeParentThreadId === parent.id) return;
     rt.record.nativeParentThreadId = parent.id;
     try {
-      rt.saveRecord();
+      await rt.saveRecord(true);
     } catch (error) {
       // Attribution is optional. Keep the usable history and let the next ordinary
       // record write carry the in-memory address.
@@ -718,29 +810,76 @@ export class Core {
       const turn = rt.activeTurn;
       // A durable ending wins over the runtime file, which may have survived a crash
       // between journaling the ending and clearing the runner.
-      const endings = new Map(journal.entries().flatMap(({ event }) =>
-        event.type === "turnCompleted" ? [[event.turnId, event] as const] : []));
-      const end = turn ? endings.get(turn) : undefined;
-      const running = turn && !end ? await this.probeRunningTurn(rt, NOW_INTERRUPT_WAIT_MS) : undefined;
+      const ending = () => turn ? journal.entries().findLast(({ event }) => event.type === "turnCompleted" && event.turnId === turn)?.event : undefined;
+      let end = ending();
+      const knownOwn = turn && journal.entries().some(({ event }) => event.type === "turnStarted" && event.turnId === turn &&
+        (event.origin === "user" || event.origin === "mesh" || event.origin === "yaac")) ? turn : undefined;
+      // Without positive ownership evidence, leave a cold Codex turn unclassified. A
+      // native id on a different store can name a completely different conversation.
+      const canProbe = rt.record.kind !== "codex" || knownOwn !== undefined;
+      const running = turn && !end && canProbe ? await this.probeRunningTurn(rt, NOW_INTERRUPT_WAIT_MS, knownOwn) : undefined;
+      if (turn && !end && rt.record.kind === "codex") {
+        // A verified history probe can feed the ending through the normal provider lane.
+        end = ending();
+        if (end) await this.providerTails.get(this.nativeKey(rt.record.instance, rt.record.native));
+      }
       const ended = turn !== null && rt.activeTurn === turn && (!!end || running === null);
+      let interrupted = end?.type === "turnCompleted" && end.status.startsWith("interrupted");
+      if (ended && !end && turn && [...rt.requests.values()].some(r => r.meshQuestion && r.turnId === turn && r.state === "pending")) {
+        const provider = this.registry.get(rt.record.instance)?.provider;
+        interrupted = (await provider?.wasTurnInterrupted?.(rt.record.native, turn, rt.record.storeKey ?? undefined).catch(() => false)) === true;
+      }
+      const endings = new Set(journal.entries().flatMap(({ event }) =>
+        event.type === "turnCompleted" ? [event.turnId] : []));
       if (turn && rt.activeTurn === turn && running !== turn && !ended) {
         this.noticeItem(rt, "warning", "YAAC could not verify whether the previous turn is still running. It remains open.");
       }
       for (const r of rt.requests.values()) {
-        if (r.meshQuestion) {
-          if (r.state === "pending" && !journal.entries().some(({ event }) => event.type === "itemStarted" && event.item.id === r.itemId)) {
-            this.journalQuestion(rt, r);
+        if (r.state === "resolved" && (r.meshQuestion?.answerOp || r.recoveredQuestion?.followup)) {
+          const visible = journal.itemStateAt(r.itemId, journal.headSeq);
+          if (visible?.kind === "request" && visible.state !== "resolved") {
+            await this.appendDurable(rt, { type: "requestChanged", itemId: r.itemId, requestId: r.requestId,
+              state: "resolved", ...(r.resolution ? { resolution: r.resolution } : {}) });
           }
-          if ((ended && r.turnId === turn) || r.turnId !== rt.activeTurn) this.endMeshQuestion(rt, r, false);
+        }
+        if (r.permissionDecision) {
+          // A crash can preserve the prepared snapshot without reaching the resolution
+          // journal. That image still asks the user and gives no authority to the grant.
+          const journaled = journal.entries().some(({ event }) => event.type === "requestChanged"
+            && event.requestId === r.requestId && event.state === "resolved");
+          if (r.state === "resolved" || journaled) {
+            await this.mesh?.applyPermissionDecision?.(rt, r.permissionDecision);
+            if (r.state !== "resolved") {
+              const recovered = { ...r, state: "resolved" as const, resolution: r.permissionDecision.resolution };
+              await rt.saveRequests(recovered);
+              Object.assign(r, recovered);
+            }
+          }
           continue;
         }
-        if (r.openingItem && !journal.entries().some(({ event }) => event.type === "itemStarted" && event.item.id === r.itemId)) {
-          const item = { ...r.openingItem, state: r.state, ...(r.resolution ? { resolution: r.resolution } : {}) };
-          this.append(rt, { type: "itemStarted", item }, undefined, true);
+        if (r.meshQuestion) {
+          if (r.state === "pending" && !journal.hasRetainedRequest(r.itemId)
+            && !journal.entries().some(({ event }) => event.type === "itemStarted" && event.item.id === r.itemId)) {
+            await this.journalQuestion(rt, r);
+          }
+          if (ended && r.turnId === turn) await this.endMeshQuestion(rt, r, interrupted);
+          else if (r.turnId !== rt.activeTurn) await this.endMeshQuestion(rt, r, false);
+          continue;
         }
-        delete r.openingItem;
+        if ((r.raised || r.openingItem) && !journal.hasRetainedRequest(r.itemId)
+          && !journal.entries().some(({ event }) => event.type === "itemStarted" && event.item.id === r.itemId)) {
+          if (r.automatic && r.state === "submitted" && journal.complete) {
+            // The request snapshot can survive before its journal entry. With the complete
+            // journal and no submitted item, the automatic answer could not have been sent.
+            const pending: RequestRecord = { ...r, state: "pending", automatic: undefined, resolution: undefined };
+            await this.appendDurable(rt, { type: "itemStarted", item: this.raisedRequestItem(pending) }, rt.saveRequests(pending));
+            Object.assign(r, pending);
+          } else {
+            await this.appendDurable(rt, { type: "itemStarted", item: this.raisedRequestItem(r) });
+          }
+        }
         // An answer handed over but not confirmed: yaacd cannot tell whether it arrived.
-        if (r.state === "submitted") this.setRequestState(rt, r, "unknown", null);
+        if (r.state === "submitted") await this.setRequestState(rt, r, "unknown", null);
         else if (r.state === "pending" && r.requestKind === "question") {
           // The turn ending during downtime does not answer its question.
           r.recoveredQuestion ??= {};
@@ -750,24 +889,24 @@ export class Core {
         // An idle turn probe cannot settle a request recovered from staging.
         else if (r.state === "pending" && ended && r.turnId === turn && r.requestKind !== "meshPermission"
           && !r.recoveredPending && !rt.record.nativeDeleteInterrupted && !this.requestProtectedByDelete(rt.id)) {
-          this.setRequestState(rt, r, "expired", null);
+          await this.setRequestState(rt, r, "expired", null);
         }
       }
       // A queued message handed over when the previous daemon stopped: yaacd cannot tell
       // whether the harness took it. It is shown, never re-sent.
       if (!rt.queueLedgerUnknown) {
         for (const q of rt.userQueue.filter((q) => q.dispatching)) {
-          this.uncertainQueued(rt, q, "yaacd stopped during delivery.");
+          await this.uncertainQueued(rt, q, "yaacd stopped during delivery.");
         }
       }
-      if (rt.activeTurn && !ended) rt.saveRuntime();
+      if (rt.activeTurn && !ended) await rt.saveRuntime();
       if (rt.activeTurn && ended) {
         const turnId = rt.activeTurn;
         const status = end?.type === "turnCompleted" ? end.status : "interrupted";
         const error = end?.type === "turnCompleted" ? end.error ?? null : "yaacd stopped while the turn was running";
-        this.mesh?.turnFinishing(rt, turnId, status, error);
         const at = end?.type === "turnCompleted" && end.at ? end.at : new Date().toISOString();
-        if (!end) journal.append({ type: "turnCompleted", turnId, status, error, at }, undefined, true);
+        if (!end) await this.appendDurable(rt, { type: "turnCompleted", turnId, status, error, at });
+        await this.mesh?.turnFinishing(rt, turnId, status, error);
         rt.activeTurn = null;
         rt.turnOrigin = null;
         rt.lastStatus = status;
@@ -775,10 +914,10 @@ export class Core {
           rt.driver = null;
           this.appendControl(rt);
         }
-        rt.saveRuntime();
-        this.mesh?.turnCompleted(rt, turnId, at);
+        await rt.saveRuntime();
+        await this.mesh?.turnCompleted(rt, turnId, at);
       }
-      for (const r of rt.requests.values()) this.enqueueQuestionFollowup(rt, r);
+      for (const r of rt.requests.values()) await this.enqueueQuestionFollowup(rt, r);
       if (rt.record.standaloneDeleteIntent) {
         // Only read the original native scope. No startup path can execute
         // Delete or remove YAAC history for an interrupted singleton.
@@ -786,19 +925,33 @@ export class Core {
           this.opts.log(`Could not reconcile standalone Delete for ${rt.id}: ${(error as Error).message}`);
           return undefined;
         });
-        try { this.saveStandaloneDeleteObservation(rt, observed?.disposition); }
+        try { await this.saveStandaloneDeleteObservation(rt, observed?.disposition); }
         catch (error) {
           this.opts.log(`Could not save standalone Delete reconciliation for ${rt.id}: ${(error as Error).message}`);
         }
       }
       this.updateIndex(rt);
       if (rt.hasSpilledRequests) this.watchRequestStorage(rt);
-      this.queueRecoveredAnswers(rt);
+      await this.queueRecoveredAnswers(rt);
     }
   }
 
   async scanAll(): Promise<void> {
     await Promise.all(this.registry.all().map((i) => this.scanInstance(i)));
+  }
+
+  private refreshDiscovery(): void {
+    void this.scanAll().catch((error: unknown) => this.opts.log(`discovery refresh could not be published: ${error}`));
+  }
+
+  /** A refresh waits for older scans before publishing a new result for the same instance. */
+  async scanInstance(instance: Instance): Promise<void> {
+    const id = instance.config.id;
+    const before = this.discoveryScans.get(id) ?? Promise.resolve();
+    const work = before.catch(() => {}).then(() => this.scanInstanceNow(instance));
+    this.discoveryScans.set(id, work);
+    try { await work; }
+    finally { if (this.discoveryScans.get(id) === work) this.discoveryScans.delete(id); }
   }
 
   /**
@@ -809,14 +962,14 @@ export class Core {
    * rules. A failed or partial scan removes and trims nothing. A conversation in a project
    * whose thread discovery is off (P428) is never within the caps, and does not use them up.
    */
-  async scanInstance(instance: Instance): Promise<void> {
+  private async scanInstanceNow(instance: Instance): Promise<void> {
     const provider = instance.provider;
-    if (this.caps.autoDiscover === false || !provider || instance.descriptor.status !== "ready") return;
+    if (this.closing || this.caps.autoDiscover === false || !provider || instance.descriptor.status !== "ready") return;
     if (!(instance.descriptor.capabilities ?? []).includes("threadList")) return;
     const id = instance.config.id;
     const caps = this.caps;
     const store = instance.descriptor.store.key;
-    const current = () => this.caps === caps && instance.provider === provider && instance.descriptor.store.key === store;
+    const current = () => !this.closing && this.caps === caps && instance.provider === provider && instance.descriptor.store.key === store;
     const ageCap = caps.enabled && caps.maxAgeDays > 0 ? new Date(Date.now() - caps.maxAgeDays * 86_400_000).toISOString() : null;
     const numCap = caps.enabled && caps.maxThreads > 0 ? caps.maxThreads : null;
     // Threads the caps never cut do not use up the number cap, so the harness is asked for
@@ -893,12 +1046,12 @@ export class Core {
       if (this.isForgotten(id, info.native) || this.retiredBinding(id, store, info.native)
         || this.retention.deletedNative(id, store, info.native, info.createdAt)) continue;
       if (keptNow(info) || within.has(info.native)) {
-        const rt = this.discovered(instance, info, false);
-        if (rt?.record.capped) this.setCapped(rt, false);
+        const rt = await this.discovered(instance, info, false, store ?? null);
+        if (rt?.record.capped) await this.setCapped(rt, false);
       } else {
         // Repair existing records even if this scan would not bring them in.
         const rt = this.threadByNative(id, info.native);
-        if (rt && this.needsMetadata(rt)) this.discovered(instance, info, rt.record.capped);
+        if (rt && this.needsMetadata(rt)) await this.discovered(instance, info, rt.record.capped, store ?? null);
       }
     }
     if (complete) {
@@ -911,11 +1064,11 @@ export class Core {
         if (!listedNatives.has(rt.record.native) && this.needsMetadata(rt)) void this.recoverMetadata(instance, rt);
         const inCaps = within.has(rt.record.native) || (listedNatives.has(rt.record.native) && keptNow({ native: rt.record.native } as NativeThreadInfo));
         if (!inCaps && !this.neverCut(rt)) {
-          if (!rt.record.capped) this.setCapped(rt, true);
+          if (!rt.record.capped) await this.setCapped(rt, true);
           // Brought in by id or an older page: kept only while open.
           if (rt.record.broughtIn && !this.isOpen(rt)) {
             rt.record.broughtIn = false;
-            rt.saveRecord();
+            await rt.saveRecord();
           }
           this.updateIndex(rt);
         }
@@ -924,9 +1077,9 @@ export class Core {
     this.index.setStale(id, !complete);
   }
 
-  private setCapped(rt: ThreadRuntime, capped: boolean): void {
+  private async setCapped(rt: ThreadRuntime, capped: boolean): Promise<void> {
     rt.record.capped = capped;
-    rt.saveRecord();
+    await rt.saveRecord();
     this.updateIndex(rt);
   }
 
@@ -936,7 +1089,7 @@ export class Core {
    * orchestration.
    */
   neverCut(rt: ThreadRuntime): boolean {
-    const r = rt.record;
+    const r = rt.committedRecord;
     return (
       r.originKind === "yaac" ||
       !!r.spawnedBy ||
@@ -965,12 +1118,13 @@ export class Core {
 
   /** Whether a thread is in the index (listed to clients). */
   private listed(rt: ThreadRuntime, depth = 0): boolean {
+    const r = rt.committedRecord;
     if (this.removedNativeBinding(rt)) return false;
     if (this.hasPendingUserWork(rt)) return true;
-    if (rt.record.metadataPending) return false;
+    if (r.metadataPending) return false;
     if (this.neverCut(rt) || this.isOpen(rt)) return true;
     if (this.discoveryOff(rt, depth)) return false;
-    return !rt.record.capped || !!rt.record.broughtIn;
+    return !r.capped || !!r.broughtIn;
   }
 
   /**
@@ -980,9 +1134,9 @@ export class Core {
    */
   private discoveryOff(rt: ThreadRuntime, depth = 0): boolean {
     if (this.projects.discoveryOff().length === 0) return false;
-    const r = rt.record;
+    const r = rt.committedRecord;
     if (r.originKind === "yaac" || r.spawnedBy || r.placement || r.broughtIn) return false;
-    const parent = depth < 8 ? this.subagentParent(rt) : undefined;
+    const parent = depth < 8 ? this.subagentParent(rt, r) : undefined;
     if (parent && parent !== rt) return !parent.deleted && !this.listed(parent, depth + 1);
     return this.folderDiscoveryOff(r.cwd, r.repo ?? null);
   }
@@ -1012,36 +1166,37 @@ export class Core {
         maxAgeDays: typeof u.maxAgeDays === "number" ? u.maxAgeDays : this.caps.maxAgeDays,
         maxThreads: typeof u.maxThreads === "number" ? u.maxThreads : this.caps.maxThreads,
       };
-      writeJsonAtomic(this.capsFile, { caps: next });
+      this.opts.persistence.replaceSync(this.capsFile, "discovery.json", JSON.stringify({ caps: next }));
       this.caps = next;
       this.broadcast("discovery/updated", { caps: { ...this.caps } });
       // Raised or switched off: more comes in; lowered: the index is trimmed.
-      void this.scanAll();
+      this.refreshDiscovery();
       return { caps: { ...this.caps } };
     });
   }
 
   /** A thread by id, bringing in one handed out by `thread/older` when it is used. */
-  findThread(id: unknown): ThreadRuntime | undefined {
+  async findThread(id: unknown): Promise<ThreadRuntime | undefined> {
     if (typeof id !== "string") return undefined;
     const rt = this.threads.get(id);
+    if (rt?.opening) await this.threadOpening(rt);
     if (rt && !rt.deleted && !this.removedNativeBinding(rt)
       && (!rt.record.metadataPending || this.metadataFailed(rt) || this.hasPendingUserWork(rt))) {
-      if (!rt.record.metadataPending && !this.index.get(rt.id) && rt.record.capped) this.bringIn(rt);
+      if (!rt.record.metadataPending && !this.index.get(rt.id) && rt.record.capped) await this.bringIn(rt);
       return rt;
     }
     const memo = this.olderMemo.get(id);
     const inst = memo ? this.registry.get(memo.instance) : undefined;
     if (!memo || !inst || inst.descriptor.store.key !== memo.store) return undefined;
-    const brought = this.discovered(inst, memo.info, true);
-    if (brought) this.bringIn(brought);
+    const brought = await this.discovered(inst, memo.info, true, memo.store ?? null);
+    if (brought) await this.bringIn(brought);
     return brought;
   }
 
-  private bringIn(rt: ThreadRuntime): void {
+  private async bringIn(rt: ThreadRuntime): Promise<void> {
     if (!rt.record.broughtIn) {
       rt.record.broughtIn = true;
-      rt.saveRecord();
+      await rt.saveRecord();
     }
     this.updateIndex(rt);
   }
@@ -1054,7 +1209,7 @@ export class Core {
     const id = typeof p.id === "string" ? p.id.trim() : "";
     if (!id) throw rpc("invalid_params", "id is required");
     const out: ThreadRuntime[] = [];
-    const byId = this.findThread(id);
+    const byId = await this.findThread(id);
     if (byId && (!p.instance || byId.record.instance === p.instance)) out.push(byId);
     const instances = this.registry.all().filter((i) => (!p.instance || i.config.id === p.instance) && i.provider && i.descriptor.status === "ready");
     for (const inst of instances) {
@@ -1067,7 +1222,7 @@ export class Core {
         if (inst.provider !== provider || inst.descriptor.store.key !== store || known.deleted
           || this.removedNativeBinding(known) || (known.record.metadataPending && !this.listed(known))) continue;
         if (!out.includes(known)) out.push(known);
-        if (known.record.capped) this.bringIn(known);
+        if (known.record.capped) await this.bringIn(known);
         continue;
       }
       if (out.length > 0 || typeof provider.lookupThread !== "function") continue;
@@ -1080,13 +1235,12 @@ export class Core {
       if (!info || inst.provider !== provider || inst.descriptor.store.key !== store
         || this.retiredBinding(inst.config.id, store, info.native)) continue;
       this.remember(inst.config.id, info.native);
-      const rt = this.discovered(inst, info, true);
+      const rt = await this.discovered(inst, info, true, store ?? null);
       if (!rt) continue;
-      this.bringIn(rt);
+      await this.bringIn(rt);
       out.push(rt);
     }
-    return { threads: out.filter(rt => !rt.deleted && !this.removedNativeBinding(rt))
-      .map(rt => this.renderSummary(this.summaryOf(rt), this.holderOf(rt), client.key)) };
+    return { threads: out.filter(rt => !rt.deleted && !this.removedNativeBinding(rt)).map(rt => this.summaryFor(rt, client.key)) };
   }
 
   /**
@@ -1135,13 +1289,13 @@ export class Core {
           }
           if (!current()) break;
           if (this.retiredBinding(inst.config.id, store, info.native)) continue;
-          const summary = this.summaryOf(rt);
+          const { summary, holder } = this.committedThreadView(rt);
           if (folder && summary.project?.path !== folder) continue;
           if (out.length >= limit) {
             next = { i, c: cursor, s: k };
             break outer;
           }
-          out.push(this.renderSummary(summary, this.holderOf(rt), client.key));
+          out.push(this.renderSummary(summary, holder, client.key));
           if (!known) this.rememberOlder(rt.id, inst.config.id, store, info);
         }
         if (!current()) break;
@@ -1181,7 +1335,7 @@ export class Core {
       updatedAt: info.updatedAt,
       capped: true,
     };
-    const rt = new ThreadRuntime(record, path.join(this.threadsDir, threadDirName(id)));
+    const rt = new ThreadRuntime(record, path.join(this.threadsDir, threadDirName(id)), this.opts.persistence);
     rt.deleted = true; // never saved, never journaled
     return rt;
   }
@@ -1196,7 +1350,7 @@ export class Core {
     if (!ids) throw rpc("invalid_params", "threadIds must be a list of thread ids");
     const before = this.kept;
     this.kept = new Set(ids);
-    writeJsonAtomic(this.keepFile, { threadIds: [...this.kept] });
+    this.opts.persistence.replaceSync(this.keepFile, "keep.json", JSON.stringify({ threadIds: [...this.kept] }));
     for (const id of new Set([...before, ...this.kept])) {
       const rt = this.threads.get(id);
       if (rt && !rt.deleted && before.has(id) !== this.kept.has(id)) this.updateIndex(rt);
@@ -1210,8 +1364,14 @@ export class Core {
     return this.threads.get(id);
   }
 
-  requireThread(id: unknown): ThreadRuntime {
-    const rt = this.findThread(id);
+  private requireLoadedThread(id: unknown): ThreadRuntime {
+    const rt = typeof id === "string" ? this.threads.get(id) : undefined;
+    if (!rt || rt.deleted) throw rpc("thread_not_found", `no thread ${String(id)} on this target`);
+    return rt;
+  }
+
+  async requireThread(id: unknown): Promise<ThreadRuntime> {
+    const rt = await this.findThread(id);
     if (!rt || rt.deleted) throw rpc("thread_not_found", `no thread ${String(id)} on this target`);
     return rt;
   }
@@ -1225,6 +1385,20 @@ export class Core {
     return this.registry.get(instance)?.descriptor.store.key ?? null;
   }
 
+  private observationBinding(instanceId: string, store?: string | null): ProviderEventBinding {
+    const instance = this.registry.get(instanceId);
+    return { instance, store: store === undefined ? instance?.descriptor.store.key ?? null : store };
+  }
+
+  private currentObservation(instanceId: string, binding: ProviderEventBinding): boolean {
+    const current = this.registry.get(instanceId);
+    return !!current && current === binding.instance && (current.descriptor.store.key ?? null) === binding.store;
+  }
+
+  private observedThreadId(instanceId: string, native: string, binding: ProviderEventBinding): string | undefined {
+    return this.byNative.get(instanceId, native, binding.store, binding.store === null || !this.currentObservation(instanceId, binding));
+  }
+
   private nativeKey(instance: string, native: string): string {
     return `${instance}\u0000${native}`;
   }
@@ -1233,7 +1407,7 @@ export class Core {
     return [legacyId, createdThreadId(legacyId)].map(id => this.threads.get(id)).find(rt => rt && !rt.deleted);
   }
 
-  private createThread(instance: Instance, native: NativeId, fields: Partial<ThreadRecord> & { cwd: string; originKind: ThreadRecord["originKind"] }, fresh: boolean, storeKey = instance.descriptor.store.key ?? null): ThreadRuntime {
+  private async createThread(instance: Instance, native: NativeId, fields: Partial<ThreadRecord> & { cwd: string; originKind: ThreadRecord["originKind"] }, fresh: boolean, storeKey = instance.descriptor.store.key ?? null, opening = false): Promise<ThreadRuntime> {
     const legacyId = threadIdFor(instance.config.kind, storeKey, instance.config.id, native);
     const existing = this.boundThread(legacyId);
     if (existing) {
@@ -1241,10 +1415,16 @@ export class Core {
         const also = new Set(existing.record.alsoVisibleTo ?? []);
         also.add(instance.config.id);
         existing.record.alsoVisibleTo = [...also];
-        existing.saveRecord();
+        await existing.saveRecord();
       }
+      if (opening) this.holdThreadOpening(existing);
       this.byNative.set(instance.config.id, existing.record.storeKey, native, existing.id);
       return existing;
+    }
+    const creating = this.threadCreations.get(legacyId);
+    if (creating) {
+      await creating;
+      return this.createThread(instance, native, fields, fresh, storeKey, opening);
     }
     const id = fields.originKind === "yaac" ? createdThreadId(legacyId) : legacyId;
     const now = nowIso();
@@ -1259,15 +1439,48 @@ export class Core {
       ...fields,
     };
     const dir = path.join(this.threadsDir, threadDirName(id));
-    ensureDir(dir);
-    if (fresh) fs.rmSync(path.join(dir, "journal"), { recursive: true, force: true });
-    const rt = new ThreadRuntime(record, dir);
-    rt.saveRecord();
-    rt.openJournal(this.opts.journal, fresh);
-    this.threads.set(id, rt);
-    this.byNative.set(instance.config.id, storeKey, native, id);
-    void this.resolveProject(rt);
-    return rt;
+    const rt = new ThreadRuntime(record, dir, this.opts.persistence);
+    const creation = (async () => {
+      await this.opts.persistence.runMaintenance(async () => {
+        await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
+        if (fresh) await fs.promises.rm(path.join(dir, "journal"), { recursive: true, force: true });
+      });
+      // Recovery must never find a journal with no durable native binding.
+      await rt.saveRecord();
+      const [name, journal] = await Promise.allSettled([
+        this.opts.persistence.syncDirectory(this.threadsDir),
+        Journal.createIfAbsent(path.join(dir, "journal"), this.opts.journal, fresh, this.opts.persistence),
+      ]);
+      if (name.status === "rejected") throw name.reason;
+      if (journal.status === "rejected") throw journal.reason;
+      rt.journal = journal.value ?? rt.openJournal(this.opts.journal, fresh);
+      if (opening) this.holdThreadOpening(rt);
+      this.threads.set(id, rt);
+      this.byNative.set(instance.config.id, storeKey, native, id);
+      this.refreshProjectInBackground(rt);
+      return rt;
+    })();
+    this.threadCreations.set(legacyId, creation);
+    try { return await creation; }
+    finally { this.threadCreations.delete(legacyId); }
+  }
+
+  /** The harness already accepted the start. A local recording failure cannot authorize another. */
+  private async recordAcceptedConversation(instance: Instance, native: NativeId, fields: Parameters<Core["createThread"]>[2], fresh: boolean, storeKey?: string | null): Promise<ThreadRuntime> {
+    try { return await this.createThread(instance, native, fields, fresh, storeKey, true); }
+    catch (error) {
+      this.finishPendingStart(instance.config.id);
+      throw rpc("outcome_unknown", `the harness started the thread but its record could not be published: ${error}`);
+    }
+  }
+
+  private async finishAcceptedStart(instance: string, rt: ThreadRuntime, record: () => Promise<void>): Promise<void> {
+    try {
+      try { await record(); }
+      finally { this.finishPendingStart(instance, rt); }
+    } catch (error) {
+      throw rpc("outcome_unknown", `the harness started the conversation but YAAC could not record the result: ${(error as Error).message}`);
+    }
   }
 
   // ── Repositories, git status, projects ───────────────────────────────────────────────
@@ -1290,17 +1503,23 @@ export class Core {
     return p;
   }
 
+  private refreshProjectInBackground(rt: ThreadRuntime, urgent = false): void {
+    void this.resolveProject(rt, urgent).catch((error: unknown) => {
+      this.opts.log(`thread ${rt.id}: repository metadata was not saved: ${error}`);
+    });
+  }
+
   /** Resolves a thread's repository location once; a vanished folder keeps what was known. */
   private async resolveProject(rt: ThreadRuntime, urgent = false): Promise<void> {
     if (rt.record.repoResolved && rt.record.repo) return;
     const cwd = rt.record.cwd;
     if (!fs.existsSync(cwd)) return;
     const repo = await this.repoOf(cwd, urgent);
-    if (rt.deleted || rt.record.cwd !== cwd) return;
+    if (this.closing || rt.deleted || rt.record.cwd !== cwd) return;
     if (!repo) return;
     rt.record.repo = repo;
     rt.record.repoResolved = true;
-    rt.saveRecord();
+    await rt.saveRecord();
     this.updateIndex(rt);
     // The first status of a checkout is computed once, in the background.
     if (repo && !this.gitStatus.has(repo.root)) void this.gitStatus.refresh(repo.root, urgent);
@@ -1327,9 +1546,10 @@ export class Core {
     for (const p of this.projects.list()) {
       if (!fs.existsSync(p.folder)) continue;
       const repo = await this.repoOf(p.folder);
-      if (this.projects.setRepo(p.id, repo)) changed = true;
+      if (this.admissionStopped) return;
+      if (await this.projects.setRepo(p.id, repo)) changed = true;
     }
-    if (changed) this.projectsChanged();
+    if (changed && !this.admissionStopped) this.projectsChanged();
   }
 
   /** Every project changed: tell the clients, and move threads between projects. */
@@ -1361,7 +1581,7 @@ export class Core {
         const origin = await this.git(folder, ["config", "--get", "remote.origin.url"]);
         if (origin.ok && origin.out.trim()) key = normaliseRemote(origin.out.trim());
       }
-      const project = this.projects.create(folder, p.name.trim(), repo, key);
+      const project = await this.projects.create(folder, p.name.trim(), repo, key);
       this.projectsChanged();
       return { project };
     });
@@ -1371,7 +1591,7 @@ export class Core {
     return this.ops.run("project/rename", p.opId, async () => {
       if (typeof p.name !== "string" || !p.name.trim()) throw notActed("invalid_params", "name is required");
       if (!this.projects.get(p.projectId)) throw notActed("invalid_params", `no project ${String(p.projectId)} on this target`);
-      const project = this.projects.rename(p.projectId, p.name.trim());
+      const project = await this.projects.rename(p.projectId, p.name.trim());
       this.projectsChanged();
       return { project };
     });
@@ -1388,11 +1608,11 @@ export class Core {
     return this.ops.run("project/setDiscovery", p.opId, async () => {
       if (typeof p.enabled !== "boolean") throw notActed("invalid_params", "enabled must be true or false");
       if (!this.projects.get(p.projectId)) throw notActed("invalid_params", `no project ${String(p.projectId)} on this target`);
-      const changed = this.projects.setDiscovery(p.projectId, p.enabled);
+      const changed = await this.projects.setDiscovery(p.projectId, p.enabled);
       const project = this.projects.list().find((x) => x.id === p.projectId)!;
       if (changed) {
         this.projectsChanged();
-        void this.scanAll();
+        this.refreshDiscovery();
       }
       return { project };
     });
@@ -1403,16 +1623,16 @@ export class Core {
       const project = this.projects.get(p.projectId);
       if (!project) throw notActed("invalid_params", `no project ${String(p.projectId)} on this target`);
       const wasOff = project.discovery === "disabled";
-      this.projects.delete(p.projectId);
+      await this.projects.delete(p.projectId);
       // Threads moved into it (D144) go back to where their folders put them.
       for (const rt of this.threads.values()) {
         if (rt.record.placement?.projectId !== p.projectId) continue;
         delete rt.record.placement;
-        rt.saveRecord();
+        await rt.saveRecord();
       }
       this.projectsChanged();
       // Its conversations fall to another project, whose discovery decides (P428).
-      if (wasOff) void this.scanAll();
+      if (wasOff) this.refreshDiscovery();
       return {};
     });
   }
@@ -1420,16 +1640,19 @@ export class Core {
   /** `thread/update`: YAAC's own flags of a thread. Stored on the target; pushed as `thread/updated`. */
   async threadUpdate(client: ClientLink, p: ThreadUpdateParams): Promise<ThreadUpdateResult> {
     return this.ops.run("thread/update", p.opId, async () => {
-      const rt = this.findThread(p.threadId);
+      const rt = await this.findThread(p.threadId);
       if (!rt || rt.deleted) throw notActed("thread_not_found", `no thread ${String(p.threadId)} on this target`);
       if (p.agents !== undefined && p.agents !== null && typeof p.agents !== "string") throw notActed("invalid_params", "agents must be a string");
       if (p.held !== undefined && p.held !== null && typeof p.held !== "boolean") throw notActed("invalid_params", "held must be true or false");
-      if (p.held === false && rt.record.hold) this.releaseHold(rt);
-      if (p.held === true && !rt.record.hold) this.setHold(rt, { label: "the user", at: nowIso() });
-      if (typeof p.agents === "string") rt.record.agents = p.agents;
-      rt.saveRecord();
+      if (p.held === false && rt.record.hold) await this.releaseHold(rt);
+      if (p.held === true && !rt.record.hold) await this.setHold(rt, { label: "the user", at: nowIso() });
+      if (typeof p.agents === "string") {
+        rt.record.agents = p.agents;
+        rt.record.agentsUpdatedAt = Date.now();
+      }
+      await rt.saveRecord();
       this.updateIndex(rt);
-      return { thread: this.renderSummary(this.summaryOf(rt), this.holderOf(rt), client.key) };
+      return { thread: this.summaryFor(rt, client.key) };
     });
   }
 
@@ -1442,7 +1665,7 @@ export class Core {
    */
   async threadMove(client: ClientLink, p: ThreadMoveParams): Promise<ThreadMoveResult> {
     return this.ops.run("thread/move", p.opId, async () => {
-      const rt = this.findThread(p.threadId);
+      const rt = await this.findThread(p.threadId);
       if (!rt || rt.deleted) throw notActed("thread_not_found", `no thread ${String(p.threadId)} on this target`);
       if (rt.record.archived) throw notActed("invalid_params", "an archived thread cannot be moved; unarchive it first");
       if (p.project !== undefined && p.project !== null && typeof p.project !== "string") throw notActed("invalid_params", "project must be a project id");
@@ -1455,12 +1678,12 @@ export class Core {
         if (p.worktree) throw notActed("invalid_params", "a worktree needs a project");
         if (rt.record.placement) {
           delete rt.record.placement;
-          rt.saveRecord();
+          await rt.saveRecord();
           this.updateIndex(rt);
           const back = this.summaryOf(rt).project?.displayName ?? rt.record.cwd;
           this.noticeItem(rt, "moved", `Moved back to ${back} in YAAC · working directory unchanged`);
         }
-        return { thread: this.renderSummary(this.summaryOf(rt), this.holderOf(rt), client.key) };
+        return { thread: this.summaryFor(rt, client.key) };
       }
       const project = this.projects.get(p.project);
       if (!project) throw notActed("invalid_params", `no project ${String(p.project)} on this target`);
@@ -1506,7 +1729,7 @@ export class Core {
         workingDirectory = cwd;
       }
       rt.record.placement = placement;
-      rt.saveRecord();
+      await rt.saveRecord();
       if (workingDirectory) await this.resolveProject(rt, true);
       this.updateIndex(rt);
       const where = placement.worktree && p.worktree ? `${project.name} · ${placement.worktreeName ?? placement.branch ?? placement.worktree}` : project.name;
@@ -1519,14 +1742,16 @@ export class Core {
       // The agent works in a project's folder from its next turn: that folder, like a new thread's.
       const inst = this.registry.get(rt.record.instance);
       if (workingDirectory && inst) this.trustNotice(rt, await this.trustProjectFolder(inst, workingDirectory));
-      const thread = this.renderSummary(this.summaryOf(rt), this.holderOf(rt), client.key);
+      const thread = this.summaryFor(rt, client.key);
       return workingDirectory ? { thread, workingDirectory } : { thread };
     });
   }
 
-  private discovered(instance: Instance, info: NativeThreadInfo, capped?: boolean): ThreadRuntime | undefined {
-    if (this.retiredBinding(instance.config.id, instance.descriptor.store.key, info.native)) return undefined;
-    const known = this.byNative.get(instance.config.id, info.native, this.storeNow(instance.config.id));
+  private async discovered(instance: Instance, info: NativeThreadInfo, capped?: boolean, store = this.storeNow(instance.config.id), observation?: ProviderEventBinding): Promise<ThreadRuntime | undefined> {
+    if (this.retiredBinding(instance.config.id, store, info.native)) return undefined;
+    const known = observation
+      ? this.observedThreadId(instance.config.id, info.native, observation)
+      : this.byNative.get(instance.config.id, info.native, store);
     let rt = known ? this.threads.get(known) : undefined;
     const metadataWasPending = !!rt?.record.metadataPending;
     const parentWasUnknown = !rt || rt.deleted || metadataWasPending;
@@ -1534,7 +1759,7 @@ export class Core {
     const ageCap = this.caps.enabled && this.caps.maxAgeDays > 0 ? new Date(Date.now() - this.caps.maxAgeDays * 86_400_000).toISOString() : null;
     const isCapped = capped ?? (!!ageCap && info.updatedAt < ageCap);
     if (!rt || rt.deleted) {
-      rt = this.createThread(
+      rt = await this.createThread(
         instance,
         info.native,
         {
@@ -1549,7 +1774,7 @@ export class Core {
           ...(instance.config.kind === "codex" ? { metadataPending: false } : {}),
           ...(isCapped ? { capped: true } : {}),
         },
-        false,
+        false, store,
       );
     } else {
       // Keep YAAC's working directory for threads it started or explicitly moved.
@@ -1565,13 +1790,19 @@ export class Core {
         r.repo = null;
         r.repoResolved = false;
       }
-      if (!r.repoResolved) void this.resolveProject(rt);
-      r.title = info.title ?? r.title ?? null;
-      r.preview = info.preview ?? r.preview ?? null;
+      if (!r.repoResolved) this.refreshProjectInBackground(rt);
+      // Discovery can read ahead of notifications still being written to this journal.
+      const journalPreview = this.journalPreviews.get(rt);
+      const useNativePreview = !rt.journal?.hasUncommittedEntries && info.preview != null;
+      if (!rt.journal?.hasUncommittedEntries) {
+        r.title = info.title ?? r.title ?? null;
+        r.preview = info.preview ?? r.preview ?? null;
+        if (info.updatedAt > r.updatedAt) r.updatedAt = info.updatedAt;
+      }
       r.model = info.model ?? r.model ?? null;
       r.archived = info.archived ?? r.archived ?? false;
-      if (info.updatedAt > r.updatedAt) r.updatedAt = info.updatedAt;
-      rt.saveRecord();
+      await rt.saveRecord();
+      if (useNativePreview && this.journalPreviews.get(rt) === journalPreview) this.journalPreviews.delete(rt);
     }
     // A harness sub-agent (D151): filed under its parent, which now counts it.
     if (info.parent && info.subagent) {
@@ -1582,11 +1813,11 @@ export class Core {
         r.nativeParent = info.parent;
         r.subagent = { ...info.subagent };
         if (r.originKind !== "yaac") r.originKind = info.originKind === "yaac" ? "programmatic" : info.originKind;
-        rt.saveRecord();
+        await rt.saveRecord();
         this.linkSubagent(rt);
       }
     }
-    this.rememberSubagentParent(rt);
+    await this.rememberSubagentParent(rt);
     if (metadataWasPending) this.appendControl(rt);
     this.updateIndex(rt);
     const parent = this.subagentParent(rt);
@@ -1595,7 +1826,7 @@ export class Core {
     if (parentWasUnknown) for (const kid of this.subagentKids.get(this.nativeKey(instance.config.id, info.native)) ?? []) {
       const k = this.threads.get(kid);
       if (k && !k.deleted) {
-        this.rememberSubagentParent(k);
+        await this.rememberSubagentParent(k);
         this.updateIndex(k);
       }
     }
@@ -1617,19 +1848,32 @@ export class Core {
    * and the harness resumes it.
    */
   private hasPendingUserWork(rt: ThreadRuntime): boolean {
-    return rt.pendingRequestCount() > 0 || this.requestStorage.has(rt) || this.channels.threadHasPending(rt.id);
+    return rt.pendingRequestCount() > 0 || this.requestStorage.has(rt) || this.channels.threadHasPending(rt.id)
+      || this.journalHasUnverifiedRequest(rt);
+  }
+
+  private journalHasUnverifiedRequest(rt: ThreadRuntime): boolean {
+    if (!rt.requestLedgerUnknown || !rt.journal) return false;
+    if (rt.journal.unreadableRequestIds().size) return true;
+    for (const item of rt.journal.unresolvedRequestItems()) if (item.state === "pending") return true;
+    return false;
   }
 
   private stateOf(rt: ThreadRuntime, depth = 0): ThreadSummary["state"] {
-    const r = rt.record;
+    const r = rt.committedRecord;
     if (this.hasPendingUserWork(rt)) return "needsAttention";
     if (r.hold) return "stopped";
     if (rt.waiting.size > 0) return "waiting";
-    if (rt.activeTurn) return "running";
+    if (this.publishedTurn(rt)) return "running";
     if (this.subagentsWorking(rt, depth)) return "waiting";
     if (rt.lastStatus === "failed") return "failed";
     return (r.subagent ? subagentState(r.subagent.status) : null) ??
       (rt.lastStatus === "completed" && (r.spawnedBy || r.subagent) ? "done" : "idle");
+  }
+
+  private publishedTurn(rt: ThreadRuntime): TurnId | null {
+    const pending = this.turnBegins.get(rt);
+    return pending && pending.turnId === rt.activeTurn && !pending.published ? null : rt.activeTurn;
   }
 
   /** Whether any of a thread's harness sub-agents is running, waiting, or needs the user. */
@@ -1640,7 +1884,7 @@ export class Core {
     for (const id of kids) {
       const k = this.threads.get(id);
       if (!k || k.deleted || k === rt) continue;
-      const st = this.stateOf(k, depth + 1);
+      const st = k.journal?.hasUncommittedEntries ? this.threadViews.get(k)?.summary.state : this.stateOf(k, depth + 1);
       if (st === "running" || st === "waiting" || st === "needsAttention") return true;
     }
     return false;
@@ -1648,18 +1892,35 @@ export class Core {
 
   /** The sidebar summary of a thread, with `control: "free"` (applied per client). */
   summaryOf(rt: ThreadRuntime): ThreadSummary {
-    const r = rt.record;
+    return this.committedThreadView(rt).summary;
+  }
+
+  private committedThreadView(rt: ThreadRuntime): CommittedThreadView {
+    const previous = this.threadViews.get(rt);
+    if (previous && rt.journal?.hasUncommittedEntries) return previous;
+    return {
+      summary: this.makeSummary(rt),
+      holder: this.runtimeHolder(rt),
+      activeTurn: this.publishedTurn(rt),
+      takeOverBlocked: rt.committedRecord.metadataPending ? METADATA_PENDING : rt.external.takeOverBlocked ?? undefined,
+      effective: rt.effective,
+      queued: this.queuedOf(rt),
+    };
+  }
+
+  private makeSummary(rt: ThreadRuntime): ThreadSummary {
+    const r = rt.committedRecord;
     const state = this.stateOf(rt);
     const s: ThreadSummary = {
       id: r.id,
       instance: r.instance,
       nativeId: r.native,
       title: r.titleOverride ?? r.generatedTitle ?? r.title ?? "Untitled",
-      preview: r.preview ?? "",
+      preview: this.journalPreviews.get(rt)?.text ?? r.preview ?? "",
       cwd: r.cwd,
       state,
       control: "free",
-      turnActive: !!rt.activeTurn,
+      turnActive: !!this.publishedTurn(rt),
       permissionMode: r.selectedMode ?? rt.effective?.applied?.mode ?? null,
       originKind: r.originKind,
       createdAt: r.createdAt,
@@ -1667,7 +1928,7 @@ export class Core {
       archived: r.archived === true && !r.protectedArchive && state !== "needsAttention",
       agents: r.agents ?? "ask",
     };
-    const away = this.nativeDeleteUnavailable(rt) ?? this.storeAway(rt) ?? (r.metadataPending ? METADATA_PENDING : null);
+    const away = this.nativeDeleteUnavailable(rt, r) ?? this.storeAway(rt, r) ?? (r.metadataPending ? METADATA_PENDING : null);
     if (away) s.unavailable = away;
     else if (rt.runningCommands.length) {
       const controller = this.commandController(rt);
@@ -1678,7 +1939,7 @@ export class Core {
     if (r.hold) s.hold = r.hold;
     if (r.fast) s.fast = true;
     if (r.ultrafast) s.ultrafast = true;
-    const model = this.modelOf(rt);
+    const model = this.modelOf(rt, r);
     if (model) {
       s.model = model;
       const instance = this.registry.get(r.instance);
@@ -1696,7 +1957,7 @@ export class Core {
       // The stored address only feeds display. Control, answers and native work use
       // subagentParent, which resolves the current runtime against its native binding.
       const historical = r.nativeParentThreadId;
-      const parent = this.subagentParent(rt)?.id
+      const parent = this.subagentParent(rt, r)?.id
         ?? (historical && !this.threads.has(historical) ? historical : undefined);
       if (parent) s.spawnedBy ??= this.addressHere(parent);
     }
@@ -1731,9 +1992,9 @@ export class Core {
    * Why the thread cannot be used while its instance leads to another store than the one it
    * is bound to (P10, P300), or null. Unknown keys on either side are not evidence.
    */
-  storeAway(rt: ThreadRuntime): string | null {
-    const bound = rt.record.storeKey;
-    const inst = this.registry.get(rt.record.instance);
+  storeAway(rt: ThreadRuntime, record = rt.record): string | null {
+    const bound = record.storeKey;
+    const inst = this.registry.get(record.instance);
     const now = inst?.descriptor.store.key ?? null;
     if (!bound || !now || bound === now) return null;
     return `${inst!.descriptor.displayName} now uses another store${inst!.descriptor.store.home ? ` (${inst!.descriptor.store.home})` : ""}. This thread belongs to the one it used before; change the instance's harness home back in Settings → Providers to use it.`;
@@ -1745,8 +2006,8 @@ export class Core {
     if (away) throw rpc("provider_unavailable", away);
   }
 
-  private nativeDeleteUnavailable(rt: ThreadRuntime): string | null {
-    switch (rt.record.nativeDeleteInterrupted) {
+  private nativeDeleteUnavailable(rt: ThreadRuntime, record = rt.record): string | null {
+    switch (record.nativeDeleteInterrupted) {
       case "removed": return "The session was deleted in the harness. YAAC kept its history.";
       case "reported": return "The harness reported this session deleted. YAAC kept its history.";
       case "unverified": return "YAAC could not verify whether the session is still available in the harness.";
@@ -1780,10 +2041,19 @@ export class Core {
   }
 
   holderOf(rt: ThreadRuntime): Holder {
+    return this.committedThreadView(rt).holder;
+  }
+
+  private runtimeHolder(rt: ThreadRuntime): Holder {
     // Read-only ownership requires positive evidence of an external writer.
     const ext = rt.external.external ? rt.external.holder ?? "another program" : null;
-    const driver = rt.driver ?? rt.compactDriver;
+    const driver = (this.publishedTurn(rt) ? rt.driver : null) ?? rt.compactDriver;
     return { driver: driver?.key ?? null, driverHost: driver?.host ?? null, external: ext };
+  }
+
+  private summaryFor(rt: ThreadRuntime, key: string): ThreadSummary {
+    const { summary, holder } = this.committedThreadView(rt);
+    return this.renderSummary(summary, holder, key);
   }
 
   renderSummary(summary: ThreadSummary, holder: Holder, clientKey: string): ThreadSummary {
@@ -1796,11 +2066,16 @@ export class Core {
 
   updateIndex(rt: ThreadRuntime): void {
     if (rt.deleted) return;
+    if (rt.opening || rt.journal?.hasUncommittedEntries) {
+      this.deferredIndex.add(rt);
+      return;
+    }
+    this.deferredIndex.delete(rt);
     this.mesh?.checkWakeEligibility?.(rt);
     // Active again: it is among the most recent now.
     if (rt.record.capped && rt.activeTurn) {
       rt.record.capped = false;
-      rt.saveRecord();
+      this.trackProviderEvent("thread index activation could not be saved", rt.saveRecord().then(() => this.updateIndex(rt)));
     }
     if (!this.listed(rt)) {
       if (this.index.remove(rt.id)) {
@@ -1811,8 +2086,9 @@ export class Core {
       }
       return;
     }
-    const summary = this.summaryOf(rt);
-    const holder = this.holderOf(rt);
+    const view = this.committedThreadView(rt);
+    this.threadViews.set(rt, view);
+    const { summary, holder } = view;
     if (!this.index.upsert(summary, holder)) return;
     const token = this.index.token;
     for (const c of this.clients) c.notify("thread/updated", { thread: this.renderSummary(summary, holder, c.key), token });
@@ -1835,7 +2111,7 @@ export class Core {
     for (const rt of this.threads.values()) {
       if (rt.deleted) continue;
       if (rt.activeTurn || rt.compactDriver) runningTurns++;
-      pendingRequests += Math.max(rt.pendingRequestCount(), Number(this.requestStorage.has(rt)));
+      pendingRequests += Math.max(rt.pendingRequestCount(), Number(this.requestStorage.has(rt) || this.journalHasUnverifiedRequest(rt)));
       runningCommands += rt.runningCommands.length;
     }
     return { runningTurns, pendingRequests, runningCommands };
@@ -1844,31 +2120,155 @@ export class Core {
   // ── Journal ────────────────────────────────────────────────────────────────────────────
 
   private journalOf(rt: ThreadRuntime) {
-    return rt.openJournal(this.opts.journal, false);
+    const journal = rt.openJournal(this.opts.journal, false);
+    if (!this.attachedJournals.has(rt)) {
+      journal.enableMaintenance(() => this.scheduleJournalMaintenance(rt));
+      journal.onAppend(({ event, meta }) => {
+        rt.projection?.apply(event);
+        this.applyJournalView(rt, event);
+        if (meta?.output) {
+          this.spoolFilesSeen.add(rt);
+          this.measureOutputs(rt);
+        }
+        for (const client of this.clients) client.wake(rt.id);
+        if (!journal.hasUncommittedEntries && this.deferredIndex.has(rt) && !this.scheduledIndex.has(rt)) {
+          // Settle runtime state that belongs to the just-published batch before indexing.
+          this.scheduledIndex.add(rt);
+          setImmediate(() => {
+            this.scheduledIndex.delete(rt);
+            if (!this.deferredIndex.has(rt) || this.closing) return;
+            try { this.updateIndex(rt); }
+            catch (error) { this.threadBackgroundFailure(rt, "publishing the thread index", error); }
+          });
+        }
+      });
+      journal.onPublishedRewrite(() => {
+        if (this.spoolFilesSeen.has(rt)) this.scheduleOutputSweep(rt);
+      });
+      this.attachedJournals.add(rt);
+    }
+    return journal;
   }
 
-  /** Folds completed items' delta runs; a failure is logged, never thrown. */
-  private compactJournal(rt: ThreadRuntime): void {
-    try {
-      this.journalOf(rt).compact();
-    } catch (e) {
-      this.opts.log(`thread ${rt.id}: journal compaction failed, journal kept whole: ${(e as Error)?.message ?? e}`);
+  private applyJournalView(rt: ThreadRuntime, event: ThreadEvent): void {
+    switch (event.type) {
+      case "itemStarted":
+      case "itemUpdated":
+      case "itemCompleted": {
+        const { item } = event;
+        const wasWaiting = rt.waiting.size > 0;
+        if (item.kind === "meshWait" && item.status === "inProgress" && event.type !== "itemCompleted") rt.waiting.add(item.id);
+        else rt.waiting.delete(item.id);
+        if (wasWaiting !== (rt.waiting.size > 0)) this.deferredIndex.add(rt);
+        if (event.type !== "itemCompleted") break;
+        if (item.kind === "agentMessage" && item.text) {
+          rt.record.preview = item.text.slice(0, 120);
+          this.journalPreviews.set(rt, { text: rt.record.preview });
+          this.deferredIndex.add(rt);
+        }
+        this.mesh?.itemCompleted(rt, item);
+        break;
+      }
+      case "usageUpdated":
+        if (event.tokens) rt.tokens = event.tokens;
+        if (event.context) rt.context = event.context;
+        break;
     }
   }
 
-  private append(rt: ThreadRuntime, event: ThreadEvent, meta?: JournalEntry["meta"], durable = false): JournalEntry {
-    if (event.type !== "itemDelta") this.flushDeltas(rt);
-    const entry = this.journalOf(rt).append(event, meta, durable);
-    rt.projection?.apply(event);
-    for (const c of this.clients) c.wake(rt.id);
+  private enableJournalMaintenance(rt: ThreadRuntime): Journal {
+    const journal = rt.openJournal(this.opts.journal, false);
+    journal.enableMaintenance(() => this.scheduleJournalMaintenance(rt));
+    return journal;
+  }
+
+  private scheduleJournalMaintenance(rt: ThreadRuntime): void {
+    if (this.admissionStopped || rt.deleted) return;
+    this.journalsDue.add(rt);
+    this.runJournalMaintenance();
+  }
+
+  private runJournalMaintenance(): void {
+    if (this.admissionStopped || !this.journalMaintenanceReady || !this.journalsDue.size || this.journalMaintenance) return;
+    this.journalMaintenance = (async () => {
+      while (this.journalsDue.size && !this.admissionStopped) {
+        await new Promise<void>(resume => setImmediate(resume));
+        const thread = this.journalsDue.values().next().value;
+        if (!thread || this.admissionStopped) break;
+        this.journalsDue.delete(thread);
+        if (thread.deleted || this.legacyRetention.has(thread.id) || this.requestProtectedByDelete(thread.id)) continue;
+        try {
+          await thread.journal?.maintain(!thread.activeTurn && !thread.opening && !thread.dispatching);
+        } catch (error) {
+          this.opts.log(`thread ${thread.id}: journal maintenance failed: ${(error as Error).message}`);
+        }
+      }
+    })().finally(() => {
+      this.journalMaintenance = undefined;
+      this.runJournalMaintenance();
+    });
+  }
+
+  private append(rt: ThreadRuntime, event: ThreadEvent, meta?: JournalEntry["meta"], admission?: InputAdmission): JournalEntry {
+    if (event.type !== "itemDelta" && !this.flushDeltas(rt)) {
+      throw rt.deltaWriteFailure?.error ?? new StorageBackpressure("earlier journal deltas are waiting for storage");
+    }
+    const entry = this.journalOf(rt).append(event, meta, false, admission?.retained ? 0 : admission?.bytes);
+    if (admission) admission.retained = true;
     return entry;
+  }
+
+  private appendObserved(rt: ThreadRuntime, event: ThreadEvent, admission?: InputAdmission, meta?: JournalEntry["meta"]): void | Promise<void> {
+    if (admission?.ingress) return this.appendDurable(rt, event, undefined, meta, undefined, admission).then(() => {});
+    try {
+      this.append(rt, event, meta, admission);
+    } catch (error) {
+      if (!(error instanceof StorageBackpressure) || !admission) throw error;
+      // A pre-write refusal leaves the event in its already-accounted provider lane.
+      return (rt.deltaWaiting ?? this.opts.persistence.waitForCapacity()).then(() => this.appendObserved(rt, event, admission, meta));
+    }
+  }
+
+  private appendDurable(rt: ThreadRuntime, event: ThreadEvent, prerequisite?: Promise<void>, meta?: JournalEntry["meta"], beforePublish?: () => Promise<void>, admission?: InputAdmission): Promise<JournalEntry> {
+    if (!this.flushDeltas(rt)) {
+      void prerequisite?.catch(() => {});
+      if (rt.deltaWriteFailure) return Promise.reject(rt.deltaWriteFailure.error);
+      return rt.deltaWaiting!.then(() => this.appendDurable(rt, event, prerequisite, meta, beforePublish, admission));
+    }
+    const journal = this.journalOf(rt);
+    if (!this.threadViews.has(rt)) this.threadViews.set(rt, this.committedThreadView(rt));
+    if (admission?.ingress) {
+      const { id, position } = admission.ingress;
+      meta = { ...meta, ingress: { id, position } };
+    }
+    return journal.appendDurable(event, meta, prerequisite, beforePublish, admission);
+  }
+
+  private async waitForProjection(rt: ThreadRuntime): Promise<void> {
+    if (this.requestStorage.has(rt)) return;
+    const readers = this.projectionReaders.get(rt) ?? new Set<() => void>();
+    this.projectionReaders.set(rt, readers);
+    let stalled!: () => void;
+    const storageStalled = new Promise<void>(resolve => { stalled = resolve; });
+    readers.add(stalled);
+    const completed = (async () => {
+      await this.providerTails.get(this.nativeKey(rt.record.instance, rt.record.native));
+      await this.requestWrites.get(rt);
+      await this.turnBegins.get(rt)?.committed;
+      await rt.journal?.drain();
+    })();
+    try { await Promise.race([completed, storageStalled]); }
+    finally {
+      readers.delete(stalled);
+      if (!readers.size) this.projectionReaders.delete(rt);
+    }
   }
 
   private appendControl(rt: ThreadRuntime): void {
     const ev: ControlChangedEvent & { type: "controlChanged" } = { type: "controlChanged", control: "free" };
     if (rt.activeTurn) ev.activeTurn = rt.activeTurn;
     const driver = rt.driver ?? rt.compactDriver;
-    const external = this.holderOf(rt).external;
+    const external = this.runtimeHolder(rt).external;
     const holder = external ?? driver?.host ?? null;
     if (holder) ev.holder = holder;
     const blocked = rt.record.metadataPending ? METADATA_PENDING : rt.external.takeOverBlocked;
@@ -1878,8 +2278,18 @@ export class Core {
 
   private restoreJournalEvent(event: ThreadEvent): ThreadEvent {
     if (event.type !== "itemStarted" && event.type !== "itemCompleted") return event;
-    const item = restoreGeneratedImage(event.item, (bytes, name) => this.uploads.storeToolImage(bytes, name));
+    const item = restoreGeneratedImage(event.item, (bytes, name) => this.storeToolImage(bytes, name));
     return item === event.item ? event : { ...event, item };
+  }
+
+  private storeToolImage(bytes: Buffer, name: string): { uploadId: string; name: string } | null {
+    try {
+      return this.uploads.storeToolImage(bytes, name);
+    } catch (error) {
+      this.providerInputFailed = true;
+      this.opts.persistence.failed("tool image publication", error);
+      throw error;
+    }
   }
 
   /** Renders a journal entry's event for one client (control is relative to the receiver). */
@@ -1891,33 +2301,62 @@ export class Core {
   }
 
   /** Coalesces a delta; sequence numbers are assigned only when it is flushed. */
-  private delta(rt: ThreadRuntime, itemId: string, field: "text" | "reasoning" | "output", delta: string): void {
+  private delta(rt: ThreadRuntime, itemId: string, field: "text" | "reasoning" | "output", delta: string, admission?: InputAdmission): void {
     if (delta.length === 0) return;
+    if (admission) admission.retained = true;
+    const inputBytes = admission?.bytes ?? 0;
     const key = `${itemId}\u0000${field}`;
     const prev = rt.pendingDeltas.get(key);
-    if (prev) prev.delta += delta;
-    else rt.pendingDeltas.set(key, { itemId, field, delta });
+    if (prev) {
+      prev.delta += delta;
+      prev.inputBytes += inputBytes;
+    } else rt.pendingDeltas.set(key, { itemId, field, delta, inputBytes });
     rt.pendingDeltaBytes += delta.length;
     if (rt.pendingDeltaBytes >= this.opts.coalesceBytes) this.flushDeltas(rt);
     else if (!rt.flushTimer) rt.flushTimer = setTimeout(() => this.flushDeltas(rt), this.opts.coalesceMs);
   }
 
-  flushDeltas(rt: ThreadRuntime): void {
+  flushDeltas(rt: ThreadRuntime): boolean {
     if (rt.flushTimer) {
       clearTimeout(rt.flushTimer);
       rt.flushTimer = null;
     }
-    if (rt.pendingDeltas.size === 0) return;
-    const pending = [...rt.pendingDeltas.values()];
-    rt.pendingDeltas.clear();
-    rt.pendingDeltaBytes = 0;
-    const journal = this.journalOf(rt);
-    for (const d of pending) {
-      const ev: ThreadEvent = { type: "itemDelta", itemId: d.itemId, field: d.field, delta: d.delta };
-      journal.append(ev);
-      rt.projection?.apply(ev);
+    if (rt.pendingDeltas.size === 0) return true;
+    if (rt.deltaWriteFailure) return false;
+    try {
+      const journal = this.journalOf(rt);
+      for (const [key, d] of rt.pendingDeltas) {
+        const ev: ThreadEvent = { type: "itemDelta", itemId: d.itemId, field: d.field, delta: d.delta };
+        journal.append(ev, undefined, false, d.inputBytes);
+        rt.pendingDeltas.delete(key);
+        rt.pendingDeltaBytes -= d.delta.length;
+      }
+      return true;
+    } catch (error) {
+      if (error instanceof StorageBackpressure) {
+        if (!rt.deltaWaiting) {
+          recordCount("journal delta waits for storage");
+          rt.deltaWaiting = this.opts.persistence.waitForCapacity().then(() => {
+            rt.deltaWaiting = undefined;
+            if (!rt.deleted && !this.closing) this.flushDeltas(rt);
+          }, (failure: unknown) => {
+            rt.deltaWaiting = undefined;
+            rt.deltaWriteFailure = { error: failure };
+          });
+        }
+      } else {
+        // An uncertain file failure must stay visible. Do not retry it or discard the delta.
+        rt.deltaWriteFailure = { error };
+        this.threadBackgroundFailure(rt, "writing a journal delta", error);
+      }
+      return false;
     }
-    for (const c of this.clients) c.wake(rt.id);
+  }
+
+  private threadBackgroundFailure(rt: ThreadRuntime, operation: string, error: unknown): void {
+    this.providerInputFailed = true;
+    recordCount("thread background storage fault");
+    this.opts.log(`thread ${rt.id}: ${operation}: ${error}`);
   }
 
   // ── Projection and snapshots ───────────────────────────────────────────────────────────
@@ -1949,7 +2388,8 @@ export class Core {
       const previous = candidates.get(item.id);
       if (previous?.kind === "toolCall" && item.kind === "toolCall"
           && JSON.stringify(previous.workflow) !== JSON.stringify(item.workflow)) {
-        this.append(rt, { type: "itemUpdated", item }, undefined, true);
+        const output = journal.outputReference(item.id);
+        await this.appendDurable(rt, { type: "itemUpdated", item }, undefined, output ? { output } : undefined);
       }
     }
   }
@@ -1966,7 +2406,8 @@ export class Core {
           ? new Set(journal.entries().flatMap(({ event }) => event.type === "itemCompleted" ? [event.item.id] : []))
           : new Set<string>();
         const wakeWithoutOpening = [...wakeHistory.values()].some(({ item }) => !item.turnId && !openingIds.has(item.id));
-        if (!journal.complete || wakeWithoutOpening) {
+        const nativeHistoryNeeded = !journal.complete || this.hasProviderGap(rt);
+        if ((nativeHistoryNeeded || wakeWithoutOpening) && !this.requestStorage.has(rt)) {
           const inst = this.registry.get(rt.record.instance);
           const provider = inst?.provider;
           // Not from another store than the thread's (P10, P300): what the journal has is shown.
@@ -1984,6 +2425,7 @@ export class Core {
             }
           }
         }
+        await this.waitForProjection(rt);
         this.flushDeltas(rt);
         const p = new Projection();
         const inJournal = new Set<string>();
@@ -2005,13 +2447,14 @@ export class Core {
         }
         const wakeEchoes = new Set<string>();
         for (const item of base) {
-          if (item.kind !== "userMessage") continue;
+          const text = item.kind === "userMessage"
+            ? item.parts.flatMap(part => part.type === "text" ? [part.text] : [])
+            : item.kind === "notice" && item.body ? [item.body] : [];
           const known = wakes.get(item.turnId);
-          for (const part of item.parts) {
-            if (part.type !== "text") continue;
-            const marker = /\[YAAC scheduled wake: (m_wake_[0-9a-f-]+_\d+)\]/.exec(part.text);
-            const wake = known ?? (marker && unconfirmedWakes.get(marker[1]!));
-            if (!wake || !part.text.includes(scheduledWakeFrame(wake.id, wake.text))) continue;
+          for (const body of text) {
+            const marker = scheduledWakeId(body);
+            const wake = known ?? (marker && unconfirmedWakes.get(marker));
+            if (!wake || !body.includes(scheduledWakeFrame(wake.id, wake.text))) continue;
             if (!known) {
               wakes.set(item.turnId, { ...wake, turnId: item.turnId, startedAt: item.startedAt, completedAt: item.completedAt });
               unconfirmedWakes.delete(wake.id);
@@ -2023,22 +2466,62 @@ export class Core {
         for (const item of base) {
           const wake = wakes.get(item.turnId);
           if (wake && !p.has(wake.id)) p.upsert(wake);
-          if (wakeEchoes.has(item.id) || (!wake && journal.complete) || inJournal.has(item.id)) continue;
-          p.upsert(this.boundItem(rt, clone(item), false));
+          if (wakeEchoes.has(item.id) || (!wake && !nativeHistoryNeeded) || inJournal.has(item.id)) continue;
+          const copy = clone(item);
+          if (copy.kind === "toolCall") {
+            const version = await this.boundToolOutput(rt, copy);
+            if (version) rt.nativeOutputVersions.set(copy.id, version);
+          }
+          p.upsert(copy);
         }
         for (const wake of wakes.values()) if (!inJournal.has(wake.id) && !p.has(wake.id)) p.upsert(wake);
-        if (!journal.complete) {
-          for (const item of this.mesh?.transcriptNotices(rt) ?? []) {
-            if (!inJournal.has(item.id)) p.upsert(item);
+        const meshItems = this.mesh?.transcriptItems(rt, !journal.complete) ?? [];
+        for (const item of meshItems) {
+          if (!inJournal.has(item.id)) p.upsert(item);
+        }
+        const knownRequests = new Set<string>();
+        const missingBodies = new Map<string, RequestRecord>();
+        for (const r of rt.requests.values()) {
+          if (inJournal.has(r.itemId) || (r.state !== "pending" && r.state !== "submitted")) {
+            knownRequests.add(r.itemId);
+            continue;
+          }
+          const card = this.requestCardFromLedger(r);
+          if (card) {
+            knownRequests.add(r.itemId);
+            p.upsert(card);
+          } else missingBodies.set(r.itemId, r);
+        }
+        // The request ledger and surviving replay remain authoritative. Only
+        // use a checked trim body when neither can supply this opening.
+        for (const item of journal.retainedRequestItems()) {
+          if (!knownRequests.has(item.id) && !inJournal.has(item.id)
+            && (rt.requestLedgerUnknown || missingBodies.has(item.id))) {
+            missingBodies.delete(item.id);
+            p.upsert(clone(item));
           }
         }
-        for (const e of journal.entries()) p.apply(this.restoreJournalEvent(e.event));
+        for (const id of journal.unreadableRequestIds()) {
+          if (rt.requestLedgerUnknown && !knownRequests.has(id) && !inJournal.has(id)
+            && !missingBodies.has(id)) p.upsert(this.unreadableRequestCard(id));
+        }
+        for (const [id, request] of missingBodies) p.upsert(this.unreadableRequestCard(id, request));
+        for (const e of journal.entries()) {
+          if (e.event.type === "requestChanged" && missingBodies.has(e.event.itemId)) continue;
+          p.apply(this.restoreJournalEvent(e.event));
+        }
+        for (const item of meshItems) {
+          const existing = p.get(item.id);
+          if (existing?.kind === "meshSent" && item.kind === "meshSent") existing.receipt = item.receipt;
+        }
         // Requests: yaacd's own records are the authority on their state.
         for (const r of rt.requests.values()) {
+          if (missingBodies.has(r.itemId)) continue;
           const item = p.get(r.itemId) as (Item & { state?: string; resolution?: unknown }) | undefined;
           if (item && item.kind === "request") {
             item.state = r.state;
             if (r.resolution) item.resolution = r.resolution;
+            else delete item.resolution;
           }
         }
         for (const item of this.channels.threadItems(rt.id)) p.upsert(item);
@@ -2053,7 +2536,9 @@ export class Core {
 
   /** `thread/read`: newest first, bounded by bytes, from a snapshot bound to its position. */
   async read(client: ClientLink, p: ThreadReadParams): Promise<ThreadReadResult> {
-    const rt = this.requireThread(p.threadId);
+    const rt = await this.requireThread(p.threadId);
+    if (!p.cursor && this.hasProviderGap(rt)) rt.projection = null;
+    if (!p.cursor || p.around) await this.waitForProjection(rt);
     const limit = Math.max(1024, Math.min(p.maxBytes ?? PAGE_MAX_BYTES, PAGE_MAX_BYTES));
     const maxItems = typeof p.maxItems === "number" && Number.isFinite(p.maxItems) ? Math.max(1, Math.min(200, Math.floor(p.maxItems))) : Infinity;
     const cursor = p.cursor ? String(p.cursor) : null;
@@ -2101,6 +2586,21 @@ export class Core {
         const required = [...rt.requests.values()]
           .filter((r) => (r.state === "pending" || r.state === "submitted") && !included.has(r.itemId))
           .flatMap((r) => projection.get(r.itemId) ?? []);
+        if (rt.requestLedgerUnknown) {
+          for (const item of required) included.add(item.id);
+          for (const item of journal.unresolvedRequestItems()) {
+            if (included.has(item.id)) continue;
+            const visible = projection.get(item.id);
+            if (visible?.kind === "request" && (visible.state === "pending" || visible.state === "submitted")) {
+              required.push(visible);
+              included.add(item.id);
+            }
+          }
+        }
+        for (const id of journal.unreadableRequestIds()) {
+          const marker = projection.get(this.unreadableRequestCardId(id));
+          if (marker && !included.has(marker.id)) required.push(marker);
+        }
         required.push(...this.channels.threadItems(rt.id).filter((item) => !included.has(item.id)));
         if (required.length) result.requiredItems = required;
         client.onSnapshot(rt.id, position);
@@ -2181,18 +2681,24 @@ export class Core {
    * forward and its end back to a character boundary.
    */
   async itemRead(p: { threadId: string; itemId: string; offset?: number | null; maxBytes: number }): Promise<ItemReadResult> {
-    const rt = this.requireThread(p.threadId);
+    const rt = await this.requireThread(p.threadId);
     if (typeof p.itemId !== "string" || !p.itemId) throw rpc("invalid_params", "itemId is required");
     if (typeof p.maxBytes !== "number" || p.maxBytes < 0) throw rpc("invalid_params", "maxBytes is required");
     let whole: Buffer | null = null;
-    const file = this.outputFile(rt, p.itemId);
+    const journal = this.journalOf(rt);
+    let reference = journal.outputReference(p.itemId);
+    const projected = reference ? undefined : (await this.ensureProjection(rt)).get(p.itemId);
+    reference ??= journal.outputReference(p.itemId);
+    const item = projected?.kind === "toolCall" ? projected : undefined;
+    const { file, spool, version, bytes } = this.toolOutputSource(rt, p.itemId, item, reference);
     let total = 0;
-    if (fs.existsSync(file)) {
-      total = fs.statSync(file).size;
+    if (spool) {
+      total = bytes ?? spool.size;
+      if (!spool.isFile() || spool.size < total) throw rpc("storage_error", "the saved tool output is shorter than its transcript record");
+    } else if (version) {
+      throw rpc("storage_error", "the saved tool output is missing");
     } else {
-      const projection = await this.ensureProjection(rt);
-      const item = projection.get(p.itemId) as Item | undefined;
-      if (!item || item.kind !== "toolCall") return { present: false };
+      if (!item) return { present: false };
       whole = Buffer.from(item.output ?? "", "utf8");
       total = whole.length;
     }
@@ -2201,8 +2707,14 @@ export class Core {
       const buf = Buffer.alloc(n);
       const fd = fs.openSync(file, "r");
       try {
-        const got = fs.readSync(fd, buf, 0, n, start);
-        return buf.subarray(0, got);
+        const found = fs.fstatSync(fd);
+        if (found.dev !== spool!.dev || found.ino !== spool!.ino || found.size < total) throw rpc("storage_error", "the saved tool output changed during read");
+        for (let got = 0; got < n;) {
+          const chunk = fs.readSync(fd, buf, got, n - got, start + got);
+          if (chunk === 0) throw rpc("storage_error", "the saved tool output ended during read");
+          got += chunk;
+        }
+        return buf;
       } finally {
         fs.closeSync(fd);
       }
@@ -2236,7 +2748,7 @@ export class Core {
   // ── Subscriptions ──────────────────────────────────────────────────────────────────────
 
   async subscribe(client: ClientLink, p: { threadId: string; epoch?: number | null; afterSeq?: number | null }, register: (cursor: number, mode: "replay" | "reset") => void, historyOnly = false): Promise<ThreadSubscribeResult> {
-    const rt = this.requireThread(p.threadId);
+    const rt = await this.requireThread(p.threadId);
     const nativeUnavailable = this.nativeDeleteUnavailable(rt);
     const readOnly = historyOnly || nativeUnavailable !== null;
     if (!readOnly) {
@@ -2250,25 +2762,25 @@ export class Core {
     this.flushDeltas(rt);
     const journal = this.journalOf(rt);
     journal.touch(client.key);
-    const holder = this.holderOf(rt);
+    const view = this.committedThreadView(rt);
     const c = readOnly ? { control: "external" as const, controlHolder: historyOnly ? "Family Delete review" : "Harness session" }
-      : controlFor(holder, client.key);
+      : controlFor(view.holder, client.key);
     const blocked = historyOnly ? "This history is read-only while Delete is under review."
-      : nativeUnavailable ?? (rt.record.metadataPending ? METADATA_PENDING : rt.external.takeOverBlocked);
+      : nativeUnavailable ?? view.takeOverBlocked;
     const common = {
       control: c.control,
       ...(c.controlHolder ? { controlHolder: c.controlHolder } : {}),
       ...(c.control === "external" && blocked ? { takeOverBlocked: blocked } : {}),
-      ...(rt.activeTurn ? { activeTurn: rt.activeTurn } : {}),
-      effective,
+      ...(view.activeTurn ? { activeTurn: view.activeTurn } : {}),
+      effective: view.effective ?? effective,
       ...(rt.context ? { context: rt.context } : {}),
       ...(rt.tokens ? { tokens: rt.tokens } : {}),
-      ...(rt.userQueue.length > 0 ? { queued: this.queuedOf(rt) } : {}),
-      ...(rt.record.hold ? { hold: rt.record.hold } : {}),
+      ...(view.queued.length > 0 ? { queued: view.queued } : {}),
+      ...(view.summary.hold ? { hold: view.summary.hold } : {}),
     };
     // Someone is watching this thread: make sure its checkout's git status is known.
     if (!readOnly) {
-      if (!rt.record.repoResolved || !rt.record.repo) void this.resolveProject(rt, true);
+      if (!rt.record.repoResolved || !rt.record.repo) this.refreshProjectInBackground(rt, true);
       else if (!this.gitStatus.has(rt.record.repo.root)) void this.gitStatus.refresh(rt.record.repo.root, true);
     }
     if (typeof p.epoch === "number" && typeof p.afterSeq === "number" && journal.canReplay(p.epoch, p.afterSeq)) {
@@ -2281,17 +2793,17 @@ export class Core {
 
   /** Journal entries after `seq`, starting at index `from` (see Journal.indexAfter). */
   entriesAfter(threadId: string, seq: number): { entries: readonly JournalEntry[]; start: number; epoch: number; headSeq: number } {
-    const rt = this.requireThread(threadId);
+    const rt = this.requireLoadedThread(threadId);
     const j = this.journalOf(rt);
     return { entries: j.entries(), start: j.indexAfter(seq), epoch: j.epoch, headSeq: j.headSeq };
   }
 
   itemStateAt(threadId: string, itemId: string, seq: number): Item | null {
-    return this.journalOf(this.requireThread(threadId)).itemStateAt(itemId, seq);
+    return this.journalOf(this.requireLoadedThread(threadId)).itemStateAt(itemId, seq);
   }
 
   ack(client: ClientLink, threadId: string, epoch: number, seq: number): void {
-    const rt = this.requireThread(threadId);
+    const rt = this.requireLoadedThread(threadId);
     this.journalOf(rt).ack(client.key, epoch, seq);
   }
 
@@ -2355,7 +2867,7 @@ export class Core {
         throw notActed("invalid_params", "language must be a code or name of at most 64 characters");
       }
       if (typeof p.instance !== "string" || !p.instance) throw notActed("invalid_params", "instance is required");
-      const threadId = p.threadId === undefined || p.threadId === null ? undefined : this.requireThread(p.threadId).id;
+      const threadId = p.threadId === undefined || p.threadId === null ? undefined : (await this.requireThread(p.threadId)).id;
       const inst = this.registry.get(p.instance);
       if (!inst) throw notActed("invalid_params", `no instance ${p.instance} on this target`);
       const provider = inst.provider;
@@ -2388,7 +2900,7 @@ export class Core {
       if (p.language !== undefined && p.language !== null && (typeof p.language !== "string" || !isLanguageTag(p.language))) {
         throw notActed("invalid_params", "language must be a BCP-47 language tag such as pt-BR");
       }
-      const rt = this.requireThread(p.threadId);
+      const rt = await this.requireThread(p.threadId);
       const readOnly = rt.record.metadataPending ? METADATA_PENDING : this.subagentReadOnly(rt);
       if (readOnly) throw notActed("thread_in_use", readOnly);
       if (rt.external.external) {
@@ -2432,7 +2944,7 @@ export class Core {
     } catch {
       ext = { external: false, uncertain: true, holder: "unknown (the harness did not say)" };
     }
-    this.setExternal(rt, ext);
+    if (!this.closing) this.setExternal(rt, ext);
     return ext;
   }
 
@@ -2460,8 +2972,9 @@ export class Core {
   private endTakeOver(rt: ThreadRuntime, notice: string | null): void {
     if (!rt.record.takenOver) return;
     rt.record.takenOver = null;
-    rt.saveRecord();
-    if (notice) this.noticeItem(rt, "info", notice);
+    this.trackProviderEvent("ending thread takeover", rt.saveRecord().then(() => {
+      if (notice) this.noticeItem(rt, "info", notice);
+    }));
   }
 
   /**
@@ -2473,7 +2986,7 @@ export class Core {
    * ago. Changes nothing; a different answer reaches clients as `controlChanged`.
    */
   async threadCheckControl(p: { threadId: string }): Promise<Record<string, never>> {
-    const rt = this.findThread(p.threadId);
+    const rt = await this.findThread(p.threadId);
     if (!rt || rt.deleted) throw rpc("thread_not_found", `no thread ${String(p.threadId)}`);
     await this.refreshExternal(rt, true);
     return {};
@@ -2508,7 +3021,7 @@ export class Core {
 
   async threadTakeOver(p: { opId: string; threadId: string; interrupt?: boolean }): Promise<Record<string, never>> {
     return this.ops.run("thread/takeOver", p.opId, async () => {
-      const rt = this.findThread(p.threadId);
+      const rt = await this.findThread(p.threadId);
       if (!rt || rt.deleted) throw notActed("thread_not_found", `no thread ${String(p.threadId)}`);
       const eff = await this.computeEffective(rt);
       if (!(eff.capabilities ?? []).includes("threadTakeOver")) throw notActed("capability_missing", "this thread's harness cannot hand over a thread another program holds");
@@ -2534,7 +3047,7 @@ export class Core {
       }
       const from = raw.holder ?? "another program";
       rt.record.takenOver = { from, holderIds: [...(raw.holderIds ?? [])], at: nowIso() };
-      rt.saveRecord();
+      await rt.saveRecord();
       this.noticeItem(rt, "takenOver", `Taken over from ${from} · the other program is still open and will not see these messages`);
       this.setExternal(rt, raw);
       return {};
@@ -2606,8 +3119,8 @@ export class Core {
   }
 
   /** The model a thread's turns run on, as far as yaacd knows (null: the harness default). */
-  private modelOf(rt: ThreadRuntime): ModelId | null {
-    return rt.effective?.applied?.model ?? rt.record.model ?? null;
+  private modelOf(rt: ThreadRuntime, record = rt.record): ModelId | null {
+    return rt.effective?.applied?.model ?? record.model ?? null;
   }
 
   /**
@@ -2740,7 +3253,7 @@ export class Core {
         throw rpc("provider_unavailable", `${instance.descriptor.displayName} could not start the thread: ${(e as Error).message}`);
       }
       const firstText = parts.find((x) => x.type === "text") as { text?: string } | undefined;
-      const rt = this.createThread(
+      const rt = await this.recordAcceptedConversation(
         instance,
         started.thread,
         {
@@ -2758,9 +3271,11 @@ export class Core {
         launchStoreKey,
       );
       const driver: Driver = { key: client.key, host: client.host, ...(source ? { source } : {}) };
-      this.turnBegan(rt, started.turn, "user", parts, driver, undefined, p.opId);
-      this.trustNotice(rt, trusted);
-      this.finishPendingStart(key);
+      await this.finishAcceptedStart(key, rt, async () => {
+        await this.turnBegan(rt, started.turn, "user", parts, driver, undefined, p.opId);
+        this.trustNotice(rt, trusted);
+      });
+
       const prompt = withoutSkillCatalog(parts.flatMap((part) => part.type === "text" ? [part.text] : []).join("\n\n")).trim();
       if (prompt) void this.setGeneratedTitle(rt, prompt);
       return { threadId: rt.id, turnId: started.turn };
@@ -2773,60 +3288,82 @@ export class Core {
       const title = await generateThreadTitle(this.registry, prompt, signal);
       if (!title || signal.aborted || rt.deleted || rt.record.titleOverride != null) return;
       rt.record.generatedTitle = title;
-      rt.saveRecord();
+      await rt.saveRecord();
       this.updateIndex(rt);
     } catch {
       // The chat is already running and has its ordinary title if the helper is unavailable.
     }
   }
 
-  private finishPendingStart(instance: string): void {
+  private finishPendingStart(instance: string, rt?: ThreadRuntime): void {
+    if (rt) {
+      const opening = this.threadOpenings.get(rt);
+      this.threadOpenings.delete(rt);
+      rt.opening = false;
+      opening?.release();
+      if (opening) this.updateIndex(rt);
+    }
     const n = (this.pendingStarts.get(instance) ?? 1) - 1;
     if (n > 0) this.pendingStarts.set(instance, n);
     else this.pendingStarts.delete(instance);
+    for (const wake of this.ingressStarts.get(instance) ?? []) wake();
+    this.ingressStarts.delete(instance);
     const events = this.buffered.get(instance) ?? [];
     this.buffered.delete(instance);
-    for (const ev of events) this.onProviderEvent(instance, ev);
+    for (const { event, admission, binding } of events) {
+      this.onProviderEvent(instance, event, binding, { bytes: admission.bytes, retained: false });
+    }
   }
 
   /** Journals the start of a turn yaacd asked for: `turnStarted`, then the user's message. */
-  private turnBegan(rt: ThreadRuntime, turnId: TurnId, origin: TurnOrigin, parts: InputPart[], driver: Driver | null, items?: Item[], opId?: string): void {
+  private async turnBegan(rt: ThreadRuntime, turnId: TurnId, origin: TurnOrigin, parts: InputPart[], driver: Driver | null, items?: Item[], opId?: string, admission?: InputAdmission): Promise<void> {
+    const began = this.turnBegins.get(rt);
+    if (began?.turnId === turnId) return began.committed;
     if (rt.activeTurn === turnId) return;
-    if (items) this.mesh?.turnInput(rt, turnId, items);
+    this.threadViews.set(rt, this.committedThreadView(rt));
     rt.expectTurn = null;
     rt.activeTurn = turnId;
     rt.turnOrigin = origin;
     rt.driver = driver;
-    rt.lastStatus = null;
-    rt.saveRuntime();
-    this.append(rt, { type: "turnStarted", turnId, origin, at: nowIso() }, undefined, items?.length === 0);
+    const runtime = rt.saveRuntime();
     const at = nowIso();
+    const writes = [this.appendDurable(rt, { type: "turnStarted", turnId, origin, at }, runtime, undefined, undefined, admission)];
     if (items) {
       // Mesh input is journaled as what it is (`meshReceived`), never as a user message.
       // On disk before anything else (one fsync per turn): a crash of the machine right after
       // the start must not take the prompt with it — the harness may not have saved it either.
-      items.forEach((raw, i) => {
+      for (const raw of items) {
         const item = { ...raw, turnId, startedAt: raw.startedAt ?? at, completedAt: raw.completedAt ?? at } as Item;
-        this.append(rt, { type: "itemStarted", item });
-        this.append(rt, { type: "itemCompleted", item }, undefined, i === items.length - 1);
-      });
+        writes.push(this.appendDurable(rt, { type: "itemStarted", item }));
+        writes.push(this.appendDurable(rt, { type: "itemCompleted", item }));
+      }
     } else {
       // The op id lets the window put this in place of its "Sending…" echo (D165).
       const user: Item = { id: `user:${turnId}`, turnId, status: "completed", kind: "userMessage", parts, ...(driver?.source ? { sentFrom: driver.source } : {}), ...(opId ? { opId } : {}), startedAt: at, completedAt: at };
-      this.append(rt, { type: "itemStarted", item: user });
-      this.append(rt, { type: "itemCompleted", item: user }, undefined, true);
+      writes.push(this.appendDurable(rt, { type: "itemStarted", item: user }));
+      writes.push(this.appendDurable(rt, { type: "itemCompleted", item: user }));
     }
-    if (driver) this.appendControl(rt);
-    rt.record.updatedAt = nowIso();
-    rt.saveRecord();
-    this.updateIndex(rt);
-    this.activity.emit();
-    this.mesh?.turnStarted(rt, turnId, origin);
+    const committed = Promise.all(writes).then(async () => {
+      status.published = true;
+      rt.lastStatus = null;
+      if (items) await this.mesh?.turnInput(rt, turnId, items);
+      if (driver) this.appendControl(rt);
+      rt.record.updatedAt = nowIso();
+      await rt.saveRecord();
+      await this.mesh?.turnStarted(rt, turnId, origin);
+      this.updateIndex(rt);
+      this.activity.emit();
+    });
+    const status = { turnId, committed, settled: false, published: false };
+    const settled = () => { status.settled = true; };
+    void committed.then(settled, settled);
+    this.turnBegins.set(rt, status);
+    return committed;
   }
 
   async threadSetMode(client: ClientLink, p: ThreadSetModeParams): Promise<Record<string, never>> {
     return this.ops.run("thread/setMode", p.opId, async () => {
-      const rt = this.requireThread(p.threadId);
+      const rt = await this.requireThread(p.threadId);
       const provider = this.provider(rt);
       const effective = await this.computeEffective(rt);
       await this.refreshExternal(rt);
@@ -2861,10 +3398,9 @@ export class Core {
           if (!r.approval || r.state !== "pending") continue;
           const auto = this.automaticApproval(rt, r.approval, mode.id, null);
           if (!auto) continue;
-          r.automatic = auto.automatic;
-          this.setRequestState(rt, r, "submitted", { by: "yaacd", answer: auto.answer, automatic: auto.automatic, at: nowIso() });
-          try { await provider.respond(rt.record.native, r.requestId, auto.answer); }
-          catch (e) { this.automaticFailed(rt, r, (e as Error).message); throw e; }
+          await this.setRequestState(rt, r, "submitted", { by: "yaacd", answer: auto.answer, automatic: auto.automatic, at: nowIso() }, { automatic: auto.automatic }, true);
+          const refusal = await this.dispatchAutomatic(rt, r, auto.answer, provider);
+          if (refusal) throw refusal;
         }
         let resume = false;
         if (interrupt && rt.activeTurn === turn) {
@@ -2878,12 +3414,11 @@ export class Core {
         }
         rt.record.selectedMode = mode.id;
         rt.record.modeSelectionId = p.opId;
-        rt.saveRecord();
-        effective.applied = { ...effective.applied, mode: mode.id };
-        rt.effective = effective;
-        this.updateIndex(rt);
-        this.append(rt, { type: "settingsChanged", effective });
+        await rt.saveRecord();
+        rt.effective = { ...effective, applied: { ...effective.applied, mode: mode.id } };
+        this.append(rt, { type: "settingsChanged", effective: rt.effective });
         this.append(rt, { type: "itemCompleted", item: notice(`Mode changed to ${mode.displayName} from ${p.sourceTitle} by you`, turn ?? "", "changed") });
+        this.updateIndex(rt);
         if (resume) {
           const text = "[YAAC notice] Your permission mode changed. Continue where you left off.";
           rt.claimed = ownsClaim = false;
@@ -2905,7 +3440,7 @@ export class Core {
   /** Compact in place, using the same writer and dispatch checks as a message. */
   async threadCompact(client: ClientLink, p: ThreadCompactParams): Promise<Record<string, never>> {
     return this.ops.run("thread/compact", p.opId, async () => {
-      const rt = this.findThread(p.threadId);
+      const rt = await this.findThread(p.threadId);
       if (!rt || rt.deleted) throw notActed("thread_not_found", "the thread was not found");
       const away = this.storeAway(rt);
       if (away) throw notActed("provider_unavailable", away);
@@ -2946,7 +3481,7 @@ export class Core {
    */
   async turnStart(client: ClientLink, p: TurnStartParams, source?: MessageSource): Promise<TurnStartResult> {
     return this.ops.run("turn/start", p.opId, async () => {
-      const rt = this.findThread(p.threadId);
+      const rt = await this.findThread(p.threadId);
       if (!rt || rt.deleted) throw notActed("thread_not_found", `no thread ${String(p.threadId)} on this target`);
       let inst;
       try {
@@ -2972,10 +3507,10 @@ export class Core {
       const overrides = { model: p.model ?? null, effort: p.effort ?? null, mode: p.mode ?? null, fast: p.fast ?? null, ultrafast: p.ultrafast ?? null };
       const driver: Driver = { key: client.key, host: client.host, ...(source ? { source } : {}) };
       const busy = !!rt.activeTurn || rt.dispatching || rt.claimed;
-      if (!busy || delivery !== null) this.mesh?.humanInput?.(rt);
+      if (!busy || delivery !== null) await this.mesh?.humanInput?.(rt);
       if (!busy) {
         // The user sending a message is what starts a stopped thread again.
-        if (rt.record.hold) this.releaseHold(rt, false);
+        if (rt.record.hold) await this.releaseHold(rt, false);
         rt.queuePaused = false;
         const turnId = await this.submit(rt, { origin: "user", parts, overrides, driver, opId: p.opId }, "now");
         return { turnId, outcome: "started" as TurnStartOutcome };
@@ -2984,7 +3519,7 @@ export class Core {
         throw notActed("turn_in_progress", "a turn is already running in this thread", rt.activeTurn ? { activeTurn: rt.activeTurn } : undefined);
       }
       if (delivery === "queue") {
-        const entry = this.enqueueUser(rt, parts, overrides, driver, p.opId);
+        const entry = await this.enqueueUser(rt, parts, overrides, driver, p.opId);
         return { turnId: "", outcome: "queued" as TurnStartOutcome, queueId: entry.queueId };
       }
       if (rt.pendingRequestCount() > 0) throw notActed("awaiting_user", NOW_WHILE_ASKING);
@@ -3001,7 +3536,7 @@ export class Core {
    */
   async turnShellCommand(client: ClientLink, p: { opId: string; threadId: string; command: string; delivery?: string | null }, source?: MessageSource): Promise<TurnStartResult> {
     return this.ops.run("turn/shellCommand", p.opId, async () => {
-      const rt = this.findThread(p.threadId);
+      const rt = await this.findThread(p.threadId);
       if (!rt || rt.deleted) throw notActed("thread_not_found", `no thread ${String(p.threadId)} on this target`);
       try {
         this.checkStore(rt);
@@ -3024,9 +3559,9 @@ export class Core {
       const parts = shellParts(command);
       const driver: Driver = { key: client.key, host: client.host, ...(source ? { source } : {}) };
       const busy = !!rt.activeTurn || rt.dispatching || rt.claimed;
-      this.mesh?.humanInput?.(rt);
+      await this.mesh?.humanInput?.(rt);
       if (!busy) {
-        if (rt.record.hold) this.releaseHold(rt, false);
+        if (rt.record.hold) await this.releaseHold(rt, false);
         rt.queuePaused = false;
         const turnId = await this.submit(rt, { origin: "user", parts, overrides: {}, driver, opId: p.opId, shellCommand: command }, "now");
         return { turnId, outcome: "started" as TurnStartOutcome };
@@ -3034,7 +3569,7 @@ export class Core {
       if (delivery === null) {
         throw notActed("turn_in_progress", "a turn is already running in this thread", rt.activeTurn ? { activeTurn: rt.activeTurn } : undefined);
       }
-      const entry = this.enqueueUser(rt, parts, {}, driver, p.opId, command);
+      const entry = await this.enqueueUser(rt, parts, {}, driver, p.opId, command);
       return { turnId: "", outcome: "queued" as TurnStartOutcome, queueId: entry.queueId };
     });
   }
@@ -3046,9 +3581,21 @@ export class Core {
     return clone(pub) as QueuedMessage;
   }
 
-  private queueEvent(rt: ThreadRuntime, change: QueueChange, entry: QueuedEntry, turnId?: TurnId): void {
+  private queueEvent(rt: ThreadRuntime, change: QueueChange, entry: QueuedEntry, turnId?: TurnId): Promise<JournalEntry> {
     const ev = { type: "queueChanged", change, entry: this.publicEntry(entry), ...(turnId ? { turnId } : {}) } as ThreadEvent;
-    this.append(rt, ev, undefined, true);
+    return this.appendDurable(rt, ev);
+  }
+
+  private editQueue<T>(rt: ThreadRuntime, edit: () => Promise<T>): Promise<T> {
+    const before = this.queueWrites.get(rt) ?? Promise.resolve();
+    const work = before.catch(() => {}).then(edit);
+    this.queueWrites.set(rt, work);
+    const finish = () => { if (this.queueWrites.get(rt) === work) this.queueWrites.delete(rt); };
+    void work.then(finish, () => {
+      finish();
+      if (!rt.deleted && rt.queueLedgerUnknown) this.watchRequestStorage(rt);
+    });
+    return work;
   }
 
   private async reconcileQueueOperation(...[method, opId, previous]: Parameters<Reconciler>): ReturnType<Reconciler> {
@@ -3073,7 +3620,7 @@ export class Core {
     if (method !== "turn/start" && method !== "turn/shellCommand") return null;
     const data = previous?.data as { queueAdmission?: boolean; threadId?: string } | undefined;
     const knownThread = data?.queueAdmission && data.threadId ? this.threads.get(data.threadId) : undefined;
-    if (knownThread?.queueLedgerUnknown) knownThread.loadQueue();
+    if (knownThread?.queueLedgerUnknown) await this.editQueue(knownThread, async () => { knownThread.loadQueue(); });
     const threads = knownThread ? [knownThread] : this.threads.values();
     for (const rt of threads) {
       const queued = rt.userQueue.find((entry) => entry.opId === opId);
@@ -3092,7 +3639,7 @@ export class Core {
   }
 
   /** Queues a user message durably, ahead of queued agent input. */
-  private enqueueUser(rt: ThreadRuntime, parts: InputPart[], overrides: TurnOverrides, driver: Driver | null, opId?: string, shellCommand?: string, firstId?: string): QueuedEntry {
+  private async enqueueUser(rt: ThreadRuntime, parts: InputPart[], overrides: TurnOverrides, driver: Driver | null, opId?: string, shellCommand?: string, firstId?: string): Promise<QueuedEntry> {
     const entry: QueuedEntry = {
       ...(shellCommand ? { shellCommand } : {}),
       ...(rt.record.modeSelectionId ? { modeSelectionId: rt.record.modeSelectionId } : {}),
@@ -3107,22 +3654,32 @@ export class Core {
       driver,
       ...(opId ? { opId } : {}),
     };
-    const prospective = firstId ? [entry, ...rt.userQueue] : [...rt.userQueue, entry];
-    try { rt.saveQueue(prospective, [entry]); }
-    catch (error) {
-      if (error instanceof PendingWriteUncertain) {
-        throw rpc("outcome_unknown", "YAAC could not confirm whether this message was queued. Check the original operation before sending again.", { opId, threadId: rt.id, queueAdmission: true });
+    const admitted = await this.editQueue(rt, async () => {
+      const existing = firstId ? rt.userQueue.find(queued => queued.queueId === firstId) : undefined;
+      if (existing) {
+        if (existing.opId !== opId) throw rpc("pending_work_unknown", "The recovered queue entry belongs to another operation.");
+        return existing;
       }
-      throw rpc("queue_not_saved", `Could not save this queued message: ${(error as Error).message}`);
-    }
-    try {
-      this.mesh?.userMessageQueued?.(rt);
-      this.queueEvent(rt, "added", entry);
-      if (!firstId) this.pump(rt);
-    } catch {
-      throw rpc("outcome_unknown", "The message was saved, but YAAC could not confirm its delivery. Check the original operation before sending again.", { opId, threadId: rt.id, queueAdmission: true });
-    }
-    return entry;
+      this.threadViews.set(rt, this.committedThreadView(rt));
+      const prospective = firstId ? [entry, ...rt.userQueue] : [...rt.userQueue, entry];
+      try { await rt.saveQueue(prospective, [entry]); }
+      catch (error) {
+        if (error instanceof PendingWriteUncertain) {
+          throw rpc("outcome_unknown", "YAAC could not confirm whether this message was queued. Check the original operation before sending again.", { opId, threadId: rt.id, queueAdmission: true });
+        }
+        throw rpc("queue_not_saved", `Could not save this queued message: ${(error as Error).message}`);
+      }
+      try {
+        await this.queueEvent(rt, "added", entry);
+        this.mesh?.userMessageQueued?.(rt);
+      }
+      catch {
+        throw rpc("outcome_unknown", "The message was saved, but YAAC could not confirm its delivery. Check the original operation before sending again.", { opId, threadId: rt.id, queueAdmission: true });
+      }
+      return entry;
+    });
+    if (!firstId) this.pump(rt);
+    return admitted;
   }
 
   /** The thread's queued user messages, in order. */
@@ -3143,35 +3700,35 @@ export class Core {
 
   async queueEdit(client: ClientLink, p: { opId: string; threadId: string; queueId: string; input: InputPart[] }): Promise<void> {
     await this.ops.run("turn/queueEdit", p.opId, async () => {
-      const rt = this.findThread(p.threadId);
+      const rt = await this.findThread(p.threadId);
       if (!rt || rt.deleted) throw notActed("thread_not_found", `no thread ${String(p.threadId)} on this target`);
-      this.checkWriter(rt, client, true);
-      const e = this.queuedEntry(rt, p.queueId);
       const eff = rt.effective ?? (await this.computeEffective(rt));
-      e.input = this.validateParts(p.input, eff.imageInput);
-      if (e.shellCommand) {
-        // A queued `!command` edited: still a command while its text starts with `!` (P344);
-        // with the `!` removed it becomes an ordinary message.
-        const only = e.input.length === 1 && e.input[0]!.type === "text" ? (e.input[0] as { text: string }).text : null;
-        const command = only?.startsWith("!") ? only.slice(1).trim() : "";
-        if (command) {
-          e.shellCommand = command;
-          e.input = shellParts(command);
-        } else {
-          delete e.shellCommand;
+      await this.editQueue(rt, async () => {
+        this.checkWriter(rt, client, true);
+        const entry = this.queuedEntry(rt, p.queueId);
+        const e = { ...entry, input: this.validateParts(p.input, eff.imageInput) };
+        if (e.shellCommand) {
+          // A queued `!command` stays a command while its text starts with `!` (P344).
+          const only = e.input.length === 1 && e.input[0]!.type === "text" ? e.input[0].text : null;
+          const command = only?.startsWith("!") ? only.slice(1).trim() : "";
+          if (command) {
+            e.shellCommand = command;
+            e.input = shellParts(command);
+          } else delete e.shellCommand;
         }
-      }
-      rt.saveQueue();
-      this.queueEvent(rt, "updated", e);
-      rt.queuePaused = false;
-      this.mesh?.userMessageQueued?.(rt);
+        this.threadViews.set(rt, this.committedThreadView(rt));
+        await rt.saveQueue(rt.userQueue.map(q => q === entry ? e : q));
+        await this.queueEvent(rt, "updated", e);
+        rt.queuePaused = false;
+        this.mesh?.userMessageQueued?.(rt);
+      });
       this.pump(rt);
       return {};
     });
   }
 
   async commandLogs(threadId: string, commandId: string) {
-    const rt = this.findThread(threadId);
+    const rt = await this.findThread(threadId);
     if (!rt || rt.deleted) throw rpc("thread_not_found", "The command's thread is no longer available.");
     const provider = this.provider(rt);
     if (!provider.commandLogs) return { truncated: false };
@@ -3180,7 +3737,7 @@ export class Core {
 
   async commandStop(client: ClientLink, opId: string, threadId: string, commandId: string): Promise<void> {
     await this.ops.run("command/stop", opId, async () => {
-      const rt = this.findThread(threadId);
+      const rt = await this.findThread(threadId);
       if (!rt || rt.deleted || !rt.runningCommands.some((c) => c.id === commandId && c.canStop)) {
         throw notActed("command_unavailable", "This command no longer has a Stop action.");
       }
@@ -3197,7 +3754,7 @@ export class Core {
 
   async workflowStop(client: ClientLink, opId: string, threadId: string, itemId: string): Promise<void> {
     await this.ops.run("workflow/stop", opId, async () => {
-      const rt = this.findThread(threadId);
+      const rt = await this.findThread(threadId);
       if (!rt || rt.deleted) throw notActed("workflow_unavailable", "The workflow's thread is unavailable.");
       this.checkWriter(rt, client, true);
       const provider = this.provider(rt);
@@ -3210,15 +3767,15 @@ export class Core {
 
   async queueCancel(client: ClientLink, p: { opId: string; threadId: string; queueId: string }): Promise<void> {
     await this.ops.run("turn/queueCancel", p.opId, async () => {
-      const rt = this.findThread(p.threadId);
+      const rt = await this.findThread(p.threadId);
       if (!rt || rt.deleted) throw notActed("thread_not_found", `no thread ${String(p.threadId)} on this target`);
-      this.checkWriter(rt, client, true);
-      const e = this.queuedEntry(rt, p.queueId);
-      rt.userQueue = rt.userQueue.filter((q) => q !== e);
-      rt.saveQueue();
-      this.queueEvent(rt, "removed", e);
-      rt.queuePaused = false;
-      this.mesh?.userMessageQueued?.(rt);
+      await this.editQueue(rt, async () => {
+        this.checkWriter(rt, client, true);
+        const e = this.queuedEntry(rt, p.queueId);
+        await this.removeQueueEntry(rt, e, "removed");
+        rt.queuePaused = false;
+        this.mesh?.userMessageQueued?.(rt);
+      });
       this.pump(rt);
       return {};
     });
@@ -3227,34 +3784,49 @@ export class Core {
   /** "Send now" on a queued message: out of the queue, with the `now` mechanics. */
   async queuePromote(client: ClientLink, p: { opId: string; threadId: string; queueId: string }): Promise<TurnStartResult> {
     return this.ops.run("turn/queuePromote", p.opId, async () => {
-      const rt = this.findThread(p.threadId);
+      const rt = await this.findThread(p.threadId);
       if (!rt || rt.deleted) throw notActed("thread_not_found", `no thread ${String(p.threadId)} on this target`);
       await this.refreshExternal(rt);
-      this.checkWriter(rt, client, true);
-      const e = this.queuedEntry(rt, p.queueId);
-      if (rt.compactDriver) throw notActed("turn_in_progress", "context is being compacted");
-      if (rt.pendingRequestCount() > 0) throw notActed("awaiting_user", NOW_WHILE_ASKING);
-      if (e.shellCommand && (rt.activeTurn || rt.dispatching || rt.claimed)) {
-        // A command never joins or interrupts a running turn (P344): it waits for the turn's end.
-        throw notActed("turn_in_progress", "a shell command runs when the running turn ends; it stays queued");
+      if (this.queueDeliveries.has(rt)) throw notActed("turn_in_progress", "Another queued message is being handed over.");
+      this.queueDeliveries.add(rt);
+      let entry: QueuedEntry | undefined;
+      try {
+        entry = await this.editQueue(rt, async () => {
+          this.checkWriter(rt, client, true);
+          const queued = this.queuedEntry(rt, p.queueId);
+          if (rt.compactDriver) throw notActed("turn_in_progress", "context is being compacted");
+          if (rt.pendingRequestCount() > 0) throw notActed("awaiting_user", NOW_WHILE_ASKING);
+          if (queued.shellCommand && (rt.activeTurn || rt.dispatching || rt.claimed)) {
+            throw notActed("turn_in_progress", "a shell command runs when the running turn ends; it stays queued");
+          }
+          return this.markQueueDispatch(rt, queued);
+        });
+        await this.mesh?.humanInput?.(rt);
+        this.checkWriter(rt, client, true);
+        if (rt.pendingRequestCount()) throw notActed("awaiting_user", NOW_WHILE_ASKING);
+        if (rt.record.hold) await this.releaseHold(rt, false);
+        const overrides = { model: entry.model ?? null, effort: entry.effort ?? null, mode: this.queuedMode(rt, entry), fast: entry.fast ?? null, ultrafast: entry.ultrafast ?? null };
+        const driver: Driver = { key: client.key, host: client.host, ...(entry.driver?.source ? { source: entry.driver.source } : {}) };
+        const identity = entry.opId ? { opId: entry.opId } : {};
+        const result = entry.shellCommand
+          ? { turnId: await this.submit(rt, { origin: "user", parts: entry.input, overrides, driver, shellCommand: entry.shellCommand, ...identity }, "now"), outcome: "started" as const }
+          : await this.deliverNow(rt, entry.input, overrides, driver, "user", identity);
+        const delivered = entry;
+        await this.editQueue(rt, () => this.removeQueueEntry(rt, delivered, "delivered", result.turnId));
+        rt.queuePaused = false;
+        return result;
+      } catch (error) {
+        if (!entry) throw error;
+        if (error instanceof NotActed) {
+          await this.restoreQueued(rt, entry);
+          throw error;
+        }
+        await this.uncertainQueued(rt, entry, (error as Error).message);
+        throw rpc("outcome_unknown", "YAAC could not verify the queued message handoff. The operation will not be repeated automatically.");
+      } finally {
+        this.queueDeliveries.delete(rt);
+        if (rt.canDispatch()) this.afterIdle(rt);
       }
-      this.mesh?.humanInput?.(rt);
-      rt.userQueue = rt.userQueue.filter((q) => q !== e);
-      rt.saveQueue();
-      this.queueEvent(rt, "removed", e);
-      rt.queuePaused = false;
-      if (rt.record.hold) this.releaseHold(rt, false);
-      const overrides = { model: e.model ?? null, effort: e.effort ?? null, mode: this.queuedMode(rt, e), fast: e.fast ?? null, ultrafast: e.ultrafast ?? null };
-      const driver: Driver = { key: client.key, host: client.host, ...(e.driver?.source ? { source: e.driver.source } : {}) };
-      if (e.shellCommand) {
-        const turnId = await this.submit(rt, { origin: "user", parts: e.input, overrides, driver, shellCommand: e.shellCommand, ...(e.opId ? { opId: e.opId } : {}) }, "now");
-        return { turnId, outcome: "started" as TurnStartOutcome };
-      }
-      if (!rt.activeTurn && !rt.dispatching && !rt.claimed) {
-        const turnId = await this.submit(rt, { origin: "user", parts: e.input, overrides, driver, ...(e.opId ? { opId: e.opId } : {}) }, "now");
-        return { turnId, outcome: "started" as TurnStartOutcome };
-      }
-      return this.deliverNow(rt, e.input, overrides, driver, "user", e.opId ? { opId: e.opId } : {});
     });
   }
 
@@ -3276,8 +3848,9 @@ export class Core {
     overrides: TurnOverrides,
     driver: Driver | null,
     origin: TurnOrigin,
-    extra: { journalItems?: Item[]; mesh?: MeshInputMessage[]; onStarted?: (turnId: TurnId) => void | Promise<void>; beforeStart?: () => void | Promise<void>; opId?: string } = {},
+    extra: { journalItems?: Item[]; mesh?: MeshInputMessage[]; onStarted?: (turnId: TurnId, outcome: TurnStartOutcome) => void | Promise<void>; beforeStart?: () => void | Promise<void>; opId?: string } = {},
   ): Promise<TurnStartResult> {
+    if (origin === "mesh" && rt.dispatchHeld) throw notActed("thread_in_use", "the recipient is held or its hold is changing");
     if (rt.claimed) throw notActed("turn_in_progress", "another message is being handed to this thread");
     if (rt.compactDriver) throw notActed("turn_in_progress", "context is being compacted");
     const provider = this.provider(rt);
@@ -3288,6 +3861,10 @@ export class Core {
       if (rt.claimed || rt.activeTurn !== turn || rt.pendingRequestCount() > 0) throw notActed("turn_in_progress", "the recipient changed before the message could be delivered");
       if (extra.mesh) input.mesh = extra.mesh;
       await extra.beforeStart?.();
+      if (rt.claimed || rt.activeTurn !== turn || rt.pendingRequestCount() > 0
+        || (origin === "mesh" && (rt.dispatchHeld || rt.deleted || rt.external.external))) {
+        throw notActed("turn_in_progress", "the recipient changed before the message could be delivered");
+      }
       try {
         await provider.steer!(rt.record.native, turn, input);
       } catch (e) {
@@ -3296,16 +3873,20 @@ export class Core {
       // What was added is in the transcript, as what it is.
       const at = nowIso();
       const items = extra.journalItems ?? [this.steeredMessage(turn, parts, extra.opId, driver?.source)];
+      const writes: Promise<JournalEntry>[] = [];
       for (const raw of items) {
         const item = { ...raw, turnId: turn, startedAt: raw.startedAt ?? at, completedAt: raw.completedAt ?? at } as Item;
-        this.append(rt, { type: "itemStarted", item });
-        this.append(rt, { type: "itemCompleted", item }, undefined, item.kind === "userMessage");
+        writes.push(this.appendDurable(rt, { type: "itemStarted", item }));
+        writes.push(this.appendDurable(rt, { type: "itemCompleted", item }));
       }
-      await extra.onStarted?.(turn);
+      try { await Promise.all(writes); }
+      catch (error) { throw rpc("outcome_unknown", `The harness took the input but YAAC could not publish its transcript: ${error}`); }
+      await extra.onStarted?.(turn, "steered");
       return { turnId: turn, outcome: "steered" as TurnStartOutcome };
     }
     let interrupted = false;
     if (rt.activeTurn || rt.dispatching) {
+      if (origin === "mesh" && rt.dispatchHeld) throw notActed("thread_in_use", "the recipient is held or its hold is changing");
       rt.claimed = true;
       try {
         if (rt.activeTurn) {
@@ -3323,15 +3904,22 @@ export class Core {
         throw rpc("turn_in_progress", "the running turn was asked to stop and has not stopped yet; the message was not sent");
       }
     }
-    const turnId = await this.submit(rt, { origin, parts, overrides, driver, ...(extra.opId ? { opId: extra.opId } : {}), ...(extra.journalItems ? { journalItems: extra.journalItems } : {}), ...(extra.mesh ? { mesh: extra.mesh } : {}), ...(extra.onStarted ? { onStarted: extra.onStarted } : {}), ...(extra.beforeStart ? { beforeStart: extra.beforeStart } : {}) }, "now");
-    return { turnId, outcome: (interrupted ? "interruptedAndStarted" : "started") as TurnStartOutcome };
+    const outcome: TurnStartOutcome = interrupted ? "interruptedAndStarted" : "started";
+    const turnId = await this.submit(rt, {
+      origin, parts, overrides, driver, ...(extra.opId ? { opId: extra.opId } : {}),
+      ...(extra.journalItems ? { journalItems: extra.journalItems } : {}), ...(extra.mesh ? { mesh: extra.mesh } : {}),
+      ...(extra.onStarted ? { onStarted: (turnId: TurnId) => extra.onStarted!(turnId, outcome) } : {}),
+      ...(extra.beforeStart ? { beforeStart: extra.beforeStart } : {}),
+    }, "now");
+    return { turnId, outcome };
   }
 
   /** Offer mail only to the same owned turn, with the ownership and approval checks repeated at handoff. */
-  async deliverPeer(rt: ThreadRuntime, dispatch: AgentDispatch, beforeSend: () => boolean, beforeFollowOn: () => void): Promise<TurnId | null> {
+  async deliverPeer(rt: ThreadRuntime, dispatch: AgentDispatch, beforeSend: () => boolean | Promise<boolean>,
+    beforeFollowOn: (turnId: TurnId) => void | Promise<void>): Promise<TurnId | null> {
     const provider = this.provider(rt);
     const turn = rt.activeTurn;
-    const blocked = () => rt.activeTurn !== turn || rt.deleted || rt.dispatching || rt.compactDriver || rt.record.hold || rt.external.external || rt.pendingRequestCount() > 0;
+    const blocked = () => rt.activeTurn !== turn || rt.deleted || rt.dispatching || rt.compactDriver || rt.dispatchHeld || rt.external.external || rt.pendingRequestCount() > 0;
     if (!provider.deliverPeer || !turn || rt.claimed || blocked()) return null;
     rt.claimed = true;
     try {
@@ -3341,10 +3929,10 @@ export class Core {
       const input = await this.buildInput(rt.uploadsKey, dispatch.input, "mesh", true);
       input.mesh = dispatch.mesh;
       let opened = false;
-      const accepted = await provider.deliverPeer(rt.record.native, turn, input, () => !blocked() && beforeSend(), () => {
+      const accepted = await provider.deliverPeer(rt.record.native, turn, input, async () => !blocked() && await beforeSend() && !blocked(), async (turnId) => {
         opened = true;
         rt.expectTurn = { origin: "mesh", parts: dispatch.input, driver: null, items: dispatch.journalItems ?? [] };
-        beforeFollowOn();
+        await beforeFollowOn(turnId);
       });
       if (accepted && !opened) {
         for (const rawItem of dispatch.journalItems ?? []) {
@@ -3365,55 +3953,95 @@ export class Core {
     return rt.record.modeSelectionId === entry.modeSelectionId ? entry.mode ?? null : rt.record.selectedMode ?? null;
   }
 
+  private async markQueueDispatch(rt: ThreadRuntime, next: QueuedEntry): Promise<QueuedEntry> {
+    const entry = { ...next, dispatching: true };
+    await rt.saveQueue(rt.userQueue.map(q => q === next ? entry : q));
+    return entry;
+  }
+
+  /** Called within a queue edit. The committed array stays visible until the event is ready. */
+  private async removeQueueEntry(rt: ThreadRuntime, entry: QueuedEntry, change: "removed" | "delivered", turnId?: TurnId): Promise<void> {
+    this.threadViews.set(rt, this.committedThreadView(rt));
+    await rt.saveQueue(rt.userQueue.filter(q => q.queueId !== entry.queueId));
+    await this.queueEvent(rt, change, entry, turnId);
+  }
+
+  private restoreQueued(rt: ThreadRuntime, entry: QueuedEntry, pause = true): Promise<void> {
+    return this.editQueue(rt, async () => {
+      if (!rt.userQueue.includes(entry)) return;
+      const { dispatching: _, ...queued } = entry;
+      await rt.saveQueue(rt.userQueue.map(q => q === entry ? queued : q));
+      if (pause) rt.queuePaused = true;
+    });
+  }
+
   /** Dispatches the first queued user message (the queue goes ahead of agent input). */
   private dispatchQueued(rt: ThreadRuntime): void {
-    const entry = rt.userQueue[0]!;
-    entry.dispatching = true;
-    rt.saveQueue();
-    const work: Work = {
+    this.queueDeliveries.add(rt);
+    const running = this.runQueued(rt).catch((error: unknown) => {
+      rt.queuePaused = true;
+      if (rt.queueLedgerUnknown) this.watchRequestStorage(rt);
+      this.opts.log(`thread ${rt.id}: queued delivery is waiting for storage: ${error}`);
+    }).finally(() => {
+      this.queueDeliveries.delete(rt);
+      this.dispatches.delete(running);
+      if (!rt.queuePaused && rt.canDispatch()) this.afterIdle(rt);
+    });
+    this.dispatches.add(running);
+  }
+
+  private async runQueued(rt: ThreadRuntime): Promise<void> {
+    const entry = await this.editQueue(rt, async () => {
+      const next = rt.userQueue[0];
+      if (!next || !rt.canDispatch() || rt.queuePaused || rt.queueLedgerUnknown || this.admissionStopped || rt.pendingRequestCount()
+        || this.answerHandoffPending(rt, next) || this.retentionFencesThread(rt.id)) return;
+      return this.markQueueDispatch(rt, next);
+    });
+    if (!entry) return;
+    if (!rt.canDispatch() || this.admissionStopped || rt.pendingRequestCount() || this.retentionFencesThread(rt.id)) {
+      await this.restoreQueued(rt, entry, false);
+      return;
+    }
+    await this.execute(rt, {
       origin: "user",
       parts: entry.input,
       overrides: { model: entry.model ?? null, effort: entry.effort ?? null, mode: this.queuedMode(rt, entry), fast: entry.fast ?? null, ultrafast: entry.ultrafast ?? null },
       driver: entry.driver ?? null,
       ...(entry.opId ? { opId: entry.opId } : {}),
       ...(entry.shellCommand ? { shellCommand: entry.shellCommand } : {}),
-      onStarted: (turnId) => {
-        rt.userQueue = rt.userQueue.filter((q) => q !== entry);
-        rt.saveQueue();
-        this.queueEvent(rt, "delivered", entry, turnId);
+      beforeStart: async () => {
+        if (this.admissionStopped || rt.dispatchHeld || rt.deleted || rt.pendingRequestCount() || this.retentionFencesThread(rt.id)) {
+          throw notActed("thread_in_use", "The thread is no longer available to send the queued message.");
+        }
       },
-      onFailed: (e) => {
-        if (!rt.userQueue.includes(entry)) return;
-        if (e instanceof RpcError && e.code === "outcome_unknown") {
-          this.uncertainQueued(rt, entry, e.message);
+      onStarted: turnId => this.editQueue(rt, () => this.removeQueueEntry(rt, entry, "delivered", turnId)),
+      onFailed: async (error) => {
+        if (error instanceof RpcError && error.code === "outcome_unknown") {
+          await this.uncertainQueued(rt, entry, error.message);
           return;
         }
-        // A definite refusal leaves the message queued for the user.
-        delete entry.dispatching;
-        rt.saveQueue();
-        rt.queuePaused = true;
-        this.noticeItem(rt, "warning", `A queued message could not be delivered: ${e.message}. It is still queued; edit, send, or cancel it.`);
+        await this.restoreQueued(rt, entry);
+        this.noticeItem(rt, "warning", `A queued message could not be delivered: ${error.message}. It is still queued; edit, send, or cancel it.`);
       },
       resolve: () => {},
       reject: () => {},
-    };
-    void this.execute(rt, work);
+    });
   }
 
-  private uncertainQueued(rt: ThreadRuntime, entry: QueuedEntry, reason: string): void {
-    const preview = entry.input.flatMap((part) => part.type === "text" ? [part.text] : []).join(" ").trim().slice(0, 200);
-    const item: Item = {
-      id: `notice:queued:${entry.queueId}`, turnId: "", status: "completed", kind: "notice", noticeKind: "warning",
-      text: `Delivery of a queued message is uncertain. It may have arrived and will not be sent again automatically. ${reason}${preview ? `\n\n${preview}` : ""}`,
-    };
-    // Record the outcome before removing the dispatch marker. Recovery never resends
-    // a dispatching entry, including a crash between these writes.
-    if (!this.journalOf(rt).entries().some(({ event }) => event.type === "itemCompleted" && event.item.id === item.id)) {
-      this.append(rt, { type: "itemCompleted", item }, undefined, true);
-    }
-    this.queueEvent(rt, "removed", entry);
-    rt.userQueue = rt.userQueue.filter((q) => q !== entry);
-    rt.saveQueue();
+  private uncertainQueued(rt: ThreadRuntime, entry: QueuedEntry, reason: string): Promise<void> {
+    return this.editQueue(rt, async () => {
+      if (!rt.userQueue.includes(entry)) return;
+      const preview = entry.input.flatMap((part) => part.type === "text" ? [part.text] : []).join(" ").trim().slice(0, 200);
+      const item: Item = {
+        id: `notice:queued:${entry.queueId}`, turnId: "", status: "completed", kind: "notice", noticeKind: "warning",
+        text: `Delivery of a queued message is uncertain. It may have arrived and will not be sent again automatically. ${reason}${preview ? `\n\n${preview}` : ""}`,
+      };
+      // A crash after this notice cannot cause the dispatch marker to be replayed.
+      if (!this.journalOf(rt).entries().some(({ event }) => event.type === "itemCompleted" && event.item.id === item.id)) {
+        await this.appendDurable(rt, { type: "itemCompleted", item });
+      }
+      await this.removeQueueEntry(rt, entry, "removed");
+    });
   }
 
   /**
@@ -3449,20 +4077,26 @@ export class Core {
 
   // ── Stop and hold (docs/10-agent-mesh.md#stopping-workers) ─────────────────────────────
 
-  setHold(rt: ThreadRuntime, hold: ThreadHold): void {
+  async setHold(rt: ThreadRuntime, hold: ThreadHold): Promise<void> {
+    this.threadViews.set(rt, this.committedThreadView(rt));
     rt.record.hold = hold;
-    rt.saveRecord();
-    this.append(rt, { type: "holdChanged", hold } as ThreadEvent, undefined, true);
+    rt.holdEdits++;
+    try {
+      await this.appendDurable(rt, { type: "holdChanged", hold }, rt.saveRecord());
+    } finally { rt.holdEdits--; }
     this.updateIndex(rt);
     this.activity.emit();
   }
 
   /** Releases a hold; `dispatch`: and lets queued input go now. */
-  releaseHold(rt: ThreadRuntime, dispatch = true): void {
+  async releaseHold(rt: ThreadRuntime, dispatch = true): Promise<void> {
     if (!rt.record.hold) return;
+    this.threadViews.set(rt, this.committedThreadView(rt));
     rt.record.hold = null;
-    rt.saveRecord();
-    this.append(rt, { type: "holdChanged" } as ThreadEvent, undefined, true);
+    rt.holdEdits++;
+    try {
+      await this.appendDurable(rt, { type: "holdChanged" }, rt.saveRecord());
+    } finally { rt.holdEdits--; }
     this.updateIndex(rt);
     this.mesh?.holdReleased?.(rt);
     if (dispatch && rt.canDispatch()) this.afterIdle(rt);
@@ -3474,7 +4108,7 @@ export class Core {
    * yaacd owns the harness process, it attempts to end it).
    */
   async stopAndHold(rt: ThreadRuntime, hold: ThreadHold, waitMs: number): Promise<{ outcome: "stopped" | "wasNotRunning" | "didNotRespond"; detail?: string }> {
-    this.setHold(rt, hold);
+    await this.setHold(rt, hold);
     const stopped = (detail?: string) => {
       this.noticeItem(rt, "stopped", `Stopped by ${hold.label}.`);
       return { outcome: "stopped" as const, detail };
@@ -3516,17 +4150,23 @@ export class Core {
     const running = await this.probeRunningTurn(rt, waitMs);
     if (running !== null || rt.activeTurn !== turn) return false;
     this.opts.log(`turn ${turn} of ${rt.id} is not running in its harness (its process is gone); ended as failed`);
-    this.onProviderEvent(rt.record.instance, { type: "turnCompleted", thread: rt.record.native, turnId: turn, status: "failed", error: LOST_TURN, usage: null, at: nowIso() });
+    await this.onProviderEvent(rt.record.instance, { type: "turnCompleted", thread: rt.record.native, turnId: turn, status: "failed", error: LOST_TURN, usage: null, at: nowIso() },
+      this.observationBinding(rt.record.instance, rt.record.storeKey));
     return rt.activeTurn !== turn;
   }
 
-  private async probeRunningTurn(rt: ThreadRuntime, waitMs: number): Promise<TurnId | null | undefined> {
+  private async probeRunningTurn(rt: ThreadRuntime, waitMs: number, expectedOwnedTurn?: TurnId): Promise<TurnId | null | undefined> {
     const provider = this.registry.get(rt.record.instance)?.provider;
     if (!provider?.runningTurn) return undefined;
+    const storeKey = rt.record.storeKey;
+    const currentStore = this.storeNow(rt.record.instance);
+    if (storeKey && currentStore && storeKey !== currentStore) return undefined;
+    if (rt.record.kind === "codex" && (!storeKey || storeKey !== currentStore)) return undefined;
+    const scope = storeKey && storeKey === currentStore ? { storeKey, ownedTurn: expectedOwnedTurn } : undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
-        provider.runningTurn(rt.record.native),
+        provider.runningTurn(rt.record.native, scope),
         new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), waitMs); }),
       ]);
     } catch {
@@ -3550,7 +4190,7 @@ export class Core {
           return;
         }
         // Straight to the harness: queued input (the user's or agents') waits behind it.
-        void this.execute(rt, full);
+        this.dispatchWork(rt, full);
         return;
       } else {
         rt.queue.push(full);
@@ -3560,21 +4200,36 @@ export class Core {
   }
 
   private pump(rt: ThreadRuntime): void {
-    if (!rt.canDispatch() || rt.record.nativeDeleteInterrupted || this.retentionFencesThread(rt.id)
-      || rt.queueLedgerUnknown || rt.requestLedgerUnknown || this.requestStorage.has(rt)) return;
-    if (!this.queueRecoveredAnswers(rt)) return;
+    if (this.admissionStopped || rt.record.nativeDeleteInterrupted || !rt.canDispatch() || this.retentionFencesThread(rt.id) || rt.queueLedgerUnknown
+      || rt.requestLedgerUnknown || this.requestStorage.has(rt) || this.reconcilingQueues.has(rt)
+      || this.queueWrites.has(rt) || this.queueDeliveries.has(rt)) return;
     // A queue recovered after startup can contain an older, unacknowledged
     // delivery. It has the same no-replay path as recovery during startup.
-    for (const entry of rt.userQueue.filter((q) => q.dispatching)) {
-      this.uncertainQueued(rt, entry, "YAAC recovered the queue without an acknowledgement for this delivery.");
+    const incomplete = rt.userQueue.find((entry) => entry.dispatching);
+    if (incomplete) {
+      this.reconcilingQueues.add(rt);
+      this.trackProviderEvent("reconciling queued delivery", this.uncertainQueued(rt, incomplete,
+        "YAAC recovered the queue without an acknowledgement for this delivery.")
+        .finally(() => { this.reconcilingQueues.delete(rt); }).then(() => this.pump(rt)));
+      return;
     }
     if (rt.userQueue.length > 0 && !rt.queuePaused) {
-      if (!this.answerHandoffPending(rt, rt.userQueue[0]!)) this.dispatchQueued(rt);
+      if (!rt.pendingRequestCount() && !this.answerHandoffPending(rt, rt.userQueue[0]!)) this.dispatchQueued(rt);
       return;
     }
     if (rt.queue.length === 0) return;
     const work = rt.queue.shift()!;
-    void this.execute(rt, work);
+    this.dispatchWork(rt, work);
+  }
+
+  private dispatchWork(rt: ThreadRuntime, work: Work): void {
+    const running = this.execute(rt, work);
+    this.dispatches.add(running);
+    void running.then(() => this.dispatches.delete(running), (error) => {
+      this.dispatches.delete(running);
+      this.providerInputFailed = true;
+      this.opts.log(`dispatch for ${rt.id} failed: ${error}`);
+    });
   }
 
   private async execute(rt: ThreadRuntime, work: Work): Promise<void> {
@@ -3591,13 +4246,13 @@ export class Core {
         this.setExternal(rt, raw);
         if (work.origin !== "mesh") {
           const err = notActed("thread_in_use", `this thread is in use in ${ext.holder ?? "another program"}; it can only be watched`);
-          work.onFailed?.(err.error);
+          await work.onFailed?.(err.error);
           work.reject(err);
         } else rt.queue.unshift(work);
         return;
       }
       if (work.origin === "mesh") {
-        if (rt.pendingRequestCount() || rt.activeTurn || rt.record.hold || rt.claimed || rt.deleted) {
+        if (rt.pendingRequestCount() || rt.activeTurn || rt.dispatchHeld || rt.claimed || rt.deleted) {
           throw notActed("thread_in_use", "the recipient became unavailable before handoff");
         }
       }
@@ -3605,13 +4260,17 @@ export class Core {
       const instance = this.registry.require(rt.record.instance);
       if (work.overrides.model !== this.modelOf(rt)) this.checkModelEnabled(instance, work.overrides.model);
       const input = await this.buildInput(rt.uploadsKey, work.parts, work.origin);
+      if (work.origin === "mesh"
+        && (rt.pendingRequestCount() || rt.activeTurn || rt.dispatchHeld || rt.claimed || rt.deleted || rt.external.external)) {
+        throw notActed("thread_in_use", "the recipient became unavailable before handoff");
+      }
       if (work.mesh) input.mesh = work.mesh;
       const beforeHandoff = work.beforeHandoff;
       if (beforeHandoff) input.beforeSend = () => {
-        if (rt.userQueue.length > 0 && !rt.queuePaused) {
+        if (this.queueWrites.has(rt) || (rt.userQueue.length > 0 && !rt.queuePaused)) {
           throw notActed("composer_queue_pending", "A queued composer message has priority over the scheduled wake.");
         }
-        if (rt.activeTurn || rt.claimed || rt.external.external || rt.pendingRequestCount() > 0) {
+        if (rt.activeTurn || rt.claimed || rt.dispatchHeld || rt.external.external || rt.pendingRequestCount() > 0) {
           throw notActed("thread_in_use", "The recipient became unavailable before handoff.");
         }
         beforeHandoff();
@@ -3650,7 +4309,7 @@ export class Core {
       }
       if (rt.record.selectedMode && overrides.mode && rt.record.selectedMode !== overrides.mode) {
         rt.record.selectedMode = overrides.mode;
-        rt.saveRecord();
+        await rt.saveRecord();
       }
       if (note) delete rt.record.cwdNote;
       const speedChanged = (rt.record.fast ?? false) !== fast || (rt.record.ultrafast ?? false) !== ultrafast;
@@ -3659,24 +4318,26 @@ export class Core {
         else delete rt.record.fast;
         if (ultrafast) rt.record.ultrafast = true;
         else delete rt.record.ultrafast;
-        rt.saveRecord();
+        await rt.saveRecord();
       }
       // A provider can emit both start and completion before returning the turn id.
-      if (rt.expectTurn === expected) this.turnBegan(rt, turnId, work.origin, work.parts, work.driver, work.journalItems, work.opId);
+      if (rt.expectTurn === expected) await this.turnBegan(rt, turnId, work.origin, work.parts, work.driver, work.journalItems, work.opId);
+      else if (this.turnBegins.get(rt)?.turnId === turnId) await this.turnBegins.get(rt)?.committed;
       else if (speedChanged) this.updateIndex(rt);
       rt.dispatching = false;
-      try {
-        await work.onStarted?.(turnId);
-      } finally {
-        work.resolve(turnId);
-      }
+      await work.onStarted?.(turnId);
+      work.resolve(turnId);
       if (rt.canDispatch()) this.afterIdle(rt);
     } catch (e) {
       rt.dispatching = false;
       const err = handedOver
         ? rpc("outcome_unknown", (e as Error).message)
         : e instanceof NotActed || e instanceof RpcError ? e : rpc("internal_error", (e as Error).message);
-      work.onFailed?.(err instanceof NotActed ? err.error : err);
+      try {
+        await work.onFailed?.(err instanceof NotActed ? err.error : err);
+      } catch (failure) {
+        this.opts.log(`could not record delivery failure for ${rt.id}: ${(failure as Error).message}`);
+      }
       work.reject(err);
       if (rt.canDispatch()) this.afterIdle(rt);
     }
@@ -3696,7 +4357,7 @@ export class Core {
    * spliced into a running turn, never handed to a thread another program has open.
    */
   enqueueAgentInput(threadId: string, dispatch: AgentDispatch): DispatchHandle {
-    const rt = this.requireThread(threadId);
+    const rt = this.requireLoadedThread(threadId);
     let work: Work | null = null;
     const started = new Promise<TurnId>((resolve, reject) => {
       work = {
@@ -3730,14 +4391,14 @@ export class Core {
 
   /** Whether the thread is idle and provably held by yaacd (asks the harness now). */
   async isHeldAndIdle(threadId: string): Promise<boolean> {
-    const rt = this.requireThread(threadId);
+    const rt = await this.requireThread(threadId);
     await this.refreshExternal(rt);
     return rt.canDispatch() && rt.pendingRequestCount() === 0;
   }
 
   /** Agent input waiting in a thread's queue. */
   queuedInputs(threadId: string): number {
-    return this.requireThread(threadId).queue.length;
+    return this.requireLoadedThread(threadId).queue.length;
   }
 
   // ── Agent mesh API (WP7) ───────────────────────────────────────────────────────────────
@@ -3756,16 +4417,69 @@ export class Core {
     return matches.size === 1 ? matches.values().next().value : undefined;
   }
 
+  private holdThreadOpening(rt: ThreadRuntime): void {
+    if (this.threadOpenings.has(rt)) return;
+    let release!: () => void;
+    const wait = new Promise<void>(resolve => { release = resolve; });
+    rt.opening = true;
+    this.threadOpenings.set(rt, { wait, release });
+  }
+
+  threadOpening(rt: ThreadRuntime): Promise<void> | undefined {
+    return this.threadOpenings.get(rt)?.wait;
+  }
+
   /** Journals an item yaacd itself produced (mesh items), through the provider-item path. */
   injectItem(threadId: string, type: "itemStarted" | "itemUpdated" | "itemCompleted", item: Item): void {
-    const rt = this.requireThread(threadId);
-    this.handleProviderEvent(rt.record.instance, { type, thread: rt.record.native, item } as ProviderEvent);
+    const rt = this.requireLoadedThread(threadId);
+    if (this.onProviderEvent(rt.record.instance, { type, thread: rt.record.native, item },
+      this.observationBinding(rt.record.instance, rt.record.storeKey)) === false) {
+      throw new StorageBackpressure("storage is behind on incoming transcript items");
+    }
+  }
+
+  reserveMeshSent(rt: ThreadRuntime, item: Item): { publish(): void; cancel(): void } {
+    const start = { type: "itemStarted", thread: rt.record.native, item } as const;
+    const end = { type: "itemCompleted", thread: rt.record.native, item } as const;
+    const bytes = incomingBytes(end);
+    const first = { bytes, retained: false };
+    const last = { bytes, retained: false };
+    const credit = bytes * 2;
+    if (!this.opts.persistence.reserveInput(credit)) {
+      throw rpc("storage_error", "storage is behind on the sender's transcript; the message was not stored");
+    }
+    const binding = this.observationBinding(rt.record.instance, rt.record.storeKey);
+    return {
+      publish: () => {
+        this.onProviderEvent(rt.record.instance, start, binding, first);
+        this.onProviderEvent(rt.record.instance, end, binding, last);
+      },
+      cancel: () => this.opts.persistence.releaseInput(credit),
+    };
+  }
+
+  async admitMeshInput<T>(body: unknown, work: () => T | Promise<T>): Promise<T> {
+    const bytes = incomingBytes(body);
+    if (!this.opts.persistence.reserveInput(bytes)) {
+      throw rpc("storage_error", "storage is behind on incoming mesh work; this input was not admitted");
+    }
+    try { return await work(); }
+    finally { this.opts.persistence.releaseInput(bytes); }
   }
 
   /** Records a passive mesh notice in the transcript before acknowledging its receipt. */
-  journalMeshNotice(rt: ThreadRuntime, item: Item): void {
+  async journalMeshNotice(rt: ThreadRuntime, item: Item): Promise<void> {
     if (this.journalOf(rt).entries().some(({ event }) => event.type === "itemCompleted" && event.item.id === item.id)) return;
-    this.append(rt, { type: "itemCompleted", item }, undefined, true);
+    await this.appendDurable(rt, { type: "itemCompleted", item });
+  }
+
+  /** A waiting agent cannot receive the reply until both transcript entries can replay. */
+  async journalMeshOffer(rt: ThreadRuntime, item: Item): Promise<void> {
+    if (this.journalOf(rt).entries().some(({ event }) => event.type === "itemCompleted" && event.item.id === item.id)) return;
+    await Promise.all([
+      this.appendDurable(rt, { type: "itemStarted", item }),
+      this.appendDurable(rt, { type: "itemCompleted", item }),
+    ]);
   }
 
   /** Reserve the transport identity so native history can recover attribution after a crash. */
@@ -3813,15 +4527,13 @@ export class Core {
   }
 
   /** Raises yaacd's own request (`meshPermission`): journaled durably, listed like any request. */
-  raiseMeshRequest(threadId: string, request: RaisedRequest): string {
-    const rt = this.requireThread(threadId);
-    const requestId = randomId("mp-", 12);
-    this.handleProviderEvent(rt.record.instance, { type: "requestRaised", thread: rt.record.native, turnId: rt.activeTurn ?? "", requestId, request, blocking: true });
-    return requestId;
+  async raiseMeshRequest(threadId: string, requestId: string, request: RaisedRequest): Promise<void> {
+    const rt = await this.requireThread(threadId);
+    await this.recordProviderRequest(rt, { type: "requestRaised", thread: rt.record.native, turnId: rt.activeTurn ?? "", requestId, request, blocking: true });
   }
 
   /** Opens a question, or reattaches the original call after its transport reconnects. */
-  askMeshQuestion(
+  async askMeshQuestion(
     rt: ThreadRuntime, requestId: string, body: QuestionRequest | null, signal?: AbortSignal,
   ): Promise<MeshQuestionAnswer | null> {
     if (signal?.aborted) return Promise.resolve(null);
@@ -3834,13 +4546,15 @@ export class Core {
         requestKind: "question", state: "pending", secretQuestions: [],
         meshQuestion: { body, openedAt: nowIso() },
       };
-      rt.requests.set(requestId, rec);
-      rt.saveRequests(rec);
-      this.journalQuestion(rt, rec);
-      this.updateIndex(rt);
-      this.activity.emit();
-      this.mesh?.requestRaised(rt, rec);
+      const question = rec;
+      if (await this.recordRaisedRequest(rt, question, (snapshot) => this.journalQuestion(rt, question, snapshot))) {
+        this.updateIndex(rt);
+        this.activity.emit();
+        this.mesh?.requestRaised(rt, question);
+      }
+      rec = rt.requests.get(requestId)!;
     }
+    if (signal?.aborted) return null;
     const question = rec.meshQuestion;
     if (!question) throw rpc("request_not_found", "This is not a YAAC question.");
     if (rec.state === "expired") return Promise.resolve(null);
@@ -3866,10 +4580,8 @@ export class Core {
       };
       const abort = () => {
         if (signal?.reason === BRIDGE_DISCONNECTED) finish(null);
-        else {
-          this.endMeshQuestion(rt, pending, false);
-          this.resumeMeshAnswers(rt);
-        }
+        else this.trackProviderEvent(`detaching question ${pending.requestId}`,
+          this.endMeshQuestion(rt, pending, false).then(() => this.resumeMeshAnswers(rt)));
       };
       this.questionWaiters.set(pending, finish);
       signal?.addEventListener("abort", abort, { once: true });
@@ -3877,21 +4589,48 @@ export class Core {
     });
   }
 
-  private journalQuestion(rt: ThreadRuntime, rec: RequestRecord): void {
-    const { body, openedAt } = rec.meshQuestion!;
-    const item: Item = {
-      id: rec.itemId, turnId: rec.turnId, kind: "request", status: "inProgress", startedAt: openedAt,
-      requestId: rec.requestId, requestKind: "question", state: "pending", blocking: true, ...body,
-    };
-    this.append(rt, { type: "itemStarted", item }, undefined, true);
+  private recordRaisedRequest(rt: ThreadRuntime, rec: RequestRecord, append: (snapshot: Promise<void>) => Promise<unknown>): Promise<boolean> {
+    return this.editRequests(rt, async () => {
+      if (rt.requests.has(rec.requestId)) return false;
+      await append(rt.saveRequests(rec));
+      rt.requests.set(rec.requestId, rec);
+      return true;
+    });
   }
 
-  private endMeshQuestion(rt: ThreadRuntime, rec: RequestRecord, interrupted: boolean): void {
+  private editRequests<T>(rt: ThreadRuntime, update: () => Promise<T>): Promise<T> {
+    const previous = this.requestWrites.get(rt);
+    const work = previous ? previous.catch(() => {}).then(update) : update();
+    this.requestWrites.set(rt, work);
+    const finish = () => {
+      if (this.requestWrites.get(rt) === work) this.requestWrites.delete(rt);
+    };
+    void work.then(finish, finish);
+    return work;
+  }
+
+  private meshQuestionItem(rec: RequestRecord): Item {
+    const { body, openedAt } = rec.meshQuestion!;
+    return {
+      id: rec.itemId, turnId: rec.turnId, kind: "request", status: "inProgress", startedAt: openedAt,
+      requestId: rec.requestId, requestKind: "question", state: rec.state, blocking: true, ...body,
+    };
+  }
+
+  private journalQuestion(rt: ThreadRuntime, rec: RequestRecord, prerequisite?: Promise<void>): Promise<JournalEntry> {
+    return this.appendDurable(rt, { type: "itemStarted", item: this.meshQuestionItem(rec) }, prerequisite);
+  }
+
+  private async endMeshQuestion(rt: ThreadRuntime, rec: RequestRecord, interrupted: boolean): Promise<void> {
     if (rec.state !== "pending" || !rec.meshQuestion) return;
-    if (interrupted && !rec.meshQuestion.answerIntent) this.setRequestState(rt, rec, "expired", null);
+    if (interrupted && !rec.meshQuestion.answerIntent) await this.setRequestState(rt, rec, "expired", null);
     else if (!rec.meshQuestion.detached) {
-      rec.meshQuestion.detached = true;
-      this.saveObservedRequest(rt, rec);
+      await this.editRequests(rt, async () => {
+        if (rec.state !== "pending" || !rec.meshQuestion) return;
+        const meshQuestion = { ...rec.meshQuestion, detached: true };
+        await rt.saveRequests({ ...rec, meshQuestion });
+        rec.meshQuestion = meshQuestion;
+      });
     }
     this.questionWaiters.get(rec)?.(null);
   }
@@ -3908,9 +4647,9 @@ export class Core {
     if (this.closingRequestStorage) return;
     for (const rec of rt.requests.values()) {
       if (rec.state !== "pending" || !rec.meshQuestion?.answerIntent) continue;
-      void this.deliverMeshAnswer(rt, rec).then(waiting => {
+      this.trackProviderEvent("delivering a saved mesh answer", this.deliverMeshAnswer(rt, rec).then(waiting => {
         if (waiting) this.notePendingMeshAnswer(rt, rec, waiting);
-      }).catch(error => this.opts.log(`thread ${rt.id}: could not resume the saved answer: ${(error as Error).message}`));
+      }));
     }
   }
 
@@ -3918,17 +4657,30 @@ export class Core {
     if (this.closingRequestStorage || rt.deleted || rec.state !== "pending") return;
     try {
       const offered = rec.meshQuestion?.answerIntent?.liveOffered ? ":offered" : "";
-      this.journalMeshNotice(rt, {
+      this.trackProviderEvent("recording a pending mesh answer", this.journalMeshNotice(rt, {
         id: `notice:mesh-answer-pending:${rec.requestId}${offered}`, turnId: rec.turnId,
         kind: "notice", status: "completed", noticeKind: "info", text: reason,
-      });
+      }));
     } catch (error) {
       this.opts.log(`thread ${rt.id}: could not record why the mesh answer is pending: ${(error as Error).message}`);
     }
   }
 
   /** Returns the reason a saved answer remains pending, or null after durable handoff. */
-  private async deliverMeshAnswer(rt: ThreadRuntime, rec: RequestRecord): Promise<string | null> {
+  private deliverMeshAnswer(rt: ThreadRuntime, rec: RequestRecord): Promise<string | null> {
+    const existing = this.meshAnswerWork.get(rec);
+    if (existing) return existing;
+    const waiter = this.questionWaiters.get(rec);
+    const work = this.applyMeshAnswer(rt, rec).finally(() => {
+      this.meshAnswerWork.delete(rec);
+      const reattached = this.questionWaiters.get(rec);
+      if (reattached && reattached !== waiter) this.resumeMeshAnswers(rt);
+    });
+    this.meshAnswerWork.set(rec, work);
+    return work;
+  }
+
+  private async applyMeshAnswer(rt: ThreadRuntime, rec: RequestRecord): Promise<string | null> {
     const question = rec.meshQuestion;
     const intent = question?.answerIntent;
     if (rec.state === "resolved") return null;
@@ -3939,17 +4691,20 @@ export class Core {
     const closing = `${saved} YAAC is shutting down.`;
     if (this.closingRequestStorage) return closing;
     const receiptId = { thread: threadDirName(rt.id), answer: sha256Hex(JSON.stringify([rec.requestId, intent.opId])) };
-    const settleReceived = () => {
+    const settleReceived = async () => {
       try {
-        if (!this.acknowledgedQuestionAnswers.has(rec) && !hasQuestionReceipt(this.opts.home, receiptId)) return undefined;
-        return this.commitMeshAnswer(rt, rec, "live") ? null : storage;
+        if (!this.acknowledgedQuestionAnswers.has(rec)) {
+          if (!hasQuestionReceipt(this.opts.home, receiptId)) return undefined;
+          await saveQuestionReceipt(this.opts.home, receiptId, this.opts.persistence);
+        }
+        return await this.commitMeshAnswer(rt, rec, "live") ? null : storage;
       } catch (error) {
         this.opts.log(`thread ${rt.id}: could not read the live answer receipt: ${(error as Error).message}`);
         return `${saved} YAAC could not verify whether the original tool received it.`;
       }
     };
     if (intent.liveOffered) {
-      const settled = settleReceived();
+      const settled = await settleReceived();
       if (settled !== undefined) return settled;
     }
     const unavailable = () => this.nativeDeleteUnavailable(rt) ?? this.storeAway(rt)
@@ -3971,17 +4726,17 @@ export class Core {
       waiter({ answer, handoff: {
         begin: () => this.beginMeshAnswerOffer(rt, rec),
         receipt: receiptId,
-        acknowledge: () => {
-          this.acknowledgedQuestionAnswers.add(rec);
-          try { recordQuestionReceipt(this.opts.home, receiptId); }
-          catch (error) { this.opts.log(`thread ${rt.id}: could not save the live answer receipt: ${(error as Error).message}`); }
-          if (!this.closingRequestStorage) this.commitMeshAnswer(rt, rec, "live");
-          acknowledged();
-        },
+        acknowledge: () => this.trackProviderEvent("recording a live mesh answer receipt", (async () => {
+          try {
+            await saveQuestionReceipt(this.opts.home, receiptId, this.opts.persistence);
+            this.acknowledgedQuestionAnswers.add(rec);
+            if (!this.closingRequestStorage) await this.commitMeshAnswer(rt, rec, "live");
+          } finally { acknowledged(); }
+        })()),
       } });
       if (await within(receipt, NOW_INTERRUPT_WAIT_MS)) return rec.resolution ? null : storage;
       if (this.closingRequestStorage) return closing;
-      const settled = settleReceived();
+      const settled = await settleReceived();
       return settled === undefined ? `${saved} YAAC has not received the original tool's acknowledgement.` : settled;
     }
 
@@ -4015,6 +4770,9 @@ export class Core {
     if (rec.meshQuestion?.answerIntent?.liveOffered) {
       return `${saved} The original tool may have received the answer. YAAC will not send it in a new turn without confirmation.`;
     }
+    if (this.questionWaiters.has(rec) && !rec.meshQuestion?.detached && rt.activeTurn === rec.turnId) {
+      return `${saved} The original question reconnected.`;
+    }
     const changed = unavailable();
     if (changed) return `${saved} ${changed}`;
     if (provider !== this.registry.get(rt.record.instance)?.provider) {
@@ -4030,7 +4788,7 @@ export class Core {
       if (!rt.userQueue.some(entry => entry.queueId === queueId && entry.opId === intent.opId)) {
         const answers = answersByQuestion(question.body, answer);
         const reply = Object.entries(answers).map(([prompt, value]) => `${prompt}\n${value}`).join("\n\n");
-        this.enqueueUser(rt, [{ type: "text", text: `Answers to your questions:\n\n${reply}` }], {}, driver, intent.opId, undefined, queueId);
+        await this.enqueueUser(rt, [{ type: "text", text: `Answers to your questions:\n\n${reply}` }], {}, driver, intent.opId, undefined, queueId);
       }
     } catch (error) {
       this.opts.log(`thread ${rt.id}: could not save the mesh answer in the queue: ${(error as Error).message}`);
@@ -4041,62 +4799,54 @@ export class Core {
       this.watchRequestStorage(rt);
       return storage;
     }
-    if (!this.commitMeshAnswer(rt, rec, "followup")) return storage;
+    if (!await this.commitMeshAnswer(rt, rec, "followup")) return storage;
     this.pump(rt);
     return null;
   }
 
   /** Before release the saved answer may take either route after a restart.
    * After release, a missing receipt is uncertain. Only the same call may recover. */
-  private beginMeshAnswerOffer(rt: ThreadRuntime, rec: RequestRecord): boolean {
-    const question = rec.meshQuestion;
-    const intent = question?.answerIntent;
-    if (this.closingRequestStorage || rt.deleted || rec.state !== "pending" || !question || !intent
-      || question.detached || rt.activeTurn !== rec.turnId || rt.record.nativeDeleteInterrupted || this.storeAway(rt)
-      || this.retention.deletedNative(rt.record.instance, rt.record.storeKey, rt.record.native, rt.record.createdAt)
-      || rt.requestLedgerUnknown || this.requestStorage.has(rt)
-      || rt.userQueue.some(entry => entry.opId === intent.opId)) return false;
-    if (intent.liveOffered) return true;
-    const next: RequestRecord = {
-      ...rec, meshQuestion: { ...question, answerIntent: { ...intent, liveOffered: true } },
-    };
-    try {
-      rt.saveRequests(next);
-      Object.assign(rec, next);
-      return true;
-    } catch (error) {
-      this.opts.log(`thread ${rt.id}: could not record the live answer offer: ${(error as Error).message}`);
-      this.watchRequestStorage(rt);
-      return false;
-    }
+  private beginMeshAnswerOffer(rt: ThreadRuntime, rec: RequestRecord): Promise<boolean> {
+    return this.editRequests(rt, async () => {
+      const question = rec.meshQuestion;
+      const intent = question?.answerIntent;
+      if (this.closingRequestStorage || rt.deleted || rec.state !== "pending" || !question || !intent
+        || question.detached || rt.activeTurn !== rec.turnId || rt.record.nativeDeleteInterrupted || this.storeAway(rt)
+        || this.retention.deletedNative(rt.record.instance, rt.record.storeKey, rt.record.native, rt.record.createdAt)
+        || rt.requestLedgerUnknown || this.requestStorage.has(rt)
+        || rt.userQueue.some(entry => entry.opId === intent.opId)) return false;
+      if (intent.liveOffered) return true;
+      const meshQuestion: NonNullable<RequestRecord["meshQuestion"]> = { ...question, answerIntent: { ...intent, liveOffered: true } };
+      try {
+        await rt.saveRequests({ ...rec, meshQuestion });
+        rec.meshQuestion = meshQuestion;
+        return !this.closingRequestStorage && !rt.deleted;
+      } catch (error) {
+        this.opts.log(`thread ${rt.id}: could not record the live answer offer: ${(error as Error).message}`);
+        this.watchRequestStorage(rt);
+        return false;
+      }
+    });
   }
 
-  private commitMeshAnswer(rt: ThreadRuntime, rec: RequestRecord, route: "live" | "followup"): boolean {
+  private async commitMeshAnswer(rt: ThreadRuntime, rec: RequestRecord, route: "live" | "followup"): Promise<boolean> {
     if (rec.state === "resolved") return true;
     const question = rec.meshQuestion!;
     const { answerIntent, detached: _detached, ...saved } = question;
     if (rt.deleted || rec.state !== "pending" || !answerIntent || (route === "live" && !answerIntent.liveOffered)) return false;
     const resolution = answerIntent.resolution;
-    const next: RequestRecord = {
-      ...rec, state: "resolved", resolution,
-      meshQuestion: { ...saved, answerOp: answerIntent.opId, ...(route === "followup" ? { detached: true } : {}) },
-    };
-    try { rt.saveRequests(next); }
+    const meshQuestion = { ...saved, answerOp: answerIntent.opId, ...(route === "followup" ? { detached: true } : {}) };
+    try { await this.setRequestState(rt, rec, "resolved", resolution, { meshQuestion }); }
     catch (error) {
       this.opts.log(`thread ${rt.id}: could not commit the saved mesh answer: ${(error as Error).message}`);
       this.watchRequestStorage(rt);
       return false;
     }
-    Object.assign(rec, next);
     this.acknowledgedQuestionAnswers.delete(rec);
-    try { this.publishRequestState(rt, rec, resolution); }
-    catch {
-      this.watchRequestStorage(rt).set(rec.requestId, rec);
-    }
     return true;
   }
 
-  private enqueueQuestionFollowup(rt: ThreadRuntime, rec: RequestRecord): void {
+  private async enqueueQuestionFollowup(rt: ThreadRuntime, rec: RequestRecord): Promise<void> {
     const question = rec.meshQuestion;
     const opId = question?.followupOp;
     const resolution = rec.resolution;
@@ -4106,15 +4856,23 @@ export class Core {
       const answers = answersByQuestion(question.body, resolution.answer);
       const reply = Object.entries(answers).map(([text, answer]) => `${text}\n${answer}`).join("\n\n");
       const driver = rec.submittedBy ?? (resolution.clientId ? { key: resolution.clientId, host: resolution.clientHost ?? null } : null);
-      this.enqueueUser(rt, [{ type: "text", text: `Answers to your questions:\n\n${reply}` }], {}, driver, opId, undefined, id);
+      await this.enqueueUser(rt, [{ type: "text", text: `Answers to your questions:\n\n${reply}` }], {}, driver, opId, undefined, id);
     }
     // The queue owns delivery only after this recovery marker is cleared.
-    delete question.followupOp;
-    rt.saveRequests(rec);
+    await this.editRequests(rt, async () => {
+      if (rec.meshQuestion !== question) return;
+      const meshQuestion = { ...question, followupOp: undefined };
+      await rt.saveRequests({ ...rec, meshQuestion });
+      rec.meshQuestion = meshQuestion;
+    });
   }
 
   /** Commit handoff to the ordinary user queue before it can dispatch the answer. */
-  private queueRecoveredAnswers(rt: ThreadRuntime): boolean {
+  private queueRecoveredAnswers(rt: ThreadRuntime): Promise<boolean> {
+    return this.editRequests(rt, () => this.commitRecoveredAnswers(rt));
+  }
+
+  private async commitRecoveredAnswers(rt: ThreadRuntime): Promise<boolean> {
     for (const rec of rt.requests.values()) {
       const question = rec.recoveredQuestion;
       const followup = question?.followup;
@@ -4136,10 +4894,10 @@ export class Core {
           }).join("\n\n");
           const driver = rec.submittedBy ?? (resolution.clientId ? { key: resolution.clientId, host: resolution.clientHost ?? null } : null);
           const text = `Answer to the question from the previous turn:\n\n${lines}`;
-          this.enqueueUser(rt, [{ type: "text", text }], {}, driver, followup.opId, undefined, queueId);
+          await this.enqueueUser(rt, [{ type: "text", text }], {}, driver, followup.opId, undefined, queueId);
         }
         const next: RequestRecord = { ...rec, recoveredQuestion: { ...question, followup: { ...followup, queued: true } } };
-        rt.saveRequests(next);
+        await rt.saveRequests(next);
         Object.assign(rec, next);
       } catch (error) {
         this.opts.log(`thread ${rt.id}: could not queue the recovered answer: ${(error as Error).message}`);
@@ -4177,38 +4935,58 @@ export class Core {
   /**
    * Hands yaacd's own answer to a tool approval to the harness (P342); the request is already
    * journaled `submitted` by yaacd. The harness's confirmation records it resolved `by: yaacd`.
-   * If the harness does not take it, the request goes back to the user — nothing is re-sent.
+   * An answer that may have reached the harness remains uncertain until it confirms.
    */
-  private approveAutomatically(rt: ThreadRuntime, rec: RequestRecord, answer: RequestResponse): void {
+  private approveAutomatically(rt: ThreadRuntime, rec: RequestRecord, answer: RequestResponse, source?: HarnessProvider | null): void {
     this.updateIndex(rt);
     this.activity.emit();
-    let provider: HarnessProvider;
-    try {
-      provider = this.provider(rt);
-    } catch (e) {
-      this.automaticFailed(rt, rec, (e as Error).message);
-      return;
-    }
-    void provider.respond(rt.record.native, rec.requestId, answer).catch((e: Error) => this.automaticFailed(rt, rec, e.message));
+    this.trackProviderEvent(`automatic approval of ${rec.requestId}`, this.dispatchAutomatic(rt, rec, answer, source).then(() => {}));
   }
 
-  private automaticFailed(rt: ThreadRuntime, rec: RequestRecord, why: string): void {
-    this.opts.log(`automatic approval of ${rec.requestId} in ${rt.id} was not taken (${why}); asking the user`);
-    if (rec.state !== "submitted") return;
-    delete rec.automatic;
-    delete rec.resolution;
-    this.setRequestState(rt, rec, "pending", null);
-    this.mesh?.requestRaised(rt, rec);
+  private async dispatchAutomatic(rt: ThreadRuntime, rec: RequestRecord, answer: RequestResponse, source?: HarnessProvider | null): Promise<Error | undefined> {
+    try {
+      if (this.admissionStopped || !source || this.provider(rt) !== source) throw new GenerationClosed("automatic approval source");
+    } catch (e) {
+      return await this.automaticFailed(rt, rec, (e as Error).message, true) ? undefined : e as Error;
+    }
+    let responding: Promise<void>;
+    try {
+      responding = source.respond(rt.record.native, rec.requestId, answer);
+    } catch (e) {
+      return await this.automaticFailed(rt, rec, (e as Error).message, e instanceof GenerationClosed) ? undefined : e as Error;
+    }
+    try { await responding; }
+    catch (e) { return await this.automaticFailed(rt, rec, (e as Error).message) ? undefined : e as Error; }
+  }
+
+  private async automaticFailed(rt: ThreadRuntime, rec: RequestRecord, why: string, neverSent = false): Promise<boolean> {
+    if (await this.confirmedAnswer(rec)) return true;
+    if (neverSent) {
+      await this.setRequestState(rt, rec, "pending", null, { automatic: undefined });
+      if (rec.state === "pending") this.mesh?.requestRaised(rt, rec);
+    } else {
+      await this.setRequestState(rt, rec, "unknown", null);
+    }
+    if (await this.confirmedAnswer(rec)) return true;
+    this.opts.log(`automatic approval of ${rec.requestId} in ${rt.id}: ${why} (${rec.state})`);
+    return false;
+  }
+
+  private async confirmedAnswer(rec: RequestRecord): Promise<boolean> {
+    await this.requestConfirmations.get(rec);
+    return rec.state === "resolved";
   }
 
   /** Records the answer to a request yaacd raised itself. */
-  resolveOwnRequest(rt: ThreadRuntime, rec: RequestRecord, answer: RequestResponse, client: ClientLink | null): void {
+  resolveOwnRequest(rt: ThreadRuntime, rec: RequestRecord, answer: RequestResponse, client: ClientLink | null,
+    changes?: Partial<RequestRecord>, permission?: Omit<MeshPermissionDecision, "resolution">): Promise<void> {
     const resolution: RequestResolution = { by: client ? "client" : "elsewhere", at: nowIso(), answer };
     if (client) {
       resolution.clientId = client.key;
       if (client.host) resolution.clientHost = client.host;
     }
-    this.setRequestState(rt, rec, "resolved", resolution);
+    if (permission) changes = { ...changes, permissionDecision: { ...permission, resolution } };
+    return this.setRequestState(rt, rec, "resolved", resolution, changes, true);
   }
 
   /**
@@ -4231,7 +5009,7 @@ export class Core {
     /** Resolved by the local mesh attachment. A caller on another target has no local runtime. */
     parent?: ThreadRuntime | null;
     /** Records the mesh relationship before buffered provider events are published. */
-    onStarted?: (rt: ThreadRuntime, turnId: TurnId) => void;
+    onStarted?: (rt: ThreadRuntime, turnId: TurnId) => void | Promise<void>;
     agents?: ThreadRecord["agents"] | null;
   }): Promise<{ threadId: string; turnId: TurnId }> {
     const { instance, provider } = this.registry.usable(p.instance);
@@ -4265,7 +5043,7 @@ export class Core {
       }
       throw rpc("provider_unavailable", `${instance.descriptor.displayName} could not start the thread: ${(e as Error).message}`);
     }
-    const rt = this.createThread(
+    const rt = await this.recordAcceptedConversation(
       instance,
       started.thread,
       {
@@ -4281,13 +5059,14 @@ export class Core {
       true,
       launchStoreKey,
     );
-    try {
-      p.onStarted?.(rt, started.turn);
-      this.turnBegan(rt, started.turn, "mesh", p.parts, null, p.journalItems);
+    await this.finishAcceptedStart(key, rt, async () => {
+      try {
+        await p.onStarted?.(rt, started.turn);
+      } finally {
+        await this.turnBegan(rt, started.turn, "mesh", p.parts, null, p.journalItems);
+      }
       this.trustNotice(rt, trusted);
-    } finally {
-      this.finishPendingStart(key);
-    }
+    });
     return { threadId: rt.id, turnId: started.turn };
   }
 
@@ -4330,7 +5109,7 @@ export class Core {
 
   /** Interrupts a thread's running turn on an agent's behalf (`stop_thread`, own workers only). */
   async interruptForAgent(threadId: string): Promise<boolean> {
-    const rt = this.requireThread(threadId);
+    const rt = await this.requireThread(threadId);
     const turn = rt.activeTurn;
     if (!turn) return false;
     await this.provider(rt).interrupt(rt.record.native, turn);
@@ -4346,27 +5125,36 @@ export class Core {
 
   /** Asks the provider who holds the thread (public for the mesh). */
   async checkExternal(threadId: string): Promise<ExternalControl> {
-    return this.refreshExternal(this.requireThread(threadId));
+    return this.refreshExternal(await this.requireThread(threadId));
   }
 
   // ── Turn control ───────────────────────────────────────────────────────────────────────
 
   async threadWakeStop(threadId: string, wakeId: string, opId: string): Promise<Record<string, never>> {
     return this.ops.run(METHODS.THREAD_WAKE_STOP, opId, async () => {
-      this.mesh?.cancelWake?.(this.requireThread(threadId), wakeId);
+      this.mesh?.cancelWake?.(await this.requireThread(threadId), wakeId);
       return {};
     });
   }
 
   async turnInterrupt(client: ClientLink, p: TurnInterruptParams): Promise<void> {
-    const rt = this.requireThread(p.threadId);
+    const received = performance.now();
+    const rt = await this.requireThread(p.threadId);
     if (!rt.activeTurn || rt.activeTurn !== p.turnId) {
       throw rpc("turn_mismatch", `turn ${String(p.turnId)} is not the running turn`, rt.activeTurn ? { activeTurn: rt.activeTurn } : undefined);
     }
     this.checkWriter(rt, client, false);
     this.mesh?.cancelWake?.(rt);
-    if (p.hold === true && !rt.record.hold) this.setHold(rt, { label: "the user", at: nowIso() });
-    await this.provider(rt).interrupt(rt.record.native, p.turnId);
+    if (p.hold === true && !rt.record.hold) await this.setHold(rt, { label: "the user", at: nowIso() });
+    const provider = this.provider(rt);
+    recordTime("stop dispatch to provider invocation", received);
+    const invoked = performance.now();
+    this.stopTimings.set(rt, { turn: p.turnId, invoked });
+    try {
+      await provider.interrupt(rt.record.native, p.turnId);
+    } finally {
+      recordTime("stop provider invocation to RPC outcome", invoked);
+    }
     if (rt.activeTurn === p.turnId) void this.endIfLost(rt, p.turnId);
   }
 
@@ -4374,9 +5162,9 @@ export class Core {
   private async endIfLost(rt: ThreadRuntime, turn: TurnId): Promise<void> {
     const deadline = Date.now() + NOW_INTERRUPT_WAIT_MS;
     while (rt.activeTurn === turn && Date.now() < deadline) await sleepMs(50);
-    if (rt.activeTurn !== turn) return;
+    if (this.closing || rt.activeTurn !== turn) return;
     await this.endLostTurn(rt, turn, NOW_INTERRUPT_WAIT_MS).catch(() => false);
-    if (rt.activeTurn === turn && !rt.deleted) this.noticeItem(rt, "warning", "YAAC could not confirm that the turn ended after Stop. It remains open.");
+    if (!this.closing && rt.activeTurn === turn && !rt.deleted) this.noticeItem(rt, "warning", "YAAC could not confirm that the turn ended after Stop. It remains open.");
   }
 
   private steeredMessage(turnId: TurnId, parts: InputPart[], opId?: string, source?: MessageSource): Item {
@@ -4389,7 +5177,7 @@ export class Core {
 
   async turnSteer(client: ClientLink, p: TurnSteerParams, source?: MessageSource): Promise<void> {
     await this.ops.run("turn/steer", p.opId, async () => {
-      const rt = this.findThread(p.threadId);
+      const rt = await this.findThread(p.threadId);
       if (!rt || rt.deleted) throw notActed("thread_not_found", `no thread ${String(p.threadId)} on this target`);
       await this.refreshExternal(rt);
       this.checkWriter(rt, client, true);
@@ -4403,13 +5191,19 @@ export class Core {
         throw notActed("turn_mismatch", `turn ${String(p.turnId)} is not the running turn`, rt.activeTurn ? { activeTurn: rt.activeTurn } : undefined);
       }
       const parts = this.validateParts(p.input, eff.imageInput);
-      this.mesh?.humanInput?.(rt);
+      await this.mesh?.humanInput?.(rt);
       const input = await this.buildInput(rt.uploadsKey, parts, "user", true);
       if (rt.activeTurn !== p.turnId) throw notActed("turn_mismatch", `turn ${String(p.turnId)} is not the running turn`);
       await provider.steer(rt.record.native, p.turnId, input);
       const item = this.steeredMessage(p.turnId, parts, p.opId, source);
-      this.append(rt, { type: "itemStarted", item });
-      this.append(rt, { type: "itemCompleted", item }, undefined, true);
+      try {
+        await Promise.all([
+          this.appendDurable(rt, { type: "itemStarted", item }),
+          this.appendDurable(rt, { type: "itemCompleted", item }),
+        ]);
+      } catch (error) {
+        throw rpc("outcome_unknown", `The harness took the input but YAAC could not publish its transcript: ${error}`);
+      }
       return {};
     });
   }
@@ -4424,14 +5218,48 @@ export class Core {
     return out;
   }
 
-  private watchRequestStorage(rt: ThreadRuntime): Map<string, RequestRecord> {
+  private setRequestState(rt: ThreadRuntime, rec: RequestRecord, state: RequestRecord["state"], resolution: RequestResolution | null,
+    changes?: Partial<RequestRecord>, mustBePending = false, admission?: InputAdmission): Promise<void> {
+    return this.editRequests(rt, async () => {
+      if (mustBePending && rec.state !== "pending") throw notActed("request_not_pending", `the request is ${rec.state}`, { state: rec.state });
+      // Decide using the state after all earlier request writes finished. In particular, a
+      // transport error parked behind a confirmed answer cannot undo that answer.
+      if (rec.state === "resolved" || rec.state === state) return;
+      if ((state === "pending" || state === "unknown") && (rec.state !== "submitted" || this.requestConfirmations.has(rec))) return;
+      if (state === "expired" && ((rec.state !== "pending" && rec.state !== "submitted") || rec.meshQuestion?.answerIntent)) return;
+      const next = { ...rec, ...changes, state, resolution: resolution ?? undefined };
+      const event: ThreadEvent = { type: "requestChanged", itemId: rec.itemId, requestId: rec.requestId, state,
+        ...(resolution ? { resolution } : {}) };
+      const permission = changes?.permissionDecision;
+      if (permission) {
+        await this.appendDurable(rt, event, rt.saveRequests({ ...rec, permissionDecision: permission }), undefined, async () => {
+          // The journal now proves exactly which decision is recoverable. Finish the two
+          // named stores before either the request resolution or the effective grant escapes.
+          await rt.saveRequests(next);
+          await this.mesh?.applyPermissionDecision?.(rt, permission);
+          Object.assign(rec, next);
+        }, admission);
+      } else {
+        const observed = state === "resolved" || state === "expired";
+        if (observed) await this.saveObservedRequest(rt, next);
+        await this.appendDurable(rt, event, observed ? undefined : rt.saveRequests(next), undefined, undefined, admission);
+        Object.assign(rec, next);
+      }
+      this.updateIndex(rt);
+      this.activity.emit();
+      if (rt.pendingRequestCount() === 0) this.mesh?.holdReleased?.(rt);
+    });
+  }
+
+  private watchRequestStorage(rt: ThreadRuntime) {
     const existing = this.requestStorage.get(rt);
     if (existing) return existing;
-    const waiting = new Map<string, RequestRecord>();
-    this.requestStorage.set(rt, waiting);
+    const repair: NonNullable<ReturnType<typeof this.requestStorage.get>> = {};
+    this.requestStorage.set(rt, repair);
     this.requestStorageNotice(rt, "Request storage is stalled. YAAC will keep the request and retry saving it.");
+    for (const read of this.projectionReaders.get(rt) ?? []) read();
     this.scheduleRequestStorageRetry();
-    return waiting;
+    return repair;
   }
 
   private requestStorageNotice(rt: ThreadRuntime, message: string, kind: "warning" | "info" = "warning"): void {
@@ -4445,112 +5273,86 @@ export class Core {
     if (this.requestStorageTimer || this.closingRequestStorage || !this.requestStorage.size) return;
     this.requestStorageTimer = setTimeout(() => {
       this.requestStorageTimer = undefined;
-      this.retryRequestStorage();
+      this.trackProviderEvent("request storage recovery", this.retryRequestStorage());
     }, REQUEST_STORAGE_RETRY_MS);
     this.requestStorageTimer.unref();
   }
 
-  /** The provider event already happened. If the ledger is blocked, try the
-   * separate recovery directory, then retain the full change for local retry. */
-  private saveObservedRequest(rt: ThreadRuntime, rec: RequestRecord): boolean {
-    try {
-      rt.saveRequests(rec);
-      this.requestStorage.get(rt)?.delete(rec.requestId);
-      return true;
-    } catch {
-      const waiting = this.watchRequestStorage(rt);
-      try {
-        rt.spillRequest(rec);
-        waiting.delete(rec.requestId);
-        return true;
-      } catch {
-        waiting.set(rec.requestId, rec);
-        return false;
+  /** An observed provider event retains its input charge until a copy is durable. */
+  private async saveObservedRequest(rt: ThreadRuntime, rec: RequestRecord): Promise<void> {
+    try { await rt.saveRequests(rec); }
+    catch {
+      const repair = this.watchRequestStorage(rt);
+      try { rt.spillRequest(rec); }
+      catch (error) {
+        if (this.closingRequestStorage) throw error;
+        await new Promise<void>((resolve, reject) => { repair.pending = { record: rec, resolve, reject }; });
       }
     }
   }
 
-  private retryRequestStorage(): void {
-    for (const [rt, waiting] of this.requestStorage) {
-      if (rt.deleted) {
-        this.requestStorage.delete(rt);
-        continue;
-      }
-      if (rt.hasSpilledRequests || !waiting.size) rt.retryRequestLedger();
-      if (!waiting.size && rt.queueLedgerUnknown) rt.loadQueue();
-      for (const rec of [...waiting.values()]) {
-        if (!this.saveObservedRequest(rt, rec)) continue;
-        try {
-          if (rec.openingItem) this.publishNativeRequest(rt, rec);
-          else this.publishRequestState(rt, rec, rec.resolution);
-        } catch (error) {
-          waiting.set(rec.requestId, rec);
-          this.opts.log(`thread ${rt.id}: could not publish the saved request: ${(error as Error).message}`);
+  private retryRequestStorage(): Promise<void> {
+    return this.requestStorageWork ??= (async () => {
+      for (const [rt, repair] of [...this.requestStorage]) {
+        const pending = repair.pending;
+        if (rt.deleted) {
+          pending?.reject(new Error("thread was removed"));
+          this.requestStorage.delete(rt);
+          continue;
+        }
+        if (pending) {
+          try {
+            try { await rt.saveRequests(pending.record); }
+            catch { rt.spillRequest(pending.record); }
+            repair.pending = undefined;
+            pending.resolve();
+          } catch (error) {
+            if (this.closingRequestStorage) {
+              repair.pending = undefined;
+              pending.reject(error);
+            }
+          }
+        } else if (!this.requestWrites.has(rt)) {
+          rt.retryRequestLedger();
+          if (rt.queueLedgerUnknown) await this.editQueue(rt, async () => { rt.loadQueue(); });
+        }
+        if (!repair.pending && !rt.requestLedgerUnknown && !rt.hasSpilledRequests && !rt.queueLedgerUnknown) {
+          this.requestStorage.delete(rt);
+          if (this.hasProviderGap(rt) || rt.journal?.complete === false) rt.projection = null;
+          this.requestStorageNotice(rt, "Request storage recovered.", "info");
+          if (!this.closingRequestStorage) {
+            this.resumeMeshAnswers(rt);
+            if (rt.pendingRequestCount() === 0 && rt.canDispatch() && await this.queueRecoveredAnswers(rt)) this.afterIdle(rt);
+          }
         }
       }
-      if (!waiting.size && !rt.requestLedgerUnknown && !rt.hasSpilledRequests && !rt.queueLedgerUnknown) {
-        this.requestStorage.delete(rt);
-        this.requestStorageNotice(rt, "Request storage recovered.", "info");
-        if (!this.closingRequestStorage) this.resumeMeshAnswers(rt);
-        if (!this.closingRequestStorage && rt.pendingRequestCount() === 0) {
-          try { if (this.queueRecoveredAnswers(rt) && rt.canDispatch()) this.afterIdle(rt); }
-          catch (error) { this.opts.log(`thread ${rt.id}: could not resume queued work: ${(error as Error).message}`); }
-        }
-      }
-    }
-    this.scheduleRequestStorageRetry();
-  }
-
-  private publishNativeRequest(rt: ThreadRuntime, rec: RequestRecord): void {
-    const opening = rec.openingItem!;
-    const item = { ...opening, state: rec.state, ...(rec.resolution ? { resolution: rec.resolution } : {}) };
-    this.append(rt, { type: "itemStarted", item }, undefined, true);
-    delete rec.openingItem;
-    this.updateIndex(rt);
-    this.activity.emit();
-    if (rec.state === "pending") this.mesh?.requestRaised(rt, rec);
-  }
-
-  private publishRequestState(rt: ThreadRuntime, rec: RequestRecord, resolution?: RequestResolution | null): void {
-    const ev: ThreadEvent = { type: "requestChanged", itemId: rec.itemId, requestId: rec.requestId, state: rec.state };
-    if (resolution) ev.resolution = resolution;
-    this.append(rt, ev, undefined, true);
-    this.updateIndex(rt);
-    this.activity.emit();
-    if (rt.pendingRequestCount() === 0) this.mesh?.holdReleased?.(rt);
-  }
-
-  private setRequestState(
-    rt: ThreadRuntime, rec: RequestRecord, state: RequestRecord["state"], resolution: RequestResolution | null,
-    observed = false,
-  ): boolean {
-    const next = { ...rec, state, ...(resolution ? { resolution } : {}) };
-    if (observed) {
-      Object.assign(rec, next);
-      if (!this.saveObservedRequest(rt, rec)) return false;
-      if (rec.openingItem) {
-        this.publishNativeRequest(rt, rec);
-        return true;
-      }
-    } else {
-      rt.saveRequests(next);
-      Object.assign(rec, next);
-    }
-    this.publishRequestState(rt, rec, resolution);
-    return true;
+    })().finally(() => {
+      this.requestStorageWork = undefined;
+      this.scheduleRequestStorageRetry();
+    });
   }
 
   async requestRespond(client: ClientLink, p: RequestRespondParams, source?: MessageSource): Promise<void> {
+    const approvalAt = p.response?.requestKind === "approval" ? performance.now() : undefined;
     await this.ops.run("request/respond", p.opId, async () => {
       if (this.channels.isDialogId(p.requestId)) {
         if (typeof p.threadId !== "string") throw notActed("invalid_params", "threadId is required");
-        this.channels.respond(p.threadId, p.requestId, p.response, client);
+        await this.channels.respond(p.threadId, p.requestId, p.response, client);
         return {};
       }
-      const rt = this.findThread(p.threadId);
+      const rt = await this.findThread(p.threadId);
       if (!rt || rt.deleted) throw notActed("thread_not_found", `no thread ${String(p.threadId)} on this target`);
+      if (this.requestStorage.has(rt)) {
+        throw notActed("pending_work_unknown", "YAAC is recovering request storage. Answer after storage recovers.");
+      }
+      if (rt.requestLedgerUnknown) {
+        await this.editRequests(rt, async () => { rt.retryRequestLedger(); });
+      }
       const rec = rt.requests.get(p.requestId);
-      if (!rec) throw notActed("request_not_found", `no request ${String(p.requestId)} in this thread`);
+      if (!rec) {
+        if (rt.requestLedgerUnknown) throw notActed("pending_work_unknown", "YAAC is recovering request storage. Answer after storage recovers.");
+        throw notActed("request_not_found", `no request ${String(p.requestId)} in this thread`);
+      }
       // A read-only harness sub-agent's request (D162) is answered by whoever may write to its
       // parent: the sub-agent is held by the agent that started it, which is not the one asking
       // for its approval — the user is.
@@ -4560,6 +5362,12 @@ export class Core {
         this.checkWriter(writer, client, true, true);
       }
       if (rec.state !== "pending") throw notActed("request_not_pending", `the request is ${rec.state}`, { state: rec.state });
+      if (!this.requestCardFromLedger(rec)) {
+        const journal = this.journalOf(rt);
+        if (journal.itemStateAt(rec.itemId, journal.headSeq)?.kind !== "request") {
+          throw notActed("pending_work_unknown", "YAAC could not read this saved request. Check its status before answering.");
+        }
+      }
       if (!p.response || p.response.requestKind !== rec.requestKind) {
         throw notActed("invalid_params", `the answer must be a ${rec.requestKind} answer`);
       }
@@ -4571,29 +5379,34 @@ export class Core {
           throw new NotActed(e as RpcError);
         }
       }
-      // A sub-agent's answer is its parent's orchestration acted on.
-      this.mesh?.humanInput?.(writer ?? rt);
       if (rec.requestKind === "meshPermission") {
         // yaacd's own request: answered by the mesh, never by the harness.
         if (!this.mesh) throw notActed("capability_missing", "the agent mesh is not available");
         await this.mesh.respond(rt, rec, p.response, client);
         return {};
       }
+      // A sub-agent's answer is its parent's orchestration acted on.
+      await this.mesh?.humanInput?.(writer ?? rt);
       if (rec.meshQuestion && questionAnswer) {
-        if (rec.meshQuestion.answerIntent) {
-          throw notActed("question_pending", "An answer is already saved for this question. YAAC is waiting to deliver it.");
-        }
-        if (rt.requestLedgerUnknown || this.requestStorage.has(rt)) {
-          throw notActed("pending_work_unknown", "YAAC is recovering request storage. Answer after storage recovers.");
-        }
         const resolution: RequestResolution = { by: "client", at: nowIso(), answer: questionAnswer, clientId: client.key };
         if (client.host) resolution.clientHost = client.host;
-        rec.submittedBy = { key: client.key, host: client.host, ...(source ? { source } : {}) };
-        rec.meshQuestion.answerIntent = { opId: p.opId, resolution };
         const identity = { opId: p.opId, threadId: rt.id };
-        if (!this.saveObservedRequest(rt, rec)) {
-          throw rpc("outcome_unknown", "YAAC could not confirm that your answer was saved. It will retry saving this answer.", identity);
-        }
+        await this.editRequests(rt, async () => {
+          if (rec.state !== "pending" || !rec.meshQuestion) throw notActed("request_not_pending", `the request is ${rec.state}`);
+          if (rec.meshQuestion.answerIntent) {
+            throw notActed("question_pending", "An answer is already saved for this question. YAAC is waiting to deliver it.");
+          }
+          if (rt.requestLedgerUnknown || this.requestStorage.has(rt)) {
+            throw notActed("pending_work_unknown", "YAAC is recovering request storage. Answer after storage recovers.");
+          }
+          const meshQuestion = { ...rec.meshQuestion, answerIntent: { opId: p.opId, resolution } };
+          const submittedBy = { key: client.key, host: client.host, ...(source ? { source } : {}) };
+          try { await this.saveObservedRequest(rt, { ...rec, meshQuestion, submittedBy }); }
+          catch {
+            throw rpc("outcome_unknown", "YAAC could not confirm that your answer was saved. Check the original operation before sending again.", identity);
+          }
+          Object.assign(rec, { meshQuestion, submittedBy });
+        });
         const waiting = await this.deliverMeshAnswer(rt, rec);
         if (waiting) {
           this.notePendingMeshAnswer(rt, rec, waiting);
@@ -4639,15 +5452,35 @@ export class Core {
           throw notActed("provider_unavailable", "The harness has not made this question available to YAAC again. It is still pending.");
         }
       }
-      rec.submittedBy = { key: client.key, host: client.host };
       // Journaled (without the answer) before it is handed over.
-      this.setRequestState(rt, rec, "submitted", null);
-      try {
-        await provider.respond(rt.record.native, rec.requestId, p.response);
-      } catch (e) {
-        if ((rec.state as string) === "submitted") this.setRequestState(rt, rec, "unknown", null);
-        throw rpc("provider_unavailable", `the harness did not take the answer: ${(e as Error).message}`);
+      await this.setRequestState(rt, rec, "submitted", null, { submittedBy: { key: client.key, host: client.host, ...(source ? { source } : {}) } }, true);
+      let invoked: number | undefined;
+      if (approvalAt !== undefined) {
+        invoked = performance.now();
+        recordTime("approval dispatch to provider invocation", approvalAt);
+        this.approvalTimings.set(rec, invoked);
       }
+      try {
+        let responding: Promise<void>;
+        try { responding = provider.respond(rt.record.native, rec.requestId, p.response); }
+        catch (e) {
+          if (!(e instanceof GenerationClosed)) throw e;
+          if (await this.confirmedAnswer(rec)) return {};
+          await this.setRequestState(rt, rec, "pending", null, { submittedBy: undefined });
+          throw notActed("provider_unavailable", e.message);
+        }
+        await responding;
+      } catch (e) {
+        this.approvalTimings.delete(rec);
+        if (e instanceof NotActed) throw e;
+        if (await this.confirmedAnswer(rec)) return {};
+        await this.setRequestState(rt, rec, "unknown", null);
+        if (await this.confirmedAnswer(rec)) return {};
+        throw rpc("outcome_unknown", `the harness did not confirm the answer: ${(e as Error).message}`);
+      } finally {
+        if (invoked !== undefined) recordTime("approval provider invocation to RPC outcome", invoked);
+      }
+      await this.requestConfirmations.get(rec);
       return {};
     });
   }
@@ -4669,7 +5502,8 @@ export class Core {
       }
     }
     const journal = this.journalOf(rt);
-    const item = journal.itemStateAt(rec.itemId, journal.headSeq) ?? (await this.ensureProjection(rt)).get(rec.itemId);
+    const item = this.requestCardFromLedger(rec) ?? journal.itemStateAt(rec.itemId, journal.headSeq)
+      ?? (await this.ensureProjection(rt)).get(rec.itemId);
     if (rec.state !== "pending") throw notActed("request_not_pending", `the request is ${rec.state}`, { state: rec.state });
     if (rt.deleted || rt.record.nativeDeleteInterrupted || this.storeAway(rt) || this.registry.get(rt.record.instance)?.provider !== provider) {
       throw notActed("provider_unavailable", "YAAC could not verify the harness session. The question is still pending.");
@@ -4687,15 +5521,17 @@ export class Core {
     catch (error) { throw new NotActed(error as RpcError); }
     const resolution: RequestResolution = { by: "client", at: nowIso(), answer, clientId: client.key };
     if (client.host) resolution.clientHost = client.host;
-    rec.submittedBy = { key: client.key, host: client.host, ...(source ? { source } : {}) };
-    rec.recoveredQuestion = { detached: true, body, followup: { opId: p.opId } };
+    const recoveredQuestion: NonNullable<RequestRecord["recoveredQuestion"]> = { detached: true, body, followup: { opId: p.opId } };
+    const submittedBy = { key: client.key, host: client.host, ...(source ? { source } : {}) };
     try {
-      if (this.setRequestState(rt, rec, "resolved", resolution, true) && this.queueRecoveredAnswers(rt)) this.pump(rt);
+      await this.setRequestState(rt, rec, "resolved", resolution, { recoveredQuestion, submittedBy }, true);
+      if (await this.queueRecoveredAnswers(rt)) this.pump(rt);
     } catch (error) {
+      if (error instanceof NotActed) throw error;
       this.opts.log(`thread ${rt.id}: could not publish the recovered answer: ${(error as Error).message}`);
-      this.watchRequestStorage(rt).set(rec.requestId, rec);
+      this.watchRequestStorage(rt);
     }
-    if (!rec.recoveredQuestion.followup?.queued) {
+    if (!rec.recoveredQuestion?.followup?.queued) {
       throw rpc("outcome_unknown", "YAAC could not yet confirm the recovered answer was queued. Check the original operation before sending again.", { opId: p.opId });
     }
   }
@@ -4790,7 +5626,7 @@ export class Core {
   }
 
   async forkPreview(p: ThreadForkPreviewParams): Promise<ThreadForkPreviewResult> {
-    const src = this.requireThread(p.source);
+    const src = await this.requireThread(p.source);
     await this.ensureProjection(src);
     const plan = this.forkPlan(src, p.instance);
     const account = plan.dest.descriptor.store.account ?? null;
@@ -4816,7 +5652,7 @@ export class Core {
 
   async threadFork(client: ClientLink, p: ThreadForkParams, source?: MessageSource): Promise<ThreadForkResult> {
     return this.ops.run("thread/fork", p.opId, async () => {
-      const src = this.findThread(p.source);
+      const src = await this.findThread(p.source);
       if (!src || src.deleted) throw notActed("thread_not_found", `no thread ${String(p.source)} on this target`);
       let plan;
       try {
@@ -4864,7 +5700,7 @@ export class Core {
   }
 
   private async forkInto(p: ThreadForkParams, withInput: boolean): Promise<{ rt: ThreadRuntime; parts: InputPart[] | null }> {
-    const src = this.findThread(p.source);
+    const src = await this.findThread(p.source);
     if (!src || src.deleted) throw notActed("thread_not_found", `no thread ${String(p.source)} on this target`);
     let plan;
     try {
@@ -4892,6 +5728,7 @@ export class Core {
     const model = forkModel();
     const key = srcInst.config.id;
     this.pendingStarts.set(key, (this.pendingStarts.get(key) ?? 0) + 1);
+    let rt: ThreadRuntime | undefined;
     try {
       const provider = srcInst.provider!;
       const launch = await this.firstPromptLaunch(plan.dest, provider).catch(e => {
@@ -4907,7 +5744,7 @@ export class Core {
       }).catch(e => {
         throw rpc("provider_unavailable", `the harness did not fork the thread: ${(e as Error).message}`);
       });
-      const rt = this.createThread(
+      rt = await this.createThread(
         plan.dest,
         native,
         {
@@ -4920,6 +5757,7 @@ export class Core {
         },
         false,
         launch.storeKey,
+        true,
       );
       const cutoff = p.atTurn ?? this.lastCompletedTurn(src);
       const handoff: Item = { id: `fork:${src.id}`, turnId: cutoff ?? "", status: "completed", kind: "handoff", forkKind: "native", forkedFrom: src.id, cutoffTurn: cutoff, startedAt: nowIso(), completedAt: nowIso() };
@@ -4928,7 +5766,7 @@ export class Core {
       this.trustNotice(rt, trusted);
       return { rt, parts };
     } finally {
-      this.finishPendingStart(key);
+      this.finishPendingStart(key, rt);
     }
   }
 
@@ -4949,7 +5787,8 @@ export class Core {
     if (!cutoff) throw notActed("invalid_params", "the thread has no completed turn to fork from yet");
     const file = path.join(this.opts.home, "handoffs", sha256Hex(uploadsKey).slice(0, 24), "transcript.md");
     ensureDir(path.dirname(file));
-    fs.writeFileSync(file, rendered.markdown, { mode: 0o600 });
+    this.opts.persistence.replaceSync(file, "handoff transcript", rendered.markdown, true,
+      [path.dirname(path.dirname(file)), this.opts.home]);
     const where = this.mesh?.whereIs?.(src);
     const meshTools = (dest.descriptor.capabilities ?? []).includes("meshTools");
     const input = await this.buildInput(uploadsKey, parts, "user");
@@ -4973,7 +5812,7 @@ export class Core {
     }
     const title = `${this.summaryOf(src).title} (fork)`;
     const firstText = parts.find((x) => x.type === "text") as { text?: string } | undefined;
-    const rt = this.createThread(
+    const rt = await this.recordAcceptedConversation(
       dest,
       started.thread,
       {
@@ -5007,11 +5846,12 @@ export class Core {
       startedAt: at,
       completedAt: at,
     };
-    this.append(rt, { type: "itemStarted", item: handoff });
-    this.append(rt, { type: "itemCompleted", item: handoff });
-    this.turnBegan(rt, started.turn, "user", parts, { key: client.key, host: client.host, ...(source ? { source } : {}) }, undefined, p.opId);
-    this.trustNotice(rt, trusted);
-    this.finishPendingStart(key);
+    await this.finishAcceptedStart(key, rt, async () => {
+      this.append(rt, { type: "itemStarted", item: handoff });
+      this.append(rt, { type: "itemCompleted", item: handoff });
+      await this.turnBegan(rt, started.turn, "user", parts, { key: client.key, host: client.host, ...(source ? { source } : {}) }, undefined, p.opId);
+      this.trustNotice(rt, trusted);
+    });
     if (typeof provider.rename === "function" && (dest.descriptor.capabilities ?? []).includes("threadRename")) {
       void provider.rename(started.thread, title).catch((e: Error) => this.opts.log(`naming the fork ${rt.id} failed: ${e.message}`));
     }
@@ -5065,15 +5905,16 @@ export class Core {
 
   private retentionWorkBlockers(rt: ThreadRuntime, unsettledSenders: ReadonlySet<string>): Array<{ code: string; detail: string }> {
     const blockers: Array<{ code: string; detail: string }> = [];
-    if (rt.requestLedgerUnknown || rt.queueLedgerUnknown || this.requestStorage.has(rt)) {
+    if (rt.requestLedgerUnknown || rt.queueLedgerUnknown || this.requestStorage.has(rt) || this.requestWrites.has(rt) || this.queueWrites.has(rt)) {
       blockers.push({ code: "pending_work_unknown", detail: "YAAC could not reconcile this thread's pending-work ledger." });
     }
-    if ([...rt.requests.values()].some((request) => request.state !== "resolved" && request.state !== "expired")
+    if (this.arrivingRequests.has(rt) || this.providerIngress?.hasPendingRequest(rt.record.instance, rt.record.storeKey, rt.record.native)
+      || [...rt.requests.values()].some((request) => request.state !== "resolved" && request.state !== "expired")
       || this.channels.threadHasPending(rt.id)) {
       blockers.push({ code: "awaiting_user", detail: "This thread has a request waiting for you or still being settled." });
     }
     if (rt.waiting.size) blockers.push({ code: "worker_waiting", detail: "This thread is waiting for another agent." });
-    if (rt.activeTurn || rt.expectTurn || rt.dispatching || rt.claimed || rt.compactDriver) {
+    if (rt.activeTurn || rt.expectTurn || rt.dispatching || rt.claimed || rt.compactDriver || rt.opening) {
       blockers.push({ code: "turn_in_progress", detail: "This thread is running." });
     }
     if (rt.queue.length || rt.userQueue.length) blockers.push({ code: "queued_work", detail: "This thread has queued work." });
@@ -5151,7 +5992,7 @@ export class Core {
         const id = address.slice(address.indexOf("/") + 1);
         return this.legacyRetention.has(id) || this.retentionAdmissions.has(id) || [...this.clients].some((client) => client.isSubscribed?.(id));
       },
-      publish: (member, protect) => {
+      publish: async (member, protect) => {
         const rt = this.thread(member.address.slice(member.address.indexOf("/") + 1));
         if (!rt || rt.deleted) return;
         if (rt.record.native !== member.nativeId || rt.record.storeKey !== member.storeKey) {
@@ -5160,52 +6001,62 @@ export class Core {
         rt.record.archived = member.archived;
         rt.record.userArchived = member.archived;
         rt.record.protectedArchive = protect && member.archived ? true : undefined;
-        rt.saveRecord();
+        await rt.saveRecord();
         this.updateIndex(rt);
       },
     };
   }
 
   reserveFamily(plan: HousekeepingReserveParams): Promise<void> {
-    return reserveFamilyArchive(this.retention, this.familyArchiveHooks(), plan);
+    return this.trackFamilyWork(() => reserveFamilyArchive(this.retention, this.familyArchiveHooks(), plan));
   }
 
   renewFamily(command: HousekeepingCommandRef): Promise<void> {
-    return renewFamilyArchive(this.retention, this.familyArchiveHooks(), command);
+    return this.trackFamilyWork(() => renewFamilyArchive(this.retention, this.familyArchiveHooks(), command));
   }
 
   applyFamily(params: ThreadFamilyApplyParams): Promise<ThreadFamilyApplyResult> {
-    return applyFamilyArchive(this.retention, this.familyArchiveHooks(), params);
+    return this.trackFamilyWork(() => applyFamilyArchive(this.retention, this.familyArchiveHooks(), params));
   }
 
   familyStatus(params: HousekeepingStatusParams): Promise<HousekeepingStatusResult> {
-    return familyArchiveStatus(this.retention, this.familyArchiveHooks(), params);
+    return this.trackFamilyWork(() => familyArchiveStatus(this.retention, this.familyArchiveHooks(), params));
   }
 
   commitFamilyDelete(command: HousekeepingCommandRef): Promise<void> {
-    return commitFamilyDelete(this.retention, this.familyArchiveHooks(), command, (evidence) => this.publishFamilyDelete(evidence));
+    return this.trackFamilyWork(() => commitFamilyDelete(this.retention, this.familyArchiveHooks(), command,
+      (evidence) => this.publishFamilyDelete(evidence)));
   }
 
-  private publishFamilyDelete(evidence: DeleteEvidence[]): void {
+  private async publishFamilyDelete(evidence: DeleteEvidence[]): Promise<void> {
     const entries = evidence.map((member) => ({ member, rt: this.thread(member.address.slice(member.address.indexOf("/") + 1)) }));
     const hooks = this.familyArchiveHooks();
-    for (const { member, rt } of entries) {
-      if (!rt) continue;
+    const check = ({ member, rt }: (typeof entries)[number]) => {
+      if (!rt) return;
       if (hooks.deleteWork(member.address) !== member.work || rt.record.instance !== member.instance
         || rt.record.native !== member.observation.info.native || rt.record.storeKey !== member.storeKey) {
         throw rpc("outcome_unknown", "A reviewed thread changed before its YAAC history could be removed.");
       }
-    }
-    for (const { rt } of entries) if (rt) this.forget(rt);
+    };
+    for (const entry of entries) check(entry);
+    for (const entry of entries) if (entry.rt) await this.forget(entry.rt, () => check(entry));
   }
 
   releaseFamily(command: HousekeepingCommandRef): void {
+    if (this.admissionStopped) throw rpc("internal_error", "yaacd is stopping");
     for (const address of this.retention.release(command)) {
       const rt = this.thread(address.slice(address.indexOf("/") + 1));
       if (!rt) continue;
       this.pump(rt);
       this.mesh?.holdReleased?.(rt);
     }
+  }
+
+  private trackFamilyWork<T>(run: () => Promise<T>): Promise<T> {
+    if (this.admissionStopped) return Promise.reject(rpc("internal_error", "yaacd is stopping"));
+    const work = Promise.resolve().then(run).finally(() => this.familyWork.delete(work));
+    this.familyWork.add(work);
+    return work;
   }
 
   /** Read the complete local branch without bringing a thread or a memo into sync. */
@@ -5369,14 +6220,14 @@ export class Core {
 
   async threadRename(p: { opId: string; threadId: string; title: string }): Promise<void> {
     await this.ops.run("thread/rename", p.opId, async () => {
-      const rt = this.findThread(p.threadId);
+      const rt = await this.findThread(p.threadId);
       if (!rt || rt.deleted) throw notActed("thread_not_found", `no thread ${String(p.threadId)}`);
       if (typeof p.title !== "string" || !p.title.trim()) throw notActed("invalid_params", "title is required");
       const provider = await this.gated(rt, "threadRename", "rename");
       await provider.rename!(rt.record.native, p.title);
       rt.record.titleOverride = p.title;
       rt.record.updatedAt = nowIso();
-      rt.saveRecord();
+      await rt.saveRecord();
       this.updateIndex(rt);
       return {};
     });
@@ -5384,7 +6235,7 @@ export class Core {
 
   async threadArchive(p: { opId: string; threadId: string }): Promise<void> {
     await this.ops.run("thread/archive", p.opId, async () => {
-      const rt = this.findThread(p.threadId);
+      const rt = await this.findThread(p.threadId);
       if (!rt || rt.deleted) throw notActed("thread_not_found", `no thread ${String(p.threadId)}`);
       return this.withLegacyRetention(rt, async () => {
         await this.requireRetentionSingleton(rt, "archive");
@@ -5397,7 +6248,7 @@ export class Core {
         rt.record.archived = true;
         rt.record.userArchived = true;
         rt.record.protectedArchive = stopReason ? true : undefined;
-        rt.saveRecord();
+        await rt.saveRecord();
         this.updateIndex(rt);
         if (stopReason) throw rpc("retention_stopped", `${stopReason} The harness archived the session. YAAC kept it visible.`);
         return {};
@@ -5408,7 +6259,7 @@ export class Core {
   /** `thread/unarchive`, with the harness's own unarchive (under `threadArchive`). */
   async threadUnarchive(p: { opId: string; threadId: string }): Promise<void> {
     await this.ops.run("thread/unarchive", p.opId, async () => {
-      const rt = this.findThread(p.threadId);
+      const rt = await this.findThread(p.threadId);
       if (!rt || rt.deleted) throw notActed("thread_not_found", `no thread ${String(p.threadId)}`);
       return this.withLegacyRetention(rt, async () => {
         await this.requireRetentionSingleton(rt, "restore");
@@ -5424,7 +6275,7 @@ export class Core {
         rt.record.archived = false;
         rt.record.userArchived = false;
         rt.record.protectedArchive = undefined;
-        rt.saveRecord();
+        await rt.saveRecord();
         this.updateIndex(rt);
         return {};
       });
@@ -5480,7 +6331,7 @@ export class Core {
     return observed;
   }
 
-  private saveStandaloneDeleteObservation(rt: ThreadRuntime, disposition?: "unchanged" | "removed" | "partial" | "present"): void {
+  private async saveStandaloneDeleteObservation(rt: ThreadRuntime, disposition?: "unchanged" | "removed" | "partial" | "present"): Promise<void> {
     const present = disposition === "unchanged" || disposition === "present";
     rt.record.nativeDeleteInterrupted = disposition === "removed" ? "removed"
       : present ? undefined : "unverified";
@@ -5491,7 +6342,7 @@ export class Core {
       && !this.requestStorage.has(rt))) {
       delete rt.record.standaloneDeleteIntent;
     }
-    try { rt.saveRecord(true); }
+    try { await rt.saveRecord(); }
     catch (error) {
       rt.record.standaloneDeleteIntent = intent;
       throw error;
@@ -5505,11 +6356,12 @@ export class Core {
    */
   async threadDelete(client: ClientLink, p: { opId: string; threadId: string; alsoInHarness?: boolean }): Promise<void> {
     await this.ops.run("thread/delete", p.opId, async () => {
-      const rt = this.findThread(p.threadId);
+      const rt = await this.findThread(p.threadId);
       if (!rt || rt.deleted) throw notActed("thread_not_found", `no thread ${String(p.threadId)}`);
       return this.withLegacyRetention(rt, async () => {
         await this.refreshExternal(rt);
         this.checkWriter(rt, client, true);
+        let verifyNativeRemoval: (() => void) | undefined;
         if (p.alsoInHarness === true) {
           const provider = await this.gated(rt, "threadDelete", "remove");
           const evidence = new Map<string, NativeDeleteMember>();
@@ -5528,7 +6380,7 @@ export class Core {
           rt.record.standaloneDeleteIntent = {
             opId: p.opId, instance, storeKey: store, threadCreatedAt: rt.record.createdAt, observation: reviewed,
           };
-          try { rt.saveRecord(true); }
+          try { await rt.saveRecord(); }
           catch (error) {
             throw notActed("retention_journal_unavailable", `Could not save the native Delete intent: ${(error as Error).message}`);
           }
@@ -5549,7 +6401,7 @@ export class Core {
           } catch (error) { workBlocker = (error as Error).message; }
           if (workBlocker || observed?.disposition !== "removed") {
             const disposition = observed?.disposition;
-            this.saveStandaloneDeleteObservation(rt, disposition);
+            await this.saveStandaloneDeleteObservation(rt, disposition);
             const native = observed?.detail ?? observationError ?? (disposition === "removed" ? "The harness session was removed."
               : disposition === "unchanged" ? nativeError ?? "The harness session is still present."
                 : "YAAC could not verify complete removal of the harness session.");
@@ -5558,13 +6410,28 @@ export class Core {
             this.updateIndex(rt);
             throw rpc(workBlocker || disposition === "unchanged" ? "retention_stopped" : "outcome_unknown", message);
           }
-          this.recordStandaloneRemoval(instance, store, nativeId);
-        } else {
-          this.assertRetentionWorkSettled(rt);
-          this.forgotten.add(this.nativeKey(rt.record.instance, rt.record.native));
-          this.saveForgotten();
+          verifyNativeRemoval = () => {
+            if ([...rt.requests.values()].some(request => !earlierRequests.has(request))) {
+              throw rpc("outcome_unknown", "A request arrived while the harness was deleting this thread. YAAC kept the thread and its history.");
+            }
+            this.recordStandaloneRemoval(instance, store, nativeId);
+          };
         }
-        this.forget(rt);
+        await this.forget(rt, () => {
+          if (verifyNativeRemoval) {
+            try { this.assertRetentionWorkSettled(rt); }
+            catch (error) {
+              const message = error instanceof NotActed ? error.error.message : (error as Error).message;
+              throw rpc("outcome_unknown", `${message} YAAC kept the thread and its history.`);
+            }
+            verifyNativeRemoval();
+          } else {
+            this.assertRetentionWorkSettled(rt);
+            const next = new Set(this.forgotten).add(this.nativeKey(rt.record.instance, rt.record.native));
+            this.saveForgotten(next);
+            this.forgotten = next;
+          }
+        });
         return {};
       }, p.alsoInHarness === true);
     });
@@ -5593,20 +6460,19 @@ export class Core {
         return current?.descriptor.store.key === store ? current.provider ?? undefined : undefined;
       });
     } else {
-      this.channels.respond(undefined, requestId, response, client);
+      await this.channels.respond(undefined, requestId, response, client);
     }
   }
 
-  private saveForgotten(deleted: ReadonlySet<string> = this.standaloneDeleted): void {
-    writeJsonAtomic(this.forgottenFile, { natives: [...this.forgotten], deleted: [...deleted] });
+  private saveForgotten(natives: ReadonlySet<string>, deleted: ReadonlySet<string> = this.standaloneDeleted): void {
+    this.opts.persistence.replaceSync(this.forgottenFile, "forgotten.json", JSON.stringify({ natives: [...natives], deleted: [...deleted] }));
   }
 
   private recordStandaloneRemoval(instance: string, store: string, native: string): void {
     const key = JSON.stringify([instance, store, native]);
     const deleted = new Set(this.standaloneDeleted).add(key);
     try {
-      this.saveForgotten(deleted);
-      syncDirectory(this.opts.home);
+      this.saveForgotten(this.forgotten, deleted);
       this.standaloneDeleted.add(key);
     } catch (error) {
       throw rpc("outcome_unknown", `The harness removed the session but YAAC could not record the removal: ${(error as Error).message}`);
@@ -5619,26 +6485,47 @@ export class Core {
 
   /** An explicit lookup found a forgotten session: it is wanted again. */
   private remember(instanceId: string, native: string): void {
-    if (this.forgotten.delete(this.nativeKey(instanceId, native))) this.saveForgotten();
+    const key = this.nativeKey(instanceId, native);
+    if (this.forgotten.has(key)) {
+      const next = new Set(this.forgotten);
+      next.delete(key);
+      this.saveForgotten(next);
+      this.forgotten = next;
+    }
   }
 
-  private forget(rt: ThreadRuntime): void {
-    this.channels.threadRemoved(rt.id);
-    this.mesh?.threadRemoved(rt);
-    this.voice.endThread(rt.id, "The thread was removed.");
-    this.calls.endThread(rt.id, "The thread was removed.");
-    for (const rec of rt.requests.values()) this.questionWaiters.get(rec)?.(null);
-    rt.deleted = true;
-    for (const w of rt.queue.splice(0)) w.reject(rpc("thread_not_found", "the thread was deleted"));
-    if (rt.flushTimer) clearTimeout(rt.flushTimer);
-    rt.journal?.destroy();
-    fs.rmSync(rt.dir, { recursive: true, force: true });
-    this.uploads.removeThread(rt.uploadsKey);
-    // A handoff transcript is pinned to its thread: it goes with it.
-    if (rt.record.handoffTranscript) fs.rmSync(path.dirname(rt.record.handoffTranscript), { recursive: true, force: true });
-    this.threads.delete(rt.id);
-    this.byNative.delete(rt.record.instance, rt.record.native, rt.id);
-    if (this.index.remove(rt.id)) this.broadcast("thread/removed", { threadId: rt.id, token: this.index.token });
+  private async forget(rt: ThreadRuntime, verify?: () => void): Promise<void> {
+    await this.channels.threadRemoved(rt.id);
+    await this.mesh?.threadRemoved(rt);
+    await this.requestWrites.get(rt)?.catch(() => {});
+    await this.queueWrites.get(rt)?.catch(() => {});
+    await rt.journal?.drain();
+    await rt.drainRecord(() => {
+      // The final check, admission cutoff and local removal form one event-loop step.
+      if (rt.journal?.hasUncommittedEntries) throw rpc("pending_work_unknown", "YAAC kept the thread while its journal has uncommitted work.");
+      verify?.();
+      this.opts.persistence.assertWritable("thread removal");
+      rt.deleted = true;
+      this.voice.endThread(rt.id, "The thread was removed.");
+      this.calls.endThread(rt.id, "The thread was removed.");
+      for (const rec of rt.requests.values()) this.questionWaiters.get(rec)?.(null);
+      this.spoolSweepDue.delete(rt);
+      this.spoolSweepDeferred.delete(rt);
+      this.spoolSizes.delete(rt.id);
+      for (const w of rt.queue.splice(0)) w.reject(rpc("thread_not_found", "the thread was deleted"));
+      if (rt.flushTimer) clearTimeout(rt.flushTimer);
+      for (const { inputBytes } of rt.pendingDeltas.values()) if (inputBytes) this.opts.persistence.releaseInput(inputBytes);
+      rt.pendingDeltas.clear();
+      rt.journal?.destroy();
+      fs.rmSync(rt.dir, { recursive: true, force: true });
+      this.threads.delete(rt.id);
+      this.byNative.delete(rt.record.instance, rt.record.native, rt.id);
+      this.uploads.removeThread(rt.uploadsKey);
+      // A handoff transcript is pinned to its thread: it goes with it.
+      if (rt.record.handoffTranscript) fs.rmSync(path.dirname(rt.record.handoffTranscript), { recursive: true, force: true });
+    });
+    await this.opts.persistence.syncDirectory(this.threadsDir);
+    if (!this.threads.has(rt.id) && this.index.remove(rt.id)) this.broadcast("thread/removed", { threadId: rt.id, token: this.index.token });
     this.activity.emit();
   }
 
@@ -5664,12 +6551,12 @@ export class Core {
     if (!force && state.failedAt !== undefined && Date.now() - state.failedAt < 1000) return;
     const store = instance.descriptor.store.key;
     const native = rt.record.native;
-    const stillPending = () => !rt.deleted && instance.provider === provider && instance.descriptor.store.key === store && this.needsMetadata(rt);
+    const stillPending = () => !this.closing && !rt.deleted && instance.provider === provider && instance.descriptor.store.key === store && this.needsMetadata(rt);
     state.pending = Promise.resolve().then(async () => {
       if (!stillPending()) return;
       const info = await provider.lookupThread!(native);
       if (!stillPending()) return;
-      if (info?.native === native && info.cwd) this.discovered(instance, info);
+      if (info?.native === native && info.cwd) await this.discovered(instance, info);
       else {
         state.failedAt = Date.now();
         this.updateIndex(rt);
@@ -5687,79 +6574,247 @@ export class Core {
     return state.pending;
   }
 
-  private onProviderEvent(instanceId: string, ev: ProviderEvent): void {
-    try {
-      this.handleProviderEvent(instanceId, ev);
-    } catch (e) {
-      this.opts.log(`provider event ${ev.type} from ${instanceId} failed: ${(e as Error).stack ?? e}`);
+  private async applyIngress(record: Positioned<ProviderEvent>, live: boolean): Promise<void> {
+    const { source, fact, position } = record;
+    if (fact.type === "descriptorChanged" || fact.type === "rateLimitsChanged") return;
+    const binding = this.observationBinding(source.instance, source.store);
+    const native = "thread" in fact ? fact.thread : fact.type === "threadChanged" ? fact.info.native : undefined;
+    while (native && this.pendingStarts.has(source.instance)) {
+      const bound = this.observedThreadId(source.instance, native, binding);
+      if (bound) {
+        const rt = this.threads.get(bound);
+        const opening = rt && this.threadOpening(rt);
+        if (!opening) break;
+        await opening;
+        continue;
+      }
+      await new Promise<void>((wake) => {
+        const listeners = this.ingressStarts.get(source.instance) ?? new Set();
+        listeners.add(wake);
+        this.ingressStarts.set(source.instance, listeners);
+      });
+    }
+    if (this.closing) throw new Error("provider observation reached a closed session");
+    const size = incomingBytes(fact);
+    // The ingress reader owns the carrier workspace while a large tool result is spooled.
+    // It cannot consume a second reservation larger than the session queue itself.
+    const fits = this.opts.persistence.fitsInput(size);
+    const toolBody = "item" in fact && fact.item.kind === "toolCall" && typeof fact.item.output === "string";
+    if (!fits && !toolBody) throw new Error("the provider observation exceeds the session input bound");
+    const bytes = fits ? size : 0;
+    while (!this.opts.persistence.reserveInput(bytes)) await this.opts.persistence.waitForCapacity();
+    const work = this.onProviderEvent(source.instance, fact, binding, {
+      bytes, retained: false,
+      ingress: { id: `${source.generation}:${source.ordinal}`, position, store: source.store, replay: !live },
+    });
+    if (work === false) throw new Error("could not apply an admitted provider observation");
+    await work;
+  }
+
+  private hasProviderGap(rt: ThreadRuntime): boolean {
+    return this.providerIngress?.gaps.some(gap => gap.instance === rt.record.instance && gap.store === rt.record.storeKey) ?? false;
+  }
+
+  private showProviderGap(gap: CoverageGap): void {
+    const id = `provider-history-gap:${sha256Hex(JSON.stringify(gap)).slice(0, 32)}`;
+    for (const rt of this.allThreads()) {
+      if (rt.record.instance !== gap.instance || rt.record.storeKey !== gap.store) continue;
+      const key = `${rt.id}:${id}`;
+      if (this.providerGapNotices.has(key)) continue;
+      const journal = this.journalOf(rt);
+      if (journal.itemStateAt(id, journal.headSeq)) continue;
+      const item: Item = {
+        id, turnId: rt.activeTurn ?? "", kind: "notice", status: "completed", noticeKind: "warning",
+        text: `History may be incomplete since ${gap.gapSince}. Reopen this thread to read the history the provider still has.`,
+      };
+      this.providerGapNotices.add(key);
+      const work = this.appendDurable(rt, { type: "itemCompleted", item })
+        .then(() => { rt.projection = null; })
+        .finally(() => this.providerGapNotices.delete(key));
+      this.trackProviderEvent("could not publish a provider history gap", work);
     }
   }
 
-  private handleProviderEvent(instanceId: string, ev: ProviderEvent): void {
-    const instance = this.registry.get(instanceId);
-    if (!instance) return;
+  private onProviderEvent(instanceId: string, ev: ProviderEvent, binding: ProviderEventBinding,
+    reserved?: InputAdmission): void | Promise<void> | false {
+    if (ev.type === "descriptorChanged" || ev.type === "rateLimitsChanged") return;
+    let admission: InputAdmission;
+    try { admission = reserved ?? { bytes: incomingBytes(ev), retained: false }; }
+    catch (error) {
+      this.providerInputFailed = true;
+      this.opts.log(`[${instanceId}] could not account for ${ev.type} input: ${error}`);
+      return false;
+    }
+    if (!reserved && !this.opts.persistence.reserveInput(admission.bytes)) {
+      if (!this.pressureReported.has(instanceId)) {
+        this.pressureReported.add(instanceId);
+        this.opts.log(`[${instanceId}] storage is behind on provider input; the source must pause or recover its stream`);
+      }
+      recordCount("provider input backpressure");
+      return false;
+    }
+    if (!this.opts.persistence.inputIsSlow) this.pressureReported.delete(instanceId);
+    const native = "thread" in ev ? ev.thread : ev.type === "threadChanged" ? ev.info.native : undefined;
+    const key = native === undefined ? undefined : this.nativeKey(instanceId, native);
+    const ingress = admission.ingress;
+    const id = native === undefined ? undefined : this.observedThreadId(instanceId, native, binding);
+    const rt = id ? this.threads.get(id) : undefined;
+    // Hold observations before creating an async tail. Otherwise a later event
+    // can reach the new binding while the earlier event is still buffered.
+    if (!ingress && native !== undefined && ((!rt && this.pendingStarts.has(instanceId)) || (rt && this.threadOpening(rt)))) {
+      this.bufferEvent(instanceId, ev, admission, binding);
+      return;
+    }
+    const arriving = ev.type === "requestRaised" ? rt : undefined;
+    if (arriving) this.arrivingRequests.set(arriving, (this.arrivingRequests.get(arriving) ?? 0) + 1);
+    const finish = () => {
+      if (!admission.retained) this.opts.persistence.releaseInput(admission.bytes);
+      if (arriving) {
+        const remaining = this.arrivingRequests.get(arriving)! - 1;
+        if (remaining) this.arrivingRequests.set(arriving, remaining);
+        else this.arrivingRequests.delete(arriving);
+      }
+    };
+    const starting = rt && this.turnBegins.get(rt);
+    const previous = (key === undefined ? undefined : this.providerTails.get(key)) ?? (starting && !starting.settled ? starting.committed : undefined);
+    try {
+      const handle = () => this.handleProviderEvent(instanceId, ev, binding, admission);
+      const work = previous ? previous.then(handle) : handle();
+      if (!work) {
+        finish();
+        return;
+      }
+      if (ev.type === "requestResolved") {
+        const rec = rt?.requests.get(ev.requestId);
+        if (rec && !this.requestConfirmations.has(rec)) this.requestConfirmations.set(rec, work);
+      }
+      const confirm = "persisted" in ev ? ev.persisted : undefined;
+      const handled = confirm ? work.catch((error: unknown) => {
+        confirm(error);
+        throw error;
+      }) : work;
+      const settled = handled.finally(finish);
+      const background = this.trackProviderEvent(`provider event ${ev.type} from ${instanceId} failed`, settled);
+      const pending = ingress ? settled : background;
+      if (key !== undefined) {
+        this.providerTails.set(key, pending);
+        const clear = () => {
+          if (this.providerTails.get(key) !== pending) return;
+          this.providerTails.delete(key);
+          if (rt?.journal?.mayReclaimOutputs && this.spoolSweepDeferred.has(rt)) this.scheduleOutputSweep(rt);
+        };
+        void pending.then(clear, clear);
+      }
+      return pending;
+    } catch (e) {
+      finish();
+      if ("persisted" in ev) ev.persisted?.(e);
+      this.providerInputFailed = true;
+      this.opts.log(`provider event ${ev.type} from ${instanceId} failed: ${(e as Error).stack ?? e}`);
+      if (ingress) return Promise.reject(e);
+    }
+  }
+
+  private trackProviderEvent(label: string, settled: Promise<void>): Promise<void> {
+    const pending = settled.catch((error) => {
+      this.providerInputFailed = true;
+      this.opts.log(`${label}: ${error}`);
+    });
+    this.providerEvents.add(pending);
+    void pending.then(() => this.providerEvents.delete(pending));
+    return pending;
+  }
+
+  private async handleProviderEvent(instanceId: string, ev: ProviderEvent, binding: ProviderEventBinding, admission?: InputAdmission): Promise<void> {
+    if (this.closing) {
+      if (admission?.ingress) throw new Error("provider observation reached a closed session");
+      if ("persisted" in ev) ev.persisted?.(new Error("provider input arrived after shutdown drain"));
+      return;
+    }
+    const { instance, store } = binding;
+    if (!instance) {
+      if (admission?.ingress) throw new Error(`provider ${instanceId} is unavailable for ingress recovery`);
+      if ("persisted" in ev) ev.persisted?.(new Error("provider instance is no longer registered"));
+      return;
+    }
     // Not about a thread: the registry's listeners (re-probe; rate limits, session/ratelimits.ts) take these.
     if (ev.type === "descriptorChanged" || ev.type === "rateLimitsChanged") return;
     if (ev.type === "threadChanged") {
-      if (this.retiredBinding(instanceId, instance.descriptor.store.key, ev.info.native)) return;
-      if (this.pendingStarts.has(instanceId) && !this.byNative.has(instanceId, ev.info.native, this.storeNow(instanceId))) {
-        this.bufferEvent(instanceId, ev);
-        return;
-      }
-      const known = this.threadByNative(instanceId, ev.info.native);
+      if (this.retiredBinding(instanceId, store, ev.info.native)) return;
+      const known = this.observedThreadId(instanceId, ev.info.native, binding);
       if (!known && (this.isForgotten(instanceId, ev.info.native)
-        || this.retention.deletedNative(instanceId, instance.descriptor.store.key, ev.info.native, ev.info.createdAt))) return;
+        || this.retention.deletedNative(instanceId, store, ev.info.native, ev.info.createdAt))) return;
       if (!known && this.caps.autoDiscover === false
-        && !(ev.info.parent && this.threadByNative(instanceId, ev.info.parent))) return;
-      this.discovered(instance, ev.info);
+        && !(ev.info.parent && this.observedThreadId(instanceId, ev.info.parent, binding))) return;
+      await this.discovered(instance, ev.info, undefined, store, binding);
       return;
     }
     if (ev.type === "threadRemoved") {
-      const id = this.byNative.get(instanceId, ev.thread, this.storeNow(instanceId));
+      const id = this.observedThreadId(instanceId, ev.thread, binding);
       const rt = id ? this.threads.get(id) : undefined;
       // Native events may arrive after a stopped Delete or after reconnect.
       // Only a reviewed commit can forget the local record.
       if (rt && !rt.deleted && !this.retentionFencesThread(rt.id)
-        && rt.record.nativeDeleteInterrupted !== "removed" && rt.record.nativeDeleteInterrupted !== "reported") {
-        rt.record.nativeDeleteInterrupted = "reported";
-        rt.saveRecord();
-        this.noticeItem(rt, "warning", this.nativeDeleteUnavailable(rt)!);
+        && rt.record.nativeDeleteInterrupted !== "removed") {
+        if (rt.committedRecord.nativeDeleteInterrupted !== "reported") {
+          rt.record.nativeDeleteInterrupted = "reported";
+          await rt.saveRecord();
+        }
+        const noticeId = `notice:native-delete:${rt.id}`;
+        const journal = this.journalOf(rt);
+        if (!journal.itemStateAt(noticeId, journal.headSeq)) {
+          const item: Item = { id: noticeId, turnId: "", kind: "notice", status: "completed", noticeKind: "warning",
+            text: this.nativeDeleteUnavailable(rt, rt.committedRecord)! };
+          await this.appendDurable(rt, { type: "itemCompleted", item }, undefined, undefined, undefined, admission);
+        }
         this.updateIndex(rt);
       }
       return;
     }
-    const store = this.storeNow(instanceId);
-    const id = this.byNative.get(instanceId, ev.thread, store);
+    const id = this.observedThreadId(instanceId, ev.thread, binding);
     let rt = id ? this.threads.get(id) : undefined;
     if (store && this.retiredBinding(instanceId, store, ev.thread)) {
       if (ev.type === "requestRaised") {
-        this.deletedQuestions.observe({ instance: instanceId, store, native: ev.thread, requestId: ev.requestId }, ev.request);
+        await this.deletedQuestions.observe({ instance: instanceId, store, native: ev.thread, requestId: ev.requestId }, ev.request);
       } else if (ev.type === "requestResolved") {
-        this.deletedQuestions.confirm({ instance: instanceId, store, native: ev.thread, requestId: ev.requestId });
+        await this.deletedQuestions.confirm({ instance: instanceId, store, native: ev.thread, requestId: ev.requestId });
       } else if (ev.type === "requestExpired") {
-        this.deletedQuestions.unavailable({ instance: instanceId, store, native: ev.thread, requestId: ev.requestId });
+        await this.deletedQuestions.unavailable({ instance: instanceId, store, native: ev.thread, requestId: ev.requestId });
       }
+      if ("persisted" in ev) ev.persisted?.();
       return;
     }
     if (!rt) {
-      if (this.pendingStarts.has(instanceId)) {
-        this.bufferEvent(instanceId, ev);
-        return;
-      }
       // An observation alone does not import new external sessions when discovery is off.
       if (ev.type === "threadObserved" && this.caps.autoDiscover === false) return;
       // A conversation the user deleted from YAAC only stays out.
-      if (this.isForgotten(instanceId, ev.thread)) return;
+      if (this.isForgotten(instanceId, ev.thread)) {
+        if (ev.type !== "requestRaised") {
+          if ("persisted" in ev) ev.persisted?.();
+          return;
+        }
+        this.remember(instanceId, ev.thread);
+      }
       if (instance.config.kind === "codex") {
         // Events and approvals must reach the journal even if we do not yet know how to file
         // the conversation. In particular an externally spawned sub-agent can arrive here.
-        rt = this.createThread(instance, ev.thread, { cwd: "", originKind: "programmatic", metadataPending: true }, false);
+        rt = await this.createThread(instance, ev.thread, { cwd: "", originKind: "programmatic", metadataPending: true }, false, store);
       } else {
-        rt = this.discovered(instance, { native: ev.thread, cwd: this.opts.home, createdAt: nowIso(), updatedAt: nowIso(), originKind: "interactive" });
+        rt = await this.discovered(instance, { native: ev.thread, cwd: this.opts.home, createdAt: nowIso(), updatedAt: nowIso(), originKind: "interactive" }, undefined, store, binding);
       }
     }
-    if (!rt || rt.deleted) return;
-    if (this.needsMetadata(rt)) void this.recoverMetadata(instance, rt);
+    if (!rt || rt.deleted) {
+      // Discovery can wait on local storage while Delete publishes the proof.
+      if (ev.type === "requestRaised") {
+        if (!store || !this.retiredBinding(instanceId, store, ev.thread)) {
+          throw new Error("a provider request reached a removed thread binding");
+        }
+        await this.deletedQuestions.observe({ instance: instanceId, store, native: ev.thread, requestId: ev.requestId }, ev.request);
+      }
+      if ("persisted" in ev) ev.persisted?.();
+      return;
+    }
+    if (this.needsMetadata(rt) && this.currentObservation(instanceId, binding) && !this.storeAway(rt)) void this.recoverMetadata(instance, rt);
     switch (ev.type) {
       case "threadObserved":
         return;
@@ -5772,152 +6827,93 @@ export class Core {
         return;
       }
       case "turnStarted": {
-        if (rt.activeTurn === ev.turnId) return;
-        if (rt.expectTurn && (!ev.origin || ev.origin === rt.expectTurn.origin)) {
-          const x = rt.expectTurn;
-          this.turnBegan(rt, ev.turnId, x.origin, x.parts, x.driver, x.items, x.opId);
+        if (rt.activeTurn === ev.turnId) {
+          if (admission?.ingress?.replay && !this.journalOf(rt).entries().some(({ event }) => event.type === "turnStarted" && event.turnId === ev.turnId)) {
+            return this.appendObserved(rt, { type: "turnStarted", turnId: ev.turnId, origin: ev.origin ?? "external", at: ev.at ?? nowIso() }, admission);
+          }
           return;
         }
+        if (rt.expectTurn && (!ev.origin || ev.origin === rt.expectTurn.origin)) {
+          const x = rt.expectTurn;
+          return this.turnBegan(rt, ev.turnId, x.origin, x.parts, x.driver, x.items, x.opId, admission);
+        }
+        this.threadViews.set(rt, this.committedThreadView(rt));
         rt.activeTurn = ev.turnId;
-        rt.turnOrigin = ev.origin ?? "external";
+        const origin = ev.origin ?? "external";
+        rt.turnOrigin = origin;
         rt.driver = ev.origin === "user" ? rt.compactDriver : null;
         rt.lastStatus = null;
-        rt.saveRuntime();
-        this.append(rt, { type: "turnStarted", turnId: ev.turnId, origin: rt.turnOrigin, at: ev.at ?? nowIso() });
-        if (rt.driver) this.appendControl(rt);
-        this.updateIndex(rt);
-        this.activity.emit();
-        this.mesh?.turnStarted(rt, ev.turnId, rt.turnOrigin);
-        return;
+        const runtime = rt.saveRuntime();
+        return this.appendDurable(rt, { type: "turnStarted", turnId: ev.turnId, origin, at: ev.at ?? nowIso() },
+          runtime, undefined, undefined, admission).then(async () => {
+          if (rt.driver) this.appendControl(rt);
+          await this.mesh?.turnStarted(rt, ev.turnId, origin);
+          this.updateIndex(rt);
+          this.activity.emit();
+        });
       }
-      case "turnCompleted": {
-        this.flushDeltas(rt);
-        for (const r of rt.requests.values()) {
-          if (r.turnId !== ev.turnId) continue;
-          if (r.meshQuestion) {
-            this.endMeshQuestion(rt, r, ev.status === "interrupted" && !r.recoveredPending);
-            continue;
-          }
-          // A mesh permission prompt is yaacd's own, not the harness's: it outlives the turn.
-          if (r.requestKind === "meshPermission") continue;
-          if (r.state === "pending" && r.recoveredQuestion) r.recoveredQuestion.detached = true;
-          else if (r.state === "pending" && !rt.record.nativeDeleteInterrupted && !this.requestProtectedByDelete(rt.id)) this.setRequestState(rt, r, "expired", null, true);
-          else if (r.state === "submitted") this.setRequestState(rt, r, "unknown", null, true);
-        }
-        const status = rt.interruptReason === "update" && ev.status === "interrupted" ? "interruptedByUpdate" : ev.status;
-        if (status === "interruptedByUpdate") {
-          const notice: Item = { id: `notice:update:${ev.turnId}`, turnId: ev.turnId, status: "completed", kind: "notice", noticeKind: "interruptedByUpdate", text: "This turn was interrupted because yaacd was updated." };
-          this.append(rt, { type: "itemStarted", item: notice });
-          this.append(rt, { type: "itemCompleted", item: notice });
-        }
-        // Mesh repeats anchor to the daemon's observation at millisecond precision.
-        const at = rt.turnOrigin === "mesh" ? new Date().toISOString() : ev.at ?? nowIso();
-        const done: ThreadEvent = { type: "turnCompleted", turnId: ev.turnId, status, at };
-        if (ev.error) done.error = ev.error;
-        if (ev.usage) done.usage = ev.usage;
-        this.mesh?.turnFinishing(rt, ev.turnId, status, ev.error ?? null);
-        this.append(rt, done, undefined, true);
-        const hadDriver = !!rt.driver;
-        if (rt.activeTurn === ev.turnId || rt.activeTurn) {
-          rt.activeTurn = null;
-          rt.turnOrigin = null;
-          rt.driver = null;
-        }
-        rt.interruptReason = null;
-        rt.lastStatus = status;
-        rt.waiting.clear();
-        rt.saveRuntime();
-        if (hadDriver) this.appendControl(rt);
-        rt.record.updatedAt = nowIso();
-        rt.saveRecord();
-        this.updateIndex(rt);
-        // Last of the bookkeeping, and never fatal: compaction is an optimisation, and a failed
-        // one leaves the journal whole (on Windows it once aborted the turn's completion here).
-        this.compactJournal(rt);
-        this.activity.emit();
-        this.mesh?.turnCompleted(rt, ev.turnId, at);
-        this.resumeMeshAnswers(rt);
-        if (rt.canDispatch()) this.afterIdle(rt);
-        // A turn ended in this checkout: its git status may have changed.
-        if (rt.record.repo) void this.gitStatus.refresh(rt.record.repo.root, true);
-        return;
-      }
+      case "turnCompleted":
+        return this.completeTurn(rt, ev, admission);
       case "itemStarted":
       case "itemUpdated":
       case "itemCompleted": {
-        const item = this.boundItem(rt, clone(ev.item), ev.type === "itemCompleted");
-        if (item.kind === "agentMessage" && ev.type === "itemCompleted" && item.text) {
-          rt.record.preview = item.text.slice(0, 120);
-        }
-        // User-role items can be instructions from a parent agent or harness metadata.
-        // A provider must specifically identify a human prompt before we attribute it.
-        if (item.kind === "userMessage" && (item.sentFrom?.type !== "outsideYaac" || rt.record.subagent)) {
-          delete item.sentFrom;
-        }
-        this.stampItem(rt, item, ev.type === "itemCompleted");
-        const wasWaiting = rt.waiting.size > 0;
-        if (item.kind === "meshWait" && item.status === "inProgress" && ev.type !== "itemCompleted") rt.waiting.add(item.id);
-        else rt.waiting.delete(item.id);
-        const durable = (item.kind === "userMessage" && item.status === "completed") ||
-          (item.kind === "toolCall" && item.workflow !== undefined) ||
-          (item.kind === "notice" && item.id.startsWith("notice:command:")) ||
-          (ev.type === "itemCompleted" && item.kind === "agentMessage" && !!rt.record.spawnedBy);
-        this.append(rt, { type: ev.type, item }, undefined, durable);
-        if (wasWaiting !== rt.waiting.size > 0) this.updateIndex(rt);
-        if (ev.type === "itemCompleted") this.mesh?.itemCompleted(rt, item);
-        return;
-      }
-      case "itemDelta": {
-        if (ev.field === "output") {
-          const kept = this.trackOutput(rt, ev.itemId, ev.delta);
-          if (kept) this.delta(rt, ev.itemId, "output", kept);
+        if (admission?.ingress && this.journalOf(rt).hasIngress(admission.ingress.id)) return;
+        const item = clone(ev.item);
+        // A provider has to identify an outside human prompt explicitly.
+        if (item.kind === "userMessage" && (item.sentFrom?.type !== "outsideYaac" || rt.record.subagent)) delete item.sentFrom;
+        const final = ev.type === "itemCompleted";
+        const confirm = "persisted" in ev ? ev.persisted : undefined;
+        if (confirm && this.journalOf(rt).entries().some(({ event }) => event.type === "itemCompleted" && event.item.id === item.id)) {
+          confirm();
           return;
         }
-        if (ev.field === "text" || ev.field === "reasoning") this.delta(rt, ev.itemId, ev.field, ev.delta);
-        return;
-      }
-      case "requestRaised": {
-        const req = ev.request;
-        // The new transport may deliver the same question again. It now owns
-        // the native callback, while the existing record owns the card and answer.
-        if (req.requestKind === "question" && rt.requests.get(ev.requestId)?.requestKind === "question") return;
-        const itemId = `request:${ev.requestId}`;
-        const secret = req.requestKind === "question" ? (req.questions ?? []).filter((q) => q.secret).map((q) => q.id) : [];
-        const rec: RequestRecord = { requestId: ev.requestId, itemId, turnId: ev.turnId, requestKind: req.requestKind, state: "pending", secretQuestions: secret };
-        // This question can outlive a Delete that was stopped or interrupted.
-        // Even a later idle probe is not evidence that it was settled.
-        if (rt.record.standaloneDeleteIntent) rec.recoveredPending = true;
-        if (req.requestKind === "approval" && !ev.userRule) rec.approval = req;
-        const opening = { id: itemId, turnId: ev.turnId, status: "inProgress", startedAt: nowIso(),
-          kind: "request", requestId: ev.requestId, state: "pending", blocking: ev.blocking ?? true, ...req } as Extract<Item, { kind: "request" }>;
-        rec.openingItem = opening;
-        rt.requests.set(ev.requestId, rec);
-        // Preserve the entire question before publishing it or handing it an answer.
-        if (!this.saveObservedRequest(rt, rec)) return;
-        const auto = this.requestStorage.has(rt) || this.requestProtectedByDelete(rt.id)
-          ? null : this.automaticApproval(rt, req, ev.mode ?? null, ev.userRule ?? null);
-        if (auto) {
-          // A tool approval in a never-ask thread (P342): yaacd answers it. The hand-over is
-          // journaled (`submitted`, by yaacd) before it is made, and the item enters the
-          // transcript in that state — no window shows it as waiting for the user.
-          const submitted: RequestRecord = { ...rec, automatic: auto.automatic, state: "submitted",
-            resolution: { by: "yaacd", automatic: auto.automatic, answer: auto.answer, at: nowIso() } };
-          try { rt.saveRequests(submitted); }
-          catch {
-            // The automatic answer has not been sent. Preserve the still-open
-            // request without scheduling an automatic answer on recovery.
-            if (this.saveObservedRequest(rt, rec)) this.publishNativeRequest(rt, rec);
-            return;
+        const durable = (item.kind === "toolCall" && (item.workflow !== undefined || !!item.images?.length)) ||
+          (item.kind === "notice" && item.id.startsWith("notice:command:")) ||
+          (final && item.kind === "agentMessage" && !!rt.record.spawnedBy);
+        const writer = item.kind === "toolCall" ? rt.outputs.get(item.id) : undefined;
+        const suppliedOutput = item.kind === "toolCall" && typeof item.output === "string";
+        const record = (outputVersion?: string) => {
+          this.stampItem(rt, item, final);
+          const meta = outputVersion && item.kind === "toolCall" ? { output: { version: outputVersion, bytes: item.outputBytes! } } : undefined;
+          const closeWriter = writer && (final || (suppliedOutput && outputVersion !== writer.version));
+          if (durable || meta || closeWriter || confirm) {
+            return this.appendDurable(rt, { type: ev.type, item }, undefined, meta, undefined, admission).then(() => {
+              if (closeWriter && rt.outputs.get(item.id) === writer) {
+                rt.outputs.delete(item.id);
+                this.scheduleOutputSweep(rt);
+              }
+              confirm?.();
+            });
           }
-          Object.assign(rec, submitted);
+          return this.appendObserved(rt, { type: ev.type, item }, admission);
+        };
+        if (item.kind === "toolCall") return this.boundToolOutput(rt, item).then(record);
+        return record();
+      }
+      case "itemDelta": {
+        if (admission?.ingress) return this.applyIngressDelta(rt, ev, admission);
+        if (ev.field === "output") {
+          const kept = this.trackOutput(rt, ev.itemId, ev.delta);
+          if (kept) this.delta(rt, ev.itemId, "output", kept, admission);
+          return;
         }
-        this.publishNativeRequest(rt, rec);
-        if (auto) this.approveAutomatically(rt, rec, auto.answer);
+        if (ev.field === "text" || ev.field === "reasoning") this.delta(rt, ev.itemId, ev.field, ev.delta, admission);
         return;
       }
+      case "requestRaised":
+        return this.recordProviderRequest(rt, ev, admission, binding).then(() => ev.persisted?.());
       case "requestResolved": {
         const rec = rt.requests.get(ev.requestId);
-        if (!rec || rec.state === "resolved" || rec.state === "expired") return;
+        if (!rec || rec.state === "resolved") {
+          if (rec && admission?.ingress?.replay) return this.recoverIngressRequestChange(rt, rec, admission);
+          ev.persisted?.();
+          return;
+        }
+        const invoked = this.approvalTimings.get(rec);
+        if (invoked !== undefined) {
+          this.approvalTimings.delete(rec);
+          if (ev.by === "client") recordTime("approval provider invocation to confirmation event", invoked);
+        }
         const resolution: RequestResolution = { by: "elsewhere", at: nowIso() };
         if (ev.by === "client" && rec.automatic) {
           resolution.by = "yaacd";
@@ -5927,15 +6923,22 @@ export class Core {
           resolution.clientId = rec.submittedBy.key;
           if (rec.submittedBy.host) resolution.clientHost = rec.submittedBy.host;
         }
-        const answer = this.redact(rec, ev.answer);
+        const answer = this.redact(rec, ev.answer) ?? (ev.by === "client" ? rec.resolution?.answer : undefined);
         if (answer) resolution.answer = answer;
-        this.setRequestState(rt, rec, "resolved", resolution, true);
-        return;
+        return this.setRequestState(rt, rec, "resolved", resolution, undefined, false, admission).then(() => ev.persisted?.());
       }
       case "requestExpired": {
         const rec = rt.requests.get(ev.requestId);
-        if (rec?.state === "pending" && rec.recoveredQuestion) return;
-        if (rec && (rec.state === "pending" || rec.state === "submitted")) this.setRequestState(rt, rec, "expired", null, true);
+        if (rec) this.approvalTimings.delete(rec);
+        if (rec?.state === "pending" && rec.recoveredQuestion) {
+          ev.persisted?.();
+          return;
+        }
+        if (rec && (rec.state === "pending" || rec.state === "submitted")) {
+          return this.setRequestState(rt, rec, "expired", null, undefined, false, admission).then(() => ev.persisted?.());
+        }
+        if (rec?.state === "expired" && admission?.ingress?.replay) return this.recoverIngressRequestChange(rt, rec, admission);
+        ev.persisted?.();
         return;
       }
       case "controlChanged":
@@ -5946,28 +6949,187 @@ export class Core {
         // and the next turns are not asked for it again (D133). The notice says why.
         if (rt.record.fast) {
           delete rt.record.fast;
-          rt.saveRecord();
+          await rt.saveRecord();
           this.updateIndex(rt);
         }
         return;
       }
       case "settingsChanged": {
         if (ev.applied.model) rt.record.model = ev.applied.model;
-        void this.computeEffective(rt).then((effective) => {
+        return this.computeEffective(rt).then(async (effective) => {
           if (rt.deleted) return;
-          this.append(rt, { type: "settingsChanged", effective: { ...effective, applied: { ...effective.applied, ...ev.applied } } });
+          await this.appendObserved(rt, { type: "settingsChanged", effective: { ...effective, applied: { ...effective.applied, ...ev.applied } } }, admission);
           this.updateIndex(rt);
         });
-        return;
       }
       case "usageUpdated": {
         const u: ThreadEvent = { type: "usageUpdated" };
-        if (ev.tokens) u.tokens = rt.tokens = ev.tokens;
-        if (ev.context) u.context = rt.context = ev.context;
-        this.append(rt, u);
-        return;
+        if (ev.tokens) u.tokens = ev.tokens;
+        if (ev.context) u.context = ev.context;
+        return this.appendObserved(rt, u, admission);
       }
     }
+  }
+
+  private requestCardFromLedger(rec: RequestRecord): Item | undefined {
+    if (rec.meshQuestion) return this.meshQuestionItem(rec);
+    if (rec.raised || rec.openingItem) return this.raisedRequestItem(rec);
+    return undefined;
+  }
+
+  private unreadableRequestCardId(checkpointId: string): string {
+    return `unreadable-request:${sha256Hex(checkpointId).slice(0, 24)}`;
+  }
+
+  private unreadableRequestCard(checkpointId: string, request?: RequestRecord): Item {
+    const id = request?.itemId ?? this.unreadableRequestCardId(checkpointId);
+    return { id, turnId: request?.turnId ?? "", status: "inProgress", kind: "request", requestKind: "question", state: "unknown",
+      requestId: request?.requestId ?? id, questions: [{ id: "unreadable", text: "YAAC could not read this saved request." }] };
+  }
+
+  private raisedRequestItem(rec: RequestRecord): Item {
+    if (!rec.raised && rec.openingItem) {
+      return { ...rec.openingItem, state: rec.state, ...(rec.resolution ? { resolution: rec.resolution } : {}) };
+    }
+    const { request, at, blocking } = rec.raised!;
+    return {
+      id: rec.itemId, turnId: rec.turnId, status: "inProgress", startedAt: at, kind: "request",
+      requestId: rec.requestId, state: rec.state, ...(rec.resolution ? { resolution: rec.resolution } : {}),
+      blocking, ...request,
+    } as Item;
+  }
+
+  private async recordProviderRequest(rt: ThreadRuntime, ev: Extract<ProviderEvent, { type: "requestRaised" }>, admission?: InputAdmission,
+    binding = this.observationBinding(rt.record.instance, rt.record.storeKey)): Promise<void> {
+    const source = binding.instance?.provider;
+    const req = clone(ev.request);
+    const secret = req.requestKind === "question" ? (req.questions ?? []).filter((q) => q.secret).map((q) => q.id) : [];
+    const rec: RequestRecord = {
+      requestId: ev.requestId, itemId: `request:${ev.requestId}`, turnId: ev.turnId, requestKind: req.requestKind,
+      state: "pending", secretQuestions: secret, raised: { request: req, blocking: ev.blocking ?? true, at: nowIso() },
+    };
+    if (rt.record.standaloneDeleteIntent) rec.recoveredPending = true;
+    if (req.requestKind === "approval" && !ev.userRule) rec.approval = req;
+    const recorded = await this.editRequests(rt, async () => {
+      if (rt.requests.has(rec.requestId)) return null;
+      await this.saveObservedRequest(rt, rec);
+      let auto: ReturnType<Core["automaticApproval"]> = null;
+      if (!this.admissionStopped && this.currentObservation(rt.record.instance, binding)
+        && !admission?.ingress?.replay && !this.requestStorage.has(rt) && !rt.requestLedgerUnknown
+        && !this.requestProtectedByDelete(rt.id)) {
+        auto = this.automaticApproval(rt, req, ev.mode ?? null, ev.userRule ?? null);
+      }
+      if (auto) {
+        // Persist the admission and the intended automatic answer before it can leave YAAC.
+        const submitted: RequestRecord = { ...rec, automatic: auto.automatic, state: "submitted",
+          resolution: { by: "yaacd", automatic: auto.automatic, answer: auto.answer, at: nowIso() } };
+        try {
+          await rt.saveRequests(submitted);
+          Object.assign(rec, submitted);
+        } catch {
+          auto = null;
+          await this.saveObservedRequest(rt, rec);
+        }
+      }
+      await this.appendDurable(rt, { type: "itemStarted", item: this.raisedRequestItem(rec) }, undefined, undefined, undefined, admission);
+      rt.requests.set(rec.requestId, rec);
+      return { auto };
+    });
+    if (!recorded) {
+      if (admission?.ingress?.replay) await this.recoverIngressRequestStart(rt, rt.requests.get(rec.requestId)!, admission);
+      return;
+    }
+    if (recorded.auto) this.approveAutomatically(rt, rec, recorded.auto.answer, source);
+    else {
+      this.updateIndex(rt);
+      this.activity.emit();
+      this.mesh?.requestRaised(rt, rec);
+    }
+  }
+
+  private recoverIngressRequestStart(rt: ThreadRuntime, rec: RequestRecord, admission: InputAdmission): Promise<void> {
+    return this.editRequests(rt, async () => {
+      const journal = this.journalOf(rt);
+      if (!rec.raised || journal.itemStateAt(rec.itemId, journal.headSeq)) return;
+      const unsubmitted = rec.automatic && rec.state === "submitted" && journal.complete;
+      const restored: RequestRecord = unsubmitted ? { ...rec, state: "pending", automatic: undefined, resolution: undefined } : rec;
+      const snapshot = unsubmitted ? rt.saveRequests(restored) : undefined;
+      await this.appendDurable(rt, { type: "itemStarted", item: this.raisedRequestItem(restored) }, snapshot, undefined, undefined, admission);
+      if (unsubmitted) Object.assign(rec, restored);
+    });
+  }
+
+  private recoverIngressRequestChange(rt: ThreadRuntime, rec: RequestRecord, admission: InputAdmission): Promise<void> {
+    return this.editRequests(rt, async () => {
+      const journal = this.journalOf(rt);
+      const current = journal.itemStateAt(rec.itemId, journal.headSeq);
+      if (current?.kind === "request" && current.state === rec.state) return;
+      await this.appendDurable(rt, {
+        type: "requestChanged", requestId: rec.requestId, itemId: rec.itemId, state: rec.state,
+        ...(rec.resolution ? { resolution: rec.resolution } : {}),
+      }, undefined, undefined, undefined, admission);
+    });
+  }
+
+  private async completeTurn(rt: ThreadRuntime, ev: Extract<ProviderEvent, { type: "turnCompleted" }>, admission?: InputAdmission): Promise<void> {
+    const at = rt.turnOrigin === "mesh" ? new Date().toISOString() : ev.at ?? nowIso();
+    const stop = this.stopTimings.get(rt);
+    if (stop?.turn === ev.turnId) {
+      recordTime("stop provider invocation to completion event", stop.invoked);
+      this.stopTimings.delete(rt);
+    }
+    this.flushDeltas(rt);
+    for (const r of rt.requests.values()) {
+      if (r.turnId !== ev.turnId) continue;
+      if (r.meshQuestion) {
+        await this.endMeshQuestion(rt, r, ev.status === "interrupted" && !r.recoveredPending);
+        continue;
+      }
+      // A mesh permission prompt is yaacd's own, not the harness's: it outlives the turn.
+      if (r.requestKind === "meshPermission") continue;
+      if (r.state === "pending" && r.recoveredQuestion) r.recoveredQuestion.detached = true;
+      else if (r.state === "pending" && !rt.record.nativeDeleteInterrupted && !this.requestProtectedByDelete(rt.id)) {
+        await this.setRequestState(rt, r, "expired", null);
+      }
+      else if (r.state === "submitted") await this.setRequestState(rt, r, "unknown", null);
+    }
+    const status = rt.interruptReason === "update" && ev.status === "interrupted" ? "interruptedByUpdate" : ev.status;
+    if (status === "interruptedByUpdate") {
+      const notice: Item = { id: `notice:update:${ev.turnId}`, turnId: ev.turnId, status: "completed", kind: "notice", noticeKind: "interruptedByUpdate", text: "This turn was interrupted because yaacd was updated." };
+      this.append(rt, { type: "itemStarted", item: notice });
+      this.append(rt, { type: "itemCompleted", item: notice });
+    }
+    const done: ThreadEvent = { type: "turnCompleted", turnId: ev.turnId, status, at };
+    if (ev.error) done.error = ev.error;
+    if (ev.usage) done.usage = ev.usage;
+    await this.appendDurable(rt, done, undefined, undefined, undefined, admission);
+    ev.persisted?.();
+    await this.mesh?.turnFinishing(rt, ev.turnId, status, ev.error ?? null);
+    const hadDriver = !!rt.driver;
+    if (rt.activeTurn === ev.turnId) {
+      rt.activeTurn = null;
+      rt.turnOrigin = null;
+      rt.driver = null;
+    }
+    rt.interruptReason = null;
+    rt.lastStatus = status;
+    rt.waiting.clear();
+    const runtime = rt.saveRuntime();
+    try {
+      if (hadDriver) this.appendControl(rt);
+      rt.record.updatedAt = nowIso();
+      await rt.saveRecord();
+    } finally {
+      await runtime;
+    }
+    this.updateIndex(rt);
+    this.journalOf(rt).requestCompaction();
+    this.activity.emit();
+    await this.mesh?.turnCompleted(rt, ev.turnId, at);
+    this.resumeMeshAnswers(rt);
+    if (rt.canDispatch()) this.afterIdle(rt);
+    // A turn ended in this checkout: its git status may have changed.
+    if (rt.record.repo) void this.gitStatus.refresh(rt.record.repo.root, true);
   }
 
   /** Item timestamps: when it appeared, and when it reached a final state ("Thought for 4s"). */
@@ -5987,30 +7149,131 @@ export class Core {
     }
   }
 
-  private bufferEvent(instanceId: string, ev: ProviderEvent): void {
+  private bufferEvent(instanceId: string, event: ProviderEvent, admission: InputAdmission, binding: ProviderEventBinding): void {
+    admission.retained = true;
     const list = this.buffered.get(instanceId) ?? [];
-    list.push(ev);
+    list.push({ event, admission, binding });
     this.buffered.set(instanceId, list);
   }
 
   // ── Bounded tool output ────────────────────────────────────────────────────────────────
 
-  private outputFile(rt: ThreadRuntime, itemId: string): string {
-    return path.join(rt.dir, "outputs", `${sha256Hex(itemId).slice(0, 32)}.out`);
+  private outputFile(rt: ThreadRuntime, itemId: string, version?: string): string {
+    const name = sha256Hex(itemId).slice(0, 32);
+    return path.join(rt.dir, "outputs", `${name}${version ? `.${sha256Hex(version).slice(0, 32)}` : ""}.out`);
+  }
+
+  private toolOutputSource(rt: ThreadRuntime, itemId: string, item?: Extract<Item, { kind: "toolCall" }>, reference?: { version: string; bytes: number }) {
+    const version = reference?.version ?? (item?.outputTruncated ? rt.nativeOutputVersions.get(itemId) : undefined);
+    const file = this.outputFile(rt, itemId, version);
+    const spool = version || !item || item.outputTruncated ? fs.lstatSync(file, { throwIfNoEntry: false }) : undefined;
+    return { file, spool, version, bytes: reference?.bytes ?? item?.outputBytes ?? spool?.size };
+  }
+
+  get outputSpoolBytes(): number {
+    let bytes = 0;
+    for (const value of this.spoolSizes.values()) bytes += value;
+    return bytes;
+  }
+
+  private measureOutputs(rt: ThreadRuntime): void {
+    if (Date.now() - (this.spoolMeasuredAt.get(rt) ?? 0) >= 5000) this.scheduleOutputSweep(rt);
+  }
+
+  private scheduleOutputSweep(rt: ThreadRuntime): void {
+    this.spoolSweepDue.add(rt);
+    if (this.spoolSweep || this.admissionStopped) return;
+    this.spoolSweep = new Promise<void>((resolve) => setImmediate(resolve)).then(async () => {
+      for (const thread of this.spoolSweepDue) {
+        if (this.admissionStopped) break;
+        this.spoolSweepDue.delete(thread);
+        await this.sweepOutputs(thread);
+      }
+    }).finally(() => { this.spoolSweep = undefined; });
+  }
+
+  private async sweepOutputs(rt: ThreadRuntime): Promise<void> {
+    try {
+      this.spoolMeasuredAt.set(rt, Date.now());
+      await this.opts.persistence.runMaintenance(async () => {
+        const dir = path.join(rt.dir, "outputs");
+        const entries = await fs.promises.readdir(dir).catch((error: NodeJS.ErrnoException) => {
+          if (error.code === "ENOENT") return [];
+          throw error;
+        });
+        if (entries.length) this.spoolFilesSeen.add(rt);
+        let bytes = 0;
+        let deferred = false;
+        for (let start = 0; start < entries.length; start += 64) {
+          if (start) await new Promise<void>((resolve) => setImmediate(resolve));
+          const journal = rt.journal;
+          const mayReclaim = !rt.deleted && journal?.mayReclaimOutputs && !rt.projectionLoading
+            && !this.providerTails.has(this.nativeKey(rt.record.instance, rt.record.native));
+          const keep = new Set<string>();
+          if (mayReclaim) {
+            for (const [id, reference] of journal.outputReferences()) keep.add(this.outputFile(rt, id, reference.version));
+            for (const [id, version] of rt.nativeOutputVersions) keep.add(this.outputFile(rt, id, version));
+            for (const track of rt.outputs.values()) keep.add(track.file);
+          }
+          for (const name of entries.slice(start, start + 64)) {
+            const file = path.join(dir, name);
+            const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+            if (!stat?.isFile()) continue;
+            // Legacy unversioned spools can be named implicitly by older transcript items.
+            const versioned = /^[0-9a-f]{32}\.[0-9a-f]{32}\.out(?:\.tmp-\d+-[0-9a-f]{8})?$/.test(name);
+            if (mayReclaim && versioned && !keep.has(file)) {
+              this.opts.persistence.assertWritable("tool output reclamation");
+              fs.unlinkSync(file);
+            } else {
+              bytes += stat.size;
+              if (versioned && !mayReclaim) deferred = true;
+            }
+          }
+        }
+        if (bytes && !rt.deleted) this.spoolSizes.set(rt.id, bytes);
+        else this.spoolSizes.delete(rt.id);
+        if (deferred) this.spoolSweepDeferred.add(rt);
+        else this.spoolSweepDeferred.delete(rt);
+      });
+    } catch (error) {
+      this.opts.log(`thread ${rt.id}: could not inspect or reclaim output spools: ${error}`);
+    }
   }
 
   /** Records streamed output; returns the part that still fits the inline head. */
-  private trackOutput(rt: ThreadRuntime, itemId: string, delta: string): string {
-    let t = rt.outputs.get(itemId);
-    if (!t) {
-      const file = this.outputFile(rt, itemId);
-      ensureDir(path.dirname(file));
-      fs.writeFileSync(file, "", { mode: 0o600 });
-      t = { file, bytes: 0, headBytes: 0, truncated: false };
-      rt.outputs.set(itemId, t);
+  private async applyIngressDelta(rt: ThreadRuntime, ev: Extract<ProviderEvent, { type: "itemDelta" }>, admission: InputAdmission): Promise<void> {
+    if (!ev.delta || this.journalOf(rt).hasIngress(admission.ingress!.id)) return;
+    const event: ThreadEvent = { type: "itemDelta", itemId: ev.itemId, field: ev.field, delta: ev.delta };
+    if (ev.field === "output") {
+      event.delta = this.trackOutput(rt, ev.itemId, ev.delta);
+      const track = rt.outputs.get(ev.itemId)!;
+      await this.sealStreamOutput(rt, track);
+      await this.appendDurable(rt, event, undefined, { output: { version: track.version, bytes: track.bytes } }, undefined, admission);
+    } else if (ev.field === "text" || ev.field === "reasoning") {
+      await this.appendDurable(rt, event, undefined, undefined, undefined, admission);
     }
-    fs.appendFileSync(t.file, delta);
-    t.bytes += Buffer.byteLength(delta);
+  }
+
+  private trackOutput(rt: ThreadRuntime, itemId: string, delta: string): string {
+    this.opts.persistence.assertWritable("tool output spool");
+    const t = rt.outputs.get(itemId) ?? this.resumeOutput(rt, itemId);
+    if (t.failure) throw t.failure.error;
+    const bytes = Buffer.from(delta);
+    try {
+      const fd = fs.openSync(t.file, fs.constants.O_WRONLY | fs.constants.O_APPEND);
+      try {
+        writeCompleteSync(fd, bytes, t.file);
+      } finally {
+        fs.closeSync(fd);
+      }
+    } catch (error) {
+      t.failure = { error };
+      this.opts.persistence.failed("tool output spool", error, t.file);
+      throw error;
+    }
+    t.bytes += bytes.length;
+    this.spoolFilesSeen.add(rt);
+    this.measureOutputs(rt);
     if (t.headBytes >= OUTPUT_HEAD_BYTES) {
       t.truncated = true;
       return "";
@@ -6021,34 +7284,157 @@ export class Core {
     return kept;
   }
 
+  private resumeOutput(rt: ThreadRuntime, itemId: string): OutputTrack {
+    const journal = this.journalOf(rt);
+    const confirmed = journal.outputReference(itemId);
+    const continuing = confirmed?.version.startsWith("output_") === true;
+    const version = continuing ? confirmed!.version : randomId("output_", 12);
+    const file = this.outputFile(rt, itemId, version);
+    const track: OutputTrack = { file, version, bytes: 0, sealedBytes: 0, headBytes: 0, truncated: false };
+    rt.outputs.set(itemId, track);
+    try {
+      if (continuing) {
+        const bytes = confirmed!.bytes;
+        const fd = this.openOutput(file, bytes, "r+");
+        try {
+          // Surviving unadvertised bytes can be the same callback the harness replays.
+          // Keep exactly the confirmed prefix before continuing this stream.
+          if (fs.fstatSync(fd).size > bytes) fs.ftruncateSync(fd, bytes);
+        } finally {
+          fs.closeSync(fd);
+        }
+        track.bytes = track.sealedBytes = bytes;
+      } else {
+        ensureDir(path.dirname(file));
+        const fd = fs.openSync(file, "wx", 0o600);
+        try {
+          const last = confirmed ? undefined : journal.itemStateAt(itemId, journal.headSeq) ?? rt.projection?.get(itemId);
+          const tool = last?.kind === "toolCall" ? last : undefined;
+          const source = this.toolOutputSource(rt, itemId, tool, confirmed);
+          if (!source.spool && (source.version || (tool?.outputTruncated && source.bytes !== undefined))) {
+            throw new Error(`cannot continue missing tool output ${source.file}`);
+          }
+          if (source.spool) {
+            const bytes = source.bytes ?? source.spool.size;
+            const input = this.openOutput(source.file, bytes, "r");
+            try {
+              const block = Buffer.allocUnsafe(64 * 1024);
+              for (let left = bytes; left > 0;) {
+                const count = Math.min(left, block.length);
+                const read = fs.readSync(input, block, 0, count, null);
+                if (read !== count) throw new Error(`short read while continuing tool output ${source.file}`);
+                writeCompleteSync(fd, block.subarray(0, read), file);
+                left -= read;
+              }
+            } finally {
+              fs.closeSync(input);
+            }
+            track.bytes = bytes;
+          } else if (tool?.output) {
+            const prefix = Buffer.from(tool.output);
+            writeCompleteSync(fd, prefix, file);
+            track.bytes = prefix.length;
+          }
+        } finally {
+          fs.closeSync(fd);
+        }
+      }
+      track.headBytes = Math.min(track.bytes, OUTPUT_HEAD_BYTES);
+      track.truncated = track.bytes > OUTPUT_HEAD_BYTES;
+      return track;
+    } catch (error) {
+      track.failure = { error };
+      this.opts.persistence.failed("tool output spool recovery", error, file);
+      throw error;
+    }
+  }
+
+  private openOutput(file: string, required: number, mode: "r" | "r+"): number {
+    const found = fs.lstatSync(file);
+    if (!found.isFile() || found.size < required) throw new Error(`cannot read committed tool output ${file}`);
+    const fd = fs.openSync(file, mode);
+    try {
+      const opened = fs.fstatSync(fd);
+      if (opened.dev === found.dev && opened.ino === found.ino && opened.size >= required) return fd;
+      throw new Error(`committed tool output ${file} changed during open`);
+    } catch (error) {
+      fs.closeSync(fd);
+      throw error;
+    }
+  }
+
   /** Bounds a tool call's output: a head, its true size, and the rest kept for reading on demand. */
-  private boundItem(rt: ThreadRuntime, item: Item, final: boolean): Item {
-    if (item.kind !== "toolCall") return item;
+  private async boundToolOutput(rt: ThreadRuntime, item: Extract<Item, { kind: "toolCall" }>): Promise<string | undefined> {
     const track = rt.outputs.get(item.id);
     const full = typeof item.output === "string" ? item.output : null;
     const size = full !== null ? Buffer.byteLength(full) : track?.bytes ?? 0;
+    let version: string | undefined;
     if (full !== null && size > OUTPUT_HEAD_BYTES) {
-      const file = this.outputFile(rt, item.id);
-      ensureDir(path.dirname(file));
-      fs.writeFileSync(file, full, { mode: 0o600 });
+      this.opts.persistence.assertWritable("tool output publication");
+      version = sha256Hex(full);
+      const file = this.outputFile(rt, item.id, version);
+      const recorded = rt.journal?.outputReference(item.id)?.version ?? rt.nativeOutputVersions.get(item.id);
+      if (recorded !== version || fs.lstatSync(file, { throwIfNoEntry: false })?.size !== size) {
+        ensureDir(path.dirname(file));
+        await this.opts.persistence.replaceStream(file, "tool output spool", [full]);
+        await this.opts.persistence.syncDirectory(rt.dir);
+      }
       item.output = utf8Head(full, OUTPUT_HEAD_BYTES);
       item.outputTruncated = true;
       item.outputBytes = size;
     } else if (full === null && track) {
-      const head = fs.readFileSync(track.file, "utf8");
-      item.output = utf8Head(head, OUTPUT_HEAD_BYTES);
+      if (track.failure) throw track.failure.error;
+      item.output = await this.toolOutputHead(track.file, track.bytes);
       item.outputTruncated = track.truncated;
       item.outputBytes = track.bytes;
+    } else if (full === null) {
+      const confirmed = rt.journal?.outputReference(item.id);
+      if (confirmed) {
+        version = confirmed.version;
+        item.output = await this.toolOutputHead(this.outputFile(rt, item.id, version), confirmed.bytes);
+        item.outputTruncated = true;
+        item.outputBytes = confirmed.bytes;
+      }
     } else if (full !== null && track && track.truncated) {
       // The final item carries less than was streamed: keep what was streamed.
+      item.output = await this.toolOutputHead(track.file, track.bytes);
       item.outputTruncated = true;
-      item.outputBytes = Math.max(size, track.bytes);
+      item.outputBytes = track.bytes;
     }
-    if (final) {
-      rt.outputs.delete(item.id);
-      if (!item.outputTruncated) fs.rmSync(this.outputFile(rt, item.id), { force: true });
+    if (!version && track && item.outputTruncated) {
+      await this.sealStreamOutput(rt, track);
+      version = track.version;
     }
-    return item;
+    if (!version && item.outputTruncated) {
+      const prior = rt.journal?.outputReference(item.id);
+      if (prior && prior.bytes === item.outputBytes) version = prior.version;
+    }
+    return version;
+  }
+
+  private async sealStreamOutput(rt: ThreadRuntime, track: OutputTrack): Promise<void> {
+    if (track.failure) throw track.failure.error;
+    if (track.sealedBytes >= track.bytes) return;
+    const file = await fs.promises.open(track.file, "r+");
+    try {
+      await this.opts.persistence.syncOpenFile(file.fd, "tool output spool", path.dirname(track.file));
+      if (track.sealedBytes === 0) await this.opts.persistence.syncDirectory(rt.dir);
+    } finally {
+      await file.close();
+    }
+    track.sealedBytes = track.bytes;
+  }
+
+  private async toolOutputHead(name: string, bytes: number): Promise<string> {
+    const file = await fs.promises.open(name, "r");
+    try {
+      const buffer = Buffer.alloc(Math.min(bytes, OUTPUT_HEAD_BYTES + 4));
+      const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
+      if (bytesRead !== buffer.length) throw new Error(`tool output spool ${name} ended during read`);
+      return utf8Head(buffer.toString("utf8"), OUTPUT_HEAD_BYTES);
+    } finally {
+      await file.close();
+    }
   }
 
   // ── Hand-over and shutdown ─────────────────────────────────────────────────────────────
@@ -6063,7 +7449,8 @@ export class Core {
         const provider = this.registry.get(rt.record.instance)?.provider;
         await Promise.race([provider?.interrupt(rt.record.native, turn).catch(() => {}), new Promise((r) => setTimeout(r, timeoutMs))]);
         if (rt.activeTurn === turn) {
-          this.handleProviderEvent(rt.record.instance, { type: "turnCompleted", thread: rt.record.native, turnId: turn, status: "interrupted" });
+          await this.handleProviderEvent(rt.record.instance, { type: "turnCompleted", thread: rt.record.native, turnId: turn, status: "interrupted" },
+            this.observationBinding(rt.record.instance, rt.record.storeKey));
         }
       }),
     );
@@ -6084,27 +7471,109 @@ export class Core {
           `models: ${(d.models ?? []).length}${d.modelsComplete ? "" : " (incomplete listing)"}`,
           `threads: ${threads}${this.index.staleInstances().includes(d.instance) ? " (last scan incomplete)" : ""}`,
           `revision: ${d.revision}`,
+          ...(this.providerIngress?.gaps.filter(gap => gap.instance === d.instance)
+            .map(gap => `History may be incomplete since ${gap.gapSince} for an affected provider store.`) ?? []),
         ],
       });
     }
     return { sections };
   }
 
-  /**
-   * Stops: journals flushed and closed, the index saved, providers disposed. Bounded: nothing
-   * here may keep the process from exiting (idle exit, a signal). What must not be lost is on
-   * disk before the waits that can be cut short — git status is only a cache, and a provider
-   * that does not finish disposing has nothing yaacd still needs.
-   */
-  async close(): Promise<void> {
+  providerIngressLoad(): string[] {
+    if (!this.providerIngress) return [];
+    const progress = this.providerIngress.storage.progress;
+    const pressure = this.providerIngress.pressure;
+    return [
+      `provider ingress: disk bytes=${progress.diskBytes} queued bytes=${progress.pendingBytes} committed=${progress.committed} applied=${progress.applied}`,
+      `provider ingress ${pressure.blockedCarriers ? "behind" : "ready"}: retained bytes=${pressure.retainedBytes} blocked carriers=${pressure.blockedCarriers}`,
+      `provider decode: reserved bytes=${this.providerDecode.progress.bytes} peak reserved bytes=${this.providerDecode.progress.peak} blocked=${this.providerDecode.progress.blocked}`,
+      ...(this.providerDetachIssue ? [`provider shutdown: ${this.providerDetachIssue}`] : []),
+      ...(progress.failure ? [`provider ingress stalled: ${progress.failure}`] : []),
+      ...this.providerIngress.gaps.slice(0, 32).map(gap => `[${gap.instance}] History may be incomplete since ${gap.gapSince}.`),
+    ];
+  }
+
+  /** Release files opened before recovery failed, without writing a clean checkpoint. */
+  async abandonRecovery(): Promise<void> {
+    await this.quiesce();
+    await this.journalMaintenance;
+    await this.spoolSweep;
+    this.terminals.shutdown();
+    this.voice.shutdown();
+    this.calls.shutdown();
+    this.gitStatus.close();
+    await this.index.close(false);
+    for (const rt of this.threads.values()) {
+      await rt.journal?.drain();
+      rt.journal?.abandon();
+    }
+    await this.ops.close();
+  }
+
+  stopAdmission(): void {
+    this.admissionStopped = true;
+    this.journalsDue.clear();
+    this.ops.stopAdmission();
+    this.channels.stopAdmission();
+    this.titleJobs.abort();
     this.closingRequestStorage = true;
     if (this.requestStorageTimer) clearTimeout(this.requestStorageTimer);
-    this.retryRequestStorage();
-    this.titleJobs.abort();
+    this.requestStorageTimer = undefined;
+    if (this.requestStorage.size) this.trackProviderEvent("request storage shutdown", this.retryRequestStorage());
     if (this.gitTimer) clearInterval(this.gitTimer);
     this.gitTimer = null;
     if (this.controlTimer) clearInterval(this.controlTimer);
     this.controlTimer = null;
+  }
+
+  /** Drain effects first, then detach the providers while their journal sinks still exist. */
+  quiesce(): Promise<boolean> {
+    this.stopAdmission();
+    return this.quiescing ??= (async () => {
+      await this.retryRequestStorage();
+      await this.ops.drain();
+      await Promise.allSettled(this.familyWork);
+      await this.channels.drain();
+      await Promise.allSettled(this.dispatches);
+      // All admitted starts have settled. Give any buffered observation its thread's
+      // recovery route before an adapter waits for its terminal journal receipt.
+      for (const instance of this.buffered.keys()) {
+        this.pendingStarts.delete(instance);
+        this.finishPendingStart(instance);
+      }
+      try {
+        if (await within(this.registry.dispose(), PROVIDER_DISPOSE_WAIT_MS)) return true;
+        this.providerDetachIssue = `disposal did not finish within ${PROVIDER_DISPOSE_WAIT_MS} ms`;
+      } catch (error) {
+        this.providerDetachIssue = "adapter disposal failed";
+        this.opts.log(`stop: provider disposal failed: ${(error as Error).message}`);
+      } finally {
+        // At this point delivery through the registry has ended, but accepted
+        // events can still drain into their journals and the native ingress log.
+        this.registry.detach();
+        this.providerIngress?.stopAdmission();
+        await this.deletedQuestions.endRecovery();
+        if (this.providerDetachIssue !== undefined) {
+          this.opts.log(`stop: provider detach unverified, recovery required: ${this.providerDetachIssue}`);
+        }
+        if (this.providerIngress && !await this.providerIngress.close()) this.providerInputFailed = true;
+        while (this.providerEvents.size) await Promise.allSettled(this.providerEvents);
+        this.deletedQuestions.close();
+        this.closing = true;
+      }
+      return false;
+    })();
+  }
+
+  /**
+   * Seals the stores after their sources have stopped. Git status is a cache.
+   */
+  async close(onInheritedProgress?: (done: number, total: number) => void): Promise<{
+    clean: boolean; legacyReplaySafe: boolean; unmergedPendingWork: boolean; indexCheckpoint?: IndexCheckpoint;
+  }> {
+    const providersQuiesced = await this.quiesce();
+    await this.journalMaintenance;
+    await this.spoolSweep;
     if (!(await within(this.gitStatus.idle().catch(() => {}), CLOSE_GIT_WAIT_MS))) {
       this.opts.log(`stop: git status still computing after ${CLOSE_GIT_WAIT_MS} ms; not waiting for it`);
     }
@@ -6112,21 +7581,82 @@ export class Core {
     this.voice.shutdown();
     this.calls.shutdown();
     this.gitStatus.close();
+    let journalsSealed = providersQuiesced && !this.providerInputFailed;
+    let legacyReplaySafe = true;
+    let unmergedPendingWork = false;
+    const ackCheckpoints: Promise<void>[] = [];
+    const toSeal: Array<{ rt: ThreadRuntime; inherited: boolean }> = [];
     for (const rt of this.threads.values()) {
-      this.flushDeltas(rt);
-      rt.journal?.close();
+      if (!this.flushDeltas(rt)) journalsSealed = false;
+      if (rt.requestLedgerUnknown || rt.queueLedgerUnknown || rt.hasSpilledRequests) unmergedPendingWork = true;
     }
-    this.index.save();
-    this.ops.close();
-    if (!(await within(this.registry.dispose().catch(() => {}), CLOSE_DISPOSE_WAIT_MS))) {
-      this.opts.log(`stop: a provider had not finished closing after ${CLOSE_DISPOSE_WAIT_MS} ms; not waiting for it`);
+    if (this.buffered.size) journalsSealed = false;
+    await Promise.all([...this.threads.values()].map((rt) => rt.journal?.drain()));
+    for (const rt of this.threads.values()) {
+      if (rt.journal && !rt.journal.legacyReplaySafe) legacyReplaySafe = false;
+      if (rt.journal?.needsSeal) {
+        toSeal.push({ rt, inherited: rt.journal.needsInheritedSeal });
+        continue;
+      }
+      if (rt.journal && !rt.journal.close()) journalsSealed = false;
+      if (rt.journal) ackCheckpoints.push(rt.journal.waitForAckCheckpoint());
+      try {
+        if (!rt.deleted) syncDirectory(rt.dir);
+      } catch (error) {
+        this.opts.log(`stop: could not seal thread files: ${(error as Error).message}`);
+        journalsSealed = false;
+      }
     }
-    this.deletedQuestions.close();
+    if (toSeal.length) {
+      let next = 0;
+      let done = 0;
+      const inheritedCount = toSeal.filter((entry) => entry.inherited).length;
+      if (inheritedCount) onInheritedProgress?.(done, inheritedCount);
+      const seal = async () => {
+        for (let entry = toSeal[next++]; entry; entry = toSeal[next++]) {
+          const { rt, inherited } = entry;
+          if (!await rt.journal!.closeDurably(this.opts.persistence)) journalsSealed = false;
+          await rt.journal!.waitForAckCheckpoint();
+          try {
+            if (!rt.deleted) await this.opts.persistence.syncDirectory(rt.dir);
+          } catch (error) {
+            this.opts.log(`stop: could not seal inherited thread files: ${(error as Error).message}`);
+            journalsSealed = false;
+          }
+          if (inherited) {
+            done++;
+            if (done % 128 === 0 || done === inheritedCount) onInheritedProgress?.(done, inheritedCount);
+          }
+        }
+      };
+      await Promise.all([seal(), seal()]);
+    }
+    await Promise.all(ackCheckpoints);
+    for (const rt of new Set([...this.spoolSweepDue, ...this.spoolSweepDeferred])) {
+      if (this.spoolFilesSeen.has(rt) && !rt.deleted) await this.sweepOutputs(rt);
+    }
+    try {
+      syncDirectory(this.threadsDir);
+    } catch (error) {
+      this.opts.log(`stop: could not seal the threads directory: ${(error as Error).message}`);
+      journalsSealed = false;
+    }
+    let indexCheckpoint: IndexCheckpoint | undefined;
+    try { indexCheckpoint = await this.index.close(true); }
+    catch (error) {
+      this.opts.log(`stop: could not seal the thread index: ${(error as Error).message}`);
+      journalsSealed = false;
+    }
+    if (!await this.ops.close()) {
+      this.opts.log("stop: an incomplete operation-log write prevented a clean checkpoint");
+      journalsSealed = false;
+    }
+    return { clean: journalsSealed, legacyReplaySafe, unmergedPendingWork, indexCheckpoint };
   }
 
   /** Expose for tests: the last journal sequence of a thread. */
   position(threadId: string): JournalPosition {
-    const j = this.journalOf(this.requireThread(threadId));
+    const j = this.journalOf(this.requireLoadedThread(threadId));
     return { epoch: j.epoch, seq: j.headSeq };
   }
 }

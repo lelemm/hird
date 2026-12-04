@@ -200,6 +200,254 @@ All dated entries are from 2026-11-20.
 | D67 | The hub stores its cache, drafts, and relay queue in **SQLite, compiled into the binary** (confirmed after the reasons were explained; was P17). | Owner |
 | D59 | **In a chat, what the user and the agent say to each other stands out most.** Tool calls, conversation between workers, and the like are muted and collapsed by default into a short description. | Owner |
 
+## Scaling decisions
+
+**Confirmed (owner, 2026-12-03).**
+
+- Keep one physical connection per bridge. Multiplex logical lanes on that connection.
+- Negotiate new wire behavior as capabilities in `initialize`. Stage 0 changes no wire behavior.
+- Before the acknowledgement of an event, request, operation or message that requires
+  durability, wait for an fsync covering it. Writes to the same file may share an off-loop
+  fsync.
+- Coalesce background worker summaries at a few updates per second per thread. Deliver
+  requests, failures and completions promptly. Show when information is still being fetched.
+- Start the storage and diagnostic work on a separate branch from `main`, alongside the UX work.
+- Build negotiated off-loop, per-frame compression for SSH and Tailscale. Keep user and control
+  traffic uncompressed.
+- A new hub acknowledges verified durable positions. A new daemon continues using legacy
+  acknowledgements for retention when paired with an old hub. Stage 0 preserves mixed-version
+  behavior. Negotiate strict acknowledgement verification in stage 1.
+- Qualify stage 0 at 300 workers on the owner's project and stage 1 at 1,000 workers per
+  target. Run fleets of 3,000 workers across several targets.
+- Before the owner's 300-worker run, verify that target startup refuses uncertain recovery,
+  receipts require the complete record in a durably named file, and shutdown keeps exclusive
+  ownership until the final write.
+- Run the owner's 300-worker test after 0c. Before an existing format-1 mesh store migrates,
+  verify available space and preserve a complete, durably published format-1 copy for recovery.
+- **P551.** After restoring a target backup, run `yaacd restore --fence` before reconnecting
+  the hub. The offline command takes the exclusive home claim and publishes a pending
+  marker. A subsequent start changes journal epochs, and `yaacd load` shows whether the
+  fence is pending or applied. Automatic detection of restores that preserve the inode
+  identities is a later stage. **Confirmed (owner, 2026-12-03).**
+- **P556.** When a provider can have dropped events upstream during a sustained storage
+  outage, show “History may be incomplete since ‹time›” for the affected thread or provider
+  subscriptions, and offer to reread the history the provider still holds. Keep turns
+  running. Any questions or approvals the provider reissues still go through the normal
+  request and journal barriers. **Confirmed (owner, 2026-12-03).**
+
+**Proposed.** The hub checks for changed transcript cursors every five seconds and when a
+window unsubscribes or detaches. The store worker verifies these cursors after an SQLite WAL
+checkpoint. The daemon checkpoints cursors separately from journal head metadata every
+30 seconds when dirty. Compaction can reclaim at least 1 MiB of acknowledged events in the same rewrite.
+A durable mesh put advances its pair sequence. Relationship state is saved when a peer is
+first added. See [journal and replay](03-protocol.md#journal-and-replay) and
+[mesh ordering](10-agent-mesh.md#exactly-once-in-order).
+
+**Proposed.** Refuse to serve or certify a target when recovery cannot read its authoritative
+files. Report the path through the connection bridge and target diagnostics. Discard only an
+unterminated final log record when recovering an interrupted append.
+The pending-work ledgers retain their verified records and fence actions that depend on
+unreadable entries. Withhold a legacy downgrade certificate until the ledgers are merged.
+
+**P557. Proposed.** Persist a private Codex input origin before starting a user turn.
+Bind the generated client input identity to the verified native store and conversation.
+When recovering an owned turn, retain independently identified external input. A legacy
+echo without an attributable client identity remains ambiguous.
+
+**P558. Proposed.** Keep a bounded provider ingress log separate from session journals.
+A durable coverage marker precedes subscription or Claude query stdout. Apply observations
+in source order and retain the destination's ingress identity until its applied cursor
+is durable. A control reply remains local to the current provider connection.
+
+**P559. Proposed.** Publish each verified format-1 rollback copy in its own directory under
+`mesh-format1-backup/`. Record each input's byte count and SHA-256 checksum, or its verified
+absence, in a manifest. Only a complete, durably named copy is eligible for rollback.
+Leave the legacy files intact and reclaim an unpublished backup directory on the next
+migration attempt under the home claim.
+
+**P560. Proposed.** Publish format-2 mesh transactions as complete records in numbered
+segments. Snapshot from a committed cut, rotate the active segment, and reclaim covered
+segments after the snapshot's directory barrier. Each record can carry at most 4 MiB.
+Schedule a checkpoint in maintenance after 2 MiB of transaction data since the last cut.
+Uncertain recovery of a required snapshot or segment prevents serving mesh state.
+Publish the format-2 root marker after the verified backup, snapshot and active
+segment. Serialize store edits against admitted transactions and publish the mailbox
+and its indexes only after the file barrier. Refuse a migration that cannot preserve
+its backup and keep the format-1 root selected.
+
+**P561. Proposed.** Submit runtime snapshots to the ordered persistence service.
+The turn opening waits for the snapshot's file and name barriers before its journal
+publication. Recovery can use a published ending when the runtime snapshot still
+names the previous turn. Replacements of the same runtime path finish in submission
+order.
+
+**P562. Proposed.** Prepare format-1 rollback offline against a separate preserved
+copy of the stopped format-2 home. Carry forward terminal dispositions, pair
+watermarks, incoming relay deduplication records, non-runnable sender receipt links and
+unacknowledged terminal receipts.
+Keep the passive first-task fallback attached to its source result. Finish forwarding
+an existing unconfirmed fallback by its stable ID while keeping the result fenced.
+Quarantine legacy mail that could otherwise be handed over again.
+Publish complete committed tool bodies at the legacy names. Publish the format-1
+marker with its epoch fence after every export barrier.
+Record the reference and available bytes of existing short legacy output aliases
+in the format-1 backup. A verified matching alias keeps its original bytes, and
+the rollback receipt counts it separately from published full bodies.
+Omit proof that cannot be established during migration. Rollback still requires a
+verified proof for a short alias and a replay history the legacy reader supports.
+
+**P563. Proposed.** Publish authoritative thread records with the ordered persistence
+service. Keep the last published snapshot for external readers. A new thread becomes
+addressable after its record and directory names are durable. Its accepted provider
+observations wait for the opening journal events and retain their original order.
+Capture the source binding when the registry emits each observation and keep it through
+buffering and persistence. Automatic approval requires the observed adapter and store
+to still be current.
+Failure of mandatory opening writes after native acceptance preserves the
+original operation ID and records an uncertain outcome.
+Family Delete's local commit checks admitted provider requests again after the
+last record write. The local cutoff and removal share one event-loop step. The
+provider's successful request receipt still requires both destination barriers.
+Block autonomous delivery throughout a pending hold change. Wait for the record before
+acknowledging an effect that depends on it.
+Serialize queue updates within each thread and stream their primary snapshots through
+the same service. Record dispatch before calling the harness, including promotion
+from the queue. After a crash, an unresolved dispatch is visible as uncertain.
+Stream operation-log pruning under the existing writer budget. Check once per minute
+and rotate at an idle opportunity. Keep the verified old log on a pre-rename maintenance
+failure. The new writer must publish its name before any subsequent operation effect.
+Keep the thread index as a derived cache. Delay routine writes by two seconds and
+stream them without fsync. Seal the final snapshot's data and name at shutdown and
+keep its checksum and inode in the clean-stop marker. An unverifiable snapshot or
+inherited journal lineage starts a new generation rebuilt from durable records.
+Keep a sealed empty replay inode absent until the first append. List and read
+local pending user work even when native metadata is unavailable after restart.
+Fold and trim one journal at a time after the turn, or when growth
+or a newly eligible acknowledgement crosses 1 MiB. The existing size ceiling still
+applies. Stream the committed prefix through the persistence service. Events received
+during installation keep their input credit and sequence order. A known failed swap
+keeps the old replay inode and its P426 fallback. An uncertain publication fences
+the affected journal until recovery.
+Before publishing a trim, save checksummed unresolved request bodies and their
+positions in a separate journal checkpoint. It backs up the request ledger and
+is optional at startup. Full and bounded reads show an unreadable request when
+the body has no verified copy. Preserve a legacy ledger's original request
+identity in that view. Answering requires a verified record and body.
+On a subscribed connection, visit only threads with unsent events. Rotate after each
+event or folded range. Reinsert new wakes during writer backpressure so they survive
+the stall in the same order.
+Cap concurrent fsyncs across the session and ingress owners at three. Reserve a
+worker for other I/O whenever the configured libuv pool has more than one worker.
+
+**P564. Proposed.** Bound the wait for provider disposal during shutdown to five seconds.
+On failure or timeout, fence both the registry and native ingress, drain accepted storage
+work and release the home with an unverified stop marker. Recover the next start like a
+crash. Only confirmed provider disposal can support the clean certificate.
+
+**Proposed.** Use the kernel's local address reservation to hold one writer claim per target
+state directory. Hold it across transport shutdown and keep the numeric PID for older builds.
+Report a busy writer through the connection bridge's standard error. Hubs that recognize
+the refused startup wait for an explicit reconnect. Release 1083 retains its existing backoff
+for an ordinary bridge close.
+When the owner reports a first-upgrade seal, wait on its claim with bounded, work-based
+timing and report progress on standard error. The 35-second cap leaves time for initialize
+on release 1083.
+
+**Proposed.** Keep bounded daemon load measurements in the server's existing diagnostics
+and a replaceable local dump. Update the dump at ten-second intervals and log sustained
+diagnostic windows with a maximum loop delay over 100 ms. Retain timings, counts and byte
+sizes. See [load diagnostics](02-architecture.md#load-diagnostics).
+
+**Proposed.** The hub writes its load measurements to a local file on a background worker.
+`yaac hub --load` collects that report and uses the existing diagnostics method for connected
+targets. This keeps the attach and target messages unchanged.
+
+**Proposed.** Use existing operation and confirmation identifiers to measure Stop and approval
+phases on each process's local clock. Report bounded timing summaries for the window, hub,
+and target along with SQLite commit and rewrite measurements. The diagnostics keep no payloads.
+
+**Proposed.** Give each authoritative file one ordered writer in the daemon persistence
+service. Entries selected together share that file's asynchronous sync. New append names and
+authoritative replacements cross a directory barrier where supported. An uncertain failure
+fences that path until recovery. Bound outstanding writes and leave room in the I/O pool for
+unrelated work.
+
+**Proposed.** Defer optional operation-log pruning when it cannot fit or publish safely.
+Keep deduplicating ids in an unpruned log. If its replacement reached rename, the service
+holds the new name's next operation behind its publication barrier.
+
+**Proposed.** Publish snapshot-based effects before recording their successful operation
+outcomes. Use ordered streamed replacements for growing project snapshots. A failed barrier
+after rename leaves an uncertain outcome. A verified YAAC journaled turn may restore missing
+Codex ownership only when its bound store and the backend's live turn identity both match.
+Verify the binding before querying a recovered turn. Keep turns unclassified and approvals
+pending while ownership or store identity is uncertain. Scope persisted ownership to its
+verified store and deduplicate restart subscriptions on each connection.
+Treat an absent recovery file and an uncertain read separately. For Claude child pruning,
+confirm exit or PID reuse before rewriting the ledger. Keep the turn and child record when
+process inspection fails. Report the uncertainty and retry the inspection with bounded
+backoff. Keep derived index and status caches eligible for rebuilding.
+
+**Proposed.** Keep admitted work attached to a daemon's writer claim even after its transport
+disconnects. At shutdown, drain it and keep receiving provider events through detachment.
+Leave new approvals pending while stopping. Seal the stores after their sources quiesce.
+Apply the same admission and publication fence when initialization fails. Disposable
+background work may finish later and its closed persistence owner refuses its writes.
+Bind the upload store to the same owner. Invalidate parked Claude history polls at disposal
+and check again before expanding tool images into local files.
+
+**Proposed.** Open a verified clean journal's append descriptor when first needed. Reuse its
+prior clean checkpoint while its replay inodes, name publication, position and leases remain
+unchanged and both the root seal version and journal inode identities match. Seal inherited
+legacy or copied data during stop with two asynchronous workers. Report progress in
+`yaacd load` and publish clean under the writer claim after the barriers. Guard delayed
+journal maintenance at publication and drain admitted cursor work before releasing the claim.
+Preserve startup validation and turn reconciliation.
+
+**Proposed.** A journal can allocate a durable entry before its per-file barrier completes.
+Its committed position and listeners advance in sequence after the barrier. Replay maintenance
+must leave the active inode in place while the barrier is pending.
+Keep request bodies in the recovery snapshot so a surviving request can be journaled before
+it is shown after restart. Publish captured output bytes and their file names before the
+journal advertises a spool reference. Keep references needed by item/read when trimming.
+Revalidate reused uploads when their file identities change.
+Fence captured provider calls with the same generation primitive as storage. An automatic
+answer that never reached the adapter returns to the pending request state during shutdown.
+Serialize mesh permission decisions per root. A prepared request snapshot carries the data
+for recovery, and the journal resolution authorizes applying its root update once.
+Keep complete tool-output revisions until the published journal and its trim checkpoint no
+longer reference them and no publication or reader can still use them.
+Retire the previous streaming writer only after a replacement body's journal event is durable.
+Pick up the next delta from that committed body, including from a legacy unversioned spool.
+Use separate allowances under one persistence owner for incoming work and scheduled writes.
+Pause pull-based providers before the input allowance fills. Detach and resubscribe Codex if
+the daemon cannot admit a received frame. Reserve part of read-ahead for terminal observations
+that the native subscription may never reissue. Release native turn or request identities on
+the journal's confirmation and drain accepted observations during provider detachment.
+If an item is refused during history recovery, keep the turn's ending pending for the next
+verified history read. Use bounded error previews for oversized native endings and keep their
+identities available for recovery even if the terminal queue has no room.
+An admitted provider event transfers its reservation
+to the journal or stays accounted in the provider lane while waiting for writable capacity.
+Streamed snapshots allocate their fixed-size buffers only on active persistence workers,
+allowing a snapshot and its dependent journal event to make progress when both queues are full.
+A full writer queue keeps coalesced deltas accounted and their timer stays live.
+Reserve both sender transcript events before committing a mesh send. A capacity refusal
+leaves the mailbox unchanged. The durable message id and receipt survive a follow-up
+failure and provide the data for reconstructing the sender's transcript item.
+
+**Proposed.** Include local window pump and frame aggregates in the existing Troubleshoot
+report.
+
+**Proposed.** After an unclean restart, fence old journal epochs and retain the existing
+prefix until potentially missing acknowledgement leases expire. Sync locally appended and
+recovered journal data before sealing the cursor and writing the clean marker. Export an
+active recovery lease in the legacy cursor format. Before returning to an older daemon,
+verify the current marker using `yaacd load`. The clean stop checkpoints recovered mesh
+pair sequences. Track journal durability separately for the primary and fallback files, and
+record recovered gaps as a replay bound. Withhold legacy downgrade verification while such a
+gap remains ahead of the physical trim boundary.
+
 ## Proposed
 
 How the decisions above are carried out, plus choices nobody has been asked about yet. The docs

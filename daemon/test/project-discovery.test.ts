@@ -59,7 +59,7 @@ test("a project's discovery off: its discovered threads leave the index, the kep
     const off: any = await c.request("project/setDiscovery", { opId: opId(), projectId, enabled: false });
     assert.equal(off.project.discovery, "disabled");
     assert.equal(((await c.request("project/list", {})) as any).projects[0].discovery, "disabled", "every client sees it");
-    await until(async () => (await natives(c)).includes("other-4"), "the number cap filled elsewhere");
+    await c.request("provider/refresh", { instance: FAKE });
     listed = await natives(c);
     for (const n of ["app-0", "app-1", "app-2", "app-4"]) assert.ok(!listed.includes(n), `${n} left the index`);
     assert.ok(listed.includes("app-3"), "a thread the host keeps stays");
@@ -84,7 +84,7 @@ test("a project's discovery off: its discovered threads leave the index, the kep
     // On again: the next scan brings them back under the caps.
     const on: any = await c.request("project/setDiscovery", { opId: opId(), projectId, enabled: true });
     assert.equal(on.project.discovery, "enabled");
-    await until(async () => (await natives(c)).includes("app-new-0"), "the project's conversations to return");
+    await c.request("provider/refresh", { instance: FAKE });
     listed = await natives(c);
     for (const n of ["app-new-0", "app-0", "app-2", "app-4"]) assert.ok(listed.includes(n), `${n} is back`);
     assert.ok(!listed.includes("other-4"), "the number cap is the project's again");

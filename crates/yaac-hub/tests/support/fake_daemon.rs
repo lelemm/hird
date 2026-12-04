@@ -71,6 +71,7 @@ struct State {
     connects: u64,
     subscribes: Vec<(ThreadId, Subscribed)>,
     acks: Vec<ThreadAckParams>,
+    replay_overlap: usize,
     deliver_calls: Vec<MeshMessage>,
     mode_changes: Vec<yaac_protocol::ThreadSetModeParams>,
     mailbox: Vec<MeshMessage>,
@@ -475,6 +476,12 @@ impl FakeDaemon {
 
     pub fn acks(&self) -> Vec<ThreadAckParams> {
         self.lock().acks.clone()
+    }
+
+    pub fn replay_with_overlap(&self, events: usize) {
+        let mut s = self.lock();
+        s.acks.clear();
+        s.replay_overlap = events;
     }
 
     pub fn deliver_calls(&self) -> Vec<MeshMessage> {
@@ -1050,7 +1057,8 @@ impl FakeDaemon {
                 let replay = p.epoch == Some(t.epoch) && p.after_seq.is_some_and(|a| a.0 <= head);
                 let (mode, logged) = if replay {
                     let after = p.after_seq.map_or(0, |a| a.0);
-                    for e in &t.journal[usize::try_from(after).unwrap()..] {
+                    let start = usize::try_from(after).unwrap().saturating_sub(s.replay_overlap);
+                    for e in &t.journal[start..] {
                         out.push(Message::notification(
                             names::THREAD_EVENT,
                             serde_json::to_value(e).unwrap(),

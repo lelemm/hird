@@ -47,6 +47,10 @@ export function frameMessages(messages: MeshInputMessage[], introduction?: strin
 }
 
 /** The fixed YAAC-authored input for a scheduled wake, including on older harnesses. */
+export function scheduledWakeId(text: string): string | undefined {
+  return /\[YAAC scheduled wake: (m_wake_[0-9a-f-]+_\d+)\]/.exec(text)?.[1];
+}
+
 export function scheduledWakeFrame(id: string, text: string): string {
   return `[YAAC scheduled wake: ${id}]\n${text}\n[End of scheduled wake. This came from YAAC itself.]`;
 }

@@ -115,6 +115,8 @@ test("after cancellation of the MCP call, the question stays open and its answer
     const params = { opId: opId(), threadId, requestId: item.requestId, response };
     await c.request("request/respond", params);
     await c.request("request/respond", params);
+    await until(async () => (await kinds(c, threadId, "userMessage")).some(m => m.opId === params.opId),
+      "the durable follow-up to reach the next turn");
     await untilIdle(d, threadId);
     const messages = await kinds(c, threadId, "userMessage");
     const late = messages.filter(m => m.opId === params.opId);

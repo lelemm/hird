@@ -10,6 +10,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { FrameDecoder, encodeMessageFrame } from "../src/protocol/frame.js";
 import { decodeMessage, encodeMessage, type Message } from "../src/protocol/rpc.js";
+import { STATE_FORMAT } from "../src/session/daemon.js";
 import { tmpHome, until, text } from "./helpers.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -54,15 +55,29 @@ class StdioClient {
 
 const init = { protocol: { min: 1, max: 1 }, client: { name: "yaac-e2e", version: "0.0.0", id: "c_e2e", host: "e2e" } };
 
-test("yaacd connect over stdio: starts the daemon, initializes, and completes a turn", async () => {
+test("yaacd connect over stdio: starts the daemon, initializes, and completes a turn", async (t) => {
   assert.ok(fs.existsSync(BUNDLE), "npm run build first");
   const home = tmpHome("yaacd-e2e-");
   fs.mkdirSync(path.join(home, "tmp"));
+  const pidFile = path.join(home, "run", "yaacd.pid");
+  const bridges: StdioClient[] = [];
+  t.after(async () => {
+    for (const bridge of bridges) if (!bridge.exited) await bridge.close();
+    if (fs.existsSync(pidFile)) {
+      const pid = Number(fs.readFileSync(pidFile, "utf8"));
+      assert.ok(Number.isSafeInteger(pid) && pid > 1, "test daemon PID is invalid");
+      try { process.kill(pid, "SIGTERM"); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+      await until(() => !fs.existsSync(pidFile), "test daemon claim release");
+    }
+    fs.rmSync(home, { recursive: true, force: true });
+  });
   const c = StdioClient.spawn(home);
+  bridges.push(c);
   const hello = await c.request("initialize", init);
   assert.equal(hello.protocol.agreed, 1);
   assert.equal(typeof hello.schemaHash, "string");
-  assert.equal(hello.daemon.stateFormat, 1);
+  assert.equal(hello.daemon.stateFormat, STATE_FORMAT);
   assert.ok(hello.target.hostname && hello.target.user && hello.target.home);
   const providers = await c.request("provider/list");
   const fake = providers.providers.find((p: any) => p.kind === "fake");
@@ -77,6 +92,7 @@ test("yaacd connect over stdio: starts the daemon, initializes, and completes a 
   await c.close();
   // The daemon outlives the bridge; a second bridge attaches to the same one.
   const c2 = StdioClient.spawn(home);
+  bridges.push(c2);
   await c2.request("initialize", init);
   const status = await c2.request("daemon/status");
   assert.equal(status.busy.attachedClients, 1);

@@ -7,7 +7,9 @@ import * as os from "node:os";
 import * as path from "node:path";
 import * as tls from "node:tls";
 import { randomBytes } from "node:crypto";
-import { sha256Hex, writeAtomic } from "../util/fsx.js";
+import { sha256Hex, writeAtomic, writeJsonAtomic } from "../util/fsx.js";
+import { inspectProcessPresence } from "../util/process-inspection.js";
+import { recoveryBytes, RecoveryError, recoveryJson, recoveryObject } from "../util/recovery.js";
 import { BRIDGE_MAGIC } from "../mesh/link.js";
 import { ensurePrivateDir } from "./uploads.js";
 
@@ -128,55 +130,202 @@ async function isServing(socket: string): Promise<boolean> {
 }
 
 export class AlreadyServing extends Error {}
+export class WriterBusy extends Error {}
+export class SealBusy extends WriterBusy {}
 
 /** How long a starting daemon waits for the previous one (named by the pid file) to exit. */
 export const PREVIOUS_EXIT_WAIT_MS = 8000;
+// The release hub (1083) drops a bridge after 45 s without protocol bytes. Reserve
+// the rest for bridge boot, claim acquisition, daemon recovery, and initialize.
+export const UPGRADE_SEAL_WAIT_MS = 35_000;
 
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code === "EPERM";
+export interface SealProgress { done: number; total: number }
+
+interface OwnerFile {
+  pid: number;
+  identity: string;
+  sealing?: SealProgress;
+}
+
+export function sealingRefusal({ done, total }: SealProgress): string {
+  return `yaacd on ${os.hostname()} is finishing a one-time upgrade seal, ${done} of ${total} journals; connect again in a moment`;
+}
+
+function pidIdentity(pidFile: string): string {
+  const info = fs.lstatSync(pidFile, { bigint: true });
+  return `${info.dev}/${info.ino}/${info.mtimeNs}/${info.ctimeNs}`;
+}
+
+/** The numeric PID remains readable by older builds and scripts. */
+function publishOwner(runDir: string): (progress: SealProgress) => void {
+  const pidFile = path.join(runDir, "yaacd.pid");
+  const ownerFile = path.join(runDir, "owner.json");
+  writeAtomic(pidFile, `${process.pid}\n`);
+  const owner = { pid: process.pid, identity: pidIdentity(pidFile) };
+  writeJsonAtomic(ownerFile, owner);
+  return (sealing) => writeJsonAtomic(ownerFile, { ...owner, sealing });
+}
+
+/** An older daemon may have closed its listener while it still owns the files. */
+async function waitForLegacyWriter(runDir: string, deadline: number): Promise<void> {
+  const pidFile = path.join(runDir, "yaacd.pid");
+  const bytes = recoveryBytes(pidFile);
+  if (!bytes) return;
+  const text = bytes.toString("ascii").trim();
+  const pid = Number(text);
+  if (!/^\d+$/.test(text) || !Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fff_ffff) {
+    throw new RecoveryError(pidFile, "invalid daemon PID");
+  }
+  const ownerFile = path.join(runDir, "owner.json");
+  const owner = recoveryJson<OwnerFile>(ownerFile);
+  if (owner !== undefined && (!recoveryObject(owner) || !Number.isSafeInteger(owner.pid) || typeof owner.identity !== "string")) {
+    throw new RecoveryError(ownerFile, "invalid daemon owner identity");
+  }
+  // Holding the claim proves that the previous claim-aware process has released its
+  // ownership, even if Windows or Linux has already assigned its PID to someone else.
+  if (owner?.pid === pid && owner.identity === pidIdentity(pidFile)) return;
+  for (;;) {
+    const presence = inspectProcessPresence(pid);
+    if (presence.state === "gone") return;
+    if (presence.state === "unknown") throw new WriterBusy(`cannot verify whether previous yaacd PID ${pid} released ${path.dirname(runDir)}: ${presence.error}`);
+    // Legacy writers remove the PID after their final write. Their process may linger.
+    if (!recoveryBytes(pidFile)) return;
+    if (Date.now() >= deadline) throw new WriterBusy(`yaacd PID ${pid} still owns ${path.dirname(runDir)} and has not finished stopping`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
   }
 }
 
-/** Waits until the process in `<runDir>/yaacd.pid` (if any, and not this one) has exited. */
-async function waitForPrevious(runDir: string, maxMs = PREVIOUS_EXIT_WAIT_MS): Promise<void> {
-  let pid: number;
+function previousSeal(runDir: string): SealProgress | undefined {
+  const owner = recoveryJson<OwnerFile>(path.join(runDir, "owner.json"));
+  const progress = owner?.sealing;
+  if (!owner || !progress || !Number.isSafeInteger(owner.pid) || owner.pid <= 0 ||
+      !Number.isSafeInteger(progress.done) || !Number.isSafeInteger(progress.total) ||
+      progress.total <= 0 || progress.done < 0 || progress.done > progress.total) return undefined;
+  const pidFile = path.join(runDir, "yaacd.pid");
+  const pid = recoveryBytes(pidFile)?.toString("ascii").trim();
+  if (pid !== String(owner.pid) || inspectProcessPresence(owner.pid).state !== "alive") return undefined;
   try {
-    pid = Number(fs.readFileSync(path.join(runDir, "yaacd.pid"), "utf8").trim());
-  } catch {
-    return;
+    return owner.identity === pidIdentity(pidFile) ? progress : undefined;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
   }
-  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return;
-  const deadline = Date.now() + maxMs;
-  while (alive(pid) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
 }
 
-async function withStartupLock<T>(runDir: string, fn: () => Promise<T>): Promise<T> {
+function claimAddress(runDir: string): string {
+  const home = fs.realpathSync(path.dirname(runDir));
+  const directory = fs.statSync(home, { bigint: true });
+  const key = sha256Hex(`${directory.dev}/${directory.ino}`).slice(0, 32);
+  if (process.platform === "linux") return `\0yaacd-writer-${key}`;
+  if (process.platform === "win32") return `${PIPE_PREFIX}yaacd-writer-${key}`;
+  return socketPathFor(home, {}).replace(/\.sock$/, ".lock");
+}
+
+function closeServer(server: net.Server): Promise<void> {
+  return new Promise((resolve) => server.close(() => resolve()));
+}
+
+/** Holds a kernel-owned address for the state's whole lifetime, with no traffic protocol. */
+async function claimWriter(runDir: string, waitMs: number, onSealing?: (progress: SealProgress) => void, sealWaitMs = UPGRADE_SEAL_WAIT_MS): Promise<net.Server> {
+  const address = claimAddress(runDir);
+  const file = !address.startsWith("\0") && process.platform !== "win32";
+  const began = performance.now();
+  let deadline = began + waitMs;
+  let lastReport = -Infinity;
+  if (file) ensurePrivateDir(path.dirname(address));
+  for (;;) {
+    const claim = net.createServer((connection) => connection.destroy());
+    try {
+      if (file) await removeStaleSocket(address);
+      await bindPrivate(claim, address);
+      return claim;
+    } catch (error) {
+      if (!(error instanceof AlreadyServing) && (error as NodeJS.ErrnoException).code !== "EADDRINUSE") throw error;
+      const now = performance.now();
+      const sealing = waitMs > 0 ? previousSeal(runDir) : undefined;
+      if (sealing) {
+        const estimate = 12_000 + (sealing.total - sealing.done) * 60;
+        deadline = Math.max(deadline, began + Math.min(sealWaitMs, estimate));
+        if (now >= deadline) throw new SealBusy(sealingRefusal(sealing));
+        if (now - lastReport >= 1000) {
+          onSealing?.(sealing);
+          lastReport = now;
+        }
+      } else if (now >= deadline) {
+        throw new WriterBusy(`yaacd still owns ${path.dirname(runDir)} and has not finished stopping`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  }
+}
+
+async function withStartupLock<T>(runDir: string, fn: (recoveredRestoreLock: boolean) => Promise<T>, mode: "legacy" | "home" | "restore" = "legacy"): Promise<T> {
   const lock = path.join(runDir, "startup.lock");
   const deadline = Date.now() + 10000;
+  let recoveredRestoreLock = false;
   for (;;) {
     try {
-      fs.mkdirSync(lock, { mode: 0o700 });
+      // A file tags an offline fence atomically. Legacy writers still see EEXIST. The
+      // next holder of our kernel claim knows the fence process no longer owns the home.
+      if (mode === "restore") fs.closeSync(fs.openSync(lock, "wx", 0o600));
+      else fs.mkdirSync(lock, { mode: 0o700 });
       break;
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
       try {
-        // A lock left by a process that died during start-up.
-        if (Date.now() - fs.statSync(lock).mtimeMs > 15000) fs.rmSync(lock, { recursive: true, force: true });
-      } catch {
-        /* raced with its owner */
+        const info = fs.lstatSync(lock);
+        if (info.isFile() && mode !== "legacy") {
+          // Unlink cannot remove a directory newly acquired by a legacy writer.
+          fs.unlinkSync(lock);
+          recoveredRestoreLock = true;
+          continue;
+        }
+        // A directory left by an earlier or legacy process that died during startup.
+        if (Date.now() - info.mtimeMs > 15000) fs.rmSync(lock, { recursive: true, force: true });
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== "ENOENT" && code !== "EISDIR") throw error;
       }
       if (Date.now() > deadline) throw new Error(`could not take the start-up lock ${lock}`);
       await new Promise((r) => setTimeout(r, 50));
     }
   }
   try {
-    return await fn();
+    return await fn(recoveredRestoreLock);
   } finally {
-    fs.rmSync(lock, { recursive: true, force: true });
+    if (mode === "restore") {
+      try {
+        fs.unlinkSync(lock);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== "ENOENT" && code !== "EISDIR") throw error;
+      }
+    } else {
+      fs.rmSync(lock, { recursive: true, force: true });
+    }
+  }
+}
+
+/** Serializes an offline state change against both current and pre-claim daemons. */
+export async function withOfflineWriter<T>(socket: string, runDir: string, apply: (recoveredRestoreLock: boolean) => T | Promise<T>): Promise<T> {
+  ensurePrivateDir(runDir);
+  let claim: net.Server;
+  try {
+    claim = await claimWriter(runDir, 0);
+  } catch (error) {
+    if (!(error instanceof WriterBusy)) throw error;
+    const pid = recoveryBytes(path.join(runDir, "yaacd.pid"))?.toString("ascii").trim();
+    const owner = pid && /^\d+$/.test(pid) ? `yaacd PID ${pid}` : "a daemon taking the writer claim";
+    throw new WriterBusy(`${owner} still owns ${path.dirname(runDir)}; stop it before fencing restored state`);
+  }
+  try {
+    return await withStartupLock(runDir, async (recovered) => {
+      await waitForLegacyWriter(runDir, Date.now());
+      if (await isServing(socket)) throw new AlreadyServing(`a yaacd is serving on ${socket}; stop it before fencing restored state`);
+      return apply(recovered);
+    }, "restore");
+  } finally {
+    await closeServer(claim);
   }
 }
 
@@ -184,30 +333,41 @@ async function withStartupLock<T>(runDir: string, fn: () => Promise<T>): Promise
  * Binds the socket exclusively: under the start-up lock, a live socket means another daemon
  * serves (AlreadyServing); a dead one is a leftover and is replaced.
  */
-export async function listenExclusive(socket: string, runDir: string, onConnection: (s: net.Socket) => void): Promise<net.Server> {
+export async function listenExclusive(
+  socket: string, runDir: string, onConnection: (s: net.Socket) => void, waitMs = PREVIOUS_EXIT_WAIT_MS,
+  onSealing?: (progress: SealProgress) => void, sealWaitMs = UPGRADE_SEAL_WAIT_MS,
+): Promise<{ server: net.Server; release: () => Promise<void>; reportSealing: (progress: SealProgress) => void; recoveredRestoreLock: boolean }> {
   const windows = process.platform === "win32";
   ensurePrivateDir(path.dirname(runDir));
   ensurePrivateDir(runDir);
   if (!windows) ensurePrivateDir(path.dirname(socket));
-  return withStartupLock(runDir, async () => {
-    if ((windows || fs.existsSync(socket)) && await isServing(socket)) throw new AlreadyServing(`a yaacd is already serving on ${socket}`);
-    // A daemon that stopped listening may still be finishing (a hand-over closes its socket
-    // first, then flushes journals and marks the state clean): it owns the state until it
-    // exits, so wait for it — bounded, in case the pid file names some other process now.
-    await waitForPrevious(runDir);
-    if (!windows && fs.existsSync(socket)) {
+  if (await isServing(socket)) throw new AlreadyServing(`a yaacd is already serving on ${socket}`);
+  // The kernel claim serializes current builds during the wait. Do not hold the legacy
+  // startup lock across a multi-second seal, which can outlive its stale-lock threshold.
+  const claim = await claimWriter(runDir, waitMs, onSealing, sealWaitMs);
+  try {
+    return await withStartupLock(runDir, async (recoveredRestoreLock) => {
       if (await isServing(socket)) throw new AlreadyServing(`a yaacd is already serving on ${socket}`);
-      fs.rmSync(socket, { force: true });
-    }
-    const key = windows ? pipeKey(socket, true) : undefined;
-    const server = key
-      ? tls.createServer({ ...PSK_TLS, handshakeTimeout: 1000, pskCallback: (_socket, identity) => identity === PSK_ID ? key : null }, onConnection)
-      : net.createServer({ allowHalfOpen: false }, onConnection);
-    await bindPrivate(server, socket);
-    if (!windows) fs.chmodSync(socket, 0o600);
-    fs.writeFileSync(path.join(runDir, "yaacd.pid"), `${process.pid}\n`, { mode: 0o600 });
-    return server;
-  });
+      await waitForLegacyWriter(runDir, Date.now() + waitMs);
+      if (!windows) await removeStaleSocket(socket);
+      const key = windows ? pipeKey(socket, true) : undefined;
+      const server = key
+        ? tls.createServer({ ...PSK_TLS, handshakeTimeout: 1000, pskCallback: (_socket, identity) => identity === PSK_ID ? key : null }, onConnection)
+        : net.createServer({ allowHalfOpen: false }, onConnection);
+      await bindPrivate(server, socket);
+      try {
+        if (!windows) fs.chmodSync(socket, 0o600);
+        const reportSealing = publishOwner(runDir);
+        return { server, release: () => closeServer(claim), reportSealing, recoveredRestoreLock };
+      } catch (error) {
+        server.close();
+        throw error;
+      }
+    }, "home");
+  } catch (error) {
+    await closeServer(claim);
+    throw error;
+  }
 }
 
 async function bindPrivate(server: net.Server, address: string): Promise<void> {
@@ -241,33 +401,36 @@ export async function listenChannels(endpoint: string, onConnection: (s: net.Soc
   ensurePrivateDir(path.dirname(runDir));
   ensurePrivateDir(runDir);
   return withStartupLock(runDir, async () => {
-    const stale = fs.lstatSync(endpoint, { throwIfNoEntry: false });
-    if (stale) {
-      if (!stale.isSocket()) throw new Error("the channel socket path is occupied by another file");
-      // Only a positive refusal lets us remove a Unix socket left behind by a crashed daemon.
-      const code = await new Promise<string | undefined>((resolve) => {
-        const probe = net.connect(endpoint);
-        const timer = setTimeout(() => {
-          probe.destroy();
-          resolve("ETIMEDOUT");
-        }, 1000);
-        probe.once("connect", () => {
-          clearTimeout(timer);
-          probe.destroy();
-          resolve(undefined);
-        });
-        probe.once("error", (error: NodeJS.ErrnoException) => {
-          clearTimeout(timer);
-          resolve(error.code);
-        });
-      });
-      if (code !== "ECONNREFUSED" && code !== "ENOENT") throw new AlreadyServing("the channel endpoint is already in use");
-      const current = fs.lstatSync(endpoint, { throwIfNoEntry: false });
-      if (current && (current.dev !== stale.dev || current.ino !== stale.ino)) {
-        throw new AlreadyServing("the channel endpoint changed during startup");
-      }
-      if (current) fs.unlinkSync(endpoint);
-    }
+    await removeStaleSocket(endpoint);
     return listen();
   });
+}
+
+async function removeStaleSocket(endpoint: string): Promise<void> {
+  const stale = fs.lstatSync(endpoint, { throwIfNoEntry: false });
+  if (!stale) return;
+  if (!stale.isSocket()) throw new Error(`the socket path ${endpoint} is occupied by another file`);
+  // Only a positive refusal lets us remove a Unix socket left behind by a crashed daemon.
+  const code = await new Promise<string | undefined>((resolve) => {
+    const probe = net.connect(endpoint);
+    const timer = setTimeout(() => {
+      probe.destroy();
+      resolve("ETIMEDOUT");
+    }, 1000);
+    probe.once("connect", () => {
+      clearTimeout(timer);
+      probe.destroy();
+      resolve(undefined);
+    });
+    probe.once("error", (error: NodeJS.ErrnoException) => {
+      clearTimeout(timer);
+      resolve(error.code);
+    });
+  });
+  if (code !== "ECONNREFUSED" && code !== "ENOENT") throw new AlreadyServing(`the socket ${endpoint} is already in use`);
+  const current = fs.lstatSync(endpoint, { throwIfNoEntry: false });
+  if (current && (current.dev !== stale.dev || current.ino !== stale.ino)) {
+    throw new AlreadyServing(`the socket ${endpoint} changed during startup`);
+  }
+  if (current) fs.unlinkSync(endpoint);
 }

@@ -7,6 +7,7 @@ import type { WakeClock } from "../src/mesh/wakes.js";
 import type { InputPart, Item } from "../src/protocol/generated/types.js";
 import { InputOutcomeUnknown, type ProviderInput } from "../src/providers/types.js";
 import { fsio } from "../src/util/fsx.js";
+import { promptItem } from "../src/providers/claude/markup.js";
 import { fakeOf, opId, sleep, startDaemon, startThread, TestClient, text, tmpHome, until } from "./helpers.js";
 import { itemsOf, untilIdle } from "./mesh-helpers.js";
 
@@ -38,10 +39,12 @@ function signal() {
 const isWake = (item: Item) => item.kind === "notice" && item.noticeKind === "wake";
 const at = (value: string | null | undefined) => Date.parse(value ?? "");
 
-async function setup(t: TestContext, message = "/fake say Ready", idleTimeoutMs = 0, clockOffset = 60_000) {
+async function setup(t: TestContext, message = "/fake say Ready", idleTimeoutMs = 0, clockOffset = 60_000,
+  journal?: NonNullable<Parameters<typeof startDaemon>[1]>["journal"],
+) {
   const home = tmpHome("wake-");
   const clock = new Clock(Date.now() - clockOffset);
-  const options = { idleTimeoutMs, mesh: { wakeClock: clock } };
+  const options = { idleTimeoutMs, journal, mesh: { wakeClock: clock } };
   let d = await startDaemon(home, options);
   async function connect(modern = true) {
     const c = await TestClient.connect(d.socketPath);
@@ -157,7 +160,7 @@ test("an overdue wake waits out the current turn and the next delay starts at wa
   await fake.interrupt(s.rt().record.native, firstWakeTurn);
   const completion = await s.c.waitEvent(e => e.event.type === "turnCompleted" && e.event.turnId === firstWakeTurn);
   const finished = completion.event.type === "turnCompleted" ? at(completion.event.at) : NaN;
-  const next = at(s.current()!.nextFireAt);
+  const next = at(await until(() => s.current()?.nextFireAt, "next wake deadline published"));
   assert.equal(next, finished + 60_000);
   assert.ok(next >= earliestEnd + 60_000, "a whole-second provider timestamp cannot shorten the delay");
   assert.ok(next > first);
@@ -259,16 +262,20 @@ test("the daemon exposes wake state and Stop only to a client that negotiated th
   assert.deepEqual(s.current(), wake);
 });
 
-test("wake attribution survives journal pruning and a daemon restart", async t => {
-  const s = await setup(t);
+test("wake attribution survives asynchronous journal pruning and a daemon restart", async t => {
+  const s = await setup(t, undefined, 0, 60_000, { ceilingBytes: 16_384 });
   await untilIdle(s.d, s.threadId);
   const wake = await s.schedule();
   s.clock.advanceTo(at(wake.nextFireAt));
   await until(async () => (await s.wakes()).length === 1);
   await untilIdle(s.d, s.threadId);
   const journal = s.rt().journal!;
-  await s.c.request("thread/ack", { threadId: s.threadId, epoch: journal.epoch, seq: journal.headSeq });
-  assert.ok(!journal.entries().some(({ event }) => event.type === "itemCompleted" && isWake(event.item)));
+  await s.d.core.journalMeshNotice(s.rt(), {
+    id: "wake-test-trim-pressure", turnId: "", status: "completed", kind: "notice", noticeKind: "info",
+    text: "x".repeat(32_768),
+  });
+  await until(() => !journal.entries().some(({ event }) => event.type === "itemCompleted" && isWake(event.item)),
+    "the journal maintenance worker trimmed the wake");
   await s.restart();
   const items = await itemsOf(s.c, s.threadId);
   const wakeItems = items.filter(isWake);
@@ -300,44 +307,58 @@ test("a scheduled wake counts toward the mesh budget and waits for Continue when
   assert.equal(budget.exhausted, true);
   assert.equal(budget.used.agentTurns, 1);
 
-  s.clock.advanceTo(at(s.current()?.nextFireAt));
+  s.clock.advanceTo(at(await until(() => s.current()?.nextFireAt, "next wake deadline")));
   assert.equal(s.current()?.queued, true);
   assert.equal((await s.wakes()).length, 1);
   await s.c.request("mesh/budget", { root, opId: opId(), action: "continue" });
   await until(async () => (await s.wakes()).length === 2, "wake after Continue");
   await untilIdle(s.d, s.threadId);
-  assert.equal((await s.c.request("mesh/budget", { root })).used.agentTurns, 2);
+  await until(async () => (await s.c.request("mesh/budget", { root })).used.agentTurns === 2, "repeat counted");
 });
 
-test("native history attributes a wake when yaacd restarts before recording its opening", async t => {
-  const s = await setup(t);
-  await untilIdle(s.d, s.threadId);
-  const reached = signal();
-  const release = signal();
-  const fake = fakeOf(s.d);
-  fake.afterAccept = async () => {
-    reached.resolve();
-    await release.promise;
-    throw new InputOutcomeUnknown("The acknowledgement was lost");
-  };
+for (const form of ["user input", "Claude peer notice"] as const) {
+  test(`${form} recovers wake attribution before the transcript opening reaches disk`, async t => {
+    const s = await setup(t);
+    await untilIdle(s.d, s.threadId);
+    const reached = signal();
+    const release = signal();
+    const fake = fakeOf(s.d);
+    fake.afterAccept = async () => {
+      reached.resolve();
+      await release.promise;
+      throw new InputOutcomeUnknown("The acknowledgement was lost");
+    };
 
-  const wake = await s.schedule({ duration: 60, quantity: 2 });
-  s.clock.advanceTo(at(wake.nextFireAt));
-  try {
-    await reached.promise;
-    const page = await fake.readThread(s.rt().record.native, {});
-    assert.ok(page.items.some(item => item.kind === "userMessage" && item.turnId !== s.turnId));
-    assert.ok(!s.rt().journal!.entries().some(({ event }) => event.type === "itemCompleted" && isWake(event.item)));
+    const wake = await s.schedule({ duration: 60, quantity: 2 });
+    s.clock.advanceTo(at(wake.nextFireAt));
+    try {
+      await reached.promise;
+      const page = await fake.readThread(s.rt().record.native, {});
+      assert.ok(page.items.some(item => item.kind === "userMessage" && item.turnId !== s.turnId));
+      assert.ok(!s.rt().journal!.entries().some(({ event }) => event.type === "itemCompleted" && isWake(event.item)));
+    } finally {
+      release.resolve();
+    }
+    await until(() => s.current() === undefined, "unconfirmed wake schedule ended");
     await s.restart();
-    assert.equal(s.current(), undefined);
+    if (form === "Claude peer notice") {
+      const resumed = fakeOf(s.d);
+      const read = resumed.readThread.bind(resumed);
+      resumed.readThread = async (thread, page) => {
+        const history = await read(thread, page);
+        history.items = history.items.map(item => {
+          if (item.kind !== "userMessage" || item.turnId === s.turnId) return item;
+          return promptItem(item.id, item.turnId, item.parts, { kind: "peer", from: "yaac", name: "YAAC" });
+        });
+        return history;
+      };
+    }
     const items = await itemsOf(s.c, s.threadId);
     assert.equal(items.filter(isWake).length, 1);
     assert.equal(items.filter(i => i.kind === "userMessage").length, 1);
     assert.ok(items.some(i => i.kind === "notice" && i.noticeKind === "warning" && /could not confirm/.test(i.text)));
-  } finally {
-    release.resolve();
-  }
-});
+  });
+}
 
 test("a completed wake keeps its next anchor after advance-write failure and separate journal acknowledgements", async t => {
   const s = await setup(t);
@@ -350,8 +371,13 @@ test("a completed wake keeps its next anchor after advance-write failure and sep
   const active = await until(() => s.rt().activeTurn, "wake in progress");
   await until(() => s.current()?.remaining === 1, "confirmed wake");
   const journal = s.rt().journal!;
-  const ack = () => s.c.request("thread/ack", { threadId: s.threadId, epoch: journal.epoch, seq: journal.headSeq });
-  await ack();
+  const trim = async () => {
+    const head = journal.headSeq;
+    await s.c.request("thread/ack", { threadId: s.threadId, epoch: journal.epoch, seq: head });
+    await journal.drain();
+    journal.trimThrough(head);
+  };
+  await trim();
   assert.ok([...journal.wakeHistory().values()].some(row => row.item.turnId === active));
 
   const rename = fsio.renameSync;
@@ -366,7 +392,7 @@ test("a completed wake keeps its next anchor after advance-write failure and sep
       const ended = journal.entries().find(({ event }) => event.type === "turnCompleted" && event.turnId === active)?.event;
       assert.ok(ended?.type === "turnCompleted");
       assert.equal(s.current()?.nextFireAt, undefined, "the advance write failed");
-      await ack();
+      await trim();
       assert.ok(!journal.entries().some(({ event }) => event.type === "turnCompleted"));
       return at(ended.at);
     } finally {

@@ -365,12 +365,65 @@ the connecting UI asked for.
 
 ### On-disk state
 
-The journal, registry, and thread index have their own **state format** number, separate from
-the protocol version. A newer daemon migrates older state forward when it takes over. There is
-no downgrade path and none is needed, because daemons only move forward. Migrations are small,
-ordered, individually tested steps, and the previous state is kept until the new daemon has
-started successfully.
+The daemon's **state format** is separate from the protocol version. A newer daemon
+migrates older state when it takes over. An older daemon refuses a home whose format it
+cannot read.
 
+### Restoring format 1
+
+Moving to format 2 requires a complete format-1 copy under the target's exclusive home
+claim. The daemon checks free space before copying, verifies each file's byte count
+and SHA-256, and publishes the copy and its manifest durably. The original format-1
+files stay in place. The newer marker is published after the format-2 snapshot and
+active segment are durable. If the copy or migration fails, startup reports the
+reason and leaves the original format-1 files intact.
+
+**Rollback discards the live mailbox entries, relationships and budget changes made after
+migration.** It keeps delivery dispositions for older messages, deduplication records for
+incoming relays, the source links needed to apply new receipts, terminal receipts owed
+to the hub, and pair sequence watermarks.
+Thread journals are retained. The new-message count in `yaacd load`
+counts puts. It omits changes to older deliveries, receipts, policy, tickets and budgets.
+
+1. Disconnect the hub from the target and stop the format-2 daemon cleanly. Run its
+   `yaacd load` and confirm `daemon stop seal: verified`.
+2. Preserve and sync a separate complete copy of the stopped format-2 home. Keep this
+   copy if you re-upgrade after rollback. A new migration can replace the old
+   format-2 working transaction files.
+3. Run the current format-2 build's
+   `yaacd restore --format-1 --preserved-home <copy>` against the original home.
+   It verifies the rollback manifest and the preserved mesh image, carries forward
+   terminal delivery dispositions, and marks uncertain or still-pending legacy mail
+   `outcomeUnknown`. An incoming envelope retried by the hub returns the retained
+   receipt without calling the provider again. An outstanding terminal receipt is
+   forwarded on reconnect until the hub acknowledges it. The old sender can apply its
+   first terminal receipt after rollback without forwarding the original message again.
+   A remote worker's passive fallback report retains its own stable ID and can finish
+   delivery if the original result was refused or uncertain.
+   Until then, an older transcript can still show its previous receipt, even when the
+   export lists the unconfirmed handoff as quarantined. `yaacd load` reports how many
+   IDs and receipt obligations the export carried forward.
+   The restore command publishes
+   committed full tool bodies under the legacy filenames and selects the format-1
+   marker with a pending epoch fence. For a backup with an absent original marker,
+   it produces that format-1 marker itself. A verification, space or write failure
+   leaves format 2 selected.
+   If a legacy tool output alias was already short when the format-1 backup was taken,
+   the command can retain it byte for byte. The migration records its checksum, size
+   and journal reference before writing format 2. The restore must verify all three
+   against that backup. Its report counts these aliases separately, since the full
+   output was already unavailable in the legacy reader.
+   Migration omits optional proof when the alias or its journal history cannot be
+   verified. Missing proof leaves the format-2 upgrade available. The restore still
+   requires proof for each short alias it needs and refuses a replay gap that the
+   legacy reader cannot recover from.
+   The restore also refuses while a P584 question or its saved answer still needs
+   delivery through the newer request ledger. Keep using the newer daemon until
+   the answer is settled so the older build cannot discard it on startup. If request
+   recovery files are still present, recover the ledger with the newer build first.
+4. Start and stop **29e50191** with providers disabled and the hub still disconnected.
+   Run its `yaacd load` and check that the fence was applied and that it verifies the
+   legacy checkpoint. Connect the legacy daemon after both lines appear.
 
 ### Native family Delete
 
@@ -381,6 +434,8 @@ commits the local YAAC removals after the coordinator has settled every native
 member. A target status query with the original native command ID rechecks an
 outstanding Delete result without changing its original receipt. With only the
 cleanup ID, the target checks its complete reservation before local commit.
+The local check follows outstanding record writes. If a provider request arrived,
+the target retains the affected history and withholds the local commit receipt.
 After a restart, the coordinator rechecks the participants before finishing an
 outstanding local commit. A hub announces the feature to its windows with `threadFamilyDelete`
 in `hub/hello`. Earlier peers continue to use the negotiated archive and

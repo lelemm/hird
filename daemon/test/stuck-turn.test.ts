@@ -119,12 +119,14 @@ test("a message to a worker whose harness cannot take it is not lost silently: r
     await call(d, a, "spawn_thread", { title: "Broken", text: "/fake say started" });
     const w = await childOf(d, a);
     await untilIdle(d, w);
-    const before = fakeOf(d).received.length;
+    const native = d.core.thread(w)!.record.native;
+    const inputs = () => fakeOf(d).received.filter(input => input.thread === native).length;
+    const before = inputs();
     const sent = await call(d, a, "send_message", { to: addressOf(d, w), text: "/fake spawn-fail No conversation found with session ID: y" });
     assert.equal(sent.isError, false, sent.text);
     const rec = await until(() => d.mesh.store.all().find((m) => m.message.to === addressOf(d, w) && /spawn-fail/.test(m.message.text) && m.inState === "failed"), "the delivery to fail");
     assert.match(rec.receipt?.detail ?? "", /No conversation found with session ID: y/);
-    assert.equal(fakeOf(d).received.length, before, "the harness never took it");
+    assert.equal(inputs(), before, "the worker's harness never took it");
     assert.equal(d.core.thread(w)!.activeTurn, null, "no turn shows as running");
     const items = await itemsOf(c, w);
     assert.ok(items.some((i: any) => i.kind === "notice" && /could not be delivered \(the harness did not start the turn: No conversation found with session ID: y\)/.test(i.text)), "said in the worker's thread");

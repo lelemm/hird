@@ -376,7 +376,7 @@ impl HubConfig {
             connectors,
             idle_exit: None,
             backoff: Backoff::default(),
-            ack_interval: Duration::from_millis(500),
+            ack_interval: Duration::from_secs(5),
             ping_interval: Duration::from_secs(15),
             dead_after: Duration::from_secs(45),
             cache_cap_bytes: 256 * 1024 * 1024,

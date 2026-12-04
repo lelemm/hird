@@ -27,7 +27,7 @@ interface WakeBudget {
   allows(root: string): boolean;
   beforeStart(threadId: string, root: string): void;
   failed(threadId: string): void;
-  countTurn(root: string): void;
+  countTurn(id: string, root: string): Promise<void>;
 }
 
 const RETRY_MS = 30_000;
@@ -60,6 +60,7 @@ export class Wakes {
   private schedules: Map<string, Schedule>;
   private readonly timers = new Map<string, () => void>();
   private readonly dispatches = new Map<string, DispatchHandle>();
+  private readonly checking = new Set<string>();
   private serving = false;
 
   constructor(
@@ -77,9 +78,9 @@ export class Wakes {
     return this.schedules.size > 0;
   }
 
-  start(): void {
+  async start(): Promise<void> {
     this.serving = true;
-    for (const [id] of this.schedules) this.run(id);
+    for (const [id] of this.schedules) await this.run(id);
   }
 
   close(): void {
@@ -144,7 +145,7 @@ export class Wakes {
   /** A thread that was busy or held elsewhere can now accept input. */
   idle(id: string): void {
     const wake = this.schedules.get(id);
-    if (wake && (wake.handoff || wake.due <= this.clock.now()) && !this.dispatches.has(id)) this.run(id);
+    if (wake && (wake.handoff || wake.due <= this.clock.now()) && !this.dispatches.has(id)) void this.run(id);
   }
 
   /** Continue clears the budget gate on due wakes for this orchestration. */
@@ -183,6 +184,7 @@ export class Wakes {
   }
 
   private save(id: string, wake?: Schedule): void {
+    this.core.opts.persistence.assertWritable("wake schedule");
     const next = new Map(this.schedules);
     if (wake) next.set(id, wake);
     else next.delete(id);
@@ -201,14 +203,15 @@ export class Wakes {
     if (!this.serving) return;
     this.timers.set(id, this.clock.after(Math.max(0, delay), () => {
       this.timers.delete(id);
-      this.run(id);
+      void this.run(id);
     }));
   }
 
-  private run(id: string): void {
-    if (!this.serving || this.dispatches.has(id)) return;
+  private async run(id: string): Promise<void> {
+    if (!this.serving || this.dispatches.has(id) || this.checking.has(id)) return;
     const wake = this.schedules.get(id);
     if (!wake) return;
+    this.checking.add(id);
     try {
       const rt = this.core.thread(id);
       if (!rt) {
@@ -228,7 +231,7 @@ export class Wakes {
             this.save(id, { ...wake, turnId: observed.turnId });
             this.publish(rt);
           }
-        } else this.uncertain(rt, wake);
+        } else await this.uncertain(rt, wake);
         return;
       }
       const delay = wake.due - this.clock.now();
@@ -246,16 +249,18 @@ export class Wakes {
     } catch (error) {
       this.log(`wake for ${id}: ${(error as Error).message}`);
       this.arm(id, RETRY_MS);
+    } finally {
+      this.checking.delete(id);
     }
   }
 
-  private uncertain(rt: ThreadRuntime, wake: Schedule): void {
-    this.core.journalMeshNotice(rt, {
+  private async uncertain(rt: ThreadRuntime, wake: Schedule): Promise<void> {
+    await this.core.journalMeshNotice(rt, {
       id: `${itemId(wake)}:uncertain`, turnId: "", status: "completed", kind: "notice",
       noticeKind: "warning",
       text: "YAAC could not confirm whether the scheduled wake reached the harness. The wake schedule ended.",
     });
-    this.stop(rt);
+    if (this.schedules.get(rt.id) === wake) this.stop(rt);
   }
 
   private dispatch(rt: ThreadRuntime, wake: Schedule): void {
@@ -275,9 +280,12 @@ export class Wakes {
       beforeHandoff: () => {
         // The provider calls this after preparation, immediately before its transport
         // send. Stop or replacement can win up to this point.
-        if (!this.serving || this.schedules.get(id) !== wake || unavailable(rt) || this.core.retentionFencesThread(id)) {
+        const current = this.schedules.get(id);
+        if (!this.serving || (current !== wake && current !== intent) || unavailable(rt) || this.core.retentionFencesThread(id)) {
           throw new RpcError("thread_in_use", "The scheduled wake is no longer eligible for delivery.");
         }
+        // A fallback shares the original intent and budget reservation.
+        if (current === intent) return;
         if (!this.budget.allows(wake.root)) {
           throw new RpcError("thread_in_use", "The scheduled wake is waiting for its orchestration budget.");
         }
@@ -286,23 +294,22 @@ export class Wakes {
         this.budget.beforeStart(id, wake.root);
       },
       onFailed: () => this.budget.failed(id),
-      onStarted: (turnId) => {
-        if (!this.serving) return;
-        if (this.schedules.get(id) === intent) {
+      onStarted: async (turnId) => {
+        if (this.serving && this.schedules.get(id) === intent) {
           this.save(id, { ...intent, turnId });
           this.publish(rt);
         }
-        this.budget.countTurn(wake.root);
+        await this.budget.countTurn(id, wake.root);
       },
     });
     this.dispatches.set(id, handle);
-    void handle.started.catch((error: RpcError) => {
+    void handle.started.catch(async (error: RpcError) => {
       if (!this.serving || this.schedules.get(id) !== intent) return;
-      if (error.code === "outcome_unknown") this.uncertain(rt, intent);
+      if (error.code === "outcome_unknown") await this.uncertain(rt, intent);
       else if (error.code === "policy_denied") {
-        this.core.journalMeshNotice(rt, { ...item, id: `${item.id}:refused`, noticeKind: "warning",
+        await this.core.journalMeshNotice(rt, { ...item, id: `${item.id}:refused`, noticeKind: "warning",
           text: `YAAC ended the wake schedule after the harness refused delivery: ${error.message}` });
-        this.stop(rt);
+        if (this.schedules.get(id) === intent) this.stop(rt);
       } else this.save(id, wake);
     }).finally(() => {
       this.dispatches.delete(id);

@@ -30,9 +30,9 @@ if (cut === "question" || liveCut) {
   const opId = "mesh-answer-crash";
   if (cut === "before-draft") {
     const save = rt.saveRequests.bind(rt);
-    rt.saveRequests = (next) => {
+    rt.saveRequests = async (next) => {
       if (next.meshQuestion?.answerIntent?.opId === opId) process.exit(96);
-      save(next);
+      await save(next);
     };
   }
   const submit = host.request("request/respond", {
@@ -49,13 +49,13 @@ if (cut === "question" || liveCut) {
   assert.equal(readCard().meshQuestion.answerIntent.liveOffered, undefined);
   if (cut === "before-release") process.exit(92);
 
-  assert.equal(handoff.begin?.(), true);
+  assert.equal(await handoff.begin?.(), true);
   assert.equal(readCard().meshQuestion.answerIntent.liveOffered, true);
   assert.equal(readCard().state, "pending");
   if (cut === "after-release") process.exit(93);
 
   const save = rt.saveRequests.bind(rt);
-  rt.saveRequests = (next) => {
+  rt.saveRequests = async (next) => {
     if (next.state === "resolved") {
       assert.equal(next.meshQuestion?.answerOp, opId);
       const receipts = fs.readdirSync(rt.dir).filter(name => name.endsWith(".ack"));
@@ -63,7 +63,7 @@ if (cut === "question" || liveCut) {
       assert.equal(readCard().state, "pending");
       if (cut === "after-receipt") process.exit(94);
     }
-    save(next);
+    await save(next);
     if (next.state === "resolved" && cut === "after-live-commit") {
       assert.equal(readCard().state, "resolved");
       process.exit(95);
@@ -78,7 +78,7 @@ const { threadId, recordDir } = JSON.parse(fs.readFileSync(image, "utf8"));
 const rt = daemon.core.thread(threadId)!;
 const save = rt.saveRequests.bind(rt);
 const opId = "mesh-answer-crash";
-rt.saveRequests = (record) => {
+rt.saveRequests = async (record) => {
   if (record.state === "resolved" && record.meshQuestion?.answerOp === opId) {
     const [request] = JSON.parse(fs.readFileSync(path.join(recordDir, "requests.json"), "utf8"));
     const queue = JSON.parse(fs.readFileSync(path.join(recordDir, "queue.json"), "utf8"));
@@ -87,7 +87,7 @@ rt.saveRequests = (record) => {
     assert.deepEqual(queue.map((entry: { opId: string }) => entry.opId), [opId]);
     process.exit(91);
   }
-  save(record);
+  await save(record);
 };
 await host.request("request/respond", {
   opId, threadId, requestId, response: { requestKind: "question", answers: { q1: { selected: ["No"] } } },

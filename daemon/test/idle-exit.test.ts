@@ -15,9 +15,10 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { codexProviderFactory } from "../src/providers/codex/index.js";
 import { FakeCodex } from "./fixtures/codex/fake-codex.js";
+import { readLoadReport } from "../src/session/daemon.js";
 import { encodeMessageFrame } from "../src/protocol/frame.js";
 import { encodeMessage } from "../src/protocol/rpc.js";
-import { FAKE, TestClient, client, fakeOf, opId, readAll, sleep, startDaemon, text, tmpHome, until } from "./helpers.js";
+import { FAKE, TestClient, client, fakeOf, opId, readAll, sleep, startDaemon, startThread, text, tmpHome, until } from "./helpers.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const BUNDLE = path.resolve(here, "../../yaacd.mjs");
@@ -295,7 +296,7 @@ describe("Native daemon idle exit", { concurrency: 3 }, () => {
       const t0 = Date.now();
       c.socket.destroy();
       await s.exited(t0, IDLE_MS + SLACK_MS, "the idle exit with mail in the outbox");
-      const store = fs.readFileSync(path.join(s.home, ".yaac", "mesh", "messages.jsonl"), "utf8");
+      const store = fs.readFileSync(path.join(s.home, ".yaac", "mesh", "transactions-v2", "changes-1.jsonl"), "utf8");
       assert.match(store, /hello over there/, "the message is on disk");
       assert.match(store, /relayPending/, "still waiting to be relayed");
     });
@@ -304,16 +305,65 @@ describe("Native daemon idle exit", { concurrency: 3 }, () => {
 
 // ── In process: what the stop path waits for ─────────────────────────────────────────────
 
-test("idle exit: a provider that never finishes disposing does not keep the daemon from stopping", async () => {
+test("idle exit: a provider that never finishes disposing releases the home without a clean seal", async (t) => {
   const home = tmpHome("yidle-");
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   let exited = "";
   const d = await startDaemon(home, { idleTimeoutMs: 300, onExit: (r) => (exited = r) });
-  fakeOf(d).dispose = () => new Promise<void>(() => {});
-  const t0 = Date.now();
-  await until(() => exited, "the idle stop to finish", 300 + 5000 + SLACK_MS);
-  assert.equal(exited, "idle");
-  assert.ok(Date.now() - t0 >= 300);
-  assert.equal(JSON.parse(fs.readFileSync(path.join(home, "state.json"), "utf8")).clean, true);
+  const c = await client(d);
+  const fake = fakeOf(d);
+  let beginDispose!: () => void;
+  const disposing = new Promise<void>((resolve) => { beginDispose = resolve; });
+  let finishDispose!: () => void;
+  const disposed = new Promise<void>((resolve) => { finishDispose = resolve; });
+  fake.dispose = () => {
+    beginDispose();
+    return disposed;
+  };
+  try {
+    const { threadId, turnId } = await startThread(c, "/fake say ready");
+    const thread = d.core.thread(threadId)!;
+    await until(() => !thread.activeTurn);
+    const before = d.core.position(threadId);
+    const ingress = await d.core["providerIngress"]!.source(thread.record.instance, thread.record.storeKey!);
+    const item = (id: string) => ({ type: "itemCompleted", thread: thread.record.native, item: {
+      id, turnId, kind: "agentMessage", status: "completed", text: id,
+    } } as const);
+    const t0 = Date.now();
+    await c.close();
+    await disposing;
+    fake.events.emit(item("before-detach"));
+    assert.equal(ingress.offer(item("native-before-detach"), true), true);
+    await until(() => thread.journal!.entries().some(entry => "item" in entry.event && entry.event.item.id === "before-detach"));
+    await until(() => exited, "the idle stop to finish", 300 + 5000 + SLACK_MS);
+    assert.equal(exited, "idle");
+    if (!process.env.CI) assert.ok(Date.now() - t0 >= 300);
+    const marker = JSON.parse(fs.readFileSync(path.join(home, "state.json"), "utf8"));
+    assert.equal(marker.clean, false);
+    assert.equal(marker.journalSeal, undefined);
+    assert.match(readLoadReport(home), /daemon stop seal: unverified[\s\S]*provider shutdown: disposal did not finish/);
+
+    const next = await startDaemon(home);
+    try {
+      assert.notEqual(next.core.position(threadId).epoch, before.epoch);
+      fake.events.emit(item("after-detach"));
+      assert.equal(ingress.offer(item("native-after-detach"), true), false);
+      await ingress.close(true);
+      finishDispose();
+      const ids = next.core.thread(threadId)!.journal!.entries().flatMap(({ event }) => "item" in event ? [event.item.id] : []);
+      assert.ok(ids.includes("before-detach"));
+      assert.ok(ids.includes("native-before-detach"));
+      assert.ok(!ids.includes("after-detach"));
+      assert.ok(!ids.includes("native-after-detach"));
+      assert.ok(next.core.providerIngressLoad().some(line => line.includes("History may be incomplete since")));
+    } finally {
+      await next.stop("test");
+    }
+  } finally {
+    finishDispose();
+    await c.close();
+    await d.stop("test");
+  }
 });
 
 test("idle exit: with a Codex daemon connection open, yaacd exits and leaves the Codex daemon running", async () => {

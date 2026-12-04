@@ -183,7 +183,7 @@ async fn read_loop(client: ClientKey, mut reader: impl AsyncRead + Unpin, core: 
             match decoder.next_frame() {
                 Ok(Some(Frame::Message(payload))) => match Message::from_json(&payload) {
                     Ok(message) => {
-                        if core.send(CoreEvent::FromClient { client, message }).is_err() {
+                        if core.send(CoreEvent::FromClient { client, message, queued_at: std::time::Instant::now() }).is_err() {
                             return;
                         }
                     }
@@ -207,9 +207,14 @@ async fn write_loop(mut writer: impl AsyncWrite + Unpin, mut rx: crate::attach_w
             crate::core::log(format!("cannot send a hub message: {error}"));
             continue;
         }
-        if writer.write_all(&frame).await.is_err() || writer.flush().await.is_err() {
-            break;
-        }
+        use std::sync::atomic::Ordering::Relaxed;
+        let started = std::time::Instant::now();
+        rx.load.in_flight_bytes.store(frame.len(), Relaxed);
+        let failed = writer.write_all(&frame).await.is_err() || writer.flush().await.is_err();
+        rx.load.in_flight_bytes.store(0, Relaxed);
+        if failed { break; }
+        rx.load.written_bytes.fetch_add(frame.len(), Relaxed);
+        if let Ok(mut duration) = rx.load.duration.lock() { duration.record(started.elapsed()); }
     }
     let _ = writer.shutdown().await;
 }

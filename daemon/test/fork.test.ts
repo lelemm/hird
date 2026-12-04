@@ -327,7 +327,7 @@ test("handoff fork keeps its transcript and optional child links across a restar
   const childThread = daemon.core.thread(child.threadId)!;
   const address = (threadId: string) => daemon.mesh.addressOf(threadId);
   childThread.record.spawnedBy = address(t.threadId);
-  childThread.saveRecord();
+  await childThread.saveRecord();
   const f: any = await c.request("thread/fork", { opId: opId(), source: t.threadId, instance: OTHER, keepChildren: true, input: text("/fake say after") });
   await c.request("thread/subscribe", { threadId: f.threadId, epoch: 1, afterSeq: 0 });
   await waitTurnDone(c, f.threadId, f.turnId);

@@ -122,6 +122,17 @@ requests. They are items in the thread, answered with `request/respond`
 | `diagnostics/troubleshoot` | On a provider advertising `troubleshoot`, use a temporary public YAAC checkout and an ephemeral model call to return a developer report and source revision. The input is a symptom, the window build and renderer, and the live instance, model and effort IDs. The connection does not create a YAAC thread. |
 | `catalog/skills` (daemon → host) | Read hub-owned skill metadata or one bundle by catalog ID, over the daemon’s existing connection. Window changes use the `hub/catalog/` attach methods with operation IDs and an expected revision. |
 
+An accepted `daemon/handover` starts shutdown. If the adapter cannot confirm disposal,
+`yaacd load` reports an unverified stop and the next session recovers journals and
+provider ingress before serving replay.
+After `providerInstance/update` changes a store, observations already accepted by the
+daemon still belong to their original store. A request from the old store cannot be
+answered through the replacement store.
+A durable composer queue entry can wake a mesh wait in the active turn. The queue
+still delivers the input through the ordinary turn path.
+After a verified format-1 rollback, an inherited short tool output reports the same
+readable bytes through `item/read` as it did before migration.
+
 ### Hub transfer
 
 **Confirmed (P408, P409, P411).** Linux and Windows daemons advertise `hubHost` in `initialize.features`.
@@ -233,7 +244,7 @@ hangs up its call, and a dropped target ends it with an error.
 | `discovery/caps` | Read the target's discovery configuration. An update with `opId` can set `autoDiscover` independently of cap enforcement. A daemon that supports the switch includes `autoDiscover` in its result and in `discovery/updated`. |
 | `project/setDiscovery` | `{ opId, projectId, enabled }` → `{ project }`: thread discovery off or back on for one project (P428, [05](05-threads.md#discovery-off-for-one-project-p428)). Kept in the target's `projects.json`; every project in `project/list` and `project/updated` carries `discovery: "enabled" \| "disabled"`. A project without the field comes from a `yaacd` that cannot change it, and the window offers nothing. |
 | `thread/start` | Create a thread **and send its first message**, as one operation: instance, working directory, model, effort, mode, `fast` (D125), input. Returns the thread id and the first turn id. There is no separate "create empty thread" call: an abandoned draft should leave nothing behind, and one operation is one thing to make idempotent. |
-| `thread/read` | A page of items, newest first, with its journal position and attachment presence. Interactive reads set `maxItems`. The first page includes the compact, ordered `prompts` index and outstanding requests outside the page. `around` opens a window at a particular item. `cursor` and `newerCursor` identify the adjacent pages independently of live appends. Interactive reads can set `wholeTurns` to extend the item limit through the boundary turn. If the byte limit cuts it, `continuesTurn` signals that the window should buffer the adjacent chunk before displaying the turn. |
+| `thread/read` | A page of items, newest first, with its journal position and attachment presence. Interactive reads set `maxItems`. The first page includes the compact, ordered `prompts` index and outstanding requests outside the page in `requiredItems`. Pending cards remain in a full read and in a bounded read’s `requiredItems` after their openings have been trimmed, using a verified journal checkpoint if the request ledger is unreadable. If the body cannot be verified, the thread still needs attention and the read shows an unreadable request with its original ID when known. `around` opens a window at a particular item. `cursor` and `newerCursor` identify the adjacent pages independently of live appends. Interactive reads can set `wholeTurns` to extend the item limit through the boundary turn. If the byte limit cuts it, `continuesTurn` signals that the window should buffer the adjacent chunk before displaying the turn. |
 | `item/read` | A further byte range of one large item's output. |
 | `thread/forkPreview` | What a fork to a given destination would carry: mechanism, turn it cuts at, sizes, what is left out, and the destination account. For a handoff, the transcript's size and its first `maxPreviewBytes`, rendered from the harness's store exactly as the fork would; `unavailableReason` when it cannot fork (no completed turn yet, no history, destination not usable). Changes nothing. |
 | `thread/subscribe` · `unsubscribe` · `ack` | Start or stop live events for a thread, and report how far the client has durably got ([journal and replay](#journal-and-replay)). |
@@ -307,7 +318,16 @@ Agents reach each other through tools `yaacd` serves to the harness, not through
 protocol. What crosses this protocol is the part that needs the host: delivery between targets,
 and keeping the UI informed. The catalogue (`mesh/relay`, `mesh/deliver`, `mesh/deliveryReceipt`, `mesh/query`,
 `mesh/roster`, `mesh/policy`) and its guarantees are in
-[10 Agent mesh](10-agent-mesh.md#in-the-protocol). All of it is additive.
+[10 Agent mesh](10-agent-mesh.md#in-the-protocol). In state format 2, `mesh/deliver`
+answers after the recipient's complete mailbox transaction is durable. A duplicate
+message id waits for the original transaction's barrier and returns its committed
+receipt. A later provider receipt has its own record and barrier. The storage format
+uses the existing state format field in `initialize` and `daemon/status`. The offline
+rollback preserves incoming relay IDs and their known receipts across the format change.
+An ambiguous delivery becomes `outcomeUnknown`. The existing `mesh/deliveryReceipt`
+request forwards any terminal receipt still owed when the hub reconnects. The existing
+`mesh/receipt` request can still update a rolled-back sender's transcript, because the
+export keeps its message link with delivery disabled.
 
 ### Tunnels and ports
 
@@ -486,6 +506,8 @@ turn. The card stays pending. Checking the same operation ID reads or reconciles
 saved answer. It does not submit a new one. If the original tool may already
 have received the result and its receipt is missing, the operation reports that
 uncertainty and creates no follow-up turn.
+The target confirms a live answer after recording the tool's receipt and the resolved
+request. For a detached question, it confirms after handing off to the durable queue.
 
 "Which of these approaches do you want?" Both harnesses support structured questions, with
 different shapes:
@@ -520,6 +542,11 @@ the harness itself, rather than being dropped.
 
 ### Request states
 
+A raised request is recorded in its recovery file, then committed in the journal, before it
+is shown, announced in the thread summary, or answerable. An automatic approval likewise
+waits for both files before contacting the harness. A crash before the journal barrier can
+leave a recoverable request in the recovery file. Recovery journals it before publishing it.
+
 A request item is always in exactly one of these states:
 
 | State | Meaning |
@@ -550,9 +577,13 @@ Code keeps some checks in `bypassPermissions`. `yaacd` answers those itself; not
   `allowSession`; never `allowAlways`.
 - **Journaled first:** the request record is written to disk pending, then as `submitted` by
   `yaacd`, before the answer is handed over; the item enters the transcript already in that
-  state (no window shows it waiting) and becomes `resolved` on the harness's confirmation. If the
-  harness refuses the answer, the request goes back to `pending` for the user; a crash between
-  hand-over and confirmation leaves it `unknown`, never re-sent.
+  state (no window shows it waiting) and becomes `resolved` on the harness's confirmation.
+  If yaacd establishes before hand-over that no answer was sent, the request can return to
+  `pending` for the user. This includes an automatic answer that was still waiting on its
+  journal barrier when the daemon stopped or detached that provider. A lost reply or a crash
+  after hand-over leaves the answer `unknown` until the harness confirms it. A confirmation
+  wins over a late transport error. The same
+  request never sends a second answer after an uncertain hand-over.
 - **On the wire:** `resolution.by` is `"yaacd"` and `resolution.automatic` names the mode:
 
 ```jsonc
@@ -646,6 +677,9 @@ Live updates arrive as `thread/event` notifications:
 size threshold — so a fast-talking model does not become thousands of tiny frames, and every
 client sees the same numbering.
 
+The existing `diagnostics/get` response includes a `load` section with aggregate measurements.
+See [load diagnostics](02-architecture.md#load-diagnostics).
+
 ### Family archive and restore
 
 The optional `threadFamilyRetention` capability covers Archive and Restore.
@@ -672,8 +706,38 @@ success. Neither peer repeats a native call to settle uncertainty.
 a client is attached. A journal position is a pair:
 
 - **`epoch`** identifies one continuous journal. It changes only if the journal has to be
-  started afresh (corruption, or a state-format change that cannot be migrated).
+  started afresh or its continuity cannot be proved. An unclean daemon restart preserves
+  surviving entries and assigns a new epoch. Windows also assigns a new epoch on clean
+  restart because its Node filesystem interface cannot sync the directory entries.
 - **`seq`** increases by one per event within an epoch and is never reused.
+  Before marking a stop clean, the daemon syncs the journal data that was appended or
+  recovered without proof of a barrier. Replay may require both the primary and fallback
+  files. A failure leaves the stop unclean. The daemon tracks these two files separately.
+  A legacy clean marker does not establish a data barrier. The upgraded daemon flushes
+  inherited replay inodes and publishes their metadata before issuing its own clean marker.
+  Recovery resets the epoch when prior lineage cannot be verified or a saved cursor in that
+  epoch is ahead of the recovered head. The reset keeps surviving recorded data and protects
+  potentially missing leases without changing the replay protocol.
+  It syncs a dirty primary before switching its writer to a fallback during a rewrite.
+  The fallback stays available until the replacement name has crossed its directory barrier
+  on platforms that support directory fsync.
+  Recovery discards an unterminated final append. An unreadable file or an invalid complete
+  event or position record prevents startup and leaves that file available for recovery.
+  A write that makes partial progress continues at the next byte. A failed append or fsync
+  prevents further appends to that journal until recovery. Operation records and durable
+  thread snapshots likewise require the full bytes before their fsync can support a reply.
+
+When a Codex turn needs recovery, the daemon reads from the thread’s verified provider store.
+It can read more pages or retry an unavailable page in the background. The original turn
+stays open until the daemon can journal its recovered items and ending in order.
+Codex recovery retains independently identified external input and uses the original
+client input identity to suppress the duplicate echo of a YAAC turn opening.
+The daemon records the provider source identity with an ingress-backed journal event.
+Replay can then recognize that event if the daemon stopped before checkpointing ingress
+application. This identity is local to the storage format. Clients still receive the
+thread's existing journal epoch and sequence. A known coverage gap appears as a warning
+item, and rereading through the existing thread history path can recover information
+still present at the provider.
 
 ```
 UI:     thread/subscribe { threadId, epoch: 3, afterSeq: 398 }
@@ -685,24 +749,57 @@ yaacd:  { mode: "replay", epoch: 3, fromSeq: 399, headSeq: 431, control: "free" 
 
 - **Replay is the normal path** after any disconnect, however long.
 - **`reset` is the fallback**: the client has no position (first open, or its cache was
-  cleared), its epoch is not the current one, or its position predates the journal's start.
+  cleared), its epoch is not the current one, or its position predates the journal's replay
+  boundary. On recovery, a journal with a missing internal range keeps surviving entries
+  for snapshot reconstruction and declares its history incomplete. Replay can resume after
+  the last gap.
 - **A reset has no gap.** `thread/read` returns the snapshot together with the exact position
   it is valid at, and its page cursor stays bound to that snapshot. `yaacd` then delivers events
   strictly after that position. Events that arrive while the UI is still paging are neither
   lost nor applied twice.
+- **Durable events publish in sequence.** Each journal assigns positions in arrival order.
+  Replay and subscribers end at the first pending durability barrier, including when an ordinary
+  event follows a durable request. A shared sync applies to one file. Tool output previews
+  reference a synced spool revision. Trimming keeps those revisions' references for `item/read`.
+  A stream continues at its last committed byte length, including after a cumulative update or
+  a restart. The continuation uses the same saved legacy spool that `item/read` can serve,
+  including after trimming its preview. Until the continuation is committed, `item/read`
+  serves the previously recorded range.
+  Sidebar sync, lookup and subscription details keep the last published view while a thread's
+  barrier is pending. Preview, waiting state, usage and the mesh's completed-item notification
+  advance with their journal entries.
+- **Ready subscriptions rotate.** A connection sends one event or folded range from each
+  ready thread in turn. A thread that gains new events while the writer is full joins the
+  same round when the writer resumes.
 - **The client commits atomically.** The host cache stores a thread's items and its position
   in one transaction, so a crash cannot leave "data at 410, position at 398" or the reverse.
-- `thread/ack { threadId, epoch, seq }`, sent periodically while attached, tells `yaacd` how
-  far this client has durably got.
+- A turn opening waits for its runtime snapshot and journal barriers. After a durable
+  ending, recovery can reconcile an older runtime snapshot from the journal.
+
+- `thread/ack { threadId, epoch, seq }` tells `yaacd` how far this client has durably got.
+  The hub checks changed positions every five seconds and when a window releases a thread
+  or detaches. Its store worker verifies the saved positions after a complete SQLite WAL
+  checkpoint, then the hub sends those acknowledgements on the same connection. If the
+  checkpoint fails or a reader prevents it from completing, the hub withholds the affected
+  acknowledgements. The daemon records each position in memory and checkpoints cursors at
+  most every 30 seconds. A crash can lose that checkpoint without losing events. The hub
+  resumes from its own stored position and discards any overlap by epoch and sequence.
+  Older hubs send this same message after a SQLite transaction without requiring a WAL
+  checkpoint. A daemon still accepts those acknowledgements for compatibility, so an older
+  hub can lose its last cache writes in a power failure after the daemon trimmed them.
 
 ### Keeping the journal bounded
 
-- **Compaction.** Once an item completes, its run of `itemDelta` events is replaced by one
+- **Compaction.** Idle maintenance can replace a completed item's run of `itemDelta` events with one
   `itemUpdated` snapshot marked as covering that range of sequence numbers. A client replaying
   across it sees the finished item instead of the deltas — same result, fewer bytes.
-- **Trimming.** Events at or below the lowest position acknowledged by known clients are
-  dropped. A client not seen for a retention period no longer holds the journal back; if it
-  returns, it gets a `reset`.
+- **Trimming.** Arrival of an ack performs no disk I/O. Maintenance can drop a prefix that
+  all retained clients acknowledged when it reclaims at least 1 MiB. Compaction folds deltas
+  and reclaims that prefix in one rewrite. A client last seen more than seven days ago no
+  longer holds the journal back. A client returning before the retained boundary gets a
+  `reset`. When a restart could have lost a client's cursor, the daemon defers ack-based
+  reclamation for a full lease. A clean stop exports this limit as an expiring lease that a
+  legacy daemon can read.
 - **Ceiling.** A per-thread size cap trims the oldest events as a last resort. That can turn a
   replay into a `reset`; it cannot lose conversation content where the harness keeps the
   transcript.
@@ -714,11 +811,14 @@ yaacd:  { mode: "replay", epoch: 3, fromSeq: 399, headSeq: 431, control: "free" 
   replayed in sequence across both files. The daemon retries merging them back into the primary
   file, including after restart. Compaction and trimming wait while the fallback is active.
   A failed rewrite leaves the previous events file whole and logs once, with a 10 s backoff.
-  The replay boundary moves only when a trim commits. A later acknowledgement at the same
-  position can retry it. A temporary failure to save ack metadata does not fail the
-  acknowledgement. A turn's completion saves the thread record and the index before
-  compaction. Opening the journal removes leftover rewrite temp files. The rename is the
-  commit point.
+  Maintenance also runs when a busy journal passes the reclaim or size threshold.
+  The daemon drains the older append group and writes its committed prefix to a synced
+  temporary file. New events keep their order and byte reservations while the file is
+  installed. The directory barrier publishes the replacement, then pending appends use
+  the selected replay inode. A slow lease accepted before installation can defer a trim.
+  An uncertain rename or directory sync stalls the journal and withholds pending
+  acknowledgements. Opening the journal removes leftover rewrite temp files. A temporary
+  failure to save the advisory cursor leaves its in-memory position in place.
 
 ## The thread index
 
@@ -745,6 +845,11 @@ yaacd:  { changed: [ …summaries… ], removed: [ …ids… ], token: "idx3:891
   limit for continuations (P400).
 - A token from an old index generation gets a full listing; the UI replaces its cache for that
   target. It displays new pages as they arrive and drops unconfirmed rows after the last page.
+- The target reuses a cached generation only when the clean-stop marker verifies its index
+  file and identity. Otherwise it rebuilds the listing from the thread records and pending
+  work before serving sync. This also runs with providers offline. A thread with a
+  pending request stays in the listing and can be read by its YAAC id even when the
+  provider has not supplied its title, folder or other native metadata.
 - `yaacd` builds the index by scanning each instance's listing and listening for its change
   notices. A scan that fails or is incomplete **never removes threads**: the affected instance
   is marked stale, and its threads stay. A thread is removed only when the harness positively
@@ -753,12 +858,34 @@ yaacd:  { changed: [ …summaries… ], removed: [ …ids… ], token: "idx3:891
 ## Idempotency
 
 A dropped connection after `thread/start` must not create two threads or pay for two turns.
+If the harness accepted a new conversation but the daemon cannot publish its record,
+directory names, or initial runtime and journal records, `thread/start` reports
+`outcome_unknown` under the original operation ID. A successful opening
+and an index row both depend on the durable record. A deletion notification from the
+harness is recorded as unavailable while YAAC retains the local transcript for review.
+A pending provider request can stop `thread/familyCommitDelete` after native removal.
+YAAC keeps the affected local history and does not complete the Delete receipt.
+Queue admission and edits wait for the queue snapshot and its journal change. An
+automatic dispatch or `turn/queuePromote` waits for a durable handoff marker before
+sending input. An interrupted handoff remains uncertain on recovery. The target
+never uses that marker as an instruction to send again.
+Operation expiry keeps its existing 14-day window. The target prunes that history in
+maintenance. A failed optional snapshot that leaves the old name intact retains
+those operation IDs until maintenance succeeds. A replacement with an uncertain
+directory entry must cross its publication barrier before a new effect can run.
 
 - Every state-changing request — `thread/start`, `turn/start`, `turn/steer`, `thread/fork`,
   `request/respond`, `inbox/respond` — carries a client-generated `opId`. A local integrator
   uses `requestId` for the lifetime of its channel. Reopening an accepted ID is refused.
 - `yaacd` records each `opId` and its outcome on disk before acting and after. Re-sending an
   `opId` returns the recorded outcome instead of acting again.
+- A successful outcome follows publication of the effect and any snapshot names it depends
+  on. If the target cannot confirm publication after a rename, the outcome is uncertain.
+  The daemon reuses the value it serialized for the outcome, even if the state the operation
+  returned has since changed.
+- A request received after the daemon closes admission gets a stopping refusal if its
+  connection can still carry the reply. Accepted work can finish after a disconnect; its
+  outcome remains available under the same `opId`.
 - If `yaacd` crashed between handing the operation to the harness and recording the result, it
   first tries to reconcile from harness evidence (did a thread or turn appear?). If it cannot
   tell, the outcome is **`outcome_unknown`**: shown to the user, never retried automatically.

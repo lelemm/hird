@@ -60,14 +60,14 @@ impl Connector for InteropConnector {
                 .arg(LOCAL_DAEMON_COMMAND)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::inherit())
+                .stderr(Stdio::piped())
                 .kill_on_drop(true)
                 .spawn()
                 .map_err(|source| ConnectError::Spawn { what: self.describe(), source })?;
             let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
                 return Err(ConnectError::Other("the child's standard streams were not captured".into()));
             };
-            Ok(Stream { reader: Box::new(stdout), writer: Box::new(stdin), child: ChildGuard::process(child) })
+            Ok(Stream { reader: Box::new(stdout), writer: Box::new(stdin), child: ChildGuard::process_with_stderr(child, true) })
         })
     }
 
@@ -104,8 +104,10 @@ pub fn serve_local_daemon(local: LocalConfig, release_requested: impl Fn() -> bo
             local.inherit_stderr = true;
             let connector = LocalConnector::new(local);
             let stream = connector.connect(&ConnectCtx::default()).await.map_err(|e| e.to_string())?;
-            let Stream { reader, writer, child } = stream;
+            let Stream { reader, writer, mut child } = stream;
             pump(tokio::io::stdin(), tokio::io::stdout(), reader, writer, LOCAL_DAEMON_GRACE).await;
+            // Let a refused startup reach our stderr before dropping the Windows bridge.
+            let _ = child.daemon_startup_error().await;
             drop(child);
             Ok(())
         };

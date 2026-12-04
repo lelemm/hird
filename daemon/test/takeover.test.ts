@@ -52,9 +52,13 @@ test("take over: the thread becomes writable at once, a notice is journaled, and
   await daemon.stop("test");
 });
 
-test("take over: a different holder re-locks the thread; the same holder going away just ends the takeover", async () => {
+test("take over: a different holder re-locks the thread; the same holder going away just ends the takeover", async (fixture) => {
   const home = tmpHome();
   const { daemon, c, threadId, native } = await heldThread(home);
+  fixture.after(async () => {
+    await c.close();
+    await daemon.stop("test");
+  });
   const fake = fakeOf(daemon);
   await c.request("thread/takeOver", { opId: opId(), threadId });
   await c.waitEvent((e) => e.event.type === "controlChanged" && (e.event as any).control === "free", "free");
@@ -69,7 +73,8 @@ test("take over: a different holder re-locks the thread; the same holder going a
   fake.setExternal(native, { external: true, holder: "another terminal", holderIds: ["pid:4242", "pid:5151"] });
   const ctl = await c.waitEvent((e) => e.event.type === "controlChanged" && (e.event as any).control === "external" && e.seq > c.events(threadId)[mark - 1]!.seq, "re-locked");
   assert.equal((ctl.event as any).holder, "another terminal");
-  assert.ok(c.events(threadId).some((e) => e.event.type === "itemCompleted" && /read-only here again/.test((e.event as any).item.text ?? "")));
+  await c.waitEvent((e) => e.threadId === threadId && e.event.type === "itemCompleted"
+    && e.event.item.kind === "notice" && /read-only here again/.test(e.event.item.text), "the notice after the takeover record is saved");
   await assert.rejects(c.request("turn/start", { opId: opId(), threadId, input: text("/fake say no") }), inUse);
   assert.equal(daemon.core.thread(threadId)!.record.takenOver, null);
 
@@ -81,8 +86,6 @@ test("take over: a different holder re-locks the thread; the same holder going a
   // A holder that comes back later is a new appearance.
   fake.setExternal(native, terminal);
   await c.waitEvent((e) => e.event.type === "controlChanged" && (e.event as any).control === "external" && (e.event as any).holder === "a terminal" && e.seq > ctl.seq, "read-only again");
-  await c.close();
-  await daemon.stop("test");
 });
 
 test("take over: survives a yaacd restart", async () => {

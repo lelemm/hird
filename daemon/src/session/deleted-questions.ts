@@ -3,7 +3,9 @@ import * as path from "node:path";
 import type { DialogAnswer, DialogNode, QuestionAnswer, QuestionRequest, RequestItem, RequestResponse } from "../protocol/generated/types.js";
 import { RpcError } from "../protocol/rpc.js";
 import type { HarnessProvider, RaisedRequest } from "../providers/types.js";
-import { ensureDir, readJson, sha256Hex, syncDirectory, writeJsonAtomic } from "../util/fsx.js";
+import { sha256Hex } from "../util/fsx.js";
+import { Persistence } from "../util/persist.js";
+import { recoveryJson } from "../util/recovery.js";
 import { parseAnswer } from "./dialog-layout.js";
 
 interface Source {
@@ -124,12 +126,15 @@ export class DeletedQuestions {
   private readonly recoveryDir: string;
   private readonly rows = new Map<string, DeletedQuestion>();
   private readonly storageUnavailable = new Set<string>();
-  private readonly unwritten = new Map<string, DeletedQuestion>();
+  private readonly unwritten = new Map<string, { record: DeletedQuestion; resolve(): void; reject(error: Error): void }>();
+  private readonly edits = new Map<string, Promise<unknown>>();
   private retry: ReturnType<typeof setTimeout> | undefined;
+  private recoveryTask?: Promise<void>;
+  private endingRecovery = false;
   private closed = false;
 
   constructor(private readonly home: string, private readonly notify: (request: RequestItem) => void,
-    private readonly log: (message: string) => void = () => {}) {
+    private readonly log: (message: string) => void = () => {}, private readonly owner = new Persistence(log)) {
     this.dir = path.join(home, "deleted-questions");
     this.recoveryDir = path.join(home, "deleted-question-recovery");
     this.load(this.dir);
@@ -148,7 +153,7 @@ export class DeletedQuestions {
       const loaded: Array<[string, DeletedQuestion]> = [];
       for (const file of files) {
         if (!/^deleted-question-[a-f0-9]{64}\.json$/.test(file)) continue;
-        const record = readJson<DeletedQuestion>(path.join(dir, file));
+        const record = recoveryJson<DeletedQuestion>(path.join(dir, file));
         if (!record?.source || questionId(record.source) + ".json" !== file
           || !REQUEST_KINDS.has(record.request?.requestKind)
           || (record.request.requestKind === "question" && !Array.isArray(record.request.questions))
@@ -183,39 +188,59 @@ export class DeletedQuestions {
     return count + this.unwritten.size;
   }
 
-  close(): void {
-    if (this.closed) return;
+  async endRecovery(): Promise<void> {
+    this.endingRecovery = true;
     clearTimeout(this.retry);
-    this.flushRaises();
-    if (this.unwritten.size) this.log(`Storage still unavailable for ${this.unwritten.size} deleted-worker requests at shutdown.`);
+    this.retry = undefined;
+    await this.recoveryTask;
+    await this.flushRaises();
+    for (const pending of this.unwritten.values()) pending.reject(new Error("Storage is still unavailable for a deleted-worker request."));
+    this.unwritten.clear();
+  }
+
+  close(): void {
     this.closed = true;
+    clearTimeout(this.retry);
+  }
+
+  private edit<T>(id: string, fn: () => Promise<T>): Promise<T> {
+    const previous = this.edits.get(id) ?? Promise.resolve();
+    const editing = previous.catch(() => {}).then(fn);
+    this.edits.set(id, editing);
+    const finish = () => { if (this.edits.get(id) === editing) this.edits.delete(id); };
+    void editing.then(finish, finish);
+    return editing;
   }
 
   pending(): RequestItem[] {
     return [...this.rows].flatMap(([id, record]) => isOpen(record) ? [item(id, record)] : []);
   }
 
-  observe(source: Source, request: RaisedRequest): void {
-    if (this.closed) return;
+  observe(source: Source, request: RaisedRequest): Promise<void> {
     const id = questionId(source);
-    if (this.rows.has(id) || this.unwritten.has(id)) return;
-    const record: DeletedQuestion = { source, request: structuredClone(request), phase: "pending" };
-    if (this.writeRaise(id, record)) return;
-    this.log(`Deleted-worker request ${id} is waiting for storage.`);
-    this.unwritten.set(id, record);
-    this.scheduleRecovery();
+    return this.edit(id, async () => {
+      if (this.closed) throw new Error("The deleted-worker store is closed.");
+      if (this.rows.has(id)) return;
+      const record: DeletedQuestion = { source, request: structuredClone(request), phase: "pending" };
+      if (await this.writeRaise(id, record)) return;
+      if (this.endingRecovery) throw new Error("Storage is unavailable for a deleted-worker request during shutdown.");
+      this.log(`Deleted-worker request ${id} is waiting for storage.`);
+      await new Promise<void>((resolve, reject) => {
+        this.unwritten.set(id, { record, resolve, reject });
+        this.scheduleRecovery();
+      });
+    });
   }
 
-  private writeRaise(id: string, record: DeletedQuestion): boolean {
+  private async writeRaise(id: string, record: DeletedQuestion): Promise<boolean> {
     try {
       if (this.storageUnavailable.has(this.dir)) throw new Error("Primary store recovery is pending.");
-      this.write(this.dir, id, record);
+      await this.write(this.dir, id, record, true);
     } catch {
-      // A successful primary read ruled out a previous offer for this id. If that
-      // read failed, stage the raise but require recovery before offering an answer.
+      // A successful primary read ruled out a previous offer for this id.
       if (this.storageUnavailable.has(this.recoveryDir)) return false;
       const staged: DeletedQuestion = this.storageUnavailable.has(this.dir) ? record : { ...record, recoveryOwner: true };
-      try { this.write(this.recoveryDir, id, staged); }
+      try { await this.write(this.recoveryDir, id, staged, true); }
       catch { return false; }
       record = staged;
     }
@@ -223,75 +248,97 @@ export class DeletedQuestions {
     return true;
   }
 
-  private flushRaises(): void {
-    for (const [id, record] of this.unwritten) {
-      if (this.rows.has(id) || this.writeRaise(id, record)) this.unwritten.delete(id);
+  private async flushRaises(): Promise<void> {
+    for (const [id, pending] of this.unwritten) {
+      if (this.rows.has(id) || await this.writeRaise(id, pending.record)) {
+        this.unwritten.delete(id);
+        pending.resolve();
+      }
     }
   }
 
   private scheduleRecovery(): void {
-    if (this.retry || this.closed || !(this.unwritten.size || this.storageUnavailable.size)) return;
+    if (this.retry || this.recoveryTask || this.closed || this.endingRecovery || !(this.unwritten.size || this.storageUnavailable.size)) return;
     this.retry = setTimeout(() => {
       this.retry = undefined;
       for (const dir of [...this.storageUnavailable]) this.load(dir);
-      this.flushRaises();
-      this.scheduleRecovery();
+      const task = this.flushRaises().catch(error => this.log(`Deleted-worker storage recovery failed: ${error}`));
+      this.recoveryTask = task;
+      void task.then(() => {
+        this.recoveryTask = undefined;
+        this.scheduleRecovery();
+      });
     }, 500);
     this.retry.unref();
   }
 
-  confirm(source: Source): void {
+  confirm(source: Source): Promise<void> {
     const id = questionId(source);
-    const record = this.rows.get(id);
-    if (record?.phase === "offered" || record?.phase === "unknown") this.save(id, { ...record, phase: "resolved" });
+    return this.edit(id, async () => {
+      const record = this.rows.get(id);
+      if (record?.phase === "offered" || record?.phase === "unknown") await this.save(id, { ...record, phase: "resolved" });
+    });
   }
 
-  unavailable(source: Source): void {
+  unavailable(source: Source): Promise<void> {
     const id = questionId(source);
-    const record = this.rows.get(id);
-    if (record?.phase === "offered") this.save(id, { ...record, phase: "unknown" });
+    return this.edit(id, async () => {
+      const record = this.rows.get(id);
+      if (record?.phase === "offered") await this.save(id, { ...record, phase: "unknown" });
+    });
   }
 
   async respond(id: string, raw: unknown, providerFor: (source: Source) => HarnessProvider | undefined): Promise<void> {
-    const record = this.rows.get(id);
-    if (!record || !isOpen(record)) throw new RpcError("request_not_pending", "This question has already been settled.");
-    const { answer } = parseAnswer(raw, layout(record));
-    if (!record.recoveryOwner && (this.storageUnavailable.has(this.dir) || this.storageUnavailable.has(this.recoveryDir))) {
-      throw new RpcError("pending_work_unknown", "YAAC is recovering this request's storage. Try again after storage recovers.");
-    }
-    if (answer.cancelled) {
-      this.save(id, { ...record, phase: "dismissed" });
-      return;
-    }
-    if (record.phase !== "pending") throw new RpcError("request_not_pending", "YAAC has already offered this answer.");
-    const { source } = record;
-    const provider = providerFor(source);
-    if (!provider || provider.hasPendingRequest?.(source.native, source.requestId) !== true) {
-      throw new RpcError("provider_unavailable", "The harness has not confirmed that it is still waiting for this answer.");
-    }
-    const { response, recorded } = nativeAnswer(record.request, answer);
-    this.save(id, { ...record, phase: "offered", answer: recorded });
+    const offer = await this.edit(id, async () => {
+      const record = this.rows.get(id);
+      if (!record || !isOpen(record)) throw new RpcError("request_not_pending", "This question has already been settled.");
+      const { answer } = parseAnswer(raw, layout(record));
+      if (!record.recoveryOwner && (this.storageUnavailable.has(this.dir) || this.storageUnavailable.has(this.recoveryDir))) {
+        throw new RpcError("pending_work_unknown", "YAAC is recovering this request's storage. Try again after storage recovers.");
+      }
+      if (answer.cancelled) {
+        await this.save(id, { ...record, phase: "dismissed" });
+        return undefined;
+      }
+      if (record.phase !== "pending") throw new RpcError("request_not_pending", "YAAC has already offered this answer.");
+      const { source } = record;
+      const provider = providerFor(source);
+      if (!provider || provider.hasPendingRequest?.(source.native, source.requestId) !== true) {
+        throw new RpcError("provider_unavailable", "The harness has not confirmed that it is still waiting for this answer.");
+      }
+      const { response, recorded } = nativeAnswer(record.request, answer);
+      await this.save(id, { ...record, phase: "offered", answer: recorded });
+      return { source, provider, response };
+    });
+    if (!offer) return;
+    const { provider, source, response } = offer;
     try {
+      if (providerFor(source) !== provider || provider.hasPendingRequest?.(source.native, source.requestId) !== true) {
+        throw new Error("The original harness no longer confirms it is waiting.");
+      }
       await provider.respond(source.native, source.requestId, response);
     } catch (error) {
-      const current = this.rows.get(id)!;
-      if (!isOpen(current)) return;
-      if (!this.closed) this.save(id, { ...current, phase: "unknown" });
+      const settled = await this.edit(id, async () => {
+        const current = this.rows.get(id)!;
+        if (!isOpen(current)) return true;
+        if (!this.closed) await this.save(id, { ...current, phase: "unknown" });
+        return false;
+      });
+      if (settled) return;
       throw new RpcError("outcome_unknown", `YAAC could not confirm delivery of the answer: ${(error as Error).message}`);
     }
   }
 
-  private save(id: string, record: DeletedQuestion): void {
-    if (this.closed) throw new RpcError("outcome_unknown", "The target is stopping.");
-    this.write(record.recoveryOwner ? this.recoveryDir : this.dir, id, record);
+  private async save(id: string, record: DeletedQuestion): Promise<void> {
+    await this.write(record.recoveryOwner ? this.recoveryDir : this.dir, id, record, false);
     this.publish(id, record);
   }
 
-  private write(dir: string, id: string, record: DeletedQuestion): void {
-    ensureDir(dir);
-    writeJsonAtomic(path.join(dir, `${id}.json`), record);
-    syncDirectory(dir);
-    syncDirectory(this.home);
+  private async write(dir: string, id: string, record: DeletedQuestion, recoverable: boolean): Promise<void> {
+    if (this.closed) throw new RpcError("outcome_unknown", "The target is stopping.");
+    await this.owner.runMaintenance(async () => { await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 }); });
+    await this.owner.replace(path.join(dir, `${id}.json`), "deleted-worker request", JSON.stringify(record), true, recoverable);
+    await this.owner.syncDirectory(this.home);
   }
 
   private publish(id: string, record: DeletedQuestion): void {

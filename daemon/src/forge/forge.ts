@@ -113,7 +113,7 @@ export class Forge {
     private readonly core: Core,
     private readonly opts: ForgeOptions,
   ) {
-    this.remotes = new RemoteStore(opts.home);
+    this.remotes = new RemoteStore(opts.home, core.opts.persistence);
     this.cli = opts.runner ?? cliRunner(opts.env);
     this.http = opts.http ?? fetchHttp;
     this.now = opts.now ?? Date.now;

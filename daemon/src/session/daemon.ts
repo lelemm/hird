@@ -1,3 +1,4 @@
+import { monitorLoad } from "../util/load.js";
 import { terminalUnavailableReason } from "./terminals.js";
 // `yaacd serve`: the persistent per-user daemon (docs/02-architecture.md#daemon-lifecycle).
 //
@@ -16,12 +17,19 @@ import type { ProviderFactory } from "../providers/types.js";
 import { fakeProviderFactory } from "../providers/fake/index.js";
 import { codexProviderFactory } from "../providers/codex/index.js";
 import { claudeProviderFactory } from "../providers/claude/index.js";
-import { ensureDir, readJson, writeJsonAtomic } from "../util/fsx.js";
+import { ensureDir, syncDirectory, writeAtomic, writeJsonAtomic } from "../util/fsx.js";
+import { natural, recoveryBytes, RecoveryError, recoveryJson, recoveryObject } from "../util/recovery.js";
+import { Persistence } from "../util/persist.js";
 import { Core } from "./core.js";
 import { ClientSession, DEFAULT_CLIENT_OPTIONS, type ClientOptions, type MethodHandler } from "./client.js";
 import { DEFAULT_JOURNAL_OPTIONS, type JournalOptions } from "./journal.js";
-import { channelPathFor, listenChannels, listenExclusive, removePipeKey, sniffConnection, socketPathFor } from "./server.js";
+import { channelPathFor, listenChannels, listenExclusive, removePipeKey, sniffConnection, socketPathFor, withOfflineWriter, type SealProgress } from "./server.js";
 import { Mesh, type MeshOptions } from "../mesh/mesh.js";
+import { readFormatOne } from "../mesh/store.js";
+import { backupLegacyMesh, FORMAT_ONE_BACKUPS, type MeshMigration } from "../mesh/backup.js";
+import { TransactionalMeshStore } from "../mesh/transaction-store.js";
+import { MeshTransactions } from "../mesh/transactions.js";
+import { prepareLegacyRollback, type LegacyRollback } from "../mesh/rollback.js";
 import { serveBridge } from "../mesh/mcp.js";
 import { Forge, type ForgeOptions } from "../forge/forge.js";
 import { PrTools } from "../forge/pr-tools.js";
@@ -30,7 +38,8 @@ import { RateLimits } from "./ratelimits.js";
 import { HubHost, type HubHostOptions } from "./hub-host.js";
 
 /** The on-disk state format. Separate from the protocol version and the build. */
-export const STATE_FORMAT = 1;
+export const STATE_FORMAT = 2;
+const LEGACY_STATE_FORMAT = 1;
 
 export const DEFAULT_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
 /**
@@ -60,6 +69,10 @@ export interface DaemonConfig {
   tempDir?: string;
   /** Called once the daemon has stopped. The CLI exits the process here. */
   onExit?: (reason: string) => void;
+  onStartupSealing?: (progress: SealProgress) => void;
+  /** Tests may shorten the kernel-claim and inherited-seal waits. */
+  writerWaitMs?: number;
+  sealWaitMs?: number;
   /** Do not listen on a socket (in-process tests attach streams directly). */
   noSocket?: boolean;
   /** The agent mesh's options (tests shorten its waits). */
@@ -72,10 +85,220 @@ export interface DaemonConfig {
 interface StateFile {
   stateFormat: number;
   clean: boolean;
+  meshMigration?: MeshMigration;
+  legacyCheckpoint?: true;
+  legacyJournalGap?: true;
+  legacyPendingWork?: true;
+  journalSeal?: 1;
+  indexCheckpoint?: unknown;
+  restoreFence?: RestoreFence;
+  restoreLockRecoveredAt?: string;
+}
+
+interface RestoreFence {
+  requestedAt: string;
+  appliedAt?: string;
+}
+
+function validMeshMigration(record: unknown): record is MeshMigration {
+  return recoveryObject(record)
+    && typeof record.migratedAt === "string" && Number.isFinite(Date.parse(record.migratedAt))
+    && natural(record.previousMessages)
+    && typeof record.backup === "string" && record.backup.startsWith(`${FORMAT_ONE_BACKUPS}/`)
+    && /^backup-[A-Za-z0-9_-]{16}$/.test(record.backup.slice(FORMAT_ONE_BACKUPS.length + 1));
+}
+
+function readStopState(file: string): StateFile | undefined {
+  const state = recoveryJson<StateFile>(file);
+  if (state !== undefined && (!recoveryObject(state) || !natural(state.stateFormat) || typeof state.clean !== "boolean"
+    || (state.stateFormat === STATE_FORMAT && !validMeshMigration(state.meshMigration))
+    || (state.legacyCheckpoint !== undefined && state.legacyCheckpoint !== true)
+    || (state.legacyJournalGap !== undefined && state.legacyJournalGap !== true)
+    || (state.legacyPendingWork !== undefined && state.legacyPendingWork !== true)
+    || (state.journalSeal !== undefined && state.journalSeal !== 1)
+    || (state.restoreLockRecoveredAt !== undefined && (typeof state.restoreLockRecoveredAt !== "string" || !Number.isFinite(Date.parse(state.restoreLockRecoveredAt))))
+    || (state.restoreFence !== undefined && (!recoveryObject(state.restoreFence)
+      || typeof state.restoreFence.requestedAt !== "string" || !Number.isFinite(Date.parse(state.restoreFence.requestedAt))
+      || (state.restoreFence.appliedAt === undefined ? state.clean : typeof state.restoreFence.appliedAt !== "string" || !Number.isFinite(Date.parse(state.restoreFence.appliedAt))))))) {
+    throw new RecoveryError(file, "invalid stop marker");
+  }
+  return state;
+}
+
+function startupErrorPath(home: string): string {
+  return path.join(home, "run", "startup-error.txt");
+}
+
+export function readStartupError(home: string): string | undefined {
+  return recoveryBytes(startupErrorPath(home))?.toString("utf8").trim();
 }
 
 export function defaultHome(env: NodeJS.ProcessEnv = process.env): string {
   return path.resolve(env.YAAC_HOME ?? path.join(os.homedir(), ".yaac"));
+}
+
+/** Publish a required epoch reset without opening any provider, journal or mailbox. */
+export function fenceRestoredHome(home: string, env: NodeJS.ProcessEnv = process.env): Promise<string> {
+  const file = path.join(home, "state.json");
+  if (!fs.statSync(home, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`no restored state directory at ${home}`);
+  return withOfflineWriter(socketPathFor(home, env), path.join(home, "run"), (recoveredRestoreLock) => {
+    const state = readStopState(file);
+    if (!state) throw new RecoveryError(file, "restore fencing requires an existing stop marker");
+    if (state.stateFormat > STATE_FORMAT) throw new Error(`state format ${state.stateFormat} requires a newer yaacd`);
+    const pending = state.restoreFence && !state.restoreFence.appliedAt;
+    if (!pending || recoveredRestoreLock) {
+      const now = new Date().toISOString();
+      const restoreFence = pending ? state.restoreFence : { requestedAt: now };
+      const restoreLockRecoveredAt = recoveredRestoreLock ? now : state.restoreLockRecoveredAt;
+      writeJsonAtomic(file, {
+        stateFormat: state.stateFormat, clean: false, meshMigration: state.meshMigration, restoreFence, restoreLockRecoveredAt,
+      } satisfies StateFile);
+    }
+    syncDirectory(home);
+    return `restore fence pending for ${home}; start this build to replace the restored journal epochs`;
+  });
+}
+
+interface LegacyRollbackReceipt extends LegacyRollback {
+  preparedAt: string;
+  preservedHome: string;
+}
+
+function rollbackCoversRelays(receipt: LegacyRollbackReceipt): boolean {
+  return natural(receipt.deduplicated) && natural(receipt.sourceRows) && natural(receipt.receiptsOwed) && natural(receipt.pendingReports);
+}
+
+const obsoleteRollback = "restore the preserved format-2 home and prepare the rollback again to protect cross-target deliveries";
+
+function describeLegacyRollback(receipt: LegacyRollbackReceipt, pending: boolean): string {
+  const { preparedAt, messageCount, settled, quarantined, deduplicated, sourceRows, receiptsOwed, pendingReports, outputs } = receipt;
+  const inherited = receipt.inheritedShortOutputs ?? 0;
+  const partial = inherited ? ` Inherited short tool output aliases preserved byte for byte (${inherited}).` : "";
+  const fence = pending ? "Restore fence pending. Start and stop the format-1-compatible intermediate build before connecting the hub."
+    : "Restore fence applied. Verify the intermediate build's clean stop before connecting the hub.";
+  return `mesh rollback prepared at ${preparedAt}: ${messageCount} legacy messages, ${settled} terminal dispositions restored, ${quarantined} quarantined, ${outputs} tool bodies published.${partial} ${deduplicated} incoming IDs retained for deduplication and ${receiptsOwed} pending receipt obligations carried forward. ${sourceRows} source IDs retained for future receipts and ${pendingReports} passive reports still awaiting a relay ACK. ${fence}`;
+}
+
+function rollbackReceiptPath(home: string): string {
+  return path.join(home, "mesh-format1-rollback.json");
+}
+
+/** Select the legacy image only after reconciling its mail and publishing full tool bodies. */
+export async function restoreFormatOne(home: string, preserved: string, env: NodeJS.ProcessEnv = process.env): Promise<string> {
+  home = fs.realpathSync(home);
+  preserved = fs.realpathSync(preserved);
+  const outside = (root: string, other: string) => {
+    const relative = path.relative(root, other);
+    return relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
+  };
+  if (!outside(home, preserved) || !outside(preserved, home)) throw new Error("preserve the stopped format-2 home in a separate directory first");
+
+  return withOfflineWriter(socketPathFor(home, env), path.join(home, "run"), async (recoveredRestoreLock) => {
+    const stateFile = path.join(home, "state.json");
+    const state = readStopState(stateFile);
+    if (state?.stateFormat === LEGACY_STATE_FORMAT && state.restoreFence) {
+      const receipt = recoveryJson<LegacyRollbackReceipt>(rollbackReceiptPath(home));
+      if (receipt?.preparedAt === state.restoreFence.requestedAt && receipt.preservedHome === preserved) {
+        if (!rollbackCoversRelays(receipt)) throw new Error(`mesh rollback: ${obsoleteRollback}`);
+        return describeLegacyRollback(receipt, !state.restoreFence.appliedAt);
+      }
+    }
+    if (state?.stateFormat !== STATE_FORMAT || !state.clean || state.journalSeal !== 1 || !state.meshMigration) {
+      throw new Error("mesh rollback requires a verified clean stop of the format-2 daemon");
+    }
+    if (state.legacyJournalGap || state.legacyPendingWork) {
+      throw new Error("mesh rollback cannot certify the legacy reader while a replay gap or pending recovery ledger remains");
+    }
+    const preservedSocket = socketPathFor(preserved, { ...env, YAAC_SOCKET: undefined });
+    return withOfflineWriter(preservedSocket, path.join(preserved, "run"), async () => {
+      const saved = recoveryBytes(path.join(preserved, "state.json"));
+      if (!saved?.equals(recoveryBytes(stateFile)!)) throw new Error("the preserved home's marker differs from the stopped format-2 home");
+      const owner = new Persistence((message) => process.stderr.write(`yaacd restore: ${message}\n`));
+      try {
+        const stats = await prepareLegacyRollback(home, preserved, state.meshMigration!, owner);
+        const preparedAt = new Date().toISOString();
+        const receipt: LegacyRollbackReceipt = { ...stats, preparedAt, preservedHome: preserved };
+        await owner.replace(rollbackReceiptPath(home), "legacy rollback receipt", JSON.stringify(receipt));
+        await owner.close({
+          file: stateFile,
+          contents: (sealed) => {
+            if (!sealed) throw new Error("mesh rollback could not certify the completed export");
+            return JSON.stringify({
+              stateFormat: LEGACY_STATE_FORMAT, clean: false, restoreFence: { requestedAt: preparedAt },
+              ...(recoveredRestoreLock ? { restoreLockRecoveredAt: preparedAt } : {}),
+            } satisfies StateFile);
+          },
+        });
+        return describeLegacyRollback(receipt, true);
+      } finally {
+        await owner.close();
+      }
+    });
+  });
+}
+
+/** Offline load inspection uses the current durable marker, never a status from the report. */
+export function readLoadReport(home: string): string {
+  let sample = "";
+  try {
+    sample = fs.readFileSync(path.join(home, "logs", "yaacd-load.txt"), "utf8")
+      .split("\n").filter((line) => !line.startsWith("mesh downgrade:")).join("\n");
+  } catch {
+    // The marker can be inspected even if diagnostics could not be written.
+  }
+  let stoppedSafely = false;
+  let obsoleteExport = false;
+  let formatTwoClean = false;
+  let legacyJournalGap = false;
+  let legacyPendingWork = false;
+  let restore = "";
+  let meshMigration: MeshMigration | undefined;
+  let error: string | undefined;
+  try {
+    error = readStartupError(home);
+    const state = readStopState(path.join(home, "state.json"));
+    meshMigration = state?.meshMigration;
+    if (state?.restoreFence) {
+      const { requestedAt, appliedAt } = state.restoreFence;
+      restore = appliedAt ? `restore fence: applied at ${appliedAt}\n` : `restore fence: pending since ${requestedAt}\n`;
+      if (state.stateFormat === LEGACY_STATE_FORMAT) {
+        const prepared = recoveryJson<LegacyRollbackReceipt>(rollbackReceiptPath(home));
+        if (prepared?.preparedAt === requestedAt) {
+          obsoleteExport = !rollbackCoversRelays(prepared);
+          if (!obsoleteExport) {
+            restore += `mesh rollback: ${prepared.quarantined} quarantined, ${prepared.outputs} tool bodies published, ${prepared.deduplicated} incoming IDs retained, ${prepared.sourceRows} source IDs retained, ${prepared.receiptsOwed} pending receipt obligations carried forward, ${prepared.pendingReports} passive reports awaiting a relay ACK. Preserved home ${prepared.preservedHome}\n`;
+            if (prepared.inheritedShortOutputs) restore += `mesh rollback: inherited short tool output aliases preserved byte for byte (${prepared.inheritedShortOutputs})\n`;
+          }
+        }
+      }
+    }
+    const restoreLock = fs.lstatSync(path.join(home, "run", "startup.lock"), { throwIfNoEntry: false })?.isFile();
+    if (restoreLock) restore += "restore lock: pending verification of the exclusive writer claim\n";
+    else if (state?.restoreLockRecoveredAt) restore += `restore lock: cleared after an interrupted offline fence at ${state.restoreLockRecoveredAt}\n`;
+    const stopped = state?.clean === true && error === undefined && !restoreLock
+      && !recoveryBytes(path.join(home, "run", "yaacd.pid"));
+    formatTwoClean = stopped && state?.stateFormat === STATE_FORMAT;
+    stoppedSafely = stopped && state?.stateFormat === LEGACY_STATE_FORMAT
+      && state.legacyCheckpoint === true && state.journalSeal === 1;
+    legacyJournalGap = stopped && state?.legacyJournalGap === true;
+    legacyPendingWork = stopped && state?.legacyPendingWork === true;
+  } catch (cause) {
+    error ??= (cause as Error).message;
+  }
+  const downgrade = meshMigration
+    ? `mesh downgrade: format 2 since ${meshMigration.migratedAt}; verified format-1 copy at ${path.join(home, meshMigration.backup)}`
+    : obsoleteExport
+    ? `mesh downgrade: ${obsoleteRollback}`
+    : stoppedSafely
+    ? "mesh downgrade: clean stop verified; the legacy pair and retention state are saved"
+    : legacyPendingWork
+      ? "mesh downgrade: repair the pending-work recovery segments before starting an older daemon"
+      : legacyJournalGap
+        ? "mesh downgrade: the legacy reader cannot safely replay a retained journal gap"
+        : "mesh downgrade: requires a verified clean stop of this build before starting an older daemon";
+  const seal = meshMigration ? `daemon stop seal: ${formatTwoClean ? "verified" : "unverified"}\n` : "";
+  const ledger = meshMigration && legacyPendingWork ? "pending work: repair the pending-work recovery segments\n" : "";
+  return `${downgrade}\n${seal}${ledger}${restore}${error === undefined ? "" : `startup error: ${error}\n`}${sample}`;
 }
 
 export function targetFacts(): TargetFacts {
@@ -100,10 +323,13 @@ export class Daemon implements FrozenCoreHost {
   /** Extra request handlers by method name (for later packages, e.g. the mesh). */
   readonly extraMethods = new Map<string, MethodHandler>();
   private server: net.Server | null = null;
+  private releaseWriter?: () => Promise<void>;
   private channelServer: net.Server | null = null;
   /** The socket file this daemon bound (device and inode), to remove only that one on stop. */
   private socketId: { dev: number; ino: number } | null = null;
   private connections = new Set<ServerConnection>();
+  private disconnecting = new Set<Promise<void>>();
+  private released = false;
   private localLinks = new Set<net.Socket>();
   /** The connections that finished `initialize`: the hosts, which alone hold off an idle exit. */
   private hosts = new Set<ServerConnection>();
@@ -115,8 +341,14 @@ export class Daemon implements FrozenCoreHost {
   private stopping: Promise<void> | null = null;
   private readonly logFile: string;
   private readonly startedAt = Date.now();
+  private readonly load: ReturnType<typeof monitorLoad>;
+  private loadDumpPending: Promise<void> | undefined;
   private readonly clientOptions: ClientOptions;
   private readonly hubHost?: HubHost;
+  private reportSealing?: (progress: SealProgress) => void;
+  private restoreFence?: RestoreFence;
+  private restoreLockRecoveredAt?: string;
+  private meshMigration!: MeshMigration;
   private markReady!: () => void;
   /** Resolves once state is loaded and providers are probed; connections wait for it. */
   readonly ready = new Promise<void>((resolve) => {
@@ -126,6 +358,10 @@ export class Daemon implements FrozenCoreHost {
   private constructor(
     readonly config: DaemonConfig & { env: NodeJS.ProcessEnv; idleTimeoutMs: number },
     cleanStart: boolean,
+    trustPreviousSeal: boolean,
+    indexCheckpoint: unknown,
+    meshStore: TransactionalMeshStore,
+    private readonly persistence: Persistence,
   ) {
     ensureDir(config.home);
     ensureDir(path.join(config.home, "logs"));
@@ -133,14 +369,25 @@ export class Daemon implements FrozenCoreHost {
     this.socketPath = config.socketPath ?? socketPathFor(config.home, config.env);
     this.clientOptions = { ...DEFAULT_CLIENT_OPTIONS, ...config.client };
     this.core = new Core({
+      persistence,
       home: config.home,
       env: config.env,
       factories: [fakeProviderFactory, codexProviderFactory, claudeProviderFactory, ...(config.factories ?? [])],
       log: (l) => this.log(l),
       coalesceMs: config.coalesceMs ?? 25,
       coalesceBytes: config.coalesceBytes ?? 8 * 1024,
-      journal: { ...DEFAULT_JOURNAL_OPTIONS, log: (l) => this.log(l), ...config.journal },
+      journal: {
+        ...DEFAULT_JOURNAL_OPTIONS, log: (l) => this.log(l), ...config.journal, persistence,
+        // Windows does not expose directory fsync through Node. Fence the journal epoch
+        // whenever the durability of the previous process's published names cannot be proved.
+        ...(!cleanStart ? { uncleanStartAt: this.startedAt } : {}),
+        fenceEpochOnOpen: process.platform === "win32",
+        deferCleanWriters: true,
+        trustPreviousSeal,
+        owner: persistence,
+      },
       cleanStart,
+      indexCheckpoint,
       ...(config.tempDir ? { tempDir: config.tempDir } : {}),
       ...(config.controlRefreshMs !== undefined ? { controlRefreshMs: config.controlRefreshMs } : {}),
       ...(config.takeOverWaitMs !== undefined ? { takeOverWaitMs: config.takeOverWaitMs } : {}),
@@ -151,7 +398,7 @@ export class Daemon implements FrozenCoreHost {
     }
     this.core.activity.on(() => this.checkIdle());
     // The agent mesh (WP7): its tools, mailbox, and the daemon side of the hub's relay.
-    this.mesh = new Mesh(this.core, { ...config.mesh, log: (l) => this.log(l), socketPath: this.socketPath, home: config.home, env: config.env });
+    this.mesh = new Mesh(this.core, { ...config.mesh, log: (l) => this.log(l), socketPath: this.socketPath, home: config.home, env: config.env }, meshStore);
     for (const [method, handler] of this.mesh.methods()) this.extraMethods.set(method, handler);
     // Pull requests (D119–D121): the forge methods and the agents' PR tools.
     this.forge = new Forge(this.core, { home: config.home, env: config.env, targetName: () => this.mesh.selfName(), log: (l) => this.log(l), ...config.forge });
@@ -162,6 +409,7 @@ export class Daemon implements FrozenCoreHost {
     for (const [method, handler] of this.rateLimits.methods()) this.extraMethods.set(method, handler);
     // Skills: what an instance offers for a folder.
     for (const [method, handler] of new Skills(this.core.registry).methods()) this.extraMethods.set(method, handler);
+    this.load = monitorLoad((line) => this.log(line), (lines) => { void this.dumpLoad(lines); });
   }
 
   /** Starts a daemon: state, providers, the thread index, and (unless `noSocket`) the socket. */
@@ -173,51 +421,119 @@ export class Daemon implements FrozenCoreHost {
     const runDir = path.join(config.home, "run");
     const socket = config.socketPath ?? socketPathFor(config.home, config.env);
     let daemon: Daemon | undefined;
+    let meshStore: TransactionalMeshStore | undefined;
     // Bind IPC before constructing the thread index or writing any shared daemon state.
-    const server = config.noSocket ? null : await listenExclusive(socket, runDir, (s) => {
-      const serving = daemon;
-      if (!serving) {
-        s.destroy();
-        return;
-      }
-      serving.trackLocalLink(s);
+    const waiting = new Set<net.Socket>();
+    const accept = (serving: Daemon, socket: net.Socket) => {
+      serving.trackLocalLink(socket);
       void serving.ready.then(async () => {
-        const kind = await sniffConnection(s);
+        const kind = await sniffConnection(socket);
         if (serving.isStopping || !kind) {
-          s.destroy();
+          socket.destroy();
           return;
         }
-        if (kind === "bridge") serveBridge(s, (ticket, call) => serving.mesh.callWithTicket(ticket, call), (l) => serving.log(l));
+        if (kind === "bridge") serveBridge(socket, (ticket, call) => serving.mesh.callWithTicket(ticket, call), (l) => serving.log(l));
         else {
-          serving.localLinks.delete(s);
-          serving.attach(s);
+          serving.localLinks.delete(socket);
+          serving.attach(socket);
         }
-        s.resume();
+        socket.resume();
       });
-    });
-    try {
-      let state: StateFile | undefined;
-      try {
-        state = readJson<StateFile>(stateFile);
-      } catch {
-        state = undefined;
+    };
+    const listener = config.noSocket ? null : await listenExclusive(socket, runDir, (socket) => {
+      if (daemon) accept(daemon, socket);
+      else {
+        waiting.add(socket);
+        socket.on("error", () => {});
+        socket.once("close", () => waiting.delete(socket));
       }
+    }, config.writerWaitMs, config.onStartupSealing, config.sealWaitMs);
+    const server = listener?.server ?? null;
+    const persistence = new Persistence((line) => daemon?.log(line));
+    try {
+      const state = readStopState(stateFile);
       if (state && state.stateFormat > STATE_FORMAT) {
         throw new Error(`the state in ${config.home} was written by a newer yaacd (state format ${state.stateFormat}); daemons only move forward`);
       }
-      daemon = new Daemon(config, state?.clean ?? true);
+      const restoreLockRecoveredAt = listener?.recoveredRestoreLock ? new Date().toISOString() : state?.restoreLockRecoveredAt;
+      let meshMigration = state?.meshMigration;
+      if (state?.stateFormat !== STATE_FORMAT) {
+        if (!state) MeshTransactions.verifyUnselected(config.home);
+        const legacy = readFormatOne(config.home);
+        meshMigration = await backupLegacyMesh(config.home, legacy.records.size, persistence);
+        const backup = readFormatOne(path.join(config.home, meshMigration.backup));
+        if (backup.records.size !== legacy.records.size) throw new Error("mesh migration: the verified backup has a different message count");
+        await TransactionalMeshStore.seed(config.home, persistence, backup.state, backup.records.values());
+      }
+      if (!meshMigration) throw new RecoveryError(stateFile, "format 2 requires a migration marker");
+      meshStore = await TransactionalMeshStore.open(config.home, persistence);
+      const opening: StateFile = {
+        stateFormat: STATE_FORMAT, clean: false, meshMigration, restoreFence: state?.restoreFence, restoreLockRecoveredAt,
+      };
+      await persistence.replace(stateFile, "state.json", JSON.stringify(opening));
+      daemon = new Daemon(config, state?.clean === true, state?.journalSeal === 1,
+        state?.clean ? state.indexCheckpoint : undefined, meshStore, persistence);
+      daemon.meshMigration = meshMigration;
+      for (const socket of waiting) accept(daemon, socket);
+      waiting.clear();
+      daemon.restoreFence = state?.restoreFence;
+      daemon.restoreLockRecoveredAt = restoreLockRecoveredAt;
       daemon.server = server;
+      daemon.releaseWriter = listener?.release;
+      daemon.reportSealing = listener?.reportSealing;
       if (server && process.platform !== "win32") daemon.socketId = fileId(socket);
-      writeJsonAtomic(stateFile, { stateFormat: STATE_FORMAT, clean: false } satisfies StateFile);
       await daemon.core.start();
-      daemon.mesh.start();
+      if (daemon.restoreFence && !daemon.restoreFence.appliedAt) {
+        daemon.restoreFence.appliedAt = new Date().toISOString();
+        await persistence.replace(stateFile, "state.json", JSON.stringify({ ...opening, restoreFence: daemon.restoreFence }));
+      }
+      await daemon.mesh.start();
       if (server) await daemon.startChannels();
+      const startupError = startupErrorPath(config.home);
+      if (fs.lstatSync(startupError, { throwIfNoEntry: false })) {
+        fs.unlinkSync(startupError);
+        syncDirectory(runDir);
+      }
       daemon.markReady();
+      void daemon.dumpLoad(daemon.load.lines());
       daemon.log(`serving build ${config.build} on ${socket}`);
       daemon.checkIdle();
       return daemon;
     } catch (error) {
+      const message = (error as Error).message;
+      let reported = false;
+      try {
+        writeAtomic(startupErrorPath(config.home), `${message}\n`);
+        syncDirectory(runDir);
+        reported = true;
+      } catch (reportError) {
+        daemon?.log(`could not record startup failure: ${(reportError as Error).message}`);
+      }
+      daemon?.log(`startup failed: ${message}`);
+      daemon?.load.stop();
+      daemon?.channelServer?.close();
+      for (const socket of waiting) socket.destroy();
+      for (const link of daemon?.localLinks ?? []) link.destroy();
       server?.close();
+      daemon?.core.stopAdmission();
+      daemon?.mesh.stopDispatching();
+      daemon?.forge.close();
+      daemon?.rateLimits.close();
+      try {
+        await daemon?.mesh.drainDispatches();
+        await daemon?.core.abandonRecovery();
+        await daemon?.mesh.drainDispatches();
+        await meshStore?.close();
+      } finally {
+        try {
+          await persistence.close();
+          await daemon?.loadDumpPending;
+          if (server && reported) removeOwner(runDir);
+        } finally {
+          if (daemon) daemon.released = true;
+          await listener?.release();
+        }
+      }
       throw error;
     }
   }
@@ -247,6 +563,7 @@ export class Daemon implements FrozenCoreHost {
   }
 
   log(line: string): void {
+    if (this.released) return;
     try {
       fs.appendFileSync(this.logFile, `${new Date().toISOString()} ${line}\n`, { mode: 0o600 });
     } catch {
@@ -265,6 +582,7 @@ export class Daemon implements FrozenCoreHost {
         if (!conn.isClosed) this.hosts.add(conn);
         setImmediate(() => this.checkIdle());
         return new ClientSession(this.core, view, n, {
+          isStopping: () => this.isStopping,
           diagnostics: () => this.diagnostics(),
           extraMethods: this.extraMethods,
           log: (l) => this.log(l),
@@ -278,6 +596,9 @@ export class Daemon implements FrozenCoreHost {
     this.acceptedAt.set(conn, Date.now());
     conn.onClose(() => {
       this.connections.delete(conn);
+      const pending = conn.waitForRequests();
+      this.disconnecting.add(pending);
+      void pending.then(() => this.disconnecting.delete(pending));
       const wasHost = this.hosts.delete(conn);
       // A connection that never initialized neither held the idle period nor ends it.
       if (wasHost) this.checkIdle();
@@ -334,7 +655,65 @@ export class Daemon implements FrozenCoreHost {
           `hand-over scheduled: ${this.handoverPending ? "yes" : "no"}`,
         ],
       },
+      {
+        title: "load",
+        lines: [...this.loadContext(), ...this.load.lines()],
+      },
     ];
+  }
+
+  private loadContext(): string[] {
+    const b = this.busy();
+    const incoming = this.persistence.inputLoad;
+    let openJournals = 0;
+    let journalBytes = 0;
+    let acknowledgedBytes = 0;
+    let inheritedJournals = 0;
+    for (const { journal } of this.core.allThreads()) {
+      if (journal) {
+        if (journal.appendOpen) openJournals++;
+        if (journal.needsInheritedSeal) inheritedJournals++;
+        journalBytes += journal.sizeBytes;
+        acknowledgedBytes += journal.acknowledgedBytes;
+      }
+    }
+    return [
+      `runtime: Node ${process.versions.node}`,
+      `mesh messages since migration: ${Math.max(0, this.mesh.store.size - this.meshMigration.previousMessages)} (new puts only)`,
+      `running turns=${b.runningTurns} pending requests=${b.pendingRequests} open journals=${openJournals} journal bytes=${journalBytes} acknowledged bytes retained=${acknowledgedBytes} mesh records=${this.mesh.store.size}`,
+      `output spool retained bytes=${this.core.outputSpoolBytes}`,
+      ...this.core.providerIngressLoad(),
+      this.core.ops.loadStatus(),
+      `storage input ${incoming.slow ? "behind" : "ready"}: queued bytes=${incoming.queued} writer queued bytes=${incoming.writers} peak queued bytes=${incoming.peak} refusals=${incoming.refusals}`,
+      this.inheritedSealProgress ?? `inherited journal seals pending: ${inheritedJournals}`,
+      ...[...this.hosts].slice(0, 32).map((host, i) => `connection ${i + 1}: ${JSON.stringify(host.transportLoad())}`),
+    ];
+  }
+
+  private inheritedSealProgress?: string;
+
+  private async dumpLoad(lines: string[], final = false, duringStop = false): Promise<void> {
+    if (final || duringStop) {
+      while (this.loadDumpPending) await this.loadDumpPending;
+    } else if (this.loadDumpPending || this.stopping) return;
+    if (this.released) return;
+    const dump = path.join(this.config.home, "logs", "yaacd-load.txt");
+    const index = path.join(this.config.home, "index.json");
+    const context = ["historical load sample; run yaacd load to inspect the current downgrade marker", ...this.loadContext()];
+    const tmp = `${dump}.${process.pid}.tmp`;
+    this.loadDumpPending = (async () => {
+      try {
+        const size = await fs.promises.stat(index).then((stat) => stat.size, () => 0);
+        const body = [new Date().toISOString(), ...context, `index bytes=${size}`, ...lines, ""].join("\n");
+        await fs.promises.writeFile(tmp, body, { mode: 0o600 });
+        await fs.promises.rename(tmp, dump);
+      } catch {
+        await fs.promises.rm(tmp, { force: true }).catch(() => {});
+      } finally {
+        this.loadDumpPending = undefined;
+      }
+    })();
+    await this.loadDumpPending;
   }
 
   // ── Idle and stopping ──────────────────────────────────────────────────────────────────
@@ -380,16 +759,27 @@ export class Daemon implements FrozenCoreHost {
     if (this.stopping) return this.stopping;
     this.stopping = (async () => {
       this.log(`stopping: ${reason}`);
+      this.core.stopAdmission();
+      this.mesh.stopDispatching();
+      const connections = [...this.connections];
+      let interrupted = true;
       if (this.idleTimer) clearTimeout(this.idleTimer);
       this.server?.close();
       this.channelServer?.close();
-      if (interrupt) await this.core.interruptAllForUpdate();
+      if (interrupt) {
+        try {
+          await this.core.interruptAllForUpdate();
+        } catch (error) {
+          interrupted = false;
+          this.log(`stop: update interruption failed: ${(error as Error).message}`);
+        }
+      }
       await Promise.all([...this.localLinks].map((socket) => new Promise<void>((resolve) => {
         socket.once("close", resolve);
         socket.destroy();
       })));
       await Promise.all(
-        [...this.connections].map(
+        connections.map(
           (c) =>
             new Promise<void>((resolve) => {
               if (c.isClosed) return resolve();
@@ -402,23 +792,58 @@ export class Daemon implements FrozenCoreHost {
             }),
         ),
       );
+      await Promise.all(connections.map((connection) => connection.waitForRequests()));
+      await Promise.all(this.disconnecting);
       await this.hubHost?.waitForLaunch();
-      this.mesh.close();
+      await this.mesh.drainDispatches();
+      await this.core.quiesce();
+      await this.mesh.drainDispatches();
+      const meshSealed = await this.mesh.close();
       this.forge.close();
       this.rateLimits.close();
-      await this.core.close();
+      const journals = await this.core.close((done, total) => {
+        this.inheritedSealProgress = `inherited journal seals processed: ${done}/${total}`;
+        try {
+          this.reportSealing?.({ done, total });
+        } catch (error) {
+          this.log(`stop: could not publish journal seal progress: ${(error as Error).message}`);
+        }
+        void this.dumpLoad(this.load.lines(), false, true);
+      });
       // Closing a Unix listener can remove its socket before the state is flushed.
-      // Keep the pid file as the ownership marker until all writes are complete.
+      // Keep the PID and exclusive claim until the service publishes its final marker.
       if (!this.server || this.ownsPidFile()) {
-        writeJsonAtomic(path.join(this.config.home, "state.json"), { stateFormat: STATE_FORMAT, clean: true } satisfies StateFile);
+        await this.persistence.close({
+          file: path.join(this.config.home, "state.json"),
+          contents: (sealed) => {
+            const clean = interrupted && meshSealed && journals.clean && sealed;
+            return JSON.stringify({
+              stateFormat: STATE_FORMAT, clean, meshMigration: this.meshMigration, restoreFence: this.restoreFence,
+              restoreLockRecoveredAt: this.restoreLockRecoveredAt, ...(clean ? { journalSeal: 1 as const } : {}),
+              ...(clean && journals.indexCheckpoint ? { indexCheckpoint: journals.indexCheckpoint } : {}),
+              ...(clean && !journals.legacyReplaySafe ? { legacyJournalGap: true as const } : {}),
+              ...(clean && journals.unmergedPendingWork ? { legacyPendingWork: true as const } : {}),
+            } satisfies StateFile);
+          },
+        });
+        await this.dumpLoad(this.load.lines(), true);
         if (this.server) {
           if (process.platform === "win32") removePipeKey(this.socketPath);
           else if (this.ownsSocket()) fs.rmSync(this.socketPath, { force: true });
-          fs.rmSync(path.join(this.config.home, "run", "yaacd.pid"), { force: true });
+          removeOwner(path.join(this.config.home, "run"));
         }
       }
+    })().finally(() => this.load.stop()).finally(async () => {
+      try {
+        await this.persistence.close();
+        await this.loadDumpPending;
+      } finally {
+        this.released = true;
+        await this.releaseWriter?.();
+      }
+    }).then(() => {
       this.config.onExit?.(reason);
-    })();
+    });
     return this.stopping;
   }
 
@@ -439,6 +864,11 @@ export class Daemon implements FrozenCoreHost {
   get isStopping(): boolean {
     return this.stopping !== null;
   }
+}
+
+function removeOwner(runDir: string): void {
+  fs.rmSync(path.join(runDir, "yaacd.pid"), { force: true });
+  fs.rmSync(path.join(runDir, "owner.json"), { force: true });
 }
 
 function fileId(file: string): { dev: number; ino: number } | null {

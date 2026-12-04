@@ -1,5 +1,8 @@
 //! Outbound attach frames. One writer holds at most one encoded frame outside the queues.
+use std::{sync::Arc, time::Instant};
 use tokio::sync::mpsc;
+
+use crate::load::WriterLoad;
 use yaac_protocol::StreamId;
 use yaac_protocol::frame::{FrameError, encode_data_frame};
 use yaac_protocol::message_chunks;
@@ -38,11 +41,14 @@ impl Packet {
     }
 }
 
+type Queued = (Instant, Packet);
+
 #[derive(Debug)]
 pub(crate) struct Sender {
-    ordinary: mpsc::UnboundedSender<Packet>,
-    bulk: mpsc::UnboundedSender<Packet>,
-    terminal: mpsc::UnboundedSender<Packet>,
+    pub(crate) load: Arc<WriterLoad>,
+    ordinary: mpsc::UnboundedSender<Queued>,
+    bulk: mpsc::UnboundedSender<Queued>,
+    terminal: mpsc::UnboundedSender<Queued>,
 }
 
 impl Sender {
@@ -64,27 +70,32 @@ impl Sender {
             }
             _ => &self.ordinary,
         };
-        queue.send(Packet::Rpc(msg)).map_err(|_| ())
+        self.push(queue, Packet::Rpc(msg))
     }
 
     pub(crate) fn bulk_reply(&self, msg: Message) -> Result<(), ()> {
-        self.bulk.send(Packet::Rpc(msg)).map_err(|_| ())
+        self.push(&self.bulk, Packet::Rpc(msg))
     }
 
     /// Stream setup and subsequent events on that stream share FIFO ordering.
     pub(crate) fn terminal_reply(&self, msg: Message) -> Result<(), ()> {
-        self.terminal.send(Packet::Rpc(msg)).map_err(|_| ())
+        self.push(&self.terminal, Packet::Rpc(msg))
     }
 
     pub(crate) fn data(&self, stream: StreamId, bytes: Vec<u8>) -> Result<(), ()> {
-        self.terminal.send(Packet::Data(stream, bytes)).map_err(|_| ())
+        self.push(&self.terminal, Packet::Data(stream, bytes))
+    }
+    fn push(&self, queue: &mpsc::UnboundedSender<Queued>, packet: Packet) -> Result<(), ()> {
+        self.load.queue.push();
+        queue.send((Instant::now(), packet)).map_err(|_| self.load.queue.cancel())
     }
 }
 
 pub(crate) struct Receiver {
-    ordinary: mpsc::UnboundedReceiver<Packet>,
-    bulk: mpsc::UnboundedReceiver<Packet>,
-    terminal: mpsc::UnboundedReceiver<Packet>,
+    pub(crate) load: Arc<WriterLoad>,
+    ordinary: mpsc::UnboundedReceiver<Queued>,
+    bulk: mpsc::UnboundedReceiver<Queued>,
+    terminal: mpsc::UnboundedReceiver<Queued>,
     burst: usize,
 }
 
@@ -92,9 +103,11 @@ pub(crate) fn channel() -> (Sender, Receiver) {
     let (ordinary, o) = mpsc::unbounded_channel();
     let (bulk, b) = mpsc::unbounded_channel();
     let (terminal, t) = mpsc::unbounded_channel();
+    let load = Arc::new(WriterLoad::default());
     (
-        Sender { ordinary, terminal, bulk },
+        Sender { load: load.clone(), ordinary, terminal, bulk },
         Receiver {
+            load,
             ordinary: o,
             bulk: b,
             terminal: t,
@@ -105,6 +118,12 @@ pub(crate) fn channel() -> (Sender, Receiver) {
 
 impl Receiver {
     pub(crate) async fn recv(&mut self) -> Option<Packet> {
+        let (queued_at, packet) = self.next().await?;
+        self.load.queue.pop(queued_at.elapsed());
+        Some(packet)
+    }
+
+    async fn next(&mut self) -> Option<Queued> {
         if self.burst >= 8 {
             self.burst = 0;
             if let Ok(packet) = self.ordinary.try_recv() {

@@ -54,6 +54,7 @@ use yaac_protocol::{
 use crate::cache::LiveState;
 use crate::config::HubConfig;
 use crate::conn::{ConnEvent, Outgoing, supervise};
+use crate::load::{ControlLoad, ControlRequest, Histogram, WriterLoad};
 use crate::protocol::{
     self as ext, BusyReasons, ConnectionStep, Draft, DraftKey, DraftsListResult, LookupHit, LookupParams, LookupResult, OperationRef,
     OperationsListResult, SettingsResult, SettingsUpdateParams, StatusResult, TargetLogResult, TargetRef, ThreadResetParams, UiStateSetParams,
@@ -68,6 +69,14 @@ use crate::worker::Worker;
 pub(crate) type ClientKey = u64;
 
 type Key = (TargetId, ThreadId);
+
+#[derive(Debug)]
+pub(crate) struct AckCandidate {
+    key: Key,
+    supervisor: u64,
+    generation: u64,
+    position: JournalPosition,
+}
 
 /// Internal holder of a blocked thread subscription. Attach clients are numbered from zero.
 const NOTIFICATION_CLIENT: ClientKey = u64::MAX;
@@ -85,13 +94,16 @@ pub(crate) enum CoreEvent {
     /// Raw interactive input from a window.
     ClientData { client: ClientKey, stream: StreamId, bytes: Vec<u8> },
     /// A message from a window.
-    FromClient { client: ClientKey, message: Message },
+    FromClient { client: ClientKey, message: Message, queued_at: Instant },
+    LoadDumpFinished,
     /// A window went away.
     Detached { client: ClientKey },
     /// Something happened on a target connection (supervisor id, generation).
     Conn { target: TargetId, supervisor: u64, generation: u64, event: ConnEvent },
     /// A batch of a thread's events is committed.
     Committed { target: TargetId, thread: ThreadId, events: Vec<ThreadEventParams>, position: JournalPosition },
+    /// The cache's durability barrier verified these candidate acknowledgements.
+    AckCheckpoint(Result<Vec<AckCandidate>, String>),
     /// A thread's transcript was rebuilt from a snapshot.
     Rebuilt { target: TargetId, thread: ThreadId, position: JournalPosition },
     /// Answer a window's request.
@@ -235,8 +247,9 @@ struct Client {
 
 #[derive(Debug)]
 enum Pending {
+    Ping(Instant),
     Mode { op: OpId, thread: ThreadId },
-    Routed { client: ClientKey, id: RpcId, method: &'static str, op: Option<OpId> },
+    Routed { client: ClientKey, id: RpcId, method: &'static str, op: Option<OpId>, control: Option<ControlTiming> },
     Open { thread: ThreadId, serial: u64, flow: Box<OpenThreadFlow> },
     Page { thread: ThreadId, serial: u64 },
     RequiredRequests { thread: ThreadId, serial: u64 },
@@ -306,6 +319,14 @@ struct Sub {
     acked: Option<JournalPosition>,
 }
 
+impl Sub {
+    fn needs_ack(&self, position: JournalPosition) -> bool {
+        self.phase == Phase::Live
+            && self.epoch == Some(position.epoch)
+            && self.acked.is_none_or(|old| old.epoch != position.epoch || old.seq < position.seq)
+    }
+}
+
 #[derive(Debug)]
 struct Conn {
     generation: u64,
@@ -313,9 +334,11 @@ struct Conn {
     writer: mpsc::UnboundedSender<Outgoing>,
     /// The writer holds one frame. The scheduler selects again on completion.
     writer_busy: bool,
+    writer_load: Arc<WriterLoad>,
     kill: Option<oneshot::Sender<()>>,
     ready: bool,
     pending: HashMap<RpcId, Pending>,
+    control_frames_pending: usize,
     /// Newer choices received while the store reads the previous connection's offline choices.
     modes_during_reconnect: Option<HashSet<ThreadId>>,
     terminal_streams: HashMap<StreamId, StreamId>,
@@ -335,8 +358,39 @@ struct Conn {
     legacy_retention: Option<retention::LegacyRetentionIndex>,
 }
 
+#[derive(Debug, Default)]
+struct TargetLoad {
+    intake: Histogram,
+    decode: Histogram,
+    service: Histogram,
+    ping: Histogram,
+    control_selection: ControlLoad,
+    control_outcome: ControlLoad,
+    bytes_read: u64,
+}
+
+#[derive(Debug)]
+struct ControlTiming {
+    kind: ControlRequest,
+    queued_at: Instant,
+    selected: bool,
+}
+
+fn timed_request_id(bytes: &[u8]) -> Option<RpcId> {
+    use yaac_protocol::frame::{KIND_MESSAGE, LENGTH_PREFIX};
+    #[derive(serde::Deserialize)]
+    struct Head<'a> {
+        id: i64,
+        method: &'a str,
+    }
+    if bytes.get(LENGTH_PREFIX) != Some(&KIND_MESSAGE) { return None; }
+    let head: Head<'_> = serde_json::from_slice(&bytes[LENGTH_PREFIX + 1..]).ok()?;
+    matches!(head.method, names::TURN_INTERRUPT | names::REQUEST_RESPOND).then_some(RpcId::Number(head.id))
+}
+
 #[derive(Debug)]
 struct Target {
+    load: TargetLoad,
     def: TargetDef,
     state: ConnectionState,
     supervisor: Option<(u64, JoinHandle<()>, Arc<crate::conn::Wake>)>,
@@ -511,6 +565,17 @@ pub(crate) struct Core {
     serials: u64,
     idle_since: Option<Instant>,
     last_ack: Instant,
+    last_load_dump: Instant,
+    load_dump_pending: bool,
+    core_queue_peak: usize,
+    window_intake: Histogram,
+    window_control_intake: ControlLoad,
+    window_service: Histogram,
+    roster_cost: Histogram,
+    roster_entries: u64,
+    pending_acks: HashMap<Key, AckCandidate>,
+    ack_checkpoint_pending: bool,
+    ack_checkpoints_withheld: u64,
     last_evict: Instant,
     last_notice_sweep: Instant,
     finder: Pager,
@@ -656,6 +721,17 @@ impl Core {
             serials: 0,
             idle_since: None,
             last_ack: Instant::now(),
+            last_load_dump: Instant::now(),
+            load_dump_pending: false,
+            core_queue_peak: 0,
+            window_intake: Histogram::default(),
+            window_control_intake: ControlLoad::default(),
+            window_service: Histogram::default(),
+            roster_cost: Histogram::default(),
+            roster_entries: 0,
+            pending_acks: HashMap::new(),
+            ack_checkpoint_pending: false,
+            ack_checkpoints_withheld: 0,
             last_evict: Instant::now(),
             last_notice_sweep: Instant::now(),
             finder: Pager::default(),
@@ -709,7 +785,7 @@ impl Core {
         for def in defs {
             let id = def.id.clone();
             let initial = if def.enabled { state(ConnectionStatus::Connecting, None) } else { off_state(&def, &core.cfg.host_name) };
-            core.targets.insert(id.clone(), Target { def, state: initial, supervisor: None, conn: None, daemon_build: None, host: None });
+            core.targets.insert(id.clone(), Target { load: TargetLoad::default(), def, state: initial, supervisor: None, conn: None, daemon_build: None, host: None });
             core.start_target(&id);
         }
         core
@@ -745,6 +821,10 @@ impl Core {
         }
         let clients = self.clients.drain().map(|(_, c)| c.tx).collect();
         (self.worker, clients)
+    }
+
+    pub(crate) fn observe_queue_depth(&mut self, depth: usize) {
+        self.core_queue_peak = self.core_queue_peak.max(depth);
     }
 
     pub(crate) fn handle(&mut self, event: CoreEvent) {
@@ -786,10 +866,24 @@ impl Core {
                     self.terminal_input(client, stream, bytes);
                 }
             }
-            CoreEvent::FromClient { client, message } => self.on_client(client, message),
+            CoreEvent::FromClient { client, message, queued_at } => {
+                let started = Instant::now();
+                self.window_intake.record(started.duration_since(queued_at));
+                if let Message::Request { method, params, .. } = &message
+                    && method == attach::names::REQUEST
+                    && let (Some(method), Some(params)) = (params.get("method").and_then(Value::as_str), params.get("params"))
+                    && let Some(control) = ControlRequest::routed(method, params)
+                {
+                    self.window_control_intake.record(control, started.duration_since(queued_at));
+                }
+                self.on_client(client, message);
+                self.window_service.record(started.elapsed());
+            }
+            CoreEvent::LoadDumpFinished => self.load_dump_pending = false,
             CoreEvent::Detached { client } => self.on_detached(client),
             CoreEvent::Conn { target, supervisor, generation, event } => self.on_conn(&target, supervisor, generation, event),
             CoreEvent::Committed { target, thread, events, position } => self.on_committed(&target, thread, events, position),
+            CoreEvent::AckCheckpoint(result) => self.on_ack_checkpoint(result),
             CoreEvent::Rebuilt { target, thread, position } => self.on_rebuilt(&target, &thread, position),
             CoreEvent::Reply { client, id, outcome } => self.reply(client, id, outcome),
             CoreEvent::ReplyAndNotify { client, id, outcome, notify } => {
@@ -916,6 +1010,7 @@ impl Core {
             CoreEvent::Ssh(event) => self.on_ssh(event),
         }
         self.flush_batches();
+        self.checkpoint_acks();
     }
 
     // ── Windows ───────────────────────────────────────────────────────────────────────
@@ -1152,7 +1247,10 @@ impl Core {
                 self.wsl_distros(client, id);
                 None
             }
-            ext::names::STATUS => Some(Ok(to_value(&self.status()))),
+            ext::names::STATUS => {
+                self.dump_load(Instant::now());
+                Some(Ok(to_value(&self.status())))
+            }
             ext::names::THREADS_FIND => match parse::<FindParams>(params) {
                 Ok(p) => {
                     self.find_threads(client, id, p);
@@ -1968,7 +2066,7 @@ impl Core {
         }
         let id = def.id.clone();
         let initial = if def.enabled { state(ConnectionStatus::Connecting, None) } else { state(ConnectionStatus::Disabled, None) };
-        self.targets.insert(id.clone(), Target { def, state: initial, supervisor: None, conn: None, daemon_build: None, host: None });
+        self.targets.insert(id.clone(), Target { load: TargetLoad::default(), def, state: initial, supervisor: None, conn: None, daemon_build: None, host: None });
         self.start_target(&id);
         self.targets_changed();
         Ok(to_value(&TargetResult { target: self.targets[&id].entry() }))
@@ -2109,7 +2207,7 @@ impl Core {
                 // user chooses Start it (`hub/targets/start`). The hub never starts it.
                 self.set_state(id, state(ConnectionStatus::Stopped, Some(reason)));
             }
-            ConnEvent::Opened { writer, kill } => {
+            ConnEvent::Opened { writer, kill, writer_load } => {
                 let client = ClientInfo {
                     name: "yaac".into(),
                     version: self.cfg.build.clone(),
@@ -2122,10 +2220,12 @@ impl Core {
                     session: ClientSession::new(client),
                     writer,
                     writer_busy: false,
+                    writer_load,
                     kill: Some(kill),
                     ready: false,
                     modes_during_reconnect: Some(HashSet::new()),
                     pending: HashMap::new(),
+                    control_frames_pending: 0,
                     terminal_streams: HashMap::new(),
                     voice_streams: HashMap::new(),
                     transcribers: Vec::new(),
@@ -2141,13 +2241,22 @@ impl Core {
                 self.step(id, "opened", None);
                 self.flush(id);
             }
-            ConnEvent::Bytes(bytes) => {
+            ConnEvent::Bytes { bytes, queued_at } => {
                 let Some(conn) = t.conn.as_mut().filter(|c| c.generation == generation) else { return };
-                conn.last_rx = Instant::now();
-                match conn.session.receive(&bytes) {
+                let started = Instant::now();
+                conn.last_rx = started;
+                t.load.intake.record(started.duration_since(queued_at));
+                t.load.bytes_read += bytes.len() as u64;
+                let result = conn.session.receive(&bytes);
+                t.load.decode.record(started.elapsed());
+                match result {
                     Ok(events) => {
                         for event in events {
+                            let started = Instant::now();
                             self.on_session(id, event);
+                            if let Some(target) = self.targets.get_mut(id) {
+                                target.load.service.record(started.elapsed());
+                            }
                         }
                     }
                     Err(e) => {
@@ -2167,11 +2276,14 @@ impl Core {
                 }
                 self.flush(id);
             }
-            ConnEvent::Closed(reason) => {
+            ConnEvent::Closed { reason, startup_blocked } => {
                 if t.conn.as_ref().is_some_and(|c| c.generation == generation) {
                     log(format!("{id}: connection closed: {reason}"));
                     if let Some(h) = self.handovers.get_mut(id) {
                         h.closed = true;
+                        if startup_blocked {
+                            h.stuck = Some(reason.clone());
+                        }
                     }
                     self.step(id, "closed", Some(reason.clone()));
                     self.on_closed(id, reason.clone());
@@ -2202,7 +2314,7 @@ impl Core {
         for (_, pending) in conn.pending {
             match pending {
                 Pending::Transfer(ask) => transfer_asks.push(ask),
-                Pending::Routed { client, id: rid, method, op } => {
+                Pending::Routed { client, id: rid, method, op, .. } => {
                     let error = if let Some(op) = op {
                         self.worker.submit(move |s| s.drafts.op_uncertain(&op).err().map(|e| CoreEvent::StoreError(e.to_string())));
                         err(ErrorCode::OutcomeUnknown, format!("the connection dropped before {method} was answered; it may or may not have taken effect"))
@@ -2270,7 +2382,7 @@ impl Core {
         if self.transfer.is_some() {
             self.transfer_pump(id);
         }
-        let Some(conn) = self.targets.get_mut(id).and_then(|t| t.conn.as_mut()) else { return };
+        let Some(Target { conn: Some(conn), load, .. }) = self.targets.get_mut(id) else { return };
         self.previews.grant_reads(conn);
         loop {
             let scheduler = conn.session.scheduler();
@@ -2280,7 +2392,26 @@ impl Core {
             if paced && conn.writer_busy { break; }
             let bulk = scheduler.pending_control() == 0 && !scheduler.interactive_ready();
             let Some(bytes) = conn.session.poll_transmit() else { break };
-            if conn.writer.send(Outgoing { bytes, bulk, paced }).is_err() { break; }
+            let queued_at = Instant::now();
+            let mut control = None;
+            if conn.control_frames_pending > 0
+                && let Some(id) = timed_request_id(&bytes)
+                && let Some(Pending::Routed { control: Some(timing), .. }) = conn.pending.get_mut(&id)
+                && !timing.selected
+            {
+                timing.selected = true;
+                conn.control_frames_pending -= 1;
+                load.control_selection.record(timing.kind, queued_at.duration_since(timing.queued_at));
+                control = Some(timing.kind);
+            }
+            conn.writer_load.queue.push();
+            let len = bytes.len();
+            conn.writer_load.queued_bytes.fetch_add(len, Ordering::Relaxed);
+            if conn.writer.send(Outgoing { bytes, bulk, paced, queued_at, control }).is_err() {
+                conn.writer_load.queue.cancel();
+                conn.writer_load.queued_bytes.fetch_sub(len, Ordering::Relaxed);
+                break;
+            }
             if paced {
                 conn.writer_busy = true;
                 self.previews.grant_reads(conn);
@@ -2525,6 +2656,7 @@ impl Core {
     }
 
     fn send_rosters(&mut self) {
+        let started = Instant::now();
         let entries: Vec<RosterEntry> = self
             .settings
             .targets
@@ -2537,11 +2669,13 @@ impl Core {
             .collect();
         let ready: Vec<(TargetId, TargetName)> =
             self.targets.values().filter(|t| t.conn.as_ref().is_some_and(|c| c.ready)).map(|t| (t.def.id.clone(), t.def.name.clone())).collect();
+        self.roster_entries += (entries.len() * ready.len()) as u64;
         for (id, name) in ready {
             let params = MeshRosterParams { self_id: id.clone(), self_name: name, targets: entries.clone() };
             self.send::<MeshRoster>(&id, &params, Pending::Ignore);
             self.flush(&id);
         }
+        self.roster_cost.record(started.elapsed());
     }
 
     fn on_response(&mut self, id: &TargetId, pending: Pending, method: &'static str, outcome: Result<Value, ErrorObject>) {
@@ -2589,7 +2723,13 @@ impl Core {
                 self.family_forecast_answered(serial, root, parent, outcome);
             }
             Pending::RetentionCall { reply } => { let _ = reply.send(outcome); }
-            Pending::Routed { client, id: rid, method: m, op } => {
+            Pending::Routed { client, id: rid, method: m, op, control } => {
+                if let Some(timing) = control && let Some(target) = self.targets.get_mut(id) {
+                    target.load.control_outcome.record(timing.kind, timing.queued_at.elapsed());
+                    if !timing.selected && let Some(conn) = target.conn.as_mut() {
+                        conn.control_frames_pending = conn.control_frames_pending.saturating_sub(1);
+                    }
+                }
                 let outcome = outcome.and_then(|wire| self.decode_current(id, m, wire));
                 if let Some(op) = op {
                     self.worker.submit(move |s| s.drafts.op_done(&op).err().map(|e| CoreEvent::StoreError(e.to_string())));
@@ -2698,6 +2838,11 @@ impl Core {
                         let _ = s.relay.receipt_sent(&message_id, &receipt);
                         Some(CoreEvent::InFlight(s.relay.in_flight().unwrap_or(0)))
                     });
+                }
+            }
+            Pending::Ping(sent_at) => {
+                if outcome.is_ok() && let Some(target) = self.targets.get_mut(id) {
+                    target.load.ping.record(sent_at.elapsed());
                 }
             }
             Pending::Ignore => {}
@@ -3265,22 +3410,21 @@ impl Core {
         }
         let Some(holders) = self.open.get_mut(key) else { return };
         holders.remove(&client);
-        if !holders.is_empty() {
-            return;
-        }
-        self.open.remove(key);
-        self.flush_batch(key);
+        let last = holders.is_empty();
         let (target, thread) = key;
-        let committed = self.committed.get(key).copied();
-        let Some(sub) = self.targets.get_mut(target).and_then(|t| t.conn.as_mut()).and_then(|c| c.subs.remove(thread)) else { return };
-        if let Some(p) = committed
-            && sub.phase == Phase::Live
-            && sub.acked != Some(p)
-            && sub.epoch == Some(p.epoch)
+        if let Some(t) = self.targets.get(target)
+            && let Some(ack) = self.ack_candidate(t, thread)
         {
-            self.send::<ThreadAck>(target, &ThreadAckParams { thread_id: thread.clone(), epoch: p.epoch, seq: p.seq }, Pending::Ignore);
+            self.pending_acks.insert(key.clone(), ack);
         }
-        self.send::<methods::ThreadUnsubscribe>(target, &ThreadUnsubscribeParams { thread_id: thread.clone() }, Pending::Ignore);
+        if last {
+            self.open.remove(key);
+            self.flush_batch(key);
+            let removed = self.targets.get_mut(target).and_then(|t| t.conn.as_mut()).and_then(|c| c.subs.remove(thread));
+            if removed.is_some() {
+                self.send::<methods::ThreadUnsubscribe>(target, &ThreadUnsubscribeParams { thread_id: thread.clone() }, Pending::Ignore);
+            }
+        }
         self.flush(target);
     }
 
@@ -3408,6 +3552,9 @@ impl Core {
             && let (Some(newer), Some(thread)) = (conn.modes_during_reconnect.as_mut(), thread.as_ref()) {
             newer.insert(thread.clone());
         }
+        let control = ControlRequest::routed(info.name, &request.params).map(|kind| ControlTiming {
+            kind, queued_at: Instant::now(), selected: false,
+        });
         let mut params = request.params;
         if let Some(fields) = params.as_object_mut() {
             // Routed requests cannot supply their own attribution. This reserved extension
@@ -3423,7 +3570,8 @@ impl Core {
         }
         match conn.session.request_value(info.name, params) {
             Ok(id) => {
-                conn.pending.insert(id, Pending::Routed { client, id: rid.clone(), method: info.name, op: op.clone() });
+                if control.is_some() { conn.control_frames_pending += 1; }
+                conn.pending.insert(id, Pending::Routed { client, id: rid.clone(), method: info.name, op: op.clone(), control });
                 if let Some(op) = op {
                     let (t, m) = (target.clone(), info.name);
                     self.worker.submit(move |s| s.drafts.op_sent(&op, &t, m, thread.as_ref()).err().map(|e| CoreEvent::StoreError(e.to_string())));
@@ -4023,6 +4171,9 @@ impl Core {
             self.last_ack = now;
             self.send_acks();
         }
+        if now.duration_since(self.last_load_dump) >= Duration::from_secs(10) {
+            self.dump_load(now);
+        }
         // Liveness: ping quiet connections; drop dead ones.
         let ids: Vec<TargetId> = self.targets.keys().cloned().collect();
         for id in &ids {
@@ -4036,7 +4187,7 @@ impl Core {
             }
             if conn.ready && now.duration_since(conn.last_ping) >= self.cfg.ping_interval {
                 conn.last_ping = now;
-                self.send::<Ping>(id, &yaac_protocol::Empty {}, Pending::Ignore);
+                self.send::<Ping>(id, &yaac_protocol::Empty {}, Pending::Ping(now));
                 self.flush(id);
             }
         }
@@ -4087,20 +4238,128 @@ impl Core {
         }
     }
 
+    fn dump_load(&mut self, now: Instant) {
+        if self.load_dump_pending {
+            return;
+        }
+        self.last_load_dump = now;
+        self.load_dump_pending = true;
+        let targets: Vec<_> = self.targets.values().map(|t| {
+            let subs = t.conn.as_ref().map_or(0, |c| c.subs.len());
+            let watched = t.conn.as_ref().map_or(0, |c| c.subs.keys().filter(|thread| {
+                self.open.get(&(t.def.id.clone(), (*thread).clone())).is_some_and(|holders| holders.contains(&NOTIFICATION_CLIENT))
+            }).count());
+            json!({
+                "target": t.def.id,
+                "intakeAge": t.load.intake.snapshot(),
+                "bytesRead": t.load.bytes_read,
+                "decodePerRead": t.load.decode.snapshot(),
+                "servicePerMessage": t.load.service.snapshot(),
+                "pingRoundTrip": t.load.ping.snapshot(),
+                "controlRoutingToWriter": t.load.control_selection.snapshot(),
+                "controlRoutingToOutcome": t.load.control_outcome.snapshot(),
+                "writer": t.conn.as_ref().map(|c| c.writer_load.snapshot()),
+                "subscriptions": subs,
+                "notificationSubscriptions": watched,
+            })
+        }).collect();
+        let windows: Vec<_> = self.clients.values().take(32).map(|c| c.tx.load.snapshot()).collect();
+        let report = json!({
+            "atMs": now_ms(),
+            "coreQueuePeak": self.core_queue_peak,
+            "ackCheckpointsWithheld": self.ack_checkpoints_withheld,
+            "windowIntakeAge": self.window_intake.snapshot(),
+            "windowControlIntakeAge": self.window_control_intake.snapshot(),
+            "windowServicePerMessage": self.window_service.snapshot(),
+            "store": self.worker.load(),
+            "roster": { "broadcastDuration": self.roster_cost.snapshot(), "entriesSent": self.roster_entries },
+            "targets": targets,
+            "windowWriters": windows,
+        });
+        let path = self.cfg.paths.data_dir.join("hub-load.json");
+        self.pool.submit(move || {
+            if let Err(error) = crate::load::write_dump(&path, &report) {
+                log(format!("load: could not write diagnostics: {error}"));
+            }
+            Some(CoreEvent::LoadDumpFinished)
+        });
+    }
+
+    fn ack_candidate(&self, target: &Target, thread: &ThreadId) -> Option<AckCandidate> {
+        let conn = target.conn.as_ref().filter(|c| c.ready)?;
+        let key = (target.def.id.clone(), thread.clone());
+        let position = self.committed.get(&key).copied()?;
+        let supervisor = target.supervisor.as_ref()?.0;
+        conn.subs.get(thread)?.needs_ack(position).then_some(AckCandidate {
+            key, supervisor, generation: conn.generation, position,
+        })
+    }
+
     fn send_acks(&mut self) {
-        let mut acks: Vec<(TargetId, ThreadAckParams)> = Vec::new();
-        for (id, t) in &mut self.targets {
-            let Some(conn) = t.conn.as_mut().filter(|c| c.ready) else { continue };
-            for (thread, sub) in &mut conn.subs {
-                let Some(p) = self.committed.get(&(id.clone(), thread.clone())).copied() else { continue };
-                if sub.phase == Phase::Live && sub.epoch == Some(p.epoch) && sub.acked != Some(p) {
-                    sub.acked = Some(p);
-                    acks.push((id.clone(), ThreadAckParams { thread_id: thread.clone(), epoch: p.epoch, seq: p.seq }));
+        let acks: Vec<_> = self.targets.values().flat_map(|target| {
+            target.conn.iter().flat_map(|conn| conn.subs.keys().filter_map(|thread| self.ack_candidate(target, thread)))
+        }).collect();
+        self.pending_acks.extend(acks.into_iter().map(|ack| (ack.key.clone(), ack)));
+        self.checkpoint_acks();
+    }
+
+    fn checkpoint_acks(&mut self) {
+        if self.ack_checkpoint_pending || self.pending_acks.is_empty() {
+            return;
+        }
+        self.ack_checkpoint_pending = true;
+        let candidates = std::mem::take(&mut self.pending_acks);
+        self.worker.submit(move |stores| {
+            let verified = (|| {
+                if !stores.cache.sync_ack_positions().map_err(|e| e.to_string())? {
+                    return Err("cache WAL checkpoint was incomplete".to_owned());
                 }
+                let mut verified = Vec::with_capacity(candidates.len());
+                for candidate in candidates.into_values() {
+                    let (target, thread) = &candidate.key;
+                    if stores.cache.holds_position(target, thread, candidate.position).map_err(|e| e.to_string())? {
+                        verified.push(candidate);
+                    }
+                }
+                Ok(verified)
+            })();
+            Some(CoreEvent::AckCheckpoint(verified))
+        });
+    }
+
+    fn on_ack_checkpoint(&mut self, result: Result<Vec<AckCandidate>, String>) {
+        self.ack_checkpoint_pending = false;
+        let acks = match result {
+            Ok(acks) => acks,
+            Err(error) => {
+                self.ack_checkpoints_withheld += 1;
+                log(format!("store: withholding journal acknowledgements: {error}"));
+                return;
+            }
+        };
+        let mut flush = BTreeSet::new();
+        for AckCandidate { key, supervisor, generation, position } in acks {
+            if self.committed.get(&key).is_none_or(|p| p.epoch != position.epoch || p.seq < position.seq) {
+                continue;
+            }
+            let (id, thread) = key;
+            let Some(target) = self.targets.get(&id) else { continue };
+            let Some(conn) = target.conn.as_ref() else { continue };
+            if target.supervisor.as_ref().is_none_or(|s| s.0 != supervisor)
+                || conn.generation != generation
+                || conn.subs.get(&thread).is_some_and(|sub| !sub.needs_ack(position))
+            {
+                continue;
+            }
+            let params = ThreadAckParams { thread_id: thread, epoch: position.epoch, seq: position.seq };
+            if self.send::<ThreadAck>(&id, &params, Pending::Ignore) {
+                if let Some(sub) = self.sub_mut(&id, &params.thread_id) {
+                    sub.acked = Some(position);
+                }
+                flush.insert(id);
             }
         }
-        for (id, params) in acks {
-            self.send::<ThreadAck>(&id, &params, Pending::Ignore);
+        for id in flush {
             self.flush(&id);
         }
     }
@@ -4207,7 +4466,18 @@ fn import_font(s: &mut crate::worker::Stores, root: &std::path::Path, p: &ext::F
 mod build_tests {
     use std::cmp::Ordering as O;
 
-    use super::{compare_builds, daemon_build_older, hands_over_to};
+    use super::{compare_builds, daemon_build_older, hands_over_to, timed_request_id};
+
+    #[test]
+    fn control_writer_timing_matches_a_request_and_ignores_an_equal_reply_id() {
+        use yaac_protocol::frame::Frame;
+        use yaac_protocol::rpc::RpcId;
+
+        let control = Frame::Message(br#"{"id":7,"method":"turn/interrupt","params":{}}"#.to_vec()).encode().unwrap();
+        let reply = Frame::Message(br#"{"id":7,"result":{}}"#.to_vec()).encode().unwrap();
+        assert_eq!(timed_request_id(&control), Some(RpcId::Number(7)));
+        assert_eq!(timed_request_id(&reply), None);
+    }
 
     #[test]
     fn numbered_builds_order_by_their_number() {

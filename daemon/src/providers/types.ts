@@ -235,7 +235,7 @@ export interface ProviderInput {
    * for harnesses that cannot take agent input in a non-user role.
    */
   mesh?: MeshInputMessage[];
-  /** For a queued input, check eligibility and commit its intent synchronously before the first transport send. May throw. */
+  /** Check eligibility and commit intent at transport send, including a fallback after an explicit refusal. May throw. */
   beforeSend?: () => void;
 }
 
@@ -281,7 +281,7 @@ export interface MeshToolResult {
   isError: boolean;
   /** Internal transport callbacks, never serialized as part of the tool result. */
   questionHandoff?: {
-    begin?: () => boolean;
+    begin?: () => boolean | Promise<boolean>;
     acknowledge: () => void;
     receipt?: QuestionReceipt;
   };
@@ -298,7 +298,7 @@ export interface MeshAttachment {
   /** Tool-call timeout to configure for the server, in seconds. */
   readonly toolTimeoutSec: number;
   /** Binds the ticket to the harness's id for the thread — before its first turn runs. */
-  bind(native: NativeId): void;
+  bind(native: NativeId): void | Promise<void>;
   /** Calls a tool as this thread (in-process harnesses, and the fake). */
   call(call: MeshToolCall): Promise<MeshToolResult>;
   /** An in-process MCP server (an `McpServer`), for harnesses that host one (Claude Agent SDK). */
@@ -314,7 +314,7 @@ export interface MeshHooks {
    * has not assigned the id yet (then `bind` it as soon as it has). `spawnedBy`: the parent of a
    * thread being started for `spawn_thread` (`StartThreadParams.spawnedBy`). Null: no tools for it.
    */
-  open(req: { native: NativeId | null; cwd: string | null; phase: "start" | "resume" | "fork"; spawnedBy?: string | null }): MeshAttachment | null;
+  open(req: { native: NativeId | null; cwd: string | null; phase: "start" | "resume" | "fork"; spawnedBy?: string | null }): MeshAttachment | null | Promise<MeshAttachment | null>;
 }
 
 export interface ForkOptions extends TurnOverrides {
@@ -389,11 +389,12 @@ export type ProviderEvent =
       error?: string | null;
       usage?: TokenUsage | null;
       at?: Timestamp;
+      persisted?: (error?: unknown) => void;
     }
   | { type: "itemStarted"; thread: NativeId; item: Item }
   | { type: "itemDelta"; thread: NativeId; itemId: ItemId; field: DeltaField; delta: string }
-  | { type: "itemUpdated"; thread: NativeId; item: Item }
-  | { type: "itemCompleted"; thread: NativeId; item: Item }
+  | { type: "itemUpdated"; thread: NativeId; item: Item; persisted?: (error?: unknown) => void }
+  | { type: "itemCompleted"; thread: NativeId; item: Item; persisted?: (error?: unknown) => void }
   | {
       type: "requestRaised";
       thread: NativeId;
@@ -401,6 +402,7 @@ export type ProviderEvent =
       requestId: RequestId;
       request: RaisedRequest;
       blocking?: boolean;
+      persisted?: (error?: unknown) => void;
       /**
        * The thread's mode when the harness asked, as the provider knows it. yaacd answers a
        * tool approval itself when this mode is in the `fullAccess` tier (P342, P437).
@@ -419,8 +421,9 @@ export type ProviderEvent =
       /** `client`: the answer yaacd handed over took effect. `elsewhere`: someone else answered. */
       by: "client" | "elsewhere";
       answer?: RequestResponse | null;
+      persisted?: (error?: unknown) => void;
     }
-  | { type: "requestExpired"; thread: NativeId; requestId: RequestId }
+  | { type: "requestExpired"; thread: NativeId; requestId: RequestId; persisted?: (error?: unknown) => void }
   | { type: "controlChanged"; thread: NativeId; control: ExternalControl }
   | { type: "settingsChanged"; thread: NativeId; applied: AppliedSettings }
   /** The harness refused fast mode for this conversation (e.g. the account cannot have it):
@@ -445,6 +448,11 @@ export class InputOutcomeUnknown extends Error {}
 export class PeerInputDenied extends Error {}
 
 /** What a provider implements inside yaacd. */
+export interface TurnProbeScope {
+  storeKey: string;
+  ownedTurn?: TurnId;
+}
+
 export interface HarnessProvider {
   /** A one-shot text explanation with no durable harness conversation. */
   troubleshoot?(model: string, command: string, options: { cwd: string; effort: string; instructions: string }, signal: AbortSignal): Promise<string | null>;
@@ -484,10 +492,10 @@ export interface HarnessProvider {
   shellCommand?(thread: NativeId, command: string, overrides: TurnOverrides, opId: string): Promise<TurnId>;
   /**
    * Offer peer input without interrupting the turn. Null means no handoff was made (the
-   * mailbox can wait for idle). Call beforeSend synchronously just before handing it over;
+   * mailbox can wait for idle). Await beforeSend before handing it over;
    * a false result means the daemon no longer authorizes the handoff.
    */
-  deliverPeer?(thread: NativeId, turn: TurnId, input: ProviderInput, beforeSend: () => boolean, beforeFollowOn: () => void): Promise<TurnId | null>;
+  deliverPeer?(thread: NativeId, turn: TurnId, input: ProviderInput, beforeSend: () => boolean | Promise<boolean>, beforeFollowOn: (turnId: TurnId) => void | Promise<void>): Promise<TurnId | null>;
   /** Runs manual compaction and waits for native confirmation. */
   compact?(thread: NativeId): Promise<void>;
   /** Apply a permission mode to an already running turn. */
@@ -520,7 +528,9 @@ export interface HarnessProvider {
    * to tell a turn that survived from one that died with the old process. Return null only
    * when the provider has confirmed no turn is running. Reject when the state is unknown.
    */
-  runningTurn?(thread: NativeId): Promise<TurnId | null>;
+  runningTurn?(thread: NativeId, scope?: TurnProbeScope): Promise<TurnId | null>;
+  /** Positive evidence of interruption for a turn that ended during daemon downtime. */
+  wasTurnInterrupted?(thread: NativeId, turn: TurnId, expectedStore?: string): Promise<boolean>;
 
   // Optional — presence must match the declared capabilities.
   forkThread?(thread: NativeId, opts: ForkOptions): Promise<NativeId>;
@@ -607,6 +617,11 @@ export interface ProviderContext {
   config: ProviderInstanceConfig;
   /** A private state directory for this instance, under the yaacd home. */
   stateDir: string;
+  /** The target writer for authoritative provider state. */
+  persistence?: import("../util/persist.js").Persistence;
+  /** Opens durable observation coverage before the harness can publish to this adapter. */
+  openIngress?: (store: string) => Promise<import("./ingress.js").IngressSource>;
+  decodeBudget?: import("./ingress-byte-stream.js").DecodeBudget;
   /** The yaacd home directory (`~/.yaac`, or `YAAC_HOME`). */
   home: string;
   /**

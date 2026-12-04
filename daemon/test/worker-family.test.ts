@@ -2,13 +2,20 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import type { Daemon } from "../src/session/daemon.js";
 import type { InboxListResult, HousekeepingStatusResult, ThreadFamilyApplyResult, ThreadFamilyForecastResult, ThreadOlderResult, ThreadSyncResult } from "../src/protocol/generated/types.js";
 import { fsio, sha256Hex } from "../src/util/fsx.js";
 import { canonical } from "../src/protocol/json.js";
-import { MeshStore } from "../src/mesh/store.js";
 import { RetentionJournal } from "../src/session/retention.js";
 import { archiveReserveFloor, assertArchiveSpace, guestVolumePath, sampleCodexArchiveSpace } from "../src/session/retention-space.js";
 import { client, emitLateDeletedQuestion, fakeOf, FAKE, opId, startDaemon, startThread, TestClient, tmpHome, until, waitTurnDone, readAll } from "./helpers.js";
+
+async function waitForNativeWorkerToSettle(daemon: Daemon, threadId: string): Promise<void> {
+  await until(() => {
+    const runtime = daemon.core.thread(threadId);
+    return runtime?.record.subagent?.status === "completed" && !runtime.activeTurn && !runtime.expectTurn;
+  }, "native worker completion and its final metadata");
+}
 
 test("WSL retention samples only guest volumes and uses the larger reserve with an explicit notice", () => {
   const mounts = [
@@ -62,15 +69,14 @@ test("local-only parent deletion preserves native subagent ancestry and history 
   });
   const { threadId: parent, turnId } = await startThread(host,
     "/fake subagent Explore | Trace the parser | The parser has three stages.");
-  await host.request("thread/subscribe", { threadId: parent });
+  await host.request("thread/subscribe", { threadId: parent, epoch: 1, afterSeq: 0 });
   await waitTurnDone(host, parent, turnId);
   const readIndex = () => host.request<ThreadSyncResult>("thread/sync", { token: "" });
-  const initial = await readIndex();
-  const child = initial.changed?.find((s) => s.subagent && s.title === "Trace the parser");
+  const child = await until(async () => (await readIndex()).changed?.find((s) => s.subagent && s.title === "Trace the parser"), "the native child to be published");
   assert.ok(child);
   const address = daemon.mesh.addressOf(parent);
   assert.equal(child.spawnedBy, address);
-  assert.ok(initial.changed?.some((summary) => summary.id === parent));
+  assert.ok((await readIndex()).changed?.some((summary) => summary.id === parent));
   const native = daemon.core.thread(parent)?.record.native;
   assert.ok(native);
 
@@ -130,12 +136,12 @@ test("worker ancestry and ordinary sync preserve P428, discovery caps and older-
   };
   await missingFromIndex();
   const worker = await startThread(host, "/fake say New worker history.");
-  await host.request("thread/subscribe", { threadId: worker.threadId });
+  await host.request("thread/subscribe", { threadId: worker.threadId, epoch: 1, afterSeq: 0 });
   await waitTurnDone(host, worker.threadId, worker.turnId);
   const child = daemon.core.thread(worker.threadId)!;
   child.record.spawnedBy = daemon.mesh.addressOf(paused);
-  child.saveRecord();
-  daemon.mesh.store.thread(paused).children.push(daemon.mesh.addressOf(worker.threadId));
+  await child.saveRecord();
+  await daemon.mesh.store.edit(draft => { draft.editThread(paused).children.push(daemon.mesh.addressOf(worker.threadId)); });
   daemon.core.updateIndex(child);
   const before = await missingFromIndex();
   assert.ok(before.changed?.some((s) => s.id === worker.threadId && s.spawnedBy === daemon.mesh.addressOf(paused)));
@@ -160,9 +166,9 @@ for (const fault of ["EACCES", "ENOSPC", "EROFS", "ENOENT"]) {
     let daemon = await startDaemon(home);
     let host = await client(daemon);
     let restrictedDirectory: string | undefined;
-    const rename = fsio.renameSync;
+    const rename = fsio.rename;
     t.after(async () => {
-      fsio.renameSync = rename;
+      fsio.rename = rename;
       if (restrictedDirectory) fs.chmodSync(restrictedDirectory, 0o700);
       await host.close();
       await daemon.stop("test");
@@ -170,10 +176,10 @@ for (const fault of ["EACCES", "ENOSPC", "EROFS", "ENOENT"]) {
     });
     const { threadId: parent, turnId } = await startThread(host,
       "/fake subagent Explore | Trace the parser | The parser has three stages.");
-    await host.request("thread/subscribe", { threadId: parent });
+    await host.request("thread/subscribe", { threadId: parent, epoch: 1, afterSeq: 0 });
     await waitTurnDone(host, parent, turnId);
     const { threadId: other, turnId: otherTurn } = await startThread(host, "/fake say Unrelated history.");
-    await host.request("thread/subscribe", { threadId: other });
+    await host.request("thread/subscribe", { threadId: other, epoch: 1, afterSeq: 0 });
     await waitTurnDone(host, other, otherTurn);
     const listed = () => host.request<ThreadSyncResult>("thread/sync", { token: "" });
     const child = (await listed()).changed?.find((thread) => thread.subagent && thread.title === "Trace the parser");
@@ -202,9 +208,9 @@ for (const fault of ["EACCES", "ENOSPC", "EROFS", "ENOENT"]) {
       }
     }
     if (!blockedByPermissions) {
-      fsio.renameSync = (from, to) => {
+      fsio.rename = async (from, to) => {
         if (to === recordPath) throw Object.assign(new Error(`${fault}: fixture write failure`), { code: fault });
-        rename(from, to);
+        await rename(from, to);
       };
     }
 
@@ -221,7 +227,7 @@ for (const fault of ["EACCES", "ENOSPC", "EROFS", "ENOENT"]) {
     assert.equal(record().nativeParentThreadId, undefined, "the unwritable directory was not changed");
     assert.match(fs.readFileSync(path.join(home, "logs", "yaacd.log"), "utf8"), new RegExp(`subagent ancestry.*${fault}`));
 
-    fsio.renameSync = rename;
+    fsio.rename = rename;
     if (restrictedDirectory) fs.chmodSync(restrictedDirectory, 0o700);
     await host.request("thread/update", { opId: opId(), threadId: child.id, agents: "allow" });
     assert.equal(record().agents, "allow");
@@ -244,12 +250,14 @@ test("target reservation archives and restores the verified native family once",
   });
   assert.ok(ready.features?.includes("threadFamilyRetention"));
   const started = await startThread(host, "/fake subagent Explore | Native child | Finished.");
-  await host.request("thread/subscribe", { threadId: started.threadId });
+  await host.request("thread/subscribe", { threadId: started.threadId, epoch: 1, afterSeq: 0 });
   await waitTurnDone(host, started.threadId, started.turnId);
+  await until(() => !daemon.core.thread(started.threadId)?.activeTurn, "durable turn completion bookkeeping");
   await host.request("thread/unsubscribe", { threadId: started.threadId });
   const sync = () => host.request<ThreadSyncResult>("thread/sync", { token: "" });
-  const child = (await sync()).changed?.find((row) => row.title === "Native child");
-  assert.ok(child);
+  const child = await until(async () => (await sync()).changed?.find((row) => row.title === "Native child"),
+      "the native worker to be published");
+  await waitForNativeWorkerToSettle(daemon, child.id);
   const family = daemon.mesh.addressOf(started.threadId);
   const childAddress = daemon.mesh.addressOf(child.id);
   const fake = fakeOf(daemon);
@@ -289,7 +297,7 @@ test("target reservation archives and restores the verified native family once",
   assert.deepEqual(restoreEffects, [childNative, parentNative]);
 });
 
-for (const outcome of ["complete", "late question", "interrupted local commit"] as const) {
+for (const outcome of ["complete", "late question", "late question at record drain", "interrupted local commit"] as const) {
   test(`native family Delete verifies leaves first and preserves YAAC records until commit: ${outcome}`, async (t) => {
     const home = tmpHome("yaac-family-delete-");
     let daemon = await startDaemon(home);
@@ -309,12 +317,14 @@ for (const outcome of ["complete", "late question", "interrupted local commit"] 
       fs.rmSync(home, { recursive: true, force: true });
     });
     const started = await startThread(host, "/fake subagent Explore | Verified worker | Finished.");
-    await host.request("thread/subscribe", { threadId: started.threadId });
+    await host.request("thread/subscribe", { threadId: started.threadId, epoch: 1, afterSeq: 0 });
     await waitTurnDone(host, started.threadId, started.turnId);
+    await until(() => !daemon.core.thread(started.threadId)?.activeTurn, "durable turn completion bookkeeping");
     await host.request("thread/unsubscribe", { threadId: started.threadId });
     const sync = () => host.request<ThreadSyncResult>("thread/sync", { token: "" });
-    const child = (await sync()).changed?.find((row) => row.title === "Verified worker");
-    assert.ok(child);
+    const child = await until(async () => (await sync()).changed?.find((row) => row.title === "Verified worker"),
+      "the native worker to be published");
+    await waitForNativeWorkerToSettle(daemon, child.id);
     const family = daemon.mesh.addressOf(started.threadId);
     const worker = daemon.mesh.addressOf(child.id);
     const fake = fakeOf(daemon);
@@ -386,12 +396,70 @@ for (const outcome of ["complete", "late question", "interrupted local commit"] 
     assert.deepEqual(calls, [leaf.record.native, parent.record.native]);
     assert.ok(fs.existsSync(leaf.dir) && fs.existsSync(parent.dir));
     const commit = { ...common, opId: opId() };
+    if (outcome === "late question at record drain") {
+      const open = fs.promises.open;
+      let recordParked!: () => void;
+      const parked = new Promise<void>(resolve => { recordParked = resolve; });
+      let resumeRecord!: () => void;
+      const released = new Promise<void>(resolve => { resumeRecord = resolve; });
+      let enteredDrain!: () => void;
+      const draining = new Promise<void>(resolve => { enteredDrain = resolve; });
+      const drainRecord = leaf.drainRecord.bind(leaf);
+      leaf.drainRecord = (cutoff) => {
+        enteredDrain();
+        return drainRecord(cutoff);
+      };
+      fs.promises.open = (async (...args: Parameters<typeof open>) => {
+        const handle = await open(...args);
+        if (String(args[0]).startsWith(path.join(leaf.dir, "thread.json.tmp-"))) {
+          const sync = handle.sync.bind(handle);
+          handle.sync = async () => { recordParked(); await released; return sync(); };
+        }
+        return handle;
+      }) as typeof open;
+      let commitSettled: Promise<void> | undefined;
+      let recordWrite: Promise<void> | undefined;
+      try {
+        leaf.record.preview = "Parked metadata update";
+        recordWrite = leaf.saveRecord();
+        await parked;
+        commitSettled = assert.rejects(host.request("thread/familyCommitDelete", commit), { code: "awaiting_user" });
+        void commitSettled.catch(() => {});
+        await draining;
+        assert.equal(leaf.deleted, false);
+        const requestId = "late-question-at-delete-cut";
+        const confirmed = new Promise<void>((resolve, reject) => {
+          fake.events.emit({ type: "requestRaised", thread: leaf.record.native, turnId: "late-native-turn", requestId,
+            request: { requestKind: "question", questions: [{ id: "q1", text: "Keep this question?", options: [] }] }, blocking: true,
+            persisted: (error) => error ? reject(error) : resolve() });
+        });
+        await confirmed;
+        assert.match(fs.readFileSync(path.join(leaf.dir, "requests.json"), "utf8"), new RegExp(requestId));
+        assert.ok(leaf.journal!.entries().some(({ event }) => event.type === "itemStarted" && event.item.kind === "request"
+          && event.item.requestId === requestId));
+        resumeRecord();
+        await commitSettled;
+        assert.ok(fs.existsSync(leaf.dir) && fs.existsSync(parent.dir));
+        assert.deepEqual(calls, [leaf.record.native, parent.record.native]);
+        await host.close();
+        await daemon.stop("reopen a pending question from interrupted Delete");
+        daemon = await startDaemon(home);
+        host = await attach();
+        assert.equal(daemon.core.thread(child.id)?.requests.get(requestId)?.state, "pending");
+        assert.ok((await readAll(host, child.id)).flatMap(page => page.items).some(item => item.kind === "request" && item.requestId === requestId));
+      } finally {
+        resumeRecord();
+        fs.promises.open = open;
+        await Promise.allSettled([recordWrite, commitSettled]);
+      }
+      return;
+    }
     if (outcome === "interrupted local commit") {
-      const target = daemon.core as unknown as { forget(thread: typeof parent): void };
+      const target = daemon.core as unknown as { forget(thread: typeof parent, verify?: () => void): Promise<void> };
       const forget = target.forget.bind(target);
-      target.forget = (thread) => {
+      target.forget = (thread, verify) => {
         if (thread === parent) throw new Error("fixture: crash cut at the second local history removal");
-        forget(thread);
+        return forget(thread, verify);
       };
       await assert.rejects(host.request("thread/familyCommitDelete", commit), { code: "internal_error" });
       assert.equal(fs.existsSync(leaf.dir), false);
@@ -417,7 +485,7 @@ for (const outcome of ["complete", "late question", "interrupted local commit"] 
       assert.equal(replayed.length, 0);
       return;
     }
-    await host.request("thread/familyCommitDelete", commit);
+    await Promise.all([host.request("thread/familyCommitDelete", commit), host.request("thread/familyCommitDelete", commit)]);
     await host.request("thread/familyCommitDelete", commit);
     await host.request("housekeeping/release", { ...common, opId: opId() });
     assert.deepEqual(calls, [leaf.record.native, parent.record.native]);
@@ -426,7 +494,7 @@ for (const outcome of ["complete", "late question", "interrupted local commit"] 
     assert.equal((await send({ ...delivered, id: "delete-tombstone" })).receipt.reason, "threadDeleted");
     assert.ok(!(await sync()).changed?.some((row) => row.id === child.id || row.id === started.threadId));
     const source = await startThread(host, "/fake say Sender ready.", { agents: "allow" });
-    await host.request("thread/subscribe", { threadId: source.threadId });
+    await host.request("thread/subscribe", { threadId: source.threadId, epoch: 1, afterSeq: 0 });
     await waitTurnDone(host, source.threadId, source.turnId);
     const sender = daemon.core.thread(source.threadId)!;
     const attachment = fake.meshAttachment(sender.record.native)!;
@@ -438,9 +506,7 @@ for (const outcome of ["complete", "late question", "interrupted local commit"] 
     assert.match(reply.text, /that thread was deleted/);
     const messageId = /Message id: (\S+)/.exec(reply.text)?.[1];
     assert.ok(messageId);
-    const mailbox = new MeshStore(home);
-    const stored = mailbox.get(messageId);
-    mailbox.close();
+    const stored = daemon.mesh.store.get(messageId);
     assert.equal(stored?.message.from, daemon.mesh.addressOf(sender.id));
     assert.equal(stored?.message.to, worker);
     assert.equal(stored?.receipt?.reason, "threadDeleted");
@@ -465,7 +531,7 @@ for (const outcome of ["complete", "late question", "interrupted local commit"] 
       assert.ok(!(await sync()).changed?.some(row => row.nativeId === native));
     };
     await checkStaleDiscovery();
-    emitLateDeletedQuestion(daemon, native, "family-late-question");
+    await emitLateDeletedQuestion(daemon, native, "family-late-question");
     const inbox = () => host.request<InboxListResult>("inbox/list", {});
     const [late] = (await inbox()).requests;
     assert.equal(late?.requestKind, "dialog");
@@ -504,13 +570,13 @@ test("legacy native Delete preserves history when the harness acknowledges witho
     fs.rmSync(home, { recursive: true, force: true });
   });
   const { threadId, turnId } = await startThread(host, "/fake say Keep this original history.");
-  await host.request("thread/subscribe", { threadId });
+  await host.request("thread/subscribe", { threadId, epoch: 1, afterSeq: 0 });
   await waitTurnDone(host, threadId, turnId);
   await host.request("thread/unsubscribe", { threadId });
   const runtime = daemon.core.thread(threadId)!;
   const fake = fakeOf(daemon);
   const sender = await startThread(host, "/fake say A local sender is ready.", { agents: "allow" });
-  await host.request("thread/subscribe", { threadId: sender.threadId });
+  await host.request("thread/subscribe", { threadId: sender.threadId, epoch: 1, afterSeq: 0 });
   await waitTurnDone(host, sender.threadId, sender.turnId);
   await host.request("thread/unsubscribe", { threadId: sender.threadId });
   const sourceNative = daemon.core.thread(sender.threadId)!.record.native;
@@ -555,7 +621,7 @@ test("a detached source's pending outbox prevents an unreviewed native singleton
     });
     await host.request("mesh/roster", { selfId: id, selfName: id, targets });
     const { threadId, turnId } = await startThread(host, "/fake say Awaiting work.", { agents: "allow" });
-    await host.request("thread/subscribe", { threadId });
+    await host.request("thread/subscribe", { threadId, epoch: 1, afterSeq: 0 });
     await waitTurnDone(host, threadId, turnId);
     await host.request("thread/unsubscribe", { threadId });
     return { daemon, host, rt: daemon.core.thread(threadId)!, fake: fakeOf(daemon) };
@@ -596,7 +662,7 @@ test("a family history reader protects a surviving thread from the next Delete",
   await host.request("initialize", { protocol: { min: 1, max: 1 }, client: { name: "yaac-test", version: "0.0.0" },
     clientFeatures: ["threadFamilyRetention", "threadFamilyDelete"] });
   const { threadId, turnId } = await startThread(host, "/fake say The thread survives.");
-  await host.request("thread/subscribe", { threadId });
+  await host.request("thread/subscribe", { threadId, epoch: 1, afterSeq: 0 });
   await waitTurnDone(host, threadId, turnId);
   await host.request("thread/unsubscribe", { threadId });
   const runtime = daemon.core.thread(threadId)!;
@@ -649,7 +715,7 @@ for (const scenario of ["restored store", "cleared residual", "measured overrun"
       fs.rmSync(home, { recursive: true, force: true });
     });
     const { threadId, turnId } = await startThread(host, "/fake say Retained journal.");
-    await host.request("thread/subscribe", { threadId });
+    await host.request("thread/subscribe", { threadId, epoch: 1, afterSeq: 0 });
     await waitTurnDone(host, threadId, turnId);
     await host.request("thread/unsubscribe", { threadId });
     const runtime = daemon.core.thread(threadId)!;
@@ -783,11 +849,11 @@ test("a lost target Delete result reads back the original intent without replay 
     await daemon.stop("test");
     fs.rmSync(home, { recursive: true, force: true });
   });
-  const { threadId, turnId } = await startThread(host, "/fake say Original history");
-  await host.request("thread/subscribe", { threadId });
-  await waitTurnDone(host, threadId, turnId);
-  await host.request("thread/unsubscribe", { threadId });
+  const { threadId } = await startThread(host, "/fake say Original history");
   const bound = daemon.core.thread(threadId)!;
+  await host.request("thread/subscribe", { threadId });
+  await until(() => !bound.activeTurn && bound.lastStatus === "completed", "the original turn to be recorded");
+  await host.request("thread/unsubscribe", { threadId });
   const family = daemon.mesh.addressOf(threadId);
   const branch = await host.request<ThreadFamilyForecastResult>("thread/familyForecast", { root: family, action: "delete" });
   const common = { cleanupId: "reconcile-native-delete", family, action: "delete", coordinatorEpoch: 1, planDigest: "b".repeat(64) };
@@ -839,7 +905,7 @@ test("a guarded bulk plan stops before a second singleton when the shared store 
   const roots = [];
   for (const label of ["first", "second"]) {
     const { threadId, turnId } = await startThread(host, `/fake say ${label} singleton`);
-    await host.request("thread/subscribe", { threadId });
+    await host.request("thread/subscribe", { threadId, epoch: 1, afterSeq: 0 });
     await waitTurnDone(host, threadId, turnId);
     await host.request("thread/unsubscribe", { threadId });
     roots.push({ address: daemon.mesh.addressOf(threadId), native: daemon.core.thread(threadId)!.record.native });
@@ -882,12 +948,13 @@ test("a running, waiting, or user-blocked member invalidates an idle family revi
     clientFeatures: ["threadFamilyRetention"],
   });
   const started = await startThread(host, "/fake subagent Explore | Worker blockers | Finished.");
-  await host.request("thread/subscribe", { threadId: started.threadId });
+  await host.request("thread/subscribe", { threadId: started.threadId, epoch: 1, afterSeq: 0 });
   await waitTurnDone(host, started.threadId, started.turnId);
+  await until(() => !daemon.core.thread(started.threadId)?.activeTurn, "durable turn completion bookkeeping");
   await host.request("thread/unsubscribe", { threadId: started.threadId });
-  const page = await host.request<ThreadSyncResult>("thread/sync", { token: "" });
-  const child = page.changed?.find((row) => row.subagent && row.title === "Worker blockers");
-  assert.ok(child);
+  const child = await until(async () => (await host.request<ThreadSyncResult>("thread/sync", { token: "" }))
+    .changed?.find((row) => row.subagent && row.title === "Worker blockers"), "the native worker to be published");
+  await waitForNativeWorkerToSettle(daemon, child.id);
   const childRuntime = daemon.core.thread(child.id)!;
   const root = daemon.mesh.addressOf(started.threadId);
   const childAddress = daemon.mesh.addressOf(child.id);
@@ -944,7 +1011,7 @@ test("legacy archive, restore and both deletes refuse work before calling the ha
   running.runtime.requests.clear(); // Isolate the running-turn gate from the pending-request gate.
   assert.ok(running.runtime.activeTurn);
   const waiting = await fixture("/fake say The waiting fixture was idle.");
-  await host.request("thread/subscribe", { threadId: waiting.threadId });
+  await host.request("thread/subscribe", { threadId: waiting.threadId, epoch: 1, afterSeq: 0 });
   await waitTurnDone(host, waiting.threadId, waiting.turnId);
   await host.request("thread/unsubscribe", { threadId: waiting.threadId });
   waiting.runtime.waiting.add("fixture-waiting-worker");
@@ -1002,12 +1069,14 @@ for (const blocker of ["root question", "worker approval"] as const) {
       clientFeatures: ["threadFamilyRetention"],
     });
     const root = await startThread(host, "/fake subagent Explore | Late archive worker | Finished before review.");
-    await host.request("thread/subscribe", { threadId: root.threadId });
+    await host.request("thread/subscribe", { threadId: root.threadId, epoch: 1, afterSeq: 0 });
     await waitTurnDone(host, root.threadId, root.turnId);
+    await until(() => !daemon.core.thread(root.threadId)?.activeTurn, "durable turn completion bookkeeping");
     await host.request("thread/unsubscribe", { threadId: root.threadId });
     const index = () => host.request<ThreadSyncResult>("thread/sync", { token: "" });
-    const worker = (await index()).changed?.find((row) => row.title === "Late archive worker");
-    assert.ok(worker);
+    const worker = await until(async () => (await index()).changed?.find((row) => row.title === "Late archive worker"),
+      "the native worker to be published");
+    await waitForNativeWorkerToSettle(daemon, worker.id);
     const harness = fakeOf(daemon);
     const rootRt = daemon.core.thread(root.threadId)!;
     const workerRt = daemon.core.thread(worker.id)!;
@@ -1183,7 +1252,7 @@ test("unreadable pending-work ledgers block legacy and reviewed retention withou
   });
   const createIdle = async (message: string) => {
     const row = await startThread(host, `/fake say ${message}`);
-    await host.request("thread/subscribe", { threadId: row.threadId });
+    await host.request("thread/subscribe", { threadId: row.threadId, epoch: 1, afterSeq: 0 });
     await waitTurnDone(host, row.threadId, row.turnId);
     await host.request("thread/unsubscribe", { threadId: row.threadId });
     return { ...row, dir: daemon.core.thread(row.threadId)!.dir };

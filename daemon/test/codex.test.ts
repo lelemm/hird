@@ -2,6 +2,7 @@
 // (test/fixtures/codex/*.json). No real Codex is touched: every instance here has an explicit
 // socket (connect-only) or a fake `codex` program.
 
+import { scheduledWakeFrame } from "../src/mesh/format.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -12,6 +13,7 @@ import { ThreadInUseError } from "../src/providers/codex/provider.js";
 import { acceptedKinds, serverVersion } from "../src/providers/codex/provider.js";
 import { mapItem } from "../src/providers/codex/mapping.js";
 import type { Exec } from "../src/providers/codex/backend.js";
+import { CodexConnection, ConnectError } from "../src/providers/codex/rpc.js";
 import { InputOutcomeUnknown, type ProviderEvent, type ProviderInput } from "../src/providers/types.js";
 import { FakeCodex, fixture, rpcError, type Step } from "./fixtures/codex/fake-codex.js";
 
@@ -57,9 +59,12 @@ async function rig(opts: Partial<CodexOptions> = {}, init?: unknown): Promise<Ri
     events,
     logs,
     async done() {
-      await provider.dispose();
-      await fake.close();
-      fs.rmSync(dir, { recursive: true, force: true });
+      try {
+        await provider.dispose();
+      } finally {
+        await fake.close();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
     },
   };
 }
@@ -232,6 +237,58 @@ test("codex peer output keeps a busy turn, wakes an idle thread, and distinguish
     r.fake.handlers.set("turn/start", () => { r.fake.dropConnections(); return {}; });
     await assert.rejects(r.provider.deliverPeer(started.thread, "boundary-race", peer, () => true), InputOutcomeUnknown);
     assert.equal(r.fake.requests("turn/start").length, 6);
+  } finally {
+    await r.done();
+  }
+});
+
+test("Codex retains the native wake marker in both history readers", async () => {
+  const r = await rig();
+  try {
+    idleThread(r.fake);
+    const id = "m_wake_00000000-0000-4000-8000-000000000001_1";
+    const body = scheduledWakeFrame(id, "YAAC: Scheduled wake 1 of 1 requested by this thread.");
+    const item = {
+      id: "native-wake", type: "functionCallOutput", name: "send_message_to_thread", namespace: "codex_app",
+      output: `<codex_delegation>\n  <source_thread_id>yaac</source_thread_id>\n  <input>[YAAC peer message: ${id}]\n${body}</input>\n</codex_delegation>`,
+    };
+    r.fake.handlers.set("thread/items/list", () => ({ data: [{ item, turnId: TURN_ID }] }));
+    const paged = await r.provider.readThread(THREAD_ID, {});
+    assert.equal(paged.items[0]?.kind, "notice");
+    assert.ok(paged.items[0]?.kind === "notice" && paged.items[0].body?.includes(body));
+    assert.equal(paged.items[0]?.turnId, TURN_ID);
+    r.fake.handlers.set("thread/items/list", () => rpcError(-32601, "no paging"));
+    r.fake.handlers.set("thread/read", () => ({ thread: { id: THREAD_ID, turns: [{ id: TURN_ID, status: "completed", items: [item] }] } }));
+    assert.deepEqual((await r.provider.readThread(THREAD_ID, {})).items, paged.items);
+  } finally {
+    await r.done();
+  }
+});
+
+test("Codex rechecks the wake fence after an explicit peer refusal", async () => {
+  const r = await rig();
+  try {
+    idleThread(r.fake);
+    let composerPending = false;
+    let checks = 0;
+    r.fake.handlers.set("turn/start", () => {
+      composerPending = true;
+      return rpcError(-32602, "toolOutput unsupported");
+    });
+    const wake: ProviderInput = {
+      ...input("wake"),
+      origin: "mesh",
+      mesh: [{ id: "m_wake_test", kind: "notice", wake: true, from: "yaac", fromLabel: "YAAC", text: "wake" }],
+      beforeSend: () => {
+        checks++;
+        if (composerPending) throw new Error("Composer message has priority");
+      },
+    };
+    await assert.rejects(r.provider.startTurn(THREAD_ID, wake, {}), error =>
+      error instanceof Error && !(error instanceof InputOutcomeUnknown) && error.message === "Composer message has priority");
+    assert.equal(checks, 2);
+    assert.equal(r.fake.requests("turn/start").length, 1);
+    assert.ok(r.fake.requests("turn/start")[0]?.params.toolOutput);
   } finally {
     await r.done();
   }
@@ -847,6 +904,7 @@ test("codex: reconnects when the socket drops and rejoins the threads it held", 
     r.fake.handlers.set("turn/start", () => ({ turn: { id: TURN_ID, status: "inProgress" } }));
     await r.provider.startThread({ cwd: "/w" }, input("go"));
     assert.equal(r.fake.connections, 1);
+    idleThread(r.fake, THREAD_ID, { type: "active" });
     r.fake.dropConnections();
     await until(() => r.events.some((e) => e.type === "controlChanged" && e.thread === THREAD_ID && !!e.control.uncertain));
     await until(() => r.fake.connections === 2 && r.fake.requests("thread/resume").length === 1);
@@ -938,6 +996,18 @@ test("codex backend: an explicit socket is connect-only; distinct failure reason
     const r0 = await p0.probe();
     assert.equal(r0.status, "unreachable");
     await p0.dispose();
+
+    const open = CodexConnection.open;
+    CodexConnection.open = async () => { throw new ConnectError("other", "endpoint inspection EIO"); };
+    const unknown = homeProvider(dir, failExec);
+    try {
+      const status = await unknown.probe();
+      assert.equal(status.status, "unreachable");
+      assert.match(status.statusMessage ?? "", /endpoint inspection EIO/);
+    } finally {
+      CodexConnection.open = open;
+      await unknown.dispose();
+    }
 
     const cases: Array<[Record<string, Awaited<ReturnType<Exec>>>, string]> = [
       [{ "--version": { code: null, stdout: "", stderr: "", spawnError: "ENOENT" } }, "notInstalled"],

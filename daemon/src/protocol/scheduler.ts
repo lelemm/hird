@@ -9,6 +9,7 @@
 
 import { DATA_CHUNK_MAX, DATA_CHUNK_MIN } from "./generated/constants.js";
 import { encodeDataFrame } from "./frame.js";
+import { recordTime } from "../util/load.js";
 
 export const CHUNK_MIN = DATA_CHUNK_MIN;
 export const CHUNK_MAX = DATA_CHUNK_MAX;
@@ -16,9 +17,14 @@ export const TARGET_CHUNK_MS = 50;
 
 export type TrafficClass = "control" | "bulk";
 
+interface QueuedBytes {
+  bytes: Buffer;
+  queuedAt: number;
+}
+
 interface OutStream {
   interactive: boolean;
-  pending: Buffer[];
+  pending: QueuedBytes[];
   offset: number;
   pendingBytes: number;
   credit: number;
@@ -32,10 +38,10 @@ export interface ScheduledFrame {
 }
 
 export class Scheduler {
-  private control: Buffer[] = [];
+  private control: QueuedBytes[] = [];
   private lastControl = false;
   private controlBytes = 0;
-  private bulkMessages: Buffer[] = [];
+  private bulkMessages: QueuedBytes[] = [];
   private bulkBytes = 0;
   private streams = new Map<number, OutStream>();
   private lastStream: number | null = null;
@@ -44,10 +50,10 @@ export class Scheduler {
 
   pushFrame(cls: TrafficClass, frame: Buffer): void {
     if (cls === "control") {
-      this.control.push(frame);
+      this.control.push({ bytes: frame, queuedAt: performance.now() });
       this.controlBytes += frame.length;
     } else {
-      this.bulkMessages.push(frame);
+      this.bulkMessages.push({ bytes: frame, queuedAt: performance.now() });
       this.bulkBytes += frame.length;
     }
   }
@@ -62,7 +68,7 @@ export class Scheduler {
     if (!out) throw new Error(`data stream ${stream} is not open`);
     if (drained) out.drained = drained;
     out.pendingBytes += bytes.length;
-    if (bytes.length > 0) out.pending.push(bytes);
+    if (bytes.length > 0) out.pending.push({ bytes, queuedAt: performance.now() });
   }
 
   /** `stream/credit` from the receiver. Unknown streams are ignored (may cross a cancel). */
@@ -99,6 +105,22 @@ export class Scheduler {
     return this.bulkBytes;
   }
 
+  backlog(): Record<"control" | "bulk" | "interactive", { bytes: number; oldestMs: number }> {
+    const now = performance.now();
+    const age = (front?: QueuedBytes) => front ? now - front.queuedAt : 0;
+    const stats = {
+      control: { bytes: this.controlBytes, oldestMs: age(this.control[0]) },
+      bulk: { bytes: this.bulkBytes, oldestMs: age(this.bulkMessages[0]) },
+      interactive: { bytes: 0, oldestMs: 0 },
+    };
+    for (const stream of this.streams.values()) {
+      const slot = stats[stream.interactive ? "interactive" : "bulk"];
+      slot.bytes += stream.pendingBytes;
+      slot.oldestMs = Math.max(slot.oldestMs, age(stream.pending[0]));
+    }
+    return stats;
+  }
+
   isIdle(): boolean {
     if (this.control.length > 0 || this.bulkMessages.length > 0) return false;
     for (const s of this.streams.values()) if (s.pendingBytes > 0 && s.credit > 0) return false;
@@ -117,8 +139,9 @@ export class Scheduler {
     const c = this.control.shift();
     if (c) {
       this.lastControl = true;
-      this.controlBytes -= c.length;
-      return { bytes: c, class: "control" };
+      this.controlBytes -= c.bytes.length;
+      recordTime("outbound queue control", c.queuedAt);
+      return { bytes: c.bytes, class: "control" };
     }
     const order: Array<"message" | "data"> = this.turn === "message" ? ["message", "data"] : ["data", "message"];
     for (const t of order) {
@@ -126,8 +149,9 @@ export class Scheduler {
       if (t === "message") {
         const m = this.bulkMessages.shift();
         if (m) {
-          this.bulkBytes -= m.length;
-          frame = m;
+          this.bulkBytes -= m.bytes.length;
+          recordTime("outbound queue bulk", m.queuedAt);
+          frame = m.bytes;
         }
       } else {
         frame = this.nextDataFrame(false);
@@ -154,12 +178,13 @@ export class Scheduler {
     let taken = 0;
     while (taken < allowed && out.pending.length > 0) {
       const front = out.pending[0]!;
-      const rest = front.subarray(out.offset);
+      recordTime(interactive ? "outbound queue interactive" : "outbound queue bulk", front.queuedAt);
+      const rest = front.bytes.subarray(out.offset);
       const n = Math.min(rest.length, allowed - taken);
       parts.push(rest.subarray(0, n));
       taken += n;
       out.offset += n;
-      if (out.offset === front.length) {
+      if (out.offset === front.bytes.length) {
         out.pending.shift();
         out.offset = 0;
       }

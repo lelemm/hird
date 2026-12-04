@@ -1026,7 +1026,7 @@ test("interrupt stops the turn and expires its open requests", async () => {
 });
 
 test("in use elsewhere comes from claude agents --json; yaacd's own process does not count", async () => {
-  const r = rig();
+  const r = rig({ processes: { startTime: (pid) => `start-${pid}`, kill: () => assert.fail("control cannot signal processes") } });
   const { thread, q } = await startedThread(r);
   r.cli.agentsList = [{ pid: q.pid, sessionId: thread, kind: "interactive", status: "idle" }];
   assert.deepEqual(await r.provider.control(thread), { external: false });
@@ -1857,7 +1857,13 @@ test("explanation sends untrusted tool data in one non-persisted Claude turn", a
 class FakeProcs {
   readonly table = new Map<number, string>();
   readonly kills: Array<[number, string]> = [];
+  readonly unreadable = new Set<number>();
+  failedInspections = 0;
   startTime(pid: number): string | null {
+    if (this.unreadable.has(pid)) {
+      this.failedInspections++;
+      throw Object.assign(new Error("injected process table EIO"), { code: "EIO" });
+    }
     return this.table.get(pid) ?? null;
   }
   kill(pid: number, signal: NodeJS.Signals): void {
@@ -1888,6 +1894,39 @@ function orphanRig(children: Array<{ pid: number; start: string; native: string;
 
 const ORPHAN = "11111111-2222-3333-4444-555555555555";
 const busyEntry = (pid: number, sessionId = ORPHAN) => ({ pid, sessionId, kind: "interactive", status: "busy" });
+
+test("orphans: a parked SDK poll cannot translate an image after disposal", async () => {
+  const procs = new FakeProcs();
+  procs.table.set(1234, "9001");
+  const r = orphanRig([{ pid: 1234, start: "9001", native: ORPHAN, turnId: "turn-a" }], procs);
+  let enter!: () => void;
+  let release!: () => void;
+  const entered = new Promise<void>((resolve) => { enter = resolve; });
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+XBBkAAAAASUVORK5CYII=";
+  let stored = 0;
+  r.provider.options.storeToolImage = () => { stored++; return null; };
+  r.sdk.getSessionMessages = async () => {
+    enter();
+    await held;
+    return [
+      { type: "user", uuid: "turn-a", session_id: ORPHAN, message: { role: "user", content: "read" } },
+      { type: "assistant", uuid: "use", session_id: ORPHAN, message: { id: "m", role: "assistant", content: [{ type: "tool_use", name: "Read", id: "p", input: { file_path: "x" } }] } },
+      { type: "user", uuid: "res", session_id: ORPHAN, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "p", content: [{ type: "image", source: { type: "base64", media_type: "image/png", data } }] }] } },
+    ] as unknown as SessionMessage[];
+  };
+  try {
+    await entered;
+    await r.provider.dispose();
+    release();
+    await tick();
+    assert.equal(stored, 0);
+  } finally {
+    release();
+    await r.provider.dispose();
+    fs.rmSync(r.dir, { recursive: true, force: true });
+  }
+});
 
 test("orphans: a process a previous yaacd started is its own, not another program; its turn is still running", async () => {
   const procs = new FakeProcs();
@@ -1925,6 +1964,38 @@ test("orphans: a pid reused by another process (a different start time) is not t
     assert.deepEqual(file.children, []);
   } finally {
     await r.provider.dispose();
+  }
+});
+
+test("orphans: an unknown identity keeps the child and its turn until positive evidence", async () => {
+  const procs = new FakeProcs();
+  procs.table.set(1234, "9001");
+  const r = orphanRig([{ pid: 1234, start: "9001", native: ORPHAN, turnId: "turn-1" }], procs);
+  const ledger = path.join(r.dir, "state", "children.json");
+  const original = fs.readFileSync(ledger);
+  try {
+    procs.unreadable.add(1234);
+    await until(() => procs.failedInspections > 0, "orphan timer to observe EIO");
+    assert.deepEqual(fs.readFileSync(ledger), original);
+    assert.equal(await r.provider.runningTurn(ORPHAN), "turn-1");
+    assert.equal(of(r.events, "turnCompleted").length, 0);
+    r.cli.agentsList = [busyEntry(1234)];
+    assert.deepEqual(await r.provider.control(ORPHAN), { external: false, uncertain: true });
+    await assert.rejects(r.provider.interrupt(ORPHAN, "turn-1"), /cannot verify .* EIO/);
+    assert.deepEqual(procs.kills, []);
+
+    procs.unreadable.delete(1234);
+    await until(() => completedItems(r.events).some((i) => i.id === "notice:orphan:turn-1"), "identity to be verified again");
+    assert.deepEqual(fs.readFileSync(ledger), original);
+    procs.table.set(1234, "replacement-start");
+    await until(() => of(r.events, "turnCompleted").length > 0, "the original process to be confirmed gone");
+    assert.equal(await r.provider.runningTurn(ORPHAN), null);
+    assert.deepEqual(JSON.parse(fs.readFileSync(ledger, "utf8")).children, []);
+    assert.equal((await r.provider.control(ORPHAN)).external, true);
+    assert.deepEqual(procs.kills, []);
+  } finally {
+    await r.provider.dispose();
+    fs.rmSync(r.dir, { recursive: true, force: true });
   }
 });
 
@@ -2002,6 +2073,7 @@ test("orphans: yaacd records the processes it starts, with their start time, and
 
 test("interrupt and take over: a busy terminal gets SIGINT, a background session claude stop", async () => {
   const procs = new FakeProcs();
+  procs.table.set(4242, "terminal-start");
   const r = orphanRig([], procs);
   const stopped: string[] = [];
   (r.cli as StubCli & { stop: (id: string) => Promise<void> }).stop = async (id: string) => {
@@ -2009,6 +2081,10 @@ test("interrupt and take over: a busy terminal gets SIGINT, a background session
   };
   try {
     r.cli.agentsList = [busyEntry(4242, "t-held")];
+    procs.unreadable.add(4242);
+    await assert.rejects(r.provider.interruptHolder("t-held"), /cannot verify .* EIO/);
+    assert.deepEqual(procs.kills, []);
+    procs.unreadable.delete(4242);
     await r.provider.interruptHolder("t-held");
     assert.deepEqual(procs.kills, [[4242, "SIGINT"]]);
     r.cli.agentsList = [{ id: "bg1", sessionId: "t-bg", kind: "background", state: "working" }];
@@ -2038,15 +2114,21 @@ test("a first prompt read by the SDK but never acknowledged by Claude does not s
 });
 
 test("a failed force Stop preserves the Claude turn until the query ends", async () => {
+  let unknown = false;
   const r = rig({
     processes: {
-      startTime: () => "1",
+      startTime: () => {
+        if (unknown) throw Object.assign(new Error("process table EIO"), { code: "EIO" });
+        return "1";
+      },
       kill: () => { throw Object.assign(new Error("operation not permitted"), { code: "EPERM" }); },
     },
   });
   try {
     const { thread, turn, q } = await startedThread(r);
     await assert.rejects(r.provider.forceStop(thread), /operation not permitted/);
+    unknown = true;
+    await assert.rejects(r.provider.forceStop(thread), /cannot verify .* EIO/);
     assert.equal(q.closed, false);
     assert.equal(await r.provider.runningTurn(thread), turn);
     assert.equal(of(r.events, "turnCompleted").length, 0);

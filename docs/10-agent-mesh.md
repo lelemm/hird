@@ -519,7 +519,8 @@ in, and every approval that mode still asks for goes to the user as usual.
 - **Stopped means held.** A stopped thread does not start again by itself. Messages already in
   its mailbox, and any that arrive from other agents, wait; their senders are told it is
   stopped. It runs again when the agent that stopped it — or the user — sends it a message, or
-  the user resumes it. Its state is shown as *stopped*, with who stopped it.
+  the user resumes it. Its state is shown as *stopped*, with who stopped it. Automatic
+  delivery waits through the hold change until the record and its journal event are durable.
 - **The worker is told.** A confirmed stop puts "Stopped by *orchestrator*" in its transcript, so the
   next turn, and the user reading it, know why the work broke off.
 - **A real answer.** The tool reports, per thread: *stopped*, *was not running*, or *did not
@@ -640,6 +641,17 @@ offering a peer message. Supported harnesses queue it at a tool or turn boundary
 harnesses keep it in the YAAC mailbox until the thread is idle. A terminal that YAAC does not
 control can take ownership independently. Positive evidence of another holder blocks the
 handoff. When `yaacd` cannot tell, it applies the usual [takeover rule](05-threads.md#detecting-it).
+The index is a view of the target's committed records. Mailbox delivery uses the
+thread's durable state and the committed mesh transaction state.
+The daemon commits the covered provider observation to ingress, then makes the worker's
+completed turn durable in its journal before publishing its
+result. A parent waiting on a worker it is stopping can receive the result after that
+barrier, followed by the stopped state. Pending turn starts reserve budget before handoff;
+the published count advances when the harness accepts the start.
+An answer granting mesh permission publishes its allowance and wakes waiting agents after
+the request resolution and the root's new state are durable. Recovery applies a surviving
+recorded decision once. A prepared answer without its journal resolution leaves the request
+pending and the existing allowance in effect.
 
 ### What happens to a message
 
@@ -667,7 +679,8 @@ instructions for replying with `send_message`. Both transcripts link to that add
 
 - Codex app-server takes `turn/start` with empty user input and a retained
   `codex_app.send_message_to_thread` tool output. It can accept the output inside a running
-  turn or start an idle one.
+  turn or start an idle one. If the running turn ended as it accepted the input, YAAC waits
+  for that ending's journal barrier before adopting the turn returned by Codex.
 - Claude Code accepts `priority: next` and peer origin on the SDK input stream, with a
   `cross-session-message` envelope. Its command lifecycle acknowledges the submission. It
   may fold the message in at a tool boundary or run it after the current reply.
@@ -727,11 +740,57 @@ any other. Each provider adapter has a test proving the model can tell an agent'
 - Every message has a unique id, and every sender-to-recipient pair has its own **sequence**.
   Each hop deduplicates by id in the same transaction that stores the message, and the
   recipient's dispatcher hands messages over in sequence order.
+- In state format 2, a mailbox put stores the message, pair sequence and associated
+  relationship changes as one complete transaction. A separate transaction records
+  the dispatch intent. A confirmed handoff stores its receipt, turn id and any turn
+  budget charge together. Policy, roster, tickets and budgets also use the transaction
+  log. Mailbox and policy readers use the committed state.
+- Appends share an asynchronous fsync within each segment. A receipt waits for
+  the complete record and the durable name of its segment. A failed append or fsync
+  withholds the receipt and fences that segment until restart. Recovery requires a verified
+  snapshot and contiguous subsequent transactions. It can discard an interrupted final
+  append. An unreadable snapshot, missing segment or malformed complete record prevents
+  serving the store.
+- Maintenance publishes a snapshot of a committed log position before reclaiming the
+  covered segments. Messages that arrive during the snapshot go to the next segment.
+- A format-1 rollback reconciles the verified pre-migration copy with the committed
+  format-2 mailbox. It preserves known terminal dispositions and quarantines uncertain
+  or still-runnable mail before an older dispatcher can see it. Incoming IDs recorded
+  during format 2 survive outside the legacy mailbox so a hub retry returns the receipt
+  without dispatching again. The legacy daemon forwards outstanding terminal receipts
+  until the hub confirms them. The export also retains the sender's message, thread and
+  turn link for hub receipts with relay disabled. A P438 fallback keeps its text and
+  stable ID. A pending passive report can still be forwarded without waking the parent
+  or repeating the original handoff. Pair watermarks carry forward so later
+  messages keep their order. See
+  [Restoring format 1](09-compatibility.md#restoring-format-1).
+- A local send reserves its sender transcript work before writing the mailbox entry. If there
+  is too little space in the input queue, the daemon refuses the send before advancing the
+  pair sequence. Once a message is stored, the sender gets its message id and stored receipt
+  even if subsequent work is delayed. A transcript read can recover missing sender items
+  and their receipts from the durable mailbox record.
 - Being *stored in the mailbox* and being *consumed by a turn* are tracked separately. Before
   `yaacd` asks the harness to accept the message, it records the intent on disk. Once the
-  harness acknowledges, it records the turn id. A timeout, disconnect, or daemon crash during
+  harness acknowledges, it records the turn id. A new turn's opening waits for its
+  runtime and journal barriers. A failed opening write after native acceptance
+  also leaves the result uncertain. A timeout, disconnect, or daemon crash during
   handoff leaves the result **uncertain**. The receipt says so and the message is never sent
   again automatically.
+- At shutdown `yaacd` stops starting mailbox deliveries, drains handoffs already underway,
+  and keeps accepted mail and pending receipts for the next connection. A waiting tool call
+  detaches while its durable question remains in the transcript.
+- During family Delete, a provider request already in admission or pending in a thread ledger
+  blocks the local removal. A question arriving while record writes drain is recorded in its
+  thread even if the native removal has already completed.
+- A pending question keeps its thread visible and readable after an offline restart. The
+  listing uses the local binding and ledger while native metadata is unavailable.
+- Provider observations that wait on storage remain bound to their original store.
+  A pending question from that store can be delivered only through its verified binding.
+- Format-1 rollback retains an inherited short tool output only when the migration
+  backup verifies that its reference and available bytes are unchanged.
+- A completed worker turn can report its result while journal maintenance is pending. A
+  later mesh item or request still waits for its own journal and delivery barriers.
+  A target connection rotates between worker subscriptions that have events ready to send.
 - A `wait` does not destroy what it returns. It hands over messages up to a **cursor**, and the
   mailbox advances only when the agent's next call or next turn confirms that cursor. A `wait`
   that times out or is cancelled has consumed nothing.
@@ -780,6 +839,9 @@ acknowledged a message, the hub is the only place it exists. So:
   Same-target messages are unaffected — they never needed the host.
 - The **destination target is offline**: messages wait in the hub.
 - The **recipient cannot take it yet**: messages wait in its mailbox.
+
+The target load report includes mailbox record count, time spent admitting local sends, and
+message log write sizes and fsync times. See [load diagnostics](02-architecture.md#load-diagnostics).
 
 A message that has waited longer than a limit produces a notice to its sender instead of
 waiting silently forever.
@@ -871,16 +933,23 @@ card, needs-attention state and notification path. The user answers with an oper
 Interrupting a live turn closes its question as cancelled. A daemon crash keeps a
 pending question open under P584. A surviving local thread stays listed and readable while
 the provider or native metadata is unavailable. If the question's turn ended during the crash, or
-Codex's MCP deadline ended the call, the user can still answer. The answer is queued
+Codex's MCP deadline ended the call, the user can still answer. After a journal trim, a fresh transcript can recover an unresolved request from
+the verified journal checkpoint when its request ledger is unreadable. If both
+copies of the body are unavailable, Needs you shows the unreadable request
+with its original ID when the ledger supplies it. YAAC verifies the request
+and its body before sending an answer. A follow-up answer is queued
 as a marked user message with the same delivery and uncertain-outcome handling as other
-queued user input.
+queued user input. The queue entry and the request's handoff marker are durable before
+the dispatcher can send that answer. They share a stable entry id across recovery.
 
 After a completed family or singleton native Delete, a late request from the
 removed worker appears as “From a deleted worker” in the target's Needs you inbox
 (P587). The daemon records each request before publishing it. If the primary write
 fails, it tries the separate recovery directory. When both writes fail, the daemon
 keeps the observation and retries local storage without asking the harness to emit
-it again. A blocked primary store can recover in the background. Requests already
+it again. The provider’s persistence callback waits for the store barrier.
+During shutdown, provider inputs can still reach the store until adapters
+detach. An unfinished recovery withholds the callback and the clean marker. A blocked primary store can recover in the background. Requests already
 staged in recovery keep their handoff fence and answer there. Late approvals require a deliberate decision from the user, using the
 choices the harness supplied. The daemon sends an explicit answer only to a
 verified pending request, after durably recording the handoff. When delivery is

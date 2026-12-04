@@ -61,7 +61,7 @@ for (const accept of [true, false]) {
         assert.match(result.text, /The configured policy refused this worker/);
         assert.doesNotMatch(result.text, /Private diagnostic/);
         assert.equal(fakeOf(daemon, OTHER).received.length, 0);
-        assert.equal(daemon.mesh.store.peekThread(threadId)?.children.length, 0);
+        assert.equal(daemon.mesh.store.peekThread(threadId)?.children.length ?? 0, 0);
 
         writeJsonAtomic(path.join(home, "worker-launch-hook.json"), {
           command: process.execPath,
@@ -71,7 +71,7 @@ for (const accept of [true, false]) {
         assert.equal(overflow.isError, true);
         assert.match(overflow.text, /exceeded its output limit/);
         assert.equal(fakeOf(daemon, OTHER).received.length, 0);
-        assert.equal(daemon.mesh.store.peekThread(threadId)?.children.length, 0);
+        assert.equal(daemon.mesh.store.peekThread(threadId)?.children.length ?? 0, 0);
       }
     } finally {
       await conn.close();

@@ -112,9 +112,10 @@ export interface ConnectOptions {
   log: (line: string) => void;
   /** Polling for the socket after `daemon start`. */
   startWaitMs?: number;
+  decodeBudget?: import("../ingress-byte-stream.js").DecodeBudget;
 }
 
-async function tryOpen(plan: EndpointPlan, bin: string | null): Promise<CodexConnection | ConnectError> {
+async function tryOpen(plan: EndpointPlan, bin: string | null, decodeBudget?: ConnectOptions["decodeBudget"]): Promise<CodexConnection | ConnectError> {
   try {
     if (process.platform === "win32" && !plan.socket.startsWith("\\\\.\\pipe\\")) {
       // Codex's native control socket is AF_UNIX, which Node's Windows IPC cannot open.
@@ -126,7 +127,7 @@ async function tryOpen(plan: EndpointPlan, bin: string | null): Promise<CodexCon
         }
       } catch (e) {
         const code = (e as NodeJS.ErrnoException).code;
-        if (code === "ENOENT" || code === "ENOTDIR") return new ConnectError("absent", (e as Error).message);
+        if (code === "ENOENT") return new ConnectError("absent", (e as Error).message);
         if (code === "EACCES" || code === "EPERM") return new ConnectError("accessDenied", (e as Error).message);
         throw e;
       }
@@ -142,16 +143,16 @@ async function tryOpen(plan: EndpointPlan, bin: string | null): Promise<CodexCon
           child.on("error", (e) => stream.destroy(e));
           stream.once("close", () => { if (child.exitCode === null) child.kill(); });
           return stream;
-        });
+        }, decodeBudget);
       } catch (e) {
         const detail = lastLine(stderr);
-        if (/\(os error (?:2|3|10050|10061)\)$/.test(detail)) return new ConnectError("absent", detail);
+        if (/\(os error (?:2|3|10061)\)$/.test(detail)) return new ConnectError("absent", detail);
         if (/\(os error (?:5|10013)\)$/.test(detail)) return new ConnectError("accessDenied", detail);
         if (detail && e instanceof ConnectError) return new ConnectError(e.reason, detail);
         throw e;
       }
     }
-    return await CodexConnection.open(plan.socket);
+    return await CodexConnection.open(plan.socket, undefined, undefined, decodeBudget);
   } catch (e) {
     return e instanceof ConnectError ? e : new ConnectError("other", (e as Error).message);
   }
@@ -163,13 +164,15 @@ async function tryOpen(plan: EndpointPlan, bin: string | null): Promise<CodexCon
  */
 export async function connectBackend(plan: EndpointPlan, opts: ConnectOptions): Promise<BackendResult> {
   const nativeBin = process.platform === "win32" ? plan.codexBin ?? findCodexExecutable(plan.env) : null;
-  const first = await tryOpen(plan, nativeBin);
+  const first = await tryOpen(plan, nativeBin, opts.decodeBudget);
   if (first instanceof CodexConnection) return { ok: true, connection: first, started: false };
   if (first.reason === "accessDenied") {
     return { ok: false, status: "accessDenied", message: `access to the Codex daemon socket was denied: ${first.message}` };
   }
   if (plan.explicit) {
-    return { ok: false, status: "unreachable", message: `nothing is listening on the configured Codex socket ${plan.socket} (an instance with an explicit socket is connect-only)` };
+    return { ok: false, status: "unreachable", message: first.reason === "absent"
+      ? `nothing is listening on the configured Codex socket ${plan.socket} (an instance with an explicit socket is connect-only)`
+      : `could not verify the configured Codex socket: ${first.message}` };
   }
   if (first.reason !== "absent") {
     return { ok: false, status: "unreachable", message: `could not talk to the Codex daemon: ${first.message}` };
@@ -199,7 +202,7 @@ export async function connectBackend(plan: EndpointPlan, opts: ConnectOptions): 
   const deadline = Date.now() + (opts.startWaitMs ?? 15_000);
   let last: ConnectError | null = null;
   while (Date.now() < deadline) {
-    const c = await tryOpen(plan, bin);
+    const c = await tryOpen(plan, bin, opts.decodeBudget);
     if (c instanceof CodexConnection) return { ok: true, connection: c, started: true };
     last = c;
     if (c.reason === "accessDenied") return { ok: false, status: "accessDenied", message: `access to the Codex daemon socket was denied: ${c.message}` };

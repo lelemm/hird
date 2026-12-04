@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import type { Persistence } from "../util/persist.js";
 
 /** A target-local receipt owned by the thread, with no answer text or credentials. */
 export interface QuestionReceipt {
@@ -23,6 +24,12 @@ export function hasQuestionReceipt(home: string, receipt: QuestionReceipt): bool
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
     throw error;
   }
+}
+
+/** Publish or reaffirm a receipt while the daemon owns the thread directory. */
+export async function saveQuestionReceipt(home: string, receipt: QuestionReceipt, owner: Persistence): Promise<void> {
+  hasQuestionReceipt(home, receipt); // Reject a corrupt existing name before publication.
+  await owner.replace(receiptPath(home, receipt), "mesh question receipt", "");
 }
 
 /** Record only after the original waiter accepted the answer. Never recreate a deleted thread. */

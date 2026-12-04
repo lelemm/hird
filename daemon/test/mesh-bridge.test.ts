@@ -306,8 +306,9 @@ test("a foreground question reattaches over the same stdio session after yaacd r
 
     // Stop the bridge's daemon underneath it while the harness stays alive.
     // Keep the fake harness from simulating a turn end on daemon disposal.
+    const disposeHarness = fake.dispose.bind(fake);
     fake.dispose = async () => {};
-    stopOriginalTurn = () => fake.interrupt(native, turnId);
+    stopOriginalTurn = disposeHarness;
     await c.close();
     await d.stop("replace");
     fs.writeFileSync(path.join(fake.options.storeDir, "survivors.json"), JSON.stringify([{ native, turnId }]));

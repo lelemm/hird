@@ -28,7 +28,7 @@ export interface FamilyArchiveHooks {
   checkDeleteAdmission(addresses: readonly string[]): void;
   provider(instance: string, storeKey: string): HarnessProvider | null | undefined;
   isOpen(address: string): boolean;
-  publish(member: ThreadFamilyMember, protect: boolean): void;
+  publish(member: ThreadFamilyMember, protect: boolean): void | Promise<void>;
 }
 
 async function readScopes(hooks: FamilyArchiveHooks, plan: HousekeepingReserveParams,
@@ -74,8 +74,8 @@ function assertReviewed(prior: ThreadFamilyMember, current: ThreadFamilyMember, 
 
 /** A native change can settle while the user still has work to answer. Keep
  * those facts separate and never invoke another native action to hide the race. */
-function recordReadBack(hooks: FamilyArchiveHooks, selected: readonly ThreadFamilyMember[], current: readonly ThreadFamilyMember[],
-  archive: boolean, stopReason?: string, nativeError?: string): ThreadFamilyApplyResult {
+async function recordReadBack(hooks: FamilyArchiveHooks, selected: readonly ThreadFamilyMember[], current: readonly ThreadFamilyMember[],
+  archive: boolean, stopReason?: string, nativeError?: string): Promise<ThreadFamilyApplyResult> {
   const observed = new Map(current.map((member) => [member.address, member]));
   const result: ThreadFamilyApplyResult = { members: [], stopReason };
   for (const prior of selected) {
@@ -94,7 +94,7 @@ function recordReadBack(hooks: FamilyArchiveHooks, selected: readonly ThreadFami
       outcome.reason = protect ? `${stopReason} The harness archived the session. YAAC kept it visible.` : stopReason;
     } else if (outcome.disposition === "failed") outcome.reason = nativeError ?? "The harness did not make the requested change.";
     if (outcome.disposition !== "failed") {
-      try { hooks.publish(member, protect); }
+      try { await hooks.publish(member, protect); }
       catch (error) {
         outcome.disposition = "unresolved";
         outcome.reason = (error as Error).message;
@@ -290,7 +290,7 @@ function verifyDeleteCommit(hooks: FamilyArchiveHooks) {
 }
 
 export function commitFamilyDelete(journal: RetentionJournal, hooks: FamilyArchiveHooks, command: HousekeepingCommandRef,
-  publish: (evidence: DeleteEvidence[]) => void): Promise<void> {
+  publish: (evidence: DeleteEvidence[]) => Promise<void>): Promise<void> {
   return journal.commitDelete(command, verifyDeleteCommit(hooks), publish);
 }
 
@@ -441,7 +441,7 @@ export function applyFamilyArchive(journal: RetentionJournal, hooks: FamilyArchi
           stopReason ??= (error as Error).message;
         }
       }
-      const result = recordReadBack(hooks, selected, readBack, archive, stopReason, nativeError);
+      const result = await recordReadBack(hooks, selected, readBack, archive, stopReason, nativeError);
       try {
         const after = await archiveStorage(hooks, plan);
         recordSpace(after);
@@ -478,7 +478,7 @@ export function familyArchiveStatus(
         try { assertIdle(hooks, current); }
         catch (error) { stopReason ??= (error as Error).message; }
       }
-      return recordReadBack(hooks, expected, observed, plan.action === "archive", stopReason);
+      return await recordReadBack(hooks, expected, observed, plan.action === "archive", stopReason);
     } catch (error) {
       return { members: [], stopReason: (error as Error).message };
     }
