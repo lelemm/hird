@@ -211,7 +211,8 @@ public partial class MainWindow
         };
         button.PreviewKeyDown += (_, e) =>
         {
-            if (e.Key != Key.Apps && !(e.Key == Key.F10 && Keyboard.Modifiers == ModifierKeys.Shift)) return;
+            var key = e.Key == Key.System ? e.SystemKey : e.Key;
+            if (key != Key.Apps && !(key == Key.F10 && Keyboard.Modifiers == ModifierKeys.Shift)) return;
             OpenRailRowMenu(row, button, PlacementMode.Right);
             e.Handled = true;
         };

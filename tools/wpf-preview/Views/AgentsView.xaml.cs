@@ -876,7 +876,8 @@ public partial class AgentsView : UserControl
 
     private void OnRowKeyDown(object sender, KeyEventArgs e)
     {
-        if ((e.Key == Key.Apps || e.Key == Key.F10 && Keyboard.Modifiers == ModifierKeys.Shift)
+        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        if ((key == Key.Apps || key == Key.F10 && Keyboard.Modifiers == ModifierKeys.Shift)
             && !PullRequestBadge.IsSource(e.OriginalSource)
             && sender is FrameworkElement row && EntryOf(row) is { Actions.Count: > 0 } entry)
         {

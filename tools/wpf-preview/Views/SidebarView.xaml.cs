@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
@@ -704,6 +705,7 @@ public partial class SidebarView : UserControl
     {
         var source = e.OriginalSource as DependencyObject;
         var modifiers = Keyboard.Modifiers;
+        var key = e.Key == Key.System ? e.SystemKey : e.Key;
         var row = ItemAt(source);
         if (e.Key == Key.A && modifiers == ModifierKeys.Control && !searchResults)
         {
@@ -724,12 +726,12 @@ public partial class SidebarView : UserControl
         {
             ActivateRow(row, modifiers);
         }
-        else if (e.Key == Key.Apps || (e.Key == Key.F10 && modifiers == ModifierKeys.Shift))
+        else if (key == Key.Apps || (key == Key.F10 && modifiers == ModifierKeys.Shift))
         {
             if (row is null || Ancestor<PullRequestBadge>(source) is not null)
                 return;
             var target = (FrameworkElement?)ContainerAt(source) ?? StickyHeader;
-            OpenItemMenu(row, target, PlacementMode.Bottom);
+            OpenItemMenu(row, target, PlacementMode.Bottom, keyboard: true);
         }
         else
         {
@@ -759,7 +761,7 @@ public partial class SidebarView : UserControl
         e.Handled = true;
     }
 
-    private void OpenItemMenu(SidebarItem row, FrameworkElement anchor, PlacementMode placement)
+    private void OpenItemMenu(SidebarItem row, FrameworkElement anchor, PlacementMode placement, bool keyboard = false)
     {
         bool forBulk = row.Kind == SidebarItemKind.Row && selected.Count >= 2 && selected.Contains(row);
         ShowMenu(anchor,
@@ -772,7 +774,7 @@ public partial class SidebarView : UserControl
                     InvokeAction(action, [], row.SectionId);
                 else
                     InvokeRowAction(row, action);
-            }, placement, row);
+            }, placement, row, keyboard: keyboard);
     }
 
     private IReadOnlyList<SidebarAction> SelectionMenu() =>
@@ -780,7 +782,7 @@ public partial class SidebarView : UserControl
 
     private void ShowMenu(FrameworkElement anchor, Func<IReadOnlyList<SidebarAction>> getActions,
         Action<SidebarAction> invoke, PlacementMode placement = PlacementMode.Bottom,
-        SidebarItem? highlight = null, bool keepChecksOpen = false)
+        SidebarItem? highlight = null, bool keepChecksOpen = false, bool keyboard = false)
     {
         var actions = getActions();
         if (actions.Count == 0)
@@ -790,6 +792,15 @@ public partial class SidebarView : UserControl
         var menu = new ContextMenu { PlacementTarget = anchor, Placement = placement };
         var refresh = new List<Action>();
         AddEntries(menu, actions, getActions, invoke, keepChecksOpen, refresh);
+        if (keyboard)
+        {
+            menu.Opened += (_, _) =>
+            {
+                var active = menu.Items.OfType<MenuItem>().FirstOrDefault(item => item.IsEnabled);
+                if (active is not null) active.Focus();
+                else menu.Focus();
+            };
+        }
         menuHoldsLayout = highlight is not null;
         highlight?.SetMenuOpen(true);
         menu.Closed += (_, _) =>
@@ -828,6 +839,7 @@ public partial class SidebarView : UserControl
                 continue;
             }
             var item = new MenuItem();
+            AutomationProperties.SetAutomationId(item, "menu.item." + action.Id);
             ToolTipService.SetShowOnDisabled(item, true);
             SidebarAction? Latest() => getLatest().FirstOrDefault(a => a.Id == action.Id);
             void Apply(SidebarAction? choice)

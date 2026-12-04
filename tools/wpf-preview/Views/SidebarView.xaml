@@ -271,6 +271,7 @@
       <Setter Property="Height" Value="{Binding Height}" />
       <Setter Property="HorizontalContentAlignment" Value="Stretch" />
       <Setter Property="AutomationProperties.Name" Value="{Binding State.Title}" />
+      <Setter Property="AutomationProperties.AutomationId" Value="{Binding AutomationId}" />
       <Setter Property="AutomationProperties.ItemStatus" Value="{Binding State.AccessibilityStatus}" />
       <Setter Property="FocusVisualStyle" Value="{x:Null}" />
       <Setter Property="ContentTemplate" Value="{StaticResource SidebarRowTemplate}" />
