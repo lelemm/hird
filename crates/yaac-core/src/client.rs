@@ -412,7 +412,6 @@ pub struct Client {
     dismissed_conditions: HashSet<NoticeCondition>,
     seen_connected_targets: HashSet<TargetId>,
     opening_history_enabled: bool,
-    history_viewport: Option<ThreadKey>,
     resubscribe_after_read: HashSet<ThreadKey>,
     pub family_archive_review: Option<crate::family_archive::FamilyArchiveReview>,
     pub family_archive_report: Option<crate::family_archive::FamilyArchiveReport>,
@@ -557,7 +556,6 @@ impl Client {
             dismissed_conditions: HashSet::new(),
             seen_connected_targets: HashSet::new(),
             opening_history_enabled: false,
-            history_viewport: None,
             resubscribe_after_read: HashSet::new(),
             next_error: 0,
             mode_results: HashMap::new(),
@@ -1978,6 +1976,7 @@ impl Client {
                 if !t.loading_older {
                     // A successful reset replaces any cut left in the previous window.
                     t.partial_head = None;
+                    t.opening_history = None;
                 }
                 t.older_cursor = r.cursor.map(|cursor| cursor.to_string());
                 t.newer_cursor = r.newer_cursor.map(|cursor| cursor.to_string());
@@ -2059,6 +2058,11 @@ impl Client {
         if let Call::Sync { target, .. } = &call {
             // Answered, if only with an error: the index is as known as it will get.
             self.state.hub.index_pending.remove(target);
+        }
+        if let Call::ReadAround(key, item) = &call
+            && self.state.focus_item.as_ref().is_some_and(|(focused, requested)| focused == key && requested == item)
+        {
+            self.state.focus_item = None;
         }
         match call {
             Call::Advisory => {}
@@ -2336,8 +2340,10 @@ impl Client {
                     self.error(Some(key), format!("Could not load earlier history: {}", error.message));
                     return;
                 }
-                t.opening_history = None;
-                if background && !stale_anchor { return; }
+                if background && !stale_anchor {
+                    t.finish_opening_if_ready();
+                    return;
+                }
                 if !self.state.hub.reconnecting {
                     *edge = None;
                 }
@@ -2801,47 +2807,47 @@ impl Client {
         self.routed(&key.target, m::THREAD_READ, params, Call::ReadOlder(key.clone(), cursor, true));
     }
 
-    /// Enable early opening for a renderer that supports partial turns and the prefetch deadline.
-    /// Pass the visible transcript if it can acknowledge its viewport.
-    pub fn set_history_viewport(&mut self, key: Option<ThreadKey>) {
+    /// Enable early opening for renderers that can display a partial turn.
+    pub fn enable_opening_history(&mut self) {
         self.opening_history_enabled = true;
-        self.history_viewport = key;
     }
 
-    /// The first opening rows reached a renderer. Release deeper paging on the next pump.
+    /// Release the first-frame gate after the renderer accepts a transcript pass.
     pub fn history_viewport_ready(&mut self, key: &ThreadKey) -> bool {
-        let Some(opening) = self.state.transcripts.get_mut(key).and_then(|t| t.opening_history.as_mut())
-            .filter(|opening| !opening.viewport_ready) else { return false };
+        let Some(t) = self.state.transcripts.get_mut(key).filter(|t| t.is_loaded()) else { return false };
+        let Some(opening) = t.opening_history.as_mut().filter(|opening| !opening.viewport_ready) else { return false };
         opening.viewport_ready = true;
         opening.resume_at = std::time::Instant::now();
-        opening.queued
+        t.finish_opening_if_ready();
+        true
     }
 
-    /// Wake for a ready viewport or for the fallback when no renderer acknowledges the opening.
+    /// Wake for the continuation or for the fallback when no frame was accepted.
     pub fn history_prefetch_deadline(&self) -> Option<std::time::Instant> {
-        self.state.transcripts.iter().filter_map(|(key, t)| {
+        self.state.transcripts.values().filter_map(|t| {
             let opening = t.opening_history.as_ref()?;
-            (opening.queued && (opening.viewport_ready || self.history_viewport.as_ref() != Some(key)))
-                .then_some(opening.resume_at)
+            (t.is_loaded() && (opening.queued || !opening.viewport_ready)).then_some(opening.resume_at)
         }).min()
     }
 
     fn pump_history_prefetch(&mut self, now: std::time::Instant) -> bool {
-        let viewport = self.history_viewport.as_ref();
-        let ready: Vec<_> = self.state.transcripts.iter_mut().filter_map(|(key, t)| {
-            let opening = t.opening_history.as_mut().filter(|o| {
-                o.queued && now >= o.resume_at && (o.viewport_ready || viewport != Some(key))
-            })?;
-            let cursor = t.older_cursor.clone()?;
-            opening.queued = false;
-            t.loading_older = true;
-            Some((key.clone(), cursor))
-        }).collect();
-        let dispatched = !ready.is_empty();
-        for (key, cursor) in ready {
+        let mut opened_gate = false;
+        let mut reads = Vec::new();
+        for (key, t) in &mut self.state.transcripts {
+            if !t.is_loaded() { continue; }
+            let Some(opening) = t.opening_history.as_mut().filter(|opening| now >= opening.resume_at) else { continue };
+            opened_gate |= !std::mem::replace(&mut opening.viewport_ready, true);
+            if std::mem::take(&mut opening.queued) && let Some(cursor) = &t.older_cursor {
+                t.loading_older = true;
+                reads.push((key.clone(), cursor.clone()));
+            }
+            t.finish_opening_if_ready();
+        }
+        let changed = opened_gate || !reads.is_empty();
+        for (key, cursor) in reads {
             self.read_opening_buffer(&key, cursor);
         }
-        dispatched
+        changed
     }
 
     /// Move the transcript window toward older messages.
@@ -2849,7 +2855,7 @@ impl Client {
         let Some(t) = self.state.transcripts.get_mut(key) else { return };
         let Some(cursor) = t.older_cursor.clone().filter(|_| t.loading.is_none() && !t.loading_older && !t.loading_newer) else { return };
         if let Some(opening) = &mut t.opening_history {
-            if opening.queued { return; }
+            if !opening.viewport_ready || opening.queued { return; }
             opening.retry_needed = false;
         }
         t.loading_older = true;
@@ -2857,7 +2863,7 @@ impl Client {
     }
 
     pub fn newer_history(&mut self, key: &ThreadKey) {
-        let Some(t) = self.state.transcripts.get_mut(key) else { return };
+        let Some(t) = self.state.transcripts.get_mut(key).filter(|t| !t.opening_viewport_pending()) else { return };
         let Some(cursor) = t.newer_cursor.clone().filter(|_| t.loading.is_none() && !t.loading_older && !t.loading_newer) else { return };
         t.loading_newer = true;
         self.read_page(key, Some(cursor));
@@ -5199,7 +5205,7 @@ mod history_tests {
     #[test]
     fn opening_publishes_complete_recent_turns_and_the_partial_head() {
         let mut client = Client::new(Box::new(crate::link::DetachedLink), "test", ClientId::new("window"));
-        client.set_history_viewport(None);
+        client.enable_opening_history();
         client.pending.clear();
         let key = ThreadKey::new("local", "chat");
         let mut transcript = Transcript::new();
@@ -5235,7 +5241,7 @@ mod history_tests {
 
     fn opening_older_fixture(hidden: Value) -> (Client, ThreadKey) {
         let mut client = Client::new(Box::new(crate::link::DetachedLink), "test", ClientId::new("window"));
-        client.set_history_viewport(None);
+        client.enable_opening_history();
         client.pending.clear();
         let key = ThreadKey::new("local", "chat");
         let mut transcript = Transcript::new();
@@ -5260,6 +5266,63 @@ mod history_tests {
             "to": {"address": "local/peer"}, "receipt": {"status": "queued"},
             "message": {"id":"msg", "from":"local/chat", "to":"local/peer", "kind":"message", "text":"Queued message", "sentAt":"2026-01-01T00:00:00Z", "seq":1},
         })
+    }
+
+    #[test]
+    fn even_a_complete_opening_buffer_waits_for_the_first_accepted_frame() {
+        let mut client = Client::new(Box::new(crate::link::DetachedLink), "test", ClientId::new("window"));
+        client.enable_opening_history();
+        client.pending.clear();
+        let key = ThreadKey::new("local", "chat");
+        let mut transcript = Transcript::new();
+        transcript.begin_reset();
+        client.state.transcripts.insert(key.clone(), transcript);
+        let position = json!({ "epoch": 1, "seq": 5 });
+        client.on_result(Call::Read(key.clone()), json!({
+            "items": [opening_message("latest", "new", "Latest")],
+            "position": position, "cursor": "history:latest",
+        }));
+        let buffer = client.pending.drain().next().unwrap().1;
+        client.on_result(buffer, json!({
+            "items": [opening_message("buffer", "middle", "Buffer")],
+            "position": position, "cursor": "history:buffer",
+        }));
+        assert!(client.state.transcripts[&key].opening_viewport_pending());
+        client.older_history(&key);
+        assert!(client.pending.is_empty(), "the third read waits even at a complete turn boundary");
+        assert!(client.history_viewport_ready(&key));
+        client.older_history(&key);
+        assert!(matches!(client.pending.drain().next().unwrap().1, Call::ReadOlder(..)));
+    }
+
+    #[test]
+    fn a_failed_seek_preserves_a_held_completion_before_the_next_prompt() {
+        let (mut client, key) = opening_older_fixture(opening_message("old-end", "old", "Opening"));
+        let emit = |client: &mut Client, seq, value| {
+            client.state.transcripts.get_mut(&key).unwrap().apply(&ThreadEventParams {
+                thread_id: key.thread.clone(), epoch: Epoch(1), seq: Seq(seq),
+                event: ThreadEvent::ItemCompleted(yaac_protocol::ItemEvent { item: serde_json::from_value(value).unwrap() }),
+            }, seq);
+        };
+        emit(&mut client, 6, opening_message("recovered", "old", "Recovered"));
+        client.focus_history_item(&key, "missing".into());
+        let seek = client.pending.drain().find(|(_, call)| matches!(call, Call::ReadAround(..))).unwrap().1;
+        emit(&mut client, 7, json!({
+            "id": "next", "turnId": "next", "kind": "userMessage", "status": "completed",
+            "parts": [{ "type": "text", "text": "Next prompt" }],
+        }));
+        client.on_error(seek, &ErrorObject::new(ErrorCode::InvalidParams, "This message is unavailable."));
+        assert!(client.state.focus_item.is_none());
+        assert!(client.state.transcripts[&key].opening_viewport_pending());
+        assert!(client.pump_history_prefetch(client.history_prefetch_deadline().unwrap()));
+        let older = client.pending.drain().next().unwrap().1;
+        client.on_result(older, json!({
+            "items": [opening_message("old-start", "old", "Older")], "position": { "epoch": 1, "seq": 5 },
+        }));
+        let t = &client.state.transcripts[&key];
+        assert!(t.items().iter().map(|item| item.id.as_str()).eq(["old-start", "old-end", "recent", "recovered", "next"]));
+        assert_eq!(t.message_arrivals, 2);
+        assert!(t.partial_head.is_none());
     }
 
     #[test]
@@ -5417,6 +5480,7 @@ mod history_tests {
         assert_eq!(t.older_cursor.as_deref(), Some("history:old-end"));
         assert_eq!(t.partial_head.as_ref().unwrap().as_str(), "old");
         assert!(client.errors.is_empty());
+        assert!(client.history_viewport_ready(&key));
         client.older_history(&key);
         let retry = client.pending.drain().next().unwrap().1;
         assert!(matches!(&retry, Call::ReadOlder(k, _, false) if k == &key));
@@ -5454,9 +5518,9 @@ mod history_tests {
     }
 
     #[test]
-    fn an_opening_with_only_one_long_turn_advances_without_live_arrivals() {
+    fn an_opening_without_an_accepted_frame_after_the_deadline_advances() {
         let mut client = Client::new(Box::new(crate::link::DetachedLink), "test", ClientId::new("window"));
-        client.set_history_viewport(None);
+        client.enable_opening_history();
         client.pending.clear();
         let key = ThreadKey::new("wsl", "worker");
         let mut t = Transcript::new();
@@ -5488,11 +5552,9 @@ mod history_tests {
 
         let fallback = client.history_prefetch_deadline().unwrap();
         assert!(!client.pump_history_prefetch(fallback - std::time::Duration::from_nanos(1)));
-        client.set_history_viewport(Some(key.clone()));
-        assert_eq!(client.history_prefetch_deadline(), None);
-        assert!(!client.pump_history_prefetch(fallback));
-        assert!(client.history_viewport_ready(&key));
-        assert!(client.pump_history_prefetch(client.history_prefetch_deadline().unwrap()));
+        client.older_history(&key);
+        assert!(client.pending.is_empty());
+        assert!(client.pump_history_prefetch(fallback), "a missing frame cannot stall continuation");
         let continuation = client.pending.drain().next().unwrap().1;
         client.on_result(continuation, json!({
             "items": [item("start")], "position": position,

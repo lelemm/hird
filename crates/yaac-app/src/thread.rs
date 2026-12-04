@@ -616,6 +616,19 @@ fn block_ident(b: &Block, t: &Transcript) -> u64 {
     h.finish()
 }
 
+fn opening_anchor_target(bl: &[Block], t: &Transcript, item: &yaac_protocol::ItemId, offset: f32) -> Option<(usize, f32)> {
+    let index = t.index_of(item)?;
+    let turn = &t.items()[index].turn_id;
+    let visible = bl.iter().position(|b| match b {
+        Block::Folded { first, last_index, .. } => t.index_of(first)
+            .is_some_and(|first| (first..=*last_index).contains(&index)),
+        _ => block_items(b).contains(&index),
+    });
+    visible.map(|i| (i, offset)).or_else(|| {
+        bl.iter().position(|b| matches!(b, Block::Worked { turn: id, .. } if id == turn)).map(|i| (i, 0.0))
+    })
+}
+
 fn block_items(b: &Block) -> Vec<usize> {
     match b {
         Block::User { index } | Block::Task { index } | Block::Prose { index } | Block::Card { index } | Block::Wake { index } | Block::Handoff { index } | Block::Compaction { index, .. } => vec![*index],
@@ -1060,16 +1073,10 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
             sa = sa.vertical_scroll_offset((total - available).max(0.0));
         } else if let Some((_, id, off)) = app.ui.scroll_anchor.as_ref().filter(|(k, ..)| k == key)
         {
-            let exact = idents.iter().position(|x| x == id);
+            let exact = idents.iter().position(|x| x == id).map(|i| (i, *off));
             let reshaped = || {
                 let (_, item) = opening_anchor.as_ref().filter(|(thread, _)| thread == key)?;
-                let index = t.index_of(item)?;
-                let turn = &t.items()[index].turn_id;
-                bl.iter().position(|b| match b {
-                    Block::Folded { first, last_index, .. } => t.index_of(first)
-                        .is_some_and(|first| (first..=*last_index).contains(&index)),
-                    _ => block_items(b).contains(&index),
-                }).or_else(|| bl.iter().position(|b| matches!(b, Block::Worked { turn: id, .. } if id == turn)))
+                opening_anchor_target(&bl, t, item, *off)
             };
 
             // Scrolled up: the block that was at the top of the view stays where it was on
@@ -1084,13 +1091,13 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
                 }) {
                     // Measure the new in-run prefix before restoring the same row and inset.
                     remapped_run = Some(pin);
-                    Some(i)
+                    Some((i, *off))
                 } else {
                     reshaped()
                 }
             });
-            if let Some(i) = target {
-                let offset = (tops[i] + off).max(0.0);
+            if let Some((i, inset)) = target {
+                let offset = (tops[i] + inset).max(0.0);
                 // Cancel an elastic return to the previous layout's offset.
                 repositioning |= remapped_run.is_some() || app.ui.timeline.last.as_ref().is_some_and(|(thread, _, top)| {
                     thread == key && (offset - top).abs() > 0.5
@@ -1407,16 +1414,16 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     if t.is_loaded() && !t.loading_older && !t.loading_newer && app.ui.timeline.go_to.is_none() {
         let remaining = (total - view_bottom).max(0.0);
         if t.newer_cursor.is_some() && remaining < 220.0 && (view_top >= 220.0 || view_top > remaining) {
-            actions.push(Action::NewerHistory(key.clone()));
+            app.ui.history_page_action = Some(Action::NewerHistory(key.clone()));
         } else if t.older_cursor.is_some() && view_top < 220.0
             && (!t.opening_retry_needed() || dragged_to.is_some() || ui.input(|i| i.events.iter().any(|event| {
                 (wheel_over_transcript && matches!(event, egui::Event::MouseWheel { delta, .. } if delta.y > 0.0))
                     || matches!(event, egui::Event::Key { key: egui::Key::PageUp | egui::Key::ArrowUp | egui::Key::Home, pressed: true, .. })
             })))
         {
-            actions.push(Action::OlderHistory(key.clone()));
+            app.ui.history_page_action = Some(Action::OlderHistory(key.clone()));
         } else if t.newer_cursor.is_some() && remaining < 220.0 {
-            actions.push(Action::NewerHistory(key.clone()));
+            app.ui.history_page_action = Some(Action::NewerHistory(key.clone()));
         }
     }
     // Dashes use the full prompt index; the loaded rows only determine the highlight.
@@ -3620,6 +3627,22 @@ mod tests {
             }
             assert_eq!(frame(2560.0, vec![]).1, new);
         }
+    }
+
+    #[test]
+    fn a_reply_folded_into_worked_anchors_at_the_groups_top() {
+        let mut transcript = Transcript::new();
+        let reply = serde_json::from_value(serde_json::json!({
+            "id": "interim", "turnId": "finished", "status": "completed",
+            "kind": "agentMessage", "text": "An interim reply",
+        })).unwrap();
+        transcript.replace_all(vec![reply], 1);
+        let interim = "interim".into();
+        assert_eq!(opening_anchor_target(&[Block::Prose { index: 0 }], &transcript, &interim, 44.0), Some((0, 44.0)));
+        let folded = [Block::Worked {
+            turn: "finished".into(), text: "Worked".into(), failed: false, error: None, expanded: false,
+        }];
+        assert_eq!(opening_anchor_target(&folded, &transcript, &interim, 44.0), Some((0, 0.0)));
     }
 
     #[test]
