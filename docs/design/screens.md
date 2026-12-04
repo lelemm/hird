@@ -24,10 +24,10 @@ a per-chat agents toggle with a permission prompt are added.
   - **Text and prose have no box.** Agent prose sits directly on the window background. A user
     message is set apart by its own fill (a cool neutral, stronger than the faint fill — D155),
     by sitting at the right of the column, and by space — no outline.
-  - **Collapsed reasoning and tool lines are plain lines of text** with a small mark, not
-    boxed rows.
-  - **Selectors are text with a chevron** — `gpt-6.2-sol ▾` — with no outline and no fill until
-    hovered. The control row is a quiet line of words, not a row of boxes.
+  - **Collapsed reasoning and tool lines are plain lines of text.** A short trailing label
+    identifies the detail, such as `reasoning` or `14 lines`.
+  - **Composer selectors show a label and value**, such as `Codex gpt-6.2-sol`, with a fill
+    on hover, keyboard focus, or while the menu is open.
   - **One filled button per screen**: the primary action. Every other button is plain text,
     with no outline; it gains a faint fill on hover.
   - **Inputs** (search, composer, form fields) have a faint fill and no outline; the focused
@@ -47,9 +47,8 @@ a per-chat agents toggle with a permission prompt are added.
   provider with no logo gets its initial in a circle. Which logo belongs to which provider is a
   lookup table, not a branch in UI code. Unicode symbols and emoji are never used as icons —
   they render differently on every machine.
-- **Fewer marks.** If an icon repeats on every row, it is decoration: remove it. No avatar
-  beside each message, no icon before every tool line, no chevron on things that do not
-  collapse, no folder icons.
+- **Fewer marks.** Activity icons indicate states such as a failed or running step, or the
+  direction of an agent message. Leave out avatars beside messages and folder icons.
 - **Type:** a clean sans-serif for UI at 13–14 px; a monospace for code, commands, paths, and
   ids. Agent prose is the most readable thing on screen: 15 px, generous line height.
 - **No accent colour.** The interface is monochrome; the owner found a blue accent grating.
@@ -330,9 +329,8 @@ and activity is quiet.**
 
 - **Full size, primary text:** the user's messages and the agent's prose. Nothing else.
 - **Activity** — reasoning, tool calls, messages to and from other agents, workers being
-  started, waiting — is shown **collapsed by default, as one muted line each**: small
-  secondary text, a small mark, a short description, and nothing more. No card, no fill, no
-  header row, no body. For example:
+  started, waiting — appears in **muted activity lines**. Expandable lines generally start
+  collapsed. Reasoning with text starts open. For example:
   - `Thought for 4s`
   - `Ran cargo test -p yaac-protocol — passed`
   - `Edited 6 files`
@@ -346,7 +344,8 @@ and activity is quiet.**
   expands to the individual lines.
 - **Clicking an activity line expands it in place** to its detail: the command and its output,
   the full message with its *To* or *From* and its receipt, the list of workers. Expanded
-  detail is still drawn in the muted style. It collapses again on a second click.
+  detail is still drawn in the muted style. The open line ends in **Hide** and collapses on
+  a second click.
 - **Something that went wrong stays one line, but is not muted**: a failed command or a failed
   delivery keeps the failed mark and colour, so it is noticed without being opened.
 - **What needs the user is never collapsed**: approvals, questions, the permission prompt, and
@@ -356,9 +355,11 @@ and activity is quiet.**
   because it is what this agent is answering. Everything after it follows the rules above.
 
 - **A finished turn folds** (D156): once the agent's turn ends, its work becomes one quiet line
-  — `Worked for 26s ›`, `· interrupted`, `· failed` in the failed colour with the error under
-  it — and the final message is shown in full beneath. The line opens the work again; nothing
-  waiting on the user is ever behind it, and the changed-files line stays under the answer.
+  such as `Worked for 26s · 3 steps`, and the final message is shown in full beneath.
+  Interrupted or failed turns show the outcome before the step count. A failed turn uses
+  the failed colour and shows the error beneath the line. The line opens the work again.
+  Requests waiting on the user stay visible, and the changed-files line stays under the
+  answer.
 - **Times on hover** (D154): a message's time appears under it, small and secondary, in a line
   that is always kept free — the user's at the right under the bubble, the agent's at the left.
 - **The timeline** (D153): at the transcript's left edge a column of short muted dashes, one per
@@ -543,11 +544,11 @@ In every state a row or icon is a link to that thread.
 ### The control row
 
 Shows only what can actually be changed right now. In a draft: no Fork, no context meter. When
-a thread is read-only: no selectors at all. It is a line of plain-text selectors, each a word
-and a chevron, with no boxes around them.
+a thread is read-only: no selectors at all. The selectors show their names in secondary text
+and their values in primary text.
 
-On a thread a person started, the row includes **agents: ask ▾** (or *allow*): whether this
-chat's agent may start and message other threads without asking. A new chat starts on *ask*.
+On a thread a person started, **agents ask** or **agents allow** controls whether the agent
+may start and message other threads without asking. A new chat starts on *ask*.
 A worker thread has no such control — it acts under its root's answer.
 
 ### Links between agents
@@ -617,8 +618,8 @@ Each screen is drawn in dark and in light.
   `cargo fix --allow-dirty` in monospace, the directory `/home/dev/yaac`, and the buttons the
   harness offers: **Allow once  ⏎**, **Allow for this thread**, **Deny  Esc**.
 - Composer: placeholder "Message Codex…", dimmed, hint "Answer the approval above to continue".
-- Control row: `Codex · work ▸ gpt-6.2-sol ▾` · `effort: high ▾` · `mode: ask ▾` ·
-  `agents: ask ▾` · context meter "38%" · **Fork**.
+- Control row: `Codex · work gpt-6.2-sol` · `effort high` · `mode ask` ·
+  `agents ask` · context meter "38%" · **Fork**.
 - Agents panel: hidden (this thread has no relationships).
 
 ### 02 — The orchestrator: agents talking to agents
@@ -646,7 +647,7 @@ everyone is, without opening five windows.*
   **billing-service** · Claude · devbox" and the full text "Migration merged. 14 tests pass.
   One flaky test skipped: `test_refund_race`."
 - Composer: "Message Codex…"; a **Stop** button.
-- Control row: `Codex ▸ gpt-6.2-sol ▾` · `effort: high ▾` · `mode: ask ▾` · `agents: allow ▾`
+- Control row: `Codex gpt-6.2-sol` · `effort high` · `mode ask` · `agents allow`
   · "38%" · **Fork**.
 - **Agents panel, docked** (this is the docked state; the default is the pill — screens 27
   and 28). Header "Agents", an undock button, and the budget line
@@ -668,7 +669,7 @@ everyone is, without opening five windows.*
   1. The task that started this thread, **in full**, where a user message would be, labelled
      "From **Migrate auth module — orchestrator** · Codex · local": "Migrate the billing
      service to the new auth module. Report back when it is merged."
-  2. The finished turn opened again (D156): "Worked for … ⌄", then a tight run of muted
+  2. The finished turn opened again (D156). Its **Worked** line stays above a tight run of muted
      activity lines: `Thought for 9s`, `Edited 6 files`, `Ran cargo test -p billing — 14 passed`.
      Folded, only that line, the answer (3) and the changed-files line show.
   3. Agent prose, full size: "Merged to main. One flaky test was skipped."
@@ -758,11 +759,9 @@ step.*
   install: `YAAC`, search, **New**, the three toggle chips, **no Needs-you section**, and a
   tree with only `local — connected`; the draft is not listed (D107). Footer: Settings, the
   connection icon and "↑ 1".
-- Header: "New thread", breadcrumb `local · api · main`.
+- Header: "New thread", with the target **local** and the project selector **api** in the
+  breadcrumb. Choosing a project sets the target and default checkout for the draft.
 - Centre: empty, one hint line: "Describe what you want done."
-- A **draft bar** above the composer with one selector: `Project: api — local ▾`. The
-  thread will start in the root of that project's folder; the user picks a project, never a
-  path.
 - The **model picker is open**, attached directly above its trigger in the control row,
   grouped by provider instance:
   - **Codex** — gpt-6.2-sol (ticked, "default"), gpt-6.2-astra, gpt-6.1-terra
@@ -772,7 +771,7 @@ step.*
 - Composer with text typed, **markdown styled in place** with its syntax still visible:
   `# Investigate frame parsing` as a heading; "Reproduce the `**last-frame**` drop" with the
   word bold and the asterisks shown; `decode()` as inline code. A **Send  ⏎** button.
-- Control row: `Codex ▸ gpt-6.2-sol ▾` (matching the tick) · `effort: high ▾` · `mode: ask ▾`.
+- Control row: `Codex gpt-6.2-sol` (matching the tick) · `effort high` · `mode ask`.
   **No Fork. No context meter.**
 - Agents panel hidden.
 
@@ -789,7 +788,7 @@ step.*
   collapsed "Thinking…" with a spinner; a tool line "Reading `src/frame.rs`"; prose streaming,
   ending mid-sentence with a cursor.
 - Composer: "Message Codex…", a **Stop** button.
-- Control row: `Codex ▸ gpt-6.2-sol ▾` · `effort: high ▾` · `mode: ask ▾` · "4%" · **Fork**.
+- Control row: `Codex gpt-6.2-sol` · `effort high` · `mode ask` · "4%" · **Fork**.
 
 ### 10 — In use elsewhere
 
@@ -816,7 +815,7 @@ step.*
 - Title "Fork this thread".
 - "From": "Fix frame decoder · Codex · work · gpt-6.2-sol", "at the last completed turn
   (turn 12)".
-- "Continue with": a model selector showing `Claude ▸ opus-5.5`; beneath it
+- "Continue with": a model selector showing `Claude · opus-5.5`; beneath it
   "Instance: Claude on devbox · account: work@example.com".
 - A **result line, not a choice**: "**Handoff** — the destination is a different provider, so
   the conversation is passed as a transcript file." And beneath it in **secondary text** (it
@@ -843,7 +842,7 @@ step.*
   and the agent's answer), then a full-width divider labelled
   "Inherited from Fix frame decoder — read-only above this line", then empty space.
 - Composer enabled: "Message Claude…", **Send  ⏎**.
-- Control row: `Claude ▸ opus-5.5 ▾` · `effort: high ▾` · `mode: ask ▾` · "6%" · **Fork**.
+- Control row: `Claude opus-5.5` · `effort high` · `mode ask` · "6%" · **Fork**.
 
 ### 13 — Settings: targets
 
@@ -929,7 +928,7 @@ Three panels in the settings shell:
 
 *Per machine: what is installed, whether it works, and where it came from.*
 
-- Settings shell; **Providers** selected. A target selector: `devbox ▾`.
+- Settings shell; **Providers** selected. A target selector: `devbox`.
 - Instances, each a row with a mark, version, backend, and a note:
   - **Codex** — done mark — "Ready" · "daemon 0.171" · "found running" · "12 models" ·
     **Refresh**.
@@ -1096,7 +1095,7 @@ the same place, in one decision.*
   - Actions: one filled button **Allow  ⏎** (with the focus ring), then as plain text
     **Deny  Esc** and "Always allow in this chat".
 - Composer dimmed with the hint "Answer above to continue".
-- Control row: `Codex ▸ gpt-6.2-sol ▾` · `effort: high ▾` · `mode: ask ▾` · `agents: ask ▾`
+- Control row: `Codex gpt-6.2-sol` · `effort high` · `mode ask` · `agents ask`
   — the agents selector open as a small two-item menu: "Ask for permission" (ticked) and
   "Allow without asking".
 - Agents panel hidden (no workers yet).
@@ -1436,13 +1435,13 @@ the list.*
 *The harness's markup is never shown as the user's text (D141, P121–P123).*
 
 - **users-service** (Claude) open. The user's bubble: "The migration drops the last batch. Here
-  is the log:", then an inset block on the page background, a chevron and **Pasted text · 12
-  lines** in the secondary colour, then "Why does the retry skip it?", and under it a quiet
-  **› Context** (a system reminder the harness added).
+  is the log:", then the collapsed **Pasted text · 12 lines** block in secondary text,
+  then "Why does the retry skip it?" A quiet **Context** row below the bubble opens the
+  system reminder the harness added.
 - The agent's answer as prose.
 - The next bubble holds only a chip in monospace on the raised fill, **/model opus-5.5**, and
-  **› Context** (the command's output).
-- Under "Worked ⌄" (that finished turn opened again, D156), three notice lines: "Subagent
+  **Context** (the command's output).
+- The finished turn is open (D156), with three notice lines below its **Worked** line: "Subagent
   schema-check reported back", "Background command "cargo test
   -p users" completed (exit code 0)", "2 background shell commands didn't finish before the
   previous session ended" — no tags, no line breaks drawn as boxes.
@@ -1450,7 +1449,7 @@ the list.*
 ### 77 — The same, opened
 
 - As 76, with the paste opened (the log as plain proportional text, no line numbers, its own
-  copy button on hover), **⌄ Context** opened to "System reminder" (semibold, secondary) and
+  copy button on hover), **Context** opened to "System reminder" (semibold, secondary) and
   its text, and the last notice expanded to its summary and note as plain text.
 
 ### 78 — Moving a thread whose folder follows
@@ -1459,9 +1458,8 @@ the list.*
 
 - **Fix frame decoder** (Codex) chosen; the shell dimmed by the scrim. A dialog "Move “Fix
   frame decoder”": **Machine** "devbox · a thread stays on its machine" (shown, never chosen);
-  **Project**, a field-shaped dropdown on the faint fill with a chevron, preselected to the
-  first project the thread is not in (**api**); its menu lists the machine's projects, each
-  with its folder under it in mono. **Worktree · optional**, the same dropdown: the project's
+  The **Project** text selector starts on the first other project (**api**). Its menu lists
+  the machine's projects with each folder in monospace. **Worktree · optional**, the same dropdown: the project's
   own checkout first ("main · the project's own"), then the checkouts YAAC knows there; for a
   project outside git it reads "None", disabled, with "This project is not in git." under it.
 - An information mark and the sentence: "The agent will work in /home/dev/api from its next
@@ -1509,10 +1507,10 @@ the list.*
 
 ### 84 — An open tool call
 
-- **users-service**, the "Ran cargo test -p users · 14 passed" line open (D158): the line keeps a
-  faint fill and a down chevron where the dot was; under it, the output and "exit 0", with a thin
-  guide down the left of the body that closes it when clicked (it thickens under the pointer,
-  tooltip "Collapse"). The title is not repeated inside.
+- **users-service**, with the "Ran cargo test -p users · 14 passed" line open (D158). The row
+  ends in **Hide**, and the body shows the output and **Success**. Click the row or the thin
+  guide at the left of the body to collapse it. The guide thickens on hover and shows
+  the tooltip **Collapse**.
 
 ### 85 — Hidden reasoning between commands
 
@@ -1587,22 +1585,22 @@ D150. The orchestrator's second turn, as `yaacd` reads its `yaac` tool calls:
   At the transcript's left edge, a column of ~33 short muted dashes; the four or five standing
   for the prompts in view are longer and in the primary text colour. One dash is hovered: a
   small raised card beside it reads "Actually, revert that rename." with "4 Nov, 21:00" under
-  it in secondary text. In view, finished turns folded into "Worked for 3m 34s ›" lines, one
-  "Worked for 21s · interrupted ›" with no answer under it, and the user's messages in their
-  right-aligned bubbles. "Jump to bottom (Ctrl+End)" floats above the composer.
+  it in secondary text. Finished turns fold into lines such as "Worked for 3m 34s · 2 steps".
+  One reads "Worked for 21s · interrupted · 1 step" with no answer below it. The user's
+  messages sit in right-aligned bubbles. "Jump to bottom (Ctrl+End)" floats above the composer.
 
 ### 101 — Finished turns, folded
 
-- The same thread at its end: each prompt, a quiet "Worked for 2m 41s ›" line under it, and the
-  agent's final answer in full. The reasoning, the commands and the interim messages of each
-  turn are behind its line. The newest dashes of the timeline are lit.
+- The same thread at its end. After each prompt, a quiet line such as "Worked for 2m 41s · 1 step"
+  opens its reasoning, commands and interim messages. The agent's final answer is visible in
+  full. The newest dashes of the timeline are lit.
 
 ### 102 — A finished turn opened again
 
 - As 101 with "Check the benchmark again after the rebase." opened: the line reads "Worked for
-  3m 18s" with its chevron turned down, and under it the turn's work as it was while it ran —
+  3m 18s · 2 steps". Below it is the turn's work as it was while it ran, including
   "Thought for 3s", "Ran cargo test -p toml-next", the interim "Tests pass; checking the
-  samples next.", "Ran ./scripts/samples.sh" — then the final answer.
+  samples next.", and "Ran ./scripts/samples.sh", followed by the final answer.
 
 ### 103 — A message's time, on hover
 
@@ -1612,9 +1610,9 @@ D150. The orchestrator's second turn, as `yaacd` reads its `yaac` tool calls:
 
 ### 104 — A turn that failed
 
-- Scrolled to "Run clippy on the whole crate.": under it "Worked for 3m 5s · failed ›" in the
-  failed colour, and the error "The model is overloaded. Try again in a moment." beneath it,
-  visible without opening the turn. No answer follows; the next prompt does.
+- Scrolled to "Run clippy on the whole crate." Below it, "Worked for 3m 5s · failed · 1 step"
+  uses the failed colour. The error "The model is overloaded. Try again in a moment." is
+  visible without opening the turn. The next prompt follows the error.
 
 ### 110 — Rate limits at the bottom of the sidebar
 
@@ -1677,11 +1675,11 @@ are alive.
 
 ### 132 — Thirty agents, docked
 
-- **Workers (21)**: search-service (running) with index-rebuild (needs you) under it, the two
-  running Codex subagents, then users-service (done) with its Claude subagents under it —
-  running and waiting before done. The list is scrolled to its end: under the last of them,
-  a quiet chevron line **"› 17 inactive"** (billing-service and 16 Codex subagents, one of them
-  stopped), folded.
+- **Workers 21** includes search-service (running) with index-rebuild (needs you) under it,
+  the two running Codex subagents, then users-service (done) with its Claude subagents under
+  it, running and waiting before done. At the end of the list, **Show 17 inactive agents**
+  reveals billing-service and 16 Codex subagents, one of them stopped. The same line reads
+  **Show fewer** when open.
 
 ### 133 — Thirty agents, more alive than the pill has room for
 
