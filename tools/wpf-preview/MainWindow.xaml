@@ -417,6 +417,7 @@
                       FontSize="{DynamicResource Design.type.caption.size}" />
               <Grid>
                 <TextBlock x:Name="CommanderPlaceholder" VerticalAlignment="Center" IsHitTestVisible="False"
+                           AutomationProperties.AutomationId="commander.placeholder"
                            Foreground="{DynamicResource YaacMuted}" FontSize="{DynamicResource Design.type.ui.size}" />
                 <TextBox x:Name="CommanderQuery" BorderThickness="0" Padding="0" Background="Transparent"
                          VerticalContentAlignment="Center" FontSize="{DynamicResource Design.type.ui.size}"
