@@ -329,12 +329,12 @@ pub(crate) mod tests {
             for _ in 0..accepts {
                 let Ok((stream, _)) = listener.accept() else { return };
                 let (hello, after_hello) = (hello.clone(), after_hello.clone());
-                std::thread::spawn(move || answer_hello(stream, hello, after_hello));
+                std::thread::spawn(move || answer_hello(stream, hello, after_hello, None));
             }
         });
     }
 
-    fn answer_hello(mut stream: std::net::TcpStream, hello: Value, after_hello: Vec<Message>) {
+    fn answer_hello(mut stream: std::net::TcpStream, hello: Value, after_hello: Vec<Message>, prefs: Option<Value>) {
         stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         let mut decoder = FrameDecoder::new();
         let mut buf = [0; 8192];
@@ -351,7 +351,13 @@ pub(crate) mod tests {
                 let Frame::Message(bytes) = frame else { continue };
                 let Ok(Message::Request { id, method, .. }) = serde_json::from_slice(&bytes) else { continue };
                 let hello_now = method == yaac_protocol::attach::names::HELLO;
-                let result = if hello_now { hello.clone() } else { json!({}) };
+                let result = if hello_now {
+                    hello.clone()
+                } else if method == yaac_hub::protocol::names::UI_STATE_GET {
+                    prefs.clone().unwrap_or_else(|| json!({}))
+                } else {
+                    json!({})
+                };
                 let reply = if hello_now && result.get("hubMoved").is_some() {
                     Message::Error { id: Some(id), error: yaac_protocol::rpc::ErrorObject::new(
                         yaac_protocol::rpc::ErrorCode::from_wire(yaac_protocol::attach::HUB_MOVED), "The hub moved."
@@ -730,6 +736,75 @@ pub(crate) mod tests {
         app.apply(vec![Action::RemoveHub(2)]);
         app.apply(vec![Action::RemoveHub(1)]);
         assert_eq!(app.desk_hubs.as_ref().unwrap().saved.hubs.len(), 2, "the attached hub is not removed");
+    }
+
+    #[test]
+    fn switching_hubs_never_carries_over_the_old_theme() {
+        use crate::theme::{Palette, ThemeChoice};
+        use yaac_core::prefs::keys::THEME;
+        use yaac_core::themes::Theme;
+
+        let harbor = Theme::parse(br##"{"name":"Harbor","colors":{"bg":"#131F2B"}}"##).unwrap();
+        let dawn = Theme::parse(br##"{"name":"Dawn","base":"light","colors":{"bg":"#FAF0E0"}}"##).unwrap();
+        let stored = |theme: &Theme| json!({ "mode": "custom", "catalog": {
+            "selected": theme.name, "entries": { (&theme.name): theme }
+        }});
+        let harbor_state = stored(&harbor);
+        for (destination, mode) in [
+            (json!({}), ThemeChoice::System),
+            (json!({ (THEME): "light" }), ThemeChoice::Light),
+            (json!({ (THEME): stored(&dawn) }), ThemeChoice::Custom),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let config = local(dir.path());
+            let fixture = |id: &'static str, prefs: Value, accepts| {
+                let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                let address = listener.local_addr().unwrap().to_string();
+                std::thread::spawn(move || {
+                    let hello = json!({ "build": crate::BUILD, "targets": [], "hubId": id });
+                    for _ in 0..accepts {
+                        let (stream, _) = listener.accept().unwrap();
+                        let (hello, prefs) = (hello.clone(), prefs.clone());
+                        std::thread::spawn(move || answer_hello(stream, hello, Vec::new(), Some(prefs)));
+                    }
+                });
+                address
+            };
+            let a = fixture("theme-a", json!({ "values": { (THEME): &harbor_state } }), 2);
+            let b = fixture("theme-b", json!({ "values": destination }), 1);
+            save_hubs(&config.paths.config_dir, json!({
+                "hubs": [{ "address": a }, { "address": b }], "selected": a
+            }));
+            let mut app = window(config);
+            let ready = |a: &YaacApp| a.hub.as_ref().unwrap().prefs_loaded;
+            let assert_default = |app: &YaacApp| {
+                assert_eq!(app.ui.theme, ThemeChoice::System);
+                assert!(app.ui.themes.entries.is_empty());
+                assert_ne!(app.palette_for(&app.ctx), Palette::custom(&harbor));
+            };
+
+            wait(&mut app, "hub A did not load its theme", ready);
+            assert_eq!(app.ui.theme, ThemeChoice::Custom);
+            assert_eq!(app.palette_for(&app.ctx), Palette::custom(&harbor));
+
+            app.apply(vec![Action::SelectHub(1)]);
+            assert_default(&app);
+            wait(&mut app, "hub B did not load preferences", ready);
+            assert_eq!(app.ui.theme, mode);
+            if mode == ThemeChoice::Custom {
+                assert_eq!(app.palette_for(&app.ctx), Palette::custom(&dawn));
+                assert_eq!(app.ui.themes.entries.len(), 1);
+            } else {
+                assert!(app.ui.themes.entries.is_empty());
+            }
+
+            app.apply(vec![Action::SelectHub(0)]);
+            assert_default(&app);
+            wait(&mut app, "hub A did not restore its theme", ready);
+            assert_eq!(app.ui.theme, ThemeChoice::Custom);
+            assert_eq!(app.palette_for(&app.ctx), Palette::custom(&harbor));
+            assert_eq!(app.ui.themes.entries.len(), 1);
+        }
     }
 
     #[test]

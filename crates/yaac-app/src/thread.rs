@@ -953,7 +953,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         d.insert_temp(id, layout);
         changed
     });
-    let repositioning = jumping || dragged_to.is_some() || app.ui.scroll_end || layout_changed;
+    let mut repositioning = jumping || dragged_to.is_some() || app.ui.scroll_end || layout_changed;
     let forced_offset = app.ui.timeline.force_inset.as_ref().and_then(|anchor| {
         let item = t.index_of(&anchor.item)?;
         let block = bl.iter().position(|b| block_items(b).contains(&item))?;
@@ -1028,7 +1028,13 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
             // screen (D163). Blocks above it measured since moved it in this layout; the
             // offset moves by as much, so the content does not jump under a still offset and
             // a wheel notch moves it by a notch, however wrong a guessed height was.
-            sa = sa.vertical_scroll_offset((tops[i] + off).max(0.0));
+            let offset = (tops[i] + off).max(0.0);
+            // A prepended page can move the anchor even when the viewport size is unchanged.
+            // Do not let the previous layout's elastic return unpin the reading position.
+            repositioning |= app.ui.timeline.last.as_ref().is_some_and(|(thread, _, top)| {
+                thread == key && (offset - top).abs() > 0.5
+            });
+            sa = sa.vertical_scroll_offset(offset);
         }
     }
     let mut changed = false;

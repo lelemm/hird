@@ -743,10 +743,24 @@ mod tests {
         assert!(rail["timeline.scrollbar"].visual.top() > anchors["timeline.scrollbar"].visual.top());
     }
 
+    fn with_unloaded_prompts(ctx: &egui::Context) -> YaacApp {
+        let mut app = app(ctx);
+        settle(&mut app, ctx);
+        // Opening prefetch already filled this small fixture. Keep only its recent turns
+        // locally so these navigation tests still exercise a real thread/read around request.
+        let rev = app.client.state.next_stamp();
+        let transcript = app.client.state.transcripts.get_mut(&threads::parser()).unwrap();
+        let first = transcript.index_of(&yaac_protocol::ItemId::new("pl24-u")).unwrap();
+        let recent = transcript.items()[first..].to_vec();
+        transcript.replace_all(recent, rev);
+        app.ui.scroll_end = true;
+        app
+    }
+
     #[test]
     fn clicking_a_grouped_dash_loads_and_scrolls_to_the_selected_prompt() {
         let ctx = egui::Context::default();
-        let mut app = app(&ctx);
+        let mut app = with_unloaded_prompts(&ctx);
         crate::anchors::enable(true);
         settle(&mut app, &ctx);
         let dashes = app.ui.timeline.dashes.clone();
@@ -788,7 +802,7 @@ mod tests {
     fn keyboard_timeline_cursor_has_an_accessible_identity_and_jumps_only_on_enter() {
         use egui::{Key, Modifiers};
         let ctx = egui::Context::default();
-        let mut app = app(&ctx);
+        let mut app = with_unloaded_prompts(&ctx);
         let key = threads::parser();
         let target = yaac_protocol::ItemId::new("pl0-u");
         let focus = egui::Id::unique(("thread-timeline", &key));

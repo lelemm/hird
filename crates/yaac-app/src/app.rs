@@ -2716,6 +2716,12 @@ impl YaacApp {
             (conn, backend)
         } else {
             self.close_thread_views();
+            // The next frame can arrive before the new hub's preferences.
+            self.saved_prefs.reset_theme();
+            self.ui.theme = self.saved_prefs.theme;
+            self.ui.themes = self.saved_prefs.themes.clone();
+            self.theme_import = Default::default();
+            self.applied = None;
             let (conn, client, backend) = connect_hub(config, &self.ctx);
             self.client = client;
             self.ui.sidebar_discovery = Default::default();
@@ -3091,20 +3097,31 @@ impl YaacApp {
     /// A choice made here before they arrived (the user picked a theme right after connecting)
     /// wins over the stored value: it is kept, and [`Self::persist_prefs`] sends it next.
     pub(crate) fn apply_stored_prefs(&mut self, stored: &[(String, serde_json::Value)]) {
+        use yaac_core::prefs::keys::{COMPOSER_HISTORY, THEME};
+
         let mut local = self.ui.prefs();
         local.diff_side_by_side = self.browsers.side_by_side;
         let made_here: Vec<&str> = local
             .changed(&self.saved_prefs)
             .into_iter()
-            .filter(|&k| k != yaac_core::prefs::keys::COMPOSER_HISTORY)
+            .filter(|&k| k != COMPOSER_HISTORY)
             .collect();
+        let picked_builtin = local.theme != ThemeChoice::Custom && local.themes == self.saved_prefs.themes;
         let mut p = local.clone();
+        // A missing theme key leaves the saved baseline, including the defaults on a new hub.
+        p.theme = self.saved_prefs.theme;
+        p.themes = self.saved_prefs.themes.clone();
         for (k, v) in stored {
             p.load(k, v);
         }
         self.saved_prefs = p.clone();
         for k in made_here {
-            p.load(k, &local.value(k));
+            if k == THEME && picked_builtin {
+                // The user changed modes, so keep the destination's catalog.
+                p.theme = local.theme;
+            } else {
+                p.load(k, &local.value(k));
+            }
         }
         self.ui.load_prefs(&p);
         self.browsers.side_by_side = p.diff_side_by_side;
@@ -3914,6 +3931,21 @@ pub(crate) mod tests {
     #[cfg(feature = "hub")]
     #[test]
     fn a_choice_made_before_the_stored_ones_arrive_wins_and_is_written() {
+        use serde_json::json;
+        use yaac_core::themes::Theme;
+
+        let dawn = Theme::parse(br##"{"name":"Dawn","base":"light","colors":{"bg":"#FAF0E0"}}"##).unwrap();
+        let stored = json!({ "mode": "custom", "catalog": { "selected": "Dawn", "entries": { "Dawn": dawn } } });
+        let mut saved = stored.clone();
+        saved["mode"] = json!("light");
+
+        check_pending_builtin_theme(Some(json!("dark")), json!("light"));
+        check_pending_builtin_theme(None, json!("light"));
+        check_pending_builtin_theme(Some(stored), saved);
+    }
+
+    #[cfg(feature = "hub")]
+    fn check_pending_builtin_theme(stored_theme: Option<serde_json::Value>, expected: serde_json::Value) {
         use std::io::{Read, Write};
         use std::net::TcpListener;
         use std::time::{Duration, Instant};
@@ -3946,7 +3978,11 @@ pub(crate) mod tests {
                             // The hub is slow: the user chooses before it answers.
                             asked_tx.send(()).unwrap();
                             answer_rx.recv().unwrap();
-                            json!({ "values": { (keys::THEME): "dark", (keys::FONT_SIZE): 16.0 } })
+                            let mut values = json!({ (keys::FONT_SIZE): 16.0 });
+                            if let Some(theme) = &stored_theme {
+                                values[keys::THEME] = theme.clone();
+                            }
+                            json!({ "values": values })
                         }
                         hub_names::UI_STATE_SET => {
                             sets.push((params["key"].clone(), params["value"].clone()));
@@ -3996,8 +4032,8 @@ pub(crate) mod tests {
         assert_eq!(app.ui.font_size, 16.0);
         app.persist_prefs();
         let sets = hub.join().unwrap();
-        assert_eq!(sets, vec![(json!(keys::THEME), app.ui.prefs().value(keys::THEME))]);
-        assert_ne!(app.ui.prefs().value(keys::THEME), json!("dark"));
+        assert_eq!(app.ui.prefs().value(keys::THEME), expected);
+        assert_eq!(sets, vec![(json!(keys::THEME), expected)]);
     }
 
     /// A theme imported on a client of another computer's hub (the phone) is sent to the hub,
