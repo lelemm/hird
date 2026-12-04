@@ -242,10 +242,10 @@ public partial class MainWindow
         inboxFooter!.Children.Clear();
         inboxButtons.Clear();
 
-        var group = new WrapPanel();
-        var pinned = new WrapPanel();
         var height = DesignResources.Number("control.height");
         var gap = DesignResources.Number("space.s");
+        var group = new InboxActionRows(gap);
+        var pinned = new InboxActionRows(gap);
         var margin = DesignResources.Number("depth.dialogMargin");
         var padding = DesignResources.Number("depth.dialogPad");
         var form = DesignResources.Number("depth.dialogForm");
@@ -263,9 +263,7 @@ public partial class MainWindow
             SetDialogActionText(button, label, Text(hints, name));
             button.IsEnabled = !integrator || enabled;
             button.IsDefault = kind == "primary" && integrator && enabled && !keyless;
-            button.HorizontalAlignment = HorizontalAlignment.Left;
-            button.MaxWidth = Math.Max(0, available - gap);
-            button.Margin = new Thickness(0, 0, gap, gap);
+            button.Margin = new Thickness(0);
             if (keyless)
             {
                 button.PreviewKeyDown += (_, e) =>
@@ -292,7 +290,8 @@ public partial class MainWindow
         }
 
         group.Measure(new Size(available, double.PositiveInfinity));
-        var scroll = group.DesiredSize.Height > (height + gap) * 3 && buttons.Any(entry => !entry.Pinned);
+        var footerLimit = height * 3 + gap * 2;
+        var scroll = group.DesiredSize.Height > footerLimit && buttons.Any(entry => !entry.Pinned);
         if (scroll)
         {
             foreach (var (button, pin) in buttons)
@@ -301,9 +300,11 @@ public partial class MainWindow
                 group.Children.Remove(button);
                 pinned.Children.Add(button);
             }
+            pinned.Measure(new Size(available, double.PositiveInfinity));
+            var pinnedHeight = pinned.Children.Count > 0 ? pinned.DesiredSize.Height + gap : 0;
             inboxFooter.Children.Add(new ScrollViewer
             {
-                Content = group, MaxHeight = (height + gap) * (pinned.Children.Count > 0 ? 2 : 3) - gap,
+                Content = group, MaxHeight = Math.Max(height, footerLimit - pinnedHeight),
                 Tag = "sidebar", Focusable = false, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
                 Template = (ControlTemplate)FindResource("YaacVerticalViewport"),
@@ -319,9 +320,48 @@ public partial class MainWindow
         if (reason is not null)
         {
             reason.VerticalAlignment = VerticalAlignment.Center;
-            reason.Margin = new Thickness(DesignResources.Number("space.xs"), 0, 0, gap);
+            reason.Margin = new Thickness(DesignResources.Number("space.xs"), 0, 0, 0);
             AutomationProperties.SetAutomationId(reason, "dialog.inbox.reason");
             (scroll && pinned.Children.Count > 0 ? pinned : group).Children.Add(reason);
+        }
+    }
+
+    private sealed class InboxActionRows(double gap) : Panel
+    {
+        protected override Size MeasureOverride(Size available)
+        {
+            foreach (UIElement child in InternalChildren)
+                child.Measure(new Size(available.Width, double.PositiveInfinity));
+            return FlowRows(available.Width, arrange: false);
+        }
+
+        protected override Size ArrangeOverride(Size size)
+        {
+            FlowRows(size.Width, arrange: true);
+            return size;
+        }
+
+        private Size FlowRows(double available, bool arrange)
+        {
+            double x = 0, y = 0, rowHeight = 0, width = 0;
+            foreach (UIElement child in InternalChildren)
+            {
+                if (child.Visibility == Visibility.Collapsed) continue;
+                var childWidth = Math.Min(available, Math.Ceiling(child.DesiredSize.Width));
+                var childHeight = child.DesiredSize.Height;
+                if (x > 0 && x + gap + childWidth > available)
+                {
+                    y += rowHeight + gap;
+                    x = 0;
+                    rowHeight = 0;
+                }
+                if (x > 0) x += gap;
+                if (arrange) child.Arrange(new Rect(x, y, childWidth, childHeight));
+                x += childWidth;
+                rowHeight = Math.Max(rowHeight, childHeight);
+                width = Math.Max(width, x);
+            }
+            return new Size(width, y + rowHeight);
         }
     }
 }

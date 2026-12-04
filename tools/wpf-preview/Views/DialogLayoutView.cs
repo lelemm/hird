@@ -172,6 +172,14 @@ internal sealed class DialogLayoutView : StackPanel
                     color: TranscriptColors.Tone(node.Value("tone").Text(), TranscriptColors.Text),
                     size: style switch { "heading" => 16, "caption" => 12, _ => null });
                 if (style == "code") label.FontFamily = new FontFamily("Cascadia Mono, Consolas");
+                if (hosted)
+                {
+                    var typography = style switch { "heading" => "section", "caption" => "caption", "code" => "mono", _ => "ui" };
+                    label.SetResourceReference(TextBlock.FontSizeProperty, $"Design.type.{typography}.size");
+                    label.SetResourceReference(TextBlock.LineHeightProperty, $"Design.type.{typography}.line");
+                    label.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+                    if (style == "heading") label.FontWeight = FontWeights.Bold;
+                }
                 into.Add(label);
                 break;
             }
