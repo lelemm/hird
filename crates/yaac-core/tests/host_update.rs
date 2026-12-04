@@ -138,13 +138,23 @@ fn a_window_on_the_pc_says_what_the_phone_asked_for() {
     w.pump();
     assert_eq!(w.state.hub.outcome, HelloOutcome::Attached);
     hub.progress(json!({ "opId": "op-phone-1", "build": PHONE, "phase": "downloading", "done": 1, "total": 9 }));
+    w.pump();
+    let download = w.window_notice().unwrap();
+    assert_eq!(download.text, "Updating the hub to YAAC build 1060 (requested from another device)…");
+    let id = download.id;
+
     hub.progress(json!({ "opId": "op-phone-1", "build": PHONE, "phase": "downloading", "done": 5, "total": 9 }));
     hub.progress(json!({ "opId": "op-phone-1", "build": PHONE, "phase": "installing" }));
     w.pump();
-    let notices: Vec<&str> = w.errors.iter().filter(|e| e.key.is_none()).map(|e| e.text.as_str()).collect();
-    assert_eq!(notices.len(), 2, "one notice per step, not per chunk: {notices:?}");
-    assert!(notices[1].starts_with("Updating YAAC to build 1060, requested from another device"), "{notices:?}");
+    assert_eq!(w.errors.len(), 1, "one notice throughout the update");
+    let installing = w.window_notice().unwrap();
+    assert_eq!(installing.id, id);
+    assert_eq!(installing.text, "Installing YAAC build 1060 (requested from another device). The hub will restart.");
     assert!(!w.state.hub.host_update.as_ref().unwrap().requested_here);
+
+    hub.progress(json!({ "opId": "op-phone-1", "build": PHONE, "phase": "succeeded" }));
+    w.pump();
+    assert!(w.window_notice().is_none());
 }
 
 

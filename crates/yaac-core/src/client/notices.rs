@@ -160,9 +160,11 @@ impl Client {
     pub(super) fn refresh_host_update_notice(&mut self) {
         if let Some(update) = self.state.hub.host_update.as_ref().filter(|u| u.phase.active()) {
             let number = crate::update::build_number(&update.build).map_or(update.build.as_str().to_owned(), |n| n.to_string());
+            let origin = if update.requested_here { "" } else { " (requested from another device)" };
             let text = match update.phase {
-                HostUpdatePhase::Installing | HostUpdatePhase::Restarting => format!("Installing YAAC build {number}. The hub will restart."),
-                _ => format!("Updating the hub to YAAC build {number}…"),
+                HostUpdatePhase::Installing | HostUpdatePhase::Restarting =>
+                    format!("Installing YAAC build {number}{origin}. The hub will restart."),
+                _ => format!("Updating the hub to YAAC build {number}{origin}…"),
             };
             self.condition_notice(NoticeCondition::HostUpdate, None, text, NoticeTone::Info);
         } else {
