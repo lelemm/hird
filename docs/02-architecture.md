@@ -904,6 +904,9 @@ Queued user input has one edit lane per thread. It streams each new ledger snaps
 through the ordered persistence service. A durable dispatch marker precedes the
 harness call, including when a user promotes a queued message. Recovery keeps a
 handoff without a confirmed outcome visible as uncertain and withholds another send.
+The operation ledger streams its retained snapshot during startup or an idle maintenance
+window. Calls admitted during rotation wait for the selected writer. Diagnostics report
+the retained count and whether maintenance is waiting, rotating or stalled.
 
 Run `yaacd load` on a target to print its latest sample with the current downgrade status.
 The command reads the current durable stop marker and checks that the daemon has released

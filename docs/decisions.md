@@ -300,6 +300,9 @@ acknowledging an effect that depends on it.
 Serialize queue updates within each thread and stream their primary snapshots through
 the same service. Record dispatch before calling the harness, including promotion
 from the queue. After a crash, an unresolved dispatch is visible as uncertain.
+Stream operation-log pruning under the existing writer budget. Check once per minute
+and rotate at an idle opportunity. Keep the verified old log on a pre-rename maintenance
+failure. The new writer must publish its name before any subsequent operation effect.
 
 **P564. Proposed.** Bound the wait for provider disposal during shutdown to five seconds.
 On failure or timeout, fence both the registry and native ingress, drain accepted storage

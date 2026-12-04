@@ -821,6 +821,10 @@ Queue admission and edits wait for the queue snapshot and its journal change. An
 automatic dispatch or `turn/queuePromote` waits for a durable handoff marker before
 sending input. An interrupted handoff remains uncertain on recovery. The target
 never uses that marker as an instruction to send again.
+Operation expiry keeps its existing 14-day window. The target prunes that history in
+maintenance. A failed optional snapshot that leaves the old name intact retains
+those operation IDs until maintenance succeeds. A replacement with an uncertain
+directory entry must cross its publication barrier before a new effect can run.
 
 - Every state-changing request — `thread/start`, `turn/start`, `turn/steer`, `thread/fork`,
   `request/respond`, `inbox/respond` — carries a client-generated `opId`. A local integrator

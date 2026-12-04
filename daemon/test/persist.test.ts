@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
-import { OpLog } from "../src/session/ops.js";
+import { OpLog, OP_RETENTION_MS } from "../src/session/ops.js";
 import { Persistence, type AppendIo } from "../src/util/persist.js";
 
 function gate() {
@@ -427,25 +427,25 @@ test("an operation-log rotation blocks new effects until its name can be synced"
   }
 });
 
-test("startup pruning defers an oversized rotation and keeps expired operation ids", async () => {
+test("startup pruning streams more retained history than one write reservation", async () => {
   const { file, cleanup } = fixture();
   const log = file("ops.jsonl");
   const outcome = { ok: true, result: "x".repeat(90) };
   const record = (op: string, at: number) =>
-    `${JSON.stringify({ op, method: "test", phase: "begin", at })}\n${JSON.stringify({ op, phase: "end", at, outcome })}\n`;
-  const original = record("expired", 1) + Array.from({ length: 6 }, (_, i) => record(String(i), Date.now())).join("");
-  fs.writeFileSync(log, original);
+    `${JSON.stringify({ op, method: "test", phase: "begin", at })}\n${JSON.stringify({ op, phase: "end", outcome, at })}\n`;
+  const kept = Array.from({ length: 6 }, (_, i) => record(String(i), Date.now())).join("");
+  assert.ok(Buffer.byteLength(kept) > 1024);
+  fs.writeFileSync(log, record("expired", 1) + kept);
   try {
     for (let i = 0; i < 2; i++) {
-      const warnings: string[] = [];
-      const persistence = new Persistence((line) => warnings.push(line), undefined, 1024);
+      const persistence = new Persistence(() => {}, undefined, 1024);
       const ops = new OpLog(log, persistence);
       try {
         await ops.ready;
-        assert.equal(ops.has("expired"), true);
-        assert.equal(await ops.run("test", "expired", async () => assert.fail("an unpruned operation still deduplicates")), outcome.result);
-        assert.equal(fs.readFileSync(log, "utf8"), original);
-        assert.match(warnings.join("\n"), /exceed the persistence byte limit/);
+        assert.equal(ops.has("expired"), false);
+        assert.equal(await ops.run("test", "0", async () => assert.fail("a retained operation still deduplicates")), outcome.result);
+        assert.equal(fs.readFileSync(log, "utf8"), kept);
+        assert.equal(persistence.inputLoad.writers, 0);
         if (i === 1) assert.equal(await ops.run("test", "new", async () => 7), 7);
       } finally {
         await ops.close();
@@ -453,6 +453,64 @@ test("startup pruning defers an oversized rotation and keeps expired operation i
       }
     }
   } finally {
+    cleanup();
+  }
+});
+
+test("live pruning drains the old writer and holds new operations until the new name is durable", async () => {
+  const { file, cleanup } = fixture();
+  const log = file("ops.jsonl");
+  const now = Date.now();
+  const later = now + 60_000;
+  fs.writeFileSync(log, [
+    { op: "old", method: "test", phase: "begin", at: now },
+    { op: "kept", method: "test", phase: "begin", at: later },
+    { op: "kept", phase: "end", at: later, outcome: { ok: true, result: 1 } },
+  ].map(row => JSON.stringify(row) + "\n").join(""));
+  const persistence = new Persistence(() => {});
+  const ops = new OpLog(log, persistence);
+  const held = gate();
+  const syncing = gate();
+  const open = fs.promises.open;
+  try {
+    await ops.ready;
+    assert.equal(ops.has("old"), true);
+    assert.equal(await ops.run("test", "kept", async () => assert.fail("an admitted effect replayed")), 1);
+    fs.promises.open = async (...args: Parameters<typeof open>) => {
+      const handle = await open(...args);
+      if (args[0] === path.dirname(log) && args[1] === "r") {
+        const sync = handle.sync.bind(handle);
+        handle.sync = async () => { syncing.resolve(); await held.promise; await sync(); };
+      }
+      return handle;
+    };
+    const rotation = ops.maintain(now + OP_RETENTION_MS + 1);
+    void rotation.catch(() => {});
+    await Promise.race([syncing.promise, rotation.then(() => assert.fail("the replacement must reach its name barrier"))]);
+    assert.match(ops.loadStatus(), /maintenance=rotating/);
+    let acted = false;
+    const effect = ops.run("test", "new", async () => { acted = true; return 2; });
+    void effect.catch(() => {});
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(acted, false);
+    assert.equal(ops.has("old"), true);
+    held.resolve();
+    await rotation;
+    assert.equal(await effect, 2);
+    assert.equal(ops.has("old"), false);
+    assert.equal(await ops.close(), true);
+    const reopened = new OpLog(log, persistence);
+    try {
+      assert.equal(await reopened.run("test", "kept", async () => assert.fail("retained effect replayed")), 1);
+      assert.equal(await reopened.run("test", "new", async () => assert.fail("new effect replayed")), 2);
+    } finally {
+      await reopened.close();
+    }
+  } finally {
+    held.resolve();
+    fs.promises.open = open;
+    await ops.close();
+    await persistence.close();
     cleanup();
   }
 });

@@ -358,8 +358,8 @@ export class Persistence {
   }
 
   /** Optional pruning may keep the old inode. A renamed inode still owes publication. */
-  rotateAtStartup(file: string, kind: string, data: string): Promise<boolean> {
-    return this.submitReplacement(file, kind, data, true, true);
+  rotateSnapshot(file: string, kind: string, parts: Iterable<string>): Promise<boolean> {
+    return this.submitReplacement(file, kind, parts, true, true);
   }
 
   private submitReplacement(file: string, kind: string, data: Replacement, durable: boolean, maintenance: boolean,
@@ -377,7 +377,7 @@ export class Persistence {
       return Promise.resolve(false);
     }
     if (maintenance && !this.reserve(bytes)) {
-      this.failed(kind, new Error("startup prune deferred while the persistence queue is full or stopping"));
+      this.failed(kind, new Error("prune deferred while the persistence queue is full or stopping"));
       return Promise.resolve(false);
     }
     const inputCharge = materialized && !maintenance && !this.reserve(bytes) ? bytes + WRITE_OVERHEAD : 0;
@@ -386,7 +386,7 @@ export class Persistence {
     const done = previous.catch(() => {}).then(() => this.perform(() =>
       this.writeReplacement(file, kind, data, bytes, durable, maintenance, recoverable))).finally(() => {
       if (inputCharge) this.releaseInput(inputCharge);
-      else if (materialized) this.release(bytes);
+      else if (materialized || maintenance) this.release(bytes);
       if (this.replacements.get(file) === done) this.replacements.delete(file);
     });
     this.replacements.set(file, done);
@@ -434,7 +434,7 @@ export class Persistence {
       return true;
     } catch (error) {
       if (maintenance) {
-        this.failed(kind, new Error(`startup prune ${installed ? "awaits directory publication" : "deferred"}: ${(error as Error).message}`));
+        this.failed(kind, new Error(`prune ${installed ? "awaits directory publication" : "deferred"}: ${(error as Error).message}`));
         return installed;
       }
       this.failed(kind, error, durable && !recoverable ? file : undefined);

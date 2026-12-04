@@ -29,27 +29,36 @@ type Line =
 export type Reconciler = (method: string, opId: string, previous?: ErrorObject) => Promise<Outcome | null>;
 
 export const OP_RETENTION_MS = 14 * 24 * 3600 * 1000;
+const OP_PRUNE_INTERVAL_MS = 60_000;
 
 export class OpLog {
   private records = new Map<string, OpRecord>();
   private inflight = new Map<string, { method: string; result: Promise<unknown> }>();
-  private readonly writer: Promise<DurableLog>;
+  private writer: Promise<DurableLog>;
+  private readonly timer: NodeJS.Timeout;
+  private queuedCutoff?: number;
+  private rotation?: Promise<void>;
+  private earliest = Infinity;
+  private lastPrune?: number;
+  private maintenanceStalled = false;
   private closing = false;
 
   constructor(
     private readonly file: string,
-    persistence: Persistence,
+    private readonly persistence: Persistence,
     private readonly reconcile: Reconciler = async () => null,
     dirtyStart = false,
   ) {
     this.load(persistence);
-    this.writer = this.open(persistence, dirtyStart);
+    this.writer = this.open(dirtyStart, Date.now() - OP_RETENTION_MS);
     void this.writer.catch(() => {});
+    this.timer = setInterval(() => { void this.maintain(); }, OP_PRUNE_INTERVAL_MS);
+    this.timer.unref();
   }
 
-  private async open(persistence: Persistence, dirtyStart: boolean): Promise<DurableLog> {
-    const rotated = await this.prune(persistence);
-    const writer = persistence.openAppend(this.file, "ops.jsonl", { recoverExisting: dirtyStart && !rotated });
+  private async open(dirtyStart: boolean, cutoff: number): Promise<DurableLog> {
+    const rotated = await this.prune(cutoff);
+    const writer = this.persistence.openAppend(this.file, "ops.jsonl", { recoverExisting: dirtyStart && !rotated });
     try {
       await writer.ready;
       return writer;
@@ -66,6 +75,7 @@ export class OpLog {
       if (line.phase === "begin") {
         if (typeof line.method !== "string" || this.records.has(line.op)) throw new Error("invalid operation begin");
         this.records.set(line.op, { opId: line.op, method: line.method, at: line.at });
+        this.earliest = Math.min(this.earliest, line.at);
         return;
       }
       const record = this.records.get(line.op);
@@ -76,34 +86,54 @@ export class OpLog {
     });
   }
 
-  private async prune(persistence: Persistence): Promise<boolean> {
-    const cutoff = Date.now() - OP_RETENTION_MS;
-    let hasExpired = false;
-    for (const record of this.records.values()) {
-      if (record.at < cutoff) {
-        hasExpired = true;
-        break;
-      }
-    }
-    if (!hasExpired) return false;
-    const lines: string[] = [];
-    let bytes = 0;
+  private *retained(cutoff: number): Generator<string> {
     for (const r of this.records.values()) {
       if (r.at < cutoff) continue;
-      const begin = `${JSON.stringify({ op: r.opId, method: r.method, phase: "begin", at: r.at })}\n`;
-      const end = r.outcome ? `${JSON.stringify({ op: r.opId, phase: "end", outcome: r.outcome, at: r.at })}\n` : "";
-      bytes += Buffer.byteLength(begin) + Buffer.byteLength(end);
-      if (!persistence.fits(bytes)) {
-        persistence.failed("ops.jsonl", new Error("startup prune deferred: retained records exceed the persistence byte limit"));
-        return false;
-      }
-      lines.push(begin, end);
+      yield `${JSON.stringify({ op: r.opId, method: r.method, phase: "begin", at: r.at })}\n`;
+      if (r.outcome) yield `${JSON.stringify({ op: r.opId, phase: "end", outcome: r.outcome, at: r.at })}\n`;
     }
-    if (!(await persistence.rotateAtStartup(this.file, "ops.jsonl", lines.join("")))) return false;
+  }
+
+  private async prune(cutoff: number): Promise<boolean> {
+    if (this.earliest >= cutoff) return false;
+    if (!await this.persistence.rotateSnapshot(this.file, "ops.jsonl", this.retained(cutoff))) return false;
+    this.earliest = Infinity;
     for (const [id, record] of this.records) {
       if (record.at < cutoff) this.records.delete(id);
+      else this.earliest = Math.min(this.earliest, record.at);
     }
+    this.lastPrune = Date.now();
     return true;
+  }
+
+  /** Rotate during the next idle opportunity. New calls wait for the selected inode. */
+  maintain(now = Date.now()): Promise<void> {
+    if (this.closing || this.maintenanceStalled) return Promise.resolve();
+    this.queuedCutoff = now - OP_RETENTION_MS;
+    return this.pruneWhenIdle();
+  }
+
+  private pruneWhenIdle(): Promise<void> {
+    if (this.rotation) return this.rotation;
+    const cutoff = this.queuedCutoff;
+    if (cutoff === undefined || this.closing || this.inflight.size) return Promise.resolve();
+    this.queuedCutoff = undefined;
+    if (this.earliest >= cutoff) return Promise.resolve();
+    this.writer = this.writer.then(async writer => {
+      if (!await writer.close()) throw new Error("could not settle the current operation log");
+      return this.open(false, cutoff);
+    });
+    const work = this.writer.then(() => {}, (error: unknown) => {
+      this.maintenanceStalled = true;
+      this.persistence.failed("ops.jsonl", error);
+    }).finally(() => { this.rotation = undefined; });
+    this.rotation = work;
+    return work;
+  }
+
+  loadStatus(): string {
+    const status = this.maintenanceStalled ? "stalled" : this.rotation ? "rotating" : this.queuedCutoff === undefined ? "idle" : "waiting for idle";
+    return `operation log: retained=${this.records.size} in-flight=${this.inflight.size} maintenance=${status}${this.lastPrune ? ` last prune=${new Date(this.lastPrune).toISOString()}` : ""}`;
   }
 
   /** Whether an operation id has been seen. */
@@ -134,12 +164,13 @@ export class OpLog {
     }
 
     // Reserve before any async yield (including reconciliation and the begin barrier).
-    const result = Promise.resolve().then(() => this.perform(method, opId, rec, act));
+    const result = Promise.resolve().then(() => this.perform(method, opId, act));
     this.inflight.set(opId, { method, result });
     try {
       return await result;
     } finally {
       this.inflight.delete(opId);
+      void this.pruneWhenIdle();
     }
   }
 
@@ -151,9 +182,10 @@ export class OpLog {
     );
   }
 
-  private async perform<T>(method: string, opId: string, previous: OpRecord | undefined, act: () => Promise<T>): Promise<T> {
-    const record = previous ?? { opId, method, at: Date.now() };
+  private async perform<T>(method: string, opId: string, act: () => Promise<T>): Promise<T> {
     const writer = await this.writer;
+    const previous = this.records.get(opId);
+    const record = previous ?? { opId, method, at: Date.now() };
     const write = (line: Line): Promise<void> => writer.append(`${JSON.stringify(line)}\n`);
     const recorded = record.outcome;
     let outcome = recorded;
@@ -165,6 +197,7 @@ export class OpLog {
     if (!previous) {
       await write({ op: opId, method, phase: "begin", at: record.at });
       this.records.set(opId, record);
+      this.earliest = Math.min(this.earliest, record.at);
       try {
         outcome = { ok: true, result: await act() };
       } catch (error) {
@@ -201,6 +234,7 @@ export class OpLog {
 
   stopAdmission(): void {
     this.closing = true;
+    clearInterval(this.timer);
   }
 
   async drain(): Promise<void> {

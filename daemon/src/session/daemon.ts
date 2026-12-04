@@ -676,6 +676,7 @@ export class Daemon implements FrozenCoreHost {
       `running turns=${b.runningTurns} pending requests=${b.pendingRequests} open journals=${openJournals} journal bytes=${journalBytes} acknowledged bytes retained=${acknowledgedBytes} mesh records=${this.mesh.store.size}`,
       `output spool retained bytes=${this.core.outputSpoolBytes}`,
       ...this.core.providerIngressLoad(),
+      this.core.ops.loadStatus(),
       `storage input ${incoming.slow ? "behind" : "ready"}: queued bytes=${incoming.queued} writer queued bytes=${incoming.writers} peak queued bytes=${incoming.peak} refusals=${incoming.refusals}`,
       this.inheritedSealProgress ?? `inherited journal seals pending: ${inheritedJournals}`,
       ...[...this.hosts].slice(0, 32).map((host, i) => `connection ${i + 1}: ${JSON.stringify(host.transportLoad())}`),
