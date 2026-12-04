@@ -143,7 +143,7 @@ enum Call {
     HistoryTail { read: Box<Call>, page: Box<ThreadReadResult> },
     Budget,
     BudgetStatus(Address),
-    Respond { key: ThreadKey, request_id: RequestId },
+    Respond { key: ThreadKey, request_id: RequestId, op: OpId },
     /// `turn/start` or `turn/steer` of the composer's message; `op` is its echo (D165).
     TurnStart { key: ThreadKey, draft: Draft, op: OpId },
     ThreadStart { draft: NewThreadDraft },
@@ -1498,7 +1498,12 @@ impl Client {
                 let offline = result.get("pending").and_then(Value::as_bool) == Some(true);
                 self.mode_reply(batch, root, &key, offline, false);
             }
-            Call::Respond { .. } | Call::Ignore | Call::UpdateDaemon(_) | Call::StartTarget(_) => {}
+            Call::Respond { key, request_id, .. } => {
+                if let Some(answer) = self.state.transcripts.get_mut(&key).and_then(|t| t.local_answers.get_mut(&request_id)) {
+                    answer.saved_op = None;
+                }
+            }
+            Call::Ignore | Call::UpdateDaemon(_) | Call::StartTarget(_) => {}
             // `project/updated` brings the new state to every window.
             Call::ProjectDiscovery { .. } => {}
             Call::CatalogList => {
@@ -1866,7 +1871,7 @@ impl Client {
                 self.error(Some(root.clone()), message);
                 self.mode_reply(batch, root, &key, false, true);
             }
-            Call::Respond { key, request_id } => {
+            Call::Respond { key, request_id, op } => {
                 let rev = self.state.next_stamp();
                 if let Some(t) = self.state.transcripts.get_mut(&key) {
                     match &error.code {
@@ -1883,6 +1888,11 @@ impl Client {
                             ));
                             if still_pending {
                                 t.set_request_state(&request_id, RequestState::Pending, rev);
+                                if error.data.as_ref().and_then(|data| data["opId"].as_str()) == Some(op.as_str())
+                                    && let Some(answer) = t.local_answers.get_mut(&request_id)
+                                {
+                                    answer.saved_op = Some(op);
+                                }
                                 self.error(Some(key), error.message.clone());
                             }
                         }
@@ -2803,14 +2813,18 @@ impl Client {
             return;
         }
         self.state.copies.answered_in.insert((key.clone(), request_id.clone()), view.clone());
+        let saved_op = self.state.transcripts.get(key)
+            .and_then(|t| t.local_answers.get(request_id)?.saved_op.clone());
         let rev = self.state.next_stamp();
         if let Some(t) = self.state.transcripts.get_mut(key) {
             t.set_request_state(request_id, RequestState::Submitted, rev);
-            t.local_answers.insert(request_id.clone(), crate::transcript::LocalAnswer { summary, verb: None });
+            if saved_op.is_none() {
+                t.local_answers.insert(request_id.clone(), crate::transcript::LocalAnswer { summary, verb: None, saved_op: None });
+            }
         }
-        let op = self.op_id();
+        let op = saved_op.unwrap_or_else(|| self.op_id());
         let params = json!({ "opId": op, "threadId": key.thread, "requestId": request_id, "response": response });
-        self.routed(&key.target, m::REQUEST_RESPOND, params, Call::Respond { key: key.clone(), request_id: request_id.clone() });
+        self.routed(&key.target, m::REQUEST_RESPOND, params, Call::Respond { key: key.clone(), request_id: request_id.clone(), op });
     }
 
     /// Stop the running turn (by turn id, so a late Stop never hits the next turn).
@@ -4292,33 +4306,47 @@ mod history_tests {
     use yaac_protocol::{Epoch, JournalPosition, Seq};
 
     #[test]
-    fn a_saved_mesh_answer_keeps_the_card_pending_until_target_resolution() {
+    fn a_saved_mesh_answer_reuses_the_operation_until_target_resolution() {
         let mut client = Client::new(Box::new(crate::link::DetachedLink), "test", ClientId::new("window"));
+        client.state.set_targets(serde_json::from_value(json!([
+            {"id":"local", "name":"Local", "enabled":true, "transport":{"kind":"local"}, "state":{"status":"connected"}}
+        ])).unwrap());
         let key = ThreadKey::new("local", "chat");
         let request_id = RequestId::new("mesh-question");
         let item: yaac_protocol::Item = serde_json::from_value(json!({
             "id": "question", "turnId": "turn", "kind": "request", "status": "inProgress",
             "requestId": request_id, "requestKind": "question", "questions": [],
-            "state": "submitted", "blocking": true
+            "state": "pending", "blocking": true
         })).unwrap();
         let mut transcript = Transcript::new();
+        transcript.control = Some(Control::Free);
         transcript.replace_all(vec![item], 1);
         client.state.transcripts.insert(key.clone(), transcript);
-        let call = || Call::Respond { key: key.clone(), request_id: request_id.clone() };
-        let pending = ErrorObject::new(ErrorCode::Unknown("question_pending".into()), "Your answer is saved. Waiting for the original question.");
         let state = |client: &Client| match &client.state.transcripts[&key].items()[0].body {
             ItemBody::Request(request) => request.state.clone(),
             _ => panic!("expected the mesh question"),
         };
-
-        client.on_error(call(), &pending);
+        let response = serde_json::from_value(json!({"requestKind":"question", "answers":{"q1":{"selected":["No"]}}})).unwrap();
+        client.pending.clear();
+        client.respond(&key, &request_id, &response, "No".into());
+        let call = client.pending.drain().find_map(|(_, call)| matches!(call, Call::Respond { .. }).then_some(call)).unwrap();
+        let Call::Respond { op, .. } = &call else { unreachable!() };
+        let first_op = op.clone();
+        let pending = ErrorObject::new(ErrorCode::Unknown("question_pending".into()), "Your answer is saved. Waiting for the original question.")
+            .with_data(json!({"opId": first_op}));
+        client.on_error(call, &pending);
         assert_eq!(state(&client), RequestState::Pending);
         assert_eq!(client.errors[0].text, pending.message);
+
+        client.respond(&key, &request_id, &response, "retry".into());
+        let retry = client.pending.drain().find_map(|(_, call)| matches!(call, Call::Respond { .. }).then_some(call)).unwrap();
+        assert!(matches!(&retry, Call::Respond { op, .. } if op == &first_op));
+        assert_eq!(client.state.transcripts[&key].local_answers[&request_id].summary, "No");
 
         let rev = client.state.next_stamp();
         client.state.transcripts.get_mut(&key).unwrap().set_request_state(&request_id, RequestState::Resolved, rev);
         client.errors.clear();
-        client.on_error(call(), &pending);
+        client.on_error(retry, &pending);
         assert_eq!(state(&client), RequestState::Resolved);
         assert!(client.errors.is_empty());
     }

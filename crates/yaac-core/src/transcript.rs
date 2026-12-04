@@ -15,6 +15,8 @@ pub struct LocalAnswer {
     pub summary: String,
     /// The decision kind word ("Allowed", "Denied", …) for approvals.
     pub verb: Option<String>,
+    /// The target saved an answer under this operation ID. Submit checks that answer again.
+    pub saved_op: Option<yaac_protocol::OpId>,
 }
 
 /// This window's `thread/takeOver` (D140): in flight, or refused with the target's reason.
