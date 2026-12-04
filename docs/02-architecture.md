@@ -928,7 +928,9 @@ The request ledger supplies the authoritative card. When that ledger cannot
 supply the body, the journal uses a verified checkpoint and applies its newer
 replay state. Damage to the optional checkpoint cannot prevent startup.
 An unreadable pending card still flags Needs you and shows that its body is
-unavailable. An answer requires an independently verified request record.
+unavailable. When a legacy ledger supplies the request ID without its body,
+the unreadable card keeps that ID. An answer requires a verified request body
+and record.
 Each target connection keeps a ready set of subscriptions with unsent events. The pump
 visits them in round-robin order and retains new wakes while its writer is backpressured.
 

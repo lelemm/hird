@@ -18,11 +18,13 @@ function requests(items: Item[]): any[] {
   return items.filter((i) => i.kind === "request");
 }
 
-for (const [fault, blockLedger] of [
+for (const testCase of [
   ["none", false], ["none", true], ["position", false], ["text", false],
   ["valid-but-different text", false], ["invalid JSON", false], ["text", true],
+  ["missing", false, true], ["unreadable", false, true], ["position", false, true],
 ] as const) {
-  test(`a trimmed question survives reopen (checkpoint ${fault}, ledger ${blockLedger ? "unreadable" : "readable"})`, async (t) => {
+  const [fault, blockLedger, legacyLedger] = testCase;
+  test(`a trimmed question survives reopen (checkpoint ${fault}, ledger ${legacyLedger ? "legacy" : blockLedger ? "unreadable" : "readable"})`, async (t) => {
     const home = tmpHome();
     let daemon = await startDaemon(home);
     let sender = await client(daemon);
@@ -46,6 +48,12 @@ for (const [fault, blockLedger] of [
     const original = opening.event.item;
     assert.equal(rt.activeTurn, turnId);
     assert.equal(rt.projection, null);
+    if (legacyLedger) {
+      const bodyless = { ...request };
+      delete bodyless.raised;
+      await rt.saveRequests(bodyless);
+      delete request.raised;
+    }
     for (let i = 0; i < 18; i++) {
       const item: Item = { kind: "agentMessage", id: `post-question-${i}`, status: "completed", turnId, text: "x".repeat(512 * 1024) };
       await new Promise<void>((resolve, reject) => fakeOf(daemon).events.emit({
@@ -71,7 +79,8 @@ for (const [fault, blockLedger] of [
     await daemon.stop("reopen trimmed journal");
     const checkpoint = path.join(journal.dir, "requests.checkpoint.json");
     if (fault === "invalid JSON") fs.writeFileSync(checkpoint, "{");
-    else if (fault !== "none") {
+    else if (fault === "missing") fs.unlinkSync(checkpoint);
+    else if (fault !== "none" && fault !== "unreadable") {
       const saved = JSON.parse(fs.readFileSync(checkpoint, "utf8"));
       const entry = saved[request.itemId];
       if (fault === "position") entry.seq = 0;
@@ -81,8 +90,8 @@ for (const [fault, blockLedger] of [
       }
       fs.writeFileSync(checkpoint, JSON.stringify(saved));
     }
-    if (blockLedger) {
-      const file = path.join(rt.dir, "requests.json");
+    if (blockLedger || fault === "unreadable") {
+      const file = blockLedger ? path.join(rt.dir, "requests.json") : checkpoint;
       fs.readFileSync = ((...args: Parameters<typeof readFile>) => {
         if (args[0] === file) throw Object.assign(new Error("fixture: unavailable request ledger"), { code: "EACCES" });
         return readFile(...args);
@@ -93,20 +102,24 @@ for (const [fault, blockLedger] of [
     sender = await client(daemon);
     fresh = await client(daemon, "c_trim_reader");
     assert.equal(daemon.core.thread(threadId)?.requestLedgerUnknown, blockLedger);
-    if (fault !== "none" && blockLedger) {
+    if (legacyLedger || (fault !== "none" && blockLedger)) {
       const history = (await readAll(fresh, threadId)).flatMap(page => page.items);
-      assert.ok(!history.some(item => item.id === request.itemId));
+      if (!legacyLedger) assert.ok(!history.some(item => item.id === request.itemId));
       assert.ok(!JSON.stringify(history).includes("Wrong text from checkpoint"));
       const marker = history.find(item => item.kind === "request" && item.state === "unknown");
-      assert.ok(marker);
+      assert.ok(marker?.kind === "request");
+      if (legacyLedger) {
+        assert.equal(marker.id, request.itemId);
+        assert.equal(marker.requestId, request.requestId);
+      }
       assert.match(JSON.stringify(marker), /could not read this saved request/);
       const latest = await fresh.request<ThreadReadResult>("thread/read", { threadId, maxItems: 1 });
       assert.ok(latest.requiredItems?.some(item => item.id === marker.id));
       const { changed } = await fresh.request<ThreadSyncResult>("thread/sync", {});
       assert.equal(changed?.find(row => row.id === threadId)?.state, "needsAttention");
     } else await checkCard();
-    if (blockLedger) {
-      await assert.rejects(fresh.request("request/respond", { opId: opId(), threadId, requestId: request.requestId,
+    if (blockLedger || legacyLedger) {
+      await assert.rejects(sender.request("request/respond", { opId: opId(), threadId, requestId: request.requestId,
         response: { requestKind: "question", answers: {} } }), { code: "pending_work_unknown" });
     }
   });

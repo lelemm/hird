@@ -2414,7 +2414,7 @@ export class Core {
           if (!inJournal.has(item.id)) p.upsert(item);
         }
         const knownRequests = new Set<string>();
-        const missingBodies = new Set<string>();
+        const missingBodies = new Map<string, RequestRecord>();
         for (const r of rt.requests.values()) {
           if (inJournal.has(r.itemId) || (r.state !== "pending" && r.state !== "submitted")) {
             knownRequests.add(r.itemId);
@@ -2424,25 +2424,33 @@ export class Core {
           if (card) {
             knownRequests.add(r.itemId);
             p.upsert(card);
-          } else missingBodies.add(r.itemId);
+          } else missingBodies.set(r.itemId, r);
         }
         // The request ledger and surviving replay remain authoritative. Only
         // use a checked trim body when neither can supply this opening.
         for (const item of journal.retainedRequestItems()) {
           if (!knownRequests.has(item.id) && !inJournal.has(item.id)
-            && (rt.requestLedgerUnknown || missingBodies.has(item.id))) p.upsert(clone(item));
+            && (rt.requestLedgerUnknown || missingBodies.has(item.id))) {
+            missingBodies.delete(item.id);
+            p.upsert(clone(item));
+          }
         }
         for (const id of journal.unreadableRequestIds()) {
-          if (!knownRequests.has(id) && !inJournal.has(id)
-            && (rt.requestLedgerUnknown || missingBodies.has(id))) p.upsert(this.unreadableRequestCard(id));
+          if (rt.requestLedgerUnknown && !knownRequests.has(id) && !inJournal.has(id)
+            && !missingBodies.has(id)) p.upsert(this.unreadableRequestCard(id));
         }
-        for (const e of journal.entries()) p.apply(this.restoreJournalEvent(e.event));
+        for (const [id, request] of missingBodies) p.upsert(this.unreadableRequestCard(id, request));
+        for (const e of journal.entries()) {
+          if (e.event.type === "requestChanged" && missingBodies.has(e.event.itemId)) continue;
+          p.apply(this.restoreJournalEvent(e.event));
+        }
         for (const item of meshItems) {
           const existing = p.get(item.id);
           if (existing?.kind === "meshSent" && item.kind === "meshSent") existing.receipt = item.receipt;
         }
         // Requests: yaacd's own records are the authority on their state.
         for (const r of rt.requests.values()) {
+          if (missingBodies.has(r.itemId)) continue;
           const item = p.get(r.itemId) as (Item & { state?: string; resolution?: unknown }) | undefined;
           if (item && item.kind === "request") {
             item.state = r.state;
@@ -5242,6 +5250,12 @@ export class Core {
         this.checkWriter(writer, client, true, true);
       }
       if (rec.state !== "pending") throw notActed("request_not_pending", `the request is ${rec.state}`, { state: rec.state });
+      if (!this.requestCardFromLedger(rec)) {
+        const journal = this.journalOf(rt);
+        if (journal.itemStateAt(rec.itemId, journal.headSeq)?.kind !== "request") {
+          throw notActed("pending_work_unknown", "YAAC could not read this saved request. Check its status before answering.");
+        }
+      }
       if (!p.response || p.response.requestKind !== rec.requestKind) {
         throw notActed("invalid_params", `the answer must be a ${rec.requestKind} answer`);
       }
@@ -6854,10 +6868,10 @@ export class Core {
     return `unreadable-request:${sha256Hex(checkpointId).slice(0, 24)}`;
   }
 
-  private unreadableRequestCard(checkpointId: string): Item {
-    const id = this.unreadableRequestCardId(checkpointId);
-    return { id, turnId: "", status: "inProgress", kind: "request", requestKind: "question", state: "unknown",
-      requestId: id, questions: [{ id: "unreadable", text: "YAAC could not read this saved request." }] };
+  private unreadableRequestCard(checkpointId: string, request?: RequestRecord): Item {
+    const id = request?.itemId ?? this.unreadableRequestCardId(checkpointId);
+    return { id, turnId: request?.turnId ?? "", status: "inProgress", kind: "request", requestKind: "question", state: "unknown",
+      requestId: request?.requestId ?? id, questions: [{ id: "unreadable", text: "YAAC could not read this saved request." }] };
   }
 
   private raisedRequestItem(rec: RequestRecord): Item {

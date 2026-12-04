@@ -323,7 +323,8 @@ the affected journal until recovery.
 Before publishing a trim, save checksummed unresolved request bodies and their
 positions in a separate journal checkpoint. It backs up the request ledger and
 is optional at startup. Full and bounded reads show an unreadable request when
-the body has no verified copy. Answering requires a verified request record.
+the body has no verified copy. Preserve a legacy ledger's original request
+identity in that view. Answering requires a verified record and body.
 On a subscribed connection, visit only threads with unsent events. Rotate after each
 event or folded range. Reinsert new wakes during writer backpressure so they survive
 the stall in the same order.
