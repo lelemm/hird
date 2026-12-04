@@ -286,10 +286,21 @@ public partial class MainWindow
             foreach (var element in CaptureControls(pane))
             {
                 var id = AutomationProperties.GetAutomationId(element);
-                if (id.StartsWith("terminal.", StringComparison.Ordinal) &&
-                    !id.StartsWith("terminal.panel.", StringComparison.Ordinal) && id != "terminal.grid")
-                    Surface(id, element, element is ButtonBase or TextBox,
-                        element as TextBlock ?? CaptureDescendant<TextBlock>(element, "TerminalLabel"));
+                if (!id.StartsWith("terminal.", StringComparison.Ordinal) ||
+                    id.StartsWith("terminal.panel.", StringComparison.Ordinal) || id == "terminal.grid")
+                    continue;
+                if (element is TextBox query && IsIncludedInCapture(query, root))
+                {
+                    var bounds = BoundsIn(query, root);
+                    var left = query.BorderThickness.Left + query.Padding.Left;
+                    var right = query.BorderThickness.Right + query.Padding.Right;
+                    var field = new Rect(bounds.Left + left, bounds.Top, Math.Max(0, bounds.Width - left - right), bounds.Height);
+                    Record(id, bounds, true, query.Text.Length == 0 ? null : MeasureCaptureText(query, query.Text, field));
+                    continue;
+                }
+                var label = element as TextBlock ?? (element as ButtonBase)?.Content as TextBlock
+                    ?? CaptureDescendant<TextBlock>(element, "TerminalLabel");
+                Surface(id, element, element is ButtonBase, label);
             }
             var clip = BoundsIn(pane.TabScroll, root);
             foreach (var element in CaptureControls(pane.TabStrip))
@@ -334,10 +345,11 @@ public partial class MainWindow
                 var visual = control is CheckBox && CaptureDescendant<Border>(control, "Track") is { } track
                     ? Rect.Intersect(BoundsIn(track, root), clip) : bounds;
                 var labelButton = CaptureDescendant<Button>(control, "SettingNameAction");
-                var text = label is null ? (Rect?)null : TextBounds(label, root);
+                var text = control is TextBox { Name: "SettingsFactValue" }
+                    ? bounds : label is null ? (Rect?)null : TextBounds(label, root);
                 if (text is Rect ink && label?.TextAlignment == TextAlignment.Right)
                     text = new Rect(BoundsIn(label, root).Right - ink.Width, ink.Y, ink.Width, ink.Height);
-                Record(id, visual, control is ButtonBase or ListBoxItem or TextBox or PasswordBox || labelButton is not null,
+                Record(id, visual, control is ButtonBase or ListBoxItem or TextBox { IsReadOnly: false } or PasswordBox || labelButton is not null,
                     text is Rect measured ? Rect.Intersect(clip, measured) : null,
                     hitBounds: labelButton is null ? bounds : Rect.Intersect(BoundsIn(labelButton, root), clip));
             }

@@ -517,7 +517,7 @@ fn facts(ui: &mut Ui, p: &Palette, rows: &[Fact]) {
         .iter()
         .map(|fact| ux_side::width(ui, &fact.name, ux::font(text::UI)))
         .fold(0.0, f32::max)
-        .min(width * 0.40);
+        .min(width * yaac_core::design::settings::FACT_NAME_MAX_SHARE);
     let stacked = width - name_width - space::L < yaac_core::design::settings::NAME_COLUMN_MIN;
     for fact in rows {
         let anchor = format!("settings.row.{}", fact.id);

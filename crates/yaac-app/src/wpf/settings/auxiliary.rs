@@ -2,13 +2,17 @@
 use super::*;
 use yaac_core::settings::{auxiliary as shared, preferences::Choice};
 
+fn auxiliary_section(id: &str, title: &str, rows: Vec<Value>) -> Value {
+    with(setting_section(id, title, rows), json!({ "flushRows": true }))
+}
+
 fn toggle_row(id: &str, command: &str, source: &shared::Toggle) -> Value {
     let base = format!("settings.row.{id}");
     let widget = with(toggle(command, source.name, source.on, source.disabled.is_none()), json!({
         "anchor": format!("{base}.toggle"), "iconOnly": true, "detail": source.disabled,
     }));
     json!({ "id": id, "anchor": base, "label": source.name, "detail": source.caption,
-        "layout": "setting", "actions": [widget] })
+        "layout": "setting", "bold": true, "actions": [widget] })
 }
 
 fn selector_row(id: &str, label: &str, detail: Option<&str>, field: &str, command: &str, source: Choice) -> Value {
@@ -18,12 +22,12 @@ fn selector_row(id: &str, label: &str, detail: Option<&str>, field: &str, comman
     let widget = with(choice(field, "", Some(&source.selected), command, options),
         json!({ "anchor": format!("{base}.choice"), "accessName": label, "type": "selector", "menu": id }));
     json!({ "id": id, "anchor": base, "label": label, "detail": detail,
-        "layout": "setting", "fields": [widget] })
+        "layout": "setting", "bold": detail.is_some(), "fields": [widget] })
 }
 
 fn action_row(id: &str, label: &str, detail: Option<&str>, command: &str, verb: &str) -> Value {
     let base = format!("settings.row.{id}");
-    json!({ "id": id, "anchor": base, "layout": "setting", "label": label, "detail": detail,
+    json!({ "id": id, "anchor": base, "layout": "setting", "label": label, "detail": detail, "bold": detail.is_some(),
         "actions": [with(action(command, verb, true), json!({ "kind": "quiet", "anchor": format!("{base}.action.activate") }))] })
 }
 
@@ -37,7 +41,7 @@ fn fact_row(fact: shared::Fact) -> Value {
     let anchor = format!("settings.row.{}", fact.id);
     json!({
         "id": fact.id, "anchor": anchor, "label": fact.name, "detail": fact.detail,
-        "layout": "setting", "status": fact.value, "tone": if fact.needs_attention { "warning" } else { "normal" },
+        "layout": "fact", "value": fact.value, "tone": if fact.needs_attention { "warning" } else { "normal" },
     })
 }
 
@@ -45,7 +49,7 @@ pub(super) fn android(app: &YaacApp) -> Value {
     let source = shared::android(&app.client.state);
     let mut rows = vec![toggle_row("tailscaleAttach", "android.tailscale", &source.tailscale)];
     rows.extend(source.status.map(fact_row));
-    json!({ "sections": [setting_section("tailscale", "Tailscale", rows)] })
+    json!({ "sections": [auxiliary_section("tailscale", "Tailscale", rows)] })
 }
 
 pub(super) fn advanced(app: &YaacApp) -> Value {
@@ -61,18 +65,18 @@ pub(super) fn advanced(app: &YaacApp) -> Value {
     hub.extend(wsl_update_rows(app));
 
     let mut sections = vec![
-        setting_section("compose", "Composer", vec![send]),
-        setting_section("hub", "Hub", hub),
+        auxiliary_section("compose", "Composer", vec![send]),
+        auxiliary_section("hub", "Hub", hub),
     ];
     let updates = update_rows(app);
     if !updates.is_empty() {
-        sections.push(setting_section("updates", "Updates", updates));
+        sections.push(auxiliary_section("updates", "Updates", updates));
     }
     let transfer = transfer_rows(app);
     if !transfer.is_empty() {
-        sections.push(setting_section("transfer", "Transfer hub", transfer));
+        sections.push(auxiliary_section("transfer", "Transfer hub", transfer));
     }
-    sections.push(setting_section("cache", "Cache", vec![action_row("clearCache", shared::CACHE_NAME,
+    sections.push(auxiliary_section("cache", "Cache", vec![action_row("clearCache", shared::CACHE_NAME,
         Some(shared::CACHE_CAPTION), "advanced.clearCache", shared::CLEAR_CACHE)]));
 
     let details = if let Some(target) = source.diagnostic_target {
@@ -83,7 +87,7 @@ pub(super) fn advanced(app: &YaacApp) -> Value {
     } else {
         vec![json!({ "id": "empty", "detail": "No targets." })]
     };
-    sections.push(setting_section("diagnostics", "Diagnostics", details));
+    sections.push(auxiliary_section("diagnostics", "Diagnostics", details));
     json!({ "sections": sections })
 }
 
@@ -95,18 +99,18 @@ pub(super) fn about(app: &YaacApp) -> Value {
         action_row("projectReleases", shared::RELEASES, None, "about.releases", shared::OPEN_IN_BROWSER),
         action_row("projectSource", shared::SOURCE_REPOSITORY, None, "about.source", shared::OPEN_IN_BROWSER),
     ]);
-    let components = with(setting_section("components", "Components",
+    let components = with(auxiliary_section("components", "Components",
         source.components.into_iter().map(fact_row).collect()), json!({
         "inlineActions": true,
         "actions": [header_action("components", "refresh", "about.refresh", "Refresh", None)],
     }));
-    let mut sections = vec![setting_section("version", "YAAC", version), components];
+    let mut sections = vec![auxiliary_section("version", "YAAC", version), components];
     let updates = update_rows(app);
     if !updates.is_empty() {
-        sections.push(setting_section("updates", "Updates", updates));
+        sections.push(auxiliary_section("updates", "Updates", updates));
     }
     let diagnose = crate::troubleshoot::choice(&app.client.state).is_some();
-    sections.push(with(setting_section("troubleshoot", "Troubleshoot", vec![]), json!({
+    sections.push(with(auxiliary_section("troubleshoot", "Troubleshoot", vec![]), json!({
         "inlineActions": true,
         "actions": [header_action("troubleshoot", "show", "about.troubleshoot",
             if app.troubleshoot.open { "Hide" } else { "Show" },
