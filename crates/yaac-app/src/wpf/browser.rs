@@ -62,10 +62,14 @@ impl BrowserPipe {
             app.ctx.request_repaint();
         }
         app.browsers.set_file_wake(wake.clone());
+        let external_confirmation = app.browsers.external_confirmation.as_ref().map(|request| request.serial);
         let next = app.browsers.tick(&mut app.client, visible, Instant::now());
 
         #[cfg(feature = "preview")]
         let updates = self.native.pump(&mut app.browsers, &mut app.client, visible, wake.clone());
+        if app.browsers.external_confirmation.as_ref().map(|request| request.serial) != external_confirmation {
+            app.ctx.request_repaint();
+        }
         #[cfg(feature = "preview")]
         let next = match (next, app.browsers.browser_retry(Instant::now())) {
             (Some(a), Some(b)) => Some(a.min(b)),
@@ -205,6 +209,8 @@ impl BrowserPipe {
             "tabs": area.map(|area| area.tabs.iter().map(|tab| json!({
                 "id": tab.id, "url": tab.display_address(), "title": tab.title, "loading": tab.loading,
                 "artifact": tab.artifact_name().is_some(),
+                "htmlToggles": tab.html_permissions().map(|permissions|
+                    pane_view::HtmlPermissions::TOGGLES.map(|permission| permissions.toggle(permission))),
                 "kind": files::kind(tab), "path": tab.kind.path(),
                 "mark": tab.kind.path().and_then(|path| {
                     let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
@@ -326,7 +332,7 @@ impl BrowserPipe {
         }
         if matches!(command, "browser.new" | "browser.openExternal" | "browser.openExternalPrompt" | "browser.chat"
             | "browser.select" | "browser.navigate" | "browser.history" | "browser.close"
-            | "browser.inspect" | "browser.external" | "browser.fullScreen")
+            | "browser.inspect" | "browser.external" | "browser.fullScreen" | "browser.htmlPermission")
         {
             app.client.browser_interaction(Some(&thread));
         }
@@ -376,6 +382,14 @@ impl BrowserPipe {
                     // Back, forward, reload and stop, for an external host's tab.
                     "browser.history" => browsers.external_history(&thread, id, string(payload, "history"))?,
                     "browser.select" => browsers.select(&thread, id),
+                    "browser.htmlPermission" => {
+                        let Ok(permission) = serde_json::from_value(data["permission"].clone()) else {
+                            return Ok(false);
+                        };
+                        let Some(enabled) = data["enabled"].as_bool() else { return Ok(false) };
+                        return Ok(browsers.set_html_permission(&thread, id, permission, enabled));
+                    }
+
                     "browser.navigate" | "browser.external" | "browser.inspect"
                         if browsers.tab(&thread, id).is_none_or(|tab| tab.kind != crate::file_pane::TabKind::Browser) =>
                     {
