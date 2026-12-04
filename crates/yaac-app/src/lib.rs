@@ -199,6 +199,7 @@ pub fn run(args: &[String]) -> ExitCode {
 
 #[cfg(feature = "desktop")]
 fn run_window(args: &[String]) -> ExitCode {
+    #[cfg(all(windows, feature = "wpf-preview"))]
     if args.first().is_some_and(|a| a == "--wpf-controller") {
         return wpf::controller_main(args.get(1).map(String::as_str), args.get(2).map(String::as_str), args.get(3).map(String::as_str));
     }
@@ -275,7 +276,8 @@ fn run_window(args: &[String]) -> ExitCode {
                 i += 1;
             }
             "--help" | "-h" => {
-                println!("yaac [--hub <host[:port]>] | yaac hub [--activate|--retire|--reclaim|--load] | yaac --version | yaac quit [--wait-for <exe>] | yaac autostart on|off|status|sync [--start] | yaac remove-data | yaac --demo [fleet|fresh] [--theme dark|light|system] [--host windows|linux] [--screenshots <dir> [--only 01,02] [--offscreen] [--zoom 1.25]] [--capture-ui <png> [--theme-file <json>]] [--renderer auto|dx12|vulkan|wgpu-gl|glow|software|windows-wpf]");
+                let wpf = if cfg!(all(windows, feature = "wpf-preview")) { "|windows-wpf" } else { "" };
+                println!("yaac [--hub <host[:port]>] | yaac hub [--activate|--retire|--reclaim|--load] | yaac --version | yaac quit [--wait-for <exe>] | yaac autostart on|off|status|sync [--start] | yaac remove-data | yaac --demo [fleet|fresh] [--theme dark|light|system] [--host windows|linux] [--screenshots <dir> [--only 01,02] [--offscreen] [--zoom 1.25]] [--capture-ui <png> [--theme-file <json>]] [--renderer auto|dx12|vulkan|wgpu-gl|glow|software{wpf}]");
                 return ExitCode::SUCCESS;
             }
             other => eprintln!("ignoring unknown argument {other}"),
@@ -423,17 +425,10 @@ fn run_window(args: &[String]) -> ExitCode {
     let display_path: Option<std::path::PathBuf> = None;
     let display_path = display_path.or_else(|| std::env::var_os("YAAC_CONFIG_DIR").filter(|d| !d.is_empty()).map(|d| std::path::PathBuf::from(d).join("display.json")));
     let store = display::Store::at(display_path);
-    let mut file = store.load();
-    file.note_unfinished_start();
-    let mut choice = display::choice(&file, renderer_arg.as_deref());
-    if shots.is_some() && choice == yaac_core::display::Renderer::WindowsWpf {
-        choice = yaac_core::display::Renderer::Auto;
-    }
-    let built = display::built();
-    let mut plan = yaac_core::display::plan(choice, yaac_core::display::Host::current(), built, file.crashed);
-    if choice == yaac_core::display::Renderer::WindowsWpf && !built.wpf {
-        plan.skipped = Some("the Windows WPF renderer is unavailable in this build".to_owned());
-    }
+    let (file, choice, plan) = display::prepare_start(
+        &store, display::renderer_override(renderer_arg.as_deref()),
+        yaac_core::display::Host::current(), display::built(), shots.is_none(),
+    );
     let size = if shots.is_some() { [1600.0, 1000.0] } else { [1440.0, 900.0] };
     let maximized = shots.is_none() && !titlebar::compositor_managed();
     let base = move || eframe::NativeOptions {

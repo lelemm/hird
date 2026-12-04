@@ -3028,7 +3028,6 @@ The target is offline. The hub retains its last provider list until the target r
                     app.display.in_use.fell_back = Some("Vulkan did not finish starting".into());
                 }
                 "49@stale" => {
-                    app.display.file.renderer = Renderer::WindowsWpf;
                     app.ui.voice_language = "eo".into();
                 }
                 _ => {}

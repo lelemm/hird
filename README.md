@@ -188,24 +188,10 @@ needs you.
 
 ### Themes, renderers and updates
 
-Dark, light, or follow the system, and a font size. **Settings → Window** chooses the renderer
-(OpenGL, Direct3D 12, Vulkan, software, or Windows WPF) and says what is actually in use, including
-any fallback. On Windows, YAAC checks GitHub Releases at start and every ten minutes, verifies the
+Dark, light, or follow the system, and a font size. **Settings → Window** shows which
+egui graphics backend is in use and reports any fallback. On Windows, YAAC checks GitHub Releases at start and every ten minutes, verifies the
 installer against the release manifest, and installs when you say so. The hub then updates each
 target's `yaacd` once it is idle.
-
-## The native Windows front end (WPF)
-
-On Windows, YAAC can also draw itself with **WPF**: the same Rust controller, the same hub
-connection, the same features, drawn with native Fluent controls in software. It suits machines
-where GPU rendering is a problem, such as VMs and remote desktops. Choose **Windows WPF** in
-**Settings → Window → Renderer**, or start once with `yaac.exe --renderer windows-wpf`. The
-installer includes its .NET runtime. Try it with demo data: `yaac.exe --demo fleet --renderer
-windows-wpf`.
-
-![The WPF front end with the Related agents card open over the orchestrator thread](docs/images/readme/wpf-related-agents.png)
-
-![The WPF front end with the terminal panel open under the composer](docs/images/readme/wpf-terminal-panel.png)
 
 ## Install
 
@@ -224,7 +210,7 @@ YAAC installs `yaacd` on its own.
 
 | Host | Front ends | Status |
 | --- | --- | --- |
-| **Windows 10/11** | egui on OpenGL (glow), or wgpu on Direct3D 12, Vulkan or OpenGL. Software fallback on WARP. Native **WPF** front end. | The released, packaged platform: installer, tray, single-instance window, hub at login, in-app updater, embedded browser. Targets: local Windows, SSH, WSL. |
+| **Windows 10/11** | egui on OpenGL (glow), or wgpu on Direct3D 12, Vulkan or OpenGL. Software fallback on WARP. | The released, packaged platform: installer, tray, single-instance window, hub at login, in-app updater, embedded browser. Targets: local Windows, SSH, WSL. |
 | **Linux** | egui (glow or wgpu; software through lavapipe/llvmpipe), on X11 or Wayland. | Developed and tested under **WSLg** (Weston), not on a native desktop. The hub, Unix-socket attach, XDG autostart and `notify-send` notifications are implemented and covered by the Linux test suite. No tray and no updater, and **no package**: build from source. The embedded browser needs a CEF runtime you stage yourself ([crate guide](crates/yaac-preview/README.md)). Targets: local Linux and SSH. |
 | **macOS** | egui (glow or wgpu, through eframe). | Not packaged or tested. The code keeps macOS in mind in a few places (paths under `~/Library/Application Support`, `open` for URLs, Node.js runtimes for Darwin targets), but nobody runs it. |
 

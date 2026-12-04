@@ -6,9 +6,12 @@
 //! leave through any [`Write`], one JSON object per line. The WPF window uses its process's
 //! pipes; the Android library uses channels (`crate::view_protocol`).
 
-use std::io::{self, BufRead, Write};
+use std::io::{self, Write};
+#[cfg(any(test, all(windows, feature = "wpf-preview")))]
+use std::io::BufRead;
+#[cfg(all(windows, feature = "wpf-preview"))]
 use std::process::ExitCode;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "wpf-preview"))]
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -47,7 +50,7 @@ mod shell_tests;
 #[cfg(test)]
 mod background_tests;
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "wpf-preview"))]
 fn executable() -> Option<std::path::PathBuf> {
     let executable = std::env::current_exe().ok()?;
     let base = executable.parent()?;
@@ -55,16 +58,11 @@ fn executable() -> Option<std::path::PathBuf> {
         .into_iter().find(|path| path.is_file())
 }
 
+#[cfg(all(windows, feature = "wpf-preview"))]
 pub(super) fn available() -> bool {
-    #[cfg(windows)]
-    {
-        static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        return *AVAILABLE.get_or_init(|| executable().is_some());
-    }
-    #[cfg(not(windows))]
-    false
+    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AVAILABLE.get_or_init(|| executable().is_some())
 }
-
 
 fn scenario_name(scenario: Scenario) -> &'static str {
     match scenario {
@@ -73,7 +71,7 @@ fn scenario_name(scenario: Scenario) -> &'static str {
     }
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "wpf-preview"))]
 pub(super) struct Frontend {
     child: Child,
     commands: Connection,
@@ -81,7 +79,7 @@ pub(super) struct Frontend {
     tray: bool,
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "wpf-preview"))]
 impl Frontend {
     pub(super) fn start(launch: &crate::Launch) -> io::Result<Self> {
         Self::start_with_capture(launch, None)
@@ -131,6 +129,7 @@ impl Frontend {
     }
 }
 
+#[cfg(all(windows, feature = "wpf-preview"))]
 pub(super) fn controller_main(scenario: Option<&str>, theme: Option<&str>, scene: Option<&str>) -> ExitCode {
     let scenario = match scenario {
         Some("fleet") => Scenario::Fleet,
@@ -202,6 +201,7 @@ impl Connection {
     }
 
     /// Fed by a reader thread: one JSON command per line of `input`; its end closes the loop.
+    #[cfg(any(test, all(windows, feature = "wpf-preview")))]
     pub(crate) fn new(input: impl BufRead + Send + 'static) -> Self {
         let (sender, receiver) = mpsc::sync_channel(64);
         let stdin_sender = sender.clone();
@@ -220,7 +220,7 @@ impl Connection {
     }
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "wpf-preview"))]
 pub(super) fn capture(theme: crate::theme_capture::ThemeInput, output: &std::path::Path) -> io::Result<()> {
     let launch = demo_launch(Scenario::Fleet, ThemeChoice::Dark);
     Frontend::start_with_capture(&launch, Some(output))?.run_with_theme(launch, Some(theme))
