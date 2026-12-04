@@ -16,6 +16,7 @@ public partial class MainWindow
     private const string ToggleTerminal = "toggle-terminal-panel";
     private string panelThread = "";
     private bool TerminalFocused => BrowserPane.TerminalFocused || panelTabs?.TerminalFocused == true;
+    internal bool TerminalUnderDialog => TopModal is not null;
 
     private ModalSurface? terminalPasteDialog;
     private void ConfirmTerminalPaste(JsonElement prompt)
@@ -61,8 +62,11 @@ public partial class MainWindow
         string thread = prompt.GetProperty("thread").GetString()!;
         ulong tab = prompt.GetProperty("tab").GetUInt64(), token = prompt.GetProperty("token").GetUInt64();
         bool panel = prompt.Flag("panel");
+        void FocusOnActivation(object? sender, EventArgs e) => FocusDialogWhenArranged(dialog, cancel);
+        Activated += FocusOnActivation;
         dialog.Closed += (_, _) =>
         {
+            Activated -= FocusOnActivation;
             terminalPasteDialog = null;
             Send("terminal.pasteDecision", new { thread, tab, panel, data = new { token, allow, remember = remember.IsChecked == true } });
         };
