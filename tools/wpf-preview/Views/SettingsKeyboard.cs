@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Media;
 
 namespace Yaac.WpfPreview.Views;
@@ -17,12 +18,33 @@ public partial class SettingsView
 
     private static double Metric(string name) => DesignResources.Number(name);
 
-    private double SettingsTextWidth(string value, string role, bool bold = false)
+    private double SettingsTextWidth(string value, string role, bool bold = false, bool shortcutSymbols = false)
     {
         var font = new Typeface(YaacFonts.Ui, FontStyles.Normal, bold ? FontWeights.Bold : FontWeights.Normal, FontStretches.Normal);
+        var runs = shortcutSymbols ? KeyboardShortcutRuns(value).ToArray() : [];
+        if (shortcutSymbols) value = string.Concat(runs.Select(run => run.Text));
         var line = new FormattedText(value, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, font,
             Metric("type." + role + ".size"), Brushes.Black, VisualTreeHelper.GetDpi(this).PixelsPerDip);
+        int offset = 0;
+        foreach (var run in runs)
+        {
+            if (run.Font is not null) line.SetFontFamily(run.Font, offset, run.Text.Length);
+            offset += run.Text.Length;
+        }
         return line.WidthIncludingTrailingWhitespace;
+    }
+
+    private static IEnumerable<(string Text, FontFamily? Font)> KeyboardShortcutRuns(string label)
+    {
+        int start = 0;
+        for (int index = 0; index < label.Length; index++)
+        {
+            if (Application.Current.TryFindResource("Design.symbols." + label[index]) is not string glyph) continue;
+            if (index > start) yield return (label[start..index], null);
+            yield return (glyph, YaacFonts.Icons);
+            start = index + 1;
+        }
+        if (start < label.Length) yield return (label[start..], null);
     }
 
     private sealed class KeyboardPage
@@ -88,11 +110,11 @@ public partial class SettingsView
             var gap = Metric("space.l");
             var name = Metric("settings.nameColumnMin");
             var shortcut = groups.Values.SelectMany(section => section.Rows)
-                .Select(row => owner.SettingsTextWidth(row.Shortcut, "ui"))
+                .Select(row => owner.SettingsTextWidth(row.Shortcut, "ui", shortcutSymbols: true))
                 .Append(owner.SettingsTextWidth(Str(view, "recordLabel"), "ui")).Max();
-            shortcut = Math.Min(Math.Ceiling(shortcut), Metric("settings.choiceMax"));
+            shortcut = Math.Min(shortcut, Metric("settings.choiceMax"));
             double ButtonWidth(string property) =>
-                Math.Ceiling(owner.SettingsTextWidth(Str(view, property), "ui") + 2 * Metric("control.padX"));
+                owner.SettingsTextWidth(Str(view, property), "ui") + 2 * Metric("control.padX");
             var terminal = Math.Max(owner.SettingsTextWidth(Str(view, "terminalLabel"), "caption"), Metric("control.toggleW"));
             var clear = ButtonWidth("clearLabel");
             var resetSize = ButtonWidth("resetLabel");
@@ -308,7 +330,7 @@ public partial class SettingsView
             var armed = recording || modelRecording;
             var label = armed ? recordLabel : Shortcut;
             KeyboardButtonLabel(shortcut, label, !armed && !unbound && fixedScope is null,
-                fixedScope is { } scope ? $"This shortcut is fixed {scope}." : "");
+                fixedScope is { } scope ? $"This shortcut is fixed {scope}." : "", shortcutSymbols: true);
             AutomationProperties.SetName(shortcut, $"Shortcut for {name.Text}: {label}");
             if (armed)
             {
@@ -339,7 +361,7 @@ public partial class SettingsView
         return button;
     }
 
-    private static void KeyboardButtonLabel(Button button, string label, bool normal, string disabled)
+    private static void KeyboardButtonLabel(Button button, string label, bool normal, string disabled, bool shortcutSymbols = false)
     {
         if (button.Content is TextBlock text)
             text.Text = label;
@@ -348,6 +370,17 @@ public partial class SettingsView
             text = PreferenceText(label, "ui");
             text.Name = "SettingName";
             button.Content = text;
+        }
+        if (shortcutSymbols)
+        {
+            text.Tag = "keyboard-shortcut";
+            text.Inlines.Clear();
+            foreach (var (part, font) in KeyboardShortcutRuns(label))
+            {
+                var run = new Run(part);
+                if (font is not null) run.FontFamily = font;
+                text.Inlines.Add(run);
+            }
         }
         text.SetResourceReference(TextBlock.ForegroundProperty, normal ? "YaacText" : "YaacMuted");
         AutomationProperties.SetName(button, label);

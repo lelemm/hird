@@ -465,8 +465,12 @@ public partial class MainWindow
                 var visual = control is CheckBox && CaptureDescendant<Border>(control, "Track") is { } track
                     ? Rect.Intersect(BoundsIn(track, root), clip) : bounds;
                 var labelButton = CaptureDescendant<Button>(control, "SettingNameAction");
-                var text = control is TextBox { Name: "SettingsFactValue" }
-                    ? bounds : label is null ? (Rect?)null : TextBounds(label, root);
+                var text = label is null ? (Rect?)null : TextBounds(label, root);
+                if (control is TextBox { Name: "SettingsFactValue" } fact && FactTextBounds(fact, root) is { } factText)
+                {
+                    text = factText;
+                    visual = Rect.Intersect(factText, clip);
+                }
                 if (text is Rect ink && label?.TextAlignment == TextAlignment.Right)
                     text = new Rect(BoundsIn(label, root).Right - ink.Width, ink.Y, ink.Width, ink.Height);
                 Record(id, visual, control is ButtonBase or ListBoxItem or TextBox { IsReadOnly: false } or PasswordBox || labelButton is not null,
@@ -625,14 +629,30 @@ public partial class MainWindow
     private static Rect TextBounds(TextBlock text, Visual root) =>
         MeasureCaptureText(text, text.Text, BoundsIn(text, root));
 
+    private static Rect? FactTextBounds(TextBox fact, Visual root)
+    {
+        var content = Rect.Empty;
+        for (int line = 0; line < fact.LineCount; line++)
+        {
+            var start = fact.GetCharacterIndexFromLineIndex(line);
+            var end = Math.Min(fact.Text.Length, start + fact.GetLineLength(line));
+            if (start < 0 || end <= start) continue;
+            var leading = fact.GetRectFromCharacterIndex(start);
+            var trailing = fact.GetRectFromCharacterIndex(end - 1, trailingEdge: true);
+            content.Union(leading);
+            content.Union(trailing);
+        }
+        return content.IsEmpty ? null : fact.TransformToAncestor(root).TransformBounds(content);
+    }
+
     private static Rect MeasureCaptureText(FrameworkElement owner, string text, Rect bounds)
     {
         var style = owner is TextBlock label
             ? new Typeface(label.FontFamily, label.FontStyle, label.FontWeight, label.FontStretch)
             : new Typeface(((Control)owner).FontFamily, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
         double size = owner is TextBlock block ? block.FontSize : ((Control)owner).FontSize;
-        var runs = owner is TextBlock { Name: "Trailing" } caption
-            ? caption.Inlines.OfType<System.Windows.Documents.Run>().Where(run => run.Text.Length > 0).ToArray() : [];
+        var runs = owner is TextBlock { Name: "Trailing" } or TextBlock { Tag: "keyboard-shortcut" }
+            ? ((TextBlock)owner).Inlines.OfType<System.Windows.Documents.Run>().Where(run => run.Text.Length > 0).ToArray() : [];
         if (runs.Length > 0) text = string.Concat(runs.Select(run => run.Text));
         var format = new FormattedText(text, CultureInfo.CurrentUICulture, owner.FlowDirection,
             style, size, Brushes.Black, VisualTreeHelper.GetDpi(owner).PixelsPerDip);
