@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using ICSharpCode.AvalonEdit;
@@ -14,7 +15,6 @@ namespace Yaac.WpfPreview.Views;
 
 internal sealed class FilesEditor : Grid
 {
-    private const double CodeSize = 13;
     private readonly TextEditor left;
     private readonly TextEditor right;
     private readonly HashSet<int> expanded = new();
@@ -97,10 +97,11 @@ internal sealed class FilesEditor : Grid
     {
         var editor = new TextEditor
         {
-            IsReadOnly = true, FontSize = CodeSize,
+            IsReadOnly = true,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
         };
+        editor.SetResourceReference(Control.FontSizeProperty, "Design.type.mono.size");
         editor.SetResourceReference(Control.FontFamilyProperty, YaacFonts.CodeResource);
         editor.SetResourceReference(BackgroundProperty, "YaacCanvas");
         editor.SetResourceReference(Control.ForegroundProperty, "YaacText");
@@ -111,7 +112,10 @@ internal sealed class FilesEditor : Grid
         editor.Options.EnableEmailHyperlinks = false;
         editor.Options.HighlightCurrentLine = false;
         // Matching viewport heights keep vertical offsets aligned even when only one side has long lines.
-        editor.Tag = new DiffMargin(this, second);
+        var gutter = new DiffMargin(this, second) { ClipToBounds = true };
+        gutter.SetResourceReference(TextElement.FontFamilyProperty, YaacFonts.UiResource);
+        gutter.SetResourceReference(TextElement.FontSizeProperty, "Design.type.caption.size");
+        editor.Tag = gutter;
         editor.TextArea.TextView.LineTransformers.Add(new SyntaxColorizer(() => View(second)));
         editor.TextArea.TextView.BackgroundRenderers.Add(new DiffBackground(() => View(second)));
         var accessibleName = second ? "Working copy" : "File or diff contents";
@@ -183,6 +187,16 @@ internal sealed class FilesEditor : Grid
             left.Select(first.Offset, first.Length);
         }
         OpenDocumentMenu(left, false, null, capture: true);
+    }
+
+    internal void CaptureDiffAnchors(Visual root, Action<string, Rect, Rect?> record)
+    {
+        foreach (var editor in new[] { left, right })
+        {
+            if (editor.Visibility != Visibility.Visible || editor.Tag is not DiffMargin margin ||
+                !editor.TextArea.LeftMargins.Contains(margin)) continue;
+            margin.CaptureAnchors(root, record);
+        }
     }
 
     private EditorDocument? View(bool second) => second ? layout?.Right : layout?.Left;
@@ -355,8 +369,20 @@ internal sealed class FilesEditor : Grid
 
     private sealed class DiffMargin(FilesEditor owner, bool second) : AbstractMargin
     {
-        protected override Size MeasureOverride(Size availableSize) =>
-            new(second || owner.layout?.Right is not null ? 62 : 108, 0);
+        private bool Paired => owner.layout?.Right is not null;
+        private double SignWidth => DesignResources.Number("pane.diffSignWidth");
+        private double NumberWidth => (owner.document?.LineNumberDigits ?? 1) * Number("0").Width
+            + DesignResources.Number("pane.lineNumberPad");
+
+        protected override Size MeasureOverride(Size availableSize) => new(NumberWidth * (Paired ? 1 : 2) + SignWidth, 0);
+
+        private FormattedText Format(string text, FontFamily family, double size, string color) =>
+            new(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
+                new Typeface(family, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal),
+                size, Palette.Brush(color), VisualTreeHelper.GetDpi(this).PixelsPerDip);
+
+        private FormattedText Number(string text) =>
+            Format(text, TextElement.GetFontFamily(this), TextElement.GetFontSize(this), "YaacMuted");
 
         protected override void OnTextViewChanged(TextView oldView, TextView newView)
         {
@@ -367,41 +393,77 @@ internal sealed class FilesEditor : Grid
 
         private void Redraw(object? sender, EventArgs e) => InvalidateVisual();
 
-        protected override void OnRender(DrawingContext context)
+        protected override void OnRender(DrawingContext context) => RenderCells(context, null);
+
+        internal void CaptureAnchors(Visual root, Action<string, Rect, Rect?> record)
+        {
+            var transform = TransformToAncestor(root);
+            var clip = new Rect(RenderSize);
+            RenderCells(null, (id, bounds, text) =>
+            {
+                bounds.Intersect(clip);
+                if (bounds.IsEmpty) return;
+                var ink = text is Rect label ? Rect.Intersect(label, clip) : Rect.Empty;
+                record(id, transform.TransformBounds(bounds), ink.IsEmpty ? null : transform.TransformBounds(ink));
+            });
+        }
+
+        private void RenderCells(DrawingContext? context, Action<string, Rect, Rect?>? record)
         {
             if (owner.View(second)?.Rows is not { } rows || TextView is not { VisualLinesValid: true } view) return;
-            context.DrawRectangle(Palette.Brush("YaacPanel"), null, new Rect(RenderSize));
-            context.DrawRectangle(Palette.Brush("YaacRule"), null, new Rect(ActualWidth - 1, 0, 1, ActualHeight));
-            var paired = owner.layout?.Right is not null;
-            var dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+            var numberWidth = NumberWidth;
+            var signStart = numberWidth * (Paired ? 1 : 2);
+            var endInset = DesignResources.Number("pane.lineNumberEndInset");
+            var other = Paired ? owner.View(!second)?.Rows : null;
             foreach (var line in view.VisualLines)
             {
                 var index = line.FirstDocumentLine.LineNumber - 1;
                 if (index >= rows.Count) continue;
                 var row = rows[index];
-                var y = line.GetTextLineVisualYPosition(line.TextLines[0], VisualYPosition.TextTop) - view.VerticalOffset;
+                var top = line.VisualTop - view.VerticalOffset;
                 if (row.Sign is "+" or "−")
-                    context.DrawRectangle(Palette.Brush(row.Sign == "+" ? "YaacDiffAdded" : "YaacDiffRemoved"), null,
-                        new Rect(0, line.VisualTop - view.VerticalOffset, Math.Max(0, ActualWidth - 1), line.Height));
-                if (!paired || !second) Number(row.Old, paired ? ActualWidth - 17 : 45);
-                if (!paired || second) Number(row.New, ActualWidth - 17);
-                if (row.Sign.Length > 0) Draw(row.Sign, ActualWidth - 4, row.Sign == "+" ? "YaacSuccess" : "YaacFailure");
-                else if (row.FoldButton) Draw(row.FoldCount > 0 ? "▸" : "▾", ActualWidth - 4, "YaacMuted");
-
-                void Number(int number, double edge)
+                    context?.DrawRectangle(Palette.Brush(row.Sign == "+" ? "YaacDiffAdded" : "YaacDiffRemoved"), null,
+                        new Rect(0, top, ActualWidth, line.Height));
+                string? anchor = null;
+                if (record is not null && row.FoldCount == 0)
                 {
-                    if (number >= 0) Draw((number + 1).ToString(CultureInfo.CurrentCulture), edge, "YaacMuted");
+                    var otherRow = other is not null && index < other.Count ? other[index] : (DiffLine?)null;
+                    var old = second ? otherRow?.Old ?? row.Old : row.Old;
+                    var newer = second ? row.New : otherRow?.New ?? row.New;
+                    var side = Paired ? second ? "new" : "old" : "unified";
+                    anchor = $"pane.diff.{side}.{LineId(old)}.{LineId(newer)}";
                 }
 
-                void Draw(string label, double edge, string brush)
+                if (!Paired || !second) DrawNumber(row.Old, 0, "old");
+                if (!Paired || second) DrawNumber(row.New, Paired ? 0 : numberWidth, "new");
+                FormattedText? marker = null;
+                if (row.Sign.Length > 0 || row.FoldButton)
                 {
-                    var text = new FormattedText(label, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
-                        new Typeface(YaacFonts.Mono, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal),
-                        CodeSize, Palette.Brush(brush), dpi);
-                    context.DrawText(text, new Point(edge - text.Width, y));
+                    var sign = row.Sign.Length > 0 ? row.Sign : row.FoldCount > 0 ? "▸" : "▾";
+                    var color = row.Sign switch { "+" => "YaacGitAdded", "−" => "YaacGitDeleted", _ => "YaacMuted" };
+                    marker = Format(sign, YaacFonts.Mono, DesignResources.Number("type.mono.size"), color);
+                }
+                DrawCell("sign", signStart, SignWidth, marker, centered: true);
+
+                void DrawNumber(int number, double start, string side) =>
+                    DrawCell("number." + side, start, numberWidth, number < 0 ? null : Number(LineId(number)));
+
+                void DrawCell(string part, double start, double width, FormattedText? text, bool centered = false)
+                {
+                    Rect? bounds = null;
+                    if (text is not null)
+                    {
+                        var x = start + (centered ? (width - text.Width) / 2 : width - endInset - text.Width);
+                        var y = top + (line.Height - text.Height) / 2;
+                        context?.DrawText(text, new Point(x, y));
+                        bounds = new Rect(x, y, text.Width, text.Height);
+                    }
+                    if (anchor is not null) record?.Invoke(anchor + "." + part, new Rect(start, top, width, line.Height), bounds);
                 }
             }
         }
+
+        private static string LineId(int line) => line < 0 ? "_" : (line + 1).ToString(CultureInfo.InvariantCulture);
 
         protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
         {

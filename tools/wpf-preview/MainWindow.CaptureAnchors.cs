@@ -259,6 +259,9 @@ public partial class MainWindow
             if (terminal) Tool(scope + ".hide", pane.PanelClose);
             else
             {
+                foreach (var editor in CaptureControls(pane).OfType<Views.FilesEditor>())
+                    if (IsIncludedInCapture(editor, root))
+                        editor.CaptureDiffAnchors(root, (id, visual, text) => Record(id, visual, text: text));
                 foreach (var control in new[] { pane.Back, pane.Forward, pane.Reload, pane.External, pane.Inspect, pane.MoreTools })
                 {
                     var id = AutomationProperties.GetAutomationId(control);

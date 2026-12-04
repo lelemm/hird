@@ -7,7 +7,8 @@ namespace Yaac.WpfPreview.Views;
 internal sealed record CodeSpan(int Start, int End, string Scope);
 internal sealed record CodeStyle(CodeSpan[] Spans, int[][]? Words);
 internal sealed record CodeSource(string Text, Dictionary<int, CodeStyle> Styles);
-internal sealed record FileDocument(CodeSource? File, CodeSource? Old, CodeSource? New, int?[][]? Rows, bool SideBySide)
+internal sealed record FileDocument(CodeSource? File, CodeSource? Old, CodeSource? New, int?[][]? Rows,
+    bool SideBySide, int? LineNumberDigits)
 {
     private static readonly JsonSerializerOptions Wire = new(JsonSerializerDefaults.Web);
 

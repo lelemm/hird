@@ -162,6 +162,9 @@ pub mod pane {
     pub const TERMINAL_TRANSCRIPT_MIN: f32 = 160.0;
     pub const TERMINAL_DIVIDER_HIT: f32 = 6.0;
     pub const TERMINAL_DIVIDER_RULE: f32 = 1.0;
+    pub const LINE_NUMBER_PAD: f32 = super::space::S;
+    pub const LINE_NUMBER_END_INSET: f32 = super::space::XS;
+    pub const DIFF_SIGN_WIDTH: f32 = super::space::L;
 }
 
 /// A shadow: offset down, blur, and black's opacity in dark and in light.
@@ -438,6 +441,7 @@ pub fn metrics() -> Value {
             "terminalPanelMin": pane::TERMINAL_PANEL_MIN, "terminalTranscriptMin": pane::TERMINAL_TRANSCRIPT_MIN,
             "terminalDividerHit": pane::TERMINAL_DIVIDER_HIT, "terminalDividerInset": -pane::TERMINAL_DIVIDER_HIT / 2.0,
             "terminalDividerRule": pane::TERMINAL_DIVIDER_RULE, "terminalDividerRuleTop": pane::TERMINAL_DIVIDER_HIT / 2.0 - pane::TERMINAL_DIVIDER_RULE,
+            "lineNumberPad": pane::LINE_NUMBER_PAD, "lineNumberEndInset": pane::LINE_NUMBER_END_INSET, "diffSignWidth": pane::DIFF_SIGN_WIDTH,
             "browserToolsMinWidth": crate::pane_view::BROWSER_TOOLS_MIN_WIDTH },
         "commander": {
             "width": commander::WIDTH, "top": commander::TOP, "query": commander::QUERY,

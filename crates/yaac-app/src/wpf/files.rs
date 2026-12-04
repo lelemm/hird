@@ -577,6 +577,7 @@ struct WireDocument {
     new: Option<CodeSource>,
     rows: Option<Vec<(Option<usize>, Option<usize>, usize)>>,
     side_by_side: bool,
+    line_number_digits: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -605,10 +606,12 @@ fn encode(document: &Document, side_by_side: bool) -> io::Result<String> {
         new: None,
         rows: None,
         side_by_side,
+        line_number_digits: None,
     };
     match document {
         Document::File(file) => data.file = Some(source(file, None)),
         Document::Diff(diff) => {
+            data.line_number_digits = Some(yaac_core::pane_view::line_number_digits(diff.old.lines.len().max(diff.new.lines.len())));
             data.old = Some(source(&diff.old, Some(&diff.old_inline)));
             data.new = Some(source(&diff.new, Some(&diff.new_inline)));
             data.rows = Some(

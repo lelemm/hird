@@ -487,6 +487,10 @@ pub enum DiffRowView {
     Fold(DiffFold),
 }
 
+pub fn line_number_digits(lines: usize) -> u32 {
+    lines.max(1).ilog10() + 1
+}
+
 pub fn diff_change_count(current: Option<usize>, total: usize) -> String {
     format!("{} of {total}", current.map_or(0, |i| i + 1))
 }

@@ -747,7 +747,8 @@ fn viewer(
                         horizontal = horizontal.horizontal_scroll_offset(offset);
                     }
                     let font = ux::font(text::CAPTION);
-                    let line_no_width = layout.max_line().max(1).to_string().len() as f32 * ux_side::width(ui, "0", font.clone()) + space::S;
+                    let line_no_width = pane_view::line_number_digits(layout.max_line()) as f32 * ux_side::width(ui, "0", font.clone())
+                        + yaac_core::design::pane::LINE_NUMBER_PAD;
                     let mono = theme::mono(text::MONO.size);
                     let column = horizontal.show(ui, |ui| {
                         for row in first..last {
@@ -784,7 +785,7 @@ fn viewer(
                                     let (rect, _) = ui.allocate_exact_size(egui::vec2(line_no_width, text::MONO.line), egui::Sense::hover());
                                     let label = line.map(|line| {
                                         let g = ux_side::galley(ui, &(line + 1).to_string(), font.clone(), p.text2);
-                                        ux_side::put_right(ui.painter(), g, rect.right() - space::XS, rect.top(), text::MONO.line, p.text2)
+                                        ux_side::put_right(ui.painter(), g, rect.right() - yaac_core::design::pane::LINE_NUMBER_END_INSET, rect.top(), text::MONO.line, p.text2)
                                     });
                                     if let Some(anchor) = &anchor {
                                         ux_side::record_visible(ui, format!("{anchor}.number.{part}"), crate::anchors::Anchor { visual: rect, hit: None, text: label });
@@ -796,7 +797,7 @@ fn viewer(
                                 }
 
                                 if layout.diff().is_some() {
-                                    let (r, _) = ui.allocate_exact_size(egui::vec2(space::L, text::MONO.line), egui::Sense::hover());
+                                    let (r, _) = ui.allocate_exact_size(egui::vec2(yaac_core::design::pane::DIFF_SIGN_WIDTH, text::MONO.line), egui::Sense::hover());
                                     let sign = cell.as_ref().and_then(|c| match c.view.kind {
                                         Kind::Added => Some(("+", p.git_added)),
                                         Kind::Removed => Some(("−", p.git_deleted)),
