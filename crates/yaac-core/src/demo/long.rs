@@ -55,10 +55,11 @@ fn at(id: &str, turn: &TurnId, status: ItemStatus, body: ItemBody, start: i64, e
 /// The events, oldest first. `base` is the story's "now"; the newest prompt is a few minutes
 /// before it, the oldest three weeks before.
 #[allow(clippy::cast_possible_wrap, reason = "a few dozen turns")]
-pub(super) fn events(base: i64) -> Vec<ThreadEvent> {
-    let n = TURNS.len() as i64;
+pub(super) fn events(base: i64, count: Option<usize>) -> Vec<ThreadEvent> {
+    let count = count.unwrap_or(TURNS.len());
+    let n = count as i64;
     let mut out = Vec::new();
-    for (i, (ask, answer)) in TURNS.iter().enumerate() {
+    for (i, (ask, answer)) in TURNS.iter().cycle().take(count).enumerate() {
         let k = i as i64;
         // Spread over 21 days, the last few today, a few minutes apart.
         let start = if k >= n - 4 { base - (n - k) * 7 * 60 } else { base - 21 * 86_400 + k * 21 * 86_400 / n };

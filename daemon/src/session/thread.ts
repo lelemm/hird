@@ -283,6 +283,7 @@ export interface Work {
   overrides: TurnOverrides;
   driver: Driver | null;
   beforeStart?: () => void | Promise<void>;
+  beforeHandoff?: () => void;
   onStarted?: (turnId: TurnId) => void | Promise<void>;
   onFailed?: (error: Error) => void | Promise<void>;
   /** Mesh (WP7): items journaled at the turn's start instead of a user message (`meshReceived`). */

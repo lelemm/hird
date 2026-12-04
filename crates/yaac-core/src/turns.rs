@@ -204,7 +204,7 @@ pub fn finished(t: &Transcript, turn: &TurnId) -> Option<Finished> {
 pub fn block_turn<'a>(b: &Block, t: &'a Transcript) -> Option<&'a TurnId> {
     let of = |i: usize| t.items().get(i).map(|x| &x.turn_id);
     match b {
-        Block::User { index } | Block::Task { index } | Block::Prose { index } | Block::Card { index } | Block::Compaction { index, .. } => of(*index),
+        Block::User { index } | Block::Task { index } | Block::Prose { index } | Block::Card { index } | Block::Wake { index } | Block::Compaction { index, .. } => of(*index),
         Block::Handoff { .. } | Block::Copy { .. } => None,
         Block::Run { lines } => lines.first().and_then(|l| of(l.index)),
         Block::Folded { first, .. } => t.index_of(first).and_then(of),
@@ -216,7 +216,7 @@ pub fn block_turn<'a>(b: &Block, t: &'a Transcript) -> Option<&'a TurnId> {
 /// The items a block shows.
 fn block_ids<'a>(b: &'a Block, t: &'a Transcript) -> Vec<&'a ItemId> {
     match b {
-        Block::User { index } | Block::Task { index } | Block::Prose { index } | Block::Card { index } | Block::Handoff { index } | Block::Compaction { index, .. } => {
+        Block::User { index } | Block::Task { index } | Block::Prose { index } | Block::Card { index } | Block::Wake { index } | Block::Handoff { index } | Block::Compaction { index, .. } => {
             t.items().get(*index).map(|i| &i.id).into_iter().collect()
         }
         Block::Run { lines } => lines.iter().map(|l| &l.id).collect(),
@@ -230,7 +230,7 @@ fn block_ids<'a>(b: &'a Block, t: &'a Transcript) -> Vec<&'a ItemId> {
 /// summary of the files it changed, and any failed tool call.
 fn always_shown(b: &Block, t: &Transcript) -> bool {
     match b {
-        Block::User { .. } | Block::Task { .. } | Block::Handoff { .. } | Block::Compaction { .. } | Block::TurnChanges { .. } => true,
+        Block::User { .. } | Block::Task { .. } | Block::Wake { .. } | Block::Handoff { .. } | Block::Compaction { .. } | Block::TurnChanges { .. } => true,
         Block::Run { lines } => match lines.as_slice() {
             [line] => t.items().get(line.index).is_some_and(|item| line.is_failed_tool_call(item)),
             _ => false,
@@ -388,6 +388,7 @@ mod tests {
                 Block::Run { lines } => format!("run{}", lines.len()),
                 Block::Worked { text, expanded, .. } => format!("{text}{}", if *expanded { " (open)" } else { "" }),
                 Block::Card { .. } => "card".to_owned(),
+                Block::Wake { .. } => "wake".to_owned(),
                 Block::TurnChanges { .. } => "changes".to_owned(),
                 Block::Folded { .. } => "folded".to_owned(),
                 Block::Task { .. } => "task".to_owned(),

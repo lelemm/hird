@@ -337,6 +337,9 @@ pub struct GeneratedArtifact {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadSummary {
+    /// The target's pending self-wake, when supported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake: Option<ThreadWake>,
     /// The thread.
     pub id: ThreadId,
     /// Its provider instance. Never changes.
@@ -757,6 +760,33 @@ pub struct ThreadRenameParams {
     pub thread_id: ThreadId,
     /// New title.
     pub title: String,
+}
+
+/// A self-wake schedule owned by the target daemon.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadWake {
+    /// Identifies this schedule, including across replacement and restart.
+    pub id: String,
+    /// Earliest time the next wake can run. Absent until the wake's current turn ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_fire_at: Option<Timestamp>,
+    /// The due wake is waiting for the thread to accept a new turn.
+    #[serde(default)]
+    pub queued: bool,
+    /// Wakes still to run.
+    pub remaining: u32,
+    /// Wakes requested when the schedule was created.
+    pub total: u32,
+}
+
+/// `thread/wakeStop` stops the indicated schedule, including a wake queued for delivery.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadWakeStopParams {
+    pub op_id: OpId,
+    pub thread_id: ThreadId,
+    pub wake_id: String,
 }
 
 /// `thread/archive` (under `threadArchive`).

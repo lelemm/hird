@@ -2,10 +2,11 @@
 
 use crate::anchors::PopupSurface as _;
 use std::hash::{Hash, Hasher};
+use std::sync::LazyLock;
 
 use egui::{self, Margin, Panel, Rect, Sense, UiBuilder, pos2, vec2};
 use yaac_core::agentcall::{CallLine, InlineAgent, InlineName};
-use yaac_core::activity::{ActivityLine, Block, LineMark, blocks, thought_text};
+use yaac_core::activity::{ActivityLine, Block, LineMark, blocks_with_wakes as blocks, thought_text};
 use yaac_core::diff::{FileDiff, LineKind};
 use yaac_core::selection::Unit;
 use yaac_core::shell_layout::ChatWidth;
@@ -21,6 +22,10 @@ use crate::markdown;
 use crate::seltext::SelCx;
 use crate::theme::{self, Palette, size};
 use crate::widgets;
+
+static DEBUG_LAYOUT: LazyLock<bool> = LazyLock::new(|| {
+    matches!(std::env::var("YAAC_DEBUG_LAYOUT").as_deref(), Ok("1" | "true"))
+});
 
 /// Title, subtitle, transcript, cards, composer and control row share this column.
 pub(crate) fn column(region: Rect, preferred: ChatWidth) -> Rect {
@@ -200,9 +205,13 @@ fn body(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &ThreadKe
 
 fn transcript_and_composer(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &ThreadKey, now: i64, actions: &mut Vec<Action>) -> bool {
     let p = app.p;
-    let mut composer_top = ui.available_rect_before_wrap().bottom();
     let mut contents = |ui: &mut egui::Ui| {
         if let Some(width) = composer_column(ui, app.ui.chat_width, |ui| {
+            let focus = app.ui.focus_wake.take_if(|(thread, _)| thread == key);
+            if let Some(wake) = yaac_core::wake::sticky(&app.client.state, key) {
+                let focus = focus.is_some_and(|(_, id)| id == wake.id);
+                sticky_wake(ui, &p, key, wake, now, app.zone, yaac_core::wake::can_stop(&app.client.state, key), focus, actions);
+            }
             crate::composer::running_commands(ui, app, key, actions);
             for error in app.client.errors.iter().filter(|e| e.key.as_ref() == Some(key)) {
                 crate::shell::error_notice(ui, app, error, actions);
@@ -234,13 +243,26 @@ fn transcript_and_composer(ui: &mut egui::Ui, app: &mut YaacApp, map: &Attention
             app.ui.chat_width = width;
         }
     };
-    Panel::bottom("thread-composer")
+    let height_limit = ui.available_height();
+    let frame = egui::Frame::NONE.fill(p.bg).inner_margin(Margin { left: 0, right: 0, top: COMPOSER_GAP, bottom: 10 });
+    let panel = Panel::bottom("thread-composer")
         .show_separator_line(false)
-        .frame(egui::Frame::NONE.fill(p.bg).inner_margin(Margin { left: 0, right: 0, top: COMPOSER_GAP, bottom: 10 }))
+        .frame(frame)
         .show(ui, |ui| {
-            composer_top = ui.max_rect().top();
+            let allocated = ui.max_rect();
             contents(ui);
+            allocated
         });
+    // A bottom panel starts at its previous height. If its contents changed, the panel
+    // has measured its new height, but this pass still places it at the old top.
+    let allocated_height = (panel.inner.height() + frame.total_margin().sum().y).min(height_limit);
+    if (panel.response.rect.height() - allocated_height).abs() > 0.5 {
+        ui.ctx().request_discard("the thread composer changed height");
+        if !ui.ctx().will_discard() {
+            ui.ctx().request_repaint();
+        }
+    }
+    let composer_top = panel.inner.top();
     let preview = app.ui.dock_preview.target(key).cloned();
     egui::CentralPanel::no_frame().show(ui, |ui| {
         // The scroll area uses the same bounds for its extent and its clips. When the
@@ -560,7 +582,7 @@ fn block_ident(b: &Block, t: &Transcript) -> u64 {
         other => other.map(|(id, _)| id).hash(h),
     };
     match b {
-        Block::User { index } | Block::Task { index } | Block::Prose { index } | Block::Card { index } | Block::Handoff { index } | Block::Compaction { index, .. } => id(*index, &mut h),
+        Block::User { index } | Block::Task { index } | Block::Prose { index } | Block::Card { index } | Block::Wake { index } | Block::Handoff { index } | Block::Compaction { index, .. } => id(*index, &mut h),
         Block::Run { lines } => {
             if let Some(l) = lines.first() {
                 l.id.hash(&mut h);
@@ -577,7 +599,7 @@ fn block_ident(b: &Block, t: &Transcript) -> u64 {
 
 fn block_items(b: &Block) -> Vec<usize> {
     match b {
-        Block::User { index } | Block::Task { index } | Block::Prose { index } | Block::Card { index } | Block::Handoff { index } | Block::Compaction { index, .. } => vec![*index],
+        Block::User { index } | Block::Task { index } | Block::Prose { index } | Block::Card { index } | Block::Wake { index } | Block::Handoff { index } | Block::Compaction { index, .. } => vec![*index],
         Block::Run { lines } => lines.iter().map(|l| l.index).collect(),
         Block::Copy { .. } | Block::Folded { .. } | Block::TurnChanges { .. } | Block::Worked { .. } => vec![],
     }
@@ -586,7 +608,7 @@ fn block_items(b: &Block) -> Vec<usize> {
 /// The unit a block's text belongs to, in reading order.
 fn block_unit(b: &Block, t: &Transcript) -> Unit {
     match b {
-        Block::User { index } | Block::Task { index } | Block::Prose { index } | Block::Card { index } | Block::Handoff { index } | Block::Compaction { index, .. } => Unit::new(*index, 0),
+        Block::User { index } | Block::Task { index } | Block::Prose { index } | Block::Card { index } | Block::Wake { index } | Block::Handoff { index } | Block::Compaction { index, .. } => Unit::new(*index, 0),
         Block::Run { lines } => lines.first().map_or(Unit::new(0, 0), |l| Unit::new(l.index, l.diff.map_or(0, |d| d.file))),
         Block::Copy { .. } => Unit::new(t.items().len(), 0),
         Block::Folded { first, .. } => Unit::new(t.index_of(first).unwrap_or(0), 0),
@@ -729,6 +751,7 @@ fn guess(cache: &mut std::collections::HashMap<u64, (u64, f32, f32)>, ident: u64
         }
         Block::Folded { .. } | Block::TurnChanges { .. } | Block::Worked { .. } => return yaac_core::design::row::ACTIVITY,
         Block::Copy { .. } => return 60.0,
+        Block::Wake { .. } => return yaac_core::wake::TRANSCRIPT_HEIGHT,
         Block::Compaction { summary, .. } => return yaac_core::design::row::TWO
             + summary.as_ref().map_or(0.0, |_| yaac_core::design::row::ACTIVITY),
         _ if flat => return 60.0,
@@ -776,7 +799,7 @@ fn guess(cache: &mut std::collections::HashMap<u64, (u64, f32, f32)>, ident: u64
 
 /// Tests only: how one pass laid the transcript out.
 #[cfg(test)]
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Geom {
     /// The scroll offset the pass drew with, and the one it ended with.
     pub drawn_offset: f32,
@@ -811,7 +834,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     let (bl, step_counts) = yaac_core::turns::collapse_with_step_counts(t, key, &bl, &app.ui.worked, &app.ui.expansion, focus);
     let bl = yaac_core::copies::with_copies(state, key, bl);
     let bl = yaac_core::activity::with_open_run_headers(state, map, key, &app.ui.expansion, bl);
-    if std::env::var_os("YAAC_DEBUG_LAYOUT").is_some() {
+    if *DEBUG_LAYOUT {
         eprintln!("transcript rect {:?} avail {}", ui.max_rect(), ui.available_width());
     }
     let column = column_with(ui.available_rect_before_wrap(), app.ui.chat_width, column_margin(ui.ctx()));
@@ -907,6 +930,15 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         0.0
     };
     let viewport_height = (available - jump_band).max(0.0);
+    // Rail events have already been diverted. A smoothing tail can still move this
+    // scroll area after the reader starts browsing the rail, without new transcript input.
+    let zoom_modifier = ui.ctx().options(|o| o.input_options.zoom_modifier);
+    let fresh_transcript_wheel = ui.input(|i| i.events.iter().any(|event| matches!(
+        event,
+        egui::Event::MouseWheel { delta, modifiers, source, .. }
+            if *delta != egui::Vec2::ZERO && !modifiers.matches_any(zoom_modifier)
+                && *source != egui::MouseWheelSource::Momentum
+    )));
     let mut sa = egui::ScrollArea::vertical()
         .id_salt(("transcript", key.to_string()))
         .max_height(available)
@@ -927,7 +959,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         d.insert_temp(id, layout);
         changed
     });
-    let repositioning = jumping || dragged_to.is_some() || app.ui.scroll_end || layout_changed;
+    let mut repositioning = jumping || dragged_to.is_some() || app.ui.scroll_end || layout_changed;
     let forced_offset = app.ui.timeline.force_inset.as_ref().and_then(|anchor| {
         let item = t.index_of(&anchor.item)?;
         let block = bl.iter().position(|b| block_items(b).contains(&item))?;
@@ -1002,7 +1034,13 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
             // screen (D163). Blocks above it measured since moved it in this layout; the
             // offset moves by as much, so the content does not jump under a still offset and
             // a wheel notch moves it by a notch, however wrong a guessed height was.
-            sa = sa.vertical_scroll_offset((tops[i] + off).max(0.0));
+            let offset = (tops[i] + off).max(0.0);
+            // A prepended page can move the anchor even when the viewport size is unchanged.
+            // Do not let the previous layout's elastic return unpin the reading position.
+            repositioning |= app.ui.timeline.last.as_ref().is_some_and(|(thread, _, top)| {
+                thread == key && (offset - top).abs() > 0.5
+            });
+            sa = sa.vertical_scroll_offset(offset);
         }
     }
     let mut changed = false;
@@ -1026,7 +1064,9 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         ui.spacing_mut().scroll.kinetic.rubber_band = false;
         ui.spacing_mut().scroll.kinetic.decay_time = 0.0;
     }
+    let mut drawn_view_top = 0.0;
     let out = sa.show_viewport(ui, |ui, view| {
+        drawn_view_top = view.top();
         if let Some(scroll) = ui.stack().iter().find(|stack| stack.kind() == Some(egui::UiKind::ScrollArea)) {
             ui.data_mut(|d| d.insert_temp(transcript_scroll_id(), scroll.scope_id));
         }
@@ -1235,6 +1275,12 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     let view_top = out.state.clamped_offset().y;
     let view_rect = out.inner_rect.intersect(area);
     let scroll_range = (out.content_size.y - out.inner_rect.height()).max(0.0);
+    let wheel_moved = fresh_transcript_wheel && ui.rect_contains_pointer(view_rect)
+        && (view_top - drawn_view_top.clamp(0.0, scroll_range)).abs() > 0.01;
+    let dragging_transcript = ui.ctx().is_being_dragged(out.id.with("area"));
+    if jumping || jumped_to_end || dragged_to.is_some() || wheel_moved || dragging_transcript {
+        app.ui.timeline.follow(key);
+    }
     if let Some(target) = reveal {
         let reveal_bottom = view_rect.bottom() - jump_band;
         let delta = if target.top() < view_rect.top() { target.top() - view_rect.top() } else { (target.bottom() - reveal_bottom).max(0.0) };
@@ -1300,8 +1346,13 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
             visible
         };
         let markers = timeline::markers(t, &entries, &bl);
+        let view = timeline::View {
+            prompts: highlight,
+            at_start: view_top <= 1.0 && t.older_cursor.is_none(),
+            at_end: scroll_range - view_top <= 1.0 && !t.history_away && t.newer_cursor.is_none(),
+        };
         if !yaac_core::shell_layout::reflow_chat(rail_area.width())
-            && let Some(item) = crate::timeline::show(ui, &mut app.ui.timeline, &p, key, rail_area, &markers, highlight, now, app.zone)
+            && let Some(item) = crate::timeline::show(ui, &mut app.ui.timeline, &p, key, rail_area, &markers, &view, now, app.zone)
         {
             if t.item(&item).is_none() {
                 actions.push(Action::FocusHistory(key.clone(), item.clone()));
@@ -1348,7 +1399,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         geom.view = out.inner_rect.height();
         app.ui.geom.push(geom);
     }
-    if std::env::var_os("YAAC_DEBUG_LAYOUT").is_some() {
+    if *DEBUG_LAYOUT {
         eprintln!("transcript offset {} view {} content {}", out.state.clamped_offset().y, out.inner_rect.height(), out.content_size.y);
     }
     let messages = t.items().iter().filter(|i| matches!(i.body, ItemBody::UserMessage(_) | ItemBody::AgentMessage(_))).count();
@@ -1666,6 +1717,119 @@ impl View<'_> {
 
 }
 
+fn wake_clock(painter: &egui::Painter, center: egui::Pos2, ink: egui::Color32) {
+    use yaac_core::wake::{CLOCK, CLOCK_STROKE};
+    let stroke = egui::Stroke::new(CLOCK_STROKE, ink);
+    let radius = (CLOCK - CLOCK_STROKE) / 2.0;
+    painter.circle_stroke(center, radius, stroke);
+    painter.line_segment([center - vec2(0.0, radius / 2.0), center], stroke);
+    painter.line_segment([center, center + vec2(radius / 2.0, radius / 4.0)], stroke);
+}
+
+pub(crate) fn wake_card_focus(key: &ThreadKey, id: &str) -> egui::Id {
+    egui::Id::unique(("wake-schedule-card", key, id))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sticky_wake(ui: &mut egui::Ui, p: &Palette, key: &ThreadKey, wake: &yaac_protocol::ThreadWake, now: i64, zone: yaac_core::time::Zone, can_stop: bool, focus: bool, actions: &mut Vec<Action>) {
+    use yaac_core::wake;
+    let card = wake::card(wake, now, zone);
+    if let Some(delay) = card.repaint_after {
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(delay));
+    }
+    let frame = egui::Frame::new()
+        .fill(p.panel)
+        .stroke(egui::Stroke::new(wake::RULE, p.border))
+        .corner_radius(wake::CARD_RADIUS)
+        .inner_margin(Margin::symmetric(wake::CARD_PAD_X, wake::CARD_PAD_Y));
+    let response = frame.show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = wake::GAP;
+            let (icon, _) = ui.allocate_exact_size(vec2(wake::CLOCK, wake::CLOCK), Sense::hover());
+            wake_clock(ui.painter(), icon.center(), p.text2);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if can_stop {
+                    let response = widgets::link(ui, p, wake::STOP, theme::ui(wake::CAPTION.size)).on_hover_text(wake::STOP_HELP);
+                    crate::ux_side::record_visible(ui, "wake.schedule.stop", crate::ux::Painted::same(response.rect));
+                    if response.clicked() {
+                        actions.push(Action::StopWake(key.clone(), wake.id.clone()));
+                    }
+                }
+                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.add(egui::Label::new(egui::RichText::new(card.title).font(theme::bold(wake::CARD_TITLE.size)).color(p.text)).truncate());
+                    ui.add(egui::Label::new(egui::RichText::new(card.timing).font(theme::ui(wake::CAPTION.size)).color(p.text2)).truncate());
+                });
+            });
+        });
+    }).response;
+    let card = ui.interact(response.rect, wake_card_focus(key, &wake.id), Sense::focusable_noninteractive());
+    if focus {
+        card.request_focus();
+        card.scroll_to_me(None);
+    }
+    if card.has_focus() {
+        widgets::focus_ring(ui, response.rect, p);
+    }
+    crate::ux_side::record_visible(ui, "wake.schedule.sticky", crate::ux::Painted::same(response.rect));
+    ui.add_space(wake::CARD_SPACING);
+}
+
+fn wake_row(ui: &mut egui::Ui, p: &Palette, state: &yaac_core::state::AppState, key: &ThreadKey, item: &yaac_protocol::Item, zone: yaac_core::time::Zone, actions: &mut Vec<Action>) {
+    use yaac_core::wake::{self, Row};
+    let Some(row) = wake::row(item, zone) else { return };
+    let (label, divider) = match row {
+        Row::Ended { label } => (label, false),
+        Row::Delivery { label, .. } => (label, true),
+    };
+    let destination = wake::destination(state, key, item);
+    let navigable = destination.is_some();
+    let sense = if navigable { Sense::click() } else { Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), wake::TRANSCRIPT_HEIGHT), sense);
+    let response = crate::ux::scroll_control(ui, response);
+    let click = navigable && (response.hovered() || response.has_focus());
+    let ink = if click { p.text } else { p.text2 };
+    let font = if divider { theme::bold(wake::CAPTION.size) } else { theme::ui(wake::CAPTION.size) };
+    let galley = ui.painter().layout_no_wrap(label.clone(), font, ink);
+    let text_width = galley.size().x;
+    let content_width = wake::CLOCK + wake::GAP + text_width;
+    let left = if divider { (rect.center().x - content_width / 2.0).max(rect.left()) } else { rect.left() };
+    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    wake_clock(&painter, pos2(left + wake::CLOCK / 2.0, rect.center().y), ink);
+    let text_at = pos2(left + wake::CLOCK + wake::GAP, rect.center().y - galley.size().y / 2.0);
+    painter.galley(text_at, galley, ink);
+    if divider {
+        let stroke = egui::Stroke::new(wake::RULE, p.border);
+        let y = painter.round_to_pixel_center(rect.center().y);
+        let start = left - wake::GAP;
+        let end = left + content_width + wake::GAP;
+        if start > rect.left() {
+            painter.hline(rect.left()..=start, y, stroke);
+        }
+        if end < rect.right() {
+            painter.hline(end..=rect.right(), y, stroke);
+        }
+        let response = if navigable {
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, &label));
+            response.on_hover_text(wake::OPEN_SCHEDULE_HELP).on_hover_cursor(egui::CursorIcon::PointingHand)
+        } else {
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
+            response
+        };
+        let anchor: crate::anchors::Anchor = if navigable { crate::ux::Painted::same(rect).into() }
+            else { crate::ux_side::passive(crate::ux::Painted::same(rect)) };
+        crate::ux_side::record_visible(ui, "wake.delivery", anchor);
+        if response.clicked()
+            && let Some(destination) = destination
+        {
+            actions.push(Action::GoToWakeSchedule(key.clone(), destination));
+        }
+    } else {
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
+        crate::ux_side::record_visible(ui, "wake.schedule.ended", crate::ux::Painted::same(rect));
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcript, b: &Block, unit: Unit, now: i64, zone: yaac_core::time::Zone, steps: usize, actions: &mut Vec<Action>) -> Option<Rect> {
     let p = v.p;
@@ -1806,6 +1970,7 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
             // A request is anchored as its card only (transcript.card.<request id>).
             ui.push_id((worker, item), |ui| crate::cards::show(ui, &mut v, key, worker, source, index, now, actions));
         }
+        Block::Wake { index } => wake_row(ui, &p, v.state, key, &t.items()[*index], zone, actions),
         Block::Card { index } => {
             let top = ui.cursor().min;
             crate::cards::show(ui, &mut v, key, key, t, *index, now, actions);

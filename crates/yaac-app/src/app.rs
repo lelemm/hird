@@ -227,6 +227,7 @@ pub(crate) struct UiState {
     pub limits_tip_force: Option<String>,
     /// Focus this request card's first button on the next frame.
     pub focus_card: Option<ItemId>,
+    pub focus_wake: Option<(ThreadKey, String)>,
     /// Scroll the transcript to this item on the next frame.
     pub scroll_to: Option<ItemId>,
     /// Scroll the transcript to the end on the next frame.
@@ -449,6 +450,7 @@ impl UiState {
             pr_more_force: None,
             limits_tip_force: None,
             focus_card: None,
+            focus_wake: None,
             scroll_to: None,
             scroll_end: false,
             away_from_end: None,
@@ -696,6 +698,8 @@ pub(crate) enum Action {
     /// **Take over** a thread another program holds (D140).
     TakeOver(ThreadKey),
     ContinueBudget(Address),
+    StopWake(ThreadKey, String),
+    GoToWakeSchedule(ThreadKey, yaac_core::wake::Destination),
     /// Set, extend or remove an orchestration's time limit (P352); `None` removes it.
     SetTimeLimit(Address, Option<u64>),
     OpenFork(ThreadKey),
@@ -2162,6 +2166,20 @@ impl YaacApp {
                 Action::CheckLatest(k) => self.client.check_latest(&k),
                 Action::TakeOver(k) => self.client.take_over(&k),
                 Action::ContinueBudget(r) => self.client.continue_budget(&r),
+                Action::StopWake(key, id) => self.client.stop_wake(&key, &id),
+                Action::GoToWakeSchedule(key, destination) => {
+                    use yaac_core::wake::Destination;
+                    self.client.browser_interaction(Some(&key));
+                    match destination {
+                        Destination::Pinned { id, open_thread } => {
+                            if open_thread {
+                                self.open(&key, None);
+                            }
+                            self.ui.focus_wake = Some((key, id));
+                        }
+                        Destination::Transcript(id) => self.open(&key, Some(id)),
+                    }
+                }
                 Action::SetTimeLimit(r, secs) => self.client.set_time_limit(&r, secs),
                 Action::OpenFork(k) => {
                     if let Some(choice) = yaac_core::fork::default_choice(&self.client.state, &k) {
@@ -2716,6 +2734,12 @@ impl YaacApp {
             (conn, backend)
         } else {
             self.close_thread_views();
+            // The next frame can arrive before the new hub's preferences.
+            self.saved_prefs.reset_theme();
+            self.ui.theme = self.saved_prefs.theme;
+            self.ui.themes = self.saved_prefs.themes.clone();
+            self.theme_import = Default::default();
+            self.applied = None;
             let (conn, client, backend) = connect_hub(config, &self.ctx);
             self.client = client;
             self.ui.sidebar_discovery = Default::default();
@@ -3091,20 +3115,31 @@ impl YaacApp {
     /// A choice made here before they arrived (the user picked a theme right after connecting)
     /// wins over the stored value: it is kept, and [`Self::persist_prefs`] sends it next.
     pub(crate) fn apply_stored_prefs(&mut self, stored: &[(String, serde_json::Value)]) {
+        use yaac_core::prefs::keys::{COMPOSER_HISTORY, THEME};
+
         let mut local = self.ui.prefs();
         local.diff_side_by_side = self.browsers.side_by_side;
         let made_here: Vec<&str> = local
             .changed(&self.saved_prefs)
             .into_iter()
-            .filter(|&k| k != yaac_core::prefs::keys::COMPOSER_HISTORY)
+            .filter(|&k| k != COMPOSER_HISTORY)
             .collect();
+        let picked_builtin = local.theme != ThemeChoice::Custom && local.themes == self.saved_prefs.themes;
         let mut p = local.clone();
+        // A missing theme key leaves the saved baseline, including the defaults on a new hub.
+        p.theme = self.saved_prefs.theme;
+        p.themes = self.saved_prefs.themes.clone();
         for (k, v) in stored {
             p.load(k, v);
         }
         self.saved_prefs = p.clone();
         for k in made_here {
-            p.load(k, &local.value(k));
+            if k == THEME && picked_builtin {
+                // The user changed modes, so keep the destination's catalog.
+                p.theme = local.theme;
+            } else {
+                p.load(k, &local.value(k));
+            }
         }
         self.ui.load_prefs(&p);
         self.browsers.side_by_side = p.diff_side_by_side;
@@ -3626,6 +3661,7 @@ impl YaacApp {
         // Screenshot collection above reads the completed frame. The painters below
         // publish this frame's anchors afresh, including when a panel has scrolled away.
         crate::anchors::clear(&ctx);
+        crate::timeline::clear_wheel_area(&ctx);
         if let Some(page) = self.ui.ux_sheet.as_deref().and_then(yaac_core::design::sheet::page) {
             crate::ux_sheet::show(ui, &p, ui.max_rect().min, &page);
             return;
@@ -3913,6 +3949,21 @@ pub(crate) mod tests {
     #[cfg(feature = "hub")]
     #[test]
     fn a_choice_made_before_the_stored_ones_arrive_wins_and_is_written() {
+        use serde_json::json;
+        use yaac_core::themes::Theme;
+
+        let dawn = Theme::parse(br##"{"name":"Dawn","base":"light","colors":{"bg":"#FAF0E0"}}"##).unwrap();
+        let stored = json!({ "mode": "custom", "catalog": { "selected": "Dawn", "entries": { "Dawn": dawn } } });
+        let mut saved = stored.clone();
+        saved["mode"] = json!("light");
+
+        check_pending_builtin_theme(Some(json!("dark")), json!("light"));
+        check_pending_builtin_theme(None, json!("light"));
+        check_pending_builtin_theme(Some(stored), saved);
+    }
+
+    #[cfg(feature = "hub")]
+    fn check_pending_builtin_theme(stored_theme: Option<serde_json::Value>, expected: serde_json::Value) {
         use std::io::{Read, Write};
         use std::net::TcpListener;
         use std::time::{Duration, Instant};
@@ -3945,7 +3996,11 @@ pub(crate) mod tests {
                             // The hub is slow: the user chooses before it answers.
                             asked_tx.send(()).unwrap();
                             answer_rx.recv().unwrap();
-                            json!({ "values": { (keys::THEME): "dark", (keys::FONT_SIZE): 16.0 } })
+                            let mut values = json!({ (keys::FONT_SIZE): 16.0 });
+                            if let Some(theme) = &stored_theme {
+                                values[keys::THEME] = theme.clone();
+                            }
+                            json!({ "values": values })
                         }
                         hub_names::UI_STATE_SET => {
                             sets.push((params["key"].clone(), params["value"].clone()));
@@ -3995,8 +4050,8 @@ pub(crate) mod tests {
         assert_eq!(app.ui.font_size, 16.0);
         app.persist_prefs();
         let sets = hub.join().unwrap();
-        assert_eq!(sets, vec![(json!(keys::THEME), app.ui.prefs().value(keys::THEME))]);
-        assert_ne!(app.ui.prefs().value(keys::THEME), json!("dark"));
+        assert_eq!(app.ui.prefs().value(keys::THEME), expected);
+        assert_eq!(sets, vec![(json!(keys::THEME), expected)]);
     }
 
     /// A theme imported on a client of another computer's hub (the phone) is sent to the hub,
@@ -7628,6 +7683,200 @@ pub(crate) mod tests {
         frame(&mut app, vec![button(end, false)]);
         assert_eq!(app.ui.agents_width, 360.0);
         assert!(app.ui.agents_drag.is_none());
+    }
+
+    #[test]
+    fn wake_card_stays_above_running_commands_and_returns_to_its_transcript_position() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        crate::screenshot::setup(&mut app, "wake-active");
+        crate::anchors::enable(true);
+        let key = app.client.state.selected_thread().cloned().unwrap();
+        let now = app.now();
+        let frame = |app: &mut YaacApp| {
+            for _ in 0..4 {
+                window_frame(&ctx, app, egui::RawInput { screen_rect: screen(), ..Default::default() });
+            }
+            crate::anchors::snapshot(&ctx)
+        };
+        let wake = app.client.state.threads.get_mut(&key).unwrap().summary.wake.take();
+        let without_schedule = frame(&mut app);
+        assert!(!without_schedule.contains_key("wake.schedule.stop"));
+        app.client.state.threads.get_mut(&key).unwrap().summary.wake = wake;
+        let initial = frame(&mut app);
+        assert_eq!(initial["thread.transcript"].visual.top(), without_schedule["thread.transcript"].visual.top());
+        assert!(initial["wake.schedule.stop"].hit.is_some());
+        let blocks = yaac_core::activity::blocks_with_wakes(
+            &app.client.state, &AttentionMap::compute(&app.client.state), &key, &app.ui.expansion,
+        );
+        assert!(!blocks.iter().any(|block| matches!(block, yaac_core::activity::Block::Run { lines }
+            if lines.iter().any(|line| line.id.as_str() == "wake-tool"))));
+        let card = initial["wake.schedule.sticky"].visual;
+        assert!(card.bottom() <= initial["composer.commands.toggle"].visual.top());
+        assert!(!initial.contains_key("wake.schedule.ended"));
+
+        let transcript = app.client.state.transcripts.get_mut(&key).unwrap();
+        let id = yaac_core::wake::item_id("fixture");
+        let original_position = transcript.index_of(&id).unwrap();
+        for n in 0..28 {
+            let item = serde_json::from_value(serde_json::json!({
+                "id": format!("more-{n}"), "turnId": format!("later-{n}"), "status": "completed",
+                "kind": "agentMessage", "text": "New activity after the wake was scheduled.",
+            })).unwrap();
+            transcript.upsert(item, transcript.revision + 1);
+        }
+        transcript.upsert(crate::screenshot::wake_delivery_item(now), transcript.revision + 1);
+        app.ui.scroll_end = true;
+        let updated = frame(&mut app);
+        assert_eq!(updated["wake.schedule.sticky"].visual, card);
+        assert!(!updated.contains_key("wake.schedule.ended"));
+        assert!(app.ui.geom.last().unwrap().offset > 0.0);
+
+        app.client.state.threads.get_mut(&key).unwrap().summary.wake = None;
+        let transcript = app.client.state.transcripts.get_mut(&key).unwrap();
+        transcript.upsert(crate::screenshot::wake_schedule_item("finished", now), transcript.revision + 1);
+        assert_eq!(transcript.index_of(&id), Some(original_position));
+        let finished = frame(&mut app);
+        assert!(!finished.contains_key("wake.schedule.sticky"));
+        assert!(!finished.contains_key("wake.schedule.ended"));
+        let divider = finished["wake.delivery"].visual.center();
+        let press = |pressed| egui::Event::PointerButton {
+            pos: divider, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+        };
+        for events in [vec![egui::Event::PointerMoved(divider), press(true)], vec![press(false)]] {
+            window_frame(&ctx, &mut app, egui::RawInput { screen_rect: screen(), events, ..Default::default() });
+        }
+        let original = frame(&mut app);
+        let ended = original["wake.schedule.ended"].visual;
+        assert!(original["thread.transcript"].visual.contains_rect(ended));
+        assert!(!original.contains_key("wake.schedule.sticky"));
+    }
+
+    #[test]
+    fn the_wake_divider_reaches_an_offline_card_and_has_no_link_without_a_destination() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        crate::screenshot::setup(&mut app, "wake-divider");
+        crate::anchors::enable(true);
+        let key = app.client.state.selected_thread().cloned().unwrap();
+        let delivery = crate::screenshot::wake_delivery_item(app.now());
+        let target = app.client.state.targets.iter_mut().find(|target| target.entry.id == key.target).unwrap();
+        target.entry.state.status = yaac_protocol::attach::ConnectionStatus::Offline;
+        assert!(!yaac_core::wake::can_stop(&app.client.state, &key));
+
+        // A docked preview views the worker without selecting it. Its link opens the
+        // worker's thread before focusing the worker's pinned schedule.
+        app.client.state.selection = yaac_core::state::Selection::Thread(threads::orchestrator());
+        let preview = yaac_core::wake::destination(&app.client.state, &key, &delivery);
+        assert_eq!(preview, Some(yaac_core::wake::Destination::Pinned { id: "fixture".into(), open_thread: true }));
+        app.apply(vec![Action::GoToWakeSchedule(key.clone(), preview.unwrap())]);
+        assert_eq!(app.client.state.selected_thread(), Some(&key));
+
+        let frame = |app: &mut YaacApp, events| {
+            window_frame(&ctx, app, egui::RawInput { screen_rect: screen(), events, ..Default::default() });
+            crate::anchors::snapshot(&ctx)
+        };
+        for _ in 0..4 { frame(&mut app, vec![]); }
+        let focus = crate::thread::wake_card_focus(&key, "fixture");
+        assert!(ctx.memory(|memory| memory.has_focus(focus)));
+        ctx.memory_mut(|memory| memory.surrender_focus(focus));
+        let anchors = frame(&mut app, vec![]);
+        assert!(!anchors.contains_key("wake.schedule.stop"));
+        let pos = anchors["wake.delivery"].hit.expect("divider links to the offline card").center();
+        for pressed in [true, false] {
+            frame(&mut app, vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton {
+                pos, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+        frame(&mut app, vec![]);
+        assert!(ctx.memory(|memory| memory.has_focus(focus)));
+
+        app.client.state.threads.get_mut(&key).unwrap().summary.wake = None;
+        let anchors = frame(&mut app, vec![]);
+        assert!(anchors["wake.delivery"].hit.is_none(), "a divider without an outcome or a pinned card is a label");
+    }
+
+    #[test]
+    fn transcript_settles_after_loading_and_sending_with_running_commands() {
+        use yaac_protocol::{AgentMessageItem, InputPart, Item, ItemBody, ItemStatus, UserMessageItem};
+
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        crate::screenshot::setup(&mut app, "143@process");
+        crate::anchors::enable(true);
+        let key = app.client.state.selected_thread().cloned().unwrap();
+        let now = app.now();
+        let summary = &mut app.client.state.threads.get_mut(&key).unwrap().summary;
+        let commands = summary.running_commands.as_mut().unwrap();
+        commands[0].observed_at = yaac_core::time::timestamp(now - 58);
+        let mut second = commands[0].clone();
+        second.id = "second-job".into();
+        commands.push(second);
+
+        let t = app.client.state.transcripts.get_mut(&key).unwrap();
+        t.replace_all(Vec::new(), t.revision + 1);
+        let frame = |app: &mut YaacApp, second: i64| {
+            app.clock = Clock::Story { base: now + second, frozen: true };
+            app.ui.geom.clear();
+            window_frame(&ctx, app, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1876.0, 1006.0))),
+                ..Default::default()
+            });
+            let anchors = crate::anchors::snapshot(&ctx);
+            let transcript = anchors["thread.transcript"].visual;
+            let strip = anchors["composer.commands.toggle"].visual;
+            let g = app.ui.geom.last().expect("the transcript is drawn");
+            (transcript, strip, g.clone())
+        };
+
+        // Show the empty view with two live jobs, then load the history in one update.
+        for _ in 0..4 {
+            frame(&mut app, 0);
+        }
+        let history = (0..60).map(|n| Item {
+            id: format!("reply-{n}").into(),
+            turn_id: format!("turn-{n}").into(),
+            status: ItemStatus::Completed,
+            started_at: None,
+            completed_at: None,
+            body: ItemBody::AgentMessage(AgentMessageItem {
+                text: format!("Reply {n}.\n\n") + &"A paragraph from history.\n\n".repeat(n % 5 + 1),
+            }),
+        }).collect();
+        let t = app.client.state.transcripts.get_mut(&key).unwrap();
+        t.replace_all(history, t.revision + 1);
+        let loaded = frame(&mut app, 0);
+        for _ in 0..4 {
+            assert_eq!(frame(&mut app, 0), loaded);
+        }
+
+        // The provider acknowledges the new prompt, then reports that one job exited.
+        let t = app.client.state.transcripts.get_mut(&key).unwrap();
+        t.upsert(Item {
+            id: "just-sent".into(),
+            turn_id: "new-turn".into(),
+            status: ItemStatus::Completed,
+            started_at: None,
+            completed_at: None,
+            body: ItemBody::UserMessage(UserMessageItem {
+                parts: vec![InputPart::text("Run the next check.")],
+                op_id: None,
+                sent_from: None,
+            }),
+        }, t.revision + 1);
+        app.ui.scroll_end = true;
+        let sent = frame(&mut app, 1);
+        let summary = &mut app.client.state.threads.get_mut(&key).unwrap().summary;
+        summary.running_commands.as_mut().unwrap().truncate(1);
+        let settled = frame(&mut app, 2);
+        let geom = &settled.2;
+        assert!(geom.view > sent.2.view, "the finished job gives its space back to the transcript on the same frame");
+        assert!(geom.drawn_offset > 0.0, "the transcript overflows the viewport");
+        assert!((geom.drawn_offset - (geom.content - geom.view)).abs() < 0.1, "the transcript shows the end on the first frame");
+        for second in 3..=12 {
+            assert_eq!(frame(&mut app, second), settled, "frame after send +{second}");
+            assert_eq!(app.ui.geom.len(), 1, "stable layouts do not discard a pass");
+        }
     }
 
     #[test]

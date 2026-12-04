@@ -686,7 +686,7 @@ export interface BrowserTypeParams {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type Capability = "channels" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "fileView" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "threadFamilyRetention" | "threadFamilyDelete" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
+export type Capability = "channels" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "fileView" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "threadWake" | "threadFamilyRetention" | "threadFamilyDelete" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
 
 /**
  * Complete bundle staged on a target on demand.
@@ -4105,7 +4105,7 @@ export interface NoticeItem {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type NoticeKind = "error" | "warning" | "info" | "compaction" | "modelRerouted" | "rateLimit" | "interruptedByUpdate" | "budgetExhausted" | "meshLimit" | "workerNeedsAttention" | "undelivered" | "stopped" | "takenOver" | "moved" | "folderTrust" | "interrupted";
+export type NoticeKind = "error" | "warning" | "info" | "wake" | "compaction" | "modelRerouted" | "rateLimit" | "interruptedByUpdate" | "budgetExhausted" | "meshLimit" | "workerNeedsAttention" | "undelivered" | "stopped" | "takenOver" | "moved" | "folderTrust" | "interrupted";
 
 /**
  * A client-generated operation id. Every state-changing request carries one; re-sending
@@ -7434,6 +7434,10 @@ export interface ThreadSummary {
    */
   updatedAt: Timestamp;
   /**
+   * The target's pending self-wake, when supported.
+   */
+  wake?: ThreadWake | null;
+  /**
    * Resolved worktree.
    */
   worktree?: WorktreeRef | null;
@@ -7567,6 +7571,41 @@ export interface ThreadUpdatedParams {
    * The index token that includes this change.
    */
   token: SyncToken;
+}
+
+/**
+ * A self-wake schedule owned by the target daemon.
+ */
+export interface ThreadWake {
+  /**
+   * Identifies this schedule, including across replacement and restart.
+   */
+  id: string;
+  /**
+   * Earliest time the next wake can run. Absent until the wake's current turn ends.
+   */
+  nextFireAt?: Timestamp | null;
+  /**
+   * The due wake is waiting for the thread to accept a new turn.
+   */
+  queued?: boolean;
+  /**
+   * Wakes still to run.
+   */
+  remaining: number;
+  /**
+   * Wakes requested when the schedule was created.
+   */
+  total: number;
+}
+
+/**
+ * `thread/wakeStop` stops the indicated schedule, including a wake queued for delivery.
+ */
+export interface ThreadWakeStopParams {
+  opId: OpId;
+  threadId: ThreadId;
+  wakeId: string;
 }
 
 /**

@@ -604,28 +604,25 @@ impl egui::Plugin for Deliver {
         // egui's clock: a segment carries its capture time; while input waits, every pass
         // keeps the clock where the input is (it never moves backwards); with none waiting,
         // the window's own time.
-        let Some(now) = now else {
-            if let Some((events, _)) = delivered {
-                input.events = events;
-                q.delivered = true;
-            }
-            return;
-        };
-        let clock = q.clock.unwrap_or(now);
-        let t = match &delivered {
-            Some((_, Some(at))) => at.max(clock),
-            _ if !q.items.is_empty() || delivered.is_some() => clock,
-            _ => now.max(clock),
-        };
-        input.time = Some(t);
-        q.clock = Some(t);
+        if let Some(now) = now {
+            let clock = q.clock.unwrap_or(now);
+            let t = match &delivered {
+                Some((_, Some(at))) => at.max(clock),
+                _ if !q.items.is_empty() || delivered.is_some() => clock,
+                _ => now.max(clock),
+            };
+            input.time = Some(t);
+            q.clock = Some(t);
+        }
         if let Some((events, at)) = delivered {
-            if let Some(at) = at {
+            if let Some((now, at)) = now.zip(at) {
                 q.max_age = q.max_age.max(now - at);
             }
             input.events = events;
             q.delivered = true;
         }
+        drop(q);
+        crate::timeline::route_wheel(ctx, input);
     }
 
     fn on_begin_pass(&mut self, ui: &mut egui::Ui) {

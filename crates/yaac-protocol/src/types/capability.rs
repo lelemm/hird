@@ -60,6 +60,7 @@ open_enum! {
         ThreadArchive = "threadArchive",
         /// The hub and daemon can review and reserve a verified thread family together.
         MessageSource = "messageSource",
+        ThreadWake = "threadWake",
         ThreadFamilyRetention = "threadFamilyRetention",
         /// The participant can close and reconcile native family Delete operations.
         ThreadFamilyDelete = "threadFamilyDelete",

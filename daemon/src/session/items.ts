@@ -44,6 +44,13 @@ export function clone<T>(value: T): T {
   return structuredClone(value);
 }
 
+/** Where a wake schedule belongs in the calling turn, if recorded at acceptance. */
+export function wakeScheduleAnchor(item: Item): { afterItemId?: string } | undefined {
+  if (item.kind !== "notice") return;
+  const detail = item.details as { type?: string; anchor?: { afterItemId?: string } } | undefined;
+  return detail?.type === "wakeSchedule" ? detail.anchor : undefined;
+}
+
 /** Ordered items of a thread, updated by events. */
 export class Projection {
   private order: string[] = [];
@@ -81,10 +88,16 @@ export class Projection {
     }
   }
 
-  upsert(item: Item): void {
+  upsert(item: Item, afterItemId?: string): void {
     if (!this.byId.has(item.id)) {
-      this.offsets.set(item.id, this.order.length);
-      this.order.push(item.id);
+      const index = this.insertionIndex(item, afterItemId);
+      if (index === this.order.length) {
+        this.offsets.set(item.id, index);
+        this.order.push(item.id);
+      } else {
+        this.order.splice(index, 0, item.id);
+        for (let i = index; i < this.order.length; i++) this.offsets.set(this.order[i]!, i);
+      }
     }
     this.byId.set(item.id, item);
     if (item.kind === "userMessage" || item.kind === "meshReceived") {
@@ -93,6 +106,20 @@ export class Projection {
       if (prompt) this.prompts.set(item.id, prompt);
       else this.prompts.delete(item.id);
     }
+  }
+
+  private insertionIndex(item: Item, afterItemId?: string): number {
+    const end = this.order.length;
+    if (item.kind !== "notice") return end;
+    const anchor = wakeScheduleAnchor(item);
+    const after = afterItemId ?? anchor?.afterItemId;
+    if (after !== undefined) {
+      const index = this.offsets.get(after);
+      return index !== undefined && this.byId.get(after)?.turnId === item.turnId ? index + 1 : end;
+    }
+    if (!anchor) return end;
+    const start = this.order.findIndex(id => this.byId.get(id)?.turnId === item.turnId);
+    return start < 0 ? end : start;
   }
 
   has(id: string): boolean {

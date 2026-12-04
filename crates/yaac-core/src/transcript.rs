@@ -166,12 +166,45 @@ impl Transcript {
                 self.revs[i] = rev;
             }
             None => {
-                self.index.insert(item.id.clone(), self.items.len());
-                self.items.push(item);
-                self.revs.push(rev);
+                let at = self.wake_position(&item).unwrap_or(self.items.len());
+                self.items.insert(at, item);
+                self.revs.insert(at, rev);
+                for (offset, item) in self.items[at..].iter().enumerate() {
+                    self.index.insert(item.id.clone(), at + offset);
+                }
             }
         }
         self.revision = rev;
+    }
+
+    fn wake_position(&self, item: &Item) -> Option<usize> {
+        match crate::wake::anchor(item)? {
+            Some(after) => self.index_of(&ItemId::new(after))
+                .filter(|&at| self.items[at].turn_id == item.turn_id).map(|at| at + 1),
+            None => self.items.iter().position(|other| other.turn_id == item.turn_id),
+        }
+    }
+
+    /// A cached page may still have its first card write in journal arrival order.
+    fn restore_wake_positions(&mut self) {
+        for i in 0..self.items.len() {
+            let item = &self.items[i];
+            let Some(start) = self.wake_position(item).filter(|&at| at < i) else { continue };
+            let Some(schedule) = item.id.as_str().strip_prefix("wake-schedule:") else { continue };
+            let at = self.items[start..i].iter().rposition(|other| {
+                other.turn_id == item.turn_id && crate::wake::tool_schedule(other) == Some(schedule)
+            }).map_or_else(|| {
+                start + self.items[start..i].iter().take_while(|other| {
+                    other.turn_id == item.turn_id && crate::wake::anchor(other) == crate::wake::anchor(item)
+                }).count()
+            }, |offset| start + offset + 1);
+            if at == i { continue; }
+            self.items[at..=i].rotate_right(1);
+            self.revs[at..=i].rotate_right(1);
+            for (offset, item) in self.items[at..=i].iter().enumerate() {
+                self.index.insert(item.id.clone(), at + offset);
+            }
+        }
     }
 
     /// Replace every item (a snapshot), oldest first. The echoes of sends still in flight stay
@@ -183,6 +216,7 @@ impl Transcript {
         self.index = items.iter().enumerate().map(|(i, item)| (item.id.clone(), i)).collect();
         self.revs = vec![rev; items.len()];
         self.items = items;
+        self.restore_wake_positions();
         self.revision = rev;
     }
 
@@ -594,6 +628,7 @@ impl Transcript {
         self.items = older;
         self.revs.splice(..0, std::iter::repeat_n(rev, count));
         self.index = self.items.iter().enumerate().map(|(i, item)| (item.id.clone(), i)).collect();
+        self.restore_wake_positions();
         self.revision = rev;
         if self.trim_history_from(true, overlap.as_ref()) {
             self.history_away = true;
@@ -608,6 +643,7 @@ impl Transcript {
         self.items.splice(edge + 1..edge + 1, items);
         self.revs.splice(edge + 1..edge + 1, std::iter::repeat_n(rev, count));
         self.index = self.items.iter().enumerate().map(|(i, item)| (item.id.clone(), i)).collect();
+        self.restore_wake_positions();
         self.revision = rev;
         self.trim_history_from(false, Some(&overlap));
     }
