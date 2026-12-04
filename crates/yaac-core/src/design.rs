@@ -338,7 +338,7 @@ pub fn metrics() -> Value {
         "radius": { "control": radius::CONTROL, "card": radius::CARD, "modal": radius::MODAL },
         "row": {
             "one": row::ONE, "two": row::TWO, "three": row::THREE, "padY": row::PAD_Y, "padX": row::PAD_X,
-            "slot": row::SLOT, "gap": row::GAP, "iconHit": row::ICON_HIT, "icon": row::ICON, "indent": row::INDENT,
+            "slot": row::SLOT, "gap": row::GAP, "searchInset": row::PAD_X + row::SLOT + row::GAP, "iconHit": row::ICON_HIT, "icon": row::ICON, "indent": row::INDENT,
             "inset": row::INSET, "activity": row::ACTIVITY, "unreadDot": row::UNREAD_DOT, "menuInset": menu::PAD,
         },
         "line": { "hairline": line::HAIRLINE, "focus": line::FOCUS, "accent": line::ACCENT, "multi": line::MULTI },

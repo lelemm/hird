@@ -67,7 +67,19 @@ public partial class MainWindow
         Surface("sidebar.bar.forward", useRailControls ? RailForward : SidebarPane.ForwardButton, true);
         Surface("sidebar.bar.needs", useRailControls ? RailNeeds : SidebarPane.NeedsButton, true);
         Surface("sidebar.bar.new", useRailControls ? RailNew : SidebarPane.NewButton, true);
-        Surface("sidebar.search", SidebarPane.SearchBox, true);
+        if (IsIncludedInCapture(SidebarPane.SearchSurface, root))
+        {
+            var bounds = BoundsIn(SidebarPane.SearchSurface, root);
+            var editor = SidebarPane.SearchBox;
+            var editorBounds = BoundsIn(editor, root);
+            var field = new Rect(editorBounds.Left + editor.Padding.Left, editorBounds.Top,
+                Math.Max(0, editorBounds.Width - editor.Padding.Left), editorBounds.Height);
+            var text = editor.Text.Length == 0 ? SidebarPane.SearchPlaceholder.Text : editor.Text;
+            Record("sidebar.search", bounds, true, MeasureCaptureText(editor, text, field));
+            Surface("sidebar.search.order", SidebarPane.OrderButton, true);
+            Surface("sidebar.search.group", SidebarPane.GroupButton, true);
+            Surface("sidebar.search.clear", SidebarPane.ClearSearch, true);
+        }
         Surface("sidebar.footer.settings", useRailControls ? RailSettings : SidebarPane.SettingsButton, true);
         if (IsIncludedInCapture(SidebarPane, root))
         {

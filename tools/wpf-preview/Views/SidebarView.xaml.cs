@@ -202,8 +202,8 @@ public partial class SidebarView : UserControl
         SetButton(NewButton, newThread);
         grouping.Update(view.Get("grouping"));
         ordering.Update(view.Get("ordering"));
-        GroupButton.Visibility = VisibilityOf(SearchBox.IsEnabled && grouping.Items.Count > 0);
-        OrderButton.Visibility = VisibilityOf(SearchBox.IsEnabled && ordering.Items.Count > 0);
+        GroupButton.IsEnabled = SearchBox.IsEnabled && grouping.Items.Count > 0;
+        OrderButton.IsEnabled = SearchBox.IsEnabled && ordering.Items.Count > 0;
 
         var footerData = view.Get("footer");
         var footerLabel = footerData.Text("label");

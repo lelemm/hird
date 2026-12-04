@@ -36,6 +36,18 @@
       <Setter Property="VerticalAlignment" Value="Center" />
       <Setter Property="shell:WindowChrome.IsHitTestVisibleInChrome" Value="True" />
     </Style>
+    <Style x:Key="SidebarSearchOption" TargetType="Button" BasedOn="{StaticResource SidebarHeaderButton}">
+      <Setter Property="Visibility" Value="Collapsed" />
+      <Style.Triggers>
+        <MultiDataTrigger>
+          <MultiDataTrigger.Conditions>
+            <Condition Binding="{Binding Text, ElementName=SearchBox}" Value="" />
+            <Condition Binding="{Binding IsEnabled, RelativeSource={RelativeSource Self}}" Value="True" />
+          </MultiDataTrigger.Conditions>
+          <Setter Property="Visibility" Value="Visible" />
+        </MultiDataTrigger>
+      </Style.Triggers>
+    </Style>
     <Style x:Key="SidebarSmallButton" TargetType="Button" BasedOn="{StaticResource YaacQuietButton}">
       <Setter Property="MinHeight" Value="22" />
       <Setter Property="MinWidth" Value="22" />
@@ -408,54 +420,70 @@
                 AutomationProperties.Name="Back, forward and threads that need you" ToolTip="Back, forward and threads that need you" />
       </Grid>
     </DockPanel>
-    <Border Grid.Row="1" Background="{DynamicResource YaacInput}" CornerRadius="6" Padding="5,1" Margin="0,6,0,8">
-    <Grid>
-      <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="*" />
-        <ColumnDefinition Width="Auto" />
-        <ColumnDefinition Width="Auto" />
-        <ColumnDefinition Width="Auto" />
-      </Grid.ColumnDefinitions>
-      <TextBlock Grid.Column="0" Text="⌕" FontSize="19" Foreground="{DynamicResource YaacMuted}"
-                 Margin="4,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False" Panel.ZIndex="1" />
-      <TextBox x:Name="SearchBox" MinHeight="32" Padding="25,3,3,3" Background="Transparent"
-               BorderThickness="0"
-               VerticalContentAlignment="Center" AutomationProperties.Name="Search threads"
-               TextChanged="OnSearchChanged" PreviewKeyDown="OnSearchKeyDown" />
-      <TextBlock Text="Search…" IsHitTestVisible="False" Margin="27,0,0,0">
-        <TextBlock.Style>
-          <Style TargetType="TextBlock" BasedOn="{StaticResource SidebarQuietLabel}">
-            <Setter Property="Visibility" Value="Collapsed" />
-            <Style.Triggers>
-              <DataTrigger Binding="{Binding Text, ElementName=SearchBox}" Value="">
-                <Setter Property="Visibility" Value="Visible" />
-              </DataTrigger>
-            </Style.Triggers>
-          </Style>
-        </TextBlock.Style>
-      </TextBlock>
-      <Button x:Name="ClearSearch" Grid.Column="1" Content="×" AutomationProperties.Name="Clear search"
-              ToolTip="Clear search" Margin="2,0,0,0" Click="OnClearSearch">
-        <Button.Style>
-          <Style TargetType="Button" BasedOn="{StaticResource SidebarSmallButton}">
-            <Style.Triggers>
-              <DataTrigger Binding="{Binding Text, ElementName=SearchBox}" Value="">
-                <Setter Property="Visibility" Value="Collapsed" />
-              </DataTrigger>
-              <DataTrigger Binding="{Binding IsEnabled, ElementName=SearchBox}" Value="False">
-                <Setter Property="Visibility" Value="Collapsed" />
-              </DataTrigger>
-            </Style.Triggers>
-          </Style>
-        </Button.Style>
-      </Button>
-      <Button x:Name="OrderButton" Grid.Column="2" Content="⇅" Style="{StaticResource SidebarSmallButton}"
-              AutomationProperties.Name="Order threads" ToolTip="Order" Margin="3,0,0,0"
-              Visibility="Collapsed" Click="OnOrder" />
-      <Button x:Name="GroupButton" Grid.Column="3" Content="☰" Style="{StaticResource SidebarSmallButton}"
-              AutomationProperties.Name="Group threads" ToolTip="Grouping" Margin="3,0,0,0"
-              Visibility="Collapsed" Click="OnGroup" />
-    </Grid>
+    <Border x:Name="SearchSurface" Grid.Row="1" Height="{DynamicResource Design.row.one}"
+            Background="{DynamicResource YaacInput}" CornerRadius="{DynamicResource Design.radius.control.corners}"
+            Margin="{DynamicResource Design.space.s.bottom}">
+      <Grid>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*" />
+          <ColumnDefinition Width="Auto" />
+          <ColumnDefinition Width="Auto" />
+        </Grid.ColumnDefinitions>
+        <TextBox x:Name="SearchBox" FontSize="{DynamicResource Design.type.ui.size}"
+                 Padding="{DynamicResource Design.row.searchInset.left}" Background="Transparent"
+                 BorderThickness="0" VerticalContentAlignment="Center" AutomationProperties.Name="Search threads"
+                 TextChanged="OnSearchChanged" PreviewKeyDown="OnSearchKeyDown" />
+        <TextBlock Text="{DynamicResource Design.icons.search}" FontFamily="{DynamicResource YaacIconFont}"
+                   FontSize="{DynamicResource Design.row.icon}" Foreground="{DynamicResource YaacMuted}"
+                   Margin="{DynamicResource Design.row.padX.left}" HorizontalAlignment="Left" VerticalAlignment="Center"
+                   IsHitTestVisible="False" />
+        <TextBlock x:Name="SearchPlaceholder" Text="Search…" IsHitTestVisible="False"
+                   FontSize="{DynamicResource Design.type.ui.size}" Margin="{DynamicResource Design.row.searchInset.left}">
+          <TextBlock.Style>
+            <Style TargetType="TextBlock" BasedOn="{StaticResource SidebarQuietLabel}">
+              <Setter Property="Visibility" Value="Collapsed" />
+              <Style.Triggers>
+                <DataTrigger Binding="{Binding Text, ElementName=SearchBox}" Value="">
+                  <Setter Property="Visibility" Value="Visible" />
+                </DataTrigger>
+              </Style.Triggers>
+            </Style>
+          </TextBlock.Style>
+        </TextBlock>
+        <Button x:Name="OrderButton" Grid.Column="1" Content="{DynamicResource Design.icons.order}"
+                Style="{StaticResource SidebarSearchOption}" AutomationProperties.Name="Order" ToolTip="Order"
+                IsEnabled="False" Click="OnOrder" />
+        <Button x:Name="GroupButton" Grid.Column="2" Content="{DynamicResource Design.icons.group}"
+                Style="{StaticResource SidebarSearchOption}" AutomationProperties.Name="Group" ToolTip="Group"
+                IsEnabled="False" Click="OnGroup" />
+        <Button x:Name="ClearSearch" Grid.Column="2" Content="{DynamicResource Design.icons.close}"
+                AutomationProperties.Name="Clear the search" ToolTip="Clear the search (Esc)" Click="OnClearSearch">
+          <Button.Style>
+            <Style TargetType="Button" BasedOn="{StaticResource SidebarHeaderButton}">
+              <Style.Triggers>
+                <DataTrigger Binding="{Binding Text, ElementName=SearchBox}" Value="">
+                  <Setter Property="Visibility" Value="Collapsed" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding IsEnabled, ElementName=SearchBox}" Value="False">
+                  <Setter Property="Visibility" Value="Collapsed" />
+                </DataTrigger>
+              </Style.Triggers>
+            </Style>
+          </Button.Style>
+        </Button>
+        <Border Grid.ColumnSpan="3" IsHitTestVisible="False" CornerRadius="{DynamicResource Design.radius.control.corners}"
+                BorderThickness="{DynamicResource Design.line.focus.thickness}">
+          <Border.Style>
+            <Style TargetType="Border">
+              <Style.Triggers>
+                <DataTrigger Binding="{Binding IsKeyboardFocused, ElementName=SearchBox}" Value="True">
+                  <Setter Property="BorderBrush" Value="{DynamicResource YaacFocus}" />
+                </DataTrigger>
+              </Style.Triggers>
+            </Style>
+          </Border.Style>
+        </Border>
+      </Grid>
     </Border>
 
     <!-- External dialogs without a thread (P418): one row each, above every thread. -->
