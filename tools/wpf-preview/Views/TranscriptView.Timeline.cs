@@ -223,7 +223,8 @@ public partial class TranscriptView
             if (!choices.TryGetValue(id, out var index)) return;
             SetTimelineCursor(index);
             ScrollToPrompt(railEntries[index]);
-        }, leadingCheck: false, onClose: () => railGroupOpen = false, fixedWidth: true, anchor: anchor);
+        }, leadingCheck: false, onClose: () => railGroupOpen = false, fixedWidth: true, anchor: anchor,
+            itemStyle: (Style)FindResource("YaacSettingsMenuItem"));
     }
 
     private void UpdateTimeline()

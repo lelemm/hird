@@ -37,14 +37,14 @@ public partial class MainWindow
     }
 
     internal void OpenDialogMenu(FrameworkElement opener, string scope, JsonElement entries, Action<string> choose,
-        Point? pointer = null, bool leadingCheck = true, Action? onClose = null, bool fixedWidth = false, Rect? anchor = null)
+        Point? pointer = null, bool leadingCheck = true, Action? onClose = null, bool fixedWidth = false, Rect? anchor = null, Style? itemStyle = null)
     {
         DismissDialogMenu();
         var pad = DesignResources.Number("menu.pad");
         var menu = new ListBox
         {
             Style = (Style)FindResource("YaacVerticalList"),
-            ItemContainerStyle = (Style)FindResource("YaacNavigationItem"),
+            ItemContainerStyle = itemStyle ?? (Style)FindResource("YaacNavigationItem"),
             Padding = new Thickness(pad),
             BorderThickness = new Thickness(0),
             Background = Brushes.Transparent,
@@ -93,6 +93,7 @@ public partial class MainWindow
                 if (entry.Value("trailing").OptionalText() is { } trailing)
                 {
                     var after = DialogText(trailing, caption: true);
+                    if (itemStyle is not null) after.SetResourceReference(MarginProperty, "Design.row.gap.left");
                     DockPanel.SetDock(after, Dock.Right);
                     first.Children.Add(after);
                 }
