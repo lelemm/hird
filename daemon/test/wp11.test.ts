@@ -8,7 +8,7 @@ import * as fs from "node:fs";
 import * as net from "node:net";
 import * as path from "node:path";
 import { client, fakeOf, FAKE, opId, RpcFailure, sleep, startDaemon, startThread, TestClient, text, tmpHome, until } from "./helpers.js";
-import { addressOf, childOf, itemsOf, kinds, stateOf, untilIdle } from "./mesh-helpers.js";
+import { addressOf, childOf, itemsOf, kinds, stateOf, untilIdle, untilTool } from "./mesh-helpers.js";
 import type { Daemon } from "../src/session/daemon.js";
 import type { DaemonConfig } from "../src/session/daemon.js";
 
@@ -617,6 +617,51 @@ test("now: steered into a running turn where the harness can steer, interrupt-an
     assert.ok(fakeFor(d, p).turnLog(native(d, p)).length >= 2 && turnOfP, "a new turn started");
     const rec = d.mesh.store.all().find((x) => x.message.text === "/fake say switched")!;
     assert.equal(rec.receipt?.handling, "interruptedAndDelivered");
+  } finally {
+    await done();
+  }
+});
+
+test("restarting a worker updates the original spawn card in the parent's history", async () => {
+  const { d, c, done } = await setup();
+  try {
+    const nosteer = await addFake(c, "nosteer", { FAKE_STEER: "0" });
+    const { threadId: parent } = await startThread(c, `/fake mesh-spawn instance=${nosteer} title=Worker | /fake stall`, { agents: "allow" });
+    const worker = await childOf(d, parent);
+    await untilIdle(d, parent);
+    const [spawn] = await kinds(c, parent, "meshSpawn");
+    assert.ok(spawn?.turnId);
+    assert.equal(spawn.threads[0].state, "running");
+    await c.request("turn/start", { opId: opId(), threadId: parent, input: text("/fake say later reply") });
+    await untilIdle(d, parent);
+    const recent = await c.request("thread/read", { threadId: parent, maxItems: 1, wholeTurns: true });
+    assert.ok(recent.cursor);
+    assert.ok(recent.items.every((item: { id: string }) => item.id !== spawn.id));
+    await c.request("thread/subscribe", { threadId: parent, epoch: recent.position.epoch, afterSeq: recent.position.seq });
+
+    const previous = await until(() => d.core.thread(worker)?.activeTurn, "worker's original turn");
+    const args = { to: addressOf(d, worker), text: "/fake say switched", delivery: "now" };
+    await c.request("turn/start", { opId: opId(), threadId: parent, input: text(`/fake mesh send_message ${JSON.stringify(args)}`) });
+    const [send] = await untilTool(c, parent, "send_message");
+    assert.match(send!.output, /^Delivered to .*interrupted and a new one started/);
+    assert.equal(send!.agentCall.kind, "message");
+    assert.equal(send!.agentCall.outcome, "delivered");
+    await until(() => fakeFor(d, worker).turnLog(native(d, worker)).some((turn) => turn !== previous), "worker's restarted turn");
+    await untilIdle(d, worker);
+    assert.ok(texts(await itemsOf(c, worker), "agentMessage").includes("switched"));
+    // An interrupt and immediate restart can keep the worker's published state running.
+    // Its completed turn supplies a definitive change to the original spawn card.
+    await until(() => c.notifications.some(({ method, params }) =>
+      method === "thread/event" && params.threadId === parent && params.event.type === "itemUpdated"
+        && params.event.item.id === spawn.id && params.event.item.turnId === spawn.turnId
+        && ["done", "idle"].includes(params.event.item.threads[0].state)), "spawn update after completion");
+
+    const timeline = await itemsOf(c, parent);
+    const spawnAt = timeline.findIndex((item) => item.id === spawn.id);
+    const laterAt = timeline.findIndex((item) => item.kind === "agentMessage" && item.text === "later reply");
+    assert.ok(spawnAt >= 0 && laterAt > spawnAt);
+    assert.equal(timeline.filter((item) => item.kind === "meshSpawn").length, 1);
+    assert.ok(timeline.some((item) => item.kind === "meshSent" && item.receipt.handling === "interruptedAndDelivered"));
   } finally {
     await done();
   }
