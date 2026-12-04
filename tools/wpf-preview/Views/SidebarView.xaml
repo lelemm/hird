@@ -149,6 +149,10 @@
           <Setter TargetName="Toggle" Property="Visibility" Value="Visible" />
           <Setter TargetName="StaticHeading" Property="Visibility" Value="Hidden" />
         </DataTrigger>
+        <DataTrigger Binding="{Binding State.HasSessions}" Value="True">
+          <Setter TargetName="Toggle" Property="Margin" Value="{DynamicResource Design.space.xs.right}" />
+          <Setter TargetName="Toggle" Property="Height" Value="{DynamicResource Design.row.one}" />
+        </DataTrigger>
         <DataTrigger Binding="{Binding IsMenuOpen}" Value="True">
           <Setter TargetName="Header" Property="Background" Value="{DynamicResource YaacRaised}" />
         </DataTrigger>

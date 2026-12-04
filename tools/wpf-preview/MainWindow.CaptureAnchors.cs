@@ -176,8 +176,13 @@ public partial class MainWindow
                     id.StartsWith("sidebar.row.", StringComparison.Ordinal) ? "Title" : isCaption ? "Status" : "HeaderInteractiveTitle");
                 if (label is null || !IsIncludedInCapture(label, root))
                     label = CaptureDescendant<TextBlock>(element, "HeaderTitle");
+                var toggle = CaptureDescendant<Button>(element, "Toggle");
+                var eyeButton = CaptureDescendant<Button>(element, "HeaderEye");
+                Rect? disclosureHit = toggle is not null && eyeButton is not null
+                    && IsIncludedInCapture(toggle, root) && IsIncludedInCapture(eyeButton, root)
+                    ? Rect.Intersect(BoundsIn(toggle, root), clip) : null;
                 Record(id, Rect.Intersect(BoundsIn(element, root), clip), !isCaption,
-                    label is null ? null : Rect.Intersect(TextBounds(label, root), clip));
+                    label is null ? null : Rect.Intersect(TextBounds(label, root), clip), hitBounds: disclosureHit);
             }
         }
         Surface("thread.title", ThreadTitle, label: ThreadTitle);
