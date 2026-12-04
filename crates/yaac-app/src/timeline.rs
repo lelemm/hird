@@ -592,6 +592,32 @@ mod tests {
     }
 
     #[test]
+    fn smoothing_from_an_earlier_transcript_notch_preserves_rail_browsing() {
+        let ctx = egui::Context::default();
+        let mut app = app_with_scene(&ctx, Scene::TimelineWindow(192));
+        crate::anchors::enable(true);
+        settle(&mut app, &ctx);
+        let anchors = crate::anchors::snapshot(&ctx);
+        let rail = anchors["timeline"].visual.center();
+        let transcript = pos2(500.0, rail.y);
+        let thumb = || crate::anchors::snapshot(&ctx)["timeline.scrollbar"].visual;
+        let time = ctx.input(|i| i.time);
+        draw_at(&mut app, &ctx, vec![Event::PointerMoved(transcript), wheel(3.0)], Some(time + 0.01));
+        assert!(ctx.input(|i| i.is_scrolling()));
+        draw_at(&mut app, &ctx, vec![Event::PointerMoved(rail), wheel(12.0)], Some(time + 0.02));
+        let browsed = thumb();
+        assert!(browsed.top() < anchors["timeline.scrollbar"].visual.top());
+
+        let view = view_tops(&app);
+        draw_at(&mut app, &ctx, vec![], Some(time + 0.03));
+        assert_ne!(view_tops(&app), view, "the earlier notch still moves the transcript");
+        assert_eq!(thumb(), browsed, "the earlier notch cannot take back the rail");
+
+        draw_at(&mut app, &ctx, vec![Event::PointerMoved(transcript), wheel(3.0)], Some(time + 0.04));
+        assert!(thumb().top() > browsed.top(), "a fresh transcript notch resumes following");
+    }
+
+    #[test]
     fn next_message_resumes_following_without_a_jump_target() {
         let ctx = egui::Context::default();
         let mut app = app_with_scene(&ctx, Scene::TimelineWindow(192));

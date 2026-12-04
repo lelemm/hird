@@ -924,7 +924,15 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         0.0
     };
     let viewport_height = (available - jump_band).max(0.0);
-    let transcript_wheel = ui.input(|i| i.smooth_scroll_delta() != egui::Vec2::ZERO);
+    // Rail events have already been diverted. A smoothing tail can still move this
+    // scroll area after the reader starts browsing the rail, without new transcript input.
+    let zoom_modifier = ui.ctx().options(|o| o.input_options.zoom_modifier);
+    let fresh_transcript_wheel = ui.input(|i| i.events.iter().any(|event| matches!(
+        event,
+        egui::Event::MouseWheel { delta, modifiers, source, .. }
+            if *delta != egui::Vec2::ZERO && !modifiers.matches_any(zoom_modifier)
+                && *source != egui::MouseWheelSource::Momentum
+    )));
     let mut sa = egui::ScrollArea::vertical()
         .id_salt(("transcript", key.to_string()))
         .max_height(available)
@@ -1255,7 +1263,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     let view_top = out.state.clamped_offset().y;
     let view_rect = out.inner_rect.intersect(area);
     let scroll_range = (out.content_size.y - out.inner_rect.height()).max(0.0);
-    let wheel_moved = transcript_wheel && ui.rect_contains_pointer(view_rect)
+    let wheel_moved = fresh_transcript_wheel && ui.rect_contains_pointer(view_rect)
         && (view_top - drawn_view_top.clamp(0.0, scroll_range)).abs() > 0.01;
     let dragging_transcript = ui.ctx().is_being_dragged(out.id.with("area"));
     if jumping || jumped_to_end || dragged_to.is_some() || wheel_moved || dragging_transcript {
