@@ -347,7 +347,7 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, selection_epoch: u64) -> V
             }
             let label = match s.kind {
                 SectionKind::DiscoveredProjects if rail => discovery::STRIP_PROJECTS_LABEL.to_owned(),
-                SectionKind::DiscoveredProjects | SectionKind::DiscoveredSessions => toggle.as_ref()
+                SectionKind::DiscoveredProjects | SectionKind::DiscoveredSessions if rail || !desktop => toggle.as_ref()
                     .and_then(|toggle| toggle["label"].as_str()).unwrap_or(&h.left).to_owned(),
                 _ if rail || !desktop => h.left.clone(),
                 _ if metrics.toggles && metrics.folded && metrics.count > 0 => format!("{} · {}", metrics.name, metrics.count),
