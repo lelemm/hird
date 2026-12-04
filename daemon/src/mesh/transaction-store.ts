@@ -14,7 +14,7 @@ type Change = RowChange | { kind: "values"; values: Partial<Values> }
   | { kind: "put"; record: MessageRecord }
   | { kind: "update"; id: string; patch: Partial<MessageRecord>; clear?: Array<keyof MessageRecord> };
 
-type ReadOnly<T> = T extends object ? { readonly [K in keyof T]: ReadOnly<T[K]> } : T;
+export type ReadOnly<T> = T extends object ? { readonly [K in keyof T]: ReadOnly<T[K]> } : T;
 export type MeshStateView = ReadOnly<StateFile>;
 
 function dictionary<T>(values?: Record<string, T>): Record<string, T> {
@@ -253,7 +253,7 @@ export class TransactionalMeshStore {
   get size(): number { return this.view.records.size; }
 
   /** Assembly can run again if capacity was refused. It must not perform external effects. */
-  async edit<T>(assemble: (edit: MeshEdit) => T): Promise<T> {
+  async edit<T>(assemble: (edit: MeshEdit) => T, admit?: (result: T) => void): Promise<T> {
     for (;;) {
       const edit = new MeshEdit(this.latest);
       const result = assemble(edit);
@@ -263,7 +263,7 @@ export class TransactionalMeshStore {
         return result;
       }
       let submitted: ReturnType<MeshTransactions<Change>["enqueue"]>;
-      try { submitted = this.journal.enqueue(edit.changes, changes => this.publish(changes)); }
+      try { submitted = this.journal.enqueue(edit.changes, changes => this.publish(changes), admit && (() => admit(result))); }
       catch (error) {
         if (error instanceof StorageBackpressure) {
           await this.journal.waitForWriter();

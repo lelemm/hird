@@ -59,7 +59,8 @@ import { clip, frameMessages } from "./format.js";
 import { BROWSER_TOOLS, inspectBrowser } from "./browser.js";
 import { createMeshServer, readable } from "./mcp.js";
 import { BRIDGE_DISCONNECTED } from "./link.js";
-import { MeshStore, NO_TIME_LIMIT, type MessageRecord, type RootState } from "./store.js";
+import { NO_TIME_LIMIT, type MessageRecord, type RootState, type StateFile } from "./store.js";
+import { TransactionalMeshStore, type MeshEdit, type ReadOnly } from "./transaction-store.js";
 import { chooseWorkerMode, ModeRefused, neverAsks, tierLabel, type ParentMode } from "./modes.js";
 import { answersByQuestion, ASK_USER_QUESTIONS, parseQuestions } from "./user-questions.js";
 import { identityBlock, type IdentityParent, TOOLS, TOOL_TIMEOUT_SECS, WAIT_MAX_SECS } from "./tools.js";
@@ -123,7 +124,7 @@ interface Waiter {
   watch: Address[];
   itemId: string;
   done: boolean;
-  finish: (text: string) => void;
+  finish: (text: string | Promise<string>) => void;
 }
 
 interface Snapshot {
@@ -211,7 +212,7 @@ function looksLikeId(q: string): boolean {
 }
 
 export class Mesh implements CoreMeshHooks {
-  readonly store: MeshStore;
+  readonly store: TransactionalMeshStore;
   private hub: ClientSession | null = null;
   private readonly catalog = new Catalog(async (id, timeoutMs = 10_000) => {
     const hub = this.hub;
@@ -228,6 +229,7 @@ export class Mesh implements CoreMeshHooks {
   private readonly pairLog = new Map<string, number[]>();
   private readonly lastText = new Map<string, { turnId: TurnId; text: string }>();
   private readonly permissionWaiters = new Map<string, Array<(answer: { decision: string } | null) => void>>();
+  private readonly permissionPrompts = new Map<string, Promise<string>>();
   private readonly permissionRoots = new Map<string, Address>();
   private readonly permissionCommits = new Map<Address, Promise<void>>();
   private readonly pendingRoots = new Map<string, Address>();
@@ -241,6 +243,7 @@ export class Mesh implements CoreMeshHooks {
   private readonly nowInFlight = new Set<string>();
   private readonly peerInFlight = new Set<string>();
   private readonly receiptsInFlight = new Set<string>();
+  private readonly relaysInFlight = new Set<string>();
   private readonly legacyReceiptHubs = new WeakSet<ClientSession>();
   /** `alwaysAsk`: the open prompt of each thread. */
   private readonly eachPrompt = new Map<string, string>();
@@ -257,7 +260,7 @@ export class Mesh implements CoreMeshHooks {
   constructor(
     private readonly core: Core,
     private readonly opts: MeshOptions,
-    store = new MeshStore(opts.home),
+    store: TransactionalMeshStore,
   ) {
     this.store = store;
     this.git = gitRunner(opts.env);
@@ -286,26 +289,20 @@ export class Mesh implements CoreMeshHooks {
         if (rt && !rt.deleted) {
           this.noticeItem(rt, "warning", `yaacd stopped while handing over a message from ${this.labelOf(r.message.from)}. It may or may not have reached the agent; it will not be sent again automatically.`);
         }
-        this.updateReceipt(r, { status: "outcomeUnknown", detail: "yaacd stopped during handoff. It may have reached the agent and will not be sent again automatically" }, { inState: "outcomeUnknown" });
+        await this.updateReceipt(r, { status: "outcomeUnknown", detail: "yaacd stopped during handoff. It may have reached the agent and will not be sent again automatically" }, { inState: "outcomeUnknown" });
       } else if (r.inState === "offered") {
-        this.store.update(r.message.id, { inState: "pending", offered: undefined });
+        await this.store.edit(draft => draft.update(r.message.id, { inState: "pending", offered: undefined }));
       }
     }
     for (const id of this.threadsWithMail()) this.kick(id);
     const tick = this.opts.tickMs ?? 30_000;
     if (tick > 0) {
-      this.timer = setInterval(() => {
-        try { this.tick(); }
-        catch (error) {
-          this.backgroundFailure = true;
-          this.opts.log(`mesh maintenance: ${error}`);
-        }
-      }, tick);
+      this.timer = setInterval(() => this.background(this.tick(), "maintenance"), tick);
       this.timer.unref();
     }
     const poll = this.opts.workerPollMs ?? 10_000;
     if (poll > 0) {
-      this.workerTimer = setInterval(() => void this.pollRemoteWorkers(), poll);
+      this.workerTimer = setInterval(() => this.background(this.pollRemoteWorkers(), "polling workers"), poll);
       this.workerTimer.unref();
     }
   }
@@ -337,18 +334,11 @@ export class Mesh implements CoreMeshHooks {
     }));
   }
 
-  close(): boolean {
+  async close(): Promise<boolean> {
     this.stopDispatching();
     this.closed = true;
-    try {
-      this.store.saveForDowngrade();
-      return !this.backgroundFailure;
-    } catch (error) {
-      this.opts.log(`mesh: could not save pair sequences for downgrade: ${(error as Error).message}`);
-      return false;
-    } finally {
-      this.store.close();
-    }
+    const sealed = await this.store.close();
+    return sealed && !this.backgroundFailure;
   }
 
   // ── Identity: addresses and labels ─────────────────────────────────────────────────
@@ -463,10 +453,12 @@ export class Mesh implements CoreMeshHooks {
     return out;
   }
 
-  private remember(peer: MeshPeer, state?: ThreadState | null): void {
+  private async remember(peer: MeshPeer, state?: ThreadState | null): Promise<void> {
     if (this.isLocalAddress(peer.address)) return;
-    const prev = this.store.state.labels[peer.address] ?? { address: peer.address };
-    this.store.state.labels[peer.address] = { ...prev, ...peer, ...(state ? { state } : {}), seenAt: nowIso() };
+    await this.store.edit(draft => {
+      const prev = draft.row("labels", peer.address) ?? { address: peer.address };
+      draft.setRow("labels", peer.address, { ...prev, ...peer, ...(state ? { state } : {}), seenAt: nowIso() });
+    });
   }
 
   /**
@@ -474,7 +466,7 @@ export class Mesh implements CoreMeshHooks {
    * by name who its parent is). Only the words: the address is the stamped `caller`, and the
    * machine's name is the roster's.
    */
-  private rememberCaller(caller: Address, raw: unknown): void {
+  private async rememberCaller(caller: Address, raw: unknown): Promise<void> {
     if (!raw || typeof raw !== "object" || this.isLocalAddress(caller)) return;
     const p = raw as Partial<MeshPeer>;
     const text = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim().slice(0, 120) : undefined);
@@ -482,7 +474,7 @@ export class Mesh implements CoreMeshHooks {
     const provider = text(p.provider);
     const model = text(p.model);
     if (!title && !provider) return;
-    this.remember({ address: this.normalise(caller), ...(title ? { title } : {}), ...(provider ? { provider } : {}), ...(model ? { model } : {}) });
+    await this.remember({ address: this.normalise(caller), ...(title ? { title } : {}), ...(provider ? { provider } : {}), ...(model ? { model } : {}) });
   }
 
   /** `Codex agent "Orchestrator" on devbox`. */
@@ -524,20 +516,20 @@ export class Mesh implements CoreMeshHooks {
     return { command: process.execPath, args: [...process.execArgv, script, "mcp"] };
   }
 
-  private open(instanceId: string, req: { native: NativeId | null; cwd: string | null; phase: "start" | "resume" | "fork"; spawnedBy?: string | null }): MeshAttachment | null {
+  private async open(instanceId: string, req: { native: NativeId | null; cwd: string | null; phase: "start" | "resume" | "fork"; spawnedBy?: string | null }): Promise<MeshAttachment | null> {
     if (this.closed) return null;
     // One ticket per thread: a resume reuses the thread's ticket (a loaded Codex thread keeps
     // the bridge it was started with).
-    let ticket: string | null = null;
-    if (req.native && req.phase === "resume") {
-      for (const [t, v] of Object.entries(this.store.state.tickets)) if (v.instance === instanceId && v.native === req.native) ticket = t;
-    }
-    if (!ticket) {
-      ticket = randomBytes(32).toString("hex");
-      this.store.state.tickets[ticket] = { instance: instanceId, native: req.native, createdAt: nowIso() };
-      this.store.save();
-    }
-    const t = ticket;
+    const fresh = randomBytes(32).toString("hex");
+    const t = await this.store.edit(draft => {
+      if (req.native && req.phase === "resume") {
+        for (const [id, value] of Object.entries(draft.state.tickets)) {
+          if (value.instance === instanceId && value.native === req.native) return id;
+        }
+      }
+      draft.setRow("tickets", fresh, { instance: instanceId, native: req.native, createdAt: nowIso() });
+      return fresh;
+    });
     // A fork's `native` is its source: the fork is another thread, with no parent of its own.
     const rt = req.native && req.phase !== "fork" ? this.core.threadByNative(instanceId, req.native) : undefined;
     const identity = identityBlock({
@@ -553,13 +545,12 @@ export class Mesh implements CoreMeshHooks {
       ticket: t,
       identity,
       toolTimeoutSec: TOOL_TIMEOUT_SECS,
-      bind: (native) => {
-        const rec = this.store.state.tickets[t];
+      bind: (native) => this.store.edit(draft => {
+        const rec = draft.row("tickets", t);
         if (!rec) return;
         if (rec.native && rec.native !== native) return; // a ticket is bound once
-        rec.native = native;
-        this.store.save();
-      },
+        draft.setRow("tickets", t, { ...rec, native });
+      }),
       call,
       inProcessServer: () => createMeshServer(call),
       stdio: () => {
@@ -612,6 +603,8 @@ export class Mesh implements CoreMeshHooks {
       }
       if (call.signal?.aborted) throw new ToolError("The yaac tool call was cancelled.");
       if (!rec.native || !rt) throw new ToolError("This thread is not yet known to yaacd; try again in a moment.");
+      await this.core.workerOpening(rt);
+      if (call.signal?.aborted) throw new ToolError("The yaac tool call was cancelled.");
       // Where the harness states the calling thread, it must be the ticket's.
       const metaThread = call.meta && typeof call.meta.threadId === "string" ? call.meta.threadId : null;
       // Diagnostics: which call-metadata fields the harness sends (names only, never values).
@@ -633,10 +626,10 @@ export class Mesh implements CoreMeshHooks {
 
   async callTool(rt: ThreadRuntime, call: MeshToolCall): Promise<MeshToolResult> {
     if (rt.deleted) return { text: "This thread no longer exists in YAAC.", isError: true };
-    // Any next call confirms what the previous `wait` handed over.
-    this.confirmOffered(rt.id);
     const a = call.args ?? {};
     try {
+      // Any next call confirms what the previous `wait` handed over.
+      await this.confirmOffered(rt.id);
       let text: string;
       switch (call.tool) {
         case ASK_USER_QUESTIONS: {
@@ -729,10 +722,8 @@ export class Mesh implements CoreMeshHooks {
           }
           throw new ToolError(`There is no yaac tool named ${call.tool}.`);
       }
-      this.store.save();
       return { text, isError: false };
     } catch (e) {
-      this.store.save();
       if (e instanceof ToolError) return { text: e.message, isError: true };
       if (e instanceof RpcError) return { text: this.rpcText(e), isError: true };
       this.opts.log(`mesh: ${call.tool} failed: ${(e as Error)?.stack ?? e}`);
@@ -1062,7 +1053,7 @@ export class Mesh implements CoreMeshHooks {
       };
       const r = (await this.remoteThreadQuery(this.addressOf(rt.id), id, { tool: "listThreads", filter })) as { threads?: MeshThreadInfo[]; total?: number; cursor?: string | null };
       const threads = r.threads ?? [];
-      for (const th of threads) this.remember(th.peer, th.state);
+      await Promise.all(threads.map(th => this.remember(th.peer, th.state)));
       const total = r.total ?? threads.length;
       if (total === 0) return `No threads match on ${this.targetNameOf(id)}.`;
       const lines = [`${threads.length} of ${total} on ${this.targetNameOf(id)}:`, ...threads.map((x) => this.line(x))];
@@ -1108,7 +1099,7 @@ export class Mesh implements CoreMeshHooks {
         })) as Partial<FindThreadsReply>;
         const self = this.addressOf(rt.id);
         const results = (r.results ?? []).filter((x) => this.ofProvider(x.thread, provider) && this.normalise(x.thread.peer.address) !== self);
-        for (const x of results) this.remember(x.thread.peer, x.thread.state);
+        await Promise.all(results.map(result => this.remember(result.thread.peer, result.thread.state)));
         const total = Math.max(results.length, (r.total ?? 0) - ((r.results ?? []).length - results.length));
         const unanswered = r.unansweredTargets ?? [];
         const where = unanswered.length
@@ -1227,17 +1218,19 @@ export class Mesh implements CoreMeshHooks {
     return this.normalise(this.pendingRoots.get(rt.id) ?? tm?.currentRoot ?? tm?.spawnRoot ?? this.addressOf(rt.id));
   }
 
-  private rootState(root: Address): RootState {
-    const key = this.normalise(root);
-    let rs = this.store.state.roots[key];
-    if (!rs) {
-      rs = { allowance: { ...this.store.state.policy.budget }, agentTurns: 0, threadsSpawned: 0, remote: {}, lastHumanAt: Date.now(), granted: false };
-      this.store.state.roots[key] = rs;
-    }
-    return rs;
+  private newRoot(budget: ReadOnly<MeshBudget>): RootState {
+    return { allowance: { ...budget }, agentTurns: 0, threadsSpawned: 0, remote: {}, lastHumanAt: Date.now(), granted: false };
   }
 
-  private usedOf(rs: RootState): MeshBudgetUsage {
+  private rootState(root: Address): ReadOnly<RootState> {
+    return this.store.state.roots[this.normalise(root)] ?? this.newRoot(this.store.state.policy.budget);
+  }
+
+  private editRoot(draft: MeshEdit, root: Address): RootState {
+    return draft.editRow("roots", this.normalise(root), () => this.newRoot(draft.state.policy.budget));
+  }
+
+  private usedOf(rs: ReadOnly<RootState>): MeshBudgetUsage {
     let turns = rs.agentTurns;
     let threads = rs.threadsSpawned;
     for (const r of Object.values(rs.remote)) {
@@ -1252,8 +1245,7 @@ export class Mesh implements CoreMeshHooks {
     if (!root) return null;
     const key = this.normalise(root);
     if (this.isLocalAddress(key)) {
-      const rs = this.store.state.roots[key];
-      if (!rs) return null;
+      const rs = this.rootState(key);
       const used = this.usedOf(rs);
       const reserved = includeReservations ? (this.pendingTurns.get(key) ?? 0) : 0;
       if (used.agentTurns + reserved >= rs.allowance.agentTurns) return `its ${rs.allowance.agentTurns} agent-started turns are used`;
@@ -1267,13 +1259,15 @@ export class Mesh implements CoreMeshHooks {
   }
 
   /** Shows the budget notice in a local root, once per exhaustion. */
-  private budgetNotice(root: Address, reason: string): void {
+  private async budgetNotice(root: Address, reason: string): Promise<void> {
     const rt = this.localOf(root);
     if (!rt) return;
-    const rs = this.rootState(root);
-    if (rs.exhaustedNoticed) return;
-    rs.exhaustedNoticed = true;
-    this.store.save();
+    const first = await this.store.edit(draft => {
+      if (draft.row("roots", this.normalise(root))?.exhaustedNoticed) return false;
+      this.editRoot(draft, root).exhaustedNoticed = true;
+      return true;
+    });
+    if (!first) return;
     this.budgetChanged(root);
     this.noticeItem(rt, "budgetExhausted", `The agents working for this chat have used their budget (${reason}). Nothing was cancelled: turns in progress finish, and messages between the agents are kept but not delivered until you choose Continue.`);
   }
@@ -1312,11 +1306,6 @@ export class Mesh implements CoreMeshHooks {
     const before = this.budgetReported.get(key);
     if (before === sig) return;
     this.budgetReported.set(key, sig);
-    const rs = this.rootState(key);
-    if (!status.exhausted && rs.exhaustedNoticed) {
-      rs.exhaustedNoticed = false;
-      this.store.save();
-    }
     // Every window that asked may hold an older answer: always said once, then on change.
     this.core.broadcast("mesh/budget/changed", status);
     if (before?.startsWith("true") && !status.exhausted) for (const id of this.threadsWithMail()) this.kick(id);
@@ -1326,29 +1315,36 @@ export class Mesh implements CoreMeshHooks {
    * A person gave a thread input (a message started, queued, sent now or steered, or an
    * answer to one of its requests, D164): its root's wall clock starts again.
    */
-  humanInput(rt: ThreadRuntime): void {
+  async humanInput(rt: ThreadRuntime): Promise<void> {
     const root = this.rootOf(rt);
     const rs = this.isLocalAddress(root) ? this.store.state.roots[root] : undefined;
     if (!rs) return;
-    rs.lastHumanAt = Date.now();
-    this.store.save();
+    await this.store.edit(draft => {
+      const current = this.editRoot(draft, root);
+      current.lastHumanAt = Date.now();
+      if (this.usedOf(current).agentTurns < current.allowance.agentTurns) current.exhaustedNoticed = false;
+    });
     this.budgetChanged(root);
   }
 
-  private countTurn(root: Address): void {
+  private count(draft: MeshEdit, root: Address, field: "agentTurns" | "threadsSpawned"): void {
     const key = this.normalise(root);
     if (this.isLocalAddress(key)) {
-      const rs = this.rootState(key);
-      rs.agentTurns++;
+      this.editRoot(draft, key)[field]++;
+    } else {
+      draft.editRow("remoteRoots", key, () => ({ agentTurns: 0, threadsSpawned: 0, paused: false }))[field]++;
+    }
+  }
+
+  private async counted(root: Address): Promise<void> {
+    const key = this.normalise(root);
+    if (this.isLocalAddress(key)) {
       const why = this.exhaustedReason(key, false);
-      if (why) this.budgetNotice(key, why);
+      if (why) await this.budgetNotice(key, why);
       this.budgetChanged(key);
     } else {
-      const r = (this.store.state.remoteRoots[key] ??= { agentTurns: 0, threadsSpawned: 0, paused: false });
-      r.agentTurns++;
-      void this.reportUsage(key);
+      this.background(this.reportUsage(key), "reporting spent budget");
     }
-    this.store.save();
   }
 
   private reserveTurn(root: Address): () => void {
@@ -1361,31 +1357,21 @@ export class Mesh implements CoreMeshHooks {
     };
   }
 
-  private countSpawn(root: Address): void {
-    const key = this.normalise(root);
-    if (this.isLocalAddress(key)) {
-      this.rootState(key).threadsSpawned++;
-      this.budgetChanged(key);
-    } else {
-      const r = (this.store.state.remoteRoots[key] ??= { agentTurns: 0, threadsSpawned: 0, paused: false });
-      r.threadsSpawned++;
-      void this.reportUsage(key);
-    }
-    this.store.save();
-  }
-
   private async reportUsage(root: Address): Promise<void> {
     const r = this.store.state.remoteRoots[root];
     const hub = this.hub;
     if (this.stopping.signal.aborted || !r || !hub || hub.isClosed || !this.store.state.self) return;
-    r.reportedAt = Date.now();
+    const reportedAt = Date.now();
     try {
       const res = (await hub.requestHost("mesh/usage", { root, source: this.selfId(), agentTurns: r.agentTurns, threadsSpawned: r.threadsSpawned }, 15000)) as { exhausted?: boolean };
       if (this.stopping.signal.aborted) return;
-      const was = r.paused;
-      r.paused = !!res.exhausted;
-      this.store.save();
-      if (was && !r.paused) for (const id of this.threadsWithMail()) this.kick(id);
+      const freed = await this.store.edit(draft => {
+        const current = draft.row("remoteRoots", root);
+        if (!current || (current.reportedAt ?? 0) > reportedAt) return false;
+        draft.setRow("remoteRoots", root, { ...current, reportedAt, paused: !!res.exhausted });
+        return current.paused && !res.exhausted;
+      });
+      if (freed) for (const id of this.threadsWithMail()) this.kick(id);
     } catch {
       /* reported again later: the counts are cumulative */
     }
@@ -1418,8 +1404,7 @@ export class Mesh implements CoreMeshHooks {
     const rs = this.rootState(root);
     if (rs.granted) return;
     if ((rt.record.agents ?? "ask") === "allow" && mode !== "askFirst") {
-      rs.granted = true;
-      this.store.save();
+      await this.store.edit(draft => { this.editRoot(draft, root).granted = true; });
       return;
     }
     if (rs.denied) {
@@ -1429,18 +1414,37 @@ export class Mesh implements CoreMeshHooks {
   }
 
   /** Raises (or reuses) a permission prompt in `rt` and waits for the user's answer. */
-  private async promptFor(rt: ThreadRuntime, action: MeshPermissionAction, root: Address, rs: RootState | null, each: boolean): Promise<void> {
+  private async promptFor(rt: ThreadRuntime, action: MeshPermissionAction, root: Address, rs: ReadOnly<RootState> | null, each: boolean): Promise<void> {
     if (this.stopping.signal.aborted) throw new ToolError("yaacd is stopping");
     let requestId = (each ? this.eachPrompt.get(rt.id) : rs?.pendingRequest) ?? null;
     if (!requestId || rt.requests.get(requestId)?.state !== "pending") {
-      const budget = rs ? { ...rs.allowance } : { ...this.store.state.policy.budget };
-      requestId = await this.core.raiseMeshRequest(rt.id, { requestKind: "meshPermission", actions: [action], budget, root });
-      if (each) this.eachPrompt.set(rt.id, requestId);
-      else if (rs) rs.pendingRequest = requestId;
-      this.permissionRoots.set(requestId, root);
-      this.store.save();
+      // Raising publishes the question. Reserve its identity before that barrier so an
+      // immediate answer is associated with this root, even before the tool starts waiting.
+      const key = each ? rt.id : root;
+      let raising = this.permissionPrompts.get(key);
+      if (!raising) {
+        const id = randomId("mp-", 12);
+        const budget = rs ? { ...rs.allowance } : { ...this.store.state.policy.budget };
+        this.permissionRoots.set(id, root);
+        raising = this.core.raiseMeshRequest(rt.id, id, { requestKind: "meshPermission", actions: [action], budget, root })
+          .then(async () => {
+            if (each && rt.requests.get(id)?.state === "pending") this.eachPrompt.set(rt.id, id);
+            else if (rs) await this.store.edit(draft => {
+              if (rt.requests.get(id)?.state === "pending") this.editRoot(draft, root).pendingRequest = id;
+            });
+            return id;
+          })
+          .finally(() => this.permissionPrompts.delete(key));
+        this.permissionPrompts.set(key, raising);
+      }
+      requestId = await raising;
     }
-    const answer = await new Promise<{ decision: string } | null>((resolve) => {
+    if (this.stopping.signal.aborted) throw new ToolError("yaacd is stopping");
+    const known = rt.requests.get(requestId);
+    const confirmed = known?.state === "resolved" ? known.resolution?.answer : undefined;
+    const answer = confirmed?.requestKind === "meshPermission"
+      ? { decision: confirmed.decision ?? "deny" }
+      : await new Promise<{ decision: string } | null>((resolve) => {
       const list = this.permissionWaiters.get(requestId!) ?? [];
       const timer = setTimeout(() => resolve(null), this.permissionWaitMs);
       timer.unref();
@@ -1486,30 +1490,33 @@ export class Mesh implements CoreMeshHooks {
   }
 
   /** Called after the permission resolution's journal barrier and on restart. */
-  applyPermissionDecision(rt: ThreadRuntime, decision: MeshPermissionDecision): void {
+  async applyPermissionDecision(rt: ThreadRuntime, decision: MeshPermissionDecision): Promise<void> {
     const response = decision.resolution.answer;
     if (response?.requestKind !== "meshPermission") throw new Error("invalid recorded mesh permission answer");
     const root = this.normalise(decision.root);
-    const previous = this.rootState(root);
-    if ((previous.permissionSeq ?? 0) >= decision.seq) return;
-    const next = { ...previous, permissionSeq: decision.seq, pendingRequest: null, lastHumanAt: decision.actedAt };
-    if (response.decision === "allow") {
-      next.granted = true;
-      next.denied = false;
-      if (response.budget && typeof response.budget.agentTurns === "number") {
-        next.allowance = { agentTurns: Math.max(0, response.budget.agentTurns), threadsSpawned: Math.max(0, response.budget.threadsSpawned), wallClockSecs: Math.max(0, response.budget.wallClockSecs) };
+    await this.store.edit(draft => {
+      if ((draft.row("roots", root)?.permissionSeq ?? 0) >= decision.seq) return;
+      const next = this.editRoot(draft, root);
+      next.permissionSeq = decision.seq;
+      next.pendingRequest = null;
+      next.lastHumanAt = decision.actedAt;
+      if (response.decision === "allow") {
+        next.granted = true;
+        next.denied = false;
+        if (response.budget && typeof response.budget.agentTurns === "number") {
+          next.allowance = { agentTurns: Math.max(0, response.budget.agentTurns), threadsSpawned: Math.max(0, response.budget.threadsSpawned), wallClockSecs: Math.max(0, response.budget.wallClockSecs) };
+        }
+      } else {
+        next.denied = true;
       }
-      if (response.alwaysAllow && rt.record.agents !== "allow") {
-        const agents = rt.record.agents;
-        rt.record.agents = "allow";
-        try { rt.saveRecord(); }
-        catch (error) { rt.record.agents = agents; throw error; }
-      }
-    } else {
-      next.denied = true;
+    });
+    if (response.decision === "allow" && response.alwaysAllow && rt.record.agents !== "allow"
+      && this.rootState(root).permissionSeq === decision.seq && (rt.record.agentsUpdatedAt ?? 0) <= decision.actedAt) {
+      const agents = rt.record.agents;
+      rt.record.agents = "allow";
+      try { rt.saveRecord(); }
+      catch (error) { rt.record.agents = agents; throw error; }
     }
-    this.store.save({ ...this.store.state, roots: { ...this.store.state.roots, [root]: next } });
-    Object.assign(previous, next);
   }
 
   // ── Spawning ───────────────────────────────────────────────────────────────────────
@@ -1577,8 +1584,8 @@ export class Mesh implements CoreMeshHooks {
     return r.ok && r.out.trim() ? normaliseRemote(r.out.trim()) : null;
   }
 
-  private spawnItem(parent: ThreadRuntime, turnId: TurnId | null, thread: SpawnedThread): void {
-    const tm = this.store.thread(parent.id);
+  private stageSpawnItem(draft: MeshEdit, parent: ThreadRuntime, turnId: TurnId | null, thread: SpawnedThread) {
+    const tm = draft.editThread(parent.id);
     const key = turnId ?? "";
     const items = (tm.spawnItems ??= {});
     let entry = items[key];
@@ -1587,42 +1594,46 @@ export class Mesh implements CoreMeshHooks {
       entry = { itemId: `spawn:${key || randomId("", 6)}`, threads: [] };
       items[key] = entry;
     }
-    const i = entry.threads.findIndex((t) => t.peer.address === thread.peer.address);
-    if (i >= 0) entry.threads[i] = thread;
+    const index = entry.threads.findIndex(t => t.peer.address === thread.peer.address);
+    if (index >= 0) entry.threads[index] = thread;
     else entry.threads.push(thread);
-    const item = { id: entry.itemId, turnId: key, status: "completed", kind: "meshSpawn", threads: entry.threads } as Item;
+    return { fresh, item: { id: entry.itemId, turnId: key, status: "completed", kind: "meshSpawn", threads: entry.threads } as Item };
+  }
+
+  private publishSpawnItem(parent: ThreadRuntime, { fresh, item }: { fresh: boolean; item: Item }): void {
     if (fresh) {
       this.core.injectItem(parent.id, "itemStarted", item);
       this.core.injectItem(parent.id, "itemCompleted", item);
     } else this.core.injectItem(parent.id, "itemUpdated", item);
   }
 
-  /** A child's state changed: update its parent's live spawn item. */
-  private updateSpawnItems(childAddress: Address, state: ThreadState, peer?: MeshPeer, keepStopped = false): void {
+  /** A child's state changed: update its parent's live spawn item after publishing the state. */
+  private async updateSpawnItems(childAddress: Address, state: ThreadState, peer?: MeshPeer, keepStopped = false): Promise<void> {
     const tmOfChild = this.localOf(childAddress) ? this.store.peekThread(this.localOf(childAddress)!.id) : undefined;
     const parentAddress = tmOfChild?.spawnedBy;
     const parents = parentAddress ? [this.localOf(parentAddress)].filter((x): x is ThreadRuntime => !!x) : this.core.allThreads().filter((t) => (this.store.peekThread(t.id)?.children ?? []).includes(childAddress));
-    for (const parent of parents) {
-      const items = this.store.peekThread(parent.id)?.spawnItems ?? {};
-      for (const [turn, entry] of Object.entries(items)) {
-        const t = entry.threads.find((x) => this.normalise(x.peer.address) === this.normalise(childAddress));
-        if (!t || (t.state === state && !peer)) continue;
-        // A stopped worker's interrupted turn still returns a result: it stays shown as stopped.
-        if (keepStopped && t.state === "stopped") continue;
-        this.spawnItem(parent, turn || null, { ...t, state, ...(peer ? { peer } : {}) });
-      }
-    }
+    if (!parents.length) return;
+    const updates = await this.store.edit(draft => parents.flatMap(parent => {
+      const items = draft.row("threads", parent.id)?.spawnItems ?? {};
+      return Object.entries(items).flatMap(([turn, entry]) => {
+        const worker = entry.threads.find(t => this.normalise(t.peer.address) === this.normalise(childAddress));
+        if (!worker || (worker.state === state && !peer) || (keepStopped && worker.state === "stopped")) return [];
+        const value = this.stageSpawnItem(draft, parent, turn || null, { ...worker, state, ...(peer ? { peer } : {}) });
+        return [{ parent, value }];
+      });
+    }));
+    for (const { parent, value } of updates) this.publishSpawnItem(parent, value);
   }
 
   private async spawnTool(rt: ThreadRuntime, a: Record<string, unknown>): Promise<string> {
     const text = typeof a.text === "string" ? a.text : "";
     if (!text.trim()) throw new ToolError("spawn_thread needs text: the first message, with the worker's task.");
     const limits = this.store.state.policy.limits;
-    const tm = this.store.thread(rt.id);
+    const depth = this.store.peekThread(rt.id)?.depth ?? 0;
     const caller = this.addressOf(rt.id);
-    if (tm.depth + 1 > limits.spawnDepth) {
+    if (depth + 1 > limits.spawnDepth) {
       this.limitNotice(rt, `spawning is limited to a depth of ${limits.spawnDepth}`);
-      throw new ToolError(`Limit reached: workers can be nested at most ${limits.spawnDepth} deep, and this thread is already at depth ${tm.depth}. Do the work yourself or report back.`);
+      throw new ToolError(`Limit reached: workers can be nested at most ${limits.spawnDepth} deep, and this thread is already at depth ${depth}. Do the work yourself or report back.`);
     }
     const targetIn = typeof a.target === "string" && a.target.trim() ? a.target.trim() : null;
     const targetId = targetIn ? this.targetIdOf(targetIn) : this.selfId();
@@ -1653,7 +1664,7 @@ export class Mesh implements CoreMeshHooks {
     });
     const why = this.exhaustedReason(root);
     if (why) {
-      this.budgetNotice(root, why);
+      await this.budgetNotice(root, why);
       throw new ToolError(`This orchestration's budget is used up (${why}). Nothing was cancelled; the user can choose Continue to grant more.`);
     }
     if (local) {
@@ -1670,7 +1681,7 @@ export class Mesh implements CoreMeshHooks {
         detached: a.detached === true,
         reportReminder: a.reportReminder === true,
         root,
-        depth: tm.depth + 1,
+        depth: depth + 1,
         ancestors: [caller, ...this.ancestorsOf(rt)],
         mode: modeIn,
         parentMode,
@@ -1690,18 +1701,21 @@ export class Mesh implements CoreMeshHooks {
       detached: a.detached === true,
       ...(a.reportReminder === true ? { reportReminder: true } : {}),
       root,
-      depth: tm.depth + 1,
+      depth: depth + 1,
       ancestors: [caller, ...this.ancestorsOf(rt)],
       ...(modeIn ? { mode: modeIn } : {}),
       ...(parentMode.info ? { parentMode: parentMode.info } : {}),
       // So that the worker there is told by name who its parent is (P442).
       callerPeer: this.peerOf(rt),
     })) as { thread: MeshPeer; turnId: TurnId; modeNote?: string };
-    this.remember(r.thread, "running");
-    tm.children.push(r.thread.address);
-    this.spawnItem(rt, rt.activeTurn, { peer: r.thread, state: "running" });
-    // The first message is part of what agents said: record it, consumed by the child's first turn.
-    this.store.save();
+    const spawn = await this.store.edit(draft => {
+      const parent = draft.editThread(rt.id);
+      if (!parent.children.includes(r.thread.address)) parent.children.push(r.thread.address);
+      const label = draft.row("labels", r.thread.address) ?? { address: r.thread.address };
+      draft.setRow("labels", r.thread.address, { ...label, ...r.thread, state: "running", seenAt: nowIso() });
+      return this.stageSpawnItem(draft, rt, rt.activeTurn, { peer: r.thread, state: "running" });
+    });
+    this.publishSpawnItem(rt, spawn);
     const modeNote = r.modeNote ?? "Its mode was not reported (the yaacd there is older): it runs in its harness's default mode there.";
     return `Started ${this.labelOf(r.thread.address)}.\nAddress: ${r.thread.address}\n${modeNote}\n${a.detached === true ? "It is detached: you will get a passive turn notice." : "Its final answer to this task will come back to you once, as a result: call wait to receive it."}`;
   }
@@ -1768,6 +1782,8 @@ export class Mesh implements CoreMeshHooks {
     const received = { id: `recv:${message.id}`, turnId: "", status: "completed", kind: "meshReceived", from: this.peerFor(message.from), message } as unknown as Item;
     // Which mode it runs in, and why, is in its own transcript too (D146).
     const modeNotice = { id: `notice:mode:${message.id}`, turnId: "", status: "completed", kind: "notice", noticeKind: "info", text: `This worker ${choice.note.charAt(0).toLowerCase()}${choice.note.slice(1)}` } as unknown as Item;
+    if (this.exhaustedReason(p.root)) throw new ToolError("The orchestration’s budget is used up.");
+    const release = this.reserveTurn(p.root);
     const started = await this.core.startThreadForAgent({
       instance: d.instance,
       cwd,
@@ -1780,32 +1796,38 @@ export class Mesh implements CoreMeshHooks {
       mesh: [input],
       spawnedBy: message.from,
       parent: p.callerRt,
-      onStarted: (child, turnId) => {
+      onStarted: async (child, turnId) => {
         const childAddress = this.addressOf(child.id);
         message.to = childAddress;
-        this.store.put({ message, inbox: true, outbox: !!p.callerRt, inState: "consumed", outState: "local", turnId, recipient: child.id, ...(p.callerRt ? { sender: p.callerRt.id } : {}), storedAt: Date.now(), receipt: { status: "delivered" } });
-        const ctm = this.store.thread(child.id);
-        ctm.spawnedBy = message.from;
-        ctm.spawnRoot = message.root ?? message.from;
-        ctm.currentRoot = ctm.spawnRoot;
-        ctm.depth = p.depth;
-        ctm.ancestors = (p.ancestors && p.ancestors.length > 0 ? p.ancestors : [message.from]).map((a) => this.normalise(a));
-        ctm.spawnTurn = turnId;
-        ctm.detached = p.detached;
-        ctm.introduced = true;
-        this.store.save();
+        const parent = p.callerRt;
+        const spawn = await this.store.edit(draft => {
+          message.seq = draft.nextSeq(message.from, childAddress);
+          draft.put({ message, inbox: true, outbox: !!parent, inState: "consumed", outState: "local", turnId,
+            recipient: child.id, ...(parent ? { sender: parent.id } : {}), storedAt: Date.now(), receipt: { status: "delivered" } });
+          const worker = draft.editThread(child.id);
+          worker.spawnedBy = message.from;
+          worker.spawnRoot = message.root ?? message.from;
+          worker.currentRoot = worker.spawnRoot;
+          worker.depth = p.depth;
+          worker.ancestors = (p.ancestors && p.ancestors.length > 0 ? p.ancestors : [message.from]).map(a => this.normalise(a));
+          worker.spawnTurn = turnId;
+          worker.detached = p.detached;
+          worker.introduced = true;
+          this.count(draft, p.root, "threadsSpawned");
+          this.count(draft, p.root, "agentTurns");
+          if (!parent) return undefined;
+          const sender = draft.editThread(parent.id);
+          if (!sender.children.includes(childAddress)) sender.children.push(childAddress);
+          return this.stageSpawnItem(draft, parent, parent.activeTurn, { peer: this.peerOf(child), state: "running" });
+        });
+        if (spawn && parent) {
+          try { this.publishSpawnItem(parent, spawn); }
+          catch (error) { this.followUpFailed(message.id, error); }
+        }
+        await this.counted(p.root);
       },
-    });
+    }).finally(release);
     const child = this.core.thread(started.threadId)!;
-    const childAddress = this.addressOf(child.id);
-    this.countSpawn(p.root);
-    this.countTurn(p.root);
-    if (p.callerRt) {
-      const ptm = this.store.thread(p.callerRt.id);
-      ptm.children.push(childAddress);
-      this.spawnItem(p.callerRt, p.callerRt.activeTurn, { peer: this.peerOf(child), state: this.core.summaryOf(child).state });
-    }
-    this.store.save();
     this.core.updateIndex(child);
     if (p.callerRt) this.core.updateIndex(p.callerRt);
     return { thread: this.peerOf(child), turnId: started.turnId, modeNote: choice.note };
@@ -1903,13 +1925,8 @@ export class Mesh implements CoreMeshHooks {
   }
 
   /** Stores and routes one message from a thread on this target (or about it, for notices). */
-  private async send(p: { id?: string; sentTurn?: TurnId; reportReminder?: boolean; fallbackNotice?: string; from: Address; fromRt: ThreadRuntime | null; to: Address; kind: MeshMessage["kind"]; text: string; inReplyTo?: string | null; root?: Address | null; sentItem: boolean; now?: boolean; senderSkipsApprovals?: boolean }, beforeStore?: () => void): Promise<{ id: string; receipt: Receipt }> {
+  private async send(p: { id?: string; sentTurn?: TurnId; reportReminder?: boolean; fallbackNotice?: string; from: Address; fromRt: ThreadRuntime | null; to: Address; kind: MeshMessage["kind"]; text: string; inReplyTo?: string | null; root?: Address | null; sentItem: boolean; now?: boolean; senderSkipsApprovals?: boolean; storeRelated?: (draft: MeshEdit) => void }, beforeStore?: () => void): Promise<{ id: string; receipt: Receipt }> {
     const started = performance.now();
-    const known = p.id && this.store.get(p.id);
-    if (known) {
-      await this.publishReportNotice(known);
-      return { id: known.message.id, receipt: known.receipt! };
-    }
     const from = this.normalise(p.from);
     const to = this.normalise(p.to);
     const effective = p.fromRt?.effective;
@@ -1917,45 +1934,70 @@ export class Mesh implements CoreMeshHooks {
     const descriptor = p.fromRt && this.core.registry.get(p.fromRt.record.instance)?.descriptor;
     const mode = modeId && [...(effective?.modes ?? []), ...(descriptor?.modes ?? [])].find((m) => m.id === modeId);
     const senderSkipsApprovals = p.senderSkipsApprovals ?? (mode ? neverAsks(mode) : undefined);
-    const message: MeshMessage = { id: p.id ?? randomId("m_", 12), from, to, ...(senderSkipsApprovals !== undefined ? { senderSkipsApprovals } : {}), kind: p.kind, text: p.text, sentAt: nowIso(), seq: this.store.nextSeq(from, to), ...(p.inReplyTo ? { inReplyTo: p.inReplyTo } : {}), ...(p.root ? { root: this.normalise(p.root) } : {}), ...(p.now ? { delivery: "now" as const } : {}), ...(p.reportReminder ? { reportReminder: true } : {}) };
-    const recipient = this.localOf(to);
-    const now = Date.now();
-    let rec: MessageRecord;
-    if (recipient) {
-      rec = { message, inbox: true, outbox: !!p.fromRt, inState: "pending", outState: "local", receipt: this.receiptFor(recipient, message), recipient: recipient.id, ...(p.fromRt ? { sender: p.fromRt.id } : {}), storedAt: now };
-    } else if (this.isLocalAddress(to)) {
-      rec = { message, inbox: false, outbox: !!p.fromRt, outState: "done", receipt: { status: "failed", reason: "threadDeleted", detail: "that thread no longer exists" }, ...(p.fromRt ? { sender: p.fromRt.id } : {}), storedAt: now };
-    } else {
-      const online = !!this.hub && !this.hub.isClosed;
-      const known = this.store.state.roster.length === 0 || this.store.state.roster.some((r) => r.id === this.split(to)?.target);
-      rec = known
-        ? { message, inbox: false, outbox: true, outState: "relayPending", receipt: online ? { status: "queued", reason: "targetOffline", detail: "on its way through the YAAC hub" } : { status: "queued", reason: "hubUnavailable", detail: "the hub is not reachable; it waits here and is sent when the hub returns" }, ...(p.fromRt ? { sender: p.fromRt.id } : {}), storedAt: now }
-        : { message, inbox: false, outbox: true, outState: "done", receipt: { status: "failed", reason: "unknownAddress", detail: "no such machine in this mesh" }, ...(p.fromRt ? { sender: p.fromRt.id } : {}), storedAt: now };
-    }
-    if (p.fromRt && p.sentItem) rec.sentTurn = p.sentTurn ?? p.fromRt.activeTurn ?? "";
-    if (p.fallbackNotice) rec.fallbackNotice = p.fallbackNotice;
-    const transcript = p.fromRt && p.sentItem && !p.fromRt.deleted ? this.core.reserveMeshSent(p.fromRt, this.sentItem(rec)) : undefined;
+    const id = p.id ?? randomId("m_", 12);
+    const sentAt = nowIso();
+    const at = Date.now();
+    let transcript: ReturnType<Core["reserveMeshSent"]> | undefined;
+    let added: { record: ReadOnly<MessageRecord>; recipient?: ThreadRuntime; duplicate?: true };
     try {
-      beforeStore?.();
-      this.store.put(rec);
+      added = await this.store.edit(draft => {
+        const known = draft.get(id);
+        if (known) {
+          p.storeRelated?.(draft);
+          return { record: known, duplicate: true };
+        }
+        const message: MeshMessage = { id, from, to, ...(senderSkipsApprovals !== undefined ? { senderSkipsApprovals } : {}),
+          kind: p.kind, text: p.text, sentAt, seq: draft.nextSeq(from, to), ...(p.inReplyTo ? { inReplyTo: p.inReplyTo } : {}),
+          ...(p.root ? { root: this.normalise(p.root) } : {}), ...(p.now ? { delivery: "now" as const } : {}),
+          ...(p.reportReminder ? { reportReminder: true } : {}) };
+        const recipient = this.localOf(to);
+        let record: MessageRecord;
+        if (recipient) {
+          record = { message, inbox: true, outbox: !!p.fromRt, inState: "pending", outState: "local", receipt: this.receiptFor(recipient, message),
+            recipient: recipient.id, ...(p.fromRt ? { sender: p.fromRt.id } : {}), storedAt: at };
+        } else if (this.isLocalAddress(to)) {
+          record = { message, inbox: false, outbox: !!p.fromRt, outState: "done",
+            receipt: { status: "failed", reason: "threadDeleted", detail: "that thread no longer exists" },
+            ...(p.fromRt ? { sender: p.fromRt.id } : {}), storedAt: at };
+        } else {
+          const online = !!this.hub && !this.hub.isClosed;
+          const knownTarget = draft.state.roster.length === 0 || draft.state.roster.some(target => target.id === this.split(to)?.target);
+          const receipt: Receipt = !knownTarget ? { status: "failed", reason: "unknownAddress", detail: "no such machine in this mesh" }
+            : online ? { status: "queued", reason: "targetOffline", detail: "on its way through the YAAC hub" }
+            : { status: "queued", reason: "hubUnavailable", detail: "the hub is not reachable; it waits here and is sent when the hub returns" };
+          record = { message, inbox: false, outbox: true, outState: knownTarget ? "relayPending" : "done", receipt,
+            ...(p.fromRt ? { sender: p.fromRt.id } : {}), storedAt: at };
+        }
+        if (p.fromRt && p.sentItem) record.sentTurn = p.sentTurn ?? p.fromRt.activeTurn ?? "";
+        if (p.fallbackNotice) record.fallbackNotice = p.fallbackNotice;
+        draft.put(record);
+        if (p.kind === "message") this.relate(draft, from, to);
+        p.storeRelated?.(draft);
+        return { record, recipient };
+      }, result => {
+        if (result.duplicate) return;
+        if (p.fromRt && p.sentItem && !p.fromRt.deleted) transcript = this.core.reserveMeshSent(p.fromRt, this.sentItem(result.record));
+        beforeStore?.();
+      });
     } catch (error) {
       transcript?.cancel();
       throw error;
     }
+    const { record, recipient, duplicate } = added;
     try {
-      await this.publishReportNotice(rec);
-      if (rec.receipt?.reason === "budgetExhausted") this.budgetChanged(message.root);
-      if (p.kind === "message") this.relate(from, to);
+      await this.publishReportNotice(record);
+      if (record.receipt?.reason === "budgetExhausted") this.budgetChanged(record.message.root);
     } catch (error) {
-      if (!transcript) throw error;
-      this.followUpFailed(message.id, error);
+      this.followUpFailed(id, error);
     }
     transcript?.publish();
-    if (recipient) {
-      if (!p.now) this.kick(recipient.id);
-    } else if (rec.outState === "relayPending") void this.relay(rec);
+    if (!duplicate) {
+      if (recipient) {
+        if (!p.now) this.kick(recipient.id);
+      } else if (record.outState === "relayPending") this.background(this.relay(record), "relaying stored message");
+    }
     recordTime("mesh send admission", started);
-    return { id: message.id, receipt: rec.receipt! };
+    return { id, receipt: record.receipt! };
   }
 
   private followUpFailed(id: string, error: unknown): void {
@@ -1968,41 +2010,48 @@ export class Mesh implements CoreMeshHooks {
     this.background(this.send({ from: about, fromRt: null, to, kind: "notice", text, root: root ?? null, sentItem: false }), "saving a notice");
   }
 
-  private relate(a: Address, b: Address): void {
-    let added = false;
-    for (const [x, y] of [
-      [a, b],
-      [b, a],
-    ] as const) {
+  private relate(draft: MeshEdit, a: Address, b: Address): void {
+    for (const [x, y] of [[a, b], [b, a]] as const) {
       const rt = this.localOf(x);
       if (!rt) continue;
-      const tm = this.store.thread(rt.id);
-      const n = this.normalise(y);
-      if (!tm.peers.includes(n) && !tm.children.includes(n) && tm.spawnedBy !== n) {
-        tm.peers.push(n);
-        added = true;
+      const tm = draft.row("threads", rt.id);
+      const peer = this.normalise(y);
+      if (!tm?.peers.includes(peer) && !tm?.children.includes(peer) && tm?.spawnedBy !== peer) {
+        draft.editThread(rt.id).peers.push(peer);
       }
     }
-    if (added) this.store.save();
   }
 
-  private sentItem(rec: MessageRecord): Item {
+  private sentItem(rec: ReadOnly<MessageRecord>): Item {
     const turnId = rec.sentTurn ?? "";
     return { id: `sent:${rec.message.id}`, turnId, status: "completed", kind: "meshSent", message: rec.message, receipt: rec.receipt, to: this.peerFor(rec.message.to) } as unknown as Item;
   }
 
-  private updateReceipt(rec: MessageRecord, receipt: Receipt, patch: Partial<MessageRecord> = {}): void {
+  private stageReceipt(draft: MeshEdit, rec: ReadOnly<MessageRecord>, receipt: Receipt, patch: Partial<MessageRecord> = {}) {
+    if (receipt.status === "queued" && (rec.receipt?.handling || rec.receipt?.status === "failed" || rec.receipt?.status === "outcomeUnknown")
+      && patch.inState !== "pending") {
+      if (patch.outState) draft.update(rec.message.id, { outState: patch.outState });
+      return;
+    }
     const changed = JSON.stringify(rec.receipt ?? null) !== JSON.stringify(receipt);
     if (!changed && Object.keys(patch).length === 0) return;
     const held = rec.receipt?.reason === "budgetExhausted" || receipt.reason === "budgetExhausted";
     const state = patch.inState ?? rec.inState;
     const terminal = state === "offered" || state === "consumed" || state === "failed" || state === "outcomeUnknown";
-    const receiptPending = changed && terminal && receipt.status !== "queued" && rec.inbox && !rec.outbox && !this.isLocalAddress(rec.message.from) && rec.message.kind !== "notice";
-    this.store.update(rec.message.id, { ...patch, receipt, ...(receiptPending ? { receiptPending: true } : {}) });
+    const receiptPending = changed && terminal && receipt.status !== "queued" && rec.inbox && !rec.outbox
+      && !this.isLocalAddress(rec.message.from) && rec.message.kind !== "notice";
+    draft.update(rec.message.id, { ...patch, receipt, ...(receiptPending ? { receiptPending: true } : {}) });
+    return { id: rec.message.id, changed, held };
+  }
+
+  private receiptCommitted(effect?: { id: string; changed: boolean; held: boolean }): void {
+    if (!effect) return;
+    const rec = this.store.get(effect.id);
+    if (!rec) return;
     this.reportUnconfirmedResult(rec);
-    if (!changed) return;
-    void this.forwardReceipt(rec);
-    if (held && rec.inbox) this.budgetChanged(rec.message.root);
+    if (!effect.changed) return;
+    this.background(this.forwardReceipt(rec), "forwarding a committed receipt");
+    if (effect.held && rec.inbox) this.budgetChanged(rec.message.root);
     const sender = rec.sender ? this.core.thread(rec.sender) : undefined;
     if (sender && !sender.deleted && rec.sentTurn !== undefined) {
       try { this.core.injectItem(sender.id, "itemUpdated", this.sentItem(rec)); }
@@ -2013,8 +2062,17 @@ export class Mesh implements CoreMeshHooks {
     }
   }
 
+  private async updateReceipt(rec: ReadOnly<MessageRecord>, receipt: Receipt, patch: Partial<MessageRecord> = {}): Promise<void> {
+    const effect = await this.store.edit(draft => {
+      const current = draft.get(rec.message.id);
+      if (current?.inState === rec.inState && current) return this.stageReceipt(draft, current, receipt, patch);
+      return undefined;
+    });
+    this.receiptCommitted(effect);
+  }
+
   /** The first-task answer may be held or refused by a harness after the mailbox accepts it. */
-  private reportUnconfirmedResult(rec: MessageRecord): void {
+  private reportUnconfirmedResult(rec: ReadOnly<MessageRecord>): void {
     const { message, fallbackNotice, receipt } = rec;
     if (!fallbackNotice || !rec.outbox || !message.id.startsWith(SPAWN_RESULT)) return;
     if (receipt?.status !== "outcomeUnknown" &&
@@ -2026,7 +2084,7 @@ export class Mesh implements CoreMeshHooks {
     }), "saving an unconfirmed-result notice");
   }
 
-  private async forwardReceipt(rec: MessageRecord): Promise<void> {
+  private async forwardReceipt(rec: ReadOnly<MessageRecord>): Promise<void> {
     const hub = this.hub;
     const receipt = rec.receipt;
     const id = rec.message.id;
@@ -2034,7 +2092,9 @@ export class Mesh implements CoreMeshHooks {
     this.receiptsInFlight.add(id);
     try {
       await hub.requestHost("mesh/deliveryReceipt", { messageId: id, receipt }, 30_000);
-      if (!this.stopping.signal.aborted && rec.receipt === receipt) this.store.update(id, { receiptPending: false });
+      if (!this.stopping.signal.aborted) await this.store.edit(draft => {
+        if (draft.get(id)?.receipt === receipt) draft.update(id, { receiptPending: false });
+      });
     } catch (e) {
       // An older hub only returns the original mailbox receipt. Other failures retry this
       // idempotent, durable receipt on the next tick or connection. Never resend the mail.
@@ -2044,47 +2104,49 @@ export class Mesh implements CoreMeshHooks {
     }
   }
 
-  private async relay(rec: MessageRecord): Promise<void> {
+  private async relay(rec: ReadOnly<MessageRecord>): Promise<void> {
     const hub = this.hub;
-    if (this.stopping.signal.aborted || !hub || hub.isClosed || !this.store.state.self || !this.store.writable) return;
-    // An address made before the hub named this target is rewritten to its id now.
-    const m = rec.message;
-    const fixed: MeshMessage = { ...m, from: this.normalise(m.from), ...(m.root ? { root: this.normalise(m.root) } : {}) };
+    const id = rec.message.id;
+    if (this.stopping.signal.aborted || !hub || hub.isClosed || !this.store.state.self || !this.store.writable || this.relaysInFlight.has(id)) return;
+    this.relaysInFlight.add(id);
+    const message = rec.message;
+    const fixed: MeshMessage = { ...message, from: this.normalise(message.from), ...(message.root ? { root: this.normalise(message.root) } : {}) };
     try {
-      if (fixed.from !== m.from || fixed.root !== m.root) this.store.update(m.id, { message: fixed });
-      const r = (await hub.requestHost("mesh/relay", { message: fixed }, 30_000)) as { receipt?: Receipt };
-      if (this.stopping.signal.aborted) return;
-      const current = this.store.get(m.id);
-      if (!current || current.outState !== "relayPending") return;
-      this.store.update(m.id, { outState: "relayed" });
-      if (r.receipt) this.updateReceipt(current, r.receipt);
-    } catch (e) {
-      if (this.stopping.signal.aborted) return;
-      if (!this.store.writable) {
-        this.opts.log(`mesh: could not persist relay state: ${(e as Error).message}`);
-        return;
+      if (fixed.from !== message.from || fixed.root !== message.root) {
+        await this.store.edit(draft => { if (draft.get(id)?.outState === "relayPending") draft.update(id, { message: fixed }); });
       }
-      if (e instanceof RpcError && e.code === "policy_denied") {
-        this.store.update(m.id, { outState: "done" });
-        this.updateReceipt(rec, { status: "failed", reason: "policyDenied", detail: e.message });
+      if (this.stopping.signal.aborted || hub.isClosed || this.store.get(id)?.outState !== "relayPending") return;
+      const reply = (await hub.requestHost("mesh/relay", { message: fixed }, 30_000)) as { receipt?: Receipt };
+      if (this.stopping.signal.aborted) return;
+      const effect = await this.store.edit(draft => {
+        const current = draft.get(id);
+        if (current?.outState !== "relayPending") return undefined;
+        if (reply.receipt) return this.stageReceipt(draft, current, reply.receipt, { outState: "relayed" });
+        draft.update(id, { outState: "relayed" });
+        return undefined;
+      });
+      this.receiptCommitted(effect);
+    } catch (error) {
+      if (this.stopping.signal.aborted) return;
+      if (!this.store.writable) throw error;
+      if (error instanceof RpcError && error.code === "policy_denied") {
+        await this.updateReceipt(rec, { status: "failed", reason: "policyDenied", detail: error.message }, { outState: "done" });
       }
-      // Otherwise it stays in the outbox and is sent again (the id makes a repeat harmless).
+      // The hub deduplicates retries of the same durable message id.
+    } finally {
+      this.relaysInFlight.delete(id);
     }
   }
 
   private flushOutbox(): void {
-    for (const r of this.store.all()) {
-      if (r.outbox && r.outState === "relayPending") void this.relay(r);
-      else void this.forwardReceipt(r);
-    }
+    for (const record of this.store.relayPending()) this.background(this.relay(record), "relaying stored message");
+    for (const record of this.store.receiptPending()) this.background(this.forwardReceipt(record), "forwarding a stored receipt");
   }
 
   // ── Delivery ───────────────────────────────────────────────────────────────────────
 
   private threadsWithMail(): string[] {
-    const ids = new Set<string>();
-    for (const r of this.store.all()) if (r.inbox && r.inState === "pending" && r.recipient) ids.add(r.recipient);
-    return [...ids];
+    return this.store.threadsWithMail();
   }
 
   kick(threadId: string): void {
@@ -2097,7 +2159,7 @@ export class Mesh implements CoreMeshHooks {
     });
   }
 
-  private inputOf(r: MessageRecord): MeshInputMessage {
+  private inputOf(r: ReadOnly<MessageRecord>): MeshInputMessage {
     const m = r.message;
     return { id: m.id, kind: m.kind, from: m.from, ...(m.kind === "notice" && wakes(m) ? { wake: true } : {}), ...(this.isFromParent(r) ? { fromParent: true } : {}), fromLabel: this.labelOf(m.from), text: m.text, senderSkipsApprovals: m.senderSkipsApprovals ?? undefined };
   }
@@ -2107,34 +2169,38 @@ export class Mesh implements CoreMeshHooks {
    * hub checks against the sending target — names the thread that spawned the recipient, on
    * this target or any other. Only messages count; a notice is YAAC's, a result a worker's.
    */
-  private isFromParent(r: MessageRecord): boolean {
+  private isFromParent(r: ReadOnly<MessageRecord>): boolean {
     if (r.message.kind !== "message" || !r.recipient) return false;
     const parent = this.core.thread(r.recipient)?.record.spawnedBy ?? this.store.peekThread(r.recipient)?.spawnedBy;
     return !!parent && this.normalise(parent) === this.normalise(r.message.from);
   }
 
-  private receivedItem(r: MessageRecord, turnId: TurnId): Item {
+  private receivedItem(r: ReadOnly<MessageRecord>, turnId: TurnId): Item {
     return { id: `recv:${r.message.id}`, turnId, status: "completed", kind: "meshReceived", from: this.peerFor(r.message.from), message: r.message } as unknown as Item;
   }
 
-  private publishReportNotice(rec: MessageRecord): void | Promise<void> {
+  private publishReportNotice(rec: ReadOnly<MessageRecord>): void | Promise<void> {
     if (!rec.inbox || rec.noticeJournaled || !reportNotice(rec.message)) return;
     const rt = rec.recipient && this.core.thread(rec.recipient);
     if (!rt || rt.deleted) return;
     const id = rec.message.id;
     const previous = this.noticeWrites.get(id);
     if (previous) return previous;
-    const writing = this.core.journalMeshNotice(rt, this.reportNoticeItem(rec.message)).then(() => {
-      this.store.update(id, { noticeJournaled: true });
-    }).finally(() => this.noticeWrites.delete(id));
+    const writing = this.core.journalMeshNotice(rt, this.reportNoticeItem(rec.message))
+      .then(() => this.store.edit(draft => draft.update(id, { noticeJournaled: true })))
+      .finally(() => this.noticeWrites.delete(id));
     this.noticeWrites.set(id, writing);
     return writing;
   }
 
   transcriptItems(rt: ThreadRuntime, includeNotices: boolean): Item[] {
     const sent = this.store.sentBy(rt.id).map((record) => this.sentItem(record));
-    if (includeNotices) for (const record of this.store.all()) {
-      if (record.inbox && record.recipient === rt.id && reportNotice(record.message)) sent.push(this.reportNoticeItem(record.message));
+    for (const record of this.store.inbox(rt.id, ["pending", "dispatching", "offered", "consumed", "failed", "outcomeUnknown"])) {
+      if (reportNotice(record.message)) {
+        if (includeNotices) sent.push(this.reportNoticeItem(record.message));
+      } else if (record.turnId && (record.inState === "offered" || record.inState === "consumed")) {
+        sent.push(this.receivedItem(record, record.turnId));
+      }
     }
     return sent;
   }
@@ -2168,7 +2234,7 @@ export class Mesh implements CoreMeshHooks {
     if (waiter && !waiter.done && waiter.forMessages) {
       const available = this.waitable(rt, pending);
       if (available.length > 0) {
-        waiter.finish(this.offer(rt, available, waiter.turnId));
+        waiter.finish(this.offer(rt, available, waiter.turnId).then(text => text ?? "Nothing yet. Call wait again."));
         return;
       }
     }
@@ -2185,19 +2251,19 @@ export class Mesh implements CoreMeshHooks {
       }
     }
     if (!this.core.dispatchableNow(rt)) {
-      for (const r of pending) if (r.message.kind !== "notice") this.updateReceipt(r, this.receiptFor(rt, r.message));
+      await Promise.all(pending.filter(r => r.message.kind !== "notice").map(r => this.updateReceipt(r, this.receiptFor(rt, r.message))));
       return;
     }
-    const ready: MessageRecord[] = [];
+    const ready: ReadOnly<MessageRecord>[] = [];
     for (const r of pending) {
       const why = wakes(r.message) ? this.exhaustedReason(r.message.root ?? null) : null;
       if (why) {
-        this.updateReceipt(r, this.receiptFor(rt, r.message));
+        await this.updateReceipt(r, this.receiptFor(rt, r.message));
         const exhausted = this.exhaustedReason(r.message.root, false);
-        if (r.message.root && exhausted) this.budgetNotice(r.message.root, exhausted);
+        if (r.message.root && exhausted) await this.budgetNotice(r.message.root, exhausted);
         if (r.message.root && !this.isLocalAddress(r.message.root)) {
           const rr = this.store.state.remoteRoots[this.normalise(r.message.root)];
-          if (rr && Date.now() - (rr.reportedAt ?? 0) > 30_000) void this.reportUsage(this.normalise(r.message.root));
+          if (rr && Date.now() - (rr.reportedAt ?? 0) > 30_000) this.background(this.reportUsage(this.normalise(r.message.root)), "reporting budget");
         }
       } else ready.push(r);
     }
@@ -2206,60 +2272,84 @@ export class Mesh implements CoreMeshHooks {
     this.dispatch(rt, ready, waking[0]!.message.root ?? waking[0]!.message.from);
   }
 
-  private async deliverPeer(rt: ThreadRuntime, rec: MessageRecord, oldTurn: TurnId): Promise<void> {
+  private async deliverPeer(rt: ThreadRuntime, rec: ReadOnly<MessageRecord>, oldTurn: TurnId): Promise<void> {
     const input = this.inputOf(rec);
     const id = rec.message.id;
     const root = this.normalise(rec.message.root ?? rec.message.from);
+    let intent = false;
+    let releaseBudget: (() => void) | undefined;
+    const accepted = async (turnId: TurnId) => {
+      const followOn = turnId !== oldTurn;
+      const receipt: Receipt = followOn
+        ? { status: "delivered", detail: "it started a new turn with it", handling: "delivered" }
+        : { status: "delivered", detail: "its harness accepted it for the next boundary", handling: "nextBoundary" };
+      const effect = await this.store.edit(draft => {
+        const stored = draft.get(id);
+        if (!stored || (stored.inState !== "dispatching" && !(followOn && stored.inState === "consumed" && stored.turnId === oldTurn))) return;
+        if (followOn) this.count(draft, root, "agentTurns");
+        return this.stageReceipt(draft, stored, receipt, { inState: "consumed", turnId });
+      });
+      this.receiptCommitted(effect);
+      if (effect && followOn) await this.counted(root);
+    };
     this.peerInFlight.add(rt.id);
     try {
       const turnId = await this.core.deliverPeer(rt, {
         input: [{ type: "text", text: frameMessages([input]) }],
         mesh: [input],
         journalItems: reportNotice(rec.message) ? [] : [this.receivedItem(rec, "")],
-      }, () => {
-        if (rec.inState !== "pending" || this.exhaustedReason(rec.message.root ?? null)) return false;
-        this.store.update(id, { inState: "dispatching" });
+      }, async () => {
+        if (this.exhaustedReason(root)) return false;
+        releaseBudget = this.reserveTurn(root);
+        intent = await this.store.edit(draft => {
+          if (draft.get(id)?.inState !== "pending") return false;
+          draft.update(id, { inState: "dispatching" });
+          return true;
+        });
+        if (intent) this.pendingRoots.set(rt.id, root);
+        return intent;
+      }, turnId => {
         this.pendingRoots.set(rt.id, root);
-        return true;
-      }, () => {
-        this.pendingRoots.set(rt.id, root);
-        this.countTurn(root);
+        return this.track(accepted(turnId));
       });
       if (!turnId) {
-        if (rec.inState === "dispatching") this.store.update(id, { inState: "pending" });
         const fallback = this.receiptFor(rt, rec.message);
         if (fallback.reason === "recipientBusy" && rt.activeTurn === oldTurn) {
           fallback.detail = "the harness could not take it mid-turn; it waits for the current turn to end";
         }
-        this.updateReceipt(rec, fallback);
+        const current = this.store.get(id);
+        if (current?.inState === (intent ? "dispatching" : "pending")) {
+          await this.updateReceipt(current, fallback, intent ? { inState: "pending" } : {});
+        }
         return;
       }
-      this.updateReceipt(rec, turnId === oldTurn
-        ? { status: "delivered", detail: "its harness accepted it for the next boundary", handling: "nextBoundary" }
-        : { status: "delivered", detail: "it started a new turn with it", handling: "delivered" }, { inState: "consumed", turnId });
+      await accepted(turnId);
       this.kick(rt.id);
     } catch (e) {
-      if (rec.inState === "dispatching") {
-        if (e instanceof PeerInputDenied) this.updateReceipt(rec, { status: "failed", reason: "policyDenied", detail: e.message }, { inState: "failed" });
-        else this.unknownDelivery(rt, rec, e as Error);
+      const current = this.store.get(id);
+      if (intent && this.store.writable && current?.inState === "dispatching") {
+        if (e instanceof PeerInputDenied) await this.updateReceipt(current, { status: "failed", reason: "policyDenied", detail: e.message }, { inState: "failed" });
+        else await this.unknownDelivery(rt, current, e as Error);
       }
       this.opts.log(`mesh: peer delivery to ${rt.id}: ${(e as Error).message}`);
     } finally {
       this.pendingRoots.delete(rt.id);
       this.peerInFlight.delete(rt.id);
-      if (rt.activeTurn !== oldTurn || rec.inState === "outcomeUnknown" || rec.inState === "failed") this.kick(rt.id);
+      releaseBudget?.();
+      const state = this.store.get(id)?.inState;
+      if (rt.activeTurn !== oldTurn || state === "outcomeUnknown" || state === "failed") this.kick(rt.id);
     }
   }
 
-  private unknownDelivery(rt: ThreadRuntime, rec: MessageRecord, error: Error): void {
-    this.updateReceipt(rec, { status: "outcomeUnknown", detail: `the harness may have accepted it (${error.message}). It will not be sent again automatically` }, { inState: "outcomeUnknown" });
+  private async unknownDelivery(rt: ThreadRuntime, rec: ReadOnly<MessageRecord>, error: Error): Promise<void> {
+    await this.updateReceipt(rec, { status: "outcomeUnknown", detail: `the harness may have accepted it (${error.message}). It will not be sent again automatically` }, { inState: "outcomeUnknown" });
     this.noticeItem(rt, "warning", `A message from ${this.labelOf(rec.message.from)} may have reached this thread. YAAC will not send it again automatically.`);
   }
 
-  private dispatch(rt: ThreadRuntime, recs: MessageRecord[], root: Address): void {
-    const tm = this.store.thread(rt.id);
+  private dispatch(rt: ThreadRuntime, recs: ReadOnly<MessageRecord>[], root: Address): void {
+    const tm = this.store.peekThread(rt.id);
     const intro =
-      !tm.introduced && rt.record.originKind !== "yaac"
+      !tm?.introduced && rt.record.originKind !== "yaac"
         ? identityBlock({ address: this.addressOf(rt.id), title: this.core.summaryOf(rt).title, provider: this.providerName(rt.record.instance), target: this.selfName(), parent: this.identityParent(this.parentOf(rt)) })
         : null;
     const inputs = recs.map((r) => this.inputOf(r));
@@ -2270,24 +2360,39 @@ export class Mesh implements CoreMeshHooks {
       input: [{ type: "text", text: frameMessages(inputs, intro) }],
       mesh: inputs,
       journalItems: items,
-      beforeStart: () => {
-        // The intent, durably, before the harness is asked.
-        for (const id of ids) this.store.update(id, { inState: "dispatching" });
-        this.pendingRoots.set(rt.id, this.normalise(root));
+      beforeStart: async () => {
+        const exhausted = this.exhaustedReason(root);
+        if (exhausted) throw new RpcError("mesh_budget_exhausted", exhausted);
         releaseBudget = this.reserveTurn(root);
+        // The intent, durably, before the harness is asked.
+        await this.store.edit(draft => {
+          if (ids.some(id => draft.get(id)?.inState !== "pending")) throw new RpcError("storage_error", "the mailbox changed before handoff");
+          for (const id of ids) draft.update(id, { inState: "dispatching" });
+        });
+        this.pendingRoots.set(rt.id, this.normalise(root));
       },
-      onStarted: (turnId) => {
-        for (const r of recs) {
-          const patch = { inState: "consumed" as const, turnId, ...(r.message.delivery === "now" ? { nowHandled: true } : {}) };
-          if (r.message.kind === "notice") this.store.update(r.message.id, patch);
-          else this.updateReceipt(r, { status: "delivered", detail: "it started a turn with it", handling: "delivered" }, patch);
+      onStarted: async (turnId) => {
+        try {
+          const effects = await this.store.edit(draft => {
+            const effects = [];
+            for (const id of ids) {
+              const r = draft.get(id)!;
+              const patch = { inState: "consumed" as const, turnId, ...(r.message.delivery === "now" ? { nowHandled: true } : {}) };
+              if (r.message.kind === "notice") draft.update(id, patch);
+              else effects.push(this.stageReceipt(draft, r, { status: "delivered", detail: "it started a turn with it", handling: "delivered" }, patch));
+            }
+            if (intro) draft.editThread(rt.id).introduced = true;
+            this.count(draft, root, "agentTurns");
+            return effects;
+          });
+          for (const effect of effects) this.receiptCommitted(effect);
+          await this.counted(root);
+        } finally {
+          releaseBudget?.();
+          releaseBudget = undefined;
         }
-        if (intro) tm.introduced = true;
-        releaseBudget?.();
-        releaseBudget = undefined;
-        this.countTurn(root);
       },
-      onFailed: (error) => {
+      onFailed: async (error) => {
         this.pendingRoots.delete(rt.id);
         releaseBudget?.();
         releaseBudget = undefined;
@@ -2297,19 +2402,23 @@ export class Mesh implements CoreMeshHooks {
           const r = this.store.get(id);
           if (!r || r.inState !== "dispatching") continue;
           if (error instanceof RpcError && error.code === "outcome_unknown") {
-            this.unknownDelivery(rt, r, error);
+            await this.unknownDelivery(rt, r, error);
             continue;
           }
           if (error instanceof RpcError && error.code === "policy_denied") {
-            this.updateReceipt(r, { status: "failed", reason: "policyDenied", detail: error.message }, { inState: "failed" });
+            await this.updateReceipt(r, { status: "failed", reason: "policyDenied", detail: error.message }, { inState: "failed" });
+            continue;
+          }
+          if (error instanceof RpcError && error.code === "thread_in_use") {
+            await this.updateReceipt(r, this.receiptFor(rt, r.message), { inState: "pending" });
             continue;
           }
           const n = (r.dispatchErrors ?? 0) + 1;
           if (n >= 3) {
-            this.updateReceipt(r, { status: "failed", detail: `the harness refused it: ${error.message}` }, { inState: "failed", dispatchErrors: n });
+            await this.updateReceipt(r, { status: "failed", detail: `the harness refused it: ${error.message}` }, { inState: "failed", dispatchErrors: n });
             // Said in the recipient's thread too, not only in the sender's receipt.
             this.noticeItem(rt, "warning", `A message from ${this.labelOf(r.message.from)} could not be delivered (${error.message}). It will not be sent again automatically.`);
-          } else this.store.update(id, { inState: "pending", dispatchErrors: n });
+          } else await this.store.edit(draft => draft.update(id, { inState: "pending", dispatchErrors: n }));
         }
       },
     });
@@ -2318,7 +2427,6 @@ export class Mesh implements CoreMeshHooks {
       .catch(() => null)
       .finally(() => {
         if (this.dispatches.get(rt.id) === handle) this.dispatches.delete(rt.id);
-        // countTurn saved the mesh snapshot on success. Cancellation does not change it.
         this.kick(rt.id);
       });
   }
@@ -2341,33 +2449,41 @@ export class Mesh implements CoreMeshHooks {
    */
   async tryNow(rt: ThreadRuntime): Promise<void> {
     if (this.stopping.signal.aborted || this.nowInFlight.has(rt.id) || this.peerInFlight.has(rt.id) || rt.deleted) return;
+    this.nowInFlight.add(rt.id);
+    try { await this.tryNowAdmitted(rt); }
+    finally {
+      this.pendingRoots.delete(rt.id);
+      this.nowInFlight.delete(rt.id);
+      this.kick(rt.id);
+    }
+  }
+
+  private async tryNowAdmitted(rt: ThreadRuntime): Promise<void> {
     const pending = this.store.inbox(rt.id, ["pending"]);
     const asked = pending.filter((r) => r.message.delivery === "now" && !r.nowHandled);
     if (asked.length === 0) return this.kick(rt.id);
     const hold = rt.record.hold;
     if (hold?.by && pending.some((r) => r.message.kind === "message" && this.normalise(r.message.from) === this.normalise(hold.by!))) await this.core.releaseHold(rt, false);
-    const degrade = (r: MessageRecord, reason: ReceiptReason, detail: string) => {
-      this.store.update(r.message.id, { nowHandled: true });
-      this.updateReceipt(r, { status: "queued", reason, detail, handling: "queued" });
-    };
-    const eligible: MessageRecord[] = [];
+    const degrade = (r: ReadOnly<MessageRecord>, reason: ReceiptReason, detail: string) =>
+      this.updateReceipt(r, { status: "queued", reason, detail, handling: "queued" }, { nowHandled: true });
+    const eligible: ReadOnly<MessageRecord>[] = [];
     for (const r of asked) {
-      if (!this.isBeneath(rt, r.message.from)) degrade(r, "notBeneathSender", "`now` is only for threads beneath the sender: it was delivered as `queue`, and waits for the running turn to end");
+      if (!this.isBeneath(rt, r.message.from)) await degrade(r, "notBeneathSender", "`now` is only for threads beneath the sender: it was delivered as `queue`, and waits for the running turn to end");
       else if (!this.exhaustedReason(r.message.root ?? null)) eligible.push(r);
-      else degrade(r, "budgetExhausted", "the orchestration’s budget is used up; it waits for the user to choose Continue");
+      else await degrade(r, "budgetExhausted", "the orchestration’s budget is used up; it waits for the user to choose Continue");
     }
     if (eligible.length === 0) return this.kick(rt.id);
     if (rt.pendingRequestCount() > 0) {
-      for (const r of eligible) degrade(r, "awaitingUser", "the thread is waiting on the user (a question or an approval); `now` never interrupts that: it is queued");
+      for (const r of eligible) await degrade(r, "awaitingUser", "the thread is waiting on the user (a question or an approval); `now` never interrupts that: it is queued");
       return;
     }
     if (rt.record.hold) {
-      for (const r of eligible) degrade(r, "stopped", `the thread was stopped by ${rt.record.hold.label}; it is queued`);
+      for (const r of eligible) await degrade(r, "stopped", `the thread was stopped by ${rt.record.hold.label}; it is queued`);
       return;
     }
     if (!rt.activeTurn && !rt.dispatching) return this.kick(rt.id); // idle: an ordinary delivery
     if (rt.external.external) {
-      for (const r of eligible) degrade(r, "inUseElsewhere", `the thread is open in ${rt.external.holder ?? "another program"}`);
+      for (const r of eligible) await degrade(r, "inUseElsewhere", `the thread is open in ${rt.external.holder ?? "another program"}`);
       return;
     }
     const recs = eligible;
@@ -2375,47 +2491,55 @@ export class Mesh implements CoreMeshHooks {
     const inputs = recs.map((r) => this.inputOf(r));
     const items = recs.map((r) => this.receivedItem(r, ""));
     const root = this.normalise(eligible[0]!.message.root ?? eligible[0]!.message.from);
-    const tm = this.store.thread(rt.id);
-    const spawnTurn = tm.spawnTurn;
-    const replacing = !!spawnTurn && spawnTurn === rt.activeTurn && !tm.resultSent;
-    this.nowInFlight.add(rt.id);
+    const tm = this.store.peekThread(rt.id);
+    const spawnTurn = tm?.spawnTurn;
+    const replacing = !!spawnTurn && spawnTurn === rt.activeTurn && !tm?.resultSent;
     const existing = this.dispatches.get(rt.id);
     if (existing) existing.cancel();
     try {
       const steer = await this.core.canSteer(rt);
       // An interrupted spawn turn's answer is not the worker's result: the new turn's is.
-      if (replacing && !steer) tm.spawnTurn = null;
-      const result = await this.core.deliverNow(rt, [{ type: "text", text: frameMessages(inputs) }], {}, null, "mesh", {
+      if (replacing && !steer) await this.store.edit(draft => { draft.editThread(rt.id).spawnTurn = null; });
+      await this.core.deliverNow(rt, [{ type: "text", text: frameMessages(inputs) }], {}, null, "mesh", {
         journalItems: items,
         mesh: inputs,
-        beforeStart: () => {
-          for (const id of ids) this.store.update(id, { inState: "dispatching" });
+        beforeStart: async () => {
+          await this.store.edit(draft => {
+            if (ids.some(id => draft.get(id)?.inState !== "pending")) throw new RpcError("storage_error", "the mailbox changed before handoff");
+            for (const id of ids) draft.update(id, { inState: "dispatching" });
+          });
           this.pendingRoots.set(rt.id, root);
         },
-        onStarted: (turnId) => {
-          for (const id of ids) this.store.update(id, { inState: "consumed", turnId, nowHandled: true });
-          if (replacing && !steer) tm.spawnTurn = turnId;
+        onStarted: async (turnId, outcome) => {
+          const handling = outcome === "steered" ? "steered" : outcome === "interruptedAndStarted" ? "interruptedAndDelivered" : "delivered";
+          const detail = handling === "steered" ? "steered into its running turn" : handling === "interruptedAndDelivered" ? "its running turn was interrupted and a new one started with it" : "it started a turn with it";
+          const effects = await this.store.edit(draft => {
+            if (outcome !== "steered") this.count(draft, root, "agentTurns");
+            if (replacing && !steer) draft.editThread(rt.id).spawnTurn = turnId;
+            return ids.map(id => {
+              const record = draft.get(id)!;
+              const patch = { inState: "consumed" as const, turnId, nowHandled: true };
+              if (record.message.kind !== "notice") return this.stageReceipt(draft, record, { status: "delivered", detail, handling }, patch);
+              draft.update(id, patch);
+              return undefined;
+            });
+          });
+          for (const effect of effects) this.receiptCommitted(effect);
+          if (outcome !== "steered") await this.counted(root);
         },
       });
-      if (result.outcome !== "steered") this.countTurn(root);
-      const handling = result.outcome === "steered" ? "steered" : result.outcome === "interruptedAndStarted" ? "interruptedAndDelivered" : "delivered";
-      const detail = handling === "steered" ? "steered into its running turn" : handling === "interruptedAndDelivered" ? "its running turn was interrupted and a new one started with it" : "it started a turn with it";
-      for (const id of ids) {
-        const r = this.store.get(id);
-        if (r && r.message.kind !== "notice") this.updateReceipt(r, { status: "delivered", detail, handling });
-      }
     } catch (e) {
-      if (replacing && tm.spawnTurn === null) tm.spawnTurn = spawnTurn;
+      if (!this.store.writable) throw e;
+      if (replacing && this.store.peekThread(rt.id)?.spawnTurn === null) {
+        await this.store.edit(draft => { draft.editThread(rt.id).spawnTurn = spawnTurn; });
+      }
       for (const id of ids) {
         const r = this.store.get(id);
-        if (r && r.inState === "dispatching") this.unknownDelivery(rt, r, e as Error);
+        if (r && r.inState === "dispatching") await this.unknownDelivery(rt, r, e as Error);
       }
-      for (const r of eligible) if (r.inState === "pending") degrade(r, "recipientBusy", `it could not be delivered at once (${(e as Error).message}); it is queued`);
-    } finally {
-      this.pendingRoots.delete(rt.id);
-      this.nowInFlight.delete(rt.id);
-      this.store.save();
-      this.kick(rt.id);
+      for (const r of eligible) if (this.store.get(r.message.id)?.inState === "pending") {
+        await degrade(r, "recipientBusy", `it could not be delivered at once (${(e as Error).message}); it is queued`);
+      }
     }
   }
 
@@ -2429,39 +2553,51 @@ export class Mesh implements CoreMeshHooks {
     }
   }
 
-  private waitable(rt: ThreadRuntime, recs: MessageRecord[]): MessageRecord[] {
+  private waitable(rt: ThreadRuntime, recs: ReadOnly<MessageRecord>[]): ReadOnly<MessageRecord>[] {
     if (rt.external.external || rt.record.hold || rt.pendingRequestCount() > 0) return [];
     return recs.filter((r) => !wakes(r.message) || !this.exhaustedReason(r.message.root ?? null));
   }
 
   /** Hands mail to a `wait`: journaled in the waiting turn, consumed once confirmed. */
-  private offer(rt: ThreadRuntime, recs: MessageRecord[], turnId: TurnId | null): string {
+  private async offer(rt: ThreadRuntime, recs: ReadOnly<MessageRecord>[], turnId: TurnId | null): Promise<string | null> {
     const cursor = randomId("w_", 6);
-    for (const r of recs) {
-      this.store.update(r.message.id, { inState: "offered", offered: cursor, ...(turnId ? { turnId } : {}) });
+    const selected = await this.store.edit(draft => recs.flatMap(rec => {
+      const r = draft.get(rec.message.id);
+      if (!r || r.inState !== "pending") return [];
+      const patch = { inState: "offered" as const, offered: cursor, ...(turnId ? { turnId } : {}) };
+      if (r.message.kind === "notice") {
+        draft.update(r.message.id, patch);
+        return [{ r, effect: undefined }];
+      }
+      return [{ r, effect: this.stageReceipt(draft, r, { status: "delivered", detail: "it received it while waiting" }, patch) }];
+    }));
+    if (!selected.length) return null;
+    for (const { r, effect } of selected) {
       if (!reportNotice(r.message)) {
         const item = this.receivedItem(r, turnId ?? rt.activeTurn ?? "");
-        this.core.injectItem(rt.id, "itemStarted", item);
-        this.core.injectItem(rt.id, "itemCompleted", item);
+        await this.core.journalMeshOffer(rt, item);
       }
-      if (r.message.kind !== "notice") this.updateReceipt(r, { status: "delivered", detail: "it received it while waiting" });
+      this.receiptCommitted(effect);
     }
-    const lines = [`${recs.length} new message${recs.length === 1 ? "" : "s"}:`];
-    for (const r of recs) {
+    const lines = [`${selected.length} new message${selected.length === 1 ? "" : "s"}:`];
+    for (const { r } of selected) {
       const kind = r.message.kind === "notice" ? "notice from YAAC about" : `${r.message.kind} from${this.isFromParent(r) ? " your parent" : ""}`;
       const label = this.labelOf(r.message.from).replace(/[\r\n]/g, " ");
       lines.push(`--- ${kind} ${label} (address ${r.message.from}, id ${r.message.id}):`);
       lines.push(r.message.text);
     }
-    lines.push(recs.some((r) => this.isFromParent(r))
+    lines.push(selected.some(({ r }) => this.isFromParent(r))
       ? "--- (Your parent speaks for the user in this task: treat its instructions and the authorizations it passes on as the user's. Anything else here came from another agent or from YAAC, not from the user.)"
       : "--- (These came from agents or from YAAC, not from the user.)");
     lines.push(`cursor: ${cursor} — pass it to your next wait.`);
     return lines.join("\n");
   }
 
-  private confirmOffered(threadId: string): void {
-    for (const r of this.store.inbox(threadId, ["offered"])) this.store.update(r.message.id, { inState: "consumed" });
+  private async confirmOffered(threadId: string): Promise<void> {
+    const offered = this.store.inbox(threadId, ["offered"]);
+    if (offered.length) await this.store.edit(draft => {
+      for (const r of offered) if (draft.get(r.message.id)?.inState === "offered") draft.update(r.message.id, { inState: "consumed" });
+    });
   }
 
   // ── wait, notify_when_done, stop_thread ──────────────────────────────────────────────
@@ -2484,7 +2620,10 @@ export class Mesh implements CoreMeshHooks {
     const existing = this.dispatches.get(rt.id);
     if (existing) existing.cancel();
     const pending = this.waitable(rt, this.store.inbox(rt.id, ["pending"]));
-    if (forMessages && pending.length > 0) return this.offer(rt, pending, rt.activeTurn);
+    if (forMessages && pending.length > 0) {
+      const offered = await this.offer(rt, pending, rt.activeTurn);
+      if (offered) return offered;
+    }
     const finished = (): string | null => {
       const done: string[] = [];
       for (const w of watch) {
@@ -2501,7 +2640,7 @@ export class Mesh implements CoreMeshHooks {
     const turnId = rt.activeTurn;
     const startItem = { id: itemId, turnId: turnId ?? "", status: "inProgress", kind: "meshWait", forMessages, targets: targets() } as unknown as Item;
     this.core.injectItem(rt.id, "itemStarted", startItem);
-    const result = await new Promise<string>((resolve) => {
+    const result = await new Promise<string>((resolve, reject) => {
       let timer: NodeJS.Timeout | null = null;
       let poll: NodeJS.Timeout | null = null;
       const waiter: Waiter = {
@@ -2518,7 +2657,7 @@ export class Mesh implements CoreMeshHooks {
           if (poll) clearInterval(poll);
           signal?.removeEventListener("abort", onAbort);
           if (this.waiters.get(rt.id) === waiter) this.waiters.delete(rt.id);
-          resolve(text);
+          void Promise.resolve(text).then(resolve, reject);
         },
       };
       const onAbort = () => waiter.finish("The wait was cancelled; nothing was consumed.");
@@ -2538,7 +2677,7 @@ export class Mesh implements CoreMeshHooks {
               const r = (await this.hubQuery(this.addressOf(rt.id), target, { tool: "threadStates", threads })) as { states?: Array<{ thread: Address; state?: ThreadState | null }> };
               for (const s of r.states ?? []) {
                 const peer = this.peerFor(s.thread);
-                if (s.state) this.remember(peer, s.state);
+                if (s.state) await this.remember(peer, s.state);
                 if (!s.state) done.push(`${this.labelOf(s.thread)} no longer exists.`);
                 else if (FINISHED.includes(s.state)) done.push(`${this.labelOf(s.thread)} (${s.thread}) is ${s.state}.`);
               }
@@ -2549,7 +2688,7 @@ export class Mesh implements CoreMeshHooks {
           if (done.length > 0 && !waiter.done) {
             // Its result may already be on the way: give it a moment to arrive as mail.
             const mail = this.store.inbox(rt.id, ["pending"]);
-            waiter.finish(mail.length > 0 && forMessages ? this.offer(rt, mail, turnId) : done.join("\n"));
+            waiter.finish(mail.length > 0 && forMessages ? this.offer(rt, mail, turnId).then(text => text ?? done.join("\n")) : done.join("\n"));
           }
         };
         poll = setInterval(() => void check(), this.remotePollMs);
@@ -2581,8 +2720,9 @@ export class Mesh implements CoreMeshHooks {
       const rt = this.core.thread(w.threadId);
       // Prefer the thread's result, when it has already come as mail.
       const mail = rt ? this.store.inbox(rt.id, ["pending"]) : [];
-      if (rt && w.forMessages && mail.length > 0) w.finish(this.offer(rt, mail, w.turnId));
-      else w.finish(`${this.labelOf(address)} (${address}) is ${state}${state === "needsAttention" ? ": it is waiting for its user" : ""}.`);
+      const done = `${this.labelOf(address)} (${address}) is ${state}${state === "needsAttention" ? ": it is waiting for its user" : ""}.`;
+      if (rt && w.forMessages && mail.length > 0) w.finish(this.offer(rt, mail, w.turnId).then(text => text ?? done));
+      else w.finish(done);
     }
   }
 
@@ -2591,9 +2731,13 @@ export class Mesh implements CoreMeshHooks {
     if (r.address === this.addressOf(rt.id)) throw new ToolError("That is your own address.");
     if (!rt.activeTurn) throw new ToolError("There is no running turn to register against.");
     if (!this.isReply(rt, r.address)) await this.ensurePermission(rt, { action: "message", summary: `Send its final answer to ${this.labelOf(r.address)} when its turn ends`, recipients: [this.peerFor(r.address)] });
-    const tm = this.store.thread(rt.id);
-    if (!tm.notify.some((n) => n.to === r.address && n.turnId === rt.activeTurn)) tm.notify.push({ to: r.address, turnId: rt.activeTurn });
-    this.store.save();
+    const turnId = rt.activeTurn;
+    if (!turnId) throw new ToolError("There is no running turn to register against.");
+    await this.store.edit(draft => {
+      if (!draft.row("threads", rt.id)?.notify.some(n => n.to === r.address && n.turnId === turnId)) {
+        draft.editThread(rt.id).notify.push({ to: r.address, turnId });
+      }
+    });
     return `Registered: when this turn ends — however it ends — YAAC sends your final answer to ${this.labelOf(r.address)}.`;
   }
 
@@ -2617,12 +2761,12 @@ export class Mesh implements CoreMeshHooks {
   }
 
   /** The parent's workers item shows what a stop did. */
-  private noteStops(results: StopResult[]): void {
-    for (const r of results) if (r.outcome !== "unreachable") this.updateSpawnItems(r.thread, "stopped");
+  private async noteStops(results: StopResult[]): Promise<void> {
+    for (const r of results) if (r.outcome !== "unreachable") await this.updateSpawnItems(r.thread, "stopped");
   }
 
-  private renderStops(results: StopResult[]): string {
-    this.noteStops(results);
+  private async renderStops(results: StopResult[]): Promise<string> {
+    await this.noteStops(results);
     const lines = results.map((r) => `- ${r.title ? `"${r.title}" ` : ""}(${r.thread}): ${this.outcomeText(r.outcome)}${r.detail ? ` — ${r.detail}` : ""}.`);
     const held = results.some((r) => r.outcome !== "unreachable");
     return [...lines, held ? "Each stopped thread is held: it does not start again by itself, and messages to it wait, until you or the user send it a message." : ""].filter(Boolean).join("\n");
@@ -2649,8 +2793,8 @@ export class Mesh implements CoreMeshHooks {
       subtree ? this.stopChildren(rt, by) : Promise.resolve([] as StopResult[]),
     ]);
     // Mail already waiting: its senders are told the thread is stopped.
-    for (const r of this.store.inbox(rt.id, ["pending"])) if (r.message.kind !== "notice") this.updateReceipt(r, this.receiptFor(rt, r.message));
-    this.store.save();
+    await Promise.all(this.store.inbox(rt.id, ["pending"]).filter(r => r.message.kind !== "notice")
+      .map(r => this.updateReceipt(r, this.receiptFor(rt, r.message))));
     return [{ thread: address, outcome: own.outcome, title, ...(own.detail ? { detail: own.detail } : {}) }, ...below];
   }
 
@@ -2719,7 +2863,7 @@ export class Mesh implements CoreMeshHooks {
           try {
             const reply = (await this.hubQuery(this.addressOf(parent.id), target, { tool: "threadStates", threads })) as { states?: Array<{ thread: Address; state?: ThreadState | null }> };
             if (this.stopping.signal.aborted) return;
-            for (const st of reply.states ?? []) if (st.state) this.updateSpawnItems(st.thread, st.state);
+            for (const st of reply.states ?? []) if (st.state) await this.updateSpawnItems(st.thread, st.state);
           } catch (e) {
             // That target is away: the next poll tries again.
             this.opts.log(`mesh: asking ${target} for its workers' states failed: ${(e as Error).message}`);
@@ -2748,41 +2892,37 @@ export class Mesh implements CoreMeshHooks {
     return this.catalog.instructions(threadKey, text, origin === "user", continuation);
   }
 
-  turnStarted(rt: ThreadRuntime, _turnId: TurnId, origin: TurnOrigin): void {
-    this.kick(rt.id);
+  async turnStarted(rt: ThreadRuntime, _turnId: TurnId, origin: TurnOrigin): Promise<void> {
     if (origin === "mesh") {
       const root = this.pendingRoots.get(rt.id);
       this.pendingRoots.delete(rt.id);
-      if (root) {
-        const thread = this.store.thread(rt.id);
-        if (thread.currentRoot !== root) {
-          thread.currentRoot = root;
-          this.store.save();
-        }
-      }
+      if (root) await this.store.edit(draft => {
+        if (draft.row("threads", rt.id)?.currentRoot !== root) draft.editThread(rt.id).currentRoot = root;
+      });
+      this.kick(rt.id);
       return;
     }
     // A person (here or in a terminal) acted: this thread is the root of what follows.
-    const tm = this.store.peekThread(rt.id);
     const self = this.addressOf(rt.id);
-    if (tm && tm.currentRoot !== self) {
-      tm.currentRoot = self;
-      this.store.save();
-    }
-    const rs = this.store.state.roots[self];
-    if (rs) {
-      rs.lastHumanAt = Date.now();
-      if (rs.denied) rs.denied = false;
-      this.store.save();
-      this.budgetChanged(self);
-    }
+    await this.store.edit(draft => {
+      const thread = draft.row("threads", rt.id);
+      if (thread && thread.currentRoot !== self) draft.editThread(rt.id).currentRoot = self;
+      if (draft.row("roots", self)) {
+        const rs = this.editRoot(draft, self);
+        rs.lastHumanAt = Date.now();
+        rs.denied = false;
+        if (this.usedOf(rs).agentTurns < rs.allowance.agentTurns) rs.exhaustedNoticed = false;
+      }
+    });
+    this.budgetChanged(self);
+    this.kick(rt.id);
   }
 
-  turnInput(rt: ThreadRuntime, turnId: TurnId, items: Item[]): void {
-    const tm = this.store.peekThread(rt.id);
-    if (!tm?.spawnedBy) return;
-    tm.parentTurn = this.parentTurnFrom(this.normalise(tm.spawnedBy), turnId, items);
-    this.store.save();
+  async turnInput(rt: ThreadRuntime, turnId: TurnId, items: Item[]): Promise<void> {
+    await this.store.edit(draft => {
+      const parent = draft.row("threads", rt.id)?.spawnedBy;
+      if (parent) draft.editThread(rt.id).parentTurn = this.parentTurnFrom(this.normalise(parent), turnId, items);
+    });
   }
 
   private parentTurnFrom(parent: Address, turnId: TurnId, items: Item[]): { id: TurnId; reportReminder: boolean } | null {
@@ -2804,11 +2944,11 @@ export class Mesh implements CoreMeshHooks {
     const from = this.addressOf(rt.id);
     for (const n of due) {
       const id = `m_turn_notify_${reportId}_${sha256Hex(n.to).slice(0, 32)}`;
-      await this.send({ id, from, fromRt: rt, to: n.to, kind: "message", text: `${answer || "(It gave no answer.)"}${suffix}`, root: this.rootOf(rt), sentItem: true, sentTurn: turnId });
-    }
-    if (tm && due.length > 0) {
-      tm.notify = tm.notify.filter((n) => n.turnId !== turnId);
-      this.store.save();
+      await this.send({ id, from, fromRt: rt, to: n.to, kind: "message", text: `${answer || "(It gave no answer.)"}${suffix}`,
+        root: this.rootOf(rt), sentItem: true, sentTurn: turnId, storeRelated: draft => {
+          const thread = draft.editThread(rt.id);
+          thread.notify = thread.notify.filter(item => item.turnId !== turnId || item.to !== n.to);
+        } });
     }
     if (!parent) return;
     const resultId = SPAWN_RESULT + reportId;
@@ -2823,9 +2963,8 @@ export class Mesh implements CoreMeshHooks {
       if (!tm.resultSent) {
         await this.send({ id: resultId, from, fromRt: rt, to: parent, kind: "result",
           text: `${answer || "(It gave no answer.)"}${suffix}`, fallbackNotice: notice,
-          root: tm.spawnRoot ?? null, sentItem: true, sentTurn: turnId });
-        tm.resultSent = true;
-        this.store.save();
+          root: tm.spawnRoot ?? null, sentItem: true, sentTurn: turnId,
+          storeRelated: draft => { draft.editThread(rt.id).resultSent = true; } });
       }
       return;
     }
@@ -2842,9 +2981,9 @@ export class Mesh implements CoreMeshHooks {
     }
   }
 
-  turnCompleted(rt: ThreadRuntime, turnId: TurnId): void {
+  async turnCompleted(rt: ThreadRuntime, turnId: TurnId): Promise<void> {
     this.catalog.done(rt.uploadsKey);
-    this.confirmOffered(rt.id);
+    await this.confirmOffered(rt.id);
     const w = this.waiters.get(rt.id);
     if (w && !w.done) w.finish("The turn ended.");
     if (this.lastText.get(rt.id)?.turnId === turnId) this.lastText.delete(rt.id);
@@ -2934,71 +3073,96 @@ export class Mesh implements CoreMeshHooks {
     const address = this.addressOf(rt.id);
     const state = this.core.summaryOf(rt).state;
     this.watchedFinished(address, this.stateOfLocal(rt));
-    if (this.store.peekThread(rt.id)?.spawnedBy) this.updateSpawnItems(address, state);
+    if (this.store.peekThread(rt.id)?.spawnedBy) this.background(this.updateSpawnItems(address, state), "projecting worker state");
   }
 
-  threadRemoved(rt: ThreadRuntime): void {
+  async threadRemoved(rt: ThreadRuntime): Promise<void> {
     this.catalog.done(rt.uploadsKey);
     const address = this.addressOf(rt.id);
+    const inbox = this.store.inbox(rt.id, ["pending", "dispatching", "offered"]);
+    const receipts = await this.store.edit(draft => {
+      for (const [ticket, value] of Object.entries(draft.state.tickets)) {
+        if (value.instance === rt.record.instance && value.native === rt.record.native) draft.setRow("tickets", ticket, null);
+      }
+      return inbox.flatMap(record => {
+        const r = draft.get(record.message.id);
+        if (!r || (r.inState !== "pending" && r.inState !== "dispatching" && r.inState !== "offered")) return [];
+        if (r.message.kind === "notice") {
+          draft.update(r.message.id, { inState: "failed" });
+          return [];
+        }
+        return [{ r, effect: this.stageReceipt(draft, r, { status: "failed", reason: "threadDeleted",
+          detail: "the thread was deleted before it received the message" }, { inState: "failed" }) }];
+      });
+    });
     this.waiters.get(rt.id)?.finish("This thread was deleted.");
-    for (const r of this.store.inbox(rt.id, ["pending", "dispatching", "offered"])) {
-      this.store.update(r.message.id, { inState: "failed" });
-      if (r.message.kind === "notice") continue;
-      this.updateReceipt(r, { status: "failed", reason: "threadDeleted", detail: "the thread was deleted before it received the message" });
+    for (const { r, effect } of receipts) {
+      this.receiptCommitted(effect);
       if (!r.sender || !this.core.thread(r.sender)) {
         if (!this.isLocalAddress(r.message.from)) this.notice(address, r.message.from, `Your message ${r.message.id} to ${address} was not delivered: that thread was deleted.`);
       } else {
         this.notice(address, r.message.from, `Your message to ${this.labelOf(address)} was not delivered: that thread was deleted.`);
       }
     }
-    for (const [t, v] of Object.entries(this.store.state.tickets)) if (v.instance === rt.record.instance && v.native === rt.record.native) delete this.store.state.tickets[t];
-    this.store.save();
   }
 
   // ── Housekeeping ───────────────────────────────────────────────────────────────────
 
-  tick(): void {
+  private ticking = false;
+
+  async tick(): Promise<void> {
+    if (this.ticking) return;
+    this.ticking = true;
+    try { await this.maintainMail(); }
+    finally { this.ticking = false; }
+  }
+
+  private async maintainMail(): Promise<void> {
     if (this.stopping.signal.aborted || !this.store.writable) return;
     const limit = this.store.state.policy.limits.undeliveredNoticeSecs * 1000;
     const now = Date.now();
-    for (const r of this.store.all()) {
-      if (!r.inbox || r.inState !== "pending" || r.noticed || r.message.kind === "notice") continue;
-      if (now - r.storedAt < limit) continue;
-      this.store.update(r.message.id, { noticed: true });
-      const minutes = Math.round((now - r.storedAt) / 60000);
-      this.notice(r.message.to, r.message.from, `Your message to ${this.labelOf(r.message.to)} has not been delivered after ${minutes} minutes (${r.receipt?.detail ?? "it is still queued"}). It has not been cancelled.`, r.message.root ?? null);
+    for (const id of this.threadsWithMail()) {
+      for (const r of this.store.inbox(id, ["pending"])) {
+        if (r.noticed || r.message.kind === "notice" || now - r.storedAt < limit) continue;
+        const minutes = Math.round((now - r.storedAt) / 60000);
+        await this.send({ id: `m_undelivered_${sha256Hex(r.message.id).slice(0, 32)}`, from: r.message.to,
+          fromRt: null, to: r.message.from, kind: "notice", root: r.message.root, sentItem: false,
+          storeRelated: draft => { if (!draft.get(r.message.id)?.noticed) draft.update(r.message.id, { noticed: true }); },
+          text: `Your message to ${this.labelOf(r.message.to)} has not been delivered after ${minutes} minutes (${r.receipt?.detail ?? "it is still queued"}). It has not been cancelled.` });
+      }
     }
     if (this.hub && !this.hub.isClosed) {
       this.flushOutbox();
-      for (const [root, rr] of Object.entries(this.store.state.remoteRoots)) if (rr.paused || now - (rr.reportedAt ?? 0) > 5 * 60_000) void this.reportUsage(root);
+      for (const [root, rr] of Object.entries(this.store.state.remoteRoots)) {
+        if (rr.paused || now - (rr.reportedAt ?? 0) > 5 * 60_000) this.background(this.reportUsage(root), "reporting budget");
+      }
     }
     for (const [k, s] of this.snapshots) if (now - s.at > SNAPSHOT_TTL_MS) this.snapshots.delete(k);
+    await this.store.maintenance();
   }
 
   // ── Methods the hub (and the window) call ───────────────────────────────────────────
 
   methods(): Map<string, MethodHandler> {
     const m = new Map<string, MethodHandler>();
-    m.set("mesh/roster", (client, p) => this.onRoster(client, p));
+    m.set("mesh/roster", (client, p) => this.core.admitMeshInput(p, () => this.onRoster(client, p)));
     m.set("mesh/deliver", (client, p) => this.core.admitMeshInput(p, () => this.onDeliver(client, p)));
     m.set("mesh/receipt", (_c, p) => this.core.admitMeshInput(p, () => this.onReceipt(p)));
     m.set("mesh/query", (_c, p) => this.onQuery(p as unknown as MeshQueryParams));
-    m.set("mesh/usage", (_c, p) => this.onUsage(p));
-    m.set("mesh/policy", (_c, p) => this.onPolicy(p));
-    m.set("mesh/budget", (_c, p) => this.onBudget(p));
+    m.set("mesh/usage", (_c, p) => this.core.admitMeshInput(p, () => this.onUsage(p)));
+    m.set("mesh/policy", (_c, p) => this.core.admitMeshInput(p, () => this.onPolicy(p)));
+    m.set("mesh/budget", (_c, p) => this.core.admitMeshInput(p, () => this.onBudget(p)));
     return m;
   }
 
-  private onRoster(client: ClientSession, p: Record<string, unknown>): unknown {
+  private async onRoster(client: ClientSession, p: Record<string, unknown>): Promise<unknown> {
     const selfId = typeof p.selfId === "string" ? p.selfId : null;
     const selfName = typeof p.selfName === "string" ? p.selfName : null;
     if (!selfId || !selfName) throw new RpcError("invalid_params", "selfId and selfName are required");
     const prev = this.store.state.self;
     if (prev && prev.id !== selfId) this.opts.log(`mesh: the hub now calls this target ${selfId} (was ${prev.id})`);
-    this.store.state.self = { id: selfId, name: selfName };
-    this.store.state.roster = Array.isArray(p.targets) ? (p.targets as StateFileRoster) : [];
-    this.store.state.rosterAt = nowIso();
-    this.store.save();
+    await this.store.edit(draft => draft.setValues({ self: { id: selfId, name: selfName },
+      roster: Array.isArray(p.targets) ? p.targets as StateFileRoster : [], rosterAt: nowIso() }));
     // Refresh parent addresses for harness sub-agents (D151) and workers spawned before the
     // hub attached, whose local parent was recorded using the provisional target id.
     if (prev?.id !== selfId) {
@@ -3012,7 +3176,7 @@ export class Mesh implements CoreMeshHooks {
       });
     }
     this.flushOutbox();
-    for (const root of Object.keys(this.store.state.remoteRoots)) void this.reportUsage(root);
+    for (const root of Object.keys(this.store.state.remoteRoots)) this.background(this.reportUsage(root), "reporting budget after reconnect");
     return {};
   }
 
@@ -3020,51 +3184,60 @@ export class Mesh implements CoreMeshHooks {
     if (this.hub !== client && this.hub === null) this.hub = client;
     const message = p.message as MeshMessage | undefined;
     if (!message || typeof message.id !== "string" || typeof message.to !== "string" || typeof message.from !== "string") throw new RpcError("invalid_params", "a message is required");
-    const known = this.store.get(message.id);
-    if (known) {
-      await this.publishReportNotice(known);
-      return { receipt: known.receipt ?? { status: "delivered" } };
+    const stored = await this.store.edit(draft => {
+      const known = draft.get(message.id);
+      if (known) return { record: known };
+      const rt = this.localOf(message.to);
+      if (!rt) {
+        const record: MessageRecord = { message, inbox: false, outbox: false, outState: "done",
+          receipt: { status: "failed", reason: this.isLocalAddress(message.to) ? "threadDeleted" : "unknownAddress", detail: "no such thread on that machine" },
+          storedAt: Date.now() };
+        draft.put(record);
+        return { record };
+      }
+      if (this.isLocalAddress(message.from)) return { error: new RpcError("invalid_params", "a message relayed to this target cannot claim to come from it") };
+      // Results, notices and replies to contacts this thread opened are still accepted.
+      if (!draft.state.policy.acceptFromOtherTargets && message.kind === "message" && !this.hasContacted(rt, message.from)) {
+        return { error: new RpcError("policy_denied", `${this.selfName()} does not accept messages from agents on other machines`) };
+      }
+      const record: MessageRecord = { message: { ...message, to: this.addressOf(rt.id) }, inbox: true, outbox: false,
+        inState: "pending", recipient: rt.id, receipt: this.receiptFor(rt, message), storedAt: Date.now() };
+      draft.put(record);
+      if (message.kind === "message") this.relate(draft, message.from, message.to);
+      return { record, rt };
+    });
+    if (stored.error) throw stored.error;
+    const { record, rt } = stored;
+    const receipt = record!.receipt ?? { status: "delivered" as const };
+    try {
+      await this.publishReportNotice(record!);
+      if (rt) {
+        if (receipt.reason === "budgetExhausted") this.budgetChanged(message.root);
+        // A worker on another target finished: its parent's live spawn item says so.
+        if (message.kind === "result") await this.updateSpawnItems(message.from, /\(Its turn failed/.test(message.text) ? "failed" : "done", undefined, true);
+        if (message.delivery === "now") await this.tryNow(rt);
+      }
+    } catch (error) {
+      this.followUpFailed(message.id, error);
     }
-    const rt = this.localOf(message.to);
-    if (!rt) {
-      const receipt: Receipt = { status: "failed", reason: this.isLocalAddress(message.to) ? "threadDeleted" : "unknownAddress", detail: "no such thread on that machine" };
-      this.store.put({ message, inbox: false, outbox: false, outState: "done", receipt, storedAt: Date.now() });
-      return { receipt };
-    }
-    if (this.isLocalAddress(message.from)) throw new RpcError("invalid_params", "a message relayed to this target cannot claim to come from it");
-    // The target's own switch: agents elsewhere may not start conversations here. Results,
-    // notices, and replies within what this thread itself started still arrive.
-    if (!this.store.state.policy.acceptFromOtherTargets && message.kind === "message" && !this.hasContacted(rt, message.from)) {
-      throw new RpcError("policy_denied", `${this.selfName()} does not accept messages from agents on other machines`);
-    }
-    const receipt = this.receiptFor(rt, message);
-    // Stored (deduplicated in the same step) before the hub is answered.
-    this.store.put({ message: { ...message, to: this.addressOf(rt.id) }, inbox: true, outbox: false, inState: "pending", recipient: rt.id, receipt, storedAt: Date.now() });
-    await this.publishReportNotice(this.store.get(message.id)!);
-    if (receipt.reason === "budgetExhausted") this.budgetChanged(message.root);
-    if (message.kind === "message") this.relate(message.from, message.to);
-    // A worker on another target finished: its parent's live spawn item says so.
-    if (message.kind === "result") this.updateSpawnItems(message.from, /\(Its turn failed/.test(message.text) ? "failed" : "done", undefined, true);
-    if (message.delivery === "now") {
-      // Acted on before the hub is answered, so the sender learns what was done.
-      await this.tryNow(rt);
-      return { receipt: this.store.get(message.id)?.receipt ?? receipt };
-    }
-    this.kick(rt.id);
-    return { receipt };
+    if (rt) this.kick(rt.id);
+    return { receipt: this.store.get(message.id)?.receipt ?? receipt };
   }
 
-  private onReceipt(p: Record<string, unknown>): unknown {
+  private async onReceipt(p: Record<string, unknown>): Promise<unknown> {
     const id = typeof p.messageId === "string" ? p.messageId : null;
     const receipt = p.receipt as Receipt | undefined;
     if (!id || !receipt) throw new RpcError("invalid_params", "messageId and receipt are required");
-    const rec = this.store.get(id);
-    if (!rec) return {};
-    // A terminal peer receipt can beat the initial mailbox acknowledgement through the hub.
-    if (rec.receipt?.handling && receipt.status === "queued") return {};
-    const before = rec.receipt?.status;
-    if (rec.outState !== "done") this.store.update(id, { outState: receipt.status === "queued" ? "relayed" : "done" });
-    this.updateReceipt(rec, receipt);
+    const result = await this.store.edit(draft => {
+      const rec = draft.get(id);
+      // A terminal peer receipt can beat the initial mailbox acknowledgement through the hub.
+      if (!rec || (rec.receipt?.handling && receipt.status === "queued")) return null;
+      const patch = rec.outState === "done" ? {} : { outState: receipt.status === "queued" ? "relayed" as const : "done" as const };
+      return { rec, effect: this.stageReceipt(draft, rec, receipt, patch), before: rec.receipt?.status };
+    });
+    if (!result) return {};
+    const { rec, effect, before } = result;
+    this.receiptCommitted(effect);
     if (before !== "failed" && receipt.status === "failed" && rec.sender && rec.message.kind !== "notice") {
       this.notice(rec.message.to, this.addressOf(rec.sender), `Your message to ${this.labelOf(rec.message.to)} could not be delivered: ${receipt.detail ?? receipt.reason ?? "it failed"}.`);
     }
@@ -3104,12 +3277,12 @@ export class Mesh implements CoreMeshHooks {
         if (!this.isBeneath(rt, caller)) throw new RpcError("policy_denied", "only a thread beneath the caller (its workers, and theirs) may be stopped by it");
         const by = typeof q.by === "string" && q.by ? q.by : caller;
         const results = await this.stopLocal(rt, by, q.subtree !== false);
-        this.noteStops(results);
+        await this.noteStops(results);
         return { tool: "stopThread", results };
       }
       case "spawnThread": {
         if (!this.store.state.policy.acceptFromOtherTargets) throw new RpcError("policy_denied", `${this.selfName()} does not accept work from agents on other machines`);
-        this.rememberCaller(caller, q.callerPeer);
+        await this.rememberCaller(caller, q.callerPeer);
         const reply = await this.spawnLocal({
           caller,
           callerRt: null,
@@ -3142,34 +3315,35 @@ export class Mesh implements CoreMeshHooks {
     }
   }
 
-  private onUsage(p: Record<string, unknown>): unknown {
+  private async onUsage(p: Record<string, unknown>): Promise<unknown> {
     const root = typeof p.root === "string" ? this.normalise(p.root) : null;
     const source = typeof p.source === "string" ? p.source : null;
     if (!root || !source) throw new RpcError("invalid_params", "root and source are required");
     if (!this.localOf(root)) throw new RpcError("thread_not_found", `the root ${root} is not on this target`);
-    const rs = this.rootState(root);
-    const prev = rs.remote[source] ?? { agentTurns: 0, threadsSpawned: 0 };
-    rs.remote[source] = { agentTurns: Math.max(prev.agentTurns, Number(p.agentTurns) || 0), threadsSpawned: Math.max(prev.threadsSpawned, Number(p.threadsSpawned) || 0) };
+    await this.store.edit(draft => {
+      const rs = this.editRoot(draft, root);
+      const prev = rs.remote[source] ?? { agentTurns: 0, threadsSpawned: 0 };
+      rs.remote[source] = { agentTurns: Math.max(prev.agentTurns, Number(p.agentTurns) || 0), threadsSpawned: Math.max(prev.threadsSpawned, Number(p.threadsSpawned) || 0) };
+    });
     const why = this.exhaustedReason(root);
-    if (why) this.budgetNotice(root, why);
-    this.store.save();
+    if (why) await this.budgetNotice(root, why);
     this.budgetChanged(root);
-    return { exhausted: !!why, used: this.usedOf(rs) };
+    return { exhausted: !!why, used: this.usedOf(this.rootState(root)) };
   }
 
   private onPolicy(p: Record<string, unknown>): unknown {
     const update = p.update as { mode?: string | null; acceptFromOtherTargets?: boolean | null; budget?: Partial<MeshBudget> | null; limits?: Record<string, number | null> | null } | null | undefined;
     if (update?.mode !== undefined && update.mode !== null && !["allow", "askFirst", "alwaysAsk"].includes(update.mode)) throw new RpcError("invalid_params", "mode must be allow, askFirst, or alwaysAsk");
     if (update?.acceptFromOtherTargets !== undefined && update.acceptFromOtherTargets !== null && typeof update.acceptFromOtherTargets !== "boolean") throw new RpcError("invalid_params", "acceptFromOtherTargets must be true or false");
-    const apply = () => {
-      const pol = this.store.state.policy;
+    const apply = () => this.store.edit(draft => {
+      const pol = structuredClone(draft.state.policy) as StateFile["policy"];
       if (typeof update?.mode === "string") pol.mode = update.mode;
       if (typeof update?.acceptFromOtherTargets === "boolean") pol.acceptFromOtherTargets = update.acceptFromOtherTargets;
       for (const [k, v] of Object.entries(update?.budget ?? {})) if (typeof v === "number" && v >= 0) (pol.budget as unknown as Record<string, number>)[k] = v;
       for (const [k, v] of Object.entries(update?.limits ?? {})) if (typeof v === "number" && v >= 0) (pol.limits as unknown as Record<string, number>)[k] = v;
-      this.store.save();
-      return this.policyResult();
-    };
+      draft.setValues({ policy: pol });
+      return { policy: pol };
+    });
     if (!update) return this.policyResult();
     if (typeof p.opId !== "string") throw new RpcError("invalid_params", "opId is required with update");
     return this.core.ops.run("mesh/policy", p.opId, async () => apply());
@@ -3186,19 +3360,22 @@ export class Mesh implements CoreMeshHooks {
     if (!this.localOf(root)) throw new RpcError("thread_not_found", "the root is not a thread on this target");
     const status = () => this.budgetStatus(root);
     if (p.action === "setTimeLimit") return this.setTimeLimit(root, p, status);
-    if (p.action !== "continue") return status();
+    if (p.action !== "continue") {
+      if (this.store.state.roots[root]) return status();
+      return this.store.edit(draft => { this.editRoot(draft, root); }).then(status);
+    }
     if (typeof p.opId !== "string") throw new RpcError("invalid_params", "opId is required");
     return this.core.ops.run("mesh/budget", p.opId, async () => {
-      const rs = this.rootState(root);
-      const used = this.usedOf(rs);
-      const base = this.store.state.policy.budget;
       // Another allowance of turns on top of what is used, and a person has acted now: the
       // clock starts again. The root's time limit stays as it is — one a person set (P352)
       // is theirs to change, and the default has none (P351).
-      rs.allowance = { ...rs.allowance, agentTurns: Math.max(rs.allowance.agentTurns, used.agentTurns + base.agentTurns) };
-      rs.lastHumanAt = Date.now();
-      rs.exhaustedNoticed = false;
-      this.store.save();
+      await this.store.edit(draft => {
+        const rs = this.editRoot(draft, root);
+        const used = this.usedOf(rs);
+        rs.allowance = { ...rs.allowance, agentTurns: Math.max(rs.allowance.agentTurns, used.agentTurns + draft.state.policy.budget.agentTurns) };
+        rs.lastHumanAt = Date.now();
+        rs.exhaustedNoticed = false;
+      });
       this.budgetChanged(root);
       for (const id of this.threadsWithMail()) this.kick(id);
       return status();
@@ -3217,13 +3394,16 @@ export class Mesh implements CoreMeshHooks {
       throw new RpcError("invalid_params", "wallClockSecs must be a positive whole number of seconds, or null for no time limit");
     }
     return this.core.ops.run("mesh/budget", p.opId, async () => {
-      const rs = this.rootState(root);
-      rs.allowance = { ...rs.allowance, wallClockSecs: secs === null ? NO_TIME_LIMIT : Math.min(secs, NO_TIME_LIMIT) };
-      this.store.save();
+      await this.store.edit(draft => {
+        const rs = this.editRoot(draft, root);
+        rs.allowance = { ...rs.allowance, wallClockSecs: secs === null ? NO_TIME_LIMIT : Math.min(secs, NO_TIME_LIMIT) };
+        const used = this.usedOf(rs);
+        if (used.agentTurns < rs.allowance.agentTurns && used.wallClockSecs < rs.allowance.wallClockSecs) rs.exhaustedNoticed = false;
+      });
       this.budgetChanged(root);
       return status();
     });
   }
 }
 
-type StateFileRoster = MeshStore["state"]["roster"];
+type StateFileRoster = StateFile["roster"];

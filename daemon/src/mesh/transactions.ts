@@ -70,6 +70,28 @@ export class MeshTransactions<Change> {
 
   private constructor(private readonly dir: string, private readonly owner: Persistence) {}
 
+  /** An interrupted first use has no appended transactions before the root is selected. */
+  static verifyUnselected(home: string): void {
+    const dir = meshTransactionsDir(home);
+    let files: string[];
+    try { files = fs.readdirSync(dir); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw new RecoveryError(dir, (error as Error).message, error);
+    }
+    for (const name of files) {
+      const segment = SEGMENT.exec(name);
+      if (!segment) continue;
+      const file = path.join(dir, name);
+      if (name !== "changes-1.jsonl" || fs.lstatSync(file).size !== 0) {
+        throw new RecoveryError(file, "mesh transactions exist without an authoritative state format marker");
+      }
+    }
+    if (files.includes(SNAPSHOT) && loadSnapshot(path.join(dir, SNAPSHOT), () => {}) !== 0) {
+      throw new RecoveryError(dir, "mesh snapshot has a committed cut without an authoritative state format marker");
+    }
+  }
+
   /** Called before enabling format 2, and after the rollback copy has been published. */
   static async seed(home: string, owner: Persistence, rows: Iterable<unknown>): Promise<void> {
     const dir = meshTransactionsDir(home);
@@ -144,7 +166,7 @@ export class MeshTransactions<Change> {
   get checkpointDue(): boolean { return !this.checkpointFailed && this.bytes >= CHECKPOINT_BYTES && this.committed > this.covered; }
   get writable(): boolean { return !this.closed && !this.failure; }
 
-  enqueue(changes: readonly Change[], publish: (changes: readonly Change[]) => void): { changes: readonly Change[]; barrier: Promise<void> } {
+  enqueue(changes: readonly Change[], publish: (changes: readonly Change[]) => void, admit?: () => void): { changes: readonly Change[]; barrier: Promise<void> } {
     if (this.failure) throw this.failure.error;
     if (this.closed) throw new Error("mesh transactions are closed");
     if (this.rotation) throw new StorageBackpressure("mesh is rotating its transaction log");
@@ -155,7 +177,7 @@ export class MeshTransactions<Change> {
     const bytes = Buffer.byteLength(line);
     if (bytes > MAX_TRANSACTION_BYTES || !this.owner.fits(bytes)) throw new Error("mesh transaction exceeds the storage byte limit");
     const canonical = (JSON.parse(line) as { changes: Change[] }).changes;
-    const write = this.log!.enqueue(line);
+    const write = this.log!.enqueue(line, admit);
     this.assigned = position;
     this.segments.at(-1)!.through = position;
     const barrier = write.then(() => {

@@ -4,6 +4,7 @@ import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { test } from "node:test";
 import { MeshStore, type MessageRecord } from "../src/mesh/store.js";
+import { meshTransactionsDir } from "../src/mesh/transactions.js";
 import { ChildrenFile, inspectIdentity, systemProcesses, systemStartTime } from "../src/providers/claude/children.js";
 import { ClaudeProvider } from "../src/providers/claude/index.js";
 import { CodexProvider } from "../src/providers/codex/index.js";
@@ -394,7 +395,7 @@ test("an uncertain tool-output revision cannot replace the last published output
     fail.resolve();
     await connection.close();
     await daemon.stop("test storage failure");
-    assert.match(readLoadReport(home), /requires a verified clean stop/);
+    assert.match(readLoadReport(home), /daemon stop seal: unverified/);
     daemon = await startDaemon(home);
     connection = await client(daemon);
     assert.equal((await read()).data, "a");
@@ -766,11 +767,11 @@ test("recovery refuses an unreadable mailbox and does not certify a stale pair s
   const home = tmpHome();
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const file = path.join(home, "mesh", "messages.jsonl");
-  const first = await startDaemon(home, { noSocket: true });
+  const legacy = new MeshStore(home);
   try {
-    put(first.mesh.store, "first");
+    put(legacy, "first");
   } finally {
-    await first.stop("test");
+    legacy.close();
   }
   const dirty = new MeshStore(home);
   try {
@@ -786,12 +787,17 @@ test("recovery refuses an unreadable mailbox and does not certify a stale pair s
   const good = await startDaemon(home, { noSocket: true });
   try {
     assert.equal(good.mesh.store.get("second")?.message.seq, 2);
-    put(good.mesh.store, "third");
+    await good.mesh.store.edit(draft => {
+      const rec = structuredClone(good.mesh.store.get("second")!) as MessageRecord;
+      rec.message.id = "third";
+      rec.message.seq = draft.nextSeq(rec.message.from, rec.message.to);
+      draft.put(rec);
+    });
     assert.equal(good.mesh.store.get("third")?.message.seq, 3);
   } finally {
     await good.stop("test");
   }
-  assert.match(readLoadReport(home), /clean stop verified/);
+  assert.match(readLoadReport(home), /format 2 since.*verified format-1 copy/);
 });
 
 test("recovery refuses bad complete log records and cuts an interrupted final append", async (t) => {
@@ -867,23 +873,128 @@ async function withWriteFault(file: string, failRemainder: boolean, use: () => P
   }
 }
 
+test("mesh wire readers and duplicate deliveries wait for the committed segment prefix", async (t) => {
+  const home = tmpHome();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const d = await startDaemon(home);
+  const c = await client(d);
+  const { threadId } = await startThread(c, "/fake say ready");
+  const root = d.mesh.addressOf(threadId);
+  const file = path.join(meshTransactionsDir(home), "changes-1.jsonl");
+  const fd = fs.statSync(file);
+  const sync = fs.fsync;
+  let release: (() => void) | undefined;
+  let reached: (() => void) | undefined;
+  fs.fsync = ((id, done) => {
+    const found = fs.fstatSync(id);
+    if (reached && found.dev === fd.dev && found.ino === fd.ino) {
+      const entered = reached;
+      reached = undefined;
+      release = () => sync(id, done);
+      entered();
+    } else sync(id, done);
+  }) as typeof fs.fsync;
+  syncBuiltinESMExports();
+
+  function hold() { return new Promise<void>(resolve => { reached = resolve; }); }
+  function finish() {
+    release?.();
+    release = undefined;
+  }
+  try {
+    await c.request("thread/update", { opId: opId(), threadId, held: true });
+    const status = () => c.request<{ allowance: { wallClockSecs: number } }>("mesh/budget", { root, action: "status" });
+    const before = await status();
+
+    let held = hold();
+    const budget = c.request("mesh/budget", { root, action: "setTimeLimit", wallClockSecs: 120, opId: opId() });
+    await held;
+    assert.equal((await status()).allowance.wallClockSecs, before.allowance.wallClockSecs);
+    finish();
+    await budget;
+    assert.equal((await status()).allowance.wallClockSecs, 120);
+
+    held = hold();
+    const policy = c.request("mesh/policy", { opId: opId(), update: { mode: "askFirst" } });
+    await held;
+    assert.equal((await c.request<{ policy: { mode: string } }>("mesh/policy", {})).policy.mode, "allow");
+    finish();
+    await policy;
+    assert.equal((await c.request<{ policy: { mode: string } }>("mesh/policy", {})).policy.mode, "askFirst");
+
+    held = hold();
+    const message = { id: "held-duplicate", from: "other/peer", to: root, kind: "message",
+      text: "while the mailbox barrier is held", sentAt: new Date().toISOString(), seq: 1 };
+    let replies = 0;
+    const deliver = () => c.request("mesh/deliver", { message }).then(result => { replies++; return result; });
+    const one = deliver();
+    await held;
+    const two = deliver();
+    await c.request("mesh/policy", {});
+    assert.equal(replies, 0);
+    assert.equal(d.mesh.store.get(message.id), undefined);
+    assert.deepEqual(d.mesh.store.inbox(threadId, ["pending"]), []);
+    assert.equal(d.mesh.store.peekThread(threadId)?.peers.includes(message.from) ?? false, false);
+    finish();
+    const [receipt, duplicate] = await Promise.all([one, two]);
+    assert.deepEqual(receipt, duplicate);
+    assert.equal(d.mesh.store.inbox(threadId, ["pending"]).length, 1);
+    assert.ok(d.mesh.store.peekThread(threadId)?.peers.includes(message.from));
+  } finally {
+    finish();
+    fs.fsync = sync;
+    syncBuiltinESMExports();
+    await c.close();
+    await d.stop("test");
+  }
+});
+
+async function withAsyncWriteFault(file: string, failRemainder: boolean, use: () => Promise<void>): Promise<void> {
+  const write = fs.write;
+  const target = fs.statSync(file);
+  type Write = (fd: number, bytes: Buffer, offset: number, length: number, position: number | null,
+    done: (error: NodeJS.ErrnoException | null, written: number, bytes: Buffer) => void) => void;
+  const writeBuffer = write as Write;
+  let hits = 0;
+  fs.write = ((fd, bytes, offset, length, position, done) => {
+    const active = fs.fstatSync(fd);
+    if (active.dev === target.dev && active.ino === target.ino) {
+      hits++;
+      if (hits === 1) return writeBuffer(fd, bytes, offset, 8, position, done);
+      if (failRemainder) {
+        done(Object.assign(new Error("injected disk full"), { code: "ENOSPC" }), 0, bytes);
+        return;
+      }
+    }
+    writeBuffer(fd, bytes, offset, length, position, done);
+  }) as Write as typeof fs.write;
+  syncBuiltinESMExports();
+  try {
+    await use();
+    assert.ok(hits >= 2, `write continued after eight bytes in ${file}`);
+  } finally {
+    fs.write = write;
+    syncBuiltinESMExports();
+  }
+}
+
 test("mailbox delivery completes known short writes and withholds receipts on a full disk", async (t) => {
   const home = tmpHome();
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const d = await startDaemon(home);
   const c = await client(d);
-  const file = path.join(home, "mesh", "messages.jsonl");
+  const file = path.join(meshTransactionsDir(home), "changes-1.jsonl");
   try {
     const { threadId, turnId } = await startThread(c, "/fake say hello", { agents: "allow" });
     await c.request("thread/subscribe", { threadId, epoch: 1, afterSeq: 0 });
     await waitTurnDone(c, threadId, turnId);
     const message = { id: "short", from: "other/remote", to: d.mesh.addressOf(threadId), kind: "message",
       text: "/fake say accepted", sentAt: new Date().toISOString(), seq: 1 };
-    await withWriteFault(file, false, async () => {
+    await withAsyncWriteFault(file, false, async () => {
       const result = await c.request<{ receipt: { status: string } }>("mesh/deliver", { message });
       assert.equal(result.receipt.status, "delivered");
     });
-    await withWriteFault(file, true, async () => {
+    await withAsyncWriteFault(file, true, async () => {
       await assert.rejects(c.request("mesh/deliver", { message: { ...message, id: "partial", seq: 2 } }), /injected disk full/);
       const partial = fs.readFileSync(file);
       await assert.rejects(c.request("mesh/deliver", { message: { ...message, id: "later", seq: 3 } }), /injected disk full/);
@@ -893,14 +1004,14 @@ test("mailbox delivery completes known short writes and withholds receipts on a 
     await c.close();
     await d.stop("test");
   }
-  assert.match(readLoadReport(home), /requires a verified clean stop/);
-  const recovered = new MeshStore(home);
+  assert.match(readLoadReport(home), /daemon stop seal: unverified/);
+  const recovered = await startDaemon(home);
   try {
-    assert.ok(recovered.get("short"));
-    assert.equal(recovered.get("partial"), undefined);
-    assert.equal(recovered.get("later"), undefined);
+    assert.ok(recovered.mesh.store.get("short"));
+    assert.equal(recovered.mesh.store.get("partial"), undefined);
+    assert.equal(recovered.mesh.store.get("later"), undefined);
   } finally {
-    recovered.close();
+    await recovered.stop("test");
   }
 });
 
@@ -977,7 +1088,7 @@ test("existing recovery files are never treated as missing after EIO or corrupti
   const meta = path.join(journal, "meta.json");
   const fallback = path.join(journal, "events.append.jsonl");
   const cursors = path.join(journal, "acks.json");
-  const snapshot = path.join(home, "mesh", "state.json");
+  const snapshot = path.join(meshTransactionsDir(home), "snapshot.jsonl");
   const anchor = fs.readFileSync(state);
   const journalAnchor = fs.readFileSync(meta);
   const withoutCursors = JSON.parse(journalAnchor.toString("utf8"));

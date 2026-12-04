@@ -15,6 +15,7 @@ import { addressOf, childOf, itemsOf, kinds, startAllowed, stateOf, toolOutputs,
 import { InputOutcomeUnknown, type HarnessProvider } from "../src/providers/types.js";
 import { readLoadReport, type Daemon } from "../src/session/daemon.js";
 import { MeshStore } from "../src/mesh/store.js";
+import { meshTransactionsDir } from "../src/mesh/transactions.js";
 import { encodeMessageFrame } from "../src/protocol/frame.js";
 import { encodeMessage } from "../src/protocol/rpc.js";
 import { incomingBytes, Persistence } from "../src/util/persist.js";
@@ -300,13 +301,15 @@ test("a mesh send refuses before storing if its sender projection cannot be admi
     Object.defineProperty(disk, "maxInputBytes", { value: budget });
     const fill = budget - budget / 8 - disk.inputLoad.queued - incomingBytes(args);
     assert.ok(disk.reserveInput(fill));
-    const mailbox = path.join(home, "mesh", "messages.jsonl");
-    const before = fs.readFileSync(mailbox, "utf8");
+    const mailbox = path.join(meshTransactionsDir(home), "changes-1.jsonl");
+    const puts = () => fs.readFileSync(mailbox, "utf8").split("\n")
+      .filter(Boolean).flatMap(line => JSON.parse(line).changes).filter(change => change.kind === "put");
+    const before = puts();
     try {
       const result = await call(d, sender, "send_message", args);
       assert.equal(result.isError, true);
       assert.match(result.text, /the message was not stored/);
-      assert.equal(fs.readFileSync(mailbox, "utf8"), before);
+      assert.deepEqual(puts(), before);
       assert.equal((await kinds(c, sender, "meshSent")).length, 0);
       assert.equal((await kinds(c, recipient, "meshReceived")).length, 0);
     } finally {
@@ -408,7 +411,7 @@ test("default peer delivery preserves the active turn and stamps the sender in t
       assert.equal(input.origin, "mesh");
       assert.equal(input.mesh?.[0]?.from, addressOf(d, sender));
       assert.match(input.text, /reply with send_message/);
-      assert.ok(beforeSend());
+      assert.ok(await beforeSend());
       assert.equal(inboxOf(d, recipient)[0]?.inState, "dispatching", "intent stored before the harness call");
       offers++;
       return turn;
@@ -436,7 +439,7 @@ test("an ambiguous peer handoff is shown and never falls back to an idle wake", 
     const provider: HarnessProvider = fakeOf(d);
     let offers = 0;
     provider.deliverPeer = async (_thread, _turn, _input, beforeSend) => {
-      assert.ok(beforeSend());
+      assert.ok(await beforeSend());
       offers++;
       throw new InputOutcomeUnknown("lost peer acknowledgement");
     };
@@ -739,29 +742,29 @@ test("a person's input resets the root's wall clock: queued, sent now, steered, 
     // No time limit by default (P351): give this one the old 12 hours.
     await c.request("mesh/budget", { action: "setTimeLimit", opId: opId(), root: addr, wallClockSecs: 12 * 3600 });
     const rs = () => d.mesh.store.state.roots[addr]!;
-    const age = () => {
-      rs().lastHumanAt = Date.now() - 13 * 3600_000;
-    };
+    const age = () => d.mesh.store.edit(draft => {
+      draft.editRow("roots", addr, () => { throw new Error("missing root"); }).lastHumanAt = Date.now() - 13 * 3600_000;
+    });
     const fresh = (what: string) => assert.ok(Date.now() - rs().lastHumanAt < 60_000, `${what} resets the clock`);
     const { turnId } = await c.request("turn/start", { opId: opId(), threadId: root, input: text("/fake sleep 3000\n/fake say slept") });
     await until(() => d.core.thread(root)!.activeTurn === turnId, "the turn runs");
-    age();
+    await age();
     const st: any = await c.request("mesh/budget", { action: "status", opId: opId(), root: addr });
     assert.equal(st.exhausted, true, "13 hours since a person acted");
     assert.equal(st.held, 0, "nothing is held back");
     await c.request("turn/start", { opId: opId(), threadId: root, input: text("/fake say queued"), delivery: "queue" });
     fresh("a queued message");
-    age();
+    await age();
     await c.request("turn/steer", { opId: opId(), threadId: root, turnId, input: text("steered") });
     fresh("a steer");
-    age();
+    await age();
     await c.request("turn/start", { opId: opId(), threadId: root, input: text("now"), delivery: "now" });
     fresh("a message sent now");
     await untilIdle(d, root);
     // An answer to its request.
     const asked = await c.request("turn/start", { opId: opId(), threadId: root, input: text("/fake approve make it") });
     const req = await until(() => [...d.core.thread(root)!.requests.values()].find((r) => r.state === "pending"), "the approval");
-    age();
+    await age();
     await c.request("request/respond", { opId: opId(), threadId: root, requestId: req.requestId, response: { requestKind: "approval", decision: "allow" } });
     fresh("an answer");
     assert.ok(asked.turnId);
@@ -786,7 +789,9 @@ test("a budget has no time limit by default, and says when a person last acted (
     assert.equal(st.allowance.wallClockSecs, NO_TIME_LIMIT);
     assert.equal(d.mesh.store.state.policy.budget.wallClockSecs, NO_TIME_LIMIT);
     assert.ok(Math.abs(Date.parse(st.actedAt) - d.mesh.store.state.roots[addr]!.lastHumanAt) < 1000, "actedAt");
-    d.mesh.store.state.roots[addr]!.lastHumanAt = Date.now() - 30 * 24 * 3600_000;
+    await d.mesh.store.edit(draft => {
+      draft.editRow("roots", addr, () => { throw new Error("missing root"); }).lastHumanAt = Date.now() - 30 * 24 * 3600_000;
+    });
     const later: any = await c.request("mesh/budget", { action: "status", opId: opId(), root: addr });
     assert.equal(later.exhausted, false, "a month without a person is not a used-up budget");
     // The worker-facing tools still work after a month.
@@ -797,7 +802,7 @@ test("a budget has no time limit by default, and says when a person last acted (
   }
 });
 
-test("a dirty mesh stop recovers the pair and a clean stop checkpoints it for the legacy reader", async () => {
+test("format-2 migration recovers the pair from a dirty legacy put and preserves its rollback copy", async () => {
   const home = tmpHome("ym-");
   try {
     const from = "local/a";
@@ -827,9 +832,18 @@ test("a dirty mesh stop recovers the pair and a clean stop checkpoints it for th
     } finally {
       await daemon.stop("test");
     }
-    assert.equal(legacySeq() + 1, 3, "the old reader only consults state.json");
-    assert.equal(JSON.parse(fs.readFileSync(path.join(home, "state.json"), "utf8")).clean, true);
-    assert.match(readLoadReport(home), /clean stop verified/);
+    assert.equal(legacySeq(), 0, "the format-1 snapshot stays unchanged");
+    const state = JSON.parse(fs.readFileSync(path.join(home, "state.json"), "utf8"));
+    assert.equal(state.clean, true);
+    assert.equal(state.stateFormat, 2);
+    const restored = new MeshStore(path.join(home, state.meshMigration.backup));
+    try {
+      assert.deepEqual(restored.inbox("b", ["pending"]).map(({ message }) => message.seq), [1, 2]);
+      assert.equal(restored.nextSeq(from, to), 3);
+    } finally {
+      restored.close();
+    }
+    assert.match(readLoadReport(home), /format 2 since.*verified format-1 copy/);
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }
@@ -842,7 +856,7 @@ test("offline load inspection does not certify a fresh dirty run after dump I/O 
   let daemon = await startDaemon(home, { mesh: MESH_OPTS });
   try {
     await daemon.stop("test");
-    assert.match(readLoadReport(home), /clean stop verified/);
+    assert.match(readLoadReport(home), /format 2 since.*verified format-1 copy/);
     // Keep a legacy dump behind while injection prevents this run from replacing it.
     fs.writeFileSync(dump, "mesh downgrade: this daemon stopped cleanly and saved legacy pair sequences\n");
     fs.mkdirSync(temp);
@@ -850,7 +864,7 @@ test("offline load inspection does not certify a fresh dirty run after dump I/O 
     assert.equal(JSON.parse(fs.readFileSync(path.join(home, "state.json"), "utf8")).clean, false);
     assert.match(fs.readFileSync(dump, "utf8"), /stopped cleanly/);
     const inspected = readLoadReport(home);
-    assert.match(inspected, /requires a verified clean stop/);
+    assert.match(inspected, /format 2 since.*verified format-1 copy/);
     assert.doesNotMatch(inspected, /clean stop verified|stopped cleanly/);
   } finally {
     await daemon.stop("test");
@@ -893,7 +907,9 @@ test("setTimeLimit sets, extends and removes the time limit without resetting th
     await c.request("mesh/budget", { action: "status", opId: opId(), root: addr });
     const rs = () => d.mesh.store.state.roots[addr]!;
     const acted = Date.now() - 14 * 3600_000;
-    rs().lastHumanAt = acted;
+    await d.mesh.store.edit(draft => {
+      draft.editRow("roots", addr, () => { throw new Error("missing root"); }).lastHumanAt = acted;
+    });
     const changes = () => c.notifications.filter((n) => n.method === "mesh/budget/changed" && n.params.root === addr).map((n) => n.params);
     const set = async (wallClockSecs: number | null, op = opId()) =>
       (await c.request("mesh/budget", { action: "setTimeLimit", opId: op, root: addr, wallClockSecs })) as any;
@@ -1160,7 +1176,7 @@ test("a message stored before a restart is delivered after it; a crash between i
     // A second message, left as if yaacd died after recording the intent.
     await call(d, a, "send_message", { to: addressOf(d, b), text: "/fake say ghost" });
     const ghost = inboxOf(d, b).find((r) => r.message.text.includes("ghost"))!;
-    d.mesh.store.update(ghost.message.id, { inState: "dispatching" });
+    await d.mesh.store.edit(draft => draft.update(ghost.message.id, { inState: "dispatching" }));
     await c.close();
     await d.stop("test restart");
     d = await startDaemon(home, { mesh: MESH_OPTS });
@@ -1271,8 +1287,8 @@ test("a message waiting undelivered past the limit earns its sender one passive 
     const b = await idleThread(d, c, "/fake in-use a terminal");
     await until(() => d.core.thread(b)!.external.external, "held");
     await call(d, a, "send_message", { to: addressOf(d, b), text: "hello?" });
-    d.mesh.tick();
-    d.mesh.tick();
+    await d.mesh.tick();
+    await d.mesh.tick();
     const notices = inboxOf(d, a).filter((r) => r.message.kind === "notice");
     assert.equal(notices.length, 1, "once");
     assert.match(notices[0]!.message.text, /has not been delivered .* It has not been cancelled/);
@@ -1443,7 +1459,7 @@ test("restart recovery delivers the interrupted worker turn's report only once",
     await restart(() => {
       fs.writeFileSync(runtimePath, openRuntime);
       // A torn mesh write must leave the next durable completion readable.
-      fs.appendFileSync(path.join(home, "mesh", "messages.jsonl"), '{"op":"put","rec":');
+      fs.appendFileSync(path.join(meshTransactionsDir(home), "changes-1.jsonl"), '{"kind":"mesh-transaction","changes":');
     });
     assert.deepEqual(turnReports(d, parent).map((r) => r.message.id), [report!.message.id]);
     assert.equal((await kinds(c, parent, "notice")).filter((n) => n.about === addressOf(d, worker)).length, 1,
@@ -1465,7 +1481,7 @@ test("user turns on a worker report completion, failure, and update interruption
   try {
     const parent = await idleThread(d, c);
     const worker = await spawnReporter(d, parent);
-    delete d.mesh.store.state.threads[worker];
+    await d.mesh.store.edit(draft => draft.setRow("threads", worker, null));
     for (const [input, status] of [["/fake say user answer", "completed"], ["/fake fail expected", "failed"],
       ["/fake say update progress\n/fake stall", "interruptedByUpdate"]] as const) {
       await c.request("turn/start", { opId: opId(), threadId: worker, input: text(input) });
@@ -1494,7 +1510,7 @@ test("a held first-task result falls back to one passive notice without repeatin
     let attempts = 0;
     const provider: HarnessProvider = fakeOf(d);
     provider.deliverPeer = async (_thread, _turn, _input, beforeHandoff) => {
-      assert.ok(beforeHandoff());
+      assert.ok(await beforeHandoff());
       attempts++;
       throw new InputOutcomeUnknown("the harness held the result for review");
     };

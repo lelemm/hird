@@ -296,7 +296,11 @@ Agents reach each other through tools `yaacd` serves to the harness, not through
 protocol. What crosses this protocol is the part that needs the host: delivery between targets,
 and keeping the UI informed. The catalogue (`mesh/relay`, `mesh/deliver`, `mesh/deliveryReceipt`, `mesh/query`,
 `mesh/roster`, `mesh/policy`) and its guarantees are in
-[10 Agent mesh](10-agent-mesh.md#in-the-protocol). All of it is additive.
+[10 Agent mesh](10-agent-mesh.md#in-the-protocol). In state format 2, `mesh/deliver`
+answers after the recipient's complete mailbox transaction is durable. A duplicate
+message id waits for the original transaction's barrier and returns its committed
+receipt. A later provider receipt has its own record and barrier. The storage format
+uses the existing state format field in `initialize` and `daemon/status`.
 
 ### Tunnels and ports
 

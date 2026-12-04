@@ -276,7 +276,7 @@ export interface MeshAttachment {
   /** Tool-call timeout to configure for the server, in seconds. */
   readonly toolTimeoutSec: number;
   /** Binds the ticket to the harness's id for the thread — before its first turn runs. */
-  bind(native: NativeId): void;
+  bind(native: NativeId): void | Promise<void>;
   /** Calls a tool as this thread (in-process harnesses, and the fake). */
   call(call: MeshToolCall): Promise<MeshToolResult>;
   /** An in-process MCP server (an `McpServer`), for harnesses that host one (Claude Agent SDK). */
@@ -292,7 +292,7 @@ export interface MeshHooks {
    * has not assigned the id yet (then `bind` it as soon as it has). `spawnedBy`: the parent of a
    * thread being started for `spawn_thread` (`StartThreadParams.spawnedBy`). Null: no tools for it.
    */
-  open(req: { native: NativeId | null; cwd: string | null; phase: "start" | "resume" | "fork"; spawnedBy?: string | null }): MeshAttachment | null;
+  open(req: { native: NativeId | null; cwd: string | null; phase: "start" | "resume" | "fork"; spawnedBy?: string | null }): MeshAttachment | null | Promise<MeshAttachment | null>;
 }
 
 export interface ForkOptions extends TurnOverrides {
@@ -467,10 +467,10 @@ export interface HarnessProvider {
   shellCommand?(thread: NativeId, command: string, overrides: TurnOverrides, opId: string): Promise<TurnId>;
   /**
    * Offer peer input without interrupting the turn. Null means no handoff was made (the
-   * mailbox can wait for idle). Call beforeSend synchronously just before handing it over;
+   * mailbox can wait for idle). Await beforeSend before handing it over;
    * a false result means the daemon no longer authorizes the handoff.
    */
-  deliverPeer?(thread: NativeId, turn: TurnId, input: ProviderInput, beforeSend: () => boolean, beforeFollowOn: () => void): Promise<TurnId | null>;
+  deliverPeer?(thread: NativeId, turn: TurnId, input: ProviderInput, beforeSend: () => boolean | Promise<boolean>, beforeFollowOn: (turnId: TurnId) => void | Promise<void>): Promise<TurnId | null>;
   /** Runs manual compaction and waits for native confirmation. */
   compact?(thread: NativeId): Promise<void>;
   /** Apply a permission mode to an already running turn. */

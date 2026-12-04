@@ -482,7 +482,7 @@ export class FakeProvider implements HarnessProvider {
       settings: { model: params.model ?? "fake-large", effort: params.effort ?? null, mode: params.mode ?? this.defaultMode },
       turnLog: [],
     };
-    this.attachMeshTo(native, params.cwd, "start", params.spawnedBy ?? null);
+    await this.attachMeshTo(native, params.cwd, "start", params.spawnedBy ?? null);
     const turn = await this.beginTurn(native, input, "user", params.fast ?? null);
     return { thread: native, turn };
   }
@@ -502,7 +502,7 @@ export class FakeProvider implements HarnessProvider {
       if (this.options.moveCwd === false) throw new Error("fake: this harness cannot change a conversation's working directory");
       t.info.cwd = overrides.cwd;
     }
-    if (!this.attachments.has(thread)) this.attachMeshTo(thread, t.info.cwd, "resume");
+    if (!this.attachments.has(thread)) await this.attachMeshTo(thread, t.info.cwd, "resume");
     return this.beginTurn(thread, input, input.origin, overrides.fast ?? null, overrides.cwd ?? null);
   }
 
@@ -1086,8 +1086,8 @@ export class FakeProvider implements HarnessProvider {
     if (!hooks) this.attachments.clear();
   }
 
-  private attachMeshTo(native: NativeId, cwd: string, phase: "start" | "resume", spawnedBy: string | null = null): void {
-    const att = this.meshHooks?.open({ native, cwd, phase, ...(spawnedBy ? { spawnedBy } : {}) });
+  private async attachMeshTo(native: NativeId, cwd: string, phase: "start" | "resume", spawnedBy: string | null = null): Promise<void> {
+    const att = await this.meshHooks?.open({ native, cwd, phase, ...(spawnedBy ? { spawnedBy } : {}) });
     if (att) this.attachments.set(native, att);
   }
 

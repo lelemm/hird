@@ -154,7 +154,7 @@ test("a legacy or copied journal must seal its replay before the root can say cl
     const seq = prior.headSeq + 1;
     fs.appendFileSync(events, JSON.stringify({ seq, event: { type: "itemDelta", itemId: "legacy", field: "text", delta: "inherited tail" } }) + "\n");
     fs.writeFileSync(meta, JSON.stringify({ ...prior, headSeq: seq }));
-    fs.writeFileSync(stateFile, JSON.stringify({ stateFormat: state().stateFormat, clean: true }));
+    fs.writeFileSync(stateFile, JSON.stringify({ stateFormat: 1, clean: true }));
     return seq;
   };
   const tail = simulateLegacyStop();
@@ -203,7 +203,7 @@ test("a legacy or copied journal must seal its replay before the root can say cl
     release();
     await stopping;
     assert.equal(state().journalSeal, 1);
-    assert.equal(state().legacyCheckpoint, true);
+    assert.equal(state().legacyCheckpoint, undefined, "format 2 requires rollback before using a format-1 reader");
   } finally {
     release();
     Persistence.prototype.syncOpenFile = sync;

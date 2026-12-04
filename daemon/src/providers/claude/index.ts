@@ -257,7 +257,7 @@ class Live {
   peerInput = false;
   cancelQueued = false;
   /** Native lifecycle acknowledgements and optional follow-on turns, by command uuid. */
-  readonly peerCommands = new Map<string, { acknowledge: (error?: Error) => void; beforeFollowOn?: () => void; started?: boolean; expired?: boolean }>();
+  readonly peerCommands = new Map<string, { acknowledge: (error?: Error) => void; beforeFollowOn?: (turnId: TurnId) => void | Promise<void>; started?: boolean; expired?: boolean }>();
   prompt: { id: string; origin: TurnOrigin; taken: boolean; settle: (error?: Error) => void } | null = null;
   turn: TurnState | null = null;
   readonly requests = new Map<string, Pending>();
@@ -584,7 +584,7 @@ export class ClaudeProvider implements HarnessProvider {
       return;
     }
     this.setThreadExtras(async (t) => {
-      const att = hooks.open({ native: t.native, cwd: t.cwd, phase: t.resumed ? "resume" : "start", spawnedBy: t.spawnedBy ?? null });
+      const att = await hooks.open({ native: t.native, cwd: t.cwd, phase: t.resumed ? "resume" : "start", spawnedBy: t.spawnedBy ?? null });
       if (!att) return undefined;
       const version = this.harnessVersion ?? await this.cli?.version();
       // The pinned Agent SDK supports initialize delivery with its bundled CLI (2.1.329)
@@ -1291,7 +1291,7 @@ export class ClaudeProvider implements HarnessProvider {
     let failure: string | null = null;
     try {
       for await (const m of live.query) {
-        try { this.onMessage(live, m); }
+        try { await this.onMessage(live, m); }
         finally { live.stdoutGate?.consumed(m.type); }
         if (this.decodedInputWork) await this.decodedInputWork;
         if (this.ingressSource) await this.ingressSource.waitUntilReadable();
@@ -1393,7 +1393,7 @@ export class ClaudeProvider implements HarnessProvider {
     return true;
   }
 
-  private onMessage(live: Live, m: SDKMessage): void {
+  private async onMessage(live: Live, m: SDKMessage): Promise<void> {
     // Emitted by the SDK on the streaming CLI's stdout, absent from SDKMessage.
     const lifecycle = m as unknown as { type: string; command_uuid: string; state: string };
     if (lifecycle.type === "command_lifecycle") {
@@ -1418,14 +1418,18 @@ export class ClaudeProvider implements HarnessProvider {
         if (!live.busy()) this.touch(live);
         return;
       }
-      if (state === "queued" || state === "started" || state === "completed") command.acknowledge();
       if (state === "started") {
         command.started = true;
         if (!live.turn) {
-          command.beforeFollowOn?.();
+          try { await command.beforeFollowOn?.(id); }
+          catch (error) {
+            command.acknowledge(new InputOutcomeUnknown(`Claude Code started the peer turn while YAAC could not confirm its mesh state: ${error}`));
+            this.log(`Claude Code peer turn ${id} started: ${error}`);
+          }
           this.beginTurn(live, id, "mesh");
         }
       }
+      if (state === "queued" || state === "started" || state === "completed") command.acknowledge();
       if (state === "completed") live.peerCommands.delete(id);
       return;
     }
@@ -1962,7 +1966,7 @@ export class ClaudeProvider implements HarnessProvider {
     };
   }
 
-  private async enqueuePeer(live: Live, id: string, message: SDKUserMessage, beforeFollowOn?: () => void): Promise<boolean> {
+  private async enqueuePeer(live: Live, id: string, message: SDKUserMessage, beforeFollowOn?: (turnId: TurnId) => void | Promise<void>): Promise<boolean> {
     let acknowledge!: (error?: Error) => void;
     const ack = new Promise<void>((resolve, reject) => {
       acknowledge = (error) => error ? reject(error) : resolve();
@@ -1987,12 +1991,14 @@ export class ClaudeProvider implements HarnessProvider {
     }
   }
 
-  async deliverPeer(thread: NativeId, turn: TurnId, input: ProviderInput, beforeSend: () => boolean, beforeFollowOn: () => void): Promise<TurnId | null> {
+  async deliverPeer(thread: NativeId, turn: TurnId, input: ProviderInput, beforeSend: () => boolean | Promise<boolean>,
+    beforeFollowOn: (turnId: TurnId) => void | Promise<void>): Promise<TurnId | null> {
     const live = this.live.get(thread);
     if (!live || live.closing || live.turn?.turnId !== turn || live.turn.interrupting || live.requests.size > 0) return null;
     const id = randomUUID();
     const message = this.peerMessage(live, input, id);
-    if (!message || !beforeSend()) return null;
+    if (!message || !await beforeSend()) return null;
+    if (live.closing || live.turn?.turnId !== turn || live.turn.interrupting || live.requests.size > 0) return null;
     return await this.enqueuePeer(live, id, message, beforeFollowOn) ? turn : null;
   }
 

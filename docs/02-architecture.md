@@ -893,17 +893,18 @@ maximum observed event-loop delay exceeded 100 ms. The `load` section combines 1
 event-loop and CPU samples with process-lifetime timing histograms, counters, and current
 journal and transport sizes. The interval can lag when the loop is blocked.
 Run `yaacd load` on a target to print its latest sample with the current downgrade status.
-The command verifies the durable stop marker and checks that the daemon has released the
-state directory. A retained gap also withholds downgrade verification because a legacy
-daemon cannot enforce the newer replay boundary. The periodic sample is historical.
+The command reads the current durable stop marker and checks that the daemon has released
+the state directory. For a format-2 store it gives the migration time and path to the
+verified format-1 copy. The periodic sample includes the number of mesh messages stored
+since migration.
 After restoring a backup, keep the hub disconnected and run `yaacd restore --fence` on
 the stopped target. The command takes the home writer claim and durably records a pending
 reset. Running it again before startup keeps the same request. `yaacd load` shows when the
 reset was requested or applied. If the command dies while holding its startup lock, the
 next holder of the kernel claim clears that lock and reports it in `yaacd load`.
 Start a build that understands the fence before reconnecting
-the hub. If returning to a legacy reader, stop that build cleanly and verify the current
-marker before starting the legacy daemon.
+the hub. To return to a legacy daemon from format 2, use the
+[format-1 restore procedure](09-compatibility.md#restoring-format-1).
 
 Run `yaac hub --load` on the machine serving the hub to collect its latest sample and request
 each connected target's load section over the regular target connection. The command uses

@@ -133,7 +133,7 @@ test("worker ancestry and ordinary sync preserve P428, discovery caps and older-
   const child = daemon.core.thread(worker.threadId)!;
   child.record.spawnedBy = daemon.mesh.addressOf(paused);
   child.saveRecord();
-  daemon.mesh.store.thread(paused).children.push(daemon.mesh.addressOf(worker.threadId));
+  await daemon.mesh.store.edit(draft => { draft.editThread(paused).children.push(daemon.mesh.addressOf(worker.threadId)); });
   daemon.core.updateIndex(child);
   const before = await missingFromIndex();
   assert.ok(before.changed?.some((s) => s.id === worker.threadId && s.spawnedBy === daemon.mesh.addressOf(paused)));

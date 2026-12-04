@@ -295,7 +295,7 @@ describe("Native daemon idle exit", { concurrency: 3 }, () => {
       const t0 = Date.now();
       c.socket.destroy();
       await s.exited(t0, IDLE_MS + SLACK_MS, "the idle exit with mail in the outbox");
-      const store = fs.readFileSync(path.join(s.home, ".yaac", "mesh", "messages.jsonl"), "utf8");
+      const store = fs.readFileSync(path.join(s.home, ".yaac", "mesh", "transactions-v2", "changes-1.jsonl"), "utf8");
       assert.match(store, /hello over there/, "the message is on disk");
       assert.match(store, /relayPending/, "still waiting to be relayed");
     });

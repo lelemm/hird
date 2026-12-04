@@ -270,6 +270,10 @@ segments. Snapshot from a committed cut, rotate the active segment, and reclaim 
 segments after the snapshot's directory barrier. Each record can carry at most 4 MiB.
 Schedule a checkpoint in maintenance after 2 MiB of transaction data since the last cut.
 Uncertain recovery of a required snapshot or segment prevents serving mesh state.
+Publish the format-2 root marker after the verified backup, snapshot and active
+segment. Serialize store edits against admitted transactions and publish the mailbox
+and its indexes only after the file barrier. Refuse a migration that cannot preserve
+its backup and keep the format-1 root selected.
 
 **Proposed.** Use the kernel's local address reservation to hold one writer claim per target
 state directory. Hold it across transport shutdown and keep the numeric PID for older builds.

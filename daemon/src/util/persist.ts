@@ -384,52 +384,55 @@ export class Persistence {
     const inputCharge = materialized && !maintenance && !this.reserve(bytes) ? bytes + WRITE_OVERHEAD : 0;
     if (inputCharge && !this.reserveInput(inputCharge)) return this.queueFull(kind);
     const previous = this.replacements.get(file) ?? Promise.resolve();
-    const generation = this.generation;
-    const done = previous.catch(() => {}).then(() => this.perform(async () => {
-      generation.check(kind);
-      if (this.failures.has(file)) throw this.failures.get(file);
-      const started = performance.now();
-      const dir = path.dirname(file);
-      const temp = `${file}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
-      let installed = false;
-      try {
-        const handle = await fs.promises.open(temp, "wx", 0o600);
-        try {
-          const chunks = typeof data === "string" ? [Buffer.from(data)] : typeof data === "function" ? data(bytes) : encodeChunks(data, bytes);
-          for await (const chunk of chunks) {
-            await completeWrite(chunk, remaining => handle.write(remaining).then(({ bytesWritten }) => bytesWritten), file);
-          }
-          if (durable) await measuredSync(kind, () => handle.sync());
-        } finally {
-          await handle.close();
-        }
-        await renameReplacing(temp, file);
-        installed = true;
-        if (durable) {
-          this.recoveredTails.delete(file);
-          this.unpublishedReplacements.add(file);
-          await syncDir(dir);
-          this.published(file);
-        }
-        return true;
-      } catch (error) {
-        if (maintenance) {
-          this.failed(kind, new Error(`startup prune ${installed ? "awaits directory publication" : "deferred"}: ${(error as Error).message}`));
-          return installed;
-        }
-        this.failed(kind, error, durable && !recoverable ? file : undefined);
-        throw installed && durable ? new UnknownPublication(file, error) : error;
-      } finally {
-        await fs.promises.rm(temp, { force: true }).catch(() => {});
-        recordTime(`async replace ${kind}`, started);
-      }
-    })).finally(() => {
+    const done = previous.catch(() => {}).then(() => this.perform(() =>
+      this.writeReplacement(file, kind, data, bytes, durable, maintenance, recoverable))).finally(() => {
       if (inputCharge) this.releaseInput(inputCharge);
       else if (materialized) this.release(bytes);
       if (this.replacements.get(file) === done) this.replacements.delete(file);
     });
     this.replacements.set(file, done);
     return done;
+  }
+
+  private async writeReplacement(file: string, kind: string, data: Replacement, bytes: number,
+    durable: boolean, maintenance: boolean, recoverable: boolean): Promise<boolean> {
+    this.generation.check(kind);
+    if (this.failures.has(file)) throw this.failures.get(file);
+    const started = performance.now();
+    const dir = path.dirname(file);
+    const temp = `${file}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
+    let installed = false;
+    try {
+      const handle = await fs.promises.open(temp, "wx", 0o600);
+      try {
+        const chunks = typeof data === "string" ? [Buffer.from(data)] : typeof data === "function" ? data(bytes) : encodeChunks(data, bytes);
+        for await (const chunk of chunks) {
+          await completeWrite(chunk, remaining => handle.write(remaining).then(({ bytesWritten }) => bytesWritten), file);
+        }
+        if (durable) await measuredSync(kind, () => handle.sync());
+      } finally {
+        await handle.close();
+      }
+      await renameReplacing(temp, file);
+      installed = true;
+      if (durable) {
+        this.recoveredTails.delete(file);
+        this.unpublishedReplacements.add(file);
+        await syncDir(dir);
+        this.published(file);
+      }
+      return true;
+    } catch (error) {
+      if (maintenance) {
+        this.failed(kind, new Error(`startup prune ${installed ? "awaits directory publication" : "deferred"}: ${(error as Error).message}`));
+        return installed;
+      }
+      this.failed(kind, error, durable && !recoverable ? file : undefined);
+      throw installed && durable ? new UnknownPublication(file, error) : error;
+    } finally {
+      await fs.promises.rm(temp, { force: true }).catch(() => {});
+      recordTime(`async replace ${kind}`, started);
+    }
   }
 
   queueFull(kind: string): Promise<never> {
@@ -441,16 +444,27 @@ export class Persistence {
     return new StorageBackpressure(`${kind}: persistence queue is full or stopping`);
   }
 
-  close(): Promise<boolean> {
+  close(seal?: { file: string; contents: (sealed: boolean) => string }): Promise<boolean> {
     this.stopping = true;
     this.capacityChanged();
     return this.closed ??= (async () => {
       const logs = Promise.all([...this.logs.values()].map((log) => log.close()));
       const replacements = Promise.allSettled(this.replacements.values());
       const barriers = Promise.allSettled(this.descriptorBarriers);
-      const [sealed] = await Promise.all([logs, replacements, barriers]);
-      this.generation.end();
-      return sealed.every(Boolean) && this.failures.size === 0 && this.unpublishedReplacements.size === 0;
+      try {
+        const [sealed] = await Promise.all([logs, replacements, barriers]);
+        const clean = sealed.every(Boolean) && this.failures.size === 0 && this.unpublishedReplacements.size === 0;
+        // With all other admission fenced, this is the final write of the owned generation.
+        if (seal) {
+          const contents = seal.contents(clean);
+          const bytes = Buffer.byteLength(contents);
+          if (!this.fits(bytes)) throw new Error("state.json: seal exceeds the persistence byte limit");
+          await this.writeReplacement(path.resolve(seal.file), "state.json", contents, bytes, true, false, false);
+        }
+        return clean;
+      } finally {
+        this.generation.end();
+      }
     })();
   }
 }
@@ -533,7 +547,7 @@ export class DurableLog {
   }
 
   /** Throws on admission failure before a caller reserves semantic state for this append. */
-  enqueue(data: string): Promise<void> {
+  enqueue(data: string, admit?: () => void): Promise<void> {
     if (this.failure) throw this.failure.error;
     if (this.closing) throw new Error(`${this.kind}: log is closed`);
     const size = Buffer.byteLength(data);
@@ -541,6 +555,7 @@ export class DurableLog {
     let bytes: Buffer;
     try {
       bytes = Buffer.from(data);
+      admit?.();
     } catch (error) {
       this.owner.release(size);
       throw error;

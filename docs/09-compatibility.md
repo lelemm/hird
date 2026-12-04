@@ -365,8 +365,34 @@ the connecting UI asked for.
 
 ### On-disk state
 
-The journal, registry, and thread index have their own **state format** number, separate from
-the protocol version. A newer daemon migrates older state forward when it takes over. There is
-no downgrade path and none is needed, because daemons only move forward. Migrations are small,
-ordered, individually tested steps, and the previous state is kept until the new daemon has
-started successfully.
+The daemon's **state format** is separate from the protocol version. A newer daemon
+migrates older state when it takes over. An older daemon refuses a home whose format it
+cannot read.
+
+### Restoring format 1
+
+Moving to format 2 requires a complete format-1 copy under the target's exclusive home
+claim. The daemon checks free space before copying, verifies each file's byte count
+and SHA-256, and publishes the copy and its manifest durably. The original format-1
+files stay in place. The newer marker is published after the format-2 snapshot and
+active segment are durable. If the copy or migration fails, startup reports the
+reason and leaves the original format-1 files intact.
+
+**Restoring the copy loses every mesh message, relationship, budget change and
+receipt recorded after migration.** Independent thread journals may still have
+transcript entries for work that happened after that point.
+
+1. Disconnect the hub from the target and stop the format-2 daemon cleanly. Run
+   `yaacd load` on the target to find the migration time and the backup directory.
+2. Verify the manifest's byte counts and SHA-256 checksums. Restore the listed
+   `mesh/state.json` and `mesh/messages.jsonl`, then restore the format-1 `state.json`
+   marker last. Remove a destination file if the manifest records it as absent. A
+   backup from first use may have no marker. Treat that as an empty format-1
+   mailbox and write `{"stateFormat":1,"clean":false}` for the restore fence.
+3. While the target is stopped, run `yaacd restore --fence` using a format-1-compatible
+   daemon that supports the command. It reports a pending fence.
+4. Start and stop that intermediate build with providers disabled and the hub still
+   disconnected. Run its `yaacd load` and check that the fence was applied and that
+   it verifies the legacy checkpoint. Connect the legacy daemon after both lines
+   appear. If a retained lease, gap or pending ledger withholds certification,
+   follow the reason printed by that build.

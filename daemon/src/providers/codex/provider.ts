@@ -101,7 +101,7 @@ export interface CodexThreadSetup {
    * Called with the new thread's id as soon as Codex has assigned it (`start`, `fork`), before
    * its first turn: the mesh binds the thread's attachment ticket here.
    */
-  bind?: ((native: NativeId) => void) | null;
+  bind?: ((native: NativeId) => void | Promise<void>) | null;
 }
 
 export interface CodexThreadSetupRequest {
@@ -402,8 +402,8 @@ export class CodexProvider implements HarnessProvider {
       this.setThreadSetupHook(null);
       return;
     }
-    this.setThreadSetupHook((req) => {
-      const att = hooks.open({ native: req.phase === "resume" ? req.thread : null, cwd: req.cwd, phase: req.phase, spawnedBy: req.spawnedBy ?? null });
+    this.setThreadSetupHook(async (req) => {
+      const att = await hooks.open({ native: req.phase === "resume" ? req.thread : null, cwd: req.cwd, phase: req.phase, spawnedBy: req.spawnedBy ?? null });
       if (!att) return null;
       const stdio = att.stdio();
       return {
@@ -884,7 +884,7 @@ export class CodexProvider implements HarnessProvider {
     return (await this.setupWithBind(req)).params;
   }
 
-  private async setupWithBind(req: CodexThreadSetupRequest): Promise<{ params: Record<string, unknown>; bind: ((native: NativeId) => void) | null }> {
+  private async setupWithBind(req: CodexThreadSetupRequest): Promise<{ params: Record<string, unknown>; bind: ((native: NativeId) => void | Promise<void>) | null }> {
     if (!this.setupHook) return { params: {}, bind: null };
     const s = await this.setupHook(req);
     const out: Record<string, unknown> = {};
@@ -1294,7 +1294,7 @@ export class CodexProvider implements HarnessProvider {
     const native = r.thread.id;
     if (params.beforeFirstPrompt) await this.runLaunchHook(conn, r.thread, params.beforeFirstPrompt);
     // The mesh's ticket is bound to the thread before its first turn runs.
-    bind?.(native);
+    await bind?.(native);
     const st = this.state(native);
     st.subscribed = true;
     st.status = r.thread.status ?? { type: "idle" };
@@ -1408,12 +1408,14 @@ export class CodexProvider implements HarnessProvider {
     };
   }
 
-  async deliverPeer(thread: NativeId, turn: TurnId, input: ProviderInput, beforeSend: () => boolean, beforeFollowOn?: () => void): Promise<TurnId | null> {
+  async deliverPeer(thread: NativeId, turn: TurnId, input: ProviderInput, beforeSend: () => boolean | Promise<boolean>,
+    beforeFollowOn?: (turnId: TurnId) => void | Promise<void>): Promise<TurnId | null> {
     const st = this.state(thread);
     await st.flushing;
     const conn = this.conn;
     const output = this.peerOutput(input);
-    if (!output || !conn?.isOpen || st.ownTurn !== turn || st.starting || !beforeSend()) return null;
+    const ready = () => conn === this.conn && conn?.isOpen && st.ownTurn === turn && !st.starting && !this.disposed;
+    if (!output || !conn || !ready() || !await beforeSend() || !ready()) return null;
     st.starting = true;
     try {
       const { turn: accepted } = (await conn.request("turn/start", { threadId: thread, input: [], toolOutput: output }, 5000)) as { turn: Turn };
@@ -1433,8 +1435,11 @@ export class CodexProvider implements HarnessProvider {
           if (st.ownTurn || st.foreignTurn || st.turnsSeen.has(accepted.id)) {
             throw new Error("Codex returned a turn that YAAC could not claim");
           }
-          beforeFollowOn?.();
-          this.announceTurn(st, accepted.id, "mesh", 0);
+          try { await beforeFollowOn?.(accepted.id); }
+          finally {
+            this.connectionStore(conn);
+            this.announceTurn(st, accepted.id, "mesh", 0);
+          }
         } finally {
           st.held = [...later, ...st.held];
         }
@@ -1979,7 +1984,7 @@ export class CodexProvider implements HarnessProvider {
       ...extras,
     })) as { thread: Thread; model?: string; reasoningEffort?: string | null } & ReportedSettings;
     if (opts.beforeFirstPrompt) await this.runLaunchHook(conn, r.thread, opts.beforeFirstPrompt);
-    bind?.(r.thread.id);
+    await bind?.(r.thread.id);
     const st = this.state(r.thread.id);
     st.subscribed = true;
     st.status = r.thread.status ?? { type: "idle" };

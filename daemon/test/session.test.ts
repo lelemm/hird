@@ -352,7 +352,9 @@ test("a daemon marked unclean forces a reset while preserving the transcript", a
     const before = daemon.core.position(threadId);
     await c.close();
     await daemon.stop("test");
-    fs.writeFileSync(path.join(home, "state.json"), JSON.stringify({ clean: false, stateFormat: 1 }));
+    const stateFile = path.join(home, "state.json");
+    const state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+    fs.writeFileSync(stateFile, JSON.stringify({ ...state, clean: false }));
 
     daemon = await startDaemon(home);
     c = await client(daemon);

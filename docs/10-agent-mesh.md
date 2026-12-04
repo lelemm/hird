@@ -695,33 +695,26 @@ any other. Each provider adapter has a test proving the model can tell an agent'
 - Every message has a unique id, and every sender-to-recipient pair has its own **sequence**.
   Each hop deduplicates by id in the same transaction that stores the message, and the
   recipient's dispatcher hands messages over in sequence order.
-- The durable message log advances the pair's sequence. On restart the store takes the highest
-  sequence from its state snapshot and the message records. A message between already related
-  agents can advance the sequence without rewriting the relationship state. Before starting
-  a daemon from before this log recovery, stop the current daemon cleanly so it can save
-  recovered pair sequences to the legacy snapshot. After a dirty stop, start this build
-  again and stop it cleanly first. Use `yaacd load` on the target to verify the current
-  durable marker before starting the older daemon. The marker covers the legacy pair
-  counters and any retained journal leases.
-- After restoring a backup, run `yaacd restore --fence` while the target is stopped and
-  the hub is disconnected. Start a build that understands the fence to issue new journal
-  epochs. For a downgrade, stop that build cleanly and confirm the marker before starting
-  the legacy reader. If the new build cannot open the restored state without migrating
-  it past the legacy reader's format, use a compatible intermediate build or clear the
-  affected hub and window transcript caches before reconnecting the legacy target.
-- Recovery reads the complete mailbox log and pair snapshot before serving. `ENOENT` means a
-  file is absent. A read error, a short or changing read, or a malformed complete record
-  blocks startup and downgrade verification. An interrupted final append can be discarded.
-- The first receipt after creating or compacting the mesh log waits for the active name to
-  be published durably. A failed append or fsync withholds the receipt and fences further
-  writes to that log until restart. A partial record is recovered at the end of the file.
+- In state format 2, a mailbox put stores the message, pair sequence and associated
+  relationship changes as one complete transaction. A separate transaction records
+  the dispatch intent. A confirmed handoff stores its receipt, turn id and any turn
+  budget charge together. Policy, roster, tickets and budgets also use the transaction
+  log. Mailbox and policy readers use the committed state.
+- Appends share an asynchronous fsync within each segment. A receipt waits for
+  the complete record and the durable name of its segment. A failed append or fsync
+  withholds the receipt and fences that segment until restart. Recovery requires a verified
+  snapshot and contiguous subsequent transactions. It can discard an interrupted final
+  append. An unreadable snapshot, missing segment or malformed complete record prevents
+  serving the store.
+- Maintenance publishes a snapshot of a committed log position before reclaiming the
+  covered segments. Messages that arrive during the snapshot go to the next segment.
+- A format-1 rollback uses the verified pre-migration copy and an offline restore fence.
+  See [Restoring format 1](09-compatibility.md#restoring-format-1).
 - A local send reserves its sender transcript work before writing the mailbox entry. If there
   is too little space in the input queue, the daemon refuses the send before advancing the
   pair sequence. Once a message is stored, the sender gets its message id and stored receipt
   even if subsequent work is delayed. A transcript read can recover missing sender items
   and their receipts from the durable mailbox record.
-- A mesh policy or relationship snapshot is published through a data and directory barrier
-  before an operation relies on the replacement.
 - Being *stored in the mailbox* and being *consumed by a turn* are tracked separately. Before
   `yaacd` asks the harness to accept the message, it records the intent on disk. Once the
   harness acknowledges, it records the turn id. A timeout, disconnect, or daemon crash during

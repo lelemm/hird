@@ -70,6 +70,8 @@ export interface ThreadRecord {
   alsoVisibleTo?: string[];
   /** The chat's agents policy (`ask` when absent). */
   agents?: AgentsPolicy;
+  /** A newer explicit choice supersedes a recovered mesh permission grant. */
+  agentsUpdatedAt?: number;
   /** Where the working directory sits in a repository (null: not in one). */
   repo?: RepoLocation | null;
   /** Whether `repo` has been looked up. */
@@ -257,7 +259,7 @@ export interface Work {
   driver: Driver | null;
   beforeStart?: () => void | Promise<void>;
   onStarted?: (turnId: TurnId) => void | Promise<void>;
-  onFailed?: (error: Error) => void;
+  onFailed?: (error: Error) => void | Promise<void>;
   /** Mesh (WP7): items journaled at the turn's start instead of a user message (`meshReceived`). */
   journalItems?: Item[];
   /** Mesh (WP7): the agent messages the turn carries, sender and body apart. */
