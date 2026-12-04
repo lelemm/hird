@@ -275,12 +275,14 @@ JSON-RPC 2.0 messages. Channel errors carry integer codes and the YAAC reason in
 | Hub → daemon | `inbox/respond` | `{ opId, requestId, response }` → `{}`. Answer or dismiss a threadless dialog by its daemon-stamped ID. |
 | Daemon → hub | `inbox/updated` | Notification `{ request }`. Upsert pending requests and remove terminal requests from the live inbox. |
 
-P587 uses this same inbox dialog for a late question from a verified native Delete.
-“From a deleted worker” carries the question text. Answer requires the original
-provider store to verify its pending request and waits for a durable handoff record.
-Dismiss settles the inbox item locally. The removed conversation remains outside
-the thread listing.
 | Daemon → hub | `channel/registered` · `channel/closed` | Notifications `{ channelId, name, description? }` and `{ channelId }`. |
+
+P587 uses the same inbox dialog for late requests from verified native Deletes.
+“From a deleted worker” shows the question or approval and the actions the inbox
+can submit. An answer requires a verified pending request in the original provider
+store and a durable handoff record. Dismiss settles the entry locally. A verified
+native Delete excludes the conversation from sidebar, lookup and discovery results,
+even when the provider still returns its metadata.
 
 A thread dialog uses `thread/event` and `request/respond`. Updating `channelOpen` or
 resolving a thread dialog replaces the request item with `itemUpdated`. The daemon validates

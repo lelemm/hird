@@ -338,7 +338,8 @@ for (const outcome of ["complete", "late question", "interrupted local commit"] 
     assert.deepEqual(branch.members.flatMap((m) => m.blockers), []);
     const common = { cleanupId: "remove-fixture", family, action: "delete", coordinatorEpoch: 1, planDigest: "b".repeat(64) };
     assert.ok(await fake.lookupThread(parent.record.native));
-    assert.ok(await fake.lookupThread(leaf.record.native));
+    const staleLeaf = (await fake.lookupThread(leaf.record.native))!;
+    assert.ok(staleLeaf);
     await host.request("housekeeping/reserve", { ...common, opId: opId(),
       branches: [branch], memberCount: 2, guardHeadroom: true, deleteAddresses: [family, worker] });
     const delivered = { id: "delete-refusal", from: "other-target/sender", to: worker,
@@ -447,6 +448,23 @@ for (const outcome of ["complete", "late question", "interrupted local commit"] 
     assert.ok((await readAll(host, sender.id)).flatMap((page) => page.items)
       .some((item) => item.kind === "meshSent" && item.message.id === messageId && item.receipt.reason === "threadDeleted"));
     const native = leaf.record.native;
+    const checkStaleDiscovery = async () => {
+      const provider = fakeOf(daemon);
+      const lookup = provider.lookupThread.bind(provider);
+      const scan = provider.scanThreads.bind(provider);
+      provider.lookupThread = async id => id === native ? staleLeaf : lookup(id);
+      provider.scanThreads = async params => {
+        const page = await scan(params);
+        return { ...page, threads: [...page.threads, staleLeaf] };
+      };
+      assert.deepEqual((await host.request<ThreadOlderResult>("thread/older", { query: native })).threads, []);
+      assert.deepEqual((await host.request<ThreadFamilyForecastResult>("thread/familyForecast", { root: worker, action: "delete" })).members, []);
+      assert.deepEqual((await host.request<{ threads: unknown[] }>("thread/lookup", { id: native })).threads, []);
+      await daemon.core.scanAll();
+      provider.events.emit({ type: "threadChanged", info: staleLeaf });
+      assert.ok(!(await sync()).changed?.some(row => row.nativeId === native));
+    };
+    await checkStaleDiscovery();
     emitLateDeletedQuestion(daemon, native, "family-late-question");
     const inbox = () => host.request<InboxListResult>("inbox/list", {});
     const [late] = (await inbox()).requests;
@@ -468,6 +486,11 @@ for (const outcome of ["complete", "late question", "interrupted local commit"] 
     await host.request("inbox/respond", { opId: opId(), requestId: late.requestId, response: { requestKind: "dialog", cancelled: true } });
     assert.deepEqual((await inbox()).requests, []);
     assert.equal(fs.existsSync(leaf.dir), false);
+    await host.close();
+    await daemon.stop("restore native discovery");
+    daemon = await startDaemon(home);
+    host = await attach();
+    await checkStaleDiscovery();
   });
 }
 

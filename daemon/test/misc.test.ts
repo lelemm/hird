@@ -212,8 +212,10 @@ test("a native singleton Delete question goes to the inbox and submits to the or
   await waitTurnDone(host, threadId, turnId);
   const runtime = daemon.core.thread(threadId)!;
   const native = runtime.record.native;
+  const info = (await fakeOf(daemon).lookupThread(native))!;
   await host.request("thread/delete", { threadId, opId: opId(), alsoInHarness: true });
   assert.equal(fs.existsSync(runtime.dir), false);
+  fakeOf(daemon).events.emit({ type: "threadChanged", info });
   const requestId = "standalone-late-question";
   emitLateDeletedQuestion(daemon, native, requestId);
   const inbox = () => host.request<InboxListResult>("inbox/list", {});
@@ -253,6 +255,31 @@ test("a native singleton Delete question goes to the inbox and submits to the or
   assert.deepEqual((await inbox()).requests, []);
   assert.equal(await visible(), false);
   assert.equal(fs.existsSync(runtime.dir), false);
+  fakeOf(daemon).events.emit({
+    type: "requestRaised", thread: native, turnId: "late-turn", requestId: "late-approval",
+    request: { requestKind: "approval", approvalKind: "command", title: "Run report?", command: "echo report",
+      decisions: [{ id: "allow-this-run", label: "Allow", kind: "allow" }] },
+  });
+  const [approval] = (await inbox()).requests;
+  assert.equal(approval?.requestKind, "dialog");
+  assert.equal(approval.title, "From a deleted worker");
+  assert.match(JSON.stringify(approval.layout), /echo report/);
+  assert.equal(effects, 1);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(home, "deleted-questions", `${approval.requestId}.json`), "utf8")).request.requestKind, "approval");
+  provider.hasPendingRequest = (thread, request) => thread === native && request === "late-approval" && effects === 1;
+  provider.respond = async (thread, request, response) => {
+    assert.equal(thread, native);
+    assert.equal(request, "late-approval");
+    assert.deepEqual(response, { requestKind: "approval", decision: "allow-this-run" });
+    effects++;
+    fakeOf(daemon).events.emit({ type: "requestResolved", thread, requestId: request, by: "client", answer: response });
+  };
+  const approvalReply = { opId: opId(), requestId: approval.requestId, response: { requestKind: "dialog", action: "decision0" } };
+  await host.request("inbox/respond", approvalReply);
+  await host.request("inbox/respond", approvalReply);
+  assert.equal(effects, 2);
+  assert.deepEqual((await inbox()).requests, []);
+  assert.equal(await visible(), false);
 });
 
 test("input validation: models from the live list, images only where the model can see them", async () => {

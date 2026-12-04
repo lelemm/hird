@@ -53,12 +53,12 @@ export function writeAtomic(file: string, data: string | Buffer, mode = 0o600): 
   const tmp = `${file}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
   const fd = fs.openSync(tmp, "w", mode);
   try {
-    fs.writeFileSync(fd, data);
-    fs.fsyncSync(fd);
-  } finally {
-    fs.closeSync(fd);
-  }
-  try {
+    try {
+      fs.writeFileSync(fd, data);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
     renameReplacing(tmp, file);
   } catch (e) {
     removeQuietly(tmp);
