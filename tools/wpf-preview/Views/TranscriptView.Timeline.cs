@@ -36,7 +36,8 @@ public partial class TranscriptView
     private bool hotBoundary;
     private bool railKeyboard;
     private bool railGroupOpen;
-    private int? captureRailCursor, captureRailGroup, captureRailHover;
+    private int? captureRailCursor, captureRailGroup;
+    private (int Index, string Detail)? captureRailHover;
 
     private void AttachTimelineViewport(ScrollContentPresenter? next)
     {
@@ -92,7 +93,9 @@ public partial class TranscriptView
 
         captureRailCursor = OptionalRailIndex(view.Value("cursor"));
         captureRailGroup = OptionalRailIndex(view.Value("group"));
-        captureRailHover = OptionalRailIndex(view.Value("hover"));
+        var hover = view.Value("hover");
+        captureRailHover = OptionalRailIndex(hover.Value("index")) is { } hoverIndex
+            ? (hoverIndex, hover.Value("detail").Text()) : null;
         AutomationProperties.SetName(Timeline, view.Value("label").Text());
         var column = DesignResources.Number("timeline.column");
         Timeline.Width = column;
@@ -301,7 +304,7 @@ public partial class TranscriptView
         PaintTimeline();
     }
 
-    private void ShowTimelineCard(int index, bool boundary, MainWindow? host = null)
+    private void ShowTimelineCard(int index, bool boundary, MainWindow? host = null, string? forcedDetail = null)
     {
         if (index >= railDashes.Length || (host ?? Window.GetWindow(this) as MainWindow)?.Content is not FrameworkElement root) return;
         hotDash = index;
@@ -309,7 +312,7 @@ public partial class TranscriptView
         PaintTimeline();
         var dash = railDashes[index];
         var label = railEntries[boundary ? dash.Boundary ?? dash.First : dash.First].Title;
-        var detail = boundary ? dash.BoundaryDetail : dash.Detail;
+        var detail = forcedDetail ?? (boundary ? dash.BoundaryDetail : dash.Detail);
         var body = new StackPanel();
         body.Children.Add(TimelineCardLine(label, "ui", "YaacText"));
         if (detail.Length > 0) body.Children.Add(TimelineCardLine(detail, "caption", "YaacMuted"));
@@ -351,6 +354,6 @@ public partial class TranscriptView
         if (captureRailGroup is { } cursor &&
             railCells.FirstOrDefault(cell => cell.First <= cursor && cursor < cell.End) is { } cell)
             OpenTimelineGroup(cell, window);
-        else if (captureRailHover is { } hover) ShowTimelineCard(hover, false, window);
+        else if (captureRailHover is { } hover) ShowTimelineCard(hover.Index, false, window, hover.Detail);
     }
 }

@@ -960,8 +960,13 @@ fn project_timeline(app: &YaacApp, transcript: &yaac_core::transcript::Transcrip
             "detail": detail(dash.first), "boundaryDetail": boundary.map(detail)
         })
     }).collect();
+    let hover = app.ui.timeline.force_hover.and_then(|index| {
+        let dash = layout.dashes.get(index)?;
+        Some(json!({ "index": index,
+            "detail": tl::card_detail(stamps[dash.first].as_deref(), dash.last - dash.first) }))
+    });
     json!({ "label": tl::LABEL, "bounds": bounds, "entries": entries, "cells": cells, "dashes": dashes,
-        "cursor": app.ui.timeline.force_cursor, "group": app.ui.timeline.force_group, "hover": app.ui.timeline.force_hover })
+        "cursor": app.ui.timeline.force_cursor, "group": app.ui.timeline.force_group, "hover": hover })
 }
 
 fn conversation(app: &YaacApp, map: &AttentionMap, markdown: &mut super::markdown_view::MarkdownView, key: &ThreadKey, preview: bool) -> Value {
