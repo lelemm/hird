@@ -17,13 +17,16 @@ function requests(items: Item[]): any[] {
   return items.filter((i) => i.kind === "request");
 }
 
-for (const legacyLedger of [false, true]) {
-  test(`a fresh read keeps a pending question across active journal trimming (${legacyLedger ? "journal-only body" : "saved body"})`, async (t) => {
+for (const blockLedger of [false, true]) {
+  test(`a trimmed question survives a fresh read and reopen (${blockLedger ? "unreadable ledger" : "readable ledger"})`, async (t) => {
     const home = tmpHome();
-    const daemon = await startDaemon(home);
-    const sender = await client(daemon);
-    const fresh = await client(daemon, "c_trim_reader");
+    let daemon = await startDaemon(home);
+    let sender = await client(daemon);
+    let fresh = await client(daemon, "c_trim_reader");
+    const readFile = fs.readFileSync;
     t.after(async () => {
+      fs.readFileSync = readFile;
+      syncBuiltinESMExports();
       await fresh.close();
       await sender.close();
       await daemon.stop("test");
@@ -35,15 +38,10 @@ for (const legacyLedger of [false, true]) {
     const request = await until(() => [...rt.requests.values()].find(r => r.state === "pending"));
     const journal = rt.journal!;
     const opening = journal.entries().find(({ event }) => event.type === "itemStarted" && event.item.id === request.itemId);
-    assert.ok(opening);
+    assert.ok(opening?.event.type === "itemStarted");
+    const original = opening.event.item;
     assert.equal(rt.activeTurn, turnId);
     assert.equal(rt.projection, null);
-    if (legacyLedger) {
-      const old = { ...request };
-      delete old.raised;
-      await rt.saveRequests(old);
-      delete request.raised;
-    }
     for (let i = 0; i < 18; i++) {
       const item: Item = { kind: "agentMessage", id: `post-question-${i}`, status: "completed", turnId, text: "x".repeat(512 * 1024) };
       await new Promise<void>((resolve, reject) => fakeOf(daemon).events.emit({
@@ -51,23 +49,39 @@ for (const legacyLedger of [false, true]) {
       }));
     }
     await journal.drain();
-    if (legacyLedger) {
-      assert.ok(journal.trimmedThrough < opening.seq);
-    } else {
-      await until(() => journal.trimmedThrough >= opening.seq);
-      assert.ok(!journal.entries().some(({ seq }) => seq === opening.seq));
-    }
+    await until(() => journal.trimmedThrough >= opening.seq);
+    assert.ok(!journal.entries().some(({ seq }) => seq === opening.seq));
     assert.equal(rt.activeTurn, turnId);
-    const all = (await readAll(fresh, threadId)).flatMap(page => page.items);
-    const requestItems = all.filter(item => item.id === request.itemId && item.kind === "request");
-    assert.equal(requestItems.length, 1);
-    const card = requestItems[0]!;
-    assert.equal(card.kind, "request");
-    assert.equal(card.requestKind, "question");
-    assert.equal(card.questions[0]?.text, question);
-    assert.equal(card.state, "pending");
-    const latest = await fresh.request<ThreadReadResult>("thread/read", { threadId, maxItems: 1 });
-    assert.deepEqual(latest.requiredItems?.filter(item => item.id === request.itemId), [card]);
+    const checkCard = async () => {
+      const all = (await readAll(fresh, threadId)).flatMap(page => page.items);
+      assert.deepEqual(all.filter(item => item.id === request.itemId), [original]);
+      const latest = await fresh.request<ThreadReadResult>("thread/read", { threadId, maxItems: 1 });
+      assert.deepEqual(latest.requiredItems?.filter(item => item.id === request.itemId), [original]);
+      const { changed } = await fresh.request<ThreadSyncResult>("thread/sync", {});
+      assert.equal(changed?.find(row => row.id === threadId)?.state, "needsAttention");
+    };
+    await checkCard();
+
+    await fresh.close();
+    await sender.close();
+    await daemon.stop("reopen trimmed journal");
+    if (blockLedger) {
+      const file = path.join(rt.dir, "requests.json");
+      fs.readFileSync = ((...args: Parameters<typeof readFile>) => {
+        if (args[0] === file) throw Object.assign(new Error("fixture: unavailable request ledger"), { code: "EACCES" });
+        return readFile(...args);
+      }) as typeof readFile;
+      syncBuiltinESMExports();
+    }
+    daemon = await startDaemon(home, { env: { YAAC_FAKE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0" } });
+    sender = await client(daemon);
+    fresh = await client(daemon, "c_trim_reader");
+    assert.equal(daemon.core.thread(threadId)?.requestLedgerUnknown, blockLedger);
+    await checkCard();
+    if (blockLedger) {
+      await assert.rejects(fresh.request("request/respond", { opId: opId(), threadId, requestId: request.requestId,
+        response: { requestKind: "question", answers: {} } }), { code: "pending_work_unknown" });
+    }
   });
 }
 

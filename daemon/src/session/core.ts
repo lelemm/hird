@@ -842,14 +842,16 @@ export class Core {
           continue;
         }
         if (r.meshQuestion) {
-          if (r.state === "pending" && !journal.entries().some(({ event }) => event.type === "itemStarted" && event.item.id === r.itemId)) {
+          if (r.state === "pending" && !journal.hasRetainedRequest(r.itemId)
+            && !journal.entries().some(({ event }) => event.type === "itemStarted" && event.item.id === r.itemId)) {
             await this.journalQuestion(rt, r);
           }
           if (ended && r.turnId === turn) await this.endMeshQuestion(rt, r, interrupted);
           else if (r.turnId !== rt.activeTurn) await this.endMeshQuestion(rt, r, false);
           continue;
         }
-        if ((r.raised || r.openingItem) && !journal.entries().some(({ event }) => event.type === "itemStarted" && event.item.id === r.itemId)) {
+        if ((r.raised || r.openingItem) && !journal.hasRetainedRequest(r.itemId)
+          && !journal.entries().some(({ event }) => event.type === "itemStarted" && event.item.id === r.itemId)) {
           if (r.automatic && r.state === "submitted" && journal.complete) {
             // The request snapshot can survive before its journal entry. With the complete
             // journal and no submitted item, the automatic answer could not have been sent.
@@ -1401,7 +1403,7 @@ export class Core {
       await rt.saveRecord();
       const [name, journal] = await Promise.allSettled([
         this.opts.persistence.syncDirectory(this.threadsDir),
-        Journal.createIfAbsent(path.join(dir, "journal"), rt.journalOptions(this.opts.journal), fresh, this.opts.persistence),
+        Journal.createIfAbsent(path.join(dir, "journal"), this.opts.journal, fresh, this.opts.persistence),
       ]);
       if (name.status === "rejected") throw name.reason;
       if (journal.status === "rejected") throw journal.reason;
@@ -1797,7 +1799,14 @@ export class Core {
    * and the harness resumes it.
    */
   private hasPendingUserWork(rt: ThreadRuntime): boolean {
-    return rt.pendingRequestCount() > 0 || this.requestStorage.has(rt) || this.channels.threadHasPending(rt.id);
+    return rt.pendingRequestCount() > 0 || this.requestStorage.has(rt) || this.channels.threadHasPending(rt.id)
+      || this.journalHasUnverifiedRequest(rt);
+  }
+
+  private journalHasUnverifiedRequest(rt: ThreadRuntime): boolean {
+    if (!rt.requestLedgerUnknown || !rt.journal) return false;
+    for (const item of rt.journal.unresolvedRequestItems()) if (item.state === "pending") return true;
+    return false;
   }
 
   private stateOf(rt: ThreadRuntime, depth = 0): ThreadSummary["state"] {
@@ -2051,7 +2060,7 @@ export class Core {
     for (const rt of this.threads.values()) {
       if (rt.deleted) continue;
       if (rt.activeTurn || rt.compactDriver) runningTurns++;
-      pendingRequests += Math.max(rt.pendingRequestCount(), Number(this.requestStorage.has(rt)));
+      pendingRequests += Math.max(rt.pendingRequestCount(), Number(this.requestStorage.has(rt) || this.journalHasUnverifiedRequest(rt)));
       runningCommands += rt.runningCommands.length;
     }
     return { runningTurns, pendingRequests, runningCommands };
@@ -2380,8 +2389,11 @@ export class Core {
         for (const item of meshItems) {
           if (!inJournal.has(item.id)) p.upsert(item);
         }
-        // A trimmed opening can still be an active request. Its durable ledger
-        // owns the body, and request changes in the retained suffix can overlay it.
+        // Replay applies newer request state changes to the trim checkpoint.
+        for (const item of journal.retainedRequestItems()) {
+          if (!inJournal.has(item.id)) p.upsert(clone(item));
+        }
+        // Older trims could leave the ledger as the only readable body.
         for (const r of rt.requests.values()) {
           if ((r.state !== "pending" && r.state !== "submitted") || inJournal.has(r.itemId) || p.get(r.itemId)) continue;
           if (r.meshQuestion) p.upsert(this.meshQuestionItem(r));
@@ -2463,6 +2475,17 @@ export class Core {
         const required = [...rt.requests.values()]
           .filter((r) => (r.state === "pending" || r.state === "submitted") && !included.has(r.itemId))
           .flatMap((r) => projection.get(r.itemId) ?? []);
+        if (rt.requestLedgerUnknown) {
+          for (const item of required) included.add(item.id);
+          for (const item of journal.unresolvedRequestItems()) {
+            if (included.has(item.id)) continue;
+            const visible = projection.get(item.id);
+            if (visible?.kind === "request" && (visible.state === "pending" || visible.state === "submitted")) {
+              required.push(visible);
+              included.add(item.id);
+            }
+          }
+        }
         required.push(...this.channels.threadItems(rt.id).filter((item) => !included.has(item.id)));
         if (required.length) result.requiredItems = required;
         client.onSnapshot(rt.id, position);
@@ -5143,6 +5166,7 @@ export class Core {
       }
       if (rt.requestLedgerUnknown) {
         await this.editRequests(rt, async () => { rt.retryRequestLedger(); });
+        if (rt.requestLedgerUnknown) throw notActed("pending_work_unknown", "YAAC is recovering request storage. Answer after storage recovers.");
       }
       const rec = rt.requests.get(p.requestId);
       if (!rec) throw notActed("request_not_found", `no request ${String(p.requestId)} in this thread`);

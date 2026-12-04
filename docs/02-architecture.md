@@ -921,10 +921,11 @@ The journal maintenance worker processes one thread at a time, after a turn or w
 busy journal crosses a byte threshold. It streams a committed prefix through the same
 ordered writer, then publishes the replacement name before removing any replay data from
 the in-memory view. New events wait in the accounted append queue during that swap.
-Reads and reset snapshots restore unresolved request cards from the durable
-request ledger when journal trimming removes their openings. A legacy request
-whose only body survives in the journal holds its opening at the trim boundary.
-An unreadable request ledger also protects journal request bodies until recovery.
+Before publishing a trim, the journal checkpoints unresolved request bodies
+with the trim metadata. Reads and reset snapshots reconstruct those openings
+and apply any newer replayed request state. When the request ledger is
+unreadable, the journal still shows the pending card and the roster marks the
+thread as needing attention. Answers wait for ledger recovery.
 Each target connection keeps a ready set of subscriptions with unsent events. The pump
 visits them in round-robin order and retains new wakes while its writer is backpressured.
 

@@ -37,6 +37,28 @@ export interface IngressStamp { id: string; position: number }
 
 interface OutputReference { version: string; bytes: number }
 
+type RequestCard = Extract<Item, { kind: "request" }>;
+interface RequestCheckpoint { seq: number; item: RequestCard }
+
+function advanceRequestCheckpoint(rows: Map<string, RequestCheckpoint>, { event, seq }: JournalEntry): void {
+  const card = "item" in event && event.item.kind === "request" ? event.item : undefined;
+  const id = card?.id ?? (event.type === "requestChanged" ? event.itemId : undefined);
+  if (id === undefined) return;
+  const previous = rows.get(id);
+  if (previous && previous.seq >= seq) return;
+  const state = card?.state ?? (event.type === "requestChanged" ? event.state : undefined);
+  if (state !== "pending" && state !== "submitted") {
+    rows.delete(id);
+  } else if (card) {
+    rows.set(id, { seq, item: card });
+  } else if (previous && event.type === "requestChanged") {
+    const item = { ...previous.item, state };
+    if (event.resolution === undefined) delete item.resolution;
+    else item.resolution = event.resolution;
+    rows.set(id, { seq, item });
+  }
+}
+
 export interface JournalEntry {
   seq: number;
   /** Last sequence number this entry covers (compacted runs); `seq` when absent. */
@@ -65,6 +87,8 @@ interface MetaFile {
   sealedInodes?: { primary: string | null; fallback: string | null };
   /** File references whose item records were removed by a journal trim. */
   outputs?: Record<string, OutputReference>;
+  /** Unresolved request bodies at the trim cut. These records do not occupy replay positions. */
+  requests?: Record<string, RequestCheckpoint>;
 }
 
 // The legacy reader uses this lease like any other client cursor. It preserves the
@@ -89,8 +113,6 @@ export interface JournalOptions {
   persistence?: Persistence;
   /** The ingress cursor that has crossed its own publication barrier. */
   appliedIngress?: () => number;
-  /** A legacy pending request may lack a body in the durable request ledger. */
-  journalOnlyRequests?: () => ReadonlySet<string> | "all";
   /** Per-thread size cap in bytes; the oldest events are trimmed beyond it. */
   ceilingBytes: number;
   /** Drop cursors of clients not seen for this long. */
@@ -179,6 +201,7 @@ export class Journal {
   private foldRequested = false;
   private nextFoldCheck = RECLAIM_BYTES;
   private requestedTrim = 0;
+  private readonly openRequests = new Map<string, RequestCheckpoint>();
 
   private constructor(
     readonly dir: string,
@@ -236,6 +259,10 @@ export class Journal {
     if (meta.sealedInodes !== undefined && !validSeal(meta.sealedInodes)) throw new RecoveryError(metaFile, "invalid journal seal");
     if (meta.outputs !== undefined && (!recoveryObject(meta.outputs) || !Object.values(meta.outputs).every(validOutputReference))) {
       throw new RecoveryError(metaFile, "invalid retained tool output references");
+    }
+    if (meta.requests !== undefined && (!recoveryObject(meta.requests)
+      || !Object.entries(meta.requests).every(([id, value]) => validRequestCheckpoint(id, value, meta.headSeq)))) {
+      throw new RecoveryError(metaFile, "invalid retained request bodies");
     }
     if (!primary && !fallback && meta.headSeq > 0) throw new RecoveryError(eventsFile, "both journal data files are missing");
     const shutdownAcks = meta.acks;
@@ -317,6 +344,8 @@ export class Journal {
     // The swap commits the trim. Recover the boundary if a crash kept the previous meta.
     this.meta.trimmedThrough = this.list[0] ? this.list[0].seq - 1 : this.meta.headSeq;
     if (this.meta.trimmedThrough > 0) this.meta.complete = false;
+    for (const [id, checkpoint] of Object.entries(this.meta.requests ?? {})) this.openRequests.set(id, checkpoint);
+    for (const entry of this.list) advanceRequestCheckpoint(this.openRequests, entry);
     const newGap = this.inspectCoverage();
     // An empty sealed journal has no replay inode yet. Opening one here would
     // manufacture a lineage mismatch before the seal can be verified.
@@ -611,6 +640,7 @@ export class Journal {
     for (const { entry, bytes } of records) {
       this.meta.headSeq = entry.seq;
       this.list.push(entry);
+      advanceRequestCheckpoint(this.openRequests, entry);
       if (entry.meta?.ingress) this.ingressEntries.set(entry.meta.ingress.id, entry);
       const { event } = entry;
       recordBytes(`journal ${"item" in event ? event.item.kind : event.type}`, bytes);
@@ -743,12 +773,26 @@ export class Journal {
     return (this.meta.replayAfterGap ?? 0) <= this.trimmedThrough;
   }
 
+  *retainedRequestItems(): IterableIterator<RequestCard> {
+    for (const { item } of Object.values(this.meta.requests ?? {})) yield item;
+  }
+
+  *unresolvedRequestItems(): IterableIterator<RequestCard> {
+    for (const { item } of this.openRequests.values()) yield item;
+  }
+
+  hasRetainedRequest(id: string): boolean {
+    return this.meta.requests !== undefined && Object.hasOwn(this.meta.requests, id);
+  }
+
   /** The item as it was after every event up to and including `seq`; null if unknown. */
   itemStateAt(itemId: string, seq: number): Item | null {
-    let state: Item | null = null;
+    const checkpoint = this.hasRetainedRequest(itemId) ? this.meta.requests![itemId] : undefined;
+    const base = checkpoint && checkpoint.seq <= seq ? checkpoint : undefined;
+    let state: Item | null = base ? clone(base.item) : null;
     for (const e of this.list) {
       if (e.seq > seq) break;
-      if (eventItemId(e.event) !== itemId) continue;
+      if (e.seq <= (base?.seq ?? 0) || eventItemId(e.event) !== itemId) continue;
       const ev = e.event as unknown as Record<string, unknown>;
       if (ev.item) state = clone(ev.item as Item);
       else if (e.event.type === "itemDelta" && state) applyDelta(state, e.event.field, e.event.delta);
@@ -853,7 +897,7 @@ export class Journal {
     this.assertOpen();
     this.foldRequested = false;
     const fallback = this.usingFallback;
-    const forced = this.limitTrim(Math.max(this.ceilingTrim(), this.requestedTrim));
+    const forced = this.limitIngressTrim(Math.max(this.ceilingTrim(), this.requestedTrim));
     const now = Date.now();
     const drop = fallback ? 0 : Math.max(this.indexAfter(forced), this.compactionTrimIndex(now));
     const { entries, folded } = fallback ? { entries: this.list, folded: 0 } : this.foldPrefix(drop);
@@ -877,9 +921,11 @@ export class Journal {
     let openedFallback = false;
     let installed = false;
     try {
-      // Metadata keeps the head for an empty journal and outputs whose last reference is trimmed.
-      if (this.retainTrimmedOutputs(drop) || entries.length === 0) {
-        await persistence.replaceStream(this.metaFile, "journal/meta.json", [JSON.stringify(this.meta)]);
+      // Publish checkpoint bodies before a replacement can remove their replay records.
+      const requests = this.checkpointTrimmedRequests(drop);
+      if (this.retainTrimmedOutputs(drop) || entries.length === 0 || requests) {
+        await persistence.replaceStream(this.metaFile, "journal/meta.json", [JSON.stringify(requests ? { ...this.meta, requests } : this.meta)]);
+        if (requests) this.meta.requests = requests;
       }
       // A denied rename and primary reopen can leave this inode in the replay set.
       if (!fallback && this.unsyncedFiles.has(this.eventsFile)) {
@@ -1014,7 +1060,7 @@ export class Journal {
   }
 
   private compactionTrimIndex(now: number): number {
-    const drop = this.indexAfter(this.limitTrim(this.lowestAck(now)));
+    const drop = this.indexAfter(this.limitIngressTrim(this.lowestAck(now)));
     return (this.byteOffsets[drop - 1] ?? 0) >= RECLAIM_BYTES ? drop : 0;
   }
 
@@ -1022,21 +1068,11 @@ export class Journal {
     return entry.meta?.ingress !== undefined && entry.meta.ingress.position > (this.opts.appliedIngress?.() ?? 0);
   }
 
-  private limitTrim(seq: number): number {
-    if (seq <= this.trimmedThrough) return seq;
+  private limitIngressTrim(seq: number): number {
+    if (!this.ingressEntries.size) return seq;
     for (const entry of this.ingressEntries.values()) {
       if (entry.seq > seq) break;
-      if (this.ingressPinned(entry)) {
-        seq = entry.seq - 1;
-        break;
-      }
-    }
-    const requests = this.opts.journalOnlyRequests?.();
-    if (requests === "all" || requests?.size) {
-      for (const { seq: start, event } of this.list) {
-        if (start > seq) break;
-        if ("item" in event && event.item.kind === "request" && (requests === "all" || requests.has(event.item.id))) return start - 1;
-      }
+      if (this.ingressPinned(entry)) return entry.seq - 1;
     }
     return seq;
   }
@@ -1098,7 +1134,7 @@ export class Journal {
       return;
     }
     if (this.usingFallback) return;
-    seq = this.limitTrim(seq);
+    seq = this.limitIngressTrim(seq);
     const idx = this.indexAfter(seq);
     // A compacted entry straddling `seq` is kept whole; the trim point is what is really gone.
     const kept = this.list.slice(idx);
@@ -1147,9 +1183,17 @@ export class Journal {
       // Retain references to full outputs and the head before dropping their last replay records.
       const trim = this.indexAfter(entries[0] ? entries[0].seq - 1 : this.headSeq);
       const changedOutputs = this.retainTrimmedOutputs(trim);
-      if (entries.length === 0 || changedOutputs) {
-        this.writeMeta();
-        this.syncNames();
+      const requests = this.checkpointTrimmedRequests(trim);
+      if (entries.length === 0 || changedOutputs || requests) {
+        const previous = this.meta.requests;
+        if (requests) this.meta.requests = requests;
+        try {
+          this.writeMeta();
+          this.syncNames();
+        } catch (error) {
+          this.meta.requests = previous;
+          throw error;
+        }
       }
       if (!this.usingFallback) {
         // A leftover fallback must be removed before this rewrite can trim its entries.
@@ -1217,6 +1261,18 @@ export class Journal {
   private announceRewrite(): void {
     this.outputReclaimSafe = true;
     for (const listener of this.rewriteListeners) listener();
+  }
+
+  private checkpointTrimmedRequests(drop: number): MetaFile["requests"] {
+    let requests: Map<string, RequestCheckpoint> | undefined;
+    for (let i = 0; i < drop; i++) {
+      const entry = this.list[i]!;
+      const { event } = entry;
+      if (event.type !== "requestChanged" && !("item" in event && event.item.kind === "request")) continue;
+      requests ??= new Map(Object.entries(this.meta.requests ?? {}));
+      advanceRequestCheckpoint(requests, entry);
+    }
+    return requests ? Object.fromEntries(requests) : undefined;
   }
 
   private retainTrimmedOutputs(trim: number): boolean {
@@ -1411,6 +1467,15 @@ function replayInode(file: string): string | null {
 
 function validSeal(value: unknown): boolean {
   return recoveryObject(value) && [value.primary, value.fallback].every((identity) => identity === null || typeof identity === "string");
+}
+
+function validRequestCheckpoint(id: string, value: unknown, head: number): boolean {
+  if (!recoveryObject(value) || !natural(value.seq) || value.seq === 0 || value.seq > head || !recoveryObject(value.item)) return false;
+  const { item } = value;
+  return item.kind === "request" && item.id === id && typeof item.turnId === "string"
+    && typeof item.requestId === "string" && typeof item.requestKind === "string"
+    && (item.state === "pending" || item.state === "submitted")
+    && (item.requestKind !== "question" || Array.isArray(item.questions));
 }
 
 function validOutputReference(value: unknown): value is OutputReference {

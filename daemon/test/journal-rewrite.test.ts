@@ -1268,6 +1268,61 @@ function powerLossDisk(dir: string) {
 
 const textDelta = (delta: string): ThreadEvent => ({ type: "itemDelta", itemId: "a", field: "text", delta });
 
+test("a request trim publishes its checkpoint before the replay name and retires it after settlement", (t) => {
+  const dir = tmpHome();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const disk = powerLossDisk(dir);
+  const metadata = path.join(dir, "meta.json");
+  const item: Item = { kind: "request", requestKind: "question", id: "card", turnId: "turn",
+    requestId: "request", status: "inProgress", state: "pending", questions: [{ id: "q", text: "Continue?" }] };
+  const initial = Journal.open(dir, DEFAULT_JOURNAL_OPTIONS, true);
+  let checkpoint: Buffer | undefined;
+  let beforeSwap: ReturnType<typeof disk.image> | undefined;
+  let afterSwap: ReturnType<typeof disk.image> | undefined;
+  try {
+    initial.append({ type: "itemStarted", item }, undefined, true);
+    initial.append(textDelta("retained output"), undefined, true);
+    beforeSwap = disk.image();
+    const syncDirectory = fsio.syncJournalDirectory;
+    fsio.syncJournalDirectory = file => {
+      syncDirectory(file);
+      const bytes = fs.readFileSync(metadata);
+      if (JSON.parse(bytes.toString("utf8")).requests?.[item.id]) checkpoint = bytes;
+    };
+    const rename = fsio.renameSync;
+    fsio.renameSync = (from, to) => {
+      if (to === disk.primary) assert.deepEqual(JSON.parse(checkpoint!.toString("utf8")).requests[item.id], { seq: 1, item });
+      rename(from, to);
+    };
+    initial.trimThrough(1);
+    assert.equal(initial.trimmedThrough, 1);
+    afterSwap = disk.image();
+  } finally { initial.close(); }
+
+  for (const image of [beforeSwap!, afterSwap!]) {
+    disk.restore(image);
+    fs.writeFileSync(metadata, checkpoint!);
+    const reopened = Journal.open(dir, DEFAULT_JOURNAL_OPTIONS, false);
+    try {
+      assert.deepEqual([...reopened.unresolvedRequestItems()], [item]);
+      assert.deepEqual(reopened.itemStateAt(item.id, reopened.headSeq), item);
+    } finally { reopened.close(); }
+  }
+  // A power-loss image can retain the empty fallback directory entry. Retire
+  // that image-only writer before testing a second ordinary trim.
+  assert.equal(fs.statSync(disk.fallback, { throwIfNoEntry: false })?.size ?? 0, 0);
+  fs.rmSync(disk.fallback, { force: true });
+  const settled = Journal.open(dir, DEFAULT_JOURNAL_OPTIONS, false);
+  try {
+    const end = settled.append({ type: "requestChanged", requestId: item.requestId, itemId: item.id, state: "resolved" }, undefined, true);
+    settled.append(textDelta("after the answer"), undefined, true);
+    settled.trimThrough(end.seq);
+    assert.equal(settled.trimmedThrough, end.seq);
+    assert.deepEqual([...settled.unresolvedRequestItems()], []);
+    assert.deepEqual([...settled.retainedRequestItems()], []);
+  } finally { settled.close(); }
+});
+
 for (const [label, inject, retained] of [
   ["before the replacement file's fsync", { tempSync: true }, [1, 2, 3]],
   ["before opening the fallback writer", { fallbackOpen: true }, [1, 2, 3]],

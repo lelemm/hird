@@ -407,23 +407,8 @@ export class ThreadRuntime {
     return this.record.id;
   }
 
-  journalOptions(opts: JournalOptions): JournalOptions {
-    return {
-      ...opts,
-      journalOnlyRequests: () => {
-        if (this.requestLedgerUnknown) return "all";
-        const ids = new Set<string>();
-        for (const request of this.requests.values()) {
-          if ((request.state === "pending" || request.state === "submitted")
-            && !request.raised && !request.openingItem && !request.meshQuestion) ids.add(request.itemId);
-        }
-        return ids;
-      },
-    };
-  }
-
   openJournal(opts: JournalOptions, fresh: boolean): Journal {
-    if (!this.journal) this.journal = Journal.open(path.join(this.dir, "journal"), this.journalOptions(opts), fresh);
+    if (!this.journal) this.journal = Journal.open(path.join(this.dir, "journal"), opts, fresh);
     return this.journal;
   }
 
