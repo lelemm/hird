@@ -104,10 +104,24 @@ public partial class MainWindow
             Surface("sidebar.search.clear", SidebarPane.ClearSearch, true);
         }
         Surface("sidebar.footer.settings", useRailControls ? RailSettings : SidebarPane.SettingsButton, true,
-            useRailControls ? null : SidebarPane.SettingsLabel);
+            useRailControls ? RailSettingsIcon : SidebarPane.SettingsLabel);
+        Surface("sidebar.footer.status", useRailControls ? RailUsage : SidebarPane.Usage, true);
+        if (sidebarUsagePlate is { } status)
+        {
+            Surface("menu.surface.sidebar.usage", status);
+            foreach (var element in CaptureControls(status))
+            {
+                var id = AutomationProperties.GetAutomationId(element);
+                if (id.StartsWith("menu.header.sidebar.usage.", StringComparison.Ordinal) ||
+                    id is "menu.item.shell.story" or "menu.item.status.components")
+                    Surface(id, element, element is Button, CaptureDescendant<TextBlock>(element, "SidebarStatusLabel"));
+            }
+        }
         if (IsIncludedInCapture(SidebarPane, root))
         {
             var clip = BoundsIn(SidebarPane.ListHost, root);
+            Surface("sidebar.list.viewport", SidebarPane.ListHost);
+            Region("sidebar-list", SidebarPane.ListHost);
             if (CaptureDescendant<ScrollViewer>(SidebarPane.Threads, "ScrollViewer") is { } sidebarScroll
                 && sidebarScroll.Template.FindName("PART_VerticalScrollBar", sidebarScroll) is ScrollBar { Visibility: Visibility.Visible } bar
                 && bar.Template.FindName("PART_Track", bar) is Track track
@@ -408,7 +422,7 @@ public partial class MainWindow
                     hitBounds: labelButton is null ? bounds : Rect.Intersect(BoundsIn(labelButton, root), clip));
             }
         }
-        if (dialogMenu is { } menu)
+        if (sidebarUsagePlate is null && dialogMenu is { } menu)
         {
             Surface(AutomationProperties.GetAutomationId(menu), menu);
             foreach (var item in CaptureControls(menu).OfType<ListBoxItem>())

@@ -745,6 +745,41 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
     out
 }
 
+pub const SETTINGS_LABEL: &str = "Settings";
+pub const STATUS_LABEL: &str = "Usage and hub";
+pub const USAGE_HEADING: &str = "Usage";
+pub const HUB_HEADING: &str = "Hub";
+pub const STORY_HEADING: &str = "Play the next moment of the story";
+pub const STORY_STREAM: &str = "Stream a reply in this thread";
+pub const STORY_UNREAD: &str = "Mark finished agents unread";
+pub const STORY_RESET: &str = "Start the story again";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FooterAction {
+    Updates,
+    Demo,
+}
+
+impl FooterAction {
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Updates => "status.components",
+            Self::Demo => "shell.story",
+        }
+    }
+}
+
+pub fn footer_actions(outdated: usize, demo: bool) -> impl Iterator<Item = (FooterAction, String, Option<&'static str>)> {
+    [
+        (outdated > 0).then(|| (
+            FooterAction::Updates,
+            format!("{outdated} to update"),
+            Some("Some of YAAC's components are older than this build. Show them"),
+        )),
+        demo.then(|| (FooterAction::Demo, "Play the story".into(), None)),
+    ].into_iter().flatten()
+}
+
 /// The footer's hub line (D106): a connection icon — crossed out while the hub cannot be
 /// reached — and the targets as counts only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -755,6 +790,32 @@ pub struct HubFooter {
     pub up: usize,
     /// Enabled targets that are not (hidden when 0).
     pub down: usize,
+}
+
+impl HubFooter {
+    pub const fn label(self) -> &'static str {
+        if self.reachable { "Hub running" } else { "The hub cannot be reached" }
+    }
+
+    pub const fn rail_help(self) -> &'static str {
+        if self.reachable { "Usage and hub: hub running" } else { "Usage and hub: the hub cannot be reached" }
+    }
+
+    pub fn compact_counts(self) -> impl Iterator<Item = String> {
+        [Some(format!("↑{}", self.up)), (self.down > 0).then(|| format!("↓{}", self.down))]
+            .into_iter().flatten()
+    }
+
+    pub fn counts(self) -> String {
+        format!("↑{} ↓{}", self.up, self.down)
+    }
+}
+
+pub fn footer_targets(state: &AppState) -> impl Iterator<Item = String> + '_ {
+    state.targets.iter().filter(|t| t.entry.enabled).map(|t| {
+        let status = if t.connected() { "connected" } else { "not connected" };
+        format!("{} · {status}", t.entry.name)
+    })
 }
 
 /// The footer's hub line, from the state.

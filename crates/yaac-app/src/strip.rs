@@ -24,7 +24,7 @@ use crate::ux_side;
 const CELL: f32 = row::ICON_HIT;
 const CARD_W: f32 = 300.0;
 /// One provider's usage at the foot: its glyph over its bar.
-const USAGE_H: f32 = 24.0;
+const USAGE_H: f32 = yaac_core::design::usage::RAIL_ACCOUNT;
 
 pub(crate) fn mark(ui: &egui::Ui, p: &crate::theme::Palette, side: Rect) {
     let cx = side.center().x;
@@ -94,14 +94,14 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
         foot - status_height - if needs > 0 { CELL } else { 0.0 } - space::S
     };
     let notice = crate::sidebar::floating_notice(ui, app, pos2(side.right() + space::S, notice_bottom), actions);
-    if button(ui, cell(foot), "settings", &crate::commander::tip(app, "Settings", Cmd::Settings), icon::GEAR).clicked() {
+    if button(ui, cell(foot), "settings", &crate::commander::tip(app, yaac_core::sidebar::SETTINGS_LABEL, Cmd::Settings), icon::GEAR).clicked() {
         actions.push(Action::Settings(true));
     }
     let body = yaac_core::shell_layout::one_view(ui.ctx().content_rect().width())
         .then(|| ui.ctx().content_rect().with_min_y(body_top));
     foot = status(ui, app, &panel, &usage, cx, foot, body, actions);
     if needs > 0 {
-        let w = ux_side::needs_width(ui, needs).min(side.width() - space::XS * 2.0);
+        let w = ux_side::needs_width(ui, needs).min(yaac_core::design::usage::RAIL_WIDTH);
         foot -= CELL;
         let r = Rect::from_min_size(pos2(cx - w / 2.0, foot), vec2(w, CELL));
         crate::sidebar::needs_button(ui, app, r, needs, "sidebar.bar.needs", actions);
@@ -273,10 +273,10 @@ fn status(ui: &mut egui::Ui, app: &mut YaacApp, panel: &yaac_core::limits::Panel
     let p = app.p;
     // As wide as the needs-you count above it: the strip less 4 on each side.
     let h = CELL + USAGE_H * usage.len() as f32;
-    let half = CELL / 2.0 + space::XS;
+    let half = yaac_core::design::usage::RAIL_WIDTH / 2.0;
     let rect = Rect::from_min_max(pos2(cx - half, bottom - h), pos2(cx + half, bottom));
     let resp = ui.interact(rect, egui::Id::unique("strip-status"), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Usage and hub"));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, yaac_core::sidebar::STATUS_LABEL));
     let popup_id = egui::Popup::default_response_id(&resp);
     let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
     let st = ux_side::or(ux_side::state(&resp, "sidebar.footer.status"), Interaction { open, ..Interaction::default() });
@@ -298,7 +298,7 @@ fn status(ui: &mut egui::Ui, app: &mut YaacApp, panel: &yaac_core::limits::Panel
         ux::focus_ring(painter, rect, p.focus);
     }
     crate::anchors::record(ui.ctx(), "sidebar.footer.status", ux::Painted { visual: rect, hit: rect, text: None });
-    let resp = resp.on_hover_text(if f.reachable { "Usage and hub: hub running" } else { "Usage and hub: the hub cannot be reached" });
+    let resp = resp.on_hover_text(f.rail_help());
     let demo = crate::sidebar::show_status_popover(ui, app, panel, &resp, body, actions);
     if demo {
         crate::sidebar::open_demo(ui.ctx(), app);

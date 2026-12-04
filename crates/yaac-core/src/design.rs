@@ -116,6 +116,7 @@ pub mod row {
     /// An icon-only action: its hit area and its glyph.
     pub const ICON_HIT: f32 = 32.0;
     pub const ICON: f32 = 16.0;
+    pub const ICON_INSET: f32 = (ICON_HIT - ICON) / 2.0;
     /// Indentation of one tree level.
     pub const INDENT: f32 = 16.0;
     /// A row's inset from the edges of the panel or list it sits in.
@@ -326,6 +327,15 @@ pub mod usage {
     pub const TEXT_FROM: u32 = 80;
     /// The button's padding on each side.
     pub const PAD: f32 = 4.0;
+    /// One account's vertical slot in the compact sidebar footer.
+    pub const RAIL_ACCOUNT: f32 = 24.0;
+    pub const POPOVER: f32 = 300.0;
+    pub const POPOVER_BODY_INSET: f32 = super::space::S * 2.0;
+    pub const RAIL_WIDTH: f32 = super::row::ICON_HIT + super::space::XS * 2.0;
+    pub const RIGHT_INSET: f32 = super::row::PAD_X - PAD;
+    pub const SEGMENT_RADIUS: f32 = 1.0;
+    pub const PARTIAL: f32 = 0.45;
+    pub const STALE: f32 = 0.55;
 }
 
 /// Menus: flat, grouped by section headers, rows of `row::ONE`.
@@ -394,7 +404,7 @@ pub fn metrics() -> Value {
         "row": {
             "one": row::ONE, "two": row::TWO, "three": row::THREE, "padY": row::PAD_Y, "padX": row::PAD_X,
             "slot": row::SLOT, "gap": row::GAP, "titleOffset": row::TITLE_OFFSET, "searchInset": row::TITLE_OFFSET,
-            "iconHit": row::ICON_HIT, "icon": row::ICON, "indent": row::INDENT,
+            "iconHit": row::ICON_HIT, "icon": row::ICON, "iconInset": row::ICON_INSET, "indent": row::INDENT,
             "inset": row::INSET, "activity": row::ACTIVITY, "unreadDot": row::UNREAD_DOT, "menuInset": menu::PAD,
         },
         "line": { "hairline": line::HAIRLINE, "focus": line::FOCUS, "accent": line::ACCENT, "multi": line::MULTI },
@@ -459,7 +469,9 @@ pub fn metrics() -> Value {
         "usage": {
             "glyph": usage::GLYPH, "segments": usage::SEGMENTS, "segment": usage::SEGMENT, "segmentGap": usage::SEGMENT_GAP,
             "barW": usage::BAR_W, "glyphGap": usage::GLYPH_GAP, "textGap": usage::TEXT_GAP, "itemGap": usage::ITEM_GAP,
-            "textFrom": usage::TEXT_FROM, "pad": usage::PAD,
+            "textFrom": usage::TEXT_FROM, "pad": usage::PAD, "railAccount": usage::RAIL_ACCOUNT, "popover": usage::POPOVER,
+            "popoverBodyInset": usage::POPOVER_BODY_INSET, "railWidth": usage::RAIL_WIDTH, "rightInset": usage::RIGHT_INSET,
+            "segmentRadius": usage::SEGMENT_RADIUS,
         },
     })
 }

@@ -165,16 +165,22 @@
           </ScrollViewer>
           <StackPanel Grid.Row="2">
             <Button x:Name="RailNeeds" Style="{StaticResource RailButton}" Height="{DynamicResource Design.row.iconHit}"
-                    Foreground="{DynamicResource YaacFailure}" Click="NeedsClicked" AutomationProperties.Name="Needs you">
-              <StackPanel Orientation="Horizontal">
-                <TextBlock x:Name="RailNeedsIcon" Text="{DynamicResource Design.icons.needs-you}" FontFamily="{DynamicResource YaacIconFont}"
-                           FontSize="{DynamicResource Design.row.icon}" VerticalAlignment="Center" Margin="{DynamicResource Design.space.xs.right}" />
+                    Foreground="{DynamicResource YaacFailure}" Click="NeedsClicked" HorizontalContentAlignment="Left"
+                    Width="{DynamicResource Design.usage.railWidth}">
+              <StackPanel Orientation="Horizontal" Margin="{DynamicResource Design.row.iconInset.left}">
+                <Grid Width="{DynamicResource Design.row.icon}" Margin="{DynamicResource Design.space.xs.right}">
+                  <TextBlock x:Name="RailNeedsIcon" Text="{DynamicResource Design.icons.needs-you}" FontFamily="{DynamicResource YaacIconFont}"
+                             FontSize="{DynamicResource Design.row.icon}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Grid>
                 <TextBlock x:Name="RailNeedsNumber" FontSize="{DynamicResource Design.type.caption.size}" FontWeight="Bold" VerticalAlignment="Center" />
               </StackPanel>
             </Button>
-            <views:UsageMeter x:Name="RailUsage" Compact="True" Visibility="Collapsed" />
-            <Button x:Name="RailSettings" Style="{StaticResource CaptionButton}" Content="{DynamicResource Design.icons.gear}" Click="SettingsClicked"
-                    AutomationProperties.Name="Settings" ToolTip="Settings (Ctrl+,)" />
+            <views:UsageMeter x:Name="RailUsage" Compact="True" HorizontalAlignment="Center" Width="{DynamicResource Design.usage.railWidth}"
+                              Style="{StaticResource RailButton}" />
+            <Button x:Name="RailSettings" Style="{StaticResource CaptionButton}" Click="SettingsClicked"
+                    AutomationProperties.AutomationId="sidebar.footer.settings">
+              <TextBlock x:Name="RailSettingsIcon" Text="{DynamicResource Design.icons.gear}" />
+            </Button>
             <Border Height="{DynamicResource Design.row.inset}" />
           </StackPanel>
           <Popup x:Name="RailHover" Placement="Custom" AllowsTransparency="True" Focusable="False"

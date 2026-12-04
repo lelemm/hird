@@ -49,7 +49,7 @@ public partial class MainWindow : Window
         SidebarPane.NeedsButton.Click += NeedsClicked;
         SidebarPane.CollapseButton.Click += SidebarClicked;
         SidebarPane.SettingsButton.Click += SettingsClicked;
-        SidebarPane.ScenesButton.Click += ScenesClicked;
+        InitializeSidebarFooter();
         TranscriptPane.Command += Send;
         TranscriptPane.ObserveVisibleRequests(QueueVisiblePrRows);
         TranscriptPreviewPane.ObserveVisibleRequests(QueueVisiblePrRows);
@@ -225,6 +225,8 @@ public partial class MainWindow : Window
             if (captureBrowserTools) BrowserPane.ShowCaptureToolMenu();
             if (capturePaneAdd) BrowserPane.ShowCaptureAddMenu();
             if (captureDocumentMenu is bool selected) BrowserPane.ShowCaptureDocumentMenu(selected);
+            if (Flag(sidebarFooter, "captureOpen") && !settingsOpen)
+                OpenSidebarUsage(sidebarCollapsed && !narrowSidebarOpen ? RailUsage : SidebarPane.Usage);
             if (captureSectionMenu.Length > 0 && IsIncludedInCapture(SidebarPane, root))
                 SidebarPane.ShowCaptureHeaderMenu(captureSectionMenu);
             root.UpdateLayout();
@@ -397,7 +399,7 @@ public partial class MainWindow : Window
         if (views.TryGetProperty("sidebar", out var sidebar))
         {
             SidebarPane.Render(sidebar);
-            RailUsage.Render(sidebar.TryGetProperty("usage", out var usage) ? usage : default);
+            RenderSidebarFooter(sidebar.Get("footer"));
             SetRailData(sidebar);
         }
         if (views.TryGetProperty("transcript", out var transcript)) TranscriptPane.Render(transcript);
@@ -472,6 +474,9 @@ public partial class MainWindow : Window
         tray?.Update(count, Text(shell, "trayTooltip"));
         SidebarPane.RenderNavigation(shell.Value("sidebarNavigation"), count);
         RailNeedsNumber.Text = count.ToString();
+        RailNeeds.ToolTip = SidebarPane.NeedsButton.ToolTip;
+        System.Windows.Automation.AutomationProperties.SetName(RailNeeds,
+            System.Windows.Automation.AutomationProperties.GetName(SidebarPane.NeedsButton));
         RailNeeds.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
         var status = shell.Value("status");
         var id = status.Value("id");
@@ -485,7 +490,6 @@ public partial class MainWindow : Window
         RenderHistory(SidebarPane.ForwardButton, shell, "forward");
         RenderHistory(RailBack, shell, "back");
         RenderHistory(RailForward, shell, "forward");
-        RenderScenes(shell);
         if (shell.TryGetProperty("dialog", out var dialogView))
             RenderDialog(dialogView);
         RenderInbox(shell.TryGetProperty("inbox", out var inboxRows) ? inboxRows : default);
@@ -756,38 +760,6 @@ public partial class MainWindow : Window
             restore ? "Design.icons.restore" : "Design.icons.maximize");
         MaximizeButton.ToolTip = restore ? "Restore" : "Maximize";
         System.Windows.Automation.AutomationProperties.SetName(MaximizeButton, (string)MaximizeButton.ToolTip);
-    }
-
-    private void RenderScenes(JsonElement shell)
-    {
-        SidebarPane.ScenesButton.Visibility = captureFile is null && Flag(shell, "demo")
-            ? Visibility.Visible : Visibility.Collapsed;
-        if (SidebarPane.ScenesButton.Visibility != Visibility.Visible) return;
-        if (SidebarPane.ScenesButton.ContextMenu != null || !shell.TryGetProperty("scenes", out var scenes)) return;
-        var menu = new ContextMenu { PlacementTarget = SidebarPane.ScenesButton, Placement = PlacementMode.Bottom };
-        foreach (var scene in scenes.EnumerateArray())
-        {
-            var id = scene.GetProperty("id").GetInt32();
-            var item = new MenuItem { Header = Text(scene, "label") };
-            item.Click += (_, _) => Send("shell.scene", new { id });
-            menu.Items.Add(item);
-        }
-        menu.Items.Add(new Separator());
-        var stream = new MenuItem { Header = "Stream a reply in this thread" };
-        stream.Click += (_, _) => Send("shell.stream");
-        menu.Items.Add(stream);
-        var unread = new MenuItem { Header = "Mark finished agents unread" };
-        unread.Click += (_, _) => Send("shell.unreadDemo");
-        menu.Items.Add(unread);
-        var reset = new MenuItem { Header = "Reset demo" };
-        reset.Click += (_, _) => Send("shell.reset");
-        menu.Items.Add(reset);
-        SidebarPane.ScenesButton.ContextMenu = menu;
-    }
-
-    private void ScenesClicked(object sender, RoutedEventArgs args)
-    {
-        if (SidebarPane.ScenesButton.ContextMenu != null) SidebarPane.ScenesButton.ContextMenu.IsOpen = true;
     }
 
     private void RenderShortcuts(JsonElement bindings)

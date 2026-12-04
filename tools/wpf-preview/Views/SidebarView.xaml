@@ -388,6 +388,7 @@
       <RowDefinition Height="Auto" />
       <RowDefinition Height="*" />
       <RowDefinition Height="Auto" />
+      <RowDefinition Height="{DynamicResource Design.space.s.grid}" />
       <RowDefinition Height="Auto" />
     </Grid.RowDefinitions>
 
@@ -534,7 +535,7 @@
     </Grid>
 
     <Border x:Name="SelectionBar" Grid.Row="4" Background="{DynamicResource YaacSelected}" CornerRadius="5"
-            Margin="0,4,0,0" Padding="5,3" Visibility="Collapsed">
+            Margin="{DynamicResource Design.space.s.top}" Padding="5,3" Visibility="Collapsed">
       <DockPanel>
         <Button x:Name="ClearSelection" DockPanel.Dock="Right" Content="×"
                 Style="{StaticResource SidebarSmallButton}" AutomationProperties.Name="Clear selection"
@@ -548,26 +549,25 @@
       </DockPanel>
     </Border>
 
-    <StackPanel x:Name="SidebarFooter" Grid.Row="5" Margin="0,5,0,0">
-      <local:UsageMeter x:Name="Usage" Margin="0,0,0,5" Visibility="Collapsed" />
-      <Button x:Name="ScenesButton" Content="Demo: play the story" HorizontalAlignment="Left" />
-      <DockPanel>
-        <Button x:Name="SettingsButton" DockPanel.Dock="Left" AutomationProperties.Name="Settings"
-                ToolTip="Settings (Ctrl+,)" Style="{StaticResource YaacQuietButton}"
-                Height="{DynamicResource Design.row.one}" Margin="0,0,0,8" Padding="0">
-          <StackPanel Orientation="Horizontal" Margin="{DynamicResource Design.row.padX.horizontal}">
-            <TextBlock Text="{DynamicResource Design.icons.gear}" FontFamily="{DynamicResource YaacIconFont}"
-                       FontSize="{DynamicResource Design.row.icon}" Foreground="{DynamicResource YaacMuted}"
-                       Width="{DynamicResource Design.row.slot}" Margin="{DynamicResource Design.row.gap.right}"
-                       VerticalAlignment="Center" />
-            <TextBlock x:Name="SettingsLabel" Text="Settings" FontSize="{DynamicResource Design.type.ui.size}"
-                       VerticalAlignment="Center" />
-          </StackPanel>
-        </Button>
-        <ItemsControl x:Name="FooterActions" DockPanel.Dock="Left"
-                      ItemsPanel="{StaticResource SidebarActionPanel}" ItemTemplate="{StaticResource SidebarActionButton}" />
-        <TextBlock x:Name="FooterLabel" TextAlignment="Right" VerticalAlignment="Center" Style="{StaticResource SidebarQuietLabel}" />
-      </DockPanel>
-    </StackPanel>
+    <Grid Grid.Row="6" Margin="{DynamicResource Design.row.inset.bottom}">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="Auto" />
+        <ColumnDefinition Width="*" />
+      </Grid.ColumnDefinitions>
+      <Button x:Name="SettingsButton" AutomationProperties.AutomationId="sidebar.footer.settings"
+              Style="{StaticResource YaacQuietButton}" Height="{DynamicResource Design.row.one}" Padding="0">
+        <StackPanel Orientation="Horizontal" Margin="{DynamicResource Design.row.padX.horizontal}">
+          <TextBlock Text="{DynamicResource Design.icons.gear}" FontFamily="{DynamicResource YaacIconFont}"
+                     FontSize="{DynamicResource Design.row.icon}" Foreground="{DynamicResource YaacMuted}"
+                     Width="{DynamicResource Design.row.slot}" Margin="{DynamicResource Design.row.gap.right}"
+                     VerticalAlignment="Center" />
+          <TextBlock x:Name="SettingsLabel" FontSize="{DynamicResource Design.type.ui.size}"
+                     VerticalAlignment="Center" />
+        </StackPanel>
+      </Button>
+      <local:UsageMeter x:Name="Usage" Grid.Column="1" HorizontalAlignment="Right"
+                        Margin="{DynamicResource Design.usage.rightInset.right}"
+                        Height="{DynamicResource Design.row.one}" Style="{StaticResource YaacQuietButton}" />
+    </Grid>
   </Grid>
 </UserControl>

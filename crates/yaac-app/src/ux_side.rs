@@ -256,7 +256,7 @@ pub(crate) fn wordmark(ui: &Ui, p: &Palette, x: f32, cy: f32) -> Rect {
 /// The needs-you count: the `!` mark and the number (caption bold, failed colour), in a
 /// control as wide as an icon action plus the number.
 pub(crate) fn needs_width(ui: &Ui, n: usize) -> f32 {
-    ((row::ICON_HIT - row::ICON) / 2.0 + row::ICON + space::XS + width(ui, &n.to_string(), font(BOLD_CAPTION)) + (row::ICON_HIT - row::ICON) / 2.0).ceil()
+    (row::ICON_INSET + row::ICON + space::XS + width(ui, &n.to_string(), font(BOLD_CAPTION)) + row::ICON_INSET).ceil()
 }
 
 pub(crate) fn needs_count(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, n: usize) -> Painted {
@@ -266,7 +266,7 @@ pub(crate) fn needs_count(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, n: 
     } else if st.hovered {
         painter.rect_filled(rect, radius::CONTROL, p.hover);
     }
-    let gx = rect.left() + (row::ICON_HIT - row::ICON) / 2.0;
+    let gx = rect.left() + row::ICON_INSET;
     let g = ux::glyph(painter, pos2(gx + row::ICON / 2.0, rect.center().y), row::ICON, icon::NEEDS_YOU, p.failed);
     let t = put(painter, galley(ui, &n.to_string(), font(BOLD_CAPTION), p.failed), gx + row::ICON + space::XS, rect.center().y - text::CAPTION.line / 2.0, text::CAPTION.line, p.failed);
     if st.focused {
@@ -1470,17 +1470,11 @@ const SEG_GAP: f32 = usage::SEGMENT_GAP;
 const BAR_W: f32 = usage::BAR_W;
 const BAR_H: f32 = usage::SEGMENT;
 
-/// The hub's part of the cluster.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Hub {
-    pub reachable: bool,
-    pub up: usize,
-    pub down: usize,
-}
+pub(crate) use yaac_core::sidebar::HubFooter as Hub;
 
 fn usage_tone(kind: &str, p: &Palette, stale: bool) -> Color32 {
     let c = crate::limits_ui::colour(kind, p);
-    if stale { c.gamma_multiply(0.55) } else { c }
+    if stale { c.gamma_multiply(usage::STALE) } else { c }
 }
 
 /// The segments of one bar, from `left`, centred on `cy`.
@@ -1491,10 +1485,10 @@ pub(crate) fn usage_bar(painter: &Painter, p: &Palette, left: f32, cy: f32, u: &
         let r = Rect::from_min_size(pos2(left + i as f32 * (SEG_W + SEG_GAP), cy - BAR_H / 2.0), vec2(SEG_W, BAR_H));
         let fill = match s {
             Segment::Full => tone,
-            Segment::Partial => tone.gamma_multiply(0.45),
+            Segment::Partial => tone.gamma_multiply(usage::PARTIAL),
             Segment::Empty => p.pressed,
         };
-        painter.rect_filled(r, 1.0, fill);
+        painter.rect_filled(r, usage::SEGMENT_RADIUS, fill);
     }
     Rect::from_min_size(pos2(left, cy - BAR_H / 2.0), vec2(BAR_W, BAR_H))
 }
@@ -1516,14 +1510,6 @@ pub(crate) struct Plan {
     pub width: f32,
 }
 
-fn sync_text(hub: Hub) -> Vec<String> {
-    let mut out = vec![format!("↑{}", hub.up)];
-    if hub.down > 0 {
-        out.push(format!("↓{}", hub.down));
-    }
-    out
-}
-
 /// The plan for a cluster at most `room` wide.
 pub(crate) fn plan(ui: &Ui, usage: &[Usage<'_>], hub: Hub, room: f32) -> Plan {
     // A button: its width in whole units.
@@ -1533,45 +1519,29 @@ pub(crate) fn plan(ui: &Ui, usage: &[Usage<'_>], hub: Hub, room: f32) -> Plan {
 }
 
 fn plan_items(ui: &Ui, usage: &[Usage<'_>], hub: Hub, room: f32) -> Plan {
+    use yaac_core::limits::FooterPart;
+
     let cap = font(text::CAPTION);
     let unit = usage::GLYPH + usage::GLYPH_GAP + BAR_W + usage::ITEM_GAP;
     // Its content starts and ends `usage::PAD` inside the plate.
     let mut p = Plan { shown: vec![false; usage.len()], text: None, sync: false, width: usage::PAD * 2.0 + usage::GLYPH };
-    let tight = usage.iter().enumerate().max_by_key(|(_, u)| u.percent).map(|(i, _)| i);
-    let mut order: Vec<usize> = Vec::new();
-    if let Some(t) = tight {
-        order.push(t);
-    }
-    let try_add = |p: &mut Plan, w: f32| -> bool {
-        if p.width + w <= room {
-            p.width += w;
-            true
-        } else {
-            false
+    let shares: Vec<_> = usage.iter().map(|account| account.percent).collect();
+    for part in yaac_core::limits::footer_parts(&shares) {
+        let part_width = match part {
+            FooterPart::Account(_) => unit,
+            FooterPart::AccountText(i) => usage::TEXT_GAP + width(ui, usage[i].text, cap.clone()),
+            FooterPart::SyncCounts => hub.compact_counts().map(|s| usage::GLYPH_GAP + symbols_width(ui, &s, &cap)).sum(),
+        };
+        if p.width + part_width > room {
+            break;
         }
-    };
-    if let Some(t) = tight {
-        if !try_add(&mut p, unit) {
-            return p;
-        }
-        p.shown[t] = true;
-        if let Some(text) = usage_text(&usage[t]) {
-            if try_add(&mut p, usage::TEXT_GAP + width(ui, text, cap.clone())) {
-                p.text = Some(t);
-            } else {
-                return p;
-            }
+        p.width += part_width;
+        match part {
+            FooterPart::Account(i) => p.shown[i] = true,
+            FooterPart::AccountText(i) => p.text = Some(i),
+            FooterPart::SyncCounts => p.sync = true,
         }
     }
-    order.extend((0..usage.len()).filter(|i| Some(*i) != tight));
-    for i in order.into_iter().skip(1) {
-        if !try_add(&mut p, unit) {
-            return p;
-        }
-        p.shown[i] = true;
-    }
-    let sync_w: f32 = sync_text(hub).iter().map(|s| usage::GLYPH_GAP + symbols_width(ui, s, &cap)).sum();
-    p.sync = try_add(&mut p, sync_w);
     p
 }
 
@@ -1608,7 +1578,7 @@ pub(crate) fn usage_cluster(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, u
     ux::glyph(painter, pos2(x + usage::GLYPH / 2.0, cy), usage::GLYPH, if hub.reachable { icon::CONNECTED } else { icon::DISCONNECTED }, hub_c);
     x += usage::GLYPH;
     if plan.sync {
-        for s in sync_text(hub) {
+        for s in hub.compact_counts() {
             put_symbols(ui, &s, &cap, p.text2, x + usage::GLYPH_GAP, cy - lh / 2.0, lh);
             x += usage::GLYPH_GAP + symbols_width(ui, &s, &cap);
         }

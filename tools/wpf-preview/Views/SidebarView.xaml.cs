@@ -21,7 +21,6 @@ public partial class SidebarView : UserControl
     private readonly SidebarActions grouping = new();
     private readonly SidebarActions ordering = new();
     private readonly SidebarActions bulk = new();
-    private readonly SidebarActions footer = new();
     private readonly SidebarActions notice = new();
     private readonly SidebarItem searchError = new(SidebarItemKind.Status, "searchError");
     private readonly SidebarItem searchStatus = new(SidebarItemKind.Status, "searchStatus");
@@ -204,16 +203,6 @@ public partial class SidebarView : UserControl
         ordering.Update(view.Get("ordering"));
         GroupButton.IsEnabled = SearchBox.IsEnabled && grouping.Items.Count > 0;
         OrderButton.IsEnabled = SearchBox.IsEnabled && ordering.Items.Count > 0;
-
-        var footerData = view.Get("footer");
-        var footerLabel = footerData.Text("label");
-        bool footerChanged = footer.Update(footerData.Get("actions"));
-        if (footerChanged)
-            FooterActions.ItemsSource = Buttons(footer.Items);
-        FooterLabel.Text = footerLabel;
-        FooterLabel.ToolTip = footerData.Text("detail").Tip();
-        Usage.Render(view.Get("usage"));
-        SidebarFooter.Visibility = VisibilityOf(footerLabel.Length > 0 || footer.Items.Count > 0);
 
         var noticeData = view.Get("notice");
         noticeLabel = noticeData.Text("label");
@@ -1057,11 +1046,9 @@ public partial class SidebarView : UserControl
 
     private void OnBarAction(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button { DataContext: SidebarAction action } button)
+        if (sender is not Button { DataContext: SidebarAction action })
             return;
-        if (Ancestor<ItemsControl>(VisualTreeHelper.GetParent(button)) == FooterActions)
-            InvokeAction(action, []);
-        else if (selected.Count > 0)
+        if (selected.Count > 0)
             InvokeBulk(action);
         else
             InvokeAction(action, []);
