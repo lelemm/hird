@@ -83,6 +83,8 @@
           </Border>
         </DockPanel>
       </Border>
+      <StackPanel x:Name="HtmlPermissions" Orientation="Horizontal" Visibility="Collapsed"
+                  Background="{DynamicResource YaacCanvas}" Margin="{DynamicResource Design.space.s.horizontal}"/>
       <DockPanel x:Name="ErrorRow" Margin="8,0" Visibility="Collapsed">
         <Button x:Name="DismissError" DockPanel.Dock="Right"/>
         <TextBlock x:Name="ErrorBanner" VerticalAlignment="Center" Foreground="{DynamicResource YaacFailure}" TextTrimming="CharacterEllipsis"/>

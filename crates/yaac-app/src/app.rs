@@ -1377,6 +1377,7 @@ pub(crate) enum Modal {
     UpdateNotice,
     Quit,
     OpenAddress,
+    ExternalLink,
     Inbox,
     TargetConfirmation,
     TerminalPaste,
@@ -1404,7 +1405,7 @@ impl YaacApp {
 }
 
 impl Modal {
-    pub(crate) const ALL: [Self; 21] = [
+    pub(crate) const ALL: [Self; 22] = [
         Self::UltrafastConsent,
         Self::ModeConfirm,
         Self::Fork,
@@ -1421,6 +1422,7 @@ impl Modal {
         Self::UpdateNotice,
         Self::Quit,
         Self::OpenAddress,
+        Self::ExternalLink,
         Self::Inbox,
         Self::TargetConfirmation,
         Self::TerminalPaste,
@@ -1479,6 +1481,7 @@ impl YaacApp {
             Modal::UpdateNotice => self.updater.notice.is_some(),
             Modal::Quit => ui.quit_confirm,
             Modal::OpenAddress => ui.open_address.is_some(),
+            Modal::ExternalLink => self.external_link_confirmation().is_some(),
             Modal::Inbox => shell && ui.inbox_dialog.as_ref().is_some_and(|(t, r)| state.inbox.request(t, r).is_some_and(|q| yaac_core::dialogs::of(&q).is_some())),
             Modal::TargetConfirmation => self.surface() == Surface::Settings && ui.settings_page == Page::Targets && ui.set.confirming(),
             Modal::TerminalPaste => {
@@ -1514,6 +1517,7 @@ impl YaacApp {
             Modal::UpdateNotice => "update-notice",
             Modal::Quit => "quit",
             Modal::OpenAddress => "open-address",
+            Modal::ExternalLink => "external-link",
             Modal::Inbox => "inbox",
             Modal::TargetConfirmation => "settingsTarget",
             Modal::TerminalPaste => "paste",
@@ -1521,6 +1525,12 @@ impl YaacApp {
             Modal::Scene => return self.ui.scene_dialog.as_ref().map(|v| v.id.clone()).unwrap_or_default(),
         }
         .to_owned()
+    }
+
+    pub(crate) fn external_link_confirmation(&self) -> Option<&crate::preview_controller::ExternalConfirmation> {
+        let visible = (self.surface() == Surface::Shell && !self.shell.hidden)
+            .then(|| self.client.state.selected_thread()).flatten();
+        self.browsers.external_confirmation(visible)
     }
 
     /// The dialogs that paint this pass ([`Modal`]), by their host ids: the keyboard gate's
@@ -3767,6 +3777,7 @@ impl YaacApp {
         crate::pr_ui::create_dialog(ui.ctx(), self, &mut actions);
         crate::dialogs::quit(ui.ctx(), self);
         crate::dialogs::open_address(ui.ctx(), self);
+        crate::dialogs::external_link(ui.ctx(), self);
         if let Some(v) = &self.ui.scene_dialog {
             let _ = crate::ux_dialog::show(ui.ctx(), &self.p, v);
         }

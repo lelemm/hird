@@ -112,8 +112,11 @@ impl Renderer {
             }
             let Some(p) = self.pages.get_mut(&id) else { continue };
             p.pump(ctx);
+            if let Some(offset) = p.scroll_offset.take() && let Some(tab) = browsers.tab_mut(&key, id) {
+                tab.snapshot_scroll = Some(offset);
+            }
             for link in std::mem::take(&mut p.external_links) {
-                browsers.external_link(client, &key, &link);
+                browsers.external_link(client, &key, id, &link, Some(id) == active);
             }
             if let Some(error) = p.host_exit.take() {
                 if !p.state.url.is_empty() && let Some(tab) = browsers.tab_mut(&key, id) {
@@ -1366,6 +1369,7 @@ fn draw(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey) {
     let address_id = ui.scope_id().with(("address", id));
     let server_root = ui.scope_id().with(("servers", id));
     let document = tab.artifact_name().is_some();
+    let html_permissions = tab.html_permissions();
     let edit = app.preview_ui.edits.entry(id).or_default();
     let editing = ui.memory(|m| m.has_focus(address_id));
     let invalid = app.preview_ui.invalid_addresses.contains(&id);
@@ -1480,6 +1484,39 @@ fn draw(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey) {
     }
     #[cfg(not(feature = "preview"))]
     let _ = (back, forward, reload, inspect);
+    if let Some(permissions) = html_permissions {
+        let (changed, next) = ui.scope_builder(egui::UiBuilder::new().max_rect(rest), |ui| {
+            toolbar(ui, &p, |ui| {
+                let mut left = ui.max_rect().left();
+                let mut changed = None;
+                for permission in pane_view::HtmlPermissions::TOGGLES {
+                    let toggle = permissions.toggle(permission);
+                    let hit = ux::checkbox_hit(ui, left, ui.max_rect().center().y, toggle.label);
+                    let resp = ux::interact(ui, hit, ui.scope_id().with((id, toggle.id)), egui::Sense::click());
+                    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, toggle.enabled, toggle.label));
+                    let painted = ux::paint_checkbox(ui, &p, hit, ux::interaction(&resp), toggle.enabled, toggle.label);
+                    ux_side::record_visible(ui, toggle.id, painted);
+                    if resp.on_hover_text(toggle.hint).clicked() {
+                        changed = Some((permission, !toggle.enabled));
+                    }
+                    left = hit.right() + space::S;
+                }
+                changed
+            })
+        }).inner;
+        rest = next;
+        if let Some((permission, enabled)) = changed {
+            if app.browsers.set_html_permission(key, id, permission, enabled) {
+                #[cfg(feature = "preview")]
+                {
+                    app.preview_ui.pages.remove(&id);
+                    app.preview_ui.favicons.remove(&id);
+                }
+                ui.ctx().request_repaint();
+            }
+            return;
+        }
+    }
     if let Some(message) = &tab.error
         && browser_error(ui, &p, &mut rest, message)
     {
@@ -1675,6 +1712,9 @@ fn page_ui(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey, id: u64) {
             ui.ctx().request_repaint();
         }
         let tab = app.browsers.tab_mut(key, id).unwrap();
+        if let Some(offset) = p.scroll_offset.take() {
+            tab.snapshot_scroll = Some(offset);
+        }
         if tab.url != p.state.url
             || tab.title != p.state.title
             || tab.loading != p.state.loading

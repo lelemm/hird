@@ -119,7 +119,54 @@ The Rust window controller keeps the tab list, active tab, split ratio, and full
 - A tab driven by an agent shows a small agent mark (the harness logo) beside its title while
   the agent acts on it.
 - Ctrl-clicking an HTTP or HTTPS link opens it in the UI host's default browser. Loopback links
-  use the target's existing forward. The page's context menu follows the host UI theme.
+  use the target's existing forward. On an isolated HTML tab, Ctrl-click asks **Open in your
+  browser?**, shows the HTTP(S) URL and focuses **Cancel**. Only confirming opens the link,
+  even when **Network** is off. The page's context menu follows the host UI theme.
+
+### Isolated HTML tabs (P364, P593)
+
+Opening a generated HTML artifact or an HTML file snapshot in the integrated browser shows the
+original filename and a row of two checkboxes in the egui and WPF browser header.
+
+- **JavaScript** allows the document to run scripts. With Network off, inline scripts can run.
+- **Network** allows remote styles, images, fonts, media and connections through the thread
+  target's proxy. Remote scripts require both permissions. Chromium still applies its usual
+  mixed-content and CORS rules.
+
+Both settings start off, and each checked control uses the accent color. They are independent
+and belong to the current tab for its lifetime in the window. The user can reach each
+control with Tab and change it with Space. The browser keeps the same tab and reloads the
+snapshot in a fresh CEF browser and request context. It attempts to restore the document's
+scroll position after loading. **Reload** and automatic browser-host recovery use the tab's
+current permissions. Reopening the file in a new tab starts with both off.
+
+The document retains its sandboxed opaque origin with either permission on. It cannot read
+other tab storage, use YAAC's private browser pages, navigate the integrated tab to another
+site or open `file:` URLs. The snapshot is the only file the native resource handler serves.
+The resource filter blocks file and internal browser schemes and allows remote HTTP(S) and
+WebSocket subresources only with Network on. The isolated context uses a deliberately
+unreachable proxy when Network is off. The agent's `browser_*` tools have no permission
+commands. `browser_eval` on an isolated HTML tab requires JavaScript to be on.
+
+#### Desktop verification
+
+Use a matching CEF adapter on Arch Linux with egui or on Windows with WPF. Open a tall
+`.html` or `.htm` snapshot containing an inline script and visibly different remote CSS and
+JavaScript from a server reachable through the target. The [native probe](../crates/yaac-preview/README.md#tests)
+exercises the four permission combinations at the CEF pipe.
+
+- Tab to each checkbox, press Space and check that focus and the selected tab stay in place.
+  Verify the accent checkmark and that changing one permission preserves the other.
+- Try both off, JavaScript only, Network only, then both on. The inline script needs
+  JavaScript, the stylesheet needs Network, and the remote script needs both.
+- Scroll partway down before a toggle. Check the position after reload with scripts enabled
+  and disabled. Verify that switching tabs preserves permissions and reopening the same
+  document starts off/off. Ordinary web tabs and non-HTML artifacts have no checkboxes.
+- With both on, verify that ordinary clicks and script navigation cannot leave the snapshot,
+  another tab's cookies and local storage are unavailable, and a file URL cannot read a
+  neighboring file. Check page Inspect. Ctrl-click an HTTPS link with Network off and verify
+  that only **Open** launches it and **Cancel** starts focused. Verify that Ctrl-click filters
+  links with other schemes.
 
 ### Ports
 

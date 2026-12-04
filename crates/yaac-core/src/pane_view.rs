@@ -294,7 +294,89 @@ pub fn browser_toolbar_focus_order() -> impl Iterator<Item = &'static str> {
         .chain(std::iter::once(BROWSER_ADDRESS_ANCHOR))
         .chain(BROWSER_TRAILING_TOOLS.into_iter().map(|tool| tool.view().0))
         .chain(std::iter::once(Tool::BrowserMore.view().0))
+        .chain(HtmlPermissions::TOGGLES.into_iter().map(HtmlPermission::anchor))
 }
+/// Permissions explicitly granted by the user to one isolated HTML snapshot.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HtmlPermissions {
+    pub javascript: bool,
+    pub network: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HtmlPermission {
+    Javascript,
+    Network,
+}
+
+impl HtmlPermission {
+    pub const fn anchor(self) -> &'static str {
+        match self {
+            Self::Javascript => "pane.browser.html.javascript",
+            Self::Network => "pane.browser.html.network",
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HtmlToggle {
+    pub id: &'static str,
+    pub action: &'static str,
+    pub label: &'static str,
+    pub hint: &'static str,
+    pub enabled: bool,
+}
+
+impl HtmlPermissions {
+    pub const TOGGLES: [HtmlPermission; 2] = [HtmlPermission::Javascript, HtmlPermission::Network];
+
+    /// Returns whether the permissions changed, so duplicate UI commands leave the page alone.
+    pub fn set(&mut self, permission: HtmlPermission, enabled: bool) -> bool {
+        let state = match permission {
+            HtmlPermission::Javascript => &mut self.javascript,
+            HtmlPermission::Network => &mut self.network,
+        };
+        std::mem::replace(state, enabled) != enabled
+    }
+
+    pub fn toggle(self, permission: HtmlPermission) -> HtmlToggle {
+        let (action, label, hint, enabled) = match permission {
+            HtmlPermission::Javascript => (
+                "javascript", "JavaScript", "Run scripts in this HTML tab", self.javascript,
+            ),
+            HtmlPermission::Network => (
+                "network", "Network", "Load remote resources in this HTML tab", self.network,
+            ),
+        };
+        HtmlToggle { id: permission.anchor(), action, label, hint, enabled }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn html_permission_descriptors_report_independent_grants() {
+    let mut permissions = HtmlPermissions::default();
+    let [javascript, network] = HtmlPermissions::TOGGLES;
+    let controls = HtmlPermissions::TOGGLES.map(|permission| permissions.toggle(permission));
+    assert!(browser_toolbar_focus_order().collect::<Vec<_>>().ends_with(&[javascript.anchor(), network.anchor()]));
+    assert_eq!(controls.each_ref().map(|toggle| (toggle.label, toggle.enabled)),
+        [("JavaScript", false), ("Network", false)]);
+    for (permission, control) in HtmlPermissions::TOGGLES.into_iter().zip(controls) {
+        assert_eq!(serde_json::from_value::<HtmlPermission>(serde_json::json!(control.action)).unwrap(), permission);
+        assert!(!control.hint.is_empty());
+    }
+    assert!(permissions.set(javascript, true));
+    assert!(!permissions.set(javascript, true));
+    assert!(permissions.toggle(javascript).enabled);
+    assert!(!permissions.toggle(network).enabled);
+    assert!(permissions.set(network, true));
+    assert!(permissions.set(javascript, false));
+    assert!(!permissions.toggle(javascript).enabled);
+    assert!(permissions.toggle(network).enabled);
+}
+
 pub const ADDRESS_PROMPT: &str = "Enter a URL or a port";
 pub const BROWSER_TOOLS_MIN_WIDTH: f32 = 5.0 * (row::ICON_HIT + space::XS) + pane::ADDRESS_MIN;
 pub const START_SERVER: &str = "Start your dev server — it shows up here.";
