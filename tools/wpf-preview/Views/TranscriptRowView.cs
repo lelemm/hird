@@ -129,6 +129,12 @@ public sealed class TranscriptRowView : UserControl
         row.Changed += Refresh;
         body = CreateText("body");
         detail = CreateText("detail");
+        if (row.Kind == "compaction")
+        {
+            content.Children.Add(handoffRule);
+            RefreshCompaction();
+            return;
+        }
         if (row.Kind == "shell")
         {
             shellBlock = new TranscriptShell(state, body, descriptor => Submit(descriptor, false));
@@ -161,6 +167,31 @@ public sealed class TranscriptRowView : UserControl
         Refresh();
     }
 
+    private void RefreshCompaction()
+    {
+        if (row is null) return;
+        var data = row.Data;
+        plate.HorizontalAlignment = HorizontalAlignment.Stretch;
+        plate.Background = Brushes.Transparent;
+        plate.Padding = new Thickness();
+        plate.Margin = new Thickness();
+        plate.BorderThickness = new Thickness();
+        Margin = new Thickness();
+        stamp.Visibility = Visibility.Collapsed;
+        handoffRule.Margin = new Thickness();
+        handoffRule.SetResourceReference(MinHeightProperty, "Design.row.two");
+        handoffRule.Visibility = Visibility.Visible;
+        handoffDivider.SetResourceReference(FontSizeProperty, "Design.type.caption.size");
+        handoffDivider.SetResourceReference(MarginProperty, "Design.space.m.horizontal");
+        handoffDivider.TextTrimming = TextTrimming.CharacterEllipsis;
+        handoffDivider.TextWrapping = TextWrapping.NoWrap;
+        handoffDivider.VerticalAlignment = VerticalAlignment.Center;
+        SetLabel(handoffDivider, data.Value("divider").Text(), TranscriptColors.Muted);
+        foreach (var line in handoffRule.Children.OfType<Border>())
+            line.Visibility = data.Value("complete").Flag() ? Visibility.Visible : Visibility.Hidden;
+        AutomationProperties.SetAutomationId(this, "transcript.compaction." + row.Id);
+    }
+
     private void Unbind()
     {
         if (row is null)
@@ -171,6 +202,15 @@ public sealed class TranscriptRowView : UserControl
         CloseMenus(attachments);
         row.Changed -= Refresh;
         row = null;
+        if (boundKind == "compaction")
+        {
+            ClearValue(AutomationProperties.AutomationIdProperty);
+            handoffRule.ClearValue(MinHeightProperty);
+            handoffRule.Margin = new Thickness(0, 10, 0, 3);
+            handoffDivider.ClearValue(FontSizeProperty);
+            handoffDivider.Margin = new Thickness(9, 0, 9, 0);
+            foreach (var line in handoffRule.Children.OfType<Border>()) line.Visibility = Visibility.Visible;
+        }
         boundKind = null;
         state = null;
         previous = default;
@@ -212,6 +252,11 @@ public sealed class TranscriptRowView : UserControl
         if (shellBlock is not null)
         {
             RefreshShell(data);
+            return;
+        }
+        if (kind == "compaction")
+        {
+            RefreshCompaction();
             return;
         }
         var user = kind == "user";

@@ -28,8 +28,10 @@ public partial class TranscriptView : UserControl
     private readonly Dictionary<string, ThreadViewState> threads = new();
     private readonly DispatcherTimer reportTimer;
     private readonly TranscriptSelection selection;
-    private sealed record Prompt(string Id, string Title, string? Stamp);
+    private sealed record Prompt(string Id, string Title, string? Stamp, bool Boundary = false);
     private Prompt[] prompts = [];
+    private Prompt[] markers = [];
+    private bool timelineDirty;
     private Prompt[]? promptIndex;
     private readonly Dictionary<string, TranscriptRow> promptRows = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> promptNumbers = new(StringComparer.Ordinal);
@@ -240,13 +242,26 @@ public partial class TranscriptView : UserControl
             structureChanged = true;
         }
 
+        var changedTimeline = view.Value("timeline");
+        if (changedTimeline.ValueKind == JsonValueKind.Array)
+        {
+            var nextMarkers = changedTimeline.Elements().Select(marker => new Prompt(marker.Value("id").Text(),
+                marker.Value("title").Text(), marker.Value("stamp").OptionalText(), marker.Value("boundary").Flag())).ToArray();
+            timelineDirty = !nextMarkers.SequenceEqual(markers);
+            markers = nextMarkers;
+        }
+        else if (switched)
+        {
+            markers = [];
+            timelineDirty = true;
+        }
         var empty = items.Count == 0
             ? view.Value("loading").Flag() ? "Loading…" : view.Value("emptyText").OptionalText() ?? ""
             : "";
         Empty.Text = empty;
         Empty.Visibility = empty.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
 
-        if (structureChanged || dataChanged || indexChanged || switched)
+        if (structureChanged || dataChanged || indexChanged || switched || timelineDirty)
         {
             var nextPrompts = promptIndex ?? items.Where(row => row.Kind is "user" or "task")
                 .Select(row => new Prompt(row.ActionId, row.Prompt, row.Data.Value("stamp").OptionalText())).ToArray();
@@ -267,7 +282,7 @@ public partial class TranscriptView : UserControl
             }
             loadedPrompts = loaded.ToArray();
             messages = items.Count(row => row.Kind is "user" or "agent");
-            if (timelineChanged)
+            if (timelineChanged || timelineDirty)
                 RebuildTimeline();
             else
                 UpdateTimeline();
@@ -423,7 +438,7 @@ public partial class TranscriptView : UserControl
     {
         jumpingLatest = false;
         pageDirection = null;
-        if (promptRows.TryGetValue(prompt.Id, out var row))
+        if ((prompt.Boundary ? byId : promptRows).TryGetValue(prompt.Id, out var row))
         {
             SetPin(new ScrollPin(row.Id, 10, 0, false), report: true);
             return;
@@ -695,15 +710,17 @@ public partial class TranscriptView : UserControl
         if (Timeline is null)
             return;
         Timeline.Children.Clear();
-        if (prompts.Length < 2 || Timeline.ActualHeight < 6)
+        timelineDirty = false;
+        var rail = markers.Length > 0 ? markers : prompts;
+        if (rail.Length == 0 || rail.Length < DesignResources.Number("timeline.minEntries") || Timeline.ActualHeight < 6)
             return;
-        var slots = Math.Min(prompts.Length, Math.Max(1, (int)(Timeline.ActualHeight / 5)));
-        var step = Math.Min(10, Timeline.ActualHeight / slots);
+        var slots = Math.Min(rail.Length, Math.Max(1, (int)(Timeline.ActualHeight / DesignResources.Number("timeline.minPitch"))));
+        var step = Math.Min(DesignResources.Number("timeline.pitch"), Timeline.ActualHeight / slots);
         var top = (Timeline.ActualHeight - step * slots) / 2;
         for (var i = 0; i < slots; i++)
         {
-            var first = i * prompts.Length / slots;
-            var end = (i + 1) * prompts.Length / slots;
+            var first = i * rail.Length / slots;
+            var end = (i + 1) * rail.Length / slots;
             var button = new Button
             {
                 Style = (Style)FindResource("TimelineButton"),
@@ -714,18 +731,18 @@ public partial class TranscriptView : UserControl
                 Content = new Border { Width = 7, Height = 2, CornerRadius = new CornerRadius(1), Background = TranscriptColors.Muted },
                 Tag = (first, end),
             };
-            button.Click += (_, _) => PickPrompt(button, first, end);
+            button.Click += (_, _) => PickPrompt(button, rail, first, end);
             Timeline.Children.Add(button);
             Canvas.SetTop(button, top + i * step);
         }
         UpdateTimeline(labels: true);
     }
 
-    private void PickPrompt(Button button, int first, int end)
+    private void PickPrompt(Button button, Prompt[] rail, int first, int end)
     {
         if (end - first == 1)
         {
-            ScrollToPrompt(prompts[first]);
+            ScrollToPrompt(rail[first]);
             return;
         }
         var menu = new ContextMenu
@@ -734,7 +751,7 @@ public partial class TranscriptView : UserControl
         };
         for (var i = first; i < end; i++)
         {
-            var prompt = prompts[i];
+            var prompt = rail[i];
             var item = new MenuItem { Header = prompt.Title, ToolTip = prompt.Stamp };
             item.Click += (_, _) => ScrollToPrompt(prompt);
             menu.Items.Add(item);
@@ -766,10 +783,11 @@ public partial class TranscriptView : UserControl
             if (row <= lastVisible)
                 lastPrompt = number;
         }
+        var rail = markers.Length > 0 ? markers : prompts;
         foreach (Button button in Timeline.Children)
         {
             var (first, end) = ((int, int))button.Tag;
-            var prompt = prompts[first];
+            var prompt = rail[first];
             if (labels)
             {
                 var stamp = prompt.Stamp;
@@ -784,10 +802,16 @@ public partial class TranscriptView : UserControl
                 AutomationProperties.SetName(button, label);
             }
 
-            var lit = firstPrompt >= 0 && first <= lastPrompt && end > firstPrompt;
+            var lit = firstPrompt >= 0 && rail[first..end].Any(marker =>
+                promptNumbers.TryGetValue(marker.Id, out var index) && index >= firstPrompt && index <= lastPrompt);
             var dash = (Border)button.Content;
-            dash.Width = Math.Min(lit ? 12 : 7, Math.Max(0, Timeline.ActualWidth - 2));
-            dash.Background = lit ? TranscriptColors.Text : TranscriptColors.Muted;
+            var boundary = rail[first..end].All(marker => marker.Boundary);
+            dash.Width = Math.Min(DesignResources.Number(boundary ? "timeline.boundaryWidth" : lit ? "timeline.dashLit" : "timeline.dash"),
+                Math.Max(0, Timeline.ActualWidth - 2));
+            dash.Height = boundary ? DesignResources.Number("timeline.boundaryHeight") : 2;
+            dash.BorderThickness = boundary ? new Thickness(1) : new Thickness();
+            dash.BorderBrush = boundary ? TranscriptColors.Muted : Brushes.Transparent;
+            dash.Background = boundary ? Brushes.Transparent : lit ? TranscriptColors.Text : TranscriptColors.Muted;
         }
     }
 

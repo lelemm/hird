@@ -676,7 +676,22 @@ impl Projection<'_> {
             },
             Block::Task { index } | Block::Prose { index }
             | Block::Card { index } | Block::Handoff { index } => self.render(index, None, None),
-            Block::Compaction { index, summary } => self.render(index, summary.as_ref(), None),
+            Block::Compaction { index, summary } => {
+                let item = &items[index];
+                let Some((label, at, complete)) = activity::compaction(item) else { return };
+                let label = at.map_or_else(|| label.to_owned(), |at| format!(
+                    "{label} · {}", yaac_core::time::message_time(self.app.now(), at, self.app.zone)));
+                self.push(json!({ "id": item.id, "kind": "compaction", "divider": label, "complete": complete }), &item.turn_id);
+                if let Some(summary) = summary {
+                    let tail = self.rows.len();
+                    self.render(index, Some(&summary), None);
+                    if self.rows.len() > tail {
+                        let row = self.rows.last_mut().expect("the compaction summary was added");
+                        row["id"] = json!(format!("~compaction-summary:{}", item.id));
+                        row["actionId"] = json!(item.id);
+                    }
+                }
+            }
             Block::Run { lines } => {
                 let mut open_run: Option<(String, usize)> = None;
                 for line in lines {
@@ -814,11 +829,18 @@ fn conversation(app: &YaacApp, map: &AttentionMap, markdown: &mut super::markdow
     let state = &app.client.state;
     let transcript = state.transcripts.get(key);
     let focus = (!preview).then(|| app.ui.focus_card.as_ref().or(app.ui.scroll_to.as_ref())).flatten();
-    let (mut rows, anchor) = if let Some(t) = transcript {
+    let (mut rows, anchor, timeline) = if let Some(t) = transcript {
         let expansion = &app.ui.expansion;
         let blocks = activity::blocks(state, map, key, expansion);
         let blocks = turns::collapse(t, key, &blocks, &app.ui.worked, expansion, work_focus(app, key));
         let blocks = yaac_core::copies::with_copies(state, key, blocks);
+        let timeline = if preview { Vec::new() } else {
+            let prompts = yaac_core::timeline::entries(t, &blocks);
+            yaac_core::timeline::markers(t, &prompts, &blocks).into_iter().map(|marker| {
+                let stamp = marker.at.map(|at| yaac_core::time::message_time(app.now(), at, app.zone));
+                json!({ "id": marker.item, "title": marker.title, "stamp": stamp, "boundary": marker.prompt.is_none() })
+            }).collect()
+        };
         let mut open_runs = activity::open_runs(state, map, key, expansion);
         let mut projection = Projection {
             app, map, key, transcript: t, markdown, rows: Vec::new(), hidden_runs: Vec::new(),
@@ -827,9 +849,9 @@ fn conversation(app: &YaacApp, map: &AttentionMap, markdown: &mut super::markdow
             projection.block(block, &mut open_runs);
         }
         let anchor = (!preview).then(|| app.ui.restore.as_ref().and_then(|anchor| projection.anchor(anchor))).flatten();
-        (projection.rows, anchor)
+        (projection.rows, anchor, timeline)
     } else {
-        (Vec::new(), None)
+        (Vec::new(), None, Vec::new())
     };
     let insertion = rows.iter().rposition(|row| !string(row, "id").starts_with("~copy:")).map_or(0, |i| i + 1);
     let pinned = rows.split_off(insertion);
@@ -866,7 +888,7 @@ fn conversation(app: &YaacApp, map: &AttentionMap, markdown: &mut super::markdow
         json!({ "id": p.item_id, "title": p.title, "stamp": stamp })
     }).collect::<Vec<_>>());
     json!({ "threadId": key.address(), "rows": rows, "loading": transcript.is_some_and(|t| !t.is_loaded()),
-        "page": page, "prompts": prompts, "historyAway": transcript.is_some_and(|t| t.history_away),
+        "page": page, "prompts": prompts, "timeline": timeline, "historyAway": transcript.is_some_and(|t| t.history_away),
         "latestShortcut": app.ui.bindings.label(yaac_core::commands::Cmd::JumpToBottom),
         "emptyText": "No messages yet", "focusId": focus, "focusToken": focus,
         "anchor": anchor, "anchorToken": anchor_token })
@@ -1235,6 +1257,9 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
 pub(super) fn diff(old: &Value, new: &mut Value) {
     if old["threadId"] != new["threadId"] {
         return;
+    }
+    if old["timeline"] == new["timeline"] {
+        new.as_object_mut().expect("transcript view").remove("timeline");
     }
     if old["prompts"] == new["prompts"] {
         new.as_object_mut().expect("transcript view").remove("prompts");
