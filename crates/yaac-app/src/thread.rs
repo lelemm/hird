@@ -2,6 +2,7 @@
 
 use crate::anchors::PopupSurface as _;
 use std::hash::{Hash, Hasher};
+use std::sync::LazyLock;
 
 use egui::{self, Margin, Panel, Rect, Sense, UiBuilder, pos2, vec2};
 use yaac_core::agentcall::{CallLine, InlineAgent, InlineName};
@@ -21,6 +22,10 @@ use crate::markdown;
 use crate::seltext::SelCx;
 use crate::theme::{self, Palette, size};
 use crate::widgets;
+
+static DEBUG_LAYOUT: LazyLock<bool> = LazyLock::new(|| {
+    matches!(std::env::var("YAAC_DEBUG_LAYOUT").as_deref(), Ok("1" | "true"))
+});
 
 /// Title, subtitle, transcript, cards, composer and control row share this column.
 pub(crate) fn column(region: Rect, preferred: ChatWidth) -> Rect {
@@ -200,7 +205,6 @@ fn body(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &ThreadKe
 
 fn transcript_and_composer(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &ThreadKey, now: i64, actions: &mut Vec<Action>) -> bool {
     let p = app.p;
-    let mut composer_top = ui.available_rect_before_wrap().bottom();
     let mut contents = |ui: &mut egui::Ui| {
         if let Some(width) = composer_column(ui, app.ui.chat_width, |ui| {
             crate::composer::running_commands(ui, app, key, actions);
@@ -234,13 +238,26 @@ fn transcript_and_composer(ui: &mut egui::Ui, app: &mut YaacApp, map: &Attention
             app.ui.chat_width = width;
         }
     };
-    Panel::bottom("thread-composer")
+    let height_limit = ui.available_height();
+    let frame = egui::Frame::NONE.fill(p.bg).inner_margin(Margin { left: 0, right: 0, top: COMPOSER_GAP, bottom: 10 });
+    let panel = Panel::bottom("thread-composer")
         .show_separator_line(false)
-        .frame(egui::Frame::NONE.fill(p.bg).inner_margin(Margin { left: 0, right: 0, top: COMPOSER_GAP, bottom: 10 }))
+        .frame(frame)
         .show(ui, |ui| {
-            composer_top = ui.max_rect().top();
+            let allocated = ui.max_rect();
             contents(ui);
+            allocated
         });
+    // A bottom panel starts at its previous height. If its contents changed, the panel
+    // has measured its new height, but this pass still places it at the old top.
+    let allocated_height = (panel.inner.height() + frame.total_margin().sum().y).min(height_limit);
+    if (panel.response.rect.height() - allocated_height).abs() > 0.5 {
+        ui.ctx().request_discard("the thread composer changed height");
+        if !ui.ctx().will_discard() {
+            ui.ctx().request_repaint();
+        }
+    }
+    let composer_top = panel.inner.top();
     let preview = app.ui.dock_preview.target(key).cloned();
     egui::CentralPanel::no_frame().show(ui, |ui| {
         // The scroll area uses the same bounds for its extent and its clips. When the
@@ -789,7 +806,7 @@ fn guess(cache: &mut std::collections::HashMap<u64, (u64, f32, f32)>, ident: u64
 
 /// Tests only: how one pass laid the transcript out.
 #[cfg(test)]
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Geom {
     /// The scroll offset the pass drew with, and the one it ended with.
     pub drawn_offset: f32,
@@ -824,7 +841,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     let (bl, step_counts) = yaac_core::turns::collapse_with_step_counts(t, key, &bl, &app.ui.worked, &app.ui.expansion, focus);
     let bl = yaac_core::copies::with_copies(state, key, bl);
     let bl = yaac_core::activity::with_open_run_headers(state, map, key, &app.ui.expansion, bl);
-    if std::env::var_os("YAAC_DEBUG_LAYOUT").is_some() {
+    if *DEBUG_LAYOUT {
         eprintln!("transcript rect {:?} avail {}", ui.max_rect(), ui.available_width());
     }
     let column = column_with(ui.available_rect_before_wrap(), app.ui.chat_width, column_margin(ui.ctx()));
@@ -1361,7 +1378,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         geom.view = out.inner_rect.height();
         app.ui.geom.push(geom);
     }
-    if std::env::var_os("YAAC_DEBUG_LAYOUT").is_some() {
+    if *DEBUG_LAYOUT {
         eprintln!("transcript offset {} view {} content {}", out.state.clamped_offset().y, out.inner_rect.height(), out.content_size.y);
     }
     let messages = t.items().iter().filter(|i| matches!(i.body, ItemBody::UserMessage(_) | ItemBody::AgentMessage(_))).count();
