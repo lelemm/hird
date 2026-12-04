@@ -89,7 +89,7 @@ import { RpcError } from "../protocol/rpc.js";
 import { InputOutcomeUnknown, PeerInputDenied } from "../providers/types.js";
 import type { ExternalControl, HarnessProvider, MeshInputMessage, MeshToolResult, RaisedRequest, NativeArchiveMember, NativeDeleteMember, NativeId, NativeThreadInfo, ProviderEvent, ProviderFactory, ProviderInput, StartThreadParams, TurnOverrides } from "../providers/types.js";
 import { CompactionUnconfirmed } from "../providers/types.js";
-import { ProviderRegistry, type Instance } from "../providers/registry.js";
+import { ProviderRegistry, type Instance, type ProviderEventBinding } from "../providers/registry.js";
 import { ProviderIngress, type CoverageGap } from "../providers/ingress.js";
 import { DecodeBudget } from "../providers/ingress-byte-stream.js";
 import type { Positioned } from "../providers/ingress-log.js";
@@ -383,8 +383,9 @@ class NativeIndex {
   }
 
   /** With the instance's store unknown (`now` null), any; else only one of that store, or unbound. */
-  get(instance: string, native: string, now: string | null): string | undefined {
+  get(instance: string, native: string, now: string | null, exact = false): string | undefined {
     const list = this.map.get(this.key(instance, native)) ?? [];
+    if (exact) return list.find((e) => e.store === now)?.id;
     if (now === null) return list.at(-1)?.id;
     return (list.find((e) => e.store === now) ?? list.find((e) => e.store === null))?.id;
   }
@@ -515,7 +516,7 @@ export class Core {
   private providerIngress?: ProviderIngress;
   private readonly arrivingRequests = new WeakMap<ThreadRuntime, number>();
   private readonly providerDecode = new DecodeBudget();
-  private buffered = new Map<string, Array<{ event: ProviderEvent; admission: InputAdmission }>>();
+  private buffered = new Map<string, Array<{ event: ProviderEvent; admission: InputAdmission; binding: ProviderEventBinding }>>();
   private readonly pressureReported = new Set<string>();
   private metadataReads = new WeakMap<ThreadRuntime, { pending: Promise<void> | null; failedAt?: number }>();
   private readonly threadsDir: string;
@@ -576,7 +577,7 @@ export class Core {
     this.git = gitRunner(opts.env);
     this.gitLimiter = new Limiter(Math.max(1, opts.gitConcurrency ?? 2));
     this.gitStatus = new GitStatusStore(path.join(opts.home, "git-status.json"), this.git, this.gitLimiter, (root) => this.onGitChanged(root), opts.persistence);
-    this.registry.onEvent((instance, event) => this.onProviderEvent(instance, event));
+    this.registry.onEvent((instance, event, binding) => this.onProviderEvent(instance, event, binding));
     this.commandExplanations = new CommandExplanations(this.registry);
     this.troubleshooter = new Troubleshooter(this.registry);
     this.registry.onDescriptor((d) => {
@@ -1375,6 +1376,20 @@ export class Core {
     return this.registry.get(instance)?.descriptor.store.key ?? null;
   }
 
+  private observationBinding(instanceId: string, store?: string | null): ProviderEventBinding {
+    const instance = this.registry.get(instanceId);
+    return { instance, store: store === undefined ? instance?.descriptor.store.key ?? null : store };
+  }
+
+  private currentObservation(instanceId: string, binding: ProviderEventBinding): boolean {
+    const current = this.registry.get(instanceId);
+    return !!current && current === binding.instance && (current.descriptor.store.key ?? null) === binding.store;
+  }
+
+  private observedThreadId(instanceId: string, native: string, binding: ProviderEventBinding): string | undefined {
+    return this.byNative.get(instanceId, native, binding.store, binding.store === null || !this.currentObservation(instanceId, binding));
+  }
+
   private nativeKey(instance: string, native: string): string {
     return `${instance}\u0000${native}`;
   }
@@ -1723,9 +1738,11 @@ export class Core {
     });
   }
 
-  private async discovered(instance: Instance, info: NativeThreadInfo, capped?: boolean, store = this.storeNow(instance.config.id)): Promise<ThreadRuntime | undefined> {
+  private async discovered(instance: Instance, info: NativeThreadInfo, capped?: boolean, store = this.storeNow(instance.config.id), observation?: ProviderEventBinding): Promise<ThreadRuntime | undefined> {
     if (this.retiredBinding(instance.config.id, store, info.native)) return undefined;
-    const known = this.byNative.get(instance.config.id, info.native, store);
+    const known = observation
+      ? this.observedThreadId(instance.config.id, info.native, observation)
+      : this.byNative.get(instance.config.id, info.native, store);
     let rt = known ? this.threads.get(known) : undefined;
     const metadataWasPending = !!rt?.record.metadataPending;
     const parentWasUnknown = !rt || rt.deleted || metadataWasPending;
@@ -3244,8 +3261,8 @@ export class Core {
     this.ingressStarts.delete(instance);
     const events = this.buffered.get(instance) ?? [];
     this.buffered.delete(instance);
-    for (const { event, admission } of events) {
-      this.onProviderEvent(instance, event, { bytes: admission.bytes, retained: false });
+    for (const { event, admission, binding } of events) {
+      this.onProviderEvent(instance, event, binding, { bytes: admission.bytes, retained: false });
     }
   }
 
@@ -4079,7 +4096,8 @@ export class Core {
     const running = await this.probeRunningTurn(rt, waitMs);
     if (running !== null || rt.activeTurn !== turn) return false;
     this.opts.log(`turn ${turn} of ${rt.id} is not running in its harness (its process is gone); ended as failed`);
-    await this.onProviderEvent(rt.record.instance, { type: "turnCompleted", thread: rt.record.native, turnId: turn, status: "failed", error: LOST_TURN, usage: null, at: nowIso() });
+    await this.onProviderEvent(rt.record.instance, { type: "turnCompleted", thread: rt.record.native, turnId: turn, status: "failed", error: LOST_TURN, usage: null, at: nowIso() },
+      this.observationBinding(rt.record.instance, rt.record.storeKey));
     return rt.activeTurn !== turn;
   }
 
@@ -4349,7 +4367,8 @@ export class Core {
   /** Journals an item yaacd itself produced (mesh items), through the provider-item path. */
   injectItem(threadId: string, type: "itemStarted" | "itemUpdated" | "itemCompleted", item: Item): void {
     const rt = this.requireLoadedThread(threadId);
-    if (this.onProviderEvent(rt.record.instance, { type, thread: rt.record.native, item }) === false) {
+    if (this.onProviderEvent(rt.record.instance, { type, thread: rt.record.native, item },
+      this.observationBinding(rt.record.instance, rt.record.storeKey)) === false) {
       throw new StorageBackpressure("storage is behind on incoming transcript items");
     }
   }
@@ -4364,10 +4383,11 @@ export class Core {
     if (!this.opts.persistence.reserveInput(credit)) {
       throw rpc("storage_error", "storage is behind on the sender's transcript; the message was not stored");
     }
+    const binding = this.observationBinding(rt.record.instance, rt.record.storeKey);
     return {
       publish: () => {
-        this.onProviderEvent(rt.record.instance, start, first);
-        this.onProviderEvent(rt.record.instance, end, last);
+        this.onProviderEvent(rt.record.instance, start, binding, first);
+        this.onProviderEvent(rt.record.instance, end, binding, last);
       },
       cancel: () => this.opts.persistence.releaseInput(credit),
     };
@@ -6465,9 +6485,10 @@ export class Core {
   private async applyIngress(record: Positioned<ProviderEvent>, live: boolean): Promise<void> {
     const { source, fact, position } = record;
     if (fact.type === "descriptorChanged" || fact.type === "rateLimitsChanged") return;
+    const binding = this.observationBinding(source.instance, source.store);
     const native = "thread" in fact ? fact.thread : fact.type === "threadChanged" ? fact.info.native : undefined;
     while (native && this.pendingStarts.has(source.instance)) {
-      const bound = this.byNative.get(source.instance, native, source.store);
+      const bound = this.observedThreadId(source.instance, native, binding);
       if (bound) {
         const rt = this.threads.get(bound);
         const opening = rt && this.threadOpening(rt);
@@ -6490,7 +6511,7 @@ export class Core {
     if (!fits && !toolBody) throw new Error("the provider observation exceeds the session input bound");
     const bytes = fits ? size : 0;
     while (!this.opts.persistence.reserveInput(bytes)) await this.opts.persistence.waitForCapacity();
-    const work = this.onProviderEvent(source.instance, fact, {
+    const work = this.onProviderEvent(source.instance, fact, binding, {
       bytes, retained: false,
       ingress: { id: `${source.generation}:${source.ordinal}`, position, store: source.store, replay: !live },
     });
@@ -6522,7 +6543,8 @@ export class Core {
     }
   }
 
-  private onProviderEvent(instanceId: string, ev: ProviderEvent, reserved?: InputAdmission): void | Promise<void> | false {
+  private onProviderEvent(instanceId: string, ev: ProviderEvent, binding: ProviderEventBinding,
+    reserved?: InputAdmission): void | Promise<void> | false {
     if (ev.type === "descriptorChanged" || ev.type === "rateLimitsChanged") return;
     let admission: InputAdmission;
     try { admission = reserved ?? { bytes: incomingBytes(ev), retained: false }; }
@@ -6543,12 +6565,12 @@ export class Core {
     const native = "thread" in ev ? ev.thread : ev.type === "threadChanged" ? ev.info.native : undefined;
     const key = native === undefined ? undefined : this.nativeKey(instanceId, native);
     const ingress = admission.ingress;
-    const ingressThread = native === undefined || !ingress ? undefined : this.byNative.get(instanceId, native, ingress.store);
-    const rt = native === undefined ? undefined : ingress ? (ingressThread ? this.threads.get(ingressThread) : undefined) : this.threadByNative(instanceId, native);
+    const id = native === undefined ? undefined : this.observedThreadId(instanceId, native, binding);
+    const rt = id ? this.threads.get(id) : undefined;
     // Hold observations before creating an async tail. Otherwise a later event
     // can reach the new binding while the earlier event is still buffered.
     if (!ingress && native !== undefined && ((!rt && this.pendingStarts.has(instanceId)) || (rt && this.threadOpening(rt)))) {
-      this.bufferEvent(instanceId, ev, admission);
+      this.bufferEvent(instanceId, ev, admission, binding);
       return;
     }
     const arriving = ev.type === "requestRaised" ? rt : undefined;
@@ -6564,7 +6586,7 @@ export class Core {
     const starting = rt && this.turnBegins.get(rt);
     const previous = (key === undefined ? undefined : this.providerTails.get(key)) ?? (starting && !starting.settled ? starting.committed : undefined);
     try {
-      const handle = () => this.handleProviderEvent(instanceId, ev, admission);
+      const handle = () => this.handleProviderEvent(instanceId, ev, binding, admission);
       const work = previous ? previous.then(handle) : handle();
       if (!work) {
         finish();
@@ -6611,13 +6633,13 @@ export class Core {
     return pending;
   }
 
-  private async handleProviderEvent(instanceId: string, ev: ProviderEvent, admission?: InputAdmission): Promise<void> {
+  private async handleProviderEvent(instanceId: string, ev: ProviderEvent, binding: ProviderEventBinding, admission?: InputAdmission): Promise<void> {
     if (this.closing) {
       if (admission?.ingress) throw new Error("provider observation reached a closed session");
       if ("persisted" in ev) ev.persisted?.(new Error("provider input arrived after shutdown drain"));
       return;
     }
-    const instance = this.registry.get(instanceId);
+    const { instance, store } = binding;
     if (!instance) {
       if (admission?.ingress) throw new Error(`provider ${instanceId} is unavailable for ingress recovery`);
       if ("persisted" in ev) ev.persisted?.(new Error("provider instance is no longer registered"));
@@ -6625,19 +6647,18 @@ export class Core {
     }
     // Not about a thread: the registry's listeners (re-probe; rate limits, session/ratelimits.ts) take these.
     if (ev.type === "descriptorChanged" || ev.type === "rateLimitsChanged") return;
-    const store = admission?.ingress?.store ?? this.storeNow(instanceId);
     if (ev.type === "threadChanged") {
       if (this.retiredBinding(instanceId, store, ev.info.native)) return;
-      const known = this.byNative.get(instanceId, ev.info.native, store);
+      const known = this.observedThreadId(instanceId, ev.info.native, binding);
       if (!known && (this.isForgotten(instanceId, ev.info.native)
         || this.retention.deletedNative(instanceId, store, ev.info.native, ev.info.createdAt))) return;
       if (!known && this.caps.autoDiscover === false
-        && !(ev.info.parent && this.threadByNative(instanceId, ev.info.parent))) return;
-      await this.discovered(instance, ev.info, undefined, store);
+        && !(ev.info.parent && this.observedThreadId(instanceId, ev.info.parent, binding))) return;
+      await this.discovered(instance, ev.info, undefined, store, binding);
       return;
     }
     if (ev.type === "threadRemoved") {
-      const id = this.byNative.get(instanceId, ev.thread, store);
+      const id = this.observedThreadId(instanceId, ev.thread, binding);
       const rt = id ? this.threads.get(id) : undefined;
       // Native events may arrive after a stopped Delete or after reconnect.
       // Only a reviewed commit can forget the local record.
@@ -6658,7 +6679,7 @@ export class Core {
       }
       return;
     }
-    const id = this.byNative.get(instanceId, ev.thread, store);
+    const id = this.observedThreadId(instanceId, ev.thread, binding);
     let rt = id ? this.threads.get(id) : undefined;
     if (store && this.retiredBinding(instanceId, store, ev.thread)) {
       if (ev.type === "requestRaised") {
@@ -6687,7 +6708,7 @@ export class Core {
         // the conversation. In particular an externally spawned sub-agent can arrive here.
         rt = await this.createThread(instance, ev.thread, { cwd: "", originKind: "programmatic", metadataPending: true }, false, store);
       } else {
-        rt = await this.discovered(instance, { native: ev.thread, cwd: this.opts.home, createdAt: nowIso(), updatedAt: nowIso(), originKind: "interactive" }, undefined, store);
+        rt = await this.discovered(instance, { native: ev.thread, cwd: this.opts.home, createdAt: nowIso(), updatedAt: nowIso(), originKind: "interactive" }, undefined, store, binding);
       }
     }
     if (!rt || rt.deleted) {
@@ -6701,7 +6722,7 @@ export class Core {
       if ("persisted" in ev) ev.persisted?.();
       return;
     }
-    if (this.needsMetadata(rt) && !this.storeAway(rt)) void this.recoverMetadata(instance, rt);
+    if (this.needsMetadata(rt) && this.currentObservation(instanceId, binding) && !this.storeAway(rt)) void this.recoverMetadata(instance, rt);
     switch (ev.type) {
       case "threadObserved":
         return;
@@ -6788,7 +6809,7 @@ export class Core {
         return;
       }
       case "requestRaised":
-        return this.recordProviderRequest(rt, ev, admission).then(() => ev.persisted?.());
+        return this.recordProviderRequest(rt, ev, admission, binding).then(() => ev.persisted?.());
       case "requestResolved": {
         const rec = rt.requests.get(ev.requestId);
         if (!rec || rec.state === "resolved") {
@@ -6886,8 +6907,9 @@ export class Core {
     } as Item;
   }
 
-  private async recordProviderRequest(rt: ThreadRuntime, ev: Extract<ProviderEvent, { type: "requestRaised" }>, admission?: InputAdmission): Promise<void> {
-    const source = this.registry.get(rt.record.instance)?.provider;
+  private async recordProviderRequest(rt: ThreadRuntime, ev: Extract<ProviderEvent, { type: "requestRaised" }>, admission?: InputAdmission,
+    binding = this.observationBinding(rt.record.instance, rt.record.storeKey)): Promise<void> {
+    const source = binding.instance?.provider;
     const req = clone(ev.request);
     const secret = req.requestKind === "question" ? (req.questions ?? []).filter((q) => q.secret).map((q) => q.id) : [];
     const rec: RequestRecord = {
@@ -6900,7 +6922,8 @@ export class Core {
       if (rt.requests.has(rec.requestId)) return null;
       await this.saveObservedRequest(rt, rec);
       let auto: ReturnType<Core["automaticApproval"]> = null;
-      if (!this.admissionStopped && !admission?.ingress?.replay && !this.requestStorage.has(rt) && !rt.requestLedgerUnknown
+      if (!this.admissionStopped && this.currentObservation(rt.record.instance, binding)
+        && !admission?.ingress?.replay && !this.requestStorage.has(rt) && !rt.requestLedgerUnknown
         && !this.requestProtectedByDelete(rt.id)) {
         auto = this.automaticApproval(rt, req, ev.mode ?? null, ev.userRule ?? null);
       }
@@ -7033,11 +7056,10 @@ export class Core {
     }
   }
 
-  private bufferEvent(instanceId: string, event: ProviderEvent, admission?: InputAdmission): void {
-    if (!admission) throw new Error("provider event must hold admission before buffering");
+  private bufferEvent(instanceId: string, event: ProviderEvent, admission: InputAdmission, binding: ProviderEventBinding): void {
     admission.retained = true;
     const list = this.buffered.get(instanceId) ?? [];
-    list.push({ event, admission });
+    list.push({ event, admission, binding });
     this.buffered.set(instanceId, list);
   }
 
@@ -7334,7 +7356,8 @@ export class Core {
         const provider = this.registry.get(rt.record.instance)?.provider;
         await Promise.race([provider?.interrupt(rt.record.native, turn).catch(() => {}), new Promise((r) => setTimeout(r, timeoutMs))]);
         if (rt.activeTurn === turn) {
-          await this.handleProviderEvent(rt.record.instance, { type: "turnCompleted", thread: rt.record.native, turnId: turn, status: "interrupted" });
+          await this.handleProviderEvent(rt.record.instance, { type: "turnCompleted", thread: rt.record.native, turnId: turn, status: "interrupted" },
+            this.observationBinding(rt.record.instance, rt.record.storeKey));
         }
       }),
     );

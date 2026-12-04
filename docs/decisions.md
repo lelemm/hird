@@ -295,6 +295,9 @@ marker with its epoch fence after every export barrier.
 service. Keep the last published snapshot for external readers. A new thread becomes
 addressable after its record and directory names are durable. Its accepted provider
 observations wait for the opening journal events and retain their original order.
+Capture the source binding when the registry emits each observation and keep it through
+buffering and persistence. Automatic approval requires the observed adapter and store
+to still be current.
 Failure of mandatory opening writes after native acceptance preserves the
 original operation ID and records an uncertain outcome.
 Family Delete's local commit checks admitted provider requests again after the

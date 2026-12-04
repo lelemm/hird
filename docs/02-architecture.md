@@ -1032,6 +1032,9 @@ The ingress writer syncs its own files independently of the session journal. Bot
 same storage volume. The applied cursor advances after destination barriers and permits
 reclaiming the covered segments. `yaacd load` reports reserved bytes, committed and
 applied positions, and possible history gaps.
+The provider registry captures the emitting adapter and its store before admitting an
+observation. Queued and buffered observations keep that binding across a provider
+reconfiguration. A pending request belongs to the store that raised it.
 The request ledger durably admits a change in an immutable recovery segment before it
 replaces `requests.json`. The ordinary request path publishes both files asynchronously.
 An unreadable primary or segment fences family retention and keeps verified records

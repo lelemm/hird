@@ -35,6 +35,14 @@ export interface Instance {
   off?: () => void;
 }
 
+/** A provider observation keeps the adapter and store that produced it. */
+export interface ProviderEventBinding {
+  readonly instance: Instance | undefined;
+  readonly store: string | null;
+}
+
+type EventListener = (instance: string, event: ProviderEvent, binding: ProviderEventBinding) => void;
+
 interface InstancesFile {
   instances: ProviderInstanceConfig[];
   revisions?: Record<string, number>;
@@ -78,7 +86,7 @@ export class ProviderRegistry {
   private byId = new Map<string, Instance>();
   private stored: ProviderInstanceConfig[] = [];
   private revisions: Record<string, number> = {};
-  private eventListeners = new Set<(instance: string, event: ProviderEvent) => void>();
+  private eventListeners = new Set<EventListener>();
   private descriptorListeners = new Set<(descriptor: ProviderDescriptor) => void>();
   private readonly file: string;
   private readonly bestUses: ModelBestUses;
@@ -118,7 +126,7 @@ export class ProviderRegistry {
     return [...this.factories.keys()];
   }
 
-  onEvent(listener: (instance: string, event: ProviderEvent) => void): () => void {
+  onEvent(listener: EventListener): () => void {
     this.eventListeners.add(listener);
     return () => this.eventListeners.delete(listener);
   }
@@ -280,6 +288,7 @@ export class ProviderRegistry {
     const instance: Instance = { config, provider, descriptor, catalog: [] };
     if (provider) {
       const off = provider.events.on((event) => {
+        const binding = { instance, store: instance.descriptor.store.key ?? null };
         if (event.type === "descriptorChanged" && !this.disposing) {
           const probe = this.probe(config.id);
           this.backgroundProbes.add(probe);
@@ -288,7 +297,7 @@ export class ProviderRegistry {
         }
         let accepted = true;
         for (const l of [...this.eventListeners]) {
-          const result: unknown = l(config.id, event);
+          const result: unknown = l(config.id, event, binding);
           if (result === false) accepted = false;
         }
         return accepted;

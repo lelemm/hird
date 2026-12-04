@@ -742,6 +742,8 @@ any other. Each provider adapter has a test proving the model can tell an agent'
   thread even if the native removal has already completed.
 - A pending question keeps its thread visible and readable after an offline restart. The
   listing uses the local binding and ledger while native metadata is unavailable.
+- Provider observations that wait on storage remain bound to their original store.
+  A pending question from that store can be delivered only through its verified binding.
 - A completed worker turn can report its result while journal maintenance is pending. A
   later mesh item or request still waits for its own journal and delivery barriers.
   A target connection rotates between worker subscriptions that have events ready to send.

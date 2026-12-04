@@ -125,6 +125,9 @@ requests. They are items in the thread, answered with `request/respond`
 An accepted `daemon/handover` starts shutdown. If the adapter cannot confirm disposal,
 `yaacd load` reports an unverified stop and the next session recovers journals and
 provider ingress before serving replay.
+After `providerInstance/update` changes a store, observations already accepted by the
+daemon still belong to their original store. A request from the old store cannot be
+answered through the replacement store.
 
 ### Hub transfer
 

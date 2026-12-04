@@ -10,13 +10,73 @@ import { execFile } from "node:child_process";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { client, fakeOf, opId, readAll, sleep, startDaemon, startThread, tmpHome, until, waitTurnDone, RpcFailure, text } from "./helpers.js";
+import { client, fakeOf, FAKE, opId, readAll, sleep, startDaemon, startThread, tmpHome, until, waitTurnDone, RpcFailure, text } from "./helpers.js";
 import type { Item, RequestResponse, ThreadLookupResult, ThreadReadResult, ThreadSubscribeResult, ThreadSyncResult } from "../src/protocol/generated/types.js";
 import { incomingBytes, Persistence } from "../src/util/persist.js";
 
 function requests(items: Item[]): any[] {
   return items.filter((i) => i.kind === "request");
 }
+
+test("queued provider questions keep their store across a confirmed rebind", async (t) => {
+  const home = tmpHome();
+  const daemon = await startDaemon(home);
+  const sender = await client(daemon);
+  const open = fs.promises.open;
+  let release!: () => void;
+  const proceed = new Promise<void>(resolve => { release = resolve; });
+  t.after(async () => {
+    release();
+    fs.promises.open = open;
+    await sender.close();
+    await daemon.stop("test");
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const { threadId, turnId } = await startThread(sender, "/fake say ready");
+  await sender.request("thread/subscribe", { threadId, epoch: 1, afterSeq: 0 });
+  await waitTurnDone(sender, threadId, turnId);
+  const rt = daemon.core.thread(threadId)!;
+  const { native, storeKey } = rt.record;
+  assert.ok(storeKey);
+  const beforeRebind = fakeOf(daemon);
+  let held = false;
+  let reached!: () => void;
+  const fsync = new Promise<void>(resolve => { reached = resolve; });
+  fs.promises.open = async (...args) => {
+    const handle = await open(...args);
+    if (!held && String(args[0]).startsWith(path.join(rt.dir, "requests.json.tmp-"))) {
+      held = true;
+      const sync = handle.sync.bind(handle);
+      handle.sync = async () => { reached(); await proceed; await sync(); };
+    }
+    return handle;
+  };
+  const question = (requestId: string) => new Promise<void>((resolve, reject) => beforeRebind.events.emit({
+    type: "requestRaised", thread: native, turnId: "native-turn", requestId, blocking: true,
+    request: { requestKind: "question", questions: [{ id: "q", text: requestId }] },
+    persisted: error => error ? reject(error) : resolve(),
+  }));
+  const first = question("First store A question");
+  void first.catch(() => {});
+  await fsync;
+  const both = Promise.all([first, question("Second store A question")]);
+  void both.catch(() => {});
+  try {
+    await sender.request("providerInstance/update", {
+      opId: opId(), id: FAKE, env: { FAKE_STORE: path.join(home, "store-b") }, confirmStoreChange: true,
+    });
+    assert.notEqual(daemon.core.registry.get(FAKE)?.descriptor.store.key, storeKey);
+    assert.notEqual(fakeOf(daemon), beforeRebind);
+  } finally {
+    release();
+  }
+  await both;
+  const expected = ["First store A question", "Second store A question"];
+  assert.deepEqual([...rt.requests.keys()], expected);
+  const pages = await readAll(sender, threadId);
+  assert.deepEqual(requests(pages.flatMap(page => page.items)).map(item => item.requestId).sort(), expected);
+  assert.equal(daemon.core.threadByNative(FAKE, native), undefined);
+});
 
 for (const testCase of [
   ["none", false], ["none", true], ["position", false], ["text", false],
