@@ -41,6 +41,9 @@ public partial class SettingsView
         private bool revealed;
         private string validation = "";
         private string? selection;
+        private string selectorScope = "";
+        private string selectorPlaceholder = "";
+        private Button? selector;
         private TextBox? text;
         private PasswordBox? secret;
         private TextBox? reveal;
@@ -74,7 +77,7 @@ public partial class SettingsView
         public string Value => type switch
         {
             "password" => revealed ? reveal?.Text ?? "" : secret?.Password ?? "",
-            "choice" or "radio" => selection ?? "",
+            "choice" or "radio" or "selector" => selection ?? "",
             _ => text?.Text ?? ""
         };
 
@@ -136,7 +139,7 @@ public partial class SettingsView
                 owner.SayDetail(detail, description);
                 Say(placeholder, hint);
                 Describe(body, description);
-                var input = (Control?)secret ?? (Control?)text ?? (Control?)combo ?? progress;
+                var input = (Control?)secret ?? (Control?)text ?? (Control?)combo ?? (Control?)selector ?? progress;
                 if (input is not null)
                 {
                     AutomationProperties.SetName(input, Str(field, "accessName", name.Length == 0 ? hint : name));
@@ -155,6 +158,8 @@ public partial class SettingsView
                         ? Math.Max(0, length) : 0;
                 }
 
+                selectorScope = Str(field, "menu");
+                selectorPlaceholder = hint;
                 if (browseButton is not null)
                     browseButton.Content = Str(field, "browseLabel", "Browse…");
                 showLabel = Str(field, "showLabel", "Show");
@@ -192,7 +197,7 @@ public partial class SettingsView
                     var sync = reset || (!dirty && previous != remote) || (dirty && Value == remote);
                     if (sync)
                         dirty = false;
-                    if (combo is not null || radios is not null)
+                    if (combo is not null || radios is not null || selector is not null)
                     {
                         var selectedByController = SyncOptions(Items(field, "options"));
                         if (sync || (selection is not null && !options.ContainsKey(selection)))
@@ -236,6 +241,7 @@ public partial class SettingsView
             reveal = null;
             revealButton = null;
             combo = null;
+            selector = null;
             radios = null;
             progress = null;
             body.Content = null;
@@ -244,6 +250,7 @@ public partial class SettingsView
                 "password" => CreateSecret(),
                 "file" => CreatePath(),
                 "choice" => CreateChoice(),
+                "selector" => selector = CreateSelector(),
                 "radio" => radios = new WrapPanel { MaxWidth = 540 },
                 "textarea" => CreateArea(),
                 "progress" => progress = new ProgressBar { Minimum = 0, Maximum = 100, Height = 6, Width = 176 },
@@ -409,6 +416,34 @@ public partial class SettingsView
             return WithPlaceholder(combo, 222);
         }
 
+        private Button CreateSelector()
+        {
+            var button = new Button { Style = (Style)owner.FindResource("YaacQuietButton"),
+                HorizontalContentAlignment = HorizontalAlignment.Right };
+            button.SetResourceReference(HeightProperty, "Design.control.height");
+            button.SetResourceReference(MaxWidthProperty, "Design.settings.choiceMax");
+            button.Click += (_, _) => OpenSelector();
+            return button;
+        }
+
+        private void OpenSelector()
+        {
+            if (selector is not { IsEnabled: true } button || !button.IsVisible || selectorScope.Length == 0) return;
+            var choices = options.Select(pair => (pair.Key, (string)pair.Value.Content, pair.Key == selection,
+                pair.Value.IsEnabled ? null : (string?)pair.Value.ToolTip ?? "Unavailable")).ToArray();
+            var trailing = options.Where(pair => pair.Value.IsEnabled && pair.Value.ToolTip is string)
+                .ToDictionary(pair => pair.Key, pair => (string)pair.Value.ToolTip);
+            owner.OpenSettingsMenu(button, choices, Choose, selectorScope, trailing: trailing);
+        }
+
+        public bool ShowCaptureChoice(string scope)
+        {
+            if (selector is not { IsEnabled: true, IsVisible: true } || selectorScope != scope)
+                return false;
+            OpenSelector();
+            return true;
+        }
+
         private string? SyncOptions(IEnumerable<JsonElement> items)
         {
             string? checkedOption = null;
@@ -424,6 +459,10 @@ public partial class SettingsView
                     if (combo is not null)
                     {
                         option = new ComboBoxItem { Tag = id };
+                    }
+                    else if (selector is not null)
+                    {
+                        option = new ContentControl();
                     }
                     else
                     {
@@ -500,6 +539,18 @@ public partial class SettingsView
                 if (combo.SelectedItem != item)
                     combo.SelectedItem = item;
             }
+            else if (selector is not null)
+            {
+                var label = selection is not null && options.TryGetValue(selection, out var option) ? (string)option.Content : selectorPlaceholder;
+                if (selector.Content is TextBlock text)
+                    text.Text = label;
+                else
+                {
+                    text = PreferenceText(label, "ui");
+                    text.Name = "SettingName";
+                    selector.Content = text;
+                }
+            }
             else if (radios is not null)
             {
                 foreach (var (id, option) in options)
@@ -514,6 +565,7 @@ public partial class SettingsView
                 return;
 
             selection = value;
+            if (selector is not null) SyncSelection();
             Edited();
             if (ActionId.Length > 0 && enabled && Id.Length > 0)
             {
@@ -563,7 +615,7 @@ public partial class SettingsView
             if (!clearOnSubmit)
                 return;
             text?.Clear();
-            if (combo is not null || radios is not null)
+            if (combo is not null || radios is not null || selector is not null)
             {
                 applying = true;
                 selection = null;

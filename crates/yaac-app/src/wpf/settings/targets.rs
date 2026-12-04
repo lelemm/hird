@@ -218,7 +218,8 @@ fn distro(app: &YaacApp, add: &shared::AddDistro) -> Value {
         DistroControl::Choose { options, selected } => {
             let options = options.iter().map(|option| with(action(&option.value, &option.label, true),
                 json!({ "detail": option.detail }))).collect();
-            (choice(name, label, selected.as_deref(), "wsl.choose", options), None, true)
+            (with(choice(name, label, selected.as_deref(), "wsl.choose", options),
+                json!({ "type": "selector", "menu": "wsl" })), None, true)
         }
         DistroControl::Typed { message } => (field(name, label, &app.ui.set.wsl_distro, &add.distro.placeholder),
             Some(message), true),

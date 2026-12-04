@@ -460,6 +460,7 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
                         frame["captureSettingsPages"] = json!(app.ui.menu == Some(crate::app::Menu::SettingsPages));
                         frame["captureSettingsChoice"] = json!(match &app.ui.menu {
                             Some(crate::app::Menu::Preference(id)) => Some(id.as_str()),
+                            Some(crate::app::Menu::WslDistro) => Some("wsl"),
                             _ => None,
                         });
                         frame["captureBrowserTools"] = json!(crate::ux_side::forced(yaac_core::pane_view::Tool::BrowserMore.view().0).open);

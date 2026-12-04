@@ -198,6 +198,9 @@ public partial class SettingsView
                 section.Root.Width = cardWidth;
         }
 
+        public bool ShowCaptureChoice(string scope) =>
+            sections.Values.SelectMany(section => section.Rows).Any(row => row.ShowCaptureChoice(scope));
+
         public Row? FindRow(DependencyObject? origin)
         {
             foreach (var section in sections.Values)
@@ -622,6 +625,8 @@ public partial class SettingsView
                 copied.CopyText();
                 return;
             }
+        public bool ShowCaptureChoice(string scope) => fields.Values.Any(field => field.ShowCaptureChoice(scope));
+
 
             if (check.HasValue)
                 values["checked"] = check.Value;

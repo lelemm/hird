@@ -105,7 +105,7 @@ public partial class SettingsView
     }
 
     private void OpenSettingsMenu(Button opener, IEnumerable<(string Id, string Label, bool Checked, string? Reason)> entries,
-        Action<string> choose, string scope, bool pageMenu = false)
+        Action<string> choose, string scope, bool pageMenu = false, IReadOnlyDictionary<string, string>? trailing = null)
     {
         if (settingsMenuOpener == opener)
         {
@@ -135,7 +135,14 @@ public partial class SettingsView
         ScrollViewer.SetVerticalScrollBarVisibility(menu, ScrollBarVisibility.Auto);
         foreach (var entry in entries)
         {
-            var content = new StackPanel { Orientation = Orientation.Horizontal };
+            var content = new DockPanel();
+            if (trailing?.GetValueOrDefault(entry.Id) is { Length: > 0 } after)
+            {
+                var value = PreferenceText(after, "caption");
+                value.Margin = new Thickness(Metric("space.s"), 0, 0, 0);
+                DockPanel.SetDock(value, Dock.Right);
+                content.Children.Add(value);
+            }
             var check = new TextBlock { FontFamily = YaacFonts.Icons };
             check.SetResourceReference(WidthProperty, "Design.row.slot");
             check.SetResourceReference(MarginProperty, "Design.row.gap.right");

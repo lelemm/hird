@@ -16,7 +16,7 @@ fn selector_row(id: &str, label: &str, detail: Option<&str>, field: &str, comman
     let options = source.options.into_iter().map(|option| with(action(&option.id, &option.label, option.disabled.is_none()),
         json!({ "detail": option.disabled }))).collect();
     let widget = with(choice(field, "", Some(&source.selected), command, options),
-        json!({ "anchor": format!("{base}.choice"), "accessName": label }));
+        json!({ "anchor": format!("{base}.choice"), "accessName": label, "type": "selector", "menu": id }));
     json!({ "id": id, "anchor": base, "label": label, "detail": detail,
         "layout": "setting", "fields": [widget] })
 }
