@@ -94,6 +94,18 @@ impl TextSel {
         self.drag.selection.filter(|s| !s.is_empty())
     }
 
+    pub(crate) fn tracks_selection_in(&self, key: &ThreadKey) -> bool {
+        self.thread.as_ref() == Some(key) && self.drag.selection.is_some()
+    }
+
+    pub(crate) fn remap_items(&mut self, index: impl Fn(usize) -> Option<usize>) {
+        self.drag.remap_items(&index);
+        self.texts = std::mem::take(&mut self.texts).into_iter().filter_map(|(mut unit, text)| {
+            unit.item = index(unit.item)?;
+            Some((unit, text))
+        }).collect();
+    }
+
     pub(crate) fn take_opened_link(&mut self) -> Option<String> {
         self.opened_link.take()
     }

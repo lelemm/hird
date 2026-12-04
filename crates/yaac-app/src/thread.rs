@@ -569,6 +569,25 @@ pub(crate) fn link_part(ui: &mut egui::Ui, p: &Palette, title: &str, key: Option
     }
 }
 
+#[derive(Clone)]
+struct OpeningRunPin {
+    thread: ThreadKey,
+    item: yaac_protocol::ItemId,
+    part: usize,
+    offset: f32,
+}
+
+#[derive(Clone)]
+struct OpeningRunRow {
+    item: yaac_protocol::ItemId,
+    part: usize,
+    rect: Rect,
+}
+
+fn opening_run_rows_id() -> egui::Id {
+    egui::Id::unique("transcript-opening-run-rows")
+}
+
 /// Which block this is, whatever it says now: its kind and the item it starts at. A block
 /// keeps this while its item streams, so its last measured height places it until it is
 /// measured again (D152).
@@ -844,12 +863,21 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     // Positions from measured heights. A block whose content changed since (a streaming
     // reply) keeps its last height until it is drawn and measured again, never a guess (D152);
     // only a block never drawn is guessed at.
+    let opening_anchor_id = egui::Id::unique("transcript-opening-anchor");
+    let opening_anchor = ui.ctx().data(|d| d.get_temp::<(ThreadKey, yaac_protocol::ItemId)>(opening_anchor_id));
+    let run_pin_id = egui::Id::unique("transcript-opening-run-pin");
+    let run_pin = ui.ctx().data(|d| d.get_temp::<OpeningRunPin>(run_pin_id))
+        .filter(|pin| &pin.thread == key);
+    let mut remapped_run = None;
     let idents: Vec<u64> = bl.iter().map(|b| block_ident(b, t)).collect();
     let mut heights = Vec::with_capacity(bl.len());
     let mut tops = Vec::with_capacity(bl.len());
     // Keep the space under the header outside the scroll extent and its hit/paint clip.
     ui.add_space(yaac_core::timeline::MARGIN);
-    let mut y = 0.0;
+    let opening_edge = t.has_opening_edge();
+    let partial_head = t.partial_head_label();
+    let head_height = if partial_head.is_some() { yaac_core::design::row::ACTIVITY } else { 0.0 };
+    let mut y = head_height;
     let metrics = Metrics::of(ui, width);
     for (i, b) in bl.iter().enumerate() {
         tops.push(y);
@@ -952,6 +980,9 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     let mut pinned: Option<(yaac_protocol::ItemId, usize, f32, f32)> = None;
     let mut jumped_to_end = false;
     let dragged_to = ui.ctx().data_mut(|d| d.remove_temp::<f32>(drag_id));
+    let run_correction_id = run_pin_id.with(key);
+    let run_correction = ui.ctx().data_mut(|d| d.remove_temp::<f32>(run_correction_id))
+        .filter(|_| !jumping && !app.ui.scroll_end);
     let layout_changed = !preview && ui.ctx().data_mut(|d| {
         let id = egui::Id::unique("transcript-layout");
         let layout = (key.clone(), ui.max_rect(), width);
@@ -959,13 +990,13 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         d.insert_temp(id, layout);
         changed
     });
-    let mut repositioning = jumping || dragged_to.is_some() || app.ui.scroll_end || layout_changed;
+    let mut repositioning = jumping || dragged_to.is_some() || run_correction.is_some() || app.ui.scroll_end || layout_changed;
     let forced_offset = app.ui.timeline.force_inset.as_ref().and_then(|anchor| {
         let item = t.index_of(&anchor.item)?;
         let block = bl.iter().position(|b| block_items(b).contains(&item))?;
         Some((tops[block] + anchor.offset).max(0.0))
     });
-    if let Some(offset) = dragged_to.or(forced_offset) {
+    if let Some(offset) = dragged_to.or(forced_offset).or(run_correction) {
         sa = sa.vertical_scroll_offset(offset).stick_to_bottom(false);
     } else if preview {
         sa = sa.vertical_scroll_offset((total - ui.available_height()).max(0.0));
@@ -1028,19 +1059,47 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         if jumped_to_end || was_at_end {
             sa = sa.vertical_scroll_offset((total - available).max(0.0));
         } else if let Some((_, id, off)) = app.ui.scroll_anchor.as_ref().filter(|(k, ..)| k == key)
-            && let Some(i) = idents.iter().position(|x| x == id)
         {
+            let exact = idents.iter().position(|x| x == id);
+            let reshaped = || {
+                let (_, item) = opening_anchor.as_ref().filter(|(thread, _)| thread == key)?;
+                let index = t.index_of(item)?;
+                let turn = &t.items()[index].turn_id;
+                bl.iter().position(|b| match b {
+                    Block::Folded { first, last_index, .. } => t.index_of(first)
+                        .is_some_and(|first| (first..=*last_index).contains(&index)),
+                    _ => block_items(b).contains(&index),
+                }).or_else(|| bl.iter().position(|b| matches!(b, Block::Worked { turn: id, .. } if id == turn)))
+            };
+
             // Scrolled up: the block that was at the top of the view stays where it was on
             // screen (D163). Blocks above it measured since moved it in this layout; the
             // offset moves by as much, so the content does not jump under a still offset and
             // a wheel notch moves it by a notch, however wrong a guessed height was.
-            let offset = (tops[i] + off).max(0.0);
-            // A prepended page can move the anchor even when the viewport size is unchanged.
-            // Do not let the previous layout's elastic return unpin the reading position.
-            repositioning |= app.ui.timeline.last.as_ref().is_some_and(|(thread, _, top)| {
-                thread == key && (offset - top).abs() > 0.5
+            let target = exact.or_else(|| {
+                if let Some((i, pin)) = run_pin.as_ref().and_then(|pin| {
+                    bl.iter().position(|b| matches!(b, Block::Run { lines } if lines.iter().any(|line|
+                        line.id == pin.item && line.diff.map_or(0, |diff| diff.file) == pin.part)))
+                        .map(|i| (i, pin))
+                }) {
+                    // Measure the new in-run prefix before restoring the same row and inset.
+                    remapped_run = Some(pin);
+                    Some(i)
+                } else {
+                    reshaped()
+                }
             });
-            sa = sa.vertical_scroll_offset(offset);
+            if let Some(i) = target {
+                let offset = (tops[i] + off).max(0.0);
+                // Cancel an elastic return to the previous layout's offset.
+                repositioning |= remapped_run.is_some() || app.ui.timeline.last.as_ref().is_some_and(|(thread, _, top)| {
+                    thread == key && (offset - top).abs() > 0.5
+                });
+                sa = sa.vertical_scroll_offset(offset);
+                if remapped_run.is_some() {
+                    sa = sa.stick_to_bottom(false);
+                }
+            }
         }
     }
     let mut changed = false;
@@ -1064,6 +1123,11 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         ui.spacing_mut().scroll.kinetic.rubber_band = false;
         ui.spacing_mut().scroll.kinetic.decay_time = 0.0;
     }
+    let measure_run_rows = !preview && (opening_edge || run_pin.is_some());
+    if measure_run_rows {
+        ui.ctx().data_mut(|d| d.insert_temp(opening_run_rows_id(), Vec::<OpeningRunRow>::new()));
+    }
+    let mut opening_run_rows = Vec::new();
     let mut drawn_view_top = 0.0;
     let out = sa.show_viewport(ui, |ui, view| {
         drawn_view_top = view.top();
@@ -1101,6 +1165,12 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         // fractional correction of the offset could round it a whole pixel the other way,
         // stepping the content against the wheel.
         let origin = viewport_top - view.top();
+        if let Some(label) = partial_head.filter(|_| view.top() < head_height) {
+            let rect = Rect::from_min_size(pos2(x0, origin), vec2(width, head_height));
+            let response = ui.put(rect, egui::Label::new(egui::RichText::new(label).weak()).selectable(false));
+            crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), "transcript.partial-head",
+                crate::anchors::Anchor { visual: response.rect, hit: None, text: Some(response.rect) });
+        }
         for (i, b) in bl.iter().enumerate() {
             let top = tops[i];
             let est = heights[i];
@@ -1251,7 +1321,12 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
             let item = t.items().get(block_unit(b, t).item)?.id.clone();
             Some(yaac_core::history::Anchor { item, offset: view.top() - tops[i] })
         });
-        ui.data_mut(|d| d.remove::<egui::Id>(transcript_scroll_id()));
+        ui.data_mut(|d| {
+            d.remove::<egui::Id>(transcript_scroll_id());
+            if measure_run_rows {
+                opening_run_rows = d.remove_temp::<Vec<OpeningRunRow>>(opening_run_rows_id()).unwrap_or_default();
+            }
+        });
     });
     let jump_targets = ui.data_mut(|d| d.remove_temp::<Option<JumpTargets>>(jump_targets_id())).flatten();
     if repositioning {
@@ -1275,11 +1350,24 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     let view_top = out.state.clamped_offset().y;
     let view_rect = out.inner_rect.intersect(area);
     let scroll_range = (out.content_size.y - out.inner_rect.height()).max(0.0);
-    let wheel_moved = fresh_transcript_wheel && ui.rect_contains_pointer(view_rect)
+    let wheel_over_transcript = fresh_transcript_wheel && ui.rect_contains_pointer(view_rect);
+    let wheel_moved = wheel_over_transcript
         && (view_top - drawn_view_top.clamp(0.0, scroll_range)).abs() > 0.01;
     let dragging_transcript = ui.ctx().is_being_dragged(out.id.with("area"));
     if jumping || jumped_to_end || dragged_to.is_some() || wheel_moved || dragging_transcript {
         app.ui.timeline.follow(key);
+    }
+    let mut correcting_run = false;
+    if let Some(pin) = remapped_run
+        && let Some(row) = opening_run_rows.iter().find(|row| row.item == pin.item && row.part == pin.part)
+    {
+        let next = (drawn_view_top + row.rect.top() - out.inner_rect.top() + pin.offset).clamp(0.0, scroll_range);
+        if (next - drawn_view_top).abs() > 0.5 {
+            correcting_run = true;
+            ui.ctx().data_mut(|d| d.insert_temp(run_correction_id, next));
+            ui.ctx().request_discard("preserve the visible row inside a prepended activity run");
+            ui.ctx().request_repaint();
+        }
     }
     if let Some(target) = reveal {
         let reveal_bottom = view_rect.bottom() - jump_band;
@@ -1320,7 +1408,12 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         let remaining = (total - view_bottom).max(0.0);
         if t.newer_cursor.is_some() && remaining < 220.0 && (view_top >= 220.0 || view_top > remaining) {
             actions.push(Action::NewerHistory(key.clone()));
-        } else if t.older_cursor.is_some() && view_top < 220.0 {
+        } else if t.older_cursor.is_some() && view_top < 220.0
+            && (!t.opening_retry_needed() || dragged_to.is_some() || ui.input(|i| i.events.iter().any(|event| {
+                (wheel_over_transcript && matches!(event, egui::Event::MouseWheel { delta, .. } if delta.y > 0.0))
+                    || matches!(event, egui::Event::Key { key: egui::Key::PageUp | egui::Key::ArrowUp | egui::Key::Home, pressed: true, .. })
+            })))
+        {
             actions.push(Action::OlderHistory(key.clone()));
         } else if t.newer_cursor.is_some() && remaining < 220.0 {
             actions.push(Action::NewerHistory(key.clone()));
@@ -1362,6 +1455,9 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         }
         app.ui.timeline.last = Some((key.clone(), entries.into_iter().map(|e| e.item).zip(etops).collect(), view_top));
     }
+    if view_rect.is_positive() && t.is_loaded() && t.opening_viewport_pending() {
+        app.ui.history_viewport_drawn = Some(key.clone());
+    }
     if matches!(app.ui.history.current().map(|e| &e.place), Some(yaac_core::history::Place::Thread(k)) if k == key) && reading.is_some() {
         app.ui.history.set_anchor(reading);
     }
@@ -1387,11 +1483,38 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     // as a browser's scroll anchoring does. Its own growth (a reply streaming into it) is
     // below its top, so it does not move what is read either.
     let top = out.state.clamped_offset().y;
-    app.ui.scroll_anchor = if stuck {
-        None
-    } else {
-        (0..bl.len()).find(|&i| tops[i] + heights[i] > top).map(|i| (key.clone(), idents[i], top - tops[i]))
-    };
+    if !correcting_run {
+        app.ui.scroll_anchor = if stuck {
+            None
+        } else {
+            (0..bl.len()).find(|&i| tops[i] + heights[i] > top).map(|i| {
+                if opening_edge {
+                    let index = match &bl[i] {
+                        Block::Folded { last_index, .. } => *last_index,
+                        Block::Run { lines } => lines.last().map_or(0, |line| line.index),
+                        b => block_unit(b, t).item,
+                    };
+                    if let Some(item) = t.items().get(index) {
+                        ui.ctx().data_mut(|d| d.insert_temp(opening_anchor_id, (key.clone(), item.id.clone())));
+                    }
+                }
+                (key.clone(), idents[i], top - tops[i])
+            })
+        };
+        if stuck || !opening_edge {
+            ui.ctx().data_mut(|d| d.remove::<(ThreadKey, yaac_protocol::ItemId)>(opening_anchor_id));
+        }
+        if !stuck && opening_edge
+            && let Some(row) = opening_run_rows.iter().find(|row| row.rect.bottom() > out.inner_rect.top()
+                && row.rect.top() <= out.inner_rect.top())
+        {
+            let pin = OpeningRunPin { thread: key.clone(), item: row.item.clone(), part: row.part,
+                offset: out.inner_rect.top() - row.rect.top() };
+            ui.ctx().data_mut(|d| d.insert_temp(run_pin_id, pin));
+        } else {
+            ui.ctx().data_mut(|d| d.remove::<OpeningRunPin>(run_pin_id));
+        }
+    }
     #[cfg(test)]
     {
         geom.offset = out.state.unclamped_offset().y;
@@ -1402,7 +1525,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     if *DEBUG_LAYOUT {
         eprintln!("transcript offset {} view {} content {}", out.state.clamped_offset().y, out.inner_rect.height(), out.content_size.y);
     }
-    let messages = t.items().iter().filter(|i| matches!(i.body, ItemBody::UserMessage(_) | ItemBody::AgentMessage(_))).count();
+    let messages = t.message_arrivals;
     if at_end {
         app.ui.away_from_end = None;
     } else if !app.ui.away_from_end.as_ref().is_some_and(|(k, _)| k == key) {
@@ -2025,8 +2148,16 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
         Block::Run { lines } => {
             let prose_gap = ui.spacing().item_spacing.y;
             ui.spacing_mut().item_spacing.y = 0.0;
+            let measure = ui.ctx().data(|d| d.get_temp::<Vec<OpeningRunRow>>(opening_run_rows_id()).is_some());
+            let mut rows = Vec::new();
             for l in lines {
-                activity_line(ui, &mut v, key, t, l, now, prose_gap, actions);
+                let rect = activity_line(ui, &mut v, key, t, l, now, prose_gap, actions);
+                if measure {
+                    rows.push(OpeningRunRow { item: l.id.clone(), part: l.diff.map_or(0, |diff| diff.file), rect });
+                }
+            }
+            if measure {
+                ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<Vec<OpeningRunRow>>(opening_run_rows_id()).extend(rows));
             }
         }
         Block::Folded { first, text, failed, .. } => {
@@ -2520,7 +2651,7 @@ fn draw_pill(
 const BODY_MARGIN: Margin = Margin { left: 24, right: 0, top: 4, bottom: 8 };
 
 #[allow(clippy::too_many_arguments)]
-fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Transcript, l: &ActivityLine, now: i64, prose_gap: f32, actions: &mut Vec<Action>) {
+fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Transcript, l: &ActivityLine, now: i64, prose_gap: f32, actions: &mut Vec<Action>) -> Rect {
     let p = v.p;
     let item = &t.items()[l.index];
     let thought = thought_text(item);
@@ -2616,6 +2747,7 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
     if let Some(tool) = raw_tool.filter(|_| raw_open ^ toggle_raw) {
         raw_tool_detail(ui, v, unit, &l.id, tool);
     }
+    resp.rect.with_max_y(ui.next_widget_position().y.max(resp.rect.bottom()))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3488,6 +3620,57 @@ mod tests {
             }
             assert_eq!(frame(2560.0, vec![]).1, new);
         }
+    }
+
+    #[test]
+    fn prepending_to_an_expanded_run_keeps_the_visible_row_at_its_pixel_offset() {
+        crate::anchors::enable(true);
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        crate::screenshot::setup(&mut app, "101");
+        let key = app.client.state.selected_thread().cloned().unwrap();
+        let tool = |n: usize| -> yaac_protocol::Item {
+            serde_json::from_value(serde_json::json!({
+                "id": format!("opening-tool-{n}"), "turnId": "opening", "status": "completed",
+                "kind": "toolCall", "tool": "other", "title": format!("Tool {n}"), "output": "Output",
+            })).unwrap()
+        };
+        let t = app.client.state.transcripts.get_mut(&key).unwrap();
+        t.replace_all((10..36).map(tool).collect(), t.revision + 1);
+        t.partial_head = Some("opening".into());
+        app.ui.expansion.toggle_run(&key, &"opening-tool-10".into());
+        app.ui.scroll_to = None;
+        app.ui.scroll_end = false;
+        app.ui.at_end = None;
+        let frame = |app: &mut YaacApp| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 240.0))),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                crate::anchors::clear(ui.ctx());
+                let map = AttentionMap::compute(&app.client.state);
+                let now = app.now();
+                transcript(ui, app, &map, &key, now, &mut Vec::new());
+            });
+            output.textures_delta.clear();
+        };
+        frame(&mut app);
+        let drag_id = egui::Id::unique(("transcript-scroll-drag", key.to_string()));
+        ctx.data_mut(|d| d.insert_temp(drag_id, 157.0_f32));
+        frame(&mut app);
+        let pin_id = egui::Id::unique("transcript-opening-run-pin");
+        let before = ctx.data(|d| d.get_temp::<OpeningRunPin>(pin_id)).expect("an open run row pins the viewport");
+        assert!(before.offset > 0.5);
+        let t = app.client.state.transcripts.get_mut(&key).unwrap();
+        t.prepend_history((0..10).rev().map(tool).collect(), t.revision + 1);
+        let state = &app.client.state;
+        yaac_core::activity::rebase_open_runs(state, &AttentionMap::compute(state), &key, &mut app.ui.expansion);
+        assert!(app.ui.expansion.runs.contains(&(key.clone(), "opening-tool-0".into())));
+        frame(&mut app);
+        let after = ctx.data(|d| d.get_temp::<OpeningRunPin>(pin_id)).expect("the same run is still open");
+        assert_eq!(after.item, before.item);
+        assert!((after.offset - before.offset).abs() <= 0.5);
     }
 
     #[test]
