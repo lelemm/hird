@@ -210,6 +210,8 @@ export interface CoreMeshHooks {
    * answer to one of its requests — before it is acted on (D164).
    */
   humanInput?(rt: ThreadRuntime): void;
+  /** A user message is saved in the composer queue. */
+  userMessageQueued?(rt: ThreadRuntime): void;
   /** Store any automatic reports before closing the turn in the journal. */
   turnFinishing(rt: ThreadRuntime, turnId: TurnId, status: string, error: string | null): void;
   /** A turn ended (journaled already), before queued work is dispatched. */
@@ -3066,6 +3068,7 @@ export class Core {
       throw rpc("queue_not_saved", `Could not save this queued message: ${(error as Error).message}`);
     }
     try {
+      this.mesh?.userMessageQueued?.(rt);
       this.queueEvent(rt, "added", entry);
       if (!firstId) this.pump(rt);
     } catch {

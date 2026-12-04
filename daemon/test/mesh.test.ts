@@ -306,6 +306,33 @@ test("a message to a thread inside wait is returned by that wait, with no new tu
   }
 });
 
+test("a queued user message wakes the current wait and prevents a chained wait from blocking", async () => {
+  const { d, c, done } = await setup({ mesh: { ...MESH_OPTS, waitMaxMs: 45_000 } });
+  try {
+    const { threadId, turnId } = await startAllowed(c, "/fake mesh-wait\n/fake mesh-wait");
+    await until(() => stateOf(d, threadId) === "waiting", "first wait");
+    const params = { opId: opId(), threadId, delivery: "queue", input: text("/fake say user follow-up") };
+    const queued = await c.request("turn/start", params);
+    assert.equal(queued.outcome, "queued");
+    const waits = await untilTool(c, threadId, "wait", 2, 2500);
+    for (const wait of waits) {
+      assert.match(wait.output, /A user message is queued.*End this turn/);
+      assert.doesNotMatch(wait.output, /user follow-up|cursor:/);
+    }
+    await untilIdle(d, threadId);
+    assert.deepEqual(await c.request("turn/start", params), queued, "the same operation does not resend");
+    const messages = await kinds(c, threadId, "userMessage");
+    assert.equal(messages.length, 2);
+    assert.notEqual(messages[1]!.turnId, turnId);
+    assert.deepEqual(messages[1]!.parts, params.input);
+    assert.equal(messages[1]!.opId, params.opId);
+    assert.deepEqual(d.core.queuedOf(d.core.thread(threadId)!), []);
+    assert.deepEqual(await kinds(c, threadId, "meshReceived"), []);
+  } finally {
+    await done();
+  }
+});
+
 test("a wait that times out consumes nothing", async () => {
   const { d, c, done } = await setup();
   try {

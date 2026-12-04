@@ -44,7 +44,7 @@ export const SERVER_INSTRUCTIONS = [
   "- To message an agent the user mentions (\"the Claude thread\", \"thread 0198a1c4 on devbox\"): find it with `list_threads` (your own collaborators) or `find_thread` (any machine, by id or by words of its title), then `send_message`.",
   "- To hand work to new agents (\"spawn three Opus workers\"): `list_models` to see which providers and models exist, then `spawn_thread` once per worker, then `wait` for their results.",
   "- To learn what another agent is doing without interrupting it: `read_thread`.",
-  "- To block until a reply, a result, or a worker finishing: `wait` (it returns after at most 45 seconds; call it again until you have what you need).",
+  "- To block until a reply, a result, or a worker finishing: `wait` (it returns after at most 45 seconds; call it again after a timeout. If it says a user message is queued, end the turn so YAAC can deliver it).",
   "- To be sure another thread hears when you finish: `notify_when_done`.",
   "- To call off work you handed out: `stop_thread` (one worker and its own workers) or `stop_all`.",
   OTHER_AGENTS_SERVER_INSTRUCTIONS,
@@ -184,7 +184,7 @@ const MESH_TOOLS: ToolDef[] = [
   },
   {
     name: "wait",
-    description: "Block until something happens: a message or result arrives for you, or one of the named threads finishes its turn, needs the user, or fails. Returns after at most 45 seconds with \"nothing yet\" and a cursor — then call it again. Pass the cursor you were given to your next `wait`. Messages it returns are not lost if the call is cut off.",
+    description: "Block until something happens: a message or result arrives for you, or one of the named threads finishes its turn, needs the user, or fails. Returns after at most 45 seconds with \"nothing yet\" and a cursor — then call it again. Pass the cursor you were given to your next `wait`. Messages it returns are not lost if the call is cut off. If it says a user message is queued, end this turn so YAAC can deliver the user message.",
     inputSchema: {
       type: "object",
       properties: {

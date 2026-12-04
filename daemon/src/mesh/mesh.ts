@@ -114,6 +114,8 @@ export interface MeshOptions {
 /** A tool failure the agent can read. */
 class ToolError extends Error {}
 
+const USER_MESSAGE_QUEUED = "A user message is queued. End this turn so YAAC can deliver it as the user's next message.";
+
 interface Waiter {
   threadId: string;
   turnId: TurnId | null;
@@ -2352,12 +2354,23 @@ export class Mesh implements CoreMeshHooks {
     return s;
   }
 
+  private hasQueuedUserMessage(rt: ThreadRuntime): boolean {
+    return !!rt.activeTurn && !rt.queuePaused && !rt.queueLedgerUnknown && rt.userQueue.some(entry => !entry.dispatching);
+  }
+
+  userMessageQueued(rt: ThreadRuntime): void {
+    const waiter = this.waiters.get(rt.id);
+    if (waiter && waiter.turnId === rt.activeTurn && this.hasQueuedUserMessage(rt)) waiter.finish(USER_MESSAGE_QUEUED);
+  }
+
   private async waitTool(rt: ThreadRuntime, a: Record<string, unknown>, signal?: AbortSignal): Promise<string> {
     const forMessages = a.messages !== false;
     const watchIn = Array.isArray(a.threads) ? a.threads.filter((x): x is string => typeof x === "string") : [];
     const watch = watchIn.map((x) => this.resolve(x));
     if (!forMessages && watch.length === 0) throw new ToolError("wait needs something to wait for: threads, or messages (the default).");
     const timeoutMs = Math.min(this.waitMaxMs, Math.max(1000, (typeof a.timeoutSecs === "number" ? a.timeoutSecs : WAIT_MAX_SECS) * 1000));
+    // Check each new call too, so a model cannot block on a follow-up wait before yielding.
+    if (this.hasQueuedUserMessage(rt)) return USER_MESSAGE_QUEUED;
     // Mail already here is handed over at once.
     const existing = this.dispatches.get(rt.id);
     if (existing) existing.cancel();
