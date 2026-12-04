@@ -355,9 +355,9 @@
         </DockPanel>
         <Button x:Name="MarkDock" DockPanel.Dock="Top" Content="Mark all as read" Click="OnMarkRead"
                 Style="{StaticResource AgentsLink}" HorizontalAlignment="Left" Margin="0,0,0,3" />
-        <StackPanel x:Name="DockBudget" DockPanel.Dock="Top" Margin="5,0,2,5">
-          <TextBlock x:Name="DockBudgetTurns" FontSize="11" TextWrapping="Wrap" />
-          <TextBlock x:Name="DockBudgetTime" FontSize="11" TextWrapping="Wrap" Focusable="True"
+        <StackPanel x:Name="DockBudget" DockPanel.Dock="Top" Margin="9,0,2,5">
+          <TextBlock x:Name="DockBudgetTurns" FontSize="12" LineHeight="19" TextWrapping="Wrap" />
+          <TextBlock x:Name="DockBudgetTime" FontSize="12" TextWrapping="Wrap" Focusable="True" HorizontalAlignment="Left"
                      AutomationProperties.AutomationId="agents.budget.time"
                      Background="Transparent" ContextMenuOpening="OnBudgetTimeMenu" />
           <WrapPanel x:Name="DockBudgetReached">
