@@ -247,18 +247,26 @@ internal sealed class DialogLayoutView : StackPanel
             case "date":
             {
                 Header(node, into);
-                var box = new TextBox { Text = Text(id, node.Value("default").Scalar() ?? ""), IsEnabled = On(node), Width = type == "date" ? 120 : 100, HorizontalAlignment = HorizontalAlignment.Left };
-                if (hosted && type == "number")
+                var stretch = hosted && type == "number";
+                var box = new TextBox
                 {
-                    box.Width = 480;
-                    box.MaxWidth = 480;
-                    box.HorizontalAlignment = HorizontalAlignment.Left;
-                }
+                    Text = Text(id, node.Value("default").Scalar() ?? ""),
+                    IsEnabled = On(node),
+                    Width = stretch ? double.NaN : type == "date" ? 120 : 100,
+                    HorizontalAlignment = stretch ? HorizontalAlignment.Stretch : HorizontalAlignment.Left,
+                };
                 if (type == "date") box.ToolTip = "YYYY-MM-DD";
                 box.TextChanged += (_, _) => values[id] = box.Text;
                 AutomationProperties.SetName(box, node.Value("label").OptionalText() ?? id);
                 HostInput(box, id);
-                into.Add(box);
+                if (stretch)
+                {
+                    var field = new Grid();
+                    field.ColumnDefinitions.Add(new ColumnDefinition { MaxWidth = 480 });
+                    field.Children.Add(box);
+                    into.Add(field);
+                }
+                else into.Add(box);
                 Footer(node, into);
                 break;
             }
@@ -269,7 +277,7 @@ internal sealed class DialogLayoutView : StackPanel
                 if (!double.TryParse(node.Value("max").Scalar(), NumberStyles.Float, CultureInfo.InvariantCulture, out var max)) max = min;
                 var start = Text(id, node.Value("default").Scalar() ?? min.ToString(CultureInfo.InvariantCulture));
                 double.TryParse(start, NumberStyles.Float, CultureInfo.InvariantCulture, out var value);
-                var slider = new Slider { Minimum = min, Maximum = Math.Max(min, max), Value = value, Width = hosted ? 360 : 260, Height = hosted ? 26 : double.NaN, IsEnabled = On(node), HorizontalAlignment = HorizontalAlignment.Left };
+                var slider = new Slider { Minimum = min, Maximum = Math.Max(min, max), Value = value, Width = hosted ? double.NaN : 260, Height = hosted ? 26 : double.NaN, IsEnabled = On(node), HorizontalAlignment = hosted ? HorizontalAlignment.Stretch : HorizontalAlignment.Left };
                 if (double.TryParse(node.Value("step").Scalar(), NumberStyles.Float, CultureInfo.InvariantCulture, out var step) && step > 0)
                 {
                     slider.TickFrequency = step;
@@ -283,11 +291,24 @@ internal sealed class DialogLayoutView : StackPanel
                     shownValue.Text = text;
                 };
                 HostInput(slider, id);
-                var line = new StackPanel { Orientation = Orientation.Horizontal };
-                line.Children.Add(slider);
                 shownValue.Margin = new Thickness(8, 0, 0, 0);
-                line.Children.Add(shownValue);
-                into.Add(line);
+                if (hosted)
+                {
+                    var line = new Grid();
+                    line.ColumnDefinitions.Add(new ColumnDefinition { MaxWidth = 360 });
+                    line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                    Grid.SetColumn(shownValue, 1);
+                    line.Children.Add(slider);
+                    line.Children.Add(shownValue);
+                    into.Add(line);
+                }
+                else
+                {
+                    var line = new StackPanel { Orientation = Orientation.Horizontal };
+                    line.Children.Add(slider);
+                    line.Children.Add(shownValue);
+                    into.Add(line);
+                }
                 Footer(node, into);
                 break;
             }
