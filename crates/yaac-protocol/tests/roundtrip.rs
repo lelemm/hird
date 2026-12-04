@@ -549,3 +549,24 @@ fn interrupt_and_take_over_and_check_control_round_trip() {
     assert_eq!(serde_json::from_value::<Capability>(json!("threadTakeOverInterrupt")).unwrap(), Capability::ThreadTakeOverInterrupt);
     assert_eq!(serde_json::from_value::<Capability>(json!("threadCheckControl")).unwrap(), Capability::ThreadCheckControl);
 }
+
+#[test]
+fn scheduled_wake_state_is_optional_and_stop_carries_an_operation_and_schedule_id() {
+    use yaac_protocol::{ThreadSummary, ThreadWakeStopParams};
+    use yaac_protocol::methods::{names, request_info};
+    let mut wire = json!({
+        "id": "t1", "instance": "pi_1", "title": "x", "cwd": "/srv/api", "state": "idle", "control": "free",
+        "originKind": "yaac", "createdAt": "2026-12-04T00:00:00Z", "updatedAt": "2026-12-04T00:00:00Z"
+    });
+    let old: ThreadSummary = serde_json::from_value(wire.clone()).unwrap();
+    assert!(old.wake.is_none());
+    assert!(serde_json::to_value(old).unwrap().get("wake").is_none());
+    wire["wake"] = json!({ "id": "one", "nextFireAt": "2026-12-04T00:01:00Z", "queued": false, "remaining": 2, "total": 3 });
+    let current: ThreadSummary = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(serde_json::to_value(current).unwrap()["wake"], wire["wake"]);
+
+    let payload = json!({ "threadId": "t1", "wakeId": "one", "opId": "stop-one" });
+    let stop: ThreadWakeStopParams = serde_json::from_value(payload.clone()).unwrap();
+    assert_eq!(serde_json::to_value(stop).unwrap(), payload);
+    assert!(request_info(names::THREAD_WAKE_STOP).unwrap().state_changing);
+}

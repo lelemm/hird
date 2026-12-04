@@ -45,6 +45,7 @@ export class Dialect {
   messageSourceClient?: string;
   private threadFamilyRetention = false;
   private threadFamilyDelete = false;
+  threadWake = false;
 
   constructor(private readonly hash: string) {}
 
@@ -69,6 +70,7 @@ export class Dialect {
     if (!this.workflowCards) withheld.push("workflowCards");
     if (!this.threadFamilyRetention) withheld.push("threadFamilyRetention");
     if (!this.threadFamilyDelete) withheld.push("threadFamilyDelete");
+    if (!this.threadWake) withheld.push("threadWake");
     return withheld.length ? new FeatureSet(withheld) : FeatureSet.FULL;
   }
 
@@ -105,6 +107,12 @@ export class Dialect {
         return { ...r, providers: (r.providers as ProviderDescriptor[]).map((p) => this.encodeDescriptor(p)) };
       case METHODS.THREAD_SYNC:
         return r.changed ? { ...r, changed: (r.changed as ThreadSummary[]).map((s) => this.encodeSummary(s)) } : r;
+      case METHODS.THREAD_OLDER:
+      case METHODS.THREAD_LOOKUP:
+        return { ...r, threads: (r.threads as ThreadSummary[]).map((s) => this.encodeSummary(s)) };
+      case METHODS.THREAD_MOVE:
+      case METHODS.THREAD_UPDATE:
+        return r.thread ? { ...r, thread: this.encodeSummary(r.thread as ThreadSummary) } : r;
       case METHODS.THREAD_READ:
         return { ...r, items: (r.items as Item[]).map((i) => this.encodeItem(i)) };
       case METHODS.THREAD_SUBSCRIBE:
@@ -165,6 +173,10 @@ export class Dialect {
   }
 
   encodeSummary(summary: ThreadSummary): unknown {
+    if (summary.wake && !this.threadWake) {
+      const { wake: _, ...ordinary } = summary;
+      return ordinary;
+    }
     return summary;
   }
 

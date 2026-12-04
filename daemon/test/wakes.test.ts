@@ -1,0 +1,297 @@
+import { test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { rmSync } from "node:fs";
+import { SERVER_INSTRUCTIONS, TOOL_NAMES } from "../src/mesh/tools.js";
+import type { WakeClock } from "../src/mesh/wakes.js";
+import type { InputPart, Item } from "../src/protocol/generated/types.js";
+import type { ProviderInput } from "../src/providers/types.js";
+import { fakeOf, opId, sleep, startDaemon, startThread, TestClient, text, tmpHome, until } from "./helpers.js";
+import { itemsOf, untilIdle } from "./mesh-helpers.js";
+
+class Clock implements WakeClock {
+  constructor(private time: number) {}
+  private readonly timers = new Map<() => void, number>();
+
+  now(): number { return this.time; }
+  after(delay: number, fn: () => void): () => void {
+    this.timers.set(fn, this.time + delay);
+    return () => this.timers.delete(fn);
+  }
+
+  advanceTo(time: number): void {
+    assert.ok(time >= this.time);
+    this.time = time;
+    for (const [fn, due] of [...this.timers]) {
+      if (time >= due && this.timers.delete(fn)) fn();
+    }
+  }
+}
+
+const isWake = (item: Item) => item.kind === "notice" && item.noticeKind === "wake";
+const at = (value: string | null | undefined) => Date.parse(value ?? "");
+
+async function setup(t: TestContext, message = "/fake say Ready", idleTimeoutMs = 0, clockOffset = 60_000) {
+  const home = tmpHome("wake-");
+  const clock = new Clock(Date.now() - clockOffset);
+  const options = { idleTimeoutMs, mesh: { wakeClock: clock } };
+  let d = await startDaemon(home, options);
+  async function connect(modern = true) {
+    const c = await TestClient.connect(d.socketPath);
+    try {
+      const hello = await c.request("initialize", {
+        protocol: { min: 1, max: 1 }, client: { name: "yaac-test", version: "0", id: "wake-test" },
+        ...(modern ? { clientFeatures: ["threadWake"] } : {}),
+      });
+      assert.equal(hello.features.includes("threadWake"), modern);
+      return c;
+    } catch (error) {
+      await c.close();
+      throw error;
+    }
+  }
+  let c = await connect();
+  t.after(async () => {
+    await c.close();
+    await d.stop("wake test");
+    rmSync(home, { recursive: true, force: true });
+  });
+  const { threadId, turnId } = await startThread(c, message);
+  const rt = () => d.core.thread(threadId)!;
+  const current = () => d.core.summaryOf(rt()).wake;
+  const tool = (args: Record<string, unknown>) => fakeOf(d).meshAttachment(rt().record.native)!.call({ tool: "wake_me_in", args });
+  const schedule = async (args: Record<string, unknown> = { duration: 60 }) => {
+    const result = await tool(args);
+    assert.equal(result.isError, false, result.text);
+    return current()!;
+  };
+  const wakes = async () => (await itemsOf(c, threadId)).filter(isWake);
+  return {
+    clock, threadId, turnId, rt, current, tool, schedule, wakes, connect,
+    get d() { return d; },
+    get c() { return c; },
+    async restart(whileDown?: () => void) {
+      await c.close();
+      await d.stop("restart");
+      whileDown?.();
+      d = await startDaemon(home, options);
+      c = await connect();
+    },
+    async stop(wakeId: string, operation = opId()) {
+      return c.request("thread/wakeStop", { threadId, wakeId, opId: operation });
+    },
+  };
+}
+
+test("timer wakes the calling thread without a hub and attributes its input to YAAC", async t => {
+  const s = await setup(t, "/fake say Ready", 50);
+  await untilIdle(s.d, s.threadId);
+  let input: ProviderInput | undefined;
+  const fake = fakeOf(s.d);
+  const start = fake.startTurn.bind(fake);
+  fake.startTurn = (id, next, overrides) => {
+    input = next;
+    return start(id, next, overrides);
+  };
+  const wake = await s.schedule();
+  assert.equal(wake.total, 1);
+  assert.equal(at(wake.nextFireAt), s.clock.now() + 60_000);
+  await s.c.close();
+  await sleep(100);
+  assert.equal(s.d.isStopping, false, "the pending wake keeps the daemon alive without clients");
+  s.clock.advanceTo(at(wake.nextFireAt) - 1);
+  assert.equal(input, undefined);
+  s.clock.advanceTo(at(wake.nextFireAt));
+  await until(() => input, "scheduled input");
+  await untilIdle(s.d, s.threadId);
+  const c = await s.connect();
+  try {
+    const items = await itemsOf(c, s.threadId);
+    assert.equal(items.filter(i => i.kind === "userMessage").length, 1);
+    const notices = items.filter(isWake);
+    assert.equal(notices.length, 1);
+    assert.match((notices[0] as Extract<Item, { kind: "notice" }>).text, /^YAAC: Scheduled wake 1 of 1/);
+  } finally {
+    await c.close();
+  }
+  assert.match(input!.text, /^\[YAAC scheduled wake: m_wake_/);
+  assert.equal(input!.origin, "mesh");
+  assert.equal(input!.mesh?.[0]?.from, "yaac");
+  assert.equal(s.current(), undefined);
+});
+
+test("an overdue wake waits out the current turn and the next delay starts at wake turn completion", async t => {
+  const s = await setup(t, "/fake sleep 60000\n/fake say Ready");
+  const initial = s.rt().activeTurn;
+  assert.equal(initial, s.turnId);
+  const fake = fakeOf(s.d);
+  const start = fake.startTurn.bind(fake);
+  const sleeping: InputPart[] = text("/fake sleep 60000");
+  fake.startTurn = (id, input, overrides) => start(id, { ...input, parts: sleeping, text: "/fake sleep 60000" }, overrides);
+  const wake = await s.schedule({ duration: 60, quantity: 2 });
+  const first = at(wake.nextFireAt);
+  s.clock.advanceTo(first);
+  assert.equal(s.current()!.queued, true);
+  assert.equal(s.rt().activeTurn, initial);
+  assert.equal((await s.wakes()).length, 0);
+  await s.c.request("thread/subscribe", { threadId: s.threadId });
+  // Simulate normal harness completions, without using the user's cancelling Stop.
+  await fake.interrupt(s.rt().record.native, initial!);
+  const firstWakeTurn = await until(() => {
+    const active = s.rt().activeTurn;
+    return active && active !== initial ? active : undefined;
+  }, "the queued wake turn");
+  await until(() => s.current()?.remaining === 1, "active wake status");
+  assert.equal(s.current()!.nextFireAt, undefined);
+  await fake.interrupt(s.rt().record.native, firstWakeTurn);
+  const completion = await s.c.waitEvent(e => e.event.type === "turnCompleted" && e.event.turnId === firstWakeTurn);
+  const finished = completion.event.type === "turnCompleted" ? at(completion.event.at) : NaN;
+  const next = at(s.current()!.nextFireAt);
+  assert.equal(next, finished + 60_000);
+  assert.ok(next > first);
+  s.clock.advanceTo(next - 1);
+  assert.equal((await s.wakes()).length, 1);
+  s.clock.advanceTo(next);
+  await until(async () => (await s.wakes()).length === 2, "second wake");
+  assert.equal(s.current(), undefined);
+});
+
+test("a restart preserves a future schedule and delivers one overdue wake without catching up", async t => {
+  const s = await setup(t, undefined, 0, 240_000);
+  await untilIdle(s.d, s.threadId);
+  const wake = await s.schedule({ duration: 60, quantity: 4 });
+  await s.restart();
+  assert.deepEqual(s.current(), wake);
+  assert.equal((await s.wakes()).length, 0);
+
+  await s.restart(() => s.clock.advanceTo(at(wake.nextFireAt) + 3 * 60_000));
+  await until(async () => (await s.wakes()).length === 1, "overdue wake");
+  await untilIdle(s.d, s.threadId);
+  assert.equal(s.current()?.remaining, 3);
+  // Persisted completion still anchors the next wake. At most one wake is delivered
+  // for the overdue schedule, even when several of its nominal intervals elapsed.
+  assert.equal((await s.wakes()).length, 1);
+});
+
+test("Stop cancels the queued wake, persists, and leaves the active turn running", async t => {
+  const s = await setup(t, "/fake sleep 60000");
+  const wake = await s.schedule({ duration: 60, quantity: 2 });
+  s.clock.advanceTo(at(wake.nextFireAt));
+  assert.equal(s.current()?.queued, true);
+  const op = opId();
+  await s.stop(wake.id, op);
+  assert.equal(s.current(), undefined);
+  assert.equal(s.rt().activeTurn, s.turnId);
+  await s.stop(wake.id, op);
+  await s.restart(() => s.clock.advanceTo(s.clock.now() + 61_000));
+  assert.equal(s.current(), undefined);
+  assert.equal((await s.wakes()).length, 0);
+});
+
+test("replacement resets the deadline and a Stop for the old ID leaves the replacement", async t => {
+  const s = await setup(t);
+  await untilIdle(s.d, s.threadId);
+  const previous = await s.schedule({ duration: 60, quantity: 2 });
+  const next = await s.schedule({ duration: 120, quantity: 1 });
+  assert.notEqual(next.id, previous.id);
+  assert.equal(at(next.nextFireAt), at(previous.nextFireAt) + 60_000);
+  s.clock.advanceTo(at(previous.nextFireAt));
+  await s.stop(previous.id);
+  assert.deepEqual(s.current(), next);
+  assert.equal((await s.wakes()).length, 0);
+});
+
+test("thread Stop and archive cancel their pending wake", async t => {
+  const s = await setup(t, "/fake sleep 60000");
+  await s.schedule();
+  await s.c.request("turn/interrupt", { threadId: s.threadId, turnId: s.turnId });
+  await untilIdle(s.d, s.threadId);
+  assert.equal(s.current(), undefined);
+  await s.schedule();
+  await s.c.request("thread/archive", { threadId: s.threadId, opId: opId() });
+  await s.c.request("thread/unarchive", { threadId: s.threadId, opId: opId() });
+  assert.equal(s.current(), undefined);
+});
+
+test("MCP advertises wake_me_in and its limits are enforced", async t => {
+  assert.ok(TOOL_NAMES.has("wake_me_in"));
+  assert.match(SERVER_INSTRUCTIONS, /wake_me_in/);
+  const s = await setup(t);
+  await untilIdle(s.d, s.threadId);
+  for (const duration of [undefined, 59, 60.5, 86_401, "60", null]) {
+    const result = await s.tool({ duration });
+    assert.equal(result.isError, true);
+    assert.match(result.text, /duration.*60.*86400/);
+  }
+  for (const quantity of [0, -1, 1.5, 101, "1", null]) {
+    const result = await s.tool({ duration: 60, quantity });
+    assert.equal(result.isError, true);
+    assert.match(result.text, /quantity.*1.*100/);
+  }
+  assert.equal(s.current(), undefined);
+  assert.equal((await s.schedule({ duration: 86_400, quantity: 100 })).total, 100);
+});
+
+test("the daemon exposes wake state and Stop only to a client that negotiated them", async t => {
+  const s = await setup(t);
+  await untilIdle(s.d, s.threadId);
+  const legacy = await s.connect(false);
+  t.after(() => legacy.close());
+  const wake = await s.schedule();
+  const modern = await s.c.request("thread/sync", { token: "" });
+  const older = await legacy.request("thread/sync", { token: "" });
+  assert.deepEqual(modern.changed.find((row: { id: string }) => row.id === s.threadId)?.wake, wake);
+  assert.equal(older.changed.find((row: { id: string }) => row.id === s.threadId)?.wake, undefined);
+  const stop = await legacy.call("thread/wakeStop", { threadId: s.threadId, wakeId: wake.id, opId: opId() });
+  assert.equal(stop.type === "error" && stop.error.code, "capability_missing");
+  assert.deepEqual(s.current(), wake);
+});
+
+test("wake attribution survives journal pruning and a daemon restart", async t => {
+  const s = await setup(t);
+  await untilIdle(s.d, s.threadId);
+  const wake = await s.schedule();
+  s.clock.advanceTo(at(wake.nextFireAt));
+  await until(async () => (await s.wakes()).length === 1);
+  await untilIdle(s.d, s.threadId);
+  const journal = s.rt().journal!;
+  await s.c.request("thread/ack", { threadId: s.threadId, epoch: journal.epoch, seq: journal.headSeq });
+  assert.ok(!journal.entries().some(({ event }) => event.type === "itemCompleted" && isWake(event.item)));
+  await s.restart();
+  const items = await itemsOf(s.c, s.threadId);
+  const wakeItems = items.filter(isWake);
+  assert.equal(wakeItems.length, 1);
+  assert.equal(items.filter(i => i.turnId === wakeItems[0]!.turnId && i.kind === "userMessage").length, 0);
+});
+
+test("deleting an idle thread cancels its schedule", async t => {
+  const s = await setup(t);
+  await untilIdle(s.d, s.threadId);
+  const wake = await s.schedule();
+  await s.c.request("thread/delete", { threadId: s.threadId, opId: opId(), alsoInHarness: false });
+  s.clock.advanceTo(at(wake.nextFireAt));
+  assert.equal(s.d.mesh.hasPendingWake, false);
+  await s.restart();
+  assert.equal(s.d.mesh.hasPendingWake, false);
+});
+
+test("a scheduled wake counts toward the mesh budget and waits for Continue when exhausted", async t => {
+  const s = await setup(t);
+  await untilIdle(s.d, s.threadId);
+  const root = s.d.mesh.addressOf(s.threadId);
+  await s.c.request("mesh/policy", { opId: opId(), update: { budget: { agentTurns: 1 } } });
+  const wake = await s.schedule({ duration: 60, quantity: 2 });
+  s.clock.advanceTo(at(wake.nextFireAt));
+  await until(async () => (await s.wakes()).length === 1);
+  await untilIdle(s.d, s.threadId);
+  const budget = await s.c.request("mesh/budget", { root });
+  assert.equal(budget.exhausted, true);
+  assert.equal(budget.used.agentTurns, 1);
+
+  s.clock.advanceTo(at(s.current()?.nextFireAt));
+  assert.equal(s.current()?.queued, true);
+  assert.equal((await s.wakes()).length, 1);
+  await s.c.request("mesh/budget", { root, opId: opId(), action: "continue" });
+  await until(async () => (await s.wakes()).length === 2, "wake after Continue");
+  await untilIdle(s.d, s.threadId);
+  assert.equal((await s.c.request("mesh/budget", { root })).used.agentTurns, 2);
+});

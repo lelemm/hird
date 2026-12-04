@@ -1598,6 +1598,7 @@ impl Core {
             thread_family_retention: Some(true),
             thread_family_delete: Some(true),
             message_source: Some(true),
+            thread_wake: Some(true),
             latest_family_retention: self.retention.latest_report().cloned(),
         }))
     }
@@ -3305,12 +3306,14 @@ impl Core {
             .or_else(|| request.params.get("source"))
             .and_then(Value::as_str);
         if thread.is_some()
+            && method != names::THREAD_WAKE_STOP
             && methods::request_info(method).is_some_and(|info| info.state_changing)
             && let Err(error) = self.retention.verify_admission()
         {
             return Some(Err(error));
         }
         if let Some(thread) = thread
+            && method != names::THREAD_WAKE_STOP
             && (method == names::THREAD_SUBSCRIBE || methods::request_info(method).is_some_and(|info| info.state_changing))
             && self.retention.contains(&(target.clone(), ThreadId::new(thread)))
             && !(matches!(method, names::THREAD_SUBSCRIBE | names::REQUEST_RESPOND)
@@ -3395,6 +3398,11 @@ impl Core {
             && !conn.session.features().is_some_and(|f| f.allows(&yaac_protocol::Capability::FileView))
         {
             return Some(Err(file_view_missing()));
+        }
+        if method == names::THREAD_WAKE_STOP
+            && !conn.session.features().is_some_and(|f| f.allows(&yaac_protocol::Capability::ThreadWake))
+        {
+            return Some(Err(err(ErrorCode::CapabilityMissing, "This target does not support scheduled wakes.")));
         }
         if method == names::THREAD_SET_MODE
             && let (Some(newer), Some(thread)) = (conn.modes_during_reconnect.as_mut(), thread.as_ref()) {

@@ -204,9 +204,44 @@ pub struct HeaderView {
     /// (D164): its budget is used up while its own turn runs or nothing is held back. `None`
     /// when there is nothing to say, or when the tag already says "Paused · budget reached".
     pub budget: Option<yaac_protocol::Address>,
+    /// Pending scheduled wakes, when the hub supplies them.
+    pub wake: Option<WakeView>,
     /// The mark's hover detail: for the background mark, how many processes still run and
     /// the command when there is one (P439).
     pub mark_tip: Option<String>,
+}
+
+/// Status and action for the thread's scheduled wake.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WakeView {
+    pub id: String,
+    pub remaining: u32,
+    pub total: u32,
+    pub next_fire_at: Option<yaac_protocol::Timestamp>,
+    pub queued: bool,
+    pub can_stop: bool,
+}
+
+pub const WAKE_STOP: &str = "Stop";
+pub const WAKE_STOP_HELP: &str = "Stop scheduled wakes";
+
+impl WakeView {
+    fn new(wake: &yaac_protocol::ThreadWake, can_stop: bool) -> Self {
+        Self { id: wake.id.clone(), remaining: wake.remaining, total: wake.total,
+            next_fire_at: wake.next_fire_at.clone(), queued: wake.queued, can_stop }
+    }
+
+    pub fn label(&self, zone: crate::time::Zone) -> String {
+        let at = self.next_fire_at.as_ref().and_then(crate::time::secs)
+            .map(|at| crate::time::moment_in(at, zone));
+        let timing = match (self.queued, at) {
+            (true, Some(at)) => format!("due {at} · waiting for the next available turn"),
+            (true, None) => "waiting for the next available turn".to_owned(),
+            (false, Some(at)) => format!("next {at}"),
+            (false, None) => "next delay starts when this turn ends".to_owned(),
+        };
+        format!("Scheduled wakes · {} of {} left · {timing}", self.remaining, self.total)
+    }
 }
 
 /// The header's caption line: the state word first when there is one (in its state colour,
@@ -360,7 +395,11 @@ pub fn header(state: &AppState, map: &AttentionMap, key: &ThreadKey) -> Option<H
     }
     let budget = (!d.read_only && budget_mark(state, key) == Some(BudgetMark::Reached)).then(|| key.address());
     let mark_tip = (d.mark == Mark::Background).then(|| crate::attention::background_tip(state, key)).flatten();
-    Some(HeaderView { display: d, title: s.title.clone(), tag, breadcrumb, links, banners, budget, mark_tip })
+    let wake = s.wake.as_ref().filter(|_| state.hub.thread_wake).map(|wake| {
+        let connected = state.target(&key.target).is_some_and(|t| t.entry.state.status == ConnectionStatus::Connected);
+        WakeView::new(wake, connected && !state.hub.reconnecting)
+    });
+    Some(HeaderView { display: d, title: s.title.clone(), tag, breadcrumb, links, banners, budget, wake, mark_tip })
 }
 
 /// The banner about a target's `yaacd`: older (updated when idle, or **Update now**), being
@@ -643,6 +682,7 @@ mod tests {
             links: LinkLine::None,
             banners: Vec::new(),
             budget: None,
+            wake: None,
             mark_tip: None,
         }
     }
@@ -654,6 +694,27 @@ mod tests {
         assert_eq!(l.state, Some(("Running".to_owned(), Tone::Running)));
         assert_eq!(l.rest, " · local · api · main");
         assert_eq!(view(None).state_line().text(), "local · api · main");
+    }
+
+    #[test]
+    fn wake_caption_shows_local_due_time_remaining_wakes_and_stop_state() {
+        let mut wake = yaac_protocol::ThreadWake {
+            id: "wake-1".into(), remaining: 2, total: 3, queued: false,
+            next_fire_at: Some("2026-11-20T23:30:00.000Z".into()),
+        };
+        let zone = crate::time::Zone::new(-3 * 3600);
+        let view = super::WakeView::new(&wake, true);
+        assert_eq!(view.id, "wake-1");
+        assert!(view.can_stop);
+        assert_eq!(view.label(zone), "Scheduled wakes · 2 of 3 left · next Fri 20 Nov, 20:30");
+        wake.queued = true;
+        assert_eq!(super::WakeView::new(&wake, false).label(zone),
+            "Scheduled wakes · 2 of 3 left · due Fri 20 Nov, 20:30 · waiting for the next available turn");
+        wake.queued = false;
+        wake.next_fire_at = None;
+        let view = super::WakeView::new(&wake, false);
+        assert!(!view.can_stop);
+        assert_eq!(view.label(zone), "Scheduled wakes · 2 of 3 left · next delay starts when this turn ends");
     }
 
     fn banner(state: serde_json::Value) -> Option<Banner> {

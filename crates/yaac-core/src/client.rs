@@ -162,6 +162,8 @@ enum Call {
     ImageChunk(u64),
     /// Generated artifact transfer.
     ArtifactChunk(u64),
+    /// A request to stop a scheduled wake.
+    WakeStop(ThreadKey),
     /// One `thread/archive` of a bulk Archive (D138).
     BulkArchive { batch: u64, key: ThreadKey },
     /// One `thread/move` (D144); `before`: the summary to put back if it is refused.
@@ -1274,6 +1276,7 @@ impl Client {
                 self.state.hub.attached = true;
                 self.state.hub.thread_family_retention = hello.thread_family_retention == Some(true);
                 self.state.hub.thread_family_delete = hello.thread_family_delete == Some(true);
+                self.state.hub.thread_wake = hello.thread_wake == Some(true);
                 self.state.hub.message_source = hello.message_source == Some(true);
                 if self.family_archive_report.is_none()
                     && let Some(pending) = hello.latest_family_retention
@@ -1546,7 +1549,7 @@ impl Client {
                     answer.saved_op = None;
                 }
             }
-            Call::Ignore | Call::TargetAction { .. } | Call::Advisory | Call::Interrupt(_) | Call::UpdateDaemon(_) | Call::StartTarget(_) => {}
+            Call::Ignore | Call::TargetAction { .. } | Call::Advisory | Call::WakeStop(_) | Call::Interrupt(_) | Call::UpdateDaemon(_) | Call::StartTarget(_) => {}
             // `project/updated` brings the new state to every window.
             Call::ProjectDiscovery { .. } => {}
             Call::CatalogList => {
@@ -1602,6 +1605,7 @@ impl Client {
                     let title = draft.draft.text.lines().map(|l| l.trim_start_matches('#').trim()).find(|l| !l.is_empty()).unwrap_or("New thread").to_owned();
                     let now = Timestamp::new("");
                     let summary = ThreadSummary {
+                        wake: None,
                         id: thread_id,
                         instance: draft.instance.clone().unwrap_or_default(),
                         title,
@@ -1858,6 +1862,14 @@ impl Client {
         }
         match call {
             Call::Advisory => {}
+            Call::WakeStop(key) => {
+                let message = if error.code == ErrorCode::OutcomeUnknown {
+                    format!("Could not confirm whether the wake schedule stopped: {}", error.message)
+                } else {
+                    format!("Could not stop the wake schedule: {}", error.message)
+                };
+                self.error(Some(key), message);
+            }
             Call::Interrupt(key) => {
                 if error.code == ErrorCode::TurnMismatch
                     || error.message.trim().trim_end_matches('.').eq_ignore_ascii_case("no active turn to interrupt")
@@ -2961,6 +2973,21 @@ impl Client {
         let op = saved_op.unwrap_or_else(|| self.op_id());
         let params = json!({ "opId": op, "threadId": key.thread, "requestId": request_id, "response": response });
         self.routed(&key.target, m::REQUEST_RESPOND, params, Call::Respond { key: key.clone(), request_id: request_id.clone(), op });
+    }
+
+    /// Stop the displayed wake schedule. Its ID also fences the request at the daemon.
+    pub fn stop_wake(&mut self, key: &ThreadKey, wake_id: &str) {
+        if !self.state.hub.thread_wake
+            || !self.state.summary(key).and_then(|s| s.wake.as_ref()).is_some_and(|w| w.id == wake_id)
+        {
+            return;
+        }
+        let params = yaac_protocol::ThreadWakeStopParams {
+            op_id: self.op_id().into(),
+            thread_id: key.thread.clone(),
+            wake_id: wake_id.to_owned(),
+        };
+        self.routed(&key.target, m::THREAD_WAKE_STOP, json!(params), Call::WakeStop(key.clone()));
     }
 
     /// Stop the running turn (by turn id, so a late Stop never hits the next turn).

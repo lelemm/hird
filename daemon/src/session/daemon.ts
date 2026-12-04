@@ -350,7 +350,7 @@ export class Daemon implements FrozenCoreHost {
     }
     // Registered channels and initialized hosts keep the daemon alive. A liveness probe
     // or connection that never finishes its handshake does not restart the idle period.
-    const idle = workIdle && this.hosts.size === 0 && this.core.channels.connected === 0;
+    const idle = workIdle && !this.mesh.hasPendingWake && this.hosts.size === 0 && this.core.channels.connected === 0;
     if (idle && !this.idleTimer && this.config.idleTimeoutMs > 0) {
       this.armIdle(this.config.idleTimeoutMs);
     } else if (!idle && this.idleTimer) {
@@ -364,7 +364,7 @@ export class Daemon implements FrozenCoreHost {
       this.idleTimer = null;
       if (this.stopping) return;
       const now = this.core.busy();
-      if (this.hosts.size > 0 || this.core.channels.connected > 0 || now.runningTurns > 0 || now.pendingRequests > 0 || now.runningCommands > 0 || this.hubHost?.launching) return;
+      if (this.mesh.hasPendingWake || this.hosts.size > 0 || this.core.channels.connected > 0 || now.runningTurns > 0 || now.pendingRequests > 0 || now.runningCommands > 0 || this.hubHost?.launching) return;
       // A connection still within its handshake grace may be a host about to initialize: give it
       // the rest of its grace, never more.
       const youngest = Math.max(0, ...[...this.connections].filter((c) => !this.hosts.has(c)).map((c) => this.acceptedAt.get(c) ?? 0));

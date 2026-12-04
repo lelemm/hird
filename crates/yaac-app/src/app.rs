@@ -696,6 +696,7 @@ pub(crate) enum Action {
     /// **Take over** a thread another program holds (D140).
     TakeOver(ThreadKey),
     ContinueBudget(Address),
+    StopWake(ThreadKey, String),
     /// Set, extend or remove an orchestration's time limit (P352); `None` removes it.
     SetTimeLimit(Address, Option<u64>),
     OpenFork(ThreadKey),
@@ -2162,6 +2163,7 @@ impl YaacApp {
                 Action::CheckLatest(k) => self.client.check_latest(&k),
                 Action::TakeOver(k) => self.client.take_over(&k),
                 Action::ContinueBudget(r) => self.client.continue_budget(&r),
+                Action::StopWake(key, id) => self.client.stop_wake(&key, &id),
                 Action::SetTimeLimit(r, secs) => self.client.set_time_limit(&r, secs),
                 Action::OpenFork(k) => {
                     if let Some(choice) = yaac_core::fork::default_choice(&self.client.state, &k) {

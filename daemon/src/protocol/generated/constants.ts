@@ -165,6 +165,7 @@ import type {
   ThreadUpdateParams,
   ThreadUpdateResult,
   ThreadUpdatedParams,
+  ThreadWakeStopParams,
   TroubleshootParams,
   TroubleshootResult,
   TunnelCloseParams,
@@ -251,6 +252,7 @@ export const METHODS = {
   THREAD_FORK: "thread/fork",
   THREAD_FORK_PREVIEW: "thread/forkPreview",
   THREAD_RENAME: "thread/rename",
+  THREAD_WAKE_STOP: "thread/wakeStop",
   THREAD_ARCHIVE: "thread/archive",
   THREAD_FAMILY_FORECAST: "thread/familyForecast",
   HOUSEKEEPING_RESERVE: "housekeeping/reserve",
@@ -480,6 +482,8 @@ export interface RequestMap {
   /** Rename a thread (under `threadRename`). */
   "thread/rename": { params: ThreadRenameParams; result: Empty };
   /** Archive a thread (under `threadArchive`). */
+  "thread/wakeStop": { params: ThreadWakeStopParams; result: Empty };
+  /**  */
   "thread/archive": { params: ThreadArchiveParams; result: Empty };
   /** Read a target's verified branch for a family retention review. */
   "thread/familyForecast": { params: ThreadFamilyForecastParams; result: ThreadFamilyForecastResult };
@@ -759,6 +763,7 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "thread/fork": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "thread/forkPreview": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
   "thread/rename": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "thread/wakeStop": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "thread/archive": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "thread/familyForecast": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
   "housekeeping/reserve": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },

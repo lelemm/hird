@@ -114,7 +114,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key
         let lines = ui.scope_builder(UiBuilder::new().max_rect(col), |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let model = app.client.state.next_model_info(key).map(|model| model.display_name.as_str());
-            header_view(ui, &p, key, header, model, actions);
+            header_view(ui, &p, key, header, model, app.zone, actions);
         });
         // The scroll region starts right under the header's last line, across the region.
         ui.advance_cursor_after_rect(Rect::from_min_max(avail.min, pos2(avail.right(), lines.response.rect.bottom())));
@@ -308,7 +308,7 @@ fn ux_mark(painter: &egui::Painter, p: &Palette, c: egui::Pos2, d: &yaac_core::a
 /// The header's caption lines (spec-shell §3), on the column's left edge: the state word in
 /// its colour then the breadcrumb (`Running · local · api · main`), with the budget note and
 /// its **Continue**; then, when the thread has a parent or a source, its line; then banners.
-fn header_view(ui: &mut egui::Ui, p: &Palette, key: &ThreadKey, h: &HeaderView, model: Option<&str>, actions: &mut Vec<Action>) {
+fn header_view(ui: &mut egui::Ui, p: &Palette, key: &ThreadKey, h: &HeaderView, model: Option<&str>, zone: yaac_core::time::Zone, actions: &mut Vec<Action>) {
     use yaac_core::design::{space, text};
     use yaac_core::header::{BUDGET_CONTINUE, BUDGET_HELP, BUDGET_REACHED, DETAILS};
 
@@ -378,6 +378,19 @@ fn header_view(ui: &mut egui::Ui, p: &Palette, key: &ThreadKey, h: &HeaderView, 
     }
     if !details {
         header_links(ui, p, h, actions);
+    }
+    if let Some(wake) = &h.wake {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = space::S;
+            ui.add(egui::Label::new(egui::RichText::new(wake.label(zone)).font(caption.clone()).color(p.text2)).selectable(false));
+            if wake.can_stop {
+                use yaac_core::header::{WAKE_STOP, WAKE_STOP_HELP};
+                let button = widgets::link(ui, p, WAKE_STOP, caption.clone()).on_hover_text(WAKE_STOP_HELP);
+                if button.clicked() {
+                    actions.push(Action::StopWake(key.clone(), wake.id.clone()));
+                }
+            }
+        });
     }
     for banner in &h.banners {
         paint_banner(ui, p, key, &banner.view(), actions);

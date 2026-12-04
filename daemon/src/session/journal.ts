@@ -15,7 +15,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Item, ThreadEvent } from "../protocol/generated/types.js";
 import { applyDelta, clone, eventItemId } from "./items.js";
-import { ensureDir, fsio, readJson, removeQuietly, renameReplacing, writeJsonAtomic } from "../util/fsx.js";
+import { ensureDir, fsio, readJson, removeQuietly, renameReplacing, syncDirectory, writeJsonAtomic } from "../util/fsx.js";
 
 /** Who the event concerns for per-client rendering (control is relative to the receiver). */
 export interface EntryMeta {
@@ -347,6 +347,11 @@ export class Journal {
     if (low > this.meta.trimmedThrough) this.trimThrough(low);
   }
 
+  /** The non-native wake items saved before trimming their journal events. */
+  archivedWakes(): Item[] {
+    return readJson<Item[]>(path.join(this.dir, "wakes.json")) ?? [];
+  }
+
   /** Drops every event at or below `seq`. */
   trimThrough(seq: number): void {
     if (this.usingFallback) return;
@@ -356,6 +361,21 @@ export class Journal {
     const firstKept = kept[0];
     const trimmed = firstKept ? Math.min(seq, firstKept.seq - 1) : Math.min(seq, this.meta.headSeq);
     if (trimmed <= this.meta.trimmedThrough && idx === 0) return;
+    // A harness may retain the transport text as a user-role input. Retain the
+    // attributed YAAC item before dropping the only other record of it.
+    const wakes = this.list.slice(0, idx).flatMap(({ event }) =>
+      event.type === "itemCompleted" && event.item.kind === "notice" && event.item.noticeKind === "wake" ? [event.item] : []);
+    if (wakes.length) {
+      try {
+        const archived = new Map(this.archivedWakes().map(item => [item.id, item]));
+        for (const item of wakes) archived.set(item.id, item);
+        writeJsonAtomic(path.join(this.dir, "wakes.json"), [...archived.values()]);
+        syncDirectory(this.dir);
+      } catch (error) {
+        this.opts.log?.(`Could not preserve scheduled wake history: ${(error as Error).message}`);
+        return;
+      }
+    }
     if (this.rewrite(kept)) {
       this.meta.trimmedThrough = Math.max(this.meta.trimmedThrough, trimmed);
       this.meta.complete = false;

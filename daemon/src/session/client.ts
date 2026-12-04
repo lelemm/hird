@@ -258,6 +258,10 @@ export class ClientSession implements SessionHandler, ClientLink {
       case METHODS.THREAD_RENAME:
         await core.threadRename(p as never);
         return {};
+      case METHODS.THREAD_WAKE_STOP: {
+        if (!this.view.features.allows("threadWake")) throw new RpcError("capability_missing", "Wake scheduling was not negotiated.");
+        return core.threadWakeStop(str(p, "threadId"), str(p, "wakeId"), str(p, "opId"));
+      }
       case METHODS.THREAD_ARCHIVE:
         await core.threadArchive(p as never);
         return {};

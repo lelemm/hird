@@ -401,6 +401,8 @@ open_enum! {
         Warning = "warning",
         /// Information.
         Info = "info",
+        /// A scheduled wake delivered by YAAC.
+        Wake = "wake",
         /// The context was compacted.
         Compaction = "compaction",
         /// The harness used a different model than requested.

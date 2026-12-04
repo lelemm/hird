@@ -335,6 +335,8 @@ catalogue! {
         ThreadRename = "thread/rename" as THREAD_RENAME:
             t::ThreadRenameParams => t::Empty, HostToDaemon, request Control, response Control, op;
         /// Archive a thread (under `threadArchive`).
+        ThreadWakeStop = "thread/wakeStop" as THREAD_WAKE_STOP:
+            t::ThreadWakeStopParams => t::Empty, HostToDaemon, request Control, response Control, op;
         ThreadArchive = "thread/archive" as THREAD_ARCHIVE:
             t::ThreadArchiveParams => t::Empty, HostToDaemon, request Control, response Control, op;
         /// Read a target's verified branch for a family retention review.

@@ -43,6 +43,7 @@ import type {
   TurnId,
   TurnOrigin,
 } from "../protocol/generated/types.js";
+import { Wakes, type WakeClock } from "./wakes.js";
 import { RpcError } from "../protocol/rpc.js";
 import { hasModelBestUse, listForAgents } from "../providers/model-best-use.js";
 import { PeerInputDenied } from "../providers/types.js";
@@ -90,6 +91,7 @@ function wakes(m: MeshMessage): boolean {
 }
 
 export interface MeshOptions {
+  wakeClock?: WakeClock;
   log: (line: string) => void;
   /** The daemon's socket, which `yaacd mcp` connects back to. */
   socketPath: string;
@@ -221,6 +223,7 @@ export class Mesh implements CoreMeshHooks {
   private readonly waiters = new Map<string, Waiter>();
   /** What each local root last said of its budget (`exhausted:held`), D164. */
   private readonly budgetReported = new Map<string, string>();
+  private readonly wakes: Wakes;
   private readonly dispatches = new Map<string, DispatchHandle>();
   private readonly kickScheduled = new Set<string>();
   private started = false;
@@ -252,6 +255,16 @@ export class Mesh implements CoreMeshHooks {
     private readonly opts: MeshOptions,
   ) {
     this.store = new MeshStore(opts.home);
+    this.wakes = new Wakes(core, opts.home, opts.log, {
+      allows: (root) => {
+        const why = this.exhaustedReason(root);
+        if (why) this.budgetNotice(root, why);
+        return why === null;
+      },
+      beforeStart: (id, root) => this.pendingRoots.set(id, this.normalise(root)),
+      failed: (id) => this.pendingRoots.delete(id),
+      countTurn: (root) => this.countTurn(root),
+    }, opts.wakeClock);
     this.git = gitRunner(opts.env);
     this.waitMaxMs = Math.min(opts.waitMaxMs ?? WAIT_MAX_SECS * 1000, WAIT_MAX_SECS * 1000);
     this.permissionWaitMs = opts.permissionWaitMs ?? 40_000;
@@ -259,7 +272,10 @@ export class Mesh implements CoreMeshHooks {
     this.stopWaitMs = opts.stopWaitMs ?? 5000;
     core.mesh = this;
     core.registry.setMeshHooks((instanceId) => this.hooksFor(instanceId));
-    core.heldAndIdle.on((threadId) => this.kick(threadId));
+    core.heldAndIdle.on((threadId) => {
+      this.wakes.idle(threadId);
+      this.kick(threadId);
+    });
   }
 
   // ── Life cycle ───────────────────────────────────────────────────────────────────────
@@ -267,6 +283,7 @@ export class Mesh implements CoreMeshHooks {
   /** After the core has started: reconcile what a crash may have left half-done. */
   start(): void {
     this.started = true;
+    this.wakes.start();
     for (const r of this.store.all()) {
       this.reportUnconfirmedResult(r);
       if (!r.inbox) continue;
@@ -298,12 +315,19 @@ export class Mesh implements CoreMeshHooks {
 
   close(): void {
     this.closed = true;
+    this.wakes.close();
     if (this.timer) clearInterval(this.timer);
     if (this.workerTimer) clearInterval(this.workerTimer);
     for (const w of this.waiters.values()) w.finish("yaacd is stopping; call wait again.");
     this.store.save();
     this.store.close();
   }
+
+  get hasPendingWake(): boolean { return this.wakes.pending; }
+
+  cancelWake(rt: ThreadRuntime, wakeId?: string): void { this.wakes.stop(rt, wakeId); }
+
+  checkWakeEligibility(rt: ThreadRuntime): void { this.wakes.inaccessible(rt); }
 
   // ── Identity: addresses and labels ─────────────────────────────────────────────────
 
@@ -654,6 +678,26 @@ export class Mesh implements CoreMeshHooks {
         case "wait":
           text = await this.waitTool(rt, a, call.signal);
           break;
+        case "wake_me_in": {
+          const { duration, quantity = 1 } = a;
+          if (typeof duration !== "number" || !Number.isInteger(duration) || duration < 60 || duration > 86_400) {
+            throw new ToolError("duration must be a whole number of seconds between 60 and 86400 (24 hours).");
+          }
+          if (typeof quantity !== "number" || !Number.isInteger(quantity) || quantity < 1 || quantity > 100) {
+            throw new ToolError("quantity must be a whole number between 1 and 100.");
+          }
+          if (rt.record.archived || rt.record.hold || rt.record.nativeDeleteInterrupted || this.core.retentionFencesThread(rt.id)) {
+            throw new ToolError("This thread cannot schedule a wake while archived, held, or reserved.");
+          }
+          const root = this.rootOf(rt);
+          if (this.isLocalAddress(root)) {
+            this.rootState(root);
+            this.store.save();
+          }
+          const wake = this.wakes.schedule(rt, root, duration * 1000, quantity);
+          text = `YAAC scheduled ${quantity === 1 ? "one wake" : `${quantity} wakes`}. The first is due at ${wake.nextFireAt}. End your turn so YAAC can deliver the wake.`;
+          break;
+        }
         case "notify_when_done":
           text = await this.notifyTool(rt, a);
           break;
@@ -1271,7 +1315,10 @@ export class Mesh implements CoreMeshHooks {
     }
     // Every window that asked may hold an older answer: always said once, then on change.
     this.core.broadcast("mesh/budget/changed", status);
-    if (before?.startsWith("true") && !status.exhausted) for (const id of this.threadsWithMail()) this.kick(id);
+    if (before?.startsWith("true") && !status.exhausted) {
+      for (const id of this.threadsWithMail()) this.kick(id);
+      setImmediate(() => this.wakes.budgetFreed((root) => this.normalise(root) === key));
+    }
   }
 
   /**
@@ -2719,7 +2766,8 @@ export class Mesh implements CoreMeshHooks {
     }
   }
 
-  turnCompleted(rt: ThreadRuntime, turnId: TurnId): void {
+  turnCompleted(rt: ThreadRuntime, turnId: TurnId, at: string): void {
+    this.wakes.completed(rt, turnId, at);
     this.catalog.done(rt.uploadsKey);
     this.confirmOffered(rt.id);
     const w = this.waiters.get(rt.id);
@@ -2744,6 +2792,8 @@ export class Mesh implements CoreMeshHooks {
   }
 
   decorate(rt: ThreadRuntime, s: ThreadSummary): void {
+    const wake = this.wakes.summary(rt);
+    if (wake) s.wake = wake;
     const tm = this.store.peekThread(rt.id);
     if (!tm) return;
     if (tm.spawnedBy) {
@@ -2758,6 +2808,7 @@ export class Mesh implements CoreMeshHooks {
 
   /** Part of a live orchestration: never cut by the discovery caps. */
   keeps(rt: ThreadRuntime): boolean {
+    if (this.wakes.keeps(rt)) return true;
     if (this.waiters.has(rt.id) || this.dispatches.has(rt.id) || this.nowInFlight.has(rt.id)) return true;
     if (this.store.inbox(rt.id, ["pending", "dispatching", "offered"]).length > 0) return true;
     const tm = this.store.peekThread(rt.id);
@@ -2838,6 +2889,7 @@ export class Mesh implements CoreMeshHooks {
   }
 
   threadRemoved(rt: ThreadRuntime): void {
+    this.wakes.stop(rt, undefined, false);
     this.catalog.done(rt.uploadsKey);
     const address = this.addressOf(rt.id);
     this.waiters.get(rt.id)?.finish("This thread was deleted.");
