@@ -482,14 +482,16 @@ export class ThreadRuntime {
     this.mergeRequests(this.requestLedger.load(retainPendingRequest), true);
   }
 
-  saveQueue(prospective = this.userQueue, changes = prospective): void {
-    if (this.deleted) return;
-    const combined = this.queueLedger.save(prospective, changes);
+  async saveQueue(prospective: QueuedEntry[], additions?: QueuedEntry[]): Promise<void> {
+    if (this.deleted) throw new Error("thread was removed");
+    const combined = await this.queueLedger.saveAsync(prospective, additions, this.persistence);
     this.userQueue = combined ?? prospective;
   }
 
   loadQueue(): void {
+    const wasUnknown = this.queueLedger.isUnknown;
     this.userQueue = this.queueLedger.load();
+    if (wasUnknown && !this.queueLedger.isUnknown) this.persistence.published(path.join(this.dir, "queue.json"));
   }
 
   pendingRequestCount(): number {

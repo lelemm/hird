@@ -443,6 +443,8 @@ export class Core {
   private spoolSweep?: Promise<void>;
   private readonly turnBegins = new WeakMap<ThreadRuntime, { turnId: TurnId; committed: Promise<void>; settled: boolean; published: boolean }>();
   private readonly requestWrites = new WeakMap<ThreadRuntime, Promise<unknown>>();
+  private readonly queueWrites = new WeakMap<ThreadRuntime, Promise<unknown>>();
+  private readonly queueDeliveries = new WeakSet<ThreadRuntime>();
   private readonly requestConfirmations = new WeakMap<RequestRecord, Promise<void>>();
   private quiescing?: Promise<boolean>;
   private providerInputFailed = false;
@@ -3386,6 +3388,18 @@ export class Core {
     return this.appendDurable(rt, ev);
   }
 
+  private editQueue<T>(rt: ThreadRuntime, edit: () => Promise<T>): Promise<T> {
+    const before = this.queueWrites.get(rt) ?? Promise.resolve();
+    const work = before.catch(() => {}).then(edit);
+    this.queueWrites.set(rt, work);
+    const finish = () => { if (this.queueWrites.get(rt) === work) this.queueWrites.delete(rt); };
+    void work.then(finish, () => {
+      finish();
+      if (!rt.deleted && rt.queueLedgerUnknown) this.watchRequestStorage(rt);
+    });
+    return work;
+  }
+
   private async reconcileQueueOperation(...[method, opId, previous]: Parameters<Reconciler>): ReturnType<Reconciler> {
     if (method === "request/respond") {
       const threadId = (previous?.data as { threadId?: string } | undefined)?.threadId;
@@ -3408,7 +3422,7 @@ export class Core {
     if (method !== "turn/start" && method !== "turn/shellCommand") return null;
     const data = previous?.data as { queueAdmission?: boolean; threadId?: string } | undefined;
     const knownThread = data?.queueAdmission && data.threadId ? this.threads.get(data.threadId) : undefined;
-    if (knownThread?.queueLedgerUnknown) knownThread.loadQueue();
+    if (knownThread?.queueLedgerUnknown) await this.editQueue(knownThread, async () => { knownThread.loadQueue(); });
     const threads = knownThread ? [knownThread] : this.threads.values();
     for (const rt of threads) {
       const queued = rt.userQueue.find((entry) => entry.opId === opId);
@@ -3442,22 +3456,29 @@ export class Core {
       driver,
       ...(opId ? { opId } : {}),
     };
-    this.threadViews.set(rt, this.committedThreadView(rt));
-    const prospective = firstId ? [entry, ...rt.userQueue] : [...rt.userQueue, entry];
-    try { rt.saveQueue(prospective, [entry]); }
-    catch (error) {
-      if (error instanceof PendingWriteUncertain) {
-        throw rpc("outcome_unknown", "YAAC could not confirm whether this message was queued. Check the original operation before sending again.", { opId, threadId: rt.id, queueAdmission: true });
+    const admitted = await this.editQueue(rt, async () => {
+      const existing = firstId ? rt.userQueue.find(queued => queued.queueId === firstId) : undefined;
+      if (existing) {
+        if (existing.opId !== opId) throw rpc("pending_work_unknown", "The recovered queue entry belongs to another operation.");
+        return existing;
       }
-      throw rpc("queue_not_saved", `Could not save this queued message: ${(error as Error).message}`);
-    }
-    try {
-      await this.queueEvent(rt, "added", entry);
-      if (!firstId) this.pump(rt);
-    } catch {
-      throw rpc("outcome_unknown", "The message was saved, but YAAC could not confirm its delivery. Check the original operation before sending again.", { opId, threadId: rt.id, queueAdmission: true });
-    }
-    return entry;
+      this.threadViews.set(rt, this.committedThreadView(rt));
+      const prospective = firstId ? [entry, ...rt.userQueue] : [...rt.userQueue, entry];
+      try { await rt.saveQueue(prospective, [entry]); }
+      catch (error) {
+        if (error instanceof PendingWriteUncertain) {
+          throw rpc("outcome_unknown", "YAAC could not confirm whether this message was queued. Check the original operation before sending again.", { opId, threadId: rt.id, queueAdmission: true });
+        }
+        throw rpc("queue_not_saved", `Could not save this queued message: ${(error as Error).message}`);
+      }
+      try { await this.queueEvent(rt, "added", entry); }
+      catch {
+        throw rpc("outcome_unknown", "The message was saved, but YAAC could not confirm its delivery. Check the original operation before sending again.", { opId, threadId: rt.id, queueAdmission: true });
+      }
+      return entry;
+    });
+    if (!firstId) this.pump(rt);
+    return admitted;
   }
 
   /** The thread's queued user messages, in order. */
@@ -3480,25 +3501,25 @@ export class Core {
     await this.ops.run("turn/queueEdit", p.opId, async () => {
       const rt = await this.findThread(p.threadId);
       if (!rt || rt.deleted) throw notActed("thread_not_found", `no thread ${String(p.threadId)} on this target`);
-      this.checkWriter(rt, client, true);
-      const e = this.queuedEntry(rt, p.queueId);
       const eff = rt.effective ?? (await this.computeEffective(rt));
-      e.input = this.validateParts(p.input, eff.imageInput);
-      if (e.shellCommand) {
-        // A queued `!command` edited: still a command while its text starts with `!` (P344);
-        // with the `!` removed it becomes an ordinary message.
-        const only = e.input.length === 1 && e.input[0]!.type === "text" ? (e.input[0] as { text: string }).text : null;
-        const command = only?.startsWith("!") ? only.slice(1).trim() : "";
-        if (command) {
-          e.shellCommand = command;
-          e.input = shellParts(command);
-        } else {
-          delete e.shellCommand;
+      await this.editQueue(rt, async () => {
+        this.checkWriter(rt, client, true);
+        const entry = this.queuedEntry(rt, p.queueId);
+        const e = { ...entry, input: this.validateParts(p.input, eff.imageInput) };
+        if (e.shellCommand) {
+          // A queued `!command` stays a command while its text starts with `!` (P344).
+          const only = e.input.length === 1 && e.input[0]!.type === "text" ? e.input[0].text : null;
+          const command = only?.startsWith("!") ? only.slice(1).trim() : "";
+          if (command) {
+            e.shellCommand = command;
+            e.input = shellParts(command);
+          } else delete e.shellCommand;
         }
-      }
-      rt.saveQueue();
-      await this.queueEvent(rt, "updated", e);
-      rt.queuePaused = false;
+        this.threadViews.set(rt, this.committedThreadView(rt));
+        await rt.saveQueue(rt.userQueue.map(q => q === entry ? e : q));
+        await this.queueEvent(rt, "updated", e);
+        rt.queuePaused = false;
+      });
       this.pump(rt);
       return {};
     });
@@ -3546,12 +3567,12 @@ export class Core {
     await this.ops.run("turn/queueCancel", p.opId, async () => {
       const rt = await this.findThread(p.threadId);
       if (!rt || rt.deleted) throw notActed("thread_not_found", `no thread ${String(p.threadId)} on this target`);
-      this.checkWriter(rt, client, true);
-      const e = this.queuedEntry(rt, p.queueId);
-      rt.userQueue = rt.userQueue.filter((q) => q !== e);
-      rt.saveQueue();
-      await this.queueEvent(rt, "removed", e);
-      rt.queuePaused = false;
+      await this.editQueue(rt, async () => {
+        this.checkWriter(rt, client, true);
+        const e = this.queuedEntry(rt, p.queueId);
+        await this.removeQueueEntry(rt, e, "removed");
+        rt.queuePaused = false;
+      });
       this.pump(rt);
       return {};
     });
@@ -3563,31 +3584,46 @@ export class Core {
       const rt = await this.findThread(p.threadId);
       if (!rt || rt.deleted) throw notActed("thread_not_found", `no thread ${String(p.threadId)} on this target`);
       await this.refreshExternal(rt);
-      this.checkWriter(rt, client, true);
-      const e = this.queuedEntry(rt, p.queueId);
-      if (rt.compactDriver) throw notActed("turn_in_progress", "context is being compacted");
-      if (rt.pendingRequestCount() > 0) throw notActed("awaiting_user", NOW_WHILE_ASKING);
-      if (e.shellCommand && (rt.activeTurn || rt.dispatching || rt.claimed)) {
-        // A command never joins or interrupts a running turn (P344): it waits for the turn's end.
-        throw notActed("turn_in_progress", "a shell command runs when the running turn ends; it stays queued");
+      if (this.queueDeliveries.has(rt)) throw notActed("turn_in_progress", "Another queued message is being handed over.");
+      this.queueDeliveries.add(rt);
+      let entry: QueuedEntry | undefined;
+      try {
+        entry = await this.editQueue(rt, async () => {
+          this.checkWriter(rt, client, true);
+          const queued = this.queuedEntry(rt, p.queueId);
+          if (rt.compactDriver) throw notActed("turn_in_progress", "context is being compacted");
+          if (rt.pendingRequestCount() > 0) throw notActed("awaiting_user", NOW_WHILE_ASKING);
+          if (queued.shellCommand && (rt.activeTurn || rt.dispatching || rt.claimed)) {
+            throw notActed("turn_in_progress", "a shell command runs when the running turn ends; it stays queued");
+          }
+          return this.markQueueDispatch(rt, queued);
+        });
+        await this.mesh?.humanInput?.(rt);
+        this.checkWriter(rt, client, true);
+        if (rt.pendingRequestCount()) throw notActed("awaiting_user", NOW_WHILE_ASKING);
+        if (rt.record.hold) await this.releaseHold(rt, false);
+        const overrides = { model: entry.model ?? null, effort: entry.effort ?? null, mode: this.queuedMode(rt, entry), fast: entry.fast ?? null, ultrafast: entry.ultrafast ?? null };
+        const driver: Driver = { key: client.key, host: client.host };
+        const identity = entry.opId ? { opId: entry.opId } : {};
+        const result = entry.shellCommand
+          ? { turnId: await this.submit(rt, { origin: "user", parts: entry.input, overrides, driver, shellCommand: entry.shellCommand, ...identity }, "now"), outcome: "started" as const }
+          : await this.deliverNow(rt, entry.input, overrides, driver, "user", identity);
+        const delivered = entry;
+        await this.editQueue(rt, () => this.removeQueueEntry(rt, delivered, "delivered", result.turnId));
+        rt.queuePaused = false;
+        return result;
+      } catch (error) {
+        if (!entry) throw error;
+        if (error instanceof NotActed) {
+          await this.restoreQueued(rt, entry);
+          throw error;
+        }
+        await this.uncertainQueued(rt, entry, (error as Error).message);
+        throw rpc("outcome_unknown", "YAAC could not verify the queued message handoff. The operation will not be repeated automatically.");
+      } finally {
+        this.queueDeliveries.delete(rt);
+        if (rt.canDispatch()) this.afterIdle(rt);
       }
-      await this.mesh?.humanInput?.(rt);
-      rt.userQueue = rt.userQueue.filter((q) => q !== e);
-      rt.saveQueue();
-      await this.queueEvent(rt, "removed", e);
-      rt.queuePaused = false;
-      if (rt.record.hold) await this.releaseHold(rt, false);
-      const overrides = { model: e.model ?? null, effort: e.effort ?? null, mode: this.queuedMode(rt, e), fast: e.fast ?? null, ultrafast: e.ultrafast ?? null };
-      const driver: Driver = { key: client.key, host: client.host };
-      if (e.shellCommand) {
-        const turnId = await this.submit(rt, { origin: "user", parts: e.input, overrides, driver, shellCommand: e.shellCommand, ...(e.opId ? { opId: e.opId } : {}) }, "now");
-        return { turnId, outcome: "started" as TurnStartOutcome };
-      }
-      if (!rt.activeTurn && !rt.dispatching && !rt.claimed) {
-        const turnId = await this.submit(rt, { origin: "user", parts: e.input, overrides, driver, ...(e.opId ? { opId: e.opId } : {}) }, "now");
-        return { turnId, outcome: "started" as TurnStartOutcome };
-      }
-      return this.deliverNow(rt, e.input, overrides, driver, "user", e.opId ? { opId: e.opId } : {});
     });
   }
 
@@ -3711,55 +3747,95 @@ export class Core {
     return rt.record.modeSelectionId === entry.modeSelectionId ? entry.mode ?? null : rt.record.selectedMode ?? null;
   }
 
+  private async markQueueDispatch(rt: ThreadRuntime, next: QueuedEntry): Promise<QueuedEntry> {
+    const entry = { ...next, dispatching: true };
+    await rt.saveQueue(rt.userQueue.map(q => q === next ? entry : q));
+    return entry;
+  }
+
+  /** Called within a queue edit. The committed array stays visible until the event is ready. */
+  private async removeQueueEntry(rt: ThreadRuntime, entry: QueuedEntry, change: "removed" | "delivered", turnId?: TurnId): Promise<void> {
+    this.threadViews.set(rt, this.committedThreadView(rt));
+    await rt.saveQueue(rt.userQueue.filter(q => q.queueId !== entry.queueId));
+    await this.queueEvent(rt, change, entry, turnId);
+  }
+
+  private restoreQueued(rt: ThreadRuntime, entry: QueuedEntry, pause = true): Promise<void> {
+    return this.editQueue(rt, async () => {
+      if (!rt.userQueue.includes(entry)) return;
+      const { dispatching: _, ...queued } = entry;
+      await rt.saveQueue(rt.userQueue.map(q => q === entry ? queued : q));
+      if (pause) rt.queuePaused = true;
+    });
+  }
+
   /** Dispatches the first queued user message (the queue goes ahead of agent input). */
   private dispatchQueued(rt: ThreadRuntime): void {
-    const entry = rt.userQueue[0]!;
-    entry.dispatching = true;
-    rt.saveQueue();
-    const work: Work = {
+    this.queueDeliveries.add(rt);
+    const running = this.runQueued(rt).catch((error: unknown) => {
+      rt.queuePaused = true;
+      if (rt.queueLedgerUnknown) this.watchRequestStorage(rt);
+      this.opts.log(`thread ${rt.id}: queued delivery is waiting for storage: ${error}`);
+    }).finally(() => {
+      this.queueDeliveries.delete(rt);
+      this.dispatches.delete(running);
+      if (!rt.queuePaused && rt.canDispatch()) this.afterIdle(rt);
+    });
+    this.dispatches.add(running);
+  }
+
+  private async runQueued(rt: ThreadRuntime): Promise<void> {
+    const entry = await this.editQueue(rt, async () => {
+      const next = rt.userQueue[0];
+      if (!next || !rt.canDispatch() || rt.queuePaused || rt.queueLedgerUnknown || this.admissionStopped || rt.pendingRequestCount()
+        || this.answerHandoffPending(rt, next) || this.retentionFencesThread(rt.id)) return;
+      return this.markQueueDispatch(rt, next);
+    });
+    if (!entry) return;
+    if (!rt.canDispatch() || this.admissionStopped || rt.pendingRequestCount() || this.retentionFencesThread(rt.id)) {
+      await this.restoreQueued(rt, entry, false);
+      return;
+    }
+    await this.execute(rt, {
       origin: "user",
       parts: entry.input,
       overrides: { model: entry.model ?? null, effort: entry.effort ?? null, mode: this.queuedMode(rt, entry), fast: entry.fast ?? null, ultrafast: entry.ultrafast ?? null },
       driver: entry.driver ?? null,
       ...(entry.opId ? { opId: entry.opId } : {}),
       ...(entry.shellCommand ? { shellCommand: entry.shellCommand } : {}),
-      onStarted: async (turnId) => {
-        rt.userQueue = rt.userQueue.filter((q) => q !== entry);
-        rt.saveQueue();
-        await this.queueEvent(rt, "delivered", entry, turnId);
+      beforeStart: async () => {
+        if (this.admissionStopped || rt.dispatchHeld || rt.deleted || rt.pendingRequestCount() || this.retentionFencesThread(rt.id)) {
+          throw notActed("thread_in_use", "The thread is no longer available to send the queued message.");
+        }
       },
-      onFailed: async (e) => {
-        if (!rt.userQueue.includes(entry)) return;
-        if (e instanceof RpcError && e.code === "outcome_unknown") {
-          await this.uncertainQueued(rt, entry, e.message);
+      onStarted: turnId => this.editQueue(rt, () => this.removeQueueEntry(rt, entry, "delivered", turnId)),
+      onFailed: async (error) => {
+        if (error instanceof RpcError && error.code === "outcome_unknown") {
+          await this.uncertainQueued(rt, entry, error.message);
           return;
         }
-        // A definite refusal leaves the message queued for the user.
-        delete entry.dispatching;
-        rt.saveQueue();
-        rt.queuePaused = true;
-        this.noticeItem(rt, "warning", `A queued message could not be delivered: ${e.message}. It is still queued; edit, send, or cancel it.`);
+        await this.restoreQueued(rt, entry);
+        this.noticeItem(rt, "warning", `A queued message could not be delivered: ${error.message}. It is still queued; edit, send, or cancel it.`);
       },
       resolve: () => {},
       reject: () => {},
-    };
-    this.dispatchWork(rt, work);
+    });
   }
 
-  private async uncertainQueued(rt: ThreadRuntime, entry: QueuedEntry, reason: string): Promise<void> {
-    const preview = entry.input.flatMap((part) => part.type === "text" ? [part.text] : []).join(" ").trim().slice(0, 200);
-    const item: Item = {
-      id: `notice:queued:${entry.queueId}`, turnId: "", status: "completed", kind: "notice", noticeKind: "warning",
-      text: `Delivery of a queued message is uncertain. It may have arrived and will not be sent again automatically. ${reason}${preview ? `\n\n${preview}` : ""}`,
-    };
-    // Record the outcome before removing the dispatch marker. Recovery never resends
-    // a dispatching entry, including a crash between these writes.
-    if (!this.journalOf(rt).entries().some(({ event }) => event.type === "itemCompleted" && event.item.id === item.id)) {
-      await this.appendDurable(rt, { type: "itemCompleted", item });
-    }
-    await this.queueEvent(rt, "removed", entry);
-    rt.userQueue = rt.userQueue.filter((q) => q !== entry);
-    rt.saveQueue();
+  private uncertainQueued(rt: ThreadRuntime, entry: QueuedEntry, reason: string): Promise<void> {
+    return this.editQueue(rt, async () => {
+      if (!rt.userQueue.includes(entry)) return;
+      const preview = entry.input.flatMap((part) => part.type === "text" ? [part.text] : []).join(" ").trim().slice(0, 200);
+      const item: Item = {
+        id: `notice:queued:${entry.queueId}`, turnId: "", status: "completed", kind: "notice", noticeKind: "warning",
+        text: `Delivery of a queued message is uncertain. It may have arrived and will not be sent again automatically. ${reason}${preview ? `\n\n${preview}` : ""}`,
+      };
+      // A crash after this notice cannot cause the dispatch marker to be replayed.
+      if (!this.journalOf(rt).entries().some(({ event }) => event.type === "itemCompleted" && event.item.id === item.id)) {
+        await this.appendDurable(rt, { type: "itemCompleted", item });
+      }
+      await this.removeQueueEntry(rt, entry, "removed");
+    });
   }
 
   /**
@@ -3918,7 +3994,8 @@ export class Core {
 
   private pump(rt: ThreadRuntime): void {
     if (this.admissionStopped || rt.record.nativeDeleteInterrupted || !rt.canDispatch() || this.retentionFencesThread(rt.id) || rt.queueLedgerUnknown
-      || rt.requestLedgerUnknown || this.requestStorage.has(rt) || this.reconcilingQueues.has(rt)) return;
+      || rt.requestLedgerUnknown || this.requestStorage.has(rt) || this.reconcilingQueues.has(rt)
+      || this.queueWrites.has(rt) || this.queueDeliveries.has(rt)) return;
     // A queue recovered after startup can contain an older, unacknowledged
     // delivery. It has the same no-replay path as recovery during startup.
     const incomplete = rt.userQueue.find((entry) => entry.dispatching);
@@ -3930,7 +4007,7 @@ export class Core {
       return;
     }
     if (rt.userQueue.length > 0 && !rt.queuePaused) {
-      if (!this.answerHandoffPending(rt, rt.userQueue[0]!)) this.dispatchQueued(rt);
+      if (!rt.pendingRequestCount() && !this.answerHandoffPending(rt, rt.userQueue[0]!)) this.dispatchQueued(rt);
       return;
     }
     if (rt.queue.length === 0) return;
@@ -4974,7 +5051,7 @@ export class Core {
           }
         } else if (!this.requestWrites.has(rt)) {
           rt.retryRequestLedger();
-          if (rt.queueLedgerUnknown) rt.loadQueue();
+          if (rt.queueLedgerUnknown) await this.editQueue(rt, async () => { rt.loadQueue(); });
         }
         if (!repair.pending && !rt.requestLedgerUnknown && !rt.hasSpilledRequests && !rt.queueLedgerUnknown) {
           this.requestStorage.delete(rt);
@@ -5555,7 +5632,7 @@ export class Core {
 
   private retentionWorkBlockers(rt: ThreadRuntime, unsettledSenders: ReadonlySet<string>): Array<{ code: string; detail: string }> {
     const blockers: Array<{ code: string; detail: string }> = [];
-    if (rt.requestLedgerUnknown || rt.queueLedgerUnknown || this.requestStorage.has(rt) || this.requestWrites.has(rt)) {
+    if (rt.requestLedgerUnknown || rt.queueLedgerUnknown || this.requestStorage.has(rt) || this.requestWrites.has(rt) || this.queueWrites.has(rt)) {
       blockers.push({ code: "pending_work_unknown", detail: "YAAC could not reconcile this thread's pending-work ledger." });
     }
     if ([...rt.requests.values()].some((request) => request.state !== "resolved" && request.state !== "expired")
@@ -6080,6 +6157,7 @@ export class Core {
     await this.channels.threadRemoved(rt.id);
     await this.mesh?.threadRemoved(rt);
     await this.requestWrites.get(rt)?.catch(() => {});
+    await this.queueWrites.get(rt)?.catch(() => {});
     await rt.journal?.drain();
     verify?.();
     this.voice.endThread(rt.id, "The thread was removed.");

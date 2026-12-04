@@ -817,6 +817,10 @@ If the harness accepted a new conversation but the daemon cannot publish its rec
 and directory names, `thread/start` reports `outcome_unknown`. A successful opening
 and an index row both depend on the durable record. A deletion notification from the
 harness is recorded as unavailable while YAAC retains the local transcript for review.
+Queue admission and edits wait for the queue snapshot and its journal change. An
+automatic dispatch or `turn/queuePromote` waits for a durable handoff marker before
+sending input. An interrupted handoff remains uncertain on recovery. The target
+never uses that marker as an instruction to send again.
 
 - Every state-changing request — `thread/start`, `turn/start`, `turn/steer`, `thread/fork`,
   `request/respond`, `inbox/respond` — carries a client-generated `opId`. A local integrator

@@ -877,7 +877,8 @@ Interrupting a live turn closes its question as cancelled. A daemon crash keeps 
 pending question open under P584. If the question's turn ended during the crash, or
 Codex's MCP deadline ended the call, the user can still answer. The answer is queued
 as a marked user message with the same delivery and uncertain-outcome handling as other
-queued user input.
+queued user input. The queue entry and the request's handoff marker are durable before
+the dispatcher can send that answer. They share a stable entry id across recovery.
 
 Codex's question server uses `tool_timeout_sec = 9007199254740991`, which accepted a tool
 call on the installed binary. The `yaac` server retains its 60-second tool deadline.

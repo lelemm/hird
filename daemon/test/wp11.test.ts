@@ -137,7 +137,7 @@ test("both caps at once, the never-cut rules, and an oversized index trimmed on 
     // Caps on again (30 days, 10 per instance): the index is trimmed by the same rules.
     const before = (await c.request("thread/sync", { token: "" })) as any;
     await c.request("discovery/caps", { opId: opId(), update: { enabled: true, maxThreads: 10 } });
-    await until(async () => !(await sync(c)).some((t) => t.nativeId === "old-0"), "the trim");
+    await rescan(c);
     const after = await sync(c);
     const natives = after.map((t) => t.nativeId);
     assert.deepEqual(natives.filter((n) => n?.startsWith("mid-")).sort(), Array.from({ length: 10 }, (_, i) => `mid-${i}`).sort(), "the 10 newest within 30 days");

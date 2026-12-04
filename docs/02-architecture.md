@@ -900,6 +900,10 @@ Thread record replacements use the same ordered service. The roster and mesh rea
 use published records. A new thread's record, journal metadata and directory names
 reach disk before its open state can be observed. Provider observations collected during
 that publication are applied after its opening in their original order.
+Queued user input has one edit lane per thread. It streams each new ledger snapshot
+through the ordered persistence service. A durable dispatch marker precedes the
+harness call, including when a user promotes a queued message. Recovery keeps a
+handoff without a confirmed outcome visible as uncertain and withholds another send.
 
 Run `yaacd load` on a target to print its latest sample with the current downgrade status.
 The command reads the current durable stop marker and checks that the daemon has released

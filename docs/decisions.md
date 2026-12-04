@@ -297,6 +297,9 @@ addressable after its record and directory names are durable. Its accepted provi
 observations wait for the opening journal events and retain their original order.
 Block autonomous delivery throughout a pending hold change. Wait for the record before
 acknowledging an effect that depends on it.
+Serialize queue updates within each thread and stream their primary snapshots through
+the same service. Record dispatch before calling the harness, including promotion
+from the queue. After a crash, an unresolved dispatch is visible as uncertain.
 
 **P564. Proposed.** Bound the wait for provider disposal during shutdown to five seconds.
 On failure or timeout, fence both the registry and native ingress, drain accepted storage

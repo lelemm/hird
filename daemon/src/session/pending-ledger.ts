@@ -5,7 +5,7 @@ import { closeSync, fsyncSync, promises, readdirSync, unlinkSync } from "node:fs
 import { basename, dirname, join } from "node:path";
 import { fsio, randomId, writeJsonAtomic } from "../util/fsx.js";
 import { recoveryJson } from "../util/recovery.js";
-import { type Persistence, StorageBackpressure } from "../util/persist.js";
+import { type Persistence, StorageBackpressure, UnknownPublication } from "../util/persist.js";
 
 export class PendingWriteUncertain extends Error {}
 
@@ -256,18 +256,25 @@ export class PendingLedger<Entry> {
     this.spilled = true;
   }
 
-  save(current: Entry[], changes: Entry[]): Entry[] | undefined {
-    if (!this.unknown) {
-      try {
-        this.write(this.file, current);
-        this.primarySeen = true;
-      } catch (error) {
-        if (error instanceof PendingWriteUncertain) this.unknown = true;
-        throw error;
-      }
-      return undefined;
+  async saveAsync(current: readonly Entry[], additions: Entry[] | undefined, owner: Persistence): Promise<Entry[] | undefined> {
+    if (this.unknown) {
+      if (!additions) throw new PendingWriteUncertain(`Could not reconcile the queued work in ${this.file}.`);
+      const recovered = this.saveStaged(additions);
+      if (!this.unknown) owner.published(this.file);
+      return recovered;
     }
-    return this.saveStaged(changes);
+    try {
+      await owner.replaceLedger(this.file, "thread/queue.json", serializeEntries(current));
+      this.primarySeen = true;
+    } catch (error) {
+      if (error instanceof UnknownPublication) {
+        this.primarySeen = true;
+        this.unknown = true;
+        throw new PendingWriteUncertain(error.message);
+      }
+      throw error;
+    }
+    return undefined;
   }
 
   private saveStaged(changes: Entry[], initializesPrimary = false): Entry[] | undefined {
@@ -281,4 +288,14 @@ export class PendingLedger<Entry> {
     const combined = this.recover(false);
     return this.unknown ? undefined : combined.entries;
   }
+}
+
+function* serializeEntries<Entry>(entries: readonly Entry[]): Generator<string> {
+  yield "[";
+  let separator = "";
+  for (const entry of entries) {
+    yield separator + JSON.stringify(entry);
+    separator = ",";
+  }
+  yield "]\n";
 }

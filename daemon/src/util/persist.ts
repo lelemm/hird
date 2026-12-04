@@ -412,7 +412,18 @@ export class Persistence {
       } finally {
         await handle.close();
       }
-      await renameReplacing(temp, file);
+      try {
+        await renameReplacing(temp, file);
+      } catch (error) {
+        // A failed reply can follow a successful rename. Only a verified
+        // surviving temp name proves the destination was left untouched.
+        const stillTemporary = await fs.promises.lstat(temp).then(() => true, () => false);
+        if (durable && !stillTemporary) {
+          installed = true;
+          this.unpublishedReplacements.add(file);
+        }
+        throw error;
+      }
       installed = true;
       if (durable) {
         this.recoveredTails.delete(file);
