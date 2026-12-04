@@ -1,4 +1,4 @@
-//! Shared presentation of scheduled wakes in the chat and header.
+//! Shared presentation of scheduled wakes in the chat.
 
 use yaac_protocol::attach::ConnectionStatus;
 use yaac_protocol::{Item, ItemBody, ItemId, NoticeKind, ThreadWake};
@@ -255,6 +255,23 @@ mod tests {
         assert_eq!(card(&wake, at, zone), Card {
             title: "Wake in progress · 3 of 3".into(), timing: "Schedule finishes when this turn ends".into(), repaint_after: None,
         });
+    }
+
+    #[test]
+    fn the_card_crosses_the_local_deadline_without_a_queue_update() {
+        let mut wake = wake();
+        wake.remaining = 2;
+        let due = time::secs(wake.next_fire_at.as_ref().unwrap()).unwrap();
+        let zone = Zone::new(-3 * 3600);
+        let pending = card(&wake, due - 1, zone);
+        assert_eq!(pending.timing, "next 13:42");
+        assert_eq!(pending.repaint_after, Some(1));
+        for now in [due, due + 60] {
+            let waiting = card(&wake, now, zone);
+            assert_eq!(waiting.title, "Wake scheduled · 2 of 3");
+            assert_eq!(waiting.timing, "Due 13:42 · waiting for the next available turn");
+            assert_eq!(waiting.repaint_after, None);
+        }
     }
 
     #[test]

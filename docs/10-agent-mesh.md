@@ -229,7 +229,7 @@ original call after it ends.
 
 Archiving, deleting or placing the thread on hold cancels its schedule. The user's
 **Stop** for a running thread cancels the schedule as well. The scheduled-wake
-**Stop** in the [thread header or chat card](07-ui.md#scheduled-wake-status) cancels the outstanding
+**Stop** in the [chat card](07-ui.md#scheduled-wake-card) cancels the outstanding
 schedule and leaves any already-started turn running.
 
 #### User messages during `wait`

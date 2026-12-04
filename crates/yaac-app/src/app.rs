@@ -7662,7 +7662,13 @@ pub(crate) mod tests {
             }
             crate::anchors::snapshot(&ctx)
         };
+        let wake = app.client.state.threads.get_mut(&key).unwrap().summary.wake.take();
+        let without_schedule = frame(&mut app);
+        assert!(!without_schedule.contains_key("wake.schedule.stop"));
+        app.client.state.threads.get_mut(&key).unwrap().summary.wake = wake;
         let initial = frame(&mut app);
+        assert_eq!(initial["thread.transcript"].visual.top(), without_schedule["thread.transcript"].visual.top());
+        assert!(initial["wake.schedule.stop"].hit.is_some());
         let blocks = yaac_core::activity::blocks_with_wakes(
             &app.client.state, &AttentionMap::compute(&app.client.state), &key, &app.ui.expansion,
         );
