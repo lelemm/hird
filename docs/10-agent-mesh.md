@@ -232,6 +232,13 @@ Archiving, deleting or placing the thread on hold cancels its schedule. The user
 **Stop** in the [chat card](07-ui.md#scheduled-wake-card) cancels the outstanding
 schedule and leaves any already-started turn running.
 
+##### P589 follow-up 1
+
+Preserve call order when replaying two schedule outcomes at the same transcript
+position. If both cards fail their initial journal writes, one schedule is
+replaced, the replacement is stopped, and the daemon restarts, recovery can
+show the two outcomes in reverse order.
+
 #### User messages during `wait`
 
 A message saved in the thread's composer queue wakes its current `wait`, including one
