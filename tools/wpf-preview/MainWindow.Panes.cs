@@ -129,17 +129,22 @@ public partial class MainWindow
 
         // Fold the dock before shrinking the conversation, and preserve the saved dock preference.
         var available = ChatRegion.ActualWidth;
-        var floatingHeight = ChatRegion.Visibility == Visibility.Visible ? ChatWork.ActualHeight : ThreadColumns.ActualHeight;
+        // The shared split measurement includes the divider, which WPF lays out in its own column.
+        var divider = split ? BrowserDividerColumn.ActualWidth : 0;
+        var paneTop = split ? Math.Max(0, BrowserPane.TranslatePoint(new Point(), ChatWork).Y) : 0;
+        var floatingHeight = ChatRegion.Visibility == Visibility.Visible
+            ? Math.Max(0, ChatWork.ActualHeight - paneTop) : ThreadColumns.ActualHeight;
         AgentsPane.SetFloatingViewport(floatingHeight);
-        AgentsPane.SetDockFolded(NarrowWorkspace || split && available < minimumChat + DockMinWidth);
+        AgentsPane.SetDockFolded(NarrowWorkspace || ChatRegion.Visibility != Visibility.Visible
+            || split && available < minimumChat + DockMinWidth);
         var related = AgentsPane.Visibility == Visibility.Visible;
         bool docked = AgentsPane.IsDocked && related;
         var compact = paneSizingReady && related && !docked && available > 0
-            && (available < DesignResources.Number("agentsPill.floatingMin")
+            && (available + divider < DesignResources.Number("agentsPill.floatingMin")
                 || floatingHeight < AgentsPane.PillFitHeight);
         compact |= paneSizingReady && related && ChatRegion.Visibility != Visibility.Visible;
         var floating = related && !docked && !compact;
-        UpdateCompactAgents(compact, split);
+        UpdateCompactAgents(compact, split, divider);
         var requested = paneDrag is { Sidebar: false } drag ? DraggedWidth(drag) : null;
         var width = Math.Clamp(requested ?? dockWidth, DockMinWidth, DockMaxWidth);
         DockColumn.Width = new GridLength(docked
@@ -159,16 +164,24 @@ public partial class MainWindow
         DockSplitter.IsHitTestVisible = paneSizingReady;
         AgentsPane.HorizontalAlignment = docked ? HorizontalAlignment.Stretch : HorizontalAlignment.Right;
         AgentsPane.VerticalAlignment = docked ? VerticalAlignment.Stretch : VerticalAlignment.Center;
-        AgentsPane.Margin = new Thickness(0, 0, floating && paneSizingReady ? DesignResources.Number("agentsPill.right") : 0, 0);
+        AgentsPane.Margin = floating && paneSizingReady
+            ? new Thickness(0, paneTop, DesignResources.Number("agentsPill.right") - divider, 0)
+            : new Thickness();
         PaneCaptionRule.Visibility = split ? Visibility.Visible : Visibility.Collapsed;
         if (split && CaptureDescendant<Border>(BrowserDivider, "DividerRule") is { } dividerRule)
             Canvas.SetLeft(PaneCaptionRule, dividerRule.TranslatePoint(new Point(), ThreadContent).X);
         AgentsCaptionRule.Visibility = docked ? Visibility.Visible : Visibility.Collapsed;
+        AgentsCaptionFill.Visibility = docked && !split ? Visibility.Visible : Visibility.Collapsed;
         if (docked)
-            Canvas.SetLeft(AgentsCaptionRule, AgentsPane.TranslatePoint(new Point(0, 0), ThreadContent).X);
+        {
+            var left = AgentsPane.TranslatePoint(new Point(), ThreadContent).X;
+            Canvas.SetLeft(AgentsCaptionRule, left);
+            Canvas.SetLeft(AgentsCaptionFill, left);
+            AgentsCaptionFill.Width = DockColumn.Width.Value;
+        }
     }
 
-    private void UpdateCompactAgents(bool compact, bool split)
+    private void UpdateCompactAgents(bool compact, bool split, double divider)
     {
         Button? trigger = null;
         double titleRight = captionTitleRight;
@@ -178,7 +191,7 @@ public partial class MainWindow
             var reservation = DesignResources.Number("agentsPill.compactReservation");
             if (captionTitleRight >= side + reservation)
             {
-                var chatRight = split ? ChatRegion.TranslatePoint(new Point(ChatRegion.ActualWidth, 0), Workspace).X
+                var chatRight = split ? ChatRegion.TranslatePoint(new Point(ChatRegion.ActualWidth + divider, 0), Workspace).X
                     : captionTitleRight;
                 var left = Math.Min(captionTitleRight, chatRight) - reservation;
                 Canvas.SetLeft(CaptionAgents, left);

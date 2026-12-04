@@ -258,7 +258,19 @@ public partial class MainWindow
         Surface("agents.floating.pill", AgentsPane.Pill);
         Surface(AgentsPane.CompactCard ? "agents.compact.card" : "agents.floating.card", AgentsPane.Card);
         Surface("agents.dock-button", AgentsPane.DockButton, true);
-        Surface("agents.dock", AgentsPane.Docked);
+        if (IsIncludedInCapture(AgentsPane.Docked, root))
+        {
+            var dock = BoundsIn(AgentsPane.Docked, root);
+            if (IsIncludedInCapture(AgentsCaptionFill, root)) dock.Union(BoundsIn(AgentsCaptionFill, root));
+            Record("agents.dock", Rect.Intersect(dock, new Rect(size)));
+            if (IsIncludedInCapture(AgentsCaptionRule, root))
+            {
+                var rule = BoundsIn(AgentsCaptionRule, root);
+                if (IsIncludedInCapture(DockSplitter, root) && CaptureDescendant<Border>(DockSplitter, "Rule") is { } bodyRule)
+                    rule.Union(BoundsIn(bodyRule, root));
+                Record("shell.divider.agents", Rect.Intersect(rule, new Rect(size)));
+            }
+        }
         Surface("agents.dock.resize", DockSplitter, true);
         for (int i = 0, rowIndex = 0; i < AgentsPane.PillItems.Items.Count; i++)
         {
@@ -272,8 +284,15 @@ public partial class MainWindow
         foreach (var element in CaptureControls(AgentsPane.Docked))
         {
             var id = AutomationProperties.GetAutomationId(element);
-            if (element is Button { Name: "OpenRow", DataContext: Views.AgentsEntry agent })
-                Surface("agents.row." + agent.CommandId, element, element.IsEnabled, CaptureDescendant<TextBlock>(element, "Title"));
+            if (element is Button { Name: "OpenRow", DataContext: Views.AgentsEntry agent }
+                && IsIncludedInCapture(element, root))
+            {
+                var extent = Views.TranscriptView.FindAncestor<Border>(element) is { Name: "Row" } row ? row : element;
+                var clip = new Rect(size);
+                var label = CaptureDescendant<TextBlock>(element, "Title");
+                Record("agents.row." + agent.CommandId, Rect.Intersect(BoundsIn(extent, root), clip),
+                    element.IsEnabled, label is null ? null : TextBounds(label, root), Rect.Intersect(BoundsIn(element, root), clip));
+            }
             else if (id.StartsWith("agents.", StringComparison.Ordinal))
                 Surface(id, element, element is ButtonBase, element as TextBlock ?? CaptureDescendant<TextBlock>(element, "SectionText"));
         }

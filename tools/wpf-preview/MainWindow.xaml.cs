@@ -694,6 +694,8 @@ public partial class MainWindow : Window
     private void ApplyChatWidth(double viewport)
     {
         if (!paneSizingReady || viewport <= 0 || ComposerColumn is null || TranscriptPane is null || TranscriptPreviewPane is null) return;
+        if (floatingChatGutter && BrowserDivider.Visibility == Visibility.Visible)
+            viewport += BrowserDividerColumn.ActualWidth;
         var gutter = DesignResources.Number(floatingChatGutter ? "shell.pillGutter" : "space.chatGutter");
         var rail = DesignResources.Number("timeline.column");
         var minimum = Math.Min(DesignResources.Number("shell.columnMin"), Math.Max(0, viewport - rail - DesignResources.Number("scroll.gutter")));

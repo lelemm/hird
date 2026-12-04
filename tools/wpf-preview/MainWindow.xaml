@@ -135,7 +135,7 @@
                        Foreground="{DynamicResource YaacMuted}" TextAlignment="Center" />
             <TextBlock x:Name="CompactAgentsCount" Text="{Binding Count}" FontFamily="{DynamicResource YaacUiFont}"
                        FontSize="{DynamicResource Design.type.caption.size}" Foreground="{DynamicResource YaacMuted}"
-                       TextAlignment="Center" />
+                       TextAlignment="Center" HorizontalAlignment="Center" />
           </StackPanel>
           <TextBlock Text="{DynamicResource Design.icons.needs-you}" FontFamily="{DynamicResource YaacIconFont}"
                      FontSize="{DynamicResource Design.type.caption.size}" Foreground="{DynamicResource YaacFailure}"
@@ -171,11 +171,11 @@
                     Visibility="Collapsed" AutomationProperties.Name="Search threads" ToolTip="Search threads (Ctrl+K)" />
             <Button x:Name="RailNew" Style="{StaticResource CaptionButton}" Content="{DynamicResource Design.icons.add}" Click="RailNewClicked"
                     AutomationProperties.Name="New thread" ToolTip="New thread (Ctrl+N)" />
+            <Button x:Name="RailBack" Style="{StaticResource CaptionButton}" Content="{DynamicResource Design.icons.back}" Click="BackClicked" AutomationProperties.Name="Back" />
+            <Button x:Name="RailForward" Style="{StaticResource CaptionButton}" Content="{DynamicResource Design.icons.forward}" Click="ForwardClicked" AutomationProperties.Name="Forward" />
             <Button x:Name="RailAgents" AutomationProperties.AutomationId="agents.compact.strip" Style="{StaticResource CaptionButton}" Visibility="Collapsed"
                     ContentTemplate="{StaticResource CompactAgentsContent}" Click="CompactAgentsClicked"
                     PreviewKeyDown="CompactAgentsKeyDown" />
-            <Button x:Name="RailBack" Style="{StaticResource CaptionButton}" Content="{DynamicResource Design.icons.back}" Click="BackClicked" AutomationProperties.Name="Back" />
-            <Button x:Name="RailForward" Style="{StaticResource CaptionButton}" Content="{DynamicResource Design.icons.forward}" Click="ForwardClicked" AutomationProperties.Name="Forward" />
           </StackPanel>
           <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled"
                         ScrollChanged="RailScrolled">
@@ -225,6 +225,8 @@
         </Grid.RowDefinitions>
         <Canvas x:Name="CaptionRules" IsHitTestVisible="False">
           <Border x:Name="PaneCaptionRule" Background="{DynamicResource YaacRule}" Width="1" Visibility="Collapsed"
+                  Height="{Binding ActualHeight, ElementName=CaptionRules}" />
+          <Border x:Name="AgentsCaptionFill" Background="{DynamicResource YaacPanel}" Visibility="Collapsed"
                   Height="{Binding ActualHeight, ElementName=CaptionRules}" />
           <Border x:Name="AgentsCaptionRule" Background="{DynamicResource YaacRule}" Width="1" Visibility="Collapsed"
                   Height="{Binding ActualHeight, ElementName=CaptionRules}" />
