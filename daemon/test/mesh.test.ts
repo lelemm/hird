@@ -333,6 +333,31 @@ test("a queued user message wakes the current wait and prevents a chained wait f
   }
 });
 
+test("editing or cancelling in a paused queue wakes the current wait", async () => {
+  for (const action of ["edit", "cancel"] as const) {
+    const { d, c, done } = await setup({ mesh: { ...MESH_OPTS, waitMaxMs: 45_000 } });
+    try {
+      const { threadId } = await startAllowed(c, "/fake mesh-wait\n/fake mesh-wait");
+      const rt = d.core.thread(threadId)!;
+      // A refused head pauses the queue: queuing behind it does not wake the wait.
+      rt.queuePaused = true;
+      const first = await c.request("turn/start", { opId: opId(), threadId, delivery: "queue", input: text("/fake say refused head") });
+      await c.request("turn/start", { opId: opId(), threadId, delivery: "queue", input: text("/fake say still queued") });
+      await until(() => stateOf(d, threadId) === "waiting", "wait running");
+      assert.equal((await toolOutputs(c, threadId, "wait")).length, 0, "a paused queue does not wake the wait");
+      if (action === "edit") {
+        await c.request("turn/queueEdit", { opId: opId(), threadId, queueId: first.queueId, input: text("/fake say corrected") });
+      } else {
+        await c.request("turn/queueCancel", { opId: opId(), threadId, queueId: first.queueId });
+      }
+      const waits = await untilTool(c, threadId, "wait", 1, 2500);
+      assert.match(waits[0]!.output, /A user message is queued.*End this turn/, action);
+    } finally {
+      await done();
+    }
+  }
+});
+
 test("a wait that times out consumes nothing", async () => {
   const { d, c, done } = await setup();
   try {

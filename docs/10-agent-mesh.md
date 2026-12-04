@@ -203,7 +203,9 @@ separate `yaac_questions` MCP entry so it can wait with its own tool-call deadli
 A message saved in the thread's composer queue wakes its current `wait`, including one
 watching only worker states. The tool tells the agent to end its turn. Any further
 `wait` returns the same instruction while a user message is queued. The text stays in
-the durable composer queue and arrives as the user's next turn.
+the durable composer queue and arrives as the user's next turn. A queue that is paused
+(its head was refused) or not yet reconciled after a restart does not wake the wait;
+editing or cancelling the refused head reopens it, and that wakes the wait.
 
 How the owner's four examples map onto them:
 

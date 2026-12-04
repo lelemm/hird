@@ -3116,6 +3116,7 @@ export class Core {
       rt.saveQueue();
       this.queueEvent(rt, "updated", e);
       rt.queuePaused = false;
+      this.mesh?.userMessageQueued?.(rt);
       this.pump(rt);
       return {};
     });
@@ -3169,6 +3170,7 @@ export class Core {
       rt.saveQueue();
       this.queueEvent(rt, "removed", e);
       rt.queuePaused = false;
+      this.mesh?.userMessageQueued?.(rt);
       this.pump(rt);
       return {};
     });
