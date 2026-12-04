@@ -173,11 +173,13 @@ fn troubleshoot_form(app: &YaacApp) -> Value {
             json!({ "kind": "quiet", "anchor": "settings.row.diagnose.action.activate", "submit": true }))],
     })];
     if !panel.report.is_empty() {
+        let heading = &shared::TROUBLESHOOT_REPORT_HEADER;
         rows.push(json!({
-            "id": "diagnostic-report", "label": shared::TROUBLESHOOT_HANDOFF, "layout": "form", "resetKey": panel.report_version.to_string(),
+            "id": "diagnostic-report", "label": heading.name, "layout": "form", "resetKey": panel.report_version.to_string(),
+            "formHeader": { "anchor": format!("settings.section.{}", heading.id), "gapBefore": heading.gap_before },
             "fields": [field(&shared::TROUBLESHOOT_REPORT, &panel.report)],
-            "actions": [with(action("about.copyReport", shared::TROUBLESHOOT_COPY, true), json!({
-                "copyField": shared::TROUBLESHOOT_REPORT.id, "anchor": "settings.flow.troubleshoot.action.copy", "kind": "quiet",
+            "actions": [with(action("about.copyReport", heading.action_label, true), json!({
+                "copyField": shared::TROUBLESHOOT_REPORT.id, "anchor": heading.action_anchor, "kind": "quiet",
             }))],
         }));
     }

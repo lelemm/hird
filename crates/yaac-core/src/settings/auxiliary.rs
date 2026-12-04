@@ -26,8 +26,18 @@ pub const TROUBLESHOOT_GUIDANCE_GAP: f32 = crate::design::space::L;
 pub const TROUBLESHOOT_TITLE: &str = "Describe the problem";
 pub const TROUBLESHOOT_NAME: &str = "Support diagnosis";
 pub const TROUBLESHOOT_ACTION: &str = "Diagnose";
-pub const TROUBLESHOOT_HANDOFF: &str = "Developer handoff";
-pub const TROUBLESHOOT_COPY: &str = "Copy report";
+pub struct TroubleshootReportHeader {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub action_anchor: &'static str,
+    pub action_label: &'static str,
+    pub gap_before: f32,
+}
+
+pub const TROUBLESHOOT_REPORT_HEADER: TroubleshootReportHeader = TroubleshootReportHeader {
+    id: "developerHandoff", name: "Developer handoff", action_anchor: "settings.flow.troubleshoot.action.copy",
+    action_label: "Copy report", gap_before: crate::design::space::L,
+};
 
 #[derive(Debug)]
 pub struct TroubleshootField {

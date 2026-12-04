@@ -676,6 +676,8 @@ public partial class SettingsView
                 Arrange(controls, actions, reverseActions ? visibleActions.Reverse() : visibleActions, item => Str(item, "id"),
                     _ => new ActionControl(owner, InvokeAction), (action, item) => action.Apply(item),
                     action => action.Root);
+                if (row.Value("formHeader") is { ValueKind: JsonValueKind.Object } formHeader)
+                    PositionFormHeader(formHeader);
                 if (!actionsOnly) ApplyAppearance(row);
                 if (Flag(row, "distroLayout")) ApplyDistro(row);
                 if (Flag(row, "providerForm")) ApplyProviderForm();
@@ -695,6 +697,26 @@ public partial class SettingsView
         {
             SayRich(status, state);
             status.Foreground = owner.Tone(tone.Length == 0 ? "accent" : tone);
+        }
+
+        private void PositionFormHeader(JsonElement header)
+        {
+            Root.Margin = new Thickness(0, header.GetProperty("gapBefore").GetDouble(), 0, 0);
+            label.FontSize = Metric("type.section.size");
+            label.LineHeight = Metric("type.section.line");
+            label.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+            label.Height = Metric("control.height");
+            label.Padding = new Thickness(0, (label.Height - label.LineHeight) / 2, 0, 0);
+            label.Margin = new Thickness(0, 0, Metric("space.l"), 0);
+            AutomationProperties.SetAutomationId(label, Str(header, "anchor"));
+            Grid.SetColumnSpan(lines, 2);
+            Grid.SetRow(actionHost, 0);
+            Grid.SetColumn(actionHost, 2);
+            Grid.SetColumnSpan(actionHost, 1);
+            actionHost.Margin = new Thickness(0, 0, -Metric("control.padX"), 0);
+            actionHost.HorizontalAlignment = HorizontalAlignment.Right;
+            actionHost.VerticalAlignment = VerticalAlignment.Center;
+            foreach (var action in actions.Values) action.Root.Margin = new Thickness();
         }
 
         private void PositionStatusForm(JsonElement row)

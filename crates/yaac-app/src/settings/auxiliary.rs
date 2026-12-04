@@ -374,15 +374,16 @@ fn troubleshoot(ui: &mut Ui, app: &mut YaacApp) {
                 panel.start(&mut app.client, "egui", app.host_windows);
             }
             if !panel.report.is_empty() {
-                ui.add_space(space::L);
+                let heading = &model::TROUBLESHOOT_REPORT_HEADER;
+                ui.add_space(heading.gap_before);
                 if header(
                     ui,
                     p,
-                    "developerHandoff",
-                    model::TROUBLESHOOT_HANDOFF,
+                    heading.id,
+                    heading.name,
                     Some((
-                        "settings.flow.troubleshoot.action.copy",
-                        model::TROUBLESHOOT_COPY,
+                        heading.action_anchor,
+                        heading.action_label,
                         None,
                     )),
                 ) {
