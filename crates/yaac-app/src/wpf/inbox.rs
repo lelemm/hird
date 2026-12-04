@@ -107,6 +107,9 @@ pub(super) fn view(app: &YaacApp) -> Value {
         Some(draft) => draft,
         None => { defaults = DialogDraft::new(&d.layout); &defaults }
     };
+    let mut problems = dialogs::value_problems(&d.layout, draft);
+    problems.extend(draft.problems.clone());
+    v["problems"] = json!(problems);
     let presentation = yaac_core::dialog_view::inbox(d, draft, &request.state,
         &dialogs::source_line(d, &target_name), state.inbox.local_summary(target, request_id), &target_name);
     let action_hints: serde_json::Map<String, Value> = presentation.actions.iter()
@@ -157,6 +160,9 @@ pub(super) fn view(app: &YaacApp) -> Value {
     actions.push(sidebar_view::action("later", "Later", true));
     v["target"] = json!(target);
     v["requestId"] = json!(request_id);
+    v["editRevision"] = json!(app.ui.inbox_edit_revision.as_ref()
+        .filter(|(target_id, id, _)| target_id == target && id == request_id)
+        .map_or(0, |(_, _, revision)| *revision));
     v["pending"] = json!(pending);
     v["status"] = json!(status);
     v["tone"] = json!(tone);
@@ -172,17 +178,44 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
     let request_id = RequestId::new(string(p, "requestId"));
     match name {
         "inbox.open" => {
+            app.ui.inbox_edit_revision = None;
             app.apply(vec![Action::OpenInboxDialog(target, request_id)]);
             Ok(())
         }
         "inbox.close" => {
+            app.ui.inbox_edit_revision = None;
             app.ui.inbox_dialog = None;
+            Ok(())
+        }
+        "inbox.edit" => {
+            if !app.ui.inbox_dialog.as_ref().is_some_and(|(open_target, open_request)| {
+                open_target == &target && open_request == &request_id
+            }) {
+                return Ok(());
+            }
+            let Some(revision) = p["revision"].as_u64() else { return Ok(()) };
+            if app.ui.inbox_edit_revision.as_ref().is_some_and(|(last_target, last_request, last_revision)| {
+                last_target == &target && last_request == &request_id && *last_revision >= revision
+            }) {
+                return Ok(());
+            }
+            let Some(request) = app.client.state.inbox.request(&target, &request_id) else { return Ok(()) };
+            if request.state != RequestState::Pending {
+                return Ok(());
+            }
+            let Some(d) = dialogs::of(&request) else { return Ok(()) };
+            let key = (target.clone(), ThreadId::new(INBOX_THREAD), request_id.clone());
+            let draft = app.ui.dialog_drafts.entry(key).or_insert_with(|| DialogDraft::new(&d.layout));
+            if draft.edit_from_wire(&d.layout, string(p, "id"), &p["value"]) {
+                app.ui.inbox_edit_revision = Some((target, request_id, revision));
+            }
             Ok(())
         }
         "inbox.action" => {
             let act = string(p, "action");
             match act {
                 "later" => {
+                    app.ui.inbox_edit_revision = None;
                     app.ui.inbox_dialog = None;
                     return Ok(());
                 }
@@ -272,6 +305,45 @@ mod tests {
             && method == "inbox/respond" && p["response"]["action"] == "go" && p["opId"].is_string()));
         assert!(view(&app)["status"].as_str().unwrap().starts_with("You chose: Deploy"));
         assert!(rows(&app).as_array().unwrap().is_empty(), "a submitted dialog leaves Needs you");
+    }
+
+    #[test]
+    fn inbox_edits_update_the_blocked_reason_without_answering_or_rebuilding_fields() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        let target = with_inbox(&mut app, true);
+        command(&mut app, "inbox.open", &json!({ "target": target, "requestId": "d1" })).unwrap();
+        let before = view(&app);
+        assert!(before["presentation"]["actions"][0]["disabled"].is_string());
+        for (revision, id, value) in [(1, "env", "prod"), (2, "token", "local draft")] {
+            command(&mut app, "inbox.edit", &json!({
+                "target": target, "requestId": "d1", "revision": revision, "id": id, "value": value
+            })).unwrap();
+        }
+        let ready = view(&app);
+        assert_eq!(ready["editRevision"], 2);
+        assert_eq!(ready["layout"], before["layout"]);
+        assert_eq!(ready["fields"], before["fields"]);
+        assert!(ready["presentation"]["actions"][0]["disabled"].is_null());
+        assert!(app.client.state.inbox.answers.is_empty());
+
+        command(&mut app, "inbox.edit", &json!({
+            "target": target, "requestId": "d1", "revision": 1, "id": "env", "value": null
+        })).unwrap();
+        assert_eq!(view(&app), ready, "an older edit cannot change the active revision");
+
+        command(&mut app, "inbox.edit", &json!({
+            "target": target, "requestId": "d1", "revision": 3, "id": "env", "value": null
+        })).unwrap();
+        let blocked = view(&app);
+        assert_eq!(blocked["editRevision"], 3);
+        assert!(blocked["presentation"]["actions"][0]["disabled"].is_string());
+        assert!(!blocked.to_string().contains("local draft"), "the view never returns typed secrets");
+        command(&mut app, "inbox.action", &json!({ "target": target, "requestId": "d1", "action": "later" })).unwrap();
+        assert!(view(&app).is_null());
+        command(&mut app, "inbox.open", &json!({ "target": target, "requestId": "d1" })).unwrap();
+        assert_eq!(view(&app)["editRevision"], 0);
+        assert_eq!(view(&app)["presentation"]["actions"], blocked["presentation"]["actions"], "reopen preserves the current draft");
     }
 
     #[test]

@@ -286,6 +286,8 @@ pub(crate) struct UiState {
     pub dialog_drafts: HashMap<(TargetId, yaac_protocol::ThreadId, RequestId), yaac_core::dialogs::DialogDraft>,
     /// The inbox dialog shown over the shell (opened from Needs you or a notification).
     pub inbox_dialog: Option<(TargetId, RequestId)>,
+    /// The last WPF draft edit acknowledged for a hosted request.
+    pub inbox_edit_revision: Option<(TargetId, RequestId, u64)>,
     pub budgets: HashMap<(ThreadKey, RequestId), BudgetFields>,
     pub dismissed: BTreeSet<TargetId>,
     pub focus_search: bool,
@@ -480,6 +482,7 @@ impl UiState {
             questions: HashMap::new(),
             dialog_drafts: HashMap::new(),
             inbox_dialog: None,
+            inbox_edit_revision: None,
             budgets: HashMap::new(),
             dismissed: BTreeSet::new(),
             focus_search: false,

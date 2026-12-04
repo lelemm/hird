@@ -24,6 +24,12 @@ public partial class MainWindow
     private readonly Dictionary<(string Target, string RequestId), Dictionary<string, object?>> inboxDrafts = new();
     private string inboxRowsSignature = "";
     private string inboxActionsSignature = "";
+    private (string Actions, string Hints, bool Enabled)? inboxActionState;
+    private TextBlock? inboxActionReason;
+    private readonly HashSet<string> inboxBlockedActions = new(StringComparer.Ordinal);
+    private ulong inboxNextEdit;
+    private ulong inboxPendingEdit;
+    private ulong inboxAcknowledgedEdit;
 
     private void RenderInbox(JsonElement rows)
     {
@@ -95,6 +101,13 @@ public partial class MainWindow
             Send("inbox.action", new { target = key.Target, requestId = key.RequestId, action, values });
     }
 
+    internal void InboxDraftEdited(DialogLayoutView editor, string id, object? value)
+    {
+        if (inboxKey is not { } key || !ReferenceEquals(inboxLayout, editor)) return;
+        inboxPendingEdit = ++inboxNextEdit;
+        Send("inbox.edit", new { target = key.Target, requestId = key.RequestId, revision = inboxPendingEdit, id, value });
+    }
+
     private void RenderInboxDialog(JsonElement data)
     {
         (string Target, string RequestId)? key = data.ValueKind == JsonValueKind.Object
@@ -109,6 +122,8 @@ public partial class MainWindow
             inboxLayout = null;
             inboxBodySignature = null;
             inboxActionsSignature = "";
+            inboxActionState = null;
+            inboxPendingEdit = inboxAcknowledgedEdit = 0;
         }
         inboxRequestLocation = data.Value("requestLocation").Snapshot();
         if (key is not { } current)
@@ -162,6 +177,9 @@ public partial class MainWindow
             inboxLayout = null;
         }
         RenderInboxBody(current, presentation.Value("body"), data);
+        var revision = data.Value("editRevision");
+        inboxAcknowledgedEdit = revision.ValueKind == JsonValueKind.Number && revision.TryGetUInt64(out var acknowledged)
+            ? acknowledged : 0;
         RenderInboxActions(presentation.Value("actions"), data);
         if (opening)
         {
@@ -238,9 +256,32 @@ public partial class MainWindow
     {
         var enabled = Flag(data, "enabled");
         var hints = data.Value("actionHints");
-        var signature = $"{enabled}:{actions.GetRawText()}";
-        if (signature == inboxActionsSignature) return;
-        inboxActionsSignature = signature;
+        var state = (actions.GetRawText(), hints.ValueKind == JsonValueKind.Object ? hints.GetRawText() : "", enabled);
+        if (inboxActionState == state) return;
+        inboxActionState = state;
+        var signature = JsonSerializer.Serialize(actions.Elements().Select(action => new
+        {
+            name = Text(action, "name"), label = Text(action, "label"), kind = Text(action, "kind"),
+            keyless = Flag(action, "keyless") || Flag(action, "explicit"), pinned = Flag(action, "pinned"),
+        }));
+        if (signature != inboxActionsSignature)
+        {
+            inboxActionsSignature = signature;
+            BuildInboxActions(actions, hints);
+        }
+        UpdateInboxActions(actions, hints, enabled);
+    }
+
+    private double InboxActionWidth()
+    {
+        var margin = DesignResources.Number("depth.dialogMargin");
+        var padding = DesignResources.Number("depth.dialogPad");
+        var form = DesignResources.Number("depth.dialogForm");
+        return Math.Max(0, (ActualWidth > 0 ? Math.Min(form, ActualWidth - margin * 2) : form) - padding * 2);
+    }
+
+    private void BuildInboxActions(JsonElement actions, JsonElement hints)
+    {
         inboxFooter!.Children.Clear();
         inboxButtons.Clear();
 
@@ -248,12 +289,8 @@ public partial class MainWindow
         var gap = DesignResources.Number("space.s");
         var group = new InboxActionRows(gap);
         var pinned = new InboxActionRows(gap);
-        var margin = DesignResources.Number("depth.dialogMargin");
-        var padding = DesignResources.Number("depth.dialogPad");
-        var form = DesignResources.Number("depth.dialogForm");
-        var available = Math.Max(0, (ActualWidth > 0 ? Math.Min(form, ActualWidth - margin * 2) : form) - padding * 2);
+        var available = InboxActionWidth();
         var buttons = new List<(Button Button, bool Pinned)>();
-        TextBlock? reason = null;
         foreach (var action in actions.Elements())
         {
             var name = Text(action, "name");
@@ -263,8 +300,6 @@ public partial class MainWindow
             var integrator = name.StartsWith("b:", StringComparison.Ordinal);
             var button = DialogAction("", kind);
             SetDialogActionText(button, label, Text(hints, name), available);
-            button.IsEnabled = !integrator || enabled;
-            button.IsDefault = kind == "primary" && integrator && enabled && !keyless;
             button.Margin = new Thickness(0);
             if (keyless)
             {
@@ -273,17 +308,14 @@ public partial class MainWindow
                     if (e.Key == Key.Enter) e.Handled = true;
                 };
             }
-            var blocked = Text(action, "disabled");
-            if (blocked.Length > 0)
-            {
-                button.ToolTip = blocked;
-                AutomationProperties.SetHelpText(button, blocked);
-                reason ??= DialogText(blocked, caption: true);
-            }
             AutomationProperties.SetAutomationId(button, "dialog.inbox.action." + name);
             button.Click += (_, _) =>
             {
-                if (integrator) SendInboxAction("dialog:" + name[2..], inboxLayout?.Values);
+                if (integrator)
+                {
+                    if (inboxAcknowledgedEdit < inboxPendingEdit || inboxBlockedActions.Contains(name)) return;
+                    SendInboxAction("dialog:" + name[2..], inboxLayout?.Values);
+                }
                 else SendInboxAction(name == "dismiss" ? "dialogDismiss" : "later");
             };
             inboxButtons["action." + name] = button;
@@ -319,13 +351,54 @@ public partial class MainWindow
         }
         else inboxFooter.Children.Add(group);
 
-        if (reason is not null)
+        inboxActionReason = DialogText("", caption: true);
+        inboxActionReason.VerticalAlignment = VerticalAlignment.Center;
+        inboxActionReason.Visibility = Visibility.Collapsed;
+        inboxActionReason.SetResourceReference(MarginProperty, "Design.space.xs.left");
+        AutomationProperties.SetAutomationId(inboxActionReason, "dialog.inbox.reason");
+        (scroll && pinned.Children.Count > 0 ? pinned : group).Children.Add(inboxActionReason);
+    }
+
+    private void UpdateInboxActions(JsonElement actions, JsonElement hints, bool enabled)
+    {
+        if (inboxActionReason is not { } reason) return;
+        var available = InboxActionWidth();
+        inboxBlockedActions.Clear();
+        string? firstReason = null;
+        foreach (var action in actions.Elements())
         {
-            reason.VerticalAlignment = VerticalAlignment.Center;
-            reason.Margin = new Thickness(DesignResources.Number("space.xs"), 0, 0, 0);
-            AutomationProperties.SetAutomationId(reason, "dialog.inbox.reason");
-            (scroll && pinned.Children.Count > 0 ? pinned : group).Children.Add(reason);
+            var name = Text(action, "name");
+            var button = inboxButtons["action." + name];
+            var kind = Text(action, "kind");
+            var keyless = Flag(action, "keyless") || Flag(action, "explicit");
+            var integrator = name.StartsWith("b:", StringComparison.Ordinal);
+            var blocked = action.Value("disabled").OptionalText();
+            SetDialogActionText(button, Text(action, "label"), Text(hints, name), available);
+            button.ToolTip = blocked;
+            AutomationProperties.SetHelpText(button, blocked ?? "");
+            AutomationProperties.SetItemStatus(button, blocked ?? "");
+            button.IsEnabled = !integrator || enabled;
+            button.IsDefault = kind == "primary" && integrator && enabled && !keyless && blocked is null;
+            if (blocked is not null)
+            {
+                inboxBlockedActions.Add(name);
+                firstReason ??= blocked;
+                button.SetResourceReference(ForegroundProperty, "YaacUnavailable");
+                if (kind is "primary" or "danger") button.SetResourceReference(BackgroundProperty, "YaacPressed");
+            }
+            else if (kind == "danger")
+            {
+                button.SetResourceReference(BackgroundProperty, "YaacFailure");
+                button.SetResourceReference(ForegroundProperty, "YaacCanvas");
+            }
+            else
+            {
+                button.ClearValue(BackgroundProperty);
+                button.ClearValue(ForegroundProperty);
+            }
         }
+        reason.Text = firstReason ?? "";
+        reason.Visibility = firstReason is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private sealed class InboxActionRows(double gap) : Panel
@@ -358,7 +431,8 @@ public partial class MainWindow
                     rowHeight = 0;
                 }
                 if (x > 0) x += gap;
-                if (arrange) child.Arrange(new Rect(x, y, childWidth, childHeight));
+                if (arrange)
+                    child.Arrange(new Rect(x, y, childWidth, child is TextBlock ? Math.Max(childHeight, rowHeight) : childHeight));
                 x += childWidth;
                 rowHeight = Math.Max(rowHeight, childHeight);
                 width = Math.Max(width, x);

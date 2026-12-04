@@ -489,7 +489,8 @@ fn slider(ui: &mut Ui, w: &mut Walk<'_>, s: &yaac_protocol::DialogSlider, draft:
     let min = s.min.as_f64().unwrap_or(0.0);
     let max = s.max.as_f64().unwrap_or(min).max(min);
     let mut v = draft.text(&s.input.id).parse::<f64>().unwrap_or(min);
-    let mut sl = egui::Slider::new(&mut v, min..=max).show_value(true);
+    let mut sl = egui::Slider::new(&mut v, min..=max).show_value(true)
+        .handle_shape(egui::style::HandleShape::Rect { aspect_ratio: inbox_layout::SLIDER_THUMB_ASPECT });
     let step = s.step.as_ref().and_then(serde_json::Number::as_f64).filter(|st| *st > 0.0);
     if let Some(step) = step {
         sl = sl.step_by(step);
@@ -505,6 +506,10 @@ fn slider(ui: &mut Ui, w: &mut Walk<'_>, s: &yaac_protocol::DialogSlider, draft:
             vis.inactive.fg_stroke.color = w.p.text;
             vis.hovered.bg_fill = w.p.hover;
             vis.active.bg_fill = w.p.primary;
+            let radius = egui::CornerRadius::same(inbox_layout::SLIDER_THUMB_RADIUS);
+            vis.inactive.corner_radius = radius;
+            vis.hovered.corner_radius = radius;
+            vis.active.corner_radius = radius;
             let width = (ui.available_width() - inbox_layout::SLIDER_RESERVE).clamp(inbox_layout::SLIDER_MIN, inbox_layout::SLIDER_MAX);
             let spacing = ui.spacing_mut();
             spacing.slider_width = width;

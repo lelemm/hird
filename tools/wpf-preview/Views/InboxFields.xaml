@@ -6,7 +6,7 @@
       <ScrollViewer x:Name="PART_ContentHost" Focusable="False" Margin="{TemplateBinding Padding}"
                     VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
       <Border x:Name="Edge" IsHitTestVisible="False" CornerRadius="{DynamicResource Design.radius.control.corners}"
-              BorderThickness="{DynamicResource Design.line.hairline.thickness}" BorderBrush="{TemplateBinding BorderBrush}" />
+              BorderThickness="{DynamicResource Design.line.hairline.thickness}" />
     </Grid>
     <ControlTemplate.Triggers>
       <Trigger Property="IsMouseOver" Value="True">
@@ -178,8 +178,22 @@
                 </RepeatButton>
               </Track.DecreaseRepeatButton>
               <Track.Thumb>
-                <Thumb Width="{DynamicResource Design.inbox.sliderThumb}" Height="{DynamicResource Design.inbox.sliderThumb}">
-                  <Thumb.Template><ControlTemplate TargetType="Thumb"><Ellipse Fill="{DynamicResource YaacAccent}" /></ControlTemplate></Thumb.Template>
+                <Thumb Width="{DynamicResource Design.inbox.sliderThumbWidth}" Height="{DynamicResource Design.inbox.sliderThumb}">
+                  <Thumb.Template>
+                    <ControlTemplate TargetType="Thumb">
+                      <Border x:Name="ThumbFace" CornerRadius="{DynamicResource Design.inbox.sliderThumbRadius.corners}"
+                              Background="{DynamicResource YaacPressed}" BorderBrush="{DynamicResource YaacText}"
+                              BorderThickness="{DynamicResource Design.line.hairline.thickness}" />
+                      <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                          <Setter TargetName="ThumbFace" Property="Background" Value="{DynamicResource YaacHover}" />
+                        </Trigger>
+                        <Trigger Property="IsDragging" Value="True">
+                          <Setter TargetName="ThumbFace" Property="Background" Value="{DynamicResource YaacAccent}" />
+                        </Trigger>
+                      </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                  </Thumb.Template>
                 </Thumb>
               </Track.Thumb>
               <Track.IncreaseRepeatButton>

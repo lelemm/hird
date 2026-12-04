@@ -69,7 +69,7 @@ internal sealed partial class DialogLayoutView
 
         void Changed(string value)
         {
-            values[id] = value;
+            EditValue(id, value);
             hint.Visibility = value.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         }
 
@@ -156,7 +156,7 @@ internal sealed partial class DialogLayoutView
             {
                 var option = options.FirstOrDefault(option => option.Id == selected);
                 if (option is null) return;
-                values[id] = current = option.Value;
+                EditValue(id, current = option.Value);
                 label.Text = option.Label;
                 AutomationProperties.SetItemStatus(button, label.Text);
             }, onClose: () => button.Tag = null);
@@ -209,7 +209,7 @@ internal sealed partial class DialogLayoutView
         AutomationProperties.SetName(readout, (node.Value("label").OptionalText() ?? id) + " value");
         slider.ValueChanged += (_, e) =>
         {
-            values[id] = e.NewValue.ToString(CultureInfo.InvariantCulture);
+            EditValue(id, e.NewValue.ToString(CultureInfo.InvariantCulture));
             readout.Text = Format(e.NewValue);
         };
         void Commit()

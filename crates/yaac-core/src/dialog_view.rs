@@ -662,6 +662,8 @@ pub mod inbox_layout {
     pub const INTERACTIVE_HEIGHT: f32 = 26.0;
     pub const SLIDER_RAIL: f32 = space::S;
     pub const SLIDER_THUMB: f32 = INTERACTIVE_HEIGHT * 2.0 / 2.5;
+    pub const SLIDER_THUMB_ASPECT: f32 = 0.75;
+    pub const SLIDER_THUMB_RADIUS: u8 = 5;
     pub const TABLE_COLUMN_GAP: f32 = space::M;
     pub const TABLE_COLUMN_MIN: f32 = space::XXL;
     pub const TABLE_ROW_PAD: f32 = space::S;
@@ -742,6 +744,8 @@ pub mod inbox_layout {
             "sliderMin": SLIDER_MIN, "sliderMax": SLIDER_MAX, "sliderReserve": SLIDER_RESERVE,
             "sliderReadout": SLIDER_READOUT, "interactiveHeight": INTERACTIVE_HEIGHT,
             "sliderRail": SLIDER_RAIL, "sliderThumb": SLIDER_THUMB,
+            "sliderThumbWidth": SLIDER_THUMB * SLIDER_THUMB_ASPECT,
+            "sliderThumbRadius": SLIDER_THUMB_RADIUS,
             "tableColumnGap": TABLE_COLUMN_GAP, "tableColumnMin": TABLE_COLUMN_MIN,
             "tableRowPad": TABLE_ROW_PAD,
             "toggleRadius": control::TOGGLE_H / 2.0, "toggleKnob": control::TOGGLE_H - space::HAIR * 2.0,

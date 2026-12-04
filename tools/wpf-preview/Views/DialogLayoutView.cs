@@ -40,6 +40,12 @@ internal sealed partial class DialogLayoutView : StackPanel
 
     public Control? FirstHostedInput { get; private set; }
 
+    private void EditValue(string id, object? value)
+    {
+        values[id] = value;
+        owner?.InboxDraftEdited(this, id, value);
+    }
+
     private void HostInput(Control control, string id)
     {
         if (!hosted || id.Length == 0) return;
@@ -409,8 +415,8 @@ internal sealed partial class DialogLayoutView : StackPanel
                     box.HorizontalAlignment = HorizontalAlignment.Left;
                     box.MinHeight = box.Height = 24;
                 }
-                box.Checked += (_, _) => values[id] = true;
-                box.Unchecked += (_, _) => values[id] = false;
+                box.Checked += (_, _) => EditValue(id, true);
+                box.Unchecked += (_, _) => EditValue(id, false);
                 HostInput(box, id);
                 into.Add(box);
                 Footer(node, into);
@@ -465,7 +471,7 @@ internal sealed partial class DialogLayoutView : StackPanel
                         AutomationProperties.SetName(radio, label);
                     }
                     else radio.Margin = new Thickness(0, 0, 0, 3);
-                    radio.Checked += (_, _) => values[id] = value;
+                    radio.Checked += (_, _) => EditValue(id, value);
                     HostInput(radio, id + "." + value);
                     into.Add(radio);
                 }
@@ -484,8 +490,16 @@ internal sealed partial class DialogLayoutView : StackPanel
                     var label = option.Value("label").Text();
                     var box = hosted ? HostedFlag(label, chosen.Contains(value), false, On(node))
                         : new CheckBox { Content = Label(label), IsChecked = chosen.Contains(value), IsEnabled = On(node), ToolTip = option.Value("detail").OptionalText() };
-                    box.Checked += (_, _) => { if (!chosen.Contains(value)) chosen.Add(value); };
-                    box.Unchecked += (_, _) => chosen.Remove(value);
+                    box.Checked += (_, _) =>
+                    {
+                        if (chosen.Contains(value)) return;
+                        chosen.Add(value);
+                        owner?.InboxDraftEdited(this, id, chosen);
+                    };
+                    box.Unchecked += (_, _) =>
+                    {
+                        if (chosen.Remove(value)) owner?.InboxDraftEdited(this, id, chosen);
+                    };
                     HostInput(box, id + "." + value);
                     into.Add(box);
                 }
