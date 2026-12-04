@@ -73,13 +73,13 @@ internal sealed class ModalSurface : FloatingPlate
     {
         if (args.Handled || args.Key != Key.Escape || Keyboard.Modifiers != ModifierKeys.None) return;
         args.Handled = true;
-        if (args.IsRepeat || KeepOnEscape) return;
+        if (args.IsRepeat) return;
         if (Keyboard.FocusedElement is DependencyObject focused
             && Views.TranscriptView.FindAncestor<ComboBox>(focused) is { IsDropDownOpen: true } combo)
         {
             combo.IsDropDownOpen = false;
             return;
         }
-        Close();
+        if (!KeepOnEscape) Close();
     }
 }

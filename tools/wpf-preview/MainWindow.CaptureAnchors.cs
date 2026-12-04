@@ -269,8 +269,19 @@ public partial class MainWindow
             foreach (var control in CaptureControls(dialog))
             {
                 var anchor = AutomationProperties.GetAutomationId(control);
-                if (anchor.StartsWith(id + ".", StringComparison.Ordinal) && control.Visibility == Visibility.Visible)
-                    Surface(anchor, control, true, CaptureDescendant<TextBlock>(control, "ActionLabel"));
+                if (!anchor.StartsWith(id + ".", StringComparison.Ordinal) || !IsIncludedInCapture(control, root))
+                    continue;
+                if (ReferenceEquals(dialog, inboxSurface))
+                {
+                    var bounds = Rect.Intersect(BoundsIn(control, root), new Rect(size));
+                    if (Views.TranscriptView.FindAncestor<ScrollViewer>(control) is { } viewport)
+                        bounds.Intersect(BoundsIn(viewport, root));
+                    var label = control as TextBlock ?? CaptureDescendant<TextBlock>(control, "ActionLabel");
+                    var ink = label is null ? Rect.Empty : Rect.Intersect(bounds, TextBounds(label, root));
+                    Record(anchor, control is TextBlock ? ink : bounds,
+                        control is Control { IsEnabled: true }, ink);
+                }
+                else Surface(anchor, control, true, CaptureDescendant<TextBlock>(control, "ActionLabel"));
             }
         }
         else if (CommanderOverlay.Visibility == Visibility.Visible)

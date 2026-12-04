@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using Yaac.WpfPreview.Views;
@@ -14,12 +15,15 @@ public partial class MainWindow
     private (string Target, string RequestId)? inboxOpening;
     private (string Target, string RequestId)? inboxKey;
     private DialogLayoutView? inboxLayout;
-    private IInputElement? inboxPreviousFocus;
+    private ModalSurface? inboxSurface;
+    private StackPanel? inboxBody;
+    private StackPanel? inboxFooter;
+    private readonly Dictionary<string, Button> inboxButtons = new(StringComparer.Ordinal);
+    private string? inboxBodySignature;
     private JsonElement inboxRequestLocation;
-    private readonly Dictionary<string, object?> inboxValues = new();
+    private readonly Dictionary<(string Target, string RequestId), Dictionary<string, object?>> inboxDrafts = new();
     private string inboxRowsSignature = "";
     private string inboxActionsSignature = "";
-    private bool inboxPending;
 
     private void RenderInbox(JsonElement rows)
     {
@@ -63,6 +67,8 @@ public partial class MainWindow
         }
         panel.Visibility = panel.Children.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         queuedInboxDialogs.RemoveAll(key => !pending.Contains(key));
+        foreach (var key in inboxDrafts.Keys.Where(key => !pending.Contains(key)).ToArray())
+            inboxDrafts.Remove(key);
         if (inboxOpening is { } opening && !listed.Contains(opening))
             inboxOpening = null;
     }
@@ -83,18 +89,6 @@ public partial class MainWindow
         OpenInbox(queuedInboxDialogs[0]);
     }
 
-    private void InboxOverlaySizeChanged(object sender, SizeChangedEventArgs e)
-    {
-        InboxCard.Width = Math.Clamp(e.NewSize.Width - 40, 0, 560);
-        InboxCard.MaxHeight = Math.Min(560, e.NewSize.Height * 0.8);
-    }
-
-    private void InboxLaterClicked(object sender, RoutedEventArgs e) => SendInboxAction("later");
-
-    private void InboxCloseClicked(object sender, RoutedEventArgs e) => CloseInboxDialog();
-
-    private void CloseInboxDialog() => SendInboxAction(inboxPending ? "dialogDismiss" : "later");
-
     private void SendInboxAction(string action, IReadOnlyDictionary<string, object?>? values = null)
     {
         if (inboxKey is { } key)
@@ -105,76 +99,229 @@ public partial class MainWindow
     {
         (string Target, string RequestId)? key = data.ValueKind == JsonValueKind.Object
             ? (Text(data, "target"), Text(data, "requestId")) : null;
-        bool changed = key != inboxKey;
-        if (changed)
+        bool opening = key != inboxKey;
+        if (opening)
         {
-            InboxContent.Content = null;
-            inboxLayout = null;
-            inboxValues.Clear();
             inboxKey = key;
+            var previous = inboxSurface;
+            inboxSurface = null;
+            previous?.Close();
+            inboxLayout = null;
+            inboxBodySignature = null;
+            inboxActionsSignature = "";
         }
         inboxRequestLocation = data.Value("requestLocation").Snapshot();
         if (key is not { } current)
         {
-            if (changed)
-            {
-                InboxOverlay.Visibility = Visibility.Collapsed;
-                if (inboxPreviousFocus is UIElement { IsVisible: true, IsEnabled: true } previous)
-                    Keyboard.Focus(previous);
-                inboxPreviousFocus = null;
-            }
             ShowNextInboxDialog();
             return;
         }
 
-        if (inboxOpening == current)
-            inboxOpening = null;
+        if (inboxOpening == current) inboxOpening = null;
         seenInboxDialogs.Add(current);
         queuedInboxDialogs.Remove(current);
-        inboxPending = Flag(data, "pending");
-        InboxTitle.Text = Text(data, "title");
-        InboxSource.Text = Text(data, "source");
-        InboxGone.Text = Text(data, "gone");
-        InboxGone.Visibility = InboxGone.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-        InboxStatus.Text = Text(data, "status");
-        InboxStatus.Visibility = InboxStatus.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-        InboxStatus.SetResourceReference(TextBlock.ForegroundProperty, Text(data, "tone") == "warning" ? "YaacWarning" : "YaacMuted");
-        if (inboxLayout is null)
-        {
-            var layout = new DialogLayoutView(inboxValues);
-            layout.Pressed += button => SendInboxAction($"dialog:{button}", layout.Values);
-            inboxLayout = layout;
-            InboxContent.Content = layout;
-        }
-        inboxLayout.Visibility = inboxPending ? Visibility.Visible : Visibility.Collapsed;
-        if (inboxPending)
-            inboxLayout.Render(data);
+        var presentation = data.Value("presentation");
+        if (presentation.ValueKind != JsonValueKind.Object) return;
 
-        var actions = data.Value("actions");
-        bool hasButtons = Flag(data, "hasButtons");
-        var signature = $"{hasButtons}:{actions.GetRawText()}";
-        if (signature != inboxActionsSignature)
+        if (opening)
         {
-            inboxActionsSignature = signature;
-            InboxActions.Children.Clear();
-            foreach (var action in actions.Elements())
+            var surface = Overlay(Text(presentation, "title"), Text(presentation, "width"));
+            inboxSurface = surface;
+            AutomationProperties.SetAutomationId(surface, "dialog.inbox");
+            surface.Closing += (_, e) =>
             {
-                var id = Text(action, "id");
-                if (id == "later" || (hasButtons && id == "dialogDismiss"))
-                    continue;
-                var button = new Button { Content = Text(action, "label"), IsEnabled = Flag(action, "enabled"), Margin = new Thickness(0, 0, 8, 0) };
-                button.Click += (_, _) => SendInboxAction(id);
-                InboxActions.Children.Add(button);
-            }
-            InboxActions.Visibility = InboxActions.Children.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+                if (!ReferenceEquals(inboxSurface, surface) || inboxKey is null || closed) return;
+                e.Cancel = true;
+                SendInboxAction("later");
+            };
+
+            inboxBody = new StackPanel();
+            var scroll = new ScrollViewer
+            {
+                Content = inboxBody, Focusable = false,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                Template = (ControlTemplate)FindResource("YaacVerticalViewport"),
+            };
+            inboxFooter = new StackPanel();
+            inboxFooter.SetResourceReference(MarginProperty, "Design.depth.dialogActionsGap.top");
+            var content = new DockPanel();
+            DockPanel.SetDock(inboxFooter, Dock.Bottom);
+            content.Children.Add(inboxFooter);
+            content.Children.Add(scroll);
+            surface.Content = content;
         }
-        if (changed)
+        if (inboxSurface is not { } modal) return;
+
+        modal.KeepOnEscape = Flag(presentation, "keepsOnEsc");
+        if (!modal.KeepOnEscape)
         {
-            if (!InboxOverlay.IsVisible)
-                inboxPreviousFocus = Keyboard.FocusedElement;
-            InboxOverlay.Visibility = Visibility.Visible;
-            InboxScroll.ScrollToTop();
-            InboxCard.Focus();
+            inboxDrafts.Remove(current);
+            inboxLayout = null;
+        }
+        RenderInboxBody(current, presentation.Value("body"), data);
+        RenderInboxActions(presentation.Value("actions"), data);
+        if (opening)
+        {
+            modal.Show();
+            var focus = Text(data, "initialFocus");
+            var preferred = inboxButtons.GetValueOrDefault(focus);
+            var first = Flag(data, "explicit") ? preferred : inboxLayout?.FirstHostedInput ?? preferred;
+            if (first is not null)
+            {
+                void FocusOnActivation(object? sender, EventArgs e) => FocusDialogWhenArranged(modal, first);
+                Activated += FocusOnActivation;
+                modal.Closed += (_, _) => Activated -= FocusOnActivation;
+                FocusDialogWhenArranged(modal, first);
+            }
+        }
+    }
+
+    private void RenderInboxBody((string Target, string RequestId) key, JsonElement blocks, JsonElement data)
+    {
+        var signature = blocks.GetRawText();
+        if (signature != inboxBodySignature)
+        {
+            inboxBodySignature = signature;
+            inboxBody!.Children.Clear();
+            foreach (var block in blocks.Elements())
+            {
+                FrameworkElement element;
+                switch (Text(block, "kind"))
+                {
+                    case "embedded":
+                        if (!inboxDrafts.TryGetValue(key, out var values))
+                            inboxDrafts[key] = values = new(StringComparer.Ordinal);
+                        element = inboxLayout ??= new DialogLayoutView(values, hosted: true);
+                        break;
+                    case "prose":
+                        element = DialogText(string.Concat(block.Value("spans").Elements().Select(span => Text(span, "text"))));
+                        break;
+                    case "status":
+                        var status = new DockPanel();
+                        var glyph = DialogText("");
+                        glyph.FontFamily = YaacFonts.Icons;
+                        glyph.SetResourceReference(WidthProperty, "Design.row.slot");
+                        glyph.SetResourceReference(MarginProperty, "Design.row.gap.right");
+                        var warning = Text(block, "tone") == "warning";
+                        glyph.SetResourceReference(TextBlock.TextProperty, warning ? "Design.icons.warning" : "Design.icons.info");
+                        glyph.SetResourceReference(TextBlock.ForegroundProperty, warning ? "YaacWarning" : "YaacMuted");
+                        DockPanel.SetDock(glyph, Dock.Left);
+                        status.Children.Add(glyph);
+                        status.Children.Add(DialogText(Text(block, "text")));
+                        element = status;
+                        break;
+                    case "button":
+                        var panel = new StackPanel();
+                        var check = DialogAction(Text(block, "label"), "quiet");
+                        check.HorizontalAlignment = HorizontalAlignment.Left;
+                        check.Click += (_, _) => SendInboxAction("checkLatest");
+                        AutomationProperties.SetAutomationId(check, "dialog.inbox.field." + Text(block, "name"));
+                        panel.Children.Add(check);
+                        panel.Children.Add(DialogText(Text(block, "caption"), caption: true));
+                        element = panel;
+                        break;
+                    default:
+                        continue;
+                }
+                if (inboxBody.Children.Count > 0)
+                    element.SetResourceReference(MarginProperty, "Design.depth.dialogGroupGap.top");
+                inboxBody.Children.Add(element);
+            }
+        }
+        inboxLayout?.Render(data);
+    }
+
+    private void RenderInboxActions(JsonElement actions, JsonElement data)
+    {
+        var enabled = Flag(data, "enabled");
+        var hints = data.Value("actionHints");
+        var signature = $"{enabled}:{actions.GetRawText()}";
+        if (signature == inboxActionsSignature) return;
+        inboxActionsSignature = signature;
+        inboxFooter!.Children.Clear();
+        inboxButtons.Clear();
+
+        var group = new WrapPanel();
+        var pinned = new WrapPanel();
+        var height = DesignResources.Number("control.height");
+        var gap = DesignResources.Number("space.s");
+        var margin = DesignResources.Number("depth.dialogMargin");
+        var padding = DesignResources.Number("depth.dialogPad");
+        var form = DesignResources.Number("depth.dialogForm");
+        var available = Math.Max(0, (ActualWidth > 0 ? Math.Min(form, ActualWidth - margin * 2) : form) - padding * 2);
+        var buttons = new List<(Button Button, bool Pinned)>();
+        TextBlock? reason = null;
+        foreach (var action in actions.Elements())
+        {
+            var name = Text(action, "name");
+            var label = Text(action, "label");
+            var kind = Text(action, "kind");
+            var keyless = Flag(action, "keyless") || Flag(action, "explicit");
+            var integrator = name.StartsWith("b:", StringComparison.Ordinal);
+            var button = DialogAction("", kind);
+            SetDialogActionText(button, label, Text(hints, name));
+            button.IsEnabled = !integrator || enabled;
+            button.IsDefault = kind == "primary" && integrator && enabled && !keyless;
+            button.HorizontalAlignment = HorizontalAlignment.Left;
+            button.MaxWidth = Math.Max(0, available - gap);
+            button.Margin = new Thickness(0, 0, gap, gap);
+            if (keyless)
+            {
+                button.PreviewKeyDown += (_, e) =>
+                {
+                    if (e.Key == Key.Enter) e.Handled = true;
+                };
+            }
+            var blocked = Text(action, "disabled");
+            if (blocked.Length > 0)
+            {
+                button.ToolTip = blocked;
+                AutomationProperties.SetHelpText(button, blocked);
+                reason ??= DialogText(blocked, caption: true);
+            }
+            AutomationProperties.SetAutomationId(button, "dialog.inbox.action." + name);
+            button.Click += (_, _) =>
+            {
+                if (integrator) SendInboxAction("dialog:" + name[2..], inboxLayout?.Values);
+                else SendInboxAction(name == "dismiss" ? "dialogDismiss" : "later");
+            };
+            inboxButtons["action." + name] = button;
+            buttons.Add((button, Flag(action, "pinned")));
+            group.Children.Add(button);
+        }
+
+        group.Measure(new Size(available, double.PositiveInfinity));
+        var scroll = group.DesiredSize.Height > (height + gap) * 3 && buttons.Any(entry => !entry.Pinned);
+        if (scroll)
+        {
+            foreach (var (button, pin) in buttons)
+            {
+                if (!pin) continue;
+                group.Children.Remove(button);
+                pinned.Children.Add(button);
+            }
+            inboxFooter.Children.Add(new ScrollViewer
+            {
+                Content = group, MaxHeight = (height + gap) * (pinned.Children.Count > 0 ? 2 : 3) - gap,
+                Tag = "sidebar", Focusable = false, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                Template = (ControlTemplate)FindResource("YaacVerticalViewport"),
+            });
+            if (pinned.Children.Count > 0)
+            {
+                pinned.SetResourceReference(MarginProperty, "Design.space.s.top");
+                inboxFooter.Children.Add(pinned);
+            }
+        }
+        else inboxFooter.Children.Add(group);
+
+        if (reason is not null)
+        {
+            reason.VerticalAlignment = VerticalAlignment.Center;
+            reason.Margin = new Thickness(DesignResources.Number("space.xs"), 0, 0, gap);
+            AutomationProperties.SetAutomationId(reason, "dialog.inbox.reason");
+            (scroll && pinned.Children.Count > 0 ? pinned : group).Children.Add(reason);
         }
     }
 }

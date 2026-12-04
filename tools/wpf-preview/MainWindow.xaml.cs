@@ -822,23 +822,6 @@ public partial class MainWindow : Window
             else modal.HandleEscape(args);
             return;
         }
-        if (InboxOverlay.IsVisible)
-        {
-            if (key == Key.Escape && Keyboard.Modifiers == ModifierKeys.None)
-            {
-                if (TranscriptView.FindAncestor<ComboBox>(Keyboard.FocusedElement as DependencyObject) is { IsDropDownOpen: true } combo)
-                    combo.IsDropDownOpen = false;
-                else if (!inboxPending)
-                    CloseInboxDialog();
-                args.Handled = true;
-            }
-            else if (!InboxOverlay.IsKeyboardFocusWithin)
-            {
-                InboxCard.Focus();
-                args.Handled = true;
-            }
-            return;
-        }
         if (ImageOverlay.IsVisible)
         {
             if (key == Key.Escape)
@@ -905,7 +888,7 @@ public partial class MainWindow : Window
     private void WindowMouse(object sender, MouseButtonEventArgs args)
     {
         ReportBrowserInput(ThreadContent.IsMouseOver);
-        if (TopModal is not null || SettingsPane.IsRecordingShortcut || CommanderOverlay.IsVisible || ImageOverlay.IsVisible || InboxOverlay.IsVisible ||
+        if (TopModal is not null || SettingsPane.IsRecordingShortcut || CommanderOverlay.IsVisible || ImageOverlay.IsVisible ||
             BrowserPane.IsMouseOver) return;
         var logical = args.ChangedButton switch
         {

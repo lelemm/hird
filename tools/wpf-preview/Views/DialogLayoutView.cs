@@ -19,15 +19,28 @@ namespace Yaac.WpfPreview.Views;
 internal sealed class DialogLayoutView : StackPanel
 {
     private readonly Dictionary<string, object?> values;
+    private readonly bool hosted;
     private JsonElement shown;
     private bool enabled;
     private JsonElement problems;
     private string newerYaac = "This part of the dialog needs a newer YAAC";
 
-    public DialogLayoutView(Dictionary<string, object?> values)
+    public DialogLayoutView(Dictionary<string, object?> values, bool hosted = false)
     {
         this.values = values;
-        Margin = new Thickness(0, 4, 0, 4);
+        this.hosted = hosted;
+        if (!hosted) Margin = new Thickness(0, 4, 0, 4);
+    }
+
+    public Control? FirstHostedInput { get; private set; }
+
+    private void HostInput(Control control, string id)
+    {
+        if (!hosted || id.Length == 0) return;
+        AutomationProperties.SetAutomationId(control, "dialog.inbox.field." + id);
+        if (control.IsEnabled) FirstHostedInput ??= control;
+        if (control is TextBox { AcceptsReturn: false } or PasswordBox or ComboBox)
+            control.SetResourceReference(MinHeightProperty, "Design.control.height");
     }
 
     /// <summary>A button of the layout was pressed: its id, with <see cref="Values"/> to send.</summary>
@@ -45,6 +58,7 @@ internal sealed class DialogLayoutView : StackPanel
         problems = dialog.Value("problems");
         newerYaac = dialog.Value("newerYaac").OptionalText() ?? newerYaac;
         Children.Clear();
+        FirstHostedInput = null;
         if (problems.Value("").OptionalText() is { } whole)
             Children.Add(Label(whole, color: TranscriptColors.Error));
         Node(shown.Value("layout"), Children, 0);
@@ -65,8 +79,18 @@ internal sealed class DialogLayoutView : StackPanel
 
     private void Header(JsonElement node, UIElementCollection into)
     {
-        if (node.Value("label").OptionalText() is { } label)
+        if (node.Value("label").OptionalText() is not { } label) return;
+        if (!hosted)
+        {
             into.Add(Label(label + (node.Value("required").Flag() ? " *" : ""), semiBold: true));
+            return;
+        }
+        var caption = Label(label, color: TranscriptColors.Muted);
+        caption.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.caption.size");
+        caption.SetResourceReference(TextBlock.LineHeightProperty, "Design.type.caption.line");
+        caption.SetResourceReference(MarginProperty, "Design.space.labelGap.bottom");
+        caption.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+        into.Add(caption);
     }
 
     private void Footer(JsonElement node, UIElementCollection into)
@@ -94,10 +118,19 @@ internal sealed class DialogLayoutView : StackPanel
         {
             case "column":
             {
-                var gap = Gap(node, 6);
+                var gap = Gap(node, hosted ? DesignResources.Number("depth.dialogGroupGap") : 6);
                 var column = new StackPanel();
                 foreach (var child in node.Value("children").Elements())
                 {
+                    if (hosted)
+                    {
+                        var block = new StackPanel();
+                        Node(child, block.Children, depth + 1);
+                        if (block.Children.Count == 0) continue;
+                        if (column.Children.Count > 0) block.Margin = new Thickness(0, gap, 0, 0);
+                        column.Children.Add(block);
+                        continue;
+                    }
                     var before = column.Children.Count;
                     Node(child, column.Children, depth + 1);
                     for (var i = before; i < column.Children.Count; i++)
@@ -197,6 +230,7 @@ internal sealed class DialogLayoutView : StackPanel
                 editor.MaxWidth = 480;
                 editor.HorizontalAlignment = HorizontalAlignment.Stretch;
                 AutomationProperties.SetName(editor, node.Value("label").OptionalText() ?? id);
+                HostInput(editor, id);
                 into.Add(editor);
                 Footer(node, into);
                 break;
@@ -209,6 +243,7 @@ internal sealed class DialogLayoutView : StackPanel
                 if (type == "date") box.ToolTip = "YYYY-MM-DD";
                 box.TextChanged += (_, _) => values[id] = box.Text;
                 AutomationProperties.SetName(box, node.Value("label").OptionalText() ?? id);
+                HostInput(box, id);
                 into.Add(box);
                 Footer(node, into);
                 break;
@@ -233,6 +268,7 @@ internal sealed class DialogLayoutView : StackPanel
                     values[id] = text;
                     shownValue.Text = text;
                 };
+                HostInput(slider, id);
                 var line = new StackPanel { Orientation = Orientation.Horizontal };
                 line.Children.Add(slider);
                 shownValue.Margin = new Thickness(8, 0, 0, 0);
@@ -248,6 +284,7 @@ internal sealed class DialogLayoutView : StackPanel
                 var box = new CheckBox { Content = Label(node.Value("label").Text()), IsChecked = values[id] is true, IsEnabled = On(node) };
                 box.Checked += (_, _) => values[id] = true;
                 box.Unchecked += (_, _) => values[id] = false;
+                HostInput(box, id);
                 into.Add(box);
                 Footer(node, into);
                 break;
@@ -267,6 +304,7 @@ internal sealed class DialogLayoutView : StackPanel
                 }
                 combo.SelectionChanged += (_, _) => values[id] = (combo.SelectedItem as ComboBoxItem)?.Tag as string;
                 AutomationProperties.SetName(combo, node.Value("label").OptionalText() ?? id);
+                HostInput(combo, id);
                 into.Add(combo);
                 Footer(node, into);
                 break;
@@ -284,6 +322,7 @@ internal sealed class DialogLayoutView : StackPanel
                     if (option.Value("detail").OptionalText() is { } detail) content.Children.Add(Label(detail, color: TranscriptColors.Muted, size: 12));
                     var radio = new RadioButton { GroupName = group, Content = content, IsChecked = value == current, IsEnabled = On(node), Margin = new Thickness(0, 0, 0, 3) };
                     radio.Checked += (_, _) => values[id] = value;
+                    HostInput(radio, id + "." + value);
                     into.Add(radio);
                 }
                 Footer(node, into);
@@ -301,6 +340,7 @@ internal sealed class DialogLayoutView : StackPanel
                     var box = new CheckBox { Content = Label(option.Value("label").Text()), IsChecked = chosen.Contains(value), IsEnabled = On(node), ToolTip = option.Value("detail").OptionalText() };
                     box.Checked += (_, _) => { if (!chosen.Contains(value)) chosen.Add(value); };
                     box.Unchecked += (_, _) => chosen.Remove(value);
+                    HostInput(box, id + "." + value);
                     into.Add(box);
                 }
                 Footer(node, into);
@@ -308,6 +348,7 @@ internal sealed class DialogLayoutView : StackPanel
             }
             case "button":
             {
+                if (hosted) break;
                 var kind = node.Value("kind").Text();
                 var button = new Button
                 {

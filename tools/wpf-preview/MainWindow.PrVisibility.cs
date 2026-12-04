@@ -26,7 +26,7 @@ public partial class MainWindow
         JsonElement[] cards = [];
         if (IsActive && IsVisible && WindowState != WindowState.Minimized)
         {
-            if (InboxOverlay.IsVisible)
+            if (inboxSurface?.IsVisible == true)
                 cards = inboxRequestLocation.ValueKind == JsonValueKind.Object ? [inboxRequestLocation] : [];
             else if (!settingsOpen)
                 cards = (TranscriptPreview.IsVisible ? TranscriptPreviewPane : TranscriptPane).VisibleRequests().ToArray();
