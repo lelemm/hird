@@ -53,6 +53,7 @@ public partial class MainWindow
         AutomationProperties.SetAutomationId(cancel, "dialog.paste.action.cancel");
         var pasteDescriptor = view.Value("actions").Elements().First(row => Text(row, "name") == "paste");
         var paste = DialogAction(Text(pasteDescriptor, "label"), Text(pasteDescriptor, "kind"));
+        paste.MinWidth = 62;
         AutomationProperties.SetAutomationId(paste, "dialog.paste.action.paste");
         dialog.PreviewKeyDown += (_, args) =>
         {
