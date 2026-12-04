@@ -230,7 +230,7 @@ fn software_gl_key() -> egui::Id {
     egui::Id::unique("software_gl")
 }
 
-fn software_gl_active(ctx: &egui::Context) -> bool {
+pub(crate) fn software_gl_active(ctx: &egui::Context) -> bool {
     ctx.data(|data| data.get_temp(software_gl_key())).unwrap_or(false)
 }
 
