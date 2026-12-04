@@ -102,12 +102,15 @@ export class Persistence {
   ) {}
 
   /** Validates a recovered append log and removes only an interrupted final record. */
-  recoverLog(file: string, visit: (record: unknown) => void): boolean {
+  recoverLog(file: string, visit: (record: unknown) => void, truncateTail = true): boolean {
     const name = path.resolve(file);
     if (this.stopping || this.logs.has(name) || this.replacements.has(name)) {
       throw new Error(`cannot recover ${name} while it has an active writer`);
     }
-    return recoverFileLines(name, visit, () => this.recoveredTails.add(name));
+    return recoverFileLines(name, visit, () => {
+      if (!truncateTail) throw new Error("a closed append segment has an incomplete record");
+      this.recoveredTails.add(name);
+    }, truncateTail);
   }
 
   openAppend(file: string, kind: string, options: AppendOptions = {}): DurableLog {
@@ -430,8 +433,12 @@ export class Persistence {
   }
 
   queueFull(kind: string): Promise<never> {
+    return Promise.reject(this.fullError(kind));
+  }
+
+  fullError(kind: string): StorageBackpressure {
     recordCount(`storage queue rejected ${kind}`);
-    return Promise.reject(new StorageBackpressure(`${kind}: persistence queue is full or stopping`));
+    return new StorageBackpressure(`${kind}: persistence queue is full or stopping`);
   }
 
   close(): Promise<boolean> {
@@ -521,16 +528,22 @@ export class DurableLog {
   }
 
   append(data: string): Promise<void> {
-    if (this.failure) return Promise.reject(this.failure.error);
-    if (this.closing) return Promise.reject(new Error(`${this.kind}: log is closed`));
+    try { return this.enqueue(data); }
+    catch (error) { return Promise.reject(error); }
+  }
+
+  /** Throws on admission failure before a caller reserves semantic state for this append. */
+  enqueue(data: string): Promise<void> {
+    if (this.failure) throw this.failure.error;
+    if (this.closing) throw new Error(`${this.kind}: log is closed`);
     const size = Buffer.byteLength(data);
-    if (!this.owner.reserve(size, this.generation)) return this.owner.queueFull(this.kind);
+    if (!this.owner.reserve(size, this.generation)) throw this.owner.fullError(this.kind);
     let bytes: Buffer;
     try {
       bytes = Buffer.from(data);
     } catch (error) {
       this.owner.release(size);
-      return Promise.reject(error);
+      throw error;
     }
     return new Promise((resolve, reject) => {
       this.pending.push({ bytes, resolve, reject, queuedAt: performance.now() });

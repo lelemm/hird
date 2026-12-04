@@ -265,6 +265,12 @@ absence, in a manifest. Only a complete, durably named copy is eligible for roll
 Leave the legacy files intact and reclaim an unpublished backup directory on the next
 migration attempt under the home claim.
 
+**P560. Proposed.** Publish format-2 mesh transactions as complete records in numbered
+segments. Snapshot from a committed cut, rotate the active segment, and reclaim covered
+segments after the snapshot's directory barrier. Each record can carry at most 4 MiB.
+Schedule a checkpoint in maintenance after 2 MiB of transaction data since the last cut.
+Uncertain recovery of a required snapshot or segment prevents serving mesh state.
+
 **Proposed.** Use the kernel's local address reservation to hold one writer claim per target
 state directory. Hold it across transport shutdown and keep the numeric PID for older builds.
 Report a busy writer through the connection bridge's standard error. Hubs that recognize
