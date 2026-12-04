@@ -61,7 +61,6 @@ internal sealed partial class DialogLayoutView
         hint.VerticalAlignment = lines > 1 ? VerticalAlignment.Top : VerticalAlignment.Center;
         var padX = Metric("control.inputPadX");
         var padY = lines > 1 ? Metric("space.m") : Metric("control.inputPadY");
-        var padding = new Thickness(padX, padY, padX, lines > 1 ? padY : 0);
         hint.Margin = new Thickness(padX, padY, padX, padY);
         var secret = node.Value("secret").Flag();
         var initial = Text(id, secret ? "" : node.Value("default").Scalar() ?? "");
@@ -96,8 +95,14 @@ internal sealed partial class DialogLayoutView
         editor.MinHeight = 0;
         editor.Template = (ControlTemplate)FindResource("InboxEditor");
         editor.FocusVisualStyle = null;
-        editor.Padding = padding;
         editor.VerticalContentAlignment = VerticalAlignment.Stretch;
+        editor.ApplyTemplate();
+        // WPF places its own caret allowance on the content element's margin.
+        // The shared field inset includes that allowance.
+        var host = editor.Template.FindName("PART_ContentHost", editor) as ScrollViewer;
+        var nativeMargin = (host?.Content as FrameworkElement)?.Margin ?? default;
+        editor.Padding = new Thickness(Math.Max(0, padX - nativeMargin.Left), padY,
+            Math.Max(0, padX - nativeMargin.Right), lines > 1 ? padY : 0);
         editor.SetResourceReference(Control.FontSizeProperty, "Design.type.ui.size");
         editor.SetResourceReference(Control.ForegroundProperty, editor.IsEnabled ? "YaacText" : "YaacUnavailable");
         FieldName(editor, node, id);

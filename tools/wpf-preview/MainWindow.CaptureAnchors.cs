@@ -542,9 +542,8 @@ public partial class MainWindow
                     Rect? ink = label is null ? null : TextBounds(label, root);
                     if (control is ScrollViewer actions && anchor == "dialog.inbox.actions.scroll")
                     {
-                        if (actions.Template.FindName("PART_VerticalScrollBar", actions) is ScrollBar { IsVisible: true } scrollbar &&
-                            scrollbar.Template.FindName("PART_Track", scrollbar) is Track track &&
-                            CaptureDescendant<Border>(track.Thumb, "Grip") is { IsVisible: true } grip)
+                        if (actions.Template.FindName("PART_VerticalScrollBar", actions) is ScrollBar { Visibility: Visibility.Visible } scrollbar &&
+                            CaptureDescendant<Border>(scrollbar, "Grip") is { } grip && IsIncludedInCapture(grip, root))
                             Record(anchor, BoundsIn(grip, root), true, hitBounds: BoundsIn(scrollbar, root));
                         continue;
                     }
@@ -553,7 +552,12 @@ public partial class MainWindow
                         var content = editor.Template.FindName("PART_ScrollContentPresenter", editor) as FrameworkElement;
                         hit = BoundsIn(content ?? editor, root);
                         if (control is TextBox { Text.Length: > 0, AcceptsReturn: false } box)
-                            ink = MeasureCaptureText(box, box.Text, hit);
+                        {
+                            var start = box.GetRectFromCharacterIndex(0);
+                            var origin = start.IsEmpty ? hit.Left : box.TranslatePoint(start.TopLeft, root).X;
+                            ink = MeasureCaptureText(box, box.Text,
+                                new Rect(origin, hit.Top, Math.Max(0, hit.Right - origin), hit.Height));
+                        }
                         else if (VisualTreeHelper.GetParent(control) is Grid plate &&
                             CaptureDescendant<TextBlock>(plate, "InboxHint") is { IsVisible: true, Text.Length: > 0 } hint)
                             ink = TextBounds(hint, root);
