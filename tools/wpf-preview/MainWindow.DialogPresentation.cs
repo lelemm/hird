@@ -243,21 +243,43 @@ public partial class MainWindow
                     break;
                 case "disclosure":
                     var disclosure = new StackPanel();
-                    var open = Flag(block, "isOpen");
-                    var button = DialogAction(Text(block, open ? "open" : "closed"), "quiet");
+                    var open = Flag(block, "is_open");
+                    var button = DialogAction("", "quiet");
+                    var verb = DialogText(Text(block, open ? "open" : "closed"), caption: true);
+                    verb.Name = "ActionLabel";
+                    verb.TextWrapping = TextWrapping.NoWrap;
+                    button.Content = verb;
+                    AutomationProperties.SetName(button, verb.Text);
                     button.HorizontalAlignment = HorizontalAlignment.Left;
                     button.SetResourceReference(MinHeightProperty, "Design.control.heightSmall");
+                    button.SetResourceReference(PaddingProperty, "Design.control.padXSmall.horizontal");
+                    button.Margin = new Thickness(-DesignResources.Number("control.padXSmall"), 0, 0, 0);
                     var action = Text(block, "name");
                     button.Click += (_, _) => Send("dialog.action", new { id = identifier, instance, action });
                     AddControl(button, action);
                     disclosure.Children.Add(button);
                     if (open)
                     {
-                        var text = DialogText(block.Value("body").OptionalText() ?? Text(block, "waiting"));
-                        text.FontFamily = YaacFonts.Mono;
-                        var scroll = new ScrollViewer { Content = text, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-                        scroll.SetResourceReference(MaxHeightProperty, "Design.depth.dialogReveal");
-                        disclosure.Children.Add(scroll);
+                        var preview = block.Value("body").OptionalText();
+                        var text = DialogText(preview ?? Text(block, "waiting"));
+                        text.SetResourceReference(TextBlock.LineHeightProperty, "Design.type.mono.line");
+                        if (preview is null) text.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
+                        else
+                        {
+                            text.FontFamily = YaacFonts.Mono;
+                            text.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.mono.size");
+                        }
+                        var scroll = new ScrollViewer { Content = text, Focusable = false,
+                            VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+                        scroll.SetResourceReference(TemplateProperty, "YaacVerticalViewport");
+                        var reveal = new Border { Child = scroll };
+                        reveal.SetResourceReference(MaxHeightProperty, "Design.depth.dialogReveal");
+                        reveal.SetResourceReference(MarginProperty, "Design.space.s.top");
+                        reveal.SetResourceReference(Border.PaddingProperty, "Design.space.m.thickness");
+                        reveal.SetResourceReference(Border.BackgroundProperty, "YaacCode");
+                        reveal.SetResourceReference(Border.CornerRadiusProperty, "Design.radius.card.corners");
+                        AutomationProperties.SetAutomationId(reveal, scope + ".field." + action + ".reveal");
+                        disclosure.Children.Add(reveal);
                     }
                     element = disclosure;
                     break;

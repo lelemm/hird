@@ -391,6 +391,14 @@ public partial class MainWindow
                     Record(anchor, control is TextBlock ? ink : bounds,
                         control is Control { IsEnabled: true }, ink);
                 }
+                else if (anchor.EndsWith(".reveal", StringComparison.Ordinal))
+                {
+                    var bounds = Rect.Intersect(BoundsIn(control, root), new Rect(size));
+                    if (Views.TranscriptView.FindAncestor<ScrollViewer>(control) is { } scroller &&
+                        scroller.Template.FindName("PART_ScrollContentPresenter", scroller) is FrameworkElement viewport)
+                        bounds.Intersect(BoundsIn(viewport, root));
+                    Record(anchor, bounds);
+                }
                 else Surface(anchor, control, true, CaptureDescendant<TextBlock>(control, "ActionLabel"));
             }
         }
