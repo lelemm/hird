@@ -68,6 +68,8 @@ struct Config {
     #[serde(default)]
     expected_hub_id: Option<String>,
     #[serde(default)]
+    client_hostname: Option<String>,
+    #[serde(default)]
     data_dir: Option<String>,
     #[serde(default)]
     input: Option<String>,
@@ -91,6 +93,7 @@ fn options(json: &str) -> Result<Options, String> {
         }),
         "hub" => Mode::Hub {
             expected_hub_id: c.expected_hub_id,
+            client_hostname: c.client_hostname,
             address: c.hub_address.filter(|a| !a.is_empty()).ok_or("hub mode needs hubAddress (host:port)")?,
             data_dir: PathBuf::from(c.data_dir.filter(|d| !d.is_empty()).ok_or("hub mode needs dataDir")?),
         },

@@ -43,6 +43,6 @@ fn start_it_sends_targets_start_once_and_shows_a_refusal() {
         error: ErrorObject::new(ErrorCode::InternalError, "wsl.exe failed"),
     });
     c.pump();
-    assert!(c.errors.iter().any(|e| e.text.contains("did not start: wsl.exe failed")), "{:?}", c.errors.iter().map(|e| &e.text).collect::<Vec<_>>());
+    assert!(c.errors.iter().any(|e| e.text.contains("Could not start wsl-ubuntu: wsl.exe failed")), "{:?}", c.errors.iter().map(|e| &e.text).collect::<Vec<_>>());
     assert_eq!(hub.sent.lock().unwrap().iter().filter(|(_, m, _)| m == "hub/targets/start").count(), 1, "never re-sent");
 }

@@ -351,6 +351,10 @@ export class ServerConnection implements ConnectionView {
     const threadFamilyRetention = Array.isArray(p.clientFeatures) && p.clientFeatures.includes("threadFamilyRetention");
     const threadFamilyDelete = threadFamilyRetention && Array.isArray(p.clientFeatures) && p.clientFeatures.includes("threadFamilyDelete");
     this.dialect.setThreadFamilyRetention(threadFamilyRetention, threadFamilyDelete);
+    if (client.name === "yaac" && client.id
+      && Array.isArray(p.clientFeatures) && p.clientFeatures.includes("messageSource")) {
+      this.dialect.messageSourceClient = client.id;
+    }
     this.clientInfo = client;
     const terminal = this.host.terminalSupport?.();
     const capabilities: Capability[] = ["portForward", "fileView"];
@@ -360,6 +364,7 @@ export class ServerConnection implements ConnectionView {
     if (this.host.channelsSupported?.()) capabilities.push("channels");
     if (threadFamilyRetention) capabilities.push("threadFamilyRetention");
     if (threadFamilyDelete) capabilities.push("threadFamilyDelete");
+    if (this.dialect.messageSourceClient) capabilities.push("messageSource");
     const result = {
       protocol: negotiated.answer(),
       ...(p.messageChunks === true ? { messageChunks: true } : {}),

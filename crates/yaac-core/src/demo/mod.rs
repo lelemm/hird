@@ -290,6 +290,7 @@ impl DemoHub {
             hub_kind: None,
             thread_family_retention: None,
             thread_family_delete: None,
+            message_source: None,
             latest_family_retention: None,
         });
     }
@@ -1735,7 +1736,7 @@ impl Inner {
         let steer = self.fleet.threads.get(key).is_some_and(|t| yaac_protocol::has_capability(&t.effective.capabilities, &yaac_protocol::Capability::Steer));
         if steer {
             let item_id = format!("{running}-steer-{}", self.next("s"));
-            self.emit_now(key, ThreadEvent::ItemCompleted(ItemEvent { item: done(&item_id, running.as_str(), ItemBody::UserMessage(yaac_protocol::UserMessageItem { parts: input, op_id: None })) }));
+            self.emit_now(key, ThreadEvent::ItemCompleted(ItemEvent { item: done(&item_id, running.as_str(), ItemBody::UserMessage(yaac_protocol::UserMessageItem { parts: input, op_id: None, sent_from: None })) }));
             self.ready.push_back(result(id, json!({ "turnId": running, "outcome": "steered" })));
             return;
         }
@@ -1810,7 +1811,7 @@ impl Inner {
                 ThreadEvent::ItemCompleted(ItemEvent { item })
             }
         };
-        let user = item_ev(done(&id("user"), turn.as_str(), ItemBody::UserMessage(yaac_protocol::UserMessageItem { parts: input, op_id: op })));
+        let user = item_ev(done(&id("user"), turn.as_str(), ItemBody::UserMessage(yaac_protocol::UserMessageItem { parts: input, op_id: op, sent_from: None })));
         let started = ThreadEvent::TurnStarted(TurnStartedEvent { turn_id: turn.clone(), origin: TurnOrigin::User, at: None });
         if later {
             self.schedule(0, ev(user));
@@ -2343,7 +2344,7 @@ impl Inner {
                 let t2 = "u-t2";
                 let t3 = "u-t3";
                 let items = vec![
-                    done("um1", t2, ItemBody::UserMessage(yaac_protocol::UserMessageItem { parts, op_id: None })),
+                    done("um1", t2, ItemBody::UserMessage(yaac_protocol::UserMessageItem { parts, op_id: None, sent_from: None })),
                     done("um2", t2, agent("The retry reads the cursor **before** batch 4 rolls back, so it starts at 10000 and finds nothing left. Read the cursor after the rollback.")),
                     done("um3", t3, ItemBody::UserMessage(yaac_protocol::UserMessageItem {
                         parts: vec![
@@ -2351,6 +2352,7 @@ impl Inner {
                             InputPart::text_as("Set model to opus-5.5", TextRole::Context, Some("Command output")),
                         ],
                         op_id: None,
+                        sent_from: None,
                     })),
                     done("um4", t3, notice_body(NoticeKind::Info, "Subagent schema-check reported back", "Checked all 41 tables against users_v2. Only users_email_idx differs: it is unique in v2 and was not in v1, which is what deadlocks batch 4.")),
                     done("um5", t3, notice_body(NoticeKind::Info, "Background command \"cargo test -p users\" completed (exit code 0)", "Background command \"cargo test -p users\" completed (exit code 0)\n\nOutput: /tmp/tasks/b7k2.output")),
@@ -2366,7 +2368,7 @@ impl Inner {
                 let turn = TurnId::new("b-run");
                 let t = turn.as_str();
                 let msg = "Add a retry with backoff around the invoice webhook, and cover it with a test.";
-                self.emit_now(&billing, ThreadEvent::ItemCompleted(ItemEvent { item: done("bq-user", t, ItemBody::UserMessage(yaac_protocol::UserMessageItem { parts: vec![InputPart::text(msg)], op_id: None })) }));
+                self.emit_now(&billing, ThreadEvent::ItemCompleted(ItemEvent { item: done("bq-user", t, ItemBody::UserMessage(yaac_protocol::UserMessageItem { parts: vec![InputPart::text(msg)], op_id: None, sent_from: None })) }));
                 self.emit_now(&billing, ThreadEvent::TurnStarted(TurnStartedEvent { turn_id: turn.clone(), origin: TurnOrigin::User, at: Some(crate::time::timestamp(base - 50)) }));
                 self.emit_now(&billing, ThreadEvent::ItemCompleted(ItemEvent { item: done("bq-read", t, tool(ToolKind::Other, "Read `src/webhooks/invoice.rs`", None, "")) }));
                 self.emit_now(&billing, ThreadEvent::ItemCompleted(ItemEvent { item: done("bq-say", t, agent("The webhook handler posts once and gives up on any error. I will wrap the call in a retry with exponential backoff, capped at five attempts, and keep the idempotency key the same across attempts.")) }));

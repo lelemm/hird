@@ -307,6 +307,7 @@ struct ModeChangeResults {
 
 /// The window's attach-protocol client.
 pub struct Client {
+    message_device: Option<yaac_protocol::MessageDevice>,
     /// The state everything is drawn from.
     pub state: AppState,
     host_update_op: Option<OpId>,
@@ -446,7 +447,16 @@ impl Client {
 
     /// Attach with the process identity already set for this window's first hello.
     pub fn new_for_run(link: Box<dyn HubLink>, build: impl Into<String>, client_id: ClientId, run: String) -> Self {
+        Self::new_for_device(link, build, client_id, run, None)
+    }
+
+    /// Attach with device identity in the first hello and every reconnect.
+    pub fn new_for_device(
+        link: Box<dyn HubLink>, build: impl Into<String>, client_id: ClientId, run: String,
+        message_device: Option<yaac_protocol::MessageDevice>,
+    ) -> Self {
         let mut c = Self {
+            message_device,
             state: AppState::new(),
             host_update_op: None,
             link,
@@ -544,9 +554,12 @@ impl Client {
     }
 
     fn hello(&mut self) {
-        let mut hello = json!({ "build": self.build });
-        if !self.run.is_empty() { hello["viewLease"] = json!(self.run); }
-        self.request(attach::names::HELLO, hello, Call::Hello);
+        let hello = attach::HelloParams {
+            build: self.build.clone(),
+            view_lease: (!self.run.is_empty()).then(|| self.run.clone()),
+            message_device: self.message_device.clone(),
+        };
+        self.request(attach::names::HELLO, json!(hello), Call::Hello);
     }
 
     /// Fail the old link's unanswered calls as uncertain while keeping the window's state.
@@ -1261,6 +1274,7 @@ impl Client {
                 self.state.hub.attached = true;
                 self.state.hub.thread_family_retention = hello.thread_family_retention == Some(true);
                 self.state.hub.thread_family_delete = hello.thread_family_delete == Some(true);
+                self.state.hub.message_source = hello.message_source == Some(true);
                 if self.family_archive_report.is_none()
                     && let Some(pending) = hello.latest_family_retention
                     && self.dismissed_family_archive.as_ref() != Some(&pending.cleanup_id) {

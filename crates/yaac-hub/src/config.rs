@@ -275,13 +275,18 @@ pub fn default_root() -> PathBuf {
 
 /// This machine's host name, best effort.
 pub fn host_name() -> String {
+    machine_hostname().unwrap_or_else(|| "host".to_owned())
+}
+
+/// The operating system's machine name, if available.
+pub fn machine_hostname() -> Option<String> {
     std::fs::read_to_string("/proc/sys/kernel/hostname")
         .ok()
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
         .or_else(|| std::env::var("HOSTNAME").ok())
         .or_else(|| std::env::var("COMPUTERNAME").ok())
-        .unwrap_or_else(|| "host".to_owned())
+        .filter(|s| !s.is_empty())
 }
 
 /// How this computer's own `yaacd` is started: [`LocalConfig::from_env`], and on an installed

@@ -256,6 +256,12 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
             let _ = sender.try_send(Input::Wake);
         }
     });
+    let kind = if cfg!(target_os = "android") {
+        yaac_protocol::MessageClientKind::Android
+    } else {
+        yaac_protocol::MessageClientKind::Wpf
+    };
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("message-client-kind"), kind));
     let mut app = YaacApp::from_ctx(&ctx, launch);
     if let Some(theme) = capture_theme {
         theme.apply(&mut app);

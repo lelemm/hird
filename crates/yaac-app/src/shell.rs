@@ -502,12 +502,17 @@ fn wsl_notification(ctx: &egui::Context, app: &mut YaacApp, room: egui::Rect, ac
     let notices: Vec<_> = app.client.floating_stopped_wsl_notices(composer_target).collect();
     if notices.is_empty() { return None; }
     let p = app.p.on_raised();
-    let width = (room.width() - space::M * 2.0 - space::S * 2.0).min(menu::WIDTH).max(space::XL);
+    // In short views, give the notice more room horizontally so a wrapped line and
+    // its padding don't consume the transcript's remaining keyboard viewport.
+    let short = yaac_core::shell_layout::short_view(room.height());
+    let width_limit = if short { depth::DIALOG_FORM } else { menu::WIDTH };
+    let width = (room.width() - space::M * 2.0 - space::S * 2.0).min(width_limit).max(space::XL);
+    let vertical_padding = if short { space::XS } else { space::M };
     let shown = egui::Area::new(egui::Id::unique("wsl-notices")).order(egui::Order::Foreground)
         .pivot(Align2::RIGHT_BOTTOM).fixed_pos(room.right_bottom() - vec2(space::S, space::S))
         .show(ctx, |ui| {
             egui::Frame::NONE.fill(p.raised).corner_radius(radius::CARD).shadow(ux::shadow(&p, depth::MENU))
-                .inner_margin(egui::Margin::same(space::M as i8)).show(ui, |ui| {
+                .inner_margin(egui::Margin::symmetric(space::M as i8, vertical_padding as i8)).show(ui, |ui| {
                 ui.set_width(width);
                 ui.spacing_mut().item_spacing.y = space::S;
                 let mut draw = |ui: &mut egui::Ui| {

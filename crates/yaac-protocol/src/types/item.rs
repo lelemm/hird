@@ -25,6 +25,31 @@ open_enum! {
     }
 }
 
+open_enum! {
+    /// Renderer on the device that submitted a message.
+    pub enum MessageClientKind fallback Unknown {
+        Egui = "egui",
+        Wpf = "wpf",
+        Android = "android",
+    }
+}
+
+/// Device identity advertised on an attach connection.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageDevice {
+    pub hostname: String,
+    pub kind: MessageClientKind,
+}
+
+/// Sending device and the hub login that submitted the message.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum MessageSource {
+    Device { device: MessageDevice, client_id: super::ClientId },
+    OutsideYaac,
+}
+
 /// `userMessage`: the input parts as sent.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -37,6 +62,9 @@ pub struct UserMessageItem {
     /// Absent for anything else, and from an older `yaacd`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub op_id: Option<OpId>,
+    /// A durable stamp from the accepting YAAC connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_from: Option<MessageSource>,
 }
 
 /// `agentMessage`: markdown text.

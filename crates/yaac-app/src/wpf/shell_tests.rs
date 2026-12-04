@@ -19,6 +19,7 @@ fn bang(id: &str, turn: &str, command: &str) -> Item {
     item(id, turn, ItemStatus::Completed, ItemBody::UserMessage(UserMessageItem {
         parts: vec![InputPart::Text(TextPart { text: format!("!{command}"), role: Some(TextRole::Command), label: None })],
         op_id: None,
+        sent_from: None,
     }))
 }
 

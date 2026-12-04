@@ -131,7 +131,7 @@ mod tests {
     use super::*;
 
     fn msg(parts: Vec<InputPart>) -> UserMessageItem {
-        UserMessageItem { parts, op_id: None }
+        UserMessageItem { parts, op_id: None, sent_from: None }
     }
 
     #[test]
@@ -185,5 +185,84 @@ mod tests {
         assert_eq!(one_line("Another Claude session sent a message:\n<x>\r\n\tbody\u{2028}end  "), "Another Claude session sent a message: <x> body end");
         assert_eq!(one_line("\n\nlead"), "lead");
         assert_eq!(one_line("a\u{7}b"), "a b");
+    }
+}
+
+
+/// The optional device line below the existing message timestamp.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SourceDetails {
+    pub hover: Option<String>,
+    pub expanded: String,
+}
+
+impl SourceDetails {
+    /// The complete timestamp line while hovered or disclosed.
+    pub fn caption(&self, time: &str, expanded: bool) -> String {
+        let origin = if expanded { Some(self.expanded.as_str()) } else { self.hover.as_deref() };
+        origin.map_or_else(|| time.to_owned(), |origin| format!("{time} · {origin}"))
+    }
+}
+
+/// Shared disclosure copy. Only the hub login that sent a YAAC message sees its hostname.
+/// Native prompts carry an explicit marker from the daemon and reveal the harness on demand.
+pub fn source_details(
+    state: &crate::state::AppState,
+    key: &crate::ThreadKey,
+    item: &yaac_protocol::Item,
+) -> Option<SourceDetails> {
+    use yaac_protocol::{ItemBody, MessageClientKind, MessageSource};
+
+    if !state.hub.message_source { return None; }
+    let ItemBody::UserMessage(message) = &item.body else { return None };
+    match message.sent_from.as_ref()? {
+        MessageSource::Device { device, client_id } if state.client_id.as_ref() == Some(client_id) => {
+            let kind = match device.kind {
+                MessageClientKind::Egui => "egui",
+                MessageClientKind::Wpf => "WPF",
+                MessageClientKind::Android => "Android",
+                _ => return None,
+            };
+            let hover = format!("Sent from {}", device.hostname);
+            Some(SourceDetails { expanded: format!("{hover} ({kind})"), hover: Some(hover) })
+        }
+        MessageSource::OutsideYaac => {
+            let provider = state.provider_of(key)?;
+            Some(SourceDetails { hover: None, expanded: format!("Sent outside YAAC ({})", provider.display_name) })
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod source_tests {
+    use super::*;
+    use yaac_protocol::{ClientId, Item, MessageClientKind, MessageDevice, MessageSource};
+
+    #[test]
+    fn sending_device_copy_is_scoped_to_the_negotiated_hub_login() {
+        let mut state = crate::state::AppState::new();
+        let key = crate::ThreadKey::new("target", "thread");
+        let client_id = ClientId::new("owner");
+        state.client_id = Some(client_id.clone());
+        for (kind, label) in [(MessageClientKind::Egui, "egui"), (MessageClientKind::Wpf, "WPF"), (MessageClientKind::Android, "Android")] {
+            let item: Item = serde_json::from_value(serde_json::json!({
+                "kind": "userMessage", "id": "message", "turnId": "turn", "status": "completed", "parts": [],
+                "sentFrom": MessageSource::Device {
+                    device: MessageDevice { hostname: "desk".into(), kind },
+                    client_id: client_id.clone(),
+                }
+            })).unwrap();
+            state.hub.message_source = false;
+            assert_eq!(source_details(&state, &key, &item), None);
+            state.hub.message_source = true;
+            assert_eq!(source_details(&state, &key, &item), Some(SourceDetails {
+                hover: Some("Sent from desk".into()),
+                expanded: format!("Sent from desk ({label})"),
+            }));
+            state.client_id = Some(ClientId::new("other-login"));
+            assert_eq!(source_details(&state, &key, &item), None);
+            state.client_id = Some(client_id.clone());
+        }
     }
 }

@@ -73,7 +73,11 @@ fn a_turn_on_the_real_daemon_survives_a_dropped_connection() {
     config.handle_signals = false;
     config.backoff = yaac_hub::Backoff { initial: Duration::from_millis(50), max: Duration::from_millis(500) };
     let hub = home.start_with(config);
-    let c = hub.client();
+    let c = support::Client { link: yaac_hub::client::HubClient::connect(&hub.socket).unwrap() };
+    let hello = c.call("hub/hello", json!({
+        "build": BUILD, "messageDevice": { "hostname": "test-workstation", "kind": "egui" }
+    })).unwrap();
+    assert_eq!(hello["messageSource"], true);
     let target = c.add_target("local").id;
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
@@ -100,7 +104,8 @@ fn a_turn_on_the_real_daemon_survives_a_dropped_connection() {
             "opId": "op-real-1",
             "instance": instance,
             "cwd": daemon_home.display().to_string(),
-            "input": [{ "type": "text", "text": text }]
+            "input": [{ "type": "text", "text": text }],
+            "messageDevice": { "hostname": "forged-in-request", "kind": "android" }
         }))
         .expect("thread/start");
     let thread = started["threadId"].as_str().expect("threadId").to_owned();
@@ -120,6 +125,9 @@ fn a_turn_on_the_real_daemon_survives_a_dropped_connection() {
     let (cached_text, _) = cached(&home).unwrap();
     let read = c.routed(&target, "thread/read", json!({ "threadId": thread })).expect("thread/read");
     let items: Vec<yaac_protocol::Item> = serde_json::from_value(read["items"].clone()).unwrap();
+    assert!(items.iter().any(|item| matches!(&item.body, ItemBody::UserMessage(message)
+        if matches!(&message.sent_from, Some(yaac_protocol::MessageSource::Device { device, .. })
+            if device.hostname == "test-workstation" && device.kind == yaac_protocol::MessageClientKind::Egui))));
     let mut items = items;
     items.reverse();
     assert_eq!(cached_text, agent_text(&items), "the cache matches the daemon: nothing lost, nothing doubled");
