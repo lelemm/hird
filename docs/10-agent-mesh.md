@@ -714,7 +714,9 @@ any other. Each provider adapter has a test proving the model can tell an agent'
   during format 2 survive outside the legacy mailbox so a hub retry returns the receipt
   without dispatching again. The legacy daemon forwards outstanding terminal receipts
   until the hub confirms them. The export also retains the sender's message, thread and
-  turn link for hub receipts with relay disabled. Pair watermarks carry forward so later
+  turn link for hub receipts with relay disabled. A P438 fallback keeps its text and
+  stable ID. A pending passive report can still be forwarded without waking the parent
+  or repeating the original handoff. Pair watermarks carry forward so later
   messages keep their order. See
   [Restoring format 1](09-compatibility.md#restoring-format-1).
 - A local send reserves its sender transcript work before writing the mailbox entry. If there

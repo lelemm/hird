@@ -164,16 +164,16 @@ interface LegacyRollbackReceipt extends LegacyRollback {
 }
 
 function rollbackCoversRelays(receipt: LegacyRollbackReceipt): boolean {
-  return natural(receipt.deduplicated) && natural(receipt.sourceRows) && natural(receipt.receiptsOwed);
+  return natural(receipt.deduplicated) && natural(receipt.sourceRows) && natural(receipt.receiptsOwed) && natural(receipt.pendingReports);
 }
 
 const obsoleteRollback = "restore the preserved format-2 home and prepare the rollback again to protect cross-target deliveries";
 
 function describeLegacyRollback(receipt: LegacyRollbackReceipt, pending: boolean): string {
-  const { preparedAt, messageCount, settled, quarantined, deduplicated, sourceRows, receiptsOwed, outputs } = receipt;
+  const { preparedAt, messageCount, settled, quarantined, deduplicated, sourceRows, receiptsOwed, pendingReports, outputs } = receipt;
   const fence = pending ? "Restore fence pending. Start and stop the format-1-compatible intermediate build before connecting the hub."
     : "Restore fence applied. Verify the intermediate build's clean stop before connecting the hub.";
-  return `mesh rollback prepared at ${preparedAt}: ${messageCount} legacy messages, ${settled} terminal dispositions restored, ${quarantined} quarantined, ${outputs} tool bodies published. ${deduplicated} incoming IDs retained for deduplication and ${receiptsOwed} pending receipt obligations carried forward. ${sourceRows} source IDs retained for future receipts. ${fence}`;
+  return `mesh rollback prepared at ${preparedAt}: ${messageCount} legacy messages, ${settled} terminal dispositions restored, ${quarantined} quarantined, ${outputs} tool bodies published. ${deduplicated} incoming IDs retained for deduplication and ${receiptsOwed} pending receipt obligations carried forward. ${sourceRows} source IDs retained for future receipts and ${pendingReports} passive reports still awaiting a relay ACK. ${fence}`;
 }
 
 function rollbackReceiptPath(home: string): string {
@@ -263,7 +263,7 @@ export function readLoadReport(home: string): string {
         if (prepared?.preparedAt === requestedAt) {
           obsoleteExport = !rollbackCoversRelays(prepared);
           if (!obsoleteExport) {
-            restore += `mesh rollback: ${prepared.quarantined} quarantined, ${prepared.outputs} tool bodies published, ${prepared.deduplicated} incoming IDs retained, ${prepared.sourceRows} source IDs retained, ${prepared.receiptsOwed} pending receipt obligations carried forward. Preserved home ${prepared.preservedHome}\n`;
+            restore += `mesh rollback: ${prepared.quarantined} quarantined, ${prepared.outputs} tool bodies published, ${prepared.deduplicated} incoming IDs retained, ${prepared.sourceRows} source IDs retained, ${prepared.receiptsOwed} pending receipt obligations carried forward, ${prepared.pendingReports} passive reports awaiting a relay ACK. Preserved home ${prepared.preservedHome}\n`;
           }
         }
       }

@@ -19,6 +19,10 @@ import { natural, recoverFileLines, recoveryJson, RecoveryError, recoveryObject 
 import { ensureDir, fsyncMeasuredSync, syncDirectory, writeAtomic, writeCompleteSync } from "../util/fsx.js";
 import { Persistence } from "../util/persist.js";
 
+// Stable IDs also let the legacy dispatcher deduplicate a recovered passive report.
+export const TURN_REPORT = "m_turn_report_";
+export const SPAWN_RESULT = "m_spawn_result_";
+
 /** A message's life on this target. */
 export interface MessageRecord {
   message: MeshMessage;

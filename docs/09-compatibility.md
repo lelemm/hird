@@ -398,6 +398,8 @@ counts puts. It omits changes to older deliveries, receipts, policy, tickets and
    receipt without calling the provider again. An outstanding terminal receipt is
    forwarded on reconnect until the hub acknowledges it. The old sender can apply its
    first terminal receipt after rollback without forwarding the original message again.
+   A remote worker's passive fallback report retains its own stable ID and can finish
+   delivery if the original result was refused or uncertain.
    Until then, an older transcript can still show its previous receipt, even when the
    export lists the unconfirmed handoff as quarantined. `yaacd load` reports how many
    IDs and receipt obligations the export carried forward.

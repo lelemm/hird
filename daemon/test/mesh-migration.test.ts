@@ -298,6 +298,14 @@ test("rollback preserves incoming deduplication and outstanding terminal receipt
       edit.update("older-relay", { outState: "done", receipt: delivery });
       edit.put(source("new-relayed", 2, "relayed"));
       edit.put(source("handoff-unconfirmed", 3, "relayPending"));
+      for (const [index, status] of (["relayPending", "relayed"] as const).entries()) {
+        const answer = `The first-task answer ${index}`;
+        const result = source(`m_spawn_result_${index}`, 4 + index * 2, "done");
+        edit.put({ ...result, message: { ...result.message, kind: "result" }, fallbackNotice: answer,
+          receipt: { status: "failed", reason: "policyDenied" } });
+        const report = source(`m_turn_report_${index}`, 5 + index * 2, status);
+        edit.put({ ...report, message: { ...report.message, kind: "notice", text: answer }, sender: undefined, sentTurn: undefined });
+      }
     });
   } finally {
     await d.stop("test");
@@ -305,7 +313,8 @@ test("rollback preserves incoming deduplication and outstanding terminal receipt
   fs.cpSync(home, saved, { recursive: true });
   const result = await restoreFormatOne(home, saved);
   assert.match(result, /3 incoming IDs retained for deduplication and 4 pending receipt obligations/);
-  assert.match(result, /2 source IDs retained for future receipts/);
+  assert.match(result, /6 source IDs retained for future receipts/);
+  assert.match(result, /1 passive reports still awaiting a relay ACK/);
   const records = readFormatOne(home).records;
   assert.equal(records.get("owed")?.inState, "consumed");
   assert.deepEqual(records.get("owed")?.receipt, delivery);
@@ -330,9 +339,15 @@ test("rollback preserves incoming deduplication and outstanding terminal receipt
   assert.deepEqual(records.get("older-relay")?.receipt, delivery);
   assert.equal(records.get("new-relayed")?.receipt?.status, "queued");
   assert.equal(records.get("handoff-unconfirmed")?.receipt?.status, "outcomeUnknown");
+  assert.equal(records.get("m_spawn_result_0")?.fallbackNotice, "The first-task answer 0");
+  assert.equal(records.get("m_spawn_result_1")?.fallbackNotice, "The first-task answer 1");
+  assert.equal(records.get("m_spawn_result_0")?.outState, "done");
+  assert.equal(records.get("m_spawn_result_1")?.outState, "done");
+  assert.equal(records.get("m_turn_report_0")?.outState, "relayPending");
+  assert.equal(records.get("m_turn_report_1")?.outState, "done");
   const receiptFile = path.join(home, "mesh-format1-rollback.json");
   const receipt = JSON.parse(fs.readFileSync(receiptFile, "utf8"));
-  delete receipt.sourceRows;
+  delete receipt.pendingReports;
   fs.writeFileSync(receiptFile, JSON.stringify(receipt));
   assert.match(readLoadReport(home), /mesh downgrade: restore the preserved format-2 home/);
   await assert.rejects(restoreFormatOne(home, saved), /protect cross-target deliveries/);

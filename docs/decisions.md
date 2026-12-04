@@ -279,6 +279,8 @@ its backup and keep the format-1 root selected.
 copy of the stopped format-2 home. Carry forward terminal dispositions, pair
 watermarks, incoming relay deduplication records, non-runnable sender receipt links and
 unacknowledged terminal receipts.
+Keep the passive first-task fallback attached to its source result. Finish forwarding
+an existing unconfirmed fallback by its stable ID while keeping the result fenced.
 Quarantine legacy mail that could otherwise be handed over again.
 Publish complete committed tool bodies at the legacy names. Publish the format-1
 marker with its epoch fence after every export barrier.

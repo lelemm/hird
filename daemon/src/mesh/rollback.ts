@@ -6,7 +6,7 @@ import { checksumFile, type Persistence } from "../util/persist.js";
 import { sha256Hex } from "../util/fsx.js";
 import { natural, recoverFileLines, RecoveryError, recoveryJson, recoveryObject } from "../util/recovery.js";
 import { verifyLegacyBackup, type MeshMigration } from "./backup.js";
-import { readFormatOne, type MessageRecord } from "./store.js";
+import { readFormatOne, SPAWN_RESULT, TURN_REPORT, type MessageRecord } from "./store.js";
 import { TransactionalMeshStore, type ReadOnly } from "./transaction-store.js";
 import { meshTransactionsDir } from "./transactions.js";
 
@@ -26,6 +26,7 @@ export interface LegacyRollback {
   deduplicated: number;
   sourceRows: number;
   receiptsOwed: number;
+  pendingReports: number;
   outputs: number;
 }
 
@@ -185,28 +186,27 @@ function carryReceipt(record: MessageRecord, current: ReadOnly<MessageRecord>, q
   if (current.noticeJournaled) record.noticeJournaled = true;
 }
 
-function keepSourceReceipt(record: MessageRecord, current: ReadOnly<MessageRecord>): void {
-  record.outState = "done";
+function keepSourceReceipt(record: MessageRecord, current: ReadOnly<MessageRecord>, pendingReport: boolean): void {
+  record.outState = pendingReport ? "relayPending" : "done";
   record.sender = current.sender ?? record.sender;
   record.sentTurn = current.sentTurn ?? record.sentTurn;
+  record.fallbackNotice = current.fallbackNotice ?? record.fallbackNotice;
   if (record.sentTurn !== undefined && !record.sender) {
     throw new Error(`mesh rollback: cannot recover the sender of message ${record.message.id}`);
   }
-  // Keep the legacy receipt lookup and transcript link. A locally unconfirmed
-  // handoff must not resend, even if the hub accepted it and never replied.
-  delete record.fallbackNotice;
 }
 
-/** Builds a legacy image whose previously runnable mail cannot call a harness or relay. */
-function reconcileLegacyMail(record: MessageRecord, current: ReadOnly<MessageRecord> | undefined, remote: boolean): "settled" | "quarantined" | undefined {
+/** Fences previous handoffs and leaves only a pending passive report eligible to relay. */
+function reconcileLegacyMail(record: MessageRecord, current: ReadOnly<MessageRecord> | undefined, pendingReport: boolean): "settled" | "quarantined" | undefined {
   const runnable = record.inbox && (record.inState === "pending" || record.inState === "dispatching" || record.inState === "offered");
   const relay = record.outbox && record.outState === "relayPending";
   const source = mayHaveOutboundRelay(record);
+  const remote = mayHaveInboundRelay(record);
   if (!runnable && !relay && !remote && !source) return;
   if (!current || current.message.seq !== record.message.seq || current.message.text !== record.message.text) {
     throw new Error(`mesh rollback: cannot establish the fate of message ${record.message.id}`);
   }
-  if (source) keepSourceReceipt(record, current);
+  if (source) keepSourceReceipt(record, current, pendingReport);
   if (!runnable && !relay) {
     carryReceipt(record, current, false, remote);
     return;
@@ -222,7 +222,7 @@ function reconcileLegacyMail(record: MessageRecord, current: ReadOnly<MessageRec
     }
     delete record.offered;
   }
-  if (relay) {
+  if (relay && !pendingReport) {
     record.outState = "done";
     if (current.outState !== "done" && current.outState !== "relayed") quarantined = true;
   }
@@ -235,23 +235,34 @@ export async function prepareLegacyRollback(home: string, preserved: string, mig
   await verifyPreservedMesh(home, preserved, owner);
   const legacy = readFormatOne(await verifyLegacyBackup(home, migration));
   const current = await TransactionalMeshStore.open(home, owner, true);
+  const records = current.all();
+  const pendingReports = new Set<string>();
+  for (const result of records) {
+    if (!result.outbox || !result.fallbackNotice || !result.message.id.startsWith(SPAWN_RESULT)) continue;
+    const report = current.get(TURN_REPORT + result.message.id.slice(SPAWN_RESULT.length));
+    if (report?.outbox && !report.inbox && report.outState === "relayPending" && report.message.kind === "notice"
+      && report.message.text === result.fallbackNotice) pendingReports.add(report.message.id);
+  }
   let settled = 0;
   let quarantined = 0;
   for (const record of legacy.records.values()) {
-    const outcome = reconcileLegacyMail(record, current.get(record.message.id), mayHaveInboundRelay(record));
+    const outcome = reconcileLegacyMail(record, current.get(record.message.id), pendingReports.has(record.message.id));
     if (outcome === "settled") settled++;
     if (outcome === "quarantined") quarantined++;
   }
   let deduplicated = 0;
   let sourceRows = 0;
-  for (const incoming of current.all()) {
+  for (const incoming of records) {
     if (legacy.records.has(incoming.message.id)) continue;
     if (mayHaveOutboundRelay(incoming)) {
+      const pendingReport = pendingReports.has(incoming.message.id);
       const record: MessageRecord = {
         message: structuredClone(incoming.message), inbox: false, outbox: true, storedAt: incoming.storedAt,
       };
-      keepSourceReceipt(record, incoming);
-      const uncertainHandoff = incoming.outState === "relayPending";
+      // The original handoff stays disabled. Its P438 fallback is a passive
+      // notice with an independent stable ID and can safely finish forwarding.
+      keepSourceReceipt(record, incoming, pendingReport);
+      const uncertainHandoff = incoming.outState === "relayPending" && !pendingReport;
       carryReceipt(record, incoming, uncertainHandoff, false);
       legacy.records.set(record.message.id, record);
       sourceRows++;
@@ -298,5 +309,6 @@ export async function prepareLegacyRollback(home: string, preserved: string, mig
   }
   await owner.replaceStream(path.join(home, "mesh", "messages.jsonl"), "legacy mesh mailbox", mailbox());
   await owner.replaceStream(path.join(home, "mesh", "state.json"), "legacy mesh state", [state]);
-  return { messageCount: legacy.records.size - deduplicated - sourceRows, settled, quarantined, deduplicated, sourceRows, receiptsOwed, outputs: outputs.length };
+  return { messageCount: legacy.records.size - deduplicated - sourceRows, settled, quarantined, deduplicated, sourceRows,
+    receiptsOwed, pendingReports: pendingReports.size, outputs: outputs.length };
 }

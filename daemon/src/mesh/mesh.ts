@@ -59,7 +59,7 @@ import { clip, frameMessages } from "./format.js";
 import { BROWSER_TOOLS, inspectBrowser } from "./browser.js";
 import { createMeshServer, readable } from "./mcp.js";
 import { BRIDGE_DISCONNECTED } from "./link.js";
-import { NO_TIME_LIMIT, type MessageRecord, type RootState, type StateFile } from "./store.js";
+import { NO_TIME_LIMIT, SPAWN_RESULT, TURN_REPORT, type MessageRecord, type RootState, type StateFile } from "./store.js";
 import { TransactionalMeshStore, type MeshEdit, type ReadOnly } from "./transaction-store.js";
 import { chooseWorkerMode, ModeRefused, neverAsks, tierLabel, type ParentMode } from "./modes.js";
 import { answersByQuestion, ASK_USER_QUESTIONS, parseQuestions } from "./user-questions.js";
@@ -80,8 +80,6 @@ const PAGE_MAX = 50;
 const FIND_PAGE = 10;
 
 // Stable ids let older targets relay these as ordinary mesh notices.
-const TURN_REPORT = "m_turn_report_";
-const SPAWN_RESULT = "m_spawn_result_";
 const REPORT_REMINDER = "m_report_reminder_";
 
 function reportNotice(m: MeshMessage): boolean {
