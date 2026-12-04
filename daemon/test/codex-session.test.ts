@@ -406,13 +406,17 @@ test("codex + session layer: early foreign events are journaled before a sub-age
     }, "the early approval to be recorded");
     assert.ok(fs.existsSync(path.join(rt.dir, "requests.json")));
     assert.ok(rt.journal?.entries().some((e) => e.event.type === "itemStarted" && e.event.item.kind === "request"));
-    assert.equal((await sync()).changed.some((t: any) => t.nativeId === child.id), false);
-    assert.equal(c.notifications.some((n) => n.method === "thread/updated" && n.params.thread.nativeId === child.id), false);
+    const provisional = (await sync()).changed.find((t: any) => t.nativeId === child.id);
+    assert.equal(provisional?.id, rt.id);
+    assert.equal(provisional.state, "needsAttention");
+    assert.ok(provisional.unavailable);
+    assert.equal(provisional.spawnedBy, undefined);
     assert.equal(fake.requests("thread/read").filter((q) => q.params.threadId === child.id).length, 1);
     assert.equal(fake.replies.has(11), false);
 
     releaseChild({ thread: child });
-    const row = await until(async () => (await sync()).changed.find((t: any) => t.nativeId === child.id), "the child to be indexed");
+    const row = await until(async () => (await sync()).changed.find((t: any) => t.nativeId === child.id && t.subagent),
+      "the child to be filed under its parent");
     assert.equal(row.id, rt.id);
     assert.equal(row.title, "Kepler");
     assert.equal(row.cwd, cwd);
