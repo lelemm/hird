@@ -41,7 +41,7 @@ pub enum Row {
 pub enum Entry<'a> {
     Active(&'a str),
     Ended { id: &'a str, state: &'a str, total: u64 },
-    Delivery { id: &'a str, ordinal: u64, total: u64 },
+    Delivery { id: &'a str, ordinal: u64, total: u64, has_schedule: bool },
     UncertainNotice(&'a str),
 }
 
@@ -136,13 +136,20 @@ pub enum Destination {
     Transcript(ItemId),
 }
 
-/// A divider links only to a pinned schedule or an available outcome row.
-pub fn destination(state: &AppState, key: &ThreadKey, schedule: &ItemId) -> Option<Destination> {
-    if let Some(wake) = sticky(state, key).filter(|wake| item_id(&wake.id) == *schedule) {
+/// Resolve a divider's schedule by its stable identity. Structured deliveries
+/// have a card in history even when the loaded page starts after its original call.
+pub fn destination(state: &AppState, key: &ThreadKey, delivery: &Item) -> Option<Destination> {
+    let Entry::Delivery { id, has_schedule, .. } = entry(delivery)? else { return None };
+    let schedule = item_id(id);
+    if let Some(wake) = sticky(state, key).filter(|wake| wake.id == id) {
         return Some(Destination::Pinned { id: wake.id.clone(), open_thread: state.selected_thread() != Some(key) });
     }
-    let item = state.transcripts.get(key)?.item(schedule)?;
-    matches!(entry(item), Some(Entry::Ended { .. })).then(|| Destination::Transcript(schedule.clone()))
+    let transcript = state.transcripts.get(key)?;
+    let exists = match transcript.item(&schedule) {
+        Some(item) => matches!(entry(item), Some(Entry::Ended { .. })),
+        None => has_schedule && transcript.older_cursor.is_some(),
+    };
+    exists.then_some(Destination::Transcript(schedule))
 }
 
 pub fn entry(item: &Item) -> Option<Entry<'_>> {
@@ -159,7 +166,9 @@ pub fn entry(item: &Item) -> Option<Entry<'_>> {
                     _ => None,
                 };
             }
-            "wakeDelivery" => return Some(Entry::Delivery { id, ordinal: d["ordinal"].as_u64()?, total: d["total"].as_u64()? }),
+            "wakeDelivery" if !id.is_empty() => return Some(Entry::Delivery {
+                id, ordinal: d["ordinal"].as_u64()?, total: d["total"].as_u64()?, has_schedule: true,
+            }),
             "wakeUncertain" => return Some(Entry::UncertainNotice(id)),
             _ => {}
         }
@@ -171,7 +180,7 @@ pub fn entry(item: &Item) -> Option<Entry<'_>> {
         let ordinal = parts.next()?.parse().ok()?;
         if parts.next()? == "of" {
             let total = parts.next()?.parse().ok()?;
-            return Some(Entry::Delivery { id, ordinal, total });
+            return Some(Entry::Delivery { id, ordinal, total, has_schedule: false });
         }
     }
     None
@@ -189,7 +198,7 @@ pub fn row(item: &Item, zone: Zone) -> Option<Row> {
             };
             Some(Row::Ended { label })
         }
-        Entry::Delivery { id, ordinal, total } => {
+        Entry::Delivery { id, ordinal, total, .. } => {
             let mut label = format!("Woken by YAAC · {ordinal} of {total}");
             if let Some(at) = item.started_at.as_ref().or(item.completed_at.as_ref()).and_then(time::secs) {
                 label.push_str(" · ");

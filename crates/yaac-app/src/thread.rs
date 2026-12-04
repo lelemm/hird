@@ -1778,27 +1778,27 @@ fn sticky_wake(ui: &mut egui::Ui, p: &Palette, key: &ThreadKey, wake: &yaac_prot
 fn wake_row(ui: &mut egui::Ui, p: &Palette, state: &yaac_core::state::AppState, key: &ThreadKey, item: &yaac_protocol::Item, zone: yaac_core::time::Zone, actions: &mut Vec<Action>) {
     use yaac_core::wake::{self, Row};
     let Some(row) = wake::row(item, zone) else { return };
-    let (label, schedule) = match row {
-        Row::Ended { label } => (label, None),
-        Row::Delivery { label, schedule } => (label, Some(schedule)),
+    let (label, divider) = match row {
+        Row::Ended { label } => (label, false),
+        Row::Delivery { label, .. } => (label, true),
     };
-    let destination = schedule.as_ref().and_then(|id| wake::destination(state, key, id));
+    let destination = wake::destination(state, key, item);
     let navigable = destination.is_some();
     let sense = if navigable { Sense::click() } else { Sense::hover() };
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), wake::TRANSCRIPT_HEIGHT), sense);
     let response = crate::ux::scroll_control(ui, response);
     let click = navigable && (response.hovered() || response.has_focus());
     let ink = if click { p.text } else { p.text2 };
-    let font = if schedule.is_some() { theme::bold(wake::CAPTION.size) } else { theme::ui(wake::CAPTION.size) };
+    let font = if divider { theme::bold(wake::CAPTION.size) } else { theme::ui(wake::CAPTION.size) };
     let galley = ui.painter().layout_no_wrap(label.clone(), font, ink);
     let text_width = galley.size().x;
     let content_width = wake::CLOCK + wake::GAP + text_width;
-    let left = if schedule.is_some() { (rect.center().x - content_width / 2.0).max(rect.left()) } else { rect.left() };
+    let left = if divider { (rect.center().x - content_width / 2.0).max(rect.left()) } else { rect.left() };
     let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     wake_clock(&painter, pos2(left + wake::CLOCK / 2.0, rect.center().y), ink);
     let text_at = pos2(left + wake::CLOCK + wake::GAP, rect.center().y - galley.size().y / 2.0);
     painter.galley(text_at, galley, ink);
-    if schedule.is_some() {
+    if divider {
         let stroke = egui::Stroke::new(wake::RULE, p.border);
         let y = painter.round_to_pixel_center(rect.center().y);
         let start = left - wake::GAP;

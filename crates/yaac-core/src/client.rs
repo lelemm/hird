@@ -4781,6 +4781,52 @@ mod history_tests {
     }
 
     #[test]
+    fn a_wake_divider_seeks_its_outcome_by_id_on_an_older_page() {
+        let mut client = Client::new(Box::new(crate::link::DetachedLink), "test", ClientId::new("window"));
+        client.pending.clear();
+        let key = ThreadKey::new(TargetId::new("local"), ThreadId::new("chat"));
+        let position = JournalPosition { epoch: Epoch(3), seq: Seq(1) };
+        let schedule = crate::wake::item_id("fixture");
+        let delivery: yaac_protocol::Item = serde_json::from_value(json!({
+            "id": "m_wake_fixture_1", "turnId": "wake-turn", "status": "completed",
+            "kind": "notice", "noticeKind": "wake", "text": "YAAC: Scheduled wake 1 of 1 requested by this thread.",
+            "details": { "type": "wakeDelivery", "scheduleId": "fixture", "ordinal": 1, "total": 1 },
+        })).unwrap();
+        let mut transcript = Transcript::new();
+        transcript.position = Some(position);
+        transcript.prompts = Some(Vec::new());
+        transcript.older_cursor = Some("history:m_wake_fixture_1".into());
+        transcript.replace_all(vec![delivery.clone()], 1);
+        client.state.transcripts.insert(key.clone(), transcript);
+
+        let mut legacy = delivery.clone();
+        if let yaac_protocol::ItemBody::Notice(notice) = &mut legacy.body {
+            notice.details = None;
+        }
+        assert_eq!(crate::wake::destination(&client.state, &key, &legacy), None);
+        assert!(client.state.transcripts[&key].item(&schedule).is_none());
+        let destination = crate::wake::destination(&client.state, &key, &delivery);
+        let Some(crate::wake::Destination::Transcript(id)) = destination else {
+            panic!("unloaded schedule needs a history link, got {destination:?}");
+        };
+        assert_eq!(id, schedule);
+        client.focus_history_item(&key, id);
+        let read = client.pending.drain().next().unwrap().1;
+        assert!(matches!(&read, Call::ReadAround(thread, item) if thread == &key && item == &schedule));
+        client.on_result(read, json!({
+            "items": [{
+                "id": schedule, "turnId": "call-turn", "status": "completed",
+                "kind": "notice", "noticeKind": "info", "text": "Wake schedule finished",
+                "details": { "type": "wakeSchedule", "scheduleId": "fixture", "state": "finished", "total": 1 },
+            }],
+            "position": position,
+            "newerCursor": "history-newer:wake-schedule:fixture",
+        }));
+        let outcome = client.state.transcripts[&key].item(&schedule).expect("the seek loaded the outcome");
+        assert!(matches!(crate::wake::row(outcome, crate::time::Zone::UTC), Some(crate::wake::Row::Ended { .. })));
+    }
+
+    #[test]
     fn an_older_turn_stays_out_of_the_visible_window_until_its_last_chunk_arrives() {
         let mut client = Client::new(Box::new(crate::link::DetachedLink), "test", ClientId::new("window"));
         client.pending.clear();

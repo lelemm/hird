@@ -7759,7 +7759,7 @@ pub(crate) mod tests {
         crate::screenshot::setup(&mut app, "wake-divider");
         crate::anchors::enable(true);
         let key = app.client.state.selected_thread().cloned().unwrap();
-        let card = yaac_core::wake::item_id("fixture");
+        let delivery = crate::screenshot::wake_delivery_item(app.now());
         let target = app.client.state.targets.iter_mut().find(|target| target.entry.id == key.target).unwrap();
         target.entry.state.status = yaac_protocol::attach::ConnectionStatus::Offline;
         assert!(!yaac_core::wake::can_stop(&app.client.state, &key));
@@ -7767,7 +7767,7 @@ pub(crate) mod tests {
         // A docked preview views the worker without selecting it. Its link opens the
         // worker's thread before focusing the worker's pinned schedule.
         app.client.state.selection = yaac_core::state::Selection::Thread(threads::orchestrator());
-        let preview = yaac_core::wake::destination(&app.client.state, &key, &card);
+        let preview = yaac_core::wake::destination(&app.client.state, &key, &delivery);
         assert_eq!(preview, Some(yaac_core::wake::Destination::Pinned { id: "fixture".into(), open_thread: true }));
         app.apply(vec![Action::GoToWakeSchedule(key.clone(), preview.unwrap())]);
         assert_eq!(app.client.state.selected_thread(), Some(&key));
