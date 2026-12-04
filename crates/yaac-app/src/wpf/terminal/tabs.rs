@@ -5,7 +5,7 @@ use crate::preview_controller::Browsers;
 use crate::terminal::{Session, SessionState, Shells};
 use serde_json::{Value, json};
 use std::time::Instant;
-use yaac_core::{ThreadKey, attachments::DraftRef, client::Client};
+use yaac_core::{ThreadKey, attachments::DraftRef, client::Client, pane_view::{self, TerminalStatus}};
 
 pub(in crate::wpf) fn active(b: &Browsers, key: &ThreadKey, panel: bool) -> Option<(u64, u64)> {
     if panel {
@@ -23,11 +23,31 @@ pub(in crate::wpf) fn active(b: &Browsers, key: &ThreadKey, panel: bool) -> Opti
 }
 
 fn describe(id: u64, s: &Session) -> Value {
-    json!({ "kind":"terminal", "id":id, "title":s.title(), "shell":s.shell_name(), "cwd":s.cwd,
+    let status = match &s.state {
+        SessionState::Exited(code) => Some(TerminalStatus::Exited(*code)),
+        SessionState::Failed(error) => Some(TerminalStatus::Failed(error.clone())),
+        SessionState::Reconnecting => Some(TerminalStatus::Reconnecting),
+        _ => None,
+    };
+    let menu = |selected| {
+        pane_view::terminal_menu(selected, !s.live())
+            .into_iter()
+            .map(|action| {
+                let (id, label, shortcut) = action.menu();
+                json!({ "id": id, "label": label, "trailing": shortcut })
+            })
+            .collect::<Vec<_>>()
+    };
+    let shell = s.shell_name();
+    json!({ "kind":"terminal", "id":id, "title":s.title(), "shell":shell, "cwd":s.cwd,
         "failed":matches!(s.state,SessionState::Failed(_)), "unread":s.unseen, "bell":u8::from(s.bell(Instant::now())),
         "exitCode":match s.state { SessionState::Exited(code)=>Some(code), _=>None },
         "error":match &s.state {SessionState::Failed(msg)=>Some(msg.as_str()),
-            SessionState::Reconnecting=>Some("Reconnecting…"), _=>None } })
+            SessionState::Reconnecting=>Some("Reconnecting…"), _=>None },
+        "location": pane_view::terminal_location(&shell, s.folder()),
+        "status": status.as_ref().map(TerminalStatus::label),
+        "menu": menu(false), "selectionMenu": menu(true),
+    })
 }
 
 pub(in crate::wpf) fn decorate(

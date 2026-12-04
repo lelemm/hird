@@ -104,17 +104,18 @@ internal sealed class TerminalPane : DockPanel
 
     internal void Bind(JsonElement tab, bool switched)
     {
-        string cwd = tab.Value("cwd").String();
-        label.Text = tab.Value("shell").String() + " · " + cwd.TrimEnd('/','\\').Split('/','\\').LastOrDefault();
-        label.ToolTip = cwd;
-        var exit = tab.Value("exitCode");
-        bool exited = exit.ValueKind == JsonValueKind.Number;
-        status.Text = exited ? $"Process exited with code {exit.GetInt32()}" : tab.Value("error").String();
-        screen.Exited = exited || tab.Flag("failed");
+        label.Text = tab.Value("location").String();
+        label.ToolTip = label.Text;
+        status.Text = tab.Value("status").String();
+        screen.Exited = tab.Value("exitCode").ValueKind == JsonValueKind.Number || tab.Flag("failed");
+        screen.Menu = tab.Value("menu").Clone();
+        screen.SelectionMenu = tab.Value("selectionMenu").Clone();
         banner.Visibility = status.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         restart.Visibility = bannerRestart.Visibility = screen.Exited ? Visibility.Visible : Visibility.Collapsed;
         if (!switched) return;
         focusSelectionSearch = false;
+        screen.CloseGridMenu();
+        screen.Selection = false;
         screen.Reset();
         ShowSearch(false);
         binding = true;
