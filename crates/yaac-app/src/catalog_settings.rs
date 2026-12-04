@@ -421,6 +421,7 @@ pub(crate) fn wpf_view(app: &YaacApp) -> Value {
             row["anchor"] = json!(base);
             row["layout"] = json!("setting");
             row["nameAction"] = edit.clone();
+            row["skillLayout"] = json!(model::SKILL_ROW_LAYOUT);
         }
         row["actions"] = json!([edit]);
         row
@@ -449,6 +450,7 @@ pub(crate) fn wpf_view(app: &YaacApp) -> Value {
         catalog["kind"] = json!("setting");
         catalog["inlineActions"] = json!(true);
         catalog["anchor"] = json!("settings.section.catalog");
+        catalog["skillLayout"] = json!(model::SKILL_ROW_LAYOUT);
     }
     let mut sections = vec![catalog];
     if let Some(d) = &settings.draft {

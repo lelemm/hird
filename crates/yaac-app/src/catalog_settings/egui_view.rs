@@ -22,13 +22,13 @@ pub(crate) fn show(ui: &mut Ui, app: &mut YaacApp) {
     heading(ui, &p, "Skills", text::TITLE, "settings.title");
     ui.add_space(space::XL);
     header(ui, app, disabled);
-    ui.add_space(space::S);
+    ui.add_space(model::SKILL_ROW_LAYOUT.before_guidance);
     paragraph(ui, &p, GUIDANCE, text::CAPTION);
 
     let confirming_remove = app.catalog_settings.confirmation;
     let rows = model::rows(&app.client.state.catalog_skills, disabled);
     let mut opened = None;
-    ui.add_space(space::S);
+    ui.add_space(model::SKILL_ROW_LAYOUT.after_guidance);
     for skill in rows {
         if let Some(opener) = skill_row(ui, &p, &skill) {
             opened = Some((skill.id.to_owned(), opener));
@@ -142,20 +142,18 @@ fn button_width(ui: &Ui, label: &str) -> f32 {
 
 fn skill_row(ui: &mut Ui, p: &Palette, row: &model::Row<'_>) -> Option<Id> {
     let anchor = format!("settings.row.skill.{}", row.id);
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), row::TWO), Sense::hover());
+    let layout = model::SKILL_ROW_LAYOUT;
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), layout.height), Sense::hover());
     let action_w = button_width(ui, model::OPEN_SKILL);
     let edit = Rect::from_center_size(
         pos2(rect.right() - action_w / 2.0, rect.center().y),
         vec2(action_w, control::HEIGHT),
     );
-    let status_w = ux_side::width(ui, model::mode(true), ux::font(text::UI));
-    let status_right = edit.left() - space::L;
+    let status_w = ux_side::width(ui, layout.status_sample, ux::font(text::UI));
+    let (name_right, status_right) = layout.column_right_edges(rect.right(), status_w, action_w);
     let name = Rect::from_min_max(
-        rect.left_top() + vec2(0.0, row::PAD_Y),
-        pos2(
-            status_right - status_w - space::L,
-            rect.top() + row::PAD_Y + text::UI.line,
-        ),
+        rect.left_top() + vec2(0.0, layout.pad_y),
+        pos2(name_right, rect.top() + layout.pad_y + layout.name_line_height),
     );
     let response = ui.interact(
         name,

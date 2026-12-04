@@ -338,6 +338,11 @@ public partial class SettingsView
                 detail.FontSize = Metric("type.caption.size");
                 detail.Margin = new Thickness();
                 rowHost.Margin = new Thickness(0, Flag(section, "flushRows") ? 0 : Metric("space.s"), 0, 0);
+                if (section.Value("skillLayout") is { ValueKind: JsonValueKind.Object } skill)
+                {
+                    detail.Margin = new Thickness(0, skill.GetProperty("beforeGuidance").GetDouble(), 0, 0);
+                    rowHost.Margin = new Thickness(0, skill.GetProperty("afterGuidance").GetDouble(), 0, 0);
+                }
             }
             var anchor = Str(section, "anchor");
             if (IsPanel && anchor.Length > 0)
@@ -648,6 +653,7 @@ public partial class SettingsView
                 if (!actionsOnly) ApplyAppearance(row);
                 if (Flag(row, "distroLayout")) ApplyDistro(row);
                 if (Flag(row, "providerForm")) ApplyProviderForm();
+                if (row.Value("skillLayout") is { ValueKind: JsonValueKind.Object } skill) ApplySkillRow(skill);
                 Root.Visibility = actionsOnly && actions.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
             }
             finally
