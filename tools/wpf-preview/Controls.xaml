@@ -80,6 +80,8 @@
   <Style x:Key="YaacDocumentScrollbar" TargetType="ScrollBar">
     <Setter Property="Focusable" Value="False" />
     <Setter Property="UseLayoutRounding" Value="False" />
+    <Setter Property="MinWidth" Value="0" />
+    <Setter Property="MinHeight" Value="0" />
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="ScrollBar">
