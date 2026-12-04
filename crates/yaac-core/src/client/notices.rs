@@ -348,6 +348,37 @@ mod notice_tests {
     }
 
     #[test]
+    fn reconnect_during_fallback_history_resubscribes_after_the_read() {
+        for read_succeeds in [true, false] {
+            let mut c = client();
+            let key = ThreadKey::new("remote", "chat");
+            c.open(&key);
+            let id = pending_id(&c, |call| matches!(call, Call::Subscribe(k) if k == &key));
+            c.handle(Message::Error { id: Some(id), error: ErrorObject::new(
+                ErrorCode::from_wire("retention_journal_unavailable"), "storage is unavailable"
+            ) });
+            let history = pending_id(&c, |call| matches!(call, Call::Read(k) if k == &key));
+            target(&mut c, "remote", json!({ "status": "offline" }));
+            target(&mut c, "remote", json!({ "status": "connected" }));
+            assert!(!c.pending.values().any(|call| matches!(call, Call::Subscribe(_))));
+
+            c.handle(if read_succeeds {
+                Message::Response { id: history, result: json!({
+                    "items": [], "position": { "epoch": 1, "seq": 1 }, "prompts": []
+                }) }
+            } else {
+                Message::Error { id: Some(history), error: ErrorObject::new(ErrorCode::TargetOffline, "the read lost its connection") }
+            });
+            let id = pending_id(&c, |call| matches!(call, Call::Subscribe(k) if k == &key));
+            assert!(c.live_view_unavailable(&key));
+            c.handle(Message::Response { id, result: json!({
+                "mode": "reset", "epoch": 1, "headSeq": 1, "control": "free"
+            }) });
+            assert!(c.errors.is_empty());
+        }
+    }
+
+    #[test]
     fn live_view_warning_clears_when_the_subscription_succeeds() {
         let key = ThreadKey::new("remote", "chat");
         let mut c = client();

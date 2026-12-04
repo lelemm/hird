@@ -255,6 +255,16 @@ enum Call {
     Interrupt(ThreadKey),
 }
 
+impl Call {
+    fn view_read_key(&self) -> Option<&ThreadKey> {
+        match self {
+            Self::Read(key) | Self::ReadAround(key, _) => Some(key),
+            Self::HistoryTail { read, .. } => read.view_read_key(),
+            _ => None,
+        }
+    }
+}
+
 mod forge;
 mod imports;
 mod notices;
@@ -319,6 +329,7 @@ pub struct Client {
     pub errors: Vec<ClientError>,
     dismissed_conditions: HashSet<NoticeCondition>,
     seen_connected_targets: HashSet<TargetId>,
+    resubscribe_after_read: HashSet<ThreadKey>,
     pub family_archive_review: Option<crate::family_archive::FamilyArchiveReview>,
     pub family_archive_report: Option<crate::family_archive::FamilyArchiveReport>,
     dismissed_family_archive: Option<String>,
@@ -451,6 +462,7 @@ impl Client {
             errors: Vec::new(),
             dismissed_conditions: HashSet::new(),
             seen_connected_targets: HashSet::new(),
+            resubscribe_after_read: HashSet::new(),
             next_error: 0,
             mode_results: HashMap::new(),
             composer_files: None,
@@ -550,6 +562,7 @@ impl Client {
         self.state.hub.reconnecting = true;
         self.state.hub.outcome = HelloOutcome::Pending;
         self.state.hub.index_pending.clear();
+        self.resubscribe_after_read.clear();
         for record in &mut self.state.targets {
             record.commands_current = false;
         }
@@ -1162,7 +1175,9 @@ impl Client {
         match msg {
             Message::Response { id, result } => {
                 if let Some(call) = self.pending.remove(&id) {
+                    let view = call.view_read_key().filter(|key| self.resubscribe_after_read.contains(*key)).cloned();
                     self.on_result(call, result);
+                    if let Some(key) = view { self.resume_subscription_after_read(&key); }
                 }
             }
             Message::Error { id, error } => {
@@ -1175,7 +1190,9 @@ impl Client {
                     {
                         return;
                     }
+                    let view = call.view_read_key().filter(|key| self.resubscribe_after_read.contains(*key)).cloned();
                     self.on_error(call, &error);
+                    if let Some(key) = view { self.resume_subscription_after_read(&key); }
                 } else {
                     self.state.hub.last_error = Some(error.message);
                 }
@@ -2328,8 +2345,9 @@ impl Client {
                     self.load_target(&id);
                     // Transcripts whose load failed while it was away (copies' workers too).
                     let missing: Vec<_> = self.state.transcripts.keys().filter(|k| k.target == id
-                        && !self.state.copies.detached.contains(*k) && self.needs_subscription(k)).cloned().collect();
-                    for key in missing { self.subscribe(&key); }
+                        && !self.state.copies.detached.contains(*k)
+                        && (self.live_view_unavailable(k) || self.needs_subscription(k))).cloned().collect();
+                    for key in missing { self.retry_subscription(&key); }
                     self.resume_offline_uploads(&id);
                 }
                 // The entry (enabled, transport) may have changed with the state: refresh it.
@@ -2500,6 +2518,7 @@ impl Client {
         if self.state.hub.reconnecting {
             return;
         }
+        self.resubscribe_after_read.remove(key);
         let pos = self.state.transcripts.get(key).and_then(|t| t.position);
         let mut params = json!({ "threadId": key.thread });
         if let Some(p) = pos {
@@ -2779,8 +2798,10 @@ impl Client {
                 self.routed(&old.target, m::THREAD_UNSUBSCRIBE, json!({ "threadId": old.thread }), Call::Advisory);
             }
         }
-        if fresh || detached || self.needs_subscription(key) {
+        if fresh || detached {
             self.subscribe(key);
+        } else {
+            self.retry_subscription(key);
         }
     }
 
@@ -2790,7 +2811,30 @@ impl Client {
         self.state.transcripts.get(key).is_some_and(|t| {
             (t.position.is_none() && t.loading.is_none()) || self.live_view_unavailable(key)
         }) && !self.pending.values().any(|call| matches!(call,
-            Call::Subscribe(k) | Call::Read(k) | Call::ReadAround(k, _) if k == key))
+            Call::Subscribe(k) if k == key) || call.view_read_key() == Some(key))
+    }
+
+    fn retry_subscription(&mut self, key: &ThreadKey) {
+        if self.needs_subscription(key) {
+            self.subscribe(key);
+        } else if self.live_view_unavailable(key)
+            && self.pending.values().any(|call| call.view_read_key() == Some(key))
+        {
+            self.resubscribe_after_read.insert(key.clone());
+        }
+    }
+
+    fn resume_subscription_after_read(&mut self, key: &ThreadKey) {
+        if self.pending.values().any(|call| call.view_read_key() == Some(key)) {
+            return;
+        }
+        self.resubscribe_after_read.remove(key);
+        if !self.state.copies.detached.contains(key)
+            && self.state.target(&key.target).is_some_and(|target| target.connected())
+            && self.needs_subscription(key)
+        {
+            self.subscribe(key);
+        }
     }
 
     /// Explicitly close this client's views before exiting. A transport loss alone
