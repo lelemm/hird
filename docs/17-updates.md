@@ -10,7 +10,7 @@ Each of the three UIs must work with a hub in each of three places:
 
 | UI ↓ / hub → | Windows (native) | WSL (system service) | Linux over SSH/Tailscale (user or system service, or local) |
 | --- | --- | --- | --- |
-| Windows window (egui or WPF) | ✓ | ✓ | ✓ |
+| Windows window (egui) | ✓ | ✓ | ✓ |
 | Linux window (egui, e.g. Hyprland) | ✓ | ✓ | ✓ |
 | Android app | ✓ | ✓ | ✓ |
 

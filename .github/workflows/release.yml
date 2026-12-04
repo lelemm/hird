@@ -342,13 +342,6 @@ jobs:
       - name: Test the native Windows daemon and staged ConPTY runtime
         run: ./dist/stage/runtime/node.exe scripts/test-windows-local.mjs dist/stage/yaacd.mjs
 
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with:
-          dotnet-version: "10.0.x"
-
-      - name: Publish the Windows WPF renderer
-        run: dotnet publish tools/wpf-preview/Yaac.WpfPreview.csproj -c Release -r win-x64 --self-contained -p:DebugType=None -o dist/stage/wpf
-
       # Inno Setup 6 is on GitHub's Windows images (listed in actions/runner-images); it is
       # installed here only if an image ever lacks it.
       - name: Inno Setup
@@ -566,7 +559,7 @@ jobs:
           TAG: ${{ needs.build.outputs.tag }}
         run: |
           set -eu
-          notes="YAAC $VERSION+$BUILD. Install with YAAC-Setup-$VERSION-build.$BUILD.exe. To try the Windows compatibility renderer, choose Windows WPF in Settings → Window → Renderer, then restart YAAC. The Windows installer includes the WPF runtime. The headless Linux hub is yaac-hub-linux-x86_64. The Linux desktop window is yaac-linux-x86_64.tar.gz. The Android app is yaac-android-$VERSION-build.$BUILD.apk; it attaches only to a hub of this same build. manifest.json lists every file with its SHA-256."
+          notes="YAAC $VERSION+$BUILD. Install with YAAC-Setup-$VERSION-build.$BUILD.exe. The headless Linux hub is yaac-hub-linux-x86_64. The Linux desktop window is yaac-linux-x86_64.tar.gz. The Android app is yaac-android-$VERSION-build.$BUILD.apk; it attaches only to a hub of this same build. manifest.json lists every file with its SHA-256."
           gh release create "$TAG" dist/release/* \
             --target "$GITHUB_SHA" \
             --title "YAAC $VERSION+$BUILD" \

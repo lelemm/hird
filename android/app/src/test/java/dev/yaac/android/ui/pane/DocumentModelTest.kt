@@ -10,7 +10,7 @@ import org.junit.Test
 class DocumentModelTest {
     private fun doc(json: String) = DocumentModel.read(FrameJson.parseToJsonElement(json) as JsonObject)
 
-    // wpf/files.rs `WireDocument`: a diff with a fold of 3 unchanged lines between two hunks.
+    // view_controller/files.rs `WireDocument`: a diff with a fold of 3 unchanged lines between two hunks.
     private val diff = doc("""{"file":null,
         "old":{"text":"a\nb\nc\nd\ne\nold","styles":{"5":{"spans":[{"start":0,"end":3,"scope":"keyword"}],"words":[[0,3]]}}},
         "new":{"text":"a\nb\nc\nd\ne\nnew\nadded","styles":{"5":{"spans":[],"words":[[0,3]]}}},
