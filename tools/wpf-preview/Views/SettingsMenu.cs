@@ -109,7 +109,7 @@ public partial class SettingsView
 
     private void OpenSettingsMenu(Button opener, IEnumerable<(string Id, string Label, bool Checked, string? Reason)> entries,
         Action<string> choose, string scope, bool pageMenu = false, IReadOnlyDictionary<string, string>? trailing = null,
-        Action<string?>? preview = null)
+        Action<string?>? preview = null, double? preferredWidth = null)
     {
         if (settingsMenuOpener == opener)
         {
@@ -191,7 +191,8 @@ public partial class SettingsView
         menu.Measure(new Size(maxWidth, double.PositiveInfinity));
         var desired = menu.DesiredSize;
         var overflow = desired.Height > maxHeight ? DesignResources.Number("scroll.gutter") : 0;
-        menu.Width = Math.Min(maxWidth, Math.Max(minimum, desired.Width + overflow));
+        menu.Width = Math.Min(maxWidth, Math.Max(minimum, (preferredWidth ?? desired.Width) + overflow));
+        if (preferredWidth.HasValue && overflow > 0) menu.Tag = "settings";
         menu.MaxHeight = maxHeight;
         var position = FloatingPlate.MenuPosition(available, bounds,
             new Size(menu.Width, Math.Min(desired.Height, maxHeight)), rightAligned: !pageMenu);

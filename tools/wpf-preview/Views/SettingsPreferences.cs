@@ -101,7 +101,7 @@ public partial class SettingsView
                 frame.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
                 frame.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
                 frame.ColumnDefinitions.Add(new ColumnDefinition());
-                frame.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                frame.ColumnDefinitions.Add(new ColumnDefinition());
                 var nameHeight = Metric(caption.Length == 0 ? "row.one" : "row.two");
                 frame.RowDefinitions[0].MinHeight = nameHeight;
                 frame.Children.Add(details);
@@ -176,8 +176,10 @@ public partial class SettingsView
                 var options = control.Value("options").Elements().Select(option =>
                     (Str(option, "id"), Str(option, "label"), Str(option, "id") == Str(control, "selected"),
                         option.Value("disabled").OptionalText())).ToArray();
+                var menuWidth = options.Select(option => SettingsTextWidth(option.Item2, "ui")).DefaultIfEmpty().Max()
+                    + Metric("menu.checkItemFrame");
                 choice.Click += (_, _) => OpenSettingsMenu(choice, options,
-                    value => SendAction(command.Action, new() { [command.Field] = value }), id);
+                    value => SendAction(command.Action, new() { [command.Field] = value }), id, preferredWidth: menuWidth);
                 widget = choice;
                 break;
             }

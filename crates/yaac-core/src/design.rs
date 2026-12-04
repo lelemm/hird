@@ -338,6 +338,9 @@ pub mod menu {
     pub const WIDTH: f32 = 280.0;
     /// Minimum outer width of a selector menu.
     pub const SELECTOR_MIN: f32 = 160.0;
+    pub const CHECK_LEAD: f32 = super::row::SLOT + super::row::GAP;
+    pub const ITEM_HORIZONTAL_PADDING: f32 = 2.0 * super::row::PAD_X;
+    pub const CHECK_ITEM_FRAME: f32 = ITEM_HORIZONTAL_PADDING + CHECK_LEAD + 2.0 * PAD;
 }
 
 /// The lift preview for a sidebar drag.
@@ -451,7 +454,8 @@ pub fn metrics() -> Value {
             "width": commander::WIDTH, "top": commander::TOP, "query": commander::QUERY,
             "bottom": commander::BOTTOM, "queryPad": commander::QUERY_PAD,
         },
-        "menu": { "pad": menu::PAD, "header": menu::HEADER, "width": menu::WIDTH, "selectorMin": menu::SELECTOR_MIN },
+        "menu": { "pad": menu::PAD, "header": menu::HEADER, "width": menu::WIDTH, "selectorMin": menu::SELECTOR_MIN,
+            "checkItemFrame": menu::CHECK_ITEM_FRAME },
         "usage": {
             "glyph": usage::GLYPH, "segments": usage::SEGMENTS, "segment": usage::SEGMENT, "segmentGap": usage::SEGMENT_GAP,
             "barW": usage::BAR_W, "glyphGap": usage::GLYPH_GAP, "textGap": usage::TEXT_GAP, "itemGap": usage::ITEM_GAP,

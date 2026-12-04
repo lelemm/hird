@@ -847,10 +847,10 @@ pub(crate) fn menu_size(ui: &Ui, entries: &[Entry], min_w: f32) -> Vec2 {
             Entry::Header(t) | Entry::Section { label: t, .. } => row::PAD_X * 2.0 + width(ui, t, font(text::CAPTION)),
             Entry::Gap | Entry::Scope(_) | Entry::Width(_) => 0.0,
             Entry::Item(r) => {
-                let lead = if checks { row::SLOT + row::GAP } else { 0.0 };
+                let lead = if checks { menu::CHECK_LEAD } else { 0.0 };
                 let t = r.trailing.as_ref().map_or(0.0, |t| row::GAP * 2.0 + symbols_width(ui, t, &font(text::CAPTION)));
                 let d = r.detail.as_ref().map_or(0.0, |d| width(ui, d, font(text::CAPTION)));
-                row::PAD_X * 2.0 + lead + symbols_width(ui, &r.label, &font(text::UI)).max(d) + t
+                menu::ITEM_HORIZONTAL_PADDING + lead + symbols_width(ui, &r.label, &font(text::UI)).max(d) + t
             }
         })
         .fold(min_w, f32::max);
