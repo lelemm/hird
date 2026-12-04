@@ -135,10 +135,12 @@ public partial class MainWindow
                 SendInboxAction("later");
             };
 
-            inboxBody = new StackPanel();
+            var inset = DesignResources.Number("row.inset");
+            // Leave room for the embedded selector and choice row plates outside the text column.
+            inboxBody = new StackPanel { Margin = new Thickness(inset, 0, 0, 0) };
             var scroll = new ScrollViewer
             {
-                Content = inboxBody, Focusable = false,
+                Content = inboxBody, Focusable = false, Margin = new Thickness(-inset, 0, 0, 0),
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
                 Template = (ControlTemplate)FindResource("YaacVerticalViewport"),

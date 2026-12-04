@@ -8,7 +8,7 @@
 use super::*;
 use yaac_core::dialogs::{self, DialogDraft};
 use yaac_protocol::attach::{self, INBOX_THREAD};
-use yaac_protocol::{DialogAnswer, DialogRequest, RequestId, RequestState, TargetId, ThreadId};
+use yaac_protocol::{DialogAnswer, DialogNode, DialogRequest, RequestId, RequestState, TargetId, ThreadId};
 
 /// The dialog part of a frame: what the renderer walks. `enabled` is false once the integrator
 /// has gone or the request is not this window's to answer; Dismiss stays.
@@ -70,6 +70,26 @@ pub(super) fn rows(app: &YaacApp) -> Value {
     )
 }
 
+/// Attach the shared presentation to the two non-input nodes that need it.
+fn decorate_layout(node: &DialogNode, frame: &mut Value) {
+    use yaac_core::dialog_view::inbox_layout;
+    match node {
+        DialogNode::Table(table) => {
+            frame["columnSizing"] = json!(inbox_layout::table_columns(&table.columns, &table.rows));
+        }
+        DialogNode::Progress(progress) => {
+            frame["caption"] = json!(inbox_layout::progress_label(progress.value.as_ref().and_then(serde_json::Number::as_f64)));
+        }
+        _ => {
+            if let Some(children) = frame.get_mut("children").and_then(Value::as_array_mut) {
+                for (child, out) in yaac_protocol::dialog_tree::children(node).iter().zip(children) {
+                    decorate_layout(child, out);
+                }
+            }
+        }
+    }
+}
+
 /// The open inbox dialog, when one is shown (a sheet on the phone, a modal card on desktop).
 pub(super) fn view(app: &YaacApp) -> Value {
     let Some((target, request_id)) = &app.ui.inbox_dialog else { return Value::Null };
@@ -81,6 +101,7 @@ pub(super) fn view(app: &YaacApp) -> Value {
     let target_name = state.target_name(target);
     let draft = app.ui.dialog_drafts.get(&key);
     let mut v = frame(d, &target_name, draft, pending);
+    decorate_layout(&d.layout, &mut v["layout"]);
     let defaults;
     let draft = match draft {
         Some(draft) => draft,
@@ -91,6 +112,21 @@ pub(super) fn view(app: &YaacApp) -> Value {
     let action_hints: serde_json::Map<String, Value> = presentation.actions.iter()
         .filter_map(|action| presentation.hint(action).map(|hint| (action.name.clone(), json!(hint))))
         .collect();
+    // The host walks the wire layout, with field presentation from the same rules as egui.
+    use yaac_core::dialog_view::inbox_layout;
+    let fields: serde_json::Map<String, Value> = yaac_protocol::dialog_tree::nodes(&d.layout)
+        .into_iter()
+        .filter_map(|node| yaac_protocol::dialog_tree::input(node).map(|input| {
+            let lines = inbox_layout::field_lines(node);
+            (input.id.clone(), json!({
+                "caption": inbox_layout::caption(node),
+                "hint": inbox_layout::hint(node),
+                "lines": lines,
+                "height": inbox_layout::field_height(lines),
+            }))
+        }))
+        .collect();
+    v["fields"] = json!(fields);
     v["initialFocus"] = json!(presentation.initial_focus());
     v["explicit"] = json!(presentation.explicit());
     v["presentation"] = json!(presentation);
@@ -210,6 +246,10 @@ mod tests {
         assert_eq!(v["layout"]["children"][1]["type"], "select", "the tree travels as data");
         assert_eq!(v["layout"]["children"][3]["type"], "sparkles", "unknown parts are kept for the renderer's muted line");
         assert_eq!(v["enabled"], true);
+        assert_eq!(v["fields"]["env"]["caption"], "Environment *");
+        assert_eq!(v["fields"]["env"]["hint"], "Choose…");
+        assert_eq!(v["fields"]["token"]["height"], yaac_core::design::control::HEIGHT);
+        assert!(v["fields"]["future"].is_null());
         assert_eq!(v["requestLocation"]["threadId"], yaac_protocol::attach::INBOX_THREAD);
 
         // A required choice missing: refused here, the problem comes back in the frame.

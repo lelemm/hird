@@ -451,13 +451,39 @@ public partial class MainWindow
                 }
                 else if (ReferenceEquals(dialog, inboxSurface))
                 {
-                    var bounds = Rect.Intersect(BoundsIn(control, root), new Rect(size));
+                    var clip = new Rect(size);
                     if (Views.TranscriptView.FindAncestor<ScrollViewer>(control) is { } viewport)
-                        bounds.Intersect(BoundsIn(viewport, root));
-                    var label = control as TextBlock ?? CaptureDescendant<TextBlock>(control, "ActionLabel");
-                    var ink = label is null ? Rect.Empty : Rect.Intersect(bounds, TextBounds(label, root));
-                    Record(anchor, control is TextBlock ? ink : bounds,
-                        control is Control { IsEnabled: true }, ink);
+                        clip.Intersect(BoundsIn(viewport, root));
+                    var bounds = Rect.Intersect(BoundsIn(control, root), clip);
+                    var hit = bounds;
+                    var label = control as TextBlock ?? CaptureDescendant<TextBlock>(control, "ActionLabel")
+                        ?? CaptureDescendant<TextBlock>(control, "InboxLabel");
+                    Rect? ink = label is null ? null : TextBounds(label, root);
+                    if (control is TextBox or PasswordBox && CaptureDescendant<ScrollViewer>(control, "PART_ContentHost") is { } editor)
+                    {
+                        hit = BoundsIn(editor, root);
+                        if (control is TextBox { Text.Length: > 0, AcceptsReturn: false } box)
+                            ink = MeasureCaptureText(box, box.Text, hit);
+                        else if (VisualTreeHelper.GetParent(control) is Grid plate &&
+                            CaptureDescendant<TextBlock>(plate, "InboxHint") is { IsVisible: true, Text.Length: > 0 } hint)
+                            ink = TextBounds(hint, root);
+                    }
+                    else if (control is Slider && VisualTreeHelper.GetParent(control) is Panel sliderRow
+                        && CaptureDescendant<TextBox>(sliderRow, "InboxSliderReadout") is { } readout)
+                    {
+                        var readoutBounds = BoundsIn(readout, root);
+                        bounds.Union(readoutBounds);
+                        hit = bounds;
+                        ink = MeasureCaptureText(readout, readout.Text, readoutBounds);
+                    }
+                    else if (control is RadioButton or CheckBox && control is ContentControl { Content: FrameworkElement content })
+                    {
+                        var text = content as TextBlock ?? CaptureControls(content).OfType<TextBlock>().FirstOrDefault();
+                        if (text is not null) ink = TextBounds(text, root);
+                    }
+                    var measuredInk = ink is { } measured ? Rect.Intersect(measured, clip) : (Rect?)null;
+                    Record(anchor, control is TextBlock && measuredInk is { } textBounds ? textBounds : Rect.Intersect(bounds, clip),
+                        control is Control { IsEnabled: true }, measuredInk, Rect.Intersect(hit, clip));
                 }
                 else if (anchor.EndsWith(".reveal", StringComparison.Ordinal))
                 {

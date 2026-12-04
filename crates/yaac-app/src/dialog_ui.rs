@@ -14,7 +14,7 @@
 use crate::anchors::PopupSurface as _;
 use egui::{Rect, Sense, Ui, pos2, vec2};
 use yaac_core::design::{Interaction, depth, icon, line, menu, row, space, text};
-use yaac_core::dialog_view::{INBOX_ACTION_PREFIX, INBOX_ID, inbox as inbox_view};
+use yaac_core::dialog_view::{INBOX_ACTION_PREFIX, INBOX_ID, inbox as inbox_view, inbox_layout};
 use yaac_core::dialogs::{self, ButtonStyle, DialogDraft, DraftValue, NEWER_YAAC};
 use yaac_protocol::attach::RequestLocation;
 use yaac_protocol::dialog_tree;
@@ -119,10 +119,8 @@ fn status(ui: &mut Ui, p: &Palette, tone: Option<&DialogTextTone>, s: &str) {
 
 /// An input's label above it (caption, secondary; ` *` when required).
 fn input_header(ui: &mut Ui, p: &Palette, n: &DialogNode) {
-    let Some(i) = dialog_tree::input(n) else { return };
-    if let Some(l) = &i.label {
-        let mark = if i.required == Some(true) { " *" } else { "" };
-        text_line(ui, &format!("{l}{mark}"), text::CAPTION, p.text2);
+    if let Some(caption) = inbox_layout::caption(n) {
+        text_line(ui, &caption, text::CAPTION, p.text2);
     }
 }
 
@@ -155,7 +153,7 @@ fn labelled(ui: &mut Ui, w: &mut Walk<'_>, n: &DialogNode, draft: &mut DialogDra
 /// A 32-high field (or `lines` × 20 + 24) the width there is, at most 480.
 #[allow(clippy::too_many_arguments, reason = "a field's draft, text and state")]
 fn text_field(ui: &mut Ui, w: &mut Walk<'_>, id: &str, name: &str, draft: &mut DialogDraft, hint: &str, lines: u32, secret: bool, enabled: bool) {
-    let width = ui.available_width().min(480.0);
+    let width = ui.available_width().min(inbox_layout::FIELD_MAX);
     let (rect, _) = ui.allocate_exact_size(vec2(width, ux_dialog::field_h(lines)), Sense::hover());
     let wid = ui.scope_id().with(("field", id));
     let mut s = draft.text(id).to_owned();
@@ -269,21 +267,21 @@ fn node(ui: &mut Ui, w: &mut Walk<'_>, n: &DialogNode, draft: &mut DialogDraft) 
         DialogNode::Progress(pr) => progress(ui, p, pr.value.as_ref().and_then(serde_json::Number::as_f64)),
         DialogNode::TextInput(t) => {
             let secret = dialog_tree::is_secret(n);
-            let hint = t.placeholder.clone().unwrap_or_default();
-            let lines = if t.multiline == Some(true) { 3 } else { 1 };
+            let hint = inbox_layout::hint(n);
+            let lines = inbox_layout::field_lines(n);
             let enabled = on(w, &t.input);
             let name = name_of(n);
-            labelled(ui, w, n, draft, |ui, w, draft| text_field(ui, w, &t.input.id, &name, draft, &hint, lines, secret, enabled));
+            labelled(ui, w, n, draft, |ui, w, draft| text_field(ui, w, &t.input.id, &name, draft, hint, lines, secret, enabled));
         }
         DialogNode::Number(num) => {
             let enabled = on(w, &num.input);
             let name = name_of(n);
-            labelled(ui, w, n, draft, |ui, w, draft| text_field(ui, w, &num.input.id, &name, draft, "0", 1, false, enabled));
+            labelled(ui, w, n, draft, |ui, w, draft| text_field(ui, w, &num.input.id, &name, draft, inbox_layout::hint(n), 1, false, enabled));
         }
         DialogNode::Date(dt) => {
             let enabled = on(w, &dt.input);
             let name = name_of(n);
-            labelled(ui, w, n, draft, |ui, w, draft| text_field(ui, w, &dt.input.id, &name, draft, "YYYY-MM-DD", 1, false, enabled));
+            labelled(ui, w, n, draft, |ui, w, draft| text_field(ui, w, &dt.input.id, &name, draft, inbox_layout::hint(n), 1, false, enabled));
         }
         DialogNode::Slider(s) => {
             let enabled = on(w, &s.input);
@@ -304,7 +302,7 @@ fn node(ui: &mut Ui, w: &mut Walk<'_>, n: &DialogNode, draft: &mut DialogDraft) 
         }
         DialogNode::Select(s) => {
             let enabled = on(w, &s.input);
-            labelled(ui, w, n, draft, |ui, w, draft| select(ui, w, s, draft, enabled));
+            labelled(ui, w, n, draft, |ui, w, draft| select(ui, w, s, draft, enabled, inbox_layout::hint(n)));
         }
         DialogNode::Radio(s) => {
             let enabled = on(w, &s.input);
@@ -382,10 +380,10 @@ fn check(ui: &mut Ui, w: &mut Walk<'_>, id: &str, label: &str, on: bool, toggle:
 }
 
 /// A select: an S1 selector (its value; the label is above it) opening the shared flat menu.
-fn select(ui: &mut Ui, w: &mut Walk<'_>, s: &yaac_protocol::DialogSelect, draft: &mut DialogDraft, enabled: bool) {
+fn select(ui: &mut Ui, w: &mut Walk<'_>, s: &yaac_protocol::DialogSelect, draft: &mut DialogDraft, enabled: bool, hint: &str) {
     let id = s.input.id.clone();
     let current = draft.choice(&id).and_then(|c| s.options.iter().find(|o| o.value == c)).map(|o| o.label.clone());
-    let shown = current.or_else(|| s.placeholder.clone()).unwrap_or_else(|| "Choose…".to_owned());
+    let shown = current.unwrap_or_else(|| hint.to_owned());
     let size = ux::selector_size(ui, "", &shown);
     // Its value on the column's edge: the plate reaches into the gap before it.
     let (slot, _) = ui.allocate_exact_size(vec2(size.x - space::S, size.y), Sense::hover());
@@ -506,7 +504,11 @@ fn slider(ui: &mut Ui, w: &mut Walk<'_>, s: &yaac_protocol::DialogSlider, draft:
             vis.inactive.fg_stroke.color = w.p.text;
             vis.hovered.bg_fill = w.p.hover;
             vis.active.bg_fill = w.p.primary;
-            ui.spacing_mut().slider_width = (ui.available_width() - 64.0).clamp(120.0, 360.0);
+            let width = (ui.available_width() - inbox_layout::SLIDER_RESERVE).clamp(inbox_layout::SLIDER_MIN, inbox_layout::SLIDER_MAX);
+            let spacing = ui.spacing_mut();
+            spacing.slider_width = width;
+            spacing.slider_rail_height = inbox_layout::SLIDER_RAIL;
+            spacing.interact_size = vec2(inbox_layout::SLIDER_READOUT, inbox_layout::INTERACTIVE_HEIGHT);
             ui.add_enabled(enabled, sl)
         })
         .inner;
@@ -521,9 +523,9 @@ fn slider(ui: &mut Ui, w: &mut Walk<'_>, s: &yaac_protocol::DialogSlider, draft:
 /// value's share in the primary text colour, the percentage after it in caption; no value: the
 /// track alone with "Working…".
 fn progress(ui: &mut Ui, p: &Palette, value: Option<f64>) {
-    let width = ui.available_width().min(480.0);
+    let width = ui.available_width().min(inbox_layout::FIELD_MAX);
     let (rect, _) = ui.allocate_exact_size(vec2(width, text::UI.line), Sense::hover());
-    let label = value.map_or_else(|| "Working…".to_owned(), |v| format!("{:.0}%", v.clamp(0.0, 1.0) * 100.0));
+    let label = inbox_layout::progress_label(value);
     let lw = ux_side::width(ui, &label, font(text::CAPTION));
     let track = Rect::from_center_size(pos2(rect.left() + (width - lw - space::S) / 2.0, rect.center().y), vec2(width - lw - space::S, yaac_core::design::control::METER_H));
     ui.painter().rect_filled(track, track.height() / 2.0, p.pressed);
@@ -539,14 +541,13 @@ fn progress(ui: &mut Ui, p: &Palette, value: Option<f64>) {
 /// at an equal share, the last takes the rest, 12 between columns, rows 16 apart, the header
 /// bold with one hairline under it (the border policy's named exception), no other lines.
 fn table(ui: &mut Ui, p: &Palette, columns: &[String], rows: &[Vec<String>]) {
-    const GAP: f32 = space::M;
-    const ROW_PAD: f32 = space::S;
+    const GAP: f32 = inbox_layout::TABLE_COLUMN_GAP;
+    const ROW_PAD: f32 = inbox_layout::TABLE_ROW_PAD;
     let width = ui.available_width();
-    let n = columns.len().max(rows.iter().map(Vec::len).max().unwrap_or(0)).max(1);
+    let sizing = inbox_layout::table_columns(columns, rows);
+    let n = sizing.equal_shares;
     let bold = yaac_core::design::Type { bold: true, ..text::UI };
     let cell = |r: &[String], c: usize| r.get(c).cloned().unwrap_or_default();
-    #[allow(clippy::cast_precision_loss, reason = "a handful of columns")]
-    let share = ((width - GAP * (n - 1) as f32) / n as f32).max(space::XXL);
     let natural = |c: usize| -> f32 {
         let mut x = if columns.is_empty() { 0.0 } else { ux_side::width(ui, &cell(columns, c), font(bold)) };
         for r in rows {
@@ -554,10 +555,7 @@ fn table(ui: &mut Ui, p: &Palette, columns: &[String], rows: &[Vec<String>]) {
         }
         x.ceil()
     };
-    let mut widths: Vec<f32> = (0..n - 1).map(|c| natural(c).min(share)).collect();
-    #[allow(clippy::cast_precision_loss, reason = "a handful of columns")]
-    let used: f32 = widths.iter().sum::<f32>() + GAP * (n - 1) as f32;
-    widths.push((width - used).max(space::XXL));
+    let widths = sizing.widths(width, natural);
     let lay = |ui: &Ui, r: &[String], t: yaac_core::design::Type| -> Vec<_> { (0..n).map(|c| ux_dialog::wrapped(ui, &cell(r, c), t, p.text, widths[c])).collect() };
     let mut laid = Vec::new();
     if !columns.is_empty() {

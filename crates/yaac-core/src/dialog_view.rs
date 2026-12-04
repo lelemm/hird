@@ -38,7 +38,7 @@
 //! in the body: fields, selectors, checkboxes, disclosures), `dialog.<id>.action.<name>`.
 
 use serde::Serialize;
-use yaac_protocol::{DialogRequest, RequestState};
+use yaac_protocol::{DialogNode, DialogRequest, RequestState, dialog_tree};
 
 use crate::design::depth;
 use crate::dialogs::{self, ButtonStyle, DialogDraft};
@@ -646,6 +646,92 @@ pub fn ultrafast_consent() -> DialogView {
     v.body.push(Block::warning(crate::controls::ULTRAFAST_CONFIRM_BODY));
     v.actions = vec![Action::primary("enable", "Enable Ultrafast").explicit(true), Action::cancel()];
     v
+}
+
+/// Presentation rules for the embedded integrator form in an inbox dialog.
+pub mod inbox_layout {
+    use super::{DialogNode, dialog_tree};
+    use crate::design::{control, line, space, text};
+    use std::borrow::Cow;
+
+    pub const FIELD_MAX: f32 = 480.0;
+    pub const SLIDER_MIN: f32 = 120.0;
+    pub const SLIDER_MAX: f32 = 360.0;
+    pub const SLIDER_RESERVE: f32 = 64.0;
+    pub const SLIDER_READOUT: f32 = 40.0;
+    pub const INTERACTIVE_HEIGHT: f32 = 26.0;
+    pub const SLIDER_RAIL: f32 = space::S;
+    pub const SLIDER_THUMB: f32 = INTERACTIVE_HEIGHT * 2.0 / 2.5;
+    pub const TABLE_COLUMN_GAP: f32 = space::M;
+    pub const TABLE_COLUMN_MIN: f32 = space::XXL;
+    pub const TABLE_ROW_PAD: f32 = space::S;
+
+    /// The equal-share cap applies to all columns before the final flexible one.
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct TableColumns {
+        pub content_columns: usize,
+        pub equal_shares: usize,
+    }
+
+    pub fn table_columns(columns: &[String], rows: &[Vec<String>]) -> TableColumns {
+        let count = columns.len().max(rows.iter().map(Vec::len).max().unwrap_or(0)).max(1);
+        TableColumns { content_columns: count - 1, equal_shares: count }
+    }
+
+    impl TableColumns {
+        #[allow(clippy::cast_precision_loss, reason = "column counts for a UI table")]
+        pub fn widths(&self, available: f32, natural: impl FnMut(usize) -> f32) -> Vec<f32> {
+            let gaps = TABLE_COLUMN_GAP * self.content_columns as f32;
+            let share = ((available - gaps) / self.equal_shares as f32).max(TABLE_COLUMN_MIN);
+            let mut widths: Vec<f32> = (0..self.content_columns).map(natural).map(|width| width.min(share)).collect();
+            let used = widths.iter().sum::<f32>() + gaps;
+            widths.push((available - used).max(TABLE_COLUMN_MIN));
+            widths
+        }
+    }
+
+    /// Numeric label values and fixed copy are common to the form renderers.
+    pub fn progress_label(value: Option<f64>) -> String {
+        value.map_or_else(|| "Working…".to_owned(), |value| format!("{:.0}%", value.clamp(0.0, 1.0) * 100.0))
+    }
+
+    pub fn caption(node: &DialogNode) -> Option<Cow<'_, str>> {
+        let input = dialog_tree::input(node)?;
+        let label = input.label.as_deref()?;
+        Some(if input.required == Some(true) { Cow::Owned(format!("{label} *")) } else { Cow::Borrowed(label) })
+    }
+
+    pub fn hint(node: &DialogNode) -> &str {
+        match node {
+            DialogNode::TextInput(t) => t.placeholder.as_deref().unwrap_or_default(),
+            DialogNode::Number(_) => "0",
+            DialogNode::Date(_) => "YYYY-MM-DD",
+            DialogNode::Select(s) => s.placeholder.as_deref().unwrap_or("Choose…"),
+            _ => "",
+        }
+    }
+
+    pub fn field_lines(node: &DialogNode) -> u32 {
+        if matches!(node, DialogNode::TextInput(t) if t.multiline == Some(true)) { 3 } else { 1 }
+    }
+
+    pub use crate::design::control::field_height;
+
+    pub fn metrics() -> serde_json::Value {
+        serde_json::json!({
+            "fieldMax": FIELD_MAX,
+            "sliderMin": SLIDER_MIN, "sliderMax": SLIDER_MAX, "sliderReserve": SLIDER_RESERVE,
+            "sliderReadout": SLIDER_READOUT, "interactiveHeight": INTERACTIVE_HEIGHT,
+            "sliderRail": SLIDER_RAIL, "sliderThumb": SLIDER_THUMB,
+            "tableColumnGap": TABLE_COLUMN_GAP, "tableColumnMin": TABLE_COLUMN_MIN,
+            "tableRowPad": TABLE_ROW_PAD,
+            "toggleRadius": control::TOGGLE_H / 2.0, "toggleKnob": control::TOGGLE_H - space::HAIR * 2.0,
+            "toggleLead": control::TOGGLE_W + space::XS * 2.0 + crate::design::row::GAP,
+            "checkLead": control::CHECK + space::XS + crate::design::row::GAP,
+            "checkHeight": text::UI.line + line::FOCUS * 2.0,
+        })
+    }
 }
 
 /// Stable anchors and action names for an integrator request in the shared host.
