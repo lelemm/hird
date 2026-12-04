@@ -210,7 +210,7 @@ public partial class AgentsView : UserControl
         else
         {
             Canvas.SetLeft(Card, Math.Max(inset, origin.X + FloatingAnchor.ActualWidth - width));
-            Canvas.SetTop(Card, origin.Y + (_floatingViewport - height) / 2 + CardOffset(height));
+            Canvas.SetTop(Card, origin.Y + (FloatingAnchor.ActualHeight - height) / 2 + CardOffset(height));
         }
     }
 
