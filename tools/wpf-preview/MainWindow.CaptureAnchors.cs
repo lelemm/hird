@@ -152,6 +152,12 @@ public partial class MainWindow
         if (TranscriptPane.Timeline.Children.Count > 0) Surface("timeline", TranscriptPane.Timeline);
         foreach (var element in CaptureControls(TranscriptPane))
         {
+            if (element is Views.TranscriptRowView { RequestCardForCapture: { } request }
+                && IsIncludedInCapture(request.Plate, root))
+            {
+                var viewport = Rect.Intersect(BoundsIn(TranscriptPane.Rows, root), new Rect(size));
+                Record("transcript.card." + request.Id, Rect.Intersect(BoundsIn(request.Plate, root), viewport));
+            }
             var id = AutomationProperties.GetAutomationId(element);
             if (id.StartsWith("timeline.", StringComparison.Ordinal) || id.StartsWith("transcript.compaction.", StringComparison.Ordinal))
                 Surface(id, element, element is Button);

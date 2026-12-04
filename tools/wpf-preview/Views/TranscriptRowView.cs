@@ -1046,6 +1046,11 @@ public sealed class TranscriptRowView : UserControl
     private Button? FocusedAction => Keyboard.FocusedElement is Button { Tag: string id } button
         && buttons.TryGetValue(id, out var action) && action == button ? button : null;
 
+    internal (string Id, FrameworkElement Plate)? RequestCardForCapture =>
+        card && row is { } item &&
+        item.Data.Value("requestLocation").Value("requestId").Text() is { Length: > 0 } id
+            ? (id, plate) : null;
+
     internal TranscriptRow? FocusedApproval => row?.Kind == "approval"
         && FocusedAction is { IsEnabled: true, Tag: string id }
         && id.StartsWith("approval:", StringComparison.Ordinal) ? row : null;

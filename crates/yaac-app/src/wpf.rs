@@ -302,9 +302,9 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
                 *next = None;
             }
             drop(next);
-            // Drive the existing async workers and timers without creating any egui widgets.
+            // An offscreen fixture still shows its conversation in the captured frame.
             app.client.set_showing(
-                (window_shown && !app.ui.settings)
+                ((window_shown || scene.is_some()) && !app.ui.settings)
                     .then(|| selected_thread(&app).filter(|key| app.browsers.chat_visible(key)).cloned())
                     .flatten()
                     .into_iter()
