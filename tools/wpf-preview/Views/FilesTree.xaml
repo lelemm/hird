@@ -15,10 +15,10 @@
           <Setter.Value>
             <ControlTemplate TargetType="TreeViewItem">
               <StackPanel>
-                <Border x:Name="Row" MouseLeftButtonUp="FolderRowClicked" Height="24" CornerRadius="3" Background="Transparent">
+                <Border x:Name="Row" MouseLeftButtonUp="FolderRowClicked" Height="{DynamicResource Design.row.one}" CornerRadius="{DynamicResource Design.radius.control.corners}" Background="Transparent">
                   <ContentPresenter ContentSource="Header" VerticalAlignment="Center"/>
                 </Border>
-                <ItemsPresenter x:Name="Children" Margin="16,0,0,0"/>
+                <ItemsPresenter x:Name="Children" Margin="{DynamicResource Design.row.indent.left}"/>
               </StackPanel>
               <ControlTemplate.Triggers>
                 <DataTrigger Binding="{Binding Directory}" Value="True"><Setter TargetName="Row" Property="Cursor" Value="Hand"/></DataTrigger>
@@ -44,6 +44,7 @@
       <HierarchicalDataTemplate ItemsSource="{Binding Children}">
         <StackPanel Orientation="Horizontal">
           <Button AutomationProperties.Name="{Binding Name}" Style="{StaticResource YaacQuietButton}"
+                  Height="{DynamicResource Design.row.one}"
                   Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=TreeViewItem}}"
                   HorizontalContentAlignment="Left" Padding="3,1" ToolTip="{Binding Path}"
                   IsEnabled="{Binding CanOpen}" Click="OpenName" PreviewMouseDown="MiddleName">

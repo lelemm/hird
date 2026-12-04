@@ -60,6 +60,7 @@ public partial class BrowserView : UserControl
         DismissError.Click += (_, _) => { dismissedError = ErrorBanner.Text; ErrorRow.Visibility = Visibility.Collapsed; };
         DiscoverySpinner.Content = new RunningSpinner();
         TabAvailable.SizeChanged += (_, _) => SizeTabs();
+        TabStrip.PreviewKeyDown += TabStripKeyDown;
         TabScroll.ScrollChanged += (_, _) =>
         {
             LeftFade.Visibility = TabScroll.HorizontalOffset > .5 ? Visibility.Visible : Visibility.Collapsed;

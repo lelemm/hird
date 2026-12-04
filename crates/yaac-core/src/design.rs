@@ -149,6 +149,7 @@ pub mod scroll {
 /// Side-pane component dimensions.
 pub mod pane {
     pub const MENU_W: f32 = 240.0;
+    pub const TAB_STRIP: f32 = 40.0;
     pub const TAB_MIN: f32 = 110.0;
     pub const TAB_MAX: f32 = 200.0;
     pub const ADDRESS_MIN: f32 = 80.0;
@@ -369,7 +370,7 @@ pub fn metrics() -> Value {
         "shell": { "windowMinWidth": shell::WINDOW_MIN_WIDTH, "windowMinHeight": shell::WINDOW_MIN_HEIGHT,
             "splitFrom": shell::SPLIT_FROM, "sidebarInlineFrom": shell::SIDEBAR_INLINE_FROM,
             "sidebarDrawerWidth": shell::SIDEBAR_DRAWER_WIDTH, "titlebar": shell::TITLEBAR, "columnMax": shell::COLUMN_MAX, "chatDefaultWidth": shell::CHAT_DEFAULT_WIDTH, "columnMin": shell::COLUMN_MIN, "paneMin": shell::PANE_MIN, "pillGutter": shell::PILL_GUTTER },
-        "pane": { "menuWidth": pane::MENU_W, "tabMin": pane::TAB_MIN, "tabMax": pane::TAB_MAX, "addressMin": pane::ADDRESS_MIN, "terminalSearchWidth": pane::TERMINAL_SEARCH_W },
+        "pane": { "menuWidth": pane::MENU_W, "tabStrip": pane::TAB_STRIP, "tabMin": pane::TAB_MIN, "tabMax": pane::TAB_MAX, "addressMin": pane::ADDRESS_MIN, "terminalSearchWidth": pane::TERMINAL_SEARCH_W },
         "commander": {
             "width": commander::WIDTH, "top": commander::TOP, "query": commander::QUERY,
             "bottom": commander::BOTTOM, "queryPad": commander::QUERY_PAD,
