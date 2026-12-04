@@ -114,6 +114,8 @@ pub(super) fn view(app: &YaacApp) -> Value {
             form["submitBlocked"] = json!(why);
         }
         form
+    } else if let Some(d) = &u.move_dialog && u.platform != yaac_core::input::Platform::Android {
+        described("move", d.view(state))
     } else if let Some(d) = &u.move_dialog {
         let mut fields = vec![];
         if d.blocked.is_none() {
@@ -487,6 +489,13 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
             }
             "move" => {
                 if let Some(d) = &mut app.ui.move_dialog {
+                    if let Some(item) = v["choice"].as_str().filter(|id| {
+                        current["presentation"]["body"].as_array().into_iter().flatten()
+                            .flat_map(|block| block["menu"].as_array().into_iter().flatten())
+                            .any(|entry| entry["id"] == *id && entry["disabled"].is_null())
+                    }) {
+                        d.choose(&app.client.state, item);
+                    }
                     if let Some(project) = v["project"].as_str() {
                         d.set_project(project);
                     }

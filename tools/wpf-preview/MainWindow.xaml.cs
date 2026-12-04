@@ -756,6 +756,20 @@ public partial class MainWindow : Window
     {
         ReportBrowserInput(ThreadContent.IsKeyboardFocusWithin);
         var key = args.Key == Key.System ? args.SystemKey : args.Key;
+        if (dialogMenu is { } menu)
+        {
+            if (key == Key.Escape && Keyboard.Modifiers == ModifierKeys.None)
+            {
+                DismissDialogMenu();
+                args.Handled = true;
+            }
+            else if (!menu.IsKeyboardFocusWithin)
+            {
+                menu.Focus();
+                args.Handled = true;
+            }
+            return;
+        }
         if (TopModal is { } modal)
         {
             if (!modal.IsKeyboardFocusWithin)

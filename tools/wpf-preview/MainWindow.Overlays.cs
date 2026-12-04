@@ -33,6 +33,7 @@ public partial class MainWindow
 
     internal void AddModal(ModalSurface surface)
     {
+        DismissDialogMenu();
         if (TopModal is { } previous) previous.Visibility = Visibility.Collapsed;
         ComposerPane.DismissPickers();
         AgentsPane.DismissFloatingCard();
@@ -45,6 +46,7 @@ public partial class MainWindow
     internal void RemoveModal(ModalSurface surface, IInputElement? opener)
     {
         var wasTop = TopModal == surface;
+        if (wasTop) DismissDialogMenu();
         ModalLayer.Children.Remove(surface);
         if (!wasTop) return;
         if (TopModal is { } next) next.Visibility = Visibility.Visible;
@@ -226,7 +228,7 @@ public partial class MainWindow
         var blocked = Text(data, "submitBlocked");
         dialogSubmit!.Content = submit;
         dialogSubmit.Visibility = submit.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-        dialogSubmit.IsEnabled = blocked.Length == 0;
+        dialogSubmit.IsEnabled = data.Value("submitBlocked").ValueKind != JsonValueKind.String;
         dialogSubmit.ToolTip = blocked.Length == 0 ? null : blocked;
         ToolTipService.SetShowOnDisabled(dialogSubmit, true);
         if (descriptor.ValueKind == JsonValueKind.Object)

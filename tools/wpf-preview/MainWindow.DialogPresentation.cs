@@ -19,6 +19,7 @@ public partial class MainWindow
         var signature = body.GetRawText();
         if (signature == presentationBodySignature) return;
         presentationBodySignature = signature;
+        DismissDialogMenu();
         var scope = "dialog." + Text(descriptor, "id");
         var focusedId = Keyboard.FocusedElement is DependencyObject focused
             ? AutomationProperties.GetAutomationId(focused) : "";
@@ -66,6 +67,34 @@ public partial class MainWindow
                     });
                     AddControl(check, name);
                     element = check;
+                    break;
+                case "selector":
+                    var selector = new StackPanel();
+                    var selectorName = Text(block, "name");
+                    var selectorText = new StackPanel { Orientation = Orientation.Horizontal };
+                    var selectorLabel = DialogText(Text(block, "label"));
+                    selectorLabel.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
+                    selectorText.Children.Add(selectorLabel);
+                    var selectorValue = DialogText(Text(block, "value"));
+                    selectorValue.SetResourceReference(MarginProperty, "Design.space.s.left");
+                    selectorText.Children.Add(selectorValue);
+                    var choice = DialogAction("", "quiet");
+                    choice.Content = selectorText;
+                    choice.HorizontalAlignment = HorizontalAlignment.Left;
+                    choice.IsEnabled = block.Value("menu").Elements().Any();
+                    choice.ToolTip = block.Value("reason").OptionalText();
+                    ToolTipService.SetShowOnDisabled(choice, true);
+                    AutomationProperties.SetName(choice, Text(block, "label"));
+                    choice.Click += (_, _) => OpenDialogMenu(choice, scope + "." + selectorName,
+                        block.Value("menu"), item => Send("dialog.change", new
+                        {
+                            id = identifier, instance, values = new { choice = item },
+                        }));
+                    selector.Children.Add(choice);
+                    if (block.Value("caption").OptionalText() is { } reason)
+                        selector.Children.Add(DialogText(reason, caption: true));
+                    AddControl(choice, selectorName);
+                    element = selector;
                     break;
                 case "group":
                     var group = new StackPanel();

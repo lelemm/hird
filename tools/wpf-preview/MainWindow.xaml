@@ -434,6 +434,11 @@
           shell:WindowChrome.IsHitTestVisibleInChrome="True">
       <Border x:Name="ModalScrim" />
     </Grid>
+    <Grid x:Name="DialogMenuLayer" Panel.ZIndex="9" Visibility="Collapsed"
+          shell:WindowChrome.IsHitTestVisibleInChrome="True" PreviewMouseDown="DialogMenuOutside">
+      <Border Background="Transparent" />
+      <Canvas x:Name="DialogMenuCanvas" ClipToBounds="True" />
+    </Grid>
     <views:ImageViewer x:Name="ImageOverlay" Panel.ZIndex="6" Visibility="Collapsed"
                        shell:WindowChrome.IsHitTestVisibleInChrome="True" />
     <Grid x:Name="InboxOverlay" Panel.ZIndex="7" Visibility="Collapsed" Background="#80000000"
