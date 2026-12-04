@@ -297,6 +297,9 @@ addressable after its record and directory names are durable. Its accepted provi
 observations wait for the opening journal events and retain their original order.
 Failure of mandatory opening writes after native acceptance preserves the
 original operation ID and records an uncertain outcome.
+Family Delete's local commit checks admitted provider requests again after the
+last record write. The local cutoff and removal share one event-loop step. The
+provider's successful request receipt still requires both destination barriers.
 Block autonomous delivery throughout a pending hold change. Wait for the record before
 acknowledging an effect that depends on it.
 Serialize queue updates within each thread and stream their primary snapshots through

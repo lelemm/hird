@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Readable } from "node:stream";
 import { test } from "node:test";
+import { ProviderIngress } from "../src/providers/ingress.js";
 import { IngressLog, IngressRecordTooLarge } from "../src/providers/ingress-log.js";
 import { DEFAULT_JOURNAL_OPTIONS, Journal } from "../src/session/journal.js";
 import type { ThreadEvent } from "../src/protocol/generated/types.js";
@@ -24,6 +25,44 @@ function write(fd: number, bytes: Buffer): Promise<number> {
     fs.write(fd, bytes, (error, written) => error ? reject(error) : resolve(written));
   });
 }
+
+test("a raised request blocks Delete from carrier admission through destination persistence", async () => {
+  const home = tmpHome("ingress-delete-");
+  let apply!: () => void;
+  const atDestination = new Promise<void>(resolve => { apply = resolve; });
+  let release!: () => void;
+  const destinationBarrier = new Promise<void>(resolve => { release = resolve; });
+  const ingress = await ProviderIngress.open(home, async ({ fact }) => {
+    assert.equal(fact.type, "requestRaised");
+    apply();
+    await destinationBarrier;
+  }, () => {}, () => {});
+  const source = await ingress.source("provider", "store");
+  try {
+    let committed = false;
+    let confirm!: () => void;
+    const confirmation = new Promise<void>(resolve => { confirm = resolve; });
+    assert.equal(source.offer({ type: "requestRaised", thread: "thread", turnId: "turn", requestId: "question",
+      request: { requestKind: "question", questions: [] }, persisted: (error) => {
+        assert.ifError(error);
+        committed = true;
+        confirm();
+      } }), true);
+    assert.equal(ingress.hasPendingRequest("provider", "store", "thread"), true);
+    assert.equal(ingress.hasPendingRequest("provider", "other-store", "thread"), false);
+    await atDestination;
+    assert.equal(ingress.hasPendingRequest("provider", "store", "thread"), true);
+    assert.equal(committed, false);
+    release();
+    await confirmation;
+    assert.equal(ingress.hasPendingRequest("provider", "store", "thread"), false);
+  } finally {
+    release();
+    await source.close(true);
+    await ingress.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
 
 test("provider ingress makes an ordered prefix readable only after the batch barrier", async () => {
   const home = tmpHome("ingress-batch-");

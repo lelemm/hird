@@ -398,6 +398,7 @@ export type ProviderEvent =
       requestId: RequestId;
       request: RaisedRequest;
       blocking?: boolean;
+      persisted?: (error?: unknown) => void;
       /**
        * The thread's mode when the harness asked, as the provider knows it. yaacd answers a
        * tool approval itself when this mode is in the `fullAccess` tier (P342, P437).

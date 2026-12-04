@@ -73,7 +73,8 @@ function validFact(fact: unknown): fact is ProviderEvent {
 
 /** Owns the handoff between a verified provider source and its session stores. */
 export class ProviderIngress {
-  private readonly callbacks = new Map<string, { committed?: (error?: unknown) => void }>();
+  private readonly callbacks = new Map<string, { committed?: (error?: unknown) => void; releaseRequest?: () => void }>();
+  private readonly pendingRequests = new Map<string, number>();
   private accepting = true;
   private readonly admittedWrites = new Set<Promise<void>>();
   private readonly admittedFlushes = new Set<Promise<void>>();
@@ -108,6 +109,21 @@ export class ProviderIngress {
 
   get pressure() { return { retainedBytes: this.retainedBytes, blockedCarriers: this.blockedCarriers }; }
 
+  hasPendingRequest(instance: string, store: string | null | undefined, thread: string): boolean {
+    return this.pendingRequests.has(JSON.stringify([instance, store, thread]));
+  }
+
+  private trackRequest(instance: string, store: string, fact: ProviderEvent): (() => void) | undefined {
+    if (fact.type !== "requestRaised") return;
+    const key = JSON.stringify([instance, store, fact.thread]);
+    this.pendingRequests.set(key, (this.pendingRequests.get(key) ?? 0) + 1);
+    return () => {
+      const remaining = this.pendingRequests.get(key)! - 1;
+      if (remaining) this.pendingRequests.set(key, remaining);
+      else this.pendingRequests.delete(key);
+    };
+  }
+
   async source(instance: string, store: string): Promise<IngressSource> {
     if (!this.accepting) throw new Error("provider ingress stopped");
     const source = { instance, store, generation: randomId("ingress-", 16) };
@@ -118,7 +134,7 @@ export class ProviderIngress {
     let gap = false;
     let parked = 0;
     const saved = new Set<Promise<void>>();
-    const retained: { fact: ProviderEvent; committed?: (error?: unknown) => void; bytes: number }[] = [];
+    const retained: { fact: ProviderEvent; committed?: (error?: unknown) => void; releaseRequest?: () => void; bytes: number }[] = [];
     let storing: Promise<void> | undefined;
     const gapped = (error: unknown) => {
       if (gap) return;
@@ -127,12 +143,12 @@ export class ProviderIngress {
       this.markGap({ instance, store, gapSince: openedAt });
       void this.storage.endCoverage(source, false).catch(() => {});
     };
-    const write = (fact: ProviderEvent, committed?: (error?: unknown) => void) => {
+    const write = (fact: ProviderEvent, committed?: (error?: unknown) => void, releaseRequest?: () => void) => {
       const identity = { ...source, ordinal: ordinal + 1 };
       const id = `${identity.generation}:${identity.ordinal}`;
       const written = this.storage.append({ source: identity, observedAt: nowIso(), fact });
       ordinal++;
-      this.callbacks.set(id, { committed });
+      this.callbacks.set(id, { committed, releaseRequest });
       const pending = written.then(() => {
         void this.drain().catch(() => {});
       }, (error: unknown) => {
@@ -149,7 +165,7 @@ export class ProviderIngress {
     const flush = async () => {
       for (let next = retained[0]; next; next = retained[0]) {
         try {
-          write(next.fact, next.committed);
+          write(next.fact, next.committed, next.releaseRequest);
           retained.shift();
           this.retainedBytes -= next.bytes;
         } catch (error) {
@@ -166,14 +182,16 @@ export class ProviderIngress {
         if ("persisted" in fact) delete fact.persisted;
         // The durable answer, including redaction, belongs to the session's request store.
         if (fact.type === "requestResolved" && fact.answer?.requestKind !== "approval") delete fact.answer;
+        const releaseRequest = this.trackRequest(instance, store, fact);
         if (!retained.length) {
           try {
-            write(fact, committed);
+            write(fact, committed, releaseRequest);
             return true;
           } catch (error) {
             if (!(error instanceof StorageBackpressure)) {
               // Fence this carrier and keep the durable coverage marker discoverable.
               gapped(error);
+              releaseRequest?.();
               committed?.(error);
               return false;
             }
@@ -182,9 +200,10 @@ export class ProviderIngress {
         const bytes = 4 * incomingBytes(fact);
         if (this.retainedBytes + bytes > RETAINED_BYTES) {
           if (!producerKeepsFact) gapped(new StorageBackpressure("storage is behind on provider ingress"));
+          releaseRequest?.();
           return false;
         }
-        retained.push({ fact: structuredClone(fact), committed, bytes });
+        retained.push({ fact: structuredClone(fact), committed, releaseRequest, bytes });
         this.retainedBytes += bytes;
         if (!storing) {
           const work = flush().catch((error: unknown) => {
@@ -337,6 +356,7 @@ export class ProviderIngress {
       const observed = notify && record.fact.type === "turnCompleted"
         ? { ...record, fact: { ...record.fact, persisted: confirm } } : record;
       await this.apply(observed, original !== undefined);
+      original?.releaseRequest?.();
       confirm();
     } catch (error) {
       confirm(error);

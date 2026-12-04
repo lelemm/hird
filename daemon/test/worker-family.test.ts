@@ -297,7 +297,7 @@ test("target reservation archives and restores the verified native family once",
   assert.deepEqual(restoreEffects, [childNative, parentNative]);
 });
 
-for (const outcome of ["complete", "late question", "interrupted local commit"] as const) {
+for (const outcome of ["complete", "late question", "late question at record drain", "interrupted local commit"] as const) {
   test(`native family Delete verifies leaves first and preserves YAAC records until commit: ${outcome}`, async (t) => {
     const home = tmpHome("yaac-family-delete-");
     let daemon = await startDaemon(home);
@@ -395,6 +395,64 @@ for (const outcome of ["complete", "late question", "interrupted local commit"] 
     assert.deepEqual(calls, [leaf.record.native, parent.record.native]);
     assert.ok(fs.existsSync(leaf.dir) && fs.existsSync(parent.dir));
     const commit = { ...common, opId: opId() };
+    if (outcome === "late question at record drain") {
+      const open = fs.promises.open;
+      let recordParked!: () => void;
+      const parked = new Promise<void>(resolve => { recordParked = resolve; });
+      let resumeRecord!: () => void;
+      const released = new Promise<void>(resolve => { resumeRecord = resolve; });
+      let enteredDrain!: () => void;
+      const draining = new Promise<void>(resolve => { enteredDrain = resolve; });
+      const drainRecord = leaf.drainRecord.bind(leaf);
+      leaf.drainRecord = (cutoff) => {
+        enteredDrain();
+        return drainRecord(cutoff);
+      };
+      fs.promises.open = (async (...args: Parameters<typeof open>) => {
+        const handle = await open(...args);
+        if (String(args[0]).startsWith(path.join(leaf.dir, "thread.json.tmp-"))) {
+          const sync = handle.sync.bind(handle);
+          handle.sync = async () => { recordParked(); await released; return sync(); };
+        }
+        return handle;
+      }) as typeof open;
+      let commitSettled: Promise<void> | undefined;
+      let recordWrite: Promise<void> | undefined;
+      try {
+        leaf.record.preview = "Parked metadata update";
+        recordWrite = leaf.saveRecord();
+        await parked;
+        commitSettled = assert.rejects(host.request("thread/familyCommitDelete", commit), { code: "awaiting_user" });
+        void commitSettled.catch(() => {});
+        await draining;
+        assert.equal(leaf.deleted, false);
+        const requestId = "late-question-at-delete-cut";
+        const confirmed = new Promise<void>((resolve, reject) => {
+          fake.events.emit({ type: "requestRaised", thread: leaf.record.native, turnId: "late-native-turn", requestId,
+            request: { requestKind: "question", questions: [{ id: "q1", text: "Keep this question?", options: [] }] }, blocking: true,
+            persisted: (error) => error ? reject(error) : resolve() });
+        });
+        await confirmed;
+        assert.match(fs.readFileSync(path.join(leaf.dir, "requests.json"), "utf8"), new RegExp(requestId));
+        assert.ok(leaf.journal!.entries().some(({ event }) => event.type === "itemStarted" && event.item.kind === "request"
+          && event.item.requestId === requestId));
+        resumeRecord();
+        await commitSettled;
+        assert.ok(fs.existsSync(leaf.dir) && fs.existsSync(parent.dir));
+        assert.deepEqual(calls, [leaf.record.native, parent.record.native]);
+        await host.close();
+        await daemon.stop("reopen a pending question from interrupted Delete");
+        daemon = await startDaemon(home);
+        host = await attach();
+        assert.equal(daemon.core.thread(child.id)?.requests.get(requestId)?.state, "pending");
+        assert.ok((await readAll(host, child.id)).flatMap(page => page.items).some(item => item.kind === "request" && item.requestId === requestId));
+      } finally {
+        resumeRecord();
+        fs.promises.open = open;
+        await Promise.allSettled([recordWrite, commitSettled]);
+      }
+      return;
+    }
     if (outcome === "interrupted local commit") {
       const target = daemon.core as unknown as { forget(thread: typeof parent, verify?: () => void): Promise<void> };
       const forget = target.forget.bind(target);

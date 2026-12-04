@@ -737,6 +737,9 @@ any other. Each provider adapter has a test proving the model can tell an agent'
 - At shutdown `yaacd` stops starting mailbox deliveries, drains handoffs already underway,
   and keeps accepted mail and pending receipts for the next connection. A waiting tool call
   detaches while its durable question remains in the transcript.
+- During family Delete, a provider request already in admission or pending in a thread ledger
+  blocks the local removal. A question arriving while record writes drain is recorded in its
+  thread even if the native removal has already completed.
 - A `wait` does not destroy what it returns. It hands over messages up to a **cursor**, and the
   mailbox advances only when the agent's next call or next turn confirms that cursor. A `wait`
   that times out or is cancelled has consumed nothing.

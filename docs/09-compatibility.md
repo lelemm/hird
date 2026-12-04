@@ -425,6 +425,8 @@ commits the local YAAC removals after the coordinator has settled every native
 member. A target status query with the original native command ID rechecks an
 outstanding Delete result without changing its original receipt. With only the
 cleanup ID, the target checks its complete reservation before local commit.
+The local check follows outstanding record writes. If a provider request arrived,
+the target retains the affected history and withholds the local commit receipt.
 After a restart, the coordinator rechecks the participants before finishing an
 outstanding local commit. A hub announces the feature to its windows with `threadFamilyDelete`
 in `hub/hello`. Earlier peers continue to use the negotiated archive and

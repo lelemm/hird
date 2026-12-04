@@ -1017,6 +1017,10 @@ An unreadable primary or segment fences family retention and keeps verified reco
 available. If the ledger paths fail, an already observed request can use the separate
 journal recovery directory. While all paths are unavailable, its input charge stays held
 until a durable copy exists or shutdown leaves ingress application pending.
+Family Delete drains outstanding record writes before its final local check. A request
+in the provider carrier, the thread input queue, or the pending ledger blocks removal.
+The final check and local cutoff execute together. The provider's receipt for a raised
+request follows the request ledger and journal barriers.
 For a recovered question, the ledger keeps both the original request identity and its
 saved answer. A live mesh tool receives the answer after the offer is durable. The
 daemon verifies its receipt before resolving the question. A detached question uses a

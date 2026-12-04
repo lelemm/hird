@@ -507,6 +507,7 @@ export class Core {
   private readonly ingressStarts = new Map<string, Set<() => void>>();
   private readonly providerGapNotices = new Set<string>();
   private providerIngress?: ProviderIngress;
+  private readonly arrivingRequests = new WeakMap<ThreadRuntime, number>();
   private readonly providerDecode = new DecodeBudget();
   private buffered = new Map<string, Array<{ event: ProviderEvent; admission: InputAdmission }>>();
   private readonly pressureReported = new Set<string>();
@@ -5642,12 +5643,13 @@ export class Core {
     if (rt.requestLedgerUnknown || rt.queueLedgerUnknown || this.requestStorage.has(rt) || this.requestWrites.has(rt) || this.queueWrites.has(rt)) {
       blockers.push({ code: "pending_work_unknown", detail: "YAAC could not reconcile this thread's pending-work ledger." });
     }
-    if ([...rt.requests.values()].some((request) => request.state !== "resolved" && request.state !== "expired")
+    if (this.arrivingRequests.has(rt) || this.providerIngress?.hasPendingRequest(rt.record.instance, rt.record.storeKey, rt.record.native)
+      || [...rt.requests.values()].some((request) => request.state !== "resolved" && request.state !== "expired")
       || this.channels.threadHasPending(rt.id)) {
       blockers.push({ code: "awaiting_user", detail: "This thread has a request waiting for you or still being settled." });
     }
     if (rt.waiting.size) blockers.push({ code: "worker_waiting", detail: "This thread is waiting for another agent." });
-    if (rt.activeTurn || rt.expectTurn || rt.dispatching || rt.claimed || rt.compactDriver) {
+    if (rt.activeTurn || rt.expectTurn || rt.dispatching || rt.claimed || rt.compactDriver || rt.opening) {
       blockers.push({ code: "turn_in_progress", detail: "This thread is running." });
     }
     if (rt.queue.length || rt.userQueue.length) blockers.push({ code: "queued_work", detail: "This thread has queued work." });
@@ -6138,12 +6140,21 @@ export class Core {
             this.updateIndex(rt);
             throw rpc(workBlocker || disposition === "unchanged" ? "retention_stopped" : "outcome_unknown", message);
           }
-        } else {
-          this.assertRetentionWorkSettled(rt);
-          this.forgotten.add(this.nativeKey(rt.record.instance, rt.record.native));
-          this.opts.persistence.replaceSync(this.forgottenFile, "forgotten.json", JSON.stringify({ natives: [...this.forgotten] }));
         }
-        await this.forget(rt);
+        await this.forget(rt, () => {
+          if (p.alsoInHarness === true) {
+            try { this.assertRetentionWorkSettled(rt); }
+            catch (error) {
+              const message = error instanceof NotActed ? error.error.message : (error as Error).message;
+              throw rpc("outcome_unknown", `${message} YAAC kept the thread and its history.`);
+            }
+          } else {
+            this.assertRetentionWorkSettled(rt);
+            const next = new Set(this.forgotten).add(this.nativeKey(rt.record.instance, rt.record.native));
+            this.opts.persistence.replaceSync(this.forgottenFile, "forgotten.json", JSON.stringify({ natives: [...next] }));
+            this.forgotten = next;
+          }
+        });
         return {};
       }, p.alsoInHarness === true);
     });
@@ -6166,29 +6177,32 @@ export class Core {
     await this.requestWrites.get(rt)?.catch(() => {});
     await this.queueWrites.get(rt)?.catch(() => {});
     await rt.journal?.drain();
-    verify?.();
-    this.voice.endThread(rt.id, "The thread was removed.");
-    this.calls.endThread(rt.id, "The thread was removed.");
-    for (const rec of rt.requests.values()) this.questionWaiters.get(rec)?.(null);
-    rt.deleted = true;
-    await rt.drainRecord();
-    this.spoolSweepDue.delete(rt);
-    this.spoolSweepDeferred.delete(rt);
-    this.spoolSizes.delete(rt.id);
-    for (const w of rt.queue.splice(0)) w.reject(rpc("thread_not_found", "the thread was deleted"));
-    if (rt.flushTimer) clearTimeout(rt.flushTimer);
-    for (const { inputBytes } of rt.pendingDeltas.values()) if (inputBytes) this.opts.persistence.releaseInput(inputBytes);
-    rt.pendingDeltas.clear();
-    this.opts.persistence.assertWritable("thread removal");
-    rt.journal?.destroy();
-    fs.rmSync(rt.dir, { recursive: true, force: true });
+    await rt.drainRecord(() => {
+      // The final check, admission cutoff and local removal form one event-loop step.
+      if (rt.journal?.hasUncommittedEntries) throw rpc("pending_work_unknown", "YAAC kept the thread while its journal has uncommitted work.");
+      verify?.();
+      this.opts.persistence.assertWritable("thread removal");
+      rt.deleted = true;
+      this.voice.endThread(rt.id, "The thread was removed.");
+      this.calls.endThread(rt.id, "The thread was removed.");
+      for (const rec of rt.requests.values()) this.questionWaiters.get(rec)?.(null);
+      this.spoolSweepDue.delete(rt);
+      this.spoolSweepDeferred.delete(rt);
+      this.spoolSizes.delete(rt.id);
+      for (const w of rt.queue.splice(0)) w.reject(rpc("thread_not_found", "the thread was deleted"));
+      if (rt.flushTimer) clearTimeout(rt.flushTimer);
+      for (const { inputBytes } of rt.pendingDeltas.values()) if (inputBytes) this.opts.persistence.releaseInput(inputBytes);
+      rt.pendingDeltas.clear();
+      rt.journal?.destroy();
+      fs.rmSync(rt.dir, { recursive: true, force: true });
+      this.threads.delete(rt.id);
+      this.byNative.delete(rt.record.instance, rt.record.native, rt.id);
+      this.uploads.removeThread(rt.uploadsKey);
+      // A handoff transcript is pinned to its thread: it goes with it.
+      if (rt.record.handoffTranscript) fs.rmSync(path.dirname(rt.record.handoffTranscript), { recursive: true, force: true });
+    });
     await this.opts.persistence.syncDirectory(this.threadsDir);
-    this.uploads.removeThread(rt.uploadsKey);
-    // A handoff transcript is pinned to its thread: it goes with it.
-    if (rt.record.handoffTranscript) fs.rmSync(path.dirname(rt.record.handoffTranscript), { recursive: true, force: true });
-    this.threads.delete(rt.id);
-    this.byNative.delete(rt.record.instance, rt.record.native, rt.id);
-    if (this.index.remove(rt.id)) this.broadcast("thread/removed", { threadId: rt.id, token: this.index.token });
+    if (!this.threads.has(rt.id) && this.index.remove(rt.id)) this.broadcast("thread/removed", { threadId: rt.id, token: this.index.token });
     this.activity.emit();
   }
 
@@ -6315,7 +6329,6 @@ export class Core {
       return false;
     }
     if (!this.opts.persistence.inputIsSlow) this.pressureReported.delete(instanceId);
-    const finish = () => { if (!admission.retained) this.opts.persistence.releaseInput(admission.bytes); };
     const native = "thread" in ev ? ev.thread : ev.type === "threadChanged" ? ev.info.native : undefined;
     const key = native === undefined ? undefined : this.nativeKey(instanceId, native);
     const ingress = admission.ingress;
@@ -6327,6 +6340,16 @@ export class Core {
       this.bufferEvent(instanceId, ev, admission);
       return;
     }
+    const arriving = ev.type === "requestRaised" ? rt : undefined;
+    if (arriving) this.arrivingRequests.set(arriving, (this.arrivingRequests.get(arriving) ?? 0) + 1);
+    const finish = () => {
+      if (!admission.retained) this.opts.persistence.releaseInput(admission.bytes);
+      if (arriving) {
+        const remaining = this.arrivingRequests.get(arriving)! - 1;
+        if (remaining) this.arrivingRequests.set(arriving, remaining);
+        else this.arrivingRequests.delete(arriving);
+      }
+    };
     const starting = rt && this.turnBegins.get(rt);
     const previous = (key === undefined ? undefined : this.providerTails.get(key)) ?? (starting && !starting.settled ? starting.committed : undefined);
     try {
@@ -6430,8 +6453,11 @@ export class Core {
       if (ev.type === "threadObserved" && this.caps.autoDiscover === false) return;
       // A conversation the user deleted from YAAC only stays out.
       if (this.isForgotten(instanceId, ev.thread)) {
-        if ("persisted" in ev) ev.persisted?.();
-        return;
+        if (ev.type !== "requestRaised") {
+          if ("persisted" in ev) ev.persisted?.();
+          return;
+        }
+        this.remember(instanceId, ev.thread);
       }
       if (instance.config.kind === "codex") {
         // Events and approvals must reach the journal even if we do not yet know how to file
@@ -6442,6 +6468,7 @@ export class Core {
       }
     }
     if (rt.deleted) {
+      if (ev.type === "requestRaised") throw new Error("a provider request reached a removed thread binding");
       if ("persisted" in ev) ev.persisted?.();
       return;
     }
@@ -6530,7 +6557,7 @@ export class Core {
         return;
       }
       case "requestRaised":
-        return this.recordProviderRequest(rt, ev, admission);
+        return this.recordProviderRequest(rt, ev, admission).then(() => ev.persisted?.());
       case "requestResolved": {
         const rec = rt.requests.get(ev.requestId);
         if (!rec || rec.state === "resolved") {

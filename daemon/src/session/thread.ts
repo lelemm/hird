@@ -428,8 +428,14 @@ export class ThreadRuntime {
     }
   }
 
-  async drainRecord(): Promise<void> {
-    await this.lastRecordWrite?.barrier.catch(() => {});
+  async drainRecord(cutoff?: () => void): Promise<void> {
+    let pending = this.lastRecordWrite;
+    while (pending) {
+      await pending.barrier.catch(() => {});
+      if (pending === this.lastRecordWrite) break;
+      pending = this.lastRecordWrite;
+    }
+    cutoff?.();
   }
 
   async saveRuntime(): Promise<void> {

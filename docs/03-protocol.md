@@ -821,6 +821,8 @@ directory names, or initial runtime and journal records, `thread/start` reports
 `outcome_unknown` under the original operation ID. A successful opening
 and an index row both depend on the durable record. A deletion notification from the
 harness is recorded as unavailable while YAAC retains the local transcript for review.
+A pending provider request can stop `thread/familyCommitDelete` after native removal.
+YAAC keeps the affected local history and does not complete the Delete receipt.
 Queue admission and edits wait for the queue snapshot and its journal change. An
 automatic dispatch or `turn/queuePromote` waits for a durable handoff marker before
 sending input. An interrupted handoff remains uncertain on recovery. The target
