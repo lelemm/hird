@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -112,7 +113,13 @@ fun ThreadScreen(
 
     val chat: @Composable ColumnScope.() -> Unit = {
         for (b in shell["banners"].objects) Banner(b, shell["threadId"].str, send)
-        shell["status"].obj()?.let { st ->
+        for (notice in shell["publicNotices"].list) {
+            val model = dev.yaac.android.ui.transcript.PublicRow.read(notice)
+            Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                PublicRowContent(model) { action -> send("shell.noticeAction", mapOf("id" to model.id, "action" to action.id)) }
+            }
+        }
+        if (shell["publicNotices"] == null) shell["status"].obj()?.let { st ->
             st["text"].text?.let { text ->
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).clip(RoundedCornerShape(6.dp)).background(c.input).padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     T(text, type.ui, when (st["tone"].text) {
@@ -148,7 +155,7 @@ fun ThreadScreen(
             // The timeline (A11f) is hidden: hold a finger at the left edge to scrub it.
             // One selection over the whole transcript, so it runs across rows (T05).
             androidx.compose.foundation.text.selection.SelectionContainer { LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(start = dev.yaac.android.ui.transcript.TimelineGutter, end = if (agents["visible"].flag() && agents["pill"]["rowIds"].list.isNotEmpty()) 54.dp else 14.dp, top = 4.dp, bottom = 12.dp)) {
-                items(rows, key = { it["id"].str }, contentType = { it["kind"].str }) { row ->
+                itemsIndexed(rows, key = { index, row -> row["id"].text ?: "~row:$index" }, contentType = { _, row -> row["kind"].str }) { _, row ->
                     // "Unread from here": drawn inside the row's item, so row indices stay the list's.
                     if (unread.dividerBefore == row["id"].str) Column {
                         dev.yaac.android.ui.transcript.UnreadDivider(unread.count)

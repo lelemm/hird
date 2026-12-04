@@ -346,6 +346,12 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
                         app.client.rate_limits_shown(now);
                         if let Some(key) = selected_thread(&app).cloned() {
                             app.tick_running_commands(ui.ctx(), &key);
+                            if app.ui.platform == yaac_core::input::Platform::Android
+                                && let Some(wake) = yaac_core::wake::sticky(&app.client.state, &key)
+                                && let Some(seconds) = yaac_core::wake::card(wake, now, app.zone).repaint_after
+                            {
+                                ui.ctx().request_repaint_after(Duration::from_secs(seconds));
+                            }
                         }
                         if let Some(secs) = yaac_core::limits::next_change(&app.client.state.rate_limits.accounts, now) {
                             ui.ctx().request_repaint_after(Duration::from_secs(u64::try_from(secs).unwrap_or(60)));
@@ -794,6 +800,14 @@ fn view(
         "fonts": app.fonts.native,
         "commander": navigation::command_view(app),
     });
+    if app.ui.platform == yaac_core::input::Platform::Android {
+        shell["publicNotices"] = json!(app.client.window_notice().into_iter().map(|notice| json!({
+            "id": format!("status:{}", notice.id),
+            "fallback": { "summary": notice.text, "state": "" },
+            "tone": notice.tone.as_str(),
+            "actions": [sidebar_view::action("dismissStatus", yaac_core::shell_layout::DISMISS_NOTICE, true)],
+        })).collect::<Vec<_>>());
+    }
     // Only for a client that asked for it (`shell.requestFeed`, the Android client): the
     // WPF window's frames are unchanged.
     if let Some(feed) = &state.hub.request_feed {
@@ -843,7 +857,17 @@ fn requests_view(feed: &yaac_protocol::attach::RequestFeed) -> Value {
         } else {
             json!([])
         };
+        let mut actions = vec![sidebar_view::action("open", "Open", true)];
+        if i.decisions.is_some() {
+            actions.extend([
+                sidebar_view::action("allow", "Allow once", true),
+                sidebar_view::action("deny", "Deny", true),
+            ]);
+        }
         json!({
+            "id": format!("{address}:{}", i.location.request_id),
+            "fallback": { "summary": i.title, "state": "Waiting for you" },
+            "actions": actions,
             "threadId": address.as_str(), "requestId": i.location.request_id, "itemId": i.item_id,
             "workerTitle": i.worker, "kind": i.kind, "title": i.title,
             "detail": format!("{} · {} · {}", i.worker, i.kind, i.title),
@@ -1066,6 +1090,13 @@ fn dispatch(
         "sidebar.new" | "shell.new" => Some(Action::NewThread),
         "settings.start" => Some(Action::StartFirstThread),
         "shell.settings" => Some(Action::Settings(true)),
+        "shell.noticeAction" => {
+            let notice = app.client.window_notice().filter(|notice|
+                string(payload, "id") == format!("status:{}", notice.id)
+                    && string(payload, "action") == "dismissStatus")
+                .ok_or("This notice action is no longer available.")?;
+            Some(Action::DismissError(notice.id, None))
+        }
         "shell.dismissStatus" => payload["id"].as_u64().map(|id| Action::DismissError(id, None)),
         "shell.startWsl" => {
             let id = yaac_protocol::TargetId::from(string(payload, "id"));
@@ -1127,6 +1158,9 @@ fn dispatch(
         // The embedder runs its own browser host (Android WebViews, P380).
         "shell.browserHost" => {
             app.browsers.enable_external_host();
+            if payload["isolatedHtml"] == true && let Some(host) = app.browsers.external.as_mut() {
+                host.isolated_html = true;
+            }
             None
         }
         "shell.platform" => {

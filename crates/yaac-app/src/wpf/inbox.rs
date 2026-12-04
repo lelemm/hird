@@ -59,6 +59,10 @@ pub(super) fn rows(app: &YaacApp) -> Value {
             .map(|e| {
                 let target_name = state.target_name(e.target);
                 json!({
+                    "id": format!("{}:{}", e.target, e.request.request_id),
+                    "fallback": { "summary": e.dialog.title,
+                        "state": if e.request.state == RequestState::Unknown { "Outcome unknown" } else { "Waiting for you" } },
+                    "actions": [sidebar_view::action("open", "Open", true)],
                     "target": e.target, "requestId": e.request.request_id, "title": e.dialog.title,
                     "source": e.dialog.source.name, "targetName": target_name,
                     "detail": dialogs::source_line(e.dialog, &target_name),

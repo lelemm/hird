@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Checkbox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -84,6 +85,36 @@ internal fun BrowserPane(browser: JsonElement?, tab: JsonObject, thread: String,
     }
     fun history(action: String) {
         send("browser.history", mapOf("thread" to thread, "tab" to id, "history" to action))
+    }
+
+    if (tab["localHtml"].flag()) {
+        Column(Modifier.fillMaxSize()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                T(url, type.ui, modifier = Modifier.weight(1f))
+                BrowserButton(PaneGlyph.Reload, "Reload", true) { history("reload") }
+            }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                for (toggle in tab["htmlToggles"].objects) {
+                    val checked = toggle["enabled"].flag()
+                    val label = toggle["label"].str
+                    val set = { enabled: Boolean ->
+                        send("browser.htmlPermission", mapOf("thread" to thread, "tab" to id,
+                            "data" to mapOf("permission" to toggle["action"].str, "enabled" to enabled)))
+                    }
+                    Checkbox(checked, set, modifier = Modifier.semantics { contentDescription = label })
+                    T(label, type.small, modifier = Modifier.clickable { set(!checked) })
+                }
+            }
+            tab["error"].text?.let { T(it, type.small, colors.failure, modifier = Modifier.padding(10.dp)) }
+            AndroidView(
+                factory = ::FrameLayout,
+                modifier = Modifier.fillMaxSize(),
+                onReset = BrowserHost::detach,
+                onRelease = BrowserHost::detach,
+                update = { BrowserHost.attach(id, it) },
+            )
+        }
+        return
     }
 
     Column(Modifier.fillMaxSize()) {

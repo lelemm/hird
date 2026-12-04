@@ -24,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import dev.yaac.android.core.flag
 import dev.yaac.android.core.get
+import dev.yaac.android.core.list
 import dev.yaac.android.core.str
 import dev.yaac.android.core.text
 import dev.yaac.android.ui.CommanderSheet
@@ -449,15 +450,25 @@ private fun YaacApp(
 private fun ShellNotices(shell: kotlinx.serialization.json.JsonElement?, send: (String, Any?) -> Unit) {
     val c = LocalYaac.current
     val type = LocalType.current
-    val status = shell["status"].obj()
+    val status = shell["status"].obj().takeIf { shell["publicNotices"] == null }
+    val notices = shell["publicNotices"].list
     val stopped = shell["stoppedWsl"].let { (it as? kotlinx.serialization.json.JsonArray)?.mapNotNull { e -> e as? kotlinx.serialization.json.JsonObject } }.orEmpty()
-    if (status?.get("text").text == null && stopped.isEmpty()) return
+    if (status?.get("text").text == null && stopped.isEmpty() && notices.isEmpty()) return
     androidx.compose.foundation.layout.Column(Modifier.fillMaxSize().navigationBarsPadding().padding(start = 12.dp, end = 12.dp, bottom = 96.dp),
         verticalArrangement = androidx.compose.foundation.layout.Arrangement.Bottom) {
         for (w in stopped) {
             androidx.compose.foundation.layout.Column(Modifier.fillMaxWidth().padding(top = 6.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(8.dp)).background(c.raised).padding(14.dp)) {
                 T(w["label"].text ?: "", type.ui.copy(fontSize = 15.sp))
                 dev.yaac.android.ui.TextAction("Start it") { send("shell.startWsl", mapOf("id" to w["id"].text)) }
+            }
+        }
+        for (notice in notices) {
+            val model = dev.yaac.android.ui.transcript.PublicRow.read(notice)
+            androidx.compose.foundation.layout.Column(Modifier.fillMaxWidth().padding(top = 6.dp)
+                .clip(androidx.compose.foundation.shape.RoundedCornerShape(8.dp)).background(c.raised).padding(horizontal = 14.dp)) {
+                dev.yaac.android.ui.PublicRowContent(model) { action ->
+                    send("shell.noticeAction", mapOf("id" to model.id, "action" to action.id))
+                }
             }
         }
         status?.get("text").text?.let { text ->

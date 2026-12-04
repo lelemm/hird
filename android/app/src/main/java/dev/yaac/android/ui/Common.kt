@@ -27,6 +27,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -34,6 +35,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.alpha
@@ -282,11 +285,16 @@ fun ShellDialog(data: JsonObject, send: (String, Any?) -> Unit) {
             data["hint"].text?.let { Spacer(Modifier.height(8.dp)); T(it, LocalType.current.small, c.muted) }
             Spacer(Modifier.height(16.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-                val cancel = if (id in setOf("mode", "ultrafast", "pullRequest", "project", "mute", "fork", "quit")) "Cancel" else "Close"
+                val cancel = if (id in setOf("mode", "ultrafast", "pullRequest", "project", "mute", "fork", "quit", "externalLink")) "Cancel" else "Close"
+                val cancelFocus = remember { FocusRequester() }
+                if (id == "externalLink") LaunchedEffect(instance) { cancelFocus.requestFocus() }
                 // A mode change across a tree of workers: Apply to all beside the default (C14).
                 if (id == "mode" && data["workers"] is kotlinx.serialization.json.JsonArray)
                     TextAction("Apply to all") { send("dialog.action", mapOf("id" to id, "instance" to instance, "action" to "all")) }
-                if (id != "updateNotice") TextAction(cancel) { send("dialog.cancel", mapOf("id" to id, "instance" to instance)) }
+                if (id != "updateNotice") TextAction(cancel,
+                    modifier = if (id == "externalLink") Modifier.focusRequester(cancelFocus) else Modifier) {
+                    send("dialog.cancel", mapOf("id" to id, "instance" to instance))
+                }
                 val submit = data["submit"].str
                 val blocked = data["submitBlocked"].text
                 if (submit.isNotEmpty()) {

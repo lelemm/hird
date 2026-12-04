@@ -179,11 +179,13 @@ pub struct ActivityLine {
 }
 
 impl ActivityLine {
-    /// A failed tool or a reported hook problem gets its own row outside the activity folds.
+    /// Failed tools, hook problems and unknown items stay outside the activity folds.
     pub(crate) fn is_visible_problem(&self, item: &Item) -> bool {
         match &item.body {
             ItemBody::ToolCall(_) => self.failed,
-            ItemBody::Notice(notice) => notice.details.as_ref().and_then(|details| details["hookEvent"].as_str()).is_some(),
+            ItemBody::Notice(notice) => matches!(notice.notice_kind, NoticeKind::Unknown(_))
+                || notice.details.as_ref().and_then(|details| details["hookEvent"].as_str()).is_some(),
+            ItemBody::Unknown(_) => true,
             _ => false,
         }
     }
@@ -544,10 +546,17 @@ fn fold_summary(lines: &[ActivityLine]) -> String {
 
 /// The summary rows that remain available for explicitly opened runs.
 pub fn open_runs(state: &AppState, map: &AttentionMap, key: &ThreadKey, expansion: &Expansion) -> BTreeMap<ItemId, (String, bool, usize)> {
+    open_runs_for_projection(state, map, key, expansion, false)
+}
+
+/// Build opened run summaries from the same projection as the displayed transcript.
+pub fn open_runs_for_projection(
+    state: &AppState, map: &AttentionMap, key: &ThreadKey, expansion: &Expansion, show_wakes: bool,
+) -> BTreeMap<ItemId, (String, bool, usize)> {
     if !expansion.runs.iter().any(|(thread, _)| thread == key) {
         return BTreeMap::new();
     }
-    blocks(state, map, key, &Expansion::default())
+    build_blocks(state, map, key, &Expansion::default(), show_wakes)
         .into_iter()
         .filter_map(|block| match block {
             Block::Folded { first, text, failed, last_index, .. } if expansion.runs.contains(&(key.clone(), first.clone())) => {

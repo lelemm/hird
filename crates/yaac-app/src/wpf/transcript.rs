@@ -8,7 +8,7 @@ use yaac_core::permission::{self, BudgetFields, PermissionDecision};
 use yaac_core::requests::{self, CardState};
 use yaac_core::sending::{self, SendState};
 use yaac_core::transcript::Transcript;
-use yaac_core::turns;
+use yaac_core::{turns, wake};
 use yaac_protocol::{
     AgentCallKind, AgentCallOutcome, ApprovalAnswer, InputPart, Item, ItemBody, ItemStatus, MeshPeer, QuestionAnswer,
     QuestionAnswers, RequestBody, RequestItem, RequestResponse, RequestState, TextRole, ToolKind, TurnId,
@@ -300,9 +300,18 @@ fn card(app: &YaacApp, viewing: &ThreadKey, key: &ThreadKey, transcript: &Transc
         RequestBody::Form(f) => (
             "form",
             f.source.clone().unwrap_or_else(|| "Form".to_owned()),
-            if pending { format!("{}\nThis form must be answered in the harness itself.", f.message) } else { f.message.clone() },
+            if pending && app.ui.platform != yaac_core::input::Platform::Android { format!("{}\nThis form must be answered in the harness itself.", f.message) } else { f.message.clone() },
         ),
-        _ => ("request", "Agent request".into(), if pending { "This request must be answered in the harness itself.".into() } else { String::new() }),
+        RequestBody::Unknown(unknown) => {
+            let summary = unknown.fields.get("publicSummary").and_then(Value::as_str)
+                .filter(|text| !text.trim().is_empty()).unwrap_or("This request type needs a newer YAAC.");
+            let text = if app.ui.platform == yaac_core::input::Platform::Android {
+                summary.to_owned()
+            } else if pending {
+                "This request must be answered in the harness itself.".into()
+            } else { String::new() };
+            ("request", "Agent request".into(), text)
+        }
     };
     if request.state == RequestState::Unknown {
         actions.push(sidebar_view::action(
@@ -314,7 +323,9 @@ fn card(app: &YaacApp, viewing: &ThreadKey, key: &ThreadKey, transcript: &Transc
     let approval_layout = (!approval.is_null()).then(|| approval_action_layout(app, &actions));
     let label = place
         .map_or_else(|| label.clone(), |place| format!("{label}\n{place}"));
-    json!({ "approval": approval, "approvalLayout": approval_layout, "requestId": request.request_id, "requestLocation": (request.state == RequestState::Pending).then(|| json!({ "target":key.target,"threadId":key.thread,"requestId":request.request_id })), "kind": kind, "title": title, "text": text, "tone": tone, "status": label,
+    let answer_elsewhere = (is_pending && matches!(request.body, RequestBody::Form(_) | RequestBody::Unknown(_)))
+        .then_some("Answer this request in the harness or in a YAAC client that supports it.");
+    json!({ "pending": is_pending, "answerElsewhere": answer_elsewhere, "approval": approval, "approvalLayout": approval_layout, "requestId": request.request_id, "requestLocation": (request.state == RequestState::Pending).then(|| json!({ "target":key.target,"threadId":key.thread,"requestId":request.request_id })), "kind": kind, "title": title, "text": text, "tone": tone, "status": label,
         "actions": actions, "questions": questions, "fields": fields, "dialog": dialog })
 }
 
@@ -486,6 +497,12 @@ fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
                 "disclosureName": "notice", "copyText": line.text })
         }
         ItemBody::Notice(n) => budget_card(app, key, &n.text),
+        ItemBody::Unknown(unknown) if app.ui.platform == yaac_core::input::Platform::Android => {
+            let kind = unknown.tag("kind");
+            let summary = unknown.fields.get("publicSummary").and_then(Value::as_str).filter(|text| !text.trim().is_empty())
+                .map_or_else(|| format!("{kind} needs a newer YAAC."), str::to_owned);
+            json!({ "kind": "unknownItem", "fallback": { "summary": summary, "state": item.status.as_str() }, "actions": [] })
+        }
         ItemBody::Handoff(h) => {
             let source = ThreadKey::new(key.target.clone(), h.forked_from.clone());
             let title = app.client.state.summary(&source).map_or(h.forked_from.as_str(), |s| s.title.as_str());
@@ -562,6 +579,16 @@ fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
     }
     row["id"] = json!(row_id(item));
     row["actionId"] = json!(item.id);
+    row["itemState"] = json!(match &item.status {
+        ItemStatus::InProgress => "In progress",
+        ItemStatus::Completed => "Completed",
+        ItemStatus::Failed => "Failed",
+        ItemStatus::Declined => "Declined",
+        ItemStatus::Unknown(state) => state.as_str(),
+    });
+    if let Some(source) = yaac_core::message::source_details(&app.client.state, key, item) {
+        row["sentFrom"] = json!(source.expanded);
+    }
     if matches!(string(&row, "kind"), "user" | "task" | "agent") {
         row["stamp"] = json!(crate::messages::item_time(item).map(|at| yaac_core::time::message_time(app.now(), at, app.zone)));
     }
@@ -771,7 +798,19 @@ impl Projection<'_> {
                 None => self.render(index, None, None),
             },
             Block::Task { index } | Block::Prose { index }
-            | Block::Card { index } | Block::Wake { index } | Block::Handoff { index } => self.render(index, None, None),
+            | Block::Card { index } | Block::Handoff { index } => self.render(index, None, None),
+            Block::Wake { index } => {
+                let item = &items[index];
+                let (label, delivery) = match wake::row(item, self.app.zone) {
+                    Some(wake::Row::Ended { label }) => (label, false),
+                    Some(wake::Row::Delivery { label, .. }) => (label, true),
+                    None => return,
+                };
+                let actions = if delivery && wake::destination(&self.app.client.state, self.key, item).is_some() {
+                    vec![sidebar_view::action("openWakeSchedule", wake::OPEN_SCHEDULE_HELP, true)]
+                } else { vec![] };
+                self.push(json!({ "id": item.id, "kind": "wake", "title": label, "actions": actions }), &item.turn_id);
+            }
             Block::Compaction { index, summary } => {
                 let item = &items[index];
                 let Some((label, at, complete)) = activity::compaction(item) else { return };
@@ -882,7 +921,7 @@ fn shell_row(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Tr
     if matches!(item.body, ItemBody::UserMessage(_))
         && let Some(user) = render(app, map, key, transcript, item, markdown, false)
     {
-        for field in ["status", "actions", "stamp"] {
+        for field in ["status", "actions", "stamp", "sentFrom", "itemState"] {
             if !user[field].is_null() {
                 row[field] = user[field].clone();
             }
@@ -973,15 +1012,20 @@ fn conversation(app: &YaacApp, map: &AttentionMap, markdown: &mut super::markdow
     use yaac_core::timeline::{JUMP_BOTTOM, JUMP_LATEST, JUMP_NEW_SUFFIX, JUMP_ONE};
     let state = &app.client.state;
     let transcript = state.transcripts.get(key);
+    let show_wakes = app.ui.platform == yaac_core::input::Platform::Android;
     let restore = app.ui.timeline.force_inset.as_ref().or(app.ui.restore.as_ref());
     let focus = (!preview).then(|| app.ui.focus_card.as_ref().or(app.ui.scroll_to.as_ref())).flatten();
     let (mut rows, anchor, timeline) = if let Some(t) = transcript {
         let expansion = &app.ui.expansion;
-        let blocks = activity::blocks(state, map, key, expansion);
+        let blocks = if show_wakes {
+            activity::blocks_with_wakes(state, map, key, expansion)
+        } else {
+            activity::blocks(state, map, key, expansion)
+        };
         let blocks = turns::collapse(t, key, &blocks, &app.ui.worked, expansion, work_focus(app, key));
         let blocks = yaac_core::copies::with_copies(state, key, blocks);
         let timeline = (!preview).then(|| project_timeline(app, t, &blocks));
-        let mut open_runs = activity::open_runs(state, map, key, expansion);
+        let mut open_runs = activity::open_runs_for_projection(state, map, key, expansion, show_wakes);
         let mut projection = Projection {
             app, map, key, transcript: t, markdown, rows: Vec::new(), hidden_runs: Vec::new(),
         };
@@ -998,7 +1042,10 @@ fn conversation(app: &YaacApp, map: &AttentionMap, markdown: &mut super::markdow
     for card in crate::artifacts::cards(state, key, &app.ui.dismissed_artifacts) {
         let id = card.id();
         let browser = app.browsers.reason(&app.client, Some(key)).is_none();
-        let actions = card.actions(browser).into_iter().map(|(command,label)| sidebar_view::action(&format!("artifact{command:?}"), label, true)).collect::<Vec<_>>();
+        let android_html = app.ui.platform == yaac_core::input::Platform::Android && card.is_html();
+        let actions = card.actions(browser && !android_html).into_iter()
+            .map(|(command,label)| sidebar_view::action(&format!("artifact{command:?}"), label, true))
+            .collect::<Vec<_>>();
         let from = (card.worker != *key).then(|| yaac_core::copies::header(state, &card.worker).text());
         let text = [from.as_deref(), (card.artifact.name != card.artifact.title).then_some(card.artifact.name.as_str())].into_iter().flatten().collect::<Vec<_>>().join("\n");
         let parts: Vec<_> = card.inline_image().into_iter().map(|source| json!({
@@ -1010,13 +1057,33 @@ fn conversation(app: &YaacApp, map: &AttentionMap, markdown: &mut super::markdow
             "publishedAt":card.publication_time(app.zone),
             "mermaidSource":app.artifacts.diagrams.get(&id), "status":app.artifacts.status.get(&id), "actions":actions}));
     }
+    let active_wake = show_wakes.then(|| wake::sticky(state, key)).flatten();
+    if let Some(schedule) = active_wake {
+        let card = wake::card(schedule, app.now(), app.zone);
+        let position = card.repaint_after.map(|_| format!(" · {} of {}", wake::ordinal(schedule), schedule.total)).unwrap_or_default();
+        let enabled = wake::can_stop(state, key);
+        let mut stop = sidebar_view::action("stopWakeSchedule", wake::STOP, enabled);
+        if !enabled { stop["detail"] = json!("Connect to the target to stop scheduled wakes."); }
+        rows.push(json!({ "id": wake::item_id(&schedule.id), "kind": "wake",
+            "title": format!("{}{position}", card.title), "status": card.timing, "actions": [stop] }));
+    }
     rows.extend(pinned);
+    if app.ui.platform == yaac_core::input::Platform::Android {
+        rows.iter_mut().for_each(publish_fallback);
+    }
     if preview {
         let Some(summary) = state.summary(key) else { return Value::Null };
         return json!({ "threadId": key.address(), "rows": rows, "loading": transcript.is_none_or(|t| !t.is_loaded()),
             "emptyText": "No messages yet", "previewTitle": summary.title });
     }
-    let focus = focus.and_then(|id| transcript?.item(id).map(row_id).or_else(|| yaac_core::copies::find(state, key, id).map(|c| c.id())));
+    let active_focus = active_wake.filter(|wake| app.ui.focus_wake.as_ref().is_some_and(|(thread, id)| thread == key && id == &wake.id))
+        .map(|wake| wake::item_id(&wake.id));
+    let focus = active_focus.or_else(|| focus.and_then(|id| transcript?.item(id).map(row_id).or_else(|| yaac_core::copies::find(state, key, id).map(|c| c.id()))));
+    let focus_token = focus.as_ref().map(|id| {
+        if app.ui.platform == yaac_core::input::Platform::Android && app.ui.wake_focus_serial != 0 {
+            format!("{}:{id}", app.ui.wake_focus_serial)
+        } else { id.to_string() }
+    });
     let anchor_token = restore.map(|a| format!("{}:{}", a.offset, a.item));
     let page = transcript.map(|t| json!({
         "older": t.older_cursor, "newer": t.newer_cursor,
@@ -1031,8 +1098,63 @@ fn conversation(app: &YaacApp, map: &AttentionMap, markdown: &mut super::markdow
         "page": page, "prompts": prompts, "timeline": timeline, "historyAway": transcript.is_some_and(|t| t.history_away),
         "latestShortcut": app.ui.bindings.label(yaac_core::commands::Cmd::JumpToBottom),
         "latestCopy": { "latest": JUMP_LATEST, "bottom": JUMP_BOTTOM, "one": JUMP_ONE, "suffix": JUMP_NEW_SUFFIX },
-        "emptyText": "No messages yet", "focusId": focus, "focusToken": focus,
+        "emptyText": "No messages yet", "focusId": focus, "focusToken": focus_token,
         "anchor": anchor, "anchorToken": anchor_token })
+}
+
+/// The public presentation that older renderers can always show. New row kinds with
+/// private or structured payloads supply `fallback` explicitly when they are projected.
+fn publish_fallback(row: &mut Value) {
+    if row["fallback"].is_null() {
+        let fields = match string(row, "kind") {
+            "form" | "request" => ["text", "title", "lead", "divider", "heading", "command"],
+            _ => ["title", "lead", "divider", "text", "heading", "command"],
+        };
+        let summary = fields
+            .into_iter().map(|field| string(row, field)).find(|text| !text.trim().is_empty())
+            .map_or_else(|| "Conversation item".into(), |text| {
+                if string(row, "kind") == "agent" && let Some((end, _)) = text.char_indices().nth(240) {
+                    format!("{}…", yaac_core::message::one_line(&text[..end]))
+                } else {
+                    yaac_core::message::one_line(text)
+                }
+            });
+        let state = ["status", "workflowState", "badge", "itemState"]
+            .into_iter().map(|field| string(row, field)).find(|text| !text.trim().is_empty()).unwrap_or("");
+        let summary = row["questions"].as_array().and_then(|questions|
+            questions.first().map(|q| yaac_core::message::one_line(string(q, "text"))))
+            .filter(|text| !text.is_empty()).unwrap_or(summary);
+        row["fallback"] = json!({ "summary": summary, "state": state });
+    }
+    if !row["actions"].is_array() {
+        row["actions"] = json!([]);
+    }
+    let kind = string(row, "kind");
+    let input = match kind {
+        "question" => Some(("answerQuestions", "question")),
+        "permission" => Some(("permission:", "fields")),
+        _ => None,
+    };
+    if let Some((prefix, input)) = input
+        && let Some(actions) = row["actions"].as_array_mut()
+    {
+        for action in actions.iter_mut().filter(|action| string(action, "id").starts_with(prefix)) {
+            action["input"] = json!(input);
+        }
+    }
+    // Some specialized layouts position actions next to an attachment, peer or activity
+    // disclosure. Use the same descriptors for renderers that only know the fallback.
+    let inline = ["taskPeer", "groupToggle", "activityToggle", "stop", "restAction"]
+        .into_iter().map(|field| &row[field])
+        .chain(row["pills"].as_array().into_iter().flatten())
+        .chain(row["attachments"].as_array().into_iter().flatten().map(|attachment| &attachment["action"]))
+        .filter(|action| !string(action, "id").is_empty() && !string(action, "label").is_empty())
+        .cloned().collect::<Vec<_>>();
+    if !inline.is_empty() {
+        let mut actions = row["actions"].as_array().cloned().unwrap_or_default();
+        actions.extend(inline);
+        row["fallback"]["actions"] = json!(actions);
+    }
 }
 
 fn budget_value(p: &Value, id: &str, fallback: u32) -> u32 {
@@ -1107,13 +1229,14 @@ fn answer(r: &RequestItem, id: &str, p: &Value) -> Option<RequestResponse> {
 }
 
 pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), String> {
+    let unavailable = || if p["fallback"] == true { Err("This action is no longer available.".into()) } else { Ok(()) };
     let Some(k) = selected_thread(app).cloned() else {
-        return Ok(());
+        return unavailable();
     };
     if let Some(thread) = p["threadId"].as_str()
         && k.address().as_str() != thread
     {
-        return Ok(());
+        return unavailable();
     }
     if name == "transcript.timelineViewport" {
         if let (Some(width), Some(height)) = (p["width"].as_f64(), p["height"].as_f64())
@@ -1180,6 +1303,25 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
     }
     let act = string(p, "action");
     let id = ItemId::from(string(p, "id"));
+    if act == "stopWakeSchedule" || act == "openWakeSchedule" {
+        let state = &app.client.state;
+        let action = if act == "stopWakeSchedule" {
+            wake::sticky(state, &k)
+                .filter(|schedule| wake::item_id(&schedule.id) == id && wake::can_stop(state, &k))
+                .map(|schedule| Action::StopWake(k.clone(), schedule.id.clone()))
+        } else {
+            state.transcripts.get(&k).and_then(|t| t.item(&id))
+                .and_then(|delivery| wake::destination(state, &k, delivery))
+                .map(|destination| Action::GoToWakeSchedule(k, destination))
+        };
+        let action = action.ok_or("This wake schedule action is no longer available.")?;
+        app.apply(vec![action]);
+        if act == "openWakeSchedule" {
+            app.ui.focus_card = None;
+            app.ui.wake_focus_serial += 1;
+        }
+        return Ok(());
+    }
     if act == "chooseExplanation" { app.apply(vec![Action::SettingsPage(yaac_core::settings::Page::Approvals)]); return Ok(()); }
     if act.starts_with("artifact") {
         if let Some(card) = crate::artifacts::cards(&app.client.state, &k, &app.ui.dismissed_artifacts).into_iter().find(|card| card.id() == id.as_str()) {
@@ -1191,11 +1333,20 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
                 }
             }
             let browser = app.browsers.reason(&app.client, Some(&k)).is_none();
-            if let Some((command, _)) = card.actions(browser).into_iter().find(|(c,_)| format!("artifact{c:?}") == act) {
+            if let Some((mut command, _)) = card.actions(browser).into_iter().find(|(c,_)| format!("artifact{c:?}") == act) {
+                if card.is_html() && app.ui.platform == yaac_core::input::Platform::Android
+                    && command == crate::artifacts::Command::Open
+                {
+                    if !app.browsers.external.as_ref().is_some_and(|host| host.isolated_html) {
+                        return Err("Opening isolated HTML requires a WebView with isolated profile support.".into());
+                    }
+                    command = crate::artifacts::Command::Browser;
+                }
                 app.apply(vec![Action::Artifact(k, card, command)]);
+                return Ok(());
             }
         }
-        return Ok(());
+        return unavailable();
     }
     let viewing = k.clone();
     let (k, item) = if let Some(copy) = yaac_core::copies::find(&app.client.state, &k, &id) {
@@ -1204,12 +1355,12 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
             return Ok(());
         }
         if !matches!(act, "checkLatest" | "answerQuestions" | "dialogDismiss") && !act.starts_with("approval:") && !act.starts_with("permission:") && !act.starts_with("dialog:") {
-            return Ok(());
+            return unavailable();
         }
         (copy.worker, copy.item)
     } else if let Some(item) = selected_item(app, id.as_str()) {
         (k, item)
-    } else { return Ok(()) };
+    } else { return unavailable() };
     if let Some((verb, index)) = act.split_once(':')
         && matches!(verb, "openImage" | "previewImage" | "openAttachment")
         && let Ok(index) = index.parse::<usize>()
@@ -1264,7 +1415,12 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
             let files_open = app.ui.expansion.turns.contains(&(k.clone(), turn.clone()));
             let worked_open = if act == "toggleWorked" {
                 let state = &app.client.state;
-                let blocks = activity::blocks(state, &AttentionMap::compute(state), &k, &app.ui.expansion);
+                let map = AttentionMap::compute(state);
+                let blocks = if app.ui.platform == yaac_core::input::Platform::Android {
+                    activity::blocks_with_wakes(state, &map, &k, &app.ui.expansion)
+                } else {
+                    activity::blocks(state, &map, &k, &app.ui.expansion)
+                };
                 let Some(expanded) = turns::collapse(t, &k, &blocks, &app.ui.worked, &app.ui.expansion, work_focus(app, &k))
                     .into_iter().find_map(|block| match block {
                         Block::Worked { turn: id, expanded, .. } if &id == turn => Some(expanded),
@@ -1373,7 +1529,7 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
         id => {
             let state = &app.client.state;
             if !state.may_answer(&k) {
-                return Ok(());
+                return unavailable();
             }
             let Some(ItemBody::Request(r)) = state
                 .transcripts
@@ -1381,10 +1537,10 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
                 .and_then(|t| t.item(&item))
                 .map(|i| &i.body)
             else {
-                return Ok(());
+                return unavailable();
             };
             if r.state != RequestState::Pending {
-                return Ok(());
+                return unavailable();
             }
             if let RequestBody::Dialog(d) = &r.body {
                 let (d, request) = (d.clone(), r.request_id.clone());
@@ -1394,7 +1550,11 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
                 return Ok(());
             }
             let Some(response) = answer(r, id, p) else {
-                return Err("Complete the request before submitting it.".into());
+                return if matches!(r.body, RequestBody::Form(_) | RequestBody::Unknown(_)) {
+                    Err("This action is unavailable here. Answer this request in the harness or in a compatible YAAC client.".into())
+                } else {
+                    Err("Complete the request before submitting it.".into())
+                };
             };
             let summary = requests::answer_summary(&r.body, &response);
             Action::Respond {
@@ -1444,6 +1604,74 @@ pub(super) fn diff(old: &Value, new: &mut Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn android_projects_wake_control_without_a_live_turn_and_preserves_delivery_and_outcome() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        crate::screenshot::setup(&mut app, "wake-divider");
+        app.ui.platform = yaac_core::input::Platform::Android;
+        let key = selected_thread(&app).unwrap().clone();
+        let mut md = super::super::markdown_view::MarkdownView::default();
+        let map = AttentionMap::compute(&app.client.state);
+        let projected = view(&app, &map, &mut md);
+        let rows = projected["rows"].as_array().unwrap();
+        assert!(app.client.state.transcripts[&key].active_turn.is_none());
+        let schedule = "wake-schedule:fixture";
+        let delivery = "m_wake_fixture_3";
+        let active = rows.iter().find(|row| row["id"] == schedule).unwrap();
+        assert!(string(active, "title").contains("Wake in progress · 1 of 3"));
+        assert_eq!(active["actions"][0]["label"], "Stop");
+        assert_eq!(active["actions"][0]["enabled"], true);
+        let divider = rows.iter().find(|row| row["id"] == delivery).unwrap();
+        assert!(string(divider, "title").starts_with("Woken by YAAC · 1 of 3"));
+        assert_eq!(divider["actions"][0]["id"], "openWakeSchedule");
+
+        let jump = json!({ "id": delivery, "action": "openWakeSchedule", "threadId": key.address() });
+        command(&mut app, "transcript.action", &jump).unwrap();
+        let focused = view(&app, &map, &mut md);
+        assert_eq!(focused["focusId"], schedule);
+        command(&mut app, "transcript.action", &jump).unwrap();
+        assert_ne!(view(&app, &map, &mut md)["focusToken"], focused["focusToken"]);
+
+        let now = app.now();
+        app.client.state.threads.get_mut(&key).unwrap().summary.wake = None;
+        let transcript = app.client.state.transcripts.get_mut(&key).unwrap();
+        transcript.upsert(crate::screenshot::wake_schedule_item("finished", now), transcript.revision + 1);
+        let projected = view(&app, &map, &mut md);
+        let rows = projected["rows"].as_array().unwrap();
+        let ended = rows.iter().position(|row| row["id"] == schedule).unwrap();
+        let delivery = rows.iter().position(|row| row["id"] == delivery).unwrap();
+        assert!(ended < delivery);
+        assert_eq!(rows[ended]["title"], "Wake schedule finished · 3 of 3");
+        assert_eq!(rows[ended]["actions"], json!([]));
+    }
+
+    #[test]
+    fn android_projects_unknown_items_outside_folds_without_private_payload_fields() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        crate::screenshot::setup(&mut app, "wake-ended");
+        app.ui.platform = yaac_core::input::Platform::Android;
+        let key = selected_thread(&app).unwrap().clone();
+        let transcript = app.client.state.transcripts.get_mut(&key).unwrap();
+        let item = serde_json::from_value(json!({
+            "id":"future", "turnId":"wake-request", "status":"deferred",
+            "kind":"futureFeature", "publicSummary":"Preparing a snapshot", "secret":"redact-me",
+        })).unwrap();
+        transcript.upsert(item, transcript.revision + 1);
+        let mut md = super::super::markdown_view::MarkdownView::default();
+        let map = AttentionMap::compute(&app.client.state);
+        let projected = view(&app, &map, &mut md);
+        let row = projected["rows"].as_array().unwrap().iter().find(|row| row["id"] == "future").unwrap();
+        assert_eq!(row["fallback"]["summary"], "Preparing a snapshot");
+        assert_eq!(row["fallback"]["state"], "deferred");
+        assert_eq!(row["actions"], json!([]));
+        assert!(!row.to_string().contains("redact-me"));
+        assert!(command(&mut app, "transcript.action", &json!({
+            "id": "future", "action": "futureUnavailable", "threadId": key.address(), "fallback": true,
+        })).is_err());
+    }
 
     #[test]
     fn artifact_cards_route_to_the_original_worker_from_each_ancestor() {

@@ -209,6 +209,7 @@ impl BrowserPipe {
             "tabs": area.map(|area| area.tabs.iter().map(|tab| json!({
                 "id": tab.id, "url": tab.display_address(), "title": tab.title, "loading": tab.loading,
                 "artifact": tab.artifact_name().is_some(),
+                "localHtml": browsers.external.is_some() && tab.html_permissions().is_some(),
                 "htmlToggles": tab.html_permissions().map(|permissions|
                     pane_view::HtmlPermissions::TOGGLES.map(|permission| permissions.toggle(permission))),
                 "kind": files::kind(tab), "path": tab.kind.path(),
@@ -382,6 +383,11 @@ impl BrowserPipe {
                     // Back, forward, reload and stop, for an external host's tab.
                     "browser.history" => browsers.external_history(&thread, id, string(payload, "history"))?,
                     "browser.select" => browsers.select(&thread, id),
+                    "browser.htmlLink" => {
+                        if let Some(nav) = data["nav"].as_u64() {
+                            browsers.external_html_link(&thread, id, nav, string(data, "url"));
+                        }
+                    }
                     "browser.htmlPermission" => {
                         let Ok(permission) = serde_json::from_value(data["permission"].clone()) else {
                             return Ok(false);

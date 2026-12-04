@@ -61,6 +61,10 @@ impl ArtifactCard {
         .ok_or_else(|| "Unsupported artifact format".into())
     }
 
+    pub(crate) fn is_html(&self) -> bool {
+        matches!(self.extension(), Ok("html" | "htm"))
+    }
+
     pub(crate) fn actions(&self, browser: bool) -> Vec<(Command, &'static str)> {
         let mut actions = vec![(Command::Download, "Download…"), (Command::Open, "Open")];
         if browser

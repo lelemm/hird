@@ -228,6 +228,7 @@ pub(crate) struct UiState {
     /// Focus this request card's first button on the next frame.
     pub focus_card: Option<ItemId>,
     pub focus_wake: Option<(ThreadKey, String)>,
+    pub wake_focus_serial: u64,
     /// Scroll the transcript to this item on the next frame.
     pub scroll_to: Option<ItemId>,
     /// Scroll the transcript to the end on the next frame.
@@ -451,6 +452,7 @@ impl UiState {
             limits_tip_force: None,
             focus_card: None,
             focus_wake: None,
+            wake_focus_serial: 0,
             scroll_to: None,
             scroll_end: false,
             away_from_end: None,
@@ -1780,6 +1782,7 @@ impl YaacApp {
         self.client.state.focus_item = item.clone().map(|i| (key.clone(), i));
         self.client.load_history_focus(key);
         self.ui.restore = None;
+        self.ui.focus_wake = None;
         self.ui.scroll_to = item;
         if self.ui.scroll_to.is_none() {
             self.ui.scroll_end = true;

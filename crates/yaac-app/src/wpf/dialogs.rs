@@ -311,6 +311,7 @@ pub(super) fn view(app: &YaacApp) -> Value {
     } else if let Some(request) = app.external_link_confirmation() {
         let mut dialog = described("externalLink", dialog_view::confirm_external_link(request.url.as_str()));
         dialog["instance"] = json!(request.serial.to_string());
+        dialog["body"] = json!(request.url.as_str());
         dialog
     } else if let Some((thread, address, error)) = &u.open_address {
         let mut dialog = described("openAddress", dialog_view::open_address(address, error.as_deref()));

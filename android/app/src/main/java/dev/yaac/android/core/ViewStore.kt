@@ -189,6 +189,7 @@ class ViewStore {
 class Controller(private val transport: FrameTransport, val store: ViewStore) {
     private val main = Handler(Looper.getMainLooper())
     private var stopped = false
+    internal val allowsLocalSnapshots get() = transport is NativeTransport
     internal var browserFrame: org.json.JSONObject? = null
 
     fun start() = transport.start({ line ->

@@ -44,9 +44,9 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import dev.yaac.android.ui.transcript.peerHeaderRuns
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -78,7 +78,8 @@ class TranscriptStates {
     fun of(thread: String, row: String) = map.getOrPut("$thread\u0000$row") { RowState() }
 }
 
-private val CardKinds = setOf("workflow", "artifact", "request", "approval", "permission", "question", "form", "budget", "dialog")
+private val CardKinds = setOf("workflow", "artifact", "approval", "permission", "question", "budget", "dialog")
+private val ProseKinds = setOf("agent", "task", "notice", "file", "mesh")
 private val ActivityKinds = setOf("call", "tool", "activity", "worked", "changes")
 
 /**
@@ -93,11 +94,56 @@ fun TranscriptRow(row: JsonObject, threadId: String, state: RowState, send: (Map
         when {
             kind == "shell" -> ShellRow(row, state, submit)
             kind == "user" -> UserRow(row, state, submit)
+            kind == "request" || kind == "form"
+                || kind == "question" && row["pending"].flag() && row["questions"].list.any { it["id"].text == null } ->
+                GenericTranscriptRow(row, threadId, state, send)
             kind in CardKinds -> CardRow(row, state, submit)
             kind in ActivityKinds -> ActivityRow(row, state, submit)
             kind == "handoff" -> HandoffRow(row)
-            else -> ProseRow(row, kind, state, submit)
+            kind == "compaction" -> T(row["divider"].str, LocalType.current.small, LocalYaac.current.muted)
+            kind in ProseKinds -> ProseRow(row, kind, state, submit)
+            else -> GenericTranscriptRow(row, threadId, state, send)
         }
+    }
+}
+
+@Composable
+private fun GenericTranscriptRow(row: JsonObject, threadId: String, state: RowState, send: (Map<String, Any?>) -> Unit) {
+    val questions = row["questions"].list
+    val fields = row["fields"].list
+    val supported = buildSet {
+        if (questions.isNotEmpty() && questions.all { it["id"].text != null && it["text"].text != null }) add("question")
+        if (fields.isNotEmpty() && fields.all { it["id"].text != null && it["label"].text != null && it["value"].scalar != null }) add("fields")
+    }
+    val model = dev.yaac.android.ui.transcript.PublicRow.read(row, supported)
+    val form: @Composable () -> Unit = {
+        DisableSelection {
+            if ("question" in supported) Questions(row, state)
+            if ("fields" in supported) Fields(row, state)
+        }
+    }
+    PublicRowContent(model, form) { action ->
+        send(payload(row, threadId, action, true, state) + ("fallback" to true))
+    }
+}
+
+@Composable
+internal fun PublicRowContent(
+    model: dev.yaac.android.ui.transcript.PublicRow,
+    fields: @Composable () -> Unit = {},
+    onAction: (ActionItem) -> Unit,
+) {
+    val c = LocalYaac.current
+    val type = LocalType.current
+    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+        T(model.summary, type.ui, c.tone(model.tone, c.text), weight = FontWeight.SemiBold)
+        model.state?.let { T(it, type.small, c.muted) }
+        if (model.incompatible && model.summary != "This item needs a newer YAAC.") {
+            T("This item needs a newer YAAC.", type.small, c.muted)
+        }
+        model.limitation?.let { T(it, type.small, c.muted) }
+        fields()
+        ActionButtons(model.actions, { action, _ -> onAction(action) }, stacked = true)
     }
 }
 
@@ -147,6 +193,9 @@ private fun UserRow(row: JsonObject, state: RowState, submit: (ActionItem, Boole
                     if (state.showStamp) CopyMessage(row)
                     stamp?.let { T(it, type.small, if (status != null) c.tone(row["tone"].text, c.muted) else c.muted, modifier = Modifier.padding(top = 3.dp, end = 2.dp)) }
                 }
+            }
+            if (state.showStamp) {
+                row["sentFrom"].text?.let { T(it, type.small, c.muted, modifier = Modifier.padding(top = 3.dp, end = 2.dp)) }
             }
             Actions(row, submit, stacked = false)
         }
@@ -469,7 +518,7 @@ private fun Questions(row: JsonObject, state: RowState) {
         }
         if (q["allowOther"].flag() || options.isEmpty()) {
             T(if (options.isEmpty()) "Your answer" else "Something else", type.small, c.muted, modifier = Modifier.padding(top = 4.dp))
-            InputField(state.other[qid] ?: "", { state.other[qid] = it }, secret = q["secret"].flag())
+            InputField(state.other[qid] ?: "", { state.other[qid] = it }, secret = q["secret"].flag(), multiline = true)
         }
     }
 }
@@ -490,14 +539,25 @@ private fun Fields(row: JsonObject, state: RowState) {
     }
 }
 
+private val MultilinePassword = VisualTransformation { input ->
+    val masked = androidx.compose.ui.text.AnnotatedString(buildString(input.length) {
+        for (character in input.text) append(if (character == '\n') character else '•')
+    })
+    androidx.compose.ui.text.input.TransformedText(masked, androidx.compose.ui.text.input.OffsetMapping.Identity)
+}
+
 @Composable
-fun InputField(value: String, onChange: (String) -> Unit, secret: Boolean = false, number: Boolean = false) {
+fun InputField(value: String, onChange: (String) -> Unit, secret: Boolean = false, number: Boolean = false, multiline: Boolean = false) {
     val c = LocalYaac.current
+    val lines = if (multiline) 3 else 1
     BasicTextField(
-        value, onChange, singleLine = true,
+        value, onChange, singleLine = !multiline, minLines = lines, maxLines = lines,
         textStyle = LocalType.current.ui.copy(color = c.text, fontSize = 15.sp), cursorBrush = SolidColor(c.text),
-        visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
-        keyboardOptions = KeyboardOptions(keyboardType = when { secret -> KeyboardType.Password; number -> KeyboardType.Number; else -> KeyboardType.Text }),
+        visualTransformation = if (secret) MultilinePassword else VisualTransformation.None,
+        keyboardOptions = KeyboardOptions(
+            keyboardType = when { secret -> KeyboardType.Password; number -> KeyboardType.Number; else -> KeyboardType.Text },
+            imeAction = if (multiline) ImeAction.None else ImeAction.Default,
+        ),
         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(RoundedCornerShape(6.dp)).background(c.input).padding(horizontal = 10.dp, vertical = 10.dp),
     )
 }
@@ -506,7 +566,12 @@ fun InputField(value: String, onChange: (String) -> Unit, secret: Boolean = fals
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Actions(row: JsonObject, submit: (ActionItem, Boolean) -> Unit, stacked: Boolean) {
-    val actions = ActionItem.list(row["actions"])
+    ActionButtons(ActionItem.list(row["actions"]), submit, stacked)
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ActionButtons(actions: List<ActionItem>, submit: (ActionItem, Boolean) -> Unit, stacked: Boolean) {
     if (actions.isEmpty()) return
     var menu by remember { mutableStateOf<ActionItem?>(null) }
     val click: (ActionItem) -> Unit = { a -> if (a.children.isNotEmpty()) menu = a else submit(a, true) }
@@ -542,13 +607,15 @@ private fun ShellRow(row: JsonObject, state: RowState, submit: (ActionItem, Bool
     val ok = row["ok"].let { if (it is kotlinx.serialization.json.JsonPrimitive && !it.isString && it !is kotlinx.serialization.json.JsonNull) it.flag() else null }
     val badge = if (running) "running" else row["badge"].text
     Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        val source = row["sentFrom"].text
+        Row(Modifier.clickable(enabled = source != null) { state.showStamp = !state.showStamp }, verticalAlignment = Alignment.CenterVertically) {
             T(">_", type.mono, c["YaacShell"])
             Spacer(Modifier.width(8.dp))
             T(row["command"].str, type.mono.copy(fontSize = 14.sp), modifier = Modifier.weight(1f), maxLines = 2)
             badge?.let { T(it, type.small, when { running -> c.muted; ok == false -> c.failure; ok == true -> c.success; else -> c.muted }) }
             ActionItem.of(row["stop"])?.let { a -> TextAction(a.label, a.enabled, style = type.small) { submit(a, false) } }
         }
+        if (state.showStamp) source?.let { T(it, type.small, c.muted) }
         row["cwd"].text?.let { T(it, type.small, c.muted) }
         val all = row["output"].str
         val folded = row["shown"].text

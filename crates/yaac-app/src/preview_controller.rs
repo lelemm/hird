@@ -14,7 +14,6 @@ const PORT_INTERVAL: Duration = Duration::from_secs(5);
 const ARTIFACT_URL: &str = "https://artifact.invalid/document";
 
 struct ArtifactSnapshot {
-    #[cfg_attr(not(feature = "preview"), allow(dead_code))]
     path: std::path::PathBuf,
     name: String,
     html: Option<HtmlPermissions>,
@@ -59,6 +58,11 @@ pub(crate) struct BrowserTab {
 impl BrowserTab {
     pub(crate) fn html_permissions(&self) -> Option<HtmlPermissions> {
         self.snapshot.as_ref()?.html
+    }
+
+    pub(crate) fn html_snapshot(&self) -> Option<(&std::path::Path, HtmlPermissions)> {
+        let snapshot = self.snapshot.as_ref()?;
+        Some((&snapshot.path, snapshot.html?))
     }
 
     pub(crate) fn artifact_name(&self) -> Option<&str> {
@@ -161,7 +165,6 @@ pub(crate) struct Browsers {
     pub(crate) areas: HashMap<ThreadKey, BrowserArea>,
     pub(crate) notice: Option<String>,
     pub(crate) external_confirmation: Option<ExternalConfirmation>,
-    #[cfg(any(feature = "preview", test))]
     next_confirmation: u64,
     #[cfg(feature = "preview")]
     probe: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
@@ -583,15 +586,22 @@ impl Browsers {
 
     /// Open only a snapshot prepared by the host; normal navigation still validates user input.
     pub(crate) fn artifact(&mut self, client: &mut Client, key: &ThreadKey, file: &std::path::Path, name: String) -> Result<(), String> {
-        if self.external.is_some() || client.browser_host(key).is_some_and(|host| !host.here) {
-            return Err("Open the HTML document with the system file viewer".into());
-        }
-        client.track_browser_host(key);
-        let url = Url::parse(ARTIFACT_URL).expect("static document URL");
-        let id = self.new_tab(client, key)?;
         let html = file.extension().and_then(|ext| ext.to_str())
             .filter(|ext| matches!(*ext, "html" | "htm"))
             .map(|_| HtmlPermissions::default());
+        let id = if let Some(host) = &self.external {
+            if html.is_none() || !host.isolated_html {
+                return Err("This WebView cannot open an isolated HTML snapshot.".into());
+            }
+            self.insert(key)
+        } else {
+            if client.browser_host(key).is_some_and(|host| !host.here) {
+                return Err("Open the HTML document with the system file viewer".into());
+            }
+            self.new_tab(client, key)?
+        };
+        client.track_browser_host(key);
+        let url = Url::parse(ARTIFACT_URL).expect("static document URL");
         self.tab_mut(key, id).expect("new tab").snapshot = Some(ArtifactSnapshot {
             path: file.to_owned(), name, html,
         });
@@ -610,6 +620,12 @@ impl Browsers {
             return false;
         };
         if !permissions.set(permission, enabled) { return false }
+        if self.external.is_some() {
+            tab.nav += 1;
+            tab.history = None;
+            tab.loading = true;
+            tab.error = None;
+        }
         if tab.started || tab.socks.is_some() {
             tab.started = false;
             tab.loading = true;
@@ -751,7 +767,14 @@ impl Browsers {
         }
     }
 
-    #[cfg(any(feature = "preview", test))]
+    pub(crate) fn external_html_link(&mut self, key: &ThreadKey, id: u64, nav: u64, input: &str) {
+        if self.external.is_some() && self.tab(key, id).is_some_and(|tab| tab.nav == nav && tab.html_permissions().is_some())
+            && let Ok(url) = Url::parse(input)
+        {
+            self.request_external_confirmation(key, id, url);
+        }
+    }
+
     fn request_external_confirmation(&mut self, key: &ThreadKey, id: u64, url: Url) {
         if self.external_confirmation.is_some() || !self.is_active_tab(key, id)
             || !matches!(url.scheme(), "http" | "https") || url.host().is_none()
@@ -777,7 +800,12 @@ impl Browsers {
         if let Some(request) = self.external_confirmation.take()
             && accept && self.is_active_tab(&request.thread, request.tab)
         {
-            self.open_external_link(client, &request.thread, &request.url);
+            if self.external.is_some() {
+                // The native phone browser handles the confirmed URL directly.
+                crate::browser::open(request.url.as_str());
+            } else {
+                self.open_external_link(client, &request.thread, &request.url);
+            }
         }
     }
 
@@ -1073,6 +1101,32 @@ mod tests {
         for input in ["0", "65536", "file:///etc", ""] {
             assert!(address(input).is_err());
         }
+    }
+
+    #[test]
+    fn external_html_requires_isolation_and_confirms_only_the_current_snapshot_generation() {
+        let key = yaac_core::demo::threads::orchestrator();
+        let (mut client, _) = crate::app::demo_client(yaac_core::demo::Scenario::Fleet);
+        let mut browsers = Browsers::default();
+        browsers.enable_external_host();
+        let file = std::path::Path::new("example.html");
+        assert!(browsers.artifact(&mut client, &key, file, "report.html".into()).is_err());
+        browsers.external.as_mut().unwrap().isolated_html = true;
+        browsers.artifact(&mut client, &key, file, "report.html".into()).unwrap();
+        let id = browsers.areas[&key].active;
+        let tab = browsers.tab(&key, id).unwrap();
+        assert_eq!(tab.html_permissions(), Some(HtmlPermissions::default()));
+        let first = tab.nav;
+        assert!(browsers.set_html_permission(&key, id, HtmlPermission::Javascript, true));
+        let current = browsers.tab(&key, id).unwrap().nav;
+        assert!(current > first);
+        browsers.external_html_link(&key, id, first, "https://example.org/link");
+        browsers.external_html_link(&key, id, current, "file:///elsewhere");
+        assert!(browsers.external_confirmation(Some(&key)).is_none());
+        browsers.external_html_link(&key, id, current, "https://example.org/link");
+        assert_eq!(browsers.external_confirmation(Some(&key)).unwrap().url.as_str(), "https://example.org/link");
+        browsers.answer_external_link(&mut client, false);
+        assert!(browsers.external_confirmation(Some(&key)).is_none());
     }
 
     #[test]

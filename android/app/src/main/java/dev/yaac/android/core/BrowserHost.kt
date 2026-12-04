@@ -62,6 +62,7 @@ object BrowserHost {
     private val worker = Executors.newFixedThreadPool(2)
     private val encoder = Executors.newSingleThreadExecutor()
     private val tabs = HashMap<Long, Tab>()
+    private val htmlTabs = HashMap<Long, Pair<Long, IsolatedHtml>>()
     private val views = mutableStateMapOf<Long, WebView>()
     private var source: Controller? = null
     private var profileKey = ""
@@ -103,7 +104,10 @@ object BrowserHost {
             val proxy = features[WebViewFeature.PROXY_OVERRIDE] == true && features[WebViewFeature.PROXY_OVERRIDE_REVERSE_BYPASS] == true
             val bridge = features[WebViewFeature.DOCUMENT_START_SCRIPT] == true && features[WebViewFeature.WEB_MESSAGE_LISTENER] == true
             if (proxy && bridge && (profiles || features[WebViewFeature.DELETE_BROWSING_DATA] == true)) {
-                main.post { controller.sendBrowser("shell.browserHost", JSONObject()) }
+                main.post {
+                    controller.sendBrowser("shell.browserHost",
+                        JSONObject().put("isolatedHtml", profiles && controller.allowsLocalSnapshots))
+                }
             } else {
                 Log.w("yaac-browser", "WebView is missing browser capabilities: ${features.filterValues { !it }.keys}")
             }
@@ -180,11 +184,19 @@ object BrowserHost {
         tab.view.destroy()
     }
 
+    private fun destroyHtml(id: Long) {
+        val tab = htmlTabs.remove(id)?.second ?: return
+        views.remove(id)
+        (tab.view.parent as? ViewGroup)?.removeView(tab.view)
+        tab.destroy()
+    }
+
     private fun destroyTabs() {
         // A service worker can outlive its WebView. Suspend its network before changing the
         // process proxy, even when the old profile's cookies and caches are kept.
         activeWorkers?.blockNetworkLoads = true
         activeWorkers = null
+        htmlTabs.keys.toList().forEach(::destroyHtml)
         views.clear()
         val old = tabs.values.toList()
         tabs.clear()
@@ -235,7 +247,8 @@ object BrowserHost {
                 while (calls.isNotEmpty()) fail(source, calls.removeFirst(), "WebView could not set its preview proxy")
                 state?.optJSONArray("tabs")?.let { entries ->
                     for (i in 0 until entries.length()) {
-                        hostError(entries.getJSONObject(i).getLong("tab"), "WebView could not set its preview proxy")
+                        val tab = entries.getJSONObject(i)
+                        hostError(tab.getLong("tab"), "WebView could not set its preview proxy", tab.optLong("nav"))
                     }
                 }
             }
@@ -253,6 +266,10 @@ object BrowserHost {
             val id = e.getLong("tab")
             listed += id
             val nav = e.optLong("nav")
+            if (e.optJSONObject("html") != null) {
+                loadHtml(id, nav, e)
+                continue
+            }
             val existing = tabs[id]
             val tab = existing ?: runCatching { newTab(id, state.getString("target")) }.getOrElse {
                 tabs.remove(id)?.let(::destroy)
@@ -268,14 +285,59 @@ object BrowserHost {
                 }
             }
         }
+        (htmlTabs.keys - listed).forEach(::destroyHtml)
         (tabs.keys - listed).forEach {
             views.remove(it)
             tabs.remove(it)?.let(::destroy)
         }
     }
 
-    private fun hostError(id: Long, message: String) {
-        source?.sendBrowser("browser.hostEvent", JSONObject().put("tab", id).put("error", message).put("loading", false))
+    private fun loadHtml(id: Long, nav: Long, entry: JSONObject) {
+        val controller = source ?: return
+        val old = htmlTabs[id]
+        if (old?.first == nav) return
+        val existing = old?.second
+        val x = existing?.view?.scrollX ?: 0
+        val y = existing?.view?.scrollY ?: 0
+        destroyHtml(id)
+        fun event(error: String?) {
+            controller.sendBrowser("browser.hostEvent", JSONObject().put("tab", id).put("nav", nav)
+                .put("loading", false).put("error", error ?: JSONObject.NULL))
+        }
+        if (!profiles || !controller.allowsLocalSnapshots) {
+            event("This WebView cannot open an isolated HTML snapshot.")
+            return
+        }
+        val app = PlatformBridge.context()?.applicationContext ?: return
+        val options = entry.getJSONObject("html")
+        val permissions = HtmlPermissions(options.getBoolean("javascript"), options.getBoolean("network"))
+        fun live() = source === controller && htmlTabs[id]?.first == nav
+        runCatching {
+            val tab = IsolatedHtml(app, main, options.getString("path"), permissions,
+                report = { error -> if (live()) event(error) },
+                link = { url ->
+                    if (live()) controller.sendBrowser("browser.htmlLink", JSONObject()
+                        .put("thread", entry.getString("thread")).put("tab", id)
+                        .put("data", JSONObject().put("nav", nav).put("url", url)))
+                },
+                renderGone = {
+                    if (live()) {
+                        destroyHtml(id)
+                        event("The WebView renderer closed. Reload to try again.")
+                    }
+                })
+            htmlTabs[id] = nav to tab
+            views[id] = tab.view
+            tab.load(x, y)
+        }.onFailure {
+            destroyHtml(id)
+            event("WebView could not start an isolated HTML tab.")
+        }
+    }
+
+    private fun hostError(id: Long, message: String, nav: Long? = null) {
+        source?.sendBrowser("browser.hostEvent", JSONObject().put("tab", id).put("nav", nav)
+            .put("error", message).put("loading", false))
     }
 
     private fun load(tab: Tab, url: String?, history: String?) {

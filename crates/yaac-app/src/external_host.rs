@@ -43,6 +43,7 @@ struct Call {
 #[derive(Default)]
 pub(crate) struct Host {
     pub(crate) proxy: Option<TunnelProxy>,
+    pub(crate) isolated_html: bool,
     calls: HashMap<u64, Call>,
     next_call: u64,
     visible: Option<ThreadKey>,
@@ -127,7 +128,10 @@ impl Browsers {
         let target = proxy.map(TunnelProxy::target);
         let tabs: Vec<Value> = target.map(|t| browser_tabs(self, t).collect::<Vec<_>>()).unwrap_or_default().into_iter().filter_map(|(k, id)| {
             let tab = self.tab(&k, id)?;
-            Some(json!({ "tab": id, "thread": k.address(), "url": tab.url, "nav": tab.nav, "history": tab.history }))
+            let html = tab.html_snapshot().map(|(path, permissions)| json!({
+                "path": path, "javascript": permissions.javascript, "network": permissions.network,
+            }));
+            Some(json!({ "tab": id, "thread": k.address(), "url": tab.url, "nav": tab.nav, "history": tab.history, "html": html }))
         }).collect();
         let on_screen = visible.filter(|k| Some(&k.target) == target).and_then(|k| {
             let area = self.areas.get(k).filter(|a| !a.chat)?;
@@ -140,7 +144,10 @@ impl Browsers {
     pub(crate) fn external_event(&mut self, p: &Value) {
         let Some(id) = p["tab"].as_u64() else { return };
         let Some(tab) = self.areas.values_mut().flat_map(|a| a.tabs.iter_mut()).find(|t| t.id == id) else { return };
-        if let Some(url) = p["url"].as_str() {
+        if tab.html_permissions().is_some() && p["nav"].as_u64() != Some(tab.nav) {
+            return;
+        }
+        if let Some(url) = p["url"].as_str().filter(|_| tab.html_permissions().is_none()) {
             tab.url = url.to_owned();
         }
         if let Some(title) = p["title"].as_str() {
@@ -166,6 +173,11 @@ impl Browsers {
             return Err(format!("unknown history action {kind}"));
         }
         let tab = self.tab_mut(key, id).ok_or("Tab closed")?;
+        if tab.html_permissions().is_some() {
+            if kind != "reload" { return Err("Only Reload is available for an HTML snapshot.".into()); }
+            tab.loading = true;
+            tab.error = None;
+        }
         tab.nav += 1;
         tab.history = Some(kind.to_owned());
         Ok(())
@@ -278,6 +290,9 @@ impl Browsers {
             _ => None,
         };
         let tab = tab.filter(|id| self.tab(key, *id).is_some_and(|tab| tab.kind == TabKind::Browser)).ok_or_else(|| bad("No such tab; list the tabs again"))?;
+        if self.tab(key, tab).is_some_and(|tab| tab.html_permissions().is_some()) {
+            return Err(bad("Isolated HTML snapshots are available in the phone's browser tab."));
+        }
         // A navigation's address as the toolbar reads it (`5173` → `http://localhost:5173/`).
         let mut action = action.clone();
         if let BrowserAction::Navigate(p) = &mut action
