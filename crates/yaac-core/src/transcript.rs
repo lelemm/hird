@@ -7,6 +7,9 @@ use yaac_protocol::{
     RequestState, Seq, ThreadEffective, ThreadEvent, ThreadEventParams, TurnId, TurnOrigin, UploadId,
 };
 
+/// The target's next history read can supply updates evicted from this buffer.
+const MAX_HELD_UPDATES: usize = 128;
+
 /// Label at the loaded edge of an opening history window.
 pub const PARTIAL_HEAD_LABEL: &str = "Earlier in this turn…";
 
@@ -51,15 +54,13 @@ pub struct ResetLoad {
     pub(crate) covered_items: HashMap<ItemId, Seq>,
 }
 
-/// Item edits can arrive while their original turn is still being fetched.
+/// Tracks prefetch while the opening viewport is being built.
 #[derive(Clone, Debug)]
 pub(crate) struct OpeningHistory {
     pub(crate) queued: bool,
     pub(crate) resume_at: std::time::Instant,
     pub(crate) viewport_ready: bool,
     pub(crate) retry_needed: bool,
-    events: Vec<ThreadEventParams>,
-    pub(crate) covered: HashMap<ItemId, Seq>,
 }
 
 impl OpeningHistory {
@@ -70,8 +71,6 @@ impl OpeningHistory {
             resume_at: std::time::Instant::now() + std::time::Duration::from_millis(750),
             viewport_ready: false,
             retry_needed: false,
-            events: Vec::new(),
-            covered: HashMap::new(),
         }
     }
 }
@@ -86,6 +85,53 @@ pub(crate) fn changed_item(event: &ThreadEvent) -> Option<&ItemId> {
     }
 }
 
+#[derive(Clone, Debug)]
+enum HeldChange {
+    Delta(DeltaField, String),
+    Request(yaac_protocol::RequestChangedEvent),
+}
+
+impl HeldChange {
+    fn apply(self, item: &mut Item) {
+        match self {
+            Self::Delta(field, delta) => append_delta(&mut item.body, &field, &delta),
+            Self::Request(change) => change_request(item, &change),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct HeldUpdate {
+    body: Option<(Item, Seq)>,
+    changes: Vec<(Seq, HeldChange)>,
+    opening_completion: Option<Seq>,
+}
+
+impl HeldUpdate {
+    fn last_seq(&self) -> Seq {
+        self.changes.last().map(|(seq, _)| *seq)
+            .or_else(|| self.body.as_ref().map(|(_, seq)| *seq))
+            .unwrap_or_default()
+    }
+
+    fn merge(self, item: &mut Item, snapshot_seq: Seq, prefer_body: bool) -> Seq {
+        let mut covered = snapshot_seq;
+        if let Some((body, seq)) = self.body
+            && (seq > snapshot_seq || prefer_body)
+        {
+            *item = body;
+            covered = seq;
+        }
+        for (seq, change) in self.changes {
+            if seq > covered {
+                change.apply(item);
+                covered = seq;
+            }
+        }
+        covered
+    }
+}
+
 /// The open (or recently open) thread's transcript.
 #[derive(Clone, Debug, Default)]
 pub struct Transcript {
@@ -94,6 +140,8 @@ pub struct Transcript {
     revs: Vec<u64>,
     covered_items: HashMap<ItemId, Seq>,
     covered_through: Seq,
+    /// Updates received before their row is loaded, with the sequence of their last change.
+    unplaced_updates: HashMap<ItemId, HeldUpdate>,
     /// Last applied journal position. `None` until the first snapshot or replayed event.
     pub position: Option<JournalPosition>,
     /// Who may act, as the subscription last reported.
@@ -205,6 +253,7 @@ impl Transcript {
     /// Insert or replace an item. A sent message's own item takes the place of its echo
     /// (D165).
     pub fn upsert(&mut self, item: Item, rev: u64) {
+        self.unplaced_updates.remove(&item.id);
         let echo = if self.index.contains_key(&item.id) { None } else { self.pending.iter().position(|p| p.matches(&item)) };
         if let Some(n) = echo {
             let p = self.pending.remove(n);
@@ -266,6 +315,7 @@ impl Transcript {
     /// Replace every item (a snapshot), oldest first. The echoes of sends still in flight stay
     /// at the end, unless the snapshot already holds their message.
     pub fn replace_all(&mut self, mut items: Vec<Item>, rev: u64) {
+        self.unplaced_updates.clear();
         self.pending.retain(|p| !items.iter().any(|i| p.matches(i)));
         items.extend(self.pending.iter().map(crate::sending::Pending::item));
         self.index = items.iter().enumerate().map(|(i, item)| (item.id.clone(), i)).collect();
@@ -339,6 +389,14 @@ impl Transcript {
         Some(p)
     }
 
+    /// A new journal invalidates both the old position and snapshots derived from it.
+    pub(crate) fn invalidate_position(&mut self) {
+        self.position = None;
+        self.unplaced_updates.clear();
+        self.covered_items.clear();
+        self.covered_through = Seq(0);
+    }
+
     /// Whether an event at this position is new for this transcript.
     pub fn admits(&self, event: &ThreadEventParams) -> bool {
         match self.position {
@@ -375,18 +433,13 @@ impl Transcript {
             self.covered_items.clear();
         }
         if covered { return false; }
-        if let Some(opening) = &mut self.opening_history
-            && changed_item(&event.event).is_some_and(|id| !self.index.contains_key(id))
-        {
-            opening.events.push(event.clone());
-        }
         let arrival = match &event.event {
             ThreadEvent::ItemStarted(e) | ThreadEvent::ItemCompleted(e)
                 if matches!(e.item.body, ItemBody::UserMessage(_) | ItemBody::AgentMessage(_))
                     && !self.index.contains_key(&e.item.id) => Some(&e.item.id),
             _ => None,
         };
-        self.apply_body(&event.event, rev);
+        self.apply_body(&event.event, position.seq, rev);
         if arrival.is_some_and(|id| self.index.contains_key(id)) {
             self.message_arrivals += 1;
         }
@@ -395,7 +448,7 @@ impl Transcript {
         true
     }
 
-    fn apply_body(&mut self, event: &ThreadEvent, rev: u64) {
+    fn apply_body(&mut self, event: &ThreadEvent, seq: Seq, rev: u64) {
         match event {
             ThreadEvent::TurnStarted(e) => {
                 self.active_turn = Some(e.turn_id.clone());
@@ -410,28 +463,42 @@ impl Transcript {
                     self.active_turn = None;
                 }
             }
-            ThreadEvent::ItemStarted(e) => self.apply_item(&e.item, rev, true),
-            ThreadEvent::ItemCompleted(e) => self.apply_item(&e.item, rev, false),
-            ThreadEvent::ItemUpdated(e) => self.apply_item(&e.item, rev, false),
+            // A recovered item may already have a full body when its original start arrives.
+            ThreadEvent::ItemStarted(e) if !self.index.contains_key(&e.item.id) => self.place_item(&e.item, seq, rev, false),
+            ThreadEvent::ItemStarted(_) => {}
+            ThreadEvent::ItemCompleted(e) if self.defer_opening_completion(&e.item) => {
+                self.hold_update(e.item.clone(), seq, true);
+            }
+            ThreadEvent::ItemCompleted(e) => self.place_item(&e.item, seq, rev, true),
+            ThreadEvent::ItemUpdated(e) => {
+                let item = &e.item;
+                let actionable = matches!(&item.body, ItemBody::Request(r)
+                    if matches!(r.state, RequestState::Pending | RequestState::Submitted));
+                if self.index.contains_key(&item.id) || actionable || self.pending.iter().any(|p| p.matches(item))
+                    || self.is_live_update(item)
+                {
+                    self.place_item(item, seq, rev, true);
+                } else {
+                    // Even a loaded turn may have earlier rows beyond the history edge.
+                    self.hold_update(item.clone(), seq, false);
+                }
+            }
             ThreadEvent::ItemDelta(e) => {
                 if let Some(&i) = self.index.get(&e.item_id) {
                     append_delta(&mut self.items[i].body, &e.field, &e.delta);
                     self.revs[i] = rev;
+                } else if self.partial_head.is_some() || self.unplaced_updates.contains_key(&e.item_id) {
+                    self.hold_change(&e.item_id, seq, HeldChange::Delta(e.field.clone(), e.delta.clone()));
                 }
             }
             ThreadEvent::RequestChanged(e) => {
                 if let Some(&i) = self.index.get(&e.item_id)
-                    && let ItemBody::Request(request) = &mut self.items[i].body
+                    && matches!(self.items[i].body, ItemBody::Request(_))
                 {
-                    request.state = e.state.clone();
-                    if e.resolution.is_some() {
-                        request.resolution = e.resolution.clone();
-                    } else if e.state == RequestState::Pending {
-                        // Back to waiting (an automatic approval the harness did not take,
-                        // P342): nobody has answered it.
-                        request.resolution = None;
-                    }
+                    change_request(&mut self.items[i], e);
                     self.revs[i] = rev;
+                } else if self.partial_head.is_some() {
+                    self.hold_change(&e.item_id, seq, HeldChange::Request(e.clone()));
                 }
             }
             ThreadEvent::ControlChanged(e) => {
@@ -452,7 +519,83 @@ impl Transcript {
         }
     }
 
-    fn apply_item(&mut self, item: &Item, rev: u64, started: bool) {
+    fn is_live_update(&self, item: &Item) -> bool {
+        if self.history_away || self.newer_cursor.is_some() {
+            return false;
+        }
+        // Use creation time, since a historical card can get a fresh completion timestamp.
+        let started_at = |item: &Item| item.started_at.as_ref().and_then(crate::time::secs);
+        let started = started_at(item);
+        let newer = started.zip(self.items.iter().rev().find_map(started_at)).is_some_and(|(item, last)| item > last);
+        let before_window = self.older_cursor.is_some()
+            && started.zip(self.items.iter().find_map(started_at)).is_some_and(|(item, first)| item < first);
+        // Recovery can publish an in-progress item before its start event. A completed
+        // historical row sharing that turn still needs its original position from history.
+        let running = self.active_turn.as_ref() == Some(&item.turn_id) && item.status == yaac_protocol::ItemStatus::InProgress;
+        newer || (running && !before_window)
+    }
+
+    fn defer_opening_completion(&self, item: &Item) -> bool {
+        self.partial_head.as_ref() == Some(&item.turn_id)
+            && !self.index.contains_key(&item.id)
+            && !self.pending.iter().any(|pending| pending.matches(item))
+            && !matches!(&item.body, ItemBody::Request(request) if crate::hints::request_is_open(&request.state))
+            && !self.is_live_update(item)
+    }
+
+    fn hold_update(&mut self, item: Item, seq: Seq, opening_completion: bool) {
+        let held = self.unplaced_updates.entry(item.id.clone()).or_default();
+        if opening_completion {
+            held.opening_completion.get_or_insert(seq);
+        }
+        if seq > held.last_seq() {
+            held.body = Some((item, seq));
+            held.changes.clear();
+        }
+        self.trim_held_updates();
+    }
+
+    fn hold_change(&mut self, id: &ItemId, seq: Seq, change: HeldChange) {
+        let held = self.unplaced_updates.entry(id.clone()).or_default();
+        if seq <= held.last_seq() { return; }
+        if let Some((item, updated_at)) = &mut held.body {
+            change.apply(item);
+            *updated_at = seq;
+        } else {
+            // Without the item body, preserve a bounded run of events after the snapshot.
+            if held.changes.len() == MAX_HELD_UPDATES {
+                held.changes.remove(0);
+            }
+            held.changes.push((seq, change));
+        }
+        self.trim_held_updates();
+    }
+
+    fn trim_held_updates(&mut self) {
+        if self.unplaced_updates.len() > MAX_HELD_UPDATES
+            && let Some(id) = self.unplaced_updates.iter().min_by_key(|(_, held)| held.last_seq()).map(|(id, _)| id.clone())
+        {
+            self.unplaced_updates.remove(&id);
+        }
+    }
+
+    fn place_item(&mut self, item: &Item, seq: Seq, rev: u64, completed: bool) {
+        let Some(held) = self.unplaced_updates.remove(&item.id) else {
+            self.apply_item(item, rev);
+            return;
+        };
+        let mut item = item.clone();
+        let body_seq = held.merge(&mut item, seq, !completed);
+        if self.apply_item(&item, rev) {
+            if body_seq > seq {
+                self.cover_item_through(&item.id, body_seq);
+            }
+        } else {
+            self.hold_update(item, body_seq, false);
+        }
+    }
+
+    fn apply_item(&mut self, item: &Item, rev: u64) -> bool {
         if let Some(prompts) = &mut self.prompts
             && let Some(prompt) = yaac_protocol::TimelinePrompt::of(item, false)
         {
@@ -462,20 +605,15 @@ impl Transcript {
                 prompts.push(prompt);
             }
         }
-        if !started && self.opening_history.is_some() && self.partial_head.as_ref() == Some(&item.turn_id)
-            && !self.index.contains_key(&item.id)
-            && !matches!(&item.body, ItemBody::Request(r) if crate::hints::request_is_open(&r.state))
-        {
-            return;
-        }
         if self.history_away && self.newer_cursor.is_some()
             && !self.index.contains_key(&item.id)
             && !matches!(&item.body, ItemBody::Request(_))
             && !self.pending.iter().any(|p| p.matches(item))
         {
-            return;
+            return false;
         }
         self.upsert(item.clone(), rev);
+        true
     }
 
     /// The queue as the subscription reported it (absent: empty).
@@ -594,39 +732,67 @@ impl Transcript {
         self.index = self.items.iter().enumerate().map(|(i, item)| (item.id.clone(), i)).collect();
     }
 
+    /// Record which items are already up to date past the first page's journal position.
+    pub(crate) fn cover_history_items(&mut self, covered: HashMap<ItemId, Seq>) {
+        for (id, seq) in covered {
+            self.cover_item_through(&id, seq);
+        }
+    }
+
+    fn cover_item_through(&mut self, id: &ItemId, seq: Seq) {
+        self.covered_through = self.covered_through.max(seq);
+        let covered = self.covered_items.entry(id.clone()).or_default();
+        *covered = (*covered).max(seq);
+    }
+
+    fn import_history_item(&mut self, item: &mut Item, snapshot_seq: Seq) {
+        let snapshot_seq = self.covered_items.get(&item.id).copied().unwrap_or_default().max(snapshot_seq);
+        let covered = merge_held_item(&mut self.unplaced_updates, item, snapshot_seq);
+        if self.position.is_none_or(|current| covered > current.seq) && covered > Seq(0) {
+            self.cover_item_through(&item.id, covered);
+        }
+    }
+
+    fn history_items(&mut self, mut items: Vec<Item>, snapshot_seq: Seq) -> Vec<Item> {
+        items.retain(|item| !self.index.contains_key(&item.id));
+        for item in &mut items {
+            self.import_history_item(item, snapshot_seq);
+        }
+        items.reverse();
+        items
+    }
+
     /// Prepend an older page without overwriting records already updated by the live stream.
-    pub fn prepend_history(&mut self, items: Vec<Item>, rev: u64) {
-        self.prepend_history_at(items, rev, false, None);
+    pub fn prepend_history(&mut self, items: Vec<Item>, snapshot_seq: Seq, rev: u64) {
+        self.prepend_history_at(items, snapshot_seq, rev, false, None);
     }
 
     /// Extend the opening edge while retaining the live end.
-    pub(crate) fn prepend_opening_history(&mut self, items: Vec<Item>, continued: bool, rev: u64) {
+    pub(crate) fn prepend_opening_history(&mut self, items: Vec<Item>, continued: bool, snapshot_seq: Seq, rev: u64) {
         let previous_head = self.partial_head.take();
         self.partial_head = items.last().filter(|_| continued).map(|item| item.turn_id.clone());
         let closed = previous_head.filter(|turn| self.partial_head.as_ref() != Some(turn));
-        self.prepend_history_at(items, rev, true, closed.as_ref());
+        self.prepend_history_at(items, snapshot_seq, rev, true, closed.as_ref());
     }
 
-    fn prepend_history_at(&mut self, items: Vec<Item>, rev: u64, keep_live_end: bool, closed: Option<&TurnId>) {
-        let mut opening = self.opening_history.take();
+    fn prepend_history_at(&mut self, items: Vec<Item>, snapshot_seq: Seq, rev: u64, keep_live_end: bool, closed: Option<&TurnId>) {
         let overlap = self.items.first().map(|item| item.turn_id.clone());
         let mut moved = BTreeSet::new();
-        let mut inserted = BTreeSet::new();
         let mut older = Vec::new();
         let mut older_revs = Vec::new();
-        for item in items.into_iter().rev() {
+        for mut item in items.into_iter().rev() {
             if let Some(&index) = self.index.get(&item.id) {
                 if !keep_live_end { continue; }
                 moved.insert(index);
                 older.push(self.items[index].clone());
                 older_revs.push(self.revs[index]);
             } else {
-                if opening.is_some() { inserted.insert(item.id.clone()); }
+                self.import_history_item(&mut item, snapshot_seq);
                 older.push(item);
                 older_revs.push(rev);
             }
         }
-        if older.is_empty() {
+        if older.is_empty() && !keep_live_end {
             self.trim_history();
             return;
         }
@@ -638,42 +804,11 @@ impl Transcript {
         self.items = older;
         self.revs = older_revs;
         self.index = self.items.iter().enumerate().map(|(i, item)| (item.id.clone(), i)).collect();
-        if let Some(opening) = &mut opening {
-            let mut completed_live = BTreeSet::new();
-            opening.events.retain(|event| {
-                let Some(id) = changed_item(&event.event) else { return false };
-                if inserted.contains(id) {
-                    if opening.covered.get(id).is_some_and(|&seq| event.position_after().seq > seq) {
-                        self.apply_body(&event.event, rev);
-                    }
-                    return false;
-                }
-                if completed_live.contains(id) {
-                    self.apply_body(&event.event, rev);
-                } else if !self.index.contains_key(id)
-                    && let ThreadEvent::ItemCompleted(e) = &event.event
-                    && closed == Some(&e.item.turn_id)
-                {
-                    // Once the head closes, a completion absent from every older page
-                    // belongs at the live end. Some items have no separate start event.
-                    self.apply_body(&event.event, rev);
-                    completed_live.insert(id.clone());
-                    if matches!(e.item.body, ItemBody::UserMessage(_) | ItemBody::AgentMessage(_)) {
-                        self.message_arrivals += 1;
-                    }
-                }
-                self.partial_head.is_some() && !self.index.contains_key(id)
-            });
-            let shown = self.position.map_or(Seq(0), |pos| pos.seq);
-            for (id, seq) in std::mem::take(&mut opening.covered) {
-                if seq > shown && inserted.contains(&id) {
-                    self.covered_items.insert(id, seq);
-                    self.covered_through = self.covered_through.max(seq);
-                }
-            }
+        if let Some(closed) = closed {
+            self.place_opening_completions(closed, rev);
         }
-        if self.partial_head.is_some() {
-            self.opening_history = opening;
+        if self.partial_head.is_none() {
+            self.opening_history = None;
         }
         self.restore_wake_positions();
         self.revision = rev;
@@ -682,10 +817,25 @@ impl Transcript {
         }
     }
 
-    pub fn append_history(&mut self, anchor: &ItemId, items: Vec<Item>, rev: u64) {
+    fn place_opening_completions(&mut self, turn: &TurnId, rev: u64) {
+        // Completions absent from the arriving prefix belong at the live end.
+        let mut completions: Vec<_> = self.unplaced_updates.iter().filter_map(|(id, held)| {
+            let (item, _) = held.body.as_ref()?;
+            (item.turn_id == *turn).then_some((held.opening_completion?, id.clone()))
+        }).collect();
+        completions.sort_unstable();
+        for (_, id) in completions {
+            let Some((item, _)) = self.unplaced_updates.remove(&id).and_then(|held| held.body) else { continue };
+            if self.apply_item(&item, rev) && matches!(item.body, ItemBody::UserMessage(_) | ItemBody::AgentMessage(_)) {
+                self.message_arrivals += 1;
+            }
+        }
+    }
+
+    pub fn append_history(&mut self, anchor: &ItemId, items: Vec<Item>, snapshot_seq: Seq, rev: u64) {
         let Some(edge) = self.index_of(anchor) else { return };
         let overlap = self.items[edge].turn_id.clone();
-        let items: Vec<_> = items.into_iter().rev().filter(|item| !self.index.contains_key(&item.id)).collect();
+        let items = self.history_items(items, snapshot_seq);
         let count = items.len();
         self.items.splice(edge + 1..edge + 1, items);
         self.revs.splice(edge + 1..edge + 1, std::iter::repeat_n(rev, count));
@@ -702,14 +852,43 @@ impl Transcript {
         let mut items = load.pages;
         items.reverse();
         items.extend(load.required);
+        let mut held = std::mem::take(&mut self.unplaced_updates);
+        held.retain(|_, update| self.position.is_some_and(|p| p.epoch == position.epoch) && update.last_seq() > position.seq);
+        let mut covered_items = load.covered_items;
+        for item in &mut items {
+            let snapshot_seq = covered_items.get(&item.id).copied().unwrap_or(position.seq);
+            let covered = merge_held_item(&mut held, item, snapshot_seq);
+            if covered > position.seq {
+                covered_items.insert(item.id.clone(), covered);
+            }
+        }
         self.replace_all(items, rev);
+        self.unplaced_updates = held;
         self.missing_uploads = load.missing;
         self.position = Some(position);
-        self.covered_items = load.covered_items;
+        self.covered_items = covered_items;
         self.covered_through = self.covered_items.values().copied().max().unwrap_or_default();
         for event in load.buffered {
             self.apply(&event, rev);
         }
+    }
+}
+
+fn merge_held_item(held: &mut HashMap<ItemId, HeldUpdate>, item: &mut Item, snapshot_seq: Seq) -> Seq {
+    match held.remove(&item.id) {
+        Some(update) => update.merge(item, snapshot_seq, false),
+        None => snapshot_seq,
+    }
+}
+
+fn change_request(item: &mut Item, change: &yaac_protocol::RequestChangedEvent) {
+    let ItemBody::Request(request) = &mut item.body else { return };
+    request.state = change.state.clone();
+    if change.resolution.is_some() {
+        request.resolution = change.resolution.clone();
+    } else if change.state == RequestState::Pending {
+        // Back to waiting after an automatic approval the harness did not take (P342).
+        request.resolution = None;
     }
 }
 
@@ -753,14 +932,93 @@ mod opening_tests {
             }),
         };
         t.apply(&delta, 2);
-        t.prepend_opening_history(vec![message("middle", "Middle")], true, 3);
+        t.prepend_opening_history(vec![message("middle", "Middle")], true, Seq(5), 3);
         assert_eq!(t.partial_head_label(), Some(PARTIAL_HEAD_LABEL));
-        t.opening_history.as_mut().unwrap().covered.insert("start".into(), Seq(5));
-        t.prepend_opening_history(vec![message("start", "Start")], false, 4);
+        t.prepend_opening_history(vec![message("start", "Start")], false, Seq(5), 4);
         assert_eq!(t.partial_head_label(), None);
         assert_eq!(t.index_of(&"end".into()), Some(2));
         assert_eq!(t.revs[2], original_row_rev);
         assert_eq!(t.message_arrivals, 0);
         assert!(matches!(&t.items()[0].body, ItemBody::AgentMessage(m) if m.text == "Start!"));
+    }
+
+    #[test]
+    fn completing_a_cut_places_imported_and_live_completions_at_their_edges() {
+        let mut t = Transcript::new();
+        t.replace_all(vec![message("end", "End")], 1);
+        t.position = Some(JournalPosition { epoch: Epoch(1), seq: Seq(5) });
+        t.partial_head = Some("turn".into());
+        t.opening_history = Some(OpeningHistory::new());
+
+        t.prompts = Some(Vec::new());
+        let live = serde_json::from_value(serde_json::json!({
+            "id": "live", "turnId": "turn", "kind": "userMessage", "status": "completed",
+            "parts": [{ "type": "text", "text": "New prompt" }],
+        })).unwrap();
+        for (seq, item) in [(6, message("start", "Updated start")), (7, live)] {
+            t.apply(&ThreadEventParams {
+                thread_id: "thread".into(), epoch: Epoch(1), seq: Seq(seq),
+                event: ThreadEvent::ItemCompleted(yaac_protocol::ItemEvent { item }),
+            }, seq);
+        }
+        assert_eq!(t.items().len(), 1);
+        assert_eq!(t.message_arrivals, 0);
+
+        t.prepend_opening_history(vec![message("start", "Earlier snapshot")], false, Seq(5), 8);
+        assert!(t.items().iter().map(|item| item.id.as_str()).eq(["start", "end", "live"]));
+        assert!(matches!(&t.items()[0].body, ItemBody::AgentMessage(message) if message.text == "Updated start"));
+        assert_eq!(t.message_arrivals, 1);
+        assert_eq!(t.prompts.as_ref().unwrap()[0].item_id.as_str(), "live");
+        assert!(t.unplaced_updates.is_empty());
+    }
+
+}
+
+#[cfg(test)]
+mod held_update_tests {
+    use super::*;
+    use yaac_protocol::{AgentMessageItem, Epoch, ItemEvent, ItemStatus, ItemUpdatedEvent, ThreadId};
+
+    fn item(n: usize) -> Item {
+        Item {
+            id: format!("row-{n}").into(),
+            turn_id: format!("turn-{n}").into(),
+            status: ItemStatus::Completed,
+            body: ItemBody::AgentMessage(AgentMessageItem { text: String::new() }),
+            started_at: None,
+            completed_at: None,
+        }
+    }
+
+    fn event(seq: u64, event: ThreadEvent) -> ThreadEventParams {
+        ThreadEventParams { thread_id: ThreadId::new("t"), epoch: Epoch(1), seq: Seq(seq), event }
+    }
+
+    #[test]
+    fn only_unloaded_updates_use_the_bounded_buffer() {
+        let mut t = Transcript::new();
+        t.replace_all(vec![item(0)], 1);
+        let updated = |n, seq| event(seq, ThreadEvent::ItemUpdated(ItemUpdatedEvent { item: item(n), through_seq: None }));
+        t.apply(&updated(0, 1), 1);
+        assert!(t.unplaced_updates.is_empty());
+
+        for n in 1..=MAX_HELD_UPDATES + 1 {
+            t.apply(&updated(n, n as u64 + 1), n as u64 + 1);
+        }
+        assert_eq!(t.unplaced_updates.len(), MAX_HELD_UPDATES);
+        assert!(!t.unplaced_updates.contains_key(&item(1).id));
+        assert!(t.unplaced_updates.contains_key(&item(MAX_HELD_UPDATES + 1).id));
+        assert_eq!(t.items().len(), 1);
+
+        let recovered = item(MAX_HELD_UPDATES + 1);
+        t.prepend_history(vec![recovered.clone()], Seq(1), 200);
+        assert!(!t.unplaced_updates.contains_key(&recovered.id));
+        assert_eq!(t.items().first(), Some(&recovered));
+        for n in 300..660 {
+            t.apply(&event(n as u64, ThreadEvent::ItemCompleted(ItemEvent { item: item(n) })), n as u64);
+        }
+        assert!(t.item(&recovered.id).is_none());
+        assert!(!t.unplaced_updates.contains_key(&recovered.id));
+        assert_eq!(t.unplaced_updates.len(), MAX_HELD_UPDATES - 1);
     }
 }

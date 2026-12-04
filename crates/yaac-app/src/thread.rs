@@ -3663,7 +3663,7 @@ mod tests {
         let before = ctx.data(|d| d.get_temp::<OpeningRunPin>(pin_id)).expect("an open run row pins the viewport");
         assert!(before.offset > 0.5);
         let t = app.client.state.transcripts.get_mut(&key).unwrap();
-        t.prepend_history((0..10).rev().map(tool).collect(), t.revision + 1);
+        t.prepend_history((0..10).rev().map(tool).collect(), yaac_protocol::Seq(0), t.revision + 1);
         let state = &app.client.state;
         yaac_core::activity::rebase_open_runs(state, &AttentionMap::compute(state), &key, &mut app.ui.expansion);
         assert!(app.ui.expansion.runs.contains(&(key.clone(), "opening-tool-0".into())));

@@ -90,3 +90,14 @@ in `terminals.ts` `pump()` racing late output. Not seen without artificial load.
    transient session lookup failure. Submit in the original window checks
    that operation. The fresh window needs a way to check the same saved
    answer without creating a second operation.
+
+## Transcript ordering follow-ups
+
+1. Preserve an item's original position across a provider-history gap. If the
+   target loses the original timestamps and stamps a fresh `startedAt` on an
+   update for an old row, the shared reducer can mistake the row for newer
+   activity and append it at the live end. Reproduce with a historical Workers
+   row and a paged transcript. Verify that the row stays in its original
+   history page and that recovery still shows genuinely live items.
+   See [the shared reducer](../crates/yaac-core/src/transcript.rs) and
+   [the Workers item publisher](../daemon/src/mesh/mesh.ts).
