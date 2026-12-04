@@ -232,11 +232,19 @@ public partial class MainWindow : Window
             root.UpdateLayout();
             var bitmap = new RenderTargetBitmap((int)dimensions.Width, (int)dimensions.Height, 96, 96, PixelFormats.Pbgra32);
             bitmap.Render(root);
+            SaveCaptureAnchors(root, captureFile!, dimensions);
+            // The capture backing surface fills the frame. A zero-alpha center means WPF did not paint it.
+            var centerPixel = new byte[4];
+            bitmap.CopyPixels(new Int32Rect(bitmap.PixelWidth / 2, bitmap.PixelHeight / 2, 1, 1), centerPixel, centerPixel.Length, 0);
+            if (centerPixel[3] == 0)
+            {
+                FailCapture("WPF rendered a transparent frame. Anchor diagnostics were saved without an image.");
+                return;
+            }
             var png = new PngBitmapEncoder();
             png.Frames.Add(BitmapFrame.Create(bitmap));
             using (var file = System.IO.File.Create(captureFile!))
                 png.Save(file);
-            SaveCaptureAnchors(root, captureFile!, dimensions);
             Application.Current.Shutdown();
         }
         catch (Exception error)
