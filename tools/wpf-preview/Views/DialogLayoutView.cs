@@ -296,6 +296,12 @@ internal sealed class DialogLayoutView : StackPanel
             {
                 if (!values.ContainsKey(id)) values[id] = node.Value("default").Flag();
                 var box = new CheckBox { Content = Label(node.Value("label").Text()), IsChecked = values[id] is true, IsEnabled = On(node) };
+                if (type == "toggle")
+                {
+                    box.Style = (Style)FindResource("YaacSwitch");
+                    box.HorizontalAlignment = HorizontalAlignment.Left;
+                    box.MinHeight = box.Height = 24;
+                }
                 box.Checked += (_, _) => values[id] = true;
                 box.Unchecked += (_, _) => values[id] = false;
                 HostInput(box, id);
