@@ -11,8 +11,13 @@ import { RpcError } from "../protocol/rpc.js";
 
 export const FS_LIST_MAX = 2000;
 
+/** The bare home alias is resolved by the daemon on the selected target. */
+export function expandHomeAlias(folder: string): string {
+  return folder === "~" ? os.homedir() : folder;
+}
+
 export function fsList(params: FsListParams): FsListResult {
-  const dir = path.resolve(params.path ?? os.homedir());
+  const dir = path.resolve(expandHomeAlias(params.path ?? "~"));
   let names: fs.Dirent[];
   try {
     names = fs.readdirSync(dir, { withFileTypes: true });
@@ -56,7 +61,7 @@ export function normaliseRemote(url: string): string {
 
 export async function projectResolve(dir: string): Promise<ProjectResolveResult> {
   if (typeof dir !== "string" || dir.length === 0) throw new RpcError("invalid_params", "path is required");
-  const abs = path.resolve(dir);
+  const abs = path.resolve(expandHomeAlias(dir));
   if (!fs.existsSync(abs)) throw new RpcError("invalid_params", `${abs} does not exist`);
   const top = await git(abs, ["rev-parse", "--show-toplevel"]);
   if (!top) return { project: { path: abs, displayName: path.basename(abs) || abs } };

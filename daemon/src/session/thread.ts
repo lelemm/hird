@@ -28,8 +28,9 @@ import type { ExternalControl, MeshInputMessage, NativeId, RaisedRequest, TurnOv
 import { Journal, type JournalOptions } from "./journal.js";
 import type { Projection } from "./items.js";
 import { sha256Hex } from "../util/fsx.js";
-import type { Persistence } from "../util/persist.js";
+import { Persistence } from "../util/persist.js";
 import { recoveryJson, RecoveryError, recoveryObject } from "../util/recovery.js";
+import { PendingLedger } from "./pending-ledger.js";
 
 /** The immutable binding plus what YAAC itself knows about a thread (`thread.json`). */
 export interface ThreadRecord {
@@ -53,6 +54,8 @@ export interface ThreadRecord {
   handoffTranscript?: string | null;
   title?: string | null;
   titleOverride?: string | null;
+  /** YAAC sidebar title from the first user prompt. Native metadata can still refresh title. */
+  generatedTitle?: string;
   /** The user's persistent orchestration mode selection. */
   selectedMode?: string;
   /** Queue entries created before the selection inherit it when dispatched. */
@@ -82,6 +85,8 @@ export interface ThreadRecord {
    * the same instance, and what the harness last said of it. Never a mesh relation.
    */
   nativeParent?: NativeId | null;
+  /** Historical YAAC parent ID for display, scoped by this child’s native parent, instance and store. */
+  nativeParentThreadId?: string;
   subagent?: HarnessSubagent | null;
   /**
    * The key of the thread's attachment folder, fixed for its whole life. A thread started
@@ -91,6 +96,10 @@ export interface ThreadRecord {
   uploadsKey?: string | null;
   /** Archived from YAAC (the user touched it: never cut by the discovery caps). */
   userArchived?: boolean;
+  /** Archive was observed natively, but a late blocker kept the thread visible in YAAC. */
+  protectedArchive?: boolean;
+  /** Keep this journal after native Delete encountered late work. */
+  nativeDeleteInterrupted?: "removed" | "unverified";
   /** Outside the discovery caps at the last scan: not listed unless something keeps it. */
   capped?: boolean;
   /** Brought in by a lookup by id or an older-threads page; dropped again at a scan once nothing keeps it. */
@@ -181,6 +190,8 @@ export interface RequestRecord {
   /** Enough to rebuild the display item if the request snapshot outlived its journal append. */
   raised?: { request: RaisedRequest; blocking: boolean; at: string };
   state: RequestState;
+  /** Orders changes to this request independently of which file admitted them. */
+  ledgerRevision?: number;
   secretQuestions: string[];
   /** Only stored when the original tool approval was eligible for P342. */
   approval?: Extract<import("../providers/types.js").RaisedRequest, { requestKind: "approval" }>;
@@ -194,6 +205,11 @@ export interface RequestRecord {
     /** The user answered after the tool could no longer receive a result. */
     followupOp?: string;
   };
+  /** Repairs a crash between durable provider admission and transcript publication. */
+  openingItem?: Extract<Item, { kind: "request" }>;
+  /** A segment survived a restart with the request still unsettled. Only
+   * explicit harness events can settle it. */
+  recoveredPending?: true;
   submittedBy?: Driver | null;
   /** Set while yaacd answers it itself (P342): the never-ask mode that made it automatic. */
   automatic?: AutomaticResolution | null;
@@ -205,6 +221,32 @@ export interface MeshPermissionDecision {
   seq: number;
   actedAt: number;
   resolution: RequestResolution;
+}
+
+const requestStateOrder: Record<RequestState, number> = { pending: 0, submitted: 1, unknown: 2, expired: 3, resolved: 4 };
+
+function mergeRequestRecords(previous: RequestRecord, incoming: RequestRecord): RequestRecord {
+  if (previous.state === "resolved" && incoming.state !== "resolved") return previous;
+  if (incoming.state === "resolved" && previous.state !== "resolved") return incoming;
+  const previousOrder = requestStateOrder[previous.state];
+  const incomingOrder = requestStateOrder[incoming.state];
+  const previousSettled = previousOrder >= requestStateOrder.expired;
+  const incomingSettled = incomingOrder >= requestStateOrder.expired;
+  if (previousSettled !== incomingSettled) return previousSettled ? previous : incoming;
+  // A refused automatic approval can legitimately go from submitted back to
+  // pending. Revisions distinguish that write from an old pending snapshot.
+  const previousRevision = previous.ledgerRevision ?? 0;
+  const incomingRevision = incoming.ledgerRevision ?? 0;
+  if (previousRevision !== incomingRevision) return previousRevision > incomingRevision ? previous : incoming;
+  // Older builds recorded no revision. Keep the strongest state they recorded.
+  return previousOrder > incomingOrder ? previous : incoming;
+}
+
+function retainPendingRequest(record: RequestRecord): RequestRecord {
+  if (record.state === "pending" && !record.meshQuestion && record.requestKind !== "meshPermission") {
+    record.recoveredPending = true;
+  }
+  return record;
 }
 
 /** Something that can start work in a thread: the dispatcher's unit. */
@@ -246,6 +288,13 @@ export function threadDirName(id: string): string {
 }
 
 export class ThreadRuntime {
+  private readonly requestLedger: PendingLedger<RequestRecord>;
+  private requestLedgerRevision = 0;
+  private readonly queueLedger: PendingLedger<QueuedEntry>;
+
+  get requestLedgerUnknown(): boolean { return this.requestLedger.isUnknown; }
+  get queueLedgerUnknown(): boolean { return this.queueLedger.isUnknown; }
+
   journal: Journal | null = null;
   projection: Projection | null = null;
   projectionLoading: Promise<Projection> | null = null;
@@ -258,6 +307,7 @@ export class ThreadRuntime {
   external: ExternalControl = { external: false };
   lastStatus: string | null = null;
   requests = new Map<string, RequestRecord>();
+
   queue: Work[] = [];
   dispatching = false;
   /** Owns the thread from the manual compaction request through native completion. */
@@ -290,8 +340,30 @@ export class ThreadRuntime {
   constructor(
     public record: ThreadRecord,
     readonly dir: string,
-    private readonly persistence: Persistence,
-  ) {}
+    private readonly persistence = new Persistence(() => {}),
+  ) {
+    this.requestLedger = new PendingLedger(path.join(dir, "requests.json"), (entry): entry is RequestRecord => {
+      const request = entry as RequestRecord | null;
+      return !!request && typeof request.requestId === "string" && typeof request.state === "string" &&
+        Object.hasOwn(requestStateOrder, request.state) &&
+        (request.ledgerRevision === undefined || (Number.isSafeInteger(request.ledgerRevision) && request.ledgerRevision > 0)) &&
+         typeof request.itemId === "string" && typeof request.turnId === "string" && Array.isArray(request.secretQuestions)
+         && (request.permissionDecision === undefined || (recoveryObject(request.permissionDecision)
+           && typeof request.permissionDecision.root === "string" && Number.isSafeInteger(request.permissionDecision.seq)
+           && request.permissionDecision.seq >= 1 && Number.isSafeInteger(request.permissionDecision.actedAt)
+           && recoveryObject(request.permissionDecision.resolution)
+           && request.permissionDecision.resolution.answer?.requestKind === "meshPermission"))
+         && (request.raised === undefined || (recoveryObject(request.raised) && recoveryObject(request.raised.request)
+           && request.raised.request.requestKind === request.requestKind && typeof request.raised.blocking === "boolean"
+           && typeof request.raised.at === "string"));
+    }, (entry) => entry.requestId, (entry) => JSON.stringify([entry.requestId, entry.turnId, entry.itemId]),
+     mergeRequestRecords, path.join(dir, "journal"), () => this.persistence.assertWritable("thread/requests.json"));
+    this.queueLedger = new PendingLedger(path.join(dir, "queue.json"), (entry): entry is QueuedEntry => {
+      const queued = entry as QueuedEntry | null;
+      return !!queued && typeof queued.queueId === "string" && Array.isArray(queued.input);
+     }, (entry) => entry.queueId, (entry) => entry.queueId, (previous) => previous, undefined,
+     () => this.persistence.assertWritable("thread/queue.json"));
+  }
 
   get id(): string {
     return this.record.id;
@@ -302,8 +374,8 @@ export class ThreadRuntime {
     return this.journal;
   }
 
-  saveRecord(): void {
-    if (!this.deleted) this.persistence.replaceSync(path.join(this.dir, "thread.json"), "thread.json", JSON.stringify(this.record));
+  saveRecord(bestEffort = false): void {
+    if (!this.deleted) this.persistence.replaceSync(path.join(this.dir, "thread.json"), "thread.json", JSON.stringify(this.record), true, [], bestEffort);
   }
 
   saveRuntime(): void {
@@ -322,45 +394,43 @@ export class ThreadRuntime {
     return runtime;
   }
 
-  saveRequests(next: RequestRecord): Promise<void> {
-    if (this.deleted) return Promise.reject(new Error("thread was removed"));
-    // The thread's request edit lane owns this map until the replacement settles.
-    return this.persistence.replaceStream(path.join(this.dir, "requests.json"), "thread/requests.json", requestSnapshot(this.requests, next));
+  async saveRequests(changed: RequestRecord): Promise<void> {
+    if (this.deleted) throw new Error("thread was removed");
+    changed.ledgerRevision = ++this.requestLedgerRevision;
+    this.mergeRequests(await this.requestLedger.recordAsync(changed, requestSnapshot(this.requests, changed), this.persistence,
+      retainPendingRequest) ?? [], changed.requestId);
+  }
+
+  get hasSpilledRequests(): boolean { return this.requestLedger.hasSpill; }
+
+  spillRequest(changed: RequestRecord): void {
+    this.requestLedger.spill(retainPendingRequest(changed));
+  }
+
+  retryRequestLedger(): void {
+    this.mergeRequests(this.requestLedger.retryRecovery());
+  }
+
+  private mergeRequests(records: RequestRecord[], pendingId?: string): void {
+    for (const record of records) {
+      this.requestLedgerRevision = Math.max(this.requestLedgerRevision, record.ledgerRevision ?? 0);
+      // Keep live objects used by the original request's waiter.
+      if (record.requestId !== pendingId && !this.requests.has(record.requestId)) this.requests.set(record.requestId, record);
+    }
   }
 
   loadRequests(): void {
-    const file = path.join(this.dir, "requests.json");
-    const list = recoveryJson<RequestRecord[]>(file);
-    if (list === undefined) return;
-    if (!Array.isArray(list) || list.some((record) => !recoveryObject(record) || typeof record.requestId !== "string"
-      || typeof record.itemId !== "string" || typeof record.state !== "string"
-      || (record.permissionDecision !== undefined && (!recoveryObject(record.permissionDecision)
-        || typeof record.permissionDecision.root !== "string" || !Number.isSafeInteger(record.permissionDecision.seq)
-        || record.permissionDecision.seq < 1 || !Number.isSafeInteger(record.permissionDecision.actedAt)
-        || !recoveryObject(record.permissionDecision.resolution)
-        || record.permissionDecision.resolution.answer?.requestKind !== "meshPermission"))
-      || (record.raised !== undefined && (!recoveryObject(record.raised) || !recoveryObject(record.raised.request)
-        || record.raised.request.requestKind !== record.requestKind || typeof record.raised.blocking !== "boolean" || typeof record.raised.at !== "string")))) {
-      throw new RecoveryError(file, "invalid request records");
-    }
-    for (const record of list) {
-      if (this.requests.has(record.requestId)) throw new RecoveryError(file, "duplicate request ID");
-      this.requests.set(record.requestId, record);
-    }
+    this.mergeRequests(this.requestLedger.load(retainPendingRequest));
   }
 
-  saveQueue(): void {
-    if (!this.deleted) this.persistence.replaceSync(path.join(this.dir, "queue.json"), "thread/queue.json", JSON.stringify(this.userQueue));
+  saveQueue(prospective = this.userQueue, changes = prospective): void {
+    if (this.deleted) return;
+    const combined = this.queueLedger.save(prospective, changes);
+    this.userQueue = combined ?? prospective;
   }
 
   loadQueue(): void {
-    const file = path.join(this.dir, "queue.json");
-    const queue = recoveryJson<QueuedEntry[]>(file);
-    if (queue === undefined) return;
-    if (!Array.isArray(queue) || queue.some((entry) => !recoveryObject(entry) || typeof entry.queueId !== "string")) {
-      throw new RecoveryError(file, "invalid queued entries");
-    }
-    this.userQueue = queue;
+    this.userQueue = this.queueLedger.load();
   }
 
   pendingRequestCount(): number {

@@ -21,6 +21,7 @@
                 <ItemsPresenter x:Name="Children" Margin="16,0,0,0"/>
               </StackPanel>
               <ControlTemplate.Triggers>
+                <DataTrigger Binding="{Binding Directory}" Value="True"><Setter TargetName="Row" Property="Cursor" Value="Hand"/></DataTrigger>
                 <Trigger Property="IsExpanded" Value="False"><Setter TargetName="Children" Property="Visibility" Value="Collapsed"/></Trigger>
                 <Trigger SourceName="Row" Property="IsMouseOver" Value="True"><Setter TargetName="Row" Property="Background" Value="{DynamicResource YaacHover}"/></Trigger>
                 <Trigger Property="IsSelected" Value="True"><Setter TargetName="Row" Property="Background" Value="{DynamicResource YaacSelected}"/></Trigger>

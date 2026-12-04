@@ -167,7 +167,7 @@
           </StackPanel>
           <Popup x:Name="RailHover" Placement="Custom" AllowsTransparency="True" Focusable="False"
                  Opened="RailHoverChanged" Closed="RailHoverChanged">
-            <Border x:Name="RailHoverCard" Width="300" Padding="5" CornerRadius="8" BorderThickness="1"
+            <Border x:Name="RailHoverCard" Cursor="Hand" Width="300" Padding="5" CornerRadius="8" BorderThickness="1"
                     Background="{DynamicResource YaacRaised}" BorderBrush="{DynamicResource YaacRule}"
                     MouseEnter="RailHoverEnter" MouseLeave="RailHoverLeave">
               <ContentControl x:Name="RailHoverHost" FontFamily="{DynamicResource YaacUiFont}"
@@ -244,19 +244,9 @@
                 <views:TranscriptView x:Name="TranscriptPreviewPane" HorizontalAlignment="Center" />
               </DockPanel>
             </Grid>
-            <Grid Grid.Row="2" x:Name="ComposerColumn" HorizontalAlignment="Center" Margin="0,0,0,10">
+            <Grid Grid.Row="2" x:Name="ComposerColumn" HorizontalAlignment="Center" Margin="0,0,0,10"
+                  Thumb.DragStarted="ComposerResizeStarted" Thumb.DragDelta="ComposerResize">
               <views:ComposerView x:Name="ComposerPane" />
-              <Thumb HorizontalAlignment="Right" VerticalAlignment="Bottom" Width="10" Height="44"
-                     Margin="0,0,-6,8" Cursor="SizeWE" DragDelta="ComposerResize"
-                     ToolTip="Resize chat and composer" AutomationProperties.Name="Resize chat and composer">
-                <Thumb.Template>
-                  <ControlTemplate TargetType="Thumb">
-                    <Grid Background="Transparent">
-                      <Border Width="2" Height="21" CornerRadius="1" Background="{DynamicResource YaacMuted}" Opacity=".45" />
-                    </Grid>
-                  </ControlTemplate>
-                </Thumb.Template>
-              </Thumb>
             </Grid>
             <Grid x:Name="ComposerDropOverlay" Grid.RowSpan="3" Visibility="Collapsed" IsHitTestVisible="False">
               <Border Background="{DynamicResource YaacSelected}" BorderBrush="{DynamicResource YaacAccent}"
@@ -346,5 +336,43 @@
     </Grid>
     <views:ImageViewer x:Name="ImageOverlay" Panel.ZIndex="6" Visibility="Collapsed"
                        shell:WindowChrome.IsHitTestVisibleInChrome="True" />
+    <Grid x:Name="InboxOverlay" Panel.ZIndex="7" Visibility="Collapsed" Background="#80000000"
+          SizeChanged="InboxOverlaySizeChanged" shell:WindowChrome.IsHitTestVisibleInChrome="True">
+      <Border x:Name="InboxCard" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="20"
+              Width="560" MaxHeight="560" Padding="20" CornerRadius="8" BorderThickness="1"
+              Background="{DynamicResource YaacRaised}" BorderBrush="{DynamicResource YaacRule}"
+              Focusable="True" KeyboardNavigation.TabNavigation="Cycle">
+        <Grid>
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+          </Grid.RowDefinitions>
+          <DockPanel Margin="0,0,0,8">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top" Margin="8,0,0,0">
+              <Button Style="{StaticResource YaacQuietButton}" Content="Later" Click="InboxLaterClicked"
+                      ToolTip="Hide it; it stays in Needs you" Padding="6,2" />
+              <Button Style="{StaticResource YaacQuietButton}" Content="&#x00D7;" Click="InboxCloseClicked"
+                      AutomationProperties.Name="Close dialog" Padding="6,2" />
+            </StackPanel>
+            <StackPanel>
+              <TextBlock x:Name="InboxTitle" FontSize="17" FontWeight="SemiBold" TextWrapping="Wrap"
+                         TextTrimming="CharacterEllipsis" MaxHeight="64" />
+              <TextBlock x:Name="InboxSource" Foreground="{DynamicResource YaacMuted}" TextWrapping="Wrap"
+                         TextTrimming="CharacterEllipsis" MaxHeight="36" Margin="0,3,0,0" />
+            </StackPanel>
+          </DockPanel>
+          <ScrollViewer x:Name="InboxScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto"
+                        HorizontalScrollBarVisibility="Disabled">
+            <StackPanel>
+              <TextBlock x:Name="InboxGone" Foreground="{DynamicResource YaacWarning}" TextWrapping="Wrap" />
+              <ContentControl x:Name="InboxContent" HorizontalContentAlignment="Stretch" />
+              <TextBlock x:Name="InboxStatus" TextWrapping="Wrap" />
+            </StackPanel>
+          </ScrollViewer>
+          <WrapPanel x:Name="InboxActions" Grid.Row="2" Margin="0,8,0,0" />
+        </Grid>
+      </Border>
+    </Grid>
   </Grid>
 </Window>

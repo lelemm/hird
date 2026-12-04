@@ -176,7 +176,13 @@ impl ClientSession {
             offered_message_chunks: offer_extensions,
             message_chunks: false,
         };
-        let params = InitializeParams { protocol: local, client, message_chunks: offer_extensions.then_some(true), workflow_cards: offer_extensions.then_some(true) };
+        let params = InitializeParams {
+            protocol: local,
+            client,
+            message_chunks: offer_extensions.then_some(true),
+            workflow_cards: offer_extensions.then_some(true),
+            client_features: offer_extensions.then(|| vec![crate::Capability::ThreadFamilyRetention]),
+        };
         let params = serde_json::to_value(params).unwrap_or(Value::Null);
         let id = session.queue_request(names::INITIALIZE, params, Class::Control).expect("initialize fits a frame");
         session.phase = Phase::Handshake { id };

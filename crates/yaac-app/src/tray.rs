@@ -134,6 +134,12 @@ impl Shell {
     }
 
     /// "Quit YAAC": close the window process; a close request is let through.
+    /// Tests: whether Quit was chosen.
+    #[cfg(test)]
+    pub(crate) fn quitting(&self) -> bool {
+        self.quitting
+    }
+
     pub(crate) fn quit(&mut self, ctx: &egui::Context) {
         self.quitting = true;
         ctx.send_viewport_cmd(ViewportCommand::Close);

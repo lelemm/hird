@@ -71,13 +71,37 @@ pub(crate) enum Clip {
     Nothing,
 }
 
+/// Where a paste was asked for: the widget that had the keyboard and the dialog that owned the
+/// window when Ctrl+V was pressed. A reply is delivered only while the same widget has the
+/// keyboard under the same dialog (or none) — never to whatever has the focus when the
+/// clipboard answers.
+#[derive(Clone, Debug)]
+pub(crate) struct PasteTarget {
+    pub focus: Option<egui::Id>,
+    /// The dialog and its opening (a reopened dialog of the same kind is another instance).
+    pub dialog: Option<(String, u64)>,
+    /// The composer's selection (char range) when the paste was asked for: what an explicit
+    /// "Paste as text" replaces. Not part of the destination.
+    pub selection: Option<(usize, usize)>,
+}
+
+/// The destination: the widget and the dialog opening (the selection is not part of it).
+impl PartialEq for PasteTarget {
+    fn eq(&self, other: &Self) -> bool {
+        self.focus == other.focus && self.dialog == other.dialog
+    }
+}
+
+impl Eq for PasteTarget {}
+
 /// A worker's result.
 #[derive(Debug)]
 pub(crate) enum Outcome {
     /// The file picker closed (`None`: cancelled, or no picker is available).
     Picked(DraftRef, Option<Vec<PathBuf>>),
-    /// A paste into a composer (`Some`), or into another text field (`None`: text only).
-    Pasted(Option<DraftRef>, Clip),
+    /// A paste into a composer (`Some`), or into another text field (`None`: text only), for
+    /// the destination that asked (`None`: the caller routes it itself, as the WPF shell does).
+    Pasted(Option<DraftRef>, Option<PasteTarget>, Clip),
     /// A long text, made into a file.
     Encoded(Encoded),
     /// A thumbnail decoded (or not an image).
@@ -91,6 +115,8 @@ pub(crate) enum Outcome {
 pub(crate) struct LargePaste {
     pub draft: DraftRef,
     pub text: String,
+    /// The destination that asked for it (see [`PasteTarget`]).
+    pub target: Option<PasteTarget>,
 }
 
 /// The workers' state, owned by the window.
@@ -99,9 +125,16 @@ pub(crate) struct Files {
     rx: Receiver<Outcome>,
     ctx: egui::Context,
     thumbs: HashMap<ThumbKey, Thumb>,
-    /// Text to paste into the focused field on the next frame (the clipboard was read off the
-    /// UI thread).
-    pub paste_events: Vec<egui::Event>,
+    /// Text to paste on the next frame (the clipboard was read off the UI thread), each with the
+    /// destination that asked: delivered only if it still holds the keyboard then.
+    pub paste_events: Vec<(Option<PasteTarget>, egui::Event)>,
+    /// Tests: paste requests held until the test completes them (`complete_held_paste`).
+    #[cfg(test)]
+    pub(crate) held_pastes: Option<std::collections::VecDeque<(Option<DraftRef>, Option<PasteTarget>)>>,
+    #[cfg(all(test, feature = "desktop"))]
+    pub(crate) test_clipboard_image: Option<(usize, usize, Vec<u8>)>,
+    #[cfg(test)]
+    pub(crate) test_pick_paths: Option<Vec<std::path::PathBuf>>,
     /// A long text paste, offered as a file.
     pub large_paste: Option<LargePaste>,
     /// The file picker is open.
@@ -119,7 +152,14 @@ impl std::fmt::Debug for Files {
 impl Files {
     pub(crate) fn new(ctx: &egui::Context) -> Self {
         let (tx, rx) = channel();
-        Self { tx, rx, ctx: ctx.clone(), thumbs: HashMap::new(), paste_events: Vec::new(), large_paste: None, picking: false, notice: None }
+        Self { tx, rx, ctx: ctx.clone(), thumbs: HashMap::new(), paste_events: Vec::new(),
+            #[cfg(all(test, feature = "desktop"))]
+            test_clipboard_image: None,
+            #[cfg(test)]
+            test_pick_paths: None,
+            #[cfg(test)]
+            held_pastes: None,
+            large_paste: None, picking: false, notice: None }
     }
 
     /// Run `job` on a worker thread; its outcome wakes the window.
@@ -146,16 +186,39 @@ impl Files {
             return;
         }
         self.picking = true;
+        #[cfg(test)]
+        if let Some(paths) = self.test_pick_paths.take() {
+            self.tx.send(Outcome::Picked(draft, Some(paths))).expect("files test worker is alive");
+            return;
+        }
         self.spawn("yaac-picker", move || Outcome::Picked(draft, crate::platform::pick_files("Attach files")));
     }
 
     /// Ctrl+V: read the clipboard. Into a composer, a file list or a bitmap becomes chips;
     /// anywhere else only text is pasted.
-    pub(crate) fn paste(&self, draft: Option<DraftRef>, local_time: (i32, u32, u32, u32, u32)) {
+    pub(crate) fn paste(&mut self, draft: Option<DraftRef>, target: Option<PasteTarget>, local_time: (i32, u32, u32, u32, u32)) {
+        #[cfg(test)]
+        if let Some(held) = &mut self.held_pastes {
+            held.push_back((draft, target));
+            return;
+        }
+        #[cfg(all(test, feature = "desktop"))]
+        if let Some((width, height, rgba)) = &self.test_clipboard_image {
+            let clip = draft.as_ref().map_or(Clip::Nothing, |draft| clipboard_bitmap(draft, local_time, *width, *height, rgba));
+            self.tx.send(Outcome::Pasted(draft, target, clip)).expect("files test worker is alive");
+            return;
+        }
         self.spawn("yaac-paste", move || {
             let clip = read_clipboard(draft.as_ref(), local_time);
-            Outcome::Pasted(draft, clip)
+            Outcome::Pasted(draft, target, clip)
         });
+    }
+
+    /// Tests: the clipboard answers the oldest held paste request with `clip`.
+    #[cfg(test)]
+    pub(crate) fn complete_held_paste(&mut self, clip: Clip) {
+        let (draft, target) = self.held_pastes.as_mut().and_then(std::collections::VecDeque::pop_front).expect("a held paste request");
+        self.tx.send(Outcome::Pasted(draft, target, clip)).expect("files test worker is alive");
     }
 
     /// Files the hub cannot read by path (they are on this device, the hub on another
@@ -249,22 +312,24 @@ fn read_clipboard(draft: Option<&DraftRef>, local_time: (i32, u32, u32, u32, u32
     }
     let Some(d) = draft else { return Clip::Nothing };
     match cb.get_image() {
-        Ok(img) => {
-            let (y, mo, da, h, mi) = local_time;
-            let name = yaac_core::attachments::screenshot_name(y, mo, da, h, mi);
-            match encode_png(img.width, img.height, &img.bytes) {
-                Ok(png) if png.len() <= CLIPBOARD_IMAGE_MAX => Clip::Image(Encoded {
-                    draft: d.clone(),
-                    name,
-                    media_type: "image/png".into(),
-                    size: png.len() as u64,
-                    chunks: chunks(&png),
-                    thumb: thumb_of_rgba(img.width, img.height, &img.bytes),
-                }),
-                Ok(_) => Clip::Refused("The image on the clipboard is larger than 64 MiB.".into()),
-                Err(_) => Clip::Nothing,
-            }
-        }
+        Ok(img) => clipboard_bitmap(d, local_time, img.width, img.height, &img.bytes),
+        Err(_) => Clip::Nothing,
+    }
+}
+
+#[cfg(feature = "desktop")]
+fn clipboard_bitmap(draft: &DraftRef, local_time: (i32, u32, u32, u32, u32), width: usize, height: usize, rgba: &[u8]) -> Clip {
+    let (y, mo, da, h, mi) = local_time;
+    match encode_png(width, height, rgba) {
+        Ok(png) if png.len() <= CLIPBOARD_IMAGE_MAX => Clip::Image(Encoded {
+            draft: draft.clone(),
+            name: yaac_core::attachments::screenshot_name(y, mo, da, h, mi),
+            media_type: "image/png".into(),
+            size: png.len() as u64,
+            chunks: chunks(&png),
+            thumb: thumb_of_rgba(width, height, rgba),
+        }),
+        Ok(_) => Clip::Refused("The image on the clipboard is larger than 64 MiB.".into()),
         Err(_) => Clip::Nothing,
     }
 }

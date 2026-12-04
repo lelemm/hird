@@ -37,7 +37,7 @@ enum Phase {
     Active(Instant),
 }
 
-#[cfg_attr(not(all(windows, feature = "preview")), allow(dead_code))]
+#[cfg_attr(not(all(any(windows, target_os = "linux"), feature = "preview")), allow(dead_code))]
 enum Event {
     Offer(String),
     Ready,
@@ -50,7 +50,7 @@ trait Peer {
     fn mute(&self, muted: bool);
 }
 
-#[cfg(all(windows, feature = "preview"))]
+#[cfg(all(any(windows, target_os = "linux"), feature = "preview"))]
 impl Peer for yaac_preview::VoiceCall {
     fn poll(&self) -> Option<Event> {
         use yaac_preview::wire::CallEvent;
@@ -111,6 +111,11 @@ impl Session {
     }
 }
 
+/// Why a desktop call cannot start here, when it cannot.
+pub(crate) fn reason(app: &YaacApp, key: &ThreadKey) -> Option<String> {
+    view(app, key).and_then(|v| v["desktop"]["reason"].as_str().map(str::to_owned))
+}
+
 pub(crate) fn busy(app: &YaacApp) -> bool {
     app.desktop_call.session.is_some() || app.client.voice_call().is_some()
 }
@@ -119,14 +124,14 @@ fn unavailable(app: &YaacApp) -> Option<&str> {
     if app.demo.is_some() {
         return Some("Desktop voice calls require a live thread.");
     }
-    #[cfg(all(windows, feature = "preview"))]
+    #[cfg(all(any(windows, target_os = "linux"), feature = "preview"))]
     {
         app.browsers.runtime_reason()
     }
-    #[cfg(not(all(windows, feature = "preview")))]
+    #[cfg(not(all(any(windows, target_os = "linux"), feature = "preview")))]
     {
         let _ = app;
-        Some("Voice calls require the Windows browser host.")
+        Some("Voice calls require a desktop browser host.")
     }
 }
 
@@ -161,14 +166,14 @@ pub(crate) fn consent(app: &mut YaacApp, key: &ThreadKey, accepted: bool) {
 }
 
 fn open_peer(ctx: &egui::Context) -> Option<Box<dyn Peer>> {
-    #[cfg(all(windows, feature = "preview"))]
+    #[cfg(all(any(windows, target_os = "linux"), feature = "preview"))]
     {
         let ctx = ctx.clone();
         Some(Box::new(yaac_preview::VoiceCall::open(move || {
             ctx.request_repaint()
         })))
     }
-    #[cfg(not(all(windows, feature = "preview")))]
+    #[cfg(not(all(any(windows, target_os = "linux"), feature = "preview")))]
     {
         let _ = ctx;
         None
@@ -332,10 +337,9 @@ pub(crate) fn bar(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey) {
         });
         return;
     }
-    if let Some(error) = desktop["error"]
-        .as_str()
-        .or_else(|| desktop["reason"].as_str())
-    {
+    // Why a call cannot start is the voice control's reason (its tooltip, reachable by
+    // keyboard), not a line above the composer (spec-shell §5); an error stays here.
+    if let Some(error) = desktop["error"].as_str() {
         ui.label(secondary(error, &p));
     }
     let status = desktop["status"].as_str().unwrap_or_default();

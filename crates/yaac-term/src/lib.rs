@@ -18,7 +18,7 @@ mod links;
 mod theme;
 
 pub use frame::{Cell, Color, Cursor, CursorShape, Flags, Frame, LinkSpan, Modes, Row, Run, SearchView, Span};
-pub use input::{Key, KeypadKey, MouseAction, MouseButton, Mods, Paste, Shortcut, encode_focus, encode_key, encode_mouse, encode_paste, shortcut};
+pub use input::{Key, KeypadKey, MouseAction, MouseButton, Mods, Paste, Shortcut, encode_focus, encode_key, encode_mouse, encode_paste, paste_line_count, shortcut};
 pub use links::Link;
 pub use theme::{Rgb, Theme, mix};
 

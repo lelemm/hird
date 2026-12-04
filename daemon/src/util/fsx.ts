@@ -4,13 +4,14 @@ import { createHash, randomBytes } from "node:crypto";
 import { recordBytes, recordCount, recordTime } from "./load.js";
 
 /**
- * The file operations the journal's swap goes through, so tests can stand in for a
+ * The file operations durable stores use, so tests can stand in for a
  * filesystem with other semantics (Windows refusing to replace an open file). Not for other use.
  */
 export const fsio = {
   openSync: fs.openSync as (file: string, flags: string, mode?: number) => number,
   closeSync: fs.closeSync as (fd: number) => void,
   renameSync: fs.renameSync as (from: string, to: string) => void,
+  rename: fs.promises.rename as (from: string, to: string) => Promise<void>,
   syncJournal: (fd: number) => fsyncMeasuredSync(fd, "journal/events.jsonl"),
   syncJournalRewrite: (fd: number) => fsyncMeasuredSync(fd, "journal/rewrite"),
   syncJournalDirectory: (dir: string) => syncDirectory(dir),

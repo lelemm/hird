@@ -65,6 +65,7 @@ impl YaacApp {
     fn detach_hub(&mut self, line: String) {
         self.client.flush_drafts();
         self.keep_device_drafts(true);
+        self.close_thread_views();
         let mut c = Client::new(Box::new(yaac_core::link::DetachedLink), crate::BUILD, ClientId::new("window"));
         c.state.hub.last_error = Some(line);
         self.client = c;
@@ -177,6 +178,16 @@ impl YaacApp {
         self.client.state.hub.last_error = Some(progress.line());
         d.wsl_update = Some(progress);
         true
+    }
+
+    pub(crate) fn demo_failed_wsl_update(&mut self) {
+        self.desk_hubs.get_or_insert_with(|| DeskHubs::for_test(
+            super::hubs::SavedHubs::in_memory(vec![super::hubs::SavedHub::default()], 0),
+        )).wsl_update = Some(Progress {
+            hub: WslHub { distro: "Ubuntu".into(), user: None },
+            build: Some("0.1.0+1076".into()),
+            state: crate::wsl_update::State::Failed("The WSL service did not stop in time.".into()),
+        });
     }
 
     /// The refresh's line while it runs or after it failed.

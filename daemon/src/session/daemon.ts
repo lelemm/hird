@@ -82,6 +82,7 @@ interface StateFile {
   clean: boolean;
   legacyCheckpoint?: true;
   legacyJournalGap?: true;
+  legacyPendingWork?: true;
   journalSeal?: 1;
   restoreFence?: RestoreFence;
   restoreLockRecoveredAt?: string;
@@ -97,6 +98,7 @@ function readStopState(file: string): StateFile | undefined {
   if (state !== undefined && (!recoveryObject(state) || !natural(state.stateFormat) || typeof state.clean !== "boolean"
     || (state.legacyCheckpoint !== undefined && state.legacyCheckpoint !== true)
     || (state.legacyJournalGap !== undefined && state.legacyJournalGap !== true)
+    || (state.legacyPendingWork !== undefined && state.legacyPendingWork !== true)
     || (state.journalSeal !== undefined && state.journalSeal !== 1)
     || (state.restoreLockRecoveredAt !== undefined && (typeof state.restoreLockRecoveredAt !== "string" || !Number.isFinite(Date.parse(state.restoreLockRecoveredAt))))
     || (state.restoreFence !== undefined && (!recoveryObject(state.restoreFence)
@@ -150,6 +152,7 @@ export function readLoadReport(home: string): string {
   }
   let stoppedSafely = false;
   let legacyJournalGap = false;
+  let legacyPendingWork = false;
   let restore = "";
   let error: string | undefined;
   try {
@@ -166,14 +169,17 @@ export function readLoadReport(home: string): string {
       && error === undefined && !restoreLock && !recoveryBytes(path.join(home, "run", "yaacd.pid"));
     stoppedSafely = stopped && state?.legacyCheckpoint === true && state.journalSeal === 1;
     legacyJournalGap = stopped && state?.legacyJournalGap === true;
+    legacyPendingWork = stopped && state?.legacyPendingWork === true;
   } catch (cause) {
     error ??= (cause as Error).message;
   }
   const downgrade = stoppedSafely
     ? "mesh downgrade: clean stop verified; the legacy pair and retention state are saved"
-    : legacyJournalGap
-      ? "mesh downgrade: the legacy reader cannot safely replay a retained journal gap"
-      : "mesh downgrade: requires a verified clean stop of this build before starting an older daemon";
+    : legacyPendingWork
+      ? "mesh downgrade: repair the pending-work recovery segments before starting an older daemon"
+      : legacyJournalGap
+        ? "mesh downgrade: the legacy reader cannot safely replay a retained journal gap"
+        : "mesh downgrade: requires a verified clean stop of this build before starting an older daemon";
   return `${downgrade}\n${restore}${error === undefined ? "" : `startup error: ${error}\n`}${sample}`;
 }
 
@@ -670,8 +676,9 @@ export class Daemon implements FrozenCoreHost {
         const stateFile = path.join(this.config.home, "state.json");
         const state: StateFile = { stateFormat: STATE_FORMAT, clean, restoreFence: this.restoreFence, restoreLockRecoveredAt: this.restoreLockRecoveredAt };
         if (clean) state.journalSeal = 1;
-        if (clean && journals.legacyReplaySafe) state.legacyCheckpoint = true;
+        if (clean && journals.legacyReplaySafe && !journals.unmergedPendingWork) state.legacyCheckpoint = true;
         if (clean && !journals.legacyReplaySafe) state.legacyJournalGap = true;
+        if (clean && journals.unmergedPendingWork) state.legacyPendingWork = true;
         writeJsonAtomic(stateFile, state);
         syncDirectory(this.config.home);
         await this.dumpLoad(this.load.lines(), true);

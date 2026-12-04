@@ -61,6 +61,7 @@ pub mod tailnet;
 pub mod transfer;
 mod transfer_routes;
 mod worker;
+mod retention_journal;
 
 use std::time::Duration;
 
@@ -199,6 +200,31 @@ fn run(config: HubConfig, only_if_wanted: bool) -> Result<HubExit, HubError> {
     let mut cache = cache::Cache::open(&paths.cache_file())?;
     let mut drafts = drafts::DraftStore::open(&paths.drafts_file())?;
     let relay = relay::RelayQueue::open(&paths.relay_file())?;
+    let retention = match paths.retention_file().try_exists() {
+        Ok(false) => None,
+        Ok(true) => Some(retention_journal::RetentionJournal::open(&paths.retention_file()).map_err(|error| error.to_string())),
+        Err(error) => Some(Err(error.to_string())),
+    };
+    let recovered = match &retention {
+        None => Ok((Vec::new(), None, Vec::new())),
+        Some(Ok(journal)) => (|| {
+            Ok((
+                journal.interrupted()?,
+                journal.latest_report()?,
+                journal.recover_viewers(core::now_ms())?,
+            ))
+        })()
+        .map_err(|error: retention_journal::Error| error.to_string()),
+        Some(Err(error)) => Err(error.clone()),
+    };
+    let (interrupted, latest_family_retention, retention_viewers, retention_problem) =
+        match recovered {
+            Ok((operations, report, viewers)) => (operations, report, viewers, None),
+            Err(error) => {
+                eprintln!("family retention journal could not be checked: {error}");
+                (Vec::new(), None, Vec::new(), Some(error))
+            }
+        };
     // Operations that were in flight when the previous hub stopped have an unknown outcome.
     drafts.mark_all_uncertain()?;
     // Rows of targets that no longer exist (removed while the cache was being written).
@@ -211,6 +237,10 @@ fn run(config: HubConfig, only_if_wanted: bool) -> Result<HubExit, HubError> {
         kept: drafts.views()?.into_iter().filter(|v| known.contains(&v.target) && v.keeps()).map(|v| (v.target, v.thread_id)).collect(),
         unseen: drafts.views()?.into_iter().filter(|v| known.contains(&v.target) && v.unseen).map(|v| (v.target, v.thread_id)).collect(),
         rate_limits: limits::RateLimitBook::from_stored(cache.ui_state(limits::STORE_KEY).ok().flatten()).only(&known),
+        interrupted,
+        latest_family_retention,
+        retention_viewers,
+        retention_problem,
     };
     let _ = cache.checkpoint();
 
@@ -218,7 +248,7 @@ fn run(config: HubConfig, only_if_wanted: bool) -> Result<HubExit, HubError> {
     let reason = runtime.block_on(async move {
         let listener = server::Listener::bind(&paths.socket())?;
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let worker = worker::Worker::start(worker::Stores { cache, drafts, relay }, tx.clone())?;
+        let worker = worker::Worker::start(worker::Stores { cache, drafts, relay, retention }, tx.clone())?;
         let core_handles_signals = config.handle_signals;
         let tailnet = config.tailnet.clone();
         let tailscale_port = config.tailscale_port;

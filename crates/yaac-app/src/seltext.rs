@@ -64,6 +64,9 @@ pub(crate) struct TextSel {
     thread: Option<ThreadKey>,
     frame: Vec<Placed>,
     frame_texts: Texts,
+    /// Semantic index of inline links in the currently drawn transcript.
+    link_index: usize,
+    opened_link: Option<String>,
     /// The parts of every unit as last drawn.
     texts: Texts,
     /// Units drawn as one tinted block when they lie inside a selection (cards).
@@ -82,11 +85,17 @@ impl TextSel {
         }
         self.frame.clear();
         self.frame_texts.clear();
+        self.link_index = 0;
+        self.opened_link = None;
         self.whole.clear();
     }
 
     pub(crate) fn selection(&self) -> Option<Selection> {
         self.drag.selection.filter(|s| !s.is_empty())
+    }
+
+    pub(crate) fn take_opened_link(&mut self) -> Option<String> {
+        self.opened_link.take()
     }
 
     /// The text position nearest `p`, and the word or paragraph there when a drag goes by
@@ -129,7 +138,7 @@ impl TextSel {
     /// After the frame's text is drawn: pointer input, the copy shortcut, and keeping the
     /// text of what was drawn. `area` is the transcript's visible rectangle. Returns true when
     /// the selection changed (the caller repaints).
-    pub(crate) fn end(&mut self, ui: &Ui, area: Rect, data: impl FnMut(usize) -> Vec<(Unit, Vec<String>)>) -> bool {
+    pub(crate) fn end(&mut self, ui: &Ui, area: Rect, overlay: Option<Rect>, data: impl FnMut(usize) -> Vec<(Unit, Vec<String>)>) -> bool {
         for (u, parts) in std::mem::take(&mut self.frame_texts) {
             self.texts.insert(u, parts);
         }
@@ -150,7 +159,8 @@ impl TextSel {
         // A press on something drawn over the transcript (its right-click menu, a popup, a
         // dialog) is not a press on the text: it neither starts nor clears a selection, so the
         // menu's Copy still has one to copy.
-        let over = pos.and_then(|p| ui.ctx().layer_id_at(p)).is_some_and(|l| l != ui.layer_id());
+        let over = pos.is_some_and(|p| overlay.is_some_and(|r| r.contains(p))
+            || ui.ctx().layer_id_at(p).is_some_and(|layer| layer != ui.layer_id()));
         if pressed && !over {
             let p = pos.unwrap_or_default();
             let n = self.clicks.press(time, [p.x, p.y], delay, slop);
@@ -267,6 +277,8 @@ impl SelCx<'_> {
             let range = CCursorRange::two(CCursor::new(egui::text::CharIndex(a)), CCursor::new(egui::text::CharIndex(b)));
             egui::text_selection::visuals::paint_text_selection(&mut shown, ui.visuals(), &range, None);
         }
+        // Inline code's rounded ground under the text (and under the selection's tint).
+        crate::markdown::paint_code_grounds(ui.painter(), pos, &galley, ui.visuals().code_bg_color);
         ui.painter().galley(pos, shown, fallback);
         self.ts.frame.push(Placed { unit: self.unit, part, pos, galley, block });
     }
@@ -283,12 +295,12 @@ impl SelCx<'_> {
     }
 
     /// A code block's text: a triple click selects one line of it.
-    pub(crate) fn code(&mut self, ui: &mut Ui, mut job: egui::text::LayoutJob, fallback: Color32) -> Response {
+    pub(crate) fn code(&mut self, ui: &mut Ui, mut job: egui::text::LayoutJob, fallback: Color32) -> (Response, Arc<Galley>) {
         if job.wrap.max_width.is_infinite() {
             job.wrap.max_width = ui.available_width();
         }
         let g = ui.fonts_mut(|f| f.layout_job(job));
-        self.label_as(ui, g, fallback, Block::Line)
+        (self.label_as(ui, g.clone(), fallback, Block::Line), g)
     }
 
     /// A layout job as a selectable label, wrapped to the available width.
@@ -305,6 +317,72 @@ impl SelCx<'_> {
         let w = ui.available_width();
         let g = ui.fonts_mut(|f| f.layout(text.to_owned(), font, color, w));
         self.label(ui, g, color)
+    }
+
+    /// Give one logical link a focus stop, even when its text wraps across several lines.
+    pub(crate) fn inline_link(&mut self, ui: &Ui, offset: usize, url: &str, label: &str, fragments: &[(Rect, f32)], (color, prose): (Color32, bool)) {
+        use crate::anchors::{self, Anchor};
+        use yaac_core::design::line;
+
+        let index = self.ts.link_index;
+        self.ts.link_index += 1;
+        let part = self.ts.frame_texts.get(&self.unit).map_or(0, Vec::len);
+        let focus = ui.scope_id().with(("transcript-link", self.unit, part, offset));
+        let enabled = crate::browser::openable(url);
+        let anchor = format!("transcript.link.{index}");
+        if enabled && ui.memory(|m| m.has_focus(focus)) {
+            // WPF Hyperlink activates with Enter. Suppress egui's synthetic Space click.
+            ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space));
+        }
+        let mut hovered = false;
+        let mut activated = false;
+        let link_rect = fragments.iter().fold(Rect::NOTHING, |bounds, (ink, _)| {
+            bounds.union(crate::ux::trim_hit_width(ui, *ink))
+        });
+        let keyboard_visible = ui.clip_rect().expand(0.05).contains_rect(link_rect);
+        for (line, (ink, _)) in fragments.iter().filter(|(ink, _)| ink.intersect(ui.clip_rect()).is_positive()).enumerate() {
+            let hit = crate::ux::trim_hit_width(ui, *ink);
+            let (id, sense) = match (enabled, line) {
+                (true, 0) => (focus, Sense::click()),
+                (true, _) => (focus.with(line), Sense::CLICK),
+                (false, _) => (focus.with(line), Sense::hover()),
+            };
+            let response = crate::ux::interact(ui, hit, id, sense);
+            if enabled && line == 0 {
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, label));
+                ui.ctx().accesskit_node_builder(id, |node| node.set_description(url));
+                if !keyboard_visible && (response.gained_focus() || crate::ux_side::last_input_was_key(ui.ctx())) {
+                    crate::ux::reveal_focus(ui, focus, link_rect);
+                }
+            }
+            // A shift click belongs to the existing text selection, as does a drag.
+            let pointer = response.clicked_by(egui::PointerButton::Primary);
+            let selecting = pointer && (ui.input(|i| i.modifiers.shift) || (self.ts.drag.dragging() && self.ts.selection().is_some()));
+            if enabled && response.clicked() && !selecting && (pointer || keyboard_visible) {
+                response.ctx.memory_mut(|m| m.request_focus(focus));
+                activated = true;
+            }
+            hovered |= response.hovered();
+            if enabled {
+                response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(url);
+            } else {
+                response.on_hover_text(yaac_core::transcript::LINK_SCHEME_REASON);
+            }
+            let name = if line == 0 { anchor.clone() } else { format!("{anchor}.line.{line}") };
+            anchors::record_visible(ui.ctx(), ui.clip_rect(), name, Anchor {
+                visual: *ink, hit: enabled.then_some(hit), text: Some(*ink),
+            });
+        }
+        let focused = keyboard_visible && ui.memory(|m| m.has_focus(focus));
+        let state = crate::ux::with_forced(ui.ctx(), &anchor, yaac_core::design::Interaction { hovered, focused, ..Default::default() });
+        if enabled && (prose || state.hovered || state.focused) {
+            for (ink, baseline) in fragments {
+                ui.painter().hline(ink.x_range(), baseline + line::HAIRLINE, egui::Stroke::new(line::HAIRLINE, color));
+            }
+        }
+        if activated {
+            self.ts.opened_link = Some(url.to_owned());
+        }
     }
 
     /// A unit drawn by other widgets (a card): tinted as a whole while it lies inside a
@@ -352,7 +430,7 @@ mod tests {
                 ui.add_space(8.0);
             }
             let area = ui.max_rect();
-            ts.end(ui, area, |n| vec![(Unit::new(n, 0), vec![TEXTS[n].to_owned()])]);
+            ts.end(ui, area, None, |n| vec![(Unit::new(n, 0), vec![TEXTS[n].to_owned()])]);
         });
         out.textures_delta.clear();
         out
@@ -488,7 +566,7 @@ mod tests {
                 job.append(CODE, 0.0, egui::TextFormat { font_id: FontId::monospace(14.0), color: Color32::WHITE, ..Default::default() });
                 SelCx { ts, unit: Unit::new(0, 0) }.code(ui, job, Color32::WHITE);
                 let area = ui.max_rect();
-                ts.end(ui, area, |_| vec![(Unit::new(0, 0), vec![CODE.to_owned()])]);
+                ts.end(ui, area, None, |_| vec![(Unit::new(0, 0), vec![CODE.to_owned()])]);
             });
             out.textures_delta.clear();
             copied(&out)

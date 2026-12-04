@@ -253,8 +253,8 @@ pub struct HubConfig {
     pub host_update_report: Option<yaac_protocol::attach::HostUpdateProgress>,
     /// What runs this hub, said in `hub/hello` (`hubKind`). `None`: not said.
     pub hub_kind: Option<yaac_protocol::attach::HubKind>,
-    /// A persisted Windows or WSL install outcome to replay after admission.
-    pub platform_update_report: Option<yaac_protocol::attach::HostUpdateProgress>,
+    /// Re-read the Windows or WSL install outcome and current versions before reporting it.
+    pub platform_update_report: Option<Arc<crate::host_update::ReportSource>>,
     /// Finds this build's Linux hub in its release and turns start-at-login off, for moving the
     /// hub to another machine (`hub/transfer/*`, [`crate::transfer`]). `None`: this hub cannot
     /// move (the default; the `yaac` binary supplies one).

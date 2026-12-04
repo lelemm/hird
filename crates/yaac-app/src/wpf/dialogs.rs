@@ -55,6 +55,14 @@ pub(super) fn view(app: &YaacApp) -> Value {
             "Rename",
             vec![field("label", "Label", label)],
         )
+    } else if let Some(review) = &app.client.family_archive_review {
+        let view = review.dialog(|target| app.client.state.target_name(target).into());
+        let body = view.body();
+        if let Some(label) = view.confirm { form("familyArchive", &view.title, &body, label, vec![]) }
+        else { form("familyArchiveBlocked", &view.title, &body, "Close", vec![]) }
+    } else if let Some(report) = &app.client.family_archive_report {
+        if report.can_check_status() { form("familyArchiveStatus", "Family archive and restore", &report.body(), "Check status", vec![]) }
+        else { form("familyArchiveReport", "Family archive and restore", &report.body(), "Close", vec![]) }
     } else if let Some(d) = &u.archive {
         form("archive", &d.title, d.body, "Archive", vec![])
     } else if let Some(d) = &u.delete {
@@ -388,9 +396,7 @@ fn project_action(app: &mut YaacApp, p: &Value) -> Option<Action> {
     let path = match action {
         "browse" => {
             if d.browse.take().is_some() { return None; }
-            let folder = d.folder.trim();
-            let path = folder.trim_end_matches('/');
-            if path.is_empty() && folder.starts_with('/') { "/".to_owned() } else { path.to_owned() }
+            d.browse_start()
         }
         "repoRoot" => {
             d.folder = d.repo_root.clone()?;
@@ -413,7 +419,9 @@ fn project_action(app: &mut YaacApp, p: &Value) -> Option<Action> {
                 && !list.entries.iter().any(|e| e.kind == FsEntryKind::Directory && e.path.as_str() == selected) {
                 return None;
             }
-            selected.to_owned()
+            let path = selected.to_owned();
+            d.navigate_folder(path.clone());
+            return Some(Action::FsList(d.target.clone(), path));
         }
         _ => return None,
     };
@@ -437,6 +445,8 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
             "rename" => u.rename = None,
             "hubRename" => u.hub_rename = None,
             "archive" => u.archive = None,
+            "familyArchive" | "familyArchiveBlocked" => app.client.family_archive_review = None,
+            "familyArchiveReport" | "familyArchiveStatus" => app.client.close_family_archive_report(),
             "delete" => u.delete = None,
             "bulkArchive" => u.bulk_archive = None,
             "mute" => u.mute = None,
@@ -524,6 +534,21 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
             .archive
             .as_ref()
             .map(|d| Action::Archive(d.key.clone())),
+        "familyArchive" => Some(Action::ConfirmFamilyArchive),
+        "familyArchiveBlocked" => {
+            app.client.family_archive_review = None;
+            None
+        }
+        "familyArchiveReport" => {
+            app.client.close_family_archive_report();
+            None
+        }
+        "familyArchiveStatus" => {
+            if let Some(id) = app.client.family_archive_report.as_ref().map(|report| report.cleanup_id.clone()) {
+                app.client.check_family_archive(id);
+            }
+            None
+        }
         "delete" => app.ui.delete.as_ref().map(|d| {
             Action::Delete(
                 d.key.clone(),
@@ -710,6 +735,27 @@ mod tests {
         assert_eq!(result["fields"][1]["value"], "project");
         assert_eq!(result["fieldRevision"], 1);
         assert!(result["submitBlocked"].is_null());
+    }
+
+    #[test]
+    fn project_browser_opens_tilde_at_home_and_inserts_absolute_paths_on_navigation() {
+        use yaac_core::state::FsListingState;
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        let target = threads::billing().target;
+        app.ui.create_project = Some(crate::sidebar::create_project_for(&app, &target, "~"));
+        assert!(matches!(project_action(&mut app, &json!({ "action": "browse" })), Some(Action::FsList(_, path)) if path.is_empty()));
+        app.client.state.fs_listings.insert((target, String::new()), FsListingState::Ready(
+            serde_json::from_value(json!({
+                "path": "/home/user", "parent": "/home",
+                "entries": [{ "path": "/home/user/work", "name": "work", "kind": "directory" }]
+            })).unwrap()
+        ));
+        assert_eq!(view(&app)["fields"][0]["value"], "~");
+        let nav = json!({ "action": "folder", "path": "/home/user/work" });
+        assert!(matches!(project_action(&mut app, &nav), Some(Action::FsList(_, path)) if path == "/home/user/work"));
+        assert_eq!(view(&app)["fields"][0]["value"], "/home/user/work");
+        assert_eq!(view(&app)["fieldRevision"], 1);
     }
 
     #[test]

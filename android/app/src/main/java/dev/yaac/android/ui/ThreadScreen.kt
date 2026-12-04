@@ -1,5 +1,6 @@
 package dev.yaac.android.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
@@ -73,6 +74,35 @@ fun ThreadScreen(
     var threadMenu by remember { mutableStateOf(false) }
     var headerSheet by remember { mutableStateOf(false) }
     val threadId = transcript["threadId"].str
+    val selectedThread = shell["threadId"].text
+    val agentsOwner = agents["threadId"].text
+    var parentVisit by remember { mutableStateOf<AgentParentVisit?>(null) }
+
+    fun openAgent(id: String, parent: Boolean, atHidden: Boolean) {
+        parentVisit = selectedThread?.takeIf { parent && it != id }?.let { AgentParentVisit(it, id, atHidden) }
+        agentsOpen = false
+        send("agents.open", mapOf("id" to id))
+    }
+
+    LaunchedEffect(selectedThread, agentsOwner, parentVisit) {
+        val visit = parentVisit ?: return@LaunchedEffect
+        if (visit.restoreSelection(selectedThread, agentsOwner)) {
+            parentVisit = null
+            agentsAtHidden = visit.atHidden
+            agentsOpen = true
+        } else if (selectedThread != visit.source && selectedThread != visit.parent) {
+            parentVisit = null
+        }
+    }
+    val backToAgents = parentVisit?.takeIf { it.canReturnFrom(selectedThread) }
+    val returnToAgents: () -> Unit = {
+        backToAgents?.let {
+            parentVisit = it.copy(returning = true)
+            send("shell.back", null)
+        }
+    }
+    BackHandler(enabled = backToAgents != null && !agentsOpen, onBack = returnToAgents)
+
     val rows = transcript["rows"].objects
     val listState = remember(threadId) { androidx.compose.foundation.lazy.LazyListState(firstVisibleItemIndex = maxOf(0, rows.size - 1)) }
     val scope = rememberCoroutineScope()
@@ -206,7 +236,7 @@ fun ThreadScreen(
                 }
             }
             val fraction = (agents["pillPosition"].double ?: 0.5).toFloat().coerceIn(0.05f, 0.95f)
-            AgentsPill(agents, { hidden -> agentsAtHidden = hidden; agentsOpen = true }, Modifier.align(Alignment.TopEnd).padding(end = 6.dp).offset(y = height * fraction * 0.6f)) { parent -> send("agents.open", mapOf("id" to parent)) }
+            AgentsPill(agents, { hidden -> agentsAtHidden = hidden; agentsOpen = true }, Modifier.align(Alignment.TopEnd).padding(end = 6.dp).offset(y = height * fraction * 0.6f)) { parent -> openAgent(parent, parent = true, atHidden = false) }
         }
         // A voice call, whichever thread it is with (docs/07-ui.md#voice-calls-on-android).
         CallBar(composer["key"].text)
@@ -221,7 +251,7 @@ fun ThreadScreen(
     }
 
     Column(Modifier.fillMaxSize().background(c.canvas).statusBarsPadding().imePadding()) {
-        Header(shell, onBack.takeIf { showBack }, onNeeds, send, { headerSheet = true },
+        Header(shell, (if (backToAgents != null) returnToAgents else onBack).takeIf { showBack }, onNeeds, send, { headerSheet = true },
             onAddSide = { addingSide = true }.takeIf { browser != null && browser["tabs"].objects.isEmpty() },
             // With an approval on screen the Commander offers its Allow / Deny rows (WPF sends the focused card).
             onCommander = { send("commander.open", mapOf("card" to visibleApproval, "threadId" to visibleApproval?.let { threadId })) }) { threadMenu = true }
@@ -240,7 +270,9 @@ fun ThreadScreen(
     }
 
     if (headerSheet) HeaderSheet(shell, sidebar, send) { headerSheet = false }
-    if (agentsOpen) AgentsSheet(agents, send, { agentsOpen = false }, atHidden = agentsAtHidden) { agentsOpen = false }
+    if (agentsOpen) AgentsSheet(agents, send, { agentsOpen = false }, atHidden = agentsAtHidden) { id, parent ->
+        openAgent(id, parent, agentsAtHidden)
+    }
     if (threadMenu) {
         val selected = sidebar["sections"].objects.flatMap { it["rows"].objects }.firstOrNull { it["id"].str == shell["threadId"].str }
         fun places(key: String) = shell[key].objects.map { ActionItem("history:" + (it["steps"].int ?: 0), it["label"].str, true, it["detail"].text, false, null, emptyList(), false) }

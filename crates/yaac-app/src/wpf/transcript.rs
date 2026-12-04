@@ -1,6 +1,6 @@
 use super::*;
 use std::collections::BTreeMap;
-use yaac_core::activity::{self, ActivityLine, Block, Expansion};
+use yaac_core::activity::{self, ActivityLine, Block};
 use yaac_core::diff::{self, FileDiff, LineKind};
 use yaac_core::agentcall;
 use yaac_core::attention::AttentionMap;
@@ -26,6 +26,66 @@ fn peer_action(app: &YaacApp, peer_data: &MeshPeer, gone: bool) -> Value {
     action["logo"] = json!(peer_key.as_ref().and_then(|key| app.client.state.provider_of(key))
         .and_then(|p| crate::logos::for_kind(p.kind.as_str())).map(|(logo, _)| crate::logos::source(logo).0));
     action
+}
+
+fn prose_references(app: &YaacApp, key: &ThreadKey, blocks: &mut Value) {
+    if let Some(object) = blocks.as_object_mut() {
+        if let Some(spans) = object.get_mut("spans").and_then(Value::as_array_mut) {
+            annotate_spans(app, key, spans);
+        }
+        for field in ["head", "rows"] {
+            if let Some(cells) = object.get_mut(field).and_then(Value::as_array_mut) {
+                if field == "head" {
+                    for cell in cells.iter_mut().filter_map(Value::as_array_mut) {
+                        annotate_spans(app, key, cell);
+                    }
+                } else {
+                    for row in cells.iter_mut().filter_map(Value::as_array_mut) {
+                        for cell in row.iter_mut().filter_map(Value::as_array_mut) {
+                            annotate_spans(app, key, cell);
+                        }
+                    }
+                }
+            }
+        }
+    } else if let Some(blocks) = blocks.as_array_mut() {
+        for block in blocks {
+            prose_references(app, key, block);
+        }
+    }
+}
+
+fn annotate_spans(app: &YaacApp, key: &ThreadKey, spans: &mut Vec<Value>) {
+    let mut output = Vec::new();
+    for span in std::mem::take(spans) {
+        let text = string(&span, "text");
+        let references = if span["link"].is_null() { agentcall::references(&app.client.state, key, text) } else { vec![] };
+        if references.is_empty() {
+            output.push(span);
+            continue;
+        }
+        let mut start = 0;
+        for (range, pill) in references {
+            let Some(peer) = pill.key else { continue };
+            if start < range.start {
+                let mut part = span.clone();
+                part["text"] = json!(&text[start..range.start]);
+                output.push(part);
+            }
+            let mut action = sidebar_view::action(&format!("openReference:{}", peer.address()), &pill.label, true);
+            action["machine"] = json!(pill.machine);
+            action["logo"] = json!(pill.kind.as_deref().and_then(crate::logos::for_kind)
+                .map(|(logo, _)| crate::logos::source(logo).0));
+            output.push(json!({ "text": &text[range.clone()], "pill": action }));
+            start = range.end;
+        }
+        if start < text.len() {
+            let mut part = span.clone();
+            part["text"] = json!(&text[start..]);
+            output.push(part);
+        }
+    }
+    *spans = output;
 }
 
 fn budget_card(app: &YaacApp, key: &ThreadKey, text: &str) -> Value {
@@ -355,7 +415,7 @@ fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
                 _ if line.failed => "×",
                 _ => "ⓘ",
             };
-            json!({ "kind": "activity", "mark": mark, "lead": line.text, "detail": n.body,
+            json!({ "kind": "activity", "mark": mark, "lead": line.text, "detail": activity::notice_detail(n),
                 "tone": if line.failed { "error" } else { "muted" },
                 "disclosureName": "notice", "copyText": line.text })
         }
@@ -408,7 +468,11 @@ fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
             let fenced = text.trim_start().starts_with("```")
                 || text.trim_start().starts_with("~~~");
             if kind == "markdown" || kind == "pasted" && fenced {
-                part["blocks"] = markdown.blocks(&item.id, &format!("part{index}"), text, kind == "markdown", complete);
+                let mut blocks = markdown.blocks(&item.id, &format!("part{index}"), text, kind == "markdown", complete);
+                if text.contains("yaac-") {
+                    prose_references(app, key, &mut blocks);
+                }
+                part["blocks"] = blocks;
             }
         }
     }
@@ -420,7 +484,11 @@ fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
     };
     for &field in fields {
         if let Some(text) = row[field].as_str() {
-            row[format!("{field}Blocks")] = markdown.blocks(&item.id, field, text, false, complete);
+            let mut blocks = markdown.blocks(&item.id, field, text, false, complete);
+            if text.contains("yaac-") {
+                prose_references(app, key, &mut blocks);
+            }
+            row[format!("{field}Blocks")] = blocks;
         }
     }
     row["id"] = json!(row_id(item));
@@ -561,6 +629,7 @@ impl Projection<'_> {
                     return;
                 };
                 if let Some(line) = line
+                    && activity::holds(item, line).is_some()
                     && (row["parts"].as_array().is_some_and(|parts| !parts.is_empty())
                         || row["pills"].as_array().is_some_and(|pills| !pills.is_empty())
                         || ["detail", "message", "result", "receipt"].iter()
@@ -607,6 +676,7 @@ impl Projection<'_> {
             },
             Block::Task { index } | Block::Prose { index }
             | Block::Card { index } | Block::Handoff { index } => self.render(index, None, None),
+            Block::Compaction { index, summary } => self.render(index, summary.as_ref(), None),
             Block::Run { lines } => {
                 let mut open_run: Option<(String, usize)> = None;
                 for line in lines {
@@ -749,18 +819,7 @@ fn conversation(app: &YaacApp, map: &AttentionMap, markdown: &mut super::markdow
         let blocks = activity::blocks(state, map, key, expansion);
         let blocks = turns::collapse(t, key, &blocks, &app.ui.worked, expansion, work_focus(app, key));
         let blocks = yaac_core::copies::with_copies(state, key, blocks);
-        // Core emits the constituent lines when a run is open. WPF also retains the
-        // disclosure for explicitly opened groups, so the user can close one in place.
-        let mut open_runs = BTreeMap::new();
-        if expansion.runs.iter().any(|(thread, _)| thread == key) {
-            for block in activity::blocks(state, map, key, &Expansion::default()) {
-                if let Block::Folded { first, text, failed, last_index, .. } = block
-                    && expansion.runs.contains(&(key.clone(), first.clone()))
-                {
-                    open_runs.insert(first, (text, failed, last_index));
-                }
-            }
-        }
+        let mut open_runs = activity::open_runs(state, map, key, expansion);
         let mut projection = Projection {
             app, map, key, transcript: t, markdown, rows: Vec::new(), hidden_runs: Vec::new(),
         };
@@ -808,6 +867,7 @@ fn conversation(app: &YaacApp, map: &AttentionMap, markdown: &mut super::markdow
     }).collect::<Vec<_>>());
     json!({ "threadId": key.address(), "rows": rows, "loading": transcript.is_some_and(|t| !t.is_loaded()),
         "page": page, "prompts": prompts, "historyAway": transcript.is_some_and(|t| t.history_away),
+        "latestShortcut": app.ui.bindings.label(yaac_core::commands::Cmd::JumpToBottom),
         "emptyText": "No messages yet", "focusId": focus, "focusToken": focus,
         "anchor": anchor, "anchorToken": anchor_token })
 }
@@ -1099,6 +1159,10 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
             let Some(pill) = line.pills.into_iter().nth(index) else { return Ok(()); };
             let Some(peer) = pill.key else { return Ok(()); };
             Action::OpenAt(peer, pill.at)
+        }
+        id if id.starts_with("openReference:") => {
+            let Some(peer) = key(app, &id["openReference:".len()..]) else { return Ok(()) };
+            Action::Open(peer)
         }
         id if id.starts_with("openPeer:") => {
             let state = &app.client.state;
@@ -1498,7 +1562,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_command_stays_visible_when_wpf_groups_are_collapsed() {
+    fn failed_tool_calls_stay_visible_between_independently_folded_wpf_groups() {
         let ctx = egui::Context::default();
         let mut app = crate::app::tests::demo_app(&ctx);
         let key = yaac_core::demo::threads::parser();
@@ -1510,8 +1574,15 @@ mod tests {
         let commands: Vec<_> = (0..17).map(|n| {
             let mut item = items[command_index].clone();
             item.id = format!("command-{n}").into();
-            if n == 8 {
+            if n == 0 || n == 8 {
                 item.status = ItemStatus::Failed;
+            }
+            if n == 0 {
+                let ItemBody::ToolCall(tool) = &mut item.body else { unreachable!() };
+                tool.tool = ToolKind::Other;
+                tool.title = "node_repl.js".into();
+                tool.exit_code = None;
+                tool.output = "JavaScript error".into();
             }
             item
         }).collect();
@@ -1523,19 +1594,28 @@ mod tests {
         let map = AttentionMap::compute(&app.client.state);
         let initial = view(&app, &map, &mut markdown);
         let rows = initial["rows"].as_array().unwrap();
+        let node_error = rows.iter().position(|row| row["id"] == "command-0").unwrap();
         let error = rows.iter().position(|row| row["id"] == "command-8").unwrap();
+        assert_eq!(rows[node_error]["tone"], "error");
+        assert_eq!(rows[node_error]["activityToggle"]["enabled"], true);
+        assert!(rows[node_error]["foldRun"].is_null());
+        assert_eq!(error, node_error + 2);
         assert_eq!(rows[error]["tone"], "error");
-        assert_eq!(rows[error - 1]["actionId"], "command-0");
+        assert_eq!(rows[error - 1]["actionId"], "command-1");
+        assert_eq!(rows[error - 1]["lead"], "7 steps · 7 commands");
+        assert_eq!(rows[error - 1]["tone"], "muted");
         assert_eq!(rows[error + 1]["actionId"], "command-9");
         assert_eq!(rows[error - 1]["groupOpen"], false);
         assert_eq!(rows[error + 1]["groupOpen"], false);
 
-        command(&mut app, "transcript.action", &json!({ "id": "command-0", "action": "toggleRun" })).unwrap();
+        command(&mut app, "transcript.action", &json!({ "id": "command-1", "action": "toggleRun" })).unwrap();
         let open = view(&app, &map, &mut markdown);
         let rows = open["rows"].as_array().unwrap();
         assert!(rows.iter().any(|row| row["id"] == "command-7"));
         assert!(rows.iter().any(|row| row["id"] == "command-8"));
         assert!(!rows.iter().any(|row| row["id"] == "command-10"));
+        assert!(rows.iter().filter(|row| row["id"] == "command-0" || row["id"] == "command-8")
+            .all(|row| row["foldRun"].is_null()));
     }
 
     #[test]
@@ -1553,7 +1633,11 @@ mod tests {
         tool.output = ["first", "second"].map(|path| {
             format!("--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-before\n+after\n")
         }).concat();
-        items.iter_mut().find(|item| item.id.as_str() == "parser-4").unwrap().status = ItemStatus::Failed;
+        let failed_tool = items.iter_mut().find(|item| item.id.as_str() == "parser-4").unwrap();
+        failed_tool.status = ItemStatus::Failed;
+        let ItemBody::ToolCall(tool) = &mut failed_tool.body else { unreachable!() };
+        tool.tool = ToolKind::Other;
+        tool.exit_code = None;
         t.replace_all(items, 99);
 
         let mut markdown = super::super::markdown_view::MarkdownView::default();
@@ -1602,6 +1686,33 @@ mod tests {
         assert_eq!(failed["rows"][1]["groupOpen"], false);
         assert_eq!(failed["rows"][1]["tone"], "error");
         assert_eq!(failed["rows"][1]["groupError"], "Turn failed");
+    }
+
+    #[test]
+    fn prose_agent_references_resolve_to_their_target_and_open_it() {
+        use yaac_core::demo::threads;
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        let caller = threads::parser();
+        let source = threads::index();
+        let thread_id = "yaac-938d6e2c-6036-81e8-859f-147ae73249e8";
+        let peer = ThreadKey::new(source.target.clone(), thread_id);
+        let record = app.client.state.threads[&source].clone();
+        app.client.state.threads.insert(peer.clone(), record);
+        app.apply(vec![Action::Open(caller.clone())]);
+        let text = format!("Endereço `{}` e `{thread_id}`, depois.", peer.address());
+        let mut markdown = super::super::markdown_view::MarkdownView::default();
+        let mut blocks = markdown.blocks(&"prose".into(), "text", &text, false, true);
+        prose_references(&app, &caller, &mut blocks);
+        let spans = blocks[0]["spans"].as_array().unwrap();
+        let references: Vec<_> = spans.iter().filter_map(|span| span["pill"]["id"].as_str()).collect();
+        let action = format!("openReference:{}", peer.address());
+        assert_eq!(references, [action.as_str(), action.as_str()]);
+        assert!(agentcall::references(&app.client.state, &caller, &format!("missing/{thread_id}")).is_empty());
+        assert!(agentcall::references(&app.client.state, &caller, &format!("{thread_id}extra")).is_empty());
+        let item = app.client.state.transcripts[&caller].items()[0].id.clone();
+        command(&mut app, "transcript.action", &json!({ "threadId": caller.address(), "id": item, "action": action })).unwrap();
+        assert_eq!(app.client.state.selected_thread(), Some(&peer));
     }
 
     #[test]

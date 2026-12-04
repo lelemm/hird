@@ -432,8 +432,14 @@ mod tests {
     /// so the port is free for the hub at once.
     #[test]
     fn a_connection_to_itself_is_refused_and_closed() {
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        // Other tests and the runner use 127.0.0.1. Linux routes all of 127/8 to loopback,
+        // so a separate address avoids their ephemeral sockets while the probe binds its port.
+        #[cfg(target_os = "linux")]
+        let ip = [127, 0, 0, 42];
+        #[cfg(not(target_os = "linux"))]
+        let ip = [127, 0, 0, 1];
+        let addr = std::net::TcpListener::bind((std::net::Ipv4Addr::from(ip), 0))
+            .unwrap().local_addr().unwrap();
         let err = tcp_connect(addr, Some(addr)).expect_err("a self-connect is never kept");
         #[cfg(target_os = "linux")]
         {

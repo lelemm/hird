@@ -10,8 +10,17 @@ use yaac_protocol::{BackendKind, Capability, InstanceId, ProviderKind, ProviderS
 use crate::attention::Mark;
 use crate::ssh_setup::SetupRecord;
 use crate::state::{AppState, TargetRecord};
+pub mod appearance;
+pub mod auxiliary;
+pub mod hubs;
+pub mod keyboard;
+pub mod preferences;
+pub mod skills;
+pub mod targets_page;
 
 /// The settings pages.
+pub const PAGE_SELECTOR_LABEL: &str = "Page";
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Page {
     /// Targets (13).
@@ -472,6 +481,8 @@ pub struct InstanceRow {
     pub instance: InstanceId,
     /// "Codex · work".
     pub name: String,
+    /// The name stored for editing, without the harness prefix.
+    pub config_name: String,
     /// Done when ready, needs-you otherwise.
     pub mark: Mark,
     /// "Ready", or "Not signed in — run `claude` in a terminal on this computer".
@@ -494,6 +505,24 @@ pub struct InstanceRow {
     pub home: Option<HomeField>,
     /// Available model guidance editors on this instance.
     pub model_guidance: Vec<ModelGuidanceRow>,
+}
+
+impl InstanceRow {
+    /// Short status on the row; put longer detail with the identifying caption.
+    pub fn status_phrase(&self) -> &str {
+        self.status.split_once(" · ").map_or(self.status.as_str(), |(word, _)| word)
+    }
+
+    /// The distinguishing socket/account and model count precede build details.
+    pub fn caption(&self) -> String {
+        let detail = self.status.split_once(" · ").map(|(_, detail)| detail);
+        self.socket.as_deref().into_iter()
+            .chain(self.facts.iter().filter(|s| s.starts_with("account:")).map(String::as_str))
+            .chain(self.facts.iter().filter(|s| s.ends_with(" model") || s.ends_with(" models")).map(String::as_str))
+            .chain(detail)
+            .chain(self.facts.iter().filter(|s| !s.starts_with("account:") && !s.ends_with(" model") && !s.ends_with(" models")).map(String::as_str))
+            .collect::<Vec<_>>().join(" · ")
+    }
 }
 
 /// The model identity and current guidance shown in Settings.
@@ -524,6 +553,15 @@ impl ModelGuidanceRow {
     /// Whether a manual edit is active.
     pub fn custom(&self) -> bool {
         self.best_use.as_ref().is_some_and(|hint| hint.custom)
+    }
+
+    /// Guidance and provenance share the row caption.
+    pub fn caption(&self) -> String {
+        if !self.guidance_editable {
+            return String::new();
+        }
+        let provenance = self.provenance();
+        if provenance.is_empty() { self.summary().to_owned() } else { format!("{} · {provenance}", self.summary()) }
     }
 
     /// Where the displayed guidance came from.
@@ -585,6 +623,18 @@ impl HomeConfirm {
             "{next} is another store than {current}. This instance's threads stay with {current} and show as unavailable until the home is changed back. Change the home?"
         )
     }
+
+    pub fn dialog(&self, unavailable: Option<String>) -> crate::dialog_view::DialogView {
+        use crate::dialog_view::{Action, Block, DialogView, DialogWidth};
+
+        let mut dialog = DialogView::new("providerHome", "Change harness home?", DialogWidth::Confirm);
+        dialog.body.push(Block::prose(self.text()));
+        dialog.actions.push(Action::primary("change", "Change home").explicit(true).disabled(unavailable));
+        let mut cancel = Action::cancel();
+        "Keep current".clone_into(&mut cancel.label);
+        dialog.actions.push(cancel);
+        dialog
+    }
 }
 
 /// The Providers page for one target.
@@ -605,6 +655,13 @@ pub struct ProvidersView {
     /// harness home for them.
     pub home_kinds: Vec<ProviderKind>,
 }
+
+impl ProvidersView {
+    pub fn offline_reason(&self) -> Option<String> {
+        self.offline.then(|| format!("{} is offline.", self.target_name))
+    }
+}
+
 
 fn status_word(s: &ProviderStatus) -> &'static str {
     match s {
@@ -679,6 +736,7 @@ pub fn providers_view(state: &AppState, target: &TargetId) -> Option<ProvidersVi
             InstanceRow {
                 instance: p.instance.clone(),
                 name: p.display_name.clone(),
+                config_name: config.and_then(|c| c.name.clone()).unwrap_or_default(),
                 mark: if p.status == ProviderStatus::Ready { Mark::Done } else if p.status == ProviderStatus::Disabled { Mark::Off } else { Mark::NeedsYou },
                 status,
                 facts,

@@ -68,7 +68,7 @@ What the sidebar needs, and what the cache stores per thread:
 pub struct ThreadSummary {
     pub id: ThreadId,
     pub instance: InstanceId,
-    pub title: String,               // harness title, or first prompt, or user override
+    pub title: String,               // user override, generated title, harness title or first prompt
     pub preview: String,             // short excerpt
     pub cwd: TargetPath,             // opaque; interpreted only on the target
     pub project: ProjectRef,         // a project the user created, or a temporary one; see below
@@ -91,6 +91,14 @@ pub struct ThreadSummary {
     pub agents: AgentsPolicy,        // Ask | Allow — may this chat's agent work with others unasked
 }
 ```
+
+**Titles for new chats (P457).** On a new chat started by the user, the target daemon sends the
+first prompt's text to GPT-6.1 Terra at low effort, or to Haiku 5.5 at low effort when Terra is
+unavailable on that target. Both are resolved against the target's live catalogs. The helper
+uses a tool-free ephemeral harness call. It receives no attachments or YAAC-added context and
+creates no YAAC thread. The chat starts immediately with its usual title. A valid generated
+title is stored in YAAC and updates the sidebar when it arrives. A manual rename takes
+precedence. Existing chats, forks and agent-spawned workers keep their usual titles.
 
 `NeedsAttention` means a `request` item is pending: an approval or a question. It is the most
 important state to surface in the sidebar, because an agent is blocked on the user.
@@ -247,16 +255,171 @@ sent to every window in `hub/view/changed`, read back by `hub/view/get` after a 
 window clears it (`hub/view/set { unseen: false }`) when the thread is opened or is on screen
 when the mark arrives. A thread gone from its target loses it. It is not *Needs you*.
 
+### Archive and delete follow the family
+
+P498 is **Confirmed (owner, 2026-12-03)**. Archive and Restore review and apply
+the family when the hub and all its targets support the operation. Coordinated
+Delete is a later cut. The rule covers the parent and all verified descendants,
+including harness subagents. The confirmation names the worker count. A running or
+waiting member, or a question or approval that needs the user, blocks the family.
+A reference in a fork is not an ownership edge. Restoring the parent restores the
+whole reviewed family, including separately archived workers (P514). If a participant
+cannot be coordinated, show it and leave the family unchanged (P515).
+
+P545 and P546 are **Confirmed** by the owner (2026-12-03). For a manual family action the initiating window
+releases its view before reservation. A view in another window or on a phone still
+protects the family and is named in the confirmation. Housekeeping keeps its full
+open-view guard. If a member cannot make a required archive or restore transition,
+show which member and why, and leave the family unchanged. A bulk archive can
+continue with independent, eligible families. Members already in the requested
+state are recorded as such after identity, state and reservation are verified.
+
+For P547, check the entire reserved native scope for idle state, pending work
+and observable outside opens immediately before each archive or restore call.
+Read back identity, ancestry and archive state for each member afterwards. An
+unexpected or uncertain observation stops the family and leaves its journaled
+partial result. A terminal or another app can still open a session outside
+YAAC's reservation between the check and the call. If work arrives while the
+harness is archiving, the operation stops and reports the observed native state.
+YAAC keeps the affected session visible and answerable. Its pending requests
+continue to appear in **Needs you**, including when an older daemon reports it
+as archived. The hub finishes the operation
+if the confirming window closes. A later window can see the latest durable result,
+including a stopped or unresolved operation. Checking its status never repeats a
+native action. If the hub stops between saving a command and sending it, it checks
+that command's original ID on the target. The target can record that it never
+admitted the action, close the old command and leave the member untouched. The
+window names any disconnected target that must reconnect for read-back.
+
+The hub saves an accepted view before acknowledging its subscription. A
+refused open creates no claim. Transfer settles any accepted grant already
+being written before copying the journal. Under **P555**, a view protects
+its thread while connected and for one hour after disconnect. It continues
+to protect through a hub restart or transfer for the remainder of that hour.
+If a crash prevents recording the disconnect, the hour starts at recovery.
+The blocker shows how long ago the viewer disconnected and when its
+protection expires. The original window or phone can reconnect with the same
+window-run identity to renew the view or explicitly release it. Deliberate
+Quit on a connected client closes its views.
+
+The other members' target reservations close admission until explicit release
+even if their 120-second allowances for starting a native step expire. The hub checks
+every participant together before moving on and again after the final native
+call.
+
+For **P549** (Confirmed by the owner, 2026-12-03), a loaded Codex session that reports idle is eligible
+after YAAC releases its own subscription and fences its views and work. An
+active or unknown state blocks. The supported native loaded-session listing
+does not distinguish a cached session with no subscriber from an idle session
+another native client has subscribed to.
+
+For **P550** (Confirmed by the owner, 2026-12-03), a family or bulk archive checks the store and journal
+volumes before each native step. Only a direct manual action on one verified singleton is exempt. Stores
+outside the harness's measured write envelope and unidentified required volumes
+block the plan. After a call the target checks both the step and cumulative
+store growth against the allowances. Results report observed growth and explain
+that the native files may need compaction to shrink.
+
+P552 and P553 are **Confirmed (owner, 2026-12-03)**. On WSL, the guard checks
+guest volumes only. For a recognized Windows drive mount, YAAC measures the
+identified Linux guest root and reports the backing volume as unmeasured. If
+mount information can't identify the required Linux volume, the plan stops.
+YAAC never queries
+the mounted Windows disk or launches a Windows command for this check. It says
+**Windows host disk not measured** and uses a guest floor of
+`max(1 GiB, min(8 GiB, 4% of guest capacity))` plus the usual write allowances.
+The missing Windows measurement alone does not block the operation.
+
+**P554 (Confirmed, owner 2026-12-03).** An older daemon can still perform a
+single-thread archive, restore or delete. Immediately before routing it, a newer
+hub checks the current index for a known idle thread, pending question or
+approval, running turn, waiting agent and known children. A named blocker
+prevents the write. The full protection requires the newer `yaacd` on that
+target. A request can arrive between the hub's check and the old daemon's
+action. Archive and Restore update the row and its view preferences after
+acknowledgement. Family archive and multi-select require the negotiated feature.
+The new daemon enforces its own guards even for calls sent from an older hub.
+If work arrives during a singleton native Delete, YAAC stops and preserves the
+thread's journal and pending work. The result says whether the harness session
+is still present, removed, or could not be checked. A preserved request remains
+answerable if the native session is still present. Otherwise its history remains
+available and YAAC explains why the harness cannot accept an answer.
+
+An unreadable queue or request ledger, or a request ledger that cannot be
+replaced, blocks retention. YAAC normally stages each native request before
+replacing the primary. If staging fails, it tries the verified primary
+directly. If both paths fail, YAAC reports a storage stall, preserves the
+request in the thread's separate recovery directory when writable, and
+retries storage. While all destinations are unavailable, the running daemon
+retains the request in memory and waits for a durable write before publishing
+it. A request recovered this way remains pending until the harness confirms
+its settlement. During an outage, new queued work also uses a separate
+recovery segment. YAAC resumes using the complete ledger after reconciling
+the primary and all outstanding segments. An older snapshot cannot reopen a
+settled request, even if the daemon stopped before retiring that snapshot.
+Unsettled updates use their recorded order, so a refused automatic approval
+can still return to the user. A queued message becomes eligible
+for delivery only after durable admission. If its admission is uncertain,
+checking the original operation ID can reconcile it. Recovery never
+re-sends a message whose delivery is uncertain.
+
+P548 applies the same observable protections before each native Delete, with
+durable admission closure and one member at a time where the harness allows it.
+The confirmation explains that a session opened outside YAAC cannot always be
+detected. Check and read back every member of an unavoidable native cascade as
+one scope. Stop the whole operation on any changed or uncertain observation and
+retain the per-member result. This Delete flow remains pending implementation.
+
+### Workers whose parent is unavailable
+
+Workers remain under their parent. The recorded archive state of an ancestor applies to
+its workers, and restoring that ancestor removes the inherited archive. Running and
+waiting workers and those that need the user remain visible with their ancestry. These
+presentation changes do not issue separate native mutations (P512).
+
+**Parent not found on &lt;target&gt;** means the parent is missing from that target’s
+synchronized index. **Parent unavailable on &lt;target&gt;** means the index cannot currently
+be checked. With no recoverable parent target, the label is **Parent unavailable**.
+A legacy native subagent remains a worker. A native subagent’s record can remember its
+parent address for display, scoped to the native parent, instance and store. This
+historical address does not establish writer or answer authority or authorize deletion.
+If this attribution cannot be saved, the daemon logs the failure, keeps the address in
+memory, and saves it on the child’s next successful record write.
+
+For **P519** (Confirmed by the owner, 2026-12-03), one section per parent target follows the ordinary groups
+and precedes Muted and Archived. It starts folded, shows the count of idle workers
+once each, and remembers its fold with the hub’s view preferences. A matching search
+finds workers through a closed fold. An idle worker’s own mute or archive setting is
+shown on the row and kept when the section opens. Workers of an indexed archived
+ancestor still follow that archive (P512). Pending work stays in the separate
+**Workers with pending work** section when ancestry is missing or archived, and in
+the *Needs you* cycle when a request needs the user.
+
+P517 is **Confirmed (owner, 2026-12-03)**. In the later review, the user can select
+several workers whose parents were not found, or select all, and confirm one Delete
+operation. Verify each selected worker before touching it. Exclude workers that are
+running, waiting or need the user, and show which workers were excluded and why.
+**Keep as threads** and its undo (P513) also apply to workers whose parents were
+not found. The selection, Delete flow, Keep and undo are pending implementation.
+**Parent deleted** is reserved for verified evidence from the coordinated Delete
+operation’s journal.
+
 ### Delete
 
-**Decided (D110).** **Delete…** in the thread menu asks first. `thread/delete` carries an
-operation id and `alsoInHarness`: `yaacd` always removes its own record of the thread and its
-journal; with `alsoInHarness` — offered only under the `threadDelete` capability, ticked by
-default — it first asks the harness to delete its session (if that fails, nothing is removed).
-Without it the harness keeps its session and `yaacd` remembers to leave it out of discovery;
-asking for it by id (`thread/lookup`) brings it back. A lost answer is an unknown outcome,
-shown and never re-sent. On `thread/removed` the window drops the thread from the list and the
-history, and the hub drops its pin, mute and unseen mark.
+**Decided (D110).** **Delete…** in the thread menu asks first. The existing single-thread
+`thread/delete` carries an operation id and `alsoInHarness`, offered under the
+`threadDelete` capability. Without it, YAAC removes its record and leaves the native
+conversation out of discovery until an explicit lookup. With it, YAAC asks the harness
+to delete its session before removing the YAAC record. A native failure can leave only
+part of the native session footprint. The window shows a lost answer as an unknown
+outcome and never re-sends it. `thread/removed` drops the thread from the list and
+history and drops its pin, mute and unseen mark.
+
+The planned family Delete requires a verified reservation and independent read-back
+before removing any YAAC records. A later “not found” alone cannot confirm deletion.
+For a partial or unresolved result, preserve the family’s YAAC records, journals,
+relationships, requests and mail. Report verified removals, remaining parts and
+unknowns separately. A locally-only forget leaves the native conversation intact.
 
 ## In use elsewhere
 
@@ -642,8 +805,15 @@ in a linked checkout. A new thread in the project's own checkout uses its regist
 #### Temporary projects
 
 A discovered thread that matches no project is not hidden and not dumped in an "Other" pile.
-It is listed under a **temporary project** named after its folder, drawn so it is plainly not
-a real project yet — italic, with a dashed mark, and the folder path as its name.
+It is listed under a **temporary project** named after its folder. In egui idle temporary
+folders collect under **Discovered projects**. An eye and count reveal additional discovered
+sessions within their section. Both disclosures start folded and are remembered for the selected
+hub. Search sees indexed sessions across the folds. Opening a hidden session reveals it while
+selected, and pinning it or moving it into a project gives it a lasting placement.
+
+**Show older** uses the selected project header's target and folder through the existing
+`thread/older` read. It keeps its own results and cursor, separate from indexed Search and
+from disclosure counts. An exact lookup can temporarily surface the session it found.
 
 Right-clicking a temporary project offers **Create project…**. That opens the ordinary
 create-project flow with the folder already filled in — and editable, because the thread's
@@ -654,6 +824,15 @@ Folder   /home/user1/projects/abc/123/        ← prefilled from the thread
          /home/user1/projects/abc/            ← the user deletes "123": that is the project
 Name     abc                                  ← prefilled from the last folder name; editable
 ```
+
+A folder entered as `~` opens the browser at the selected target user's home directory.
+Navigating to a folder inserts its absolute path. Saving with `~` stores the absolute home path
+on the target.
+
+In egui **Create project…** shows the machine, folder, name and number of affected threads.
+The inline folder browser supports arrow keys, Enter and **Use this folder**, and **Use the
+repository root** can fill the folder. The create action explains which required value is
+missing before it can activate.
 
 Once created, every thread whose folder falls inside it moves under the new project at once —
 including the ones that were sitting in other temporary projects beneath that folder.

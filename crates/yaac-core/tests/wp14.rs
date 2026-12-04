@@ -2,7 +2,7 @@
 //! unseen mark (D114), narrow rows (D115), ordering (D116), and the Needs-you button (D117).
 mod common;
 
-use common::{NOW, boot};
+use common::{NOW, boot, settle};
 use yaac_core::demo::threads;
 use yaac_core::thread_menu::{ArchiveDialog, DeleteDialog, MenuAction, MenuEntry, thread_menu};
 
@@ -46,7 +46,7 @@ fn the_thread_menu_has_the_owners_order() {
 
 #[test]
 fn muted_archived_and_capability_less_threads() {
-    let (mut c, _) = boot();
+    let (mut c, hub) = boot();
     let k = threads::billing();
     c.set_muted(&k, true);
     assert_eq!(
@@ -54,6 +54,8 @@ fn muted_archived_and_capability_less_threads() {
         ["Copy thread ID", "Rename", " · ", "Fork", "Move…", "Pin", "Unmute", "Change mute…", "Archive…", " · ", "Delete… [danger]"]
     );
     c.archive(&k);
+    assert!(!c.state.summary(&k).unwrap().archived);
+    settle(&mut c, &hub);
     assert_eq!(labels(&thread_menu(&c.state, &k, NOW)), ["Copy thread ID", "Rename", " · ", "Fork", "Unarchive", " · ", "Delete… [danger]"]);
     // A harness that cannot rename or archive: the entries are there, unavailable, with why.
     let b = threads::users();
@@ -78,7 +80,7 @@ fn the_delete_dialog_offers_the_harness_only_when_it_can_delete() {
     let (mut c, _) = boot();
     let k = threads::billing();
     let d = DeleteDialog::new(&c.state, &k).unwrap();
-    assert_eq!(d.title, "Delete billing-service?");
+    assert_eq!(d.title, "Delete “billing-service”?");
     let name = c.state.provider_of(&k).unwrap().display_name.clone();
     assert_eq!(d.harness_label.as_deref(), Some(format!("Also delete the session from {name}").as_str()));
     assert!(d.also_in_harness, "checked by default");
@@ -107,7 +109,7 @@ fn the_delete_dialog_offers_the_harness_only_when_it_can_delete() {
 fn archive_asks_first() {
     let (c, _) = boot();
     let d = ArchiveDialog::new(&c.state, &threads::billing()).unwrap();
-    assert_eq!(d.title, "Archive billing-service?");
+    assert_eq!(d.title, "Archive “billing-service”?");
     assert!(d.body.contains("Unarchive"));
 }
 

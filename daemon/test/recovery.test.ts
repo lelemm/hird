@@ -1005,15 +1005,35 @@ test("existing recovery files are never treated as missing after EIO or corrupti
     await t.test(path.relative(home, file), async () => {
       fs.writeFileSync(state, anchor);
       fs.writeFileSync(meta, file === cursors ? JSON.stringify(withoutCursors) : journalAnchor);
+      // Serving the verified prefix for a blocked pending-work ledger can seal away
+      // the empty fallback. Recreate the fixture inode before faulting that file.
+      if (file === fallback && !fs.existsSync(file)) fs.writeFileSync(file, "");
       const good = fs.readFileSync(file);
+      const ledger = path.basename(file);
+      const check = async () => {
+        let started: Awaited<ReturnType<typeof startDaemon>> | undefined;
+        try {
+          if (ledger === "requests.json" || ledger === "queue.json") {
+            started = await startDaemon(home, { noSocket: true });
+            const rt = started.core.thread(id)!;
+            assert.equal(ledger === "requests.json" ? rt.requestLedgerUnknown : rt.queueLedgerUnknown, true);
+          } else {
+            await assert.rejects(async () => { started = await startDaemon(home, { noSocket: true }); },
+              (error: Error) => error.message.includes(file));
+          }
+        } finally {
+          await started?.stop("verify recovery read fault");
+        }
+        assert.match(readLoadReport(home), ledger === "requests.json" || ledger === "queue.json"
+          ? /repair the pending-work recovery segments/ : /startup error: cannot recover/);
+      };
       await withReadFault(file, "EIO", async () => {
-        await assert.rejects(startDaemon(home, { noSocket: true }), (error: Error) => error.message.includes(file));
+        await check();
       });
-      assert.match(readLoadReport(home), /startup error: cannot recover/);
       assert.deepEqual(fs.readFileSync(file), good);
       fs.writeFileSync(state, anchor);
       fs.writeFileSync(file, "{ invalid\n");
-      await assert.rejects(startDaemon(home, { noSocket: true }), (error: Error) => error.message.includes(file));
+      await check();
       assert.equal(fs.readFileSync(file, "utf8"), "{ invalid\n");
       fs.writeFileSync(file, good);
     });

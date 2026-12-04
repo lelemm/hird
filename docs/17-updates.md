@@ -34,6 +34,8 @@ A UI may have **several saved hubs**, on different builds. Every attach route is
 2. **The hub updated, then its `yaacd`s.** Once a hub runs a new build, each target's `yaacd`
    updates **as soon as that target is idle**. It never interrupts a running turn. A busy target
    shows "yaacd on &lt;target&gt; will update when idle", with **Update now** behind a confirmation.
+   In egui the confirmation names the interrupted turns and starts on **Cancel**. Update now
+   takes a click or Space on the focused button.
 3. **A hub is newer than the UI.** On attach, the UI offers to update **itself** to that hub's
    exact build:
    - **Windows:** the installer (Setup).
@@ -94,6 +96,15 @@ and `daemons` (each `{id, name, status, canUpdateNow, requiresConfirmation, conf
 The existing hub progress row and update commands carry the request outcome and confirmation.
 `hub/update/request {build, opId}` is the same frozen request after hello on every route, including
 when hello reports a mismatch. Unsupported hosts return a reason.
+
+An update warning is active for up to 30 minutes after its outcome was recorded. The hub
+re-reads the record when a client connects. Windows and WSL hubs also recheck active warnings
+while clients are connected. On Windows with a WSL hub, it uses the installed `yaac.exe` version and the
+running WSL hub build. If both reach or exceed the requested build, the open About view shows
+the verified outcome in place of the failure. If only the WSL hub reaches it, About says
+Windows is still pending. Expiration clears the warning for that operation. Reconciliation
+keeps the original update records for diagnosis.
+
 
 Android runs one controller per saved hub. It passes their `shell.hub` records (with the saved
 slot as `id` if needed) to `NativeController.updateOffers(ownBuild, hubsJson, latestBuild)`.

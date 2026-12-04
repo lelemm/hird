@@ -28,6 +28,10 @@ use crate::state::{AppState, NewThreadDraft, SendAs};
 /// `BLOB_CHUNK_MAX`; repeated here because this crate cannot depend on the hub).
 pub const BLOB_CHUNK_MAX: usize = 512 * 1024;
 
+/// Show up to three rows of attachment plates before the composer adds a scroll area.
+pub const VISIBLE_ROWS: usize = 3;
+pub const RETRY: &str = "Retry";
+
 /// A text paste at least this long is offered as a file attachment instead of being inserted
 /// (the composer styles at most this much markdown in place).
 pub const LARGE_PASTE_BYTES: usize = 64 * 1024;
@@ -294,7 +298,31 @@ impl ChipStatus {
     pub fn pending(&self) -> bool {
         matches!(self, ChipStatus::Storing | ChipStatus::Uploading { .. })
     }
+
+    pub fn caption(&self) -> Option<std::borrow::Cow<'_, str>> {
+        use std::borrow::Cow;
+        match self {
+            Self::Storing => Some(Cow::Borrowed("saving…")),
+            Self::Uploading { fraction: Some(fraction), .. } => Some(Cow::Owned(format!("{:.0}%", fraction * 100.))),
+            Self::Uploading { phase, .. } => Some(Cow::Borrowed(match phase {
+                Phase::Hashing => "reading…",
+                Phase::Queued => "waiting…",
+                Phase::Beginning | Phase::Sending => "uploading…",
+                Phase::Verifying => "checking…",
+            })),
+            Self::Failed { message, .. } => Some(Cow::Borrowed(message)),
+            Self::Ready => None,
+        }
+    }
 }
+
+pub const CANNOT_SEE_IMAGE: &str = "This model cannot see images. It will be sent as a file.";
+pub const SEND_AS_IMAGE: &str = "Send as image";
+pub const SEND_AS_FILE: &str = "Send as file";
+pub const DROP_TO_ATTACH: &str = "Drop to attach";
+pub const LARGE_PASTE_FILE: &str = "Attach as a file";
+pub const LARGE_PASTE_TEXT: &str = "Paste as text";
+pub const LARGE_PASTE_CANCEL: &str = "Cancel paste";
 
 /// One attachment chip.
 #[derive(Clone, Debug, PartialEq)]
@@ -340,8 +368,8 @@ pub fn blocked(chips: &[ChipView]) -> Option<String> {
     if pending > 0 {
         return Some(if pending == 1 { "Waiting for 1 upload".to_owned() } else { format!("Waiting for {pending} uploads") });
     }
-    if let Some(c) = chips.iter().find(|c| matches!(c.status, ChipStatus::Failed { .. })) {
-        return Some(format!("{} was not uploaded · remove it or retry", c.name));
+    if chips.iter().any(|c| matches!(c.status, ChipStatus::Failed { .. })) {
+        return Some("Remove or retry the failed attachment to send".into());
     }
     if let Some(c) = chips.iter().find(|c| !c.route.ready()) {
         return Some(format!("Choose how to send {}", c.name));
@@ -456,7 +484,7 @@ mod tests {
         a.upload = Upload::Failed { message: "The file is larger than 512 MiB.".into(), offline: false };
         let c = chip(&a, &Support::Supported, Some(&t));
         assert_eq!(c.status, ChipStatus::Failed { message: "The file is larger than 512 MiB.".into(), retry: true });
-        assert_eq!(blocked(&[c]).as_deref(), Some("trace.log was not uploaded · remove it or retry"));
+        assert_eq!(blocked(&[c]).as_deref(), Some("Remove or retry the failed attachment to send"));
     }
 
     #[test]

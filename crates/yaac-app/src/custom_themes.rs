@@ -1,4 +1,4 @@
-//! The same miniature chat is drawn in both Appearance grids and in a tool preview.
+//! Custom palettes, import, and the native and tool theme previews.
 use super::{
     app::YaacApp,
     theme::{Palette, ThemeChoice},
@@ -23,38 +23,36 @@ use yaac_protocol::{
 };
 
 impl Palette {
-    pub(crate) fn custom(theme: &Theme) -> Self {
-        let mut p = if theme.base == Base::Light {
-            Self::LIGHT
-        } else {
-            Self::DARK
-        };
-        macro_rules! overrides { ($($field:ident),*) => {$(
-            if let Some(rgb) = theme.colors.get(stringify!($field)).and_then(|s| s.strip_prefix('#')).and_then(|s| u32::from_str_radix(s,16).ok()) {
-                let [_,r,g,b] = rgb.to_be_bytes(); p.$field = Color32::from_rgb(r,g,b);
-            }
-        )*}; }
-        overrides!(
-            bg, panel, raised, faint, border, text, text2, primary, on_primary, selected, needs,
-            done, failed, user_bg, fast, ultrafast, shell
-        );
-        p.running = p.text;
-        p.code_bg = p.faint;
-        p
-    }
     pub(crate) fn wpf_colors(self) -> Value {
+        let panel = self.on_panel();
+        let raised = self.on_raised();
         let rgb = |c: Color32| u32::from_be_bytes([0, c.r(), c.g(), c.b()]);
-        json!({"dark":self.dark,"YaacCanvas":rgb(self.bg),"YaacPanel":rgb(self.panel),"YaacCard":rgb(self.raised),
+        let mut v = json!({"dark":self.dark,"YaacCanvas":rgb(self.bg),"YaacPanel":rgb(self.panel),"YaacCard":rgb(self.raised),
         "YaacRaised":rgb(self.raised),"YaacInput":rgb(self.faint),"YaacRule":rgb(self.border),"YaacText":rgb(self.text),
-        "YaacMuted":rgb(self.text2),"YaacAccent":rgb(self.primary),"YaacOnAccent":rgb(self.on_primary),"YaacLink":rgb(self.text),
-        "YaacSelected":rgb(self.selected),"YaacHover":rgb(self.faint),"YaacWarning":rgb(self.needs),"YaacFailure":rgb(self.failed),
-        "YaacSuccess":rgb(self.done),"YaacUser":rgb(self.user_bg),"YaacFast":rgb(self.fast),"YaacUltrafast":rgb(self.ultrafast),"YaacShell":rgb(self.shell)})
+        "YaacMuted":rgb(self.text2),"YaacUnavailable":rgb(self.unavailable),"YaacAccent":rgb(self.primary),"YaacOnAccent":rgb(self.on_primary),"YaacLink":rgb(self.text),
+        "YaacSelected":rgb(self.selected),"YaacHover":rgb(self.hover),"YaacPressed":rgb(self.pressed),"YaacSelectedHover":rgb(self.selected_hover),"YaacAccentHover":rgb(self.primary_hover),"YaacAccentPressed":rgb(self.primary_pressed),"YaacMulti":rgb(self.multi),"YaacFocus":rgb(self.focus),"YaacUnseen":rgb(self.unseen),"YaacWarning":rgb(self.needs),"YaacFailure":rgb(self.failed),
+        "YaacSuccess":rgb(self.done),"YaacUser":rgb(self.user_bg),"YaacFast":rgb(self.fast),"YaacUltrafast":rgb(self.ultrafast),"YaacShell":rgb(self.shell),
+        "YaacCodeKeyword":rgb(self.code_keyword),"YaacCodeString":rgb(self.code_string),"YaacCodeComment":rgb(self.code_comment),
+        "YaacCodeNumber":rgb(self.code_number),"YaacCodeType":rgb(self.code_type),"YaacDiffAdded":rgb(self.diff_added),
+        "YaacDiffRemoved":rgb(self.diff_removed),"YaacDiffAddWord":rgb(self.diff_add_word),"YaacDiffDelWord":rgb(self.diff_del_word),
+        "YaacUnread":rgb(self.unseen)});
+        // The filled danger button's fill states and ink.
+        for (k, c) in [("YaacFailureHover", self.failed_hover), ("YaacFailurePressed", self.failed_pressed), ("YaacOnFailure", self.on_failed), ("YaacRaisedHover", self.raised_hover), ("YaacRaisedPressed", self.raised_pressed)] {
+            v[k] = json!(rgb(c));
+        }
+        for (name, fill) in [
+            ("YaacCode", self.code_bg),
+            ("YaacPanelInput", panel.faint), ("YaacPanelCode", panel.code_bg),
+            ("YaacRaisedInput", raised.faint), ("YaacRaisedCode", raised.code_bg),
+        ] {
+            v[name] = json!(rgb(fill));
+        }
+        v
     }
 }
 
 struct Cached {
     capture: Capture,
-    texture: Option<egui::TextureHandle>,
 }
 
 type Completed = Result<Cached, String>;
@@ -126,16 +124,7 @@ impl Import {
                 result => {
                     let completed = result
                         .unwrap_or_else(|_| Err("Preview renderer stopped.".into()))
-                        .map(|capture| {
-                            let texture = name.starts_with("egui:").then(|| {
-                                ctx.load_texture(
-                                    "theme screenshot",
-                                    capture.image.clone(),
-                                    egui::TextureOptions::LINEAR,
-                                )
-                            });
-                            Cached { capture, texture }
-                        });
+                        .map(|capture| Cached { capture });
                     self.cache.push_back((name, completed));
                 }
             }
@@ -169,41 +158,6 @@ impl Import {
         self.queued.retain(|(name, _, _)| keep(name));
     }
 
-    pub(crate) fn card(&self, ui: &mut egui::Ui, theme: &Theme) -> egui::Response {
-        let key = key(&ThemeInput::Custom(theme.clone()), false);
-        let (rect, response) =
-            ui.allocate_exact_size(egui::vec2(264.0, 144.0), egui::Sense::click());
-        if let Some(Ok(cached)) = self.cached(&key)
-            && let Some(texture) = &cached.texture
-        {
-            ui.painter().image(
-                texture.id(),
-                rect,
-                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-                Color32::WHITE,
-            );
-        } else {
-            let pending = self.cached(&key).is_none();
-            ui.painter()
-                .rect_filled(rect, 4.0, ui.visuals().faint_bg_color);
-            ui.painter().text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                if pending {
-                    "Rendering preview…"
-                } else {
-                    "Preview unavailable"
-                },
-                egui::FontId::proportional(13.0),
-                ui.visuals().weak_text_color(),
-            );
-            if let Some(Err(error)) = self.cached(&key) {
-                return response.on_hover_text(error);
-            }
-        }
-        response
-    }
-
     pub(crate) fn wpf_card(&self, theme: &Theme, selected: bool) -> Value {
         let key = key(&ThemeInput::Custom(theme.clone()), true);
         let preview = self.cached(&key);
@@ -224,12 +178,12 @@ impl YaacApp {
         let (tx, rx) = mpsc::channel();
         self.theme_import.file = Some(rx);
         let ctx = self.ctx.clone();
+        let pick = crate::platform::file_picker(
+            None, Some(crate::platform::Filter { name: "YAAC theme", extensions: &["json"] }),
+        );
         std::thread::spawn(move || {
             let result = (|| {
-                let Some(path) = crate::platform::pick_file(
-                    None,
-                    Some(crate::platform::Filter { name: "YAAC theme", extensions: &["json"] }),
-                ) else {
+                let Some(path) = pick() else {
                     return Ok(None);
                 };
                 let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
@@ -386,7 +340,7 @@ impl YaacApp {
         }
         let wpf = self.display.in_use.renderer == Renderer::WindowsWpf;
         self.theme_import.prune(&self.ui.themes, wpf);
-        if self.ui.settings && self.ui.settings_page == Page::Appearance {
+        if wpf && self.ui.settings && self.ui.settings_page == Page::Appearance {
             for theme in self.ui.themes.entries.values() {
                 self.theme_import
                     .schedule(ThemeInput::Custom(theme.clone()), wpf, false);

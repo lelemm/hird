@@ -278,14 +278,16 @@ existing systemd service. On Linux, removing **This PC** also disables and delet
 **Decided** (D136): releases are made by GitHub Actions, `.github/workflows/release.yml`, on a
 push of a tag `v*` (it must equal `v<version>` of the workspace `Cargo.toml`) or by hand
 (*Run workflow*, which tags the commit `v<version>-build.<id>`). The repository is public, so
-releases are read without a token.
+releases are read without a token. If a release run fails after reserving its build number,
+use the optional `retry_build` input to reuse the next unpublished number. All checks and
+builds run again.
 
 | Job | Runs on | Does | Produces |
 | --- | --- | --- | --- |
 | `checks` | `ubuntu-latest` | Two parallel jobs run the full Rust workspace suite and the daemon and manifest suites. Rust test builds restore cached dependencies and use a profile without debug symbols. | test results |
 | `build` | `ubuntu-latest` | Runs alongside the checks. Builds the daemon bundle and runs `scripts/build-windows.sh` with MinGW-w64 and the `x86_64-pc-windows-gnu` Rust target. It caches Cargo's release dependencies separately from the Linux test cache. | `yaac.exe` (window and hub, with `yaacd` embedded), `yaacd.mjs`, `yaacd-mcp.mjs`, the exe's `yaac.ico` |
 | `linux-hub` | `ubuntu-22.04` | Uses the same build id, embeds the daemon bundle, and builds with `--no-default-features --features hub`. | `yaac-hub-linux-x86_64` |
-| `linux-desktop` | `ubuntu-22.04` | Builds the default desktop features with the same build id. Packages the binary, launcher and icon. | `yaac-linux-x86_64.tar.gz` |
+| `linux-desktop` | `ubuntu-22.04` | Builds the desktop with ALSA dictation capture and CEF support at the same build id. Packages the binary, launcher and icon. Stage the [Linux CEF runtime](../crates/yaac-preview/README.md#dev-run-on-linux-x64) separately. | `yaac-linux-x86_64.tar.gz` |
 | `installer` | `windows-latest` | `ISCC.exe installer\yaac.iss` with the same `/D` defines as `scripts/build-installer.sh`. Inno Setup 6 is preinstalled on GitHub's Windows images (actions/runner-images lists it); the job installs it with Chocolatey only if it is missing | `YAAC-Setup-<version>+<id>.exe` |
 | `android` | `ubuntu-latest` | After `build`: the Rust Android targets, `cargo-ndk`, NDK 27 and the Android 36 platform (sdkmanager on the runner image), `libyaac_android.so` for `arm64-v8a` only (phones; x86_64 is for the emulator and stays out of release APKs) with the same `YAAC_BUILD_ID`, then `./gradlew assembleRelease` signed with the release key from the `ANDROID_*` secrets; the APK's versionCode and signature are checked. Cargo's Android dependencies and Gradle's are cached | `yaac-android-<version>-build.<id>.apk` |
 | `release` | `ubuntu-latest` | After the checks and builds succeed, runs `scripts/make-manifest.mjs`, then `gh release create <tag> … --latest` with the job's `GITHUB_TOKEN` (`contents: write`, this job only) | the release |
@@ -401,7 +403,8 @@ come from your package manager.*
   build it runs and asks the user to update the hub to the window's build.
 - The worker downloads `yaac-linux-x86_64.tar.gz` under `$XDG_DATA_HOME/yaac/updates` (by
   default `~/.local/share/yaac/updates`). Each executable path has its own subdirectory.
-  As the bytes arrive the worker checks the manifest's size and SHA-256. It extracts the
+  As the bytes arrive the worker checks the manifest's size and SHA-256. The updater skips
+  the archive's manual install and uninstall scripts. It extracts the
   archive into a temporary staging directory and checks that `yaac --version` prints the
   release's exact build before recording the verified archive in `pending.json`.
 - **Restart to update** installs on a worker. The updater rechecks the archive, stages it,

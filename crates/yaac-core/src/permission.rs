@@ -8,6 +8,9 @@ use yaac_protocol::{
     RequestBody, RequestResponse,
 };
 
+pub const AGENT_TURNS: &str = "Agent turns";
+pub const HOURS: &str = "Hours (0 = no limit)";
+
 /// The budget fields of the prompt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BudgetFields {

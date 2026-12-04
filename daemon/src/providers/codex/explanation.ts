@@ -83,7 +83,7 @@ export async function explainCommand(
   signal?.addEventListener("abort", abort, { once: true });
   const timeout = setTimeout(() => settle(null), analysis ? 95_000 : 20_000).unref();
   try {
-    // Verify the server honored the option before sharing the command with it.
+    // Verify the server honored the option before sharing the input with it.
     if (thread.ephemeral !== true || signal?.aborted) return null;
     const { turn } = await conn.request("turn/start", {
       threadId,

@@ -5,6 +5,9 @@ do. Each row shows the command's name, a one-line explanation of what selecting 
 its key binding when it has one. Every command below is in the Commander; the ones with a key
 are also reachable directly. Every key is **rebindable** in Settings → Keyboard.
 
+In egui the Commander opens as a menu inside the window. In a narrow window, **Search threads**
+opens the sidebar drawer and focuses its search field.
+
 Rules:
 
 - A command that does not apply right now (no thread open, the harness lacks the capability,
@@ -110,6 +113,7 @@ Keys marked **new** are proposals; existing ones are kept. "—" means no defaul
 | Cycle full-screen tabs | Highlight the next tab while the shortcut modifier is held. Release to switch. | Ctrl+Tab |
 | Dock / undock the agents panel | D105. | Ctrl+Shift+B **new** |
 | Grouping: machine / project / worktree | Toggle each (sub-list). | — |
+| Show or hide discovered sessions… | Choose an eligible sidebar section, with the open thread's section first. | — |
 | Order: last message / A → Z / Z → A | D116. | — |
 | Keep unseen at the top on / off | D116. | — |
 | Keep needs-you at the top on / off | D116. | — |

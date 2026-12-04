@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Threading;
 
@@ -22,9 +23,15 @@ public partial class MainWindow
         if (closed || controller is null)
             return;
 
-        var cards = IsActive && IsVisible && WindowState != WindowState.Minimized && !settingsOpen
-            ? (TranscriptPreview.IsVisible ? TranscriptPreviewPane : TranscriptPane).VisibleRequests().ToArray() : [];
-        var fingerprint = System.Text.Json.JsonSerializer.Serialize(cards);
+        JsonElement[] cards = [];
+        if (IsActive && IsVisible && WindowState != WindowState.Minimized)
+        {
+            if (InboxOverlay.IsVisible)
+                cards = inboxRequestLocation.ValueKind == JsonValueKind.Object ? [inboxRequestLocation] : [];
+            else if (!settingsOpen)
+                cards = (TranscriptPreview.IsVisible ? TranscriptPreviewPane : TranscriptPane).VisibleRequests().ToArray();
+        }
+        var fingerprint = JsonSerializer.Serialize(cards);
         if (requestVisibility != fingerprint)
         {
             requestVisibility = fingerprint;

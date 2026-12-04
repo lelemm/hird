@@ -3,6 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -269,6 +270,21 @@ test("fs/list and project/resolve", async () => {
   assert.equal(normaliseRemote("https://user@GitHub.com/Example/MyRepo.git"), "github.com/Example/MyRepo");
   await c.close();
   await daemon.stop("test");
+});
+
+test("a bare tilde lists and saves the target user's absolute home", async () => {
+  const daemon = await startDaemon(tmpHome());
+  try {
+    const c = await client(daemon);
+    const home = await c.request("fs/list", {});
+    const alias = await c.request("fs/list", { path: "~" });
+    assert.deepEqual(alias, home);
+    const { project } = await c.request("project/create", { opId: opId(), folder: "~", name: "Home" });
+    assert.equal(project.folder, path.resolve(os.homedir()));
+    await assert.rejects(c.request("project/create", { opId: opId(), folder: "~someone", name: "Other" }), code("invalid_params"));
+  } finally {
+    await daemon.stop("test");
+  }
 });
 
 test("one serving daemon per user; idle exit; hand-over when idle", async () => {

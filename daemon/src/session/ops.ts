@@ -26,7 +26,7 @@ type Line =
   | { op: string; phase: "forget"; at: number };
 
 /** Reconciles an operation cut off by a crash; `null` when the outcome cannot be told. */
-export type Reconciler = (method: string, opId: string) => Promise<Outcome | null>;
+export type Reconciler = (method: string, opId: string, previous?: ErrorObject) => Promise<Outcome | null>;
 
 export const OP_RETENTION_MS = 14 * 24 * 3600 * 1000;
 
@@ -155,26 +155,30 @@ export class OpLog {
     const record = previous ?? { opId, method, at: Date.now() };
     const writer = await this.writer;
     const write = (line: Line): Promise<void> => writer.append(`${JSON.stringify(line)}\n`);
-    let outcome = record.outcome;
-    if (!outcome) {
-      if (previous) {
-        outcome = await this.reconcile(method, opId) ?? { ok: false, error: this.unknown(method, opId).toObject() };
-      } else {
-        await write({ op: opId, method, phase: "begin", at: record.at });
-        this.records.set(opId, record);
-        try {
-          outcome = { ok: true, result: await act() };
-        } catch (error) {
-          if (error instanceof NotActed) {
-            await write({ op: opId, phase: "forget", at: Date.now() });
-            this.records.delete(opId);
-            throw error.error;
-          }
-          const rpc = error instanceof UnknownPublication ? this.unknown(method, opId) :
-            error instanceof RpcError ? error : new RpcError("internal_error", (error as Error)?.message ?? String(error));
-          outcome = { ok: false, error: rpc.toObject() };
+    const recorded = record.outcome;
+    let outcome = recorded;
+    if (previous && (!recorded || (!recorded.ok && recorded.error.code === "outcome_unknown"))) {
+      outcome = await this.reconcile(method, opId, recorded?.ok === false ? recorded.error : undefined)
+        ?? recorded ?? { ok: false, error: this.unknown(method, opId).toObject() };
+    }
+    if (!previous) {
+      await write({ op: opId, method, phase: "begin", at: record.at });
+      this.records.set(opId, record);
+      try {
+        outcome = { ok: true, result: await act() };
+      } catch (error) {
+        if (error instanceof NotActed) {
+          await write({ op: opId, phase: "forget", at: Date.now() });
+          this.records.delete(opId);
+          throw error.error;
         }
+        const rpc = error instanceof UnknownPublication ? this.unknown(method, opId) :
+          error instanceof RpcError ? error : new RpcError("internal_error", (error as Error)?.message ?? String(error));
+        outcome = { ok: false, error: rpc.toObject() };
       }
+    }
+    if (!outcome) throw this.unknown(method, opId);
+    if (outcome !== recorded) {
       try {
         // Keep the exact wire value. The action can return live objects that change during fsync.
         const entry = JSON.stringify({ op: opId, phase: "end", outcome, at: Date.now() } satisfies Line);

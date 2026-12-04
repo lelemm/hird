@@ -284,8 +284,10 @@ identical in egui and WPF:
   never runs line by line.
 - Line endings are normalised: `\r\n` and `\n` become `\r`, what a PTY expects, so nothing is
   doubled in PowerShell or bash.
-- Several lines into a shell **without** bracketed paste: a confirmation "Paste 12 lines? They
-  will run." with "Don't ask again".
+- Several lines into a shell without bracketed paste open **Paste 12 lines?**, with a warning
+  that each line runs as it arrives. In egui the dialog opens on **Cancel**. A click or Space
+  on **Paste** confirms it and applies **Don't ask again** if checked. Esc cancels. Focus
+  returns to the terminal after either choice.
 - A large paste is written in pieces under the stream's credit, never freezing the window.
 
 **The program setting the clipboard (OSC 52)**
@@ -307,6 +309,8 @@ the chat column, under the composer — like an editor's integrated terminal (P3
   starts one with the default shell. Opening focuses the active terminal; closing returns focus
   to the composer. Closing the panel only hides it: its terminals keep running (they live in
   `yaacd`) and are there again when it reopens.
+- In egui's one-view layout, the panel's sessions appear as tabs and retain their running
+  terminals. Widening restores the panel.
 - **Tabs**: the same tab strip as the side pane — same height, tab shape, icons, close **×**,
   shrinking and scrolling ([12](12-files.md#tab-strip)) — but every tab is a terminal, and
   **+** adds a new terminal with the default shell at once (no menu). Other shells: the

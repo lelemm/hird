@@ -167,12 +167,7 @@ fn validate(skill: &CatalogSkill) -> Result<(), String> {
             "Use a yaac. name followed by lowercase letters, numbers, or single hyphens.".into(),
         );
     }
-    if skill.info.description.trim().is_empty()
-        || skill.info.description.len() > 240
-        || skill.info.description.chars().any(char::is_control)
-    {
-        return Err("Enter a description of 1–240 bytes on one line.".into());
-    }
+    yaac_protocol::validate_catalog_description(&skill.info.description)?;
     if skill.files.is_empty() || skill.files.len() > 64 {
         return Err("A skill must have between 1 and 64 files.".into());
     }

@@ -59,6 +59,7 @@ public partial class TranscriptView : UserControl
     private bool focusApplied;
     private JsonElement page;
     private bool historyAway;
+    private string latestShortcut = "";
 
     public event Action<string, object?>? Command;
 
@@ -170,6 +171,8 @@ public partial class TranscriptView : UserControl
         }
 
         historyAway = view.Value("historyAway").Flag();
+        latestShortcut = view.Value("latestShortcut").Text();
+        System.Windows.Automation.AutomationProperties.SetAcceleratorKey(Latest, latestShortcut);
         var pageData = view.Value("page");
         var pageChanged = !TranscriptJson.Same(page, pageData);
         if (pageChanged)
@@ -680,7 +683,8 @@ public partial class TranscriptView : UserControl
     private void UpdateLatest()
     {
         var fresh = Math.Max(0, messages - seen);
-        Latest.Content = historyAway ? "Latest messages" : fresh switch { 0 => "Jump to bottom", 1 => "1 new message", _ => $"{fresh} new messages" };
+        var label = historyAway ? "Latest messages" : fresh switch { 0 => "Jump to bottom", 1 => "1 new message", _ => $"{fresh} new messages" };
+        Latest.Content = latestShortcut.Length == 0 ? label : $"{label} ({latestShortcut})";
         Latest.Visibility = historyAway || !follow && items.Count > 0 && !AtBottom() ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -771,11 +775,13 @@ public partial class TranscriptView : UserControl
                 var stamp = prompt.Stamp;
                 var line = prompt.Title;
                 var label = (stamp is null ? line : $"{line}\n{stamp}") + (end - first > 1 ? $"\nand {end - first - 1} more" : "");
-                if (!Equals(button.ToolTip, label))
+                button.ToolTip = new ToolTip
                 {
-                    button.ToolTip = label;
-                    AutomationProperties.SetName(button, label);
-                }
+                    Placement = PlacementMode.Right,
+                    Content = new TextBlock { Text = label, MaxWidth = 360, TextWrapping = TextWrapping.Wrap },
+                };
+                ToolTipService.SetInitialShowDelay(button, 250);
+                AutomationProperties.SetName(button, label);
             }
 
             var lit = firstPrompt >= 0 && first <= lastPrompt && end > firstPrompt;

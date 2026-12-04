@@ -34,6 +34,7 @@ fn shape(c: &yaac_core::client::Client, key: &ThreadKey, e: &Expansion) -> Vec<S
                 format!("changes[{} +{} −{}{}]", totals.text(), totals.added, totals.removed, if expanded { " open" } else { "" })
             }
             Block::Copy { worker, item } => format!("copy[{worker}/{item}]"),
+            Block::Compaction { .. } => "compaction".to_owned(),
             Block::Worked { text, .. } => format!("worked[{text}]"),
         })
         .collect()
@@ -123,6 +124,15 @@ fn a_failed_command_splits_two_independently_folded_runs() {
     let completed = yaac_core::turns::collapse(transcript, &key, &blocks, &Default::default(), &e, None);
     assert!(completed.iter().any(|block| matches!(block, Block::Run { lines } if lines.len() == 1 && lines[0].failed)));
     let mut e = e;
+    let Block::Folded { first, text, failed, last_index, .. } = &blocks[1] else {
+        panic!("expected the run before the failed command");
+    };
+    e.toggle_run(&key, first);
+    let opened = yaac_core::activity::open_runs(&c.state, &map, &key, &e);
+    assert_eq!(opened.get(first), Some(&(text.clone(), *failed, *last_index)));
+    assert_eq!(opened.len(), 1);
+    e.toggle_run(&key, first);
+    assert!(yaac_core::activity::open_runs(&c.state, &map, &key, &e).is_empty());
     e.toggle_line(&key, &"extra-4".into());
     assert_eq!(shape(&c, &key, &e)[2], "run[!+Ran cargo clippy · failed (exit 1)]");
     let first = match &blocks[1] {

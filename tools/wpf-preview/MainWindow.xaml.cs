@@ -53,7 +53,11 @@ public partial class MainWindow : Window
         TranscriptPane.Command += Send;
         TranscriptPane.ObserveVisibleRequests(QueueVisiblePrRows);
         TranscriptPreviewPane.ObserveVisibleRequests(QueueVisiblePrRows);
-        Activated += (_, _) => QueueVisiblePrRows();
+        Activated += (_, _) =>
+        {
+            QueueVisiblePrRows();
+            ShowNextInboxDialog();
+        };
         Deactivated += (_, _) => QueueVisiblePrRows();
         ImageOverlay.CloseRequested += () => Send("image.close");
         ChatSurface.AddHandler(MouseLeftButtonDownEvent, new MouseButtonEventHandler(ChatBackgroundClicked),
@@ -291,7 +295,10 @@ public partial class MainWindow : Window
             BrowserPane.NavigateDiff(change.GetProperty("id").GetUInt64(), change.GetProperty("row").GetInt32(),
                 change.TryGetProperty("ordinal", out var ordinal) ? ordinal.GetInt32() : 0);
         if (image is { } viewer)
+        {
             ImageOverlay.Render(viewer);
+            ShowNextInboxDialog();
+        }
         if (frame.TryGetProperty("window", out var command))
         {
             switch (command.GetString())
@@ -506,6 +513,8 @@ public partial class MainWindow : Window
         Send("shell.visible", new { shown, hidden = !IsVisible });
         BrowserPane.SetWindowShown(shown);
         QueueVisiblePrRows();
+        if (shown)
+            ShowNextInboxDialog();
     }
 
     private void HideToTray()
@@ -539,6 +548,7 @@ public partial class MainWindow : Window
 
     private void RailNewClicked(object sender, RoutedEventArgs args) => Send("shell.new");
     private double preferredChatWidth = 860;
+    private (double PointerX, double Width) composerResizeStart;
 
     private void ThreadContentSizeChanged(object sender, SizeChangedEventArgs e)
     {
@@ -550,12 +560,24 @@ public partial class MainWindow : Window
         if (e.WidthChanged && AgentsPane != null) UpdateDockLayout();
     }
 
-    private void ComposerResize(object sender, System.Windows.Controls.Primitives.DragDeltaEventArgs e)
+    private void ComposerResizeStarted(object sender, DragStartedEventArgs e)
     {
-        var max = BrowserChat.ActualWidth * .95;
+        if (e.OriginalSource is not Thumb { Name: "ComposerResizeLeft" or "ComposerResizeRight" }) return;
+        composerResizeStart = (Mouse.GetPosition(BrowserChat).X, ComposerColumn.ActualWidth);
+        e.Handled = true;
+    }
+
+    private void ComposerResize(object sender, DragDeltaEventArgs e)
+    {
+        if (e.OriginalSource is not Thumb { Name: "ComposerResizeLeft" or "ComposerResizeRight" } edge) return;
+        var viewport = BrowserChat.ActualWidth;
+        var max = viewport * .95;
         if (max <= 0) return;
-        preferredChatWidth = Math.Clamp(ComposerColumn.ActualWidth + e.HorizontalChange * 2, Math.Min(360, max), max);
-        ApplyChatWidth(BrowserChat.ActualWidth);
+        var direction = edge.Name == "ComposerResizeLeft" ? -1 : 1;
+        var delta = Mouse.GetPosition(BrowserChat).X - composerResizeStart.PointerX;
+        preferredChatWidth = Math.Clamp(composerResizeStart.Width + delta * direction * 2, Math.Min(360, max), max);
+        ApplyChatWidth(viewport);
+        e.Handled = true;
     }
 
     private void ApplyChatWidth(double viewport)
@@ -669,6 +691,23 @@ public partial class MainWindow : Window
     {
         ReportBrowserInput(ThreadContent.IsKeyboardFocusWithin);
         var key = args.Key == Key.System ? args.SystemKey : args.Key;
+        if (InboxOverlay.IsVisible)
+        {
+            if (key == Key.Escape && Keyboard.Modifiers == ModifierKeys.None)
+            {
+                if (TranscriptView.FindAncestor<ComboBox>(Keyboard.FocusedElement as DependencyObject) is { IsDropDownOpen: true } combo)
+                    combo.IsDropDownOpen = false;
+                else
+                    CloseInboxDialog();
+                args.Handled = true;
+            }
+            else if (!InboxOverlay.IsKeyboardFocusWithin)
+            {
+                InboxCard.Focus();
+                args.Handled = true;
+            }
+            return;
+        }
         if (ImageOverlay.IsVisible)
         {
             if (key == Key.Escape)
@@ -735,7 +774,7 @@ public partial class MainWindow : Window
     private void WindowMouse(object sender, MouseButtonEventArgs args)
     {
         ReportBrowserInput(ThreadContent.IsMouseOver);
-        if (SettingsPane.IsRecordingShortcut || CommanderOverlay.IsVisible || ImageOverlay.IsVisible ||
+        if (SettingsPane.IsRecordingShortcut || CommanderOverlay.IsVisible || ImageOverlay.IsVisible || InboxOverlay.IsVisible ||
             BrowserPane.IsMouseOver) return;
         var logical = args.ChangedButton switch
         {

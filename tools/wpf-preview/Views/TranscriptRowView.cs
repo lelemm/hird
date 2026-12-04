@@ -368,7 +368,8 @@ public sealed class TranscriptRowView : UserControl
     private TranscriptText CreateText(string key)
     {
         var bound = row;
-        return new TranscriptText(key, state!, () => ReferenceEquals(bound, row) ? CopyMessage() : null);
+        return new TranscriptText(key, state!, () => ReferenceEquals(bound, row) ? CopyMessage() : null,
+            descriptor => { if (ReferenceEquals(bound, row)) Submit(descriptor, false); });
     }
 
     private void UpdateDetails(JsonElement data, bool force = false)

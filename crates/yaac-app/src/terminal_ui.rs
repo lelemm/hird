@@ -8,18 +8,21 @@
 //! meshes are cached and rebuilt only for the rows [`yaac_term::Frame::damaged`] lists; box
 //! drawing and block characters are drawn as rectangles so they join exactly.
 #![allow(clippy::cast_possible_truncation, clippy::type_complexity, clippy::needless_range_loop, clippy::chunks_exact_to_as_chunks, reason = "cell and vertex counts are small; cache keys are tuples; quads are read in fours")]
+use crate::anchors::PopupSurface as _;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use egui::{self, Color32, Pos2, Rect, Vec2, epaint::Vertex, pos2, vec2};
 use yaac_core::ThreadKey;
+use yaac_core::design::{control, pane, row, shell, space, text};
+use yaac_core::pane_view::{self, TerminalAction as MenuPick, Tool};
 use yaac_term::{CellSide, Color, CursorShape, Flags, Frame, Key, Mods, MouseAction, MouseButton, SelectKind, Shortcut, Theme};
 
 use crate::app::YaacApp;
 use crate::terminal::SessionState;
 use crate::theme::{self, Palette, size};
-use crate::{icons, widgets};
+use crate::{ux, ux_side, widgets};
 
 /// Padding around the grid inside its area.
 const PAD: Vec2 = vec2(8., 4.);
@@ -93,6 +96,8 @@ struct Glyph {
 #[derive(Default)]
 struct Atlas {
     key: Option<(u32, [usize; 2], u64)>,
+    // Keep the last galley alive so a rebuilt atlas cannot reuse its address.
+    probe: Option<Arc<egui::Galley>>,
     metrics: Option<Metrics>,
     glyphs: HashMap<char, Option<Arc<Glyph>>>,
 }
@@ -136,11 +141,12 @@ impl Atlas {
         // means every cached quad points at stale texels.
         let (size, probe) = ui.fonts_mut(|f| {
             let g = f.layout_no_wrap("M".into(), font.clone(), Color32::WHITE);
-            (f.font_image_size(), Arc::as_ptr(&g) as usize as u64)
+            (f.font_image_size(), g)
         });
-        let key = (ppp.to_bits(), size, probe);
+        let key = (ppp.to_bits(), size, Arc::as_ptr(&probe) as usize as u64);
         if self.key != Some(key) || self.metrics.is_none() {
             self.key = Some(key);
+            self.probe = Some(probe);
             self.glyphs.clear();
             let (cw, row_h, galley) = ui.fonts_mut(|f| {
                 let width = (' '..='~').map(|ch| f.glyph_width(&font, ch)).fold(0.0, f32::max);
@@ -697,6 +703,14 @@ fn clip_slot(ctx: &egui::Context) -> Clip {
     ctx.data_mut(|d| d.get_temp_mut_or_default::<Clip>(egui::Id::unique("yaac-term-clip")).clone())
 }
 
+/// Tests: the clipboard answers terminal `session`'s read with `text`.
+#[cfg(test)]
+pub(crate) fn complete_paste(ctx: &egui::Context, session: u64, text: &str) {
+    if let Ok(mut g) = clip_slot(ctx).lock() {
+        *g = Some((session, text.to_owned()));
+    }
+}
+
 /// Read the clipboard on a worker thread (a clipboard read can block), then paste.
 fn request_paste(ctx: &egui::Context, session: u64) {
     let slot = clip_slot(ctx);
@@ -784,18 +798,6 @@ struct Input {
     selecting: bool,
 }
 
-/// Which menu actions the right-click menu chose.
-enum MenuPick {
-    Copy,
-    Paste,
-    AddToComposer,
-    SearchFor,
-    SelectAll,
-    Clear,
-    Search,
-    Restart,
-}
-
 /// The grid of one session in `area`: draws it, sizes the shell to it, and takes its input.
 /// `panel`: the thread whose panel shows it (Ctrl+PageUp/Down switch its tabs).
 #[allow(clippy::too_many_lines)]
@@ -804,7 +806,9 @@ pub(crate) fn grid(ui: &mut egui::Ui, app: &mut YaacApp, session: u64, area: Rec
     let p = app.p;
     let theme = theme_of(&p);
     let wid = widget_id(session);
-    let resp = ui.interact(area, wid, egui::Sense::click_and_drag());
+    let paste_pending = app.browsers.terms.get(session).is_some_and(|s| s.paste_confirm.is_some());
+    let sense = if paste_pending { egui::Sense::hover() } else { egui::Sense::click_and_drag() };
+    let resp = ui.interact(area, wid, sense);
     let shared = renderer(&ctx);
     let m = match shared.lock() {
         Ok(mut r) => r.atlas.refresh(ui),
@@ -837,6 +841,8 @@ pub(crate) fn grid(ui: &mut egui::Ui, app: &mut YaacApp, session: u64, area: Rec
         ctx.memory_mut(|mem| mem.set_focus_lock_filter(wid, egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true }));
         ctx.data_mut(|d| d.insert_temp(focus_slot(), wid));
     }
+    let cycle_next = app.ui.bindings.works_in_terminal(yaac_core::commands::Cmd::NextTerminal);
+    let cycle_previous = app.ui.bindings.works_in_terminal(yaac_core::commands::Cmd::PrevTerminal);
     let s = app.browsers.terms.get_mut(session).expect("present above");
     if focused != st.had_focus {
         if let Some(b) = s.term.focus(focused) {
@@ -850,8 +856,16 @@ pub(crate) fn grid(ui: &mut egui::Ui, app: &mut YaacApp, session: u64, area: Rec
     let mut cycle: Option<bool> = None;
     let mut paste_now = false;
 
-    // Keys.
-    if focused {
+    let menu_id = egui::Popup::default_response_id(&resp);
+    let keyboard_menu = focused && !paste_pending && !modes.mouse()
+        && ui.input_mut(|input| input.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
+    if keyboard_menu {
+        ux_side::set_menu_anchor(&ctx, Rect::from_min_size(resp.rect.left_top(), Vec2::ZERO));
+        egui::Popup::open_id(&ctx, menu_id);
+    }
+
+    // Keys belong to the shell when its menu is closed.
+    if focused && !paste_pending && !egui::Popup::is_id_open(&ctx, menu_id) {
         let events = ui.input(|i| i.events.clone());
         let mut skip_text = false;
         for e in &events {
@@ -863,7 +877,9 @@ pub(crate) fn grid(ui: &mut egui::Ui, app: &mut YaacApp, session: u64, area: Rec
                         picked = Some(MenuPick::Search);
                         continue;
                     }
-                    if mods.ctrl && !mods.shift && !mods.alt && matches!(k, Key::PageDown | Key::PageUp) && panel.is_some() {
+                    if mods.ctrl && !mods.shift && !mods.alt && panel.is_some()
+                        && ((k == Key::PageDown && cycle_next) || (k == Key::PageUp && cycle_previous))
+                    {
                         cycle = Some(k == Key::PageDown);
                         continue;
                     }
@@ -914,8 +930,8 @@ pub(crate) fn grid(ui: &mut egui::Ui, app: &mut YaacApp, session: u64, area: Rec
     // Mouse.
     let mods_now = ui.input(|i| i.modifiers);
     let mods = Mods { shift: mods_now.shift, ctrl: mods_now.ctrl || mods_now.command, alt: mods_now.alt, meta: false };
-    let hover = resp.hover_pos();
-    let reporting = modes.mouse() && !mods.shift;
+    let hover = (!paste_pending).then(|| resp.hover_pos()).flatten();
+    let reporting = !paste_pending && modes.mouse() && !mods.shift;
     let mut link = None;
     if let Some(pos) = hover {
         let (row, col, _) = cell_at(pos, origin, &m, cols, rows);
@@ -1023,40 +1039,28 @@ pub(crate) fn grid(ui: &mut egui::Ui, app: &mut YaacApp, session: u64, area: Rec
         }
     }
 
-    // Right-click menu.
-    let has_sel = s.frame.selection.is_some();
-    let exited = !s.live();
-    if !reporting {
-        widgets::menu_popup(egui::Popup::context_menu(&resp), &p).show(|ui| {
-            ui.set_min_width(200.);
-            let mut row = |ui: &mut egui::Ui, label: &str, key: &str, pick: MenuPick| {
-                let (r, rect) = widgets::menu_row(ui, &p, false, true);
-                let g = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), theme::ui(size::UI), p.text));
-                ui.painter().galley(pos2(rect.left() + 12., rect.center().y - g.size().y / 2.), g, p.text);
-                if !key.is_empty() {
-                    let g = ui.fonts_mut(|f| f.layout_no_wrap(key.to_owned(), theme::ui(size::SMALL), p.text2));
-                    ui.painter().galley(pos2(rect.right() - 10. - g.size().x, rect.center().y - g.size().y / 2.), g, p.text2);
-                }
-                if r.clicked() {
-                    picked = Some(pick);
-                    ui.close();
-                }
-            };
-            if has_sel {
-                row(ui, "Copy", "Ctrl+Shift+C", MenuPick::Copy);
-                row(ui, "Add to composer", "", MenuPick::AddToComposer);
-                row(ui, "Search for this", "", MenuPick::SearchFor);
-            } else {
-                row(ui, "Paste", "Ctrl+Shift+V", MenuPick::Paste);
-            }
-            ui.separator();
-            row(ui, "Select all", "", MenuPick::SelectAll);
-            row(ui, "Search", "Ctrl+Shift+F", MenuPick::Search);
-            row(ui, "Clear", "", MenuPick::Clear);
-            if exited {
-                row(ui, "Restart", "", MenuPick::Restart);
-            }
-        });
+    if !paste_pending && !reporting {
+        if resp.secondary_clicked() {
+            ux_side::set_menu_anchor(&ctx, ux_side::opened_at(&resp));
+        }
+        let popup = ux_side::popup(egui::Popup::context_menu(&resp));
+        if let Some(context_pick) = ux_side::placed(popup, ux_side::menu_anchor(&ctx, resp.rect))
+            .show_surface("terminal", |ui| {
+                let actions = pane_view::terminal_menu(s.frame.selection.is_some(), !s.live());
+                let mut entries: Vec<_> = actions.iter().map(|action| {
+                    let (id, label, shortcut) = action.menu();
+                    ux_side::Entry::Item(ux_side::MenuRow {
+                        shortcut: shortcut.map(str::to_owned), trailing: shortcut.map(str::to_owned),
+                        ..ux_side::MenuRow::new(label).id(id)
+                    })
+                }).collect();
+                entries.push(ux_side::Entry::Scope("terminal.context".into()));
+                let i = ux_side::menu_body(ui, &p, menu_id.with("items"), &entries, pane::MENU_W, wid)?;
+                Some(actions[i])
+            }).and_then(|shown| shown.inner)
+        {
+            picked = Some(context_pick);
+        }
     }
 
     // Draw.
@@ -1102,8 +1106,14 @@ pub(crate) fn grid(ui: &mut egui::Ui, app: &mut YaacApp, session: u64, area: Rec
     if paste_now {
         request_paste(&ctx, session);
     }
+    // Its clipboard reply: pasted only while this terminal still holds the keyboard (focused,
+    // no dialog over it); otherwise dropped — never to another destination.
     let pending = clip_slot(&ctx).lock().ok().and_then(|mut g| g.take_if(|(id, _)| *id == session));
-    if let Some((_, text)) = pending {
+    if let Some((_, text)) = pending
+        && !paste_pending
+        && resp.has_focus()
+        && !crate::ux_dialog::any_open(&ctx)
+    {
         app_paste(app, session, &text);
     }
     if let (Some(fwd), Some(key)) = (cycle, panel) {
@@ -1180,111 +1190,154 @@ fn search_id(session: u64) -> egui::Id {
     egui::Id::unique(("yaac-terminal-search", session))
 }
 
-/// The search field (toolbar or floating): typing searches, Enter finds older, Shift+Enter
-/// newer, Esc closes.
-fn search_field(ui: &mut egui::Ui, app: &mut YaacApp, session: u64, width: f32) {
-    let p = app.p;
+/// The search field in the pane toolbar or above the bottom panel's grid.
+fn search_field(ui: &mut egui::Ui, app: &mut YaacApp, p: &Palette, session: u64) {
+    use crate::preview_ui::{PaneField, pane_field, tool_at};
     let Some(s) = app.browsers.terms.get_mut(session) else { return };
     let Some(query) = s.search.as_mut() else { return };
     let id = search_id(session);
     let before = query.clone();
-    let (enter, shift_enter, esc) = if ui.memory(|m| m.has_focus(id)) {
-        ui.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, egui::Key::Enter), i.consume_key(egui::Modifiers::SHIFT, egui::Key::Enter), i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)))
+    let owns_keyboard = ui.memory(|m| m.has_focus(id) || (m.focused().is_none() && m.had_focus_last_frame(id)));
+    let (older, newer, escape) = if owns_keyboard {
+        ui.input_mut(|i| {
+            // The plain egui pattern also matches Shift, so try the specific chord first.
+            let newer = i.consume_key(egui::Modifiers::SHIFT, egui::Key::Enter);
+            let older = !newer && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+            let escape = i.consume_key(egui::Modifiers::NONE, egui::Key::Escape);
+            (older, newer, escape)
+        })
     } else {
         (false, false, false)
     };
-    let edit = egui::TextEdit::singleline(query).id(id).hint_text("Search").desired_width(width).font(theme::ui(size::UI)).margin(egui::Margin::symmetric(8, 4));
-    let r = ui.add(edit);
-    let changed = *query != before;
     let found = s.frame.search.as_ref();
     let label = match found {
-        Some(v) if v.query.is_empty() => String::new(),
-        Some(v) if !v.found => "No results".to_owned(),
-        Some(v) if !v.matches.is_empty() => format!("{} here", v.matches.len()),
-        _ => String::new(),
+        Some(v) if v.query.is_empty() => None,
+        Some(v) if !v.found => Some(pane_view::NO_TERMINAL_RESULTS.to_owned()),
+        Some(v) if !v.matches.is_empty() => Some(pane_view::terminal_match_count(v.matches.len())),
+        _ => None,
     };
-    if !label.is_empty() {
-        ui.label(egui::RichText::new(label).font(theme::ui(size::SMALL)).color(p.text2));
+    let bar = ui.max_rect();
+    let font = ux::font(text::CAPTION);
+    let count = label.as_ref().map(|label| ux_side::galley(ui, label, font, p.text2));
+    let stride = row::ICON_HIT + space::XS;
+    let field_right = bar.right() - stride * 3.;
+    let count = count.filter(|g| field_right - bar.left() - g.size().x - space::S >= pane::ADDRESS_MIN);
+    let reserve = count.as_ref().map_or(0., |g| g.size().x + space::S);
+    let field_rect = Rect::from_min_max(
+        pos2(bar.left(), bar.center().y - control::HEIGHT / 2.),
+        pos2(field_right - reserve, bar.center().y + control::HEIGHT / 2.),
+    );
+    let field = pane_field(ui, p, field_rect, id, query, PaneField {
+        label: pane_view::SEARCH_TERMINAL,
+        hint: pane_view::SEARCH_TERMINAL,
+        padding: [control::INPUT_PAD_X; 2],
+        invalid: false,
+        interactive: true,
+    });
+    if field.response.has_focus() {
+        ui.memory_mut(|m| m.set_focus_lock_filter(id, egui::EventFilter {
+            horizontal_arrows: true, escape: true, ..Default::default()
+        }));
     }
-    let up = widgets::tool_button(ui, &p, p.bg, "Older match (Enter)", true, false, |pa, c, d, col| icons::arrow_vertical(pa, c, d, col, true)).clicked();
-    let down = widgets::tool_button(ui, &p, p.bg, "Newer match (Shift+Enter)", true, false, |pa, c, d, col| icons::arrow_vertical(pa, c, d, col, false)).clicked();
-    let close = widgets::tool_button(ui, &p, p.bg, "Close search (Esc)", true, false, icons::close).clicked();
-    let q = query.clone();
-    if changed {
-        s.term.search(&q);
+    ux_side::record_visible(ui, "terminal.search.query", ux::Painted { visual: field_rect, hit: field_rect, text: field.text });
+    if let Some(g) = count {
+        let bounds = ux_side::put_right(ui.painter(), g, field_right, bar.top(), bar.height(), p.text2);
+        ux_side::record_visible(ui, "terminal.search.results", crate::anchors::Anchor { visual: bounds, hit: None, text: Some(bounds) });
     }
-    if enter || up {
+    let click = |tool, distance: f32| {
+        let rect = Rect::from_min_size(pos2(bar.right() - stride * distance + space::XS, bar.center().y - row::ICON_HIT / 2.), Vec2::splat(row::ICON_HIT));
+        tool_at(ui, p, rect, tool, None, true).clicked()
+    };
+    let up = click(Tool::TerminalSearchPrevious, 3.);
+    let down = click(Tool::TerminalSearchNext, 2.);
+    let close = click(Tool::TerminalSearchClose, 1.);
+    if *query != before {
+        s.term.search(query);
+    }
+    if older || up {
         s.term.search_next(true);
-        r.request_focus();
+        field.response.request_focus();
     }
-    if shift_enter || down {
+    if newer || down {
         s.term.search_next(false);
-        r.request_focus();
+        field.response.request_focus();
     }
-    if esc || close {
+    if escape || close {
         s.search = None;
         s.term.search_close();
         app.browsers.terms.focus = Some(session);
     }
 }
 
-/// The exited banner over the grid's bottom, with **Restart**.
+/// An ended or reconnecting session keeps its status above the grid.
 fn exited_banner(ui: &mut egui::Ui, app: &mut YaacApp, session: u64, area: Rect) {
-    let p = app.p;
+    let p = app.p.on_panel();
     let Some(s) = app.browsers.terms.get(session) else { return };
-    let text = match &s.state {
-        SessionState::Exited(code) => format!("Process exited with code {code}"),
-        SessionState::Failed(e) => format!("The terminal could not start: {e}"),
-        SessionState::Reconnecting => "Reconnecting… the shell keeps running on the machine".to_owned(),
+    let status = match &s.state {
+        SessionState::Exited(code) => pane_view::TerminalStatus::Exited(*code),
+        SessionState::Failed(error) => pane_view::TerminalStatus::Failed(error.clone()),
+        SessionState::Reconnecting => pane_view::TerminalStatus::Reconnecting,
         _ => return,
     };
-    let reconnecting = s.state == SessionState::Reconnecting;
-    let bar = Rect::from_min_max(pos2(area.left(), area.bottom() - 40.), area.max);
+    let message = status.label();
+    let reconnecting = matches!(status, pane_view::TerminalStatus::Reconnecting);
+    let bar = area.with_min_y(area.bottom() - shell::TITLEBAR);
     ui.painter().rect_filled(bar, 0., p.panel);
-    ui.painter().hline(bar.x_range(), ui.painter().round_to_pixel_center(bar.top() + 0.5), egui::Stroke::new(1., p.border));
     let mut restart = false;
-    ui.scope_builder(egui::UiBuilder::new().max_rect(bar.shrink2(vec2(12., 6.))).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
-        ui.label(egui::RichText::new(text).font(theme::ui(size::UI)).color(p.text));
-        if !reconnecting {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                restart = widgets::primary(ui, &p, "Restart", None).clicked();
-            });
-        }
-    });
+    ui.scope_builder(
+        egui::UiBuilder::new().max_rect(bar.shrink2(vec2(space::S, 0.))).layout(egui::Layout::left_to_right(egui::Align::Center)),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = space::XS;
+            let button = ux::ButtonText {
+                label: Tool::TerminalRestart.view().1, hint: None,
+                variant: yaac_core::design::sheet::ButtonVariant::Quiet,
+            };
+            let button_size = if reconnecting { 0. } else { ux::button_size(ui, &button).x + space::XS };
+            let w = (ui.available_width() - button_size).max(0.);
+            let font = ux::font(text::UI);
+            let g = ux_side::elided(ui, &message, &font, p.text, w);
+            let (rect, hover) = ui.allocate_exact_size(vec2(w, row::ONE), egui::Sense::hover());
+            let text = ux_side::put(ui.painter(), g, rect.left(), rect.top(), row::ONE, p.text);
+            hover.on_hover_text(&message);
+            ux_side::record_visible(ui, "terminal.status", crate::anchors::Anchor { visual: bar, hit: None, text: Some(text) });
+            if !reconnecting {
+                let response = ux::button(ui, &p, &button, true);
+                ux_side::record_visible(ui, "terminal.status.restart", ux::Painted { visual: response.rect, hit: response.rect, text: None });
+                restart = response.clicked();
+            }
+        },
+    );
     if restart {
         app.browsers.terms.restart(&mut app.client, session);
     }
 }
 
-/// The multi-line paste question.
-fn paste_question(ui: &mut egui::Ui, app: &mut YaacApp, session: u64, area: Rect) {
-    let p = app.p;
-    let Some(text) = app.browsers.terms.get(session).and_then(|s| s.paste_confirm.clone()) else { return };
-    let lines = text.trim_end_matches(['\r', '\n']).lines().count();
-    let card = Rect::from_center_size(area.center(), vec2(340f32.min(area.width() - 16.), 104.));
-    ui.painter().rect_filled(card, 8., p.raised);
-    ui.painter().rect_stroke(card, 8., egui::Stroke::new(1., p.border), egui::StrokeKind::Inside);
-    let (mut go, mut never, mut cancel) = (false, false, false);
-    ui.scope_builder(egui::UiBuilder::new().max_rect(card.shrink(14.)).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
-        ui.label(egui::RichText::new(format!("Paste {lines} lines? They will run.")).font(theme::bold(size::UI)).color(p.text));
-        ui.add_space(14.);
-        ui.horizontal(|ui| {
-            go = widgets::primary(ui, &p, "Paste", Some("Enter")).clicked();
-            never = ui.button("Don't ask again").clicked();
-            cancel = ui.button("Cancel").clicked();
-        });
-    });
-    if go || never {
-        if never {
-            app.ui.terminal.confirm_multiline_paste = false;
+/// The multi-line paste question on the shared dialog host. The terminal gets focus back
+/// when the decision is made.
+pub(crate) fn paste_question(ctx: &egui::Context, app: &mut YaacApp, session: u64) {
+    let Some(lines) = app.browsers.terms.get(session).and_then(|s| s.paste_confirm.as_deref()).map(yaac_term::paste_line_count) else { return };
+    let state = egui::Id::unique(("paste-dont-ask", session));
+    let mut dont_ask = ctx.data(|d| d.get_temp::<bool>(state)).unwrap_or(false);
+    let view = yaac_core::dialog_view::paste_confirm(lines, dont_ask);
+    for event in crate::ux_dialog::show(ctx, &app.p, &view) {
+        match event {
+            crate::ux_dialog::Event::Toggle(name) if name == "dont_ask" => {
+                dont_ask = !dont_ask;
+                ctx.data_mut(|d| d.insert_temp(state, dont_ask));
+            }
+            crate::ux_dialog::Event::Action(action) => {
+                let Some(text) = app.browsers.terms.get_mut(session).and_then(|s| s.paste_confirm.take()) else { return };
+                if action == "paste" {
+                    if dont_ask {
+                        app.ui.terminal.confirm_multiline_paste = false;
+                    }
+                    app.browsers.terms.paste(&mut app.client, session, &text, true);
+                }
+                ctx.data_mut(|d| d.remove::<bool>(state));
+                app.browsers.terms.focus = Some(session);
+            }
+            _ => {}
         }
-        app.browsers.terms.paste(&mut app.client, session, &text, true);
-        app.browsers.terms.focus = Some(session);
-    } else if cancel || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-        if let Some(s) = app.browsers.terms.get_mut(session) {
-            s.paste_confirm = None;
-        }
-        app.browsers.terms.focus = Some(session);
     }
 }
 
@@ -1292,57 +1345,65 @@ fn paste_question(ui: &mut egui::Ui, app: &mut YaacApp, session: u64, area: Rect
 pub(crate) fn session_view(ui: &mut egui::Ui, app: &mut YaacApp, session: u64, area: Rect, panel: Option<&ThreadKey>, floating_search: bool) {
     grid(ui, app, session, area, panel);
     if floating_search && app.browsers.terms.get(session).is_some_and(|s| s.search.is_some()) {
-        let p = app.p;
-        let r = Rect::from_min_size(pos2(area.right() - 380., area.top() + 6.), vec2(370., 34.));
-        ui.painter().rect_filled(r, 6., p.raised);
-        ui.painter().rect_stroke(r, 6., egui::Stroke::new(1., p.border), egui::StrokeKind::Inside);
-        ui.scope_builder(egui::UiBuilder::new().max_rect(r.shrink2(vec2(6., 3.))).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
-            ui.spacing_mut().item_spacing.x = 2.;
-            search_field(ui, app, session, 180.);
+        let p = app.p.on_raised();
+        let width = (area.width() - space::S * 2.).min(pane::TERMINAL_SEARCH_W);
+        let r = Rect::from_min_size(pos2(area.right() - width - space::S, area.top() + space::S), vec2(width, shell::TITLEBAR));
+        ux::popup_surface(ui.painter(), &p, r);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(r.shrink2(vec2(space::S, 0.))), |ui| {
+            search_field(ui, app, &p, session);
         });
     }
     exited_banner(ui, app, session, area);
-    paste_question(ui, app, session, area);
+    if crate::preview_ui::terminal_on_screen(app, session) {
+        paste_question(ui.ctx(), app, session);
+    }
 }
 
-/// A side-pane Terminal tab: the toolbar (shell and folder; Search, Clear, Restart) and the
-/// grid (docs/13-terminal.md#the-tab).
+/// A side-pane Terminal tab: its controls and the shell's grid.
 pub(crate) fn tab(ui: &mut egui::Ui, app: &mut YaacApp, session: u64) {
     let p = app.p;
     let Some(s) = app.browsers.terms.get(session) else {
-        ui.label("This terminal has ended.");
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), row::ONE), egui::Sense::hover());
+        let label = ux_side::galley(ui, pane_view::TERMINAL_ENDED, ux::font(text::UI), p.text2);
+        let text = ux_side::put(ui.painter(), label, rect.left() + space::L, rect.top(), row::ONE, p.text2);
+        ux_side::record_visible(ui, "terminal.empty", crate::anchors::Anchor { visual: rect, hit: None, text: Some(text) });
         return;
     };
-    let label = format!("{} · {}", s.shell_name(), s.folder());
+    let label = pane_view::terminal_location(&s.shell_name(), s.folder());
     let exited = !s.live();
     let searching = s.search.is_some();
     let mut action = None;
-    let (_, rest) = crate::preview_ui::toolbar(ui, &p, |ui| {
-        ui.add_space(6.);
-        if searching {
-            search_field(ui, app, session, (ui.available_width() - 200.).clamp(120., 320.));
-        } else {
-            let w = (ui.available_width() - 3. * 30. - 8.).max(0.);
-            let g = widgets::elided(ui, &label, &theme::ui(size::UI), p.text2, w);
-            let (r, _) = ui.allocate_exact_size(vec2(w, 28.), egui::Sense::hover());
-            ui.painter().galley(pos2(r.left(), r.center().y - g.size().y / 2.), g, p.text2);
-        }
+    let (_, mut rest) = crate::preview_ui::toolbar(ui, &p, |ui| {
+        let controls = if exited { 3. } else { 2. };
+        let w = (ui.available_width() - controls * (row::ICON_HIT + space::XS)).max(0.);
+        let g = ux_side::elided(ui, &label, &ux::font(text::CAPTION), p.text2, w);
+        let (r, hover) = ui.allocate_exact_size(vec2(w, row::ONE), egui::Sense::hover());
+        let text = ux_side::put(ui.painter(), g, r.left(), r.top(), row::ONE, p.text2);
+        hover.on_hover_text(&label);
+        ux_side::record_visible(ui, "terminal.location", crate::anchors::Anchor { visual: r, hit: None, text: Some(text) });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if exited && widgets::tool_button(ui, &p, p.bg, "Restart", true, false, icons::reload).clicked() {
+            use crate::preview_ui::pane_tool;
+            if exited && pane_tool(ui, &p, Tool::TerminalRestart, true).clicked() {
                 action = Some(MenuPick::Restart);
             }
-            if widgets::tool_button(ui, &p, p.bg, "Clear", true, false, icons::clear).clicked() {
+            if pane_tool(ui, &p, Tool::TerminalClear, true).clicked() {
                 action = Some(MenuPick::Clear);
             }
-            if !searching && widgets::tool_button(ui, &p, p.bg, "Search (Ctrl+Shift+F)", true, false, icons::search).clicked() {
+            if pane_tool(ui, &p, Tool::TerminalSearch, true).clicked() {
                 action = Some(MenuPick::Search);
             }
         });
     });
+    if searching {
+        let search = Rect::from_min_size(rest.min, vec2(rest.width(), shell::TITLEBAR));
+        rest.min.y = search.bottom();
+        ui.scope_builder(egui::UiBuilder::new().max_rect(search.shrink2(vec2(space::S, 0.))), |ui| {
+            search_field(ui, app, &p, session);
+        });
+    }
     session_view(ui, app, session, rest, None, false);
-    if let Some(a) = action {
-        let ctx = ui.ctx().clone();
-        menu_action(app, &ctx, session, a);
+    if let Some(action) = action {
+        menu_action(app, &ui.ctx().clone(), session, action);
     }
 }
 
@@ -1361,19 +1422,21 @@ pub(crate) fn panel(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey, rect:
     let strip = Rect::from_min_size(rect.min, vec2(rect.width(), crate::preview_ui::STRIP_H));
     let infos: Vec<_> = panel.tabs.iter().map(|id| crate::preview_ui::terminal_info(app, crate::preview_ui::Entry::Tab(*id), *id)).collect();
     let max = panel.maximised;
-    let close_icon = |pa: &egui::Painter, c: Pos2, d: f32, col: Color32| icons::close(pa, c, d, col);
-    let max_icon = move |pa: &egui::Painter, c: Pos2, d: f32, col: Color32| icons::maximize(pa, c, d, col, max);
+    use yaac_core::pane_view::{TabScope, TabStripView};
     let close_hover = {
         let keys = app.ui.bindings.label(yaac_core::commands::Cmd::ToggleTerminalPanel);
-        if keys.is_empty() { "Close panel".to_owned() } else { format!("Close panel ({keys})") }
+        let (_, label, _) = Tool::CloseTerminalPanel.view();
+        if keys.is_empty() { label.to_owned() } else { format!("{label} ({keys})") }
     };
-    let right: [crate::preview_ui::StripButton<'_>; 2] = [(&close_hover, &close_icon, false), (if max { "Restore panel" } else { "Maximise panel" }, &max_icon, false)];
+    let right = [(Tool::CloseTerminalPanel, Some(close_hover.as_str()), true),
+        (if max { Tool::RestoreTerminalPanel } else { Tool::MaximiseTerminalPanel }, None, true)];
+    let view = TabStripView { scope: TabScope::Terminal, tabs: infos, active: crate::preview_ui::Entry::Tab(panel.active) };
     let mut renaming = app.browsers.terms.renaming.take();
     let rename_entry = renaming.as_ref().filter(|r| panel.tabs.contains(&r.session)).map(|r| crate::preview_ui::Entry::Tab(r.session));
     let out = ui
         .scope_builder(egui::UiBuilder::new().id_salt(("terminal-panel-strip", key)).max_rect(strip), |ui| {
             ui.set_clip_rect(strip.expand2(vec2(0., 1.)));
-            crate::preview_ui::tab_strip(ui, &p, strip, &infos, crate::preview_ui::Entry::Tab(panel.active), None, &right, "New terminal", rename_entry.zip(renaming.as_mut()))
+            crate::preview_ui::tab_strip(ui, &p, strip, &view, None, &right, Tool::NewTerminal, &|_| None, rename_entry.zip(renaming.as_mut()))
         })
         .inner;
     app.browsers.terms.renaming = renaming;
@@ -1389,57 +1452,19 @@ pub(crate) fn panel(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey, rect:
     if out.plus.clicked() {
         new_shell = Some(None);
     }
-    // A tab's right-click: New terminal with shell…, Close.
     if let Some((crate::preview_ui::Entry::Tab(tab), resp)) = &out.context {
-        let tab = *tab;
         let shells = match app.browsers.terms.shells(&mut app.client, &key.target) {
-            crate::terminal::Shells::Ready(list) => list.clone(),
-            _ => Vec::new(),
+            crate::terminal::Shells::Ready(list) => list.as_slice(),
+            _ => &[],
         };
-        let mut close = false;
-        let mut rename = false;
-        widgets::menu_popup(egui::Popup::context_menu(resp), &p).show(|ui| {
-            ui.set_min_width(220.);
-            let (row, rr) = widgets::menu_row(ui, &p, false, true);
-            let g = ui.fonts_mut(|f| f.layout_no_wrap("Rename".into(), theme::ui(size::UI), p.text));
-            ui.painter().galley(pos2(rr.left() + 34., rr.center().y - g.size().y / 2.), g, p.text);
-            if row.clicked() {
-                rename = true;
-                ui.close();
+        match crate::preview_ui::terminal_tab_menu(ui, &p, resp, Some(shells)) {
+            Some(pane_view::TerminalTabChoice::Rename) => app.browsers.terms.begin_rename(*tab),
+            Some(pane_view::TerminalTabChoice::New(shell)) => new_shell = Some(Some(shell)),
+            Some(pane_view::TerminalTabChoice::Close) => {
+                app.browsers.terms.close(&mut app.client, *tab);
+                forget(ui.ctx(), *tab);
             }
-            ui.separator();
-            let g = ui.fonts_mut(|f| f.layout_no_wrap("New terminal with shell".into(), theme::ui(size::SMALL), p.text2));
-            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.), egui::Sense::hover());
-            ui.painter().galley(pos2(r.left() + 12., r.center().y - g.size().y / 2.), g, p.text2);
-            if shells.is_empty() {
-                ui.label(widgets::secondary("Loading shells…", &p));
-            }
-            for (i, sh) in shells.iter().enumerate() {
-                let (row, rr) = widgets::menu_row(ui, &p, false, true);
-                icons::prompt(ui.painter(), pos2(rr.left() + 18., rr.center().y), 16., p.text);
-                let label = if i == 0 { format!("{} (default)", sh.name) } else { sh.name.clone() };
-                let g = ui.fonts_mut(|f| f.layout_no_wrap(label, theme::ui(size::UI), p.text));
-                ui.painter().galley(pos2(rr.left() + 34., rr.center().y - g.size().y / 2.), g, p.text);
-                if row.on_hover_text(&sh.path).clicked() {
-                    new_shell = Some(Some(sh.clone()));
-                    ui.close();
-                }
-            }
-            ui.separator();
-            let (row, rr) = widgets::menu_row(ui, &p, false, true);
-            let g = ui.fonts_mut(|f| f.layout_no_wrap("Close terminal".into(), theme::ui(size::UI), p.text));
-            ui.painter().galley(pos2(rr.left() + 34., rr.center().y - g.size().y / 2.), g, p.text);
-            if row.clicked() {
-                close = true;
-                ui.close();
-            }
-        });
-        if close {
-            app.browsers.terms.close(&mut app.client, tab);
-            forget(ui.ctx(), tab);
-        }
-        if rename {
-            app.browsers.terms.begin_rename(tab);
+            None => {}
         }
     }
     if let Some(id) = out.close {
@@ -1541,6 +1566,154 @@ mod tests {
             let r = r.lock().unwrap();
             (r.rows_built, r.assembled)
         }
+    }
+
+    /// The multi-line paste question on the dialog host, by keyboard: it opens on Cancel, Enter
+    /// on Paste does nothing, Space on "Don't ask again" ticks it, Space on Paste pastes and
+    /// turns the question off.
+    #[test]
+    fn the_paste_question_opens_on_cancel_and_pastes_only_explicitly() {
+        let mut rig = Rig::new();
+        rig.session().paste_confirm = Some("ls\nrm -rf build\n".into());
+        let key = |k: egui::Key, modifiers: egui::Modifiers| egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers };
+        let mut pass = |rig: &mut Rig, events: Vec<egui::Event>| {
+            let id = rig.id;
+            let app = &mut rig.app;
+            rig.ctx
+                .run_ui(egui::RawInput { screen_rect: Some(AREA), events, ..Default::default() }, |ui| {
+                    paste_question(ui.ctx(), app, id);
+                    crate::ux_dialog::end_pass(ui.ctx());
+                })
+                .textures_delta
+                .clear();
+        };
+        let at = |rig: &Rig, part: &str| rig.ctx.memory(|m| m.focused()) == Some(egui::Id::unique(("ux-dialog", "paste")).with(part));
+        pass(&mut rig, vec![]);
+        pass(&mut rig, vec![]);
+        assert!(at(&rig, "action.cancel"), "it opens on Cancel");
+        pass(&mut rig, vec![key(egui::Key::Tab, egui::Modifiers::SHIFT)]);
+        assert!(at(&rig, "action.paste"));
+        pass(&mut rig, vec![key(egui::Key::Enter, egui::Modifiers::NONE)]);
+        assert!(rig.session().paste_confirm.is_some(), "Enter does not paste");
+        pass(&mut rig, vec![key(egui::Key::Tab, egui::Modifiers::SHIFT)]);
+        pass(&mut rig, vec![key(egui::Key::Space, egui::Modifiers::NONE)]);
+        pass(&mut rig, vec![key(egui::Key::Tab, egui::Modifiers::NONE)]);
+        assert!(at(&rig, "action.paste"));
+        pass(&mut rig, vec![key(egui::Key::Space, egui::Modifiers::NONE)]);
+        assert!(rig.session().paste_confirm.is_none(), "Space on Paste pastes");
+        assert!(!rig.app.ui.terminal.confirm_multiline_paste, "and Don't ask again turned the question off");
+    }
+
+    #[test]
+    fn pane_terminal_panel_keys_select_rename_close_and_resize_tabs() {
+        let mut rig = Rig::new();
+        let first = rig.id;
+        let thread = rig.session().key.clone();
+        let second = rig.app.browsers.terms.insert(&thread, None, "/another".into());
+        rig.app.browsers.terms.detach_demo(second);
+        rig.app.browsers.terms.panels.insert(thread.clone(), crate::terminal::Panel {
+            tabs: vec![first, second], active: first, open: true, maximised: false,
+        });
+        let ctx = rig.ctx.clone();
+        let button = |id| ("tab", crate::preview_ui::Entry::Tab(id));
+        let frame = |rig: &mut Rig, events, focus: Option<egui::Id>| -> egui::Id {
+            let mut id = egui::Id::NULL;
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(AREA), events, ..Default::default() }, |ui| {
+                id = ui.scope_id().with(egui::IdSalt::new(("terminal-panel-strip", &thread)));
+                if let Some(focus) = focus {
+                    ui.memory_mut(|m| m.request_focus(focus));
+                }
+                ux_side::note_input(ui.ctx());
+                if rig.app.browsers.terms.panel_open(&thread) {
+                    panel(ui, &mut rig.app, &thread, AREA);
+                }
+            });
+            out.textures_delta.clear();
+            id
+        };
+        let key = |key| [true, false].into_iter().map(|pressed| egui::Event::Key {
+            key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE,
+        }).collect();
+        let scope = frame(&mut rig, vec![], None);
+        let first_button = scope.with(button(first));
+        let second_button = scope.with(button(second));
+
+        frame(&mut rig, key(egui::Key::ArrowRight), Some(first_button));
+        assert_eq!(rig.app.browsers.terms.panels[&thread].active, first);
+        assert!(ctx.memory(|m| m.has_focus(second_button)));
+        frame(&mut rig, key(egui::Key::Enter), None);
+        assert_eq!(rig.app.browsers.terms.panels[&thread].active, second);
+
+        assert!(rig.app.browsers.terms.get(second).unwrap().name.is_none());
+        frame(&mut rig, key(egui::Key::F2), Some(second_button));
+        assert_eq!(rig.app.browsers.terms.renaming.as_ref().unwrap().session, second);
+        frame(&mut rig, vec![], None);
+        frame(&mut rig, vec![egui::Event::Text("cancelled name".into())], None);
+        frame(&mut rig, key(egui::Key::Escape), None);
+        assert!(rig.app.browsers.terms.renaming.is_none());
+        assert!(rig.app.browsers.terms.get(second).unwrap().name.is_none());
+        assert!(ctx.memory(|m| m.has_focus(second_button)));
+
+        frame(&mut rig, key(egui::Key::F2), None);
+        frame(&mut rig, vec![], None);
+        frame(&mut rig, vec![egui::Event::Text("build watch".into())], None);
+        frame(&mut rig, key(egui::Key::Enter), None);
+        assert_eq!(rig.app.browsers.terms.get(second).unwrap().name.as_deref(), Some("build watch"));
+
+        let maximise = scope.with(Tool::MaximiseTerminalPanel.view().0);
+        assert!(!rig.app.browsers.terms.panels[&thread].maximised);
+        frame(&mut rig, key(egui::Key::Enter), Some(maximise));
+        assert!(rig.app.browsers.terms.panels[&thread].maximised);
+        frame(&mut rig, key(egui::Key::Enter), Some(maximise));
+        assert!(!rig.app.browsers.terms.panels[&thread].maximised);
+
+        assert!(rig.app.browsers.terms.get(second).is_some());
+        frame(&mut rig, key(egui::Key::Enter), Some(second_button.with("close")));
+        assert!(rig.app.browsers.terms.get(second).is_none());
+        assert_eq!(rig.app.browsers.terms.panels[&thread].active, first);
+        assert!(rig.app.browsers.terms.panel_open(&thread));
+        frame(&mut rig, key(egui::Key::Enter), Some(scope.with(Tool::CloseTerminalPanel.view().0)));
+        assert!(!rig.app.browsers.terms.panel_open(&thread));
+        assert!(rig.app.browsers.terms.get(first).is_some(), "hiding a panel leaves its terminal running");
+    }
+
+    #[test]
+    fn pane_terminal_search_keyboard_changes_match_direction_and_restores_grid_focus() {
+        let mut rig = Rig::new();
+        rig.session().term.feed(b"alpha a\r\nalpha b\r\nalpha c\r\n$ ");
+        rig.settle();
+        let id = rig.id;
+        let ctx = rig.ctx.clone();
+        let key = |key, modifiers| [true, false].into_iter().map(|pressed| egui::Event::Key {
+            key, physical_key: None, pressed, repeat: false, modifiers,
+        }).collect();
+        let frame = |rig: &mut Rig, events| {
+            rig.settle();
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(AREA), events, ..Default::default() }, |ui| {
+                ux_side::note_input(ui.ctx());
+                session_view(ui, &mut rig.app, id, AREA, None, true);
+            });
+            out.textures_delta.clear();
+        };
+        ctx.memory_mut(|m| m.request_focus(widget_id(id)));
+        assert!(rig.session().search.is_none());
+        frame(&mut rig, key(egui::Key::F, egui::Modifiers::CTRL | egui::Modifiers::SHIFT));
+        assert_eq!(rig.session().search.as_deref(), Some(""));
+        frame(&mut rig, vec![egui::Event::Text("alpha".to_owned())]);
+        assert_eq!(rig.session().search.as_deref(), Some("alpha"));
+        frame(&mut rig, vec![]);
+        let current = rig.session().frame.search.as_ref().unwrap().focused.expect("one of three matches");
+        frame(&mut rig, key(egui::Key::Enter, egui::Modifiers::NONE));
+        frame(&mut rig, vec![]);
+        let older = rig.session().frame.search.as_ref().unwrap().focused.expect("another match");
+        assert_ne!(current, older);
+        frame(&mut rig, key(egui::Key::Enter, egui::Modifiers::SHIFT));
+        frame(&mut rig, vec![]);
+        assert_eq!(rig.session().frame.search.as_ref().unwrap().focused, Some(current));
+        frame(&mut rig, key(egui::Key::Escape, egui::Modifiers::NONE));
+        assert!(rig.session().search.is_none());
+        frame(&mut rig, vec![]);
+        assert!(ctx.memory(|m| m.has_focus(widget_id(id))));
     }
 
     #[test]

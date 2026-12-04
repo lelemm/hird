@@ -2150,7 +2150,7 @@ export class Mesh implements CoreMeshHooks {
    */
   private async deliver(threadId: string): Promise<void> {
     const rt = this.core.thread(threadId);
-    if (!rt || rt.deleted) return;
+    if (!rt || rt.deleted || this.core.retentionFencesThread(threadId)) return;
     const pending = this.store.inbox(threadId, ["pending"]);
     if (pending.length === 0) return;
     // A message from the agent that stopped a thread is what starts it again.
@@ -2907,6 +2907,27 @@ export class Mesh implements CoreMeshHooks {
 
   childrenOf(rt: ThreadRuntime): readonly Address[] {
     return (this.store.peekThread(rt.id)?.children ?? []).map(address => this.normalise(address));
+  }
+
+  retentionParent(rt: ThreadRuntime): Address | null {
+    const parent = this.parentOf(rt);
+    return parent ? this.normalise(parent) : null;
+  }
+
+  retentionBlocker(rt: ThreadRuntime, unsettledSenders: ReadonlySet<string>): string | null {
+    if (this.waiters.has(rt.id) || this.dispatches.has(rt.id) || this.nowInFlight.has(rt.id)) {
+      return "This worker has mesh work in progress.";
+    }
+    if (this.store.inbox(rt.id, ["pending", "dispatching", "offered", "outcomeUnknown"]).length
+      || unsettledSenders.has(rt.id)) {
+      return "This worker has accepted mesh work that has not been settled.";
+    }
+    return null;
+  }
+
+  retentionUnsettledSenders(): ReadonlySet<string> {
+    return new Set(this.store.all().flatMap((row) => row.sender && (row.outState === "relayPending" || row.outState === "relayed")
+      ? [row.sender] : []));
   }
 
   stateChanged(rt: ThreadRuntime): void {

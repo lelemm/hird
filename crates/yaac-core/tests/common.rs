@@ -64,6 +64,7 @@ pub fn render_open(c: &Client, g: Grouping, muted_open: bool) -> Vec<String> {
                 RowRight::Age(a) => a.clone(),
                 RowRight::Machine { name, muted } => if *muted { format!("{name} muted") } else { name.clone() },
                 RowRight::Until(u) => u.clone(),
+                RowRight::WorkerFlags(flags) => (*flags).to_owned(),
             };
             let mut line = format!("{} ({}) {}", r.title, r.display.mark.word(), right);
             if let Some(l2) = r.line2.as_ref().filter(|l| !l.branch.is_empty()) {

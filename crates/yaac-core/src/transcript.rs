@@ -7,6 +7,9 @@ use yaac_protocol::{
     RequestState, Seq, ThreadEffective, ThreadEvent, ThreadEventParams, TurnId, TurnOrigin, UploadId,
 };
 
+/// Hover help for a transcript link outside the external browser's supported schemes.
+pub const LINK_SCHEME_REASON: &str = "Only HTTP and HTTPS links can open in the browser.";
+
 /// What this window answered, kept so the card can say "You chose …" before the harness
 /// confirms. Secret answers are stored masked: the clear text never enters the state.
 #[derive(Clone, Debug, PartialEq, Eq)]

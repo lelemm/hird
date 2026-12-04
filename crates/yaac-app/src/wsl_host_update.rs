@@ -192,16 +192,31 @@ impl WslHostInstaller {
         self.bin.parent().expect("bin is in the WSL data directory")
     }
 
-    pub(crate) fn report(
-        &self,
-        own: &str,
-        service: Option<&yaac_protocol::attach::HostUpdateProgress>,
-    ) -> Option<yaac_protocol::attach::HostUpdateProgress> {
+    pub(crate) fn report(&self, own: &str) -> Option<yaac_protocol::attach::HostUpdateProgress> {
         let record = Record::read(self.data_dir())?;
-        let failure = service
-            .filter(|p| p.op_id == record.op)
-            .and_then(|p| p.message.clone());
-        record.report(own, failure)
+        if !record.recent() {
+            return Some(record.wsl_report(own, None, None));
+        }
+        let failure = service::read_record(self.data_dir()).ok().flatten()
+            .filter(|r| r.op_id == record.op)
+            .and_then(|r| service::report(&r, service::now_ms()))
+            .and_then(|p| p.message);
+        let windows = record.reached(own).then(|| self.installed_windows_build()).and_then(Result::ok);
+        Some(record.wsl_report(own, windows.as_deref(), failure))
+    }
+
+    fn installed_windows_build(&self) -> Result<String, String> {
+        let settings = Settings::load(&self.settings_file).map_err(|e| e.to_string())?;
+        let target = settings.as_ref().and_then(windows_target).ok_or("This hub has no Windows interop target.")?;
+        let exe = self.windows_path(Path::new(target))?;
+        self.windows_build(&self.powershell_path(), &exe)
+    }
+
+    fn windows_build(&self, powershell: &str, exe: &str) -> Result<String, String> {
+        let script = format!("& {} --version | Out-String", ps_literal(exe));
+        let output = self.powershell(powershell, &script, Some(COMMAND_TIMEOUT))
+            .map_err(|e| format!("Could not read the installed Windows YAAC build: {e}"))?;
+        Ok(output.strip_prefix("yaac ").ok_or("Could not determine the installed Windows build.")?.trim().to_owned())
     }
 
     fn install_prepared(
@@ -225,17 +240,18 @@ impl WslHostInstaller {
             self.require_moved(&prepared.data)?;
             verify_file(&setup, installer.size, &installer.sha256)?;
             verify_file(&prepared.hub.0, detail.hub.size, &detail.hub.sha256)?;
-            let event = yaac_hub::interop::local_daemon_event(Path::new(exe));
-            self.powershell(
-                &prepared.powershell,
-                &wait_for_daemons_script(&event),
-                Some(crate::wsl_update::DAEMONS_WAIT + COMMAND_TIMEOUT),
-            )?;
-            let script = format!("& {} --version | Out-String", ps_literal(exe));
-            let output = self.powershell(&prepared.powershell, &script, Some(COMMAND_TIMEOUT))?;
-            windows_build = output.strip_prefix("yaac ").ok_or("Could not determine the installed Windows build.")?.trim().to_owned();
+            windows_build = self.windows_build(&prepared.powershell, exe)?;
             if yaac_core::update::build_number(&windows_build) > yaac_core::update::build_number(&release.build) {
                 return Err(format!("Windows already runs YAAC {windows_build}. Update the WSL hub from a UI on that build."));
+            }
+            if windows_build != release.build {
+                let event = yaac_hub::interop::local_daemon_event(Path::new(exe));
+                self.powershell(
+                    &prepared.powershell,
+                    &wait_for_daemons_script(&event),
+                    Some(crate::wsl_update::DAEMONS_WAIT + COMMAND_TIMEOUT),
+                )
+                .map_err(|e| format!("Could not wait for the Windows interop bridge to release YAAC: {e}"))?;
             }
             Ok(())
         })?;
@@ -504,12 +520,13 @@ fn powershell_args(script: &str) -> Vec<String> {
 fn wait_for_daemons_script(event: &str) -> String {
     let event = ps_literal(event);
     let seconds = crate::wsl_update::DAEMONS_WAIT.as_secs();
+    // Windows PowerShell can return 1 after a caught OpenExisting error when the script just ends.
     format!(
         r#"
 $timer = [Diagnostics.Stopwatch]::StartNew()
 while ($true) {{
     try {{ $event = [Threading.EventWaitHandle]::OpenExisting({event}) }}
-    catch [Threading.WaitHandleCannotBeOpenedException] {{ break }}
+    catch [Threading.WaitHandleCannotBeOpenedException] {{ exit 0 }}
     $event.Dispose()
     if ($timer.Elapsed.TotalSeconds -ge {seconds}) {{
         throw 'yaac.exe local-daemon still holds the Windows install'
@@ -581,19 +598,22 @@ pub(crate) fn run(
             .wait()
             .map_err(|e| format!("Cannot wait for {program}: {e}"))?
     };
-    let pipe = if status.success() { &mut out } else { &mut err };
+    if status.success() {
+        return read_command_output(&mut out);
+    }
+    let diagnostic = read_command_output(&mut err)?;
+    let diagnostic = if diagnostic.is_empty() { read_command_output(&mut out)? } else { diagnostic };
+    let reason = if diagnostic.is_empty() { String::new() } else { format!(": {diagnostic}") };
+    Err(format!("{program} exited with {status}{reason}"))
+}
+
+fn read_command_output(pipe: &mut fs::File) -> Result<String, String> {
     pipe.rewind().map_err(|e| e.to_string())?;
     let mut output = Vec::new();
     pipe.take(64 * 1024)
         .read_to_end(&mut output)
         .map_err(|e| e.to_string())?;
-    let output = String::from_utf8_lossy(&output);
-    let output = output.trim_start_matches('\u{feff}').trim();
-    if status.success() {
-        Ok(output.to_owned())
-    } else {
-        Err(format!("{program} exited with {status}: {output}"))
-    }
+    Ok(String::from_utf8_lossy(&output).trim_start_matches('\u{feff}').trim().to_owned())
 }
 
 #[cfg(test)]
@@ -690,6 +710,7 @@ mod tests {
                         assert!(script.contains(&yaac_hub::interop::local_daemon_event(
                             Path::new(WINDOWS_YAAC)
                         )));
+                        assert!(script.contains("catch [Threading.WaitHandleCannotBeOpenedException] { exit 0 }"));
                         assert!(script.contains("local-daemon still holds"));
                         return if fail == Some("wait") {
                             Err("local-daemon still holds the Windows install".into())
@@ -831,7 +852,8 @@ mod tests {
         {
             let scripts = fixture.scripts.lock().unwrap();
             assert_eq!(scripts.len(), 4);
-            assert!(scripts[1].contains("OpenExisting"));
+            assert!(scripts[1].contains("--version | Out-String"));
+            assert!(scripts[2].contains("OpenExisting"));
             let setup = &scripts[3];
             assert!(setup.contains(r"$installer = 'C:\O''Connor\YAAC Update\setup.exe'"));
             assert!(setup.contains(r#"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- "/LOG=C:\Users\O''Connor\AppData\Local\yaac\updates\install log.txt""#));
@@ -849,7 +871,7 @@ mod tests {
     #[test]
     fn wait_and_setup_failures_keep_the_old_hub_and_do_not_relaunch() {
         for (fail, reason, calls) in [
-            ("wait", "local-daemon still holds", 2),
+            ("wait", "local-daemon still holds", 3),
             ("setup", "Setup exited with code 5", 4),
         ] {
             let fixture = Fixture::new(Some(fail), "yaac 0.1.0+1066");
@@ -888,11 +910,35 @@ mod tests {
                 .lock()
                 .unwrap()
                 .iter()
-                .any(|s| s.contains("WaitForExit"))
+                .any(|s| s.contains("OpenExisting") || s.contains("WaitForExit"))
         );
         let record = Record::read(fixture.updater.data_dir()).unwrap();
         assert_eq!(record.windows, Some(Outcome::Done));
         assert_eq!(record.wsl, Some(Outcome::Running));
+    }
+
+    #[test]
+    fn report_probes_the_installed_windows_binary_after_a_separate_wsl_recovery() {
+        for (mode, phase, text) in [
+            ("already", "succeeded", "are up to date"),
+            ("wait", "failed", "Windows still needs"),
+        ] {
+            let fixture = Fixture::new(Some(mode), "yaac 0.1.0+1066");
+            let dir = fixture.updater.data_dir();
+            let mut record = Record::new(OpId::new("failed-setup"), BUILD);
+            record.set(dir, Step::Preflight, Outcome::Failed, Some("legacy Powershell error".into())).unwrap();
+            let report = fixture.updater.report(BUILD).unwrap();
+            assert_eq!(report.phase, phase);
+            assert!(report.message.unwrap().contains(text));
+            assert_eq!(fixture.scripts.lock().unwrap().len(), 1, "only read the Windows executable version");
+            assert_eq!(Record::read(dir).unwrap().message.as_deref(), Some("legacy Powershell error"));
+        }
+    }
+
+    #[test]
+    fn a_failing_windows_command_can_report_its_error_on_stdout() {
+        let error = run("/bin/sh", &["-c".into(), "echo bridge-diagnostic; exit 1".into()], Some(COMMAND_TIMEOUT)).unwrap_err();
+        assert!(error.ends_with(": bridge-diagnostic"), "{error}");
     }
 
     #[test]

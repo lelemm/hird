@@ -3,7 +3,7 @@
 //! target's `VoiceFormat`: `pcm16le` at its rate, mono so far), cut into ~100 ms chunks.
 //! Plain values, no device: the capture thread (`voice_capture`) feeds it, the tests drive it.
 //! Audio lives here only in memory, on its way to the hub; it is never written anywhere.
-#![cfg_attr(not(all(windows, feature = "desktop")), allow(dead_code))]
+#![cfg_attr(not(all(any(windows, target_os = "linux"), feature = "desktop")), allow(dead_code))]
 // Sample arithmetic: positions and samples are small and bounded, clamped where it matters.
 #![allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss, clippy::cast_possible_wrap)]
 

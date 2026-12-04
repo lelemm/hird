@@ -10,7 +10,7 @@ import type { HubHostAbortParams, HubHostCheckRouteParams, HubHostReachJumpParam
 import { discoverPorts } from "./preview-ports.js";
 import { shells } from "./terminal-shells.js";
 import { Tunnels } from "./tunnels.js";
-import { METHODS, NOTIFICATIONS } from "../protocol/generated/constants.js";
+import { METHODS, METHOD_INFO, NOTIFICATIONS } from "../protocol/generated/constants.js";
 import { RpcError } from "../protocol/rpc.js";
 import type { ConnectionView, SessionHandler } from "../protocol/connection.js";
 import type { ClientLink, Core } from "./core.js";
@@ -104,6 +104,14 @@ export class ClientSession implements SessionHandler, ClientLink {
   async handle(method: string, raw: unknown): Promise<unknown> {
     if (this.hooks.isStopping()) throw new RpcError("internal_error", "yaacd is stopping");
     const p = obj(raw);
+    const threadId = typeof p.threadId === "string" ? p.threadId : typeof p.source === "string" ? p.source : null;
+    const info = METHOD_INFO[method as keyof typeof METHOD_INFO];
+    const opensWork = method === METHODS.THREAD_SUBSCRIBE || info?.stateChanging;
+    if (threadId && opensWork) return this.core.admitRetentionWork(threadId, () => this.dispatch(method, p), method === METHODS.THREAD_SUBSCRIBE);
+    return this.dispatch(method, p);
+  }
+
+  private async dispatch(method: string, p: Record<string, unknown>): Promise<unknown> {
     const core = this.core;
     switch (method) {
       case METHODS.INBOX_LIST:
@@ -242,6 +250,22 @@ export class ClientSession implements SessionHandler, ClientLink {
         return {};
       case METHODS.THREAD_ARCHIVE:
         await core.threadArchive(p as never);
+        return {};
+      case METHODS.THREAD_FAMILY_FORECAST:
+        return core.familyForecast(p as never);
+      case METHODS.HOUSEKEEPING_RESERVE:
+      case METHODS.HOUSEKEEPING_RENEW:
+      case METHODS.HOUSEKEEPING_RELEASE:
+      case METHODS.THREAD_FAMILY_APPLY:
+      case METHODS.HOUSEKEEPING_STATUS:
+        if (!this.view.features.allows("threadFamilyRetention")) {
+          throw new RpcError("capability_missing", "The hub did not negotiate family retention.");
+        }
+        if (method === METHODS.THREAD_FAMILY_APPLY) return core.applyFamily(p as never);
+        if (method === METHODS.HOUSEKEEPING_STATUS) return core.familyStatus(p as never);
+        if (method === METHODS.HOUSEKEEPING_RESERVE) await core.reserveFamily(p as never);
+        else if (method === METHODS.HOUSEKEEPING_RENEW) await core.renewFamily(p as never);
+        else core.releaseFamily(p as never);
         return {};
       case METHODS.THREAD_UNARCHIVE:
         await core.threadUnarchive(p as never);

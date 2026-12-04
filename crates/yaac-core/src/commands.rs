@@ -95,6 +95,7 @@ pub enum Cmd {
     ToggleSidebar,
     Dock,
     Grouping,
+    DiscoveredSessions,
     Order,
     UnseenFirst,
     NeedsFirst,
@@ -157,6 +158,21 @@ impl Group {
     /// Every group, in order.
     pub const ALL: [Group; 9] = [Group::GoTo, Group::Threads, Group::Composer, Group::Requests, Group::PullRequests, Group::View, Group::Targets, Group::Terminal, Group::Window];
 
+    /// Stable heading id for the Commander.
+    pub fn id(self) -> &'static str {
+        match self {
+            Group::GoTo => "go-to",
+            Group::Threads => "threads",
+            Group::Composer => "composer-and-turns",
+            Group::Requests => "requests",
+            Group::PullRequests => "pull-requests",
+            Group::View => "view",
+            Group::Targets => "targets-and-providers",
+            Group::Terminal => "terminal",
+            Group::Window => "window",
+        }
+    }
+
     /// The heading.
     pub fn label(self) -> &'static str {
         match self {
@@ -208,6 +224,8 @@ pub enum StepKind {
     Order,
     /// The grouping checkboxes.
     Grouping,
+    /// Choose a section whose discovered sessions can be shown or hidden.
+    DiscoveredSessions,
     /// The theme.
     Theme,
     /// An offline target to retry.
@@ -328,6 +346,7 @@ pub static COMMANDS: &[CommandDef] = &[
     def(Cmd::CycleFullscreenTabs, "cycle-fullscreen-tabs", "Cycle full-screen tabs", "Step through Chat and full-screen tabs. Release the shortcut modifier to switch.", &["switch", "browser", "file", "terminal"], G::View, &["Ctrl+Tab"]),
     def(Cmd::Dock, "dock", "Dock / undock the agents panel", "Dock the agents panel beside the thread, or float it.", &["panel", "pill"], G::View, &["Ctrl+Shift+B"]),
     step(def(Cmd::Grouping, "grouping", "Grouping: machine / project / worktree…", "Toggle each grouping of the sidebar.", &["group by", "sections"], G::View, &[]), StepKind::Grouping),
+    step(def(Cmd::DiscoveredSessions, "discovered-sessions", "Show or hide discovered sessions…", "Choose which sidebar section shows its discovered sessions.", &["discovery", "external sessions", "show discovered", "hide discovered"], G::View, &[]), StepKind::DiscoveredSessions),
     step(def(Cmd::Order, "order", "Order: last message / A → Z / Z → A…", "How threads are ordered in each group.", &["sort", "ordering"], G::View, &[]), StepKind::Order),
     def(Cmd::UnseenFirst, "unseen-first", "Keep unseen at the top", "Unseen finished threads stay at the top of their group.", &["ordering", "sort"], G::View, &[]),
     def(Cmd::NeedsFirst, "needs-first", "Keep needs-you at the top", "Threads that need you stay at the top of their group.", &["ordering", "sort"], G::View, &[]),
@@ -393,6 +412,8 @@ pub struct Ctx<'a> {
     pub grouping: Grouping,
     /// The sidebar ordering.
     pub ordering: Ordering,
+    /// This hub's discovery disclosures and the saved G1 folds.
+    pub discovery: Option<DiscoveryCtx<'a>>,
     /// The Archived section is open.
     pub archived_open: bool,
     /// The agents panel is docked.
@@ -414,6 +435,13 @@ pub struct Ctx<'a> {
     pub fullscreen_tabs: bool,
     /// A mouse and keyboard, or touch: the reasons that name an input mechanic follow it.
     pub input: crate::input::InputMode,
+}
+
+/// Sidebar disclosure state shared by the catalogue and its section picker.
+#[derive(Clone, Copy, Debug)]
+pub struct DiscoveryCtx<'a> {
+    pub prefs: &'a crate::sidebar_discovery::Prefs,
+    pub folded: &'a std::collections::BTreeSet<String>,
 }
 
 /// The terminal panel's part of [`Ctx`] (P338).
@@ -700,10 +728,10 @@ pub fn availability(cmd: Cmd, ctx: &Ctx<'_>) -> Avail {
             Some(b) if !b.enabled => Avail::Disabled(b.reason.unwrap_or_default()),
             Some(b) => when(b.primary.is_some_and(|p| !p.url.is_empty()), "This branch has no pull request yet"),
         },
-        Cmd::CreatePr => match key.as_ref().and_then(|k| crate::pr::badge_of(st, k)) {
+        Cmd::CreatePr => match key.as_ref().and_then(|k| crate::pr::create_entry(st, k)) {
             None => off("Pull requests are not available for this thread"),
-            Some(b) if !b.enabled => Avail::Disabled(b.reason.unwrap_or_default()),
-            Some(b) => when(b.can_create, "Pull requests cannot be created from this target"),
+            Some(Err(reason)) => off(reason),
+            Some(Ok(())) => Avail::Enabled,
         },
         Cmd::Dock => {
             let map = AttentionMap::compute(st);
@@ -714,6 +742,7 @@ pub fn availability(cmd: Cmd, ctx: &Ctx<'_>) -> Avail {
         Cmd::ZoomReset => Avail::Enabled,
         Cmd::ExpandAll | Cmd::CollapseAll => when(key.as_ref().is_some_and(|k| st.transcripts.contains_key(k)), "This thread is not loaded yet"),
         Cmd::CopyMessage => when(key.as_ref().and_then(|k| last_agent_message(st, k)).is_some(), "No agent message in this thread yet"),
+        Cmd::DiscoveredSessions => if discovery_sections(ctx).is_empty() { Avail::Hidden } else { Avail::Enabled },
         Cmd::Retry => when(st.targets.iter().any(|t| t.entry.enabled && !t.connected()), "Every target is connected"),
         Cmd::StartWsl => {
             if ctx.host_windows {
@@ -852,6 +881,8 @@ pub enum StepValue {
     Order(Order),
     /// Toggle this grouping.
     Grouping(GroupField),
+    /// Toggle discovered sessions in this stable sidebar section.
+    DiscoveredSessions(String),
     /// This theme.
     Theme(ThemePref),
     /// Retry (or start) this target.
@@ -871,6 +902,8 @@ pub struct StepItem {
     pub label: String,
     /// A secondary line (machine, range…).
     pub detail: Option<String>,
+    /// A short note beside the primary line.
+    pub trailing: Option<String>,
     /// What it chooses.
     pub value: StepValue,
     /// It is the current choice (ticked).
@@ -880,7 +913,7 @@ pub struct StepItem {
 }
 
 fn item(label: impl Into<String>, detail: Option<String>, value: StepValue, current: bool) -> StepItem {
-    StepItem { label: label.into(), detail, value, current, reason: None }
+    StepItem { label: label.into(), detail, trailing: None, value, current, reason: None }
 }
 
 /// The related agents of the open thread that can be opened: parent, workers, contacts.
@@ -917,6 +950,19 @@ pub const MUTE_DURATIONS: &[(&str, Option<i64>)] =
     &[("For 1 hour", Some(3600)), ("For 4 hours", Some(4 * 3600)), ("For 1 day", Some(86_400)), ("For 1 week", Some(7 * 86_400)), ("Until I unmute it", None)];
 
 /// The rows of a step, before the query filters them.
+fn discovery_sections(ctx: &Ctx<'_>) -> Vec<crate::sidebar::Section> {
+    let Some(discovery) = ctx.discovery else { return Vec::new() };
+    let map = crate::attention::AttentionMap::compute(ctx.state);
+    let sections = crate::sidebar::sections(
+        ctx.state, &map, ctx.grouping, ctx.ordering, "", crate::sidebar::Open::default(),
+        ctx.now, crate::time::Zone::UTC,
+    );
+    crate::sidebar_discovery::project(sections, ctx.state, &map, ctx.grouping, ctx.ordering,
+        discovery.prefs, discovery.folded, false)
+        .into_iter().filter(|section| section.kind == crate::sidebar::SectionKind::DiscoveredSessions
+            || section.discovery.as_ref().is_some_and(|discovery| discovery.count > 0)).collect()
+}
+
 pub fn step_items(kind: StepKind, ctx: &Ctx<'_>, history: &[(isize, String, Option<String>)]) -> Vec<StepItem> {
     let st = ctx.state;
     match kind {
@@ -942,23 +988,22 @@ pub fn step_items(kind: StepKind, ctx: &Ctx<'_>, history: &[(isize, String, Opti
                     out.push(StepItem {
                         label: g.name.clone(),
                         detail: None,
+                        trailing: None,
                         value: StepValue::Model(g.instance.clone(), ModelId::new("")),
                         current: false,
-                        reason: g.reason.clone(),
+                        reason: Some(g.reason.clone().unwrap_or_else(|| "Not available".to_owned())),
                     });
                     continue;
                 }
                 for pm in g.models.iter().filter(|model| !model.off) {
                     let mut detail = vec![g.name.clone()];
-                    if pm.is_default {
-                        detail.push("default".into());
-                    }
                     if let Some(r) = &pm.effort_range {
                         detail.push(r.clone());
                     }
                     out.push(StepItem {
                         label: pm.name.clone(),
                         detail: Some(detail.join(" · ")),
+                        trailing: pm.is_default.then(|| "default".to_owned()),
                         value: StepValue::Model(g.instance.clone(), pm.id.clone()),
                         current: pm.selected,
                         reason: (!pm.enabled).then(|| "Not available".to_owned()),
@@ -1001,6 +1046,28 @@ pub fn step_items(kind: StepKind, ctx: &Ctx<'_>, history: &[(isize, String, Opti
             out
         }
         StepKind::Order => Order::ALL.iter().map(|o| item(o.label(), None, StepValue::Order(*o), ctx.ordering.order == *o)).collect(),
+        StepKind::DiscoveredSessions => {
+            let mut sections = discovery_sections(ctx);
+            // The section of the open thread comes first. A pinned thread can still
+            // have a project whose other discoveries can be toggled.
+            let belongs = |section: &crate::sidebar::Section| ctx.thread.is_some_and(|thread| {
+                section.action_keys().contains(thread)
+                    || section.header.as_ref().and_then(|header| header.project.as_ref())
+                        .is_some_and(|id| ctx.state.project_of(thread).is_some_and(|p| &p.id == id))
+            });
+            sections.sort_by_key(|section| !belongs(section));
+            sections.into_iter().filter_map(|section| {
+                let header = section.header?;
+                let suffix = format!(" · {}", section.count);
+                let name = if section.collapsed { header.left.strip_suffix(&suffix).unwrap_or(&header.left) }
+                    else { &header.left };
+                let (count, revealed) = section.discovery.as_ref()
+                    .map_or((section.count, !section.collapsed), |d| (d.count, d.revealed));
+                let verb = crate::sidebar_discovery::session_label(count, revealed);
+                let detail = header.machine.map_or(verb.clone(), |machine| format!("{machine} · {verb}"));
+                Some(item(name, Some(detail), StepValue::DiscoveredSessions(section.id), false))
+            }).collect()
+        }
         StepKind::Grouping => [
             ("Machine", GroupField::Machine, ctx.grouping.machine),
             ("Project", GroupField::Project, ctx.grouping.project),
@@ -1045,6 +1112,7 @@ pub fn step_items(kind: StepKind, ctx: &Ctx<'_>, history: &[(isize, String, Opti
             .map(|t| StepItem {
                 label: t.entry.name.to_string(),
                 detail: t.transport_word().map(str::to_owned),
+                trailing: None,
                 value: StepValue::Refresh(t.entry.id.clone()),
                 current: false,
                 reason: (!t.connected()).then(|| t.off_detail().map_or_else(|| "Offline".to_owned(), str::to_owned)),
@@ -1142,6 +1210,9 @@ pub struct ListRow {
     pub checked: Option<bool>,
 }
 
+/// Heading for recently used commands.
+pub const RECENT_HEADING: &str = "Recent";
+
 /// The Commander's list: with no query, recently used commands under "Recent", then every
 /// group; with a query, matches ranked by score, with a bonus for recent use. Hidden commands
 /// are left out.
@@ -1158,7 +1229,7 @@ pub fn list(ctx: &Ctx<'_>, query: &str, recent: &[String]) -> Vec<ListRow> {
             if let Some(d) = by_id(id)
                 && let Some((avail, name)) = shown(d)
             {
-                out.push(ListRow { cmd: d.cmd, name, heading: first.then_some("Recent"), avail, checked: checked(d.cmd, ctx) });
+                out.push(ListRow { cmd: d.cmd, name, heading: first.then_some(RECENT_HEADING), avail, checked: checked(d.cmd, ctx) });
                 first = false;
             }
         }
@@ -1200,7 +1271,8 @@ pub fn filter_step(items: Vec<StepItem>, query: &str) -> Vec<StepItem> {
         .into_iter()
         .enumerate()
         .filter_map(|(i, it)| {
-            let s = fuzzy_score(q, &it.label) * 2 + it.detail.as_deref().map_or(0, |d| fuzzy_score(q, d));
+            let details = [it.detail.as_deref(), it.trailing.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+            let s = fuzzy_score(q, &it.label) * 2 + fuzzy_score(q, &details);
             (s > 0).then_some((s, i, it))
         })
         .collect();

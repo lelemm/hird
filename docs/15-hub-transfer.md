@@ -131,9 +131,12 @@ old hub has let go of all of them.
 4. **Quiesce** — the hub tells clients "moving to X" (progress `handingOver`), stops accepting
    state-changing client requests (`hub_moving` error), closes every target connection except X,
    checkpoints `relay.sqlite`, `drafts.sqlite`, `cache.sqlite`, and copies the final `relay`,
-   `drafts`, the cache again (only if changed since the live copy), and a **rewritten
-   `hub.json`** (P410). Agent messages in flight are in `relay.sqlite`, so they move with it
-   (invariant 13).
+   `drafts`, the cache again (only if changed since the live copy), the family
+   retention journal if present, and a **rewritten `hub.json`** (P410). Agent
+   messages in flight move with `relay.sqlite` (invariant 13). With the retention
+   journal, the new hub also recovers active and disconnected view claims.
+   The one-hour limit for disconnected views still applies. Each viewer can
+   reconcile its own claims after reconnecting.
 5. **Arm** — `hubHost/start {opId, armOnClose: true}`: `yaacd` validates the staging dir and
    replies; it will move staging into `~/.config/yaac` and `~/.local/share/yaac`, enable start at
    login (`yaac autostart sync --start`, XDG autostart; plus a `systemd --user` unit with
@@ -180,7 +183,7 @@ request carries the transfer's `opId`.
 - **Files put, in order**, one stream at a time, each waiting for its `hubHost/putComplete`:
   `data/cache.sqlite` (live `VACUUM INTO` through a separate read-only connection), then after
   the quiesce `data/relay.sqlite`, `data/drafts.sqlite`, `data/cache.sqlite` (only if its hash
-  changed), YAAC's own keys `data/ssh/keys/<slug>/id_ed25519(.pub)`, `data/ssh/known_hosts`
+  changed), `data/housekeeping.sqlite` if present, YAAC's own keys `data/ssh/keys/<slug>/id_ed25519(.pub)`, `data/ssh/known_hosts`
   (the host keys the user confirmed), and `config/hub.json` last. The final copies are
   `VACUUM INTO` on the store thread itself, after every write queued before them.
 - **During the hand-over** only reads are served (target list, status, settings, view,
@@ -398,8 +401,13 @@ launch.
 Any admitted newer client can send the frozen `hub/update/request` after hello, including
 from a desktop attached through `hub-bridge`. The WSL hub checks its P416 service, rollback
 hooks and the Windows move record. It verifies the Windows and Linux release assets and
-pauses the Windows interop target before running Setup. If Windows is already on the requested
-build, it starts with the WSL binary step.
+pauses the Windows interop target before running Setup. The hub checks the installed Windows
+build before waiting for the Windows bridge to release the file. If Windows already runs the
+requested build, the hub goes straight to the WSL binary step. An interop failure identifies whether it happened while reading the installed
+build, waiting for the bridge, or running Setup.
+
+An absent bridge event confirms the Windows executable has been released. The PowerShell
+check exits explicitly with success in that case.
 
 The hub waits for Windows Setup to report completion. It checks the staged Linux binary
 again, preserves the previous binary, records the swap and exits for systemd. The service's

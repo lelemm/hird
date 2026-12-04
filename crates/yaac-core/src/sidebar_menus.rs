@@ -1,0 +1,152 @@
+//! The sidebar's Order and Group menus as data: their copy, their order, which entries are
+//! checked, and the stable action id of each choice — one descriptor every renderer paints
+//! (egui from these structs, WPF from their JSON), and one place that applies a choice.
+//!
+//! Anchors follow the ids: `menu.surface.<scope>`, `menu.header.<scope>` for the heading,
+//! `menu.item.<id>` for each choice.
+
+use serde::Serialize;
+
+use crate::sidebar::{Grouping, Order, Ordering};
+
+/// One entry of a flat menu.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase", tag = "type")]
+pub enum MenuEntry {
+    /// A heading row (caption, secondary).
+    Header { label: String },
+    /// A choice: its stable action id, its label, whether it is checked, and a caption at its
+    /// end (a shortcut).
+    Item {
+        id: String,
+        label: String,
+        checked: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        trailing: Option<String>,
+        /// What it does, for its tooltip (and accessible description).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
+    /// Space between two groups of choices (never a rule).
+    Gap,
+}
+
+/// A menu: its anchor scope and its entries, in order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MenuView {
+    pub scope: &'static str,
+    pub entries: Vec<MenuEntry>,
+}
+
+fn item(id: &str, label: &str, checked: bool, trailing: Option<String>) -> MenuEntry {
+    MenuEntry::Item { id: id.to_owned(), label: label.to_owned(), checked, trailing, detail: None }
+}
+
+/// An order's action id: `order.last`, `order.az`, `order.za`.
+pub fn order_id(o: Order) -> &'static str {
+    match o {
+        Order::LastMessage => "order.last",
+        Order::AToZ => "order.az",
+        Order::ZToA => "order.za",
+    }
+}
+
+/// The Order menu (D116): the orders, then the two "keep at the top" toggles, then Show only
+/// running with its key (`running_key`, the binding's label; empty for none).
+pub fn order_menu(o: &Ordering, running_key: &str) -> MenuView {
+    let mut entries = vec![MenuEntry::Header { label: "Order".into() }];
+    entries.extend(Order::ALL.iter().map(|c| item(order_id(*c), c.label(), o.order == *c, None)));
+    entries.push(MenuEntry::Gap);
+    entries.push(item("order.unseen", "Keep unseen finished threads at the top", o.unseen_first, None));
+    entries.push(item("order.needs", "Keep threads that need you at the top", o.needs_first, None));
+    entries.push(MenuEntry::Gap);
+    // The command's own name and explanation (the Commander's), with its binding.
+    let running = crate::commands::def_of(crate::commands::Cmd::RunningOnly);
+    entries.push(MenuEntry::Item {
+        id: "order.running".into(),
+        label: running.name.to_owned(),
+        checked: o.running_only,
+        trailing: (!running_key.is_empty()).then(|| running_key.to_owned()),
+        detail: Some(running.explain.to_owned()),
+    });
+    MenuView { scope: "sidebar.order", entries }
+}
+
+/// The Group menu: the three levels, then Show dismissed.
+pub fn group_menu(g: &Grouping) -> MenuView {
+    MenuView {
+        scope: "sidebar.group",
+        entries: vec![
+            MenuEntry::Header { label: "Group by".into() },
+            item("group.machine", "Machine", g.machine, None),
+            item("group.project", "Project", g.project, None),
+            item("group.worktree", "Worktree", g.worktree, None),
+            MenuEntry::Gap,
+            item("group.dismissed", "Show dismissed", g.show_dismissed, None),
+        ],
+    }
+}
+
+/// Applies the Order menu's choice `id`: an order is chosen, a toggle flips. Whether `id` was
+/// one of its choices.
+pub fn apply_order(o: &mut Ordering, id: &str) -> bool {
+    if let Some(c) = Order::ALL.iter().find(|c| order_id(**c) == id) {
+        o.order = *c;
+        return true;
+    }
+    match id {
+        "order.unseen" => o.unseen_first = !o.unseen_first,
+        "order.needs" => o.needs_first = !o.needs_first,
+        "order.running" => o.running_only = !o.running_only,
+        _ => return false,
+    }
+    true
+}
+
+/// Applies the Group menu's choice `id` (each flips). Whether `id` was one of its choices.
+pub fn apply_group(g: &mut Grouping, id: &str) -> bool {
+    match id {
+        "group.machine" => g.machine = !g.machine,
+        "group.project" => g.project = !g.project,
+        "group.worktree" => g.worktree = !g.worktree,
+        "group.dismissed" => g.show_dismissed = !g.show_dismissed,
+        _ => return false,
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_order_menu_checks_the_current_choices_and_applies_them_by_id() {
+        let mut o = Ordering::default();
+        let m = order_menu(&o, "Ctrl+Shift+R");
+        assert_eq!(m.scope, "sidebar.order");
+        assert_eq!(m.entries[0], MenuEntry::Header { label: "Order".into() });
+        let ids: Vec<(&str, bool)> = m.entries.iter().filter_map(|e| match e {
+            MenuEntry::Item { id, checked, .. } => Some((id.as_str(), *checked)),
+            _ => None,
+        }).collect();
+        assert_eq!(ids, [("order.last", true), ("order.az", false), ("order.za", false), ("order.unseen", true), ("order.needs", true), ("order.running", false)]);
+        assert!(matches!(m.entries.last(), Some(MenuEntry::Item { label, trailing: Some(k), detail: Some(d), .. }) if label == "Show only running" && k == "Ctrl+Shift+R" && !d.is_empty()));
+        assert!(apply_order(&mut o, "order.az") && o.order == Order::AToZ);
+        assert!(apply_order(&mut o, "order.running") && o.running_only);
+        assert!(!apply_order(&mut o, "group.machine"));
+        let json = serde_json::to_value(&m).expect("serializes");
+        assert_eq!(json["entries"][1]["type"], "item");
+        assert_eq!(json["entries"][1]["id"], "order.last");
+    }
+
+    #[test]
+    fn the_group_menu_flips_each_level() {
+        let mut g = Grouping::default();
+        let m = group_menu(&g);
+        assert_eq!(m.entries[0], MenuEntry::Header { label: "Group by".into() });
+        assert!(apply_group(&mut g, "group.worktree") && g.worktree);
+        assert!(apply_group(&mut g, "group.dismissed") && g.show_dismissed);
+        assert!(!apply_group(&mut g, "order.az"));
+    }
+}

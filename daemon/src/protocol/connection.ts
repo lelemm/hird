@@ -350,7 +350,7 @@ export class ServerConnection implements ConnectionView {
       this.reply({ type: "error", id, error: { code: "invalid_request", message: "already initialized" } }, "control");
       return;
     }
-    const p = (params ?? {}) as { protocol?: unknown; client?: unknown; messageChunks?: unknown; workflowCards?: unknown };
+    const p = (params ?? {}) as { protocol?: unknown; client?: unknown; messageChunks?: unknown; workflowCards?: unknown; clientFeatures?: unknown };
     const remote = parseRange(p.protocol);
     const client = p.client as ClientInfo | undefined;
     if (!remote || !client || typeof client.name !== "string" || typeof client.version !== "string") {
@@ -373,6 +373,8 @@ export class ServerConnection implements ConnectionView {
     this.negotiated = negotiated;
     this.dialect = select(negotiated);
     this.dialect.setWorkflowCards(p.workflowCards === true);
+    const threadFamilyRetention = Array.isArray(p.clientFeatures) && p.clientFeatures.includes("threadFamilyRetention");
+    this.dialect.setThreadFamilyRetention(threadFamilyRetention);
     this.clientInfo = client;
     const terminal = this.host.terminalSupport?.();
     const capabilities: Capability[] = ["portForward", "fileView"];
@@ -380,6 +382,7 @@ export class ServerConnection implements ConnectionView {
     capabilities.push("budgetTimeLimit", "transcription", "voiceCall", "voiceCallLanguage");
     if (this.host.hubHostSupported?.()) capabilities.push("hubHost", "hubHostRoutes");
     if (this.host.channelsSupported?.()) capabilities.push("channels");
+    if (threadFamilyRetention) capabilities.push("threadFamilyRetention");
     const result = {
       protocol: negotiated.answer(),
       ...(p.messageChunks === true ? { messageChunks: true } : {}),

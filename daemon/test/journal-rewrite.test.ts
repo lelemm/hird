@@ -160,6 +160,8 @@ test("a legacy or copied journal must seal its replay before the root can say cl
   const tail = simulateLegacyStop();
   const inherited = await startDaemon(home);
   const example = inherited.core.thread(threadId)!.journal!;
+  const inheritedCount = inherited.core.allThreads().filter(({ journal }) => journal?.needsInheritedSeal).length;
+  const replay = fs.statSync(events);
   const sync = Persistence.prototype.syncOpenFile;
   let barriers = 0;
   let entered!: () => void;
@@ -168,6 +170,8 @@ test("a legacy or copied journal must seal its replay before the root can say cl
   const held = new Promise<void>((resolve) => { release = resolve; });
   Persistence.prototype.syncOpenFile = function (fd, kind, dir) {
     if (kind !== "journal inherited replay") return sync.call(this, fd, kind, dir);
+    const opened = fs.fstatSync(fd);
+    if (opened.dev !== replay.dev || opened.ino !== replay.ino) return sync.call(this, fd, kind, dir);
     barriers++;
     entered();
     return held.then(() => sync.call(this, fd, kind, dir));
@@ -179,7 +183,7 @@ test("a legacy or copied journal must seal its replay before the root can say cl
     await waiting;
     assert.equal(state().clean, false);
     assert.equal(state().legacyCheckpoint, undefined);
-    await until(() => readLoadReport(home).includes("inherited journal seals processed: 0/1"), "the offline progress report");
+    await until(() => readLoadReport(home).includes(`inherited journal seals processed: 0/${inheritedCount}`), "the offline progress report");
     assert.ok(readLoadReport(home).includes(`runtime: Node ${process.versions.node}`));
     // Release 1083 reconnects with backoff after a failed bridge. Each connection attempt
     // must leave ownership and the predecessor's current seal unchanged.
@@ -189,7 +193,7 @@ test("a legacy or copied journal must seal its replay before the root can say cl
     for (let i = 0; i < 2; i++) {
       await assert.rejects(startDaemon(home, { writerWaitMs: 10, sealWaitMs: 60 }), (error: Error) => {
         refusals.push(error.message);
-        return /one-time upgrade seal, 0 of 1 journals; connect again in a moment/.test(error.message);
+        return error.message.includes(`one-time upgrade seal, 0 of ${inheritedCount} journals; connect again in a moment`);
       });
     }
     assert.equal(refusals[0], refusals[1]);
@@ -436,8 +440,8 @@ test("a killed inherited seal resumes data barriers for only the unsealed replay
   }
   const state = path.join(home, "state.json");
   fs.writeFileSync(state, '{"stateFormat":1,"clean":true}\n');
-  for (const id of ids) {
-    const file = path.join(home, "threads", threadDirName(id), "journal", "meta.json");
+  const workerMeta = ids.map(id => path.join(home, "threads", threadDirName(id), "journal", "meta.json"));
+  for (const file of workerMeta) {
     const meta = JSON.parse(fs.readFileSync(file, "utf8"));
     delete meta.sealedInodes;
     fs.writeFileSync(file, JSON.stringify(meta));
@@ -449,9 +453,10 @@ test("a killed inherited seal resumes data barriers for only the unsealed replay
     import { Persistence } from ${JSON.stringify(new URL("../src/util/persist.js", import.meta.url).href)};
     const d = await startDaemon(${JSON.stringify(home)}, { noSocket: true, env: ${JSON.stringify(env)} });
     const publish = Persistence.prototype.replaceStream;
+    const workerMeta = new Set(${JSON.stringify(workerMeta)});
     let sealing = false;
     Persistence.prototype.replaceStream = async function(file, kind, parts) {
-      if (kind !== 'journal inherited metadata') return publish.call(this, file, kind, parts);
+      if (kind !== 'journal inherited metadata' || !workerMeta.has(file)) return publish.call(this, file, kind, parts);
       if (sealing) return new Promise(() => {});
       sealing = true;
       await publish.call(this, file, kind, parts);
@@ -472,8 +477,9 @@ test("a killed inherited seal resumes data barriers for only the unsealed replay
   };
   try {
     await successor.stop("resume incomplete upgrade seal");
-    assert.equal(flushed.size, 3);
-    assert.equal(flushed.has(sealed), false);
+    const workerReplay = workerMeta.map(file => path.join(path.dirname(file), "events.jsonl"));
+    assert.ok(workerReplay.includes(sealed));
+    assert.deepEqual(workerReplay.filter(file => flushed.has(file)), workerReplay.filter(file => file !== sealed));
     assert.equal(JSON.parse(fs.readFileSync(state, "utf8")).clean, true);
   } finally {
     Persistence.prototype.syncOpenFile = sync;

@@ -203,3 +203,414 @@ fn an_address_that_cannot_be_bound_yet_is_retried() {
 
     hub.shutdown();
 }
+
+#[test]
+fn a_disconnected_phone_view_of_a_worker_blocks_archive_until_its_owner_releases_it() {
+    use support::FakeDaemon;
+    use yaac_protocol::attach::ConnectionStatus;
+    use yaac_protocol::{Address, Capability, InstanceId, Sha256Hex, ThreadFamilyAction, ThreadFamilyForecastResult, ThreadFamilyMember, ThreadId};
+
+    let home = Home::new();
+    let target = FakeDaemon::new("phone-family");
+    target.add_thread("child");
+    target.set_features(vec![Capability::ThreadFamilyRetention]);
+    home.fakes.add(&target);
+    let mut config = home.config();
+    config.tailnet = Arc::new(FakeTailnet {
+        up: Arc::new(Mutex::new(true)),
+        peer: Arc::new(Mutex::new(ME.into())),
+    });
+    config.tailscale_port = 0;
+    let hub = home.start_with(config);
+    let window = hub.client();
+    let id = window.add_target("phone-family").id;
+    window.wait_status(&id, ConnectionStatus::Connected);
+    let root = Address::new(&id, &ThreadId::new("root"));
+    let child = Address::new(&id, &ThreadId::new("child"));
+    let entry = |address: &Address, title: &str, parent: Option<Address>| ThreadFamilyMember {
+        address: address.clone(), title: title.into(), parent, instance: InstanceId::new("fixture"),
+        store_key: "fixture".into(), native_id: address.as_str().into(), incarnation: "observed".into(),
+        revision: Sha256Hex::new("observed"), archived: false, native_scope: address.clone(), blockers: vec![],
+    };
+    target.set_family_forecast(ThreadFamilyForecastResult {
+        root: root.clone(),
+        action: ThreadFamilyAction::Archive,
+        members: vec![entry(&root, "Root", None), entry(&child, "Worker", Some(root.clone()))],
+        remote_branches: vec![],
+        blockers: vec![],
+        windows_host_disk_unmeasured: None,
+    });
+    let review = || window.call(attach::names::THREAD_FAMILY_FORECAST, json!({
+        "root": root, "action": "archive",
+    })).unwrap();
+    assert!(review()["digest"].is_string());
+    set(&window, true);
+    let TailscaleAttach::Listening { addresses, .. } = wait_for(&window, "loopback phone attach", |s| matches!(s, TailscaleAttach::Listening { .. })) else { unreachable!() };
+    let addr: SocketAddr = addresses[0].parse().unwrap();
+    let connect = |lease| {
+        let phone = Client { link: HubClient::connect_tcp(addr, || {}).unwrap() };
+        phone.call(attach::names::HELLO, json!({ "build": BUILD, "viewLease": lease })).unwrap();
+        phone
+    };
+
+    let phone = connect("same-phone");
+    phone.subscribe(&id, "child");
+    assert_eq!(review()["blockers"][0]["address"], child.as_str());
+    drop(phone);
+    wait_until("the hub has seen that the phone disconnected", || {
+        window.call(ext::STATUS, json!({})).unwrap()["remoteClients"] == 0
+    });
+    let held = review();
+    assert!(held["digest"].is_null());
+    assert_eq!(held["blockers"][0]["address"], child.as_str());
+    assert!(held["blockers"][0]["detail"].as_str().unwrap().contains("stops blocking in 60 min"));
+    let close = |phone: &Client| phone.routed(&id, "thread/unsubscribe", json!({ "threadId": "child" })).unwrap();
+    let other = connect("different-phone");
+    close(&other);
+    assert!(review()["digest"].is_null());
+    let reconnected = connect("same-phone");
+    close(&reconnected);
+    assert!(review()["digest"].is_string());
+
+    // A replacement connection can restore the same view before the old
+    // socket closes. Dropping the old socket must not recreate a lost claim.
+    reconnected.subscribe(&id, "child");
+    let replacement = connect("same-phone");
+    replacement.subscribe(&id, "child");
+    assert_eq!(review()["blockers"][0]["address"], child.as_str());
+    drop(reconnected);
+    wait_until("the replaced phone connection closed", || {
+        window.call(ext::STATUS, json!({})).unwrap()["remoteClients"] == 2
+    });
+    assert!(review()["digest"].is_null());
+    close(&replacement);
+    assert!(review()["digest"].is_string());
+    assert!(target.family_mutations().is_empty());
+    drop(replacement);
+    drop(other);
+    drop(window);
+    hub.shutdown();
+}
+
+const VIEW_TARGET: &str = "viewer-fixture";
+
+fn viewer_fixture_target(id: &yaac_protocol::TargetId) -> support::FakeDaemon {
+    use yaac_protocol::{
+        Address, Capability, InstanceId, Sha256Hex, ThreadFamilyAction, ThreadFamilyForecastResult,
+        ThreadFamilyMember, ThreadId,
+    };
+
+    let target = support::FakeDaemon::new(VIEW_TARGET);
+    target.set_features(vec![Capability::ThreadFamilyRetention]);
+    for row in ["phone-worker", "window-worker"] {
+        target.add_thread(row);
+    }
+    let root = Address::new(id, &ThreadId::new("retention-root"));
+    let entry = |thread: &str, parent: Option<Address>| {
+        let address = Address::new(id, &ThreadId::new(thread));
+        ThreadFamilyMember {
+            address: address.clone(),
+            title: thread.into(),
+            parent,
+            instance: InstanceId::new("fixture"),
+            store_key: "fixture".into(),
+            native_id: thread.into(),
+            incarnation: "observed".into(),
+            revision: Sha256Hex::new("observed"),
+            archived: false,
+            native_scope: address,
+            blockers: vec![],
+        }
+    };
+    target.set_family_forecast(ThreadFamilyForecastResult {
+        root: root.clone(),
+        action: ThreadFamilyAction::Archive,
+        members: vec![
+            entry("retention-root", None),
+            entry("phone-worker", Some(root.clone())),
+            entry("window-worker", Some(root)),
+        ],
+        remote_branches: vec![],
+        blockers: vec![],
+        windows_host_disk_unmeasured: None,
+    });
+    target
+}
+
+fn viewer_config(config: &mut yaac_hub::HubConfig) {
+    config.tailnet = Arc::new(FakeTailnet {
+        up: Arc::new(Mutex::new(true)),
+        peer: Arc::new(Mutex::new(ME.into())),
+    });
+    config.tailscale_port = 0;
+}
+
+fn viewer_link(socket: &std::path::Path, lease: &str) -> Client {
+    let window = Client {
+        link: HubClient::connect(socket).unwrap(),
+    };
+    window
+        .call(
+            attach::names::HELLO,
+            json!({ "build": BUILD, "viewLease": lease }),
+        )
+        .unwrap();
+    window
+}
+
+fn phone_link(local: &Client, lease: &str) -> Client {
+    let TailscaleAttach::Listening { addresses, .. } =
+        wait_for(local, "fixture phone listener", |s| {
+            matches!(s, TailscaleAttach::Listening { .. })
+        })
+    else {
+        unreachable!()
+    };
+    let phone = Client {
+        link: HubClient::connect_tcp(addresses[0].parse().unwrap(), || {}).unwrap(),
+    };
+    phone
+        .call(
+            attach::names::HELLO,
+            json!({ "build": BUILD, "viewLease": lease }),
+        )
+        .unwrap();
+    phone
+}
+
+fn viewer_blockers(window: &Client, id: &yaac_protocol::TargetId, expected: &[&str]) {
+    let review = window
+        .call(
+            attach::names::THREAD_FAMILY_FORECAST,
+            json!({
+                "root": format!("{id}/retention-root"), "action": "archive",
+            }),
+        )
+        .unwrap();
+    assert_eq!(
+        review["digest"].is_string(),
+        expected.is_empty(),
+        "{review}"
+    );
+    let blocked: Vec<_> = review["blockers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|blocker| {
+            assert_eq!(blocker["code"], "open_view");
+            blocker["address"]
+                .as_str()
+                .unwrap()
+                .split_once('/')
+                .unwrap()
+                .1
+        })
+        .collect();
+    assert_eq!(blocked, expected);
+}
+
+fn seed_viewer_home(home: &Home) -> (yaac_protocol::TargetId, support::FakeDaemon) {
+    // Create the stable target ID first, before installing the evidence for its branch.
+    let hub = home.start();
+    let window = hub.client();
+    let id = window.add_target(VIEW_TARGET).id;
+    window
+        .call(ext::SETTINGS_UPDATE, json!({ "tailscaleAttach": true }))
+        .unwrap();
+    drop(window);
+    hub.shutdown();
+    let target = viewer_fixture_target(&id);
+    home.fakes.add(&target);
+    (id, target)
+}
+
+#[test]
+fn disconnected_phone_and_window_claims_are_reconciled_after_clean_restart() {
+    use yaac_protocol::attach::ConnectionStatus;
+    let home = Home::new();
+    let (id, target) = seed_viewer_home(&home);
+    let start = || {
+        let mut config = home.config();
+        viewer_config(&mut config);
+        home.start_with(config)
+    };
+    let hub = start();
+    let window = hub.client();
+    window.wait_status(&id, ConnectionStatus::Connected);
+    viewer_blockers(&window, &id, &[]);
+
+    let phone = phone_link(&window, "retained-phone");
+    let viewer = viewer_link(&hub.socket, "retained-window");
+    phone.subscribe(&id, "phone-worker");
+    viewer.subscribe(&id, "window-worker");
+    drop(phone);
+    drop(viewer);
+    wait_until("the phone disconnected", || {
+        window.call(ext::STATUS, json!({})).unwrap()["remoteClients"] == 0
+    });
+    viewer_blockers(&window, &id, &["phone-worker", "window-worker"]);
+    drop(window);
+    hub.shutdown();
+
+    let hub = start();
+    let window = hub.client();
+    window.wait_status(&id, ConnectionStatus::Connected);
+    viewer_blockers(&window, &id, &["phone-worker", "window-worker"]);
+    let other = phone_link(&window, "some-other-phone");
+    other
+        .routed(
+            &id,
+            "thread/unsubscribe",
+            json!({ "threadId": "phone-worker" }),
+        )
+        .unwrap();
+    viewer_blockers(&window, &id, &["phone-worker", "window-worker"]);
+    let phone = phone_link(&window, "retained-phone");
+    phone
+        .routed(
+            &id,
+            "thread/unsubscribe",
+            json!({ "threadId": "phone-worker" }),
+        )
+        .unwrap();
+    viewer_blockers(&window, &id, &["window-worker"]);
+    let viewer = viewer_link(&hub.socket, "retained-window");
+    viewer.subscribe(&id, "window-worker");
+    viewer_blockers(&window, &id, &["window-worker"]);
+    viewer
+        .routed(
+            &id,
+            "thread/unsubscribe",
+            json!({ "threadId": "window-worker" }),
+        )
+        .unwrap();
+    viewer_blockers(&window, &id, &[]);
+    assert!(target.family_mutations().is_empty());
+    drop((other, phone, viewer, window));
+    hub.shutdown();
+
+    // Release itself is durable as well.
+    let hub = start();
+    let window = hub.client();
+    window.wait_status(&id, ConnectionStatus::Connected);
+    viewer_blockers(&window, &id, &[]);
+    drop(window);
+    hub.shutdown();
+}
+
+#[test]
+fn serve_viewer_crash_fixture() {
+    let Some(dir) = std::env::var_os("YAAC_VIEW_FIXTURE_DIRECTORY") else {
+        return;
+    };
+    let id = yaac_protocol::TargetId::new(std::env::var("YAAC_VIEW_FIXTURE_TARGET").unwrap());
+    let target = viewer_fixture_target(&id);
+    let connectors = support::Fakes::default();
+    connectors.add(&target);
+    let mut config = yaac_hub::HubConfig::new(
+        BUILD,
+        yaac_hub::paths::HubPaths::under(std::path::Path::new(&dir)),
+        Arc::new(connectors),
+    );
+    viewer_config(&mut config);
+    config.handle_signals = false;
+    yaac_hub::run_hub(config).unwrap();
+}
+
+#[test]
+fn crash_before_the_phone_and_second_window_disconnect_still_preserves_their_claims() {
+    use yaac_protocol::attach::ConnectionStatus;
+    struct Process(std::process::Child);
+    impl Drop for Process {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let home = Home::new();
+    let (id, target) = seed_viewer_home(&home);
+    let mut child = Process(
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "serve_viewer_crash_fixture", "--nocapture"])
+            .env("YAAC_VIEW_FIXTURE_DIRECTORY", home.dir.path())
+            .env("YAAC_VIEW_FIXTURE_TARGET", id.as_str())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let socket = home.paths().socket();
+    wait_until("the disposable crash hub started", || {
+        HubClient::connect(&socket).is_ok()
+    });
+    let window = viewer_link(&socket, "primary");
+    window.wait_status(&id, ConnectionStatus::Connected);
+    viewer_blockers(&window, &id, &[]);
+    let phone = phone_link(&window, "active-phone");
+    let viewer = viewer_link(&socket, "active-window");
+    phone.subscribe(&id, "phone-worker");
+    viewer.subscribe(&id, "window-worker");
+    viewer_blockers(&window, &id, &["phone-worker", "window-worker"]);
+
+    // Kill only this test's own hub while the phone and window are still connected.
+    child.0.kill().unwrap();
+    assert!(!child.0.wait().unwrap().success());
+    drop((phone, viewer, window));
+
+    let mut config = home.config();
+    viewer_config(&mut config);
+    let hub = home.start_with(config);
+    let window = hub.client();
+    window.wait_status(&id, ConnectionStatus::Connected);
+    viewer_blockers(&window, &id, &["phone-worker", "window-worker"]);
+    let phone = phone_link(&window, "active-phone");
+    phone
+        .routed(
+            &id,
+            "thread/unsubscribe",
+            json!({ "threadId": "phone-worker" }),
+        )
+        .unwrap();
+    viewer_blockers(&window, &id, &["window-worker"]);
+    let viewer = viewer_link(&hub.socket, "active-window");
+    viewer
+        .routed(
+            &id,
+            "thread/unsubscribe",
+            json!({ "threadId": "window-worker" }),
+        )
+        .unwrap();
+    viewer_blockers(&window, &id, &[]);
+    assert!(target.family_mutations().is_empty());
+    drop((phone, viewer, window));
+    hub.shutdown();
+}
+
+#[test]
+fn a_refused_phone_open_never_protects_a_worker_after_restart() {
+    use yaac_protocol::attach::ConnectionStatus;
+    let home = Home::new();
+    let (id, target) = seed_viewer_home(&home);
+    target.remove_thread("phone-worker");
+    let mut config = home.config();
+    viewer_config(&mut config);
+    let hub = home.start_with(config.clone());
+    let window = hub.client();
+    window.wait_status(&id, ConnectionStatus::Connected);
+    let phone = phone_link(&window, "refused-phone");
+    assert_eq!(phone.routed(&id, "thread/subscribe", json!({ "threadId": "phone-worker" }))
+        .unwrap_err().code.as_str(), "thread_not_found");
+    drop(phone);
+    target.add_thread("phone-worker");
+    viewer_blockers(&window, &id, &[]);
+    drop(window);
+    hub.shutdown();
+
+    let hub = home.start_with(config);
+    let window = hub.client();
+    window.wait_status(&id, ConnectionStatus::Connected);
+    viewer_blockers(&window, &id, &[]);
+    assert!(target.family_mutations().is_empty());
+    drop(window);
+    hub.shutdown();
+}

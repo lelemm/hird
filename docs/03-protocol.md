@@ -240,7 +240,7 @@ hangs up its call, and a dropped target ends it with an error.
 | `thread/fork` | Create a new thread from an existing one, on any instance and model, with its first message ([05 Threads](05-threads.md#fork)). The result's `forkKind` says which mechanism was used. A handoff can only be made this way; `thread/forkOnly` (no first message) is native only. |
 | `thread/rename` · `archive` | Gated by capability. |
 | `thread/compact` | `{ opId, threadId }` → `{}` once the harness confirms context compaction. Requires `compact`, an idle thread without a pending request, and writer ownership. Queued messages wait. The journal retains prior messages and records the native compaction notice. |
-| `thread/delete` | `{ opId, threadId, alsoInHarness }` (D110). Always removes YAAC's record and journal; `alsoInHarness: true` (only under `threadDelete`) first deletes the harness's session too, and nothing is removed if that fails. Absent means `false`. Without it, discovery leaves the session out until it is looked up by id. Followed by `thread/removed`. |
+| `thread/delete` | `{ opId, threadId, alsoInHarness }` (D110). Removes YAAC's record and journal after any requested native delete succeeds. `alsoInHarness: true` (only under `threadDelete`) asks the harness to delete its session first. A failed native request can leave a partially removed native footprint. The planned family operation requires independent read-back. Absent means `false`. Without it, discovery leaves the session out until it is looked up by id. Followed by `thread/removed`. |
 | `thread/move` | `{ opId, threadId, project?, worktree? }` → `{ thread, workingDirectory? }` (D144). Lists the thread under another project of the **same target** (and optionally a checkout of its repository, by root); without `project` the placement is forgotten. `ThreadSummary.placement` carries it. Under the provider's `threadMoveWorkingDirectory` the agent's folder follows from its next turn, and `workingDirectory` names it; otherwise only the placement changes. Refused for an archived thread and one in use elsewhere (`thread_in_use`). Offered under `threadMove`. Followed by `thread/updated`. |
 | → `thread/updated` · `thread/removed` | Index changes pushed while connected, including for threads created outside YAAC. |
 
@@ -625,6 +625,24 @@ client sees the same numbering.
 
 The existing `diagnostics/get` response includes a `load` section with aggregate measurements.
 See [load diagnostics](02-architecture.md#load-diagnostics).
+
+### Family archive and restore
+
+The optional `threadFamilyRetention` capability covers Archive and Restore.
+`thread/familyForecast` reads verified local membership, the native scope of each
+member, blockers, and remote edges for the hub to verify. It does not publish
+hidden or memoized threads. The hub assembles and retains a digest of the review.
+The window uses `hub/thread/familyForecast` or `hub/thread/familyBulkForecast`, then
+`hub/thread/familyApply` with the digest and a unique acceptance id. The window may
+read `hub/housekeeping/status`. Updates and the most recent retained result are
+also delivered through `hub/housekeeping/result` and `hub/hello`.
+
+The coordinator journals reserve, renew, native apply and release commands with
+distinct operation ids. These commands are hub-to-daemon only. The daemon keeps
+its reservation and native intent in its state home and reads back the exact scope
+after `thread/familyApply`. If the reply is lost, `housekeeping/status` can reconcile
+an existing command by operation id. A missing record or reply does not establish
+success. Neither peer repeats a native call to settle uncertainty.
 
 ## Journal and replay
 

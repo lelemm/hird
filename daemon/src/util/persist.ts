@@ -6,7 +6,7 @@ import * as path from "node:path";
 import { randomBytes } from "node:crypto";
 import { recordCount, recordTime } from "./load.js";
 import { recoverFileLines } from "./recovery.js";
-import { syncDirectory, writeAtomic } from "./fsx.js";
+import { fsio, syncDirectory, writeAtomic } from "./fsx.js";
 import { Generation } from "./generation.js";
 
 const MAX_PENDING_BYTES = 64 * 1024 * 1024;
@@ -309,8 +309,14 @@ export class Persistence {
     return this.submitReplacement(file, kind, parts, true, false).then(() => {});
   }
 
+  /** Ledger recovery owns a separate immutable copy and verifies the primary before rewriting it. */
+  replaceLedger(file: string, kind: string, parts: Iterable<string>): Promise<void> {
+    return this.submitReplacement(file, kind, parts, true, false, true).then(() => {});
+  }
+
   /** Publication for call sites that still run synchronously, guarded by this owner's lifetime. */
-  replaceSync(file: string, kind: string, data: string | Buffer, durable = true, ancestorDirectories: readonly string[] = []): void {
+  replaceSync(file: string, kind: string, data: string | Buffer, durable = true, ancestorDirectories: readonly string[] = [],
+    bestEffort = false): void {
     file = path.resolve(file);
     this.assertWritable(kind);
     if (this.logs.has(file) || this.replacements.has(file)) throw new Error(`${kind}: file already has a writer`);
@@ -322,9 +328,11 @@ export class Persistence {
       if (durable) {
         syncDirectory(path.dirname(file));
         for (const directory of ancestorDirectories) syncDirectory(directory);
+        this.published(file);
       }
     } catch (error) {
-      this.failed(kind, error, durable ? file : undefined);
+      if (installed && durable && bestEffort) this.unpublishedReplacements.add(file);
+      this.failed(kind, error, durable && !bestEffort ? file : undefined);
       throw installed && durable ? new UnknownPublication(file, error) : error;
     }
   }
@@ -334,7 +342,8 @@ export class Persistence {
     return this.submitReplacement(file, kind, data, true, true);
   }
 
-  private submitReplacement(file: string, kind: string, data: string | Iterable<string>, durable: boolean, maintenance: boolean): Promise<boolean> {
+  private submitReplacement(file: string, kind: string, data: string | Iterable<string>, durable: boolean, maintenance: boolean,
+    recoverable = false): Promise<boolean> {
     file = path.resolve(file);
     if (this.stopping) return this.queueFull(kind);
     if (this.logs.has(file)) return Promise.reject(new Error(`${kind}: file already has an append writer`));
@@ -385,7 +394,7 @@ export class Persistence {
           this.failed(kind, new Error(`startup prune ${installed ? "awaits directory publication" : "deferred"}: ${(error as Error).message}`));
           return installed;
         }
-        this.failed(kind, error, durable ? file : undefined);
+        this.failed(kind, error, durable && !recoverable ? file : undefined);
         throw installed && durable ? new UnknownPublication(file, error) : error;
       } finally {
         await fs.promises.rm(temp, { force: true }).catch(() => {});
@@ -605,7 +614,7 @@ async function renameReplacing(from: string, to: string): Promise<void> {
   const waits = [10, 20, 40, 80];
   for (let attempt = 0; ; attempt++) {
     try {
-      await fs.promises.rename(from, to);
+      await fsio.rename(from, to);
       return;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;

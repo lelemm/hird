@@ -99,6 +99,16 @@ export interface NativeThreadInfo {
   subagent?: HarnessSubagent | null;
 }
 
+/** Read-back for a native archive call. Every member listed here is within the
+ * effect of a single call on the root, even if it is not in YAAC's thread index. */
+export interface NativeArchiveMember {
+  info: NativeThreadInfo & { archived: boolean };
+  /** The selected native call that covers this member, if a transition is needed. */
+  scopeRoot: NativeId;
+  /** A fresh observation, never a native writer reservation. */
+  openReason: string | null;
+}
+
 export interface ThreadPage {
   threads: NativeThreadInfo[];
   /** Next page; absent or null on the last page. */
@@ -421,6 +431,8 @@ export interface TurnProbeScope {
 export interface HarnessProvider {
   /** A one-shot text explanation with no durable harness conversation. */
   troubleshoot?(model: string, command: string, options: { cwd: string; effort: string; instructions: string }, signal: AbortSignal): Promise<string | null>;
+  /** One private, tool-free text completion, kept outside the conversation index. */
+  completeEphemeral?(model: string, input: string, options: { effort: string; instructions: string }, signal: AbortSignal): Promise<string | null>;
   explainCommand?(model: string, command: string, signal?: AbortSignal): Promise<string | null>;
   /** Install, sign-in, backend, models. Called at start, on `provider/refresh`, on `descriptorChanged`. */
   probe(): Promise<ProbeResult>;
@@ -497,6 +509,13 @@ export interface HarnessProvider {
   steer?(thread: NativeId, turn: TurnId, input: ProviderInput): Promise<void>;
   rename?(thread: NativeId, title: string): Promise<void>;
   archive?(thread: NativeId): Promise<void>;
+  /** Inspect the native scope of archive and unarchive without publishing it. An
+   * incomplete or unverifiable provider response rejects instead of truncating. */
+  inspectArchiveScope?(root: NativeId, archive: boolean): Promise<NativeArchiveMember[]>;
+  /** Sample space on the exact volume(s) the native archive can write. */
+  archiveSpace?(members: readonly NativeId[]): Promise<import("../session/retention-space.js").ArchiveSpaceSample[]>;
+  /** Release only YAAC's own idle native views once the family is reserved. */
+  releaseArchiveViews?(members: readonly NativeId[]): Promise<void>;
   /** The harness's own unarchive. */
   unarchive?(thread: NativeId): Promise<void>;
   /**

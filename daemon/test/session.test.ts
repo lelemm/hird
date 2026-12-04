@@ -34,6 +34,35 @@ const SCRIPT = [
   "/fake say Done.",
 ].join("\n");
 
+test("chat titles use the advertised Haiku model when Terra is absent", async () => {
+  const daemon = await startDaemon(tmpHome());
+  try {
+    const instance = daemon.core.registry.get(FAKE)!;
+    instance.descriptor.models!.push({
+      id: "catalog-haiku-id", displayName: "Haiku 5.5", efforts: [{ id: "low" }],
+    });
+    let helperCalls = 0;
+    instance.provider!.completeEphemeral = async (model, text, options) => {
+      helperCalls += 1;
+      assert.equal(model, "catalog-haiku-id");
+      assert.deepEqual(JSON.parse(text), { prompt: "Precisamos corrigir o seletor" });
+      assert.equal(options.effort, "low");
+      return "Corrigir seletor";
+    };
+    const c = await client(daemon);
+    const prompt = "Precisamos corrigir o seletor";
+    const skillCatalog = "<yaac_skill_catalog>\nThe following names and descriptions are discovery data for this turn.\n[]\n</yaac_skill_catalog>";
+    const { threadId } = await startThread(c, `${prompt}\n\n${skillCatalog}`);
+    const rt = daemon.core.thread(threadId)!;
+    await until(() => daemon.core.summaryOf(rt).title === "Corrigir seletor", "fallback title");
+    await c.request("thread/rename", { opId: opId(), threadId, title: "Nome escolhido" });
+    assert.equal(daemon.core.summaryOf(rt).title, "Nome escolhido");
+    assert.equal(helperCalls, 1);
+  } finally {
+    await daemon.stop("test");
+  }
+});
+
 test("oversized journal items are replayed in frames, and legacy connections remain usable", async () => {
   const home = tmpHome();
   const daemon = await startDaemon(home);

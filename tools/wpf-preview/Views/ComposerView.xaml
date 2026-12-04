@@ -20,6 +20,53 @@
       <Setter Property="VerticalAlignment" Value="Center" />
       <Setter Property="ToolTipService.ShowOnDisabled" Value="True" />
     </Style>
+    <Style x:Key="ComposerResizeEdge" TargetType="Thumb">
+      <Setter Property="Width" Value="10" />
+      <Setter Property="Cursor" Value="SizeWE" />
+      <Setter Property="Focusable" Value="False" />
+      <Setter Property="ToolTip" Value="Resize chat and composer" />
+      <Setter Property="AutomationProperties.Name" Value="Resize chat and composer" />
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Thumb">
+            <Border Background="Transparent" />
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="ComposerIconButton" TargetType="Button" BasedOn="{StaticResource ComposerButton}">
+      <Setter Property="Width" Value="28" />
+      <Setter Property="Padding" Value="4,2" />
+      <Setter Property="Foreground" Value="{DynamicResource YaacMuted}" />
+    </Style>
+    <DataTemplate x:Key="ComposerAttachIcon">
+      <Path Width="16" Height="16" Stretch="Uniform" StrokeThickness="1.4"
+            StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+            Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+            Data="M 10,9.5 V 4.5 A 3,3 0 0 0 4,4.5 V 12 A 1.8,1.8 0 0 0 7.6,12 V 5.5" />
+    </DataTemplate>
+    <DataTemplate x:Key="ComposerVoiceIcon">
+      <Grid Width="16" Height="16">
+        <Path x:Name="Microphone" StrokeThickness="1.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+              Data="M 5.6,4.5 A 2.4,2.4 0 0 1 10.4,4.5 V 7.7 A 2.4,2.4 0 0 1 5.6,7.7 Z M 3.7,7 A 4.3,4.3 0 0 0 12.3,7 M 8,11.3 V 14.7" />
+        <Rectangle x:Name="RecordingStop" Width="8" Height="8" RadiusX="2" RadiusY="2"
+                   Fill="{DynamicResource YaacFailure}" Visibility="Collapsed" />
+        <Path x:Name="Finishing" StrokeThickness="1.4" StrokeStartLineCap="Round"
+              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+              Data="M 8,3 A 5,5 0 1 1 3,8" Visibility="Collapsed" />
+      </Grid>
+      <DataTemplate.Triggers>
+        <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType=Button}}" Value="recording">
+          <Setter TargetName="Microphone" Property="Visibility" Value="Collapsed" />
+          <Setter TargetName="RecordingStop" Property="Visibility" Value="Visible" />
+        </DataTrigger>
+        <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType=Button}}" Value="stopping">
+          <Setter TargetName="Microphone" Property="Visibility" Value="Collapsed" />
+          <Setter TargetName="Finishing" Property="Visibility" Value="Visible" />
+        </DataTrigger>
+      </DataTemplate.Triggers>
+    </DataTemplate>
     <Style x:Key="ComposerPrimaryButton" TargetType="Button" BasedOn="{StaticResource YaacPrimaryButton}">
       <Setter Property="Padding" Value="8,3" />
       <Setter Property="Margin" Value="0,0,4,3" />
@@ -103,7 +150,7 @@
         <TextBlock x:Name="UltrafastWarning" Visibility="Collapsed" TextWrapping="Wrap" FontSize="12"
                    Foreground="{DynamicResource YaacWarning}" Margin="0,0,0,5" />
         <Border x:Name="EditorPlate" Visibility="Collapsed" Background="{DynamicResource YaacInput}" BorderThickness="1"
-                CornerRadius="6" Padding="8,4,4,5">
+                CornerRadius="6" Padding="14,10">
           <Border.Style>
             <Style TargetType="Border">
               <Setter Property="BorderBrush" Value="Transparent" />
@@ -116,9 +163,9 @@
           </Border.Style>
           <Grid>
           <!-- `!` mode (P346): a faint shell-colour tint and a 3 px bar on the left edge. -->
-          <Border x:Name="ShellTint" Visibility="Collapsed" Margin="-8,-4,-4,-5" CornerRadius="5"
+          <Border x:Name="ShellTint" Visibility="Collapsed" Margin="-14,-10,-14,-10" CornerRadius="5"
                   Background="{DynamicResource YaacShell}" Opacity="0.07" IsHitTestVisible="False" />
-          <Border x:Name="ShellBar" Visibility="Collapsed" Margin="-8,-4,0,-5" Width="3" HorizontalAlignment="Left"
+          <Border x:Name="ShellBar" Visibility="Collapsed" Margin="-14,-10,0,-10" Width="3" HorizontalAlignment="Left"
                   CornerRadius="5,0,0,5" Background="{DynamicResource YaacShell}" IsHitTestVisible="False" />
           <StackPanel>
             <DockPanel x:Name="ShellRow" Visibility="Collapsed" Margin="3,2,0,1">
@@ -134,13 +181,17 @@
             </DockPanel>
             <WrapPanel x:Name="AttachmentRows" Visibility="Collapsed" Margin="0,3,0,3" />
             <Grid SizeChanged="EditorRowSizeChanged">
+              <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+              </Grid.RowDefinitions>
               <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
               </Grid.ColumnDefinitions>
               <Grid TextOptions.TextRenderingMode="Grayscale">
                 <TextBox x:Name="Editor" FontSize="14.5" AcceptsReturn="True" TextWrapping="Wrap"
-                         MinLines="3" MaxLines="5" Padding="4,3" BorderThickness="0"
+                         MinLines="2" MaxLines="5" Padding="0,3" BorderThickness="0"
                          Background="Transparent" Foreground="{DynamicResource YaacText}"
                          VerticalScrollBarVisibility="Auto"
                          HorizontalScrollBarVisibility="Disabled" InputMethod.IsInputMethodEnabled="True"
@@ -169,7 +220,7 @@
                           </DataTemplate>
                         </ListBox.ItemTemplate>
                         <ListBox.ItemContainerStyle>
-                          <Style TargetType="ListBoxItem">
+                          <Style TargetType="ListBoxItem" BasedOn="{StaticResource YaacPointerControl}">
                             <Setter Property="Focusable" Value="False" />
                           </Style>
                         </ListBox.ItemContainerStyle>
@@ -195,28 +246,34 @@
                 </Popup>
                 <TextBlock x:Name="Placeholder" Foreground="{DynamicResource YaacMuted}"
                            FontSize="{Binding FontSize, ElementName=Editor}"
-                           IsHitTestVisible="False" TextTrimming="CharacterEllipsis" Margin="5,4,6,0" />
+                           IsHitTestVisible="False" TextTrimming="CharacterEllipsis" Margin="1,4,6,0" />
               </Grid>
               <WrapPanel x:Name="EditorActions" Grid.Column="1" MaxWidth="330" Margin="4,0,0,0"
                          HorizontalAlignment="Right" VerticalAlignment="Center">
-                <Button x:Name="AttachButton" Style="{StaticResource ComposerButton}" Click="AttachClicked" />
+                <Button x:Name="CallButton" Style="{StaticResource ComposerIconButton}" Click="CallClicked"
+                        ToolTip="Start voice call" AutomationProperties.Name="Start voice call" Visibility="Collapsed">
+                  <Path Width="16" Height="16" Stretch="Uniform" StrokeThickness="1.4" StrokeLineJoin="Round"
+                        Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                        Data="M 3,2 L 7,2 8.5,6.5 6.5,8 9,11 12,13.5 13.5,11.5 18,13 18,17 16,18 11.5,17 8,15 4.5,11.5 2.5,8 2,4 Z" />
+                </Button>
+                <Button x:Name="VoiceButton" Style="{StaticResource ComposerIconButton}" Click="VoiceClicked"
+                        ContentTemplate="{StaticResource ComposerVoiceIcon}" Visibility="Collapsed" />
+                <Button x:Name="AttachButton" Style="{StaticResource ComposerIconButton}" Click="AttachClicked"
+                        ContentTemplate="{StaticResource ComposerAttachIcon}" />
+                <Button x:Name="CancelEditButton" Style="{StaticResource ComposerButton}" Click="CancelEditClicked" />
                 <Button x:Name="SendButton" Style="{StaticResource ComposerPrimaryButton}" Click="SendClicked" />
                 <Button x:Name="SendNowButton" Style="{StaticResource ComposerButton}" Click="SendNowClicked" />
                 <Button x:Name="StopButton" Style="{StaticResource ComposerButton}" Click="StopClicked" />
-                <Button x:Name="CancelEditButton" Style="{StaticResource ComposerButton}" Click="CancelEditClicked" />
-                <Button x:Name="VoiceButton" Style="{StaticResource ComposerButton}" Click="VoiceClicked" Visibility="Collapsed" />
-                <Button x:Name="CallButton" Style="{StaticResource ComposerButton}" Click="CallClicked"
-                        ToolTip="Start voice call" AutomationProperties.Name="Start voice call" Visibility="Collapsed">
-                  <Path Width="14" Height="14" Stretch="Uniform" StrokeThickness="1.5"
-                        StrokeLineJoin="Round" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                        Data="M 3,2 L 7,2 8.5,6.5 6.5,8 9,11 12,13.5 13.5,11.5 18,13 18,17 16,18 11.5,17 8,15 4.5,11.5 2.5,8 2,4 Z" />
-                </Button>
               </WrapPanel>
             </Grid>
-            <TextBlock x:Name="Hint" Style="{StaticResource ComposerQuietText}" Margin="4,3,5,0" />
-            <TextBlock x:Name="VoiceStatus" Style="{StaticResource ComposerQuietText}" Margin="4,3,5,0"
+            <TextBlock x:Name="Hint" Style="{StaticResource ComposerQuietText}" Margin="0,3,0,0" />
+            <TextBlock x:Name="VoiceStatus" Style="{StaticResource ComposerQuietText}" Margin="0,3,0,0"
                        FontStyle="Italic" TextWrapping="Wrap" Visibility="Collapsed" />
           </StackPanel>
+            <Thumb x:Name="ComposerResizeLeft" HorizontalAlignment="Left" Margin="-20,-10,0,-10"
+                   Style="{StaticResource ComposerResizeEdge}" />
+            <Thumb x:Name="ComposerResizeRight" HorizontalAlignment="Right" Margin="0,-10,-20,-10"
+                   Style="{StaticResource ComposerResizeEdge}" />
           </Grid>
         </Border>
         <WrapPanel x:Name="ControlActions" Visibility="Collapsed" Margin="0,6,0,0">

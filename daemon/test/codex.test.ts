@@ -91,6 +91,45 @@ function idleThread(fake: FakeCodex, id = THREAD_ID, status: unknown = { type: "
   fake.handlers.set("thread/resume", (p) => ({ thread: { id: p.threadId, status, cwd: "/work/fixture" }, model: "model-1" }));
 }
 
+test("Codex retention releases only its idle subscriber and verifies the complete native archive scope", async () => {
+  const r = await rig();
+  try {
+    idleThread(r.fake);
+    r.fake.handlers.set("turn/start", () => ({ turn: { id: TURN_ID, status: "inProgress" } }));
+    r.fake.handlers.set("thread/unsubscribe", () => ({ status: "unsubscribed" }));
+    await r.provider.startThread({ cwd: "/work/fixture" }, input("start fixture"));
+    await assert.rejects(r.provider.releaseArchiveViews([THREAD_ID]), /active turn/);
+    assert.equal(r.fake.requests("thread/unsubscribe").length, 0);
+    r.fake.push({ method: "turn/completed", params: { threadId: THREAD_ID, turn: { id: TURN_ID, status: "completed", items: [] } } });
+    await until(() => r.events.some((event) => event.type === "turnCompleted"));
+    await r.provider.releaseArchiveViews([THREAD_ID, CHILD_ID]);
+    await r.provider.releaseArchiveViews([THREAD_ID, CHILD_ID]);
+    assert.deepEqual(r.fake.requests("thread/unsubscribe").map((request) => request.params.threadId), [THREAD_ID]);
+    const root = { id: THREAD_ID, preview: "Archive fixture", createdAt: 1763700000, updatedAt: 1763700050,
+      status: { type: "idle" }, cwd: "/work/fixture", source: "vscode" };
+    const child = { ...subAgentThread(), parentThreadId: THREAD_ID, status: { type: "idle" } };
+    let rootArchived = false;
+    r.fake.handlers.set("thread/list", (params) => {
+      const values = params.attachedToThreadId ? [] : params.ancestorThreadId
+        ? (!params.archived && !params.includedThreadIds ? [child] : [])
+        : params.archived === rootArchived ? [root] : [];
+      return { data: values, nextCursor: null };
+    });
+    r.fake.handlers.set("thread/loaded/list", () => ({ data: [THREAD_ID], nextCursor: null }));
+    const open = await r.provider.inspectArchiveScope(THREAD_ID, true);
+    assert.deepEqual(open.map((member) => [member.info.native, member.scopeRoot, member.openReason]),
+      [[THREAD_ID, THREAD_ID, null], [CHILD_ID, THREAD_ID, null]]);
+    rootArchived = true;
+    const mixed = await r.provider.inspectArchiveScope(THREAD_ID, true);
+    assert.deepEqual(mixed.map((member) => [member.info.native, member.info.archived, member.scopeRoot]),
+      [[THREAD_ID, true, THREAD_ID], [CHILD_ID, false, CHILD_ID]]);
+    r.fake.handlers.set("thread/list", (params) => ({ data: params.archived ? [root] : [], nextCursor: null }));
+    await assert.rejects(r.provider.inspectArchiveScope(THREAD_ID, true), /does not honor the archive ancestry filters/);
+  } finally {
+    await r.done();
+  }
+});
+
 test("Codex resolves a fork's session and waits for the worker launch hook", async () => {
   const r = await rig();
   let allow!: () => void;
@@ -1404,7 +1443,11 @@ test("codex attaches the foreground question server separately and reports the n
     assert.equal(start.config["mcp_servers.yaac_questions"].tool_timeout_sec, Number.MAX_SAFE_INTEGER);
     assert.equal(start.config["mcp_servers.yaac_questions"].env.YAAC_MCP_QUESTIONS, "1");
     assert.equal(start.config["features.default_mode_request_user_input"], undefined);
-    assert.match(start.developerInstructions, /ask_user_questions/);
+    assert.match(start.developerInstructions, /Default mode, call `mcp__yaac_questions__ask_user_questions`/);
+    assert.match(start.developerInstructions, /deferred, look it up by name using tool discovery/);
+    assert.match(start.developerInstructions, /Plan mode, use the native `request_user_input`/);
+    assert.match(start.developerInstructions, /wait for the answer/);
+    assert.ok(start.developerInstructions.endsWith("You are a worker"));
     assert.equal(r.provider.nativeUserQuestionTool(THREAD_ID), null);
     const changeMode = (mode: string) => r.fake.push({ method: "thread/settings/updated", params: {
       threadId: THREAD_ID, threadSettings: { collaborationMode: { mode } },
