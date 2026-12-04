@@ -44,6 +44,7 @@ impl Palette {
         for (name, fill) in [
             ("YaacCode", self.code_bg),
             ("YaacGitAdded", self.git_added), ("YaacGitDeleted", self.git_deleted),
+            ("YaacGitModified", self.git_modified),
             ("YaacPanelInput", panel.faint), ("YaacPanelCode", panel.code_bg),
             ("YaacRaisedInput", raised.faint), ("YaacRaisedCode", raised.code_bg),
         ] {

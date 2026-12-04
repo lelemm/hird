@@ -491,6 +491,28 @@ pub fn line_number_digits(lines: usize) -> u32 {
     lines.max(1).ilog10() + 1
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DocumentInk {
+    Text,
+    Muted,
+    Added,
+    Modified,
+    Deleted,
+    Link,
+}
+
+pub fn document_ink(scope: &str) -> DocumentInk {
+    match scope {
+        "comment" | "punctuation" => DocumentInk::Muted,
+        "string" | "attribute" => DocumentInk::Added,
+        "keyword" | "heading" | "type" => DocumentInk::Modified,
+        "constant" | "number" => DocumentInk::Deleted,
+        "function" | "link" | "tag" => DocumentInk::Link,
+        _ => DocumentInk::Text,
+    }
+}
+
 pub fn diff_change_count(current: Option<usize>, total: usize) -> String {
     format!("{} of {total}", current.map_or(0, |i| i + 1))
 }

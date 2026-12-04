@@ -4,7 +4,7 @@ using ICSharpCode.AvalonEdit.Document;
 
 namespace Yaac.WpfPreview.Views;
 
-internal sealed record CodeSpan(int Start, int End, string Scope);
+internal sealed record CodeSpan(int Start, int End, string Ink);
 internal sealed record CodeStyle(CodeSpan[] Spans, int[][]? Words);
 internal sealed record CodeSource(string Text, Dictionary<int, CodeStyle> Styles);
 internal sealed record FileDiffFold(string Anchor, string Show, string Hide);

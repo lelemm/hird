@@ -605,6 +605,7 @@ struct CodeSpan {
     start: usize,
     end: usize,
     scope: &'static str,
+    ink: yaac_core::pane_view::DocumentInk,
 }
 
 fn encode(document: &Document, side_by_side: bool) -> io::Result<String> {
@@ -676,6 +677,7 @@ fn source(file: &Highlighted, inline: Option<&BTreeMap<usize, Vec<Range<usize>>>
                 start,
                 end,
                 scope: span.class.as_str(),
+                ink: yaac_core::pane_view::document_ink(span.class.as_str()),
             })
             .collect();
         let words = words.map(|words| utf16_ranges(raw, words.iter()).collect());

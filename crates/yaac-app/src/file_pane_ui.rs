@@ -621,13 +621,14 @@ impl<'a> Layout<'a> {
 }
 
 fn tint(p: &Palette, c: ScopeClass) -> Color32 {
-    match c {
-        ScopeClass::Comment | ScopeClass::Punctuation => p.text2,
-        ScopeClass::String | ScopeClass::Attribute => p.git_added,
-        ScopeClass::Function | ScopeClass::Link | ScopeClass::Tag => p.unseen,
-        ScopeClass::Keyword | ScopeClass::Heading | ScopeClass::Type => p.git_modified,
-        ScopeClass::Constant | ScopeClass::Number => p.git_deleted,
-        _ => p.text,
+    use pane_view::DocumentInk;
+    match pane_view::document_ink(c.as_str()) {
+        DocumentInk::Muted => p.text2,
+        DocumentInk::Added => p.git_added,
+        DocumentInk::Link => p.unseen,
+        DocumentInk::Modified => p.git_modified,
+        DocumentInk::Deleted => p.git_deleted,
+        DocumentInk::Text => p.text,
     }
 }
 

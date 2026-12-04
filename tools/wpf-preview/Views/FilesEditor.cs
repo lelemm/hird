@@ -363,16 +363,13 @@ internal sealed class FilesEditor : Grid
             if (!view.Styles.TryGetValue(index, out var style)) return;
             foreach (var span in style.Spans)
             {
-                var color = span.Scope switch
+                var color = span.Ink switch
                 {
-                    "keyword" => "YaacCodeKeyword",
-                    "string" => "YaacCodeString",
-                    "comment" => "YaacCodeComment",
-                    "number" or "constant" => "YaacCodeNumber",
-                    "type" or "function" or "tag" => "YaacCodeType",
-                    "attribute" or "heading" or "emphasis" => "YaacCodeKeyword",
-                    "link" => "YaacUnread",
-                    "operator" or "punctuation" => "YaacMuted",
+                    "muted" => "YaacMuted",
+                    "added" => "YaacGitAdded",
+                    "modified" => "YaacGitModified",
+                    "deleted" => "YaacGitDeleted",
+                    "link" => "YaacUnseen",
                     _ => "YaacText",
                 };
                 Color(span.Start, span.End, part => part.TextRunProperties.SetForegroundBrush(Palette.Brush(color)));
