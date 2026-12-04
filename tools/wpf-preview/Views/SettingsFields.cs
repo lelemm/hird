@@ -22,6 +22,7 @@ public partial class SettingsView
         private Button? browseButton;
         private readonly SettingsView owner;
         private readonly Action changed;
+        private readonly Action<FontFamily?> previewFont;
         private readonly TextBlock label = Heading(12);
         private readonly TextBlock detail = Text(12);
         private readonly ContentControl body = new() { Focusable = false };
@@ -101,10 +102,11 @@ public partial class SettingsView
                 _ => true,
             });
 
-        public Field(SettingsView owner, Action changed, string id)
+        public Field(SettingsView owner, Action changed, string id, Action<FontFamily?> previewFont)
         {
             this.owner = owner;
             this.changed = changed;
+            this.previewFont = previewFont;
             Id = id;
 
             label.Margin = new Thickness(1, 0, 0, 4);
@@ -433,7 +435,8 @@ public partial class SettingsView
                 pair.Value.IsEnabled ? null : (string?)pair.Value.ToolTip ?? "Unavailable")).ToArray();
             var trailing = options.Where(pair => pair.Value.IsEnabled && pair.Value.ToolTip is string)
                 .ToDictionary(pair => pair.Key, pair => (string)pair.Value.ToolTip);
-            owner.OpenSettingsMenu(button, choices, Choose, selectorScope, trailing: trailing);
+            owner.OpenSettingsMenu(button, choices, Choose, selectorScope, trailing: trailing,
+                preview: fontSample.Length == 0 ? null : id => previewFont(id is null ? null : options.GetValueOrDefault(id)?.Tag as FontFamily));
         }
 
         public bool ShowCaptureChoice(string scope)
@@ -500,6 +503,8 @@ public partial class SettingsView
                 }
                 else
                     Describe(option, notes);
+                if (selector is not null && fontSample.Length > 0)
+                    option.Tag = YaacFonts.Preview(item.Value("fontPreview"), codeFont);
                 option.IsEnabled = Flag(item, "enabled", true);
                 AutomationProperties.SetName(option, optionLabel);
                 if (checkedOption is null && Flag(item, "checked"))
@@ -529,6 +534,14 @@ public partial class SettingsView
             }
 
             return checkedOption;
+        }
+
+        public void AlignAppearanceSelector()
+        {
+            Root.Margin = new Thickness(0, 0, -Metric("space.s"), 0);
+            if (selector is null) return;
+            selector.Padding = new Thickness(Metric("space.s"), 0, Metric("space.s"), 0);
+            selector.MaxWidth = Metric("settings.choiceMax") + 2 * Metric("space.s");
         }
 
         private void SyncSelection()

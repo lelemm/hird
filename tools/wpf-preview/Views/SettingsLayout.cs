@@ -352,9 +352,10 @@ public partial class SettingsView
                 title.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
             }
             var sharedHeader = setting && inlineActions;
+            var appearanceHeader = Str(section, "id") == "customThemes";
             title.Name = sharedHeader ? "SettingName" : "";
-            AutomationProperties.SetAutomationId(title, sharedHeader ? "" : IsPanel && anchor.Length > 0 ? anchor + ".title" : anchor);
-            AutomationProperties.SetAutomationId(titleRow, sharedHeader ? anchor : "");
+            AutomationProperties.SetAutomationId(title, sharedHeader && !appearanceHeader ? "" : IsPanel && anchor.Length > 0 ? anchor + ".title" : anchor);
+            AutomationProperties.SetAutomationId(titleRow, sharedHeader && !appearanceHeader ? anchor : "");
             Panel actionParent = inlineActions ? titleRow : sectionActions;
             if (!actionParent.Children.Contains(header.Root))
             {
@@ -366,6 +367,13 @@ public partial class SettingsView
             header.Apply(section, true);
             if (sharedHeader)
                 header.PositionSectionActions();
+            if (appearanceHeader)
+            {
+                header.Root.Margin = new Thickness(0, 0, -Metric("control.padX"), 0);
+                title.Margin = new Thickness(0, 0, Metric("space.s"), 0);
+                title.Height = Metric("control.height");
+                title.Padding = new Thickness(0, (title.Height - title.LineHeight) / 2, 0, 0);
+            }
             if (section.TryGetProperty("cards", out var cards) && cards.GetRawText() != previewState)
             {
                 previewState = cards.GetRawText();
@@ -420,7 +428,11 @@ public partial class SettingsView
 
         private void ResizeRows(double width)
         {
-            foreach (var row in rows.Values) row.ResizeSavedHub(width);
+            foreach (var row in rows.Values)
+            {
+                row.ResizeSavedHub(width);
+                row.ResizeAppearance(width);
+            }
             if (targetSlots.Length == 0) return;
             var targets = rows.Values.Where(row => row.IsTarget).ToArray();
             if (targets.Length == 0) return;
@@ -470,7 +482,7 @@ public partial class SettingsView
         }
     }
 
-    private sealed class Row
+    private sealed partial class Row
     {
         private readonly SettingsView owner;
         private readonly TextBlock label = Heading(13);
@@ -571,11 +583,11 @@ public partial class SettingsView
                     SetCode(layout == "code" ? rowDetail : "", rowLabel);
                     AutomationProperties.SetAutomationId(code, Str(row, "codeAnchor"));
                     Arrange(fieldHost, fields, Items(row, "fields"), item => Str(item, "id"),
-                        item => new Field(owner, DraftChanged, Str(item, "id")), (field, item) => field.Apply(item, reset),
+                        item => new Field(owner, DraftChanged, Str(item, "id"), PreviewAppearanceFont), (field, item) => field.Apply(item, reset),
                         field => field.Root, field => field.Detach());
                     PositionActions(layout);
                     var sample = Str(row, "fontSample");
-                    Say(fontSample, sample);
+                    Say(fontSample, Str(row, "sampleAnchor").Length == 0 ? sample : "");
                     var fontKey = Flag(row, "codeFontSample") ? YaacFonts.CodeResource : YaacFonts.UiResource;
                     if (sample.Length > 0 && !Equals(fontSample.Tag, fontKey))
                     {
@@ -592,10 +604,11 @@ public partial class SettingsView
                 }
 
                 var visibleActions = Items(row, "actions");
-                Panel controls = IsTarget || savedHubSlots.Length > 0 ? targetHost : actionHost;
+                Panel controls = IsTarget || savedHubSlots.Length > 0 || Str(row, "sizeStepperMaximum").Length > 0 ? targetHost : actionHost;
                 Arrange(controls, actions, reverseActions ? visibleActions.Reverse() : visibleActions, item => Str(item, "id"),
                     _ => new ActionControl(owner, InvokeAction), (action, item) => action.Apply(item),
                     action => action.Root);
+                if (!actionsOnly) ApplyAppearance(row);
                 Root.Visibility = actionsOnly && actions.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
             }
             finally

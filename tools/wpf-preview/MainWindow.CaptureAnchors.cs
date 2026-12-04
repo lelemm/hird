@@ -205,10 +205,21 @@ public partial class MainWindow
                 foreach (var element in CaptureControls(pane))
                 {
                     var id = AutomationProperties.GetAutomationId(element);
-                    if (id.StartsWith("pane.files.", StringComparison.Ordinal) ||
+                    if (id.StartsWith("pane.files.row.", StringComparison.Ordinal) &&
+                        element is Border && IsIncludedInCapture(element, root))
+                    {
+                        var row = Rect.Intersect(BoundsIn(element, root), new Rect(size));
+                        var hit = row;
+                        if (!hit.IsEmpty && CaptureDescendant<Button>(element, "FileGitAction") is { } git &&
+                            IsIncludedInCapture(git, root))
+                            hit.Width = Math.Max(0, BoundsIn(git, root).Left - hit.Left);
+                        var label = CaptureDescendant<TextBlock>(element, "FileRowLabel");
+                        Record(id, row, true, label is null ? null : TextBounds(label, root), hitBounds: hit);
+                    }
+                    else if (id.StartsWith("pane.files.", StringComparison.Ordinal) ||
                         id.StartsWith("pane.diff.", StringComparison.Ordinal) ||
                         id == "pane.document.reload")
-                        Surface(id, element, element.IsEnabled, CaptureDescendant<TextBlock>(element, "FileRowLabel"));
+                        Surface(id, element, element.IsEnabled, CaptureDescendant<TextBlock>(element, "FileGitLabel"));
                 }
             }
             foreach (var element in CaptureControls(pane))
@@ -250,7 +261,10 @@ public partial class MainWindow
                 var clip = new Rect(size);
                 if (viewport is not null && viewport.IsAncestorOf(control))
                     clip = Rect.Intersect(clip, BoundsIn(viewport, root));
-                var bounds = Rect.Intersect(BoundsIn(control, root), clip);
+                var controlBounds = BoundsIn(control, root);
+                if (CaptureDescendant<Border>(control, "AppearanceSample") is { } appearanceSample)
+                    controlBounds.Height = Math.Max(0, BoundsIn(appearanceSample, root).Top - controlBounds.Top);
+                var bounds = Rect.Intersect(controlBounds, clip);
                 var visual = control is CheckBox && CaptureDescendant<Border>(control, "Track") is { } track
                     ? Rect.Intersect(BoundsIn(track, root), clip) : bounds;
                 var labelButton = CaptureDescendant<Button>(control, "SettingNameAction");
