@@ -357,6 +357,7 @@ pub mod menu {
     pub const CHECK_LEAD: f32 = super::row::SLOT + super::row::GAP;
     pub const ITEM_HORIZONTAL_PADDING: f32 = 2.0 * super::row::PAD_X;
     pub const CHECK_ITEM_FRAME: f32 = ITEM_HORIZONTAL_PADDING + CHECK_LEAD + 2.0 * PAD;
+    pub const TYPE_AHEAD_MS: u32 = 750;
 }
 
 /// The lift preview for a sidebar drag.
@@ -486,7 +487,7 @@ pub fn metrics() -> Value {
             "bottom": commander::BOTTOM, "queryPad": commander::QUERY_PAD,
         },
         "menu": { "pad": menu::PAD, "header": menu::HEADER, "width": menu::WIDTH, "selectorMin": menu::SELECTOR_MIN,
-            "checkItemFrame": menu::CHECK_ITEM_FRAME },
+            "checkItemFrame": menu::CHECK_ITEM_FRAME, "typeAheadMs": menu::TYPE_AHEAD_MS },
         "usage": {
             "glyph": usage::GLYPH, "segments": usage::SEGMENTS, "segment": usage::SEGMENT, "segmentGap": usage::SEGMENT_GAP,
             "barW": usage::BAR_W, "glyphGap": usage::GLYPH_GAP, "textGap": usage::TEXT_GAP, "itemGap": usage::ITEM_GAP,

@@ -109,7 +109,7 @@ public partial class SettingsView
 
     private void OpenSettingsMenu(Button opener, IEnumerable<(string Id, string Label, bool Checked, string? Reason)> entries,
         Action<string> choose, string scope, bool pageMenu = false, IReadOnlyDictionary<string, string>? trailing = null,
-        Action<string?>? preview = null, double? preferredWidth = null)
+        Action<string?>? preview = null, double? preferredWidth = null, IReadOnlyDictionary<string, string>? aliases = null)
     {
         if (settingsMenuOpener == opener)
         {
@@ -135,6 +135,7 @@ public partial class SettingsView
         };
         AutomationProperties.SetAutomationId(menu, "menu.surface.settings." + scope);
         KeyboardNavigation.SetTabNavigation(menu, KeyboardNavigationMode.Cycle);
+        ScrollViewer.SetCanContentScroll(menu, false);
         ScrollViewer.SetHorizontalScrollBarVisibility(menu, ScrollBarVisibility.Disabled);
         ScrollViewer.SetVerticalScrollBarVisibility(menu, ScrollBarVisibility.Auto);
         foreach (var entry in entries)
@@ -157,7 +158,7 @@ public partial class SettingsView
             label.ClearValue(TextBlock.ForegroundProperty);
             content.Children.Add(label);
             var item = new ListBoxItem { Content = content,
-                Tag = entry.Id, ToolTip = entry.Reason, IsEnabled = entry.Reason is null };
+                Tag = entry.Id, ToolTip = entry.Reason ?? aliases?.GetValueOrDefault(entry.Id), IsEnabled = entry.Reason is null };
             item.SetResourceReference(HeightProperty, "Design.row.one");
             AutomationProperties.SetName(item, entry.Label);
             AutomationProperties.SetAutomationId(item, "menu.item.settings." + scope + "." + entry.Id);
@@ -188,6 +189,43 @@ public partial class SettingsView
             Pick(item);
             args.Handled = true;
         };
+        if (aliases is { Count: > 0 })
+        {
+            menu.IsTextSearchEnabled = false;
+            var query = "";
+            long last = 0;
+            var timeout = Metric("menu.typeAheadMs");
+            menu.PreviewKeyDown += (_, args) =>
+            {
+                if (args.Key is Key.Up or Key.Down or Key.Home or Key.End) query = "";
+            };
+            menu.PreviewTextInput += (_, args) =>
+            {
+                var typed = args.Text;
+                if (string.IsNullOrWhiteSpace(typed)) return;
+                var now = Environment.TickCount64;
+                query = (now - last < timeout ? query : "") + typed;
+                var match = Find(query);
+                if (match is null)
+                {
+                    query = typed;
+                    match = Find(query);
+                }
+                last = now;
+                if (match is not null)
+                {
+                    menu.SelectedItem = match;
+                    menu.ScrollIntoView(match);
+                    match.Focus();
+                }
+                args.Handled = true;
+
+                ListBoxItem? Find(string prefix) => menu.Items.OfType<ListBoxItem>().FirstOrDefault(item =>
+                    item.IsEnabled && item.Tag is string option &&
+                    (AutomationProperties.GetName(item).StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
+                     aliases.GetValueOrDefault(option)?.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) == true));
+            };
+        }
         menu.Measure(new Size(maxWidth, double.PositiveInfinity));
         var desired = menu.DesiredSize;
         var overflow = desired.Height > maxHeight ? DesignResources.Number("scroll.gutter") : 0;

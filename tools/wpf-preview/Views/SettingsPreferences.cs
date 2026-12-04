@@ -178,8 +178,11 @@ public partial class SettingsView
                         option.Value("disabled").OptionalText())).ToArray();
                 var menuWidth = options.Select(option => SettingsTextWidth(option.Item2, "ui")).DefaultIfEmpty().Max()
                     + Metric("menu.checkItemFrame");
+                var aliases = control.Value("options").Elements().Where(option => Str(option, "nativeLabel").Length > 0)
+                    .ToDictionary(option => Str(option, "id"), option => Str(option, "nativeLabel"));
                 choice.Click += (_, _) => OpenSettingsMenu(choice, options,
-                    value => SendAction(command.Action, new() { [command.Field] = value }), id, preferredWidth: menuWidth);
+                    value => SendAction(command.Action, new() { [command.Field] = value }), id,
+                    preferredWidth: menuWidth, aliases: aliases);
                 widget = choice;
                 break;
             }

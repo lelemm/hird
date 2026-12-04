@@ -996,7 +996,7 @@ fn menu_type_ahead(ui: &Ui, id: egui::Id, entries: &[Entry], keys: &mut MenuKeys
         return;
     }
     let (mut query, _) = ui.data(|data| data.get_temp::<(String, f64)>(prefix))
-        .filter(|(_, last)| now - last < 0.75).unwrap_or_default();
+        .filter(|(_, last)| now - last < f64::from(menu::TYPE_AHEAD_MS) / 1000.0).unwrap_or_default();
     query.push_str(&typed.to_lowercase());
     let find = |needle: &str| entries.iter().position(|entry| {
         matches!(entry, Entry::Item(row) if !row.disabled
