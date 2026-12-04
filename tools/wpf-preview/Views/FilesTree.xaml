@@ -50,18 +50,12 @@
                   HorizontalContentAlignment="Left" Padding="3,1" ToolTip="{Binding Path}"
                   IsEnabled="{Binding CanOpen}" Click="OpenName" PreviewMouseDown="MiddleName">
             <StackPanel Orientation="Horizontal">
-              <Path Width="16" Height="16" Margin="0,0,5,0" Stroke="{DynamicResource YaacMuted}" StrokeThickness="1.35" StrokeLineJoin="Round">
-                <Path.Style>
-                  <Style TargetType="Path">
-                    <Setter Property="Data" Value="M3 1 H9 L13 5 V15 H3 Z M9 1 V5 H13"/>
-                    <Style.Triggers>
-                      <DataTrigger Binding="{Binding Directory}" Value="True"><Setter Property="Data" Value="M1 4 Q1 3 2 3 H6 L8 5 H14 Q15 5 15 6 V13 H1 Z"/></DataTrigger>
-                      <DataTrigger Binding="{Binding Expanded}" Value="True"><Setter Property="Data" Value="M1 13 V3 H6 L8 5 H13 V7 M1 13 L3 7 H15 L13 13 Z"/></DataTrigger>
-                    </Style.Triggers>
-                  </Style>
-                </Path.Style>
-              </Path>
-              <TextBlock x:Name="FileRowLabel" Text="{Binding Name}" VerticalAlignment="Center"/>
+              <TextBlock Text="{Binding Glyph}" Width="{DynamicResource Design.row.slot}"
+                         FontFamily="{DynamicResource YaacIconFont}" FontSize="{DynamicResource Design.row.icon}"
+                         Margin="{DynamicResource Design.row.gap.right}"
+                         Foreground="{DynamicResource YaacMuted}" VerticalAlignment="Center"/>
+              <TextBlock x:Name="FileRowLabel" Text="{Binding Name}" VerticalAlignment="Center"
+                         FontSize="{DynamicResource Design.type.ui.size}" TextTrimming="CharacterEllipsis"/>
             </StackPanel>
           </Button>
           <TextBlock Text="●" Foreground="{DynamicResource YaacWarning}" Margin="4,0"

@@ -27,11 +27,11 @@ public partial class BrowserView : UserControl
     private string chatTone = "";
     private Border? selectedTab;
     private JsonElement browserHost;
+    private JsonElement addPaneMenu;
     private JsonElement sharedTools;
     private string filesReason = "Open a thread to use Files.";
     private TerminalPane? terminal;
     private string terminalReason = "Open a thread to use Terminal.";
-    private JsonElement terminalShells;
     private readonly FilesPane files = new();
     private string displayedUrl = "";
     private string tabSignature = "", portSignature = "";
@@ -243,7 +243,7 @@ public partial class BrowserView : UserControl
             tabReason = "Switch the browser to this PC first";
         filesReason = Text(state, "filesReason");
         terminalReason = Text(state, "terminalReason");
-        terminalShells = state.TryGetProperty("shells", out var shells) ? shells.Clone() : default;
+        addPaneMenu = state.Value("addMenu").Clone();
         RenderTabs(tabs, tabReason);
         var current = active is ulong tabId
             ? tabs.EnumerateArray().FirstOrDefault(t => t.GetProperty("id").GetUInt64() == tabId)
@@ -400,52 +400,36 @@ public partial class BrowserView : UserControl
         return files.Shortcut(key, modifiers);
     }
 
+    internal void ShowCaptureAddMenu()
+    {
+        if (AddTabButton.IsVisible) OpenAddMenu(AddTabButton);
+    }
+
     internal void OpenAddMenu(FrameworkElement target)
     {
-        var menu = new ContextMenu { PlacementTarget = target,
-            Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
-        Add("Browser", tabReason, OpenNewTab);
-        var device = Text(browserHost, "device");
-        if (device.Length > 0)
+        if (Window.GetWindow(target) is not MainWindow window || addPaneMenu.ValueKind != JsonValueKind.Array) return;
+        var items = addPaneMenu;
+        var scope = thread;
+        window.OpenDialogMenu(target, "pane.add", items, id =>
         {
-            menu.Items.Add(new MenuItem { Header = device == "phone" ? "Browser on phone" : "Browser on PC", IsEnabled = false });
-            var here = Flag(browserHost, "here");
-            var switchTo = here && Flag(browserHost, "phoneAvailable") ? "phone"
-                : !here && Flag(browserHost, "pcAvailable") ? "pc" : "";
-            if (switchTo.Length > 0)
+            if (thread != scope) return;
+            var item = items.Elements().FirstOrDefault(row => Text(row, "id") == id);
+            switch (Text(item, "choice"))
             {
-                var item = new MenuItem { Header = switchTo == "phone" ? "Use phone for browser" : "Use this PC for browser" };
-                item.Click += (_, _) => Command?.Invoke("browser.hostSelect", new { thread, device = switchTo });
-                menu.Items.Add(item);
+                case "browser":
+                    OpenNewTab();
+                    break;
+                case "files":
+                    Command?.Invoke("files.new", new { thread });
+                    break;
+                case "terminal":
+                    Command?.Invoke("terminal.new", new { thread, shell = item.Value("shell").OptionalText() });
+                    break;
+                case "host":
+                    Command?.Invoke("browser.hostSelect", new { thread, device = Text(item, "device") });
+                    break;
             }
-        }
-        Add("Files", filesReason, () => Command?.Invoke("files.new", new { thread }));
-        var shells = terminalShells;
-        if (shells.ValueKind == JsonValueKind.Array && shells.GetArrayLength() > 1 && terminalReason.Length == 0)
-        {
-            var item = new MenuItem { Header = "Terminal", Icon = PaneIcon.Draw("Terminal") };
-            foreach (var shell in shells.EnumerateArray())
-            {
-                string path = Text(shell, "path");
-                var choice = new MenuItem { Header = Text(shell, "name") };
-                choice.Click += (_, _) => Command?.Invoke("terminal.new", new { thread, shell = path });
-                item.Items.Add(choice);
-            }
-            menu.Items.Add(item);
-        }
-        else Add("Terminal", terminalReason, () => Command?.Invoke("terminal.new", new { thread }));
-        menu.IsOpen = true;
-
-        void Add(string title, string unavailable, Action choose)
-        {
-            var item = new MenuItem { Header = title, IsEnabled = unavailable.Length == 0,
-                ToolTip = unavailable.Length == 0 ? null : unavailable };
-            item.Icon = PaneIcon.Draw(title);
-            ((FrameworkElement)item.Icon).Margin = new Thickness(0,0,6,0);
-            ToolTipService.SetShowOnDisabled(item, true);
-            item.Click += (_, _) => choose();
-            menu.Items.Add(item);
-        }
+        }, leadingCheck: false);
     }
 
     private TerminalPane EnsureTerminal()
@@ -473,6 +457,16 @@ public partial class BrowserView : UserControl
         else Command?.Invoke("terminal.ack", new { tab = frame.Tab, panel = frame.Panel, frame = frame.Serial });
     }
 
+    internal bool PaneCaptureReady
+    {
+        get
+        {
+            if (TerminalContent.IsVisible) terminal?.FlushForCapture();
+            return (!FilesContent.IsVisible || files.CaptureReady) &&
+                (!TerminalContent.IsVisible || terminal?.HasFrame == true);
+        }
+    }
+    internal void ShowCaptureDocumentMenu(bool selected) => files.ShowCaptureDocumentMenu(selected);
     internal void ReceiveFileDocument(IncomingFileDocument document) => files.ReceiveDocument(document);
     internal void FileDocumentFailed(ulong id) => files.DocumentFailed(id);
     internal void NavigateDiff(ulong id, int row, int ordinal) => files.Navigate(id, row, ordinal);

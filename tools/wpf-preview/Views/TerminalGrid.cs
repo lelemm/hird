@@ -137,6 +137,11 @@ internal sealed partial class TerminalGrid : FrameworkElement
         CompositionTarget.Rendering += Paint;
     }
 
+    internal void FlushForCapture()
+    {
+        if (scheduled && pending is not null) Paint(null, EventArgs.Empty);
+    }
+
     private void Paint(object? sender, EventArgs args)
     {
         CompositionTarget.Rendering -= Paint;

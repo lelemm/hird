@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -24,6 +25,8 @@ internal sealed class FilesEditor : Grid
     private bool syncing;
     private int? navigationRow;
     private bool rightActive;
+    private MainWindow? menuWindow;
+    internal JsonElement Menu { get; set; }
 
     internal event Action<string, object>? Command;
 
@@ -43,10 +46,12 @@ internal sealed class FilesEditor : Grid
         Children.Add(right);
         left.TextArea.TextView.ScrollOffsetChanged += (_, _) => Sync(left, right);
         right.TextArea.TextView.ScrollOffsetChanged += (_, _) => Sync(right, left);
+        IsVisibleChanged += (_, _) => { if (!IsVisible) CloseDocumentMenu(); };
     }
 
     internal void Clear()
     {
+        CloseDocumentMenu();
         pending?.Cancel();
         expanded.Clear();
         document = null;
@@ -111,18 +116,19 @@ internal sealed class FilesEditor : Grid
         editor.TextArea.TextView.BackgroundRenderers.Add(new DiffBackground(() => View(second)));
         AutomationProperties.SetName(editor, second ? "Working copy" : "File or diff contents");
 
-        var menu = new ContextMenu();
-        var add = new MenuItem { Header = "Add to composer", InputGestureText = "Ctrl+Shift+A" };
-        add.Click += (_, _) => AddSelection(editor, second);
-        menu.Items.Add(add);
-        menu.Items.Add(new MenuItem { Header = "Copy", Command = ApplicationCommands.Copy, CommandTarget = editor.TextArea });
-        menu.Opened += (_, _) => add.IsEnabled = editor.SelectionLength > 0;
-        editor.ContextMenu = menu;
+        editor.PreviewMouseRightButtonUp += (_, e) =>
+            e.Handled = OpenDocumentMenu(editor, second, e.GetPosition(editor));
         editor.GotKeyboardFocus += (_, _) => rightActive = second;
         editor.PreviewMouseWheel += (_, _) => navigationRow = null;
         editor.PreviewKeyDown += (_, e) =>
         {
             navigationRow = null;
+            if ((e.Key == Key.Apps && Keyboard.Modifiers == ModifierKeys.None) ||
+                (e.Key == Key.F10 && Keyboard.Modifiers == ModifierKeys.Shift))
+            {
+                e.Handled = OpenDocumentMenu(editor, second, null);
+                return;
+            }
             if (e.Key != Key.A || Keyboard.Modifiers != (ModifierKeys.Control | ModifierKeys.Shift)) return;
             if (!e.IsRepeat) AddSelection(editor, second);
             e.Handled = true;
@@ -137,6 +143,43 @@ internal sealed class FilesEditor : Grid
             e.Handled = true;
         };
         return editor;
+    }
+
+    private void CloseDocumentMenu() => menuWindow?.DismissDialogMenu();
+
+    private bool OpenDocumentMenu(TextEditor editor, bool second, Point? at)
+    {
+        var choices = Menu.Value("choices");
+        if (choices.ValueKind != JsonValueKind.Array || Window.GetWindow(this) is not MainWindow window ||
+            window.Content is not FrameworkElement root) return false;
+        var reason = editor.SelectionLength > 0 ? null : Menu.Value("selectionRequired").OptionalText();
+        var entries = JsonSerializer.SerializeToElement(choices.Elements().Select(item => new
+        {
+            id = item.Value("id").String(), label = item.Value("label").String(),
+            trailing = item.Value("trailing").String(), disabled = reason,
+        }));
+        var point = at ?? new Point(DesignResources.Number("row.inset"), DesignResources.Number("row.one"));
+        CloseDocumentMenu();
+        menuWindow = window;
+        window.OpenDialogMenu(editor.TextArea, "pane.document", entries, id =>
+        {
+            if (id == "pane.document.copy" && ApplicationCommands.Copy.CanExecute(null, editor.TextArea))
+                ApplicationCommands.Copy.Execute(null, editor.TextArea);
+            else if (id == "pane.document.add")
+                AddSelection(editor, second);
+        }, editor.TranslatePoint(point, root), leadingCheck: false, onClose: () => menuWindow = null);
+        return menuWindow is not null;
+    }
+
+    internal void ShowCaptureMenu(bool selected)
+    {
+        if (!left.IsVisible) return;
+        if (selected && left.Document is { TextLength: > 0 } document)
+        {
+            var first = document.GetLineByNumber(1);
+            left.Select(first.Offset, first.Length);
+        }
+        OpenDocumentMenu(left, false, null);
     }
 
     private EditorDocument? View(bool second) => second ? layout?.Right : layout?.Left;

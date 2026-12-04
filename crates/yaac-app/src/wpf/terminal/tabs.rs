@@ -22,7 +22,7 @@ pub(in crate::wpf) fn active(b: &Browsers, key: &ThreadKey, panel: bool) -> Opti
     Some((a.active, session))
 }
 
-fn describe(id: u64, s: &Session) -> Value {
+fn describe(id: u64, s: &Session, shells: Option<&[yaac_protocol::TerminalShell]>) -> Value {
     let status = match &s.state {
         SessionState::Exited(code) => Some(TerminalStatus::Exited(*code)),
         SessionState::Failed(error) => Some(TerminalStatus::Failed(error.clone())),
@@ -45,6 +45,19 @@ fn describe(id: u64, s: &Session) -> Value {
             let (id, label, glyph) = tool.view();
             (id.into(), json!({ "label": label, "glyph": glyph }))
         }).collect();
+    let tab_menu = pane_view::terminal_tab_rows(shells).into_iter().map(|row| {
+        use pane_view::{TerminalTabChoice, TerminalTabRow};
+        match row {
+            TerminalTabRow::Heading { label } => json!({ "label": label, "type": "header" }),
+            TerminalTabRow::Choice { id, label, choice, detail } => {
+                let mut item = json!({ "id": id, "label": label, "trailing": detail });
+                if let TerminalTabChoice::New(shell) = choice {
+                    item["shell"] = json!(shell.path);
+                }
+                item
+            }
+        }
+    }).collect::<Vec<_>>();
     let shell = s.shell_name();
     json!({ "kind":"terminal", "id":id, "title":s.title(), "shell":shell, "cwd":s.cwd,
         "failed":matches!(s.state,SessionState::Failed(_)), "unread":s.unseen, "bell":u8::from(s.bell(Instant::now())),
@@ -53,7 +66,7 @@ fn describe(id: u64, s: &Session) -> Value {
             SessionState::Reconnecting=>Some("Reconnecting…"), _=>None },
         "location": pane_view::terminal_location(&shell, s.folder()),
         "status": status.as_ref().map(TerminalStatus::label),
-        "menu": menu(false), "selectionMenu": menu(true), "tools": tools,
+        "menu": menu(false), "selectionMenu": menu(true), "tools": tools, "tabMenu": tab_menu,
         "searchLabel": pane_view::SEARCH_TERMINAL,
     })
 }
@@ -70,10 +83,11 @@ pub(in crate::wpf) fn decorate(
         return;
     };
     let reason = crate::terminal::unavailable(client, key);
-    let shells = match b.terms.shells.get(&key.target) {
-        Some(Shells::Ready(shells)) => json!(shells),
-        _ => json!([]),
+    let shell_list = match b.terms.shells.get(&key.target) {
+        Some(Shells::Ready(shells)) => shells.as_slice(),
+        _ => &[],
     };
+    let shells = json!(shell_list);
     state["terminalReason"] = json!(reason);
     state["shells"] = shells.clone();
     if let Some(tabs) = state["tabs"].as_array_mut() {
@@ -84,7 +98,7 @@ pub(in crate::wpf) fn decorate(
             if let Some(TabKind::Terminal(sid)) = b.tab(key, id).map(|t| &t.kind)
                 && let Some(session) = b.terms.get(*sid)
             {
-                *tab = describe(id, session);
+                *tab = describe(id, session, None);
             }
         }
     }
@@ -92,7 +106,7 @@ pub(in crate::wpf) fn decorate(
         let tabs: Vec<_> = p
             .tabs
             .iter()
-            .filter_map(|&id| Some(describe(id, b.terms.get(id)?)))
+            .filter_map(|&id| Some(describe(id, b.terms.get(id)?, Some(shell_list))))
             .collect();
         state["terminalPanel"] = json!({ "thread":key.address(),"tabs":tabs, "active":p.active,
             "open":p.open && !b.one_view, "maximised":p.maximised && !b.one_view, "share":prefs.panel_share,
