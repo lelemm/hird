@@ -982,7 +982,8 @@ pub(crate) fn question_answer(ui: &mut Ui, p: &Palette, id: Id, value: &mut Stri
         }
         if value.is_empty() {
             let hint = field_layout(ui, placeholder, f32::INFINITY, p.text2, false);
-            ui.painter_at(editor.text_clip_rect).galley(editor.galley_pos, hint, p.text2);
+            // The empty galley's clip is zero-width. Clip the hint to the editor instead.
+            ui.painter_at(editor.response.response.rect).galley(editor.galley_pos, hint, p.text2);
         }
         (editor, viewport.min.y)
     });
@@ -1903,6 +1904,35 @@ mod tests {
             egui::Shape::Text(t) if t.galley.text() == answer => Some((t, shape.clip_rect)),
             _ => None,
         }).expect("the text editor painted the current answer")
+    }
+
+    #[test]
+    fn question_answer_shows_each_empty_hint_with_and_without_focus() {
+        use yaac_core::requests::{QUESTION_OTHER_PLACEHOLDER, QUESTION_TEXT_PLACEHOLDER};
+        for hint in [QUESTION_TEXT_PLACEHOLDER, QUESTION_OTHER_PLACEHOLDER] {
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(1.0);
+            let id = Id::unique(hint);
+            let mut answer = String::new();
+            for focused in [false, true] {
+                if focused {
+                    ctx.memory_mut(|memory| memory.request_focus(id));
+                }
+                let mut frame = Rect::NOTHING;
+                let mut output = ctx.run_ui(input(vec![]), |ui| {
+                    ui.set_width(275.0);
+                    let (response, rect) = question_answer(ui, &Palette::DARK, id, &mut answer, hint, false);
+                    assert_eq!(response.has_focus(), focused);
+                    frame = rect;
+                });
+                output.textures_delta.clear();
+                let (text, clip) = painted_answer(&output, hint);
+                let ink = text.visual_bounding_rect();
+                assert!(ink.is_positive());
+                assert!(frame.contains_rect(ink));
+                assert!(clip.contains_rect(ink), "hint {hint:?} with focus {focused} is clipped by {clip:?}");
+            }
+        }
     }
 
     #[test]
