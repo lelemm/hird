@@ -214,6 +214,7 @@ public partial class MainWindow
         if (trailing.Length > 0)
         {
             var suffix = CommanderText("", caption: true);
+            suffix.UseLayoutRounding = false;
             int start = 0;
             for (int i = 0; i < trailing.Length; ++i)
             {
