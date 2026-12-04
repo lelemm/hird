@@ -540,9 +540,18 @@ public partial class MainWindow
                     var label = control as TextBlock ?? CaptureDescendant<TextBlock>(control, "ActionLabel")
                         ?? CaptureDescendant<TextBlock>(control, "InboxLabel");
                     Rect? ink = label is null ? null : TextBounds(label, root);
+                    if (control is ScrollViewer actions && anchor == "dialog.inbox.actions.scroll")
+                    {
+                        if (actions.Template.FindName("PART_VerticalScrollBar", actions) is ScrollBar { IsVisible: true } scrollbar &&
+                            scrollbar.Template.FindName("PART_Track", scrollbar) is Track track &&
+                            CaptureDescendant<Border>(track.Thumb, "Grip") is { IsVisible: true } grip)
+                            Record(anchor, BoundsIn(grip, root), true, hitBounds: BoundsIn(scrollbar, root));
+                        continue;
+                    }
                     if (control is TextBox or PasswordBox && CaptureDescendant<ScrollViewer>(control, "PART_ContentHost") is { } editor)
                     {
-                        hit = BoundsIn(editor, root);
+                        var content = editor.Template.FindName("PART_ScrollContentPresenter", editor) as FrameworkElement;
+                        hit = BoundsIn(content ?? editor, root);
                         if (control is TextBox { Text.Length: > 0, AcceptsReturn: false } box)
                             ink = MeasureCaptureText(box, box.Text, hit);
                         else if (VisualTreeHelper.GetParent(control) is Grid plate &&

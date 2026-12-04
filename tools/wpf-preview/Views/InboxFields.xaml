@@ -3,7 +3,7 @@
   <ControlTemplate x:Key="InboxEditor" TargetType="Control">
     <Grid>
       <Border x:Name="Plate" Background="{DynamicResource YaacInput}" CornerRadius="{DynamicResource Design.radius.control.corners}" />
-      <ScrollViewer x:Name="PART_ContentHost" Focusable="False" Margin="{TemplateBinding Padding}"
+      <ScrollViewer x:Name="PART_ContentHost" Focusable="False" Padding="{TemplateBinding Padding}"
                     VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
       <Border x:Name="Edge" IsHitTestVisible="False" CornerRadius="{DynamicResource Design.radius.control.corners}"
               BorderThickness="{DynamicResource Design.line.hairline.thickness}" />

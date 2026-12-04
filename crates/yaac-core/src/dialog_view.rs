@@ -693,6 +693,16 @@ pub mod inbox_layout {
         }
     }
 
+    /// Projects egui's fallback underscore breaks into a native text layout.
+    /// The original cell remains the accessible text.
+    pub fn table_native_text(text: &str) -> Cow<'_, str> {
+        if text.contains('_') && !text.chars().any(char::is_whitespace) {
+            Cow::Owned(text.replace('_', "_\u{200b}"))
+        } else {
+            Cow::Borrowed(text)
+        }
+    }
+
     /// Numeric label values and fixed copy are common to the form renderers.
     pub fn progress_label(value: Option<f64>) -> String {
         value.map_or_else(|| "Working…".to_owned(), |value| format!("{:.0}%", value.clamp(0.0, 1.0) * 100.0))

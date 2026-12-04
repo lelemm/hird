@@ -369,7 +369,18 @@ internal sealed partial class DialogLayoutView
         {
             var headings = node.Value("columns").Elements().Select(c => HostedLabel(c.Text(), "rowTitle")).ToArray();
             header = headings.Length > 0;
-            var data = node.Value("rows").Elements().Select(r => r.Elements().Select(c => HostedLabel(c.Text())).ToArray());
+            var projected = node.Value("nativeRows").Elements().ToArray();
+            var data = node.Value("rows").Elements().Select((row, index) =>
+            {
+                var native = index < projected.Length ? projected[index].Elements().ToArray() : [];
+                return row.Elements().Select((cell, column) =>
+                {
+                    var text = cell.Text();
+                    var label = HostedLabel(column < native.Length ? native[column].Text() : text);
+                    AutomationProperties.SetName(label, text);
+                    return label;
+                }).ToArray();
+            });
             rows = header ? data.Prepend(headings).ToArray() : data.ToArray();
             var sizing = node.Value("columnSizing");
             contentColumns = sizing.Number("contentColumns");

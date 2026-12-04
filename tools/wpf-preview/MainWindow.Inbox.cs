@@ -67,6 +67,7 @@ public partial class MainWindow
                 Padding = new Thickness(6, 4, 6, 4),
                 ToolTip = Text(row, "detail"),
             };
+            AutomationProperties.SetAutomationId(button, $"sidebar.inbox.{key.Target}.{key.RequestId}");
             System.Windows.Automation.AutomationProperties.SetName(button, $"{Text(row, "title")} · {Text(row, "detail")}");
             button.Click += (_, _) => OpenInbox(key);
             panel.Children.Add(button);
@@ -336,13 +337,22 @@ public partial class MainWindow
             }
             pinned.Measure(new Size(available, double.PositiveInfinity));
             var pinnedHeight = pinned.Children.Count > 0 ? pinned.DesiredSize.Height + gap : 0;
-            inboxFooter.Children.Add(new ScrollViewer
+            var padding = DesignResources.Number("depth.dialogPad");
+            // Keep the action wrapping width and place the scrollbar in the card padding.
+            group.SetResourceReference(MarginProperty, "Design.depth.dialogPad.right");
+            var viewport = new ScrollViewer
             {
                 Content = group, MaxHeight = Math.Max(height, footerLimit - pinnedHeight),
+                Margin = new Thickness(0, 0, -padding, 0),
                 Tag = "sidebar", Focusable = false, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
                 Template = (ControlTemplate)FindResource("YaacVerticalViewport"),
-            });
+            };
+            // WPF Track takes half its button-height resource as the minimum thumb length.
+            viewport.Resources[SystemParameters.VerticalScrollBarButtonHeightKey] =
+                2 * DesignResources.Number("scroll.thumbMin");
+            AutomationProperties.SetAutomationId(viewport, "dialog.inbox.actions.scroll");
+            inboxFooter.Children.Add(viewport);
             if (pinned.Children.Count > 0)
             {
                 pinned.SetResourceReference(MarginProperty, "Design.space.s.top");

@@ -410,6 +410,7 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     // An integrator's dialog from a target's inbox (docs/16): its layout on the dialog host.
     ("d-inbox-table", "integrator-table"),
     ("d-inbox-inputs", "integrator-inputs"),
+    ("d-inbox-edit-proof", "integrator-edit-proof"),
     ("d-inbox-image", "integrator-image"),
     ("d-inbox-nested", "integrator-nested"),
     ("d-inbox-many", "integrator-many-actions"),
@@ -2691,7 +2692,7 @@ git diff --check
             app.open(&threads::fix(), None);
             app.ui.open_address = Some((threads::fix(), "5173".into(), None));
         }
-        "d-inbox-table" | "d-inbox-inputs" | "d-inbox-image" | "d-inbox-nested" | "d-inbox-many" | "d-inbox-many@min" | "d-inbox-many28" | "d-inbox-many28@min" | "d-inbox-long" | "d-inbox-long@min" => {
+        "d-inbox-edit-proof" | "d-inbox-table" | "d-inbox-inputs" | "d-inbox-image" | "d-inbox-nested" | "d-inbox-many" | "d-inbox-many@min" | "d-inbox-many28" | "d-inbox-many28@min" | "d-inbox-long" | "d-inbox-long@min" => {
             app.open(&threads::fix(), None);
             let layout = match id {
                 "d-inbox-table" => serde_json::json!({ "type": "column", "children": [
@@ -2703,6 +2704,13 @@ git diff --check
                     { "type": "text", "text": "The backfill locks tokens while it runs.", "tone": "warning" },
                     { "type": "button", "id": "run", "label": "Run all three", "kind": "primary" },
                     { "type": "button", "id": "first", "label": "Run the first two" } ] }),
+                "d-inbox-edit-proof" => serde_json::json!({ "type": "column", "children": [
+                    { "type": "textInput", "id": "repo", "label": "Repository", "default": "example/source" },
+                    { "type": "textInput", "id": "notes", "label": "Notes", "multiline": true },
+                    { "type": "select", "id": "disabled", "label": "Unavailable selector", "disabled": true,
+                      "default": "fixed", "options": [{ "value": "fixed", "label": "Fixed" }] },
+                    { "type": "textInput", "id": "token", "label": "Token", "secret": true }
+                ] }),
                 "d-inbox-inputs" => serde_json::json!({ "type": "column", "children": [
                     { "type": "select", "id": "env", "label": "Environment", "required": true,
                       "options": [{ "value": "staging", "label": "Staging" }, { "value": "prod", "label": "Production" }] },
@@ -2752,12 +2760,13 @@ git diff --check
                     { "type": "button", "id": "mirror", "label": "Set up the mirror", "kind": "primary" } ] }),
             };
             let target = app.client.state.targets[0].entry.id.clone();
-            let title = match id { "d-inbox-table" => "Run the staging migrations?", "d-inbox-inputs" => "Deploy billing-service", "d-inbox-image" => "Review a visual change", "d-inbox-many" | "d-inbox-many@min" | "d-inbox-many28" | "d-inbox-many28@min" | "d-inbox-long" | "d-inbox-long@min" => "Release 2.14", _ => "Mirror a repository" };
-            let request = serde_json::json!({ "requestId": "d1", "state": "pending", "requestKind": "dialog", "title": title,
+            let title = match id { "d-inbox-edit-proof" => "Inbox edit proof", "d-inbox-table" => "Run the staging migrations?", "d-inbox-inputs" => "Deploy billing-service", "d-inbox-image" => "Review a visual change", "d-inbox-many" | "d-inbox-many@min" | "d-inbox-many28" | "d-inbox-many28@min" | "d-inbox-long" | "d-inbox-long@min" => "Release 2.14", _ => "Mirror a repository" };
+            let request_id = if id == "d-inbox-edit-proof" { "inbox-edit-proof" } else { "d1" };
+            let request = serde_json::json!({ "requestId": request_id, "state": "pending", "requestKind": "dialog", "title": title,
                 "source": { "channelId": "c1", "name": "deployer" }, "channelOpen": true, "layout": layout });
             if let Ok(inbox) = serde_json::from_value(serde_json::json!({ "target": target, "requests": [request], "channels": [{ "channelId": "c1", "name": "deployer", "connected": true }] })) {
                 app.client.state.inbox.replace(inbox);
-                app.ui.inbox_dialog = Some((target, "d1".into()));
+                app.ui.inbox_dialog = Some((target, request_id.into()));
             }
         }
         "d-quit" => {

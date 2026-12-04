@@ -76,6 +76,9 @@ fn decorate_layout(node: &DialogNode, frame: &mut Value) {
     match node {
         DialogNode::Table(table) => {
             frame["columnSizing"] = json!(inbox_layout::table_columns(&table.columns, &table.rows));
+            frame["nativeRows"] = json!(table.rows.iter().map(|row| {
+                row.iter().map(|cell| inbox_layout::table_native_text(cell)).collect::<Vec<_>>()
+            }).collect::<Vec<_>>());
         }
         DialogNode::Progress(progress) => {
             frame["caption"] = json!(inbox_layout::progress_label(progress.value.as_ref().and_then(serde_json::Number::as_f64)));
