@@ -28,7 +28,7 @@ public partial class SettingsView
         Grid.SetColumn(Scroller, wide ? 1 : 0);
         Grid.SetColumnSpan(Scroller, wide ? 1 : 2);
         var caption = settings ? DesignResources.Number("shell.titlebar") : 0;
-        var compactStrip = compact ? DesignResources.Number("control.height") + DesignResources.Number("space.s") : 0;
+        var compactStrip = compact ? LayoutCompactPageStrip(width) : 0;
         Scroller.Margin = new Thickness(0, caption + compactStrip, 0, 0);
         var available = width - (wide ? NavigationColumn.Width.Value : 0);
         if (settings && current?.Mode == "settings") SetSettingsWidth(current, available);
@@ -42,9 +42,43 @@ public partial class SettingsView
         surface.Root.Width = Math.Clamp(available - pad * 2 - gutter, 0, DesignResources.Number("shell.columnMax"));
     }
 
+    private double LayoutCompactPageStrip(double width)
+    {
+        var nav = DesignResources.Number("settings.navWidth");
+        var gap = DesignResources.Number("space.s");
+        var height = DesignResources.Number("control.height");
+        var inset = DesignResources.Number("settings.navContentEdge") - DesignResources.Number("row.padX");
+        CompactBackGlyph.FontFamily = YaacFonts.Icons;
+        CompactSettingsBack.Width = Math.Max(0, Math.Min(nav - 2 * inset, width - 2 * inset));
+        var room = Math.Max(0, width - 2 * DesignResources.Number("space.xl"));
+        var needsWidth = CompactSettingsNeeds.Visibility == Visibility.Visible ? CompactSettingsNeeds.MinWidth : 0;
+        var alongside = needsWidth > 0 && room >= needsWidth + gap + DesignResources.Number("menu.selectorMin");
+        CompactSettingsPage.Width = Math.Min(nav, alongside ? room - needsWidth - gap : room);
+        CompactSettingsPage.Margin = new Thickness(0, 0, alongside ? gap : 0, 0);
+        return gap + height + (needsWidth > 0 && !alongside ? gap + height : 0);
+    }
+
+    internal void ShowCapturePageMenu()
+    {
+        if (CompactSettingsPage.Visibility == Visibility.Visible && settingsMenuOpener is null && pages.Length > 0)
+            CompactPageClicked(CompactSettingsPage, new RoutedEventArgs());
+    }
+
+    internal void SetNeedsCount(int count)
+    {
+        CompactSettingsNeeds.Content = $"!  {count}";
+        CompactSettingsNeeds.MinWidth = DesignResources.Number("control.height") + 11
+            + 7 * Math.Max(0, count.ToString().Length - 1);
+        CompactSettingsNeeds.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        UpdateSettingsNavigation(ActualWidth);
+    }
+
+    private void CompactNeedsClicked(object sender, RoutedEventArgs e) => Emit("shell.needs", null);
+
     private void CompactPageClicked(object sender, RoutedEventArgs e) =>
         OpenSettingsMenu(CompactSettingsPage, pages.Select(entry =>
-            (entry.Id, entry.Label, entry.Id == activePage, (string?)null)), id => Emit("settings.page", new { id }));
+            (entry.Id, entry.Label, entry.Id == activePage, (string?)null)), id => Emit("settings.page", new { id }),
+            pageMenu: true);
 
     private void DismissSettingsMenuClicked(object sender, MouseButtonEventArgs args)
     {
@@ -62,7 +96,7 @@ public partial class SettingsView
     }
 
     private void OpenSettingsMenu(Button opener, IEnumerable<(string Id, string Label, bool Checked, string? Reason)> entries,
-        Action<string> choose)
+        Action<string> choose, bool pageMenu = false)
     {
         if (settingsMenuOpener == opener)
         {
@@ -71,16 +105,19 @@ public partial class SettingsView
         }
         DismissSettingsMenu();
         var bounds = opener.TransformToAncestor(SettingsRoot).TransformBounds(new Rect(opener.RenderSize));
-        var width = Math.Max(0, Math.Min(SettingsRoot.ActualWidth, Math.Max(bounds.Width, DesignResources.Number("menu.selectorMin"))));
+        var minimum = DesignResources.Number("menu.selectorMin");
+        var width = Math.Max(0, Math.Min(SettingsRoot.ActualWidth, pageMenu ? minimum : Math.Max(bounds.Width, minimum)));
+        var top = bounds.Bottom + DesignResources.Number("space.xs");
         var menu = new ListBox
         {
             Width = width,
             Padding = new Thickness(DesignResources.Number("menu.pad")),
-            MaxHeight = Math.Max(0, SettingsRoot.ActualHeight - bounds.Bottom - 8),
+            MaxHeight = Math.Max(0, SettingsRoot.ActualHeight - top - DesignResources.Number("space.s")),
             Style = (Style)FindResource("YaacVerticalList"),
             ItemContainerStyle = (Style)FindResource("YaacNavigationItem"),
-            BorderThickness = new Thickness(1),
+            BorderThickness = new Thickness(0),
         };
+        if (pageMenu) AutomationProperties.SetAutomationId(menu, "menu.surface.settings.pages");
         menu.SetResourceReference(BackgroundProperty, "YaacRaised");
         menu.SetResourceReference(BorderBrushProperty, "YaacRule");
         KeyboardNavigation.SetTabNavigation(menu, KeyboardNavigationMode.Cycle);
@@ -88,10 +125,18 @@ public partial class SettingsView
         ScrollViewer.SetVerticalScrollBarVisibility(menu, ScrollBarVisibility.Auto);
         foreach (var entry in entries)
         {
-            var item = new ListBoxItem { Content = (entry.Checked ? "✓  " : "    ") + entry.Label,
+            var content = new StackPanel { Orientation = Orientation.Horizontal };
+            var check = new TextBlock { FontFamily = YaacFonts.Icons };
+            check.SetResourceReference(WidthProperty, "Design.row.slot");
+            check.SetResourceReference(MarginProperty, "Design.row.gap.right");
+            if (entry.Checked) check.SetResourceReference(TextBlock.TextProperty, "Design.icons.check");
+            content.Children.Add(check);
+            content.Children.Add(new TextBlock { Name = "SettingsMenuLabel", Text = entry.Label });
+            var item = new ListBoxItem { Content = content,
                 Tag = entry.Id, ToolTip = entry.Reason, IsEnabled = entry.Reason is null };
             item.SetResourceReference(HeightProperty, "Design.row.one");
             AutomationProperties.SetName(item, entry.Label);
+            if (pageMenu) AutomationProperties.SetAutomationId(item, "menu.item.settings.pages." + entry.Id);
             menu.Items.Add(item);
             if (entry.Checked) menu.SelectedItem = item;
         }
@@ -115,7 +160,7 @@ public partial class SettingsView
             args.Handled = true;
         };
         Canvas.SetLeft(menu, Math.Clamp(bounds.Left, 0, Math.Max(0, SettingsRoot.ActualWidth - width)));
-        Canvas.SetTop(menu, bounds.Bottom);
+        Canvas.SetTop(menu, top);
         settingsMenuOpener = opener;
         SettingsMenuCanvas.Children.Add(menu);
         SettingsMenuLayer.Visibility = Visibility.Visible;

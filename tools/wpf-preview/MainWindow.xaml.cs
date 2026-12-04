@@ -180,6 +180,7 @@ public partial class MainWindow : Window
 
     private Size captureSize = new(1280, 800);
     private bool captureSidebarDrawer;
+    private bool captureSettingsPages;
     private bool capturedShell, capturedTranscript, capturedBrowser;
 
     private void SaveDemoCapture()
@@ -199,6 +200,7 @@ public partial class MainWindow : Window
             else UpdatePaneLayout();
             root.UpdateLayout();
             ApplyCommanderCapturePose();
+            if (captureSettingsPages && settingsOpen) SettingsPane.ShowCapturePageMenu();
             root.UpdateLayout();
             var bitmap = new RenderTargetBitmap((int)dimensions.Width, (int)dimensions.Height, 96, 96, PixelFormats.Pbgra32);
             bitmap.Render(root);
@@ -333,6 +335,7 @@ public partial class MainWindow : Window
         {
             captureSize = new Size(size[0].GetDouble(), size[1].GetDouble());
             captureSidebarDrawer = Flag(frame, "captureDrawer");
+            captureSettingsPages = Flag(frame, "captureSettingsPages");
             if (frame.Value("captureCommanderScroll") is { ValueKind: JsonValueKind.Number } scroll)
                 captureCommanderScroll = scroll.GetDouble();
         }
@@ -417,6 +420,7 @@ public partial class MainWindow : Window
         SidebarPane.BackButton.IsEnabled = RailBack.IsEnabled = Flag(shell, "canBack");
         SidebarPane.ForwardButton.IsEnabled = RailForward.IsEnabled = Flag(shell, "canForward");
         var count = shell.TryGetProperty("needs", out var needs) ? needs.GetInt32() : 0;
+        SettingsPane.SetNeedsCount(count);
         trayOnClose = Flag(shell, "trayOnClose");
         tray?.Update(count, Text(shell, "trayTooltip"));
         SidebarPane.NeedsButton.Content = RailNeeds.Content = $"!  {count}";

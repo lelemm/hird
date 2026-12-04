@@ -33,18 +33,22 @@
             </DockPanel>
         </Border>
         <StackPanel x:Name="CompactSettingsHeader" Grid.ColumnSpan="2" VerticalAlignment="Top" Visibility="Collapsed">
-            <Button x:Name="CompactSettingsBack" HorizontalAlignment="Left" Margin="8,4,0,0"
+            <Button x:Name="CompactSettingsBack" HorizontalAlignment="Left" Margin="8,4,0,4"
+                    HorizontalContentAlignment="Left" Padding="{DynamicResource Design.row.padX.horizontal}"
                     Style="{StaticResource YaacQuietButton}" Click="CloseClicked" Height="{DynamicResource Design.control.height}"
                     AutomationProperties.Name="Back to threads" AutomationProperties.AutomationId="settings.back"
                     shell:WindowChrome.IsHitTestVisibleInChrome="True">
                 <StackPanel Orientation="Horizontal">
-                    <TextBlock Text="←  Back to threads"/>
+                    <TextBlock x:Name="CompactBackGlyph" Text="{DynamicResource Design.icons.back}"
+                               Width="{DynamicResource Design.row.slot}" />
+                    <TextBlock x:Name="CompactBackLabel" Text="Back to threads" />
                     <TextBlock Text="Esc" Foreground="{DynamicResource YaacMuted}"
                                Margin="{DynamicResource Design.space.s.left}" FontSize="{DynamicResource Design.type.caption.size}" />
                 </StackPanel>
             </Button>
-            <Button x:Name="CompactSettingsPage" Margin="12,12,0,0" HorizontalAlignment="Left"
-                    HorizontalContentAlignment="Left" Width="{DynamicResource Design.settings.navWidth}"
+            <WrapPanel x:Name="CompactPageStrip" Margin="24,8,24,0" ItemHeight="{DynamicResource Design.control.height}">
+              <Button x:Name="CompactSettingsPage" Margin="{DynamicResource Design.space.s.right}"
+                    Padding="{DynamicResource Design.row.padX.horizontal}" HorizontalContentAlignment="Left"
                     Height="{DynamicResource Design.control.height}" Style="{StaticResource YaacQuietButton}"
                     AutomationProperties.Name="Settings page" AutomationProperties.AutomationId="settings.page-selector"
                     Click="CompactPageClicked">
@@ -52,7 +56,11 @@
                     <TextBlock x:Name="CompactPageLabel" Foreground="{DynamicResource YaacMuted}" />
                     <TextBlock x:Name="CompactPageValue" Margin="{DynamicResource Design.space.s.left}" />
                 </StackPanel>
-            </Button>
+              </Button>
+              <Button x:Name="CompactSettingsNeeds" Visibility="Collapsed" Click="CompactNeedsClicked"
+                      Style="{StaticResource YaacQuietButton}" Foreground="{DynamicResource YaacFailure}"
+                      AutomationProperties.Name="Needs you" AutomationProperties.AutomationId="settings.needs" />
+            </WrapPanel>
         </StackPanel>
         <ScrollViewer x:Name="Scroller" Grid.Column="1" VerticalScrollBarVisibility="Auto"
                       HorizontalScrollBarVisibility="Disabled" Focusable="False"

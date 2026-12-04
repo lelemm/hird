@@ -72,6 +72,7 @@ public partial class SettingsView
                 var control = row.Value("control");
                 var model = PreferenceControl(id, name, control);
                 var frame = new Grid { ToolTip = inert.Length == 0 ? null : inert };
+                AutomationProperties.SetAutomationId(frame, "settings.row." + id);
                 frame.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
                 frame.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
                 frame.ColumnDefinitions.Add(new ColumnDefinition());

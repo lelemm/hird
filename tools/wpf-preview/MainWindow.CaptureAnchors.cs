@@ -13,7 +13,6 @@ public partial class MainWindow
 {
     private void SaveCaptureAnchors(FrameworkElement root, string file, Size size)
     {
-        if (CommanderOverlay.Visibility != Visibility.Visible && TopModal is null) return;
         var anchors = new Dictionary<string, object>();
         void Record(string id, Rect visual, bool hit = false, Rect? text = null)
         {
@@ -24,6 +23,20 @@ public partial class MainWindow
             anchors[id] = fields;
         }
 
+        if (settingsOpen)
+        {
+            foreach (var control in CaptureControls(SettingsPane))
+            {
+                var id = AutomationProperties.GetAutomationId(control);
+                if (!IsIncludedInCapture(control, SettingsPane) ||
+                    !id.StartsWith("settings.", StringComparison.Ordinal) &&
+                    !id.StartsWith("menu.", StringComparison.Ordinal)) continue;
+                var label = CaptureDescendant<TextBlock>(control, "SettingsMenuLabel")
+                    ?? CaptureDescendant<TextBlock>(control, "CompactBackLabel");
+                Record(id, Rect.Intersect(BoundsIn(control, root), new Rect(size)),
+                    control is ButtonBase or ListBoxItem, label is null ? null : TextBounds(label, root));
+            }
+        }
         if (TopModal is { } dialog)
         {
             var id = AutomationProperties.GetAutomationId(dialog);
@@ -37,7 +50,7 @@ public partial class MainWindow
                     Record(anchor, BoundsIn(control, root), hit: true);
             }
         }
-        else
+        else if (CommanderOverlay.Visibility == Visibility.Visible)
         {
             Record("commander", BoundsIn(CommanderCard, root));
             var query = BoundsIn(CommanderQuery, root);
@@ -86,6 +99,7 @@ public partial class MainWindow
 
         }
 
+        if (anchors.Count == 0) return;
         File.WriteAllText(Path.ChangeExtension(file, ".anchors.json"), JsonSerializer.Serialize(new
         {
             viewport = new[] { size.Width, size.Height }, anchors,
@@ -94,6 +108,15 @@ public partial class MainWindow
 
     private static Rect BoundsIn(FrameworkElement control, Visual root) =>
         control.TransformToAncestor(root).TransformBounds(new Rect(control.RenderSize));
+
+    private static bool IsIncludedInCapture(FrameworkElement control, Visual root)
+    {
+        for (DependencyObject? current = control; current != root; current = VisualTreeHelper.GetParent(current))
+        {
+            if (current is null || current is UIElement { Visibility: not Visibility.Visible }) return false;
+        }
+        return true;
+    }
 
     private static Rect TextBounds(TextBlock text, Visual root) =>
         MeasureCaptureText(text, text.Text, BoundsIn(text, root));
