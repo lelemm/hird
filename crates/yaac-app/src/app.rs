@@ -1614,7 +1614,7 @@ impl YaacApp {
         };
         let mut client = client;
         if egui_ctx.data_mut(|data| data.remove_temp::<bool>(egui::Id::unique("mesa_fell_back"))).unwrap_or(false) {
-            client.notice("Mesa llvmpipe could not start. Using Direct3D 12 (WARP).");
+            client.notice(crate::display::MESA_FALLBACK_NOTICE);
         }
         let ui = UiState::new(launch.theme);
         let saved_prefs = ui.prefs();
@@ -3855,6 +3855,30 @@ pub(crate) mod tests {
 
     use super::*;
     use egui::Modifiers;
+
+    #[test]
+    fn mesa_recovery_notice_is_consumed_only_after_its_footer_is_drawn() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        app.display.file.mesa_notice_pending = true;
+        app.client.errors.clear();
+        let room = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960., 600.));
+        let draw_footer = |app: &mut YaacApp| {
+            let input = egui::RawInput { screen_rect: Some(room), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                crate::shell::window_error_notice(ui.ctx(), app, room, &mut Vec::new());
+            });
+            out.textures_delta.clear();
+        };
+
+        draw_footer(&mut app);
+        assert!(app.display.file.mesa_notice_pending);
+        app.client.notice(crate::display::MESA_FALLBACK_NOTICE);
+        for _ in 0..4 {
+            draw_footer(&mut app);
+        }
+        assert!(!app.display.file.mesa_notice_pending);
+    }
 
     #[test]
     fn mesa_startup_marker_survives_ui_until_a_successful_present() {

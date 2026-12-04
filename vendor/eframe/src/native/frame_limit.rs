@@ -33,12 +33,14 @@ pub(super) fn hidden_repaint_deadline(requested: Instant, now: Instant, interval
     requested.max(now + interval)
 }
 
-// Mesa can report success while an inherited driver override controls the interval.
 #[cfg(any(all(windows, feature = "glow"), test))]
-pub(super) fn report_mesa_swap_override(interval: i32, warn: impl FnOnce(i32)) {
-    if interval != 0 {
-        warn(interval);
-    }
+pub(super) fn clear_mesa_swap_override(remove: impl FnOnce(&str)) {
+    remove("WGL_SWAP_INTERVAL");
+}
+
+#[cfg(any(all(windows, feature = "glow"), test))]
+pub(super) fn validate_mesa_swap_interval(interval: i32) -> Result<(), i32> {
+    if interval == 0 { Ok(()) } else { Err(interval) }
 }
 
 #[cfg(test)]
@@ -46,11 +48,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn effective_swap_interval_override_warns_without_aborting_startup() {
-        report_mesa_swap_override(0, |_| panic!("interval zero needs no warning"));
-        let mut reported = None;
-        report_mesa_swap_override(1, |interval| reported = Some(interval));
-        assert_eq!(reported, Some(1));
+    fn mesa_removes_only_the_swap_interval_override() {
+        let mut env = std::collections::HashMap::from([
+            ("WGL_SWAP_INTERVAL".to_owned(), "1"),
+            ("OTHER_SETTING".to_owned(), "keep"),
+        ]);
+        clear_mesa_swap_override(|key| { env.remove(key); });
+        assert_eq!(env, std::collections::HashMap::from([("OTHER_SETTING".to_owned(), "keep")]));
+    }
+
+    #[test]
+    fn mesa_rejects_any_nonzero_effective_interval() {
+        assert_eq!(validate_mesa_swap_interval(0), Ok(()));
+        assert_eq!(validate_mesa_swap_interval(1), Err(1));
+        assert_eq!(validate_mesa_swap_interval(-1), Err(-1));
     }
 
     #[test]

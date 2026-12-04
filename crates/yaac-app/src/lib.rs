@@ -432,7 +432,7 @@ fn run_window(args: &[String]) -> ExitCode {
     let display_path: Option<std::path::PathBuf> = None;
     let display_path = display_path.or_else(|| std::env::var_os("YAAC_CONFIG_DIR").filter(|d| !d.is_empty()).map(|d| std::path::PathBuf::from(d).join("display.json")));
     let store = display::Store::at(display_path);
-    let (file, choice, plan, mesa_recovery) = display::prepare_start(
+    let (file, choice, plan) = display::prepare_start(
         &store, display::renderer_override(renderer_arg.as_deref()),
         yaac_core::display::Host::current(), display::built(), shots.is_none(),
     );
@@ -477,5 +477,5 @@ fn run_window(args: &[String]) -> ExitCode {
         tray,
         updater,
     };
-    display::run_window(&base, &plan, choice, file, &store, launch, mesa_recovery)
+    display::run_window(&base, &plan, choice, file, &store, launch)
 }

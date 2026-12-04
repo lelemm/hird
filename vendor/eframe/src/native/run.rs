@@ -532,9 +532,18 @@ pub fn run_glow(
     };
     #[cfg(windows)]
     if let Some(driver) = driver {
+        super::frame_limit::clear_mesa_swap_override(clear_process_env);
         return glutin::api::wgl::display::with_driver(&driver, run)?;
     }
     run()
+}
+
+#[cfg(all(windows, feature = "glow"))]
+#[expect(unsafe_code)]
+fn clear_process_env(key: &str) {
+    // SAFETY: Windows serializes access to the process environment. The driver
+    // reads this variable only after this call, during Mesa load/context setup.
+    unsafe { std::env::remove_var(key) };
 }
 
 #[cfg(feature = "glow")]

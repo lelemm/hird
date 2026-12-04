@@ -87,6 +87,8 @@ impl Store {
     }
 }
 
+pub(crate) const MESA_FALLBACK_NOTICE: &str = "Mesa llvmpipe could not start. Using Direct3D 12 (WARP).";
+
 /// What the window knows about its renderer (the Settings page shows it).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct DisplayState {
@@ -107,6 +109,13 @@ impl DisplayState {
             return;
         }
         if self.file.starting.take().is_some() {
+            self.store.save_in_background(self.file.clone());
+        }
+    }
+
+    /// Consume a pending startup notice once the footer draws it.
+    pub(crate) fn acknowledge_mesa_notice(&mut self) {
+        if std::mem::take(&mut self.file.mesa_notice_pending) {
             self.store.save_in_background(self.file.clone());
         }
     }
@@ -243,7 +252,7 @@ pub(crate) fn renderer_override(arg: Option<&str>) -> Option<Renderer> {
 #[cfg(feature = "desktop")]
 pub(crate) fn prepare_start(
     store: &Store, override_renderer: Option<Renderer>, host: Host, built: Built, allow_wpf: bool,
-) -> (DisplayFile, Renderer, Plan, bool) {
+) -> (DisplayFile, Renderer, Plan) {
     let mut file = store.load();
     let wpf = Renderer::WindowsWpf;
     let wpf_available = wpf.offered(host, built);
@@ -255,14 +264,13 @@ pub(crate) fn prepare_start(
         file.starting = file.starting.filter(|&renderer| renderer != wpf);
         file.crashed = file.crashed.filter(|&renderer| renderer != wpf);
     }
-    let mesa_recovery = file.starting == Some(Renderer::Mesa);
     file.note_unfinished_start();
     let mut choice = override_renderer.unwrap_or(file.renderer);
     if choice == wpf && (!allow_wpf || !wpf_available) {
         choice = Renderer::Auto;
     }
     let plan = yaac_core::display::plan(choice, host, built, file.crashed);
-    (file, choice, plan, mesa_recovery)
+    (file, choice, plan)
 }
 
 fn software_gl_key() -> egui::Id {
@@ -331,7 +339,7 @@ fn mesa_candidate(choice: Renderer) -> bool {
 /// Runs the window to its end on the planned renderer, falling back once. `base` builds the
 /// options every attempt shares.
 #[cfg(feature = "desktop")]
-pub(crate) fn run_window(base: &dyn Fn() -> eframe::NativeOptions, plan: &Plan, choice: Renderer, mut file: DisplayFile, store: &Store, launch: crate::Launch, mesa_recovery: bool) -> ExitCode {
+pub(crate) fn run_window(base: &dyn Fn() -> eframe::NativeOptions, plan: &Plan, choice: Renderer, mut file: DisplayFile, store: &Store, launch: crate::Launch) -> ExitCode {
     #[cfg(all(windows, feature = "glow", feature = "wgpu"))]
     let software_session = mesa_candidate(choice);
     #[cfg(not(all(windows, feature = "glow", feature = "wgpu")))]
@@ -435,7 +443,7 @@ pub(crate) fn run_window(base: &dyn Fn() -> eframe::NativeOptions, plan: &Plan, 
                     in_use.software = true;
                 }
                 in_use.fell_back = reason;
-                if software_session && r == Renderer::Software && (mesa_recovery || i > 0) {
+                if software_session && r == Renderer::Software && (f.mesa_notice_pending || i > 0) {
                     cc.egui_ctx.data_mut(|data| data.insert_temp(egui::Id::unique("mesa_fell_back"), true));
                 }
                 eprintln!("yaac: renderer {}", yaac_core::display::in_use_line(&in_use, host));
@@ -529,11 +537,11 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("display.json");
         std::fs::write(&path, r#"{"renderer":"windows-wpf","starting":"mesa","crashed":"windows-wpf"}"#).unwrap();
-        let (file, choice, _, mesa_recovery) =
+        let (file, choice, _) =
             prepare_start(&Store::at(Some(path)), None, Host::Windows, built, true);
         assert_eq!(choice, Renderer::Auto);
         assert_eq!(file.crashed, Some(Renderer::Mesa));
-        assert!(mesa_recovery);
+        assert!(file.mesa_notice_pending);
     }
 
     #[cfg(feature = "desktop")]
@@ -546,10 +554,10 @@ mod tests {
 
         for id in ["windows-wpf", "windows-compat"] {
             std::fs::write(&path, format!(r#"{{"renderer":"{id}","starting":"{id}","crashed":"{id}"}}"#)).unwrap();
-            let (file, choice, plan, mesa_recovery) = prepare_start(&store, None, Host::Windows, built, true);
+            let (file, choice, plan) = prepare_start(&store, None, Host::Windows, built, true);
 
             assert_eq!(file, DisplayFile::default());
-            assert!(!mesa_recovery);
+            assert!(!file.mesa_notice_pending);
             assert_eq!(choice, Renderer::Auto);
             assert_eq!(plan.first, Renderer::WgpuGl);
             assert_eq!(plan.fallback, Some(Renderer::Software));

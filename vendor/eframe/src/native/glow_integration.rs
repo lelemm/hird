@@ -1512,9 +1512,11 @@ impl GlutinWindowContext {
             {
                 // SAFETY: make_current above bound this surface and context.
                 let interval = unsafe { surface.current_swap_interval()? };
-                super::frame_limit::report_mesa_swap_override(interval, |interval| {
-                    eprintln!("yaac: Mesa reported WGL swap interval {interval} after requesting 0. An inherited WGL_SWAP_INTERVAL override can block swaps.");
-                });
+                super::frame_limit::validate_mesa_swap_interval(interval).map_err(|interval| {
+                    crate::Error::AppCreation(
+                        format!("Mesa reported WGL swap interval {interval} after requesting 0").into(),
+                    )
+                })?;
             }
 
             // we will reach this point only once in most platforms except android.

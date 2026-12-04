@@ -259,6 +259,8 @@ pub struct DisplayFile {
     /// The renderer that last failed to reach a first frame; skipped until the user picks a
     /// renderer again.
     pub crashed: Option<Renderer>,
+    /// A Mesa startup failure whose fallback message has yet to reach the footer.
+    pub mesa_notice_pending: bool,
 }
 
 impl DisplayFile {
@@ -274,6 +276,7 @@ impl DisplayFile {
             renderer: id("renderer").and_then(Renderer::from_id).unwrap_or_default(),
             starting: backend("starting"),
             crashed: backend("crashed"),
+            mesa_notice_pending: v.get("mesaNoticePending").and_then(Value::as_bool).unwrap_or(false),
         }
     }
 
@@ -286,15 +289,21 @@ impl DisplayFile {
         if let Some(c) = self.crashed {
             v["crashed"] = json!(c.id());
         }
+        if self.mesa_notice_pending {
+            v["mesaNoticePending"] = json!(true);
+        }
         v.to_string()
     }
 
     /// At start: a marker left by the previous start becomes a crash record.
     pub fn note_unfinished_start(&mut self) {
-        if let Some(s) = self.starting.take()
-            && self.crashed != Some(Renderer::Mesa)
-        {
-            self.crashed = Some(s);
+        if let Some(s) = self.starting.take() {
+            if s == Renderer::Mesa {
+                self.mesa_notice_pending = true;
+            }
+            if self.crashed != Some(Renderer::Mesa) {
+                self.crashed = Some(s);
+            }
         }
     }
 
@@ -302,6 +311,7 @@ impl DisplayFile {
     pub fn choose(&mut self, r: Renderer) {
         self.renderer = r;
         self.crashed = None;
+        self.mesa_notice_pending = false;
     }
 }
 
@@ -394,7 +404,7 @@ mod tests {
 
     #[test]
     fn the_start_marker_becomes_a_crash_until_the_user_picks_again() {
-        let mut f = DisplayFile { renderer: Renderer::Direct3D12, starting: None, crashed: None };
+        let mut f = DisplayFile { renderer: Renderer::Direct3D12, ..DisplayFile::default() };
         // Before initialising: the marker.
         f.starting = Some(Renderer::Direct3D12);
         let written = f.to_text();
@@ -501,6 +511,8 @@ pub mod software_gl {
             file.starting = Some(Renderer::Software);
             file.note_unfinished_start();
             assert_eq!(plan(file.crashed).first, Renderer::Software);
+            let recovered = crate::display::DisplayFile::parse(&file.to_text());
+            assert!(recovered.mesa_notice_pending);
             file.choose(Renderer::Auto);
             assert_eq!(plan(file.crashed).first, Renderer::Mesa);
         }
