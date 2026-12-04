@@ -289,6 +289,80 @@ test("a native singleton Delete question goes to the inbox and submits to the or
   assert.equal(await visible(), false);
 });
 
+test("queued questions from a deleted worker keep their original store after a provider rebind", async (t) => {
+  const home = tmpHome();
+  const daemon = await startDaemon(home);
+  const host = await client(daemon);
+  const open = fs.promises.open;
+  let release!: () => void;
+  const proceed = new Promise<void>(resolve => { release = resolve; });
+  t.after(async () => {
+    release();
+    fs.promises.open = open;
+    await host.close();
+    await daemon.stop("test");
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const { threadId, turnId } = await startThread(host, "/fake say ready");
+  await host.request("thread/subscribe", { threadId, epoch: 1, afterSeq: 0 });
+  await waitTurnDone(host, threadId, turnId);
+  const { native, storeKey } = daemon.core.thread(threadId)!.record;
+  assert.ok(storeKey);
+  await host.request("thread/delete", { threadId, opId: opId(), alsoInHarness: true });
+  const beforeRebind = fakeOf(daemon);
+  const primary = path.join(home, "deleted-questions");
+  let reached!: () => void;
+  let held = false;
+  const fsync = new Promise<void>(resolve => { reached = resolve; });
+  fs.promises.open = async (...args) => {
+    const handle = await open(...args);
+    const file = String(args[0]);
+    if (!held && path.dirname(file) === primary && path.basename(file).includes(".tmp-")) {
+      held = true;
+      const sync = handle.sync.bind(handle);
+      handle.sync = async () => { reached(); await proceed; await sync(); };
+    }
+    return handle;
+  };
+  const first = emitLateDeletedQuestion(daemon, native, "old-store-first");
+  void first.catch(() => {});
+  await fsync;
+  const both = Promise.all([first, emitLateDeletedQuestion(daemon, native, "old-store-second")]);
+  void both.catch(() => {});
+  try {
+    await host.request("providerInstance/update", {
+      opId: opId(), id: FAKE, env: { FAKE_STORE: path.join(home, "store-b") }, confirmStoreChange: true,
+    });
+    assert.notEqual(daemon.core.registry.get(FAKE)?.descriptor.store.key, storeKey);
+    assert.notEqual(fakeOf(daemon), beforeRebind);
+  } finally {
+    release();
+  }
+  await both;
+  const { requests } = await host.request<InboxListResult>("inbox/list", {});
+  assert.equal(requests.length, 2);
+  const observed = requests.map(item => {
+    assert.equal(item.requestKind, "dialog");
+    const { requestId, title } = item;
+    assert.equal(title, "From a deleted worker");
+    const { source } = JSON.parse(fs.readFileSync(path.join(primary, requestId + ".json"), "utf8"));
+    assert.equal(source.store, storeKey);
+    assert.equal(source.native, native);
+    return source.requestId;
+  });
+  assert.deepEqual(observed.sort(), ["old-store-first", "old-store-second"]);
+  assert.equal(daemon.core.threadByNative(FAKE, native), undefined);
+  const replacement = daemon.core.registry.get(FAKE)!.provider!;
+  let answers = 0;
+  replacement.hasPendingRequest = () => true;
+  replacement.respond = async () => { answers++; };
+  await assert.rejects(host.request("inbox/respond", {
+    opId: opId(), requestId: requests[1]!.requestId,
+    response: { requestKind: "dialog", action: "answer", values: { q0: "Stay here" } },
+  }), code("provider_unavailable"));
+  assert.equal(answers, 0);
+});
+
 test("a daemon reopens a staged deleted question while its primary store is still blocked", async (t) => {
   const home = tmpHome();
   let daemon = await startDaemon(home);
