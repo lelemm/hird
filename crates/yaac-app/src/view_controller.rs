@@ -425,7 +425,7 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
                     app.browsers.fit_window(&thread, one_view, focused);
                 }
             }
-            let current = view(
+            let mut current = view(
                 &app,
                 selected_settings_target.as_ref(),
                 insert.as_ref().map(|(_, v)| v),
@@ -434,6 +434,11 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
                 &mut preview_markdown,
                 (window_shown && !app.ui.settings && agent_rows_visible).then_some(&ctx),
             );
+            if app.ui.platform == yaac_core::input::Platform::Android
+                && let Some(shell) = current.get_mut("shell")
+            {
+                shell["palette"] = app.palette_for(&ctx).wpf_colors();
+            }
             let mut changes: Map<String, Value> = current
                 .iter()
                 .filter(|(key, value)| previous.get(*key) != Some(*value))

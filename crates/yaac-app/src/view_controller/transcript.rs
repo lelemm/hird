@@ -154,7 +154,7 @@ fn card(app: &YaacApp, viewing: &ThreadKey, key: &ThreadKey, transcript: &Transc
     );
     if let CardState::Automatic { text, detail } = &status {
         // P342: a quiet line, not a card; it opens to the harness's reason and the input.
-        return json!({ "kind": "activity", "mark": "✓", "lead": text, "detail": (!detail.is_empty()).then_some(detail),
+        return json!({ "kind": "activity", "icon": "done", "lead": text, "detail": (!detail.is_empty()).then_some(detail),
             "tone": "muted", "disclosureName": "approval", "copyText": text });
     }
     let pending = matches!(status, CardState::Pending { actionable: true });
@@ -347,6 +347,10 @@ fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
                         "kind": match t.role { Some(TextRole::Pasted) => "pasted", Some(TextRole::Command) => "command",
                             Some(TextRole::Context) => "detail", _ => "markdown" },
                         "text": t.text, "label": t.label,
+                        "disclosure": (t.role == Some(TextRole::Pasted)).then(|| json!({
+                            "closed": yaac_core::message::pasted_label(yaac_core::message::line_count(&t.text)),
+                            "open": yaac_core::message::HIDE_PASTED,
+                        })),
                     })),
                     InputPart::Image(image) => attachments.push(json!({ "label": image.name.as_deref().unwrap_or(image.upload_id.as_str()),
                         "image": true, "missing": transcript.missing_uploads.contains(&image.upload_id),
@@ -358,6 +362,13 @@ fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
                 }
             }
             let mut row = json!({ "kind": "user", "title": "You", "parts": parts, "attachments": attachments });
+            let context_count = yaac_core::message::context(message).len();
+            if context_count > 0 {
+                row["contextDisclosure"] = json!({
+                    "closed": yaac_core::message::context_label(context_count),
+                    "open": yaac_core::message::HIDE_CONTEXT,
+                });
+            }
             if let Some(p) = transcript.pending_of(&item.id) {
                 let (status, actions) = match &p.state {
                     SendState::Sending => ("Sending…", vec![]),
@@ -388,7 +399,7 @@ fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
         ItemBody::Reasoning(_) => {
             let line = activity::line_of(&app.client.state, map, key, 0, item)?;
             let thought = activity::thought_text(item);
-            json!({ "kind": "activity", "mark": "•", "lead": line.text, "message": thought,
+            json!({ "kind": "activity", "lead": line.text, "message": thought,
                 "defaultExpanded": thought.is_some(), "disclosureName": "thought", "copyText": line.text })
         }
         ItemBody::ToolCall(t) if t.workflow.is_some() && yaac_core::workflow::card(&app.client.state, key, item).is_some() => {
@@ -423,13 +434,13 @@ fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
             let line = agentcall::line(&app.client.state, map, key, Some(transcript), item, call);
             let detail = agentcall::detail(Some(transcript), t, call);
             let failed = item.status == ItemStatus::Failed || call.outcome == Some(AgentCallOutcome::Failed);
-            let mark = if failed { "×" } else { match (&call.kind, &call.outcome) {
-                (AgentCallKind::Message, Some(AgentCallOutcome::Resumed)) | (AgentCallKind::Resume, _) => "↻",
-                (AgentCallKind::Message, _) => "↗",
-                (AgentCallKind::Spawn, _) => "⑂",
-                (AgentCallKind::Wait, Some(AgentCallOutcome::Returned)) if item.status != ItemStatus::InProgress => "↙",
-                (AgentCallKind::Wait, _) => "⌛",
-                _ => "•",
+            let icon = if failed { Some("failed") } else { match (&call.kind, &call.outcome) {
+                (AgentCallKind::Message, Some(AgentCallOutcome::Resumed)) | (AgentCallKind::Resume, _) => Some("refresh"),
+                (AgentCallKind::Message, _) => Some("mesh-out"),
+                (AgentCallKind::Spawn, _) => Some("fork"),
+                (AgentCallKind::Wait, Some(AgentCallOutcome::Returned)) if item.status != ItemStatus::InProgress => Some("mesh-in"),
+                (AgentCallKind::Wait, _) => Some("waiting"),
+                _ => None,
             }};
             let pills: Vec<_> = line.pills.iter().enumerate().map(|(index, pill)| {
                 let mut action = sidebar_view::action(&format!("openCall:{index}"), &pill.label, pill.key.is_some());
@@ -450,10 +461,11 @@ fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
                 Vec::new()
             };
             tool_images(app, key, item, t, &mut parts);
-            json!({ "kind": "call", "mark": mark, "lead": line.lead, "after": line.after,
+            json!({ "kind": "call", "icon": icon, "lead": line.lead, "after": line.after,
                 "preview": line.preview, "tail": tail, "pills": pills, "tone": if failed { "error" } else { "muted" },
                 "heading": detail.heading, "message": detail.text, "result": detail.result, "receipt": detail.status,
-                "disclosureLabel": legacy.then_some("Raw call"),
+                "disclosureLabel": legacy.then_some(activity::RAW_CALL),
+                "disclosure": legacy.then(|| json!({ "closed": activity::RAW_CALL, "open": activity::HIDE_RAW_CALL })),
                 "parts": parts, "copyText": line.plain(),
             })
         }
@@ -476,7 +488,7 @@ fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
             tool_output_details(t, &mut parts);
             tool_images(app, key, item, t, &mut parts);
             json!({
-                "kind": "tool", "mark": if line.failed { "×" } else { "•" },
+                "kind": "tool", "icon": line.failed.then_some("failed"),
                 "lead": yaac_core::message::one_line(&line.text),
                 "tone": if line.failed { "error" } else { "muted" },
                 "parts": parts,
@@ -488,18 +500,18 @@ fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
             let detail = p.explanation.iter().map(String::as_str).map(str::to_owned)
                 .chain(p.steps.iter().map(|s| format!("{} {}", if s.state == yaac_protocol::PlanStepState::Completed { "✓" } else { "○" }, s.text)))
                 .collect::<Vec<_>>().join("\n");
-            json!({ "kind": "activity", "mark": "•", "lead": line.text, "detail": detail,
+            json!({ "kind": "activity", "lead": line.text, "detail": detail,
                 "disclosureName": "plan", "copyText": line.text })
         }
         ItemBody::Request(r) => card(app, key, key, transcript, item, r),
         ItemBody::Notice(n) if n.notice_kind != yaac_protocol::NoticeKind::BudgetExhausted => {
             let line = yaac_core::activity::line_of(&app.client.state, map, key, 0, item)?;
-            let mark = match line.mark {
-                yaac_core::activity::LineMark::Interrupted => "▪",
-                _ if line.failed => "×",
-                _ => "ⓘ",
+            let icon = match line.mark {
+                yaac_core::activity::LineMark::Interrupted => "stop",
+                _ if line.failed => "error",
+                _ => "info",
             };
-            json!({ "kind": "activity", "mark": mark, "lead": line.text, "detail": activity::notice_detail(n),
+            json!({ "kind": "activity", "icon": icon, "lead": line.text, "detail": activity::notice_detail(n),
                 "tone": if line.failed { "error" } else { "muted" },
                 "disclosureName": "notice", "copyText": line.text })
         }
@@ -524,7 +536,7 @@ fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
                 && let Some(ago) = yaac_core::time::ago(app.now(), &m.message.sent_at) {
                 receipt.push_str(&format!(" · {ago}"));
             }
-            json!({ "kind": "call", "mark": "↗", "heading": "To", "message": m.message.text,
+            json!({ "kind": "call", "icon": "mesh-out", "heading": "To", "message": m.message.text,
                 "preview": yaac_core::message::one_line(&m.message.text), "pills": [peer_action(app, map, &m.to, gone)],
                 "tail": receipt, "receipt": receipt, "tone": if m.receipt.status == ReceiptStatus::Failed { "error" } else { "muted" } })
         }
@@ -535,12 +547,12 @@ fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
                 peer["anchor"] = json!(format!("transcript.agent.{}.from", item.id));
                 json!({ "kind": "task", "text": m.message.text, "taskPeer": peer })
             } else {
-                json!({ "kind": "call", "mark": "↙", "heading": "From", "message": m.message.text,
+                json!({ "kind": "call", "icon": "mesh-in", "heading": "From", "message": m.message.text,
                     "receipt": yaac_core::time::ago(app.now(), &m.message.sent_at).map(|ago| format!("Sent {ago}")),
                     "preview": yaac_core::message::one_line(&m.message.text), "pills": [peer_action(app, map, &m.from, false)] })
             }
         }
-        ItemBody::MeshSpawn(m) => json!({ "kind": "call", "mark": "⑂", "lead": "Started", "heading": "Workers",
+        ItemBody::MeshSpawn(m) => json!({ "kind": "call", "icon": "fork", "lead": "Started", "heading": "Workers",
             "pills": m.threads.iter().map(|t| {
                 let mut pill = peer_action(app, map, &t.peer, false);
                 let agent = app.client.state.key_of(&t.peer.address).and_then(|k| yaac_core::agents::row_for(&app.client.state, map, &k, 0));
@@ -548,10 +560,10 @@ fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
                     agent.as_ref().map(|r| r.activity.as_str()), t.error.as_deref()].into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · "));
                 pill
             }).collect::<Vec<_>>() }),
-        ItemBody::MeshWait(m) => json!({ "kind": "call", "mark": "⌛", "lead": "Waiting for",
+        ItemBody::MeshWait(m) => json!({ "kind": "call", "icon": "waiting", "lead": "Waiting for",
             "heading": if m.for_messages { "Ends on any message, or when these finish" } else { "Waiting for" },
             "pills": m.targets.iter().map(|t| peer_action(app, map, &t.peer, false)).collect::<Vec<_>>() }),
-        _ => json!({ "kind": "activity", "mark": "•", "lead": item.kind() }),
+        _ => json!({ "kind": "activity", "lead": item.kind() }),
     };
     let complete = item.status != ItemStatus::InProgress;
     if let Some(parts) = row["parts"].as_array_mut() {
@@ -661,10 +673,11 @@ fn render_file(app: &YaacApp, key: &ThreadKey, item: &Item, line: &ActivityLine,
     let part = line.diff.expect("file activity");
     let (added, removed) = diff::counts(part.added, part.removed);
     let mut row = json!({
-        "id": id, "actionId": item.id, "kind": "tool", "mark": "•", "lead": line.text,
+        "id": id, "actionId": item.id, "kind": "tool", "lead": line.text,
         "added": added, "removed": removed, "activityOpen": line.expanded, "copyText": line.text,
         "activityToggle": sidebar_view::action(&format!("toggleFile:{}", part.file), "Toggle file diff", true),
         "disclosureName": "file diff",
+        "holds": activity::holds(item, line), "stepLabel": activity::step_label("diff", line.expanded),
     });
     if line.expanded && let ItemBody::ToolCall(tool) = &item.body {
         let files = markdown.diffs.get(&item.id, &tool.output);
@@ -714,7 +727,7 @@ fn diff_excerpt(file: &FileDiff, shown: usize) -> (String, usize) {
 
 fn run_row(first: &ItemId, text: &str, failed: bool, open: bool) -> Value {
     json!({ "id": format!("~run:{first}"), "actionId": first, "kind": "activity",
-        "mark": if failed { "×" } else { "›" }, "tone": if failed { "error" } else { "muted" },
+        "icon": failed.then_some("failed"), "tone": if failed { "error" } else { "muted" },
         "lead": text, "disclosureName": "command group", "groupOpen": open, "copyText": text,
         "groupToggle": sidebar_view::action("toggleRun", "Toggle command group", true) })
 }
@@ -747,12 +760,14 @@ impl Projection<'_> {
                     return;
                 };
                 if let Some(line) = line
-                    && activity::holds(item, line).is_some()
+                    && let Some(holds) = activity::holds(item, line)
                     && (row["parts"].as_array().is_some_and(|parts| !parts.is_empty())
                         || row["pills"].as_array().is_some_and(|pills| !pills.is_empty())
                         || ["detail", "message", "result", "receipt"].iter()
                             .any(|field| row[*field].as_str().is_some_and(|text| !text.is_empty())))
                 {
+                    row["stepLabel"] = json!(activity::step_label(&holds, line.expanded));
+                    row["holds"] = json!(holds);
                     row["activityOpen"] = json!(line.expanded);
                     row["activityToggle"] = sidebar_view::action("toggleActivity", "Toggle details", true);
                 }
@@ -857,7 +872,7 @@ impl Projection<'_> {
             Block::Worked { turn, text, failed, error, expanded } => {
                 if let Some(first) = items.iter().find(|item| item.turn_id == turn) {
                     self.push(json!({ "id": format!("~worked:{turn}"), "actionId": first.id, "kind": "worked",
-                        "mark": "›", "tone": if failed { "error" } else { "muted" }, "lead": text,
+                        "icon": failed.then_some("failed"), "tone": if failed { "error" } else { "muted" }, "lead": text,
                         "groupError": error, "groupOpen": expanded, "disclosureName": "turn work",
                         "groupToggle": sidebar_view::action("toggleWorked", "Toggle turn work", true) }), &turn);
                 }
@@ -866,7 +881,7 @@ impl Projection<'_> {
                 let (added, removed) = yaac_core::diff::counts(totals.added, totals.removed);
                 let text = totals.text();
                 self.push(json!({ "id": format!("~changes:{turn}"), "actionId": items.first(), "kind": "changes",
-                    "mark": "›", "lead": text, "added": added, "removed": removed, "copyText": text,
+                    "lead": text, "added": added, "removed": removed, "copyText": text,
                     "tail": if expanded { "hide all" } else { "show all" },
                     "groupOpen": expanded, "disclosureName": "turn file changes",
                     "groupToggle": sidebar_view::action("toggleTurnChanges", "Toggle turn file changes", true) }), &turn);

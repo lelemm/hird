@@ -1,6 +1,11 @@
 package dev.yaac.android.ui
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -95,6 +100,18 @@ fun Icon(icon: YIcon, tint: Color, modifier: Modifier = Modifier, size: Dp = 18.
             if (icon.filled) drawPath(path, tint, style = Fill)
             else drawPath(path, tint, style = Stroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round))
         }
+    }
+}
+
+/** A named icon from the bundled face and the controller's icon table. */
+@Composable
+fun DesignIcon(name: String, tint: Color, modifier: Modifier = Modifier, size: Dp = LocalMetrics.current.icon) {
+    val metrics = LocalMetrics.current
+    val glyph = remember(metrics, name) { metrics.glyph(name) } ?: return
+    val glyphSize = with(LocalDensity.current) { size.toSp() }
+    Box(modifier.size(size), contentAlignment = Alignment.Center) {
+        BasicText(glyph, style = TextStyle(color = tint, fontFamily = UiFont, fontSize = glyphSize, lineHeight = glyphSize),
+            maxLines = 1, softWrap = false)
     }
 }
 

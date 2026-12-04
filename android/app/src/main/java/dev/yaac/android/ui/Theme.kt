@@ -1,7 +1,13 @@
 package dev.yaac.android.ui
 
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LocalRippleConfiguration
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalConfiguration
+import android.content.res.Configuration
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material3.ColorScheme
@@ -20,12 +26,15 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import dev.yaac.android.R
+import dev.yaac.android.core.double
 import dev.yaac.android.core.flag
 import dev.yaac.android.core.get
 import dev.yaac.android.core.long
+import dev.yaac.android.core.obj
+import dev.yaac.android.core.text
 import kotlinx.serialization.json.JsonElement
 
-/** The palette tokens, by the names the WPF renderer uses (`tools/wpf-preview/Palette.cs`). */
+/** Built-in colors for the connection screen and the interval before the controller starts. */
 private val Tokens: List<Triple<String, Long, Long>> = listOf(
     Triple("YaacCanvas", 0x16181D, 0xFFFFFF),
     Triple("YaacPanel", 0x1B1E24, 0xF5F6F8),
@@ -39,7 +48,13 @@ private val Tokens: List<Triple<String, Long, Long>> = listOf(
     Triple("YaacOnAccent", 0x16181D, 0xFFFFFF),
     Triple("YaacLink", 0xE6E8EC, 0x1A1D23),
     Triple("YaacSelected", 0x2A2E37, 0xE6E8EC),
-    Triple("YaacHover", 0x1E2128, 0xF3F4F7),
+    Triple("YaacHover", 0x242830, 0xECEEF1),
+    Triple("YaacPressed", 0x303540, 0xDDE1E7),
+    Triple("YaacSelection", 0x3D4451, 0xCBD0D9),
+    Triple("YaacUnavailable", 0x8891A0, 0x646E7C),
+    Triple("YaacGitAdded", 0x73C991, 0x166F31),
+    Triple("YaacGitModified", 0xE2C08D, 0x855D00),
+    Triple("YaacGitDeleted", 0xF47C7C, 0xC22E29),
     Triple("YaacUnread", 0x6495ED, 0x4A7FE0),
     Triple("YaacWarning", 0xF2B24C, 0x8F5600),
     Triple("YaacFailure", 0xFF7C87, 0xBF2636),
@@ -71,6 +86,13 @@ class YaacColors(val dark: Boolean, private val values: Map<String, Color>) {
     val muted get() = this["YaacMuted"]
     val accent get() = this["YaacAccent"]
     val onAccent get() = this["YaacOnAccent"]
+    val pressed get() = this["YaacPressed"]
+    val selection get() = this["YaacSelection"]
+    val unavailable get() = this["YaacUnavailable"]
+    val gitAdded get() = this["YaacGitAdded"]
+    val gitModified get() = this["YaacGitModified"]
+    val gitDeleted get() = this["YaacGitDeleted"]
+    val scrim get() = values["YaacScrim"] ?: Color.Black.copy(alpha = 0.5f)
     val selected get() = this["YaacSelected"]
     val unread get() = this["YaacUnread"]
     val warning get() = this["YaacWarning"]
@@ -89,9 +111,8 @@ class YaacColors(val dark: Boolean, private val values: Map<String, Color>) {
     }
 
     companion object {
-        /** As WPF's `Palette.SetTheme`: `custom` reads its own `dark` flag and per-token RGB. */
-        fun of(theme: String?, custom: JsonElement?, systemDark: Boolean): YaacColors {
-            val c = custom.takeIf { theme == "custom" && it is kotlinx.serialization.json.JsonObject }
+        fun of(theme: String?, palette: JsonElement?, systemDark: Boolean): YaacColors {
+            val c = palette.obj
             val dark = when {
                 c != null -> c["dark"].flag(true)
                 theme == "light" -> false
@@ -99,8 +120,12 @@ class YaacColors(val dark: Boolean, private val values: Map<String, Color>) {
                 else -> true
             }
             val map = Tokens.associate { (name, d, l) ->
-                val rgb = c?.get(name).long ?: if (dark) d else l
-                name to Color(0xFF000000 or (rgb and 0xFFFFFF))
+                name to Color(0xFF000000 or (if (dark) d else l))
+            }.toMutableMap()
+            c?.forEach { (name, value) ->
+                value.long?.let { rgb ->
+                    map[name] = Color(if (name == "YaacScrim") rgb else (0xFF000000 or rgb))
+                }
             }
             return YaacColors(dark, map)
         }
@@ -117,25 +142,43 @@ val UiFont = FontFamily(
 val MonoFont = FontFamily(Font(R.font.yaac_mono, FontWeight.Normal))
 
 @Immutable
-class YaacType(scale: Float) {
-    val ui = TextStyle(fontFamily = UiFont, fontSize = (14 * scale).sp, lineHeight = (19 * scale).sp)
-    val small = TextStyle(fontFamily = UiFont, fontSize = (12 * scale).sp, lineHeight = (16 * scale).sp)
-    val prose = TextStyle(fontFamily = UiFont, fontSize = (16 * scale).sp, lineHeight = (23 * scale).sp)
-    val title = TextStyle(fontFamily = UiFont, fontSize = (17 * scale).sp, lineHeight = (22 * scale).sp, fontWeight = FontWeight.SemiBold)
-    val heading = TextStyle(fontFamily = UiFont, fontSize = (15 * scale).sp, lineHeight = (20 * scale).sp, fontWeight = FontWeight.SemiBold)
-    val mono = TextStyle(fontFamily = MonoFont, fontSize = (13 * scale).sp, lineHeight = (18 * scale).sp)
-    val monoSmall = TextStyle(fontFamily = MonoFont, fontSize = (12 * scale).sp, lineHeight = (16 * scale).sp)
+class YaacType(scale: Float, design: JsonElement? = null, compact: Boolean = true) {
+    private fun style(value: JsonElement?, size: Int, line: Int, scale: Float,
+        family: FontFamily = UiFont, bold: Boolean = false) = TextStyle(
+        fontFamily = family,
+        fontSize = ((value["size"].double?.toFloat() ?: size.toFloat()) * scale).sp,
+        lineHeight = ((value["line"].double?.toFloat() ?: line.toFloat()) * scale).sp,
+        fontWeight = if (value["bold"].flag(bold)) FontWeight.Bold else FontWeight.Normal,
+    )
+
+    private val type = design["type"]
+    val ui = style(type["ui"], 14, 20, scale)
+    val small = style(type["caption"], 12, 16, scale)
+    val prose = if (compact) style(design["phone"]["message"], 16, 24, scale)
+        else style(type["message"], 15, 22, scale)
+    val rowTitle = style(type["rowTitle"], 14, 20, scale, bold = true)
+    val title = style(type["title"], 20, 28, scale, bold = true)
+    val heading = style(type["section"], 16, 24, scale, bold = true)
+    val mono = style(type["mono"], 13, 20, scale, MonoFont)
+    val monoSmall = style(type["caption"], 12, 16, scale, MonoFont)
 }
 
 val LocalType = staticCompositionLocalOf { YaacType(1f) }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun YaacTheme(shell: JsonElement?, content: @Composable () -> Unit) {
+fun YaacTheme(shell: JsonElement?, design: JsonElement? = null, content: @Composable () -> Unit) {
     val systemDark = isSystemInDarkTheme()
-    val theme = shell["theme"]
-    val colors = YaacColors.of((theme as? kotlinx.serialization.json.JsonPrimitive)?.content, shell["customPalette"], systemDark)
-    val scale = (shell["fontScale"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toFloatOrNull()?.coerceIn(0.7f, 2f) ?: 1f
-    val type = YaacType(scale)
+    val theme = shell["theme"].text
+    val palette = shell["palette"].obj ?: shell["customPalette"].obj.takeIf { theme == "custom" }
+    val colors = remember(theme, palette, systemDark) { YaacColors.of(theme, palette, systemDark) }
+    val scale = shell["fontScale"].double?.toFloat()?.coerceIn(0.7f, 2f) ?: 1f
+    val config = LocalConfiguration.current
+    val mediumWidth = design["phone"]["mediumWidth"].double ?: 600.0
+    val compact = config.screenWidthDp < mediumWidth && config.orientation != Configuration.ORIENTATION_LANDSCAPE
+    val type = remember(scale, design, compact) { YaacType(scale, design, compact) }
+    val metrics = remember(design, compact) { YaacMetrics(design, compact) }
+    val indication = remember(colors) { PressedFill(colors.pressed) }
     // Material components are used only for their mechanics; every colour is a YAAC token,
     // with no accent and no elevation tint.
     val base: ColorScheme = if (colors.dark) darkColorScheme() else lightColorScheme()
@@ -145,7 +188,7 @@ fun YaacTheme(shell: JsonElement?, content: @Composable () -> Unit) {
         surfaceVariant = colors.input, onSurfaceVariant = colors.muted, surfaceTint = Color.Transparent,
         surfaceContainerLow = colors.panel, surfaceContainer = colors.raised, surfaceContainerHigh = colors.raised,
         surfaceContainerHighest = colors.raised, surfaceContainerLowest = colors.canvas,
-        outline = colors.rule, outlineVariant = colors.rule, error = colors.failure, scrim = Color.Black.copy(alpha = 0.5f),
+        outline = colors.rule, outlineVariant = colors.rule, error = colors.failure, scrim = colors.scrim,
     )
     // The system bars' icons follow the theme: light icons on dark, dark icons on light.
     val activity = androidx.compose.ui.platform.LocalContext.current as? androidx.activity.ComponentActivity
@@ -158,8 +201,11 @@ fun YaacTheme(shell: JsonElement?, content: @Composable () -> Unit) {
         CompositionLocalProvider(
             LocalYaac provides colors,
             LocalType provides type,
+            LocalMetrics provides metrics,
+            LocalIndication provides indication,
+            LocalRippleConfiguration provides null,
             LocalContentColor provides colors.text,
-            LocalTextSelectionColors provides TextSelectionColors(colors.focus, colors["YaacSelected"]),
+            LocalTextSelectionColors provides TextSelectionColors(colors.focus, colors.selection),
             content = content,
         )
     }

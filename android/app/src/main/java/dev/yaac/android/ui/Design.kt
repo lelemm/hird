@@ -1,0 +1,91 @@
+package dev.yaac.android.ui
+
+import androidx.compose.foundation.IndicationNodeFactory
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.node.DelegatableNode
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.invalidateDraw
+import androidx.compose.ui.unit.dp
+import dev.yaac.android.core.double
+import dev.yaac.android.core.get
+import dev.yaac.android.core.int
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonElement
+
+/** Measures the content in window-size metrics while retaining Android's full-size touch targets. */
+@Immutable
+class YaacMetrics(private val design: JsonElement?, val compact: Boolean) {
+    fun number(group: String, name: String, fallback: Float): Float =
+        design[group][name].double?.toFloat() ?: fallback
+
+    fun dp(group: String, name: String, fallback: Float) = number(group, name, fallback).dp
+
+    val hair = dp("space", "hair", 2f)
+    val xs = dp("space", "xs", 4f)
+    val s = dp("space", "s", 8f)
+    val m = dp("space", "m", 12f)
+    val l = dp("space", "l", 16f)
+    val xl = dp("space", "xl", 24f)
+    val xxl = dp("space", "xxl", 32f)
+    val panelInset = dp("space", "panelInset", 16f)
+    val touch = dp("phone", "touch", 48f)
+    val oneLine = if (compact) dp("phone", "one", 48f) else dp("row", "one", 32f)
+    val twoLine = if (compact) dp("phone", "two", 56f) else dp("row", "two", 48f)
+    val threeLine = if (compact) dp("phone", "three", 76f) else dp("row", "three", 68f)
+    val activity = if (compact) dp("phone", "activity", 36f) else dp("row", "activity", 28f)
+    val control = if (compact) dp("phone", "control", 44f) else dp("control", "height", 32f)
+    val icon = dp("row", "icon", 16f)
+    val actionIcon = if (compact) dp("phone", "actionIcon", 20f) else icon
+    val unreadDot = dp("row", "unreadDot", 6f)
+    val gutter = if (compact) dp("phone", "chatGutter", 16f) else dp("space", "chatGutter", 24f)
+    val cardPadX = if (compact) dp("phone", "cardPadX", 16f) else dp("transcript", "taskPadX", 14f)
+    val cardPadY = if (compact) dp("phone", "cardPadY", 12f) else dp("transcript", "taskPadY", 10f)
+    val controlRadius = dp("radius", "control", 6f)
+    val cardRadius = dp("radius", "card", 8f)
+    val sheetRadius = dp("phone", "sheetRadius", 16f)
+    val modalRadius = dp("radius", "modal", 12f)
+
+    fun glyph(name: String): String? = design["icons"][name].int?.let { String(Character.toChars(it)) }
+}
+
+val LocalMetrics = staticCompositionLocalOf { YaacMetrics(null, compact = true) }
+
+internal data class PressedFill(private val color: Color) : IndicationNodeFactory {
+    override fun create(interactionSource: InteractionSource): DelegatableNode =
+        PressedFillNode(interactionSource, color)
+}
+
+private class PressedFillNode(
+    private val interactionSource: InteractionSource,
+    private val color: Color,
+) : Modifier.Node(), DrawModifierNode {
+    private val presses = mutableSetOf<PressInteraction.Press>()
+
+    override fun onAttach() {
+        coroutineScope.launch {
+            interactionSource.interactions.collect { interaction ->
+                when (interaction) {
+                    is PressInteraction.Press -> presses.add(interaction)
+                    is PressInteraction.Release -> presses.remove(interaction.press)
+                    is PressInteraction.Cancel -> presses.remove(interaction.press)
+                    else -> false
+                }.let { changed -> if (changed) invalidateDraw() }
+            }
+        }
+    }
+
+    override fun onDetach() {
+        presses.clear()
+    }
+
+    override fun ContentDrawScope.draw() {
+        if (presses.isNotEmpty()) drawRect(color)
+        drawContent()
+    }
+}

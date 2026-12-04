@@ -75,12 +75,17 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, ctx: Option<&egui::Context
             let mut rows = Vec::new();
             let mut folded = Vec::new();
             let mut fold_label = None;
+            let mut fold_disclosure = None;
             let docked = docked_clusters.iter().find(|c| c.relation == cluster.relation);
             for entry in docked.into_iter().flat_map(agents::docked_entries) {
                 match entry {
                     DockEntry::Row(r) => rows.push(row_id(r)),
                     DockEntry::Fold { rows, word } => {
                         fold_label = Some(agents::fold_label(rows.len(), word));
+                        fold_disclosure = Some(json!({
+                            "closed": agents::fold_label(rows.len(), "inactive"),
+                            "open": agents::SHOW_FEWER,
+                        }));
                         folded.extend(rows.into_iter().map(row_id));
                     }
                 }
@@ -89,7 +94,7 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, ctx: Option<&egui::Context
             json!({
                 "id": id, "label": cluster.relation.heading(), "glyph": cluster.relation.glyph(), "count": count,
                 "rows": cluster.rows.iter().map(|r| row(app, r, now)).collect::<Vec<_>>(),
-                "docked": { "rowIds": rows, "foldIds": folded, "foldLabel": fold_label,
+                "docked": { "rowIds": rows, "foldIds": folded, "foldLabel": fold_label, "foldDisclosure": fold_disclosure,
                     "heading": agents::section_heading(cluster.relation, docked_count) },
             })
         })

@@ -9,6 +9,15 @@ import org.junit.Test
 class FrameMergerTest {
     private fun ids(v: kotlinx.serialization.json.JsonElement?) = v["rows"].objects.map { it["id"].str }
 
+    @Test fun sharesInitialDesignMetricsWithTheRenderer() {
+        val merger = FrameMerger()
+        val metrics = """{"phone":{"activity":36}}"""
+        val initial = merger.merge("""{"designMetrics":$metrics,"views":{"shell":{"theme":"dark"}}}""")!!
+        assertEquals(36, initial.views.toMap()["designMetrics"]["phone"]["activity"].int)
+        val incremental = merger.merge("""{"designMetrics":$metrics,"views":{"shell":{"theme":"light"}}}""")!!
+        assertEquals(listOf("shell"), incremental.views.map { it.first })
+    }
+
     @Test
     fun rowChangesPatchRowsByIdAndKeepTheOrder() {
         val m = FrameMerger()

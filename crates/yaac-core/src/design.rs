@@ -1,8 +1,7 @@
 //! The design tokens: one table for every renderer (docs/07-ui.md#design-tokens).
 //!
-//! egui reads these constants directly; the WPF renderer receives [`metrics`] from the
-//! controller in the shell view and keeps no table of its own. One unit is one egui point
-//! and one WPF device-independent pixel at the 100 % font setting.
+//! egui reads these constants directly. Native renderers receive [`metrics`] in the initial
+//! controller frame. One unit is an egui point or a native device-independent unit at 100 %.
 
 use serde_json::{Value, json};
 
@@ -91,6 +90,25 @@ pub mod text {
     pub const SECTION: Type = Type { size: 16.0, line: 24.0, bold: true };
     pub const TITLE: Type = Type { size: 20.0, line: 28.0, bold: true };
     pub const MONO: Type = Type { size: 13.0, line: 20.0, bold: false };
+}
+
+/// Compact Android metrics and touch targets shared by all Android window sizes.
+pub mod phone {
+    use super::{Type, row, space, text};
+
+    pub const MEDIUM_WIDTH: f32 = 600.0;
+    pub const TOUCH: f32 = 48.0;
+    pub const ONE: f32 = TOUCH;
+    pub const TWO: f32 = row::TWO + space::S;
+    pub const THREE: f32 = row::THREE + space::S;
+    pub const ACTIVITY: f32 = 36.0;
+    pub const CONTROL: f32 = 44.0;
+    pub const ACTION_ICON: f32 = 20.0;
+    pub const SHEET_RADIUS: f32 = space::L;
+    pub const GUTTER: f32 = space::L;
+    pub const CARD_PAD_X: f32 = space::L;
+    pub const CARD_PAD_Y: f32 = space::M;
+    pub const MESSAGE: Type = Type { size: 16.0, line: 24.0, ..text::MESSAGE };
 }
 
 /// Corner radii.
@@ -422,7 +440,15 @@ fn shadow_json(s: Shadow) -> Value {
 /// The whole table, for a renderer that is not Rust. Revised together with the constants:
 /// a renderer that finds no value for a key keeps its default.
 pub fn metrics() -> Value {
-    json!({
+    let phone = json!({
+        "mediumWidth": phone::MEDIUM_WIDTH, "touch": phone::TOUCH, "one": phone::ONE,
+        "two": phone::TWO, "three": phone::THREE, "activity": phone::ACTIVITY,
+        "control": phone::CONTROL, "actionIcon": phone::ACTION_ICON,
+        "sheetRadius": phone::SHEET_RADIUS, "chatGutter": phone::GUTTER,
+        "cardPadX": phone::CARD_PAD_X, "cardPadY": phone::CARD_PAD_Y,
+        "message": type_json(phone::MESSAGE),
+    });
+    let mut metrics = json!({
         "space": {
             "hair": space::HAIR, "xs": space::XS, "itemGapX": space::ITEM_GAP_X, "s": space::S, "m": space::M, "l": space::L,
             "xl": space::XL, "xxl": space::XXL, "panelInset": space::PANEL_INSET,
@@ -527,7 +553,9 @@ pub fn metrics() -> Value {
             "popoverBodyInset": usage::POPOVER_BODY_INSET, "railWidth": usage::RAIL_WIDTH, "rightInset": usage::RIGHT_INSET,
             "segmentRadius": usage::SEGMENT_RADIUS,
         },
-    })
+    });
+    metrics["phone"] = phone;
+    metrics
 }
 
 #[cfg(test)]

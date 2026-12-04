@@ -64,7 +64,7 @@ pub(super) fn fields(app: &YaacApp, map: &AttentionMap) -> Value {
             .enumerate()
             .flat_map(|(i, part)| {
                 (i > 0)
-                    .then(|| label("›"))
+                    .then(|| label("/"))
                     .into_iter()
                     .chain(std::iter::once(link(part)))
             })

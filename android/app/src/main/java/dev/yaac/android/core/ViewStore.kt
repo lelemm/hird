@@ -79,6 +79,9 @@ class FrameMerger {
         (frame["terminalReadPaste"] as? JsonObject)?.let { fx += FrameEffect.ReadPaste(it) }
         // The native controller's last frame: `{"stopped": {"error": …}}`.
         val stopped = (frame["stopped"] as? JsonObject)?.let { it["error"].text ?: "" }
+        frame["designMetrics"].obj?.let { design ->
+            if (last.put("designMetrics", design) != design) updates += "designMetrics" to design
+        }
         (frame["views"] as? JsonObject)?.forEach { (name, value) ->
             val next = if (name == "transcript") transcript(value) else value.takeUnless { it is JsonNull }
             // Unchanged views are dropped here, on the transport's thread, so the UI thread

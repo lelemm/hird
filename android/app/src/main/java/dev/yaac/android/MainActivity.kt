@@ -102,7 +102,7 @@ class MainActivity : ComponentActivity() {
             val failed = sel?.store?.stopped
             val plain = kotlinx.serialization.json.JsonObject(mapOf("theme" to kotlinx.serialization.json.JsonPrimitive("system")))
             when {
-                sel == null || adding.value -> YaacTheme(sel?.store?.view("shell") ?: plain) {
+                sel == null || adding.value -> YaacTheme(sel?.store?.view("shell") ?: plain, sel?.store?.view("designMetrics")) {
                     val first = sel == null
                     ConnectScreen(if (first) YaacRuntime.hubs.current?.address ?: Connection.lastHub(this) else null, adding = !first || YaacRuntime.hubs.hubs.isNotEmpty(),
                         onConnect = { address, label -> addHub(address, label) },
@@ -110,10 +110,10 @@ class MainActivity : ComponentActivity() {
                         onHubs = if (first && YaacRuntime.hubs.hubs.isNotEmpty()) ({ Connection.saveMode(this, "hub"); YaacRuntime.startHubs(applicationContext) }) else null,
                         onCancel = if (!first) ({ adding.value = false }) else null)
                 }
-                hubsOpen.value -> YaacTheme(sel.store.view("shell")) {
+                hubsOpen.value -> YaacTheme(sel.store.view("shell"), sel.store.view("designMetrics")) {
                     dev.yaac.android.ui.HubsScreen(onAdd = { adding.value = true }, onLeaveDemo = ::leaveDemo, onClose = { hubsOpen.value = false })
                 }
-                failed != null -> YaacTheme(sel.store.view("shell")) {
+                failed != null -> YaacTheme(sel.store.view("shell"), sel.store.view("designMetrics")) {
                     ConnectionFailed(sel.connection.takeIf { sel.hub == null } ?: Connection("hub", hub = sel.fullName), failed,
                         onRetry = ::retry,
                         onChange = ::openHubs)
@@ -288,7 +288,7 @@ private fun YaacApp(
     onKeepScreenOnChange: (Boolean) -> Unit,
 ) {
     val shell = store.view("shell")
-    YaacTheme(shell) {
+    YaacTheme(shell, store.view("designMetrics")) {
         val clipboard: ClipboardManager = LocalClipboardManager.current
         val side = remember(store) { dev.yaac.android.ui.SidePaneState(send) }
         side.shortcuts(store.view("shortcuts"))

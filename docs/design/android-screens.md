@@ -20,15 +20,16 @@ mechanic has no meaning on a phone (hover, right-click, a resizable window, the 
 the Android mechanic that does the same job. That mapping is listed once, below, and every
 screen uses it.
 
-## Visual direction (unchanged)
+## Visual direction
 
 Everything in [screens.md → Visual direction](screens.md#visual-direction) holds: monochrome,
 calm before complete, no outlines, the conversation first, local time, real icons and harness
 logos, the same dark and light tokens, the same contrast rules, and custom themes from the same
-JSON. The type uses the same bundled fonts, at Android sizes: 14 sp for UI, 16 sp for agent
-prose, and the monospace font for code, commands, paths and ids. Material components are used
-only for their mechanics (sheets, the drawer, the predictive back gesture, the IME). They are
-restyled to YAAC's tokens, with no Material accent colour, no elevation tints and no FAB colour.
+JSON. The controller sends the resolved palette, icon codepoints and metrics. The shared bundled
+fonts provide 14 sp UI text, 16 sp prose on compact phones and monospace for code, commands,
+paths and IDs. Medium, expanded and landscape windows use the desktop drawing metrics with
+Android touch targets. A press fills the target with the theme's pressed color. Sheets,
+the drawer, predictive Back and the IME retain native platform behavior.
 The one filled button per screen remains the primary action.
 
 ## Form factors
