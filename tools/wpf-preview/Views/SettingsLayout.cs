@@ -235,7 +235,7 @@ public partial class SettingsView
         }
     }
 
-    private sealed record TargetColumns(double StatusWidth, (string Slot, double Width)[] Actions, bool Stacked);
+    private sealed record RowColumns(double StatusWidth, (string Slot, double Width)[] Actions, bool Stacked, bool HasToggle);
 
     private sealed class Section
     {
@@ -268,7 +268,7 @@ public partial class SettingsView
                 Root.MinHeight = 206;
             Root.SizeChanged += (_, args) =>
             {
-                if (args.WidthChanged) ResizeTargetRows(args.NewSize.Width);
+                if (args.WidthChanged) ResizeRows(args.NewSize.Width);
             };
 
             title.Margin = new Thickness(0, 0, 0, 5);
@@ -313,6 +313,8 @@ public partial class SettingsView
                 title.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
                 title.TextTrimming = TextTrimming.CharacterEllipsis;
                 title.TextWrapping = TextWrapping.NoWrap;
+                detail.FontSize = Metric("type.caption.size");
+                detail.Margin = new Thickness();
                 rowHost.Margin = new Thickness(0, Metric("space.s"), 0, 0);
             }
             var anchor = Str(section, "anchor");
@@ -379,7 +381,7 @@ public partial class SettingsView
             targetSlots = slots.ValueKind == JsonValueKind.Array
                 ? slots.EnumerateArray().Select(item => item.String()).ToArray()
                 : [];
-            ResizeTargetRows(Root.ActualWidth);
+            ResizeRows(Root.ActualWidth);
             RevealOnOpen = Flag(section, "focus");
             if (!presented && RevealOnOpen)
             {
@@ -394,8 +396,9 @@ public partial class SettingsView
             presented = true;
         }
 
-        private void ResizeTargetRows(double width)
+        private void ResizeRows(double width)
         {
+            foreach (var row in rows.Values) row.ResizeSavedHub(width);
             if (targetSlots.Length == 0) return;
             var targets = rows.Values.Where(row => row.IsTarget).ToArray();
             if (targets.Length == 0) return;
@@ -403,9 +406,9 @@ public partial class SettingsView
             var actions = targetSlots.Select(slot => (Slot: slot, Width: targets.Max(row => row.TargetSlotWidth(slot))))
                 .Where(column => column.Width > 0).ToArray();
             var cluster = statusWidth + actions.Sum(column => column.Width) + Metric("control.toggleW") + 2 * Metric("space.l");
-            var columns = new TargetColumns(statusWidth, actions, width - cluster < Metric("settings.nameColumnMin"));
+            var columns = new RowColumns(statusWidth, actions, width - cluster < Metric("settings.nameColumnMin"), HasToggle: true);
             foreach (var target in targets)
-                target.ResizeTarget(columns);
+                target.ResizeColumns(columns);
         }
 
         private static async System.Threading.Tasks.Task LoadPreviewAsync(string path, Image image, TextBlock status)
@@ -471,6 +474,8 @@ public partial class SettingsView
             Visibility = Visibility.Collapsed
         };
         private string resetKey = "";
+        private (string Slot, string Label)[] savedHubSlots = [];
+        private string statusSample = "";
         private bool applying;
 
         public bool IsTarget { get; private set; }
@@ -479,8 +484,10 @@ public partial class SettingsView
         public double TargetSlotWidth(string slot) =>
             actions.Values.Where(action => action.Slot == slot).Select(TargetActionWidth).DefaultIfEmpty().Max();
 
-        private double TargetActionWidth(ActionControl action) =>
-            Math.Ceiling(owner.SettingsTextWidth(action.VisibleLabel, "ui") + 2 * Metric("control.padX"));
+        private double ActionWidth(string label) =>
+            Math.Ceiling(owner.SettingsTextWidth(label, "ui") + 2 * Metric("control.padX"));
+
+        private double TargetActionWidth(ActionControl action) => ActionWidth(action.VisibleLabel);
 
         public Grid Root { get; } = new()
         {
@@ -529,6 +536,8 @@ public partial class SettingsView
                 {
                     var layout = Str(row, "layout");
                     IsTarget = Flag(row, "targetRow");
+                    savedHubSlots = Items(row, "columnActions").Select(item => (Str(item, "id"), Str(item, "label"))).ToArray();
+                    statusSample = Str(row, "statusSample");
                     var rowLabel = Str(row, "label");
                     var rowDetail = Str(row, "detail");
                     if (layout == "setting")
@@ -561,7 +570,7 @@ public partial class SettingsView
                 }
 
                 var visibleActions = Items(row, "actions");
-                Panel controls = IsTarget ? targetHost : actionHost;
+                Panel controls = IsTarget || savedHubSlots.Length > 0 ? targetHost : actionHost;
                 Arrange(controls, actions, reverseActions ? visibleActions.Reverse() : visibleActions, item => Str(item, "id"),
                     _ => new ActionControl(owner, InvokeAction), (action, item) => action.Apply(item),
                     action => action.Root);
@@ -627,7 +636,8 @@ public partial class SettingsView
         private void PresentSetting(JsonElement row, bool withCaption)
         {
             var anchor = Str(row, "anchor");
-            AutomationProperties.SetAutomationId(Root, anchor);
+            AutomationProperties.SetAutomationId(Root, savedHubSlots.Length == 0 ? anchor : "");
+            AutomationProperties.SetAutomationId(lines, savedHubSlots.Length > 0 ? anchor : "");
             AutomationProperties.SetAutomationId(detail, anchor + ".caption");
             AutomationProperties.SetAutomationId(status, anchor + ".status");
             label.Name = "SettingName";
@@ -689,14 +699,23 @@ public partial class SettingsView
             status.HorizontalAlignment = HorizontalAlignment.Right;
         }
 
-        public void ResizeTarget(TargetColumns columns)
+        public void ResizeSavedHub(double width)
+        {
+            if (savedHubSlots.Length == 0) return;
+            var slots = savedHubSlots.Select(item => (item.Slot, Width: ActionWidth(item.Label))).ToArray();
+            var statusWidth = owner.SettingsTextWidth(statusSample, "ui");
+            var cluster = statusWidth + slots.Sum(slot => slot.Width) + 2 * Metric("space.l");
+            ResizeColumns(new RowColumns(statusWidth, slots, width - cluster < Metric("settings.nameColumnMin"), HasToggle: false));
+        }
+
+        public void ResizeColumns(RowColumns columns)
         {
             var one = Metric("row.one");
             var nameHeight = detail.Visibility == Visibility.Visible ? Metric("row.two") : one;
             var gap = Metric("space.l");
             var toggleWidth = Metric("control.toggleW");
             var actionsWidth = columns.Actions.Sum(column => column.Width);
-            var actionInset = toggleWidth + gap;
+            var actionInset = columns.HasToggle ? toggleWidth + gap : 0;
             var statusInset = columns.Stacked ? 0 : actionInset + actionsWidth + gap;
             var nameInset = statusInset + columns.StatusWidth + gap;
             var nameTop = (nameHeight - (Metric("type.ui.line") +
@@ -705,8 +724,11 @@ public partial class SettingsView
             Root.Height = nameHeight + (columns.Stacked ? one : 0);
             Grid.SetColumnSpan(lines, 3);
             lines.VerticalAlignment = VerticalAlignment.Top;
-            lines.Margin = new Thickness(0, nameTop, columns.Stacked ? 0 : nameInset, 0);
-            label.Margin = new Thickness(0, 0, columns.Stacked ? nameInset : 0, 0);
+            var hub = !columns.HasToggle;
+            var labelTop = hub ? nameTop : 0;
+            lines.Margin = new Thickness(hub ? one : 0, hub ? 0 : nameTop, hub || !columns.Stacked ? nameInset : 0, 0);
+            lines.Height = hub ? nameHeight : double.NaN;
+            label.Margin = new Thickness(0, labelTop, !hub && columns.Stacked ? nameInset : 0, 0);
             Grid.SetColumn(status, 0);
             Grid.SetColumnSpan(status, 3);
             status.TextAlignment = TextAlignment.Right;
@@ -724,7 +746,7 @@ public partial class SettingsView
                 var action = actions.Values.FirstOrDefault(item => item.Slot == slot);
                 if (action is null) continue;
                 var height = Metric("control.height");
-                action.Root.Width = TargetActionWidth(action);
+                action.Root.Width = columns.HasToggle ? TargetActionWidth(action) : width;
                 Place(action.Root, right, y - height / 2);
             }
             if (actions.Values.FirstOrDefault(item => item.Slot == "toggle") is { } toggle)

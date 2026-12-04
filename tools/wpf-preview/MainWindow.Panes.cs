@@ -140,7 +140,8 @@ public partial class MainWindow
         Grid.SetColumn(AgentsPane, docked ? 1 : 0);
         ChatWork.Visibility = panelMaximised && docked ? Visibility.Collapsed : Visibility.Visible;
         var pillGutter = paneSizingReady ? DesignResources.Number("shell.pillGutter") : 0;
-        TerminalPanelHost.Margin = new Thickness(0, 0, panelMaximised && floating ? pillGutter : 0, 0);
+        var panelInset = panelMaximised ? TerminalPanelCaptionInset : 0;
+        TerminalPanelHost.Margin = new Thickness(0, panelInset, panelMaximised && floating ? pillGutter : 0, 0);
         if (floatingChatGutter != floating)
         {
             floatingChatGutter = floating;

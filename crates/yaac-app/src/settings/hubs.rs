@@ -110,7 +110,7 @@ fn hub_row(ui: &mut Ui, app: &mut YaacApp, hub: &HubRow, actions: &mut Vec<Actio
     let base = format!("settings.row.hub.{}", hub.key);
     let controls = hub.controls(app.hub_change_unavailable());
     let widths = std::array::from_fn::<_, 4, _>(|index| button_size(ui, controls[index].label).x);
-    let status_width = ux_side::width(ui, "Not reachable", ux::font(text::UI));
+    let status_width = ux_side::width(ui, model::NOT_REACHABLE, ux::font(text::UI));
     let cluster = widths.iter().sum::<f32>();
     let stacked =
         ui.available_width() - cluster - status_width - space::L * 2.0 < settings::NAME_COLUMN_MIN;

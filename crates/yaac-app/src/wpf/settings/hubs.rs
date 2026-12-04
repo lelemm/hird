@@ -16,7 +16,9 @@ fn desktop(app: &YaacApp) -> Value {
     let mut rows = Vec::new();
     for hub in app.hub_rows() {
         let base = format!("settings.row.hub.{}", hub.key);
-        let actions: Vec<_> = hub.controls(app.hub_change_unavailable()).into_iter()
+        let controls = hub.controls(app.hub_change_unavailable());
+        let columns = controls.iter().map(|item| json!({ "id": item.id, "label": item.label })).collect::<Vec<_>>();
+        let actions: Vec<_> = controls.into_iter()
             .filter(|item| item.visible)
             .map(|item| {
                 let (id, values) = match item.action {
@@ -28,12 +30,13 @@ fn desktop(app: &YaacApp) -> Value {
                 };
                 let anchor = format!("{base}.action.{}", item.id);
                 args(with(action(id, item.label, item.reason.is_none()), json!({
-                    "kind": "quiet", "anchor": anchor, "detail": item.reason, "explicit": item.explicit,
+                    "kind": "quiet", "anchor": anchor, "detail": item.reason, "explicit": item.explicit, "slot": item.id,
                 })), values)
             }).collect();
         rows.push(json!({
             "id": hub.key, "anchor": base, "layout": "setting", "label": hub.name,
-            "selected": hub.selected, "detail": hub.detail, "status": hub.status, "actions": actions,
+            "selected": hub.selected, "detail": hub.detail, "bold": true, "status": hub.status,
+            "tone": "muted", "actions": actions, "columnActions": columns, "statusSample": shared::NOT_REACHABLE,
         }));
         if let Some((key, label)) = &app.ui.hub_rename && key == &hub.key {
             sections.push(with(setting_section("savedHubs", shared::SAVED_HUBS, std::mem::take(&mut rows)),

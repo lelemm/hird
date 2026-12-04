@@ -120,6 +120,7 @@ public partial class MainWindow
     {
         if (TerminalDivider.IsDragging) return;
         double room = ChatRegion.ActualHeight;
+        double body = TerminalPanelBodyHeight;
         bool split = panelOpen && !panelMaximised;
         double minChat = split ? Math.Min(room, 160 + ComposerColumn.ActualHeight + HeaderDetails.ActualHeight) : 0;
         double maxPanel = Math.Max(0, room - minChat - 5);
@@ -128,13 +129,18 @@ public partial class MainWindow
         TerminalPanelRow.MinHeight = split ? Math.Min(120,maxPanel) : 0;
         TerminalDividerRow.Height = new GridLength(split ? 5 : 0);
         TerminalPanelRow.Height = panelMaximised ? new GridLength(1,GridUnitType.Star)
-            : new GridLength(split ? Math.Clamp(room * (panelHeight ?? 1.0 / 3), TerminalPanelRow.MinHeight, maxPanel) : 0);
+            : new GridLength(split ? Math.Clamp(body * (panelHeight ?? 1.0 / 3), TerminalPanelRow.MinHeight, maxPanel) : 0);
     }
+
+    private double TerminalPanelCaptionInset => BrowserPane.ChatHost.Content == ChatRegion
+        ? 0 : DesignResources.Number("type.caption.line");
+
+    private double TerminalPanelBodyHeight => Math.Max(0, ChatRegion.ActualHeight - TerminalPanelCaptionInset);
 
     private void TerminalHeightChanged(object sender, DragCompletedEventArgs e)
     {
         if (!e.Canceled && panelOpen && !panelMaximised)
-            Send("terminal.panelHeight", new { thread = panelThread, share = TerminalPanelRow.ActualHeight / Math.Max(1, ChatRegion.ActualHeight) });
+            Send("terminal.panelHeight", new { thread = panelThread, share = TerminalPanelRow.ActualHeight / Math.Max(1, TerminalPanelBodyHeight) });
     }
 
     private void UpdateTerminalTip()

@@ -248,8 +248,11 @@ public partial class MainWindow
                 var visual = control is CheckBox && CaptureDescendant<Border>(control, "Track") is { } track
                     ? Rect.Intersect(BoundsIn(track, root), clip) : bounds;
                 var labelButton = CaptureDescendant<Button>(control, "SettingNameAction");
+                var text = label is null ? (Rect?)null : TextBounds(label, root);
+                if (text is Rect ink && label?.TextAlignment == TextAlignment.Right)
+                    text = new Rect(BoundsIn(label, root).Right - ink.Width, ink.Y, ink.Width, ink.Height);
                 Record(id, visual, control is ButtonBase or ListBoxItem || labelButton is not null,
-                    label is null ? null : Rect.Intersect(clip, TextBounds(label, root)),
+                    text is Rect measured ? Rect.Intersect(clip, measured) : null,
                     hitBounds: labelButton is null ? bounds : Rect.Intersect(BoundsIn(labelButton, root), clip));
             }
         }
