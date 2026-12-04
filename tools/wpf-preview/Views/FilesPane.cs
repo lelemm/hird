@@ -43,7 +43,7 @@ internal sealed class FilesPane : DockPanel
         Children.Add(toolbar);
         Children.Add(status);
         var body = new Grid();
-        body.SetResourceReference(FrameworkElement.MarginProperty, "Design.pane.fileBodyInset.vertical");
+        editor.SetResourceReference(FrameworkElement.MarginProperty, "Design.pane.fileBodyInset.vertical");
         body.Children.Add(tree);
         body.Children.Add(editor);
         Children.Add(body);

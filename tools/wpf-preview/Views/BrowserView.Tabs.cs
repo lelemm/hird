@@ -272,8 +272,10 @@ public partial class BrowserView
         TabGroup.Width = Math.Min(TabAvailable.ActualWidth, activeWidth + rest * shared + add);
         foreach (var row in TabStrip.Children.OfType<Border>())
             row.Width = row == selectedTab ? activeWidth : shared;
-        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => (rename?.Title.Row ?? selectedTab)?.BringIntoView());
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(RevealSelectedTab));
     }
+
+    internal void RevealSelectedTab() => (rename?.Title.Row ?? selectedTab)?.BringIntoView();
 
     private static FrameworkElement Logo(string data, string color) => new System.Windows.Shapes.Path
     {
