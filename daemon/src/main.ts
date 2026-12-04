@@ -177,14 +177,18 @@ async function main(): Promise<void> {
       return;
     }
     case "restore": {
-      if (args.length !== 1 || args[0] !== "--fence") {
-        process.stderr.write("usage: yaacd restore --fence\n");
+      const fence = args.length === 1 && args[0] === "--fence";
+      const formatOne = args.length === 3 && args[0] === "--format-1" && args[1] === "--preserved-home";
+      if (!fence && !formatOne) {
+        process.stderr.write("usage: yaacd restore --fence | yaacd restore --format-1 --preserved-home <path>\n");
         process.exitCode = 2;
         return;
       }
-      const { defaultHome, fenceRestoredHome } = await import("./session/daemon.js");
+      const { defaultHome, fenceRestoredHome, restoreFormatOne } = await import("./session/daemon.js");
       try {
-        process.stdout.write(`${await fenceRestoredHome(defaultHome())}\n`);
+        const home = defaultHome();
+        const result = fence ? await fenceRestoredHome(home) : await restoreFormatOne(home, args[2]!);
+        process.stdout.write(`${result}\n`);
       } catch (error) {
         process.stderr.write(`yaacd restore: ${(error as Error).message}\n`);
         process.exitCode = 1;

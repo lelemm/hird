@@ -300,7 +300,9 @@ and keeping the UI informed. The catalogue (`mesh/relay`, `mesh/deliver`, `mesh/
 answers after the recipient's complete mailbox transaction is durable. A duplicate
 message id waits for the original transaction's barrier and returns its committed
 receipt. A later provider receipt has its own record and barrier. The storage format
-uses the existing state format field in `initialize` and `daemon/status`.
+uses the existing state format field in `initialize` and `daemon/status`. The offline
+rollback preserves known receipts for legacy messages and reports ambiguous work as
+`outcomeUnknown` before the older daemon can dispatch it.
 
 ### Tunnels and ports
 

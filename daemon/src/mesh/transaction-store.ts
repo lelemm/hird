@@ -241,10 +241,10 @@ export class TransactionalMeshStore {
     return MeshTransactions.seed(home, owner, snapshotRows(state, records));
   }
 
-  static async open(home: string, owner: Persistence): Promise<TransactionalMeshStore> {
+  static async open(home: string, owner: Persistence, readOnly = false): Promise<TransactionalMeshStore> {
     const view = new Projection();
     const journal = await MeshTransactions.open<Change>(home, owner, row => view.recover(row),
-      transaction => { for (const change of transaction) view.recover(change); });
+      transaction => { for (const change of transaction) view.recover(change); }, readOnly);
     return new TransactionalMeshStore(view, journal);
   }
 

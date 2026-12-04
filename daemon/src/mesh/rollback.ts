@@ -1,0 +1,225 @@
+import { constants as bufferConstants } from "node:buffer";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import type { Receipt } from "../protocol/generated/types.js";
+import { checksumFile, type Persistence } from "../util/persist.js";
+import { sha256Hex } from "../util/fsx.js";
+import { natural, recoverFileLines, RecoveryError, recoveryJson, recoveryObject } from "../util/recovery.js";
+import { verifyLegacyBackup, type MeshMigration } from "./backup.js";
+import { readFormatOne, type MessageRecord } from "./store.js";
+import { TransactionalMeshStore } from "./transaction-store.js";
+import { meshTransactionsDir } from "./transactions.js";
+
+interface ToolBody {
+  version: string;
+  bytes: number;
+}
+
+type ExportedTool =
+  | { source: string; destination: string; sourceBytes: bigint; bytes: bigint }
+  | { destination: string; body: string; bytes: bigint };
+
+export interface LegacyRollback {
+  messageCount: number;
+  settled: number;
+  quarantined: number;
+  outputs: number;
+}
+
+const uncertain: Receipt = {
+  status: "outcomeUnknown",
+  detail: "Held during rollback to prevent a repeat. Check its original transcript before sending again.",
+};
+
+async function byteSize(file: string, optional = false): Promise<bigint | undefined> {
+  try {
+    const stat = await fs.promises.lstat(file, { bigint: true });
+    if (!stat.isFile()) throw new RecoveryError(file, "expected a regular file");
+    return stat.size;
+  } catch (error) {
+    if (optional && (error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+/** The operator keeps a separate copy of the stopped home. Check its mesh recovery set. */
+async function verifyPreservedMesh(home: string, preserved: string, owner: Persistence): Promise<void> {
+  const live = meshTransactionsDir(home);
+  const saved = meshTransactionsDir(preserved);
+  const names = (directory: string) => fs.readdirSync(directory).filter(name =>
+    name === "snapshot.jsonl" || /^changes-[1-9][0-9]*\.jsonl$/.test(name)).sort();
+  const required = names(live);
+  if (JSON.stringify(required) !== JSON.stringify(names(saved))) throw new Error("mesh rollback: the preserved transaction set differs");
+  for (const name of required) {
+    const source = path.join(live, name);
+    const copy = path.join(saved, name);
+    const bytes = (await byteSize(source))!;
+    if (await checksumFile(source, bytes) !== await checksumFile(copy, bytes)) {
+      throw new Error(`mesh rollback: ${copy} differs from the stopped home`);
+    }
+  }
+  for (const file of [path.join(preserved, "state.json"), ...required.map(name => path.join(saved, name))]) {
+    await owner.runMaintenance(async () => {
+      const handle = await fs.promises.open(file, "r");
+      try { await handle.sync(); } finally { await handle.close(); }
+    });
+  }
+  await owner.syncDirectory(saved);
+  await owner.syncDirectory(path.dirname(saved));
+  await owner.syncDirectory(preserved);
+}
+
+function toolBody(value: unknown): value is ToolBody {
+  return recoveryObject(value) && typeof value.version === "string" && value.version.length <= 128 && natural(value.bytes);
+}
+
+type Output = ToolBody | { inline: string; truncated: boolean; bytes?: number };
+
+/** Walk the same committed replay order as Journal, including references kept by trim. */
+function toolOutputs(journal: string): Map<string, Output> {
+  const metaFile = path.join(journal, "meta.json");
+  const meta = recoveryJson<unknown>(metaFile);
+  const result = new Map<string, Output>();
+  if (meta === undefined && !fs.lstatSync(journal, { throwIfNoEntry: false })) return result;
+  if (!recoveryObject(meta) || !natural(meta.headSeq) || !natural(meta.trimmedThrough)
+    || (meta.replayAfterGap !== undefined && (!natural(meta.replayAfterGap) || meta.replayAfterGap > meta.trimmedThrough))) {
+    throw new RecoveryError(metaFile, "the legacy reader cannot verify journal replay coverage");
+  }
+  if (meta.outputs !== undefined) {
+    if (!recoveryObject(meta.outputs)) throw new RecoveryError(metaFile, "invalid tool output references");
+    for (const [id, reference] of Object.entries(meta.outputs)) {
+      if (!toolBody(reference)) throw new RecoveryError(metaFile, "invalid tool output reference");
+      result.set(id, reference);
+    }
+  }
+  const head = meta.headSeq;
+  let last = meta.trimmedThrough;
+  for (const name of ["events.jsonl", "events.append.jsonl"]) {
+    const previousFileEnd = last;
+    recoverFileLines(path.join(journal, name), value => {
+      if (!recoveryObject(value) || !natural(value.seq) || !recoveryObject(value.event)) throw new Error("invalid journal entry");
+      const through = value.through ?? value.seq;
+      if (!natural(through) || through < value.seq) throw new Error("invalid journal range");
+      if (through <= previousFileEnd) return;
+      if (value.seq !== last + 1) throw new Error("journal replay has a gap or overlap");
+      last = through;
+      if (last > head) throw new Error("journal replay exceeds its clean-seal head");
+      const event = value.event;
+      const item = event.item;
+      const reference = recoveryObject(value.meta) ? value.meta.output : undefined;
+      if (recoveryObject(item) && item.kind === "toolCall" && typeof item.id === "string") {
+        if (reference !== undefined && !toolBody(reference)) throw new Error("invalid tool output reference");
+        result.set(item.id, reference ?? {
+          inline: typeof item.output === "string" ? item.output : "",
+          truncated: item.outputTruncated === true,
+          ...(natural(item.outputBytes) ? { bytes: item.outputBytes } : {}),
+        });
+      } else if (event.type === "itemDelta" && typeof event.itemId === "string" && reference !== undefined) {
+        if (!toolBody(reference)) throw new Error("invalid tool output reference");
+        result.set(event.itemId, reference);
+      }
+    }, () => { throw new Error("incomplete file under a clean seal"); }, false);
+  }
+  if (last !== head) throw new RecoveryError(metaFile, "journal replay is shorter than its clean-seal head");
+  return result;
+}
+
+async function collectToolExports(home: string): Promise<ExportedTool[]> {
+  const results: ExportedTool[] = [];
+  const threads = path.join(home, "threads");
+  for (const entry of fs.readdirSync(threads, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const directory = path.join(threads, entry.name);
+    for (const [id, output] of toolOutputs(path.join(directory, "journal"))) {
+      const base = path.join(directory, "outputs", sha256Hex(id).slice(0, 32));
+      const destination = base + ".out";
+      if ("version" in output) {
+        const source = `${base}.${sha256Hex(output.version).slice(0, 32)}.out`;
+        const sourceBytes = (await byteSize(source))!;
+        if (sourceBytes < BigInt(output.bytes)) throw new RecoveryError(source, "tool body is shorter than its committed length");
+        results.push({ source, destination, sourceBytes, bytes: BigInt(output.bytes) });
+      } else {
+        const bytes = BigInt(Buffer.byteLength(output.inline));
+        const existing = await byteSize(destination, true);
+        if (output.truncated && (output.bytes === undefined || BigInt(output.bytes) > bytes)) {
+          if (existing === undefined || (output.bytes !== undefined && existing < BigInt(output.bytes))) {
+            throw new RecoveryError(destination, "legacy tool output is incomplete");
+          }
+        } else if (existing !== undefined) {
+          // The old reader checks the alias before looking at the current inline item.
+          results.push({ destination, body: output.inline, bytes });
+        }
+      }
+    }
+  }
+  return results;
+}
+
+/** Builds a legacy image whose previously runnable mail cannot call a harness or relay. */
+function reconcileLegacyMail(record: MessageRecord, current: ReturnType<TransactionalMeshStore["get"]>): "settled" | "quarantined" | undefined {
+  const runnable = record.inbox && (record.inState === "pending" || record.inState === "dispatching" || record.inState === "offered");
+  const relay = record.outbox && record.outState === "relayPending";
+  if (!runnable && !relay) return;
+  if (!current || current.message.seq !== record.message.seq || current.message.text !== record.message.text) {
+    throw new Error(`mesh rollback: cannot establish the fate of message ${record.message.id}`);
+  }
+  let quarantined = false;
+  if (runnable) {
+    if (current.inState === "consumed" || current.inState === "failed" || current.inState === "outcomeUnknown") {
+      record.inState = current.inState;
+      record.turnId = current.turnId;
+    } else {
+      record.inState = "outcomeUnknown";
+      quarantined = true;
+    }
+    delete record.offered;
+  }
+  if (relay) {
+    record.outState = "done";
+    if (current.outState !== "done" && current.outState !== "relayed") quarantined = true;
+  }
+  record.receipt = quarantined || !current.receipt ? { ...uncertain } : { ...current.receipt };
+  record.receiptPending = false;
+  return quarantined ? "quarantined" : "settled";
+}
+
+/** Called with both homes offline. The caller publishes the legacy root only after this returns. */
+export async function prepareLegacyRollback(home: string, preserved: string, migration: MeshMigration, owner: Persistence): Promise<LegacyRollback> {
+  await verifyPreservedMesh(home, preserved, owner);
+  const legacy = readFormatOne(await verifyLegacyBackup(home, migration));
+  const current = await TransactionalMeshStore.open(home, owner, true);
+  let settled = 0;
+  let quarantined = 0;
+  for (const record of legacy.records.values()) {
+    const outcome = reconcileLegacyMail(record, current.get(record.message.id));
+    if (outcome === "settled") settled++;
+    if (outcome === "quarantined") quarantined++;
+  }
+  for (const [pair, position] of Object.entries(current.state.seqs)) {
+    legacy.state.seqs[pair] = Math.max(legacy.state.seqs[pair] ?? 0, position);
+  }
+
+  function* mailbox() {
+    for (const rec of legacy.records.values()) yield `${JSON.stringify({ op: "put", rec })}\n`;
+  }
+  const state = JSON.stringify(legacy.state);
+  const outputs = await collectToolExports(home);
+  const available = await fs.promises.statfs(home, { bigint: true });
+  let mailboxBytes = 0n;
+  for (const row of mailbox()) mailboxBytes += BigInt(Buffer.byteLength(row));
+  if (mailboxBytes > BigInt(bufferConstants.MAX_STRING_LENGTH)) {
+    throw new Error("mesh rollback: the mailbox exceeds the legacy reader's UTF-8 string limit");
+  }
+  let required = BigInt(Buffer.byteLength(state)) + mailboxBytes + 1024n * 1024n;
+  for (const body of outputs) required += body.bytes;
+  if (available.bsize * available.bavail < required) throw new Error(`mesh rollback: ${required} free bytes required for the export`);
+
+  for (const output of outputs) {
+    if ("source" in output) {
+      await owner.copyVerified(output.source, output.destination, "legacy tool body", output.sourceBytes, output.bytes);
+    } else await owner.replaceStream(output.destination, "legacy inline tool body", [output.body]);
+  }
+  await owner.replaceStream(path.join(home, "mesh", "messages.jsonl"), "legacy mesh mailbox", mailbox());
+  await owner.replaceStream(path.join(home, "mesh", "state.json"), "legacy mesh state", [state]);
+  return { messageCount: legacy.records.size, settled, quarantined, outputs: outputs.length };
+}

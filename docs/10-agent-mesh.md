@@ -708,8 +708,11 @@ any other. Each provider adapter has a test proving the model can tell an agent'
   serving the store.
 - Maintenance publishes a snapshot of a committed log position before reclaiming the
   covered segments. Messages that arrive during the snapshot go to the next segment.
-- A format-1 rollback uses the verified pre-migration copy and an offline restore fence.
-  See [Restoring format 1](09-compatibility.md#restoring-format-1).
+- A format-1 rollback reconciles the verified pre-migration copy with the committed
+  format-2 mailbox. It preserves known terminal dispositions and quarantines uncertain
+  or still-runnable mail before an older dispatcher can see it. Pair watermarks carry
+  forward so later messages keep their order. See
+  [Restoring format 1](09-compatibility.md#restoring-format-1).
 - A local send reserves its sender transcript work before writing the mailbox entry. If there
   is too little space in the input queue, the daemon refuses the send before advancing the
   pair sequence. Once a message is stored, the sender gets its message id and stored receipt

@@ -275,6 +275,12 @@ segment. Serialize store edits against admitted transactions and publish the mai
 and its indexes only after the file barrier. Refuse a migration that cannot preserve
 its backup and keep the format-1 root selected.
 
+**P562. Proposed.** Prepare format-1 rollback offline against a separate preserved
+copy of the stopped format-2 home. Carry forward terminal dispositions and pair
+watermarks. Quarantine legacy mail that could otherwise be handed over again.
+Publish complete committed tool bodies at the legacy names. Publish the format-1
+marker with its epoch fence after every export barrier.
+
 **Proposed.** Use the kernel's local address reservation to hold one writer claim per target
 state directory. Hold it across transport shutdown and keep the numeric PID for older builds.
 Report a busy writer through the connection bridge's standard error. Hubs that recognize

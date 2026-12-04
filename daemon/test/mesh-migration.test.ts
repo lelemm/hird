@@ -4,10 +4,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { FORMAT_ONE_BACKUPS } from "../src/mesh/backup.js";
+import { readFormatOne } from "../src/mesh/store.js";
 import { meshTransactionsDir } from "../src/mesh/transactions.js";
-import { fenceRestoredHome, readLoadReport } from "../src/session/daemon.js";
-import { fsio } from "../src/util/fsx.js";
-import { startDaemon, tmpHome } from "./helpers.js";
+import { fenceRestoredHome, readLoadReport, restoreFormatOne } from "../src/session/daemon.js";
+import { fsio, sha256Hex } from "../src/util/fsx.js";
+import { client, fakeOf, startDaemon, startThread, tmpHome, until } from "./helpers.js";
 
 function legacy(home: string): Map<string, string> {
   const files = new Map([
@@ -162,3 +163,153 @@ test("a missing root marker cannot replace an existing transaction history", asy
     await reopened.stop("test");
   }
 });
+
+test("format-1 rollback reconciles local mail, quarantines relays, and retains the committed tool body", async (t) => {
+  const home = tmpHome("yrb-current-");
+  const saved = tmpHome("yrb-saved-");
+  t.after(() => {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(saved, { recursive: true, force: true });
+  });
+  legacy(home);
+  const oldLog = path.join(home, "mesh", "messages.jsonl");
+  const original = JSON.parse(fs.readFileSync(oldLog, "utf8"));
+  const pendingRelay = {
+    message: { ...original.rec.message, id: "relay", to: "other/worker", seq: 4 },
+    inbox: false, outbox: true, outState: "relayPending", sender: "worker", storedAt: Date.now(),
+  };
+  fs.appendFileSync(oldLog, `${JSON.stringify({ op: "put", rec: pendingRelay })}\n`);
+
+  const d = await startDaemon(home);
+  const c = await client(d);
+  const content = "x".repeat(39996) + "TAIL";
+  let output!: string;
+  let versioned!: string;
+  try {
+    const { threadId, turnId } = await startThread(c, "/fake say ready");
+    const rt = d.core.thread(threadId)!;
+    const id = "rollback-output";
+    fakeOf(d).events.emit({ type: "itemCompleted", thread: rt.record.native, item: {
+      id, turnId, kind: "toolCall", tool: "command", title: "output fixture", status: "completed", output: content,
+    } });
+    const reference = await until(() => rt.journal?.outputReference(id));
+    assert.equal(reference.bytes, Buffer.byteLength(content));
+    output = path.join(rt.dir, "outputs", `${sha256Hex(id).slice(0, 32)}.out`);
+    versioned = output.replace(/\.out$/, `.${sha256Hex(reference.version).slice(0, 32)}.out`);
+    assert.equal(fs.existsSync(output), false);
+    // References remain recoverable even after their original item rows leave the journal.
+    rt.journal!.trimThrough(rt.journal!.headSeq);
+    await d.mesh.store.edit(edit => {
+      edit.update("before-update", { inState: "consumed", turnId: "turn-2", receipt: { status: "delivered" } });
+      const record = structuredClone(original.rec);
+      record.message.id = "after-update";
+      record.message.seq = edit.nextSeq(record.message.from, record.message.to);
+      edit.put(record);
+    });
+  } finally {
+    await c.close();
+    await d.stop("test");
+  }
+  fs.appendFileSync(versioned, "uncommitted suffix");
+  fs.cpSync(home, saved, { recursive: true });
+  assert.equal(marker(home).clean, true);
+  const priorRoot = fs.readFileSync(path.join(home, "state.json"));
+  const rename = fsio.rename;
+  const fault = t.mock.method(fsio, "rename", async (source: string, destination: string) => {
+    if (destination === path.join(home, "mesh", "state.json")) throw Object.assign(new Error("rollback disk full"), { code: "ENOSPC" });
+    await rename(source, destination);
+  });
+  await assert.rejects(restoreFormatOne(home, saved), /rollback disk full/);
+  assert.deepEqual(fs.readFileSync(path.join(home, "state.json")), priorRoot);
+  fault.mock.restore();
+
+  const result = await restoreFormatOne(home, saved);
+  assert.match(result, /1 terminal dispositions restored, 1 quarantined, 1 tool bodies published/);
+  assert.equal(await restoreFormatOne(home, saved), result);
+  assert.equal(marker(home).stateFormat, 1);
+  assert.equal(marker(home).clean, false);
+  assert.ok(marker(home).restoreFence.requestedAt);
+  assert.match(readLoadReport(home), /restore fence: pending[\s\S]*mesh rollback: 1 quarantined/);
+  assert.deepEqual(fs.readFileSync(path.join(saved, "state.json")), priorRoot);
+  assert.equal(fs.readFileSync(output, "utf8"), content);
+
+  const restored = readFormatOne(home);
+  assert.equal(restored.records.get("before-update")?.inState, "consumed");
+  assert.equal(restored.records.get("before-update")?.turnId, "turn-2");
+  assert.equal(restored.records.get("relay")?.outState, "done");
+  assert.equal(restored.records.get("relay")?.receipt?.status, "outcomeUnknown");
+  assert.equal(restored.records.get("after-update"), undefined);
+  assert.equal(restored.state.seqs["local/worker\u0000local/parent"], 8);
+});
+
+test("rollback refuses a mismatched preserved copy and unreadable tool output without selecting format 1", async (t) => {
+  const home = tmpHome("yrb-refusal-");
+  const saved = tmpHome("yrb-preserved-");
+  t.after(() => {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(saved, { recursive: true, force: true });
+  });
+  const d = await startDaemon(home);
+  const c = await client(d);
+  let bodyFile!: string;
+  try {
+    await assert.rejects(restoreFormatOne(home, saved), /still owns/);
+    const { threadId, turnId } = await startThread(c, "/fake say ready");
+    const rt = d.core.thread(threadId)!;
+    const id = "rollback-missing";
+    fakeOf(d).events.emit({ type: "itemCompleted", thread: rt.record.native, item: {
+      id, turnId, kind: "toolCall", tool: "command", title: "output", status: "completed", output: "z".repeat(40000),
+    } });
+    const ref = await until(() => rt.journal?.outputReference(id));
+    bodyFile = path.join(rt.dir, "outputs", `${sha256Hex(id).slice(0, 32)}.${sha256Hex(ref.version).slice(0, 32)}.out`);
+  } finally {
+    await c.close();
+    await d.stop("test");
+  }
+  fs.cpSync(home, saved, { recursive: true });
+  const segment = path.join(meshTransactionsDir(saved), "changes-1.jsonl");
+  const original = fs.readFileSync(segment);
+  fs.appendFileSync(segment, "different");
+  await assert.rejects(restoreFormatOne(home, saved), /size or type changed|differs/);
+  assert.equal(marker(home).stateFormat, 2);
+  fs.writeFileSync(segment, original);
+  fs.unlinkSync(bodyFile);
+  await assert.rejects(restoreFormatOne(home, saved), /ENOENT.*\.out/);
+  assert.equal(marker(home).stateFormat, 2);
+});
+
+test("a kill after the legacy export leaves format 2 selected until the final marker",
+  { skip: process.platform !== "linux" }, async (t) => {
+    const home = tmpHome("yrb-kill-");
+    const saved = tmpHome("yrb-kill-saved-");
+    t.after(() => {
+      fs.rmSync(home, { recursive: true, force: true });
+      fs.rmSync(saved, { recursive: true, force: true });
+    });
+    const daemon = await startDaemon(home);
+    await daemon.stop("new home before rollback");
+    const before = fs.readFileSync(path.join(home, "state.json"));
+    fs.cpSync(home, saved, { recursive: true });
+    const script = path.join(home, "kill-export.mjs");
+    const persist = new URL("../src/util/persist.js", import.meta.url).href;
+    const restore = new URL("../src/session/daemon.js", import.meta.url).href;
+    fs.writeFileSync(script, `
+      import { Persistence } from ${JSON.stringify(persist)};
+      import { restoreFormatOne } from ${JSON.stringify(restore)};
+      const replace = Persistence.prototype.replaceStream;
+      Persistence.prototype.replaceStream = async function (file, kind, parts) {
+        await replace.call(this, file, kind, parts);
+        if (kind === "legacy mesh state") process.kill(process.pid, "SIGKILL");
+      };
+      await restoreFormatOne(process.argv[2], process.argv[3]);
+    `);
+    const killed = spawnSync(process.execPath, [script, home, saved], { encoding: "utf8", timeout: 10_000 });
+    assert.equal(killed.signal, "SIGKILL", killed.stderr);
+    assert.deepEqual(fs.readFileSync(path.join(home, "state.json")), before);
+    assert.equal(marker(home).stateFormat, 2);
+    assert.ok(fs.existsSync(path.join(home, "mesh", "state.json")));
+    assert.match(await restoreFormatOne(home, saved), /0 legacy messages.*Restore fence pending/);
+    assert.equal(marker(home).stateFormat, 1);
+    assert.ok(marker(home).restoreLockRecoveredAt);
+    assert.equal(marker(home).clean, false);
+  });

@@ -307,7 +307,7 @@ async function withStartupLock<T>(runDir: string, fn: (recoveredRestoreLock: boo
 }
 
 /** Serializes an offline state change against both current and pre-claim daemons. */
-export async function withOfflineWriter<T>(socket: string, runDir: string, apply: (recoveredRestoreLock: boolean) => T): Promise<T> {
+export async function withOfflineWriter<T>(socket: string, runDir: string, apply: (recoveredRestoreLock: boolean) => T | Promise<T>): Promise<T> {
   ensurePrivateDir(runDir);
   let claim: net.Server;
   try {

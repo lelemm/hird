@@ -1,7 +1,8 @@
 import { promises as fs } from "node:fs";
 import * as path from "node:path";
 import { randomId } from "../util/fsx.js";
-import type { Persistence } from "../util/persist.js";
+import { checksumFile, type Persistence } from "../util/persist.js";
+import { recoveryJson, recoveryObject } from "../util/recovery.js";
 
 export const FORMAT_ONE_BACKUPS = "mesh-format1-backup";
 const INPUTS = ["state.json", "mesh/state.json", "mesh/messages.jsonl"] as const;
@@ -84,4 +85,27 @@ export async function backupLegacyMesh(home: string, previousMessages: number, w
   await writer.syncDirectory(backups);
   await writer.syncDirectory(home);
   return migration;
+}
+
+/** Verify exactly the immutable legacy inputs named by the selected migration. */
+export async function verifyLegacyBackup(home: string, migration: MeshMigration): Promise<string> {
+  const backup = path.join(home, migration.backup);
+  const file = path.join(backup, "manifest.json");
+  const manifest = recoveryJson<BackupManifest>(file);
+  if (!recoveryObject(manifest) || manifest.format !== 1 || manifest.backup !== migration.backup
+    || manifest.migratedAt !== migration.migratedAt || manifest.previousMessages !== migration.previousMessages
+    || !Array.isArray(manifest.files) || manifest.files.length !== INPUTS.length) {
+    throw new Error(`mesh rollback: invalid manifest at ${file}`);
+  }
+  for (const relative of INPUTS) {
+    const entry = manifest.files.find(row => recoveryObject(row) && row.path === relative);
+    const input = path.join(backup, relative);
+    const bytes = await sizeOf(input);
+    if (entry && "absent" in entry && entry.absent === true && bytes === undefined) continue;
+    if (!entry || !("bytes" in entry) || bytes === undefined || entry.bytes !== String(bytes)
+      || typeof entry.sha256 !== "string" || await checksumFile(input, bytes) !== entry.sha256) {
+      throw new Error(`mesh rollback: ${relative} failed manifest verification at ${backup}`);
+    }
+  }
+  return backup;
 }

@@ -320,18 +320,17 @@ export class Persistence {
   }
 
   /** Publishes a bounded byte copy, then verifies the named file it wrote. */
-  async copyVerified(source: string, file: string, kind: string, expectedBytes: bigint): Promise<string> {
+  async copyVerified(source: string, file: string, kind: string, expectedBytes: bigint, prefixBytes = expectedBytes): Promise<string> {
+    if (prefixBytes < 0n || prefixBytes > expectedBytes) throw new Error(`${kind}: invalid byte range for ${source}`);
     const from = createHash("sha256");
     await this.submitReplacement(file, kind, async function* (chunkBytes) {
-      for await (const bytes of verifiedFileChunks(source, expectedBytes, chunkBytes)) {
+      for await (const bytes of verifiedFileChunks(source, expectedBytes, chunkBytes, prefixBytes)) {
         from.update(bytes);
         yield bytes;
       }
     }, true, false);
     const expected = from.digest("hex");
-    const copied = createHash("sha256");
-    for await (const bytes of verifiedFileChunks(file, expectedBytes, MAX_SNAPSHOT_CHUNK_BYTES)) copied.update(bytes);
-    if (copied.digest("hex") !== expected) throw new Error(`${kind}: copy of ${source} failed SHA-256 verification`);
+    if (await checksumFile(file, prefixBytes) !== expected) throw new Error(`${kind}: copy of ${source} failed SHA-256 verification`);
     return expected;
   }
 
@@ -469,7 +468,14 @@ export class Persistence {
   }
 }
 
-async function* verifiedFileChunks(file: string, expectedBytes: bigint, chunkBytes: number): AsyncGenerator<Buffer> {
+export async function checksumFile(file: string, size: bigint): Promise<string> {
+  const sha = createHash("sha256");
+  for await (const chunk of verifiedFileChunks(file, size, MAX_SNAPSHOT_CHUNK_BYTES)) sha.update(chunk);
+  return sha.digest("hex");
+}
+
+async function* verifiedFileChunks(file: string, expectedBytes: bigint, chunkBytes: number,
+  prefixBytes = expectedBytes): AsyncGenerator<Buffer> {
   const before = await fs.promises.lstat(file, { bigint: true });
   const sameFile = (found: fs.BigIntStats) => found.isFile() && found.size === expectedBytes
     && found.dev === before.dev && found.ino === before.ino && found.mtimeNs === before.mtimeNs && found.ctimeNs === before.ctimeNs;
@@ -478,7 +484,7 @@ async function* verifiedFileChunks(file: string, expectedBytes: bigint, chunkByt
   try {
     if (!sameFile(await handle.stat({ bigint: true }))) throw new Error(`cannot copy ${file}: opened a different file`);
     const buffer = Buffer.allocUnsafe(chunkBytes);
-    for (let remaining = expectedBytes; remaining > 0n;) {
+    for (let remaining = prefixBytes; remaining > 0n;) {
       const count = remaining < BigInt(chunkBytes) ? Number(remaining) : chunkBytes;
       const { bytesRead } = await handle.read(buffer, 0, count, null);
       if (bytesRead !== count) throw new Error(`cannot copy ${file}: short read`);

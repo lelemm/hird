@@ -107,7 +107,7 @@ export class MeshTransactions<Change> {
   }
 
   static async open<T>(home: string, owner: Persistence, row: (value: unknown) => void,
-    transaction: (changes: unknown[], position: number) => void): Promise<MeshTransactions<T>> {
+    transaction: (changes: unknown[], position: number) => void, readOnly = false): Promise<MeshTransactions<T>> {
     const store = new MeshTransactions<T>(meshTransactionsDir(home), owner);
     if (!fs.lstatSync(store.dir).isDirectory()) throw new RecoveryError(store.dir, "expected a mesh transaction directory");
     const snapshot = path.join(store.dir, SNAPSHOT);
@@ -139,7 +139,7 @@ export class MeshTransactions<Change> {
           if (segment.through !== store.committed + 1) throw new Error("mesh transaction sequence has a gap or overlap");
           transaction(value.changes, segment.through);
           store.committed = segment.through;
-        }, next === undefined);
+        }, next === undefined && !readOnly);
         if (!found || (next && next.first !== segment.through + 1)) throw new RecoveryError(segment.file, "missing mesh records before the next segment");
         store.bytes += fs.statSync(segment.file).size;
       }
@@ -148,6 +148,7 @@ export class MeshTransactions<Change> {
     const active = store.segments.at(-1);
     if (!active || active.through < store.committed) throw new RecoveryError(store.dir, "missing active mesh transaction segment");
     store.assigned = store.committed;
+    if (readOnly) return store;
     await owner.runMaintenance(async () => {
       for (const name of files) if (TEMPORARY.test(name)) await fs.promises.unlink(path.join(store.dir, name));
     });
@@ -164,11 +165,11 @@ export class MeshTransactions<Change> {
 
   get position(): number { return this.committed; }
   get checkpointDue(): boolean { return !this.checkpointFailed && this.bytes >= CHECKPOINT_BYTES && this.committed > this.covered; }
-  get writable(): boolean { return !this.closed && !this.failure; }
+  get writable(): boolean { return !!this.log && !this.closed && !this.failure; }
 
   enqueue(changes: readonly Change[], publish: (changes: readonly Change[]) => void, admit?: () => void): { changes: readonly Change[]; barrier: Promise<void> } {
     if (this.failure) throw this.failure.error;
-    if (this.closed) throw new Error("mesh transactions are closed");
+    if (this.closed || !this.log) throw new Error("mesh transactions are not writable");
     if (this.rotation) throw new StorageBackpressure("mesh is rotating its transaction log");
     if (!changes.length) throw new Error("mesh transaction is empty");
     const position = this.assigned + 1;

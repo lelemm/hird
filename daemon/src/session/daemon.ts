@@ -29,6 +29,7 @@ import { readFormatOne } from "../mesh/store.js";
 import { backupLegacyMesh, FORMAT_ONE_BACKUPS, type MeshMigration } from "../mesh/backup.js";
 import { TransactionalMeshStore } from "../mesh/transaction-store.js";
 import { MeshTransactions } from "../mesh/transactions.js";
+import { prepareLegacyRollback, type LegacyRollback } from "../mesh/rollback.js";
 import { serveBridge } from "../mesh/mcp.js";
 import { Forge, type ForgeOptions } from "../forge/forge.js";
 import { PrTools } from "../forge/pr-tools.js";
@@ -157,6 +158,75 @@ export function fenceRestoredHome(home: string, env: NodeJS.ProcessEnv = process
   });
 }
 
+interface LegacyRollbackReceipt extends LegacyRollback {
+  preparedAt: string;
+  preservedHome: string;
+}
+
+function describeLegacyRollback(receipt: LegacyRollbackReceipt, pending: boolean): string {
+  const { preparedAt, messageCount, settled, quarantined, outputs } = receipt;
+  const fence = pending ? "Restore fence pending. Start and stop the format-1-compatible intermediate build before connecting the hub."
+    : "Restore fence applied. Verify the intermediate build's clean stop before connecting the hub.";
+  return `mesh rollback prepared at ${preparedAt}: ${messageCount} legacy messages, ${settled} terminal dispositions restored, ${quarantined} quarantined, ${outputs} tool bodies published. ${fence}`;
+}
+
+function rollbackReceiptPath(home: string): string {
+  return path.join(home, "mesh-format1-rollback.json");
+}
+
+/** Select the legacy image only after reconciling its mail and publishing full tool bodies. */
+export async function restoreFormatOne(home: string, preserved: string, env: NodeJS.ProcessEnv = process.env): Promise<string> {
+  home = fs.realpathSync(home);
+  preserved = fs.realpathSync(preserved);
+  const outside = (root: string, other: string) => {
+    const relative = path.relative(root, other);
+    return relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
+  };
+  if (!outside(home, preserved) || !outside(preserved, home)) throw new Error("preserve the stopped format-2 home in a separate directory first");
+
+  return withOfflineWriter(socketPathFor(home, env), path.join(home, "run"), async (recoveredRestoreLock) => {
+    const stateFile = path.join(home, "state.json");
+    const state = readStopState(stateFile);
+    if (state?.stateFormat === LEGACY_STATE_FORMAT && state.restoreFence) {
+      const receipt = recoveryJson<LegacyRollbackReceipt>(rollbackReceiptPath(home));
+      if (receipt?.preparedAt === state.restoreFence.requestedAt && receipt.preservedHome === preserved) {
+        return describeLegacyRollback(receipt, !state.restoreFence.appliedAt);
+      }
+    }
+    if (state?.stateFormat !== STATE_FORMAT || !state.clean || state.journalSeal !== 1 || !state.meshMigration) {
+      throw new Error("mesh rollback requires a verified clean stop of the format-2 daemon");
+    }
+    if (state.legacyJournalGap || state.legacyPendingWork) {
+      throw new Error("mesh rollback cannot certify the legacy reader while a replay gap or pending recovery ledger remains");
+    }
+    const preservedSocket = socketPathFor(preserved, { ...env, YAAC_SOCKET: undefined });
+    return withOfflineWriter(preservedSocket, path.join(preserved, "run"), async () => {
+      const saved = recoveryBytes(path.join(preserved, "state.json"));
+      if (!saved?.equals(recoveryBytes(stateFile)!)) throw new Error("the preserved home's marker differs from the stopped format-2 home");
+      const owner = new Persistence((message) => process.stderr.write(`yaacd restore: ${message}\n`));
+      try {
+        const stats = await prepareLegacyRollback(home, preserved, state.meshMigration!, owner);
+        const preparedAt = new Date().toISOString();
+        const receipt: LegacyRollbackReceipt = { ...stats, preparedAt, preservedHome: preserved };
+        await owner.replace(rollbackReceiptPath(home), "legacy rollback receipt", JSON.stringify(receipt));
+        await owner.close({
+          file: stateFile,
+          contents: (sealed) => {
+            if (!sealed) throw new Error("mesh rollback could not certify the completed export");
+            return JSON.stringify({
+              stateFormat: LEGACY_STATE_FORMAT, clean: false, restoreFence: { requestedAt: preparedAt },
+              ...(recoveredRestoreLock ? { restoreLockRecoveredAt: preparedAt } : {}),
+            } satisfies StateFile);
+          },
+        });
+        return describeLegacyRollback(receipt, true);
+      } finally {
+        await owner.close();
+      }
+    });
+  });
+}
+
 /** Offline load inspection uses the current durable marker, never a status from the report. */
 export function readLoadReport(home: string): string {
   let sample = "";
@@ -180,6 +250,12 @@ export function readLoadReport(home: string): string {
     if (state?.restoreFence) {
       const { requestedAt, appliedAt } = state.restoreFence;
       restore = appliedAt ? `restore fence: applied at ${appliedAt}\n` : `restore fence: pending since ${requestedAt}\n`;
+      if (state.stateFormat === LEGACY_STATE_FORMAT) {
+        const prepared = recoveryJson<LegacyRollbackReceipt>(rollbackReceiptPath(home));
+        if (prepared?.preparedAt === requestedAt) {
+          restore += `mesh rollback: ${prepared.quarantined} quarantined, ${prepared.outputs} tool bodies published; preserved home ${prepared.preservedHome}\n`;
+        }
+      }
     }
     const restoreLock = fs.lstatSync(path.join(home, "run", "startup.lock"), { throwIfNoEntry: false })?.isFile();
     if (restoreLock) restore += "restore lock: pending verification of the exclusive writer claim\n";
@@ -583,7 +659,7 @@ export class Daemon implements FrozenCoreHost {
     }
     return [
       `runtime: Node ${process.versions.node}`,
-      `mesh messages since migration: ${Math.max(0, this.mesh.store.size - this.meshMigration.previousMessages)}`,
+      `mesh messages since migration: ${Math.max(0, this.mesh.store.size - this.meshMigration.previousMessages)} (new puts only)`,
       `running turns=${b.runningTurns} pending requests=${b.pendingRequests} open journals=${openJournals} journal bytes=${journalBytes} acknowledged bytes retained=${acknowledgedBytes} mesh records=${this.mesh.store.size}`,
       `output spool retained bytes=${this.core.outputSpoolBytes}`,
       ...this.core.providerIngressLoad(),

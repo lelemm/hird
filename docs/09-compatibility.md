@@ -378,21 +378,25 @@ files stay in place. The newer marker is published after the format-2 snapshot a
 active segment are durable. If the copy or migration fails, startup reports the
 reason and leaves the original format-1 files intact.
 
-**Restoring the copy loses every mesh message, relationship, budget change and
-receipt recorded after migration.** Independent thread journals may still have
-transcript entries for work that happened after that point.
+**Rollback discards mesh messages, relationships and budget changes made after migration.**
+It keeps forward delivery dispositions for older messages and preserves pair sequence
+watermarks. Thread journals are retained. The new-message count in `yaacd load`
+counts puts. It omits changes to older deliveries, receipts, policy, tickets and budgets.
 
-1. Disconnect the hub from the target and stop the format-2 daemon cleanly. Run
-   `yaacd load` on the target to find the migration time and the backup directory.
-2. Verify the manifest's byte counts and SHA-256 checksums. Restore the listed
-   `mesh/state.json` and `mesh/messages.jsonl`, then restore the format-1 `state.json`
-   marker last. Remove a destination file if the manifest records it as absent. A
-   backup from first use may have no marker. Treat that as an empty format-1
-   mailbox and write `{"stateFormat":1,"clean":false}` for the restore fence.
-3. While the target is stopped, run `yaacd restore --fence` using a format-1-compatible
-   daemon that supports the command. It reports a pending fence.
-4. Start and stop that intermediate build with providers disabled and the hub still
-   disconnected. Run its `yaacd load` and check that the fence was applied and that
-   it verifies the legacy checkpoint. Connect the legacy daemon after both lines
-   appear. If a retained lease, gap or pending ledger withholds certification,
-   follow the reason printed by that build.
+1. Disconnect the hub from the target and stop the format-2 daemon cleanly. Run its
+   `yaacd load` and confirm `daemon stop seal: verified`.
+2. Preserve and sync a separate complete copy of the stopped format-2 home. Keep this
+   copy if you re-upgrade after rollback. A new migration can replace the old
+   format-2 working transaction files.
+3. Run the current format-2 build's
+   `yaacd restore --format-1 --preserved-home <copy>` against the original home.
+   It verifies the rollback manifest and the preserved mesh image, carries forward
+   terminal delivery dispositions, and marks uncertain or still-pending legacy mail
+   `outcomeUnknown`. The older daemon will leave that mail alone. It publishes
+   committed full tool bodies under the legacy filenames and selects the format-1
+   marker with a pending epoch fence. For a backup with an absent original marker,
+   it produces that format-1 marker itself. A verification, space or write failure
+   leaves format 2 selected.
+4. Start and stop **29e50191** with providers disabled and the hub still disconnected.
+   Run its `yaacd load` and check that the fence was applied and that it verifies the
+   legacy checkpoint. Connect the legacy daemon after both lines appear.

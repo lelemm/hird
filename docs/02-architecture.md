@@ -895,8 +895,9 @@ journal and transport sizes. The interval can lag when the loop is blocked.
 Run `yaacd load` on a target to print its latest sample with the current downgrade status.
 The command reads the current durable stop marker and checks that the daemon has released
 the state directory. For a format-2 store it gives the migration time and path to the
-verified format-1 copy. The periodic sample includes the number of mesh messages stored
-since migration.
+verified format-1 copy. The sample counts new mesh puts since migration. The
+offline format-1 restore uses a separate preserved home and certifies reconciliation
+of the legacy mailbox and publication of legacy tool-body filenames.
 After restoring a backup, keep the hub disconnected and run `yaacd restore --fence` on
 the stopped target. The command takes the home writer claim and durably records a pending
 reset. Running it again before startup keeps the same request. `yaacd load` shows when the
