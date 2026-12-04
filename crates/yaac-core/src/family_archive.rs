@@ -223,7 +223,12 @@ impl FamilyArchiveReport {
             lines.push(reason.clone());
         }
         if result.status == yaac_protocol::ThreadFamilyStatus::NeedsReconciliation {
-            lines.push("The hub will check the outcome when the participant is reachable. It will not repeat the native action.".into());
+            let has_residuals = result.members.iter().any(|member| member.disposition == yaac_protocol::ThreadFamilyDisposition::Partial);
+            lines.push(if has_residuals {
+                "The remaining native files need review. YAAC kept the family protected."
+            } else {
+                "The hub will check the outcome when the participant is reachable. It will not repeat the native action."
+            }.into());
         }
         if let Some(error) = &self.error {
             lines.push(error.clone());
