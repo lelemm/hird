@@ -4623,6 +4623,43 @@ pub(crate) mod tests {
         assert_ne!(sent[0]["cleanupId"], sent[0]["opId"]);
     }
 
+    #[test]
+    fn selected_orphan_rows_request_one_delete_review_for_exactly_those_workers() {
+        use yaac_protocol::attach::names::{THREAD_FAMILY_APPLY, THREAD_FAMILY_BULK_FORECAST};
+
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        crate::screenshot::worker_cascade_demo(&mut app, "unfolded");
+        app.client.state.hub.thread_family_retention = true;
+        app.client.state.hub.thread_family_delete = true;
+        let hub = app.demo.clone().unwrap();
+        let users = threads::users();
+        let billing = threads::billing();
+        keys(&ctx, &mut app, vec![]);
+        assert!(app.ui.list_rows.iter().any(|(key, _)| *key == threads::ci()));
+        assert!(app.client.family_archive_review.is_none());
+        assert!(hub.requests().iter().all(|(_, method, _)|
+            method != THREAD_FAMILY_BULK_FORECAST && method != THREAD_FAMILY_APPLY));
+
+        click_row(&ctx, &mut app, &users, egui::PointerButton::Primary, CTRL);
+        click_row(&ctx, &mut app, &billing, egui::PointerButton::Primary, CTRL);
+        click_row(&ctx, &mut app, &billing, egui::PointerButton::Secondary, Modifiers::NONE);
+        assert_eq!(app.ui.menu, Some(Menu::Selection(billing.clone())));
+        let rect = app.ui.list_rows.iter().find(|(key, _)| *key == billing).unwrap().1;
+        click_at(&ctx, &mut app, egui::pos2(rect.right() + 60.0, rect.top() + 16.0),
+            egui::PointerButton::Primary, Modifiers::NONE);
+
+        let requests = hub.requests();
+        let forecasts: Vec<_> = requests.iter().filter(|(_, method, _)|
+            method == THREAD_FAMILY_BULK_FORECAST).map(|(_, _, params)| params).collect();
+        assert_eq!(forecasts.len(), 1);
+        assert_eq!(*forecasts[0], serde_json::json!({
+            "action": "delete",
+            "roots": ["devbox/t-billing", "local/t-users"]
+        }));
+        assert!(requests.iter().all(|(_, method, _)| method != THREAD_FAMILY_APPLY));
+    }
+
     /// Press on `from`, move in steps to `to`, release there: one frame per event.
     fn drag(ctx: &egui::Context, app: &mut YaacApp, from: egui::Pos2, to: egui::Pos2) {
         let frame = |events: Vec<egui::Event>| egui::RawInput { screen_rect: screen(), events, ..Default::default() };
