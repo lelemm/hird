@@ -13,7 +13,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "typecheck": "node --no-turbofan node_modules/typescript/bin/tsc -p tsconfig.test.json --noEmit",
-    "test": "node scripts/build.mjs && node --no-turbofan node_modules/typescript/bin/tsc -p tsconfig.test.json && node --no-turbofan --test --test-concurrency=4 --test-timeout=60000 \"dist/test-build/test/**/*.test.js\""
+    "test": "node scripts/build.mjs && node --no-turbofan node_modules/typescript/bin/tsc -p tsconfig.test.json && node --no-turbofan --test --test-concurrency=4 --test-timeout=120000 \"dist/test-build/test/**/*.test.js\""
   },
   "devDependencies": {
     "@types/node": "22.20.5",

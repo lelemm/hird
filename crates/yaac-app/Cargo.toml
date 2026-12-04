@@ -26,6 +26,8 @@ desktop = ["dep:eframe", "dep:rfd", "dep:arboard", "dep:ureq", "dep:cpal", "dep:
 # The real hub: `yaac hub` and attaching to it. Without it the binary runs only `--demo`
 # (a window-only build for UI work).
 hub = ["dep:yaac-hub", "dep:ureq"]
+# Offline Windows capture only. The normal renderer-selection path remains in use.
+renderer-benchmark = ["preview", "glow", "wgpu", "yaac-core/renderer-benchmark", "yaac-winsys/renderer-benchmark"]
 preview = ["desktop", "dep:yaac-preview"]
 # Development only: launch the WPF frontend beside yaac.exe. The controller it shares
 # with Android is available independently of this feature.

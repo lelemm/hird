@@ -36,7 +36,7 @@ fn model(ui: &egui::Ui, app: &mut YaacApp, now: i64) -> Option<Panel> {
         return None;
     }
     if let Some(secs) = yaac_core::limits::next_change(&state.rate_limits.accounts, now) {
-        ui.ctx().request_repaint_after(Duration::from_secs(u64::try_from(secs).unwrap_or(60)));
+        ui.ctx().request_repaint_after(crate::display::timer_delay(ui.ctx(), Duration::from_secs(u64::try_from(secs).unwrap_or(60))));
     }
     Some(panel)
 }

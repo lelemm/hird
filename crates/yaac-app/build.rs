@@ -45,7 +45,12 @@ fn build_id() {
     }
     let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap_or_default());
     let root = manifest.join("..").join("..");
-    let mut inputs: Vec<PathBuf> = vec![root.join("Cargo.toml"), root.join("Cargo.lock"), root.join("daemon").join("dist").join("yaacd.mjs")];
+    let mut inputs: Vec<PathBuf> = vec![
+        root.join("Cargo.toml"),
+        root.join("Cargo.lock"),
+        root.join("daemon").join("dist").join("yaacd.mjs"),
+        root.join("vendor"),
+    ];
     if let Ok(crates) = std::fs::read_dir(root.join("crates")) {
         let mut dirs: Vec<PathBuf> = crates.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.is_dir()).collect();
         dirs.sort();

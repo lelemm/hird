@@ -1248,6 +1248,41 @@ D132. A window hidden in the tray used 0 ms of CPU over 15 s while the demo flee
 (it had used 25 % visible). On WSLg the only Vulkan adapter is lavapipe ("llvmpipe"), so
 *Vulkan* and *Software* both run on the CPU there, and Settings says so.
 
+### Windows software OpenGL (P595)
+
+On Windows, **Automatic** reads DXGI adapter descriptions and software flags without creating
+a D3D device. At the console, available DXGI hardware keeps the D132 renderer plan. With no
+DXGI hardware, YAAC checks a system WGL context on a test window. Remote Desktop also checks
+that context even when DXGI lists hardware, since the session can expose a software GL path
+on a machine with a GPU. A usable hardware WGL context keeps D132, including on hybrid systems.
+Explicit renderer choices take precedence. The process caches the probe result. The GPU-less
+console VM covers software selection. The remote policy still needs hardware-accelerated and
+software-only RDP guest tests.
+
+Glutin and wgpu resolve native WGL calls from System32. For software OpenGL, YAAC verifies
+the installed `renderers/mesa-26.3.1/opengl32.dll` against the pinned SHA-256 and prevents
+writes or replacement while the DLL is in use. Glutin resolves WGL operations from that
+module, with dependency search limited to the renderer directory and System32. Verification,
+loading and binding are one-time startup costs before the event loop runs. YAAC logs the GL
+driver identity, requires llvmpipe and tests a hidden present before creating the app.
+A verification, driver or context failure tries DX12 WARP. The first successful application
+swap clears the startup marker. If the first swap fails or startup crashes, the next launch
+starts on WARP. The one-time notice stays pending until drawn in the footer,
+including across a failed WARP startup. Settings retains the fallback reason.
+
+Mesa uses swap interval zero so an immediate input frame can be submitted without waiting
+for the monitor's refresh interval. Before loading Mesa, YAAC removes any inherited
+`WGL_SWAP_INTERVAL` from its process environment. If the effective WGL interval still
+reads back as nonzero, YAAC logs the value and tries WARP for that launch. The event loop
+schedules follow-up frames at most
+30 times a second per window. The
+first key, IME, pointer button or wheel event following 66 ms of input quiet can render
+immediately and consumes a frame slot so the next follow-up waits for the next slot.
+Visible app animations such as the spinner request updates at 15 Hz and use
+elapsed time for their phase. Passive age labels and timer updates wake at most once a
+second. Interactive deadlines can wake sooner, including the focused terminal cursor's
+530 ms blink. With no pending work, input or visible animation, the loop sleeps.
+
 ### Windows compatibility
 
 Windows releases use egui (P594). A saved `windows-wpf` or `windows-compat` preference

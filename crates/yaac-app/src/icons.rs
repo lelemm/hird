@@ -139,7 +139,7 @@ fn spinner_arc_turning(p: &Painter, c: Pos2, r: f32, w: f32, col: Color32, turn:
     p.add(Shape::line(pts, Stroke::new(w, col)));
     let bounds = Rect::from_center_size(c, Vec2::splat(2.0 * r + w));
     if window_visible && p.is_visible() && p.clip_rect().intersects(bounds) {
-        ctx.request_repaint_after(SPINNER_FRAME);
+        ctx.request_repaint_after(crate::display::animation_delay(ctx, SPINNER_FRAME));
     }
 }
 

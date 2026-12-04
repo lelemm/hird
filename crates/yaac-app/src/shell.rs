@@ -347,21 +347,28 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, full: egui::Rect, capti
     previewing
 }
 
-pub(crate) fn window_error_notice(ctx: &egui::Context, app: &YaacApp, room: egui::Rect, actions: &mut Vec<Action>) -> Option<egui::Rect> {
+pub(crate) fn window_error_notice(ctx: &egui::Context, app: &mut YaacApp, room: egui::Rect, actions: &mut Vec<Action>) -> Option<egui::Rect> {
     use yaac_core::design::{depth, space};
     let error = app.client.window_notice()?;
+    let mesa_notice = error.text == crate::display::MESA_FALLBACK_NOTICE;
     let width = depth::DIALOG_FORM.min((room.width() - space::M * 2.0 - space::S * 2.0).max(space::XL));
     let shown = egui::Area::new(egui::Id::unique("window-error")).order(egui::Order::Foreground)
         .pivot(Align2::CENTER_BOTTOM).fixed_pos(egui::pos2(room.center().x, room.bottom() - space::S)).show(ctx, |ui| {
-            crate::ux_side::surface_frame(&app.p, space::M).show(ui, |ui| {
+            let visible = ui.is_visible();
+            let rect = crate::ux_side::surface_frame(&app.p, space::M).show(ui, |ui| {
                 ui.set_max_width(width);
                 error_notice(ui, app, error, actions);
-            }).response.rect
+            }).response.rect;
+            (rect, visible)
         });
+    let (rect, visible) = shown.inner;
     let id = format!("window.notice.{}", error.id);
-    crate::anchors::record(ctx, &id, crate::anchors::Anchor { visual: shown.inner, hit: None, text: None });
-    crate::anchors::surface(ctx, shown.response.layer_id, id, "window", shown.inner, crate::anchors::OverlayPolicy::Clear);
-    Some(shown.inner)
+    crate::anchors::record(ctx, &id, crate::anchors::Anchor { visual: rect, hit: None, text: None });
+    crate::anchors::surface(ctx, shown.response.layer_id, id, "window", rect, crate::anchors::OverlayPolicy::Clear);
+    if mesa_notice && visible && !ctx.will_discard() {
+        app.display.acknowledge_mesa_notice();
+    }
+    Some(rect)
 }
 
 pub(crate) fn error_notice(ui: &mut egui::Ui, app: &YaacApp, error: &yaac_core::client::ClientError, actions: &mut Vec<Action>) {
