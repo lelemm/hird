@@ -151,7 +151,17 @@ public partial class MainWindow
             var bounds = Rect.Intersect(BoundsIn(ThreadSubtitle, root), new Rect(size));
             Record("thread.subtitle", bounds, text: bounds);
         }
-        Surface("thread.transcript", TranscriptPane);
+        if (TranscriptPane.CaptureViewport is { } transcriptViewport && IsIncludedInCapture(transcriptViewport, root))
+        {
+            var host = BoundsIn(TranscriptPane, root);
+            var content = BoundsIn(transcriptViewport, root);
+            var view = new Rect(host.Left, content.Top, host.Width, content.Height);
+            var hit = TranscriptPane.CaptureScrollbar is { } bar && IsIncludedInCapture(bar, root)
+                ? Rect.Intersect(BoundsIn(bar, root), new Rect(size)) : (Rect?)null;
+            Record("thread.transcript", Rect.Intersect(view, new Rect(size)), hit.HasValue, hitBounds: hit);
+            Region("transcript.viewport", transcriptViewport);
+        }
+        else Surface("thread.transcript", TranscriptPane);
         if (IsIncludedInCapture(TranscriptPane.Latest, root))
         {
             var text = TextBounds(TranscriptPane.LatestLabel, root);

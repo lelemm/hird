@@ -114,6 +114,9 @@ public partial class TranscriptView : UserControl
         PositionLatest();
     }
 
+    internal FrameworkElement? CaptureViewport => viewport;
+    internal FrameworkElement? CaptureScrollbar => scroll?.Template?.FindName("PART_VerticalScrollBar", scroll) as ScrollBar;
+
     internal void ObserveVisibleRequests(Action changed)
     {
         Rows.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, _) => changed()));
