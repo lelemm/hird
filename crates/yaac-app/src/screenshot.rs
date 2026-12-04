@@ -44,6 +44,8 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("narrow-720x600-takeover", "read-only"),
     ("narrow-720x600-providers", "settings-providers"),
     ("narrow-720x600-usage", "usage-popover"),
+    ("narrow-720x600-usage-empty", "usage-empty"),
+    ("narrow-720x600-usage-one", "usage-one"),
     ("narrow-720x600-commander", "commander"),
     ("narrow-540x600-large-paste", "attachment-paste"),
     ("narrow-360x600-budget", "budget-header"),
@@ -1062,7 +1064,7 @@ pub(crate) fn setup(app: &mut YaacApp, id: &str) {
             "approval" => "01",
             "takeover" => "74",
             "providers" => "17",
-            "usage" => "111@e-min",
+            "usage" | "usage-empty" | "usage-one" => "111@e-min",
             "commander" => "64",
             "budget" | "details" => "20",
             "command" => "144",
@@ -1078,6 +1080,12 @@ pub(crate) fn setup(app: &mut YaacApp, id: &str) {
             _ => "02",
         };
         setup(app, base);
+        // Keep the same compact rail and hub, varying only its usage entries.
+        match variant {
+            "usage-empty" => app.client.state.rate_limits.accounts.clear(),
+            "usage-one" => app.client.state.rate_limits.accounts.truncate(1),
+            _ => {}
+        }
         app.ui.layout_size = scene_size(id).map(Into::into);
         if variant == "settings-pages" {
             app.ui.menu = Some(Menu::SettingsPages);
