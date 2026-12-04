@@ -83,9 +83,65 @@ public partial class SidebarView : UserControl
     internal bool SearchEnabled => SearchBox.IsEnabled;
     internal bool SearchHasText => SearchBox.Text.Length > 0;
 
+    private JsonElement headerNavigation;
+    private int needsCount;
+    private double needsWidth;
+
+    internal void RenderNavigation(JsonElement entries, int needs)
+    {
+        if (entries.ValueKind != JsonValueKind.Array) return;
+        if (headerNavigation.ValueKind != JsonValueKind.Array || !JsonElement.DeepEquals(headerNavigation, entries))
+            headerNavigation = entries.Clone();
+        if (needsCount != needs)
+        {
+            needsCount = needs;
+            NeedsNumber.Text = needs.ToString();
+            NeedsButton.Visibility = VisibilityOf(needs > 0);
+            if (needs > 0)
+            {
+                var label = headerNavigation.Items().LastOrDefault().Text("label");
+                AutomationProperties.SetName(NeedsButton, label);
+                NeedsButton.ToolTip = label;
+                NeedsNumber.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                needsWidth = Math.Ceiling(DesignResources.Number("row.iconHit")
+                    + DesignResources.Number("space.xs") + NeedsNumber.DesiredSize.Width);
+                NeedsButton.Width = needsWidth;
+            }
+        }
+        LayoutHeaderNavigation();
+    }
+
+    private void OnNavigationSizeChanged(object sender, SizeChangedEventArgs e) => LayoutHeaderNavigation();
+
+    private void LayoutHeaderNavigation()
+    {
+        if (headerNavigation.ValueKind != JsonValueKind.Array) return;
+        var icon = DesignResources.Number("row.iconHit");
+        var required = icon * 2 + (needsCount > 0 ? needsWidth : 0) + DesignResources.Number("space.s");
+        var overflow = NavigationRoom.ActualWidth < required;
+        NavigationButtons.Visibility = VisibilityOf(!overflow);
+        NavigationOverflow.Visibility = VisibilityOf(overflow);
+    }
+
+    private void OnNavigationOverflow(object sender, RoutedEventArgs e)
+    {
+        if (Window.GetWindow(this) is not MainWindow window || headerNavigation.ValueKind != JsonValueKind.Array) return;
+        window.OpenDialogMenu(NavigationOverflow, "sidebar.overflow", headerNavigation, action =>
+        {
+            string? command = action switch
+            {
+                "nav.back" => "shell.back",
+                "nav.forward" => "shell.forward",
+                "nav.needsNext" => "shell.needs",
+                _ => null,
+            };
+            if (command is not null) Command?.Invoke(command, null);
+        }, leadingCheck: false);
+    }
+
     private JsonElement hubs;
 
-    /// <summary>The desktop's saved hubs (shell.hubs, P412): the badge left of the mark, only
+    /// <summary>The desktop's saved hubs (shell.hubs, P412): the badge beside the mark, only
     /// with more than one hub saved, and its drop-down.</summary>
     internal void RenderHubs(JsonElement view)
     {

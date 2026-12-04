@@ -833,6 +833,23 @@ impl NeedsCycle {
     }
 }
 
+/// One entry in the navigation menu when the sidebar header cannot fit all three controls.
+pub struct NavigationEntry {
+    pub id: &'static str,
+    pub command: crate::commands::Cmd,
+    pub label: String,
+    pub enabled: bool,
+}
+
+pub fn navigation_entries(back: bool, forward: bool, needs: usize) -> [NavigationEntry; 3] {
+    use crate::commands::Cmd;
+    [
+        NavigationEntry { id: "nav.back", command: Cmd::Back, label: "Back".into(), enabled: back },
+        NavigationEntry { id: "nav.forward", command: Cmd::Forward, label: "Forward".into(), enabled: forward },
+        NavigationEntry { id: "nav.needsNext", command: Cmd::NeedsNext, label: NeedsCycle::tooltip(needs.max(1)), enabled: needs > 0 },
+    ]
+}
+
 #[cfg(test)]
 mod moved_off_tests {
     use serde_json::json;

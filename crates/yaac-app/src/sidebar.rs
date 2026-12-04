@@ -496,13 +496,11 @@ fn overflow(ui: &mut egui::Ui, app: &mut YaacApp, rect: Rect, needs: usize, acti
     crate::anchors::record(ui.ctx(), "sidebar.bar.overflow", painted);
     let exists = |pl: &yaac_core::history::Place| app.place_exists(pl);
     let (back, fwd) = (app.ui.history.can_back(&exists), app.ui.history.can_forward(&exists));
-    let key = |c: Cmd| app.ui.bindings.label(c);
-    let entries = vec![
-        Entry::Item(MenuRow { disabled: !back, ..MenuRow::new("Back").trailing(key(Cmd::Back)).id("nav.back") }),
-        Entry::Item(MenuRow { disabled: !fwd, ..MenuRow::new("Forward").trailing(key(Cmd::Forward)).id("nav.forward") }),
-        Entry::Item(MenuRow { disabled: needs == 0, ..MenuRow::new(NeedsCycle::tooltip(needs.max(1))).trailing(key(Cmd::NeedsNext)).id("nav.needsNext") }),
-        Entry::Scope("sidebar.overflow".into()),
-    ];
+    let mut entries: Vec<_> = yaac_core::sidebar::navigation_entries(back, fwd, needs).into_iter()
+        .map(|entry| Entry::Item(MenuRow { disabled: !entry.enabled, ..MenuRow::new(entry.label)
+            .trailing(app.ui.bindings.label(entry.command)).id(entry.id) }))
+        .collect();
+    entries.push(Entry::Scope("sidebar.overflow".into()));
     ux_side::placed(ux_side::popup(egui::Popup::menu(&resp)), resp.rect).show_surface("sidebar", |ui| match ux_side::menu_body(ui, &p, egui::Id::unique("sidebar-overflow-menu"), &entries, 220.0, resp.id) {
         Some(0) => actions.push(Action::Nav(-1)),
         Some(1) => actions.push(Action::Nav(1)),

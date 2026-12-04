@@ -26,6 +26,16 @@
         </Trigger>
       </Style.Triggers>
     </Style>
+    <Style x:Key="SidebarHeaderButton" TargetType="Button" BasedOn="{StaticResource YaacQuietButton}">
+      <Setter Property="Width" Value="{DynamicResource Design.row.iconHit}" />
+      <Setter Property="Height" Value="{DynamicResource Design.row.iconHit}" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="FontFamily" Value="{DynamicResource YaacIconFont}" />
+      <Setter Property="FontSize" Value="{DynamicResource Design.row.icon}" />
+      <Setter Property="Foreground" Value="{DynamicResource YaacMuted}" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+      <Setter Property="shell:WindowChrome.IsHitTestVisibleInChrome" Value="True" />
+    </Style>
     <Style x:Key="SidebarSmallButton" TargetType="Button" BasedOn="{StaticResource YaacQuietButton}">
       <Setter Property="MinHeight" Value="22" />
       <Setter Property="MinWidth" Value="22" />
@@ -361,26 +371,42 @@
     <DockPanel>
       <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center"
                   shell:WindowChrome.IsHitTestVisibleInChrome="True">
-        <Button x:Name="NewButton" Click="OnNew" Padding="10,3" Visibility="Collapsed"
+        <Button x:Name="NewButton" Click="OnNew" Style="{StaticResource YaacQuietButton}" Visibility="Collapsed"
+                Height="{DynamicResource Design.control.height}" FontSize="{DynamicResource Design.type.ui.size}"
+                Padding="{DynamicResource Design.control.padX.horizontal}"
                 AutomationProperties.Name="New thread" ToolTip="New thread" />
-        <Button x:Name="CollapseButton" Content="◫" Width="26" Padding="0"
-                Foreground="{DynamicResource YaacMuted}" AutomationProperties.Name="Collapse sidebar"
-                ToolTip="Collapse the sidebar (Ctrl+B)" />
+        <Button x:Name="CollapseButton" Style="{StaticResource SidebarHeaderButton}" Content="{DynamicResource Design.icons.sidebar}"
+                AutomationProperties.Name="Collapse sidebar" ToolTip="Collapse the sidebar (Ctrl+B)" />
       </StackPanel>
-      <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-        <Button x:Name="HubBadge" Visibility="Collapsed" Click="OnHubBadge" Style="{StaticResource YaacPrimaryButton}"
-                MinWidth="20" MinHeight="20" Width="20" Height="20" Padding="0"
-                Margin="0,0,5,0" VerticalAlignment="Center" FontSize="11" FontWeight="Bold"
-                AutomationProperties.Name="Switch hub" shell:WindowChrome.IsHitTestVisibleInChrome="True" />
-        <TextBlock Text="YAAC" FontSize="17" FontWeight="Bold" VerticalAlignment="Center" Margin="0,0,10,0" />
-        <Button x:Name="BackButton" Content="‹" Width="24" Padding="0" FontSize="19"
-                AutomationProperties.Name="Back" ToolTip="Back (Alt+Left)" shell:WindowChrome.IsHitTestVisibleInChrome="True" />
-        <Button x:Name="ForwardButton" Content="›" Width="24" Padding="0" FontSize="19"
-                AutomationProperties.Name="Forward" ToolTip="Forward (Alt+Right)" shell:WindowChrome.IsHitTestVisibleInChrome="True" />
-        <Button x:Name="NeedsButton" Foreground="{DynamicResource YaacFailure}" Padding="5,2"
-                AutomationProperties.Name="Needs you" ToolTip="Next thread that needs you (Ctrl+J)"
-                shell:WindowChrome.IsHitTestVisibleInChrome="True" />
-      </StackPanel>
+      <Border DockPanel.Dock="Left" Padding="{DynamicResource Design.row.padX.left}">
+        <TextBlock x:Name="Wordmark" Text="YAAC" FontSize="{DynamicResource Design.type.section.size}" FontWeight="Bold"
+                   VerticalAlignment="Center" Margin="{DynamicResource Design.space.s.right}" />
+      </Border>
+      <Button x:Name="HubBadge" DockPanel.Dock="Left" Visibility="Collapsed" Click="OnHubBadge" Style="{StaticResource YaacPrimaryButton}"
+              MinWidth="20" MinHeight="20" Width="20" Height="20" Padding="0"
+              Margin="0,0,5,0" VerticalAlignment="Center" FontSize="11" FontWeight="Bold"
+              AutomationProperties.Name="Switch hub" shell:WindowChrome.IsHitTestVisibleInChrome="True" />
+      <Grid x:Name="NavigationRoom" ClipToBounds="True" SizeChanged="OnNavigationSizeChanged">
+        <StackPanel x:Name="NavigationButtons" Orientation="Horizontal">
+          <Button x:Name="BackButton" Style="{StaticResource SidebarHeaderButton}" Content="{DynamicResource Design.icons.back}"
+                  AutomationProperties.Name="Back" ToolTip="Back (Alt+Left)" />
+          <Button x:Name="ForwardButton" Style="{StaticResource SidebarHeaderButton}" Content="{DynamicResource Design.icons.forward}"
+                  AutomationProperties.Name="Forward" ToolTip="Forward (Alt+Right)" />
+          <Button x:Name="NeedsButton" Style="{StaticResource YaacQuietButton}" Visibility="Collapsed"
+                  Foreground="{DynamicResource YaacFailure}" Height="{DynamicResource Design.row.iconHit}"
+                  Padding="{DynamicResource Design.space.s.horizontal}" VerticalAlignment="Center"
+                  shell:WindowChrome.IsHitTestVisibleInChrome="True">
+            <StackPanel Orientation="Horizontal">
+              <TextBlock Text="{DynamicResource Design.icons.needs-you}" FontFamily="{DynamicResource YaacIconFont}"
+                         FontSize="{DynamicResource Design.row.icon}" VerticalAlignment="Center" Margin="{DynamicResource Design.space.xs.right}" />
+              <TextBlock x:Name="NeedsNumber" FontSize="{DynamicResource Design.type.caption.size}" FontWeight="Bold" VerticalAlignment="Center" />
+            </StackPanel>
+          </Button>
+        </StackPanel>
+        <Button x:Name="NavigationOverflow" Style="{StaticResource SidebarHeaderButton}" Content="{DynamicResource Design.icons.more}"
+                HorizontalAlignment="Left" Visibility="Collapsed" Click="OnNavigationOverflow"
+                AutomationProperties.Name="Back, forward and threads that need you" ToolTip="Back, forward and threads that need you" />
+      </Grid>
     </DockPanel>
     <Border Grid.Row="1" Background="{DynamicResource YaacInput}" CornerRadius="6" Padding="5,1" Margin="0,6,0,8">
     <Grid>

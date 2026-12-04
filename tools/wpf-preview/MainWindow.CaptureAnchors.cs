@@ -57,7 +57,12 @@ public partial class MainWindow
             Surface("sidebar.bar.expand", RailExpand, true);
             Surface("sidebar.bar.search", RailSearch, true);
         }
-        else Surface("sidebar.bar.collapse", SidebarPane.CollapseButton, true);
+        else
+        {
+            Surface("sidebar.bar.wordmark", SidebarPane.Wordmark, false, SidebarPane.Wordmark);
+            Surface("sidebar.bar.collapse", SidebarPane.CollapseButton, true);
+            Surface("sidebar.bar.overflow", SidebarPane.NavigationOverflow, true);
+        }
         Surface("sidebar.bar.back", useRailControls ? RailBack : SidebarPane.BackButton, true);
         Surface("sidebar.bar.forward", useRailControls ? RailForward : SidebarPane.ForwardButton, true);
         Surface("sidebar.bar.needs", useRailControls ? RailNeeds : SidebarPane.NeedsButton, true);
