@@ -1271,7 +1271,9 @@ A verification, driver or context failure tries DX12 WARP. The first successful 
 swap clears the startup marker. If the first swap fails or startup crashes, the next launch
 starts on WARP and posts a one-time footer notice. Settings retains the fallback reason.
 
-The Mesa event loop schedules follow-up frames at most 30 times a second per window. The
+Mesa uses swap interval zero so an immediate input frame can be submitted without waiting
+for the monitor's refresh interval. Its event loop schedules follow-up frames at most
+30 times a second per window. The
 first key, IME, pointer button or wheel event following 66 ms of input quiet can render
 immediately and consumes a frame slot so the next follow-up waits for the next slot.
 Visible app animations such as the spinner request updates at 15 Hz and use

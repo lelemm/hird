@@ -174,7 +174,12 @@ fn options_for(r: Renderer, base: &dyn Fn() -> eframe::NativeOptions, fail: bool
     let mut o = base();
     match r {
         #[cfg(feature = "glow")]
-        Renderer::Glow | Renderer::Mesa => o.renderer = eframe::Renderer::Glow,
+        Renderer::Glow => o.renderer = eframe::Renderer::Glow,
+        #[cfg(feature = "glow")]
+        Renderer::Mesa => {
+            o.renderer = eframe::Renderer::Glow;
+            o.glow_options.vsync = false;
+        }
         #[cfg(feature = "wgpu")]
         _ => {
             o.renderer = eframe::Renderer::Wgpu;
@@ -444,6 +449,18 @@ pub(crate) fn run_window(base: &dyn Fn() -> eframe::NativeOptions, plan: &Plan, 
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[cfg(feature = "glow")]
+    #[test]
+    fn mesa_disables_swap_interval_waits_without_changing_native_glow() {
+        let base = || {
+            let mut options = eframe::NativeOptions::default();
+            options.glow_options.vsync = true;
+            options
+        };
+        assert!(!options_for(Renderer::Mesa, &base, false).glow_options.vsync);
+        assert!(options_for(Renderer::Glow, &base, false).glow_options.vsync);
+    }
 
     #[test]
     fn altered_mesa_bytes_are_rejected_before_loading() {

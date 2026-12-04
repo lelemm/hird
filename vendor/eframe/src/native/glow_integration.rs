@@ -104,6 +104,7 @@ struct GlutinWindowContext {
     egui_ctx: egui::Context,
 
     swap_interval: glutin::surface::SwapInterval,
+    require_nonblocking_swap: bool,
     gl_config: glutin::config::Config,
 
     max_texture_side: Option<usize>,
@@ -1237,7 +1238,8 @@ impl GlutinWindowContext {
                 .display_handle()
                 .is_ok_and(|handle| matches!(handle.as_raw(), RawDisplayHandle::Wayland(_)))
         };
-        let swap_interval = if native_options.glow_options.vsync && !is_wayland {
+        let require_nonblocking_swap = native_options.software_gl.is_some();
+        let swap_interval = if native_options.glow_options.vsync && !is_wayland && !require_nonblocking_swap {
             glutin::surface::SwapInterval::Wait(NonZeroU32::MIN)
         } else {
             glutin::surface::SwapInterval::DontWait
@@ -1377,6 +1379,7 @@ impl GlutinWindowContext {
         let mut slf = Self {
             egui_ctx: egui_ctx.clone(),
             swap_interval,
+            require_nonblocking_swap,
             gl_config,
             current_gl_context: None,
             not_current_gl_context,
@@ -1497,6 +1500,9 @@ impl GlutinWindowContext {
             log::trace!("made context current. setting swap interval for surface");
             if let Err(err) = gl_surface.set_swap_interval(&current_gl_context, self.swap_interval)
             {
+                if self.require_nonblocking_swap {
+                    return Err(err.into());
+                }
                 log::warn!("Failed to set swap interval due to error: {err}");
             }
 

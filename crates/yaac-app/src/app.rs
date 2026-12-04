@@ -3541,6 +3541,8 @@ impl YaacApp {
 impl eframe::App for YaacApp {
     fn on_root_present(&mut self) {
         if self.display.in_use.renderer == yaac_core::display::Renderer::Mesa {
+            #[cfg(all(windows, feature = "renderer-benchmark"))]
+            crate::renderer_benchmark::root_present();
             self.display.first_frame();
         }
     }

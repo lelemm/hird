@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::sync::{Mutex, OnceLock};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::{AcqRel, Relaxed, Release}};
 use std::time::{Duration, Instant};
 use yaac_core::display::{InUse, Renderer};
 
@@ -21,6 +21,11 @@ struct Probe {
     inputs: AtomicU64,
     ticks: AtomicU64,
     proof: AtomicU64,
+    burst_enqueued: AtomicU64,
+    burst_rendering: AtomicU64,
+    max_raw_us: AtomicU64,
+    max_present_us: AtomicU64,
+    burst_samples: AtomicU64,
 }
 
 #[derive(Default)]
@@ -52,6 +57,11 @@ pub(crate) fn configure(demo: bool) -> Option<[f32; 2]> {
         inputs: 0.into(),
         ticks: 0.into(),
         proof: 0.into(),
+        burst_enqueued: 0.into(),
+        burst_rendering: 0.into(),
+        max_raw_us: 0.into(),
+        max_present_us: 0.into(),
+        burst_samples: 0.into(),
     }).ok()?;
     Some([960., 600.])
 }
@@ -116,12 +126,30 @@ pub(crate) fn prepare(cc: &eframe::CreationContext<'_>, app: &mut YaacApp, choic
     });
 }
 
+fn elapsed_us(probe: &Probe) -> u64 {
+    u64::try_from(probe.start.elapsed().as_micros()).unwrap_or(u64::MAX)
+}
+
+pub(crate) fn root_present() {
+    let Some(probe) = PROBE.get() else { return };
+    let start = probe.burst_rendering.swap(0, Relaxed);
+    if start != 0 {
+        probe.max_present_us.fetch_max(elapsed_us(probe).saturating_sub(start), Relaxed);
+        probe.burst_samples.fetch_add(1, Release);
+    }
+}
+
 pub(crate) fn input(app: &mut YaacApp, ctx: &Context, raw: &mut egui::RawInput) {
     let Some(p) = PROBE.get() else { return };
     p.frames.fetch_add(1, Relaxed);
-    let batch = p.pending.swap(0, Relaxed);
+    let batch = p.pending.swap(0, AcqRel);
     if batch == 0 {
         return;
+    }
+    let start = p.burst_enqueued.swap(0, Relaxed);
+    if start != 0 {
+        p.max_raw_us.fetch_max(elapsed_us(p).saturating_sub(start), Relaxed);
+        p.burst_rendering.store(start, Relaxed);
     }
     match p.phase.load(Relaxed) {
         2 => {
@@ -211,8 +239,11 @@ fn measure(p: &Probe, ctx: &Context, startup: Value, diagnostics: Option<Value>)
     let mut file = BufWriter::new(File::create(&p.path)?);
     writeln!(file, "{startup}")?;
     file.flush()?;
+    let mut diagnostics_file = None;
     if let (Some(path), Some(diagnostics)) = (std::env::var_os("YAAC_EGUI_SPIKE_DIAGNOSTICS"), diagnostics) {
-        writeln!(File::create(path)?, "{diagnostics}")?;
+        let mut output = File::create(path)?;
+        writeln!(output, "{diagnostics}")?;
+        diagnostics_file = Some(output);
     }
     std::thread::sleep(Duration::from_secs(3));
     let counters = || [p.frames.load(Relaxed), p.requests.load(Relaxed), p.inputs.load(Relaxed), p.ticks.load(Relaxed)];
@@ -227,7 +258,12 @@ fn measure(p: &Probe, ctx: &Context, startup: Value, diagnostics: Option<Value>)
             "typing" | "scroll" => {
                 let hz = if phase == "typing" { 10 } else { 30 };
                 for n in 1..=hz * 5 {
-                    p.pending.fetch_add(1, Relaxed);
+                    if diagnostics_file.is_some() && (phase == "typing" || n == 1) {
+                        let _ = p.burst_enqueued.compare_exchange(
+                            0, elapsed_us(p), Relaxed, Relaxed,
+                        );
+                    }
+                    p.pending.fetch_add(1, Release);
                     p.input_notification.store(true, Relaxed);
                     ctx.request_repaint();
                     std::thread::sleep(Duration::from_secs_f64(f64::from(n) / f64::from(hz)).saturating_sub(start.elapsed()));
@@ -253,6 +289,16 @@ fn measure(p: &Probe, ctx: &Context, startup: Value, diagnostics: Option<Value>)
         writeln!(file, "{record}")?;
         file.flush()?;
         std::thread::sleep(Duration::from_secs(1));
+    }
+    if let Some(mut output) = diagnostics_file {
+        let samples = p.burst_samples.load(std::sync::atomic::Ordering::Acquire);
+        let data = json!({
+            "phase": "first-input",
+            "samples": samples,
+            "maxRawMs": p.max_raw_us.load(Relaxed) as f64 / 1000.,
+            "maxPresentMs": p.max_present_us.load(Relaxed) as f64 / 1000.,
+        });
+        writeln!(output, "{data}")?;
     }
     Ok(())
 }
