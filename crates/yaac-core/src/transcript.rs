@@ -56,6 +56,8 @@ pub struct Transcript {
     revs: Vec<u64>,
     covered_items: HashMap<ItemId, Seq>,
     covered_through: Seq,
+    /// Updates received before their row is loaded, with the sequence of their last change.
+    unplaced_updates: HashMap<ItemId, (Item, Seq)>,
     /// Last applied journal position. `None` until the first snapshot or replayed event.
     pub position: Option<JournalPosition>,
     /// Who may act, as the subscription last reported.
@@ -171,6 +173,7 @@ impl Transcript {
     /// Replace every item (a snapshot), oldest first. The echoes of sends still in flight stay
     /// at the end, unless the snapshot already holds their message.
     pub fn replace_all(&mut self, mut items: Vec<Item>, rev: u64) {
+        self.unplaced_updates.clear();
         self.pending.retain(|p| !items.iter().any(|i| p.matches(i)));
         items.extend(self.pending.iter().map(crate::sending::Pending::item));
         self.index = items.iter().enumerate().map(|(i, item)| (item.id.clone(), i)).collect();
@@ -278,13 +281,13 @@ impl Transcript {
             }
             if covered { return false; }
         }
-        self.apply_body(&event.event, rev);
+        self.apply_body(&event.event, position.seq, rev);
         self.trim_history();
         self.revision = rev;
         true
     }
 
-    fn apply_body(&mut self, event: &ThreadEvent, rev: u64) {
+    fn apply_body(&mut self, event: &ThreadEvent, seq: Seq, rev: u64) {
         match event {
             ThreadEvent::TurnStarted(e) => {
                 self.active_turn = Some(e.turn_id.clone());
@@ -299,12 +302,54 @@ impl Transcript {
                     self.active_turn = None;
                 }
             }
-            ThreadEvent::ItemStarted(e) | ThreadEvent::ItemCompleted(e) => self.apply_item(&e.item, rev),
-            ThreadEvent::ItemUpdated(e) => self.apply_item(&e.item, rev),
+            ThreadEvent::ItemStarted(e) => {
+                let update = self.unplaced_updates.remove(&e.item.id);
+                if let Some((item, seq)) = update {
+                    if !self.index.contains_key(&item.id) {
+                        self.apply_item(&item, rev);
+                        if !self.index.contains_key(&item.id) {
+                            self.unplaced_updates.insert(item.id.clone(), (item, seq));
+                        }
+                    }
+                } else {
+                    self.apply_item(&e.item, rev);
+                }
+            }
+            ThreadEvent::ItemCompleted(e) => {
+                let was_unplaced = self.unplaced_updates.remove(&e.item.id).is_some();
+                self.apply_item(&e.item, rev);
+                if was_unplaced && !self.index.contains_key(&e.item.id) {
+                    self.unplaced_updates.insert(e.item.id.clone(), (e.item.clone(), seq));
+                }
+            }
+            ThreadEvent::ItemUpdated(e) => {
+                let item = &e.item;
+                if self.index.contains_key(&item.id) {
+                    self.apply_item(item, rev);
+                    return;
+                }
+                let before_window = self.older_cursor.is_some()
+                    && (item.turn_id.as_str().is_empty()
+                        || (self.active_turn.as_ref() != Some(&item.turn_id)
+                            && !self.items.iter().any(|loaded| loaded.turn_id == item.turn_id)));
+                let actionable = matches!(&item.body, ItemBody::Request(r)
+                    if matches!(r.state, RequestState::Pending | RequestState::Submitted));
+                // An update cannot locate an unloaded historical row. Keep its contents for
+                // history paging, or for itemStarted if this was a live update arriving early.
+                self.unplaced_updates.insert(item.id.clone(), (item.clone(), seq));
+                if actionable || (!self.history_away && !before_window)
+                    || self.pending.iter().any(|p| p.matches(item))
+                {
+                    self.apply_item(item, rev);
+                }
+            }
             ThreadEvent::ItemDelta(e) => {
                 if let Some(&i) = self.index.get(&e.item_id) {
                     append_delta(&mut self.items[i].body, &e.field, &e.delta);
                     self.revs[i] = rev;
+                } else if let Some((item, updated_at)) = self.unplaced_updates.get_mut(&e.item_id) {
+                    append_delta(&mut item.body, &e.field, &e.delta);
+                    *updated_at = seq;
                 }
             }
             ThreadEvent::RequestChanged(e) => {
@@ -475,9 +520,37 @@ impl Transcript {
         self.index = self.items.iter().enumerate().map(|(i, item)| (item.id.clone(), i)).collect();
     }
 
+    /// Record which items are already up to date past the first page's journal position.
+    pub(crate) fn cover_history_items(&mut self, covered: HashMap<ItemId, Seq>) {
+        self.covered_through = self.covered_through.max(covered.values().copied().max().unwrap_or_default());
+        for (id, seq) in covered {
+            let covered = self.covered_items.entry(id).or_default();
+            *covered = (*covered).max(seq);
+        }
+    }
+
+    fn history_items(&mut self, mut items: Vec<Item>, snapshot_seq: Seq) -> Vec<Item> {
+        items.retain(|item| !self.index.contains_key(&item.id));
+        let current = self.position.map_or(Seq(0), |p| p.seq);
+        for item in &mut items {
+            let covered = self.covered_items.get(&item.id).copied().unwrap_or_default().max(snapshot_seq);
+            if let Some((update, seq)) = self.unplaced_updates.remove(&item.id)
+                && seq > covered
+            {
+                *item = update;
+            }
+            if covered > current {
+                self.covered_through = self.covered_through.max(covered);
+                self.covered_items.insert(item.id.clone(), covered);
+            }
+        }
+        items.reverse();
+        items
+    }
+
     /// Prepend an older page without overwriting records already updated by the live stream.
-    pub fn prepend_history(&mut self, items: Vec<Item>, rev: u64) {
-        let mut older: Vec<_> = items.into_iter().rev().filter(|item| !self.index.contains_key(&item.id)).collect();
+    pub fn prepend_history(&mut self, items: Vec<Item>, snapshot_seq: Seq, rev: u64) {
+        let mut older = self.history_items(items, snapshot_seq);
         if older.is_empty() {
             self.trim_history();
             return;
@@ -494,10 +567,10 @@ impl Transcript {
         }
     }
 
-    pub fn append_history(&mut self, anchor: &ItemId, items: Vec<Item>, rev: u64) {
+    pub fn append_history(&mut self, anchor: &ItemId, items: Vec<Item>, snapshot_seq: Seq, rev: u64) {
         let Some(edge) = self.index_of(anchor) else { return };
         let overlap = self.items[edge].turn_id.clone();
-        let items: Vec<_> = items.into_iter().rev().filter(|item| !self.index.contains_key(&item.id)).collect();
+        let items = self.history_items(items, snapshot_seq);
         let count = items.len();
         self.items.splice(edge + 1..edge + 1, items);
         self.revs.splice(edge + 1..edge + 1, std::iter::repeat_n(rev, count));
