@@ -410,16 +410,18 @@ public partial class MainWindow
         if (commanderPick is not null) return;
         var query = CommanderQuery.Text;
         string? id = null;
+        var cursorKeyed = keyed;
         if (query == commanderRenderedQuery)
         {
-            if (CommanderRows.SelectedItem is not ListBoxItem { IsEnabled: true, Tag: string selected }) return;
+            if (CommanderRows.SelectedItem is not ListBoxItem { IsEnabled: true, Tag: string selected } row) return;
             id = selected;
+            cursorKeyed = GetCommanderKeyboardCursor(row);
         }
         else if (!keyed) return;
         // TextChanged already sent the query on this pipe. With fresh text the controller
         // chooses from the new results, so an old selected row cannot be activated.
         commanderPick = (++commanderSerial, id, query, commanderSourceThread, commanderPreviousFocus);
-        Send("commander.pick", new { id, request = commanderSerial, query, threadId = commanderSourceThread, keyed });
+        Send("commander.pick", new { id, request = commanderSerial, query, threadId = commanderSourceThread, keyed, cursorKeyed });
     }
 
     private static bool IsCommanderReply(JsonElement reply, ulong serial) =>

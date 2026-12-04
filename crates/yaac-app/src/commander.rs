@@ -832,14 +832,13 @@ pub(crate) fn show(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Act
             let (rows, leading_check) = level_rows(app, &c);
             let view = view::view(step, &rows, &app.ui.bindings, leading_check);
             let entries = menu_entries(&view);
-            let (enabled, checked) = ux_side::menu_choices(&entries);
+            let (enabled, _) = ux_side::menu_choices(&entries);
             if let Some(cmd) = c.cursor_at.take() {
                 let id = cmds::def_of(cmd).id;
                 c.menu.cursor = entries.iter().enumerate().position(|(i, _)| ux_side::chosen_id(&entries, i) == Some(id));
             }
             if changed || c.menu.cursor.is_none() {
-                let current = checked.filter(|_| c.step.is_some() && c.query.is_empty());
-                c.menu.cursor = current.or_else(|| enabled.iter().position(|e| *e));
+                c.menu.cursor = view.initial_entry(&c.query).map(|index| index + 1);
                 c.menu.by_keys |= changed && ux_side::last_input_was_key(ctx);
                 c.reveal = true;
             }
