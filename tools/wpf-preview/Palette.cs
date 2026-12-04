@@ -91,6 +91,11 @@ internal static class Palette
             var fallback = app.TryFindResource(token) is double alpha ? (byte)Math.Round(alpha * 255) : (byte)0;
             SetColor("YaacScrim", 0, fallback);
         }
+        var tone = light ? "light" : "dark";
+        if (app.TryFindResource("Design.depth.dialog." + tone) is double dialogShadow)
+            SetColor("YaacDialogShadow", 0, (byte)(dialogShadow * 255));
+        if (app.TryFindResource("Design.depth.menu." + tone) is double menuShadow)
+            SetColor("YaacMenuShadow", 0, (byte)(menuShadow * 255));
         foreach (var (name, darkValue, lightValue) in Colors)
         {
             var value = light ? lightValue : darkValue;

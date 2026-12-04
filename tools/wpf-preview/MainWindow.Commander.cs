@@ -81,11 +81,6 @@ public partial class MainWindow
         renderingCommander = true;
         try
         {
-            var dark = Palette.IsDark;
-            var theme = dark ? "dark" : "light";
-            CommanderShadow.ShadowDepth = DesignResources.Number("depth.dialog.y");
-            CommanderShadow.BlurRadius = DesignResources.Number("depth.dialog.blur");
-            CommanderShadow.Opacity = DesignResources.Number("depth.dialog." + theme);
             if (opening)
             {
                 commanderPreviousFocus ??= Keyboard.FocusedElement;

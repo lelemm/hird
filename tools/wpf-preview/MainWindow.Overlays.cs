@@ -43,7 +43,6 @@ public partial class MainWindow
         CloseRailHover();
         ModalLayer.Children.Add(surface);
         ModalLayer.Visibility = Visibility.Visible;
-        RefreshModalTheme();
     }
 
     internal void RemoveModal(ModalSurface surface, IInputElement? opener)
@@ -62,12 +61,6 @@ public partial class MainWindow
             Keyboard.Focus(element);
         else if (TopModal is { } modal) modal.Focus();
         else if (!SettingsPane.IsVisible) TranscriptPane.FocusBackground();
-    }
-
-    private void RefreshModalTheme()
-    {
-        if (TopModal is not { } modal) return;
-        modal.RefreshShadow();
     }
 
     private void ShowDialogError(string message)

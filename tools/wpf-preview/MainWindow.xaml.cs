@@ -441,7 +441,6 @@ public partial class MainWindow : Window
         RenderStatusNotice();
         if (shell.TryGetProperty("stoppedWsl", out var stoppedWsl)) RenderWslNotifications(stoppedWsl);
         Palette.SetTheme(Text(shell, "theme"), shell.Value("customPalette"));
-        RefreshModalTheme();
         if (shell.TryGetProperty("commander", out var commands)) RenderCommander(commands);
         RenderHistory(SidebarPane.BackButton, shell, "back");
         RenderHistory(SidebarPane.ForwardButton, shell, "forward");

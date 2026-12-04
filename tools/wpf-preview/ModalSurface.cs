@@ -3,13 +3,11 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
-using System.Windows.Media;
-using System.Windows.Media.Effects;
 
 namespace Yaac.WpfPreview;
 
 /// <summary>A dialog in the window's visual tree. The controller retains pending decisions.</summary>
-internal sealed class ModalSurface : Border
+internal sealed class ModalSurface : FloatingPlate
 {
     private readonly MainWindow owner;
     private readonly ContentControl body = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
@@ -27,6 +25,9 @@ internal sealed class ModalSurface : Border
         SetResourceReference(PaddingProperty, "Design.depth.dialogPad.thickness");
         SetResourceReference(CornerRadiusProperty, "Design.radius.modal.corners");
         SetResourceReference(BackgroundProperty, "YaacRaised");
+        SetResourceReference(ShadowInkProperty, "YaacDialogShadow");
+        SetResourceReference(ShadowOffsetProperty, "Design.depth.dialog.y");
+        SetResourceReference(ShadowFeatherProperty, "Design.depth.dialog.blur");
         HorizontalAlignment = HorizontalAlignment.Stretch;
         VerticalAlignment = VerticalAlignment.Center;
         var heading = new TextBlock { Name = "Heading", Text = title, FontWeight = FontWeights.Bold, TextWrapping = TextWrapping.Wrap };
@@ -42,22 +43,9 @@ internal sealed class ModalSurface : Border
         KeyboardNavigation.SetTabNavigation(this, KeyboardNavigationMode.Cycle);
         KeyboardNavigation.SetControlTabNavigation(this, KeyboardNavigationMode.Cycle);
         AutomationProperties.SetName(this, title);
-        RefreshShadow();
     }
 
     internal object Content { set => body.Content = value; }
-
-    internal void RefreshShadow()
-    {
-        Effect = new DropShadowEffect
-        {
-            Color = Colors.Black,
-            Direction = 270,
-            ShadowDepth = DesignResources.Number("depth.dialog.y"),
-            BlurRadius = DesignResources.Number("depth.dialog.blur"),
-            Opacity = DesignResources.Number(Palette.IsDark ? "depth.dialog.dark" : "depth.dialog.light"),
-        };
-    }
 
     internal void Show()
     {
