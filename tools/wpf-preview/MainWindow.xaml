@@ -453,13 +453,16 @@
                 <Setter Property="Focusable" Value="False" />
                 <Setter Property="HorizontalContentAlignment" Value="Stretch" />
                 <Setter Property="Foreground" Value="{DynamicResource YaacText}" />
+                <Setter Property="BorderThickness" Value="0" />
                 <Setter Property="Template">
                   <Setter.Value>
                     <ControlTemplate TargetType="ListBoxItem">
                       <Border x:Name="Face" Background="Transparent" CornerRadius="{DynamicResource Design.radius.control.corners}">
                         <Grid>
                           <ContentPresenter />
-                          <Border x:Name="CursorRing" IsHitTestVisible="False"
+                          <Border IsHitTestVisible="False"
+                                  BorderThickness="{TemplateBinding BorderThickness}"
+                                  BorderBrush="{TemplateBinding BorderBrush}"
                                   CornerRadius="{DynamicResource Design.radius.control.corners}" />
                         </Grid>
                       </Border>
@@ -470,10 +473,6 @@
                         <Trigger Property="IsSelected" Value="True">
                           <Setter TargetName="Face" Property="Background" Value="{DynamicResource CommanderHover}" />
                         </Trigger>
-                        <DataTrigger Binding="{Binding (preview:MainWindow.CommanderKeyboardCursor), RelativeSource={RelativeSource TemplatedParent}}" Value="True">
-                          <Setter TargetName="CursorRing" Property="BorderThickness" Value="{DynamicResource Design.line.focus.thickness}" />
-                          <Setter TargetName="CursorRing" Property="BorderBrush" Value="{DynamicResource CommanderFocus}" />
-                        </DataTrigger>
                         <Trigger Property="IsEnabled" Value="False">
                           <Setter TargetName="Face" Property="Background" Value="Transparent" />
                           <Setter Property="Foreground" Value="{DynamicResource CommanderDisabled}" />

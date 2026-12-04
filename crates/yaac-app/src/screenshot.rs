@@ -21,12 +21,13 @@ use crate::theme::ThemeChoice;
 
 mod discovery;
 
-/// Opt-in footer comparisons.
-const NOTICE_SCREENS: &[(&str, &str)] = &[
+/// Opt-in footer comparisons and native interaction proofs.
+const OPT_IN_SCREENS: &[(&str, &str)] = &[
     ("notice-legacy-stop", "footer-legacy-stop"),
     ("notice-offline", "footer-target-offline"),
     ("notice-recovered", "footer-target-recovered"),
     ("notice-result", "footer-capitalized-result"),
+    ("commander-open-proof", "commander-open-proof"),
 ];
 
 /// The screens, by brief number and file name.
@@ -736,8 +737,8 @@ impl std::fmt::Debug for Shots {
 impl Shots {
     pub(crate) fn new(dir: PathBuf, only: Option<&[String]>) -> Self {
         let mut jobs = Vec::new();
-        let notice_screens = if only.is_some() { NOTICE_SCREENS } else { &[] };
-        for (id, name) in SCREENS.iter().chain(notice_screens) {
+        let opt_in = if only.is_some() { OPT_IN_SCREENS } else { &[] };
+        for (id, name) in SCREENS.iter().chain(opt_in) {
             if only.as_ref().is_some_and(|o| !o.iter().any(|x| x == id)) {
                 continue;
             }
@@ -3115,6 +3116,10 @@ The target is offline. The hub retains its last provider list until the target r
                 }
                 _ => {}
             }
+        }
+        "commander-open-proof" => {
+            app.open(&threads::orchestrator(), None);
+            app.ui.focus_composer = true;
         }
         "64" | "64@min" | "64@keyboard" | "64@hover" | "64@scrolled" | "65" | "65@empty" | "66" | "66@back-hover" | "66@disabled" => {
             // The Commander (D130): over the orchestrator, every group (64); typed "agent" (65);

@@ -216,7 +216,8 @@
                          HorizontalScrollBarVisibility="Disabled" InputMethod.IsInputMethodEnabled="True"
                          PreviewKeyDown="EditorKeyDown" TextChanged="EditorTextChanged"
                          SelectionChanged="EditorComposerSelectionChanged" GotKeyboardFocus="EditorFileSelectionChanged"
-                         LostKeyboardFocus="EditorLostFocus" AutomationProperties.Name="Message">
+                         LostKeyboardFocus="EditorLostFocus" AutomationProperties.Name="Message"
+                         AutomationProperties.AutomationId="composer.editor">
                   <TextBox.Resources>
                     <!-- EditorPlate draws the composer's focus border. -->
                     <Thickness x:Key="TextControlBorderThemeThicknessFocused">0</Thickness>
