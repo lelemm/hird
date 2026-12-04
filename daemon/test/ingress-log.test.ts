@@ -103,7 +103,10 @@ test("an oversized observation streams through a dedicated segment in source ord
     assert.equal(await log.append(fact(3)), 3);
     await log.checkpoint(1);
     assert.ok(await log.close());
+    const temp = path.join(home, "provider-ingress", "2.jsonl.tmp-1234-87654321");
+    fs.writeFileSync(temp, "never published");
     log = await IngressLog.open<string>(home, () => {}, limits);
+    assert.equal(fs.existsSync(temp), false);
     assert.equal(log.progress.applied, 1);
     assert.deepEqual(await log.read(2), { ...large, position: 2 });
     assert.deepEqual(await log.read(3), { ...fact(3), position: 3 });

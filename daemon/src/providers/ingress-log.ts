@@ -11,6 +11,7 @@ const KIND = "provider ingress";
 const CURSOR_KIND = "provider ingress cursor";
 const COVERAGE_KIND = "provider ingress coverage";
 const SEGMENT_NAME = /^([1-9][0-9]*)\.jsonl$/;
+const UNPUBLISHED_NAME = /^(?:[1-9][0-9]*\.jsonl|applied\.json|coverage\.json)\.tmp-[0-9]+-[a-f0-9]{8}$/;
 
 export class IngressRecordTooLarge extends Error {}
 
@@ -166,6 +167,8 @@ export class IngressLog<T> {
   private async recover(): Promise<void> {
     let names: string[];
     try {
+      const directory = await fs.promises.lstat(this.directory);
+      if (!directory.isDirectory()) throw new Error("expected a directory for provider ingress");
       names = await fs.promises.readdir(this.directory);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -175,6 +178,13 @@ export class IngressLog<T> {
     }
     // A dirtied predecessor may have created the directory without publishing its name.
     await this.writer.syncDirectory(path.dirname(this.directory));
+    const unfinished = names.filter(name => UNPUBLISHED_NAME.test(name));
+    if (unfinished.length) {
+      await this.writer.runMaintenance(async () => {
+        for (const name of unfinished) await fs.promises.unlink(path.join(this.directory, name));
+      });
+      await this.writer.syncDirectory(this.directory);
+    }
     const cursor = recoveryJson<unknown>(this.cursorFile);
     if (cursor !== undefined) {
       if (!recoveryObject(cursor) || !natural(cursor.appliedThrough)) throw new Error("invalid applied ingress cursor");
@@ -297,6 +307,7 @@ export class IngressLog<T> {
     if (this.closed) throw new Error("provider ingress is closed");
     if (this.failure) throw this.failure.error;
     const position = this.assignedThrough + 1;
+    if (!natural(position)) throw new Error("provider ingress positions exhausted");
     const line = `${JSON.stringify({ ...record, position })}\n`;
     const bytes = Buffer.byteLength(line);
     const charge = bytes + RECORD_OVERHEAD;
