@@ -256,7 +256,8 @@ pub(crate) fn anatomy(rect: Rect, lead: bool, depth: u32) -> Anatomy {
     let left = rect.left() + row::PAD_X + row::INDENT * depth as f32;
     let line_top = rect.top() + row::PAD_Y;
     let slot = Rect::from_min_size(pos2(left, line_top + (text::UI.line - row::SLOT) / 2.0), Vec2::splat(row::SLOT));
-    Anatomy { lead: slot, text_x: if lead { slot.right() + row::GAP } else { left }, right: rect.right() - row::PAD_X, line_top }
+    let text_x = if lead { rect.left() + row::TITLE_OFFSET + row::INDENT * depth as f32 } else { left };
+    Anatomy { lead: slot, text_x, right: rect.right() - row::PAD_X, line_top }
 }
 
 /// The glyph of a state mark; the running mark is the spinner, idle ones draw nothing.
