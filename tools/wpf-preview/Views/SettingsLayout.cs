@@ -363,7 +363,10 @@ public partial class SettingsView
             }
             Arrange(rowHost, rows, Items(section, "rows"), item => Str(item, "id"),
                 _ => new Row(owner), (row, item) => row.Apply(item), row => row.Root, row => row.Detach());
-            targetSlots = Items(section, "targetSlots").Select(item => item.String()).ToArray();
+            var slots = Prop(section, "targetSlots");
+            targetSlots = slots.ValueKind == JsonValueKind.Array
+                ? slots.EnumerateArray().Select(item => item.String()).ToArray()
+                : [];
             ResizeTargetRows(Root.ActualWidth);
             if (!presented && Flag(section, "focus"))
             {
