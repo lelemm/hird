@@ -295,6 +295,8 @@ marker with its epoch fence after every export barrier.
 service. Keep the last published snapshot for external readers. A new thread becomes
 addressable after its record and directory names are durable. Its accepted provider
 observations wait for the opening journal events and retain their original order.
+Failure of mandatory opening writes after native acceptance preserves the
+original operation ID and records an uncertain outcome.
 Block autonomous delivery throughout a pending hold change. Wait for the record before
 acknowledging an effect that depends on it.
 Serialize queue updates within each thread and stream their primary snapshots through

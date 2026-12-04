@@ -1415,6 +1415,15 @@ export class Core {
     }
   }
 
+  private async finishAcceptedStart(instance: string, rt: ThreadRuntime, record: () => Promise<void>): Promise<void> {
+    try {
+      try { await record(); }
+      finally { this.finishPendingStart(instance, rt); }
+    } catch (error) {
+      throw rpc("outcome_unknown", `the harness started the conversation but YAAC could not record the result: ${(error as Error).message}`);
+    }
+  }
+
   // ── Repositories, git status, projects ───────────────────────────────────────────────
 
   /** Where a folder sits in a repository: one git query per distinct folder, cached. */
@@ -3077,12 +3086,10 @@ export class Core {
         launchStoreKey,
       );
       const driver: Driver = { key: client.key, host: client.host };
-      try {
+      await this.finishAcceptedStart(key, rt, async () => {
         await this.turnBegan(rt, started.turn, "user", parts, driver, undefined, p.opId);
         this.trustNotice(rt, trusted);
-      } finally {
-        this.finishPendingStart(key, rt);
-      }
+      });
 
       const prompt = withoutSkillCatalog(parts.flatMap((part) => part.type === "text" ? [part.text] : []).join("\n\n")).trim();
       if (prompt) void this.setGeneratedTitle(rt, prompt);
@@ -4824,18 +4831,14 @@ export class Core {
       true,
       launchStoreKey,
     );
-    try {
+    await this.finishAcceptedStart(key, rt, async () => {
       try {
         await p.onStarted?.(rt, started.turn);
       } finally {
         await this.turnBegan(rt, started.turn, "mesh", p.parts, null, p.journalItems);
       }
       this.trustNotice(rt, trusted);
-    } catch (error) {
-      throw rpc("outcome_unknown", `the harness started the worker but YAAC could not record the result: ${(error as Error).message}`);
-    } finally {
-      this.finishPendingStart(key, rt);
-    }
+    });
     return { threadId: rt.id, turnId: started.turn };
   }
 
@@ -5577,14 +5580,12 @@ export class Core {
       startedAt: at,
       completedAt: at,
     };
-    try {
+    await this.finishAcceptedStart(key, rt, async () => {
       this.append(rt, { type: "itemStarted", item: handoff });
       this.append(rt, { type: "itemCompleted", item: handoff });
       await this.turnBegan(rt, started.turn, "user", parts, { key: client.key, host: client.host }, undefined, p.opId);
       this.trustNotice(rt, trusted);
-    } finally {
-      this.finishPendingStart(key, rt);
-    }
+    });
     if (typeof provider.rename === "function" && (dest.descriptor.capabilities ?? []).includes("threadRename")) {
       void provider.rename(started.thread, title).catch((e: Error) => this.opts.log(`naming the fork ${rt.id} failed: ${e.message}`));
     }

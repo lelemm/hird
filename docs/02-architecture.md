@@ -901,6 +901,8 @@ Thread record replacements use the same ordered service. The roster and mesh rea
 use published records. A new thread's record, journal metadata and directory names
 reach disk before its open state can be observed. Provider observations collected during
 that publication are applied after its opening in their original order.
+If mandatory bookkeeping fails after the harness accepts a new conversation, the
+operation log retains its uncertain outcome under the original operation ID.
 Queued user input has one edit lane per thread. It streams each new ledger snapshot
 through the ordered persistence service. A durable dispatch marker precedes the
 harness call, including when a user promotes a queued message. Recovery keeps a

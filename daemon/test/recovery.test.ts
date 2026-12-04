@@ -21,7 +21,7 @@ import { UploadStore } from "../src/session/uploads.js";
 import { fsio, sha256Hex, writeAtomic } from "../src/util/fsx.js";
 import { Persistence } from "../src/util/persist.js";
 import { recoveryBytes } from "../src/util/recovery.js";
-import { client, fakeOf, opId, startDaemon, startThread, text, tmpHome, until, waitTurnDone } from "./helpers.js";
+import { client, fakeOf, FAKE, opId, startDaemon, startThread, text, tmpHome, until, waitTurnDone } from "./helpers.js";
 
 function gate(): { promise: Promise<void>; resolve: () => void } {
   let resolve!: () => void;
@@ -520,6 +520,51 @@ test("an uncertain tool-output revision cannot replace the last published output
     await connection.close();
     await daemon.stop("test cleanup");
   }
+});
+
+test("a native start accepted before a runtime EIO is uncertain on repeat and restart", async (t) => {
+  const home = tmpHome();
+  let daemon = await startDaemon(home);
+  let host = await client(daemon);
+  const open = fs.promises.open;
+  t.after(async () => {
+    fs.promises.open = open;
+    await host.close();
+    await daemon.stop("test");
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  let starts = 0;
+  const countStarts = () => {
+    const fake = fakeOf(daemon);
+    const start = fake.startThread.bind(fake);
+    fake.startThread = async (...args) => {
+      const result = await start(...args);
+      starts++;
+      return result;
+    };
+  };
+  countStarts();
+  fs.promises.open = (async (...args: Parameters<typeof open>) => {
+    const handle = await open(...args);
+    if (path.basename(String(args[0])).startsWith("runtime.json.tmp-")) {
+      handle.sync = async () => { throw Object.assign(new Error("initial runtime EIO"), { code: "EIO" }); };
+    }
+    return handle;
+  }) as typeof open;
+  const params = { opId: opId(), instance: FAKE, cwd: home, input: text("/fake stall") };
+  const repeat = () => host.request("thread/start", params);
+  const error = { code: "outcome_unknown", message: /harness started.*initial runtime EIO/ };
+  await assert.rejects(repeat(), error);
+  await assert.rejects(repeat(), error);
+  assert.equal(starts, 1);
+  fs.promises.open = open;
+  await host.close();
+  await daemon.stop("reopen after EIO");
+  daemon = await startDaemon(home);
+  host = await client(daemon);
+  countStarts();
+  await assert.rejects(repeat(), error);
+  assert.equal(starts, 1);
 });
 
 test("a named runtime snapshot is required before a turn opening can be read or acknowledged", async (t) => {

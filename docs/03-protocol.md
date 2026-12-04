@@ -816,8 +816,9 @@ yaacd:  { changed: [ …summaries… ], removed: [ …ids… ], token: "idx3:891
 ## Idempotency
 
 A dropped connection after `thread/start` must not create two threads or pay for two turns.
-If the harness accepted a new conversation but the daemon cannot publish its record
-and directory names, `thread/start` reports `outcome_unknown`. A successful opening
+If the harness accepted a new conversation but the daemon cannot publish its record,
+directory names, or initial runtime and journal records, `thread/start` reports
+`outcome_unknown` under the original operation ID. A successful opening
 and an index row both depend on the durable record. A deletion notification from the
 harness is recorded as unavailable while YAAC retains the local transcript for review.
 Queue admission and edits wait for the queue snapshot and its journal change. An
