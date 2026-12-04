@@ -56,7 +56,7 @@ pub const HUB_FORM_LAYOUT: HubFormLayout = HubFormLayout {
     field_gap: crate::design::space::L,
     note_gap: crate::design::space::L,
     actions_gap: crate::design::space::XL,
-    actions_spacing: crate::design::space::S,
+    actions_spacing: crate::design::space::ITEM_GAP_X,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
