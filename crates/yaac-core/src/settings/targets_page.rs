@@ -374,6 +374,20 @@ pub struct Section {
     pub note: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetHeaderLayout {
+    pub minimum_title_width: f32,
+    pub action_gap: f32,
+    pub stacked_first_outset: f32,
+}
+
+pub const TARGET_HEADER: TargetHeaderLayout = TargetHeaderLayout {
+    minimum_title_width: 2.0 * crate::design::space::XXL,
+    action_gap: crate::design::space::S,
+    stacked_first_outset: crate::design::control::PAD_X,
+};
+
 impl Section {
     pub fn note_gap(&self) -> f32 {
         if self.rows.is_empty() { 0.0 } else { crate::design::space::S }

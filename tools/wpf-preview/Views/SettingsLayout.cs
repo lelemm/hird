@@ -269,11 +269,13 @@ public partial class SettingsView
         private readonly TextBlock detail = Text(13);
         private readonly Grid titleRow = new();
         private readonly StackPanel sectionActions = new();
+        private readonly StackPanel stackedTargetActions = new();
         private readonly StackPanel rowHost = new();
         private readonly WrapPanel previews = new();
         private string previewState = "";
         private bool presented;
         private string[] targetSlots = [];
+        private (double MinimumTitleWidth, double ActionGap, double FirstOutset)? targetHeader;
         private readonly Dictionary<string, Row> rows = new(StringComparer.Ordinal);
         private readonly Row header;
 
@@ -302,6 +304,7 @@ public partial class SettingsView
             titleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             titleRow.Children.Add(title);
             stack.Children.Add(titleRow);
+            stack.Children.Add(stackedTargetActions);
             stack.Children.Add(detail);
             stack.Children.Add(rowHost);
             stack.Children.Add(previews);
@@ -389,16 +392,14 @@ public partial class SettingsView
             title.Name = sharedHeader ? "SettingName" : "";
             AutomationProperties.SetAutomationId(title, sharedHeader && !titleOwnsAnchor ? "" : IsPanel && anchor.Length > 0 ? anchor + ".title" : anchor);
             AutomationProperties.SetAutomationId(titleRow, sharedHeader && !titleOwnsAnchor ? anchor : "");
-            Panel actionParent = inlineActions ? titleRow : sectionActions;
-            if (!actionParent.Children.Contains(header.Root))
-            {
-                (inlineActions ? (Panel)sectionActions : titleRow).Children.Remove(header.Root);
-                actionParent.Children.Add(header.Root);
-                Grid.SetColumn(header.Root, 1);
+            targetHeader = section.Value("targetHeader") is { ValueKind: JsonValueKind.Object } headerLayout
+                ? (headerLayout.GetProperty("minimumTitleWidth").GetDouble(), headerLayout.GetProperty("actionGap").GetDouble(),
+                    headerLayout.GetProperty("stackedFirstOutset").GetDouble())
+                : null;
+            if (targetHeader is null && MoveHeader(inlineActions ? titleRow : sectionActions))
                 header.Root.Margin = inlineActions ? new Thickness(Metric("space.s"), 0, 0, 0) : new Thickness();
-            }
             header.Apply(section, true);
-            if (sharedHeader)
+            if (sharedHeader && targetHeader is null)
                 header.PositionSectionActions(!labelHeader && !auxiliaryHeader);
             if (titleOwnsAnchor)
             {
@@ -462,8 +463,26 @@ public partial class SettingsView
             presented = true;
         }
 
+        private bool MoveHeader(Panel target)
+        {
+            if (target.Children.Contains(header.Root)) return false;
+            var focused = header.Root.IsKeyboardFocusWithin ? Keyboard.FocusedElement as UIElement : null;
+            (header.Root.Parent as Panel)?.Children.Remove(header.Root);
+            target.Children.Add(header.Root);
+            Grid.SetColumn(header.Root, 1);
+            focused?.Focus();
+            return true;
+        }
+
         private void ResizeRows(double width)
         {
+            if (targetHeader is { } layout)
+            {
+                var stacked = width > 0 && width <= header.TargetHeaderWidth(layout.ActionGap) + layout.MinimumTitleWidth;
+                MoveHeader(stacked ? stackedTargetActions : titleRow);
+                title.VerticalAlignment = stacked ? VerticalAlignment.Stretch : VerticalAlignment.Center;
+                header.PositionTargetHeaderActions(stacked, layout.ActionGap, layout.FirstOutset);
+            }
             var facts = rows.Values.Where(row => row.IsFact).ToArray();
             if (facts.Length > 0)
             {
@@ -867,6 +886,22 @@ public partial class SettingsView
             label.Height = Metric("control.height");
             label.Padding = new Thickness(0, (label.Height - label.LineHeight) / 2, 0, 0);
             AutomationProperties.SetAutomationId(label, Str(row, "labelAnchor"));
+        }
+
+        public double TargetHeaderWidth(double gap) => actions.Values.Sum(action => TargetActionWidth(action) + gap);
+
+        public void PositionTargetHeaderActions(bool stacked, double gap, double firstOutset)
+        {
+            Root.Margin = stacked ? new Thickness(0, 0, -gap, 0) : new Thickness();
+            actionHost.HorizontalAlignment = stacked ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+            actionHost.MaxWidth = double.PositiveInfinity;
+            var outset = stacked ? firstOutset : 0;
+            foreach (var action in actions.Values)
+            {
+                action.Root.Width = TargetActionWidth(action);
+                action.Root.Margin = stacked ? new Thickness(-outset, 0, gap + outset, 0) : new Thickness(gap, 0, 0, 0);
+                outset = 0;
+            }
         }
 
         public void PositionSectionActions(bool reserveLeadingGap = true)

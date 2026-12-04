@@ -90,12 +90,13 @@ fn section_header(ui: &mut Ui, app: &mut YaacApp, section: &Section) {
         heading(ui, &p, &section.title, text::SECTION, id);
         return;
     }
+    let layout = model::TARGET_HEADER;
     let controls: f32 = section
         .actions
         .iter()
-        .map(|a| ux::button_size(ui, &button_text(a)).x + space::S)
+        .map(|a| ux::button_size(ui, &button_text(a)).x + layout.action_gap)
         .sum();
-    if ui.available_width() > controls + space::XXL * 2.0 {
+    if ui.available_width() > controls + layout.minimum_title_width {
         let (rect, _) =
             ui.allocate_exact_size(vec2(ui.available_width(), control::HEIGHT), Sense::hover());
         let painted = single_line(ui, rect, &section.title, text::SECTION, p.text, false);
@@ -108,7 +109,7 @@ fn section_header(ui: &mut Ui, app: &mut YaacApp, section: &Section) {
                 text: Some(painted),
             },
         );
-        let mut x = rect.right() - controls + space::S;
+        let mut x = rect.right() - controls + layout.action_gap;
         for action in &section.actions {
             let size = ux::button_size(ui, &button_text(action));
             let hit = Rect::from_min_size(pos2(x, rect.top()), size);
@@ -122,16 +123,17 @@ fn section_header(ui: &mut Ui, app: &mut YaacApp, section: &Section) {
             if response.clicked() && action.enabled {
                 open_header_action(ui, app, action.id, response.id);
             }
-            x += size.x + space::S;
+            x += size.x + layout.action_gap;
         }
     } else {
         heading(ui, &p, &section.title, text::SECTION, id);
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = layout.action_gap;
             for (index, action) in section.actions.iter().enumerate() {
                 let size = ux::button_size(ui, &button_text(action));
                 let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
                 let hit = if index == 0 {
-                    rect.translate(vec2(-control::PAD_X, 0.0))
+                    rect.translate(vec2(-layout.stacked_first_outset, 0.0))
                 } else {
                     rect
                 };

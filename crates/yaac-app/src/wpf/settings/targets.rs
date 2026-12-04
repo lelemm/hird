@@ -95,6 +95,7 @@ pub(super) fn view(app: &YaacApp) -> Value {
         sections.push(with(section(group.id.as_str(), &group.title, rows), json!({
             "anchor": format!("settings.section.{}", group.id.as_str()), "kind": "setting",
             "targetSlots": ActionId::ROW_SLOTS.map(ActionId::as_str), "inlineActions": !group.actions.is_empty(),
+            "targetHeader": (!group.actions.is_empty()).then_some(shared::TARGET_HEADER),
             "actions": group.actions.iter().map(|item| section_action(group.id, item)).collect::<Vec<_>>(),
         })));
         if group.id == SectionId::Ssh && let Some(flow) = &page.ssh_flow {
