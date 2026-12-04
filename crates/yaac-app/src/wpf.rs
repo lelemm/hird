@@ -479,7 +479,7 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
                             refresh_browser |= changed;
                             once |= changed && matches!(command, "files.add" | "files.mode" | "terminal.add" | "terminal.pasteDecision" | "terminal.panelHeight");
                         }
-                        Err(message) => write_frame(&mut stdout, &json!({ "error": message }))?,
+                        Err(message) => write_frame(&mut stdout, &json!({ "error": yaac_core::client::notice_sentence(&message) }))?,
                     }
                     continue;
                 }
@@ -535,7 +535,7 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
                     command,
                     payload,
                 ) {
-                    write_frame(&mut stdout, &json!({ "error": message }))?;
+                    write_frame(&mut stdout, &json!({ "error": yaac_core::client::notice_sentence(&message) }))?;
                 }
                 if command != "sidebar.selection" && had_selection && app.ui.list_sel.is_empty() {
                     selection_epoch += 1;
@@ -644,9 +644,9 @@ fn view(
         "canBack": !back.is_empty(), "canForward": !forward.is_empty(),
         "back": back, "forward": forward,
         "needs": needs, "trayTooltip": yaac_core::display::tray_tooltip(needs),
-        "status": app.client.errors.iter().rfind(|e| e.key.is_none()).map(|e| json!({ "id": e.id, "text": e.text })),
+        "status": app.client.window_notice().map(|e| json!({ "id": e.id, "text": e.text, "tone": e.tone.as_str() })),
         "stoppedWsl": if app.ui.settings { vec![] } else {
-            crate::shell::stopped_wsl_notifications(app).into_iter()
+            app.client.stopped_wsl_notices()
                 .map(|(target, notice)| json!({ "id": target, "label": notice })).collect::<Vec<_>>()
         },
         "theme": app.ui.theme.id(),
@@ -787,6 +787,35 @@ fn a_refused_older_client_still_reports_the_hubs_build() {
     assert_eq!(shell["firstRun"], true, "the update page covers the window");
 }
 
+#[cfg(test)]
+#[test]
+fn shell_descriptor_withdraws_the_recovered_target_notice() {
+    use yaac_protocol::attach::ConnectionStatus;
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::demo_app(&ctx);
+    let hub = app.demo.clone().unwrap();
+    let status = |app: &YaacApp| {
+        let mut md = markdown_view::MarkdownView::default();
+        let mut preview = markdown_view::MarkdownView::default();
+        view(app, None, None, 0, &mut md, &mut preview, None)["shell"]["status"].clone()
+    };
+    hub.set_target_connection("staging", ConnectionStatus::Connected);
+    app.pump_demo();
+    hub.set_target_connection("staging", ConnectionStatus::Offline);
+    app.pump_demo();
+    let offline = status(&app);
+    assert!(offline["text"].as_str().unwrap().starts_with("Target "));
+    assert_eq!(offline["tone"], "warning");
+
+    hub.set_target_connection("staging", ConnectionStatus::Connected);
+    app.pump_demo();
+    assert!(status(&app).is_null());
+
+    hub.set_target_connection("staging", ConnectionStatus::Offline);
+    app.pump_demo();
+    assert_ne!(status(&app)["id"], offline["id"]);
+}
+
 /// Rule 2 end to end (docs/17-updates.md): a `yaacd` waiting for idle is in
 /// `shell.updates.daemons`, and the phone's confirmed **Update now** (`updates.daemonNow`)
 /// asks the hub to update that target's daemon at once.
@@ -865,7 +894,6 @@ fn dispatch(
         "shell.startWsl" => {
             let id = yaac_protocol::TargetId::from(string(payload, "id"));
             if app.client.state.stopped_distro(&id).is_some() {
-                app.ui.dismissed.insert(id.clone());
                 Some(Action::StartTarget(id))
             } else {
                 None

@@ -546,13 +546,13 @@ pub fn composer_connection_notice(state: &AppState, id: &yaac_protocol::TargetId
     let target = state.target(id)?;
     // Turned off by the hub's move (P441): say so, and how to bring it back.
     if let Some(why) = target.off_detail() {
-        return Some(format!("{}: {why}", target.entry.name));
+        return Some(format!("Target {}: {why}", target.entry.name));
     }
     if let Some(distro) = state.stopped_distro(id) {
         return Some(if target.daemon_updating() {
             format!("Start {distro} to finish updating the YAAC daemon.")
         } else {
-            format!("{distro} is not running.")
+            format!("The {distro} distro is not running.")
         });
     }
     if target.daemon_updating() {
@@ -560,8 +560,25 @@ pub fn composer_connection_notice(state: &AppState, id: &yaac_protocol::TargetId
     }
     state.wsl_disconnected(id).then(|| match target.entry.state.status {
         ConnectionStatus::Connecting | ConnectionStatus::Offline => format!("Reconnecting to {}…", target.entry.name),
-        _ => target.entry.state.detail.clone().unwrap_or_else(|| format!("{} is unavailable.", target.entry.name)),
+        _ => target.entry.state.detail.as_deref().map(crate::client::notice_sentence).unwrap_or_else(|| format!("Target {} is unavailable.", target.entry.name)),
     })
+}
+
+/// Composer notice for a request that arrived in another thread.
+pub fn request_arrival_notice(title: Option<&str>, request: &str) -> String {
+    let article = if request.starts_with(['a', 'e', 'i', 'o', 'u']) { "an" } else { "a" };
+    let thread = match title.filter(|title| !title.is_empty()) {
+        Some(title) => format!("Thread “{title}”"),
+        None => "A thread".to_owned(),
+    };
+    format!("{thread} needs {article} {request}")
+}
+
+#[test]
+fn request_arrival_starts_a_sentence_without_changing_the_title() {
+    assert_eq!(request_arrival_notice(Some("users-service / API"), "approval"),
+        "Thread “users-service / API” needs an approval");
+    assert_eq!(request_arrival_notice(None, "answer"), "A thread needs an answer");
 }
 
 /// A receipt in words (docs/07-ui.md: "A receipt says what it means").

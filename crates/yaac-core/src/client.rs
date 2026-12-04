@@ -250,10 +250,27 @@ enum Call {
     /// `project/setDiscovery` (P428): a failure is said, never sent again.
     ProjectDiscovery { name: String, enabled: bool },
     Ignore,
+    TargetAction { target: TargetId, action: &'static str },
+    /// Bookkeeping with no command outcome for the user.
+    Advisory,
+    Interrupt(ThreadKey),
+}
+
+impl Call {
+    fn view_read_key(&self) -> Option<&ThreadKey> {
+        match self {
+            Self::Read(key) | Self::ReadAround(key, _) => Some(key),
+            Self::HistoryTail { read, .. } => read.view_read_key(),
+            _ => None,
+        }
+    }
 }
 
 mod forge;
 mod imports;
+mod notices;
+pub use notices::{ClientError, NoticeTone, notice_sentence};
+use notices::NoticeCondition;
 pub use imports::{HubFont, ImportFailure, ImportOutcome};
 mod inbox;
 mod limits;
@@ -279,16 +296,6 @@ pub enum DraftStart {
 /// The composer's line for [`DraftStart::Unknown`].
 pub const START_UNKNOWN: &str = "YAAC lost contact while starting this thread. It may already have started; Send again checks, and opens it instead of starting another.";
 
-/// A problem to show the user (as a notice, never a dialog).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ClientError {
-    /// Stable for this notice's lifetime, even when other notices are dismissed.
-    pub id: u64,
-    /// What it concerns.
-    pub key: Option<ThreadKey>,
-    /// Text.
-    pub text: String,
-}
 
 /// Replies can arrive out of order, including replies from different targets.
 #[derive(Default)]
@@ -399,6 +406,9 @@ pub struct Client {
     warm: Vec<ThreadKey>,
     /// Errors that have not been dismissed.
     pub errors: Vec<ClientError>,
+    dismissed_conditions: HashSet<NoticeCondition>,
+    seen_connected_targets: HashSet<TargetId>,
+    resubscribe_after_read: HashSet<ThreadKey>,
     pub family_archive_review: Option<crate::family_archive::FamilyArchiveReview>,
     pub family_archive_report: Option<crate::family_archive::FamilyArchiveReport>,
     dismissed_family_archive: Option<String>,
@@ -530,6 +540,9 @@ impl Client {
             expected_hub_id: None,
             warm: Vec::new(),
             errors: Vec::new(),
+            dismissed_conditions: HashSet::new(),
+            seen_connected_targets: HashSet::new(),
+            resubscribe_after_read: HashSet::new(),
             next_error: 0,
             mode_results: HashMap::new(),
             composer_files: None,
@@ -598,7 +611,7 @@ impl Client {
 
     /// Show a dismissible window-wide notice.
     pub fn notice(&mut self, text: impl Into<String>) {
-        self.error(None, text);
+        self.result_notice(None, text.into(), NoticeTone::Info);
     }
 
     fn record_hub_move(&mut self, value: Value) {
@@ -631,21 +644,27 @@ impl Client {
         self.state.hub.reconnecting = true;
         self.state.hub.outcome = HelloOutcome::Pending;
         self.state.hub.index_pending.clear();
+        self.resubscribe_after_read.clear();
         for record in &mut self.state.targets {
             record.commands_current = false;
         }
         self.state.hub.request_feed = None;
         self.state.hub.last_error = Some("connection lost".into());
-        if let Some(u) = self.state.hub.host_update.as_mut().filter(|u| u.requested_here) {
+        self.condition_notice(NoticeCondition::HubLink, None, "Connection to the hub lost. Reconnecting…".into(), NoticeTone::Warning);
+        if let Some(u) = self.state.hub.host_update.as_mut() {
             match u.phase {
                 // The installer stops the hub: the PC is updating, attach again.
                 HostUpdatePhase::Installing => u.phase = HostUpdatePhase::Restarting,
+                HostUpdatePhase::Requesting if !u.requested_here => {
+                    u.phase = HostUpdatePhase::Failed("The connection to the PC was lost while checking for the update.".into());
+                }
                 HostUpdatePhase::Downloading { .. } | HostUpdatePhase::Other(_) => {
                     u.phase = HostUpdatePhase::Failed("The connection to the PC was lost during the update: whether it went in is not known.".into());
                 }
                 _ => {}
             }
         }
+        self.refresh_host_update_notice();
         let error = ErrorObject::new(ErrorCode::OutcomeUnknown, "connection lost");
         for (_, call) in std::mem::take(&mut self.pending) {
             self.on_error(call, &error);
@@ -1271,27 +1290,15 @@ impl Client {
         self.run = run.into();
     }
 
-    fn error(&mut self, key: Option<ThreadKey>, text: impl Into<String>) {
-        let text = text.into();
-        if self.errors.iter().any(|error| error.key == key && error.text == text) {
-            return;
-        }
-        self.next_error += 1;
-        self.errors.push(ClientError { id: self.next_error, key, text });
-    }
-
-    /// Dismiss one local notice. Stale clicks cannot remove another notice.
-    pub fn dismiss_error(&mut self, id: u64, key: Option<&ThreadKey>) {
-        self.errors.retain(|error| error.id != id || error.key.as_ref() != key);
-    }
-
     // ── incoming ────────────────────────────────────────────────────────────────────────
 
     fn handle(&mut self, msg: Message) {
         match msg {
             Message::Response { id, result } => {
                 if let Some(call) = self.pending.remove(&id) {
+                    let view = call.view_read_key().filter(|key| self.resubscribe_after_read.contains(*key)).cloned();
                     self.on_result(call, result);
+                    if let Some(key) = view { self.resume_subscription_after_read(&key); }
                 }
             }
             Message::Error { id, error } => {
@@ -1304,7 +1311,9 @@ impl Client {
                     {
                         return;
                     }
+                    let view = call.view_read_key().filter(|key| self.resubscribe_after_read.contains(*key)).cloned();
                     self.on_error(call, &error);
+                    if let Some(key) = view { self.resume_subscription_after_read(&key); }
                 } else {
                     self.state.hub.last_error = Some(error.message);
                 }
@@ -1359,6 +1368,7 @@ impl Client {
                     return;
                 }
                 self.expected_hub_id = hello.hub_id.clone().filter(|id| !id.is_empty());
+                self.clear_condition(&NoticeCondition::HubLink);
                 self.state.hub.hub_kind = hello.hub_kind;
                 self.host_update_after_hello(&hello.build);
                 if hello.build != self.build {
@@ -1422,6 +1432,7 @@ impl Client {
                 let ids: Vec<(TargetId, bool)> =
                     hello.targets.iter().map(|t| (t.id.clone(), t.state.status == attach::ConnectionStatus::Connected)).collect();
                 self.state.set_targets(hello.targets);
+                self.sync_target_notices();
                 self.state.hub.index_pending = ids.iter().map(|(id, _)| id.clone()).collect();
                 for (id, _connected) in ids {
                     // Cached index and providers are served by the hub even while offline.
@@ -1445,6 +1456,7 @@ impl Client {
             Call::Targets => {
                 if let Ok(r) = serde_json::from_value::<attach::TargetsListResult>(result) {
                     self.state.set_targets(r.targets);
+                    self.sync_target_notices();
                 }
             }
             Call::Providers(t) => {
@@ -1594,6 +1606,7 @@ impl Client {
                 // The user may have left the ancestor before the worker subscription replied.
                 if self.state.copies.detached.contains(&key) { return; }
                 let Ok(r) = serde_json::from_value::<ThreadSubscribeResult>(result) else { return };
+                self.clear_condition(&NoticeCondition::LiveView(key.clone()));
                 let Some(t) = self.state.transcripts.get_mut(&key) else { return };
                 t.control = Some(r.control);
                 t.control_holder = r.control_holder;
@@ -1640,7 +1653,7 @@ impl Client {
                     answer.saved_op = None;
                 }
             }
-            Call::Ignore | Call::UpdateDaemon(_) | Call::StartTarget(_) => {}
+            Call::Ignore | Call::TargetAction { .. } | Call::Advisory | Call::Interrupt(_) | Call::UpdateDaemon(_) | Call::StartTarget(_) => {}
             // `project/updated` brings the new state to every window.
             Call::ProjectDiscovery { .. } => {}
             Call::CatalogList => {
@@ -1951,6 +1964,32 @@ impl Client {
             self.state.hub.index_pending.remove(target);
         }
         match call {
+            Call::Advisory => {}
+            Call::Interrupt(key) => {
+                if error.code == ErrorCode::TurnMismatch
+                    || error.message.trim().trim_end_matches('.').eq_ignore_ascii_case("no active turn to interrupt")
+                {
+                    return;
+                }
+                self.error(Some(key), format!("Could not stop the turn: {}", error.message));
+            }
+            Call::Providers(target) | Call::Sync { target, .. } if error.code == ErrorCode::TargetOffline => {
+                self.target_offline_notice(&target);
+            }
+            Call::Providers(_) | Call::Sync { .. } | Call::Targets | Call::View | Call::RateLimits
+                | Call::BudgetStatus(_) | Call::InstanceList(_) if self.state.hub.reconnecting => {}
+            Call::TargetAction { target, action } => {
+                if error.code == ErrorCode::TargetOffline {
+                    self.target_offline_notice(&target);
+                }
+                let name = self.state.target_name(&target);
+                let text = if error.code == ErrorCode::OutcomeUnknown {
+                    format!("Could not confirm the action to {action} on {name}: {}", error.message)
+                } else {
+                    format!("Could not {action} on {name}: {}", error.message)
+                };
+                self.error(None, text);
+            }
             Call::KeepOrphans => self.error(None, error.message.clone()),
             Call::FamilyArchiveReview(request_id) => {
                 if let Some(review) = self.family_archive_review.as_mut().filter(|r| r.request_id == request_id) {
@@ -1989,8 +2028,16 @@ impl Client {
                 }
             }
             Call::StartTarget(target) => {
+                if error.code != ErrorCode::OutcomeUnknown && self.state.target(&target).is_some_and(|t| t.connected()) {
+                    return;
+                }
                 let name = self.state.target_name(&target);
-                self.error(None, format!("{name} did not start: {}", error.message));
+                let text = if error.code == ErrorCode::OutcomeUnknown {
+                    format!("Could not confirm whether {name} started: {}", error.message)
+                } else {
+                    format!("Could not start {name}: {}", error.message)
+                };
+                self.error(None, text);
             }
             Call::UpdateDaemon(target) => {
                 let name = self.state.target_name(&target);
@@ -1998,7 +2045,7 @@ impl Client {
                 let text = if error.code == ErrorCode::OutcomeUnknown {
                     format!("YAAC lost contact with {name} while asking yaacd to update. It may be updating; YAAC does not ask again.")
                 } else {
-                    format!("yaacd on {name} was not updated: {}", error.message)
+                    format!("The YAAC daemon on {name} was not updated: {}", error.message)
                 };
                 self.error(None, text);
             }
@@ -2178,6 +2225,8 @@ impl Client {
                     // The cursor belongs to the previous view of the history. Refresh it once
                     // from the live end, without asking for the same page again.
                     self.latest_history(&key);
+                } else if error.code == ErrorCode::TargetOffline || self.state.hub.reconnecting {
+                    self.target_offline_notice(&key.target);
                 } else {
                     self.error(Some(key), format!("Could not load this page of messages: {}", error.message));
                 }
@@ -2187,7 +2236,8 @@ impl Client {
                 if let Some(t) = self.state.transcripts.get_mut(&key) {
                     t.begin_reset();
                 }
-                self.error(Some(key.clone()), format!("Live view unavailable: {}", error.message));
+                self.condition_notice(NoticeCondition::LiveView(key.clone()), Some(key.clone()),
+                    format!("Live view unavailable: {}", error.message), NoticeTone::Warning);
                 self.read_page(&key, None);
             }
             Call::Subscribe(key) | Call::Read(key) | Call::ReadAround(key, _) => {
@@ -2195,13 +2245,18 @@ impl Client {
                 if let Some(t) = self.state.transcripts.get_mut(&key) {
                     t.cancel_reset(rev);
                 }
-                self.error(Some(key), format!("Could not load the thread: {}", error.message));
+                if error.code == ErrorCode::TargetOffline || self.state.hub.reconnecting {
+                    self.target_offline_notice(&key.target);
+                } else {
+                    self.error(Some(key), format!("Could not load the thread: {}", error.message));
+                }
             }
             Call::Hello => {
                 self.state.hub.outcome = match error.code.as_str() {
                     hub_names::WINDOW_OUTDATED => {
                         // The refusal names the hub's build; a phone uses it to offer the
                         // matching app (docs/14-android.md, Updates).
+                        self.clear_condition(&NoticeCondition::HubLink);
                         self.state.hub.build = crate::update::refused_by_build(&error.message);
                         HelloOutcome::WindowOutdated { message: error.message.clone() }
                     }
@@ -2226,6 +2281,7 @@ impl Client {
                         error.message.clone()
                     });
                 }
+                self.refresh_host_update_notice();
             }
             Call::TransferCandidates => self.state.hub.transfer_candidates = Some(Err(error.message.clone())),
             Call::TransferStart(op) => {
@@ -2402,6 +2458,7 @@ impl Client {
                 let id = p.id.clone();
                 let now_connected = p.state.status == attach::ConnectionStatus::Connected;
                 self.state.apply_target_state(p);
+                self.sync_target_notices();
                 if now_connected && was == Some(false) {
                     // A page requested before this reconnect cannot mark its replacement
                     // connection’s index current. The new connection takes its own snapshot.
@@ -2409,8 +2466,9 @@ impl Client {
                     self.load_target(&id);
                     // Transcripts whose load failed while it was away (copies' workers too).
                     let missing: Vec<_> = self.state.transcripts.keys().filter(|k| k.target == id
-                        && !self.state.copies.detached.contains(*k) && self.stalled(k)).cloned().collect();
-                    for key in missing { self.subscribe(&key); }
+                        && !self.state.copies.detached.contains(*k)
+                        && (self.live_view_unavailable(k) || self.needs_subscription(k))).cloned().collect();
+                    for key in missing { self.retry_subscription(&key); }
                     self.resume_offline_uploads(&id);
                 }
                 // The entry (enabled, transport) may have changed with the state: refresh it.
@@ -2421,6 +2479,7 @@ impl Client {
             hub_names::TARGETS_CHANGED => {
                 if let Ok(r) = serde_json::from_value::<attach::TargetsListResult>(params) {
                     self.state.set_targets(r.targets);
+                    self.sync_target_notices();
                 }
             }
             hub_names::PROJECTS_CHANGED => {
@@ -2589,6 +2648,7 @@ impl Client {
         if self.state.hub.reconnecting {
             return;
         }
+        self.resubscribe_after_read.remove(key);
         let pos = self.state.transcripts.get(key).and_then(|t| t.position);
         let mut params = json!({ "threadId": key.thread });
         if let Some(p) = pos {
@@ -2719,7 +2779,7 @@ impl Client {
             }
         }
         if self.visible_requests.as_ref() != Some(&cards) {
-            self.request(attach::names::NOTIFICATIONS_VISIBLE, json!(cards), Call::Ignore);
+            self.request(attach::names::NOTIFICATIONS_VISIBLE, json!(cards), Call::Advisory);
             self.visible_requests = Some(cards);
         }
     }
@@ -2748,7 +2808,7 @@ impl Client {
             return;
         }
         let threads: Vec<Value> = keys.iter().map(|k| json!({ "target": k.target, "threadId": k.thread })).collect();
-        self.request(hub_names::VIEW_SHOWING, json!({ "threads": threads }), Call::Ignore);
+        self.request(hub_names::VIEW_SHOWING, json!({ "threads": threads }), Call::Advisory);
         self.showing = Some(keys);
         self.follow_copies();
         self.clear_shown_unseen();
@@ -2763,7 +2823,7 @@ impl Client {
         let added: Vec<_> = self.state.copies.sources.difference(&previous).cloned().collect();
         for worker in previous.difference(&self.state.copies.sources).cloned().collect::<Vec<_>>() {
             if self.state.copies.following.remove(&worker) {
-                self.routed(&worker.target, m::THREAD_UNSUBSCRIBE, json!({"threadId": worker.thread}), Call::Ignore);
+                self.routed(&worker.target, m::THREAD_UNSUBSCRIBE, json!({"threadId": worker.thread}), Call::Advisory);
                 if self.state.transcripts.contains_key(&worker) {
                     self.state.copies.detached.insert(worker);
                 }
@@ -2865,22 +2925,46 @@ impl Client {
         }
         for old in self.state.touch(key) {
             if !self.state.hub.reconnecting {
-                self.routed(&old.target, m::THREAD_UNSUBSCRIBE, json!({ "threadId": old.thread }), Call::Ignore);
+                self.routed(&old.target, m::THREAD_UNSUBSCRIBE, json!({ "threadId": old.thread }), Call::Advisory);
             }
         }
-        if fresh || detached || self.stalled(key) {
+        if fresh || detached {
             self.subscribe(key);
+        } else {
+            self.retry_subscription(key);
         }
     }
 
-    /// A transcript that never loaded and has nothing on its way: its subscription or first
-    /// page failed (the target was offline, the connection dropped). Opening it, or its target
-    /// reconnecting, subscribes again; otherwise it would say "Loading…" for good. Reads only,
-    /// so this is not a retry of anything that changes state.
-    fn stalled(&self, key: &ThreadKey) -> bool {
-        self.state.transcripts.get(key).is_some_and(|t| t.position.is_none() && t.loading.is_none())
-            && !self.pending.values().any(|call| matches!(call,
-                Call::Subscribe(k) | Call::Read(k) | Call::ReadAround(k, _) if k == key))
+    /// Reopening a view or reconnecting its target recovers an incomplete load or a failed
+    /// live claim. History can already be visible while the live claim still needs recovery.
+    fn needs_subscription(&self, key: &ThreadKey) -> bool {
+        self.state.transcripts.get(key).is_some_and(|t| {
+            (t.position.is_none() && t.loading.is_none()) || self.live_view_unavailable(key)
+        }) && !self.pending.values().any(|call| matches!(call,
+            Call::Subscribe(k) if k == key) || call.view_read_key() == Some(key))
+    }
+
+    fn retry_subscription(&mut self, key: &ThreadKey) {
+        if self.needs_subscription(key) {
+            self.subscribe(key);
+        } else if self.live_view_unavailable(key)
+            && self.pending.values().any(|call| call.view_read_key() == Some(key))
+        {
+            self.resubscribe_after_read.insert(key.clone());
+        }
+    }
+
+    fn resume_subscription_after_read(&mut self, key: &ThreadKey) {
+        if self.pending.values().any(|call| call.view_read_key() == Some(key)) {
+            return;
+        }
+        self.resubscribe_after_read.remove(key);
+        if !self.state.copies.detached.contains(key)
+            && self.state.target(&key.target).is_some_and(|target| target.connected())
+            && self.needs_subscription(key)
+        {
+            self.subscribe(key);
+        }
     }
 
     /// Explicitly close this client's views before exiting. A transport loss alone
@@ -2937,7 +3021,16 @@ impl Client {
     /// **Start it** on a stopped WSL distro: the hub boots the distro and connects
     /// (`hub/targets/start`, D96). A reconnect alone never starts a stopped distro.
     pub fn start_target(&mut self, target: &TargetId) {
+        if self.start_target_pending(target) {
+            return;
+        }
         self.request(hub_names::TARGETS_START, json!({ "id": target }), Call::StartTarget(target.clone()));
+    }
+
+    pub fn start_target_pending(&self, target: &TargetId) -> bool {
+        self.pending.values().chain(&self.unavailable).any(|call| {
+            matches!(call, Call::StartTarget(id) if id == target)
+        })
     }
 
     /// Refresh the hub's component snapshot and skip the backoff for enabled,
@@ -2996,7 +3089,7 @@ impl Client {
         if !self.state.hub.reconnecting {
             self.load.stop.pending = Some((key.clone(), turn, Instant::now()));
         }
-        self.routed(&key.target, m::TURN_INTERRUPT, params, Call::Ignore);
+        self.routed(&key.target, m::TURN_INTERRUPT, params, Call::Interrupt(key.clone()));
     }
 
     // ── The echo of a sent message (D165) ────────────────────────────────────────────────
@@ -3300,7 +3393,8 @@ impl Client {
         if let (Some(p), Value::Object(fields)) = (params.as_object_mut(), patch) {
             p.extend(fields);
         }
-        self.routed(&key.target, m::THREAD_UPDATE, params, Call::Ignore);
+        self.routed(&key.target, m::THREAD_UPDATE, params,
+            Call::TargetAction { target: key.target.clone(), action: "update the thread" });
     }
 
     /// Change a thread's view preferences: applied at once, and stored by the hub
@@ -3638,7 +3732,8 @@ impl Client {
     pub fn rename(&mut self, key: &ThreadKey, title: &str) {
         let op = self.op_id();
         let params = json!({ "opId": op, "threadId": key.thread, "title": title });
-        self.routed(&key.target, m::THREAD_RENAME, params, Call::Ignore);
+        self.routed(&key.target, m::THREAD_RENAME, params,
+            Call::TargetAction { target: key.target.clone(), action: "rename the thread" });
     }
 
     /// Pin or unpin a thread (a view preference kept by the hub).
@@ -3664,7 +3759,8 @@ impl Client {
         let Some(p) = self.state.projects.iter().find(|p| p.id == project_id).cloned() else { return };
         let op = self.op_id();
         let params = json!({ "opId": op, "projectId": p.wire_id, "name": name });
-        self.routed(&p.target, m::PROJECT_RENAME, params, Call::Ignore);
+        self.routed(&p.target, m::PROJECT_RENAME, params,
+            Call::TargetAction { target: p.target.clone(), action: "rename the project" });
     }
 
     /// Turn thread discovery off or back on for a project (`project/setDiscovery`, P428);
@@ -3680,7 +3776,8 @@ impl Client {
     pub fn delete_project(&mut self, project_id: &str) {
         let Some(p) = self.state.projects.iter().find(|p| p.id == project_id).cloned() else { return };
         let op = self.op_id();
-        self.routed(&p.target, m::PROJECT_DELETE, json!({ "opId": op, "projectId": p.wire_id }), Call::Ignore);
+        self.routed(&p.target, m::PROJECT_DELETE, json!({ "opId": op, "projectId": p.wire_id }),
+            Call::TargetAction { target: p.target.clone(), action: "delete the project" });
     }
 
     /// Fetch a first or next older page. This is an idempotent read, without an operation id.
@@ -3993,6 +4090,7 @@ impl Client {
         let op = self.op_id();
         self.host_update_op = Some(op.clone());
         self.state.hub.host_update = Some(HostUpdate { build: build.clone(), phase: HostUpdatePhase::Requesting, requested_here: true });
+        self.refresh_host_update_notice();
         self.request(attach::names::UPDATE_REQUEST, json!({ "build": build, "opId": op }), Call::HostUpdate);
         true
     }
@@ -4046,6 +4144,10 @@ impl Client {
             }
             return;
         }
+        let new_op = self.host_update_op.as_ref() != Some(&p.op_id);
+        if new_op {
+            self.clear_condition(&NoticeCondition::HostUpdate);
+        }
         self.host_update_op = Some(p.op_id);
         let next = match p.phase.as_str() {
             phase::CHECKING => HostUpdatePhase::Requesting,
@@ -4057,23 +4159,17 @@ impl Client {
         };
         let requested_here = self.state.hub.host_update.as_ref().is_some_and(|u| u.requested_here && u.build == p.build);
         let changed = self.state.hub.host_update.as_ref().is_none_or(|u| std::mem::discriminant(&u.phase) != std::mem::discriminant(&next));
-        if !requested_here && changed {
-            // A window on the PC, or another client: say what is about to happen before the
-            // installer closes it or the hub restarts. A phone or a window on another computer asked.
+        if !requested_here && (changed || new_op) && let HostUpdatePhase::Failed(why) = &next {
             let number = crate::update::build_number(&p.build).map_or(p.build.clone(), |n| n.to_string());
-            match &next {
-                HostUpdatePhase::Installing => self.error(None, format!("Updating YAAC to build {number}, requested from another device. YAAC closes and starts again in a moment.")),
-                HostUpdatePhase::Failed(why) => self.error(None, format!("The update to YAAC build {number}, requested from another device, failed: {why}")),
-                HostUpdatePhase::Succeeded(_) => {},
-                _ => self.error(None, format!("Updating YAAC to build {number}, requested from another device.")),
-            }
+            self.error(None, format!("The update to YAAC build {number}, requested from another device, failed: {why}"));
         }
         self.state.hub.host_update = Some(HostUpdate { build: p.build, phase: next, requested_here });
+        self.refresh_host_update_notice();
     }
 
-    /// After the PC came back from an update this client asked for.
+    /// Reconcile the update with the build reported when the hub comes back.
     fn host_update_after_hello(&mut self, hub: &str) {
-        let Some(u) = self.state.hub.host_update.as_mut().filter(|u| u.requested_here && u.phase == HostUpdatePhase::Restarting) else { return };
+        let Some(u) = self.state.hub.host_update.as_mut().filter(|u| u.phase == HostUpdatePhase::Restarting) else { return };
         if hub == u.build {
             self.state.hub.host_update = None;
         } else {
@@ -4081,6 +4177,7 @@ impl Client {
                 "The PC came back on YAAC {hub}: the update did not go in. On Windows, the installer's log is install.log in YAAC's updates folder on the PC."
             ));
         }
+        self.refresh_host_update_notice();
     }
 
     pub fn set_explanations(&mut self, models: yaac_protocol::ExplanationModels) {
@@ -4146,7 +4243,7 @@ impl Client {
     pub fn push_composer_history(&mut self, text: &str) {
         if self.state.hub.attached {
             let op = self.op_id();
-            self.request(attach::names::COMPOSER_HISTORY_PUSH, json!({ "opId": op, "text": text }), Call::Ignore);
+            self.request(attach::names::COMPOSER_HISTORY_PUSH, json!({ "opId": op, "text": text }), Call::Advisory);
         }
     }
 
@@ -4185,7 +4282,7 @@ impl Client {
     /// Store a window-side choice in the hub's `ui_state` (only when attached to a real hub).
     pub fn set_ui_state(&mut self, key: &str, value: &Value) {
         if self.state.hub.attached {
-            self.request(hub_names::UI_STATE_SET, json!({ "key": key, "value": value }), Call::Ignore);
+            self.request(hub_names::UI_STATE_SET, json!({ "key": key, "value": value }), Call::Advisory);
         }
     }
 
@@ -4277,14 +4374,16 @@ impl Client {
         expected_model: yaac_protocol::ModelId, summary: Option<String>) {
         let op_id = self.op_id();
         let params = yaac_protocol::ModelBestUseSetParams { op_id, instance, model, expected_model, summary };
-        self.routed(target, m::PROVIDER_MODEL_BEST_USE_SET, json!(params), Call::Ignore);
+        self.routed(target, m::PROVIDER_MODEL_BEST_USE_SET, json!(params),
+            Call::TargetAction { target: target.clone(), action: "save the model recommendation" });
     }
 
     /// Turn one model on or off for an instance on this target.
     pub fn set_model_enabled(&mut self, target: &TargetId, instance: InstanceId, model: yaac_protocol::ModelId, enabled: bool) {
         let op_id = self.op_id();
         let params = yaac_protocol::ProviderInstanceSetModelEnabledParams { op_id, instance, model, enabled };
-        self.routed(target, m::PROVIDER_INSTANCE_SET_MODEL_ENABLED, json!(params), Call::Ignore);
+        self.routed(target, m::PROVIDER_INSTANCE_SET_MODEL_ENABLED, json!(params),
+            Call::TargetAction { target: target.clone(), action: "change model availability" });
     }
 
     pub fn set_approval_explanation_model(&mut self, target: &TargetId, instance: &InstanceId, model: Option<yaac_protocol::ModelId>) {

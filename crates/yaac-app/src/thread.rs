@@ -217,7 +217,7 @@ fn transcript_and_composer(ui: &mut egui::Ui, app: &mut YaacApp, map: &Attention
                             crate::cards::role_label(ui, &notice, text::UI, p.text2);
                         }
                         let b = crate::ux::ButtonText { variant: Quiet, label: yaac_core::header::START_STOPPED_TARGET, hint: None };
-                        let start = crate::ux::button(ui, &p, &b, true);
+                        let start = crate::ux::button(ui, &p, &b, !app.client.start_target_pending(&key.target));
                         crate::ux_side::record_visible(ui, "thread.connection.start", crate::ux::Painted::same(start.rect));
                         if start.clicked() {
                             actions.push(Action::StartTarget(key.target.clone()));

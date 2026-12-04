@@ -349,7 +349,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, full: egui::Rect, capti
 
 pub(crate) fn window_error_notice(ctx: &egui::Context, app: &YaacApp, room: egui::Rect, actions: &mut Vec<Action>) -> Option<egui::Rect> {
     use yaac_core::design::{depth, space};
-    let error = app.client.errors.iter().rfind(|e| e.key.is_none())?;
+    let error = app.client.window_notice()?;
     let width = depth::DIALOG_FORM.min((room.width() - space::M * 2.0 - space::S * 2.0).max(space::XL));
     let shown = egui::Area::new(egui::Id::unique("window-error")).order(egui::Order::Foreground)
         .pivot(Align2::CENTER_BOTTOM).fixed_pos(egui::pos2(room.center().x, room.bottom() - space::S)).show(ctx, |ui| {
@@ -370,7 +370,12 @@ pub(crate) fn error_notice(ui: &mut egui::Ui, app: &YaacApp, error: &yaac_core::
         use yaac_core::design::{icon, row, space, text};
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = space::S;
-            crate::ux::status_glyph(ui, icon::ERROR, p.failed, row::ONE);
+            use yaac_core::client::NoticeTone;
+            match error.tone {
+                NoticeTone::Error => crate::ux::status_glyph(ui, icon::ERROR, p.failed, row::ONE),
+                NoticeTone::Warning => crate::ux::status_glyph(ui, icon::WARNING, p.needs, row::ONE),
+                NoticeTone::Info => {}
+            }
             ui.label(egui::RichText::new(&error.text).font(crate::ux::font(text::UI)).color(p.text2));
             let dismiss = crate::ux::icon_action(ui, &p, icon::CLOSE, yaac_core::shell_layout::DISMISS_NOTICE, true);
             let scope = if error.key.is_some() { "thread" } else { "window" };
@@ -499,29 +504,11 @@ fn rename_dialog(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Actio
     }
 }
 
-/// A WSL distro that stopped on its own raises a notification; YAAC does not start it.
-pub(crate) fn stopped_wsl_notifications(app: &YaacApp) -> Vec<(yaac_protocol::TargetId, String)> {
-    app
-        .client
-        .state
-        .targets
-        .iter()
-        .filter_map(|t| {
-            let id = &t.entry.id;
-            if app.ui.dismissed.contains(id) {
-                return None;
-            }
-            app.client.state.stopped_distro(id)?;
-            yaac_core::header::composer_connection_notice(&app.client.state, id).map(|notice| (id.clone(), notice))
-        })
-        .collect()
-}
-
 fn wsl_notification(ctx: &egui::Context, app: &mut YaacApp, room: egui::Rect, actions: &mut Vec<Action>) -> Option<egui::Rect> {
     use crate::ux::{self, ButtonText};
     use yaac_core::design::{depth, icon, menu, radius, row, sheet::ButtonVariant::Quiet, space, text};
 
-    let notices: Vec<_> = stopped_wsl_notifications(app).into_iter().filter(|(id, _)| {
+    let notices: Vec<_> = app.client.stopped_wsl_notices().filter(|(id, _)| {
         !app.client.state.selected_thread().is_some_and(|key| key.target == *id && app.browsers.chat_visible(key))
     }).collect();
     if notices.is_empty() { return None; }
@@ -550,7 +537,6 @@ fn wsl_notification(ctx: &egui::Context, app: &mut YaacApp, room: egui::Rect, ac
                                 crate::ux_side::record_visible(ui, format!("wsl.notice.{id}.start"), ux::Painted::same(start.rect));
                                 if start.clicked() {
                                     actions.push(Action::StartTarget(id.clone()));
-                                    app.ui.dismissed.insert(id.clone());
                                 }
                             });
                             crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("wsl.notice.{id}"),
