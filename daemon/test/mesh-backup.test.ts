@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { backupLegacyMesh, FORMAT_ONE_BACKUPS } from "../src/mesh/backup.js";
+import { readFormatOne } from "../src/mesh/store.js";
 import { fsio } from "../src/util/fsx.js";
 import { Persistence } from "../src/util/persist.js";
 import { tmpHome } from "./helpers.js";
@@ -90,4 +91,25 @@ test("absent legacy inputs are recorded explicitly in the first-use backup", asy
   const migration = await backupLegacyMesh(home, 0, writer);
   const manifest = JSON.parse(fs.readFileSync(path.join(home, migration.backup, "manifest.json"), "utf8"));
   assert.deepEqual(manifest.files, ["state.json", "mesh/state.json", "mesh/messages.jsonl"].map(relative => ({ path: relative, absent: true })));
+});
+
+test("format-1 migration verifies the committed prefix without truncating the original tail", async (t) => {
+  const home = tmpHome("mesh-backup-prefix-");
+  const writer = new Persistence(() => {});
+  t.after(async () => {
+    await writer.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  legacyFiles(home);
+  const file = path.join(home, "mesh", "messages.jsonl");
+  fs.appendFileSync(file, '{"op":"put","rec":');
+  const original = fs.readFileSync(file);
+  const image = readFormatOne(home);
+  assert.equal(image.records.size, 1);
+  assert.equal(image.state.seqs["local/worker\u0000local/parent"], 2);
+  assert.deepEqual(fs.readFileSync(file), original);
+  const migration = await backupLegacyMesh(home, image.records.size, writer);
+  assert.deepEqual(fs.readFileSync(path.join(home, migration.backup, "mesh", "messages.jsonl")), original);
+  fs.appendFileSync(file, "\n");
+  assert.throws(() => readFormatOne(home), /messages\.jsonl.*line 2/);
 });

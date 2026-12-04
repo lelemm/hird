@@ -158,6 +158,98 @@ export const DEFAULT_POLICY: MeshPolicyState = {
 
 type LogLine = { op: "put"; rec: MessageRecord } | { op: "upd"; id: string; patch: Partial<MessageRecord> };
 
+/** Read the authoritative format-1 prefix without changing the originals during migration. */
+export function readFormatOne(home: string, truncateTail = false) {
+  const stateFile = path.join(home, "mesh", "state.json");
+  const logFile = path.join(home, "mesh", "messages.jsonl");
+  const loaded = readLegacyState(stateFile);
+  const state: StateFile = {
+    self: loaded.self ?? null,
+    roster: loaded.roster ?? [],
+    rosterAt: loaded.rosterAt ?? null,
+    policy: {
+      mode: typeof loaded.policy?.mode === "string" ? loaded.policy.mode : DEFAULT_POLICY.mode,
+      acceptFromOtherTargets: typeof loaded.policy?.acceptFromOtherTargets === "boolean" ? loaded.policy.acceptFromOtherTargets : DEFAULT_POLICY.acceptFromOtherTargets,
+      budget: { ...DEFAULT_POLICY.budget, ...(loaded.policy?.budget ?? {}) },
+      limits: { ...DEFAULT_POLICY.limits, ...(loaded.policy?.limits ?? {}) },
+    },
+    threads: loaded.threads ?? {},
+    roots: loaded.roots ?? {},
+    remoteRoots: loaded.remoteRoots ?? {},
+    tickets: loaded.tickets ?? {},
+    seqs: loaded.seqs ?? {},
+    labels: loaded.labels ?? {},
+    noTimeLimitDefault: true,
+  };
+  // P351, once per state file: the old 12-hour default becomes no time limit, for the
+  // target's default budget and for every root that took it from there (before P351 a
+  // 12-hour limit cannot be told apart from the default). A 12-hour limit chosen later stays.
+  if (!loaded.noTimeLimitDefault) {
+    if (state.policy.budget.wallClockSecs === OLD_DEFAULT_WALL_CLOCK) state.policy.budget.wallClockSecs = NO_TIME_LIMIT;
+    for (const rs of Object.values(state.roots)) {
+      if (rs?.allowance?.wallClockSecs === OLD_DEFAULT_WALL_CLOCK) rs.allowance.wallClockSecs = NO_TIME_LIMIT;
+    }
+  }
+  const records = new Map<string, MessageRecord>();
+  let lines = 0;
+  const existing = recoverFileLines(logFile, (line) => {
+    if (!recoveryObject(line)) throw new Error("expected a mesh log record");
+    if (line.op === "put") {
+      if (!recoveryObject(line.rec)) throw new Error("missing message record");
+      const rec = line.rec as unknown as MessageRecord;
+      const message = recoverMessage(rec.message);
+      if (records.has(message.id)) throw new Error("duplicate mesh message put");
+      advancePair(state, message);
+      records.set(message.id, rec);
+    } else if (line.op === "upd") {
+      if (typeof line.id !== "string" || !recoveryObject(line.patch)) throw new Error("invalid message update");
+      const record = records.get(line.id);
+      if (!record) throw new Error("message update has no original put");
+      if (line.patch.message !== undefined) {
+        const message = recoverMessage(line.patch.message);
+        if (message.id !== line.id || message.seq !== record.message.seq) throw new Error("message update changes its ID or sequence");
+        advancePair(state, message);
+      }
+      Object.assign(record, line.patch);
+    } else {
+      throw new Error("unknown mesh log record");
+    }
+    lines++;
+  }, undefined, truncateTail);
+  return { state, records, lines, existing };
+}
+
+function readLegacyState(stateFile: string): Partial<StateFile> {
+  const state = recoveryJson<Partial<StateFile>>(stateFile);
+  if (state === undefined) return {};
+  if (!recoveryObject(state)) throw new RecoveryError(stateFile, "expected a state object");
+  for (const key of ["threads", "roots", "remoteRoots", "tickets", "seqs", "labels", "policy"] as const) {
+    if (state[key] !== undefined && !recoveryObject(state[key])) {
+      throw new RecoveryError(stateFile, `invalid ${key} table`);
+    }
+  }
+  if (state.roster !== undefined && !Array.isArray(state.roster)) {
+    throw new RecoveryError(stateFile, "invalid roster");
+  }
+  if (Object.values(state.seqs ?? {}).some((seq) => !natural(seq))) {
+    throw new RecoveryError(stateFile, "invalid pair sequence");
+  }
+  return state;
+}
+
+function recoverMessage(value: unknown): MeshMessage {
+  if (!recoveryObject(value) || typeof value.id !== "string" || typeof value.from !== "string"
+    || typeof value.to !== "string" || !natural(value.seq) || typeof value.text !== "string") {
+    throw new Error("invalid mesh message");
+  }
+  return value as unknown as MeshMessage;
+}
+
+function advancePair(state: StateFile, { from, to, seq }: MeshMessage): void {
+  const key = `${from}\u0000${to}`;
+  state.seqs[key] = Math.max(state.seqs[key] ?? 0, seq);
+}
+
 export class MeshStore {
   readonly dir: string;
   state: StateFile;
@@ -180,35 +272,10 @@ export class MeshStore {
     }
     this.stateFile = path.join(this.dir, "state.json");
     this.logFile = path.join(this.dir, "messages.jsonl");
-    const loaded = this.loadState();
-    this.state = {
-      self: loaded.self ?? null,
-      roster: loaded.roster ?? [],
-      rosterAt: loaded.rosterAt ?? null,
-      policy: {
-        mode: typeof loaded.policy?.mode === "string" ? loaded.policy.mode : DEFAULT_POLICY.mode,
-        acceptFromOtherTargets: typeof loaded.policy?.acceptFromOtherTargets === "boolean" ? loaded.policy.acceptFromOtherTargets : DEFAULT_POLICY.acceptFromOtherTargets,
-        budget: { ...DEFAULT_POLICY.budget, ...(loaded.policy?.budget ?? {}) },
-        limits: { ...DEFAULT_POLICY.limits, ...(loaded.policy?.limits ?? {}) },
-      },
-      threads: loaded.threads ?? {},
-      roots: loaded.roots ?? {},
-      remoteRoots: loaded.remoteRoots ?? {},
-      tickets: loaded.tickets ?? {},
-      seqs: loaded.seqs ?? {},
-      labels: loaded.labels ?? {},
-      noTimeLimitDefault: true,
-    };
-    // P351, once per state file: the old 12-hour default becomes no time limit, for the
-    // target's default budget and for every root that took it from there (before P351 a
-    // 12-hour limit cannot be told apart from the default). A 12-hour limit chosen later stays.
-    if (!loaded.noTimeLimitDefault) {
-      if (this.state.policy.budget.wallClockSecs === OLD_DEFAULT_WALL_CLOCK) this.state.policy.budget.wallClockSecs = NO_TIME_LIMIT;
-      for (const rs of Object.values(this.state.roots)) {
-        if (rs?.allowance?.wallClockSecs === OLD_DEFAULT_WALL_CLOCK) rs.allowance.wallClockSecs = NO_TIME_LIMIT;
-      }
-    }
-    const existing = this.load();
+    const { state, records, lines, existing } = readFormatOne(home, true);
+    this.state = state;
+    for (const record of records.values()) this.remember(record);
+    this.lines = lines;
     if (this.lines > 2 * this.records.size + 1000) this.compact();
     const append = fs.constants.O_WRONLY | fs.constants.O_APPEND;
     this.fd = fs.openSync(this.logFile, existing ? append : append | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
@@ -224,65 +291,8 @@ export class MeshStore {
     }
   }
 
-  private loadState(): Partial<StateFile> {
-    const state = recoveryJson<Partial<StateFile>>(this.stateFile);
-    if (state === undefined) return {};
-    if (!recoveryObject(state)) throw new RecoveryError(this.stateFile, "expected a state object");
-    for (const key of ["threads", "roots", "remoteRoots", "tickets", "seqs", "labels", "policy"] as const) {
-      if (state[key] !== undefined && !recoveryObject(state[key])) {
-        throw new RecoveryError(this.stateFile, `invalid ${key} table`);
-      }
-    }
-    if (state.roster !== undefined && !Array.isArray(state.roster)) {
-      throw new RecoveryError(this.stateFile, "invalid roster");
-    }
-    if (Object.values(state.seqs ?? {}).some((seq) => !natural(seq))) {
-      throw new RecoveryError(this.stateFile, "invalid pair sequence");
-    }
-    return state;
-  }
-
-  private load(): boolean {
-    return recoverFileLines(this.logFile, (line) => {
-      if (!recoveryObject(line)) throw new Error("expected a mesh log record");
-      if (line.op === "put") {
-        if (!recoveryObject(line.rec)) throw new Error("missing message record");
-        const rec = line.rec as unknown as MessageRecord;
-        const message = this.recoverMessage(rec.message);
-        if (this.records.has(message.id)) throw new Error("duplicate mesh message put");
-        this.remember(rec);
-      } else if (line.op === "upd") {
-        if (typeof line.id !== "string" || !recoveryObject(line.patch)) throw new Error("invalid message update");
-        const record = this.records.get(line.id);
-        if (!record) throw new Error("message update has no original put");
-        if (line.patch.message !== undefined) {
-          const message = this.recoverMessage(line.patch.message);
-          if (message.id !== line.id || message.seq !== record.message.seq) throw new Error("message update changes its ID or sequence");
-          this.advancePair(message);
-        }
-        Object.assign(record, line.patch);
-      } else {
-        throw new Error("unknown mesh log record");
-      }
-      this.lines++;
-    });
-  }
-
-  private recoverMessage(value: unknown): MeshMessage {
-    if (!recoveryObject(value) || typeof value.id !== "string" || typeof value.from !== "string"
-      || typeof value.to !== "string" || !natural(value.seq) || typeof value.text !== "string") {
-      throw new Error("invalid mesh message");
-    }
-    return value as unknown as MeshMessage;
-  }
-
-  private advancePair({ from, to, seq }: MeshMessage): void {
-    const key = this.pairKey(from, to);
-    this.state.seqs[key] = Math.max(this.state.seqs[key] ?? 0, seq);
-  }
-
   private remember(rec: MessageRecord): void {
-    this.advancePair(rec.message);
+    advancePair(this.state, rec.message);
     this.records.set(rec.message.id, rec);
     if (rec.outbox && rec.sender && rec.sentTurn !== undefined) {
       const earlier = this.sent.get(rec.sender);
@@ -342,7 +352,7 @@ export class MeshStore {
     const r = this.records.get(id);
     if (!r) return undefined;
     this.append({ op: "upd", id, patch });
-    if (patch.message) this.advancePair(patch.message);
+    if (patch.message) advancePair(this.state, patch.message);
     Object.assign(r, patch);
     return r;
   }
