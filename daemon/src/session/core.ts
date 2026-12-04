@@ -117,6 +117,7 @@ export const ITEM_READ_MAX = 512 * 1024;
 const SNAPSHOT_TTL_MS = 10 * 60 * 1000;
 /** The longest a stop waits for git status computations in flight. */
 const CLOSE_GIT_WAIT_MS = 2000;
+const PROVIDER_DISPOSE_WAIT_MS = 5000;
 
 /** Whether `p` settled within `ms` (it is not cancelled either way). */
 async function within(p: Promise<unknown>, ms: number): Promise<boolean> {
@@ -419,6 +420,7 @@ export class Core {
   private closing = false;
   private readonly dispatches = new Set<Promise<void>>();
   private readonly providerEvents = new Set<Promise<void>>();
+  private providerDetachIssue?: string;
   private readonly providerTails = new Map<string, Promise<void>>();
   private readonly attachedJournals = new WeakSet<ThreadRuntime>();
   private readonly threadViews = new WeakMap<ThreadRuntime, CommittedThreadView>();
@@ -6298,6 +6300,7 @@ export class Core {
       `provider ingress: disk bytes=${progress.diskBytes} queued bytes=${progress.pendingBytes} committed=${progress.committed} applied=${progress.applied}`,
       `provider ingress ${pressure.blockedCarriers ? "behind" : "ready"}: retained bytes=${pressure.retainedBytes} blocked carriers=${pressure.blockedCarriers}`,
       `provider decode: reserved bytes=${this.providerDecode.progress.bytes} peak reserved bytes=${this.providerDecode.progress.peak} blocked=${this.providerDecode.progress.blocked}`,
+      ...(this.providerDetachIssue ? [`provider shutdown: ${this.providerDetachIssue}`] : []),
       ...(progress.failure ? [`provider ingress stalled: ${progress.failure}`] : []),
       ...this.providerIngress.gaps.slice(0, 32).map(gap => `[${gap.instance}] History may be incomplete since ${gap.gapSince}.`),
     ];
@@ -6350,16 +6353,24 @@ export class Core {
         this.finishPendingStart(instance);
       }
       try {
-        await this.registry.dispose();
-        return true;
+        if (await within(this.registry.dispose(), PROVIDER_DISPOSE_WAIT_MS)) return true;
+        this.providerDetachIssue = `disposal did not finish within ${PROVIDER_DISPOSE_WAIT_MS} ms`;
       } catch (error) {
-        this.opts.log(`stop: could not confirm provider separation: ${(error as Error).message}`);
-        return false;
+        this.providerDetachIssue = "adapter disposal failed";
+        this.opts.log(`stop: provider disposal failed: ${(error as Error).message}`);
       } finally {
-        while (this.providerEvents.size) await Promise.allSettled(this.providerEvents);
+        // At this point delivery through the registry has ended, but accepted
+        // events can still drain into their journals and the native ingress log.
+        this.registry.detach();
+        this.providerIngress?.stopAdmission();
+        if (this.providerDetachIssue !== undefined) {
+          this.opts.log(`stop: provider detach unverified, recovery required: ${this.providerDetachIssue}`);
+        }
         if (this.providerIngress && !await this.providerIngress.close()) this.providerInputFailed = true;
+        while (this.providerEvents.size) await Promise.allSettled(this.providerEvents);
         this.closing = true;
       }
+      return false;
     })();
   }
 

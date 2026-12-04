@@ -31,7 +31,7 @@ export interface Instance {
   descriptor: ProviderDescriptor;
   /** The harness catalog before applying instance settings. */
   catalog: ModelInfo[];
-  /** Unsubscribes from the provider's events. */
+  /** Ends calls through the adapter and unsubscribes from its events. */
   off?: () => void;
 }
 
@@ -48,8 +48,7 @@ function kindDisplayName(kind: string): string {
   return kind.length > 0 ? kind[0]!.toUpperCase() + kind.slice(1) : kind;
 }
 
-function guardAdapter(adapter: HarnessProvider, id: string): HarnessProvider {
-  const generation = new Generation();
+function guardAdapter(adapter: HarnessProvider, id: string, generation: Generation): HarnessProvider {
   const methods = new Map<PropertyKey, { method: unknown; guarded: (...args: unknown[]) => unknown }>();
   return new Proxy(adapter, {
     get(target, key) {
@@ -73,6 +72,7 @@ function guardAdapter(adapter: HarnessProvider, id: string): HarnessProvider {
 
 export class ProviderRegistry {
   private disposing = false;
+  private detached = false;
   private readonly backgroundProbes = new Set<Promise<void>>();
   private factories = new Map<string, ProviderFactory>();
   private byId = new Map<string, Instance>();
@@ -250,6 +250,7 @@ export class ProviderRegistry {
   }
 
   private materialise(config: ProviderInstanceConfig): Instance {
+    const generation = new Generation();
     const factory = this.factories.get(config.kind);
     let provider: HarnessProvider | null = null;
     let descriptor: ProviderDescriptor;
@@ -272,13 +273,13 @@ export class ProviderRegistry {
         env: this.env,
         log: (l) => this.log(`[${config.id}] ${l}`),
         storeToolImage: this.storeToolImage,
-      }), config.id);
+      }), config.id, generation);
       if (this.meshHooks) provider.attachMesh?.(this.meshHooks(config.id));
       descriptor = this.placeholder(config, "probing");
     }
     const instance: Instance = { config, provider, descriptor, catalog: [] };
     if (provider) {
-      instance.off = provider.events.on((event) => {
+      const off = provider.events.on((event) => {
         if (event.type === "descriptorChanged" && !this.disposing) {
           const probe = this.probe(config.id);
           this.backgroundProbes.add(probe);
@@ -292,6 +293,11 @@ export class ProviderRegistry {
         }
         return accepted;
       });
+      instance.off = () => {
+        generation.end();
+        off();
+        instance.off = undefined;
+      };
     }
     this.byId.set(config.id, instance);
     return instance;
@@ -375,7 +381,7 @@ export class ProviderRegistry {
 
   private setDescriptor(instance: Instance, next: ProviderDescriptor, observe = true, config = instance.config): void {
     // Ignore a probe finishing after its instance was replaced or removed.
-    if (this.byId.get(config.id) !== instance) return;
+    if (this.detached || this.byId.get(config.id) !== instance) return;
     const off = new Set(config.disabledModelIds ?? []);
     const fallback = this.needsModelFallback(instance.catalog, off)
       ? instance.catalog.find((m) => !m.hidden && !off.has(m.id))?.id : undefined;
@@ -571,6 +577,7 @@ export class ProviderRegistry {
   async dispose(): Promise<void> {
     this.disposing = true;
     await Promise.allSettled(this.backgroundProbes);
+    if (this.detached) return;
     const settled = await Promise.allSettled([...this.byId.values()].map(async (instance) => {
       try {
         await instance.provider?.dispose();
@@ -580,5 +587,11 @@ export class ProviderRegistry {
     }));
     const failed = settled.find((result): result is PromiseRejectedResult => result.status === "rejected");
     if (failed) throw failed.reason;
+  }
+
+  /** Close the YAAC side of the boundary even when a provider never confirms disposal. */
+  detach(): void {
+    this.detached = true;
+    for (const instance of this.byId.values()) instance.off?.();
   }
 }

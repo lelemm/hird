@@ -809,9 +809,9 @@ The start-up step runs in `yaac_app::run` before the window is created.
   - Nothing else counts as activity: journal writes, uploads (a dropped connection discards its
     partial uploads), mail waiting in the outbox for the hub (on disk, sent when a hub returns),
     and open provider connections (a Codex daemon is left running) do not hold the daemon.
-  - Stopping is bounded: journals are flushed and closed first; then it waits at most 2 s for
-    git status work in flight and 5 s for the providers to close, so an idle exit or a signal
-    always ends the process.
+  - During stop the daemon waits at most 5 s for provider disposal and 2 s for git-status work.
+    It drains storage already admitted before releasing ownership. If provider disposal
+    cannot be verified, the next start recovers as it would after a crash.
 - Idle SDK-backed threads are evicted: their harness process is closed after an idle timeout and
   transparently resumed on the next message.
 - Journals retain unacknowledged and recent events. Batched trimming and a per-thread ceiling
@@ -1014,8 +1014,11 @@ On shutdown the daemon closes admission, stops scheduling new deliveries and dra
 operations through their outcome. It keeps provider listeners and journals active through
 provider teardown, so requests and final output delivered in that interval reach the journal.
 Codex teardown detaches the YAAC connection. Claude Code teardown closes YAAC-owned queries
-and waits for their final events. The clean marker follows the journal and store barriers,
-and the writer claim is released last. The load report includes the serving Node version.
+and waits for their final events. If teardown fails or exceeds its wait, the daemon closes
+both adapter admission paths, drains accepted facts, and records an unverified stop in
+`yaacd load`. An open native coverage record remains recoverable. The clean marker follows
+the journal and store barriers, and the writer claim is released last. The load report
+includes the serving Node version.
 Failed initialization closes input sources and the persistence owner before releasing the
 same claim. A late cache result still belongs to the closed owner and cannot publish through
 it after a successor takes over.

@@ -122,6 +122,10 @@ requests. They are items in the thread, answered with `request/respond`
 | `diagnostics/troubleshoot` | On a provider advertising `troubleshoot`, use a temporary public YAAC checkout and an ephemeral model call to return a developer report and source revision. The input is a symptom, the window build and renderer, and the live instance, model and effort IDs. The connection does not create a YAAC thread. |
 | `catalog/skills` (daemon → host) | Read hub-owned skill metadata or one bundle by catalog ID, over the daemon’s existing connection. Window changes use the `hub/catalog/` attach methods with operation IDs and an expected revision. |
 
+An accepted `daemon/handover` starts shutdown. If the adapter cannot confirm disposal,
+`yaacd load` reports an unverified stop and the next session recovers journals and
+provider ingress before serving replay.
+
 ### Hub transfer
 
 **Confirmed (P408, P409, P411).** Linux and Windows daemons advertise `hubHost` in `initialize.features`.

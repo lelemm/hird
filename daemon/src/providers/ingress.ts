@@ -74,6 +74,9 @@ function validFact(fact: unknown): fact is ProviderEvent {
 /** Owns the handoff between a verified provider source and its session stores. */
 export class ProviderIngress {
   private readonly callbacks = new Map<string, { committed?: (error?: unknown) => void }>();
+  private accepting = true;
+  private readonly admittedWrites = new Set<Promise<void>>();
+  private readonly admittedFlushes = new Set<Promise<void>>();
   private applying?: Promise<void>;
   private failed?: { error: unknown };
   private processedThrough: number;
@@ -106,6 +109,7 @@ export class ProviderIngress {
   get pressure() { return { retainedBytes: this.retainedBytes, blockedCarriers: this.blockedCarriers }; }
 
   async source(instance: string, store: string): Promise<IngressSource> {
+    if (!this.accepting) throw new Error("provider ingress stopped");
     const source = { instance, store, generation: randomId("ingress-", 16) };
     const openedAt = nowIso();
     await this.storage.beginCoverage(source, openedAt);
@@ -135,8 +139,12 @@ export class ProviderIngress {
         this.callbacks.delete(id);
         committed?.(error);
         gapped(error);
-      }).finally(() => saved.delete(pending)).then(() => {});
+      }).finally(() => {
+        saved.delete(pending);
+        this.admittedWrites.delete(pending);
+      }).then(() => {});
       saved.add(pending);
+      this.admittedWrites.add(pending);
     };
     const flush = async () => {
       for (let next = retained[0]; next; next = retained[0]) {
@@ -152,7 +160,7 @@ export class ProviderIngress {
     };
     return {
       offer: (event, producerKeepsFact) => {
-        if (closed) return false;
+        if (closed || !this.accepting) return false;
         const fact = { ...event };
         const committed = "persisted" in fact ? fact.persisted : undefined;
         if ("persisted" in fact) delete fact.persisted;
@@ -178,35 +186,45 @@ export class ProviderIngress {
         }
         retained.push({ fact: structuredClone(fact), committed, bytes });
         this.retainedBytes += bytes;
-        storing ??= flush().catch((error: unknown) => {
-          for (const pending of retained.splice(0)) {
-            this.retainedBytes -= pending.bytes;
-            pending.committed?.(error);
-          }
-          gapped(error);
-        }).finally(() => { storing = undefined; });
+        if (!storing) {
+          const work = flush().catch((error: unknown) => {
+            for (const pending of retained.splice(0)) {
+              this.retainedBytes -= pending.bytes;
+              pending.committed?.(error);
+            }
+            gapped(error);
+          }).finally(() => {
+            this.admittedFlushes.delete(work);
+            storing = undefined;
+          });
+          storing = work;
+          this.admittedFlushes.add(work);
+        }
         return true;
       },
-      waitForCapacity: () => this.waitForSpace(),
+      waitForCapacity: () => this.accepting ? this.waitForSpace() : Promise.reject(new Error("provider ingress stopped")),
       waitUntilReadable: async (payloadBytes, signal) => {
         const blocked = !!storing || (payloadBytes !== undefined && !this.storage.hasCarrierSpace(payloadBytes));
         if (blocked) { this.blockedCarriers++; parked++; }
         try {
           if (storing) await untilAborted(storing, signal);
           if (payloadBytes !== undefined) {
-            while (!closed && !this.storage.hasCarrierSpace(payloadBytes)) await untilAborted(this.waitForSpace(), signal);
+            while (!closed && this.accepting && !this.storage.hasCarrierSpace(payloadBytes)) await untilAborted(this.waitForSpace(), signal);
           }
-          if (closed) throw new Error("provider observation source closed");
+          if (closed || !this.accepting) throw new Error("provider observation source closed");
         } finally {
           if (blocked) { this.blockedCarriers--; parked--; }
         }
       },
-      canAnswer: () => !closed && !gap && !parked && !this.storage.progress.failure,
+      canAnswer: () => this.accepting && !closed && !gap && !parked && !this.storage.progress.failure,
       close: async (quiesced) => {
         if (closed) return;
         closed = true;
         await storing;
         await Promise.allSettled(saved);
+        // A source that didn't confirm before the boundary leaves its open
+        // coverage record for recovery, even if the old adapter finishes later.
+        if (!this.accepting) return;
         if (!quiesced) this.markGap({ instance, store, gapSince: openedAt });
         await this.storage.endCoverage(source, quiesced && !gap);
       },
@@ -318,7 +336,14 @@ export class ProviderIngress {
     }
   }
 
+  stopAdmission(): void {
+    this.accepting = false;
+  }
+
   async close(): Promise<boolean> {
+    this.stopAdmission();
+    await Promise.allSettled(this.admittedFlushes);
+    await Promise.allSettled(this.admittedWrites);
     try { await this.drain(); }
     catch (error) { if (!(error instanceof StorageBackpressure)) this.failed = { error }; }
     if (this.checkpointTimer) clearTimeout(this.checkpointTimer);

@@ -283,6 +283,11 @@ Quarantine legacy mail that could otherwise be handed over again.
 Publish complete committed tool bodies at the legacy names. Publish the format-1
 marker with its epoch fence after every export barrier.
 
+**P564. Proposed.** Bound the wait for provider disposal during shutdown to five seconds.
+On failure or timeout, fence both the registry and native ingress, drain accepted storage
+work and release the home with an unverified stop marker. Recover the next start like a
+crash. Only confirmed provider disposal can support the clean certificate.
+
 **Proposed.** Use the kernel's local address reservation to hold one writer claim per target
 state directory. Hold it across transport shutdown and keep the numeric PID for older builds.
 Report a busy writer through the connection bridge's standard error. Hubs that recognize

@@ -824,9 +824,7 @@ export class Daemon implements FrozenCoreHost {
           removeOwner(path.join(this.config.home, "run"));
         }
       }
-    })().finally(() => this.load.stop()).then(() => {
-      this.config.onExit?.(reason);
-    }).finally(async () => {
+    })().finally(() => this.load.stop()).finally(async () => {
       try {
         await this.persistence.close();
         await this.loadDumpPending;
@@ -834,6 +832,8 @@ export class Daemon implements FrozenCoreHost {
         this.released = true;
         await this.releaseWriter?.();
       }
+    }).then(() => {
+      this.config.onExit?.(reason);
     });
     return this.stopping;
   }
