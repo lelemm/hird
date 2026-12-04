@@ -69,6 +69,7 @@ public partial class SettingsView
         private readonly Dictionary<string, Section> sections = new(StringComparer.Ordinal);
         private readonly Row header;
         private string? preferencesSignature;
+        private KeyboardPage? keyboard;
 
         public StackPanel Root { get; }
         public string Mode { get; }
@@ -142,6 +143,18 @@ public partial class SettingsView
 
         public void Apply(JsonElement view, string defaultTitle)
         {
+            if (view.Value("keyboard") is { ValueKind: JsonValueKind.Object } keyboardView)
+            {
+                if (keyboard is null)
+                {
+                    keyboard = new KeyboardPage(owner);
+                    Root.Children.Clear();
+                    Root.Children.Add(keyboard.Root);
+                }
+                keyboard.Apply(defaultTitle, keyboardView);
+                keyboard.Resize(Root.Width);
+                return;
+            }
             Say(title, Str(view, "title", defaultTitle));
             owner.SayDetail(detail, Str(view, "detail"));
             owner.SayDetail(footer, Str(view, "footer"));
@@ -165,6 +178,8 @@ public partial class SettingsView
             if (Mode == "firstRun")
                 SizeCards();
         }
+
+        public void ResizeKeyboard() => keyboard?.Resize(Root.Width);
 
         private void SizeCards()
         {
@@ -470,20 +485,19 @@ public partial class SettingsView
         private void PositionActions(string layout)
         {
             var showFields = fields.Count > 0;
-            var shortcut = showFields && fields.Values.All(field => field.IsShortcut);
             var inline = showFields && layout == "inline";
-            var form = (showFields && !shortcut && !inline) || layout == "form";
+            var form = (showFields && !inline) || layout == "form";
             fieldHost.Visibility = showFields ? Visibility.Visible : Visibility.Collapsed;
-            // Keep key caps beside the command and give multi-field forms space to wrap.
-            Grid.SetRow(fieldHost, shortcut ? 0 : 1);
-            Grid.SetColumn(fieldHost, shortcut ? 1 : 0);
-            Grid.SetColumnSpan(fieldHost, shortcut ? 1 : inline ? 2 : 3);
+            // Give multi-field forms space to wrap.
+            Grid.SetRow(fieldHost, 1);
+            Grid.SetColumn(fieldHost, 0);
+            Grid.SetColumnSpan(fieldHost, inline ? 2 : 3);
             actionHost.MaxWidth = form ? double.PositiveInfinity : 345;
             actionHost.HorizontalAlignment = form ? HorizontalAlignment.Left : HorizontalAlignment.Right;
             Grid.SetRow(actionHost, form ? 2 : inline ? 1 : 0);
             Grid.SetColumn(actionHost, form ? 0 : 2);
             Grid.SetColumnSpan(actionHost, form ? 3 : 1);
-            Grid.SetColumnSpan(lines, form || inline ? 3 : shortcut ? 1 : 2);
+            Grid.SetColumnSpan(lines, form || inline ? 3 : 2);
         }
 
         public bool Contains(DependencyObject? element) => Root == Ancestor<Grid>(element) ||

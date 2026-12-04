@@ -13,23 +13,25 @@
         </Grid.ColumnDefinitions>
         <Border x:Name="Navigation" Background="{DynamicResource YaacPanel}"
                 BorderBrush="{DynamicResource YaacRule}" BorderThickness="0,0,1,0">
-            <DockPanel Margin="8,4,8,0">
-                <Button DockPanel.Dock="Top" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+            <DockPanel x:Name="WideSettingsContent">
+                <Button x:Name="WideSettingsBack" DockPanel.Dock="Top" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
                         Style="{StaticResource YaacQuietButton}" Height="{DynamicResource Design.control.height}"
-                        Padding="{DynamicResource Design.row.padX.horizontal}" Margin="{DynamicResource Design.space.s.bottom}" Click="CloseClicked" shell:WindowChrome.IsHitTestVisibleInChrome="True"
-                        AutomationProperties.Name="Back to threads" ToolTip="Esc">
+                        Padding="{DynamicResource Design.row.padX.horizontal}" Click="CloseClicked"
+                        shell:WindowChrome.IsHitTestVisibleInChrome="True"
+                        AutomationProperties.Name="Back to threads" AutomationProperties.AutomationId="settings.back" ToolTip="Esc">
                     <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="←" Margin="0,0,7,0"/>
-                        <TextBlock Text="Back to threads"/>
+                        <TextBlock x:Name="WideBackGlyph" Text="{DynamicResource Design.icons.back}"
+                                   Width="{DynamicResource Design.row.slot}" />
+                        <TextBlock x:Name="WideBackLabel" Text="Back to threads" FontSize="{DynamicResource Design.type.ui.size}" />
                         <TextBlock Text="Esc" Foreground="{DynamicResource YaacMuted}"
                                    Margin="{DynamicResource Design.space.s.left}" FontSize="{DynamicResource Design.type.caption.size}" />
                     </StackPanel>
                 </Button>
-                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                    <ListBox x:Name="Pages" Background="Transparent" BorderThickness="0"
-                             ItemContainerStyle="{StaticResource YaacNavigationItem}"
-                             SelectionChanged="PageChanged" AutomationProperties.Name="Settings pages"/>
-                </ScrollViewer>
+                <ListBox x:Name="Pages" Background="Transparent" BorderThickness="0" Padding="0"
+                         Style="{StaticResource YaacVerticalList}" ScrollViewer.VerticalScrollBarVisibility="Auto"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                         ItemContainerStyle="{StaticResource YaacNavigationItem}"
+                         SelectionChanged="PageChanged" AutomationProperties.Name="Settings pages"/>
             </DockPanel>
         </Border>
         <StackPanel x:Name="CompactSettingsHeader" Grid.ColumnSpan="2" VerticalAlignment="Top" Visibility="Collapsed">
@@ -62,7 +64,7 @@
                       AutomationProperties.Name="Needs you" AutomationProperties.AutomationId="settings.needs" />
             </WrapPanel>
         </StackPanel>
-        <ScrollViewer x:Name="Scroller" Grid.Column="1" VerticalScrollBarVisibility="Auto"
+        <ScrollViewer x:Name="Scroller" ScrollChanged="CancelHiddenCapture" Grid.Column="1" VerticalScrollBarVisibility="Auto"
                       HorizontalScrollBarVisibility="Disabled" Focusable="False"
                       Tag="settings" Template="{StaticResource YaacVerticalViewport}"
                       PreviewMouseWheel="HandleScrollInput">

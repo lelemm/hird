@@ -199,7 +199,9 @@ pub(super) fn view(app: &YaacApp, target: Option<&TargetId>) -> Value {
         Page::Window => window(app),
         Page::Android => android(app),
         Page::Terminal => terminal_settings(app),
-        Page::Keyboard if app.ui.platform != yaac_core::input::Platform::Android => keyboard_native(app),
+        Page::Keyboard if app.ui.platform != yaac_core::input::Platform::Android => json!({
+            "keyboard": model::keyboard::view(&app.ui.bindings, app.ui.set.keys.recording),
+        }),
         Page::Keyboard => keyboard(app),
         Page::Approvals => {
             let choices = model::explanation_choices(&app.client.state);
@@ -1192,34 +1194,6 @@ fn terminal_settings(app: &YaacApp) -> Value {
         "id": id, "actions": [toggle(&format!("terminal.{id}"),label,enabled,true)]
     })).collect();
     json!({ "sections": [section("clipboard","Clipboard and selection",rows)] })
-}
-
-fn keyboard_native(app: &YaacApp) -> Value {
-    let view = model::keyboard::view(&app.ui.bindings, app.ui.set.keys.recording);
-    let sections: Vec<_> = view.sections.into_iter().map(|group| {
-        let rows = group.rows.into_iter().map(|row| {
-            let mut shortcut = json!({ "id": "shortcut", "type": "shortcut", "value": row.shortcut,
-                "anchor": format!("settings.row.key.{}.shortcut", row.id), "accessibleName": row.name,
-                "captureLabel": model::keyboard::RECORD_LABEL });
-            let mut actions = Vec::new();
-            let params = json!({ "command": row.id });
-            if row.fixed.is_none() {
-                shortcut["action"] = json!(format!("keys.record/{}", row.id));
-                actions.extend([
-                    args(action("keys.clear", "Clear", row.clear), params.clone()),
-                    args(action("keys.reset", "Reset", row.reset), params.clone())
-                ]);
-            }
-            if let Some(on) = row.in_terminal {
-                actions.push(args(toggle("keys.inTerminal", "Works in the terminal", on, true), params));
-            }
-            json!({ "id": format!("key.{}", row.id), "label": row.name, "detail": row.caption,
-                "fields": [shortcut], "actions": actions })
-        }).collect();
-        section(group.id, group.title, rows)
-    }).collect();
-    json!({ "detail": model::keyboard::RECORD_HELP,
-        "actions": [action("keys.resetAll", "Reset all", view.reset_all)], "sections": sections })
 }
 
 fn keyboard(app: &YaacApp) -> Value {
@@ -2252,6 +2226,7 @@ pub(super) fn keyboard_command(app: &mut YaacApp, id: &str, values: &Value) -> R
         }
         "keys.resetAll" => {
             app.ui.bindings.reset_all();
+            app.ui.bindings.in_terminal.clear();
             app.ui.set.keys = crate::keyboard::KeysUi::default();
         }
         "keys.cancel" => app.ui.set.keys.conflict = None,

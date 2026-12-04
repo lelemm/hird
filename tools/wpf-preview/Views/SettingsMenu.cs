@@ -22,6 +22,14 @@ public partial class SettingsView
         bool compact = settings && width > 0 && width < DesignResources.Number("shell.splitFrom");
         bool wide = settings && !compact;
         Navigation.Visibility = wide ? Visibility.Visible : Visibility.Collapsed;
+        if (wide)
+        {
+            var inset = Metric("settings.navContentEdge") - Metric("row.padX");
+            var backTop = (Metric("shell.titlebar") - Metric("control.height")) / 2;
+            WideSettingsContent.Margin = new Thickness(inset, backTop, inset - Navigation.BorderThickness.Right, inset);
+            WideSettingsBack.Margin = new Thickness(0, 0, 0, backTop + Metric("space.s"));
+            WideBackGlyph.FontFamily = YaacFonts.Icons;
+        }
         if (!compact && CompactSettingsHeader.Visibility == Visibility.Visible)
             DismissSettingsMenu();
         CompactSettingsHeader.Visibility = compact ? Visibility.Visible : Visibility.Collapsed;
@@ -40,6 +48,7 @@ public partial class SettingsView
     {
         var pad = DesignResources.Number("space.xl");
         surface.Root.Width = Math.Clamp(available - pad * 2, 0, DesignResources.Number("shell.columnMax"));
+        surface.ResizeKeyboard();
     }
 
     private double LayoutCompactPageStrip(double width)

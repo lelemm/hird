@@ -28,8 +28,6 @@ public partial class SettingsView
         private string remote = "";
         private string fontSample = "";
         private bool codeFont;
-        private string shortcutLabel = "";
-        private string captureLabel = "";
         private readonly string radioGroup = Guid.NewGuid().ToString();
         private bool initialized;
         private bool applying;
@@ -38,7 +36,6 @@ public partial class SettingsView
         private bool clearOnSubmit;
         private bool enabled;
         private bool revealed;
-        private bool recording;
         private string validation = "";
         private string? selection;
         private TextBox? text;
@@ -47,7 +44,6 @@ public partial class SettingsView
         private Button? revealButton;
         private ComboBox? combo;
         private WrapPanel? radios;
-        private Button? shortcut;
         private ProgressBar? progress;
 
         public StackPanel Root { get; } = new()
@@ -56,7 +52,6 @@ public partial class SettingsView
         };
         public string Id { get; }
         public string ActionId { get; private set; } = "";
-        public bool IsShortcut => type == "shortcut";
 
         public void CopyText()
         {
@@ -69,7 +64,7 @@ public partial class SettingsView
                 text.SelectAll();
             }
         }
-        public bool IncludeInSubmit => enabled && Id.Length > 0 && type is not ("shortcut" or "progress");
+        public bool IncludeInSubmit => enabled && Id.Length > 0 && type != "progress";
         public bool NeedsAny => IncludeInSubmit && validation == "any";
 
         // The caller reads a password only when dispatching an explicit submit.
@@ -134,7 +129,7 @@ public partial class SettingsView
                 owner.SayDetail(detail, description);
                 Say(placeholder, hint);
                 Describe(body, description);
-                var input = (Control?)secret ?? (Control?)text ?? combo ?? (Control?)shortcut ?? progress;
+                var input = (Control?)secret ?? (Control?)text ?? (Control?)combo ?? progress;
                 if (input is not null)
                 {
                     AutomationProperties.SetName(input, name.Length == 0 ? hint : name);
@@ -160,8 +155,6 @@ public partial class SettingsView
                 validation = Str(field, "validation");
                 ActionId = Str(field, "action");
                 body.IsEnabled = enabled;
-                if (recording && (!enabled || ActionId.Length == 0))
-                    owner.StopCapture();
 
                 if (reset)
                     dirty = false;
@@ -198,16 +191,6 @@ public partial class SettingsView
                     }
                     if (text is not null && sync && text.Text != remote)
                         text.Text = remote;
-                    if (shortcut is not null)
-                    {
-                        shortcutLabel = remote.Length == 0 ? Str(field, "placeholder", "Add a key") : remote;
-                        captureLabel = Str(field, "captureLabel", "Press a key…  Esc cancels");
-                        AutomationProperties.SetAutomationId(shortcut, Str(field, "anchor"));
-                        var accessible = Str(field, "accessibleName", name);
-                        AutomationProperties.SetName(shortcut, accessible.Length == 0 ? shortcutLabel : accessible + ": " + shortcutLabel);
-                        shortcut.IsEnabled = ActionId.Length > 0;
-                        SetRecording(recording);
-                    }
                     if (progress is not null)
                     {
                         var numeric = double.TryParse(remote, NumberStyles.Float, CultureInfo.InvariantCulture, out var percent)
@@ -238,7 +221,6 @@ public partial class SettingsView
             revealButton = null;
             combo = null;
             radios = null;
-            shortcut = null;
             progress = null;
             body.Content = null;
             body.Content = subtype switch
@@ -247,7 +229,6 @@ public partial class SettingsView
                 "file" => CreatePath(),
                 "choice" => CreateChoice(),
                 "radio" => radios = new WrapPanel { MaxWidth = 540 },
-                "shortcut" => shortcut = CreateShortcut(),
                 "textarea" => CreateArea(),
                 "progress" => progress = new ProgressBar { Minimum = 0, Maximum = 100, Height = 6, Width = 176 },
                 _ => CreateText()
@@ -412,23 +393,6 @@ public partial class SettingsView
             return WithPlaceholder(combo, 222);
         }
 
-        private Button CreateShortcut()
-        {
-            var button = new Button
-            {
-                Padding = new Thickness(9, 4, 9, 4),
-                MinWidth = 80,
-                MinHeight = 27
-            };
-            button.Click += (_, _) => owner.StartCapture(this);
-            button.LostKeyboardFocus += (_, _) =>
-            {
-                if (owner.capturing == this)
-                    owner.StopCapture();
-            };
-            return button;
-        }
-
         private string? SyncOptions(IEnumerable<JsonElement> items)
         {
             string? checkedOption = null;
@@ -566,18 +530,6 @@ public partial class SettingsView
             placeholder.Visibility = empty && placeholder.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
 
-        public void SetRecording(bool active)
-        {
-            recording = active;
-            if (shortcut is null)
-                return;
-
-            var title = active ? captureLabel : shortcutLabel;
-            if (!Equals(shortcut.Content, title))
-                shortcut.Content = title;
-            AutomationProperties.SetHelpText(shortcut, active ? "Press a key. Escape cancels." : detail.Text);
-        }
-
         public void ClearSecret()
         {
             if (secret is null)
@@ -609,8 +561,6 @@ public partial class SettingsView
 
         public void Detach()
         {
-            if (owner.capturing == this)
-                owner.StopCapture();
             ClearSecret();
             if (placeholder.Parent is Panel panel)
                 panel.Children.Remove(placeholder);

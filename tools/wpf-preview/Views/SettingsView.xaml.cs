@@ -25,7 +25,7 @@ public partial class SettingsView : UserControl
 
     private readonly Dictionary<string, Surface> surfaces = new(StringComparer.Ordinal);
     private Surface? current;
-    private Field? capturing;
+    private KeyboardRow? capturing;
     private bool closeAllowed = true;
     private bool settingPage;
     private int navigationVersion;
@@ -73,10 +73,13 @@ public partial class SettingsView : UserControl
                 Pages.Items.Clear();
                 foreach (var entry in pages)
                 {
-                    var row = new ListBoxItem { Content = entry.Label, Tag = entry.Id };
+                    var title = PreferenceText(entry.Label, "ui");
+                    title.Name = "SettingName";
+                    var row = new ListBoxItem { Content = title, Tag = entry.Id, Margin = new Thickness() };
                     row.SetResourceReference(HeightProperty, "Design.row.one");
-                    row.SetResourceReference(FontSizeProperty, "Design.type.ui.size");
+                    row.Padding = new Thickness(Metric("row.padX") - Metric("line.hairline"), 0, 0, 0);
                     AutomationProperties.SetAutomationId(row, "settings.nav." + entry.Id);
+                    AutomationProperties.SetName(row, entry.Label);
                     Pages.Items.Add(row);
                 }
             }
@@ -135,6 +138,12 @@ public partial class SettingsView : UserControl
     }
 
     private void HandleScrollInput(object sender, MouseWheelEventArgs e) => navigationVersion++;
+
+    private void CancelHiddenCapture(object sender, ScrollChangedEventArgs e)
+    {
+        if (capturing is { } row && !row.IsRecorderVisible(Scroller))
+            StopCapture();
+    }
 
     private void ClearSensitiveInputs()
     {
@@ -238,7 +247,7 @@ public partial class SettingsView : UserControl
         FinishCapture(e.ChangedButton == MouseButton.XButton1 ? "MouseBack" : "MouseForward", ModifierKeys.None);
     }
 
-    private void StartCapture(Field field)
+    private void StartCapture(KeyboardRow field)
     {
         if (capturing == field)
         {
@@ -264,7 +273,7 @@ public partial class SettingsView : UserControl
             return;
 
         StopCapture();
-        SendAction(field.ActionId, new Dictionary<string, object?>
+        SendAction("keys.record/" + field.Id, new Dictionary<string, object?>
         {
             ["key"] = key,
             ["ctrl"] = modifiers.HasFlag(ModifierKeys.Control),
