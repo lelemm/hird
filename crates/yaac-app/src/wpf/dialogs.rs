@@ -38,6 +38,13 @@ fn live_field(id: &str, label: &str, value: &str) -> Value {
 }
 
 pub(super) fn upkeep(app: &mut YaacApp) {
+    #[cfg(feature = "hub")]
+    if app.ui.transfer_confirm.is_some() && (!app.ui.settings
+        || app.ui.settings_page != yaac_core::settings::Page::Advanced
+        || app.transfer_view().confirmation(app.ui.transfer_confirm.as_ref()).is_none())
+    {
+        app.ui.transfer_confirm = None;
+    }
     let state = &app.client.state;
     if state.mode_confirm.as_ref().is_some_and(|d| !mode_confirm::still_relevant(state, d)) {
         app.apply(vec![Action::CancelMode]);
@@ -55,6 +62,8 @@ fn settings_dialog(app: &YaacApp) -> Option<Value> {
             settings::keyboard::conflict(*command, chord, *other)
         }
         Page::Advanced if u.set.clear_cache_confirm => settings::auxiliary::clear_cache_confirmation(),
+        #[cfg(feature = "hub")]
+        Page::Advanced => app.transfer_view().confirmation(u.transfer_confirm.as_ref())?,
         Page::Providers => {
             let change = app.client.state.home_confirm.as_ref()?;
             let unavailable = settings::providers_view(&app.client.state, &change.target).map_or_else(
@@ -554,6 +563,7 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
             "updateNotice" => app.updater.notice = None,
             "keyboardConflict" => u.set.keys.conflict = None,
             "clearCache" => u.set.clear_cache_confirm = false,
+            "hubTransfer" => u.transfer_confirm = None,
             "providerHome" => app.apply(vec![Action::CancelInstanceHome]),
             "removeSkill" => crate::catalog_settings::cancel_removal(app),
             #[cfg(feature = "hub")]
@@ -673,6 +683,11 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
         "clearCache" => {
             app.ui.set.clear_cache_confirm = false;
             Some(Action::ClearCache)
+        }
+        #[cfg(feature = "hub")]
+        "hubTransfer" => {
+            let target = app.ui.transfer_confirm.take();
+            app.transfer_view().confirmation(target.as_ref()).map(|_| Action::TransferStart)
         }
         "providerHome" => current["submitBlocked"].is_null().then_some(Action::ConfirmInstanceHome),
         "removeSkill" => {

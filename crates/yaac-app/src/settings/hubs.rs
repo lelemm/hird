@@ -326,7 +326,15 @@ pub(super) fn confirm(
     title: impl Into<String>,
     body: impl Into<String>,
 ) -> Option<bool> {
-    ux_dialog::show(ui.ctx(), p, &kind.dialog(title, body))
+    show_confirmation(ui, p, &kind.dialog(title, body))
+}
+
+pub(super) fn show_confirmation(
+    ui: &Ui,
+    p: &Palette,
+    dialog: &yaac_core::dialog_view::DialogView,
+) -> Option<bool> {
+    ux_dialog::show(ui.ctx(), p, dialog)
         .into_iter()
         .find_map(|event| match event {
             ux_dialog::Event::Action(id) => Some(id == "confirm"),

@@ -4,6 +4,8 @@ use yaac_protocol::TargetId;
 
 use crate::dialog_view::{Action, Block, DialogView, DialogWidth, MenuEntry, Selector, Span};
 
+use super::preferences::{Choice, ChoiceOption};
+
 /// One saved hub in the drop-down and on Settings → Hubs.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -102,6 +104,49 @@ pub struct TransferView {
     pub progress: Option<TransferProgress>,
     /// The confirmation: title, text, button.
     pub confirm: Option<(String, String)>,
+}
+
+pub const TRANSFER_TITLE: &str = "Transfer hub";
+pub const TRANSFER_REFRESH: &str = "Refresh";
+pub const TRANSFER_DESCRIPTION: &str = "Move the hub, with its threads, drafts and messages, to one of your targets. This window follows it there. Phones reach it over Tailscale.";
+pub const TRANSFER_DESTINATION: &str = "Destination";
+pub const TRANSFER_START_LABEL: &str = "Move to the selected destination";
+pub const TRANSFER_START: &str = "Transfer hub…";
+
+impl TransferView {
+    pub fn destination(&self) -> Result<Choice, &str> {
+        let choices = self.choices.as_ref().map_err(String::as_str)?;
+        let selected = self.picked.as_ref().and_then(|target| choices.iter().find(|c| &c.target == target));
+        Ok(Choice {
+            selected: selected.map_or_else(String::new, |c| c.target.to_string()),
+            label: selected.map_or_else(|| "Choose a machine".into(), |c| c.label.clone()),
+            options: choices.iter().map(|c| {
+                let mut option = ChoiceOption::new(c.target.to_string(), &c.label);
+                if !c.eligible {
+                    option.disabled = Some(c.reason.clone().unwrap_or_else(|| "This target cannot receive the hub.".into()));
+                }
+                option
+            }).collect(),
+        })
+    }
+
+    pub fn start_reason(&self) -> Option<&'static str> {
+        if self.progress.as_ref().is_some_and(|p| p.running) {
+            Some("A transfer is already running.")
+        } else if !self.can_start {
+            Some("Choose an eligible destination.")
+        } else {
+            None
+        }
+    }
+
+    pub fn confirmation(&self, open: Option<&TargetId>) -> Option<DialogView> {
+        if !self.can_start || open.is_none() || open != self.picked.as_ref() {
+            return None;
+        }
+        let (title, body) = self.confirm.as_ref()?;
+        Some(Confirmation::Transfer.dialog(title, body))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]

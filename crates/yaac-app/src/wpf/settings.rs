@@ -1423,27 +1423,29 @@ fn transfer_rows(app: &YaacApp) -> Vec<Value> {
             start["confirm"] = json!({ "title": title, "text": text, "ok": "Transfer" });
         }
         row["actions"] = json!([start, action("hub.transferRefresh", "Refresh", app.client.state.hub.attached)]);
-        let mut rows = vec![row];
-        if let Some(p) = &view.progress {
-            let mut progress = json!({ "id": "transferProgress", "label": p.label, "status": p.message,
-                "tone": if p.failed { "error" } else { "" } });
-            if p.confirm_routes {
-                progress["actions"] = json!([
-                    with(action("hub.transferAcceptRoutes", "Transfer and disable listed targets", true), json!({ "kind": "primary" })),
-                    action("hub.transferCancelRoutes", "Cancel transfer", true)
-                ]);
-            } else if p.running {
-                progress["fields"] = json!([{ "id": "progress", "type": "progress", "value": p.percent }]);
-            }
-            rows.push(progress);
-        }
-        rows
+        std::iter::once(row).chain(transfer_progress_row(view.progress)).collect()
     }
     #[cfg(not(feature = "hub"))]
     {
         let _ = app;
         Vec::new()
     }
+}
+
+#[cfg(feature = "hub")]
+fn transfer_progress_row(progress: Option<model::hubs::TransferProgress>) -> Option<Value> {
+    let p = progress?;
+    let mut progress = json!({ "id": "transferProgress", "label": p.label, "status": p.message,
+        "tone": if p.failed { "error" } else { "" } });
+    if p.confirm_routes {
+        progress["actions"] = json!([
+            with(action("hub.transferAcceptRoutes", "Transfer and disable listed targets", true), json!({ "kind": "primary" })),
+            action("hub.transferCancelRoutes", "Cancel transfer", true)
+        ]);
+    } else if p.running {
+        progress["fields"] = json!([{ "id": "progress", "type": "progress", "value": p.percent }]);
+    }
+    Some(progress)
 }
 
 /// Settings → Hubs (P412): the hubs this window can attach to, one at a time.
@@ -2120,7 +2122,14 @@ pub(super) fn command(
         "first.connect" => Action::TryHub(string(values, "address").to_owned(), string(values, "label").to_owned()),
         "hub.transferRefresh" => Action::TransferCandidates,
         "hub.transferTarget" => Action::TransferTarget(TargetId::new(string(values, "transferTarget"))),
-        "hub.transferStart" => Action::TransferStart,
+        #[cfg(feature = "hub")]
+        "hub.reviewTransfer" if app.ui.settings && app.ui.settings_page == Page::Advanced
+            && app.ui.platform != yaac_core::input::Platform::Android => {
+            let view = app.transfer_view();
+            app.ui.transfer_confirm = view.picked.filter(|_| view.can_start);
+            return Ok(());
+        }
+        "hub.transferStart" if app.ui.platform == yaac_core::input::Platform::Android => Action::TransferStart,
         "hub.transferAcceptRoutes" => Action::TransferConfirmRoutes(true),
         "hub.transferCancelRoutes" => Action::TransferConfirmRoutes(false),
         "advanced.clearCache" if app.ui.platform != yaac_core::input::Platform::Android => {
@@ -2843,22 +2852,29 @@ mod tests {
             hub["rows"].as_array().unwrap().clone()
         };
         let rows = transfer(&app);
-        let row = rows.iter().find(|r| r["id"] == "transfer").unwrap();
-        let options = &row["fields"][0]["options"];
+        let destination = rows.iter().find(|r| r["id"] == "transferTarget").unwrap();
+        let options = &destination["fields"][0]["options"];
         assert_eq!((options[1]["enabled"].as_bool(), options[1]["detail"].as_str().unwrap().contains("WSL")), (Some(false), true));
-        assert_eq!(row["actions"][0]["enabled"], false);
+        assert_eq!(rows.iter().find(|r| r["id"] == "transferStart").unwrap()["actions"][0]["enabled"], false);
         command(&mut app, &mut None, "settings.action", &json!({ "id": "hub.transferTarget", "values": { "transferTarget": "box" } })).unwrap();
         let rows = transfer(&app);
-        let start = &rows.iter().find(|r| r["id"] == "transfer").unwrap()["actions"][0];
-        assert_eq!((start["enabled"].as_bool(), start["confirm"]["ok"].as_str()), (Some(true), Some("Transfer")));
-        command(&mut app, &mut None, "settings.action", &json!({ "id": "hub.transferStart", "values": {} })).unwrap();
+        let start = &rows.iter().find(|r| r["id"] == "transferStart").unwrap()["actions"][0];
+        assert_eq!(start["enabled"], true);
+        command(&mut app, &mut None, "settings.action", &json!({ "id": "hub.reviewTransfer", "values": {} })).unwrap();
+        assert!(app.client.state.hub.transfer.is_none());
+        assert_eq!(crate::wpf::dialogs::view(&app)["submit"], "Transfer");
+        crate::wpf::dialogs::command(&mut app, "dialog.cancel", &json!({ "id": "hubTransfer" })).unwrap();
+        assert!(app.client.state.hub.transfer.is_none());
+        assert!(app.ui.transfer_confirm.is_none());
+        command(&mut app, &mut None, "settings.action", &json!({ "id": "hub.reviewTransfer", "values": {} })).unwrap();
+        crate::wpf::dialogs::command(&mut app, "dialog.submit", &json!({ "id": "hubTransfer" })).unwrap();
         assert_eq!(app.client.state.hub.transfer.as_ref().unwrap().phase, HubTransferPhase::Requesting);
         app.client.state.hub.transfer = Some(HubTransfer { op_id: None, target_id: TargetId::new("box"), phase: HubTransferPhase::Copying, done: Some(1), total: Some(4), message: None });
         let rows = transfer(&app);
         let progress = rows.iter().find(|r| r["id"] == "transferProgress").unwrap();
         assert_eq!(progress["fields"][0]["value"], 25.0);
         assert!(progress["label"].as_str().unwrap().contains("box"));
-        assert_eq!(rows.iter().find(|r| r["id"] == "transfer").unwrap()["actions"][0]["enabled"], false, "not while one runs");
+        assert_eq!(rows.iter().find(|r| r["id"] == "transferStart").unwrap()["actions"][0]["enabled"], false, "not while one runs");
     }
 
     #[test]

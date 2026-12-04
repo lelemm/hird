@@ -20,7 +20,7 @@ fn selector_row(id: &str, label: &str, detail: Option<&str>, field: &str, comman
     let options = source.options.into_iter().map(|option| with(action(&option.id, &option.label, option.disabled.is_none()),
         json!({ "detail": option.disabled }))).collect();
     let widget = with(choice(field, "", Some(&source.selected), command, options),
-        json!({ "anchor": format!("{base}.choice"), "accessName": label, "type": "selector", "menu": id }));
+        json!({ "anchor": format!("{base}.choice"), "accessName": label, "type": "selector", "menu": id, "placeholder": source.label }));
     json!({ "id": id, "anchor": base, "label": label, "detail": detail,
         "layout": "setting", "bold": detail.is_some(), "fields": [widget] })
 }
@@ -72,10 +72,8 @@ pub(super) fn advanced(app: &YaacApp) -> Value {
     if !updates.is_empty() {
         sections.push(auxiliary_section("updates", "Updates", updates));
     }
-    let transfer = transfer_rows(app);
-    if !transfer.is_empty() {
-        sections.push(auxiliary_section("transfer", "Transfer hub", transfer));
-    }
+    #[cfg(feature = "hub")]
+    sections.push(transfer_section(app));
     sections.push(auxiliary_section("cache", "Cache", vec![action_row("clearCache", shared::CACHE_NAME,
         Some(shared::CACHE_CAPTION), "advanced.clearCache", shared::CLEAR_CACHE)]));
 
@@ -89,6 +87,34 @@ pub(super) fn advanced(app: &YaacApp) -> Value {
     };
     sections.push(auxiliary_section("diagnostics", "Diagnostics", details));
     json!({ "sections": sections })
+}
+
+#[cfg(feature = "hub")]
+fn transfer_section(app: &YaacApp) -> Value {
+    use yaac_core::settings::hubs as model;
+
+    let view = app.transfer_view();
+    let mut rows = match view.destination() {
+        Err(message) => vec![json!({ "id": "transferStatus", "layout": "settingContinuation", "detail": message })],
+        Ok(destination) => {
+            let selector = with(selector_row("transferTarget", model::TRANSFER_DESTINATION, None,
+                "transferTarget", "hub.transferTarget", destination), json!({ "reservedChoice": true, "labelColumn": true }));
+            let mut start = action_row("transferStart", model::TRANSFER_START_LABEL, None,
+                "hub.reviewTransfer", model::TRANSFER_START);
+            let reason = view.start_reason();
+            start["actions"][0]["enabled"] = json!(reason.is_none());
+            start["actions"][0]["detail"] = json!(reason);
+            start["actions"][0]["explicit"] = json!(model::LifecycleAction::OpenConfirmation.explicit());
+            vec![selector, start]
+        }
+    };
+    // Progress keeps the existing action wiring while the transfer section is open.
+    rows.extend(transfer_progress_row(view.progress));
+    with(auxiliary_section("transfer", model::TRANSFER_TITLE, rows), json!({
+        "inlineActions": true,
+        "detail": model::TRANSFER_DESCRIPTION,
+        "actions": [header_action("transfer", "refresh", "hub.transferRefresh", model::TRANSFER_REFRESH, None)],
+    }))
 }
 
 pub(super) fn about(app: &YaacApp) -> Value {

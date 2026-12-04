@@ -638,46 +638,28 @@ fn progress_meter(ui: &mut Ui, p: &Palette, percent: f64) {
 /// Settings → Advanced → Hub → Transfer hub to….
 #[cfg(feature = "hub")]
 fn transfer_section(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
-    use yaac_core::settings::hubs::{Confirmation, LifecycleAction};
-    use yaac_core::settings::preferences::{Choice, ChoiceOption, SettingId};
+    use yaac_core::settings::hubs::{self as model, LifecycleAction};
+    use yaac_core::settings::preferences::SettingId;
 
     let p = app.p;
     let view = app.transfer_view();
     let existing_confirm = app.ui.transfer_confirm.clone();
     ui.add_space(space::XL);
-    if hubs::header(ui, &p, "transfer", "Transfer hub", Some(("settings.section.transfer.action.refresh", "Refresh", None))) {
+    if hubs::header(ui, &p, "transfer", model::TRANSFER_TITLE, Some(("settings.section.transfer.action.refresh", model::TRANSFER_REFRESH, None))) {
         actions.push(Action::TransferCandidates);
     }
-    paragraph(ui, &p, "Move the hub, with its threads, drafts and messages, to one of your targets. This window follows it there. Phones reach it over Tailscale.", text::CAPTION);
-    match &view.choices {
+    paragraph(ui, &p, model::TRANSFER_DESCRIPTION, text::CAPTION);
+    match view.destination() {
         Err(message) => hubs::status(ui, &p, message, false),
-        Ok(choices) => {
-            let selected = view.picked.as_ref().and_then(|target| choices.iter().find(|c| &c.target == target));
-            let choice = Choice {
-                selected: selected.map_or_else(String::new, |c| c.target.to_string()),
-                label: selected.map_or_else(|| "Choose a machine".into(), |c| c.label.clone()),
-                options: choices.iter().map(|c| {
-                    let mut option = ChoiceOption::new(c.target.to_string(), &c.label);
-                    if !c.eligible {
-                        option.disabled = Some(c.reason.clone().unwrap_or_else(|| "This target cannot receive the hub.".into()));
-                    }
-                    option
-                }).collect(),
-            };
+        Ok(choice) => {
             let rect = hubs::bounds(ui, row::ONE);
-            hubs::label(ui, &p, rect.with_max_x(rect.right() - metrics::CHOICE_MAX - space::L), "settings.row.transferTarget", "Destination", None);
-            if let Some(target) = setting_selector(ui, app, SettingId::TransferTarget, "Destination", &choice, rect.right(), rect.center().y, None) {
+            hubs::label(ui, &p, rect.with_max_x(rect.right() - metrics::CHOICE_MAX - space::L), "settings.row.transferTarget", model::TRANSFER_DESTINATION, None);
+            if let Some(target) = setting_selector(ui, app, SettingId::TransferTarget, model::TRANSFER_DESTINATION, &choice, rect.right(), rect.center().y, None) {
                 actions.push(Action::TransferTarget(TargetId::new(target)));
                 app.ui.transfer_confirm = None;
             }
-            let reason = if view.progress.as_ref().is_some_and(|p| p.running) {
-                Some("A transfer is already running.")
-            } else if !view.can_start {
-                Some("Choose an eligible destination.")
-            } else {
-                None
-            };
-            let (clicked, _) = hubs::action_row(ui, &p, "transferStart", "Move to the selected destination", None, Some(("Transfer hub…", reason, LifecycleAction::OpenConfirmation.explicit())));
+            let (clicked, _) = hubs::action_row(ui, &p, "transferStart", model::TRANSFER_START_LABEL, None,
+                Some((model::TRANSFER_START, view.start_reason(), LifecycleAction::OpenConfirmation.explicit())));
             if clicked {
                 app.ui.transfer_confirm = view.picked.clone();
                 ui.ctx().request_repaint();
@@ -685,10 +667,8 @@ fn transfer_section(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Acti
         }
     }
     if existing_confirm.is_some() && app.ui.transfer_confirm == existing_confirm {
-        if app.ui.transfer_confirm == view.picked && view.can_start
-            && let Some((title, body)) = &view.confirm
-        {
-            if let Some(accepted) = hubs::confirm(ui, &p, Confirmation::Transfer, title, body) {
+        if let Some(dialog) = view.confirmation(app.ui.transfer_confirm.as_ref()) {
+            if let Some(accepted) = hubs::show_confirmation(ui, &p, &dialog) {
                 app.ui.transfer_confirm = None;
                 if accepted {
                     actions.push(Action::TransferStart);
