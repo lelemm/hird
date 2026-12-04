@@ -73,6 +73,7 @@ Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm
 [Files]
 ; Keep yaac.exe first so PrepareToInstall can extract it from the solid archive without CEF.
 Source: "{#SourceDir}\yaac.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\renderers\mesa-26.3.1\*"; DestDir: "{app}\renderers\mesa-26.3.1"; Flags: ignoreversion
 Source: "{#SourceDir}\cef\*"; DestDir: "{app}\cef"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#SourceDir}\yaacd.mjs"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\runtime\node.exe"; DestDir: "{app}\runtime"; Flags: ignoreversion

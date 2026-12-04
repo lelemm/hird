@@ -134,7 +134,7 @@ fn wgpu_options(r: Renderer, fail: bool) -> eframe::egui_wgpu::WgpuConfiguration
         // WARP is a Direct3D 12 adapter; elsewhere lavapipe (Vulkan) or llvmpipe (OpenGL).
         Renderer::Software if cfg!(windows) => Backends::DX12,
         Renderer::Software => Backends::VULKAN | Backends::GL,
-        Renderer::Auto | Renderer::Glow | Renderer::WindowsWpf => Backends::PRIMARY | Backends::GL,
+        Renderer::Auto | Renderer::Glow | Renderer::Mesa | Renderer::WindowsWpf => Backends::PRIMARY | Backends::GL,
     };
     setup.native_adapter_selector = Some(Arc::new(move |adapters: &[wgpu::Adapter], surface: Option<&wgpu::Surface<'_>>| {
         if fail {
@@ -174,7 +174,7 @@ fn options_for(r: Renderer, base: &dyn Fn() -> eframe::NativeOptions, fail: bool
     let mut o = base();
     match r {
         #[cfg(feature = "glow")]
-        Renderer::Glow => o.renderer = eframe::Renderer::Glow,
+        Renderer::Glow | Renderer::Mesa => o.renderer = eframe::Renderer::Glow,
         #[cfg(feature = "wgpu")]
         _ => {
             o.renderer = eframe::Renderer::Wgpu;
@@ -226,16 +226,50 @@ pub(crate) fn choice(file: &DisplayFile, arg: Option<&str>) -> Renderer {
     over.as_deref().and_then(Renderer::from_id).unwrap_or(file.renderer)
 }
 
+fn software_gl_key() -> egui::Id {
+    egui::Id::unique("software_gl")
+}
+
+fn software_gl_active(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp(software_gl_key())).unwrap_or(false)
+}
+
+pub(crate) fn animation_delay(ctx: &egui::Context, normal: std::time::Duration) -> std::time::Duration {
+    if software_gl_active(ctx) { normal.max(yaac_core::display::software_gl::ANIMATION) } else { normal }
+}
+
+pub(crate) fn timer_delay(ctx: &egui::Context, normal: std::time::Duration) -> std::time::Duration {
+    if software_gl_active(ctx) { normal.max(yaac_core::display::software_gl::TIMER) } else { normal }
+}
+
+#[cfg(all(windows, feature = "glow", feature = "wgpu"))]
+fn mesa_candidate(choice: Renderer) -> bool {
+    use yaac_core::display::software_gl::should_try;
+    if choice != Renderer::Auto {
+        return false;
+    }
+    let d3d = yaac_winsys::hardware_d3d_available();
+    should_try(true, d3d, d3d == Some(false) && eframe::windows_hardware_gl_available())
+}
+
 /// Runs the window to its end on the planned renderer, falling back once. `base` builds the
 /// options every attempt shares.
 #[cfg(feature = "desktop")]
 pub(crate) fn run_window(base: &dyn Fn() -> eframe::NativeOptions, plan: &Plan, choice: Renderer, mut file: DisplayFile, store: &Store, launch: crate::Launch) -> ExitCode {
+    #[cfg(all(windows, feature = "glow", feature = "wgpu"))]
+    let software_session = mesa_candidate(choice);
+    #[cfg(not(all(windows, feature = "glow", feature = "wgpu")))]
+    let software_session = false;
+    let software_plan = software_session.then(|| yaac_core::display::software_gl::plan(file.crashed));
+    let plan = software_plan.as_ref().unwrap_or(plan);
     let host = Host::current();
     let fail_first = env_flag("YAAC_RENDERER_FAIL");
     let launch = RefCell::new(Some(launch));
     let mut why = plan.skipped.clone();
     let attempts = std::iter::once(plan.first).chain(plan.fallback).chain(plan.last);
     for (i, r) in attempts.enumerate() {
+        let mesa = r == Renderer::Mesa;
+        let label = r.label(host);
         let fail = fail_first && i == 0;
         file.starting = Some(r);
         store.save(&file);
@@ -268,27 +302,61 @@ pub(crate) fn run_window(base: &dyn Fn() -> eframe::NativeOptions, plan: &Plan, 
         let first_frame = Arc::new(AtomicBool::new(false));
         let (ff, reason, f) = (first_frame.clone(), why.clone(), file.clone());
         let created = std::cell::Cell::new(false);
+        let mut options = options_for(r, base, fail);
+        if mesa {
+            use yaac_core::display::software_gl::{FRAME, INPUT_BURST_GAP};
+            let driver = std::env::current_exe()
+                .and_then(|exe| exe.parent().map(|dir| dir.join("renderers").join("mesa-26.3.1").join("opengl32.dll"))
+                    .ok_or_else(|| std::io::Error::other("YAAC executable directory is unavailable")));
+            let driver = match driver {
+                Ok(driver) => driver,
+                Err(err) => {
+                    eprintln!("yaac: {label} failed to start: {err}");
+                    why = Some(format!("{label} failed to start: {err}"));
+                    continue;
+                }
+            };
+            options.software_gl = Some(eframe::SoftwareGl { driver, frame_interval: FRAME, input_burst_gap: INPUT_BURST_GAP });
+        }
         let result = eframe::run_native(
             "YAAC",
-            options_for(r, base, fail),
+            options,
             Box::new(|cc| {
-                if fail && r == Renderer::Glow {
+                if fail && (r == Renderer::Glow || mesa) {
                     return Err("YAAC_RENDERER_FAIL is set".into());
                 }
                 let mut launch = launch.borrow_mut().take().ok_or("the window was already created")?;
                 let mut in_use = describe(cc, r);
+                if mesa {
+                    cc.egui_ctx.data_mut(|data| data.insert_temp(software_gl_key(), true));
+                    in_use.adapter = Some("Mesa llvmpipe".into());
+                    in_use.backend = Some("OpenGL".into());
+                    in_use.software = true;
+                }
                 in_use.fell_back = reason;
+                if software_session && r == Renderer::Software && in_use.fell_back.is_some() {
+                    cc.egui_ctx.data_mut(|data| data.insert_temp(egui::Id::unique("mesa_fell_back"), true));
+                }
                 eprintln!("yaac: renderer {}", yaac_core::display::in_use_line(&in_use, host));
                 launch.display = DisplayState { store: store.clone(), file: f, in_use, started_with: choice, first_frame: ff };
                 created.set(true);
-                Ok(Box::new(crate::app::YaacApp::new(cc, launch)))
+                #[cfg(all(windows, feature = "renderer-benchmark"))]
+                let benchmark_renderer = launch.display.in_use.clone();
+                let app = crate::app::YaacApp::new(cc, launch);
+                #[cfg(all(windows, feature = "renderer-benchmark"))]
+                let app = {
+                    let mut app = app;
+                    crate::renderer_benchmark::prepare(cc, &mut app, choice, &benchmark_renderer);
+                    app
+                };
+                Ok(Box::new(app))
             }),
         );
         match result {
             Ok(()) => return ExitCode::SUCCESS,
             Err(e) if !created.get() && !first_frame.load(Ordering::SeqCst) => {
-                eprintln!("yaac: {} failed to start: {e}", r.label(host));
-                why = Some(format!("{} failed to start: {e}", r.label(host)));
+                eprintln!("yaac: {label} failed to start: {e}");
+                why = Some(format!("{label} failed to start: {e}"));
             }
             Err(e) => {
                 eprintln!("yaac: {e}");
@@ -301,4 +369,25 @@ pub(crate) fn run_window(base: &dyn Fn() -> eframe::NativeOptions, plan: &Plan, 
     store.save(&file);
     eprintln!("yaac: no renderer could start");
     ExitCode::FAILURE
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn software_wakeups_use_shared_animation_and_timer_rates() {
+        use yaac_core::display::software_gl::{ANIMATION, TIMER};
+        let ctx = egui::Context::default();
+        let fast = Duration::from_millis(33);
+        let slow = Duration::from_secs(60);
+        assert_eq!(animation_delay(&ctx, fast), fast);
+        assert_eq!(timer_delay(&ctx, fast), fast);
+        ctx.data_mut(|data| data.insert_temp(software_gl_key(), true));
+        assert_eq!(animation_delay(&ctx, fast), ANIMATION);
+        assert_eq!(timer_delay(&ctx, fast), TIMER);
+        assert_eq!(timer_delay(&ctx, slow), slow);
+    }
 }

@@ -29,6 +29,8 @@ pub enum Renderer {
     WgpuGl,
     /// OpenGL through glow (egui's lighter renderer).
     Glow,
+    /// Internal startup marker for Automatic on Mesa llvmpipe.
+    Mesa,
     /// Software rendering: Direct3D 12 on WARP on Windows; wgpu's CPU adapter (lavapipe or
     /// llvmpipe) elsewhere.
     Software,
@@ -76,6 +78,7 @@ impl Renderer {
             Renderer::Vulkan => "vulkan",
             Renderer::WgpuGl => "wgpu-gl",
             Renderer::Glow => "glow",
+            Renderer::Mesa => "mesa",
             Renderer::Software => "software",
             Renderer::WindowsWpf => "windows-wpf",
         }
@@ -97,6 +100,7 @@ impl Renderer {
             (Renderer::Vulkan, _) => "Vulkan",
             (Renderer::WgpuGl, _) => "OpenGL (wgpu)",
             (Renderer::Glow, _) => "OpenGL (glow)",
+            (Renderer::Mesa, _) => "Mesa llvmpipe",
             (Renderer::Software, Host::Windows) => "Software (WARP)",
             (Renderer::Software, Host::Unix) => "Software",
             (Renderer::WindowsWpf, _) => "Windows WPF",
@@ -110,6 +114,7 @@ impl Renderer {
             Renderer::Direct3D12 => host == Host::Windows && built.wgpu,
             Renderer::Vulkan | Renderer::WgpuGl | Renderer::Software => built.wgpu,
             Renderer::Glow => built.glow,
+            Renderer::Mesa => false,
             Renderer::WindowsWpf => host == Host::Windows && built.wpf,
         }
     }
@@ -260,8 +265,16 @@ impl DisplayFile {
     /// Parses the file; anything malformed is the default.
     pub fn parse(text: &str) -> DisplayFile {
         let Ok(v) = serde_json::from_str::<Value>(text) else { return DisplayFile::default() };
-        let r = |k: &str| v.get(k).and_then(Value::as_str).and_then(Renderer::from_id);
-        DisplayFile { renderer: r("renderer").unwrap_or_default(), starting: r("starting"), crashed: r("crashed") }
+        let id = |key: &str| v.get(key).and_then(Value::as_str);
+        let backend = |key| match id(key) {
+            Some("mesa") => Some(Renderer::Mesa),
+            other => other.and_then(Renderer::from_id),
+        };
+        DisplayFile {
+            renderer: id("renderer").and_then(Renderer::from_id).unwrap_or_default(),
+            starting: backend("starting"),
+            crashed: backend("crashed"),
+        }
     }
 
     /// The file's text.
@@ -420,5 +433,74 @@ mod tests {
         assert_eq!(on_close(false, true, false), CloseAction::Quit);
         assert_eq!(tray_tooltip(0), "YAAC");
         assert_eq!(tray_tooltip(2), "YAAC · 2 need you");
+    }
+}
+
+/// Shared pacing for the Windows CPU OpenGL renderer, selected after backend detection.
+pub mod software_gl {
+    use std::time::Duration;
+
+    /// Minimum interval between follow-up frames (30 Hz).
+    pub const FRAME: Duration = Duration::from_nanos(33_333_334);
+    /// Minimum input quiet period before uncapped delivery resumes.
+    pub const INPUT_BURST_GAP: Duration = Duration::from_millis(66);
+    /// Minimum interval between animation wakeups (15 Hz).
+    pub const ANIMATION: Duration = Duration::from_nanos(66_666_667);
+    /// Minimum interval between timed UI updates.
+    pub const TIMER: Duration = Duration::from_secs(1);
+
+    /// Whether Auto should try Mesa first. Unknown D3D availability leaves the normal path
+    /// in place because the probe could not establish that hardware is absent.
+    pub fn should_try(auto: bool, d3d: Option<bool>, hardware_gl: bool) -> bool {
+        auto && d3d == Some(false) && !hardware_gl
+    }
+
+    /// A specialized startup plan for the software-only Windows session.
+    pub fn plan(crashed: Option<super::Renderer>) -> super::Plan {
+        use super::Renderer::{Mesa, Software};
+        let mesa_crashed = crashed == Some(Mesa);
+        super::Plan {
+            first: if mesa_crashed { Software } else { Mesa },
+            fallback: (!mesa_crashed).then_some(Software),
+            last: None,
+            skipped: mesa_crashed.then(|| "Mesa llvmpipe did not finish starting last time".into()),
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::display::Renderer;
+
+        #[test]
+        fn only_auto_on_a_conclusively_software_session_uses_mesa() {
+            assert!(should_try(true, Some(false), false));
+            assert!(!should_try(true, Some(true), false));
+            assert!(!should_try(true, Some(false), true));
+            assert!(!should_try(true, None, false));
+            assert!(!should_try(false, Some(false), false));
+        }
+
+        #[test]
+        fn mesa_failure_can_only_fall_back_to_warp() {
+            assert_eq!(plan(None).first, Renderer::Mesa);
+            assert_eq!(plan(None).fallback, Some(Renderer::Software));
+            assert_eq!(plan(None).last, None);
+            assert_eq!(plan(Some(Renderer::Mesa)).first, Renderer::Software);
+            assert_eq!(plan(Some(Renderer::Mesa)).fallback, None);
+            assert_eq!(plan(Some(Renderer::Glow)).first, Renderer::Mesa);
+        }
+
+        #[test]
+        fn mesa_marker_roundtrips_independently_of_glow() {
+            let mut display = crate::display::DisplayFile {
+                starting: Some(Renderer::Mesa),
+                ..Default::default()
+            };
+            display.note_unfinished_start();
+            assert_eq!(crate::display::DisplayFile::parse(&display.to_text()), display);
+            assert_eq!(display.crashed, Some(Renderer::Mesa));
+            assert_eq!(Renderer::from_id("mesa"), None);
+        }
     }
 }

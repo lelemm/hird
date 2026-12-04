@@ -59,6 +59,8 @@ mod composer;
 mod dialog_ui;
 mod dialogs;
 mod display;
+#[cfg(all(windows, feature = "renderer-benchmark"))]
+mod renderer_benchmark;
 mod files;
 mod fonts;
 mod images;
@@ -436,6 +438,10 @@ fn run_window(args: &[String]) -> ExitCode {
     }
     let size = if shots.is_some() { [1600.0, 1000.0] } else { [1440.0, 900.0] };
     let maximized = shots.is_none() && !titlebar::compositor_managed();
+    #[cfg(all(windows, feature = "renderer-benchmark"))]
+    let (size, maximized) = renderer_benchmark::configure(
+        matches!(demo, Some(Scenario::Fleet)) && shots.is_none(),
+    ).map_or((size, maximized), |size| (size, false));
     let base = move || eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("YAAC")

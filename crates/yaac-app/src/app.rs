@@ -1602,6 +1602,10 @@ impl YaacApp {
                 }
             }
         };
+        let mut client = client;
+        if egui_ctx.data_mut(|data| data.remove_temp::<bool>(egui::Id::unique("mesa_fell_back"))).unwrap_or(false) {
+            client.notice("Mesa llvmpipe could not start. Using Direct3D 12 (WARP).");
+        }
         let ui = UiState::new(launch.theme);
         let saved_prefs = ui.prefs();
         let mut shell = launch.shell;
@@ -3504,7 +3508,7 @@ impl YaacApp {
         // comes back on time without repainting meanwhile.
         let now = self.now();
         if let Some(at) = self.client.state.next_unmute(now) {
-            ctx.request_repaint_after(std::time::Duration::from_secs(u64::try_from(at - now).unwrap_or(0)));
+            ctx.request_repaint_after(crate::display::timer_delay(ctx, std::time::Duration::from_secs(u64::try_from(at - now).unwrap_or(0))));
         }
         if let Some(h) = &self.demo
             && h.busy()
@@ -3512,7 +3516,11 @@ impl YaacApp {
         {
             if t - self.last_tick >= 0.035 {
                 self.last_tick = t;
-                h.tick();
+                let _ticked = h.tick();
+                #[cfg(all(windows, feature = "renderer-benchmark"))]
+                if _ticked {
+                    crate::renderer_benchmark::tick();
+                }
             }
             ctx.request_repaint_after(std::time::Duration::from_millis(35));
         }
@@ -3535,6 +3543,8 @@ impl eframe::App for YaacApp {
     /// that Ctrl+V reaches the window as a key), and text read from the clipboard by a worker
     /// is pasted into the focused field.
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        #[cfg(all(windows, feature = "renderer-benchmark"))]
+        crate::renderer_benchmark::input(self, _ctx, raw);
         for e in &mut raw.events {
             if let egui::Event::Key { key, pressed: true, modifiers, .. } = e {
                 let copy = (modifiers.command_only() && *key == Key::C) || *key == Key::Copy || (cfg!(windows) && modifiers.ctrl && *key == Key::Insert);
@@ -3795,6 +3805,8 @@ impl YaacApp {
         self.apply(actions);
         crate::input_queue::note_dialogs(&ctx, self.requested_dialogs());
         self.persist_prefs();
+        #[cfg(all(windows, feature = "renderer-benchmark"))]
+        crate::renderer_benchmark::frame(self, &ctx);
     }
 }
 

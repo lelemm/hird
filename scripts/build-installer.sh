@@ -37,6 +37,7 @@ id=$(tr -cd '0-9' <"$out/build-id" 2>/dev/null || true)
 [ -n "$id" ] || { echo "$out/build-id is missing: rebuild with scripts/build-windows.sh" >&2; exit 1; }
 grep -qF "$version+$id" "$out/yaacd.mjs" || { echo "The staged yaacd bundle is missing or from another build: run scripts/build-windows.sh" >&2; exit 1; }
 sh "$root/scripts/stage-windows-runtime.sh" "$out"
+sh "$root/scripts/stage-windows-software-gl.sh" "$out"
 "${DOTNET_WINDOWS:-dotnet.exe}" publish "$(wslpath -w "$root/tools/wpf-preview/Yaac.WpfPreview.csproj")" \
   -c Release -r win-x64 --self-contained -p:DebugType=None -o "$(wslpath -w "$out/wpf")"
 version="$version+$id"

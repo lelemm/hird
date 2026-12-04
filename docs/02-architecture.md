@@ -1250,6 +1250,29 @@ D132. A window hidden in the tray used 0 ms of CPU over 15 s while the demo flee
 (it had used 25 % visible). On WSLg the only Vulkan adapter is lavapipe ("llvmpipe"), so
 *Vulkan* and *Software* both run on the CPU there, and Settings says so.
 
+### Windows software OpenGL (P595)
+
+On Windows, **Automatic** probes for a usable DXGI hardware adapter with a D3D device and
+window swap chain. If enumeration completes without one, YAAC also checks for an accelerated
+system WGL context. On a software-only session it first tries the installer’s Mesa llvmpipe
+through egui/glow. Hardware sessions keep the normal renderer plan, and explicit renderer
+choices still take precedence. An inconclusive DXGI probe leaves the normal plan in place.
+
+The executable has no static `opengl32.dll` import. Glutin resolves context operations,
+pixel formats, swaps and procedure lookups through the selected WGL module. The native path
+loads System32 OpenGL. The software path loads `renderers/mesa-26.3.1/opengl32.dll` by absolute
+path, with dependency lookup confined to that directory and System32. It logs GL vendor,
+renderer and version, requires llvmpipe and tests a hidden present before creating the app.
+A driver or context failure goes directly to wgpu/DX12 WARP. The existing first-frame marker
+also lets the next start bypass a Mesa attempt that crashed. Settings reports the fallback
+reason, and the window posts a footer notice when it starts on WARP after a Mesa failure.
+
+The Mesa event loop schedules follow-up frames at most 30 times a second per window. The
+first key, IME, pointer button or wheel event following 66 ms of input quiet can render
+immediately. Visible app animations such as the spinner request updates at 15 Hz and use
+elapsed time for their phase. Timed UI labels and deadlines request updates at most once
+a second. With no pending work, input or visible animation, the loop sleeps.
+
 ### Windows compatibility
 
 The Windows compatibility renderer uses WPF and runs through the same Rust controller and hub

@@ -341,7 +341,7 @@ fn hover_card(ui: &mut egui::Ui, app: &mut YaacApp, secs: &[Section], hovered: O
         app.ui.strip_hover.step(pointer, region(icon), region(card), false, ctx.input(|i| i.time))
     };
     if let Some(s) = step.wake_in {
-        ctx.request_repaint_after(std::time::Duration::from_secs_f64(s));
+        ctx.request_repaint_after(crate::display::timer_delay(&ctx, std::time::Duration::from_secs_f64(s)));
     }
     if !step.open {
         app.ui.strip_hover_key = None;

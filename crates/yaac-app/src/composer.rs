@@ -1184,7 +1184,7 @@ fn voice_button(ui: &mut egui::Ui, app: &YaacApp, key: &DraftRef, click: &mut Op
             pa.circle_filled(c, d * swell * 0.7, p.failed.gamma_multiply(0.3));
             icons::stop_square(pa, c, d, p.failed);
         });
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+        ui.ctx().request_repaint_after(crate::display::animation_delay(ui.ctx(), std::time::Duration::from_millis(50)));
         if r.clicked() {
             *click = Some(VoiceClick::Stop);
         }
