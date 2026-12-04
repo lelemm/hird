@@ -2449,7 +2449,7 @@ export interface HousekeepingReserveParams {
   /**
    * Global Delete addresses whose local inbox or source outbox must close.
    */
-  deleteAddresses?: Address[];
+  deleteAddresses?: Address[] | null;
   /**
    * Root of the complete reviewed family.
    */

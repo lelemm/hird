@@ -136,8 +136,8 @@ pub struct HousekeepingReserveParams {
     /// False only for the direct manual action on one verified singleton.
     pub guard_headroom: bool,
     /// Global Delete addresses whose local inbox or source outbox must close.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub delete_addresses: Vec<Address>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delete_addresses: Option<Vec<Address>>,
 }
 
 /// Renew the same fenced lease. Does not authorize another write.

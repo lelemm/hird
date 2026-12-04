@@ -1576,7 +1576,7 @@ async fn run_family(tx: mpsc::UnboundedSender<CoreEvent>, data: PathBuf, op: Arc
                 branches,
                 member_count,
                 guard_headroom: op.guard_headroom,
-                delete_addresses: delete_addresses.clone(),
+                delete_addresses: deleting.then(|| delete_addresses.clone()),
             };
             call(
                 &tx,
