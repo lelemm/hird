@@ -161,18 +161,24 @@ public partial class SettingsView
             Root.Margin = new Thickness(0, 0, Metric("settings.providerForm.actionSpacing"), 0);
         }
 
-        public void SetFormButtonGeometry(double trailingGap)
+        public void SetFormButtonGeometry(double trailingGap, bool panel = false)
         {
             var bold = kind == "primary";
             var label = PreferenceText(plainLabel, "ui");
             label.Name = "SettingName";
             label.FontWeight = bold ? FontWeights.Bold : FontWeights.Normal;
+            if (panel && bold)
+            {
+                UseSettingsPanelPrimary();
+                label.ClearValue(TextBlock.ForegroundProperty);
+            }
             var width = owner.SettingsTextWidth(plainLabel, "ui", bold) + 2 * Metric("control.padX");
             if (keyHint.Length == 0)
                 control.Content = label;
             else
             {
                 var hint = PreferenceText(keyHint, "caption");
+                if (panel && bold) hint.ClearValue(TextBlock.ForegroundProperty);
                 var hintWidth = owner.SettingsTextWidth(keyHint, "caption");
                 if (keyHint == "Enter")
                 {

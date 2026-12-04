@@ -693,7 +693,7 @@ public partial class SettingsView
                     Grid.SetRow(actionHost, 3);
                     detail.Margin = new Thickness(0, formActions.GetProperty("noteGap").GetDouble(), 0, 0);
                     actionHost.Margin = new Thickness(0, actions.Count == 0 ? 0 : formActions.GetProperty("gapBefore").GetDouble(), 0, 0);
-                    foreach (var action in actions.Values) action.SetFormButtonGeometry(spacing);
+                    foreach (var action in actions.Values) action.SetFormButtonGeometry(spacing, panel: true);
                 }
                 if (!actionsOnly) ApplyAppearance(row);
                 if (Flag(row, "distroLayout")) ApplyDistro(row);
