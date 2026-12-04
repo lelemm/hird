@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use yaac_core::{ThreadKey, client::Client};
+use yaac_core::shell_layout::{self, ChatSplit};
 
 use super::{selected_thread, string, write_frame};
 use super::files::{self, FilesPipe};
@@ -43,6 +44,10 @@ impl BrowserPipe {
         let thread = (!app.ui.settings)
             .then(|| selected_thread(app).cloned())
             .flatten();
+        let split_chat_width = match (thread.as_ref(), app.ui.layout_size) {
+            (Some(key), Some(viewport)) => fit_split(app, key, viewport.x),
+            _ => None,
+        };
         let visible = thread.as_ref().filter(|_| shown);
         app.browsers.retain_tab_switch(visible);
         if let Some(key) = visible.filter(|key| crate::terminal::unavailable(&app.client,key).is_none()) {
@@ -80,7 +85,8 @@ impl BrowserPipe {
             app.browsers.side_by_side,
             wake.clone(),
         )?;
-        let current = self.view(&app.browsers, &app.client, thread.as_ref(), &app.ui.terminal);
+        let mut current = self.view(&app.browsers, &app.client, thread.as_ref(), &app.ui.terminal);
+        current["splitChatWidth"] = json!(split_chat_width);
         if current != self.previous {
             write_frame(stdout, &json!({ "views": { "browser": current } }))?;
             self.previous = current;
@@ -400,6 +406,23 @@ impl BrowserPipe {
             }
         }
         Ok(true)
+    }
+}
+
+fn fit_split(app: &mut YaacApp, thread: &ThreadKey, width: f32) -> Option<f32> {
+    let area = app.browsers.areas.get_mut(thread)?;
+    if area.one_view {
+        return None;
+    }
+    let sidebar = app.ui.sidebar.shown(width < yaac_core::design::shell::SIDEBAR_INLINE_FROM);
+    let map = yaac_core::attention::AttentionMap::compute(&app.client.state);
+    let related = yaac_core::agents::agents_panel(&app.client.state, &map, thread)
+        .is_some_and(|panel| panel.all().next().is_some());
+    let split = shell_layout::chat_split(width - sidebar, area.ratio, related);
+    area.fit_tabs(split == ChatSplit::Tabs);
+    match split {
+        ChatSplit::Split { chat, .. } => Some(chat),
+        ChatSplit::Tabs => None,
     }
 }
 
