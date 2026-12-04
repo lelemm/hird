@@ -221,6 +221,11 @@ public partial class ComposerView
         };
         if (commandVerb is not null)
             AutomationProperties.SetAutomationId(button, $"composer.commands.{id[(id.IndexOf(':') + 1)..]}.{commandVerb}");
+        if (id == "model")
+        {
+            button.Height = 32;
+            button.Margin = new Thickness(4, 0, 4, 0);
+        }
         if (id is "fast" or "speed")
             SetSpeedIcon(button, id == "speed");
         button.Unloaded += (_, _) =>
