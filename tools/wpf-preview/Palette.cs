@@ -51,6 +51,14 @@ internal static class Palette
     internal static bool FollowsSystem => requested == "system";
 
     private static JsonElement custom;
+    private static JsonElement design;
+
+    internal static void SetDesignColors(JsonElement palettes)
+    {
+        if (palettes.ValueKind != JsonValueKind.Array || palettes.GetArrayLength() != 2) return;
+        design = palettes;
+        Refresh();
+    }
 
     internal static void SetTheme(string theme, JsonElement palette = default)
     {
@@ -72,16 +80,30 @@ internal static class Palette
             && app.TryFindResource("ApplicationBackgroundBrush") is SolidColorBrush background
             && background.Color.R + background.Color.G + background.Color.B > 381;
         IsDark = !light;
+        var currentPalette = custom.ValueKind == JsonValueKind.Object ? custom
+            : design.ValueKind == JsonValueKind.Array ? design[light ? 1 : 0] : default;
         foreach (var (name, darkValue, lightValue) in Colors)
         {
             var value = light ? lightValue : darkValue;
-            if (custom.ValueKind == JsonValueKind.Object && custom.TryGetProperty(name, out var rgb))
-                value = rgb.GetUInt32();
+            if (currentPalette.ValueKind == JsonValueKind.Object && currentPalette.TryGetProperty(name, out var projected)
+                && projected.ValueKind == JsonValueKind.Number && projected.TryGetUInt32(out var rgb))
+                value = rgb;
+            SetColor(name, value);
+        }
+        if (currentPalette.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var swatch in currentPalette.EnumerateObject())
+                if (swatch.Value.ValueKind == JsonValueKind.Number && swatch.Value.TryGetUInt32(out var value))
+                    SetColor(swatch.Name, value);
+        }
+
+        void SetColor(string name, uint value)
+        {
             var color = Color.FromRgb((byte)(value >> 16), (byte)(value >> 8), (byte)value);
             if (Brushes.TryGetValue(name, out var current))
             {
                 current.Swatch.Set(color);
-                continue;
+                return;
             }
             var source = new Swatch(color);
             var brush = new SolidColorBrush();

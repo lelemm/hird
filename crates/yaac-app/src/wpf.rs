@@ -450,6 +450,7 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
                 let mut frame = json!({ "views": changes });
                 if previous.is_empty() {
                     frame["designMetrics"] = yaac_core::design::metrics();
+                    frame["designPalettes"] = json!([crate::theme::Palette::DARK.wpf_colors(), crate::theme::Palette::LIGHT.wpf_colors()]);
                     if let Some(scene) = scene {
                         frame["captureSize"] = json!(crate::screenshot::scene_size(scene).unwrap_or([1280.0, 800.0]));
                         frame["captureDrawer"] = json!(app.ui.sidebar_drawer.is_some());

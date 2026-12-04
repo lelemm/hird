@@ -331,6 +331,7 @@ public partial class MainWindow : Window
         if (frame.TryGetProperty("copy", out var copy)) Send("shell.copy", copy.GetString());
         if (frame.TryGetProperty("windowGeometry", out var geometry)) ApplyWindowGeometry(geometry);
         DesignResources.Apply(frame.Value("designMetrics"));
+        Palette.SetDesignColors(frame.Value("designPalettes"));
         if (captureFile is not null && frame.Value("captureSize") is { ValueKind: JsonValueKind.Array } size)
         {
             captureSize = new Size(size[0].GetDouble(), size[1].GetDouble());
