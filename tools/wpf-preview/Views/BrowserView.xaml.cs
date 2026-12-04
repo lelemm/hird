@@ -45,8 +45,8 @@ public partial class BrowserView : UserControl
     public BrowserView()
     {
         InitializeComponent();
-        PaneIcon.Set(AddTabButton, "New tab");
-        PaneIcon.Set(PanelClose, "Close", "Close terminal panel");
+        PaneIcon.Set(AddTabButton, "New tab", strip: true);
+        PaneIcon.Set(PanelClose, "Close", "Close terminal panel", strip: true);
         PanelClose.Click += (_, _) => Command?.Invoke("terminal.panelHide", new { thread });
         AddTabButton.Click += (_, _) =>
         {
@@ -235,7 +235,7 @@ public partial class BrowserView : UserControl
         var buttonTip = !IsTerminalPanel && oneView ? Text(state, "splitReason")
             : expanded ? "Restore" : IsTerminalPanel ? "Maximise terminal panel" : "Full screen";
         if ((string?)Fullscreen.ToolTip != buttonTip)
-            PaneIcon.Set(Fullscreen, expanded ? "Restore" : "Full screen", buttonTip);
+            PaneIcon.Set(Fullscreen, expanded ? "Restore" : "Full screen", buttonTip, strip: true);
         var tabs = state.GetProperty("tabs");
         tabState = tabs.Clone();
         tabReason = Text(state, "reason");

@@ -290,7 +290,8 @@
                         Visibility="Collapsed" DragStarted="BrowserDragStarted" DragCompleted="BrowserDragCompleted"
                         PreviewKeyUp="BrowserDividerKeyUp"
                         AutomationProperties.Name="Resize chat and browser" />
-          <views:BrowserView x:Name="BrowserPane" Grid.Column="2" Visibility="Collapsed" />
+          <views:BrowserView x:Name="BrowserPane" Grid.Column="2" Visibility="Collapsed"
+                             Margin="{DynamicResource Design.type.caption.line.top}" />
         </Grid>
       </Grid>
     </Grid>

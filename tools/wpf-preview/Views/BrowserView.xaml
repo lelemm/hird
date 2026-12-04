@@ -19,12 +19,12 @@
     </Grid.RowDefinitions>
     <Grid x:Name="TabsBar" Height="{DynamicResource Design.pane.tabStrip}" Background="{DynamicResource YaacPanel}" ClipToBounds="True">
       <Border VerticalAlignment="Bottom" Height="1" Background="{DynamicResource YaacRule}"/>
-      <DockPanel Margin="4,0">
-        <Button x:Name="PanelClose" Visibility="Collapsed" DockPanel.Dock="Right"/>
-        <Button x:Name="Fullscreen" DockPanel.Dock="Right" Margin="3,0,0,0"/>
+      <DockPanel Margin="{DynamicResource Design.space.s.horizontal}">
+        <Button x:Name="PanelClose" Visibility="Collapsed" DockPanel.Dock="Right" Margin="{DynamicResource Design.space.xs.left}"/>
+        <Button x:Name="Fullscreen" DockPanel.Dock="Right" Margin="{DynamicResource Design.space.xs.left}"/>
         <Grid x:Name="TabAvailable" ClipToBounds="True">
         <DockPanel x:Name="TabGroup" HorizontalAlignment="Left" ClipToBounds="True">
-          <Button x:Name="AddTabButton" DockPanel.Dock="Right" Margin="2,0"/>
+          <Button x:Name="AddTabButton" DockPanel.Dock="Right" Margin="{DynamicResource Design.space.xs.left}"/>
           <Grid ClipToBounds="True">
           <ScrollViewer x:Name="TabScroll" ClipToBounds="True" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled" Focusable="False">
             <StackPanel x:Name="TabStrip" Orientation="Horizontal" VerticalAlignment="Center"/>
