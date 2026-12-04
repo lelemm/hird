@@ -60,8 +60,23 @@ public partial class MainWindow
                 if ((!id.StartsWith("sidebar.row.", StringComparison.Ordinal) &&
                      !id.StartsWith("sidebar.group.", StringComparison.Ordinal)) || !IsIncludedInCapture(element, root))
                     continue;
-                var label = CaptureDescendant<TextBlock>(element, id.StartsWith("sidebar.row.", StringComparison.Ordinal) ? "Title" : "HeaderTitle");
-                Record(id, Rect.Intersect(BoundsIn(element, root), clip), true,
+                if (element.Name == "HeaderEye" && element is Button eye
+                    && CaptureDescendant<Border>(eye, "EyeFace") is { } face)
+                {
+                    var glyph = CaptureDescendant<TextBlock>(eye, "EyeGlyph");
+                    var number = CaptureDescendant<TextBlock>(eye, "EyeNumber");
+                    var text = glyph is null ? Rect.Empty : TextBounds(glyph, root);
+                    if (number is not null) text.Union(TextBounds(number, root));
+                    Record(id, Rect.Intersect(BoundsIn(face, root), clip), true,
+                        Rect.Intersect(text, clip), hitBounds: Rect.Intersect(BoundsIn(eye, root), clip));
+                    continue;
+                }
+                var isCaption = id.EndsWith(".discovered.header", StringComparison.Ordinal);
+                var label = CaptureDescendant<TextBlock>(element,
+                    id.StartsWith("sidebar.row.", StringComparison.Ordinal) ? "Title" : isCaption ? "Status" : "HeaderInteractiveTitle");
+                if (label is null || !IsIncludedInCapture(label, root))
+                    label = CaptureDescendant<TextBlock>(element, "HeaderTitle");
+                Record(id, Rect.Intersect(BoundsIn(element, root), clip), !isCaption,
                     label is null ? null : Rect.Intersect(TextBounds(label, root), clip));
             }
         }

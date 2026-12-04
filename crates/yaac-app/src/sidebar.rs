@@ -626,7 +626,7 @@ fn list(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now: i64, area
                     Line::Discovered(s) => {
                         let text_rect = ui.painter().text(
                             pos2(ux::anatomy(rect, true, 0).text_x, rect.center().y),
-                            egui::Align2::LEFT_CENTER, "Discovered", ux::font(text::CAPTION), p.text2,
+                            egui::Align2::LEFT_CENTER, sidebar_discovery::DISCOVERED_CAPTION, ux::font(text::CAPTION), p.text2,
                         );
                         ux_side::record_visible(ui, format!("sidebar.group.{}.discovered.header", s.id),
                             ux_side::passive(Painted { visual: rect, hit: rect, text: Some(text_rect) }));
@@ -1468,9 +1468,7 @@ pub(crate) fn header_menu(app: &mut YaacApp, s: &Section, h: &yaac_core::sidebar
                 disabled: true,
                 ..MenuRow::new(sidebar_discovery::OLDER_UNSUPPORTED).id("section.olderUnsupported")
             }), None);
-        } else if page.is_none_or(|page| page.can_fetch()) {
-            let label = if page.is_some_and(|page| page.error.is_some()) { "Retry older sessions" }
-                else if page.is_some_and(|page| page.cursor.is_some()) { sidebar_discovery::MORE_OLDER } else { sidebar_discovery::SHOW_OLDER };
+        } else if let Some(label) = sidebar_discovery::older_menu_label(&app.client.state, scope) {
             let mut item = MenuRow::new(label).id("section.showOlder");
             if let Some(reason) = sidebar_discovery::older_unavailable(&app.client.state, scope) {
                 item.disabled = true;

@@ -52,10 +52,10 @@
           <ColumnDefinition Width="*" />
           <ColumnDefinition Width="Auto" />
         </Grid.ColumnDefinitions>
-        <DockPanel x:Name="StaticHeading" LastChildFill="True" Margin="3,0,4,0">
+        <DockPanel x:Name="StaticHeading" LastChildFill="True" Margin="{DynamicResource Design.row.padX.left}">
           <TextBlock DockPanel.Dock="Left" Text="{Binding State.HeaderGlyph}"
                      Style="{StaticResource SidebarOptionalLabel}" />
-          <TextBlock x:Name="HeaderTitle" Text="{Binding State.Title}" FontWeight="SemiBold"
+          <TextBlock x:Name="HeaderTitle" Text="{Binding State.Title}" FontSize="{DynamicResource Design.type.caption.size}"
                      Style="{StaticResource SidebarQuietLabel}" />
         </DockPanel>
         <Button x:Name="Toggle" Grid.Column="0" Background="Transparent" BorderBrush="Transparent"
@@ -64,23 +64,52 @@
                 IsEnabled="{Binding State.Toggle.Enabled}" ToolTip="{Binding State.Toggle.ToolTip}"
                 AutomationProperties.Name="{Binding State.Toggle.Label}"
                 Visibility="Collapsed">
-          <DockPanel Margin="3,0,4,0">
+          <DockPanel Margin="{DynamicResource Design.row.padX.left}">
             <TextBlock DockPanel.Dock="Left" Text="{Binding State.HeaderGlyph}"
                        Style="{StaticResource SidebarOptionalLabel}" />
-            <TextBlock DockPanel.Dock="Left" Text="{Binding State.TemporaryGlyph}"
+            <TextBlock DockPanel.Dock="Right" Text="{Binding State.TemporaryGlyph}"
                        Style="{StaticResource SidebarOptionalLabel}" />
-            <TextBlock Text="{Binding State.Title}" FontWeight="SemiBold"
+            <TextBlock x:Name="HeaderInteractiveTitle" Text="{Binding State.Title}" FontSize="{DynamicResource Design.type.caption.size}"
                        Style="{StaticResource SidebarQuietLabel}" />
           </DockPanel>
         </Button>
-        <StackPanel Grid.Column="1" Orientation="Horizontal">
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="{DynamicResource Design.row.padX.right}">
+          <Button x:Name="HeaderEye" Height="{DynamicResource Design.row.one}"
+                  AutomationProperties.AutomationId="{Binding AutomationId, StringFormat={}{0}.discovered}"
+                  AutomationProperties.Name="{Binding State.SessionLabel}" ToolTip="{Binding State.SessionLabel}"
+                  Click="OnHeaderSessions" Visibility="{Binding State.HasSessions, Converter={StaticResource SidebarBooleanVisibility}}">
+            <Button.Template>
+              <ControlTemplate TargetType="Button">
+                <Grid Background="Transparent">
+                  <Border x:Name="EyeFace" Height="{DynamicResource Design.control.heightSmall}" VerticalAlignment="Center"
+                          CornerRadius="{DynamicResource Design.radius.control.corners}" Padding="{DynamicResource Design.control.padXSmall.horizontal}">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                      <TextBlock x:Name="EyeGlyph" Text="{DynamicResource Design.icons.eye}" FontFamily="{DynamicResource YaacIconFont}"
+                                 FontSize="{DynamicResource Design.row.icon}" Foreground="{DynamicResource YaacMuted}"
+                                 Margin="{DynamicResource Design.space.xs.right}" VerticalAlignment="Center" />
+                      <TextBlock x:Name="EyeNumber" Text="{Binding State.SessionCount}" FontSize="{DynamicResource Design.type.caption.size}"
+                                 Foreground="{DynamicResource YaacMuted}" VerticalAlignment="Center" />
+                    </StackPanel>
+                  </Border>
+                </Grid>
+                <ControlTemplate.Triggers>
+                  <DataTrigger Binding="{Binding State.SessionsRevealed}" Value="True">
+                    <Setter TargetName="EyeFace" Property="Background" Value="{DynamicResource YaacHover}" />
+                  </DataTrigger>
+                  <Trigger Property="IsMouseOver" Value="True">
+                    <Setter TargetName="EyeFace" Property="Background" Value="{DynamicResource YaacHover}" />
+                  </Trigger>
+                  <Trigger Property="IsPressed" Value="True">
+                    <Setter TargetName="EyeFace" Property="Background" Value="{DynamicResource YaacPressed}" />
+                  </Trigger>
+                </ControlTemplate.Triggers>
+              </ControlTemplate>
+            </Button.Template>
+          </Button>
           <TextBlock Text="⚠" Style="{StaticResource SidebarQuietLabel}" Margin="0,0,5,0"
                      Visibility="{Binding State.OlderDaemon, Converter={StaticResource SidebarBooleanVisibility}}"
                      ToolTip="The daemon on this machine is older" />
-          <TextBlock Text="{Binding State.Machine}" MaxWidth="84" ToolTip="{Binding State.Machine}"
-                     Style="{StaticResource SidebarOptionalLabel}" />
-          <TextBlock Text="{Binding State.Mark}" Style="{StaticResource SidebarOptionalLabel}" />
-          <TextBlock Text="{Binding State.Connection}" MaxWidth="108" ToolTip="{Binding State.Connection}"
+          <TextBlock Text="{Binding State.TargetLabel}" MaxWidth="108" ToolTip="{Binding State.Connection}"
                      Style="{StaticResource SidebarOptionalLabel}" />
           <Button x:Name="HeaderAction" Style="{StaticResource SidebarSmallButton}"
                   Content="{Binding State.Primary.Label}" IsEnabled="{Binding State.Primary.Enabled}"
@@ -299,6 +328,10 @@
           <Setter Property="Focusable" Value="False" />
         </DataTrigger>
         <DataTrigger Binding="{Binding Kind}" Value="Status">
+          <Setter Property="ContentTemplate" Value="{StaticResource SidebarStatusTemplate}" />
+          <Setter Property="Focusable" Value="False" />
+        </DataTrigger>
+        <DataTrigger Binding="{Binding Kind}" Value="Caption">
           <Setter Property="ContentTemplate" Value="{StaticResource SidebarStatusTemplate}" />
           <Setter Property="Focusable" Value="False" />
         </DataTrigger>

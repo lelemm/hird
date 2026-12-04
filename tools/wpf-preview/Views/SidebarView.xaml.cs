@@ -228,10 +228,7 @@ public partial class SidebarView : UserControl
             var rows = section.Get("rows");
             var caption = sessions.Get("captionAt");
             var captionAt = caption.ValueKind == JsonValueKind.Number ? caption.GetInt32() : -1;
-            var discoveryAction = sessions.Get("action");
-            if (captionAt < 0)
-                AddDiscovery(discoveryAction, sectionId, "sessions");
-            AddRows(rows, sectionId, captionAt, discoveryAction);
+            AddRows(rows, sectionId, captionAt, sessions.Text("caption"));
             foreach (var older in section.Get("older").Items())
             {
                 var id = older.Text("id");
@@ -258,12 +255,17 @@ public partial class SidebarView : UserControl
             next.Add(item);
         }
 
-        void AddRows(JsonElement rows, string sectionId, int captionAt = -1, JsonElement disclosure = default)
+        void AddRows(JsonElement rows, string sectionId, int captionAt = -1, string caption = "")
         {
             var index = 0;
             foreach (var data in rows.Items())
             {
-                if (index++ == captionAt) AddDiscovery(disclosure, sectionId, "sessions");
+                if (index++ == captionAt)
+                {
+                    var discovered = GetItem(SidebarItemKind.Caption, sectionId + ".discovered.header");
+                    discovered.Update(JsonSerializer.SerializeToElement(new { title = caption }), sectionId);
+                    next.Add(discovered);
+                }
                 string id = data.Text("id");
                 if (id.Length == 0 || !seen.Add((SidebarItemKind.Row, id)))
                     continue;
@@ -1044,6 +1046,12 @@ public partial class SidebarView : UserControl
     {
         if (sender is FrameworkElement { DataContext: SidebarItem item })
             InvokeAction(item.State.Primary, [], item.SectionId);
+    }
+
+    private void OnHeaderSessions(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: SidebarItem item })
+            InvokeAction(item.State.SessionAction, [], item.SectionId);
     }
 
     private void OnPrAction(object? sender, PullRequestBadgeEventArgs e)
