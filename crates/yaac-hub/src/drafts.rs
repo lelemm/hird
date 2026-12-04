@@ -77,6 +77,7 @@ const MIGRATIONS: &[&str] = &[
     "CREATE TABLE pending_modes (target TEXT NOT NULL, thread TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(target, thread));",
     // 6: skills owned by this user, retained across cache clears.
     "CREATE TABLE catalog_skills (id TEXT PRIMARY KEY, info TEXT NOT NULL, files TEXT NOT NULL);",
+    "ALTER TABLE thread_view ADD COLUMN kept_as_thread INTEGER NOT NULL DEFAULT 0;",
 ];
 
 const DEVICE_BLOB_MAX_AGE_MS: i64 = 14 * 24 * 60 * 60 * 1_000;
@@ -296,16 +297,16 @@ impl DraftStore {
 
     /// Every thread's view preferences.
     pub fn views(&self) -> Result<Vec<ThreadView>, DraftsError> {
-        let mut stmt = self.conn.prepare("SELECT target_id, thread_id, pinned, muted, muted_until, dismissed, unseen FROM thread_view ORDER BY target_id, thread_id")?;
+        let mut stmt = self.conn.prepare("SELECT target_id, thread_id, pinned, muted, muted_until, dismissed, unseen, kept_as_thread FROM thread_view ORDER BY target_id, thread_id")?;
         let rows = stmt.query_map([], view_row)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    fn view(&self, target: &TargetId, thread: &ThreadId) -> Result<ThreadView, DraftsError> {
+    pub(crate) fn view(&self, target: &TargetId, thread: &ThreadId) -> Result<ThreadView, DraftsError> {
         let found = self
             .conn
             .query_row(
-                "SELECT target_id, thread_id, pinned, muted, muted_until, dismissed, unseen FROM thread_view WHERE target_id = ?1 AND thread_id = ?2",
+                "SELECT target_id, thread_id, pinned, muted, muted_until, dismissed, unseen, kept_as_thread FROM thread_view WHERE target_id = ?1 AND thread_id = ?2",
                 params![target.as_str(), thread.as_str()],
                 view_row,
             )
@@ -318,8 +319,8 @@ impl DraftStore {
             self.conn.execute("DELETE FROM thread_view WHERE target_id = ?1 AND thread_id = ?2", params![v.target.as_str(), v.thread_id.as_str()])?;
         } else {
             self.conn.execute(
-                "INSERT OR REPLACE INTO thread_view (target_id, thread_id, pinned, muted, muted_until, dismissed, unseen, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![v.target.as_str(), v.thread_id.as_str(), i64::from(v.pinned), i64::from(v.muted), v.muted_until, i64::from(v.dismissed), i64::from(v.unseen), now_ms()],
+                "INSERT OR REPLACE INTO thread_view (target_id, thread_id, pinned, muted, muted_until, dismissed, unseen, kept_as_thread, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![v.target.as_str(), v.thread_id.as_str(), i64::from(v.pinned), i64::from(v.muted), v.muted_until, i64::from(v.dismissed), i64::from(v.unseen), i64::from(v.kept_as_thread), now_ms()],
             )?;
         }
         Ok(())
@@ -339,6 +340,9 @@ impl DraftStore {
             }
             if let Some(x) = p.unseen {
                 v.unseen = x;
+            }
+            if let Some(x) = p.kept_as_thread {
+                v.kept_as_thread = x;
             }
             if let Some(x) = p.muted {
                 v.muted = x;
@@ -593,6 +597,7 @@ fn view_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ThreadView> {
         muted_until: r.get(4)?,
         dismissed: r.get::<_, i64>(5)? != 0,
         unseen: r.get::<_, i64>(6)? != 0,
+        kept_as_thread: r.get::<_, i64>(7)? != 0,
     })
 }
 

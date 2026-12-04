@@ -349,7 +349,8 @@ export class ServerConnection implements ConnectionView {
     this.dialect = select(negotiated);
     this.dialect.setWorkflowCards(p.workflowCards === true);
     const threadFamilyRetention = Array.isArray(p.clientFeatures) && p.clientFeatures.includes("threadFamilyRetention");
-    this.dialect.setThreadFamilyRetention(threadFamilyRetention);
+    const threadFamilyDelete = threadFamilyRetention && Array.isArray(p.clientFeatures) && p.clientFeatures.includes("threadFamilyDelete");
+    this.dialect.setThreadFamilyRetention(threadFamilyRetention, threadFamilyDelete);
     this.clientInfo = client;
     const terminal = this.host.terminalSupport?.();
     const capabilities: Capability[] = ["portForward", "fileView"];
@@ -358,6 +359,7 @@ export class ServerConnection implements ConnectionView {
     if (this.host.hubHostSupported?.()) capabilities.push("hubHost", "hubHostRoutes");
     if (this.host.channelsSupported?.()) capabilities.push("channels");
     if (threadFamilyRetention) capabilities.push("threadFamilyRetention");
+    if (threadFamilyDelete) capabilities.push("threadFamilyDelete");
     const result = {
       protocol: negotiated.answer(),
       ...(p.messageChunks === true ? { messageChunks: true } : {}),

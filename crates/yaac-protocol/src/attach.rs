@@ -482,6 +482,9 @@ pub struct HelloResult {
     /// This hub can coordinate ordinary thread family archive or restore.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_family_retention: Option<bool>,
+    /// This hub can coordinate native family Delete.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_family_delete: Option<bool>,
     /// Latest journaled family operation, including a result that settled while no window was attached.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest_family_retention: Option<HubThreadFamilyUpdate>,
@@ -1021,6 +1024,9 @@ pub struct HubThreadFamilyForecastResult {
 pub struct HubThreadFamilyBulkForecastParams {
     /// Selected addresses. The hub deduplicates descendants from the live family evidence.
     pub roots: Vec<crate::Address>,
+    /// Absent means Archive. Delete is only offered for an orphan selection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<crate::ThreadFamilyAction>,
 }
 
 /// Accept a family review by digest. The window allocates its operation and

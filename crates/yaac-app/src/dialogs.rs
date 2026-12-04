@@ -527,7 +527,7 @@ pub(crate) fn family_archive(ctx: &egui::Context, app: &mut YaacApp, actions: &m
         }
     } else if let Some(report) = app.client.family_archive_report.as_ref() {
         let check = report.can_check_status().then_some("Check status");
-        match family_archive_window(ctx, app.p, "Family archive and restore", &[vec![report.body()]], check, "Close") {
+        match family_archive_window(ctx, app.p, report.title(), &[vec![report.body()]], check, "Close") {
             Some(true) => app.client.check_family_archive(report.cleanup_id.clone()),
             Some(false) => app.client.close_family_archive_report(),
             None => {}
@@ -574,6 +574,8 @@ fn family_archive_window(
     confirm: Option<&str>,
     close_label: &str,
 ) -> Option<bool> {
+    let destructive = confirm == Some("Delete");
+    if destructive { ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)); }
     let frame = egui::Frame::popup(&ctx.global_style()).fill(palette.raised).inner_margin(Margin::same(20));
     let modal = egui::Modal::new(egui::Id::unique("family-archive"))
         .backdrop_color(palette.scrim).frame(frame).show(ctx, |ui| {
@@ -593,9 +595,13 @@ fn family_archive_window(
         ui.add_space(14.0);
         ui.horizontal(|ui| {
             let close = widgets::plain(ui, &palette, close_label, Some("Esc"));
-            let submit = confirm.map(|label| widgets::primary(ui, &palette, label, None));
+            let submit = confirm.map(|label| if destructive { danger(ui, &palette, label) } else { widgets::primary(ui, &palette, label, None) });
             if !close.has_focus() && !submit.as_ref().is_some_and(egui::Response::has_focus) {
                 close.request_focus();
+            }
+            if destructive {
+                if close.has_focus() { widgets::focus_ring(ui, close.rect, &palette); }
+                if let Some(focused) = submit.as_ref().filter(|button| button.has_focus()) { widgets::focus_ring(ui, focused.rect, &palette); }
             }
             if close.clicked() { Some(false) }
             else if submit.as_ref().is_some_and(egui::Response::clicked) { Some(true) }

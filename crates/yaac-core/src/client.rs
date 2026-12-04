@@ -130,6 +130,7 @@ enum Call {
     ModeChanged { key: ThreadKey, root: ThreadKey, batch: OpId },
     Hello,
     View,
+    KeepOrphans,
     Targets,
     Providers(TargetId),
     Sync { target: TargetId, connected: bool, live: BTreeSet<ThreadId> },
@@ -1239,6 +1240,7 @@ impl Client {
                 let resumed = std::mem::take(&mut self.state.hub.reconnecting);
                 self.state.hub.attached = true;
                 self.state.hub.thread_family_retention = hello.thread_family_retention == Some(true);
+                self.state.hub.thread_family_delete = hello.thread_family_delete == Some(true);
                 if self.family_archive_report.is_none()
                     && let Some(pending) = hello.latest_family_retention
                     && self.dismissed_family_archive.as_ref() != Some(&pending.cleanup_id) {
@@ -1356,7 +1358,7 @@ impl Client {
                 self.state.skills.insert(key, state);
             }
             Call::Explain(key, item, request) => self.finish_explanation(key, item, request, result.get("text").and_then(Value::as_str)),
-            Call::View => {
+            Call::View | Call::KeepOrphans => {
                 self.state.apply_view(&result);
                 self.clear_shown_unseen();
             }
@@ -1807,6 +1809,7 @@ impl Client {
             self.state.hub.index_pending.remove(target);
         }
         match call {
+            Call::KeepOrphans => self.error(None, error.message.clone()),
             Call::FamilyArchiveReview(request_id) => {
                 if let Some(review) = self.family_archive_review.as_mut().filter(|r| r.request_id == request_id) {
                     review.result = Some(Err(error.message.clone()));
@@ -3168,9 +3171,19 @@ impl Client {
         self.set_view(key, crate::state::ViewPatch { muted: Some(true), muted_until: Some(until), ..Default::default() });
     }
 
+    /// Keep the selected orphans in the ordinary list, or return them to review.
+    /// Wait for the committed view update before changing their placement.
+    pub fn keep_orphans(&mut self, keys: &[ThreadKey], keep: bool) {
+        if !self.state.hub.thread_family_delete || keys.is_empty() { return; }
+        let entries: Vec<_> = keys.iter().map(|key|
+            json!({ "target": key.target, "threadId": key.thread, "keptAsThread": keep })).collect();
+        self.request(hub_names::VIEW_SET_MANY, json!({ "entries": entries }), Call::KeepOrphans);
+    }
+
     /// Request a read-only family review from the current coordinating hub.
     pub fn review_family_archive(&mut self, key: &ThreadKey, action: yaac_protocol::ThreadFamilyAction) -> bool {
-        if !self.state.hub.thread_family_retention { return false }
+        if !self.state.hub.thread_family_retention
+            || action == yaac_protocol::ThreadFamilyAction::Delete && !self.state.hub.thread_family_delete { return false }
         let Some(summary) = self.state.summary(key) else { return false };
         let selection = yaac_protocol::ThreadFamilyForecastParams { root: key.address(), action };
         let request_id = self.next_id;
@@ -3184,17 +3197,24 @@ impl Client {
 
     /// Review a bulk archive as one guarded operation.
     pub fn review_bulk_family_archive(&mut self, keys: &[ThreadKey]) {
+        self.review_bulk_family(keys, yaac_protocol::ThreadFamilyAction::Archive);
+    }
+
+    pub fn review_bulk_family(&mut self, keys: &[ThreadKey], action: yaac_protocol::ThreadFamilyAction) {
         let roots: BTreeSet<_> = keys.iter().map(ThreadKey::address).collect();
         let Some(root) = roots.first().cloned() else { return };
-        let selection = yaac_protocol::ThreadFamilyForecastParams { root, action: yaac_protocol::ThreadFamilyAction::Archive };
+        let selection = yaac_protocol::ThreadFamilyForecastParams { root, action: action.clone() };
+        let available = self.state.hub.thread_family_retention
+            && (action != yaac_protocol::ThreadFamilyAction::Delete || self.state.hub.thread_family_delete);
         let request_id = self.next_id;
         self.family_archive_review = Some(crate::family_archive::FamilyArchiveReview {
             request_id, selection, root_title: String::new(), bulk: true,
-            result: (!self.state.hub.thread_family_retention)
-                .then(|| Err("Update the hub to review and archive multiple conversations together.".into())),
+            result: (!available).then(|| Err("Update the hub to review multiple conversations together.".into())),
         });
-        if !self.state.hub.thread_family_retention { return; }
-        self.request(attach::names::THREAD_FAMILY_BULK_FORECAST, json!({ "roots": roots }), Call::FamilyArchiveReview(request_id));
+        if !available { return; }
+        let params = if action == yaac_protocol::ThreadFamilyAction::Archive { json!({ "roots": roots }) }
+            else { json!({ "roots": roots, "action": action }) };
+        self.request(attach::names::THREAD_FAMILY_BULK_FORECAST, params, Call::FamilyArchiveReview(request_id));
     }
 
     /// Accept only the plan whose exact scope was displayed and approved.
@@ -3204,10 +3224,14 @@ impl Client {
         if !review.bulk && forecast.legacy_write == Some(true) && forecast.blockers.is_empty() {
             let Some(target) = review.selection.root.target() else { return };
             let Some(thread) = review.selection.root.thread() else { return };
-            let archived = review.selection.action == yaac_protocol::ThreadFamilyAction::Archive;
+            let action = review.selection.action.clone();
             self.family_archive_review = None;
             let key = ThreadKey::new(target, thread);
-            if archived { self.archive(&key); } else { self.unarchive(&key); }
+            match action {
+                yaac_protocol::ThreadFamilyAction::Delete => self.delete(&key, true),
+                yaac_protocol::ThreadFamilyAction::Archive => self.archive(&key),
+                _ => self.unarchive(&key),
+            }
             return;
         }
         let Some(digest) = forecast.digest.clone() else { return };

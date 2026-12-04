@@ -1769,7 +1769,7 @@ export class CodexProvider implements HarnessProvider {
       if (!/^(?:sessions|archived_sessions)[\\/]/.test(relative)) {
         throw new Error("The Codex rollout is outside the verified native store.");
       }
-      const footprint = captureDeleteFootprint(home, [thread.path]);
+      const footprint = captureDeleteFootprint(home, [thread.path], path.join(home, relative.split(path.sep)[0]!));
       if (footprint.entries.length !== 1 || footprint.entries[0]?.identity?.kind !== "file") {
         throw new Error("Codex did not supply a verified native rollout file.");
       }
@@ -1786,8 +1786,10 @@ export class CodexProvider implements HarnessProvider {
       throw new Error("The reviewed Codex store changed before read-back.");
     }
     const native = member.info.native;
+    const filter = { includedThreadIds: [native],
+      ...(member.info.parent ? { parentThreadId: member.info.parent } : {}) };
     const matches = (await Promise.all([false, true].map((archived) =>
-      this.listRetentionThreads(conn, archived, { includedThreadIds: [native] })))).flat();
+      this.listRetentionThreads(conn, archived, filter)))).flat();
     if (matches.length > 1 || matches.some((thread) => thread.id !== native)) {
       throw new Error("Codex did not positively account for the deleted session in its index.");
     }

@@ -22,6 +22,9 @@ const MENU_ACTIONS: &[(MenuAction, &str)] = &[
     (MenuAction::Archive, "archive"),
     (MenuAction::Unarchive, "unarchive"),
     (MenuAction::Delete, "delete"),
+    (MenuAction::Forget, "forgetThread"),
+    (MenuAction::KeepOrphan, "keepOrphan"),
+    (MenuAction::UndoKeepOrphan, "undoKeepOrphan"),
     (MenuAction::CreatePr, "createPr"),
 ];
 
@@ -298,6 +301,10 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, selection_epoch: u64) -> V
                     actions.push(action("", "", false));
                 }
             }
+            if s.kind == SectionKind::UnplacedWorkers && state.hub.thread_family_delete && !s.rows.is_empty() {
+                actions.push(action("section.deleteAll", &format!("Delete all ({})…", s.rows.len()), true));
+                actions.push(action("section.keepAll", "Keep all as threads", true));
+            }
             if matches!(s.kind, SectionKind::Group | SectionKind::Pinned) && !s.rows.is_empty() {
                 actions.push(action("section.archiveAll", &format!("Archive all ({})…", s.rows.len()), true));
                 actions.push(action("section.muteAll", "Mute all…", true));
@@ -378,7 +385,7 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, selection_epoch: u64) -> V
     } else {
         "Hub offline".to_owned()
     };
-    let bulk = [
+    let mut bulk = [
         ("bulk.archive", "Archive…", BulkKind::Archive),
         ("bulk.mute", "Mute…", BulkKind::Mute),
         ("bulk.unmute", "Unmute", BulkKind::Unmute),
@@ -390,6 +397,12 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, selection_epoch: u64) -> V
         action(id, label, enabled)
     })
     .collect::<Vec<_>>();
+    if state.hub.thread_family_delete && !picked.is_empty() && picked.iter().all(|key|
+        yaac_core::worker_family::is_orphan(state, key) && !yaac_core::worker_family::kept(state, key))
+    {
+        bulk.insert(0, action("bulk.delete", "Delete…", true));
+        bulk.insert(1, action("bulk.keep", "Keep as threads", true));
+    }
     json!({
         "search": app.ui.search, "searchEnabled": search_enabled(app), "sections": groups, "selectionReset": selection_epoch.to_string(),
         "railSections": rail_groups,
@@ -526,6 +539,8 @@ pub(super) fn command(
             None
         }
         "bulk.archive" => Some(Action::OpenBulkArchive(selection(app, p))),
+        "bulk.delete" => Some(Action::OpenBulkDelete(selection(app, p))),
+        "bulk.keep" => Some(Action::KeepOrphans(selection(app, p), true)),
         "bulk.mute" => Some(Action::OpenBulkMute(selection(app, p))),
         "bulk.unmute" => Some(Action::UnmuteMany(selection(app, p))),
         "move.undo" => Some(Action::UndoMove),
@@ -539,6 +554,8 @@ pub(super) fn command(
         | "section.createProject"
         | "section.dismissAll"
         | "section.archiveAll"
+        | "section.deleteAll"
+        | "section.keepAll"
         | "section.muteAll"
         | "section.discovery" => section_action(app, id, p),
         _ => {
@@ -588,6 +605,12 @@ fn section_action(app: &mut YaacApp, id: &str, p: &Value) -> Option<Action> {
                     .map(|r| Action::Dismiss(r.key, true))
                     .collect(),
             );
+        }
+        "section.deleteAll" | "section.keepAll" if section.kind == SectionKind::UnplacedWorkers
+            && state.hub.thread_family_delete && !section.rows.is_empty() =>
+        {
+            let keys = section.rows.into_iter().map(|r| r.key).collect();
+            return Some(if id == "section.deleteAll" { Action::OpenBulkDelete(keys) } else { Action::KeepOrphans(keys, true) });
         }
         "section.archiveAll" | "section.muteAll"
             if matches!(section.kind, SectionKind::Group | SectionKind::Pinned)

@@ -60,6 +60,8 @@ open_enum! {
         ThreadArchive = "threadArchive",
         /// The hub and daemon can review and reserve a verified thread family together.
         ThreadFamilyRetention = "threadFamilyRetention",
+        /// The participant can close and reconcile native family Delete operations.
+        ThreadFamilyDelete = "threadFamilyDelete",
         /// The harness can delete its own sessions: `thread/delete` may be asked to delete the
         /// session there too (`alsoInHarness`, D110). Without it YAAC removes only its record.
         ThreadDelete = "threadDelete",

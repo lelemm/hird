@@ -302,6 +302,8 @@ pub struct HubState {
     pub attached: bool,
     /// The attached hub supports reviewed family archive and restore.
     pub thread_family_retention: bool,
+    /// The hub can coordinate native Delete and keep orphan threads.
+    pub thread_family_delete: bool,
     /// A lost attach is being replaced. The last target and transcript state stays visible.
     pub reconnecting: bool,
     /// How `hub/hello` ended.
@@ -612,6 +614,8 @@ pub struct ViewPref {
     pub dismissed: bool,
     /// A turn ended while no window showed the thread (D114); opening it clears this.
     pub unseen: bool,
+    /// A worker retained in the ordinary thread list. Historical attribution remains.
+    pub kept_as_thread: bool,
 }
 
 /// A change to view preferences: only the fields given change.
@@ -1022,6 +1026,9 @@ impl AppState {
             }
             if let Some(x) = b("unseen") {
                 e.unseen = x;
+            }
+            if let Some(x) = b("keptAsThread") {
+                e.kept_as_thread = x;
             }
             if let Some(u) = t.get("mutedUntil") {
                 e.muted_until = u.as_str().and_then(crate::time::parse_rfc3339);

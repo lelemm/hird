@@ -370,3 +370,15 @@ the protocol version. A newer daemon migrates older state forward when it takes 
 no downgrade path and none is needed, because daemons only move forward. Migrations are small,
 ordered, individually tested steps, and the previous state is kept until the new daemon has
 started successfully.
+
+
+### Native family Delete
+
+The target and hub negotiate `threadFamilyDelete` in `initialize` alongside
+`threadFamilyRetention`. The Delete action uses the verified family forecast,
+reservation, renew, apply and status methods. `thread/familyCommitDelete`
+commits the local YAAC removals after the coordinator has settled every native
+member. A hub announces the feature to its windows with `threadFamilyDelete`
+in `hub/hello`. Earlier peers continue to use the negotiated archive and
+restore methods. The older single-thread Delete remains subject to the
+P554 guard. A bulk Delete never falls back to a series of older writes.

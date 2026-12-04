@@ -8,7 +8,7 @@ import { VoiceSessions } from "../voice/sessions.js";
 import { MAX_SDP_BYTES, VoiceCalls } from "../voice/calls.js";
 import { isLanguageTag } from "../voice/language.js";
 import { Channels } from "./channels.js";
-import { RetentionJournal } from "./retention.js";
+import { RetentionJournal, type DeleteEvidence } from "./retention.js";
 import type { HousekeepingCommandRef, HousekeepingReserveParams, HousekeepingStatusParams, HousekeepingStatusResult, ThreadFamilyApplyParams, ThreadFamilyApplyResult } from "../protocol/generated/types.js";
 import { applyFamilyArchive, familyArchiveStatus, renewFamilyArchive, reserveFamilyArchive, type FamilyArchiveHooks } from "./retention-run.js";
 import { windowsHostDiskUnmeasured } from "./retention-space.js";
@@ -81,7 +81,7 @@ import type {
 import { canonical } from "../protocol/json.js";
 import { RpcError } from "../protocol/rpc.js";
 import { InputOutcomeUnknown, PeerInputDenied } from "../providers/types.js";
-import type { ExternalControl, HarnessProvider, MeshInputMessage, RaisedRequest, NativeId, NativeThreadInfo, ProviderEvent, ProviderFactory, ProviderInput, StartThreadParams, TurnOverrides } from "../providers/types.js";
+import type { ExternalControl, HarnessProvider, MeshInputMessage, RaisedRequest, NativeArchiveMember, NativeDeleteMember, NativeId, NativeThreadInfo, ProviderEvent, ProviderFactory, ProviderInput, StartThreadParams, TurnOverrides } from "../providers/types.js";
 import { CompactionUnconfirmed } from "../providers/types.js";
 import { ProviderRegistry, type Instance } from "../providers/registry.js";
 import { withoutSkillCatalog } from "../providers/markup.js";
@@ -241,6 +241,7 @@ export interface CoreMeshHooks {
   /** Work already accepted by the mesh that would be affected by retention. */
   retentionBlocker?(rt: ThreadRuntime, unsettledSenders: ReadonlySet<string>): string | null;
   retentionUnsettledSenders?(): ReadonlySet<string>;
+  deleteAdmissionBlocker?(addresses: readonly string[]): string | null;
 }
 
 /**
@@ -535,6 +536,8 @@ export class Core {
     await this.registry.probe();
     await this.reconcileAfterRestart();
     this.channels.restore();
+    try { this.retention.resumeDeleteCommits((evidence) => this.publishFamilyDelete(evidence)); }
+    catch (error) { this.opts.log(`Could not finish the local family Delete commit: ${(error as Error).message}`); }
     await this.scanAll();
     // Queued user messages are delivered with no window attached.
     for (const rt of this.allThreads()) if (rt.userQueue.length > 0) this.pump(rt);
@@ -716,7 +719,9 @@ export class Core {
         if (r.state === "submitted") this.setRequestState(rt, r, "unknown", null);
         // An idle turn probe cannot settle a request recovered from staging.
         else if (r.state === "pending" && ended && r.turnId === turn && r.requestKind !== "meshPermission"
-          && !r.recoveredPending && !rt.record.nativeDeleteInterrupted) this.setRequestState(rt, r, "expired", null);
+          && !r.recoveredPending && !rt.record.nativeDeleteInterrupted && !this.requestProtectedByDelete(rt.id)) {
+          this.setRequestState(rt, r, "expired", null);
+        }
       }
       // A queued message handed over when the previous daemon stopped: yaacd cannot tell
       // whether the harness took it. It is shown, never re-sent.
@@ -839,7 +844,7 @@ export class Core {
     // Parents first, so that a sub-agent's parent is known when it is filed.
     seen.sort((a, b) => Number(!!a.parent) - Number(!!b.parent));
     for (const info of seen) {
-      if (this.isForgotten(id, info.native)) continue;
+      if (this.isForgotten(id, info.native) || this.retention.deletedNative(id, instance.descriptor.store.key, info.native, info.createdAt)) continue;
       if (keptNow(info) || within.has(info.native)) {
         const rt = this.discovered(instance, info, false);
         if (rt.record.capped) this.setCapped(rt, false);
@@ -889,6 +894,7 @@ export class Core {
       r.originKind === "yaac" ||
       !!r.spawnedBy ||
       this.kept.has(rt.id) ||
+      this.requestProtectedByDelete(rt.id) ||
       !!r.userArchived ||
       !!r.protectedArchive ||
       !!r.hold ||
@@ -4128,8 +4134,9 @@ export class Core {
         this.pump(rt);
         return {};
       }
-      if (rt.record.nativeDeleteInterrupted) {
-        const detail = rt.record.nativeDeleteInterrupted === "removed" ? "The harness session was removed."
+      const verifiedRemoved = this.retention.deletedNative(rt.record.instance, rt.record.storeKey, rt.record.native, rt.record.createdAt);
+      if (rt.record.nativeDeleteInterrupted || verifiedRemoved) {
+        const detail = verifiedRemoved || rt.record.nativeDeleteInterrupted === "removed" ? "The harness session was removed."
           : "YAAC could not verify that the harness session is still available.";
         throw notActed("provider_unavailable", `${detail} The request is preserved in YAAC's history.`);
       }
@@ -4481,6 +4488,21 @@ export class Core {
       || (!!address && this.retention.fenced(address, readOnly));
   }
 
+  deleteAdmissionClosed(address: string): boolean {
+    if (this.retention.admissionUncertain) throw rpc("retention_journal_unavailable", "The target could not verify Delete admission.");
+    return this.retention.deleteAdmissionClosed(address);
+  }
+
+  requestProtectedByDelete(threadId: string): boolean {
+    if (!this.retention.hasClosedDeletes) return false;
+    const address = this.mesh?.addressOf?.(threadId);
+    return address !== undefined && this.retention.deleteAdmissionClosed(address);
+  }
+
+  deletedRecipient(address: string): boolean {
+    return this.retention.retiredAddress(address);
+  }
+
   async admitRetentionWork<T>(threadId: string, work: () => Promise<T>, readOnly = false): Promise<T> {
     if (!readOnly && this.retention.admissionUncertain) {
       throw rpc("retention_journal_unavailable", "The target could not verify which threads are reserved. Thread writes are paused.");
@@ -4541,7 +4563,24 @@ export class Core {
   private familyArchiveHooks(): FamilyArchiveHooks {
     return {
       home: this.opts.home,
-      forecast: (params) => this.familyForecast(params),
+      forecast: (params, deleted, evidence) => this.familyForecast(params, deleted, evidence),
+      checkDeleteAdmission: (addresses) => {
+        if (!this.mesh?.deleteAdmissionBlocker) throw rpc("capability_missing", "This target cannot verify its mesh outbox.");
+        const blocker = this.mesh.deleteAdmissionBlocker(addresses);
+        if (blocker) throw rpc("queued_work", blocker);
+      },
+      deleteWork: (address) => {
+        const id = address.slice(address.indexOf("/") + 1);
+        const rt = this.thread(id);
+        if (!rt) return "no local record";
+        const blocker = this.retentionWorkBlockers(rt, this.mesh?.retentionUnsettledSenders?.() ?? new Set())[0];
+        if (blocker) throw rpc(blocker.code, blocker.detail);
+        if (this.legacyRetention.has(id) || this.retentionAdmissions.has(id)
+          || [...this.clients].some((client) => client.isSubscribed?.(id))) {
+          throw rpc("thread_in_use", "This member gained a view or admitted work.");
+        }
+        return sha256Hex(JSON.stringify([rt.record.native, rt.record.storeKey, [...rt.requests.keys()], rt.record.updatedAt, rt.lastStatus]));
+      },
       provider: (id, storeKey) => {
         const instance = this.registry.get(id);
         return instance?.descriptor.store.key === storeKey ? instance.provider : null;
@@ -4581,6 +4620,23 @@ export class Core {
     return familyArchiveStatus(this.retention, this.familyArchiveHooks(), params);
   }
 
+  commitFamilyDelete(command: HousekeepingCommandRef): void {
+    this.retention.commitDelete(command, (evidence) => this.publishFamilyDelete(evidence));
+  }
+
+  private publishFamilyDelete(evidence: DeleteEvidence[]): void {
+    const entries = evidence.map((member) => ({ member, rt: this.thread(member.address.slice(member.address.indexOf("/") + 1)) }));
+    const hooks = this.familyArchiveHooks();
+    for (const { member, rt } of entries) {
+      if (!rt) continue;
+      if (hooks.deleteWork(member.address) !== member.work || rt.record.instance !== member.instance
+        || rt.record.native !== member.observation.info.native || rt.record.storeKey !== member.storeKey) {
+        throw rpc("outcome_unknown", "A reviewed thread changed before its YAAC history could be removed.");
+      }
+    }
+    for (const { rt } of entries) if (rt) this.forget(rt);
+  }
+
   releaseFamily(command: HousekeepingCommandRef): void {
     for (const address of this.retention.release(command)) {
       const rt = this.thread(address.slice(address.indexOf("/") + 1));
@@ -4591,9 +4647,10 @@ export class Core {
   }
 
   /** Read the complete local branch without bringing a thread or a memo into sync. */
-  async familyForecast(p: ThreadFamilyForecastParams): Promise<ThreadFamilyForecastResult> {
-    if (typeof p.root !== "string" || !["archive", "restore"].includes(p.action)) {
-      throw rpc("invalid_params", "a family address and an archive or restore action are required");
+  async familyForecast(p: ThreadFamilyForecastParams, deleted: ReadonlySet<string> = new Set(),
+    evidence?: Map<string, NativeDeleteMember>): Promise<ThreadFamilyForecastResult> {
+    if (typeof p.root !== "string" || !["archive", "restore", "delete"].includes(p.action)) {
+      throw rpc("invalid_params", "a family address and a supported retention action are required");
     }
     const mesh = this.mesh;
     if (!mesh?.addressOf || !mesh.childrenOf || !mesh.retentionParent || !mesh.retentionBlocker || !mesh.retentionUnsettledSenders) {
@@ -4614,6 +4671,7 @@ export class Core {
     const todo: Array<{ address: string; parent?: string }> = [{ address: p.root }];
     while (todo.length) {
       const { address, parent } = todo.pop()!;
+      if (deleted.has(address)) continue;
       if (members.has(address)) {
         block(address, "family_changed", "The family has a duplicate or cyclic ownership edge.");
         continue;
@@ -4637,15 +4695,14 @@ export class Core {
         block(address, "family_changed", "The worker does not confirm the parent's ownership edge.");
         continue;
       }
-      if (!provider?.inspectArchiveScope) {
-        block(address, "archive_scope_unavailable", "The harness cannot verify its native archive scope.");
-        continue;
-      }
-      let scope: Awaited<ReturnType<NonNullable<HarnessProvider["inspectArchiveScope"]>>>;
+      const deleting = p.action === "delete";
+      let scope: Array<NativeArchiveMember | NativeDeleteMember>;
       try {
-        scope = await provider.inspectArchiveScope(native, p.action === "archive");
+        if (deleting && provider?.inspectDeleteScope && provider.observeDelete) scope = await provider.inspectDeleteScope(native);
+        else if (!deleting && provider?.inspectArchiveScope) scope = await provider.inspectArchiveScope(native, p.action === "archive");
+        else throw new Error("The harness cannot verify the requested native scope.");
       } catch (error) {
-        block(address, "archive_scope_unavailable", (error as Error).message);
+        block(address, deleting ? "delete_scope_unavailable" : "archive_scope_unavailable", (error as Error).message);
         continue;
       }
       if (instance.provider !== provider || instance.descriptor.store.key !== storeKey
@@ -4664,10 +4721,17 @@ export class Core {
         block(address, "archive_scope_unavailable", "The harness returned an inconsistent scope.");
         continue;
       }
-      const canChange = instance.descriptor.capabilities?.includes("threadArchive")
-        && (p.action === "archive" ? typeof provider.archive === "function" : typeof provider.unarchive === "function");
-      for (const { info, scopeRoot, openReason } of scope) {
+      const canChange = deleting
+        ? instance.descriptor.capabilities?.includes("threadDelete") && typeof provider.remove === "function"
+        : instance.descriptor.capabilities?.includes("threadArchive")
+          && (p.action === "archive" ? typeof provider.archive === "function" : typeof provider.unarchive === "function");
+      for (const observation of scope) {
+        const { info, scopeRoot, openReason } = observation;
         const memberAddress = byNative.get(info.native)!;
+        if (deleted.has(memberAddress)) {
+          block(memberAddress, "family_changed", "A verified removed participant is present again.");
+          continue;
+        }
         const current = this.threadByNative(instance.config.id, info.native);
         const nativeParent = info.parent ? byNative.get(info.parent) : undefined;
         const relation = info.native === native ? meshParent ?? undefined : nativeParent;
@@ -4685,18 +4749,23 @@ export class Core {
           storeKey,
           nativeId: info.native,
           incarnation: info.createdAt,
-          revision: sha256Hex(JSON.stringify([memberAddress, relation ?? null, storeKey, info.native, info.createdAt, info.updatedAt, info.archived])),
+          revision: sha256Hex(JSON.stringify([memberAddress, relation ?? null, storeKey, info.native, info.createdAt, info.updatedAt, info.archived,
+            ...("footprint" in observation ? [observation.footprint] : [])])),
           archived: info.archived,
           nativeScope,
           blockers: [],
         };
         const protect = (code: string, detail: string) => member.blockers.push({ address: memberAddress, code, detail });
         if (info.subagent?.status === "running") protect("turn_in_progress", "This worker is running in its harness.");
-        if (current) locals.set(memberAddress, current);
-        if (openReason) protect("native_view", openReason);
-        if (!canChange && info.archived !== (p.action === "archive")) {
-          protect("capability_missing", "The harness cannot make the requested archive change.");
+        if (current) {
+          locals.set(memberAddress, current);
+          if (deleting && mesh.keeps?.(current)) protect("orchestration_live", "This thread is part of a live orchestration.");
         }
+        if (openReason) protect("native_view", openReason);
+        if (!canChange && (deleting || info.archived !== (p.action === "archive"))) {
+          protect("capability_missing", "The harness cannot make the requested change.");
+        }
+        if ("footprint" in observation) evidence?.set(memberAddress, observation);
         members.set(memberAddress, member);
         for (const worker of current ? new Set(mesh.childrenOf(current)) : []) {
           if (local(worker)) todo.push({ address: worker, parent: memberAddress });
@@ -4955,7 +5024,8 @@ export class Core {
         return;
       }
       const known = this.threadByNative(instanceId, ev.info.native);
-      if (!known && this.isForgotten(instanceId, ev.info.native)) return;
+      if (!known && (this.isForgotten(instanceId, ev.info.native)
+        || this.retention.deletedNative(instanceId, instance.descriptor.store.key, ev.info.native, ev.info.createdAt))) return;
       if (!known && this.caps.autoDiscover === false
         && !(ev.info.parent && this.threadByNative(instanceId, ev.info.parent))) return;
       this.discovered(instance, ev.info);
@@ -4964,7 +5034,9 @@ export class Core {
     if (ev.type === "threadRemoved") {
       const id = this.byNative.get(instanceId, ev.thread, this.storeNow(instanceId));
       const rt = id ? this.threads.get(id) : undefined;
-      if (rt) this.forget(rt);
+      // Native notifications are observations, never the commit for a
+      // reserved Delete. A late request must still have its YAAC journal.
+      if (rt && !this.retentionFencesThread(rt.id)) this.forget(rt);
       return;
     }
     const id = this.byNative.get(instanceId, ev.thread, this.storeNow(instanceId));
@@ -5028,7 +5100,7 @@ export class Core {
           }
           // A mesh permission prompt is yaacd's own, not the harness's: it outlives the turn.
           if (r.requestKind === "meshPermission") continue;
-          if (r.state === "pending") this.setRequestState(rt, r, "expired", null, true);
+          if (r.state === "pending" && !this.requestProtectedByDelete(rt.id)) this.setRequestState(rt, r, "expired", null, true);
           else if (r.state === "submitted") this.setRequestState(rt, r, "unknown", null, true);
         }
         const status = rt.interruptReason === "update" && ev.status === "interrupted" ? "interruptedByUpdate" : ev.status;
@@ -5106,7 +5178,8 @@ export class Core {
         rt.requests.set(ev.requestId, rec);
         // Preserve the entire question before publishing it or handing it an answer.
         if (!this.saveObservedRequest(rt, rec)) return;
-        const auto = this.requestStorage.has(rt) ? null : this.automaticApproval(rt, req, ev.mode ?? null, ev.userRule ?? null);
+        const auto = this.requestStorage.has(rt) || this.requestProtectedByDelete(rt.id)
+          ? null : this.automaticApproval(rt, req, ev.mode ?? null, ev.userRule ?? null);
         if (auto) {
           // A tool approval in a never-ask thread (P342): yaacd answers it. The hand-over is
           // journaled (`submitted`, by yaacd) before it is made, and the item enters the

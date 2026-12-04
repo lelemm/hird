@@ -301,6 +301,7 @@ pub fn short_receipt(sent: &yaac_protocol::MeshSentItem) -> String {
     let why = match &r.reason {
         Some(ReceiptReason::TargetOffline) => format!("{target} is offline"),
         Some(ReceiptReason::ThreadDeleted) => format!("that thread was deleted on {target}"),
+        Some(ReceiptReason::RecipientDeleting) => format!("that thread is reserved for Delete on {target}"),
         Some(ReceiptReason::UnknownAddress) => "there is no such thread".to_owned(),
         Some(ReceiptReason::RecipientBusy) => "the recipient is busy".to_owned(),
         Some(ReceiptReason::AwaitingUser) => "the recipient is waiting for you".to_owned(),

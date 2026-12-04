@@ -528,26 +528,25 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
     for (key, rec) in &state.threads {
         let s = &rec.summary;
         if worker_family::is_worker(s) {
+            let kept = worker_family::kept(state, key);
             let (parent, ancestry) = ancestors.of(state, s);
-            if ancestry != Ancestry::Linked && worker_family::protected(state, map, key) {
+            if (kept || ancestry != Ancestry::Linked) && worker_family::protected(state, map, key) {
                 if text_matches(s) {
                     protected_workers.push(key.clone());
                 }
                 continue;
             }
-            if ancestry == Ancestry::Archived {
-                continue;
-            }
-            if parent == Some(Parent::Unavailable) {
-                if text_matches(s) && (!ordering.running_only || selected == Some(key)
-                    || shown_when_running_only(state, map, key, ordering))
+            if !kept {
+                if ancestry != Ancestry::Archived && parent == Some(Parent::Unavailable)
+                    && text_matches(s) && (!ordering.running_only || selected == Some(key)
+                        || shown_when_running_only(state, map, key, ordering))
                 {
                     let parent_target = s.spawned_by.as_ref().and_then(|parent| parent.target());
                     unplaced_workers.entry(parent_target).or_default().push(key.clone());
                 }
+                // Workers with a listed parent live in its agents panel.
+                continue;
             }
-            // Both mesh workers and harness subagents with a listed parent live in its panel.
-            continue;
         }
         let retain = s.archived && protected_root(key);
         if s.archived && !retain {

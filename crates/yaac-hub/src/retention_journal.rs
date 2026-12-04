@@ -63,6 +63,11 @@ pub(crate) struct ArchiveOperation {
     pub(crate) request: HubThreadFamilyApplyParams,
     pub(crate) branches: Vec<ThreadFamilyForecastResult>,
     pub(crate) guard_headroom: bool,
+    /// Targets that can still accept source outbox work for this Delete.
+    #[serde(default)]
+    pub(crate) gateways: Vec<TargetId>,
+    #[serde(default)]
+    pub(crate) orphan_selection: bool,
     #[serde(default)]
     pub(crate) windows_host_disk_unmeasured: Option<bool>,
 }

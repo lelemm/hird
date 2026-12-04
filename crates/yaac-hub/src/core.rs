@@ -97,7 +97,7 @@ pub(crate) enum CoreEvent {
     /// Answer a window's request.
     Reply { client: ClientKey, id: RpcId, outcome: Result<Value, ErrorObject> },
     FamilyStarted(Box<retention::StartResult>),
-    FamilyFinished { cleanup: String, release: bool },
+    FamilyFinished { cleanup: String, release: bool, deleted: bool },
     FamilyProgress(yaac_protocol::attach::HubThreadFamilyUpdate),
     RetentionView(retention_views::Event),
     RetentionViewError(String),
@@ -749,9 +749,9 @@ impl Core {
     pub(crate) fn handle(&mut self, event: CoreEvent) {
         match event {
             CoreEvent::FamilyStarted(start) => self.family_started(*start),
-            CoreEvent::FamilyFinished { cleanup, release } => {
+            CoreEvent::FamilyFinished { cleanup, release, deleted } => {
                 self.retention.execution_finished(&cleanup, release);
-                if release { self.family_finished(&cleanup); }
+                if release { self.family_finished(&cleanup, deleted); }
             }
             CoreEvent::FamilyProgress(notice) => self.family_progress(notice),
             CoreEvent::RetentionView(event) => self.on_retention_view(event),
@@ -1588,6 +1588,7 @@ impl Core {
             moved_from: self.settings.moved_from.clone(),
             hub_kind: self.cfg.hub_kind,
             thread_family_retention: Some(true),
+            thread_family_delete: Some(true),
             latest_family_retention: self.retention.latest_report().cloned(),
         }))
     }
@@ -1725,12 +1726,44 @@ impl Core {
             }
             return;
         }
-        self.worker.submit(move |s| match s.drafts.set_views(&patches) {
-            Ok(views) => Some(CoreEvent::ViewsChanged { reply, views }),
-            Err(e) => match reply {
-                Some((client, id, _)) => Some(CoreEvent::Reply { client, id, outcome: Err(err(ErrorCode::InternalError, e.to_string())) }),
-                None => Some(CoreEvent::StoreError(e.to_string())),
-            },
+        let has_orphans = patches.iter().any(|patch| patch.kept_as_thread.is_some());
+        let online: BTreeSet<_> = if has_orphans {
+            self.targets.iter().filter(|(_, target)| target.conn.as_ref().is_some_and(|conn| conn.ready))
+                .map(|(target, _)| target.clone()).collect()
+        } else { BTreeSet::new() };
+        self.worker.submit(move |s| {
+            let outcome = (|| {
+                for patch in patches.iter().filter(|patch| patch.kept_as_thread.is_some()) {
+                    let worker = s.cache.thread_summary(&patch.target, &patch.thread_id)
+                        .map_err(|error| err(ErrorCode::InternalError, error.to_string()))?
+                        .ok_or_else(|| hub_err("family_changed", "The orphan is no longer in the verified index."))?;
+                    if !online.contains(&patch.target) || worker.unavailable.is_some()
+                        || worker.turn_active == Some(true) || worker.control == yaac_protocol::Control::External
+                        || !matches!(worker.state, ThreadState::Idle | ThreadState::Done | ThreadState::Failed | ThreadState::Stopped)
+                    {
+                        return Err(hub_err("orphan_busy", format!("{} cannot be verified idle.", worker.title)));
+                    }
+                    if let Some(parent) = worker.spawned_by {
+                        if let Some((target, thread)) = parent.target().zip(parent.thread()) {
+                            let found = s.cache.thread_summary(&target, &thread)
+                                .map_err(|error| err(ErrorCode::InternalError, error.to_string()))?;
+                            if found.is_some_and(|parent| parent.archived || online.contains(&target)) {
+                                return Err(hub_err("family_changed", format!("{} has a listed parent.", worker.title)));
+                            }
+                        }
+                    } else if worker.subagent.is_none() {
+                        return Err(hub_err("family_changed", format!("{} is not an orphaned worker.", worker.title)));
+                    }
+                }
+                s.drafts.set_views(&patches).map_err(|e| err(ErrorCode::InternalError, e.to_string()))
+            })();
+            match outcome {
+                Ok(views) => Some(CoreEvent::ViewsChanged { reply, views }),
+                Err(error) => match reply {
+                    Some((client, id, _)) => Some(CoreEvent::Reply { client, id, outcome: Err(error) }),
+                    None => Some(CoreEvent::StoreError(error.message)),
+                },
+            }
         });
     }
 
@@ -2285,7 +2318,9 @@ impl Core {
         let Some(t) = self.targets.get_mut(id) else { return };
         let Some(conn) = t.conn.as_mut() else { return };
         conn.ready = true;
-        if !conn.session.features().is_some_and(|features| features.allows(&yaac_protocol::Capability::ThreadFamilyRetention)) {
+        if !conn.session.features().is_some_and(|features| features.allows(&yaac_protocol::Capability::ThreadFamilyRetention)
+            && features.allows(&yaac_protocol::Capability::ThreadFamilyDelete))
+        {
             conn.legacy_retention = Some(retention::LegacyRetentionIndex::default());
         }
         let generation = conn.generation;
@@ -3269,6 +3304,7 @@ impl Core {
         if let Some(thread) = thread
             && (method == names::THREAD_SUBSCRIBE || methods::request_info(method).is_some_and(|info| info.state_changing))
             && self.retention.contains(&(target.clone(), ThreadId::new(thread)))
+            && !(method == names::REQUEST_RESPOND && self.retention.deleting(&(target.clone(), ThreadId::new(thread))))
         {
             return Some(Err(hub_err("family_reserved", "This thread is reserved for a family action.")));
         }
@@ -3287,7 +3323,7 @@ impl Core {
             names::INITIALIZE | names::MESH_RELAY | names::MESH_DELIVER | names::MESH_RECEIPT | names::MESH_DELIVERY_RECEIPT | names::MESH_ROSTER | names::TUNNEL_OPEN => {
                 return Some(Err(hub_err(ext::codes::NOT_ROUTABLE, format!("{method} is handled by the hub itself"))));
             }
-            names::THREAD_FAMILY_FORECAST | names::THREAD_FAMILY_APPLY
+            names::THREAD_FAMILY_FORECAST | names::THREAD_FAMILY_APPLY | names::THREAD_FAMILY_COMMIT_DELETE
             | names::HOUSEKEEPING_RESERVE | names::HOUSEKEEPING_RENEW
             | names::HOUSEKEEPING_RELEASE | names::HOUSEKEEPING_STATUS => {
                 return Some(Err(hub_err(ext::codes::NOT_ROUTABLE, "use the hub family review")));
@@ -3420,9 +3456,12 @@ impl Core {
                 }
                 let dest = message.to.target().filter(|d| self.targets.contains_key(d));
                 let online = dest.as_ref().is_some_and(|d| self.targets.get(d).is_some_and(|t| t.conn.as_ref().is_some_and(|c| c.ready)));
+                let failure = message.to.target().zip(message.to.thread()).filter(|key| self.retention.deleting(key))
+                    .map(|_| crate::relay::receipt(ReceiptStatus::Failed, Some(ReceiptReason::RecipientDeleting),
+                        Some("The recipient is reserved for Delete.".into())));
                 let source = source.clone();
                 self.worker.submit(move |s| {
-                    let accepted = s.relay.accept(&source, dest.as_ref(), &message, online).map_err(|e| e.to_string());
+                    let accepted = s.relay.accept_with_failure(&source, dest.as_ref(), &message, online, failure).map_err(|e| e.to_string());
                     let in_flight = s.relay.in_flight().unwrap_or(0);
                     Some(CoreEvent::RelayAccepted { source, generation, peer_id, message, accepted, in_flight })
                 });

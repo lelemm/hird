@@ -37,18 +37,19 @@ impl ReviewDialog {
 
 impl FamilyArchiveReview {
     pub fn dialog(&self, target_name: impl Fn(&yaac_protocol::TargetId) -> String) -> ReviewDialog {
-        let verb = if self.selection.action == ThreadFamilyAction::Restore {
-            "Restore"
-        } else {
-            "Archive"
+        let deleting = self.selection.action == ThreadFamilyAction::Delete;
+        let verb = match self.selection.action {
+            ThreadFamilyAction::Restore => "Restore",
+            ThreadFamilyAction::Delete => "Delete",
+            _ => "Archive",
         };
         let title = if self.bulk {
-            "Archive selected families?".into()
+            format!("{verb} selected families?")
         } else {
             format!("{verb} “{}”?", self.root_title)
         };
         let blocked_title = if self.bulk {
-            "Cannot archive the selected families yet".into()
+            format!("Cannot {} the selected families yet", verb.to_lowercase())
         } else {
             format!("Cannot {} {} yet", verb.to_lowercase(), self.root_title)
         };
@@ -79,7 +80,7 @@ impl FamilyArchiveReview {
         let title = if !can_confirm {
             blocked_title
         } else if self.bulk {
-            format!("Archive {} reviewed threads?", review.members.len())
+            format!("{verb} {} reviewed threads?", review.members.len())
         } else {
             match workers {
                 0 => title,
@@ -105,7 +106,7 @@ impl FamilyArchiveReview {
             if let Some(target) = member.address.target() {
                 line.push_str(&format!(" · {}", target_name(&target)));
             }
-            if (self.selection.action == ThreadFamilyAction::Archive) == member.archived {
+            if !deleting && (self.selection.action == ThreadFamilyAction::Archive) == member.archived {
                 line.push_str(if member.archived {
                     " · Already archived"
                 } else {
@@ -131,7 +132,10 @@ impl FamilyArchiveReview {
                 blockers.push(blocker.detail.clone());
             }
         }
-        if review.digest.is_some() {
+        if deleting && can_confirm {
+            notices.push("Delete removes the reviewed conversations from their harnesses and YAAC. If removal is partial, YAAC keeps the reviewed histories for reconciliation.".into());
+        }
+        if review.digest.is_some() || deleting && legacy {
             notices.push("YAAC checks for pending work and open views. It cannot always detect sessions opened outside YAAC.".into());
         }
         if legacy {
@@ -159,6 +163,15 @@ impl FamilyArchiveReview {
 }
 
 impl FamilyArchiveReport {
+    pub fn title(&self) -> &'static str {
+        if self.result.as_ref().is_some_and(|result| result.members.iter().any(|member| matches!(member.disposition,
+            yaac_protocol::ThreadFamilyDisposition::Deleted | yaac_protocol::ThreadFamilyDisposition::Partial))) {
+            "Family Delete"
+        } else {
+            "Family archive and restore"
+        }
+    }
+
     pub fn can_check_status(&self) -> bool {
         self.error.is_some()
             || self.result.as_ref().is_some_and(|result| {
@@ -195,6 +208,8 @@ impl FamilyArchiveReport {
                     "Already archived"
                 }
                 yaac_protocol::ThreadFamilyDisposition::Already => "Already active",
+                yaac_protocol::ThreadFamilyDisposition::Deleted => "Removed from harness",
+                yaac_protocol::ThreadFamilyDisposition::Partial => "Partly removed",
                 yaac_protocol::ThreadFamilyDisposition::Blocked => "Blocked",
                 yaac_protocol::ThreadFamilyDisposition::Failed => "Failed",
                 _ => "Outcome unknown",

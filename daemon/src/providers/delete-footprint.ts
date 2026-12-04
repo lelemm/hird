@@ -15,6 +15,7 @@ export interface DeleteFootprint {
   store: string;
   device: string;
   storeInode: string;
+  anchor?: { name: string; inode: string };
   // Relative to the verified store. Null records a reviewed companion path
   // that was already absent before the native call.
   entries: Array<{ name: string; identity: FileIdentity | null }>;
@@ -48,15 +49,21 @@ function within(store: string, location: string): string {
   return name;
 }
 
-export function captureDeleteFootprint(location: string, paths: readonly string[]): DeleteFootprint {
+export function captureDeleteFootprint(location: string, paths: readonly string[], boundary?: string): DeleteFootprint {
   const store = fs.realpathSync(location);
   const metadata = fs.lstatSync(store, { bigint: true });
   if (!metadata.isDirectory()) throw new Error("The harness store is not an ordinary directory.");
   const device = String(metadata.dev);
+  const anchor = boundary === undefined ? undefined : {
+    name: within(store, boundary),
+    inode: fileIdentity(fs.lstatSync(boundary, { bigint: true }), device).inode,
+  };
+  if (anchor && fs.realpathSync(boundary!) !== boundary) throw new Error("The native footprint boundary was redirected.");
   const entries: DeleteFootprint["entries"] = [];
   const seen = new Set<string>();
   const visit = (artifact: string) => {
     const name = within(store, artifact);
+    if (anchor && !name.startsWith(anchor.name + path.sep)) throw new Error("An artifact is outside its verified footprint boundary.");
     if (seen.has(name)) return;
     seen.add(name);
     if (seen.size > 10_000) throw new Error("The native Delete footprint is too large to verify.");
@@ -76,7 +83,7 @@ export function captureDeleteFootprint(location: string, paths: readonly string[
     }
   };
   for (const artifact of [...paths].sort()) visit(artifact);
-  return { store, device, storeInode: String(metadata.ino), entries };
+  return { store, device, storeInode: String(metadata.ino), ...(anchor ? { anchor } : {}), entries };
 }
 
 function verifyParents(store: string, name: string, device: string): void {
@@ -103,6 +110,14 @@ export function readDeleteFootprint(proof: DeleteFootprint): DeleteFootprintObse
   if (!store?.isDirectory() || String(store.dev) !== proof.device || String(store.ino) !== proof.storeInode
     || fs.realpathSync(proof.store) !== proof.store) {
     throw new Error("The verified native store is unavailable or changed.");
+  }
+  if (proof.anchor) {
+    const directory = path.join(proof.store, proof.anchor.name);
+    const current = stat(directory);
+    if (within(proof.store, directory) !== proof.anchor.name || !current?.isDirectory() || String(current.dev) !== proof.device
+      || String(current.ino) !== proof.anchor.inode || fs.realpathSync(directory) !== directory) {
+      throw new Error("The verified native footprint boundary is unavailable or changed.");
+    }
   }
   const observed: DeleteFootprintObservation = { present: [], absent: [], changed: [], residualBytes: 0 };
   for (const { name, identity } of proof.entries) {

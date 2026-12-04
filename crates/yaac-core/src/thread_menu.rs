@@ -55,6 +55,12 @@ pub enum MenuAction {
     Unarchive,
     /// Ask to delete (D110).
     Delete,
+    /// Remove only the YAAC record, leaving the native session.
+    Forget,
+    /// Keep an orphan in the ordinary thread list.
+    KeepOrphan,
+    /// Put an eligible orphan back in the review group.
+    UndoKeepOrphan,
     /// Open the Create PR modal for the thread's branch (D143).
     CreatePr,
 }
@@ -189,6 +195,14 @@ pub fn thread_menu(state: &AppState, key: &ThreadKey, now: i64) -> Vec<MenuEntry
         }
         out.push(item(MenuAction::Archive, "Archive…", can(state, key, &Capability::ThreadArchive), "This harness cannot archive threads"));
     }
+    if state.hub.thread_family_delete && crate::worker_family::is_orphan(state, key) {
+        let keep = !crate::worker_family::kept(state, key);
+        let eligible = state.target(&key.target).is_some_and(|target| target.connected() && target.commands_current) && !running
+            && !matches!(s.state, ThreadState::Waiting | ThreadState::NeedsAttention);
+        out.push(item(if keep { MenuAction::KeepOrphan } else { MenuAction::UndoKeepOrphan },
+            if keep { "Keep as a thread" } else { "Return to orphan review" },
+            eligible, "This worker must be reachable and idle"));
+    }
     // Pull requests (D143): offered on a branch of a supported forge; the badge shows only
     // once a real one exists.
     if let Some(ok) = crate::pr::create_entry(state, key) {
@@ -209,6 +223,10 @@ pub fn thread_menu(state: &AppState, key: &ThreadKey, now: i64) -> Vec<MenuEntry
     } else {
         (true, None)
     };
+    if state.hub.thread_family_delete && can(state, key, &Capability::ThreadDelete) {
+        out.push(MenuEntry::Item(MenuItem { action: MenuAction::Forget, label: "Remove from YAAC…",
+            enabled, danger: true, reason }));
+    }
     out.push(MenuEntry::Item(MenuItem { action: MenuAction::Delete, label: "Delete…", enabled, danger: true, reason }));
     out
 }

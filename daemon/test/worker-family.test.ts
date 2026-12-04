@@ -287,6 +287,156 @@ test("target reservation archives and restores the verified native family once",
   assert.deepEqual(restoreEffects, [childNative, parentNative]);
 });
 
+for (const outcome of ["complete", "late question"] as const) {
+  test(`native family Delete verifies leaves first and preserves YAAC records until commit: ${outcome}`, async (t) => {
+    const home = tmpHome("yaac-family-delete-");
+    const daemon = await startDaemon(home);
+    const host = await TestClient.connect(daemon.socketPath);
+    t.after(async () => {
+      await host.close();
+      await daemon.stop("test");
+      fs.rmSync(home, { recursive: true, force: true });
+    });
+    const ready = await host.request<{ features: string[] }>("initialize", {
+      protocol: { min: 1, max: 1 }, client: { name: "yaac-test", version: "0.0.0" },
+      clientFeatures: ["threadFamilyRetention", "threadFamilyDelete"],
+    });
+    assert.ok(ready.features.includes("threadFamilyDelete"));
+    const started = await startThread(host, "/fake subagent Explore | Verified worker | Finished.");
+    await host.request("thread/subscribe", { threadId: started.threadId });
+    await waitTurnDone(host, started.threadId, started.turnId);
+    await host.request("thread/unsubscribe", { threadId: started.threadId });
+    const sync = () => host.request<ThreadSyncResult>("thread/sync", { token: "" });
+    const child = (await sync()).changed?.find((row) => row.title === "Verified worker");
+    assert.ok(child);
+    const family = daemon.mesh.addressOf(started.threadId);
+    const worker = daemon.mesh.addressOf(child.id);
+    const fake = fakeOf(daemon);
+    const parent = daemon.core.thread(started.threadId)!;
+    const leaf = daemon.core.thread(child.id)!;
+    const calls: string[] = [];
+    const remove = fake.remove.bind(fake);
+    fake.remove = async (native) => {
+      calls.push(native);
+      if (outcome === "late question" && native === leaf.record.native) {
+        const text = "/fake ask Keep the late question? | Yes | No";
+        await fake.startTurn(native, { parts: [{ type: "text", text }], text, files: [], images: [], origin: "user" }, {});
+        await until(() => leaf.pendingRequestCount() === 1);
+      }
+      await remove(native);
+      // A lost mutation reply does not stop independent read-back.
+      throw new Error("fixture: native Delete acknowledgement lost");
+    };
+    const branch = await host.request<ThreadFamilyForecastResult>("thread/familyForecast", { root: family, action: "delete" });
+    assert.deepEqual(branch.members.map((m) => m.address).sort(), [family, worker].sort());
+    assert.deepEqual(branch.members.flatMap((m) => m.blockers), []);
+    const common = { cleanupId: "remove-fixture", family, action: "delete", coordinatorEpoch: 1, planDigest: "b".repeat(64) };
+    assert.ok(await fake.lookupThread(parent.record.native));
+    assert.ok(await fake.lookupThread(leaf.record.native));
+    await host.request("housekeeping/reserve", { ...common, opId: opId(),
+      branches: [branch], memberCount: 2, guardHeadroom: true, deleteAddresses: [family, worker] });
+    const delivered = { id: "delete-refusal", from: "other-target/sender", to: worker,
+      sentAt: "2026-12-03T00:00:00Z", kind: "message", seq: 1, text: "New work after the cut" };
+    const send = (message = delivered) => host.request<{ receipt: { status: string; reason: string } }>("mesh/deliver", { message });
+    const refused = await send();
+    assert.equal(refused.receipt.status, "failed");
+    assert.equal(refused.receipt.reason, "recipient_deleting");
+    await assert.rejects(host.request("thread/familyApply", { ...common, opId: opId(), scope: family }), { code: "family_changed" });
+    assert.deepEqual(calls, []);
+    const leafCall = { ...common, opId: opId(), scope: worker };
+    const first = await host.request<ThreadFamilyApplyResult>("thread/familyApply", leafCall);
+    assert.equal(first.members[0]?.disposition, "deleted");
+    assert.equal(await fake.lookupThread(leaf.record.native), null);
+    assert.ok(fs.existsSync(leaf.dir));
+    assert.deepEqual(await host.request("thread/familyApply", leafCall), first);
+    assert.deepEqual(calls, [leaf.record.native]);
+    if (outcome === "late question") {
+      assert.match(first.stopReason ?? "", /request waiting|Work arrived/i);
+      await assert.rejects(host.request("thread/familyApply", { ...common, opId: opId(), scope: family }), { code: "retention_stopped" });
+      await assert.rejects(host.request("thread/familyCommitDelete", { ...common, opId: opId() }), { code: "retention_stopped" });
+      await assert.rejects(host.request("housekeeping/release", { ...common, opId: opId() }), { code: "outcome_unknown" });
+      assert.deepEqual(calls, [leaf.record.native]);
+      assert.ok(await fake.lookupThread(parent.record.native));
+      assert.ok(fs.existsSync(parent.dir));
+      const items = (await readAll(host, child.id)).flatMap((page) => page.items);
+      assert.ok(items.some((item) => item.kind === "request" && item.requestKind === "question"
+        && item.questions[0]?.text === "Keep the late question?"));
+      return;
+    }
+
+    await host.request("housekeeping/renew", { ...common, opId: opId() });
+    const last = await host.request<ThreadFamilyApplyResult>("thread/familyApply", { ...common, opId: opId(), scope: family });
+    assert.equal(last.members[0]?.disposition, "deleted");
+    assert.equal(await fake.lookupThread(parent.record.native), null);
+    assert.deepEqual(calls, [leaf.record.native, parent.record.native]);
+    assert.ok(fs.existsSync(leaf.dir) && fs.existsSync(parent.dir));
+    const commit = { ...common, opId: opId() };
+    await host.request("thread/familyCommitDelete", commit);
+    await host.request("thread/familyCommitDelete", commit);
+    await host.request("housekeeping/release", { ...common, opId: opId() });
+    assert.deepEqual(calls, [leaf.record.native, parent.record.native]);
+    assert.equal(fs.existsSync(leaf.dir) || fs.existsSync(parent.dir), false);
+    assert.deepEqual(await send(), refused);
+    assert.equal((await send({ ...delivered, id: "delete-tombstone" })).receipt.reason, "threadDeleted");
+    assert.ok(!(await sync()).changed?.some((row) => row.id === child.id || row.id === started.threadId));
+  });
+}
+
+test("a lost target Delete result reads back the original intent without replay after restart", async (t) => {
+  const home = tmpHome("yaac-delete-intent-");
+  let daemon = await startDaemon(home);
+  const attach = async () => {
+    const host = await TestClient.connect(daemon.socketPath);
+    await host.request("initialize", { protocol: { min: 1, max: 1 }, client: { name: "yaac-test", version: "0.0.0" },
+      clientFeatures: ["threadFamilyRetention", "threadFamilyDelete"] });
+    return host;
+  };
+  let host = await attach();
+  t.after(async () => {
+    await host.close();
+    await daemon.stop("test");
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const { threadId, turnId } = await startThread(host, "/fake say Original history");
+  await host.request("thread/subscribe", { threadId });
+  await waitTurnDone(host, threadId, turnId);
+  await host.request("thread/unsubscribe", { threadId });
+  const bound = daemon.core.thread(threadId)!;
+  const family = daemon.mesh.addressOf(threadId);
+  const branch = await host.request<ThreadFamilyForecastResult>("thread/familyForecast", { root: family, action: "delete" });
+  const common = { cleanupId: "reconcile-native-delete", family, action: "delete", coordinatorEpoch: 1, planDigest: "b".repeat(64) };
+  await host.request("housekeeping/reserve", { ...common, opId: opId(), branches: [branch],
+    memberCount: 1, guardHeadroom: false, deleteAddresses: [family] });
+  const original = { ...common, opId: opId(), scope: family };
+  assert.ok(await fakeOf(daemon).lookupThread(bound.record.native));
+  const result = await host.request<ThreadFamilyApplyResult>("thread/familyApply", original);
+  assert.equal(result.members[0]?.disposition, "deleted");
+  assert.equal(await fakeOf(daemon).lookupThread(bound.record.native), null);
+  assert.ok(fs.existsSync(bound.dir));
+  await host.close();
+  await daemon.stop("cut after native mutation");
+
+  const journal = path.join(home, "housekeeping", "ops", "thread-family.jsonl");
+  const lines = fs.readFileSync(journal, "utf8").trimEnd().split("\n");
+  const outcome = JSON.parse(lines.pop()!);
+  assert.equal(outcome.kind, "result");
+  assert.equal(outcome.opId, original.opId);
+  fs.writeFileSync(journal, lines.join("\n") + "\n");
+  daemon = await startDaemon(home);
+  host = await attach();
+  const calls: string[] = [];
+  fakeOf(daemon).remove = async (native) => { calls.push(native); throw new Error("A native call was repeated."); };
+  await assert.rejects(host.request("thread/familyApply", original), { code: "outcome_unknown" });
+  const readBack = await host.request<HousekeepingStatusResult>("housekeeping/status", { cleanupId: common.cleanupId, opId: original.opId });
+  assert.equal(readBack.status, "complete");
+  assert.equal(readBack.members[0]?.disposition, "deleted");
+  assert.deepEqual(calls, []);
+  assert.ok(fs.existsSync(bound.dir));
+  await host.request("thread/familyCommitDelete", { ...common, opId: opId() });
+  assert.equal(fs.existsSync(bound.dir), false);
+  assert.deepEqual(calls, []);
+});
+
 test("a guarded bulk plan stops before a second singleton when the shared store exceeds its reserve", async (t) => {
   const home = tmpHome("yaac-retention-budget-");
   const daemon = await startDaemon(home);

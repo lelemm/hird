@@ -176,6 +176,11 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("worker-archive-blocked", "family-archive"),
     ("worker-archive-restore", "family-archive"),
     ("worker-archive-result", "family-archive"),
+    ("worker-delete-review", "family-delete"),
+    ("worker-delete-blocked", "family-delete"),
+    ("worker-delete-partial", "family-delete"),
+    ("worker-delete-orphans", "family-delete"),
+    ("worker-delete-kept", "family-delete"),
 ];
 
 /// Screen 21 is drawn at the smallest supported window: 960 × 720 points.
@@ -458,6 +463,60 @@ fn setup(app: &mut YaacApp, id: &str) {
     }
     if let Some(scene) = id.strip_prefix("term-") {
         terminal(app, scene);
+        return;
+    }
+    if let Some(scene) = id.strip_prefix("worker-delete-") {
+        use yaac_protocol::{HousekeepingStatusResult, ThreadFamilyAction, ThreadFamilyDisposition,
+            ThreadFamilyMemberResult, ThreadFamilyStatus};
+        app.client.state.hub.thread_family_delete = true;
+        if matches!(scene, "orphans" | "kept") {
+            worker_cascade_demo(app, "unfolded");
+            if scene == "orphans" {
+                app.ui.list_sel.select_all(&[threads::users(), threads::billing(), threads::ci()]);
+            } else {
+                app.client.state.view.entry(threads::users()).or_default().kept_as_thread = true;
+            }
+        } else {
+            worker_cascade_demo(app, "unfolded");
+            family_archive_demo(app, scene == "blocked");
+            let root = threads::parser();
+            app.open(&root, None);
+            let review = app.client.family_archive_review.as_mut().unwrap();
+            review.root_title = "Try the new parser".into();
+            review.selection.root = root.address();
+            review.selection.action = ThreadFamilyAction::Delete;
+            if let Some(Ok(result)) = review.result.as_mut() {
+                result.selection = review.selection.clone();
+                let member = &mut result.members[0];
+                member.title = review.root_title.clone();
+                member.address = root.address();
+                member.native_scope = root.address();
+                for worker in &mut result.members[1..] { worker.parent = Some(root.address()); }
+            }
+            if scene == "partial" {
+                let review = app.client.family_archive_review.take().unwrap();
+                let members = review.result.unwrap().unwrap().members;
+                let results = members.iter().map(|member| {
+                    let (disposition, reason) = if member.address == threads::billing().address() {
+                        (ThreadFamilyDisposition::Deleted, None)
+                    } else if member.address == threads::ci().address() {
+                        (ThreadFamilyDisposition::Partial, Some("The native subagent files remain.".into()))
+                    } else {
+                        (ThreadFamilyDisposition::Blocked, Some("Delete stopped before this session.".into()))
+                    };
+                    ThreadFamilyMemberResult { address: member.address.clone(), disposition,
+                        was_archived: member.archived, archived: None, native_archived: None, reason }
+                }).collect();
+                app.client.family_archive_report = Some(yaac_core::family_archive::FamilyArchiveReport {
+                    cleanup_id: "demo-family-delete".into(), members, error: None,
+                    result: Some(HousekeepingStatusResult {
+                        members: results,
+                        stop_reason: Some("Delete stopped after a partial native removal. YAAC kept the reviewed histories.".into()),
+                        ..HousekeepingStatusResult::new(ThreadFamilyStatus::NeedsReconciliation)
+                    }),
+                });
+            }
+        }
         return;
     }
     if let Some(scene) = id.strip_prefix("worker-archive-") {

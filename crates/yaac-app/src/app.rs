@@ -667,6 +667,9 @@ pub(crate) enum Action {
     Archive(ThreadKey),
     /// Ask once before archiving several threads (D138); they are in display order.
     OpenBulkArchive(Vec<ThreadKey>),
+    OpenBulkDelete(Vec<ThreadKey>),
+    KeepOrphans(Vec<ThreadKey>, bool),
+    ForgetThread(ThreadKey),
     /// Archive these (the confirmation's eligible threads).
     BulkArchive(Vec<ThreadKey>),
     /// Open the Mute dialog once for several threads (D138).
@@ -1955,7 +1958,30 @@ impl YaacApp {
                     if bulk && self.client.family_archive_review.is_none() { self.ui.list_sel.clear(); }
                 }
                 Action::OpenDelete(k) => {
-                    self.ui.delete = yaac_core::thread_menu::DeleteDialog::new(&self.client.state, &k);
+                    if !yaac_core::thread_menu::can(&self.client.state, &k, &yaac_protocol::Capability::ThreadDelete)
+                        || !self.client.review_family_archive(&k, yaac_protocol::ThreadFamilyAction::Delete)
+                    {
+                        self.ui.delete = yaac_core::thread_menu::DeleteDialog::new(&self.client.state, &k);
+                    }
+                    self.ui.menu = None;
+                }
+                Action::ForgetThread(k) => {
+                    self.ui.delete = yaac_core::thread_menu::DeleteDialog::new(&self.client.state, &k).map(|mut dialog| {
+                        if let Some(summary) = self.client.state.summary(&k) {
+                            dialog.title = format!("Remove “{}” from YAAC?", summary.title);
+                        }
+                        dialog.harness_label = None;
+                        dialog.also_in_harness = false;
+                        dialog
+                    });
+                    self.ui.menu = None;
+                }
+                Action::OpenBulkDelete(keys) => {
+                    self.client.review_bulk_family(&keys, yaac_protocol::ThreadFamilyAction::Delete);
+                    self.ui.menu = None;
+                }
+                Action::KeepOrphans(keys, keep) => {
+                    self.client.keep_orphans(&keys, keep);
                     self.ui.menu = None;
                 }
                 Action::Delete(k, also) => {
@@ -4565,6 +4591,36 @@ pub(crate) mod tests {
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0]["planDigest"], "demo");
         assert!(sent[0]["opId"].is_string() && sent[0]["cleanupId"].is_string());
+    }
+
+    #[test]
+    fn a_family_delete_requires_deliberate_activation_after_review() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let hub = app.demo.clone().unwrap();
+        let applies = || hub.requests().into_iter().filter(|(_, method, _)| {
+            method == yaac_protocol::attach::names::THREAD_FAMILY_APPLY
+        }).map(|(_, _, params)| params).collect::<Vec<_>>();
+        crate::screenshot::family_archive_demo(&mut app, false);
+        let review = app.client.family_archive_review.as_mut().unwrap();
+        review.selection.action = yaac_protocol::ThreadFamilyAction::Delete;
+        review.result.as_mut().unwrap().as_mut().unwrap().selection.action = yaac_protocol::ThreadFamilyAction::Delete;
+        let dialog = review.dialog(|_| "Fixture target".into());
+        assert_eq!(dialog.title, "Delete “Migration coordinator” and its 2 workers?");
+        assert!(dialog.body().contains("cannot always detect sessions opened outside YAAC"));
+        assert!(applies().is_empty());
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+        assert!(applies().is_empty());
+        assert!(app.client.family_archive_review.is_some());
+        keys(&ctx, &mut app, vec![press(Key::Tab, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+        assert!(applies().is_empty());
+        keys(&ctx, &mut app, vec![press(Key::Space, Modifiers::NONE)]);
+        let sent = applies();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["planDigest"], "demo");
+        assert_ne!(sent[0]["cleanupId"], sent[0]["opId"]);
     }
 
     /// Press on `from`, move in steps to `to`, release there: one frame per event.

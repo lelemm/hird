@@ -2471,11 +2471,12 @@ export class ClaudeProvider implements HarnessProvider {
   }
 
   async inspectDeleteScope(root: NativeId): Promise<NativeDeleteMember[]> {
+    if (parseSubagentNative(root)) throw new Error("Claude Code can delete this native subagent only with its parent session.");
     const members = await this.inspectArchiveScope(root);
     const projects = fs.realpathSync(path.join(this.configDir, "projects"));
     const transcript = this.deleteTranscriptPath(projects, root);
     const sessionDirectory = path.join(path.dirname(transcript), root);
-    const parentFootprint = captureDeleteFootprint(projects, [transcript, sessionDirectory]);
+    const parentFootprint = captureDeleteFootprint(projects, [transcript, sessionDirectory], path.dirname(transcript));
     const listed = new Map(members.flatMap((member) => {
       const child = parseSubagentNative(member.info.native);
       return child ? [[child.agentId, member] as const] : [];
@@ -2494,7 +2495,7 @@ export class ClaudeProvider implements HarnessProvider {
     return members.map((member) => {
       const child = parseSubagentNative(member.info.native);
       const file = child ? observed.get(child.agentId)! : null;
-      const footprint = file ? captureDeleteFootprint(projects, [file, file.replace(/\.jsonl$/, ".meta.json")]) : parentFootprint;
+      const footprint = file ? captureDeleteFootprint(projects, [file, file.replace(/\.jsonl$/, ".meta.json")], path.dirname(transcript)) : parentFootprint;
       // The SDK only supports deleting the native root. It takes the
       // subagent directory with it, so this is one reviewed cascade.
       return { ...member, footprint };

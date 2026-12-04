@@ -698,6 +698,14 @@ any other. Each provider adapter has a test proving the model can tell an agent'
 
 ### Receipts
 
+A family Delete closes the reviewed addresses at the hub and the participating
+source outboxes and destinations (P548). A gateway returns a terminal
+`failed` receipt with reason `recipient_deleting` for a newly refused message.
+It keeps the stamped message ID and the refusal independently of the deleted
+thread journal. An already accepted message keeps its original receipt and
+blocks Delete while it is still unsettled. New messages to a committed
+tombstone receive the existing deleted-thread receipt.
+
 `send_message` returns as soon as the message is safely stored, with how far it got:
 
 | Receipt | Meaning |

@@ -458,6 +458,7 @@ pub fn receipt_text(
             Some(ReceiptReason::BudgetExhausted) => "the orchestration's budget ran out.".to_owned(),
             Some(ReceiptReason::UnknownAddress) => "there is no such thread.".to_owned(),
             Some(ReceiptReason::ThreadDeleted) => format!("that thread was deleted on {target_name}."),
+            Some(ReceiptReason::RecipientDeleting) => format!("that thread is reserved for Delete on {target_name}."),
             Some(ReceiptReason::LimitExceeded) => "a mesh limit was exceeded.".to_owned(),
             Some(ReceiptReason::PolicyDenied) => "the mesh policy refused it.".to_owned(),
             Some(ReceiptReason::RemoteDisallowed) => format!("{target_name} does not accept messages from other machines."),

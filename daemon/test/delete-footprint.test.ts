@@ -44,4 +44,10 @@ test("native Delete read-back refuses a redirected directory and records newly a
   fs.renameSync(project, path.join(home, "other"));
   fs.symlinkSync(path.join(home, "other"), project, "junction");
   assert.throws(() => classifyDelete(footprint, false), /not an ordinary file or directory/);
+  fs.unlinkSync(project);
+  fs.renameSync(path.join(home, "other"), project);
+  const anchored = captureDeleteFootprint(store, [transcript, sidecar], project);
+  fs.renameSync(project, path.join(home, "moved-project"));
+  fs.mkdirSync(project);
+  assert.throws(() => classifyDelete(anchored, false), /footprint boundary is unavailable or changed/);
 });

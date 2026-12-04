@@ -449,3 +449,96 @@ fn corrupt_retention_journal_blocks_thread_writes_while_the_hub_serves_thread_re
     drop(client);
     hub.shutdown();
 }
+
+
+#[test]
+fn routed_delete_closes_the_source_gateway_before_dispatch_and_commits_only_verified_removal() {
+    let home = Home::new();
+    let local = FakeDaemon::new("delete-owner");
+    let gateway = FakeDaemon::new("delete-sender");
+    for target in [&local, &gateway] {
+        target.set_features(vec![Capability::ThreadFamilyRetention, Capability::ThreadFamilyDelete]);
+        home.fakes.add(target);
+    }
+    let hub = home.start();
+    let window = hub.client();
+    let owner = window.add_target("delete-owner").id;
+    let sender = window.add_target("delete-sender").id;
+    window.wait_status(&owner, ConnectionStatus::Connected);
+    window.wait_status(&sender, ConnectionStatus::Connected);
+    let root = Address::new(&owner, &ThreadId::new("root"));
+    local.set_family_forecast(ThreadFamilyForecastResult {
+        root: root.clone(),
+        action: ThreadFamilyAction::Delete,
+        members: vec![member(root.clone(), None, "Delete fixture")],
+        remote_branches: vec![],
+        blockers: vec![],
+        windows_host_disk_unmeasured: None,
+    });
+    for target in [&local, &gateway] {
+        for method in [daemon::HOUSEKEEPING_RESERVE, daemon::HOUSEKEEPING_RENEW,
+            daemon::THREAD_FAMILY_COMMIT_DELETE, daemon::HOUSEKEEPING_RELEASE] {
+            target.set_family_answer(method, Ok(json!({})));
+        }
+    }
+    local.set_family_answer(daemon::THREAD_FAMILY_APPLY, Ok(json!({
+        "members": [{ "address": root, "wasArchived": false, "disposition": "deleted" }],
+    })));
+    let review = window.call(names::THREAD_FAMILY_FORECAST, json!({ "root": root, "action": "delete" })).unwrap();
+    assert!(review["digest"].is_string());
+    assert!(local.family_mutations().is_empty() && gateway.family_mutations().is_empty());
+    let cleanup = "delete-fixture";
+    window.call(names::THREAD_FAMILY_APPLY, json!({ "cleanupId": cleanup, "opId": "fixture-delete",
+        "planDigest": review["digest"] })).unwrap();
+    support::wait_until("Delete settles", || {
+        window.call(names::HOUSEKEEPING_STATUS, json!({ "cleanupId": cleanup })).unwrap()["status"] == "complete"
+    });
+    let gateway_calls = gateway.family_calls();
+    let (name, reserve) = gateway_calls.first().unwrap();
+    assert_eq!(name, daemon::HOUSEKEEPING_RESERVE);
+    assert_eq!(reserve["branches"], json!([]));
+    assert_eq!(reserve["deleteAddresses"], json!([root]));
+    assert!(gateway_calls.iter().all(|(method, _)| method != daemon::THREAD_FAMILY_APPLY));
+    let native_calls = local.family_mutations();
+    let native = native_calls.iter().position(|method| method == daemon::THREAD_FAMILY_APPLY).unwrap();
+    let commit = native_calls.iter().position(|method| method == daemon::THREAD_FAMILY_COMMIT_DELETE).unwrap();
+    assert!(native < commit);
+    assert_eq!(native_calls.iter().filter(|method| method.as_str() == daemon::THREAD_FAMILY_APPLY).count(), 1);
+    drop(window);
+    hub.shutdown();
+}
+
+
+#[test]
+fn keeping_an_idle_orphan_persists_in_the_hub_without_rewriting_its_parent() {
+    let home = Home::new();
+    let local = FakeDaemon::new("kept-worker");
+    let original = Address::new(&"unavailable-parent-target".into(), &ThreadId::new("original-parent"));
+    local.add_worker("orphan", original.clone());
+    local.add_thread("ordinary");
+    home.fakes.add(&local);
+    let hub = home.start();
+    let window = hub.client();
+    let target = window.add_target("kept-worker").id;
+    window.wait_status(&target, ConnectionStatus::Connected);
+    let views = |window: &support::Client| window.call("hub/view/get", json!({})).unwrap();
+    assert!(views(&window)["views"].as_array().unwrap().is_empty());
+    let patch = |thread, keep| json!({ "entries": [{ "target": target, "threadId": thread, "keptAsThread": keep }] });
+    assert!(window.call("hub/view/setMany", patch("ordinary", true)).is_err());
+    window.call("hub/view/setMany", patch("orphan", true)).unwrap();
+    assert_eq!(views(&window)["views"][0]["keptAsThread"], true);
+    drop(window);
+    hub.shutdown();
+
+    let hub = home.start();
+    let window = hub.client();
+    window.wait_status(&target, ConnectionStatus::Connected);
+    assert_eq!(views(&window)["views"][0]["keptAsThread"], true);
+    let read = window.routed(&target, daemon::THREAD_SYNC, json!({ "token": "" })).unwrap();
+    let row = read["changed"].as_array().unwrap().iter().find(|row| row["id"] == "orphan").unwrap();
+    assert_eq!(row["spawnedBy"], original.as_str());
+    window.call("hub/view/setMany", patch("orphan", false)).unwrap();
+    assert!(views(&window)["views"].as_array().unwrap().is_empty());
+    drop(window);
+    hub.shutdown();
+}

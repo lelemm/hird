@@ -487,7 +487,12 @@ fn selection_bar(ui: &mut egui::Ui, app: &mut YaacApp, height: f32, actions: &mu
     ui.painter().galley(pos2(x, cy - label.size().y / 2.0), label, p.text2);
     x += lw + 12.0;
     let keys = app.ui.list_sel.in_order(&app.ui.list_order);
-    for (word, id, archive) in [("Archive", "selection-bar-archive", true), ("Mute", "selection-bar-mute", false)] {
+    let orphans = app.client.state.hub.thread_family_delete && keys.iter().all(|key|
+        yaac_core::worker_family::is_orphan(&app.client.state, key) && !yaac_core::worker_family::kept(&app.client.state, key));
+    let entries = if orphans {
+        [("Delete…", "selection-bar-delete", 2), ("Keep", "selection-bar-keep", 3)]
+    } else { [("Archive", "selection-bar-archive", 0), ("Mute", "selection-bar-mute", 1)] };
+    for (word, id, operation) in entries {
         let g = ui.fonts_mut(|f| f.layout_no_wrap(word.to_owned(), theme::bold(size::SMALL), p.text));
         let r = Rect::from_min_size(pos2(x - 6.0, cy - 11.0), vec2(g.size().x + 12.0, 22.0));
         if r.right() > x_rect.left() - 2.0 {
@@ -499,14 +504,13 @@ fn selection_bar(ui: &mut egui::Ui, app: &mut YaacApp, height: f32, actions: &mu
         }
         let gw = g.size().x;
         ui.painter().galley(pos2(x, cy - g.size().y / 2.0), g, p.text);
-        let tip = if archive {
-            crate::commander::tip(app, "Archive the selected threads", yaac_core::commands::Cmd::ArchiveSelected)
-        } else {
-            crate::commander::tip(app, "Mute the selected threads", yaac_core::commands::Cmd::MuteSelected)
+        let (act, tip) = match operation {
+            0 => (Action::OpenBulkArchive(keys.clone()), crate::commander::tip(app, "Archive the selected threads", yaac_core::commands::Cmd::ArchiveSelected)),
+            1 => (Action::OpenBulkMute(keys.clone()), crate::commander::tip(app, "Mute the selected threads", yaac_core::commands::Cmd::MuteSelected)),
+            2 => (Action::OpenBulkDelete(keys.clone()), "Review Delete for the selected workers".into()),
+            _ => (Action::KeepOrphans(keys.clone(), true), "Keep the selected workers in the thread list".into()),
         };
-        if resp.on_hover_text(tip).clicked() {
-            actions.push(if archive { Action::OpenBulkArchive(keys.clone()) } else { Action::OpenBulkMute(keys.clone()) });
-        }
+        if resp.on_hover_text(tip).clicked() { actions.push(act); }
         x += gw + 16.0;
     }
     if close.on_hover_text("Clear the selection (Esc)").clicked() {
@@ -616,6 +620,9 @@ pub(crate) fn run_menu_action(app: &mut YaacApp, ctx: &egui::Context, key: &yaac
         MenuAction::Archive => actions.push(Action::OpenArchive(k)),
         MenuAction::Unarchive => actions.push(Action::Unarchive(k)),
         MenuAction::Delete => actions.push(Action::OpenDelete(k)),
+        MenuAction::Forget => actions.push(Action::ForgetThread(k)),
+        MenuAction::KeepOrphan => actions.push(Action::KeepOrphans(vec![k], true)),
+        MenuAction::UndoKeepOrphan => actions.push(Action::KeepOrphans(vec![k], false)),
         MenuAction::CreatePr => actions.push(Action::OpenCreatePr(k)),
     }
 }
@@ -878,7 +885,8 @@ fn header(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, rect: Rect, actions
     // while the pointer is on it. A temporary project's also offers Create project… (D-29).
     let menu = Menu::Header(s.id.clone());
     let discovery = app.client.state.header_discovery(h);
-    let has_menu = h.temporary || discovery.is_some() || (matches!(s.kind, SectionKind::Group | SectionKind::Pinned) && !s.rows.is_empty());
+    let orphan_actions = s.kind == SectionKind::UnplacedWorkers && app.client.state.hub.thread_family_delete;
+    let has_menu = h.temporary || discovery.is_some() || ((orphan_actions || matches!(s.kind, SectionKind::Group | SectionKind::Pinned)) && !s.rows.is_empty());
     let resp = ui.interact(rect, egui::Id::unique(("header", s.id.as_str(), rect.top().to_bits())), if has_menu || can_toggle { Sense::click() } else { Sense::hover() });
     if can_toggle {
         let name = format!("{} {}", if s.collapsed { "Expand" } else { "Collapse" }, h.left);
@@ -891,7 +899,9 @@ fn header(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, rect: Rect, actions
     let mut dots = None;
     if has_menu {
         let open = app.ui.menu == Some(menu.clone());
-        if resp.secondary_clicked() {
+        if resp.secondary_clicked() || (orphan_actions && resp.has_focus()
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::SHIFT, egui::Key::F10)))
+        {
             app.ui.menu = Some(menu.clone());
         }
         let mut anchor = resp;
@@ -1002,7 +1012,14 @@ fn header_menu(app: &mut YaacApp, s: &Section, h: &yaac_core::sidebar::Header, r
                     ui.separator();
                 }
             }
-            if !keys.is_empty() {
+            if !keys.is_empty() && s.kind == SectionKind::UnplacedWorkers && app.client.state.hub.thread_family_delete {
+                if widgets::menu_item(ui, &p, &format!("Delete all ({})…", keys.len()), None, widgets::ItemKind::Danger).clicked() {
+                    actions.push(Action::OpenBulkDelete(keys.clone()));
+                }
+                if widgets::menu_item(ui, &p, "Keep all as threads", None, widgets::ItemKind::Normal).clicked() {
+                    actions.push(Action::KeepOrphans(keys.clone(), true));
+                }
+            } else if !keys.is_empty() {
                 if widgets::menu_item(ui, &p, &format!("Archive all ({})…", keys.len()), None, widgets::ItemKind::Normal).clicked() {
                     actions.push(Action::OpenBulkArchive(keys.clone()));
                 }
@@ -1197,6 +1214,16 @@ fn selection_menu(app: &mut YaacApp, key: &yaac_core::ThreadKey, resp: &egui::Re
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
         .show(|ui| {
             ui.set_min_width(190.0);
+            if app.client.state.hub.thread_family_delete && keys.iter().all(|key|
+                yaac_core::worker_family::is_orphan(&app.client.state, key) && !yaac_core::worker_family::kept(&app.client.state, key))
+            {
+                if widgets::menu_item(ui, &p, &format!("Delete selected ({n})…"), None, widgets::ItemKind::Danger).clicked() {
+                    actions.push(Action::OpenBulkDelete(keys.clone()));
+                }
+                if widgets::menu_item(ui, &p, "Keep as threads", None, widgets::ItemKind::Normal).clicked() {
+                    actions.push(Action::KeepOrphans(keys.clone(), true));
+                }
+            }
             if widgets::menu_item(ui, &p, &format!("Archive selected ({n})…"), None, widgets::ItemKind::Normal).clicked() {
                 actions.push(Action::OpenBulkArchive(keys.clone()));
             }
