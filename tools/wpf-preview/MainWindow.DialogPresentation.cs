@@ -13,22 +13,24 @@ public partial class MainWindow
     private string? presentationBodySignature;
     private FrameworkElement? firstPresentedControl;
     private Action? captureCalendar;
+    private (bool Fields, bool Checks) presentationLocks;
 
     private void RenderDialogPresentation(JsonElement descriptor, string identifier, string instance, string calendarStart,
-        string revision)
+        string revision, bool keepDraftsFromNewerEdits, bool lockFields, bool lockChecks)
     {
         var body = descriptor.Value("body");
         var signature = body.GetRawText();
         var replaceDrafts = dialogFieldRevision != revision;
-        if (signature == presentationBodySignature && !replaceDrafts) return;
+        if (signature == presentationBodySignature && !replaceDrafts && presentationLocks == (lockFields, lockChecks)) return;
         dialogFieldRevision = revision;
+        presentationLocks = (lockFields, lockChecks);
         presentationBodySignature = signature;
         DismissDialogMenu();
         var scope = "dialog." + Text(descriptor, "id");
         var focusedId = Keyboard.FocusedElement is DependencyObject focused
             ? AutomationProperties.GetAutomationId(focused) : "";
         var previousField = Keyboard.FocusedElement as TextBox;
-        var drafts = replaceDrafts ? new Dictionary<string, object?>()
+        var drafts = replaceDrafts || identifier == "pullRequest" && !keepDraftsFromNewerEdits ? new Dictionary<string, object?>()
             : fieldValues.ToDictionary(field => field.Key, field => field.Value());
         fieldValues.Clear();
         firstPresentedControl = null;
@@ -64,6 +66,7 @@ public partial class MainWindow
                 case "check":
                     var name = Text(block, "name");
                     var check = new CheckBox { Content = Text(block, "label"), IsChecked = Flag(block, "checked"),
+                        IsEnabled = !lockChecks,
                         ToolTip = block.Value("tip").OptionalText(), VerticalContentAlignment = VerticalAlignment.Center,
                         HorizontalAlignment = HorizontalAlignment.Left, Style = (Style)FindResource("YaacDialogCheck") };
                     fieldValues[name] = () => check.IsChecked == true;
@@ -149,6 +152,7 @@ public partial class MainWindow
                                     var input = new TextBox
                                     {
                                         Text = drafts.GetValueOrDefault(field) as string ?? Text(control, "value"),
+                                        IsEnabled = !lockFields,
                                         VerticalContentAlignment = VerticalAlignment.Center,
                                         ToolTip = Text(control, "placeholder"),
                                     };
@@ -171,7 +175,11 @@ public partial class MainWindow
                                     fieldValues[field] = () => input.Text;
                                     input.TextChanged += (_, _) =>
                                     {
-                                        if (identifier is "mute" or "fork" or "project")
+                                        if (identifier == "pullRequest")
+                                            Send("dialog.change", new { id = identifier, instance,
+                                                editRevision = ++sharedPullRequestEdit,
+                                                values = fieldValues.ToDictionary(field => field.Key, field => field.Value()) });
+                                        else if (identifier is "mute" or "fork" or "project")
                                             Send("dialog.change", new { id = identifier, instance,
                                                 values = new Dictionary<string, string> { [field] = input.Text } });
                                         else if (dialogSubmit is not null)

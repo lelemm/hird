@@ -29,6 +29,7 @@ public partial class MainWindow
     private bool dialogExplicit;
     private bool dialogKeyless;
     private bool captureCalendarOpen;
+    private ulong sharedPullRequestEdit;
     private ModalSurface? TopModal => ModalLayer.Children.Count > 1 ? ModalLayer.Children[^1] as ModalSurface : null;
 
     internal ModalSurface Overlay(string title, string width = "confirm") => new(this, title, width);
@@ -105,6 +106,7 @@ public partial class MainWindow
             var previous = dialog;
             dialog = null;
             pullRequestForm = null;
+            sharedPullRequestEdit = 0;
             fieldValues.Clear();
             previous?.Close();
         }
@@ -190,7 +192,7 @@ public partial class MainWindow
             form.Children.Add(dialogBody);
             dialogError = new TextBlock { TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
             dialogError.SetResourceReference(MarginProperty, "Design.space.l.top");
-            if (id == "pullRequest")
+            if (id == "pullRequest" && descriptor.ValueKind != JsonValueKind.Object)
             {
                 pullRequestForm = new PullRequestForm(this, instance);
                 form.Children.Add(pullRequestForm);
@@ -237,11 +239,19 @@ public partial class MainWindow
         if (descriptor.ValueKind == JsonValueKind.Object)
         {
             var primary = descriptor.Value("actions").Elements().FirstOrDefault(action => Text(action, "kind") is "primary" or "danger");
+            var secondary = descriptor.Value("actions").Elements().FirstOrDefault(action => Text(action, "kind") == "cancel");
             dialogKeyless = Flag(primary, "explicit") || Flag(primary, "keyless");
             dialogSubmit.IsDefault = !dialogKeyless;
+            dialogCancel!.IsEnabled = secondary.Value("disabled").ValueKind != JsonValueKind.String;
+            dialog!.KeepOnEscape = Flag(descriptor, "keepsOnEsc");
             var fieldRevision = data.Value("fieldRevision");
+            var editRevision = data.Value("editRevision");
+            bool editedSinceFrame = id == "pullRequest" && editRevision.ValueKind == JsonValueKind.Number
+                && editRevision.GetUInt64() < sharedPullRequestEdit;
             RenderDialogPresentation(descriptor, id, instance, Text(data, "calendarStart"),
-                fieldRevision.ValueKind == JsonValueKind.Number ? fieldRevision.GetRawText() : "");
+                fieldRevision.ValueKind == JsonValueKind.Number ? fieldRevision.GetRawText() : "",
+                keepDraftsFromNewerEdits: editedSinceFrame, lockFields: Flag(data, "creating") || Flag(data, "writing"),
+                lockChecks: Flag(data, "creating"));
             if (opening && !dialogExplicit)
             {
                 if (firstPresentedControl is { } first) first.Focus();

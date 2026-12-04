@@ -301,6 +301,14 @@ fn project_view(app: &YaacApp, d: &crate::app::CreateProject) -> Value {
 
 fn pull_request_view(app: &YaacApp, d: &CreatePr) -> Value {
     let state = &app.client.state;
+    if app.ui.platform != yaac_core::input::Platform::Android {
+        let mut form = described("pullRequest", d.view(state));
+        form["instance"] = json!(format!("pullRequest:{}", d.key.address()));
+        form["editRevision"] = json!(app.ui.wpf_pr_edit);
+        form["creating"] = json!(d.creating);
+        form["writing"] = json!(matches!(d.agent, Some(AgentDraft::Sending | AgentDraft::Writing(_))));
+        return form;
+    }
     let ready = d.ready();
     let repo = ready.and_then(|r| r.access.repo.as_ref()).map(|r| r.slug.as_str());
     let branch = ready.and_then(|r| r.branch.as_deref());
@@ -724,11 +732,15 @@ fn pull_request_command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), 
             None
         }
         "dialog.change" => {
-            let base = string(v, "base");
+            if let Some(draft) = v["draft"].as_bool() {
+                d.draft = draft;
+            }
+            let base = string(v, "choice").strip_prefix("pr.base.").unwrap_or_else(|| string(v, "base"));
             (base != d.base && d.ready().is_some_and(|r| r.branches.iter().any(|b| b == base)))
                 .then(|| Action::PrBase(base.to_owned()))
         }
         "dialog.askAgent" => Some(Action::AskAgentPr),
+        "dialog.action" if p["action"] == "ask" => Some(Action::AskAgentPr),
         "dialog.submit" => {
             if let Some(reason) = d.create_blocked() {
                 return Err(reason);
@@ -858,16 +870,19 @@ mod tests {
         send(&mut app, "dialog.change", &change);
         app.pump_demo();
         let ready = view(&app);
-        assert_eq!(ready["body"], "auth/billing · acme/platform");
-        assert_eq!(ready["branches"][0]["label"], "main  (default)");
-        assert_eq!(ready["base"], "main");
-        assert_eq!(ready["prTitle"], "My PR title");
-        assert_eq!(ready["description"], "My description");
+        let body = &ready["presentation"]["body"];
+        assert_eq!(body[0]["value"]["text"], "auth/billing · acme/platform");
+        assert_eq!(body[1]["menu"][0]["trailing"], "default");
+        assert_eq!(body[1]["value"], "main");
+        assert_eq!(body[2]["value"]["controls"][0]["value"], "My PR title");
+        assert_eq!(body[3]["value"]["controls"][0]["value"], "My description");
         assert_eq!(ready["editRevision"], 1);
         assert!(ready["submitBlocked"].is_null());
 
         send(&mut app, "dialog.askAgent", &payload);
-        assert_eq!(view(&app)["agentStatus"], "The agent is writing…");
+        assert!(view(&app)["presentation"]["body"].as_array().unwrap().iter().any(|block| {
+            block["text"] == "The agent is writing the title and the description…"
+        }));
         for _ in 0..200 {
             app.demo.as_ref().unwrap().tick();
             app.pump_demo();
@@ -875,7 +890,8 @@ mod tests {
                 break;
             }
         }
-        assert_eq!(view(&app)["prTitle"], "Fix the frame decoder's off-by-one on the last frame");
+        assert_eq!(view(&app)["presentation"]["body"][2]["value"]["controls"][0]["value"],
+            "Fix the frame decoder's off-by-one on the last frame");
 
         send(&mut app, "dialog.submit", &payload);
         assert_eq!(view(&app)["submit"], "Creating…");
