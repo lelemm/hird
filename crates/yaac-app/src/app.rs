@@ -3244,7 +3244,7 @@ impl YaacApp {
                         self.files.large_paste = Some(crate::files::LargePaste { draft: d, text, target });
                     }
                     (_, Clip::Text(text)) => self.files.paste_events.push((target, egui::Event::Paste(text))),
-                    (_, Clip::Refused(why)) => self.files.notice = Some(why),
+                    (_, Clip::Refused(why)) => self.files.notice = Some(yaac_core::client::notice_sentence(&why)),
                     // The worker could not read the clipboard (a Wayland compositor without
                     // the data-control protocol and no XWayland): egui's own paste, which
                     // reads text through the window's connection, still works.
@@ -3257,7 +3257,7 @@ impl YaacApp {
                 },
                 Outcome::Encoded(enc) => self.attach_encoded(enc),
                 Outcome::Thumb(k, img) => self.files.set_thumb(k, img),
-                Outcome::Notice(n) => self.files.notice = Some(n),
+                Outcome::Notice(n) => self.files.notice = Some(yaac_core::client::notice_sentence(&n)),
             }
         }
         any

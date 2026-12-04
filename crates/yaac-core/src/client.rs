@@ -249,7 +249,7 @@ enum Call {
     /// `project/setDiscovery` (P428): a failure is said, never sent again.
     ProjectDiscovery { name: String, enabled: bool },
     Ignore,
-    TargetAction(TargetId),
+    TargetAction { target: TargetId, action: &'static str },
     /// Bookkeeping with no command outcome for the user.
     Advisory,
     Interrupt(ThreadKey),
@@ -318,7 +318,6 @@ pub struct Client {
     /// Errors that have not been dismissed.
     pub errors: Vec<ClientError>,
     dismissed_conditions: HashSet<NoticeCondition>,
-    starting_stopped_targets: HashSet<TargetId>,
     seen_connected_targets: HashSet<TargetId>,
     pub family_archive_review: Option<crate::family_archive::FamilyArchiveReview>,
     pub family_archive_report: Option<crate::family_archive::FamilyArchiveReport>,
@@ -451,7 +450,6 @@ impl Client {
             warm: Vec::new(),
             errors: Vec::new(),
             dismissed_conditions: HashSet::new(),
-            starting_stopped_targets: HashSet::new(),
             seen_connected_targets: HashSet::new(),
             next_error: 0,
             mode_results: HashMap::new(),
@@ -1030,7 +1028,6 @@ impl Client {
     }
 
     fn routed(&mut self, target: &TargetId, method: &str, params: Value, call: Call) {
-        let call = if matches!(call, Call::Ignore) { Call::TargetAction(target.clone()) } else { call };
         let env = RoutedRequest { target: target.clone(), method: method.to_owned(), params };
         let value = serde_json::to_value(env).unwrap_or(Value::Null);
         self.request(attach::names::REQUEST, value, call);
@@ -1518,7 +1515,7 @@ impl Client {
                     answer.saved_op = None;
                 }
             }
-            Call::Ignore | Call::TargetAction(_) | Call::Advisory | Call::Interrupt(_) | Call::UpdateDaemon(_) | Call::StartTarget(_) => {}
+            Call::Ignore | Call::TargetAction { .. } | Call::Advisory | Call::Interrupt(_) | Call::UpdateDaemon(_) | Call::StartTarget(_) => {}
             // `project/updated` brings the new state to every window.
             Call::ProjectDiscovery { .. } => {}
             Call::CatalogList => {
@@ -1843,9 +1840,17 @@ impl Client {
             }
             Call::Providers(_) | Call::Sync { .. } | Call::Targets | Call::View | Call::RateLimits
                 | Call::BudgetStatus(_) | Call::InstanceList(_) if self.state.hub.reconnecting => {}
-            Call::TargetAction(target) if error.code == ErrorCode::TargetOffline
-                && error.data.as_ref().and_then(|data| data.get("turnedOff")) != Some(&Value::Bool(true)) => {
-                self.target_offline_notice(&target);
+            Call::TargetAction { target, action } => {
+                if error.code == ErrorCode::TargetOffline {
+                    self.target_offline_notice(&target);
+                }
+                let name = self.state.target_name(&target);
+                let text = if error.code == ErrorCode::OutcomeUnknown {
+                    format!("Could not confirm the action to {action} on {name}: {}", error.message)
+                } else {
+                    format!("Could not {action} on {name}: {}", error.message)
+                };
+                self.error(None, text);
             }
             Call::KeepOrphans => self.error(None, error.message.clone()),
             Call::FamilyArchiveReview(request_id) => {
@@ -1885,7 +1890,6 @@ impl Client {
                 }
             }
             Call::StartTarget(target) => {
-                self.starting_stopped_targets.remove(&target);
                 if error.code != ErrorCode::OutcomeUnknown && self.state.target(&target).is_some_and(|t| t.connected()) {
                     return;
                 }
@@ -2324,7 +2328,7 @@ impl Client {
                     self.load_target(&id);
                     // Transcripts whose load failed while it was away (copies' workers too).
                     let missing: Vec<_> = self.state.transcripts.keys().filter(|k| k.target == id
-                        && !self.state.copies.detached.contains(*k) && self.stalled(k)).cloned().collect();
+                        && !self.state.copies.detached.contains(*k) && self.needs_subscription(k)).cloned().collect();
                     for key in missing { self.subscribe(&key); }
                     self.resume_offline_uploads(&id);
                 }
@@ -2775,19 +2779,18 @@ impl Client {
                 self.routed(&old.target, m::THREAD_UNSUBSCRIBE, json!({ "threadId": old.thread }), Call::Advisory);
             }
         }
-        if fresh || detached || self.stalled(key) {
+        if fresh || detached || self.needs_subscription(key) {
             self.subscribe(key);
         }
     }
 
-    /// A transcript that never loaded and has nothing on its way: its subscription or first
-    /// page failed (the target was offline, the connection dropped). Opening it, or its target
-    /// reconnecting, subscribes again; otherwise it would say "Loading…" for good. Reads only,
-    /// so this is not a retry of anything that changes state.
-    fn stalled(&self, key: &ThreadKey) -> bool {
-        self.state.transcripts.get(key).is_some_and(|t| t.position.is_none() && t.loading.is_none())
-            && !self.pending.values().any(|call| matches!(call,
-                Call::Subscribe(k) | Call::Read(k) | Call::ReadAround(k, _) if k == key))
+    /// Reopening a view or reconnecting its target recovers an incomplete load or a failed
+    /// live claim. History can already be visible while the live claim still needs recovery.
+    fn needs_subscription(&self, key: &ThreadKey) -> bool {
+        self.state.transcripts.get(key).is_some_and(|t| {
+            (t.position.is_none() && t.loading.is_none()) || self.live_view_unavailable(key)
+        }) && !self.pending.values().any(|call| matches!(call,
+            Call::Subscribe(k) | Call::Read(k) | Call::ReadAround(k, _) if k == key))
     }
 
     /// Explicitly close this client's views before exiting. A transport loss alone
@@ -2844,10 +2847,16 @@ impl Client {
     /// **Start it** on a stopped WSL distro: the hub boots the distro and connects
     /// (`hub/targets/start`, D96). A reconnect alone never starts a stopped distro.
     pub fn start_target(&mut self, target: &TargetId) {
-        if self.state.stopped_distro(target).is_some() && !self.starting_stopped_targets.insert(target.clone()) {
+        if self.start_target_pending(target) {
             return;
         }
         self.request(hub_names::TARGETS_START, json!({ "id": target }), Call::StartTarget(target.clone()));
+    }
+
+    pub fn start_target_pending(&self, target: &TargetId) -> bool {
+        self.pending.values().chain(&self.unavailable).any(|call| {
+            matches!(call, Call::StartTarget(id) if id == target)
+        })
     }
 
     /// Refresh the hub's component snapshot and skip the backoff for enabled,
@@ -3204,7 +3213,8 @@ impl Client {
         if let (Some(p), Value::Object(fields)) = (params.as_object_mut(), patch) {
             p.extend(fields);
         }
-        self.routed(&key.target, m::THREAD_UPDATE, params, Call::Ignore);
+        self.routed(&key.target, m::THREAD_UPDATE, params,
+            Call::TargetAction { target: key.target.clone(), action: "update the thread" });
     }
 
     /// Change a thread's view preferences: applied at once, and stored by the hub
@@ -3542,7 +3552,8 @@ impl Client {
     pub fn rename(&mut self, key: &ThreadKey, title: &str) {
         let op = self.op_id();
         let params = json!({ "opId": op, "threadId": key.thread, "title": title });
-        self.routed(&key.target, m::THREAD_RENAME, params, Call::Ignore);
+        self.routed(&key.target, m::THREAD_RENAME, params,
+            Call::TargetAction { target: key.target.clone(), action: "rename the thread" });
     }
 
     /// Pin or unpin a thread (a view preference kept by the hub).
@@ -3568,7 +3579,8 @@ impl Client {
         let Some(p) = self.state.projects.iter().find(|p| p.id == project_id).cloned() else { return };
         let op = self.op_id();
         let params = json!({ "opId": op, "projectId": p.wire_id, "name": name });
-        self.routed(&p.target, m::PROJECT_RENAME, params, Call::Ignore);
+        self.routed(&p.target, m::PROJECT_RENAME, params,
+            Call::TargetAction { target: p.target.clone(), action: "rename the project" });
     }
 
     /// Turn thread discovery off or back on for a project (`project/setDiscovery`, P428);
@@ -3584,7 +3596,8 @@ impl Client {
     pub fn delete_project(&mut self, project_id: &str) {
         let Some(p) = self.state.projects.iter().find(|p| p.id == project_id).cloned() else { return };
         let op = self.op_id();
-        self.routed(&p.target, m::PROJECT_DELETE, json!({ "opId": op, "projectId": p.wire_id }), Call::Ignore);
+        self.routed(&p.target, m::PROJECT_DELETE, json!({ "opId": op, "projectId": p.wire_id }),
+            Call::TargetAction { target: p.target.clone(), action: "delete the project" });
     }
 
     /// Fetch a first or next older page. This is an idempotent read, without an operation id.
@@ -4181,14 +4194,16 @@ impl Client {
         expected_model: yaac_protocol::ModelId, summary: Option<String>) {
         let op_id = self.op_id();
         let params = yaac_protocol::ModelBestUseSetParams { op_id, instance, model, expected_model, summary };
-        self.routed(target, m::PROVIDER_MODEL_BEST_USE_SET, json!(params), Call::Ignore);
+        self.routed(target, m::PROVIDER_MODEL_BEST_USE_SET, json!(params),
+            Call::TargetAction { target: target.clone(), action: "save the model recommendation" });
     }
 
     /// Turn one model on or off for an instance on this target.
     pub fn set_model_enabled(&mut self, target: &TargetId, instance: InstanceId, model: yaac_protocol::ModelId, enabled: bool) {
         let op_id = self.op_id();
         let params = yaac_protocol::ProviderInstanceSetModelEnabledParams { op_id, instance, model, enabled };
-        self.routed(target, m::PROVIDER_INSTANCE_SET_MODEL_ENABLED, json!(params), Call::Ignore);
+        self.routed(target, m::PROVIDER_INSTANCE_SET_MODEL_ENABLED, json!(params),
+            Call::TargetAction { target: target.clone(), action: "change model availability" });
     }
 
     pub fn set_approval_explanation_model(&mut self, target: &TargetId, instance: &InstanceId, model: Option<yaac_protocol::ModelId>) {

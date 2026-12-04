@@ -113,7 +113,6 @@ impl Client {
         };
         self.errors.retain(|n| n.condition.as_ref().is_none_or(&active));
         self.dismissed_conditions.retain(active);
-        self.starting_stopped_targets.retain(|id| self.state.stopped_distro(id).is_some());
         self.seen_connected_targets.retain(|id| self.state.target(id).is_some());
         self.seen_connected_targets.extend(self.state.targets.iter()
             .filter(|target| target.connected()).map(|target| target.entry.id.clone()));
@@ -134,12 +133,18 @@ impl Client {
         }
     }
 
+    pub(super) fn live_view_unavailable(&self, key: &ThreadKey) -> bool {
+        let condition = NoticeCondition::LiveView(key.clone());
+        self.dismissed_conditions.contains(&condition)
+            || self.errors.iter().any(|notice| notice.condition.as_ref() == Some(&condition))
+    }
+
     /// The shared Start it cards. Starting suppresses the current occurrence until it
     /// resolves, or the request fails and the user can try again.
     pub fn stopped_wsl_notices(&self) -> impl Iterator<Item = (TargetId, String)> + '_ {
         self.state.targets.iter().filter_map(|target| {
             let id = &target.entry.id;
-            if self.starting_stopped_targets.contains(id) { return None; }
+            if self.start_target_pending(id) { return None; }
             self.state.stopped_distro(id)?;
             crate::header::composer_connection_notice(&self.state, id).map(|text| (id.clone(), text))
         })
@@ -195,6 +200,13 @@ mod notice_tests {
         c.handle(Message::notification(attach::names::TARGET_STATE, json!({ "id": id, "state": state })));
     }
 
+    fn pending_id(c: &Client, by_call: impl Fn(&Call) -> bool) -> yaac_protocol::rpc::RpcId {
+        let mut ids = c.pending.iter().filter(|(_, call)| by_call(call)).map(|(id, _)| id);
+        let id = ids.next().expect("expected a pending RPC").clone();
+        assert!(ids.next().is_none(), "duplicate pending RPC");
+        id
+    }
+
     fn assert_occurrences(c: &mut Client, mut raise: impl FnMut(&mut Client), mut resolve: impl FnMut(&mut Client), condition: NoticeCondition) {
         let notices = |c: &Client| c.errors.iter().filter(|n| n.condition.as_ref() == Some(&condition)).map(|n| n.id).collect::<Vec<_>>();
         raise(c);
@@ -242,11 +254,28 @@ mod notice_tests {
         let mut c = client();
         target(&mut c, "remote", json!({ "status": "offline" }));
         let error = ErrorObject::new(ErrorCode::OutcomeUnknown, "the project change may have taken effect");
-        c.on_error(Call::TargetAction(TargetId::new("remote")), &error);
+        c.on_error(Call::TargetAction { target: TargetId::new("remote"), action: "change the project" }, &error);
         target(&mut c, "remote", json!({ "status": "connected" }));
         assert_eq!(c.errors.len(), 1);
-        assert_eq!(c.errors[0].text, "The project change may have taken effect");
+        assert_eq!(c.errors[0].text, "Could not confirm the action to change the project on devBox: the project change may have taken effect");
         assert_eq!(c.errors[0].tone, NoticeTone::Error);
+    }
+
+    #[test]
+    fn an_offline_action_refusal_survives_target_recovery() {
+        for status in ["offline", "stopped", "incompatible"] {
+            let mut c = client();
+            target(&mut c, "remote", json!({ "status": status }));
+            c.rename(&ThreadKey::new("remote", "chat"), "New title");
+            let id = pending_id(&c, |call| matches!(call, Call::TargetAction { .. }));
+            c.handle(Message::Error { id: Some(id), error: ErrorObject::new(ErrorCode::TargetOffline, "devBox is not connected") });
+            target(&mut c, "remote", json!({ "status": "connected" }));
+            let result = c.window_notice().unwrap();
+            assert_eq!(result.text, "Could not rename the thread on devBox: devBox is not connected");
+            assert_eq!(result.tone, NoticeTone::Error);
+            assert!(result.condition.is_none());
+            assert_eq!(c.errors.len(), 1);
+        }
     }
 
     #[test]
@@ -273,13 +302,49 @@ mod notice_tests {
         target(&mut c, "guest", stopped());
         assert_eq!(c.stopped_wsl_notices().count(), 1);
         c.start_target(&guest);
+        let id = pending_id(&c, |call| matches!(call, Call::StartTarget(_)));
+        target(&mut c, "guest", json!({ "status": "connecting" }));
+        target(&mut c, "guest", stopped());
+        assert_eq!(c.stopped_wsl_notices().count(), 0, "a late Stopped report cannot restore the card");
         c.start_target(&guest);
-        assert_eq!(c.stopped_wsl_notices().count(), 0);
-        assert_eq!(c.pending.values().filter(|call| matches!(call, Call::StartTarget(_))).count(), 1);
+        assert_eq!(pending_id(&c, |call| matches!(call, Call::StartTarget(_))), id);
+        c.handle(Message::Response { id, result: json!({}) });
         target(&mut c, "guest", json!({ "status": "connected" }));
         assert_eq!(c.stopped_wsl_notices().count(), 0);
         target(&mut c, "guest", stopped());
         assert_eq!(c.stopped_wsl_notices().count(), 1);
+    }
+
+    #[test]
+    fn live_view_recovery_retries_even_after_fallback_history_loaded() {
+        for reconnect in [false, true] {
+            let mut c = client();
+            let key = ThreadKey::new("remote", "chat");
+            c.open(&key);
+            let id = pending_id(&c, |call| matches!(call, Call::Subscribe(k) if k == &key));
+            c.handle(Message::Error { id: Some(id), error: ErrorObject::new(
+                ErrorCode::from_wire("retention_journal_unavailable"), "storage is unavailable"
+            ) });
+            let history = pending_id(&c, |call| matches!(call, Call::Read(k) if k == &key));
+            c.handle(Message::Response { id: history, result: json!({
+                "items": [], "position": { "epoch": 1, "seq": 1 }, "prompts": []
+            }) });
+            assert!(c.state.transcripts[&key].is_loaded());
+            assert!(c.live_view_unavailable(&key));
+            if reconnect {
+                target(&mut c, "remote", json!({ "status": "offline" }));
+                target(&mut c, "remote", json!({ "status": "connected" }));
+            } else {
+                c.open(&key);
+                c.open(&key);
+            }
+            let id = pending_id(&c, |call| matches!(call, Call::Subscribe(k) if k == &key));
+            c.handle(Message::Response { id, result: json!({
+                "mode": "reset", "epoch": 1, "headSeq": 1, "control": "free"
+            }) });
+            assert!(!c.live_view_unavailable(&key));
+            assert!(c.errors.is_empty());
+        }
     }
 
     #[test]

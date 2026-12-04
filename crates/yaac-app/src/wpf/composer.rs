@@ -297,9 +297,9 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, insert: Option<&Value>) ->
     let mut editor_text = text;
     let mut notices = vec![];
     if let Some(a) = state.arrivals.last() {
-        let title = state.summary(&a.key).map_or("Thread", |s| s.title.as_str());
+        let title = state.summary(&a.key).map(|s| s.title.as_str());
         notices.push(
-            json!({ "id": "arrival", "text": format!("{title} needs {}", a.kind.word()),
+            json!({ "id": "arrival", "text": header::request_arrival_notice(title, a.kind.word()),
             "actions": [action(&format!("openRequest:{}", a.key.address()), "Open", true)] }),
         );
     }
@@ -363,7 +363,7 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, insert: Option<&Value>) ->
                 v["showEditor"] = json!(false);
                 notices.push(json!({
                     "id": "targetConnection", "text": notice,
-                    "actions": stopped.then(|| action("startWsl", "Start it", true)).into_iter().collect::<Vec<_>>()
+                    "actions": stopped.then(|| action("startWsl", "Start it", !app.client.start_target_pending(&key.target))).into_iter().collect::<Vec<_>>()
                 }));
                 v["notices"] = json!(notices);
                 app.ui.wpf_text.borrow_mut().fields(&mut v, &draft, text, Instant::now());
