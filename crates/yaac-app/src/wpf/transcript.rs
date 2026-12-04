@@ -8,7 +8,7 @@ use yaac_core::permission::{self, BudgetFields, PermissionDecision};
 use yaac_core::requests::{self, CardState};
 use yaac_core::sending::{self, SendState};
 use yaac_core::transcript::Transcript;
-use yaac_core::{turns, wake};
+use yaac_core::{public_extension, turns, wake};
 use yaac_protocol::{
     AgentCallKind, AgentCallOutcome, ApprovalAnswer, InputPart, Item, ItemBody, ItemStatus, MeshPeer, QuestionAnswer,
     QuestionAnswers, RequestBody, RequestItem, RequestResponse, RequestState, TextRole, ToolKind, TurnId,
@@ -182,6 +182,7 @@ fn card(app: &YaacApp, viewing: &ThreadKey, key: &ThreadKey, transcript: &Transc
     let mut questions = vec![];
     let mut fields = vec![];
     let mut dialog = None;
+    let mut generic_answer = false;
     let (kind, title, text) = match &request.body {
         RequestBody::Approval(a) => {
             let mut lines = vec![];
@@ -300,11 +301,16 @@ fn card(app: &YaacApp, viewing: &ThreadKey, key: &ThreadKey, transcript: &Transc
         RequestBody::Form(f) => (
             "form",
             f.source.clone().unwrap_or_else(|| "Form".to_owned()),
-            if pending && app.ui.platform != yaac_core::input::Platform::Android { format!("{}\nThis form must be answered in the harness itself.", f.message) } else { f.message.clone() },
+            if pending { format!("{}\nThis form must be answered in the harness itself.", f.message) } else { f.message.clone() },
         ),
         RequestBody::Unknown(unknown) => {
-            let summary = unknown.fields.get("publicSummary").and_then(Value::as_str)
-                .filter(|text| !text.trim().is_empty()).unwrap_or("This request type needs a newer YAAC.");
+            let summary = public_extension::summary(unknown).unwrap_or("This request type needs a newer YAAC.");
+            if is_pending && app.ui.platform == yaac_core::input::Platform::Android {
+                for action in public_extension::actions(unknown, pending) {
+                    generic_answer |= matches!(action.operation, Some(public_extension::Operation::Respond(_)));
+                    actions.push(action.descriptor());
+                }
+            }
             let text = if app.ui.platform == yaac_core::input::Platform::Android {
                 summary.to_owned()
             } else if pending {
@@ -323,9 +329,9 @@ fn card(app: &YaacApp, viewing: &ThreadKey, key: &ThreadKey, transcript: &Transc
     let approval_layout = (!approval.is_null()).then(|| approval_action_layout(app, &actions));
     let label = place
         .map_or_else(|| label.clone(), |place| format!("{label}\n{place}"));
-    let answer_elsewhere = (is_pending && matches!(request.body, RequestBody::Form(_) | RequestBody::Unknown(_)))
-        .then_some("Answer this request in the harness or in a YAAC client that supports it.");
-    json!({ "pending": is_pending, "answerElsewhere": answer_elsewhere, "approval": approval, "approvalLayout": approval_layout, "requestId": request.request_id, "requestLocation": (request.state == RequestState::Pending).then(|| json!({ "target":key.target,"threadId":key.thread,"requestId":request.request_id })), "kind": kind, "title": title, "text": text, "tone": tone, "status": label,
+    let answer_elsewhere = (is_pending && !generic_answer && matches!(request.body, RequestBody::Unknown(_)))
+        .then_some(public_extension::ANSWER_ELSEWHERE);
+    json!({ "pending": is_pending, "canAnswerHere": generic_answer, "answerElsewhere": answer_elsewhere, "approval": approval, "approvalLayout": approval_layout, "requestId": request.request_id, "requestLocation": (request.state == RequestState::Pending).then(|| json!({ "target":key.target,"threadId":key.thread,"requestId":request.request_id })), "kind": kind, "title": title, "text": text, "tone": tone, "status": label,
         "actions": actions, "questions": questions, "fields": fields, "dialog": dialog })
 }
 
@@ -499,9 +505,9 @@ fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
         ItemBody::Notice(n) => budget_card(app, key, &n.text),
         ItemBody::Unknown(unknown) if app.ui.platform == yaac_core::input::Platform::Android => {
             let kind = unknown.tag("kind");
-            let summary = unknown.fields.get("publicSummary").and_then(Value::as_str).filter(|text| !text.trim().is_empty())
-                .map_or_else(|| format!("{kind} needs a newer YAAC."), str::to_owned);
-            json!({ "kind": "unknownItem", "fallback": { "summary": summary, "state": item.status.as_str() }, "actions": [] })
+            let summary = public_extension::summary(unknown).map_or_else(|| format!("{kind} needs a newer YAAC."), str::to_owned);
+            let actions: Vec<_> = public_extension::actions(unknown, false).iter().map(public_extension::Action::descriptor).collect();
+            json!({ "kind": "unknownItem", "fallback": { "summary": summary, "state": item.status.as_str() }, "actions": actions })
         }
         ItemBody::Handoff(h) => {
             let source = ThreadKey::new(key.target.clone(), h.forked_from.clone());
@@ -1008,6 +1014,12 @@ fn project_timeline(app: &YaacApp, transcript: &yaac_core::transcript::Transcrip
         "cursor": app.ui.timeline.force_cursor, "group": app.ui.timeline.force_group, "hover": hover })
 }
 
+const HTML_UNAVAILABLE: &str = "Opening isolated HTML requires a WebView with isolated profile support.";
+
+fn android_html_available(app: &YaacApp) -> bool {
+    app.browsers.external.as_ref().is_some_and(|host| host.isolated_html)
+}
+
 fn conversation(app: &YaacApp, map: &AttentionMap, markdown: &mut super::markdown_view::MarkdownView, key: &ThreadKey, preview: bool) -> Value {
     use yaac_core::timeline::{JUMP_BOTTOM, JUMP_LATEST, JUMP_NEW_SUFFIX, JUMP_ONE};
     let state = &app.client.state;
@@ -1043,9 +1055,21 @@ fn conversation(app: &YaacApp, map: &AttentionMap, markdown: &mut super::markdow
         let id = card.id();
         let browser = app.browsers.reason(&app.client, Some(key)).is_none();
         let android_html = app.ui.platform == yaac_core::input::Platform::Android && card.is_html();
+        let html_unavailable = (android_html && !android_html_available(app)).then_some(HTML_UNAVAILABLE);
         let actions = card.actions(browser && !android_html).into_iter()
-            .map(|(command,label)| sidebar_view::action(&format!("artifact{command:?}"), label, true))
-            .collect::<Vec<_>>();
+            .map(|(command, label)| {
+                let reason = (command == crate::artifacts::Command::Open).then_some(html_unavailable).flatten();
+                let mut action = sidebar_view::action(&format!("artifact{command:?}"), label, reason.is_none());
+                if let Some(reason) = reason { action["detail"] = json!(reason); }
+                action
+            }).collect::<Vec<_>>();
+        let progress = app.artifacts.status.get(&id).filter(|text| !text.is_empty());
+        let status = match (progress, html_unavailable) {
+            (Some(progress), Some(reason)) => Some(format!("{progress}\n{reason}")),
+            (Some(progress), None) => Some(progress.clone()),
+            (None, Some(reason)) => Some(reason.to_owned()),
+            (None, None) => None,
+        };
         let from = (card.worker != *key).then(|| yaac_core::copies::header(state, &card.worker).text());
         let text = [from.as_deref(), (card.artifact.name != card.artifact.title).then_some(card.artifact.name.as_str())].into_iter().flatten().collect::<Vec<_>>().join("\n");
         let parts: Vec<_> = card.inline_image().into_iter().map(|source| json!({
@@ -1055,7 +1079,7 @@ fn conversation(app: &YaacApp, map: &AttentionMap, markdown: &mut super::markdow
         })).collect();
         rows.push(json!({"id": id, "kind":"artifact","parts":parts, "title":card.artifact.title, "text":text, "filename":card.artifact.name,
             "publishedAt":card.publication_time(app.zone),
-            "mermaidSource":app.artifacts.diagrams.get(&id), "status":app.artifacts.status.get(&id), "actions":actions}));
+            "mermaidSource":app.artifacts.diagrams.get(&id), "status":status, "actions":actions}));
     }
     let active_wake = show_wakes.then(|| wake::sticky(state, key)).flatten();
     if let Some(schedule) = active_wake {
@@ -1078,7 +1102,9 @@ fn conversation(app: &YaacApp, map: &AttentionMap, markdown: &mut super::markdow
     }
     let active_focus = active_wake.filter(|wake| app.ui.focus_wake.as_ref().is_some_and(|(thread, id)| thread == key && id == &wake.id))
         .map(|wake| wake::item_id(&wake.id));
-    let focus = active_focus.or_else(|| focus.and_then(|id| transcript?.item(id).map(row_id).or_else(|| yaac_core::copies::find(state, key, id).map(|c| c.id()))));
+    let focus = if let Some(id) = focus {
+        transcript.and_then(|t| t.item(id).map(row_id)).or_else(|| yaac_core::copies::find(state, key, id).map(|c| c.id()))
+    } else { active_focus };
     let focus_token = focus.as_ref().map(|id| {
         if app.ui.platform == yaac_core::input::Platform::Android && app.ui.wake_focus_serial != 0 {
             format!("{}:{id}", app.ui.wake_focus_serial)
@@ -1260,6 +1286,7 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
         if app.client.state.transcripts.get(&k).and_then(|t| t.prompts.as_ref())
             .is_some_and(|prompts| prompts.iter().any(|p| p.item_id == id))
         {
+            app.ui.focus_wake = None;
             app.ui.focus_card = None;
             app.ui.scroll_to = Some(id.clone());
             app.apply(vec![Action::FocusHistory(k, id)]);
@@ -1315,6 +1342,9 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
                 .map(|destination| Action::GoToWakeSchedule(k, destination))
         };
         let action = action.ok_or("This wake schedule action is no longer available.")?;
+        if matches!(&action, Action::GoToWakeSchedule(_, wake::Destination::Pinned { .. })) {
+            app.ui.scroll_to = None;
+        }
         app.apply(vec![action]);
         if act == "openWakeSchedule" {
             app.ui.focus_card = None;
@@ -1337,8 +1367,8 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
                 if card.is_html() && app.ui.platform == yaac_core::input::Platform::Android
                     && command == crate::artifacts::Command::Open
                 {
-                    if !app.browsers.external.as_ref().is_some_and(|host| host.isolated_html) {
-                        return Err("Opening isolated HTML requires a WebView with isolated profile support.".into());
+                    if !android_html_available(app) {
+                        return Err(HTML_UNAVAILABLE.into());
                     }
                     command = crate::artifacts::Command::Browser;
                 }
@@ -1354,13 +1384,37 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
             app.apply(vec![Action::OpenAt(copy.worker, Some(copy.item))]);
             return Ok(());
         }
-        if !matches!(act, "checkLatest" | "answerQuestions" | "dialogDismiss") && !act.starts_with("approval:") && !act.starts_with("permission:") && !act.starts_with("dialog:") {
+        if !matches!(act, "checkLatest" | "answerQuestions" | "dialogDismiss") && !act.starts_with("approval:") && !act.starts_with("permission:") && !act.starts_with("dialog:") && !act.starts_with("public:") {
             return unavailable();
         }
         (copy.worker, copy.item)
     } else if let Some(item) = selected_item(app, id.as_str()) {
         (k, item)
     } else { return unavailable() };
+    if let Some(public_id) = act.strip_prefix("public:") {
+        let state = &app.client.state;
+        let body = state.transcripts.get(&k).and_then(|t| t.item(&item)).map(|item| &item.body);
+        let (variant, pending) = match body {
+            Some(ItemBody::Unknown(variant)) => (variant, None),
+            Some(ItemBody::Request(r)) => match &r.body {
+                RequestBody::Unknown(variant) if r.state == RequestState::Pending => (variant, Some(r)),
+                _ => return Err("This request action is no longer available.".into()),
+            },
+            _ => return Err("This action is no longer available.".into()),
+        };
+        let offered = public_extension::actions(variant, pending.is_some() && state.may_answer(&k));
+        let chosen = offered.into_iter().find(|action| action.id == public_id)
+            .ok_or("This action is no longer available.")?;
+        let action = match chosen.operation.ok_or_else(|| chosen.reason.unwrap_or("This action is unavailable."))? {
+            public_extension::Operation::Refresh => Action::CheckLatest(k),
+            public_extension::Operation::Respond(response) => Action::Respond {
+                viewing, key: k, request: pending.ok_or("This answer is unavailable.")?.request_id.clone(),
+                response, summary: chosen.label.to_owned(),
+            },
+        };
+        app.apply(vec![action]);
+        return Ok(());
+    }
     if let Some((verb, index)) = act.split_once(':')
         && matches!(verb, "openImage" | "previewImage" | "openAttachment")
         && let Ok(index) = index.parse::<usize>()
@@ -1633,6 +1687,14 @@ mod tests {
         assert_eq!(focused["focusId"], schedule);
         command(&mut app, "transcript.action", &jump).unwrap();
         assert_ne!(view(&app, &map, &mut md)["focusToken"], focused["focusToken"]);
+        let transcript = app.client.state.transcripts.get_mut(&key).unwrap();
+        transcript.prompts = serde_json::from_value(json!([{"itemId":"wake-user","title":"Schedule the wake"}])).unwrap();
+        command(&mut app, "transcript.prompt", &json!({ "id": "wake-user" })).unwrap();
+        assert_eq!(view(&app, &map, &mut md)["focusId"], "wake-user");
+        assert!(app.ui.focus_wake.is_none());
+        command(&mut app, "transcript.action", &jump).unwrap();
+        app.apply(vec![Action::OpenRequest(key.clone())]);
+        assert!(app.ui.focus_wake.is_none());
 
         let now = app.now();
         app.client.state.threads.get_mut(&key).unwrap().summary.wake = None;
@@ -1658,6 +1720,10 @@ mod tests {
         let item = serde_json::from_value(json!({
             "id":"future", "turnId":"wake-request", "status":"deferred",
             "kind":"futureFeature", "publicSummary":"Preparing a snapshot", "secret":"redact-me",
+            "publicActions": [
+                {"id":"update-42","label":"Update status","kind":"refresh","enabled":true},
+                {"id":"choose-42","label":"Choose target","kind":"refresh","enabled":true,"input":"tree"},
+            ],
         })).unwrap();
         transcript.upsert(item, transcript.revision + 1);
         let mut md = super::super::markdown_view::MarkdownView::default();
@@ -1666,11 +1732,108 @@ mod tests {
         let row = projected["rows"].as_array().unwrap().iter().find(|row| row["id"] == "future").unwrap();
         assert_eq!(row["fallback"]["summary"], "Preparing a snapshot");
         assert_eq!(row["fallback"]["state"], "deferred");
-        assert_eq!(row["actions"], json!([]));
+        assert_eq!(row["actions"][0]["id"], "public:update-42");
+        assert_eq!(row["actions"][0]["enabled"], true);
+        assert_eq!(row["actions"][1]["enabled"], false);
+        assert!(row["actions"][1]["detail"].is_string());
         assert!(!row.to_string().contains("redact-me"));
+        for (id, accepted) in [("public:update-42", true), ("public:choose-42", false), ("public:forged", false)] {
+            assert_eq!(command(&mut app, "transcript.action", &json!({
+                "id": "future", "action": id, "threadId": key.address(), "fallback": true,
+            })).is_ok(), accepted);
+        }
         assert!(command(&mut app, "transcript.action", &json!({
             "id": "future", "action": "futureUnavailable", "threadId": key.address(), "fallback": true,
         })).is_err());
+    }
+
+    #[test]
+    fn android_projects_unknown_pending_request_actions_without_exposing_the_answer_payload() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        crate::screenshot::setup(&mut app, "wake-ended");
+        app.ui.platform = yaac_core::input::Platform::Android;
+        let key = selected_thread(&app).unwrap().clone();
+        let transcript = app.client.state.transcripts.get_mut(&key).unwrap();
+        transcript.upsert(serde_json::from_value(json!({
+            "id": "future-request-item", "turnId": "wake-request", "status": "inProgress", "kind": "request",
+            "requestId": "future-request", "state": "pending", "requestKind": "futureDecision",
+            "publicSummary": "Confirm rollout", "private": "hide-me",
+            "publicActions": [
+                {"id":"go-42","label":"Confirm","kind":"respond","enabled":true,
+                    "response":{"requestKind":"futureDecision","token":"opaque-answer-data"}},
+                {"id":"wrong-kind","label":"Wrong kind","kind":"respond","enabled":true,
+                    "response":{"requestKind":"elsewhere","token":"other"}},
+            ],
+        })).unwrap(), transcript.revision + 1);
+        let mut md = super::super::markdown_view::MarkdownView::default();
+        let map = AttentionMap::compute(&app.client.state);
+        let frame = view(&app, &map, &mut md);
+        let row = frame["rows"].as_array().unwrap().iter().find(|row| row["id"] == "future-request-item").unwrap();
+        assert_eq!(row["fallback"]["summary"], "Confirm rollout");
+        assert_eq!(row["actions"][0]["id"], "public:go-42");
+        assert_eq!(row["actions"][0]["enabled"], true);
+        assert_eq!(row["actions"][1]["enabled"], false);
+        assert!(!row.to_string().contains("opaque-answer-data") && !row.to_string().contains("hide-me"));
+        let action = |id| json!({
+            "id": "future-request-item", "action": id, "threadId": key.address(), "fallback": true,
+            "response": {"requestKind":"different-answer-from-renderer"},
+        });
+        assert!(command(&mut app, "transcript.action", &action("public:wrong-kind")).is_err());
+        command(&mut app, "transcript.action", &action("public:go-42")).unwrap();
+        assert_eq!(app.client.state.transcripts[&key].local_answers[&yaac_protocol::RequestId::from("future-request")].summary, "Confirm");
+        assert!(command(&mut app, "transcript.action", &action("public:go-42")).is_err());
+    }
+
+    #[test]
+    fn known_form_keeps_its_source_and_message_on_android() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        let key = yaac_core::demo::threads::orchestrator();
+        app.apply(vec![Action::Open(key.clone())]);
+        app.ui.platform = yaac_core::input::Platform::Android;
+        let transcript = &app.client.state.transcripts[&key];
+        let item: Item = serde_json::from_value(json!({
+            "id": "form-item", "kind": "request", "turnId": "turn", "status": "inProgress",
+            "requestId": "form", "state": "pending", "requestKind": "form", "source": "Rollout integrator",
+            "message": "Choose a region for the rollout",
+        })).unwrap();
+        let ItemBody::Request(request) = &item.body else { panic!("form fixture") };
+        let row = card(&app, &key, &key, transcript, &item, request);
+        assert_eq!(row["kind"], "form");
+        assert_eq!(row["title"], "Rollout integrator");
+        assert!(string(&row, "text").contains("Choose a region for the rollout"));
+    }
+
+    #[test]
+    fn android_artifact_card_explains_missing_webview_isolation() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        let key = yaac_core::demo::threads::orchestrator();
+        app.apply(vec![Action::Open(key.clone())]);
+        app.ui.platform = yaac_core::input::Platform::Android;
+        app.browsers.enable_external_host();
+        app.client.state.threads.get_mut(&key).unwrap().summary.artifacts = Some(vec![yaac_protocol::GeneratedArtifact {
+            inline_preview: None, upload_id: "u_artifact_html_test".into(), size: 8, name: "report.html".into(),
+            title: "Report".into(), published_at: None,
+        }]);
+        let mut md = super::super::markdown_view::MarkdownView::default();
+        let map = AttentionMap::compute(&app.client.state);
+        let read = |app: &YaacApp, md: &mut super::super::markdown_view::MarkdownView| {
+            view(app, &map, md)["rows"].as_array().unwrap().iter().find(|row| row["kind"] == "artifact").unwrap().clone()
+        };
+        let row = read(&app, &mut md);
+        assert_eq!(row["status"], HTML_UNAVAILABLE);
+        assert!(row["actions"].as_array().unwrap().iter().any(|a| a["id"] == "artifactOpen" && a["enabled"] == false));
+        assert!(row["actions"].as_array().unwrap().iter().any(|a| a["id"] == "artifactDownload" && a["enabled"] == true));
+        let id = string(&row, "id").to_owned();
+        app.artifacts.status.insert(id.clone(), "Downloaded".into());
+        assert_eq!(read(&app, &mut md)["status"], format!("Downloaded\n{HTML_UNAVAILABLE}"));
+        app.artifacts.status.remove(&id);
+        app.browsers.external.as_mut().unwrap().isolated_html = true;
+        let row = read(&app, &mut md);
+        assert!(row["status"].is_null());
+        assert!(row["actions"].as_array().unwrap().iter().any(|a| a["id"] == "artifactOpen" && a["enabled"] == true));
     }
 
     #[test]
@@ -1728,7 +1891,14 @@ mod tests {
         app.apply(vec![Action::Open(root.clone())]);
         app.client.set_showing(vec![root.clone()]);
         app.pump_demo();
+        app.ui.platform = yaac_core::input::Platform::Android;
+        app.client.state.hub.thread_wake = true;
+        app.client.state.threads.get_mut(&root).unwrap().summary.wake = Some(yaac_protocol::ThreadWake {
+            id: "schedule".into(), remaining: 1, total: 1, queued: false, next_fire_at: None,
+        });
+        app.ui.focus_wake = Some((root.clone(), "schedule".into()));
         app.apply(vec![Action::OpenRequest(worker.clone())]);
+        assert!(app.ui.focus_wake.is_none());
         let map = AttentionMap::compute(&app.client.state);
         let mut md = super::super::markdown_view::MarkdownView::default();
         let view = view(&app, &map, &mut md);

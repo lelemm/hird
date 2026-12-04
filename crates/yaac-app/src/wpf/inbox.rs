@@ -7,8 +7,9 @@
 
 use super::*;
 use yaac_core::dialogs::{self, DialogDraft};
+use yaac_core::public_extension;
 use yaac_protocol::attach::{self, INBOX_THREAD};
-use yaac_protocol::{DialogAnswer, DialogNode, DialogRequest, RequestId, RequestState, TargetId, ThreadId};
+use yaac_protocol::{DialogAnswer, DialogNode, DialogRequest, RequestBody, RequestId, RequestItem, RequestState, TargetId, ThreadId};
 
 /// The dialog part of a frame: what the renderer walks. `enabled` is false once the integrator
 /// has gone or the request is not this window's to answer; Dismiss stays.
@@ -58,16 +59,17 @@ pub(super) fn rows(app: &YaacApp) -> Value {
             .into_iter()
             .map(|e| {
                 let target_name = state.target_name(e.target);
+                let title = dialogs::inbox_title(&e.request);
                 json!({
                     "id": format!("{}:{}", e.target, e.request.request_id),
-                    "fallback": { "summary": e.dialog.title,
-                        "state": if e.request.state == RequestState::Unknown { "Outcome unknown" } else { "Waiting for you" } },
+                    "fallback": { "summary": title, "state": inbox_state(&e.request) },
                     "actions": [sidebar_view::action("open", "Open", true)],
-                    "target": e.target, "requestId": e.request.request_id, "title": e.dialog.title,
-                    "source": e.dialog.source.name, "targetName": target_name,
-                    "detail": dialogs::source_line(e.dialog, &target_name),
+                    "target": e.target, "requestId": e.request.request_id, "title": title,
+                    "source": e.dialog.map(|dialog| &dialog.source.name), "targetName": target_name,
+                    "detail": e.dialog.map(|dialog| dialogs::source_line(dialog, &target_name)),
+                    "unsupported": e.dialog.is_none(),
                     "unknown": e.request.state == RequestState::Unknown,
-                    "gone": !e.dialog.channel_open,
+                    "gone": e.dialog.is_some_and(|dialog| !dialog.channel_open),
                 })
             })
             .collect(),
@@ -97,12 +99,44 @@ fn decorate_layout(node: &DialogNode, frame: &mut Value) {
     }
 }
 
+fn inbox_state(request: &RequestItem) -> &'static str {
+    match request.state {
+        RequestState::Pending => "Waiting for you",
+        RequestState::Unknown => "Outcome unknown",
+        _ => "Request closed",
+    }
+}
+
+fn unsupported_view(target: &TargetId, request: &RequestItem) -> Value {
+    let title = dialogs::inbox_title(request);
+    let mut actions = vec![];
+    if let RequestBody::Unknown(variant) = &request.body
+        && matches!(request.state, RequestState::Pending | RequestState::Unknown)
+    {
+        actions.extend(public_extension::actions(variant, false).iter().map(public_extension::Action::descriptor));
+    }
+    actions.push(sidebar_view::action("later", "Later", true));
+    let mut presentation = yaac_core::dialog_view::DialogView::new("unsupported-inbox", title, yaac_core::dialog_view::DialogWidth::Confirm);
+    presentation.body.push(yaac_core::dialog_view::Block::prose(public_extension::ANSWER_ELSEWHERE));
+    presentation.actions = vec![yaac_core::dialog_view::Action::cancel()];
+    json!({
+        "id": format!("{target}:{}", request.request_id),
+        "target": target, "requestId": request.request_id,
+        "title": title, "unsupported": true, "status": inbox_state(request),
+        "fallback": { "summary": title, "state": inbox_state(request) },
+        "actions": actions, "answerElsewhere": public_extension::ANSWER_ELSEWHERE,
+        "presentation": presentation,
+        "requestLocation": (request.state == RequestState::Pending)
+            .then(|| attach::RequestLocation::inbox(target.clone(), request.request_id.clone())),
+    })
+}
+
 /// The open inbox dialog, when one is shown (a sheet on the phone, a modal card on desktop).
 pub(super) fn view(app: &YaacApp) -> Value {
     let Some((target, request_id)) = &app.ui.inbox_dialog else { return Value::Null };
     let state = &app.client.state;
     let Some(request) = state.inbox.request(target, request_id) else { return Value::Null };
-    let Some(d) = dialogs::of(&request) else { return Value::Null };
+    let Some(d) = dialogs::of(&request) else { return unsupported_view(target, &request); };
     let key = (target.clone(), ThreadId::new(INBOX_THREAD), request_id.clone());
     let pending = request.state == RequestState::Pending;
     let target_name = state.target_name(target);
@@ -232,7 +266,22 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
                 }
                 _ => {}
             }
-            let Some(request) = app.client.state.inbox.request(&target, &request_id) else { return Ok(()) };
+            let Some(request) = app.client.state.inbox.request(&target, &request_id) else {
+                return if act.starts_with("public:") { Err("This request is no longer available.".into()) } else { Ok(()) };
+            };
+            if let Some(public_id) = act.strip_prefix("public:") {
+                let RequestBody::Unknown(variant) = &request.body else { return Err("This action is unavailable.".into()); };
+                if !matches!(request.state, RequestState::Pending | RequestState::Unknown) {
+                    return Err("This request action is no longer available.".into());
+                }
+                let actions = public_extension::actions(variant, false);
+                let action = actions.iter().find(|a| a.id == public_id);
+                if action.is_some_and(|a| matches!(a.operation, Some(public_extension::Operation::Refresh))) {
+                    app.apply(vec![Action::CheckInbox(target)]);
+                    return Ok(());
+                }
+                return Err(action.and_then(|a| a.reason).unwrap_or("This action is unavailable.").into());
+            }
             let Some(d) = dialogs::of(&request).cloned() else { return Ok(()) };
             if request.state != RequestState::Pending {
                 return Ok(());
@@ -271,6 +320,33 @@ mod tests {
         app.client.state.inbox.replace(serde_json::from_value(json!({
             "target": target, "requests": [dialog("d1", open)], "channels": [{ "channelId": "c1", "name": "deployer", "connected": open }] })).unwrap());
         target
+    }
+
+    #[test]
+    fn an_unknown_inbox_request_stays_in_needs_you_and_uses_a_generic_sheet() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        let target = app.client.state.targets[0].entry.id.clone();
+        app.client.state.inbox.replace(serde_json::from_value(json!({
+            "target": target, "channels": [], "requests": [{
+                "requestId": "future", "requestKind": "futureInbox", "state": "pending",
+                "publicSummary": "Pick a rollout region", "secret": "do not disclose",
+                "publicActions": [{"id":"latest","label":"Check latest","kind":"refresh","enabled":true}]
+            }],
+        })).unwrap());
+        let listed = rows(&app);
+        assert_eq!(listed[0]["title"], "Pick a rollout region");
+        assert_eq!(listed[0]["unsupported"], true);
+        app.apply(vec![Action::NeedsNext]);
+        let sheet = view(&app);
+        assert_eq!(sheet["requestId"], "future");
+        assert_eq!(sheet["fallback"]["summary"], "Pick a rollout region");
+        assert_eq!(sheet["answerElsewhere"], public_extension::ANSWER_ELSEWHERE);
+        assert_eq!(sheet["actions"][0]["id"], "public:latest");
+        assert!(!sheet.to_string().contains("do not disclose"));
+        assert!(command(&mut app, "inbox.action", &json!({
+            "target": target, "requestId": "future", "action": "public:forged",
+        })).is_err());
     }
 
     #[test]

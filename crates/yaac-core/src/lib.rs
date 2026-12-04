@@ -62,6 +62,7 @@ pub mod prefs;
 pub mod themes;
 pub mod settings;
 pub mod ssh_setup;
+pub mod public_extension;
 pub mod requests;
 pub mod row_view;
 pub mod running_commands;

@@ -245,14 +245,20 @@ fun InboxDialogSheet(data: JsonObject, send: (String, Any?) -> Unit) {
     val requestId = data["requestId"].str
     val values = remember(target, requestId) { androidx.compose.runtime.mutableStateMapOf<String, Any?>() }
     val pending = data["pending"].flag()
+    val unsupported = data["unsupported"].flag()
     val act: (String) -> Unit = { action ->
         val payload = mutableMapOf<String, Any?>("target" to target, "requestId" to requestId, "action" to action)
         if (action.startsWith("dialog:")) payload["values"] = DialogValues.payload(data["layout"], values)
         send("inbox.action", payload)
     }
-    val close = { if (pending) act("dialogDismiss") else act("later") }
+    val close = { if (pending && !unsupported) act("dialogDismiss") else act("later") }
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 24.dp).clip(RoundedCornerShape(8.dp)).background(c.raised).padding(20.dp).verticalScroll(rememberScrollState())) {
+            if (unsupported) {
+                val model = dev.yaac.android.ui.transcript.PublicRow.read(data)
+                PublicRowContent(model) { action -> act(action.id) }
+                return@Column
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 T(data["title"].str, LocalType.current.title, modifier = Modifier.weight(1f))
                 IconButton(YIcon.Close, "Close", onClick = close)
@@ -281,7 +287,7 @@ fun InboxRows(rows: JsonElement?, send: (String, Any?) -> Unit) {
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 T(r["title"].str, LocalType.current.ui.copy(fontSize = 15.sp), maxLines = 1)
-                T("${r["source"].str} · ${r["targetName"].str}", LocalType.current.small, c.muted, maxLines = 1)
+                T(listOfNotNull(r["source"].text, r["targetName"].text).joinToString(" · "), LocalType.current.small, c.muted, maxLines = 1)
             }
         }
     }

@@ -334,8 +334,8 @@ pub fn needs_you(state: &AppState, map: &AttentionMap, now: i64) -> Vec<NeedsYou
         .into_iter()
         .map(|e| NeedsYouEntry {
             key: ThreadKey::new(e.target.clone(), yaac_protocol::ThreadId::new(yaac_protocol::attach::INBOX_THREAD)),
-            title: e.dialog.title.clone(),
-            attention: Attention::Request(crate::hints::RequestKindWord::Dialog),
+            title: crate::dialogs::inbox_title(&e.request).to_owned(),
+            attention: Attention::Request(crate::hints::RequestKindWord::of(&e.request.body)),
             target_name: state.target_name(e.target),
             muted: false,
             dialog: Some(e.request.request_id),

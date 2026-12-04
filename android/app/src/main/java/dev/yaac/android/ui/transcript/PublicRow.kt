@@ -48,7 +48,7 @@ internal data class PublicRow(
             val actions = descriptors?.mapNotNull(::action).orEmpty()
             val pending = row["pending"].flag() || row["requestLocation"]["requestId"].text != null
             val limitation = row["answerElsewhere"].text ?: ELSEWHERE.takeIf {
-                pending && (actions.isEmpty() || actions.any { !it.enabled })
+                pending && !row["canAnswerHere"].flag() && (actions.isEmpty() || actions.any { !it.enabled })
             }
             val legacyText = row["text"].text ?: row["title"].text ?: row["lead"].text
             return PublicRow(id, summary ?: legacyText ?: INCOMPATIBLE, state.text ?: row["status"].text,

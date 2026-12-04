@@ -676,7 +676,7 @@ fn context_proxy(ctx: &RequestContext, socks: u16) -> Result<(), String> {
 // Only the private controller pipe supplies this path. No part of a browser URL
 // is interpreted as a host filename, and other tabs have separate request contexts.
 wrap_resource_handler! {
-    struct ArtifactResponse { stream: ResourceHandler, csp: Option<String> }
+    struct ArtifactResponse { stream: ResourceHandler, csp: Option<String>, utf8: bool }
     impl ResourceHandler {
         fn open(&self, request: Option<&mut cef::Request>, handle: Option<&mut i32>, callback: Option<&mut Callback>) -> i32 {
             self.stream.open(request, handle, callback)
@@ -686,8 +686,8 @@ wrap_resource_handler! {
             self.stream.response_headers(Some(response), length, redirect);
             response.set_header_by_name(Some(&"X-Content-Type-Options".into()), Some(&"nosniff".into()), 1);
             response.set_header_by_name(Some(&"Cache-Control".into()), Some(&"no-store".into()), 1);
+            if self.utf8 { response.set_charset(Some(&"utf-8".into())); }
             if let Some(csp) = &self.csp {
-                response.set_charset(Some(&"utf-8".into()));
                 response.set_header_by_name(Some(&"Content-Security-Policy".into()), Some(&csp.as_str().into()), 1);
                 response.set_header_by_name(Some(&"Referrer-Policy".into()), Some(&"no-referrer".into()), 1);
                 response.set_header_by_name(Some(&"X-DNS-Prefetch-Control".into()), Some(&"off".into()), 1);
@@ -713,7 +713,7 @@ wrap_scheme_handler_factory! {
                 return Some(StreamResourceHandler::new(404, "Not Found".into(), "text/plain".into(), None, None));
             };
             Some(ArtifactResponse::new(
-                StreamResourceHandler::new_with_stream(self.mime.clone(), stream), self.csp.clone()))
+                StreamResourceHandler::new_with_stream(self.mime.clone(), stream), self.csp.clone(), self.mime.starts_with("text/")))
         }
     }
 }

@@ -97,7 +97,8 @@ internal class IsolatedHtml(
                         report("The HTML snapshot could not be read.")
                     } }.getOrNull()
                     return if (input == null) blocked() else WebResourceResponse("text/html", "UTF-8", 200, "OK",
-                        mapOf("Content-Security-Policy" to permissions.policy, "Cache-Control" to "no-store",
+                        mapOf("Content-Type" to "text/html; charset=UTF-8",
+                            "Content-Security-Policy" to permissions.policy, "Cache-Control" to "no-store",
                             "Referrer-Policy" to "no-referrer", "X-DNS-Prefetch-Control" to "off",
                             "Permissions-Policy" to "camera=(), microphone=(), geolocation=(), payment=(), usb=()"), input)
                 }

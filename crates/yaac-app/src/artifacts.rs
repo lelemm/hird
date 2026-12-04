@@ -329,10 +329,6 @@ fn materialize(t: Transfer) -> Result<ResultFile, String> {
         .suffix(&format!(".{suffix}"))
         .tempfile()
         .map_err(|e| e.to_string())?;
-    // Mark the browser copy as UTF-8 without changing the downloaded snapshot.
-    if t.command == Command::Browser && matches!(suffix, "txt" | "html" | "htm") && !t.bytes.starts_with(b"\xef\xbb\xbf") {
-        file.write_all(b"\xef\xbb\xbf").map_err(|e| e.to_string())?;
-    }
     file.write_all(&t.bytes).map_err(|e| e.to_string())?;
     if t.command == Command::Browser {
         return Ok(ResultFile::Browser(t.viewing, file, name.to_owned()));
@@ -419,36 +415,32 @@ mod tests {
     #[test]
     fn artifact_snapshot_verification_precedes_materialization() {
         let key = yaac_core::demo::threads::notes();
-        let bytes = b"<script>sample</script>".to_vec();
-        let artifact = GeneratedArtifact {
-            inline_preview: None,
-            upload_id: format!("u_artifact_md_{:x}", Sha256::digest(&bytes)).into(),
-            title: "Report".into(),
-            name: "report.md".into(),
-            size: bytes.len() as u64,
-            published_at: None,
-        };
-        let transfer = |bytes| Transfer {
-            token: 1,
-            viewing: key.clone(),
-            card: ArtifactCard {
-                worker: key.clone(),
-                artifact: artifact.clone(),
-            },
-            command: Command::Browser,
-            bytes,
-            deadline: Instant::now(),
-        };
-        assert!(materialize(transfer(vec![1])).is_err());
-        let Ok(ResultFile::Browser(_, file, name)) = materialize(transfer(bytes.clone())) else {
-            panic!("expected browser document")
-        };
-        assert_eq!(name, "report.md");
-        assert_eq!(file.path().extension().unwrap(), "txt");
-        assert_eq!(
-            std::fs::read(file.path()).unwrap(),
-            [b"\xef\xbb\xbf".as_slice(), &bytes].concat()
-        );
+        let bytes = "<p>Relatório</p>".as_bytes().to_vec();
+        for (ext, suffix) in [("md", "txt"), ("html", "html"), ("htm", "htm")] {
+            let artifact = GeneratedArtifact {
+                inline_preview: None,
+                upload_id: format!("u_artifact_{ext}_{:x}", Sha256::digest(&bytes)).into(),
+                title: "Report".into(),
+                name: format!("report.{ext}"),
+                size: bytes.len() as u64,
+                published_at: None,
+            };
+            let transfer = |bytes| Transfer {
+                token: 1,
+                viewing: key.clone(),
+                card: ArtifactCard { worker: key.clone(), artifact: artifact.clone() },
+                command: Command::Browser,
+                bytes,
+                deadline: Instant::now(),
+            };
+            assert!(materialize(transfer(vec![1])).is_err());
+            let Ok(ResultFile::Browser(_, file, name)) = materialize(transfer(bytes.clone())) else {
+                panic!("expected browser document");
+            };
+            assert_eq!(name, artifact.name);
+            assert_eq!(file.path().extension().unwrap(), suffix);
+            assert_eq!(std::fs::read(file.path()).unwrap(), bytes);
+        }
     }
 }
 

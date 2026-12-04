@@ -802,7 +802,7 @@ impl Browsers {
         {
             if self.external.is_some() {
                 // The native phone browser handles the confirmed URL directly.
-                crate::browser::open(request.url.as_str());
+                crate::browser::open_confirmed(request.url.as_str());
             } else {
                 self.open_external_link(client, &request.thread, &request.url);
             }

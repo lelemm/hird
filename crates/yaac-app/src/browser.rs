@@ -8,6 +8,21 @@ pub(crate) fn openable(url: &str) -> bool {
     (url.starts_with("https://") || url.starts_with("http://")) && !url.chars().any(char::is_control)
 }
 
+/// Used for a confirmed link in an isolated snapshot on an embedded browser host.
+pub(crate) fn open_confirmed(url: &str) {
+    #[cfg(feature = "desktop")]
+    open(url);
+    #[cfg(not(feature = "desktop"))]
+    if openable(url) {
+        let url = url.to_owned();
+        std::thread::spawn(move || {
+            if let Err(error) = crate::platform::open_browser_url(&url) {
+                eprintln!("could not open the confirmed link in a browser: {error}");
+            }
+        });
+    }
+}
+
 /// Opens `url` in the background; a failure is only logged (the user sees nothing open and
 /// can use Copy link).
 pub(crate) fn open(url: &str) {

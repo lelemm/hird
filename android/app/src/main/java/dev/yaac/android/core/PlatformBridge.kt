@@ -7,6 +7,7 @@ import android.content.ActivityNotFoundException
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -193,6 +194,40 @@ object PlatformBridge {
 
     @JvmStatic
     fun openUrl(url: String): Boolean = start(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+
+    @JvmStatic
+    fun openBrowserUrl(url: String): Boolean {
+        val context = app ?: return false
+        val uri = Uri.parse(url)
+        val scheme = uri.scheme?.takeIf { it == "http" || it == "https" } ?: return false
+        if (uri.host.isNullOrEmpty()) return false
+        val probe = Intent(Intent.ACTION_VIEW, Uri.parse("$scheme://browser-probe.invalid/")).addCategory(Intent.CATEGORY_BROWSABLE)
+        val pm = context.packageManager
+        val preferred = pm.resolveActivity(probe, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
+        val matches = pm.queryIntentActivities(probe, PackageManager.MATCH_DEFAULT_ONLY or PackageManager.GET_RESOLVED_FILTER)
+            .mapNotNull { match ->
+                val activity = match.activityInfo?.takeIf { it.exported } ?: return@mapNotNull null
+                val filter = match.filter
+                val anySite = filter != null && filter.hasCategory(Intent.CATEGORY_BROWSABLE)
+                    && filter.hasDataScheme(scheme) && filter.countDataAuthorities() == 0
+                    && filter.countDataPaths() == 0 && filter.countDataSchemeSpecificParts() == 0
+                WebHandler(activity.packageName, activity.name, anySite)
+            }
+        val intents = browserTargets(preferred, matches).map { browser ->
+            Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE)
+                .setClassName(browser.packageName, browser.className)
+        }
+        val first = intents.firstOrNull()
+        val opened = first != null && runCatching {
+            val intent = if (intents.size == 1) first else Intent.createChooser(first, "Open in a browser")
+                .putExtra(Intent.EXTRA_INITIAL_INTENTS, intents.drop(1).toTypedArray())
+            start(intent)
+        }.getOrDefault(false)
+        if (!opened) main.post {
+            android.widget.Toast.makeText(context, "No browser could open this link.", android.widget.Toast.LENGTH_LONG).show()
+        }
+        return opened
+    }
 
     @JvmStatic
     fun openDocument(path: String): Boolean {

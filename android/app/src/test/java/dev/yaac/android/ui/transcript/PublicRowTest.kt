@@ -2,6 +2,7 @@ package dev.yaac.android.ui.transcript
 
 import dev.yaac.android.core.FrameJson
 import dev.yaac.android.core.objects
+import dev.yaac.android.ui.isTranscriptCard
 import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -55,6 +56,11 @@ class PublicRowTest {
         assertEquals("Snapshot", notice.summary)
         assertEquals("Queued for upload", notice.state)
         assertFalse(notice.incompatible)
+    }
+
+    @Test fun knownFormKeepsItsSpecializedCard() {
+        assertTrue(isTranscriptCard("form"))
+        assertFalse(isTranscriptCard("futureForm"))
     }
 
     @Test fun incompleteDescriptorHasVisibleIncompatibility() {

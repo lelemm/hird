@@ -75,6 +75,11 @@ pub trait PlatformHooks: Send + Sync {
         Err(unsupported())
     }
 
+    /// Open a confirmed snapshot URL in a browser.
+    fn open_browser_url(&self, url: &str) -> std::io::Result<()> {
+        self.open_url(url)
+    }
+
     /// Open a local document with the system's viewer.
     fn open_document(&self, path: &std::path::Path) -> std::io::Result<()> {
         let _ = path;
@@ -263,6 +268,11 @@ pub(crate) fn clipboard_files() -> Option<Vec<PathBuf>> {
 }
 
 /// Open a URL through the embedder (`browser::open` checks it is `http`/`https` first).
+#[cfg(not(feature = "desktop"))]
+pub(crate) fn open_browser_url(url: &str) -> std::io::Result<()> {
+    hooks().ok_or_else(unsupported)?.open_browser_url(url)
+}
+
 #[cfg(not(feature = "desktop"))]
 pub(crate) fn open_url(url: &str) -> std::io::Result<()> {
     hooks().ok_or_else(unsupported)?.open_url(url)

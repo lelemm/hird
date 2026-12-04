@@ -846,9 +846,12 @@ fn inbox_rows(ui: &mut egui::Ui, app: &YaacApp, side: Rect, top: f32, actions: &
     for e in entries {
         let rect = Rect::from_min_size(pos2(side.left() + INSET, y), vec2(side.width() - INSET * 2.0, row::TWO));
         let resp = ui.interact(rect, egui::Id::unique(("inbox-row", e.request.request_id.to_string())), Sense::click());
-        let line = format!("{} · {}", e.dialog.source.name, state.target_name(e.target));
-        ux_side::caption_row(ui, &p, rect, ux::interaction(&resp), Mark::NeedsYou, &e.dialog.title, &line);
-        if resp.on_hover_text(yaac_core::dialogs::source_line(e.dialog, &state.target_name(e.target))).clicked() {
+        let target = state.target_name(e.target);
+        let line = e.dialog.map_or_else(|| target.clone(), |dialog| format!("{} · {target}", dialog.source.name));
+        let detail = e.dialog.map_or_else(|| yaac_core::public_extension::ANSWER_ELSEWHERE.to_owned(),
+            |dialog| yaac_core::dialogs::source_line(dialog, &target));
+        ux_side::caption_row(ui, &p, rect, ux::interaction(&resp), Mark::NeedsYou, yaac_core::dialogs::inbox_title(&e.request), &line);
+        if resp.on_hover_text(detail).clicked() {
             actions.push(Action::OpenInboxDialog(e.target.clone(), e.request.request_id.clone()));
         }
         y += row::TWO;

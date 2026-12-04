@@ -219,6 +219,10 @@ impl PlatformHooks for Bridge {
         self.open("openUrl", url)
     }
 
+    fn open_browser_url(&self, url: &str) -> std::io::Result<()> {
+        self.open("openBrowserUrl", url)
+    }
+
     fn open_document(&self, path: &Path) -> std::io::Result<()> {
         self.open("openDocument", &path.to_string_lossy())
     }

@@ -1484,7 +1484,7 @@ impl YaacApp {
             Modal::Quit => ui.quit_confirm,
             Modal::OpenAddress => ui.open_address.is_some(),
             Modal::ExternalLink => self.external_link_confirmation().is_some(),
-            Modal::Inbox => shell && ui.inbox_dialog.as_ref().is_some_and(|(t, r)| state.inbox.request(t, r).is_some_and(|q| yaac_core::dialogs::of(&q).is_some())),
+            Modal::Inbox => shell && ui.inbox_dialog.as_ref().is_some_and(|(t, r)| state.inbox.request(t, r).is_some()),
             Modal::TargetConfirmation => self.surface() == Surface::Settings && ui.settings_page == Page::Targets && ui.set.confirming(),
             Modal::TerminalPaste => {
                 let on = crate::preview_ui::on_screen(self);
@@ -2056,7 +2056,10 @@ impl YaacApp {
                 Action::OpenImage(source, name) => self.images.open(source, name),
                 Action::OlderHistory(k) => self.client.older_history(&k),
                 Action::NewerHistory(k) => self.client.newer_history(&k),
-                Action::FocusHistory(k, item) => self.client.focus_history_item(&k, item),
+                Action::FocusHistory(k, item) => {
+                    self.ui.focus_wake = None;
+                    self.client.focus_history_item(&k, item);
+                }
                 Action::LatestHistory(k) => {
                     self.client.latest_history(&k);
                     self.ui.scroll_end = true;
@@ -2079,6 +2082,7 @@ impl YaacApp {
                     self.open(&k, i);
                 }
                 Action::OpenRequest(k) => {
+                    self.ui.focus_wake = None;
                     let copy = self.client.state.selected_thread()
                         .filter(|a| !self.ui.settings && self.browsers.chat_visible(a))
                         .and_then(|a| yaac_core::copies::open_copy_of(&self.client.state, a, &k));
@@ -3456,6 +3460,7 @@ impl YaacApp {
                 (worker, item)
             };
             self.client.browser_interaction(Some(&key));
+            self.ui.focus_wake = None;
             self.ui.scroll_to = Some(focus.clone());
             self.ui.focus_card = Some(focus);
             if !self.browsers.chat_visible(&key) { self.browsers.select_chat(&key); }

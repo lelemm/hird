@@ -78,7 +78,9 @@ class TranscriptStates {
     fun of(thread: String, row: String) = map.getOrPut("$thread\u0000$row") { RowState() }
 }
 
-private val CardKinds = setOf("workflow", "artifact", "approval", "permission", "question", "budget", "dialog")
+private val CardKinds = setOf("workflow", "artifact", "approval", "permission", "question", "form", "budget", "dialog")
+
+internal fun isTranscriptCard(kind: String) = kind in CardKinds
 private val ProseKinds = setOf("agent", "task", "notice", "file", "mesh")
 private val ActivityKinds = setOf("call", "tool", "activity", "worked", "changes")
 
@@ -94,10 +96,8 @@ fun TranscriptRow(row: JsonObject, threadId: String, state: RowState, send: (Map
         when {
             kind == "shell" -> ShellRow(row, state, submit)
             kind == "user" -> UserRow(row, state, submit)
-            kind == "request" || kind == "form"
-                || kind == "question" && row["pending"].flag() && row["questions"].list.any { it["id"].text == null } ->
-                GenericTranscriptRow(row, threadId, state, send)
-            kind in CardKinds -> CardRow(row, state, submit)
+            kind == "request" -> GenericTranscriptRow(row, threadId, state, send)
+            isTranscriptCard(kind) -> CardRow(row, state, submit)
             kind in ActivityKinds -> ActivityRow(row, state, submit)
             kind == "handoff" -> HandoffRow(row)
             kind == "compaction" -> T(row["divider"].str, LocalType.current.small, LocalYaac.current.muted)
@@ -272,6 +272,9 @@ private fun CardRow(row: JsonObject, state: RowState, submit: (ActionItem, Boole
     val c = LocalYaac.current
     val type = LocalType.current
     val workflow = row["kind"].str == "workflow"
+    val questions = row["questions"].list
+    val unsupportedQuestions = row["kind"].str == "question" && row["pending"].flag()
+        && questions.any { it["id"].text == null || it["text"].text == null }
     val edge = if (workflow || row["kind"].str == "artifact") c.rule else c.tone(row["tone"].text, c.warning)
     Row(Modifier.fillMaxWidth().padding(vertical = 8.dp).clip(RoundedCornerShape(6.dp)).background(c.card).height(IntrinsicSize.Min)) {
         Box(Modifier.width(3.dp).fillMaxHeight().background(edge))
@@ -308,7 +311,10 @@ private fun CardRow(row: JsonObject, state: RowState, submit: (ActionItem, Boole
             }
             Details(row, state, submit)
             Attachments(row, submit)
-            DisableSelection { Questions(row, state); Fields(row, state) }
+            if (unsupportedQuestions) {
+                for (question in questions) question["text"].text?.let { T(it) }
+                T("Answer this request in the harness or in a compatible YAAC client.", type.small, c.muted)
+            } else DisableSelection { Questions(row, state); Fields(row, state) }
             row["dialog"].obj()?.let { d ->
                 Spacer(Modifier.height(4.dp))
                 DialogLayout(d, state.dialog) { id -> submit(ActionItem("dialog:$id", id, true, null, false, null, emptyList(), false), true) }
@@ -316,7 +322,10 @@ private fun CardRow(row: JsonObject, state: RowState, submit: (ActionItem, Boole
             row["status"].text?.let { Spacer(Modifier.height(6.dp)); T(it, type.small, c.tone(row["tone"].text, c.muted)) }
             Spacer(Modifier.height(4.dp))
             // Decisions on a request stack full width; an artifact's actions share one row.
-            Actions(row, submit, stacked = !workflow && row["kind"].str != "artifact")
+            val actions = ActionItem.list(row["actions"]).map { action ->
+                if (unsupportedQuestions && action.id == "answerQuestions") action.copy(enabled = false) else action
+            }
+            ActionButtons(actions, submit, stacked = !workflow && row["kind"].str != "artifact")
         }
     }
 }

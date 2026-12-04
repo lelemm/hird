@@ -515,7 +515,16 @@ pub struct Inboxes {
 pub struct InboxEntry<'a> {
     pub target: &'a TargetId,
     pub request: RequestItem,
-    pub dialog: &'a DialogRequest,
+    pub dialog: Option<&'a DialogRequest>,
+}
+
+pub fn inbox_title(request: &RequestItem) -> &str {
+    match &request.body {
+        RequestBody::Dialog(dialog) => &dialog.title,
+        RequestBody::Unknown(variant) => crate::public_extension::summary(variant).unwrap_or("Inbox request"),
+        RequestBody::Form(form) => &form.message,
+        _ => "Inbox request",
+    }
 }
 
 impl Inboxes {
@@ -543,13 +552,13 @@ impl Inboxes {
         Some(r)
     }
 
-    /// Every dialog that needs the user, oldest first per target: open, or with an unknown
+    /// Every inbox request that needs the user, oldest first per target: open, or with an unknown
     /// outcome (the user must check it). A submitted one is waiting on the target, not the user.
     pub fn needing_you(&self) -> Vec<InboxEntry<'_>> {
         let mut out = Vec::new();
         for (target, inbox) in &self.targets {
             for raw in &inbox.requests {
-                let Some(dialog) = of(raw) else { continue };
+                let dialog = of(raw);
                 let Some(request) = self.request(target, &raw.request_id) else { continue };
                 if matches!(request.state, RequestState::Pending | RequestState::Unknown) {
                     out.push(InboxEntry { target, request, dialog });

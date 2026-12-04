@@ -623,7 +623,11 @@ pub(crate) fn inbox_modal(ctx: &egui::Context, app: &mut YaacApp, actions: &mut 
         return;
     };
     let Some(d) = dialogs::of(&request).cloned() else {
-        app.ui.inbox_dialog = None;
+        use yaac_core::dialog_view::{Action as DialogAction, Block, DialogView, DialogWidth};
+        let mut view = DialogView::new("unsupported-inbox", dialogs::inbox_title(&request), DialogWidth::Confirm);
+        view.body.push(Block::prose(yaac_core::public_extension::ANSWER_ELSEWHERE));
+        view.actions = vec![DialogAction::cancel()];
+        if !ux_dialog::show_with(ctx, &app.p, &view, None).is_empty() { app.ui.inbox_dialog = None; }
         return;
     };
     let p = app.p;
