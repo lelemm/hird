@@ -22,6 +22,7 @@ fn inline_identity(action: &mut Value, agent: &agentcall::InlineAgent) {
     }));
     action["provider"] = json!(agent.provider);
     action["finished"] = json!(agent.finished);
+    action["starting"] = json!(agent.starting);
 }
 
 fn peer_action(app: &YaacApp, map: &AttentionMap, peer_data: &MeshPeer, gone: bool) -> Value {
@@ -366,6 +367,8 @@ fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
             let pills: Vec<_> = line.pills.iter().enumerate().map(|(index, pill)| {
                 let mut action = sidebar_view::action(&format!("openCall:{index}"), &pill.label, pill.key.is_some());
                 action["machine"] = json!(pill.machine);
+                action["anchor"] = json!(format!("transcript.row.{}.agent.{index}", item.id));
+                action["detailAnchor"] = json!(format!("transcript.agent.{}.call.{index}", item.id));
                 inline_identity(&mut action, &agentcall::InlineAgent::pill(&app.client.state, map, pill));
                 action
             }).collect();

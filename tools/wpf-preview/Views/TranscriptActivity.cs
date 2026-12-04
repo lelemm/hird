@@ -140,7 +140,7 @@ internal sealed class TranscriptActivity : StackPanel
         }
         AddLabel(line, data.Value("lead").Text(), tone);
         foreach (var pill in pills.Take(3))
-            line.Children.Add(Pill(pill));
+            line.Children.Add(AgentPill(pill, open, anchor: pill.Value("anchor").OptionalText()));
         if (pills.Length > 3)
             AddLabel(line, $"+{pills.Length - 3}", tone);
         AddLabel(line, data.Value("after").Text(), tone);
@@ -179,7 +179,7 @@ internal sealed class TranscriptActivity : StackPanel
             AddLabel(peers, data.Value("heading").Text(), tone);
             foreach (var pill in pills)
             {
-                peers.Children.Add(Pill(pill));
+                peers.Children.Add(AgentPill(pill, open, anchor: pill.Value("detailAnchor").OptionalText()));
                 if (pill.Value("suffix").OptionalText() is { } suffix) AddLabel(peers, suffix, tone);
                 if (pill.Value("detail").OptionalText() is { } detail)
                     AddLabel(peers, detail, tone);
@@ -298,14 +298,14 @@ internal sealed class TranscriptActivity : StackPanel
     private static readonly Geometry OpenChevron = IconPath("M 2.6,4.55 L 6,7.94 9.4,4.55");
     private static readonly Geometry FailedMark = IconPath("M 2.6,2.6 L 9.4,9.4 M 9.4,2.6 L 2.6,9.4");
 
-    private FrameworkElement Pill(JsonElement data) => AgentPill(data, open);
-
-    internal static FrameworkElement AgentPill(JsonElement data, Action<JsonElement> open, bool caption = false)
+    internal static FrameworkElement AgentPill(JsonElement data, Action<JsonElement> open,
+        bool caption = false, string? anchor = null)
     {
         var title = data.Value("inlineName").OptionalText() ?? data.Value("label").Text();
         var target = data.Value("machine").OptionalText();
         var clickable = data.Value("enabled").Flag();
         var text = Label(title, TranscriptColors.Text);
+        text.Name = "AgentLabel";
         text.SetResourceReference(TextBlock.FontSizeProperty, caption ? "Design.type.caption.size" : "Design.type.ui.size");
         text.Margin = new Thickness(0);
         var face = new DockPanel { VerticalAlignment = VerticalAlignment.Center };
@@ -314,7 +314,19 @@ internal sealed class TranscriptActivity : StackPanel
         var identity = new Grid { Width = size, Height = size, VerticalAlignment = VerticalAlignment.Center,
             Opacity = finished ? .45 : 1 };
         identity.SetResourceReference(FrameworkElement.MarginProperty, "Design.space.xs.right");
-        if (AgentsRow.ReadLogo(data.Value("logo").Text()) is { } logo)
+        if (anchor is not null)
+            AutomationProperties.SetAutomationId(identity, anchor + ".logo");
+        if (data.Value("starting").Flag())
+        {
+            var waiting = new TextBlock
+            {
+                FontFamily = YaacFonts.Icons, FontSize = size, Foreground = TranscriptColors.Muted,
+                VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center,
+            };
+            waiting.SetResourceReference(TextBlock.TextProperty, "Design.icons.waiting");
+            identity.Children.Add(waiting);
+        }
+        else if (AgentsRow.ReadLogo(data.Value("logo").Text()) is { } logo)
         {
             var ink = data.Value("logoColor").OptionalText();
             identity.Children.Add(new System.Windows.Shapes.Path
@@ -339,7 +351,12 @@ internal sealed class TranscriptActivity : StackPanel
         }
         face.Children.Add(identity);
         face.Children.Add(text);
-        if (!clickable) return face;
+        if (!clickable)
+        {
+            if (anchor is not null)
+                AutomationProperties.SetAutomationId(face, anchor);
+            return face;
+        }
         var button = new Button
         {
             Style = (Style)Application.Current.FindResource("YaacQuietButton"), Content = face, Padding = new Thickness(0),
@@ -351,6 +368,8 @@ internal sealed class TranscriptActivity : StackPanel
         button.MouseLeave += (_, _) => Underline();
         button.IsKeyboardFocusedChanged += (_, _) => Underline();
         AutomationProperties.SetName(button, title);
+        if (anchor is not null)
+            AutomationProperties.SetAutomationId(button, anchor);
         button.Click += (_, _) => open(data);
         return button;
     }

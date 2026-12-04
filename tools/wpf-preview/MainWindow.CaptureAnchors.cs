@@ -75,6 +75,10 @@ public partial class MainWindow
             var id = AutomationProperties.GetAutomationId(element);
             if (id.StartsWith("timeline.", StringComparison.Ordinal) || id.StartsWith("transcript.compaction.", StringComparison.Ordinal))
                 Surface(id, element, element is Button);
+            if (id.StartsWith("transcript.agent.", StringComparison.Ordinal) ||
+                id.StartsWith("transcript.row.", StringComparison.Ordinal) && id.Contains(".agent.", StringComparison.Ordinal))
+                Surface(id, element, element is Button, id.EndsWith(".logo", StringComparison.Ordinal)
+                    ? null : CaptureDescendant<TextBlock>(element, "AgentLabel"));
         }
         Surface("composer", ComposerColumn);
         Surface("composer.editor", ComposerPane.Editor, true);
