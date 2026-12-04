@@ -748,6 +748,18 @@ export class Core {
         this.mesh?.turnCompleted(rt, turnId);
       }
       for (const r of rt.requests.values()) this.enqueueQuestionFollowup(rt, r);
+      if (rt.record.standaloneDeleteIntent) {
+        // Only read the original native scope. No startup path can execute
+        // Delete or remove YAAC history for an interrupted singleton.
+        const observed = await this.readStandaloneDelete(rt).catch((error) => {
+          this.opts.log(`Could not reconcile standalone Delete for ${rt.id}: ${(error as Error).message}`);
+          return undefined;
+        });
+        try { this.saveStandaloneDeleteObservation(rt, observed?.disposition); }
+        catch (error) {
+          this.opts.log(`Could not save standalone Delete reconciliation for ${rt.id}: ${(error as Error).message}`);
+        }
+      }
       this.updateIndex(rt);
       if (rt.hasSpilledRequests) this.watchRequestStorage(rt);
     }
@@ -4522,7 +4534,8 @@ export class Core {
   }
 
   requestProtectedByDelete(threadId: string): boolean {
-    return this.legacyNativeDeletes.has(threadId) || this.deleteReservationFor(threadId) !== undefined;
+    return this.legacyNativeDeletes.has(threadId) || this.deleteReservationFor(threadId) !== undefined
+      || this.thread(threadId)?.record.standaloneDeleteIntent !== undefined;
   }
 
   deletedRecipient(address: string): boolean {
@@ -4923,6 +4936,58 @@ export class Core {
     }
   }
 
+  private async readStandaloneDelete(rt: ThreadRuntime, invoked?: HarnessProvider) {
+    const intent = rt.record.standaloneDeleteIntent;
+    const instance = intent && this.registry.get(intent.instance);
+    const provider = instance?.provider;
+    const matches = () => !!intent && !rt.deleted && rt.record.standaloneDeleteIntent === intent
+      && rt.record.instance === intent.instance && rt.record.storeKey === intent.storeKey
+      && this.registry.get(intent.instance)?.provider === provider && instance?.descriptor.store.key === intent.storeKey
+      && rt.record.native === intent.observation.info.native && rt.record.createdAt === intent.threadCreatedAt;
+    if (!intent || !provider?.observeDelete || (invoked && provider !== invoked) || !matches()) {
+      throw new Error("The reviewed thread or harness store changed during Delete.");
+    }
+    const probe = (async () => {
+      const observed = await provider.observeDelete!(intent.observation);
+      if (invoked || observed.disposition !== "partial" || !provider.lookupThread) return observed;
+      // An arriving question may have grown the native rollout. A changed
+      // footprint still prevents a removal claim. The same live native
+      // session can be used to answer its question.
+      const current = await provider.lookupThread(intent.observation.info.native);
+      if (!current) return observed;
+      const reviewed = intent.observation.info;
+      if (current.native !== reviewed.native || current.createdAt !== reviewed.createdAt
+        || (current.parent ?? null) !== (reviewed.parent ?? null)) {
+        throw new Error("A different native session appeared during Delete recovery.");
+      }
+      return { disposition: "present" as const, detail: observed.detail };
+    })();
+    if (!invoked && !(await within(probe, NOW_INTERRUPT_WAIT_MS))) {
+      throw new Error("The harness did not finish checking the interrupted Delete.");
+    }
+    const observed = await probe;
+    if (!matches()) throw new Error("The reviewed thread or harness store changed during Delete.");
+    return observed;
+  }
+
+  private saveStandaloneDeleteObservation(rt: ThreadRuntime, disposition?: "unchanged" | "removed" | "partial" | "present"): void {
+    const present = disposition === "unchanged" || disposition === "present";
+    rt.record.nativeDeleteInterrupted = disposition === "removed" ? "removed"
+      : present ? undefined : "unverified";
+    const intent = rt.record.standaloneDeleteIntent;
+    // A request admitted during the call carries its own durable recovery
+    // flag. An unreadable request ledger still needs the original fence.
+    if (disposition === "removed" || (present && !rt.requestLedgerUnknown
+      && !this.requestStorage.has(rt))) {
+      delete rt.record.standaloneDeleteIntent;
+    }
+    try { rt.saveRecord(true); }
+    catch (error) {
+      rt.record.standaloneDeleteIntent = intent;
+      throw error;
+    }
+  }
+
   /**
    * `thread/delete` (D110). The native call precedes local removal. If work
    * arrives inside that call, reconcile the native outcome and keep the YAAC
@@ -4946,25 +5011,24 @@ export class Core {
           const instance = rt.record.instance;
           const store = rt.record.storeKey;
           const nativeId = rt.record.native;
+          if (!store) throw notActed("family_changed", "The harness store could not be verified for Delete.");
           this.assertRetentionWorkSettled(rt);
           this.assertStandaloneDeleteAdmission(rt);
           const earlierRequests = new Set(rt.requests.values());
+          rt.record.standaloneDeleteIntent = {
+            opId: p.opId, instance, storeKey: store, threadCreatedAt: rt.record.createdAt, observation: reviewed,
+          };
+          try { rt.saveRecord(true); }
+          catch (error) {
+            throw notActed("retention_journal_unavailable", `Could not save the native Delete intent: ${(error as Error).message}`);
+          }
           let nativeError: string | undefined;
           try { await provider.remove!(nativeId); }
           catch (error) { nativeError = (error as Error).message; }
-          let observed: Awaited<ReturnType<NonNullable<HarnessProvider["observeDelete"]>>> | undefined;
+          let observed: Awaited<ReturnType<Core["readStandaloneDelete"]>> | undefined;
           let observationError: string | undefined;
-          try {
-            observed = await provider.observeDelete(reviewed);
-            if (rt.record.instance !== instance || rt.record.storeKey !== store || rt.record.native !== nativeId
-              || provider !== this.provider(rt)) {
-              observed = undefined;
-              throw new Error("The reviewed thread or harness store changed during Delete.");
-            }
-          } catch (error) {
-            observed = undefined;
-            observationError = (error as Error).message;
-          }
+          try { observed = await this.readStandaloneDelete(rt, provider); }
+          catch (error) { observationError = (error as Error).message; }
           let workBlocker: string | undefined;
           try {
             this.assertRetentionWorkSettled(rt);
@@ -4975,9 +5039,7 @@ export class Core {
           } catch (error) { workBlocker = (error as Error).message; }
           if (workBlocker || observed?.disposition !== "removed") {
             const disposition = observed?.disposition;
-            rt.record.nativeDeleteInterrupted = disposition === "removed" ? "removed"
-              : disposition === "unchanged" ? undefined : "unverified";
-            rt.saveRecord();
+            this.saveStandaloneDeleteObservation(rt, disposition);
             const native = observed?.detail ?? observationError ?? (disposition === "removed" ? "The harness session was removed."
               : disposition === "unchanged" ? nativeError ?? "The harness session is still present."
                 : "YAAC could not verify complete removal of the harness session.");
@@ -5243,6 +5305,9 @@ export class Core {
         const itemId = `request:${ev.requestId}`;
         const secret = req.requestKind === "question" ? (req.questions ?? []).filter((q) => q.secret).map((q) => q.id) : [];
         const rec: RequestRecord = { requestId: ev.requestId, itemId, turnId: ev.turnId, requestKind: req.requestKind, state: "pending", secretQuestions: secret };
+        // This question can outlive a Delete that was stopped or interrupted.
+        // Even a later idle probe is not evidence that it was settled.
+        if (rt.record.standaloneDeleteIntent) rec.recoveredPending = true;
         if (req.requestKind === "approval" && !ev.userRule) rec.approval = req;
         const opening = { id: itemId, turnId: ev.turnId, status: "inProgress", startedAt: nowIso(),
           kind: "request", requestId: ev.requestId, state: "pending", blocking: ev.blocking ?? true, ...req } as Extract<Item, { kind: "request" }>;

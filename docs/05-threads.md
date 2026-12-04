@@ -430,6 +430,13 @@ still settled. A native call can leave only part of the footprint. The window sh
 outcome and never re-sends it. `thread/removed` drops the thread from the list and
 history and drops its pin, mute and unseen mark.
 
+A standalone native Delete saves its operation ID and verified native scope
+before calling the harness. After a crash the daemon reads that scope again and
+preserves the history and any pending requests. If the session is still present,
+its verified pending requests can be answered. If the native result is
+unavailable or uncertain, YAAC keeps the requests and explains why it cannot
+forward their answers.
+
 Before committing YAAC removals, the hub rechecks every participant's native
 identity, descendants and reviewed footprint. Each target repeats its check just
 before publishing its local removals. A restart keeps outstanding commits protected
