@@ -480,6 +480,7 @@ fn routed_delete_closes_the_source_gateway_before_dispatch_and_commits_only_veri
             daemon::THREAD_FAMILY_COMMIT_DELETE, daemon::HOUSEKEEPING_RELEASE] {
             target.set_family_answer(method, Ok(json!({})));
         }
+        target.set_family_answer(daemon::HOUSEKEEPING_STATUS, Ok(json!({ "status": "complete", "members": [] })));
     }
     local.set_family_answer(daemon::THREAD_FAMILY_APPLY, Ok(json!({
         "members": [{ "address": root, "wasArchived": false, "disposition": "deleted" }],
@@ -487,6 +488,20 @@ fn routed_delete_closes_the_source_gateway_before_dispatch_and_commits_only_veri
     let review = window.call(names::THREAD_FAMILY_FORECAST, json!({ "root": root, "action": "delete" })).unwrap();
     assert!(review["digest"].is_string());
     assert!(local.family_mutations().is_empty() && gateway.family_mutations().is_empty());
+    window.call(names::TARGETS_ENABLE, json!({ "id": sender, "enabled": false })).unwrap();
+    window.wait_status(&sender, ConnectionStatus::Disabled);
+    let refused = window.call(names::THREAD_FAMILY_APPLY, json!({ "cleanupId": "disabled-after-review",
+        "opId": "disabled-apply", "planDigest": review["digest"] })).unwrap_err();
+    assert_eq!(refused.code.as_str(), "admission_unavailable");
+    assert!(refused.message.contains("delete-sender"));
+    let blocked = window.call(names::THREAD_FAMILY_FORECAST, json!({ "root": root, "action": "delete" })).unwrap();
+    assert!(blocked["digest"].is_null());
+    assert_eq!(blocked["blockers"][0]["code"], "admission_unavailable");
+    assert!(local.family_mutations().is_empty() && gateway.family_mutations().is_empty());
+    window.call(names::TARGETS_ENABLE, json!({ "id": sender, "enabled": true })).unwrap();
+    window.wait_status(&sender, ConnectionStatus::Connected);
+    let review = window.call(names::THREAD_FAMILY_FORECAST, json!({ "root": root, "action": "delete" })).unwrap();
+    assert!(review["digest"].is_string());
     let cleanup = "delete-fixture";
     window.call(names::THREAD_FAMILY_APPLY, json!({ "cleanupId": cleanup, "opId": "fixture-delete",
         "planDigest": review["digest"] })).unwrap();
@@ -499,11 +514,93 @@ fn routed_delete_closes_the_source_gateway_before_dispatch_and_commits_only_veri
     assert_eq!(reserve["branches"], json!([]));
     assert_eq!(reserve["deleteAddresses"], json!([root]));
     assert!(gateway_calls.iter().all(|(method, _)| method != daemon::THREAD_FAMILY_APPLY));
+    let verified = gateway_calls.iter().position(|(method, params)|
+        method == daemon::HOUSEKEEPING_STATUS && params["cleanupId"] == cleanup && params["opId"].is_null()).unwrap();
+    let committed = gateway_calls.iter().position(|(method, _)|
+        method == daemon::THREAD_FAMILY_COMMIT_DELETE).unwrap();
+    assert!(verified < committed);
+    assert_eq!(gateway_calls.iter().filter(|(method, params)|
+        method == daemon::HOUSEKEEPING_STATUS && params["opId"].is_null()).count(), 2);
     let native_calls = local.family_mutations();
     let native = native_calls.iter().position(|method| method == daemon::THREAD_FAMILY_APPLY).unwrap();
     let commit = native_calls.iter().position(|method| method == daemon::THREAD_FAMILY_COMMIT_DELETE).unwrap();
     assert!(native < commit);
     assert_eq!(native_calls.iter().filter(|method| method.as_str() == daemon::THREAD_FAMILY_APPLY).count(), 1);
+    drop(window);
+    hub.shutdown();
+}
+
+#[test]
+fn a_fresh_window_can_read_partial_delete_history_and_reconcile_without_another_native_apply() {
+    let home = Home::new();
+    let local = FakeDaemon::new("delete-history");
+    let gateway = FakeDaemon::new("delete-check");
+    local.add_thread("root");
+    let retained_text = local.turn("root", "retained", 2);
+    for target in [&local, &gateway] {
+        target.set_features(vec![Capability::ThreadFamilyRetention, Capability::ThreadFamilyDelete]);
+        for method in [daemon::HOUSEKEEPING_RESERVE, daemon::HOUSEKEEPING_RENEW,
+            daemon::THREAD_FAMILY_COMMIT_DELETE, daemon::HOUSEKEEPING_RELEASE] {
+            target.set_family_answer(method, Ok(json!({})));
+        }
+        home.fakes.add(target);
+    }
+    let hub = home.start();
+    let window = hub.client();
+    let owner = window.add_target("delete-history").id;
+    let sender = window.add_target("delete-check").id;
+    window.wait_status(&owner, ConnectionStatus::Connected);
+    window.wait_status(&sender, ConnectionStatus::Connected);
+    let root = Address::new(&owner, &ThreadId::new("root"));
+    local.set_family_forecast(ThreadFamilyForecastResult {
+        root: root.clone(),
+        action: ThreadFamilyAction::Delete,
+        members: vec![member(root.clone(), None, "Retained transcript")],
+        remote_branches: vec![],
+        blockers: vec![],
+        windows_host_disk_unmeasured: None,
+    });
+    let partial = json!({ "address": root, "wasArchived": false, "disposition": "partial", "reason": "A companion remains." });
+    local.set_family_answer(daemon::THREAD_FAMILY_APPLY, Ok(json!({ "members": [partial], "stopReason": "A companion remains." })));
+    local.set_family_answer(daemon::HOUSEKEEPING_STATUS, Ok(json!({ "status": "stopped", "members": [partial], "stopReason": "A companion remains." })));
+    let review = window.call(names::THREAD_FAMILY_FORECAST, json!({ "root": root, "action": "delete" })).unwrap();
+    let cleanup = "delete-history-fixture";
+    window.call(names::THREAD_FAMILY_APPLY, json!({ "cleanupId": cleanup, "opId": "partial-delete",
+        "planDigest": review["digest"] })).unwrap();
+    let status = |c: &support::Client| c.call(names::HOUSEKEEPING_STATUS, json!({ "cleanupId": cleanup })).unwrap();
+    support::wait_until("The partial report holds the family", || {
+        let report = status(&window);
+        report["status"] == "needsReconciliation" && report["members"][0]["disposition"] == "partial"
+    });
+    assert!(local.family_calls().iter().all(|(method, _)| method != daemon::THREAD_FAMILY_COMMIT_DELETE));
+
+    let observer = hub.client();
+    let open = observer.routed(&owner, daemon::THREAD_SUBSCRIBE, json!({ "threadId": "root" })).unwrap();
+    assert_eq!(open["control"], "external");
+    assert!(open["takeOverBlocked"].as_str().unwrap().contains("history is read-only"));
+    let history = observer.routed(&owner, daemon::THREAD_READ, json!({ "threadId": "root" })).unwrap();
+    assert!(history["items"].as_array().unwrap().iter().any(|item| item["text"] == retained_text));
+    let denied = observer.routed(&owner, daemon::THREAD_DELETE, json!({
+        "threadId": "root", "opId": "invalid-attempt", "alsoInHarness": false,
+    })).unwrap_err();
+    assert_eq!(denied.code.as_str(), "family_reserved");
+
+    let deleted = json!({ "address": root, "wasArchived": false, "disposition": "deleted" });
+    local.set_family_answer(daemon::HOUSEKEEPING_STATUS, Ok(json!({ "status": "complete", "members": [deleted] })));
+    gateway.set_family_answer(daemon::HOUSEKEEPING_STATUS, Ok(json!({ "status": "needsReconciliation", "members": [],
+        "stopReason": "The source outbox cannot be verified." })));
+    support::wait_until("Reconciliation checks the source before commit", || {
+        status(&observer)["stopReason"].as_str().is_some_and(|reason| reason.contains("source outbox"))
+    });
+    assert!(local.family_calls().iter().all(|(method, _)| method != daemon::THREAD_FAMILY_COMMIT_DELETE));
+    gateway.set_family_answer(daemon::HOUSEKEEPING_STATUS, Ok(json!({ "status": "complete", "members": [] })));
+    support::wait_until("The original reviewed Delete settles", || status(&observer)["status"] == "complete");
+    let calls = local.family_calls();
+    let expected = calls.iter().find(|(method, _)| method == daemon::THREAD_FAMILY_APPLY).unwrap().1["opId"].clone();
+    assert!(calls.iter().any(|(method, params)| method == daemon::HOUSEKEEPING_STATUS && params["opId"] == expected));
+    assert_eq!(calls.iter().filter(|(method, _)| method == daemon::THREAD_FAMILY_APPLY).count(), 1);
+    assert_eq!(calls.iter().filter(|(method, _)| method == daemon::THREAD_FAMILY_COMMIT_DELETE).count(), 1);
+    drop(observer);
     drop(window);
     hub.shutdown();
 }

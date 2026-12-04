@@ -132,7 +132,7 @@ fn a_turn_on_the_real_daemon_survives_a_dropped_connection() {
 }
 
 #[test]
-fn manual_family_archive_and_restore_survive_the_confirming_window_closing() {
+fn manual_family_archive_restore_and_delete_survive_the_confirming_window_closing() {
     let Some(bundle) = bundle() else {
         eprintln!("SKIPPED: build daemon/dist/yaacd.mjs to run this test");
         return;
@@ -242,6 +242,28 @@ fn manual_family_archive_and_restore_survive_the_confirming_window_closing() {
         let unblocked = observer.call(forecast, json!({ "root": root, "action": next_action })).unwrap();
         assert!(unblocked["digest"].is_string(), "{unblocked}");
     }
+    let window = confirming_window();
+    window.subscribe(&target, thread);
+    let review = window.call(forecast, json!({ "root": root, "action": "delete" })).unwrap();
+    let reviewed = review["members"].as_array().unwrap();
+    assert_eq!(reviewed.len(), 2);
+    for address in [&root, &child_addr] {
+        assert!(reviewed.iter().any(|row| row["address"] == address.as_str()));
+    }
+    assert!(review["digest"].is_string(), "{review}");
+    let cleanup = "fixture-delete";
+    let acceptance = json!({ "cleanupId": cleanup, "opId": "apply-delete", "planDigest": review["digest"] });
+    assert_eq!(window.call(apply, acceptance.clone()).unwrap()["status"], "running");
+    drop(window);
+    wait_until("the daemon commits the reviewed Delete", || first.call(status, json!({ "cleanupId": cleanup })).ok()
+        .is_some_and(|result| result["status"] == "complete"));
+    let result = first.call(apply, acceptance).unwrap();
+    let members = result["members"].as_array().unwrap();
+    assert_eq!(members.len(), 2);
+    assert!(members.iter().all(|row| row["disposition"] == "deleted"));
+    let listing = visible(&first);
+    let rows = listing["changed"].as_array().unwrap();
+    assert!(rows.iter().all(|row| row["id"] != thread && row["id"] != child["id"]));
     drop(first);
     hub.shutdown();
 }

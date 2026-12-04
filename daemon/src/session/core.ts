@@ -10,7 +10,7 @@ import { isLanguageTag } from "../voice/language.js";
 import { Channels } from "./channels.js";
 import { RetentionJournal, type DeleteEvidence } from "./retention.js";
 import type { HousekeepingCommandRef, HousekeepingReserveParams, HousekeepingStatusParams, HousekeepingStatusResult, ThreadFamilyApplyParams, ThreadFamilyApplyResult } from "../protocol/generated/types.js";
-import { applyFamilyArchive, familyArchiveStatus, renewFamilyArchive, reserveFamilyArchive, type FamilyArchiveHooks } from "./retention-run.js";
+import { applyFamilyArchive, commitFamilyDelete, familyArchiveStatus, renewFamilyArchive, reserveFamilyArchive, type FamilyArchiveHooks } from "./retention-run.js";
 import { windowsHostDiskUnmeasured } from "./retention-space.js";
 import type { ConnectionView } from "../protocol/connection.js";
 // The session core: threads, journals, requests, control, the dispatcher, and the index —
@@ -536,8 +536,6 @@ export class Core {
     await this.registry.probe();
     await this.reconcileAfterRestart();
     this.channels.restore();
-    try { this.retention.resumeDeleteCommits((evidence) => this.publishFamilyDelete(evidence)); }
-    catch (error) { this.opts.log(`Could not finish the local family Delete commit: ${(error as Error).message}`); }
     await this.scanAll();
     // Queued user messages are delivered with no window attached.
     for (const rt of this.allThreads()) if (rt.userQueue.length > 0) this.pump(rt);
@@ -2117,20 +2115,23 @@ export class Core {
 
   // ── Subscriptions ──────────────────────────────────────────────────────────────────────
 
-  async subscribe(client: ClientLink, p: { threadId: string; epoch?: number | null; afterSeq?: number | null }, register: (cursor: number, mode: "replay" | "reset") => void): Promise<ThreadSubscribeResult> {
+  async subscribe(client: ClientLink, p: { threadId: string; epoch?: number | null; afterSeq?: number | null }, register: (cursor: number, mode: "replay" | "reset") => void, historyOnly = false): Promise<ThreadSubscribeResult> {
     const rt = this.requireThread(p.threadId);
-    await this.refreshExternal(rt);
-    await this.reconcileWorkflows(rt);
+    if (!historyOnly) {
+      await this.refreshExternal(rt);
+      await this.reconcileWorkflows(rt);
+    }
     // A harness sub-agent (D151) YAAC is not streaming is read again from the harness when it
     // is opened, as its parent may have moved it on since (a session in a terminal).
-    if (rt.record.subagent && !rt.activeTurn && !rt.projectionLoading) rt.projection = null;
-    const effective = await this.computeEffective(rt);
+    if (!historyOnly && rt.record.subagent && !rt.activeTurn && !rt.projectionLoading) rt.projection = null;
+    const effective = historyOnly ? undefined : await this.computeEffective(rt);
     this.flushDeltas(rt);
     const journal = this.journalOf(rt);
     journal.touch(client.key);
     const holder = this.holderOf(rt);
-    const c = controlFor(holder, client.key);
-    const blocked = rt.record.metadataPending ? METADATA_PENDING : rt.external.takeOverBlocked;
+    const c = historyOnly ? { control: "external" as const, controlHolder: "Family Delete review" } : controlFor(holder, client.key);
+    const blocked = historyOnly ? "This history is read-only while Delete is under review."
+      : rt.record.metadataPending ? METADATA_PENDING : rt.external.takeOverBlocked;
     const common = {
       control: c.control,
       ...(c.controlHolder ? { controlHolder: c.controlHolder } : {}),
@@ -2143,8 +2144,10 @@ export class Core {
       ...(rt.record.hold ? { hold: rt.record.hold } : {}),
     };
     // Someone is watching this thread: make sure its checkout's git status is known.
-    if (!rt.record.repoResolved || !rt.record.repo) void this.resolveProject(rt, true);
-    else if (rt.record.repo && !this.gitStatus.has(rt.record.repo.root)) void this.gitStatus.refresh(rt.record.repo.root, true);
+    if (!historyOnly) {
+      if (!rt.record.repoResolved || !rt.record.repo) void this.resolveProject(rt, true);
+      else if (!this.gitStatus.has(rt.record.repo.root)) void this.gitStatus.refresh(rt.record.repo.root, true);
+    }
     if (typeof p.epoch === "number" && typeof p.afterSeq === "number" && journal.canReplay(p.epoch, p.afterSeq)) {
       register(p.afterSeq, "replay");
       return { ...common, mode: "replay", epoch: journal.epoch, fromSeq: p.afterSeq + 1, headSeq: journal.headSeq };
@@ -4620,8 +4623,8 @@ export class Core {
     return familyArchiveStatus(this.retention, this.familyArchiveHooks(), params);
   }
 
-  commitFamilyDelete(command: HousekeepingCommandRef): void {
-    this.retention.commitDelete(command, (evidence) => this.publishFamilyDelete(evidence));
+  commitFamilyDelete(command: HousekeepingCommandRef): Promise<void> {
+    return commitFamilyDelete(this.retention, this.familyArchiveHooks(), command, (evidence) => this.publishFamilyDelete(evidence));
   }
 
   private publishFamilyDelete(evidence: DeleteEvidence[]): void {
@@ -4865,14 +4868,15 @@ export class Core {
     });
   }
 
-  private async requireRetentionSingleton(rt: ThreadRuntime, action: "archive" | "restore" | "delete"): Promise<void> {
+  private async requireRetentionSingleton(rt: ThreadRuntime, action: "archive" | "restore" | "delete",
+    evidence?: Map<string, NativeDeleteMember>): Promise<void> {
     const root = this.mesh?.addressOf?.(rt.id);
     if (!root) throw notActed("family_confirmation_required", "YAAC could not verify that this thread has no workers.");
-    const reviewed = await this.familyForecast({ root, action: action === "delete" ? "archive" : action });
-    const blocker = reviewed.blockers[0] ?? reviewed.members.flatMap((member) => member.blockers)
-      .find((blocker) => action !== "delete" || blocker.code !== "capability_missing");
+    const reviewed = await this.familyForecast({ root, action }, undefined, evidence);
+    const blocker = reviewed.blockers[0] ?? reviewed.members.flatMap((member) => member.blockers)[0];
     if (blocker) throw notActed(blocker.code, blocker.detail);
-    if (reviewed.remoteBranches.length || reviewed.members.length !== 1 || reviewed.members[0]?.address !== root) {
+    if (reviewed.remoteBranches.length || reviewed.members.length !== 1 || reviewed.members[0]?.address !== root
+      || reviewed.members[0]?.nativeScope !== root) {
       const reason = action === "delete" ? "Deleting the harness session may affect its workers."
         : "Verify and confirm the entire family before archiving or restoring it.";
       throw notActed("family_confirmation_required", reason);
@@ -4893,33 +4897,53 @@ export class Core {
         this.checkWriter(rt, client, true);
         if (p.alsoInHarness === true) {
           const provider = await this.gated(rt, "threadDelete", "remove");
-          await this.requireRetentionSingleton(rt, "delete");
+          const evidence = new Map<string, NativeDeleteMember>();
+          await this.requireRetentionSingleton(rt, "delete", evidence);
+          const [reviewed] = evidence.values();
+          if (!reviewed || !provider.observeDelete || provider !== this.provider(rt)) {
+            throw notActed("capability_missing", "The harness cannot verify the native Delete footprint.");
+          }
+          const instance = rt.record.instance;
+          const store = rt.record.storeKey;
+          const nativeId = rt.record.native;
           this.assertRetentionWorkSettled(rt);
           const earlierRequests = new Set(rt.requests.values());
-          const removal = await provider.remove!(rt.record.native)
-            .then(() => ({ ok: true as const }), (error: unknown) => ({ ok: false as const, error }));
+          let nativeError: string | undefined;
+          try { await provider.remove!(nativeId); }
+          catch (error) { nativeError = (error as Error).message; }
+          let observed: Awaited<ReturnType<NonNullable<HarnessProvider["observeDelete"]>>> | undefined;
+          let observationError: string | undefined;
+          try {
+            observed = await provider.observeDelete(reviewed);
+            if (rt.record.instance !== instance || rt.record.storeKey !== store || rt.record.native !== nativeId
+              || provider !== this.provider(rt)) {
+              observed = undefined;
+              throw new Error("The reviewed thread or harness store changed during Delete.");
+            }
+          } catch (error) {
+            observed = undefined;
+            observationError = (error as Error).message;
+          }
+          let workBlocker: string | undefined;
           try {
             this.assertRetentionWorkSettled(rt);
             if ([...rt.requests.values()].some((request) => !earlierRequests.has(request))) {
               throw notActed("retention_stopped", "A request arrived while the harness was deleting this thread.");
             }
-          } catch (error) {
-            // An adapter can already have removed its session. The journal is
-            // still ours, and keeping it is independent of the native result.
-            let observed: Awaited<ReturnType<NonNullable<HarnessProvider["lookupThread"]>>> | undefined;
-            try { observed = await provider.lookupThread?.(rt.record.native); }
-            catch { /* A failed read-back is uncertain. */ }
-            const present = observed?.native === rt.record.native;
-            rt.record.nativeDeleteInterrupted = observed === null ? "removed" : present ? undefined : "unverified";
+          } catch (error) { workBlocker = (error as Error).message; }
+          if (workBlocker || observed?.disposition !== "removed") {
+            const disposition = observed?.disposition;
+            rt.record.nativeDeleteInterrupted = disposition === "removed" ? "removed"
+              : disposition === "unchanged" ? undefined : "unverified";
             rt.saveRecord();
-            const native = observed === null ? "The harness session was removed."
-              : present ? "The harness session is still present." : "YAAC could not verify whether the harness session was removed.";
-            const message = `${(error as Error).message} ${native} YAAC kept the thread and its history.`;
+            const native = observed?.detail ?? observationError ?? (disposition === "removed" ? "The harness session was removed."
+              : disposition === "unchanged" ? nativeError ?? "The harness session is still present."
+                : "YAAC could not verify complete removal of the harness session.");
+            const message = [workBlocker, native, "YAAC kept the thread and its history."].filter(Boolean).join(" ");
             this.noticeItem(rt, "warning", message);
             this.updateIndex(rt);
-            throw rpc("retention_stopped", message);
+            throw rpc(workBlocker || disposition === "unchanged" ? "retention_stopped" : "outcome_unknown", message);
           }
-          if (!removal.ok) throw removal.error;
         } else {
           this.assertRetentionWorkSettled(rt);
           this.forgotten.add(this.nativeKey(rt.record.instance, rt.record.native));

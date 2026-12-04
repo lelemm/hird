@@ -1768,25 +1768,27 @@ export class Mesh implements CoreMeshHooks {
     // seen (live) to guess it before reading the schema.
     const text = typeof a.text === "string" ? a.text : typeof a.message === "string" ? a.message : "";
     if (!text.trim()) throw new ToolError("send_message needs text: the message to send (the parameter is called `text`).");
-    const r = this.resolve(a.to, "recipient");
-    if (r.address === this.addressOf(rt.id)) throw new ToolError("That is your own address; a message to yourself is not delivered.");
+    const candidate = typeof a.to === "string" && this.split(a.to.trim()) ? this.normalise(a.to.trim()) : null;
+    const retired = candidate !== null && this.isLocalAddress(candidate) && this.core.deletedRecipient(candidate);
+    const address = retired ? candidate : this.resolve(a.to, "recipient").address;
+    if (address === this.addressOf(rt.id)) throw new ToolError("That is your own address; a message to yourself is not delivered.");
     if (a.delivery !== undefined && a.delivery !== null && a.delivery !== "queue" && a.delivery !== "now") throw new ToolError("delivery must be \"queue\" (the default) or \"now\".");
     const now = a.delivery === "now";
-    if (!this.isReply(rt, r.address)) {
-      await this.ensurePermission(rt, { action: "message", summary: `Message ${this.labelOf(r.address)}`, recipients: [this.peerFor(r.address)] });
+    if (!retired && !this.isReply(rt, address)) {
+      await this.ensurePermission(rt, { action: "message", summary: `Message ${this.labelOf(address)}`, recipients: [this.peerFor(address)] });
     }
-    this.checkPairRate(rt, r.address);
+    this.checkPairRate(rt, address);
     const mode = await this.parentModeOf(rt).catch(() => null);
-    const sent = this.send({ from: this.addressOf(rt.id), fromRt: rt, senderSkipsApprovals: mode?.info ? neverAsks(mode.info) : undefined, to: r.address, kind: "message", text, inReplyTo: typeof a.inReplyTo === "string" ? a.inReplyTo : null, root: this.rootOf(rt), sentItem: true, sentTurn, now, reportReminder: a.reportReminder === true });
+    const sent = this.send({ from: this.addressOf(rt.id), fromRt: rt, senderSkipsApprovals: mode?.info ? neverAsks(mode.info) : undefined, to: address, kind: "message", text, inReplyTo: typeof a.inReplyTo === "string" ? a.inReplyTo : null, root: this.rootOf(rt), sentItem: true, sentTurn, now, reportReminder: a.reportReminder === true });
     // A `now` message is acted on at once: report what was done with it.
-    if (now) {
-      const recipient = this.localOf(r.address);
+    if (now && sent.receipt.status !== "failed") {
+      const recipient = this.localOf(address);
       if (recipient) await this.tryNow(recipient);
       else await this.untilRelayed(sent.id);
       const rec = this.store.get(sent.id);
       if (rec?.receipt) sent.receipt = rec.receipt;
     }
-    return `${this.receiptText(sent.receipt, this.labelOf(r.address))}\nMessage id: ${sent.id}\nThis is not a reply: call wait to receive one.`;
+    return `${this.receiptText(sent.receipt, this.labelOf(address))}\nMessage id: ${sent.id}\nThis is not a reply: call wait to receive one.`;
   }
 
   private receiptText(receipt: Receipt, label: string): string {

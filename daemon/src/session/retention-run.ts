@@ -243,7 +243,7 @@ export async function reserveFamilyArchive(journal: RetentionJournal, hooks: Fam
 }
 
 async function deleteReadBack(hooks: FamilyArchiveHooks, selected: DeleteEvidence[],
-  nativeError?: string): Promise<ThreadFamilyApplyResult> {
+  nativeError?: string, commitStarted = false): Promise<ThreadFamilyApplyResult> {
   const members: ThreadFamilyMemberResult[] = [];
   let stopReason: string | undefined;
   for (const proof of selected) {
@@ -254,10 +254,16 @@ async function deleteReadBack(hooks: FamilyArchiveHooks, selected: DeleteEvidenc
       const provider = hooks.provider(proof.instance, proof.storeKey);
       if (!provider?.observeDelete) throw new Error("The reviewed harness store is no longer available.");
       const observed = await provider.observeDelete(proof.observation);
+      if (hooks.provider(proof.instance, proof.storeKey) !== provider) {
+        throw new Error("The reviewed harness store changed during Delete read-back.");
+      }
       member.disposition = observed.disposition === "removed" ? "deleted" : observed.disposition === "unchanged" ? "failed" : "partial";
       member.reason = observed.detail ?? (member.disposition === "failed" ? nativeError ?? "The harness left the session unchanged." : undefined);
       try {
-        if (hooks.deleteWork(proof.address) !== proof.work) throw new Error("Work arrived while the harness was deleting this member.");
+        const work = hooks.deleteWork(proof.address);
+        if (work !== proof.work && !(commitStarted && work === "no local record")) {
+          throw new Error("Work arrived while the harness was deleting this member.");
+        }
       } catch (error) {
         member.reason = [member.reason, (error as Error).message, "YAAC kept the reviewed thread histories."].filter(Boolean).join(" ");
         stopReason ??= member.reason;
@@ -269,6 +275,23 @@ async function deleteReadBack(hooks: FamilyArchiveHooks, selected: DeleteEvidenc
     members.push(member);
   }
   return { members, ...(stopReason ? { stopReason } : {}) };
+}
+
+function verifyDeleteCommit(hooks: FamilyArchiveHooks) {
+  return async (plan: HousekeepingReserveParams, evidence: DeleteEvidence[],
+    baseline: readonly ArchiveSpaceSample[], commitStarted: boolean): Promise<void> => {
+    const deleted = new Set(evidence.map((member) => member.address));
+    const space = await archiveStorage(hooks, plan, deleted);
+    checkArchiveStorage(baseline, space, deleted);
+    const current = await deleteReadBack(hooks, evidence, undefined, commitStarted);
+    if (current.stopReason) throw new RpcError("outcome_unknown", current.stopReason);
+    hooks.checkDeleteAdmission(plan.deleteAddresses ?? []);
+  };
+}
+
+export function commitFamilyDelete(journal: RetentionJournal, hooks: FamilyArchiveHooks, command: HousekeepingCommandRef,
+  publish: (evidence: DeleteEvidence[]) => void): Promise<void> {
+  return journal.commitDelete(command, verifyDeleteCommit(hooks), publish);
 }
 
 async function verifyDeletedMembers(journal: RetentionJournal, hooks: FamilyArchiveHooks, plan: HousekeepingReserveParams): Promise<Set<string>> {
@@ -432,8 +455,14 @@ export function applyFamilyArchive(journal: RetentionJournal, hooks: FamilyArchi
 export function familyArchiveStatus(
   journal: RetentionJournal, hooks: FamilyArchiveHooks, params: HousekeepingStatusParams,
 ): Promise<HousekeepingStatusResult> {
-  return journal.reconcile(params, async (plan, scope, deletion) => {
-    if (plan.action === "delete") return deleteReadBack(hooks, deletion ?? []);
+  if (!params.opId) return journal.verifyDeleteStatus(params, verifyDeleteCommit(hooks));
+  return journal.reconcile(params, async (plan, scope, deletion, commitStarted) => {
+    if (plan.action === "delete") {
+      const result = await deleteReadBack(hooks, deletion ?? [], undefined, commitStarted);
+      try { hooks.checkDeleteAdmission(plan.deleteAddresses ?? []); }
+      catch (error) { result.stopReason ??= (error as Error).message; }
+      return result;
+    }
     const expected = plan.branches.flatMap((branch) => branch.members).filter((member) => member.nativeScope === scope);
     try {
       const observed = await readScopes(hooks, plan);

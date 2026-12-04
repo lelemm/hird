@@ -423,18 +423,21 @@ permissions or a live ownership edge.
 **Decided (D110).** **Delete…** in the thread menu asks first. The existing single-thread
 `thread/delete` carries an operation id and `alsoInHarness`, offered under the
 `threadDelete` capability. Without it, YAAC removes its record and leaves the native
-conversation out of discovery until an explicit lookup. With it, YAAC asks the harness
-to delete its session before removing the YAAC record. A native failure can leave only
-part of the native session footprint. The window shows a lost answer as an unknown
+conversation out of discovery until an explicit lookup. With it, the current daemon
+verifies the singleton and its native footprint before Delete. It removes the YAAC
+record only after independent read-back confirms full removal and pending work is
+still settled. A native call can leave only part of the footprint. The window shows a lost answer as an unknown
 outcome and never re-sends it. `thread/removed` drops the thread from the list and
 history and drops its pin, mute and unseen mark.
 
-Family Delete requires a verified reservation and independent read-back before
-removing any YAAC records. Both the native identity and the reviewed artifact
-footprint must be reconciled. A later “not found” alone cannot confirm deletion.
-For a partial or unresolved result, preserve the family’s YAAC records, journals,
-relationships, requests and mail. Report verified removals, remaining parts and
-unknowns separately. A locally-only forget leaves the native conversation intact.
+Before committing YAAC removals, the hub rechecks every participant's native
+identity, descendants and reviewed footprint. Each target repeats its check just
+before publishing its local removals. A restart keeps outstanding commits protected
+while the hub gathers fresh evidence. A later “not found” alone cannot confirm deletion.
+For a partial or unresolved result, YAAC keeps the records, journals, relationships,
+requests and mail. The thread can be opened for history while new work and destructive
+actions remain fenced. **Check status** reads the original native command again and
+updates its report if the residual clears. It never invokes native Delete again.
 
 ## In use elsewhere
 

@@ -378,7 +378,11 @@ The target and hub negotiate `threadFamilyDelete` in `initialize` alongside
 `threadFamilyRetention`. The Delete action uses the verified family forecast,
 reservation, renew, apply and status methods. `thread/familyCommitDelete`
 commits the local YAAC removals after the coordinator has settled every native
-member. A hub announces the feature to its windows with `threadFamilyDelete`
+member. A target status query with the original native command ID rechecks an
+outstanding Delete result without changing its original receipt. With only the
+cleanup ID, the target checks its complete reservation before local commit.
+After a restart, the coordinator rechecks the participants before finishing an
+outstanding local commit. A hub announces the feature to its windows with `threadFamilyDelete`
 in `hub/hello`. Earlier peers continue to use the negotiated archive and
 restore methods. The older single-thread Delete remains subject to the
 P554 guard. A bulk Delete never falls back to a series of older writes.

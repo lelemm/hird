@@ -35,6 +35,7 @@ type Command = {
   opId: string;
   inputDigest: string;
 };
+type StepResult = { cleanupId: string; opId: string; result: ThreadFamilyApplyResult; space?: ArchiveSpaceSample[] };
 type Entry =
   | (Command & { kind: "reserve"; plan: HousekeepingReserveParams; baseline: ArchiveSpaceSample[]; expires: number })
   | (Command & { kind: "renew"; expires: number })
@@ -43,12 +44,22 @@ type Entry =
   | (Command & { kind: "deleteCommit" })
   | { kind: "deleteCommitted"; cleanupId: string; opId: string }
   | { kind: "unstarted"; cleanupId: string; opId: string }
-  | { kind: "result"; cleanupId: string; opId: string; result: ThreadFamilyApplyResult; space?: ArchiveSpaceSample[] };
+  | (StepResult & { kind: "result" })
+  | (StepResult & { kind: "deleteObserved" });
 
 interface Receipt {
-  entry: Exclude<Entry, { kind: "result" | "unstarted" | "deleteCommitted" }>;
+  entry: Exclude<Entry, { kind: "result" | "deleteObserved" | "unstarted" | "deleteCommitted" }>;
   result?: ThreadFamilyApplyResult;
+  observed?: ThreadFamilyApplyResult;
+  changedNative?: boolean;
   committed?: boolean;
+}
+
+type VerifyDelete = (plan: HousekeepingReserveParams, evidence: DeleteEvidence[],
+  baseline: readonly ArchiveSpaceSample[], commitStarted: boolean) => Promise<void>;
+
+function latest(receipt: Receipt): ThreadFamilyApplyResult | undefined {
+  return receipt.observed ?? receipt.result;
 }
 
 interface Reservation {
@@ -132,17 +143,20 @@ export class RetentionJournal {
       for (const address of operation.deleteAddresses) this.retiredAddresses.add(address);
       return;
     }
-    if (entry.kind === "result") {
+    if (entry.kind === "result" || entry.kind === "deleteObserved") {
       const receipt = this.receipts.get(entry.opId);
       if (receipt?.entry.kind !== "apply" || receipt.entry.cleanupId !== entry.cleanupId) {
         throw new Error("A retention result has no native command.");
       }
-      receipt.result = entry.result;
+      if (entry.kind === "result") receipt.result = entry.result;
+      else receipt.observed = entry.result;
       if (receipt.entry.deletion) {
+        receipt.changedNative ||= entry.result.members.some((member) => member.disposition === "deleted" || member.disposition === "partial");
         const removed = new Set(entry.result.members.filter((member) => member.disposition === "deleted").map((member) => member.address));
         for (const proof of receipt.entry.deletion) {
-          if (removed.has(proof.address)) this.removedNatives.add(this.nativeProofKey(proof.instance, proof.storeKey,
-            proof.observation.info.native, proof.observation.info.createdAt));
+          const key = this.nativeProofKey(proof.instance, proof.storeKey, proof.observation.info.native, proof.observation.info.createdAt);
+          if (removed.has(proof.address)) this.removedNatives.add(key);
+          else this.removedNatives.delete(key);
         }
       }
       return;
@@ -200,7 +214,10 @@ export class RetentionJournal {
   private unsettled(operation: Reservation): boolean {
     return [...this.preparing.values()].includes(operation.plan.cleanupId)
       || Boolean(operation.commit && !operation.commit.committed)
-      || [...operation.steps.values()].some(({ result }) => !result || result.members.some((m) => m.disposition === "unresolved"));
+      || [...operation.steps.values()].some((step) => {
+        const result = latest(step);
+        return !result || result.members.some((m) => m.disposition === "unresolved");
+      });
   }
 
   private holds(operation: Reservation): boolean {
@@ -272,33 +289,58 @@ export class RetentionJournal {
   verifiedDeletes(cleanup: string): DeleteEvidence[] {
     const operation = this.operations.get(cleanup);
     if (!operation) return [];
-    return [...operation.steps.values()].flatMap(({ entry, result }) =>
-      entry.kind === "apply" ? (entry.deletion ?? []).filter((proof) =>
-        result?.members.some((member) => member.address === proof.address && member.disposition === "deleted")) : []);
+    return [...operation.steps.values()].flatMap((step) =>
+      step.entry.kind === "apply" ? (step.entry.deletion ?? []).filter((proof) =>
+        latest(step)?.members.some((member) => member.address === proof.address && member.disposition === "deleted")) : []);
   }
 
-  commitDelete(command: HousekeepingCommandRef, publish: (evidence: DeleteEvidence[]) => void): void {
+  private deleteProof(operation: Reservation): DeleteEvidence[] {
+    const evidence = this.verifiedDeletes(operation.plan.cleanupId);
+    if (evidence.length !== operation.byAddress.size
+      || [...operation.steps.values()].some((step) => !latest(step) || latest(step)?.stopReason)) {
+      throw new RpcError("retention_stopped", "This participant has not verified all native removals.");
+    }
+    return evidence;
+  }
+
+  private async verifyDelete(operation: Reservation, verify: VerifyDelete): Promise<DeleteEvidence[]> {
+    const evidence = this.deleteProof(operation);
+    await verify(operation.plan, evidence, operation.baseline, Boolean(operation.commit));
+    if (!this.usable) throw new RpcError("retention_journal_unavailable", "The target could not verify its retention journal.");
+    if (operation.released) throw new RpcError("family_reservation_lost", "The Delete reservation has been released.");
+    this.deleteProof(operation);
+    return evidence;
+  }
+
+  async verifyDeleteStatus(params: HousekeepingStatusParams, verify: VerifyDelete): Promise<HousekeepingStatusResult> {
+    const status = this.status(params);
+    const operation = this.operations.get(params.cleanupId);
+    if (operation?.plan.action !== "delete") return status;
+    if (operation.released) return { ...status, status: "unknown" };
+    try {
+      await this.verifyDelete(operation, verify);
+      return { ...status, status: "complete" };
+    } catch (error) {
+      return { ...status, status: "needsReconciliation", stopReason: (error as Error).message };
+    }
+  }
+
+  async commitDelete(command: HousekeepingCommandRef, verify: VerifyDelete, publish: (evidence: DeleteEvidence[]) => void): Promise<void> {
     const { info, receipt } = this.duplicate("deleteCommit", command);
     if (receipt?.committed) return;
     const operation = this.matching(command, true);
-    const evidence = this.verifiedDeletes(command.cleanupId);
-    if (operation.plan.action !== "delete" || evidence.length !== operation.byAddress.size
-      || [...operation.steps.values()].some(({ result }) => !result || result.stopReason)
+    if (operation.plan.action !== "delete"
       || (operation.commit && operation.commit.entry.opId !== command.opId)) {
       throw new RpcError("retention_stopped", "This participant has not verified all native removals.");
+    }
+    const evidence = await this.verifyDelete(operation, verify);
+    if (operation.commit?.entry.opId === command.opId && operation.commit.committed) return;
+    if (this.matching(command, true) !== operation || (operation.commit && operation.commit.entry.opId !== command.opId)) {
+      throw new RpcError("family_changed", "The reserved Delete changed before its local commit.");
     }
     if (!operation.commit) this.write({ ...info, kind: "deleteCommit" });
     publish(evidence);
     this.write({ kind: "deleteCommitted", cleanupId: command.cleanupId, opId: command.opId });
-  }
-
-  /** An accepted local commit is safe to resume. It never invokes a harness. */
-  resumeDeleteCommits(publish: (evidence: DeleteEvidence[]) => void): void {
-    for (const [cleanupId, operation] of this.operations) {
-      if (!operation.commit || operation.commit.committed) continue;
-      publish(this.verifiedDeletes(cleanupId));
-      this.write({ kind: "deleteCommitted", cleanupId, opId: operation.commit.entry.opId });
-    }
   }
 
   get hasClosedDeletes(): boolean { return this.closedDeleteAddresses.size > 0; }
@@ -324,8 +366,7 @@ export class RetentionJournal {
     if (receipt) return [];
     const operation = this.matching(command, true);
     if (this.unsettled(operation) || (operation.plan.action === "delete" && !operation.commit?.committed
-      && [...operation.steps.values()].some(({ result }) => result?.members.some((member) =>
-        member.disposition === "deleted" || member.disposition === "partial")))) {
+      && [...operation.steps.values()].some((step) => step.changedNative))) {
       throw new RpcError("outcome_unknown", "Reconcile the native step before releasing the family.");
     }
     this.write({ ...info, kind: "release" });
@@ -383,7 +424,8 @@ export class RetentionJournal {
 
   async reconcile(
     params: HousekeepingStatusParams,
-    readBack: (plan: HousekeepingReserveParams, scope: string, deletion?: DeleteEvidence[]) => Promise<ThreadFamilyApplyResult>,
+    readBack: (plan: HousekeepingReserveParams, scope: string,
+      deletion: DeleteEvidence[] | undefined, commitStarted: boolean) => Promise<ThreadFamilyApplyResult>,
   ): Promise<HousekeepingStatusResult> {
     const opId = params.opId;
     const operation = this.operations.get(params.cleanupId);
@@ -393,16 +435,36 @@ export class RetentionJournal {
       // after the coordinator has used the missing receipt to settle the step.
       this.write({ kind: "unstarted", cleanupId: params.cleanupId, opId });
     }
+    const previous = receipt && latest(receipt);
+    const activeDelete = operation?.plan.action === "delete" && !operation.released && !operation.commit?.committed;
+    const settled = previous && !previous.members.some((m) =>
+      m.disposition === "unresolved" || (activeDelete && (m.disposition === "deleted" || m.disposition === "partial")));
     if (!opId || !operation || receipt?.entry.kind !== "apply" || receipt.entry.cleanupId !== params.cleanupId
-      || this.invoking.has(opId) || (receipt.result && !receipt.result.members.some((m) => m.disposition === "unresolved"))) {
+      || this.invoking.has(opId) || settled) {
       return this.status(params);
     }
     this.invoking.add(opId);
     try {
-      const result = await readBack(operation.plan, receipt.entry.scope, receipt.entry.deletion);
-      // A temporarily unavailable store leaves the pending command and its
-      // reservation intact. Only authoritative read-back settles the command.
-      if (result.members.length && !result.members.some((m) => m.disposition === "unresolved")) {
+      const result = await readBack(operation.plan, receipt.entry.scope, receipt.entry.deletion, Boolean(operation.commit));
+      if (activeDelete && previous && result.members.length) {
+        result.storeGrowthBytes = previous.storeGrowthBytes;
+        for (const member of result.members) {
+          const prior = previous.members.find((m) => m.address === member.address);
+          if (member.disposition === "failed" && receipt.changedNative) {
+            member.disposition = "unresolved";
+            member.reason = "The reviewed native session was present again during Delete read-back.";
+            result.stopReason = member.reason;
+          }
+          if (prior?.disposition === "deleted" && member.disposition === "partial") {
+            member.disposition = "unresolved";
+            member.reason ??= "The verified native footprint changed after Delete.";
+          }
+        }
+        if (previous.members.every((m) => m.disposition === "deleted")) result.stopReason ??= previous.stopReason;
+        if (canonical(result) !== canonical(previous)) {
+          this.write({ kind: "deleteObserved", cleanupId: params.cleanupId, opId, result });
+        }
+      } else if (result.members.length && !result.members.some((m) => m.disposition === "unresolved")) {
         this.write({ kind: "result", cleanupId: params.cleanupId, opId, result });
       }
     } finally {
@@ -423,14 +485,14 @@ export class RetentionJournal {
       return { status: receipt.committed ? "complete" : "needsReconciliation", members: [] };
     }
     const steps = receipt ? [receipt] : [...operation.steps.values()];
-    const members = steps.flatMap((step) => step.result?.members ?? []);
-    const growth = Math.max(0, ...steps.map((step) => step.result?.storeGrowthBytes ?? 0));
-    const stopReason = steps.find((step) => step.result?.stopReason)?.result?.stopReason;
+    const members = steps.flatMap((step) => latest(step)?.members ?? []);
+    const growth = Math.max(0, ...steps.map((step) => latest(step)?.storeGrowthBytes ?? 0));
+    const stopReason = steps.map(latest).find((result) => result?.stopReason)?.stopReason;
     const details = { members, ...(growth ? { storeGrowthBytes: growth } : {}), ...(stopReason ? { stopReason } : {}) };
-    if (steps.some((s) => s.entry.kind === "apply" && (!s.result || s.result.members.some((m) => m.disposition === "unresolved")))) {
+    if (steps.some((step) => step.entry.kind === "apply" && (!latest(step) || latest(step)?.members.some((m) => m.disposition === "unresolved")))) {
       return { status: "needsReconciliation", ...details };
     }
-    if (steps.some((step) => step.result?.stopReason)
+    if (stopReason
       || members.some((member) => member.disposition === "blocked" || member.disposition === "failed" || member.disposition === "partial")) return { status: "stopped", ...details };
     return { status: operation.released || (receipt?.entry.kind === "apply" && receipt.result) ? "complete" : "running", ...details };
   }

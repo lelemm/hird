@@ -44,6 +44,7 @@ interface Subscription {
   epoch: number;
   mode: "replay" | "reset";
   snapshotSeen: boolean;
+  historyOnly: boolean;
   blocked?: boolean;
 }
 
@@ -101,7 +102,8 @@ export class ClientSession implements SessionHandler, ClientLink {
     const info = METHOD_INFO[method as keyof typeof METHOD_INFO];
     const opensWork = method === METHODS.THREAD_SUBSCRIBE || info?.stateChanging;
     const settlingDeleteRequest = method === METHODS.REQUEST_RESPOND && threadId && this.core.requestProtectedByDelete(threadId);
-    if (threadId && opensWork && !settlingDeleteRequest) {
+    const historyOnly = method === METHODS.THREAD_SUBSCRIBE && threadId && this.core.requestProtectedByDelete(threadId);
+    if (threadId && opensWork && !settlingDeleteRequest && !historyOnly) {
       return this.core.admitRetentionWork(threadId, () => this.dispatch(method, p), method === METHODS.THREAD_SUBSCRIBE);
     }
     return this.dispatch(method, p);
@@ -196,12 +198,14 @@ export class ClientSession implements SessionHandler, ClientLink {
         });
       case METHODS.THREAD_SUBSCRIBE: {
         const threadId = str(p, "threadId");
+        const historyOnly = core.requestProtectedByDelete(threadId);
         const result = await core.subscribe(
           this,
           { threadId, epoch: p.epoch as number | null, afterSeq: p.afterSeq as number | null },
           (cursor, mode) => {
-            this.subs.set(threadId, { cursor, epoch: core.position(threadId).epoch, mode, snapshotSeen: false });
+            this.subs.set(threadId, { cursor, epoch: core.position(threadId).epoch, mode, snapshotSeen: false, historyOnly });
           },
+          historyOnly,
         );
         // Replayed events follow the response (they are queued behind it).
         setImmediate(() => this.wake(threadId));
@@ -264,7 +268,7 @@ export class ClientSession implements SessionHandler, ClientLink {
           throw new RpcError("capability_missing", "The hub did not negotiate family Delete.");
         }
         if (method === METHODS.THREAD_FAMILY_COMMIT_DELETE) {
-          core.commitFamilyDelete(p as never);
+          await core.commitFamilyDelete(p as never);
           return {};
         }
         if (method === METHODS.THREAD_FAMILY_APPLY) return core.applyFamily(p as never);
@@ -442,7 +446,8 @@ export class ClientSession implements SessionHandler, ClientLink {
   }
 
   isSubscribed(threadId: string): boolean {
-    return this.subs.has(threadId);
+    const sub = this.subs.get(threadId);
+    return !!sub && !sub.historyOnly;
   }
 
   // ── Live events ────────────────────────────────────────────────────────────────────────
