@@ -89,7 +89,7 @@ public partial class MainWindow
         return button;
     }
 
-    private static void SetDialogActionText(Button button, string label, string hint)
+    private static void SetDialogActionText(Button button, string label, string hint, double? available = null)
     {
         if (button.Content is not StackPanel { Children: { Count: 2 } } text)
         {
@@ -102,7 +102,8 @@ public partial class MainWindow
             text.Children.Add(key);
             button.Content = text;
         }
-        ((TextBlock)text.Children[0]).Text = label;
+        var mainLabel = (TextBlock)text.Children[0];
+        mainLabel.Text = label;
         var shortcut = (TextBlock)text.Children[1];
         if (!Equals(shortcut.Tag, hint))
         {
@@ -119,6 +120,18 @@ public partial class MainWindow
             else shortcut.Text = hint;
             shortcut.Visibility = hint.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             AutomationProperties.SetAcceleratorKey(button, hint);
+        }
+        if (available is { } width)
+        {
+            var inset = DesignResources.Number("control.padX");
+            var vertical = DesignResources.Number("control.inputPadY");
+            button.UseLayoutRounding = false;
+            button.Padding = new Thickness(inset, vertical, inset, vertical);
+            if (hint == "Enter")
+                shortcut.SetResourceReference(MinWidthProperty, "Design.type.caption.size");
+            shortcut.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            var hintWidth = shortcut.Visibility == Visibility.Visible ? shortcut.DesiredSize.Width : 0;
+            mainLabel.MaxWidth = Math.Max(0, width - 2 * inset - hintWidth);
         }
         AutomationProperties.SetName(button, label);
     }

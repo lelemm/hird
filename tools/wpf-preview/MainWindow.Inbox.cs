@@ -260,7 +260,7 @@ public partial class MainWindow
             var keyless = Flag(action, "keyless") || Flag(action, "explicit");
             var integrator = name.StartsWith("b:", StringComparison.Ordinal);
             var button = DialogAction("", kind);
-            SetDialogActionText(button, label, Text(hints, name));
+            SetDialogActionText(button, label, Text(hints, name), available);
             button.IsEnabled = !integrator || enabled;
             button.IsDefault = kind == "primary" && integrator && enabled && !keyless;
             button.Margin = new Thickness(0);
