@@ -12,7 +12,7 @@ namespace Yaac.WpfPreview;
 public partial class MainWindow
 {
     private FrameworkElement? dialogMenu;
-    private Button? dialogMenuOpener;
+    private FrameworkElement? dialogMenuOpener;
 
     private void DismissDialogMenu()
     {
@@ -31,7 +31,8 @@ public partial class MainWindow
         args.Handled = true;
     }
 
-    internal void OpenDialogMenu(Button opener, string scope, JsonElement entries, Action<string> choose)
+    internal void OpenDialogMenu(FrameworkElement opener, string scope, JsonElement entries, Action<string> choose,
+        Point? pointer = null, bool leadingCheck = true)
     {
         DismissDialogMenu();
         var pad = DesignResources.Number("menu.pad");
@@ -66,12 +67,15 @@ public partial class MainWindow
                 AutomationProperties.SetAutomationId(item, "menu.item." + id);
                 AutomationProperties.SetName(item, name);
                 var row = new DockPanel();
-                var check = DialogText("");
-                check.SetResourceReference(WidthProperty, "Design.row.slot");
-                check.SetResourceReference(MarginProperty, "Design.row.gap.right");
-                check.FontFamily = YaacFonts.Icons;
-                if (Flag(entry, "checked")) check.SetResourceReference(TextBlock.TextProperty, "Design.icons.check");
-                row.Children.Add(check);
+                if (leadingCheck)
+                {
+                    var check = DialogText("");
+                    check.SetResourceReference(WidthProperty, "Design.row.slot");
+                    check.SetResourceReference(MarginProperty, "Design.row.gap.right");
+                    check.FontFamily = YaacFonts.Icons;
+                    if (Flag(entry, "checked")) check.SetResourceReference(TextBlock.TextProperty, "Design.icons.check");
+                    row.Children.Add(check);
+                }
                 var labels = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
                 var first = new DockPanel();
                 if (entry.Value("trailing").OptionalText() is { } trailing)
@@ -118,7 +122,7 @@ public partial class MainWindow
             Activate(item);
             args.Handled = true;
         };
-        if (!ShowDialogMenu(opener, menu)) return;
+        if (!ShowDialogMenu(opener, menu, pointer)) return;
         menu.SelectedItem ??= menu.Items.OfType<ListBoxItem>().FirstOrDefault(item => item.IsEnabled);
         if (menu.SelectedItem is ListBoxItem selected)
         {
@@ -171,10 +175,11 @@ public partial class MainWindow
             calendar.Focus();
     }
 
-    private bool ShowDialogMenu(Button opener, FrameworkElement menu)
+    private bool ShowDialogMenu(FrameworkElement opener, FrameworkElement menu, Point? pointer = null)
     {
         var root = (FrameworkElement)Content;
-        var bounds = opener.TransformToAncestor(root).TransformBounds(new Rect(opener.RenderSize));
+        var bounds = pointer is { } at ? new Rect(at, new Size())
+            : opener.TransformToAncestor(root).TransformBounds(new Rect(opener.RenderSize));
         var gap = DesignResources.Number("space.xs");
         var width = Math.Min(root.ActualWidth, DesignResources.Number("menu.width"));
         if (width <= 0 || root.ActualHeight <= 0) return false;

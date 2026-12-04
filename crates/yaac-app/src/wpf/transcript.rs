@@ -373,15 +373,20 @@ fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
                 action
             }).collect();
             let tail = line.meta.iter().chain(line.status.iter()).cloned().collect::<Vec<_>>().join(" · ");
-            let mut parts: Vec<_> = [("Input", detail.raw_input), ("Output", detail.raw_output)]
-                .into_iter().filter(|(_, text)| !text.is_empty())
-                .map(|(label, text)| json!({ "kind": "code", "label": label, "text": text, "expanded": false }))
-                .collect();
+            let legacy = app.ui.platform == yaac_core::input::Platform::Android;
+            let mut parts = if legacy {
+                [(activity::RAW_INPUT, detail.raw_input), (activity::RAW_OUTPUT, detail.raw_output)]
+                    .into_iter().filter(|(_, text)| !text.is_empty())
+                    .map(|(label, text)| json!({ "kind": "code", "label": label, "text": text, "expanded": false }))
+                    .collect()
+            } else {
+                Vec::new()
+            };
             tool_images(app, key, item, t, &mut parts);
             json!({ "kind": "call", "mark": mark, "lead": line.lead, "after": line.after,
                 "preview": line.preview, "tail": tail, "pills": pills, "tone": if failed { "error" } else { "muted" },
                 "heading": detail.heading, "message": detail.text, "result": detail.result, "receipt": detail.status,
-                "disclosureLabel": "Raw call",
+                "disclosureLabel": legacy.then_some("Raw call"),
                 "parts": parts, "copyText": line.plain(),
             })
         }
@@ -521,11 +526,7 @@ fn row_id(item: &Item) -> ItemId {
 }
 
 fn tool_output_details(tool: &yaac_protocol::ToolCallItem, parts: &mut Vec<Value>) {
-    if tool.output_truncated {
-        let text = match tool.output_bytes {
-            Some(bytes) => format!("Output is longer ({bytes} bytes). The rest is on the target."),
-            None => "Output is longer. The rest is on the target.".to_owned(),
-        };
+    if let Some(text) = activity::raw_truncation(tool) {
         parts.push(json!({ "kind": "text", "text": text, "tone": "muted" }));
     }
     if let Some(exit) = tool.exit_code {
@@ -533,6 +534,25 @@ fn tool_output_details(tool: &yaac_protocol::ToolCallItem, parts: &mut Vec<Value
             else { (format!("Failed (exit {exit})"), "error") };
         parts.push(json!({ "kind": "text", "text": text, "tone": tone }));
     }
+}
+
+fn raw_tool_view(app: &YaacApp, key: &ThreadKey, item: &Item) -> Option<Value> {
+    if app.ui.platform == yaac_core::input::Platform::Android { return None; }
+    let ItemBody::ToolCall(tool) = &item.body else { return None };
+    if !activity::has_raw_tool_payload(tool) { return None; }
+    let open = app.ui.expansion.raw.contains(&(key.clone(), item.id.clone()));
+    let parts = open.then(|| {
+        let input = tool.input.as_ref().and_then(|value| serde_json::to_string_pretty(value).ok());
+        [(activity::RAW_INPUT, input.as_deref().unwrap_or("")), (activity::RAW_OUTPUT, tool.output.as_str())]
+            .into_iter().filter(|(_, text)| !text.is_empty())
+            .map(|(label, text)| json!({ "label": label, "text": text }))
+            .collect::<Vec<_>>()
+    });
+    Some(json!({
+        "scope": activity::RAW_MENU, "id": activity::RAW_ACTION, "itemId": item.id, "open": open, "parts": parts,
+        "truncation": open.then(|| activity::raw_truncation(tool)).flatten(),
+        "menu": [{ "id": activity::RAW_ACTION, "label": if open { activity::HIDE_RAW } else { activity::SHOW_RAW } }],
+    }))
 }
 
 fn tool_images(app: &YaacApp, key: &ThreadKey, item: &Item, tool: &yaac_protocol::ToolCallItem, parts: &mut Vec<Value>) {
@@ -655,6 +675,11 @@ impl Projection<'_> {
         };
         if line.is_some_and(|line| line.highlighted) {
             row["highlighted"] = json!(true);
+        }
+        if line.and_then(|line| line.diff).is_none_or(|part| part.file == 0)
+            && let Some(raw) = raw_tool_view(self.app, self.key, item)
+        {
+            row["rawTool"] = raw;
         }
         if let Some(id) = run {
             row["foldRun"] = json!(id);
@@ -796,6 +821,9 @@ fn shell_row(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Tr
     if fold.hidden > 0 {
         row["shown"] = json!(fold.shown);
         row["showAll"] = json!(shell_block::show_all_label(fold.total));
+    }
+    if let Some(raw) = command.call.as_ref().and_then(|id| transcript.item(id)).and_then(|item| raw_tool_view(app, key, item)) {
+        row["rawTool"] = raw;
     }
     // A `!cmd` still being sent keeps its send state (Sending…, a failure with Retry).
     if matches!(item.body, ItemBody::UserMessage(_))
@@ -1105,6 +1133,14 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
     }
 
     let action = match act {
+        activity::RAW_ACTION => {
+            if app.client.state.transcripts.get(&k).and_then(|t| t.item(&item))
+                .is_some_and(|entry| matches!(&entry.body, ItemBody::ToolCall(tool) if activity::has_raw_tool_payload(tool)))
+            {
+                app.ui.expansion.toggle_raw(&k, &item);
+            }
+            return Ok(());
+        }
         "toggleRun" => {
             app.ui.expansion.toggle_run(&k, &item);
             return Ok(());

@@ -36,6 +36,7 @@ internal sealed class TranscriptActivity : StackPanel
     };
     private readonly bool call;
     private readonly Action showDetails;
+    private readonly Action<bool> showRaw;
     private JsonElement current;
     private bool canExpand;
     private JsonElement groupToggle;
@@ -43,12 +44,13 @@ internal sealed class TranscriptActivity : StackPanel
     private string mark = "";
 
     public TranscriptActivity(TranscriptRowState state, Func<string?> copy, Action<JsonElement> open,
-        FrameworkElement details, Action showDetails, bool call)
+        FrameworkElement details, Action showDetails, Action<bool> showRaw, bool call)
     {
         this.state = state;
         this.call = call;
         this.open = open;
         this.showDetails = showDetails;
+        this.showRaw = showRaw;
         Children.Add(line);
         Children.Add(groupError);
         Children.Add(expandedArea);
@@ -56,12 +58,26 @@ internal sealed class TranscriptActivity : StackPanel
         line.MouseEnter += (_, _) => UpdateMark();
         line.MouseLeave += (_, _) => UpdateMark();
         line.MouseLeftButtonUp += (_, _) => Toggle();
+        line.PreviewMouseRightButtonUp += (_, args) =>
+        {
+            if (!HasRaw) return;
+            showRaw(true);
+            args.Handled = true;
+        };
         disclosure = new Button
         {
             Style = (Style)FindResource("YaacTranscriptChevron"),
             Width = 22,
         };
         disclosure.Click += (_, _) => Toggle();
+        disclosure.PreviewKeyDown += (_, args) =>
+        {
+            var key = args.Key == Key.System ? args.SystemKey : args.Key;
+            if (!HasRaw || key is not (Key.F10 or Key.Apps)
+                || (key == Key.F10 ? Keyboard.Modifiers != ModifierKeys.Shift : Keyboard.Modifiers != ModifierKeys.None)) return;
+            showRaw(false);
+            args.Handled = true;
+        };
         disclosure.IsKeyboardFocusWithinChanged += (_, _) => UpdateMark();
         var rule = new Border
         {
@@ -115,10 +131,13 @@ internal sealed class TranscriptActivity : StackPanel
                 part.Value("kind").Text() == "image" || part.Value("text").OptionalText() is not null)
             || new[] { "detail", "message", "result", "receipt" }.Any(field => data.Value(field).OptionalText() is not null);
         disclosure.Foreground = markerTone;
-        if (!canExpand)
+        var anchor = "transcript.row." + data.Value("id").Text();
+        AutomationProperties.SetAutomationId(line, anchor);
+        AutomationProperties.SetAutomationId(disclosure, HasRaw ? anchor + ".raw-trigger" : "");
+        if (!canExpand && !HasRaw)
             staticMark.Content = Marker(mark, markerTone);
         line.Cursor = canExpand ? Cursors.Hand : null;
-        var marker = canExpand ? (UIElement)disclosure : staticMark;
+        var marker = canExpand || HasRaw ? (UIElement)disclosure : staticMark;
         if (line.Children.Count > 0 && line.Children[0] == marker)
         {
             if (line.Children.Count > 1)
@@ -203,10 +222,17 @@ internal sealed class TranscriptActivity : StackPanel
     public void DetachDetails(FrameworkElement details) => expanded.Children.Remove(details);
 
     public bool IsExpanded => expandedArea.Visibility == Visibility.Visible;
+    private bool HasRaw => current.Value("rawTool").ValueKind == JsonValueKind.Object;
+    internal Button RowControl => disclosure;
+    internal FrameworkElement RowPlate => line;
 
     private void Toggle()
     {
-        if (!canExpand) return;
+        if (!canExpand)
+        {
+            if (HasRaw) showRaw(false);
+            return;
+        }
         if (groupToggle.Value("enabled").Flag())
         {
             open(groupToggle);
@@ -238,7 +264,9 @@ internal sealed class TranscriptActivity : StackPanel
     {
         var verb = value ? "Collapse" : "Expand";
         var subject = current.Value("disclosureName").OptionalText() ?? (call ? "agent call" : "tool details");
-        var name = $"{verb} {subject}";
+        var name = !canExpand && HasRaw
+            ? current.Value("rawTool").Value("menu").Elements().FirstOrDefault().Value("label").Text()
+            : $"{verb} {subject}";
         AutomationProperties.SetName(disclosure, name);
         disclosure.ToolTip = name;
         UpdateMark();
@@ -252,7 +280,7 @@ internal sealed class TranscriptActivity : StackPanel
         var symbol = groupToggle.Value("enabled").Flag() && mark != "×"
             ? groupOpen ? "⌄" : "›"
             : !call && mark == "•" && active ? IsExpanded ? "⌄" : "›" : mark;
-        if (canExpand)
+        if (canExpand || HasRaw)
             disclosure.Content = Marker(symbol, disclosure.Foreground);
     }
 

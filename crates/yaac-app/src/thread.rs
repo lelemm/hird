@@ -2772,7 +2772,7 @@ fn raw_tool_detail(ui: &mut egui::Ui, v: &mut View<'_>, unit: Unit, id: &yaac_pr
     let shown = egui::Frame::NONE.inner_margin(BODY_MARGIN).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 0.0;
-        for (label, body) in [("Input", input.as_str()), ("Output", tool.output.as_str())] {
+        for (label, body) in [(yaac_core::activity::RAW_INPUT, input.as_str()), (yaac_core::activity::RAW_OUTPUT, tool.output.as_str())] {
             if body.is_empty() {
                 continue;
             }
@@ -2782,11 +2782,7 @@ fn raw_tool_detail(ui: &mut egui::Ui, v: &mut View<'_>, unit: Unit, id: &yaac_pr
             let copy = ui.scope_id().with(("raw-copy", id, label));
             code_surface(ui, &mut v.sel(unit), &p, body, body, copy);
         }
-        if tool.output_truncated {
-            let notice = tool.output_bytes.map_or_else(
-                || "Output is longer. The rest is on the target.".to_owned(),
-                |bytes| format!("Output is longer ({bytes} bytes). The rest is on the target."),
-            );
+        if let Some(notice) = yaac_core::activity::raw_truncation(tool) {
             v.sel(unit).text(ui, &notice, small, p.text2);
         }
     });

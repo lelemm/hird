@@ -28,6 +28,7 @@ public sealed class TranscriptRowView : UserControl
     private readonly StackPanel workflow = new();
     private readonly StackPanel details = new();
     private readonly StackPanel detailContent = new();
+    private readonly StackPanel rawDetails = new() { Visibility = Visibility.Collapsed };
     private readonly StackPanel questions = new();
     private readonly WrapPanel fields = new();
     private readonly StackPanel dialogHost = new();
@@ -137,8 +138,9 @@ public sealed class TranscriptRowView : UserControl
         }
         if (row.Kind == "shell")
         {
-            shellBlock = new TranscriptShell(state, body, descriptor => Submit(descriptor, false));
+            shellBlock = new TranscriptShell(state, body, descriptor => Submit(descriptor, false), OpenRawMenu);
             content.Children.Add(shellBlock);
+            MountRaw();
             content.Children.Add(actions);
             Refresh();
             return;
@@ -153,8 +155,9 @@ public sealed class TranscriptRowView : UserControl
         if (row.Kind is "call" or "tool" or "activity" or "worked" or "changes")
         {
             activityRow = new TranscriptActivity(state, CopyMessage, descriptor => Submit(descriptor, false),
-                details, () => UpdateDetails(next.Data, force: true), row.Kind == "call");
+                details, () => UpdateDetails(next.Data, force: true), OpenRawMenu, row.Kind == "call");
             content.Children.Add(activityRow);
+            MountRaw();
         }
         else
             content.Children.Add(details);
@@ -196,7 +199,6 @@ public sealed class TranscriptRowView : UserControl
     {
         if (row is null)
             return;
-        if (boundKind == "compaction") ClearValue(AutomationProperties.AutomationIdProperty);
         if (plate.ContextMenu is { } menu)
             menu.IsOpen = false;
         CloseMenus(actions);
@@ -222,6 +224,8 @@ public sealed class TranscriptRowView : UserControl
         activityRow = null;
         shellBlock = null;
         details.Children.Clear();
+        rawDetails.Children.Clear();
+        rawDetails.Visibility = Visibility.Collapsed;
         taskHeader.Children.Clear();
         if (detailExpander is not null)
             detailExpander.Content = null;
@@ -282,6 +286,8 @@ public sealed class TranscriptRowView : UserControl
         taskHeader.Visibility = data.Value("taskPeer").ValueKind == JsonValueKind.Object ? Visibility.Visible : Visibility.Collapsed;
         var activityWasOpen = activityRow?.IsExpanded == true;
         activityRow?.Render(data);
+        if (!Same("rawTool", data))
+            UpdateRaw(data);
         var format = data.Value("markdown").Flag(kind is "agent" or "task" or "handoff") ? "markdown" : "text";
         body.Foreground = kind == "handoff" ? TranscriptColors.Muted : tone;
         if (kind is "agent" or "task") body.FontSize = 15;
@@ -336,6 +342,8 @@ public sealed class TranscriptRowView : UserControl
         SetLabel(stamp, "");
         ShowStamp();
         shellBlock!.Render(data);
+        if (!Same("rawTool", data))
+            UpdateRaw(data);
         actions.HorizontalAlignment = HorizontalAlignment.Left;
         if (!Same("actions", data))
             UpdateActions(data.Value("actions"));
@@ -454,6 +462,55 @@ public sealed class TranscriptRowView : UserControl
 
         if (detailExpander is null || detailExpander.IsExpanded)
             RebuildDetails();
+    }
+
+    private void OpenRawMenu(bool underPointer)
+    {
+        var opener = (FrameworkElement?)activityRow?.RowControl ?? shellBlock?.Header;
+        var target = activityRow?.RowPlate ?? shellBlock?.Header;
+        if (row is not { } bound || opener is null || target is null ||
+            Window.GetWindow(this) is not MainWindow window || window.Content is not FrameworkElement root)
+            return;
+        var descriptor = bound.Data.Value("rawTool");
+        var pointer = underPointer ? (Point?)Mouse.GetPosition(root)
+            : target.TranslatePoint(new Point(0, target.ActualHeight), root);
+        window.OpenDialogMenu(opener, descriptor.Value("scope").Text(), descriptor.Value("menu"), picked =>
+            {
+                if (ReferenceEquals(row, bound) && picked == descriptor.Value("id").Text())
+                    bound.Send(new { id = descriptor.Value("itemId").Text(), action = picked, threadId = bound.ThreadId });
+            }, pointer, leadingCheck: false);
+    }
+
+    private void MountRaw()
+    {
+        rawDetails.SetResourceReference(MarginProperty, "Design.space.m.horizontal");
+        AutomationProperties.SetAutomationId(rawDetails, "transcript.row." + row!.Id + ".raw");
+        content.Children.Add(rawDetails);
+    }
+
+    private void UpdateRaw(JsonElement data)
+    {
+        var descriptor = data.Value("rawTool");
+        var visible = descriptor.Value("open").Flag();
+        rawDetails.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        rawDetails.Children.Clear();
+        if (!visible) return;
+        var index = 0;
+        foreach (var part in descriptor.Value("parts").Elements())
+        {
+            var label = Label(part.Value("label").Text(), color: TranscriptColors.Muted);
+            label.SetResourceReference(FontSizeProperty, "Design.type.caption.size");
+            rawDetails.Children.Add(label);
+            var code = CreateText("raw-" + index++);
+            code.Show(part.Value("text").Text(), "code");
+            rawDetails.Children.Add(code);
+        }
+        if (descriptor.Value("truncation").OptionalText() is { } truncation)
+        {
+            var label = Label(truncation, color: TranscriptColors.Muted);
+            label.SetResourceReference(FontSizeProperty, "Design.type.caption.size");
+            rawDetails.Children.Add(label);
+        }
     }
 
     private void RebuildDetails()

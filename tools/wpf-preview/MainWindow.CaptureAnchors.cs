@@ -79,6 +79,9 @@ public partial class MainWindow
                 id.StartsWith("transcript.row.", StringComparison.Ordinal) && id.Contains(".agent.", StringComparison.Ordinal))
                 Surface(id, element, element is Button, id.EndsWith(".logo", StringComparison.Ordinal)
                     ? null : CaptureDescendant<TextBlock>(element, "AgentLabel"));
+            else if (id.StartsWith("transcript.row.", StringComparison.Ordinal) &&
+                !id.EndsWith(".raw-trigger", StringComparison.Ordinal))
+                Surface(id, element, !id.EndsWith(".raw", StringComparison.Ordinal));
         }
         Surface("composer", ComposerColumn);
         Surface("composer.editor", ComposerPane.Editor, true);
@@ -139,7 +142,12 @@ public partial class MainWindow
             }
         }
         if (dialogMenu is { } menu)
+        {
             Surface(AutomationProperties.GetAutomationId(menu), menu);
+            foreach (var item in CaptureControls(menu).OfType<ListBoxItem>())
+                Surface(AutomationProperties.GetAutomationId(item), item, item.IsEnabled,
+                    CaptureDescendant<TextBlock>(item, "DialogMenuLabel"));
+        }
         if (TopModal is { } dialog)
         {
             var id = AutomationProperties.GetAutomationId(dialog);
