@@ -9,6 +9,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { codexProviderFactory } from "../src/providers/codex/index.js";
+import type { RaisedRequest } from "../src/providers/types.js";
 import type { Daemon } from "../src/session/daemon.js";
 import { Persistence } from "../src/util/persist.js";
 import { FAKE, client, fakeOf, opId, readAll, sleep, startDaemon, startThread, text, tmpHome, until, waitTurnDone, type TestClient } from "./helpers.js";
@@ -405,10 +406,13 @@ test("P342: in a never-ask thread, an approval the user's own ask rule forced an
     await c.request("thread/subscribe", { threadId, epoch: 1, afterSeq: 0 });
     await waitTurnDone(c, threadId, turnId);
     const native = (await d.core.requireThread(threadId)).record.native;
-    const raise = (requestId: string, request: unknown, extra: Record<string, unknown> = {}) =>
-      (d.core as any).handleProviderEvent(FAKE, { type: "requestRaised", thread: native, turnId: "", requestId, request, blocking: true, mode: "f-bypass", ...extra });
-    raise("r-rule", { requestKind: "approval", approvalKind: "command", title: "Run `rm -rf d`", command: "rm -rf d", reason: null, decisions: [{ id: "allow", label: "Allow once", kind: "allow" }, { id: "deny", label: "Deny", kind: "deny" }] }, { userRule: "Bash(rm:*) (projectSettings)" });
-    raise("r-form", { requestKind: "form", message: "Sign in to the server", source: "mcp-x", schema: null });
+    const raise = (requestId: string, request: RaisedRequest, userRule?: string) => new Promise<void>((resolve, reject) =>
+      fakeOf(d).events.emit({ type: "requestRaised", thread: native, turnId: "", requestId, request, blocking: true,
+        mode: "f-bypass", userRule, persisted: error => error ? reject(error) : resolve() }));
+    await Promise.all([
+      raise("r-rule", { requestKind: "approval", approvalKind: "command", title: "Run `rm -rf d`", command: "rm -rf d", reason: null, decisions: [{ id: "allow", label: "Allow once", kind: "allow" }, { id: "deny", label: "Deny", kind: "deny" }] }, "Bash(rm:*) (projectSettings)"),
+      raise("r-form", { requestKind: "form", message: "Sign in to the server", source: "mcp-x", schema: null }),
+    ]);
     await until(() => d.busy().pendingRequests === 2, "both to be pending");
     await sleep(200);
     assert.equal(fakeOf(d).answers.length, 0);
