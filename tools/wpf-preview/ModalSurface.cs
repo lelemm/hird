@@ -11,6 +11,7 @@ internal sealed class ModalSurface : FloatingPlate
 {
     private readonly MainWindow owner;
     private readonly ContentControl body = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
+    private readonly TextBlock heading;
     private IInputElement? previousFocus;
     private bool open;
     internal event CancelEventHandler? Closing;
@@ -30,7 +31,7 @@ internal sealed class ModalSurface : FloatingPlate
         SetResourceReference(ShadowFeatherProperty, "Design.depth.dialog.blur");
         HorizontalAlignment = HorizontalAlignment.Stretch;
         VerticalAlignment = VerticalAlignment.Center;
-        var heading = new TextBlock { Name = "Heading", Text = title, FontWeight = FontWeights.Bold,
+        heading = new TextBlock { Name = "Heading", FontWeight = FontWeights.Bold,
             TextWrapping = TextWrapping.Wrap, LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
             HorizontalAlignment = HorizontalAlignment.Left };
         heading.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.title.size");
@@ -44,7 +45,16 @@ internal sealed class ModalSurface : FloatingPlate
         Focusable = true;
         KeyboardNavigation.SetTabNavigation(this, KeyboardNavigationMode.Cycle);
         KeyboardNavigation.SetControlTabNavigation(this, KeyboardNavigationMode.Cycle);
-        AutomationProperties.SetName(this, title);
+        Title = title;
+    }
+
+    internal string Title
+    {
+        set
+        {
+            heading.Text = value;
+            AutomationProperties.SetName(this, value);
+        }
     }
 
     internal object Content { set => body.Content = value; }

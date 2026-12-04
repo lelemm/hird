@@ -269,7 +269,8 @@ public partial class MainWindow
                         submitButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, submitButton));
                     e.Handled = true;
                 }
-                else if ((dialogKeyless || dialogCtrlEnter) && Keyboard.FocusedElement is not TextBox { AcceptsReturn: true })
+                else if ((dialogKeyless || dialogCtrlEnter) && !cancel.IsKeyboardFocusWithin
+                    && Keyboard.FocusedElement is not TextBox { AcceptsReturn: true })
                     e.Handled = true;
             };
             surface.Closing += (_, e) =>
@@ -290,6 +291,7 @@ public partial class MainWindow
             alternateButton.IsEnabled = alternateButton.ToolTip is null;
             ToolTipService.SetShowOnDisabled(alternateButton, true);
         }
+        dialog!.Title = Text(data, "title");
         dialogBody!.Text = Text(data, "body");
         dialogBody.Visibility = dialogBody.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         var submit = Text(data, "submit");

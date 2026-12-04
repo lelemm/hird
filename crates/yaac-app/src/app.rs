@@ -1490,9 +1490,9 @@ impl YaacApp {
             Modal::Archive => "archive",
             Modal::BulkArchive => "bulk-archive",
             Modal::FamilyArchive => if self.client.family_archive_review.is_some() {
-                crate::dialogs::FAMILY_ARCHIVE_REVIEW
+                yaac_core::family_archive::REVIEW_DIALOG_ID
             } else {
-                crate::dialogs::FAMILY_ARCHIVE_REPORT
+                yaac_core::family_archive::REPORT_DIALOG_ID
             },
             Modal::Move => "move",
             Modal::Mute => "mute",
@@ -9063,7 +9063,7 @@ pub(crate) mod tests {
         assert_eq!(dialog.title, "Delete “Migration coordinator” and its 2 workers?");
         assert!(dialog.body().contains("cannot always detect sessions opened outside YAAC"));
         assert!(applies().is_empty());
-        let modal = egui::Id::unique(("ux-dialog", crate::dialogs::FAMILY_ARCHIVE_REVIEW));
+        let modal = egui::Id::unique(("ux-dialog", yaac_core::family_archive::REVIEW_DIALOG_ID));
         keys(&ctx, &mut app, vec![]);
         assert!(ctx.memory(|memory| memory.has_focus(modal.with("action.cancel"))));
         keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);

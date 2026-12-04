@@ -104,19 +104,26 @@ pub(super) fn view(app: &YaacApp) -> Value {
         )
     } else if let Some(review) = &app.client.family_archive_review {
         let view = review.dialog(|target| app.client.state.target_name(target).into());
-        let body = view.body();
-        if let Some(label) = view.confirm {
-            let mut dialog = form("familyArchive", &view.title, &body, label, vec![]);
-            if label == "Delete" {
-                dialog["id"] = json!("familyDelete");
-                dialog["explicit"] = json!(true);
-            }
-            dialog
+        let id = match view.confirm {
+            Some("Delete") => "familyDelete",
+            Some(_) => "familyArchive",
+            None => "familyArchiveBlocked",
+        };
+        if u.platform == yaac_core::input::Platform::Android {
+            let mut frame = form(id, &view.title, &view.body(), view.confirm.unwrap_or("Close"), vec![]);
+            if id == "familyDelete" { frame["explicit"] = json!(true); }
+            frame
+        } else {
+            described(id, view.presentation())
         }
-        else { form("familyArchiveBlocked", &view.title, &body, "Close", vec![]) }
     } else if let Some(report) = &app.client.family_archive_report {
-        if report.can_check_status() { form("familyArchiveStatus", report.title(), &report.body(), "Check status", vec![]) }
-        else { form("familyArchiveReport", report.title(), &report.body(), "Close", vec![]) }
+        let check = report.can_check_status();
+        let id = if check { "familyArchiveStatus" } else { "familyArchiveReport" };
+        if u.platform == yaac_core::input::Platform::Android {
+            form(id, report.title(), &report.body(), if check { "Check status" } else { "Close" }, vec![])
+        } else {
+            described(id, report.presentation())
+        }
     } else if let Some(d) = &u.archive {
         described("archive", d.view())
     } else if let Some(d) = &u.delete {
