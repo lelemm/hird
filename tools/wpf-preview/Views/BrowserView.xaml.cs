@@ -40,7 +40,7 @@ public partial class BrowserView : UserControl
     private readonly Dictionary<ulong, BitmapImage> icons = new();
 
     internal bool TerminalFocused => terminal?.GridFocused == true;
-    internal bool OwnsKeyboard => PageInput.IsKeyboardFocused || AddressField.IsKeyboardFocused || LandingAddress.IsKeyboardFocused || files.OwnsKeyboard;
+    internal bool OwnsKeyboard => PageInput.IsKeyboardFocused || AddressField.IsKeyboardFocused || files.OwnsKeyboard;
 
     public BrowserView()
     {
@@ -79,19 +79,10 @@ public partial class BrowserView : UserControl
             e.Handled = true;
         };
         AddressField.GotKeyboardFocus += (_, _) => AddressField.SelectAll();
-        AddressField.PreviewMouseLeftButtonDown += (_, e) =>
+        AddressPlate.PreviewMouseLeftButtonDown += (_, e) =>
         {
-            if (AddressField.IsKeyboardFocused) return;
+            if (AddressField.IsReadOnly || AddressField.IsKeyboardFocused) return;
             AddressField.Focus();
-            e.Handled = true;
-        };
-        LandingAddress.TextChanged += (_, _) => AddressHint.Visibility =
-            LandingAddress.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-        LandingAddress.PreviewKeyDown += (_, e) =>
-        {
-            if (e.Key != Key.Enter) return;
-            focusWhenConnected = true;
-            Send("navigate", new { url = LandingAddress.Text });
             e.Handled = true;
         };
         FilesContent.Content = files;
@@ -139,7 +130,11 @@ public partial class BrowserView : UserControl
 
         AddressField.GotKeyboardFocus += (_, _) => AddressDisplay.Visibility = Visibility.Collapsed;
         AddressField.LostKeyboardFocus += (_, _) => AddressDisplay.Visibility = Visibility.Visible;
-        AddressField.TextChanged += (_, _) => addressDirty |= !updatingAddress;
+        AddressField.TextChanged += (_, _) =>
+        {
+            addressDirty |= !updatingAddress;
+            AddressHint.Visibility = AddressField.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        };
         AddressField.PreviewKeyDown += (_, e) =>
         {
             if (e.Key == Key.Enter && !AddressField.IsReadOnly)
@@ -152,7 +147,7 @@ public partial class BrowserView : UserControl
             else if (e.Key == Key.Escape)
             {
                 SetAddress(displayedUrl);
-                if (Surface.IsVisible) FocusPage(); else LandingAddress.Focus();
+                Keyboard.ClearFocus();
                 e.Handled = true;
             }
         };
@@ -208,7 +203,6 @@ public partial class BrowserView : UserControl
         bool hadPageFocus = PageInput.IsKeyboardFocused;
         if (switched)
         {
-            LandingAddress.Clear();
             dismissedError = "";
             focusWhenConnected = false;
             DismissPageUi();
@@ -256,14 +250,14 @@ public partial class BrowserView : UserControl
         TerminalContent.Visibility = isTerminal ? Visibility.Visible : Visibility.Collapsed;
         if (isTerminal)
         {
-            FilesContent.Visibility = Landing.Visibility = Surface.Visibility = Visibility.Collapsed;
+            FilesContent.Visibility = Landing.Visibility = Surface.Visibility = ConnectingStatus.Visibility = Visibility.Collapsed;
             files.Clear();
             EnsureTerminal().Bind(current, switched);
             return;
         }
         if (!browserActive)
         {
-            Surface.Visibility = Landing.Visibility = Visibility.Collapsed;
+            Surface.Visibility = Landing.Visibility = ConnectingStatus.Visibility = Visibility.Collapsed;
             FilesContent.Visibility = active is null || chat ? Visibility.Collapsed : Visibility.Visible;
             if (!chat && active is not null) files.Render(state, current, thread);
             else files.Clear();
@@ -273,6 +267,8 @@ public partial class BrowserView : UserControl
         files.Clear();
         var tab = active!.Value;
         var url = Text(current, "url");
+        var newTab = url.Length == 0;
+        PlaceAddress(newTab);
         var artifact = Flag(current, "artifact");
         var addressModeChanged = AddressField.IsReadOnly != artifact;
         if (addressModeChanged || switched)
@@ -291,7 +287,8 @@ public partial class BrowserView : UserControl
         ErrorBanner.Text = error;
         ErrorRow.Visibility = error != dismissedError && error.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         Surface.Visibility = hasSurface ? Visibility.Visible : Visibility.Collapsed;
-        Landing.Visibility = hasSurface ? Visibility.Collapsed : Visibility.Visible;
+        Landing.Visibility = newTab ? Visibility.Visible : Visibility.Collapsed;
+        ConnectingStatus.Visibility = !newTab && !hasSurface && error.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         Reload.IsEnabled = hasSurface;
         var reloadTool = busy ? "pane.browser.stop" : "pane.browser.reload";
         var reloadHint = busy ? "Stop (F5 or Ctrl+R)" : "Reload (F5 or Ctrl+R)";
@@ -318,8 +315,7 @@ public partial class BrowserView : UserControl
         External.IsEnabled = !artifact && url.Length > 0;
         Inspect.IsEnabled = hasSurface;
 
-        if (!hasSurface)
-            RenderPorts(state, url.Length > 0 && error.Length == 0 ? "Connecting…" : "");
+        if (newTab) RenderPorts(state.Value("serverList"));
         if (switched && hasSurface && hadPageFocus) SendInput(new { Focus = true });
         if (hasSurface && focusWhenConnected)
         {
@@ -334,7 +330,7 @@ public partial class BrowserView : UserControl
             {
                 if (active == tab && IsVisible)
                 {
-                    LandingAddress.Focus();
+                    AddressField.Focus();
                 }
             });
         }
@@ -490,53 +486,99 @@ public partial class BrowserView : UserControl
         Command?.Invoke("browser.new", new { thread });
     }
 
-    private void RenderPorts(JsonElement state, string status)
+    private void PlaceAddress(bool landing)
     {
-        var ports = state.GetProperty("ports");
-        var machine = Text(state,"machine");
-        var project = Text(state,"project").TrimEnd('/','\\');
-        var discovering = Flag(state, "discovering");
-        var portsError = Text(state, "portsError");
-        var signature = $"{thread}:{active}:{machine}:{project}:{discovering}:{status}:{portsError}:{ports.GetRawText()}";
+        Panel target = landing ? Landing : NavigationTools;
+        if (AddressPlate.Parent != target)
+        {
+            var hadAddressFocus = AddressField.IsKeyboardFocused;
+            ((Panel)AddressPlate.Parent).Children.Remove(AddressPlate);
+            AddressPlate.Margin = landing
+                ? new Thickness(DesignResources.Number("space.l"), DesignResources.Number("space.l"),
+                    DesignResources.Number("space.l"), 0)
+                : new Thickness();
+            target.Children.Add(AddressPlate);
+            ((Panel)ErrorRow.Parent).Children.Remove(ErrorRow);
+            if (landing)
+            {
+                Grid.SetRow(ErrorRow, 1);
+                Landing.Children.Add(ErrorRow);
+            }
+            else BrowserToolbar.Children.Add(ErrorRow);
+            if (hadAddressFocus)
+                Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
+                {
+                    if (AddressField.IsVisible) AddressField.Focus();
+                });
+        }
+        BrowserToolbar.Visibility = landing ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void RenderPorts(JsonElement list)
+    {
+        if (list.ValueKind != JsonValueKind.Object) return;
+        var signature = $"{thread}:{active}:{list.GetRawText()}";
         if (signature == portSignature) return;
         portSignature = signature;
-        if (machine.Length == 0) machine = "this target";
-        bool empty = ports.GetArrayLength() == 0 && !discovering && status.Length == 0 && portsError.Length == 0;
-        LandingStatus.Text = status.Length > 0 ? status : portsError.Length > 0 ? portsError :
-            empty ? $"No servers are listening on {machine}." : $"Servers on {machine}";
+        var ports = list.Value("ports");
+        var error = Text(list, "error");
+        var discovering = Flag(list, "discovering");
+        var empty = ports.GetArrayLength() == 0 && !discovering && error.Length == 0;
+        LandingStatus.Text = Text(list, "heading");
+        AddressHint.Text = Text(list, "addressHint");
+        AddressHint.Visibility = AddressField.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         DiscoverySpinner.Visibility = discovering ? Visibility.Visible : Visibility.Collapsed;
-        NoServersHint.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
+        ServerInfo.Text = error.Length > 0 ? error : Text(list, "empty");
+        ServerInfo.SetResourceReference(TextBlock.ForegroundProperty, error.Length > 0 ? "YaacFailure" : "YaacMuted");
+        ServerMessages.Visibility = ServerInfoRow.Visibility = empty || error.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        AutomationProperties.SetAutomationId(ServerInfoRow, error.Length > 0 ? "pane.browser.servers.error" : "pane.browser.servers.empty");
+        ServerStart.Text = Text(list, "start");
+        ServerStartRow.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
+        PortScroll.Visibility = error.Length == 0 && ports.GetArrayLength() > 0 ? Visibility.Visible : Visibility.Collapsed;
         PortList.Children.Clear();
         foreach (var port in ports.EnumerateArray())
         {
-            var number = port.GetProperty("port").GetInt32();
-            var command = Text(port, "command");
-            var cwd = Text(port, "cwd");
-            if (project.Length > 0 && (cwd.StartsWith(project + "/") || cwd.StartsWith(project + "\\")))
-                cwd = cwd[(project.Length + 1)..];
-            else if (cwd == project) cwd = "project root";
-            var label = $"localhost:{number}";
-            var row = new DockPanel();
-            var globe = PaneIcon.Draw("Browser");
-            globe.Margin = new Thickness(0,0,10,0);
+            var detail = Text(port, "detail");
+            var row = new DockPanel { VerticalAlignment = VerticalAlignment.Center };
+            var globe = new TextBlock { FontFamily = YaacFonts.Icons, TextAlignment = TextAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Top, Height = DesignResources.Number("type.ui.line") };
+            globe.SetResourceReference(TextBlock.TextProperty, "Design.icons.globe");
+            globe.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
+            globe.SetResourceReference(TextBlock.FontSizeProperty, "Design.row.icon");
+            globe.SetResourceReference(WidthProperty, "Design.row.slot");
+            globe.SetResourceReference(MarginProperty, "Design.row.gap.right");
             row.Children.Add(globe);
-            var chevron = PaneIcon.Draw("Chevron",12);
-            DockPanel.SetDock(chevron, Dock.Right);
-            row.Children.Add(chevron);
-            var portLabel = new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center };
-            portLabel.SetResourceReference(TextBlock.FontFamilyProperty, YaacFonts.CodeResource);
-            row.Children.Add(portLabel);
-            row.Children.Add(new TextBlock { Text = string.Join("  ·  ", new[]{command, cwd}.Where(x => x.Length > 0)),
-                Margin = new Thickness(12,0,6,0), VerticalAlignment = VerticalAlignment.Center,
-                Foreground = Palette.Brush("YaacMuted"), TextTrimming = TextTrimming.CharacterEllipsis });
-            var button = QuietButton(row, label);
-            button.ToolTip = $"{label}  {command}  {cwd}".TrimEnd();
-            button.Height = 36;
+            var lines = new StackPanel();
+            lines.Children.Add(ServerLine("ServerTitle", Text(port, "title"), "ui"));
+            if (detail.Length > 0)
+            {
+                var caption = ServerLine("ServerDetail", detail, "caption");
+                caption.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
+                lines.Children.Add(caption);
+            }
+            row.Children.Add(lines);
+
+            var description = Text(port, "accessibleName");
+            var button = QuietButton(row, description);
             button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+            button.SetResourceReference(HeightProperty, "Design.row.two");
+            button.SetResourceReference(MarginProperty, "Design.space.xs.horizontal");
+            button.SetResourceReference(PaddingProperty, "Design.row.padX.horizontal");
+            AutomationProperties.SetAutomationId(button, Text(port, "anchor"));
             var url = Text(port, "url");
             button.Click += (_, _) => Send("navigate", new { url });
             PortList.Children.Add(button);
         }
+    }
+
+    private static TextBlock ServerLine(string name, string value, string type)
+    {
+        var label = new TextBlock { Name = name, Text = value, TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center, LineStackingStrategy = LineStackingStrategy.BlockLineHeight };
+        label.SetResourceReference(TextBlock.FontSizeProperty, $"Design.type.{type}.size");
+        label.SetResourceReference(TextBlock.LineHeightProperty, $"Design.type.{type}.line");
+        label.SetResourceReference(HeightProperty, $"Design.type.{type}.line");
+        return label;
     }
 
     private Button QuietButton(object label, string description)

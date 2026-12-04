@@ -243,7 +243,22 @@ public partial class MainWindow
                     var id = AutomationProperties.GetAutomationId(control);
                     if (id.Length > 0) Tool(id, control);
                 }
-                Surface("pane.browser.address", pane.AddressPlate, !pane.AddressField.IsReadOnly, pane.AddressLabel);
+                Surface("pane.browser.address", pane.AddressPlate, !pane.AddressField.IsReadOnly,
+                    pane.AddressLabel.Text.Length > 0 ? pane.AddressLabel : null);
+                Surface("pane.browser.servers", pane.LandingHeader, label: pane.LandingStatus);
+                Surface(AutomationProperties.GetAutomationId(pane.ServerInfoRow), pane.ServerInfoRow, label: pane.ServerInfo);
+                Surface("pane.browser.servers.start", pane.ServerStartRow, label: pane.ServerStart);
+                foreach (var server in pane.PortList.Children.OfType<Button>())
+                {
+                    if (!IsIncludedInCapture(server, root)) continue;
+                    var portViewport = BoundsIn(pane.PortScroll, root);
+                    var title = CaptureDescendant<TextBlock>(server, "ServerTitle");
+                    var caption = CaptureDescendant<TextBlock>(server, "ServerDetail");
+                    var text = title is null ? Rect.Empty : TextBounds(title, root);
+                    if (caption is not null) text.Union(TextBounds(caption, root));
+                    Record(AutomationProperties.GetAutomationId(server), Rect.Intersect(BoundsIn(server, root), portViewport),
+                        true, Rect.Intersect(text, portViewport));
+                }
                 foreach (var element in CaptureControls(pane))
                 {
                     var id = AutomationProperties.GetAutomationId(element);
