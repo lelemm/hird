@@ -836,7 +836,12 @@ Codex's question server uses `tool_timeout_sec = 9007199254740991`, which accept
 call on the installed binary. The `yaac` server retains its 60-second tool deadline.
 The question bridge holds its MCP call open across a daemon restart. It reattaches to the
 same recorded request or retrieves its recorded answer, using the bridge call identity.
-If it cannot find the request, the tool reports the unconfirmed outcome.
+An answer submitted during the disconnect remains saved under its window operation ID.
+The card stays pending until the call reattaches or a verified turn ending allows a
+durable follow-up in the same writable session. The original call can retrieve a tool
+result again, or learn that the answer went to the next turn. Rechecking the window
+operation cannot send another answer. If the bridge cannot find the request, the tool
+reports the unconfirmed outcome.
 
 ### Reconnecting the MCP bridge (P443, Confirmed)
 

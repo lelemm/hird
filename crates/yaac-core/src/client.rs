@@ -1869,13 +1869,23 @@ impl Client {
             Call::Respond { key, request_id } => {
                 let rev = self.state.next_stamp();
                 if let Some(t) = self.state.transcripts.get_mut(&key) {
-                    match error.code {
+                    match &error.code {
                         // Never re-sent: the card says so and offers "Check latest status".
                         ErrorCode::OutcomeUnknown => {
                             t.set_request_state(&request_id, RequestState::Unknown, rev);
                         }
                         // Someone else answered, or it expired: the harness's events will say.
                         ErrorCode::RequestNotPending => {}
+                        code if code.as_str() == "question_pending" => {
+                            let still_pending = t.items().iter().any(|item| matches!(&item.body,
+                                ItemBody::Request(request) if request.request_id == request_id
+                                    && matches!(request.state, RequestState::Pending | RequestState::Submitted)
+                            ));
+                            if still_pending {
+                                t.set_request_state(&request_id, RequestState::Pending, rev);
+                                self.error(Some(key), error.message.clone());
+                            }
+                        }
                         _ => {
                             t.set_request_state(&request_id, RequestState::Pending, rev);
                             t.local_answers.remove(&request_id);
@@ -4280,6 +4290,38 @@ mod history_tests {
     use super::*;
     use crate::transcript::Transcript;
     use yaac_protocol::{Epoch, JournalPosition, Seq};
+
+    #[test]
+    fn a_saved_mesh_answer_keeps_the_card_pending_until_target_resolution() {
+        let mut client = Client::new(Box::new(crate::link::DetachedLink), "test", ClientId::new("window"));
+        let key = ThreadKey::new("local", "chat");
+        let request_id = RequestId::new("mesh-question");
+        let item: yaac_protocol::Item = serde_json::from_value(json!({
+            "id": "question", "turnId": "turn", "kind": "request", "status": "inProgress",
+            "requestId": request_id, "requestKind": "question", "questions": [],
+            "state": "submitted", "blocking": true
+        })).unwrap();
+        let mut transcript = Transcript::new();
+        transcript.replace_all(vec![item], 1);
+        client.state.transcripts.insert(key.clone(), transcript);
+        let call = || Call::Respond { key: key.clone(), request_id: request_id.clone() };
+        let pending = ErrorObject::new(ErrorCode::Unknown("question_pending".into()), "Your answer is saved. Waiting for the original question.");
+        let state = |client: &Client| match &client.state.transcripts[&key].items()[0].body {
+            ItemBody::Request(request) => request.state.clone(),
+            _ => panic!("expected the mesh question"),
+        };
+
+        client.on_error(call(), &pending);
+        assert_eq!(state(&client), RequestState::Pending);
+        assert_eq!(client.errors[0].text, pending.message);
+
+        let rev = client.state.next_stamp();
+        client.state.transcripts.get_mut(&key).unwrap().set_request_state(&request_id, RequestState::Resolved, rev);
+        client.errors.clear();
+        client.on_error(call(), &pending);
+        assert_eq!(state(&client), RequestState::Resolved);
+        assert!(client.errors.is_empty());
+    }
 
     #[test]
     fn workflow_stop_requires_a_capable_writable_thread_and_one_running_call() {

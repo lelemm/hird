@@ -540,7 +540,10 @@ export class Core {
     this.channels.restore();
     await this.scanAll();
     // Queued user messages are delivered with no window attached.
-    for (const rt of this.allThreads()) if (rt.userQueue.length > 0) this.pump(rt);
+    for (const rt of this.allThreads()) {
+      this.resumeMeshAnswers(rt);
+      if (rt.userQueue.length > 0) this.pump(rt);
+    }
     void this.refreshProjectRepos();
     // Resolve older records and retry previous misses in the background.
     for (const rt of this.allThreads()) if (!rt.record.repoResolved || !rt.record.repo) void this.resolveProject(rt);
@@ -2465,7 +2468,7 @@ export class Core {
     if (rt.canDispatch()) this.afterIdle(rt);
   }
 
-  private checkWriter(rt: ThreadRuntime, client: ClientLink | null, wrap: boolean, answeringRequest = false): void {
+  private checkWriter(rt: ThreadRuntime, client: Pick<ClientLink, "key"> | null, wrap: boolean, answeringRequest = false): void {
     const fail = (message: string, holder: string | null) => {
       const err = rpc("thread_in_use", message, holder ? { holder } : undefined);
       throw wrap ? new NotActed(err) : err;
@@ -2960,8 +2963,17 @@ export class Core {
 
   private async reconcileQueueOperation(...[method, opId, previous]: Parameters<Reconciler>): ReturnType<Reconciler> {
     if (method === "request/respond") {
-      for (const rt of this.threads.values()) {
+      const threadId = (previous?.data as { threadId?: string } | undefined)?.threadId;
+      const known = threadId ? this.threads.get(threadId) : undefined;
+      for (const rt of known ? [known] : this.threads.values()) {
         for (const request of rt.requests.values()) {
+          if (request.meshQuestion?.answerOp === opId) return { ok: true, result: {} };
+          if (request.meshQuestion?.answerIntent?.opId === opId) {
+            const waiting = await this.deliverMeshAnswer(rt, request);
+            if (!waiting) return { ok: true, result: {} };
+            if (waiting === previous?.message) return null;
+            return { ok: false, error: rpc("question_pending", waiting, { opId, threadId: rt.id }).toObject() };
+          }
           const followup = request.recoveredQuestion?.followup;
           if (followup?.opId === opId && followup.queued) return { ok: true, result: {} };
         }
@@ -3032,10 +3044,7 @@ export class Core {
     const e = rt.userQueue.find((q) => q.queueId === queueId);
     if (!e) throw notActed("queue_entry_not_found", `no queued message ${String(queueId)} in this thread (it may have been delivered)`);
     if (e.dispatching) throw notActed("queue_entry_not_found", "that message is being delivered now");
-    if (e.opId && [...rt.requests.values()].some(request => {
-      const followup = request.recoveredQuestion?.followup;
-      return followup?.opId === e.opId && !followup?.queued;
-    })) {
+    if (this.answerHandoffPending(rt, e)) {
       throw notActed("pending_work_unknown", "YAAC is still saving the recovered answer. The message cannot be changed yet.");
     }
     return e;
@@ -3467,7 +3476,7 @@ export class Core {
       this.uncertainQueued(rt, entry, "YAAC recovered the queue without an acknowledgement for this delivery.");
     }
     if (rt.userQueue.length > 0 && !rt.queuePaused) {
-      this.dispatchQueued(rt);
+      if (!this.answerHandoffPending(rt, rt.userQueue[0]!)) this.dispatchQueued(rt);
       return;
     }
     if (rt.queue.length === 0) return;
@@ -3731,10 +3740,14 @@ export class Core {
       };
       const abort = () => {
         if (signal?.reason === BRIDGE_DISCONNECTED) finish(null);
-        else this.endMeshQuestion(rt, pending, false);
+        else {
+          this.endMeshQuestion(rt, pending, false);
+          this.resumeMeshAnswers(rt);
+        }
       };
       this.questionWaiters.set(pending, finish);
       signal?.addEventListener("abort", abort, { once: true });
+      if (question.answerIntent) this.resumeMeshAnswers(rt);
     });
   }
 
@@ -3749,12 +3762,148 @@ export class Core {
 
   private endMeshQuestion(rt: ThreadRuntime, rec: RequestRecord, interrupted: boolean): void {
     if (rec.state !== "pending" || !rec.meshQuestion) return;
-    if (interrupted) this.setRequestState(rt, rec, "expired", null);
+    if (interrupted && !rec.meshQuestion.answerIntent) this.setRequestState(rt, rec, "expired", null);
     else if (!rec.meshQuestion.detached) {
       rec.meshQuestion.detached = true;
       this.saveObservedRequest(rt, rec);
     }
     this.questionWaiters.get(rec)?.(null);
+  }
+
+  private answerHandoffPending(rt: ThreadRuntime, entry: QueuedEntry): boolean {
+    if (!entry.opId || !entry.queueId.startsWith("q_")) return false;
+    const request = rt.requests.get(entry.queueId.slice(2));
+    const followup = request?.recoveredQuestion?.followup;
+    return (followup?.opId === entry.opId && !followup.queued)
+      || (request?.state === "pending" && request.meshQuestion?.answerIntent?.opId === entry.opId);
+  }
+
+  private resumeMeshAnswers(rt: ThreadRuntime): void {
+    if (this.closingRequestStorage) return;
+    for (const rec of rt.requests.values()) {
+      if (rec.state !== "pending" || !rec.meshQuestion?.answerIntent) continue;
+      void this.deliverMeshAnswer(rt, rec).then(waiting => {
+        if (waiting) this.notePendingMeshAnswer(rt, rec, waiting);
+      }).catch(error => this.opts.log(`thread ${rt.id}: could not resume the saved answer: ${(error as Error).message}`));
+    }
+  }
+
+  private notePendingMeshAnswer(rt: ThreadRuntime, rec: RequestRecord, reason: string): void {
+    if (this.closingRequestStorage || rt.deleted || rec.state !== "pending") return;
+    try {
+      this.journalMeshNotice(rt, {
+        id: `notice:mesh-answer-pending:${rec.requestId}`, turnId: rec.turnId,
+        kind: "notice", status: "completed", noticeKind: "info", text: reason,
+      });
+    } catch (error) {
+      this.opts.log(`thread ${rt.id}: could not record why the mesh answer is pending: ${(error as Error).message}`);
+    }
+  }
+
+  /** Returns the reason a saved answer remains pending, or null after durable handoff. */
+  private async deliverMeshAnswer(rt: ThreadRuntime, rec: RequestRecord): Promise<string | null> {
+    const question = rec.meshQuestion;
+    const intent = question?.answerIntent;
+    if (rec.state === "resolved") return null;
+    const answer = intent?.resolution.answer;
+    if (!question || !intent || !answer || rec.state !== "pending") return "The question is no longer pending.";
+    const saved = "Your answer is saved, and the question is still pending.";
+    const storage = `${saved} YAAC is recovering pending-work storage.`;
+    const closing = `${saved} YAAC is shutting down.`;
+    if (this.closingRequestStorage) return closing;
+    const unavailable = () => this.nativeDeleteUnavailable(rt) ?? this.storeAway(rt)
+      ?? (rt.deleted || this.retention.deletedNative(rt.record.instance, rt.record.storeKey, rt.record.native, rt.record.createdAt)
+        ? "The harness session was removed." : null);
+    const unavailableSession = unavailable();
+    if (unavailableSession) return `${saved} ${unavailableSession}`;
+    if (rt.requestLedgerUnknown || this.requestStorage.has(rt)) return storage;
+
+    const clientId = intent.resolution.clientId;
+    const driver = clientId ? { key: clientId, host: intent.resolution.clientHost ?? null } : null;
+    const waiter = !question.detached && rt.activeTurn === rec.turnId ? this.questionWaiters.get(rec) : undefined;
+    if (waiter) {
+      const writer = this.subagentReadOnly(rt) ? this.subagentParent(rt) : rt;
+      try { if (writer) this.checkWriter(writer, driver, false, true); }
+      catch (error) { return `${saved} ${(error as Error).message}`; }
+      return this.commitMeshAnswer(rt, rec, intent.resolution, () => waiter(answer)) ? null : storage;
+    }
+
+    // Ending the tool normally (for example its deadline) allows the ordinary
+    // queued reply. After a crash, require a recorded ending for its turn.
+    const completed = this.journalOf(rt).entries().some(({ event }) =>
+      event.type === "turnCompleted" && event.turnId === rec.turnId);
+    if (!completed && (rec.recoveredPending || !question.detached)) {
+      return `${saved} Waiting for the original question to reconnect or its turn to end.`;
+    }
+    if (this.subagentReadOnly(rt) || rt.record.metadataPending) {
+      return `${saved} This thread cannot start a new turn.`;
+    }
+    if (rt.queueLedgerUnknown) {
+      this.watchRequestStorage(rt);
+      return storage;
+    }
+    const provider = this.registry.get(rt.record.instance)?.provider;
+    if (!provider?.lookupThread) return `${saved} YAAC could not verify the original harness session.`;
+    const lookup = provider.lookupThread(rt.record.native).catch(() => null);
+    const current = await within(lookup, NOW_INTERRUPT_WAIT_MS) ? await lookup : null;
+    if (current?.native !== rt.record.native) return `${saved} YAAC could not verify the original harness session.`;
+    await this.refreshExternal(rt);
+    // Another trigger can complete the same answer during the provider read.
+    if (rec.state !== "pending") return rec.resolution ? null : "The question is no longer pending.";
+    if (this.closingRequestStorage) return closing;
+    const changed = unavailable();
+    if (changed) return `${saved} ${changed}`;
+    if (provider !== this.registry.get(rt.record.instance)?.provider) {
+      return `${saved} YAAC could not verify the original harness session.`;
+    }
+    if (rt.requestLedgerUnknown || rt.queueLedgerUnknown || this.requestStorage.has(rt)) return storage;
+    if (this.retentionFencesThread(rt.id)) return `${saved} The thread is reserved by a retention operation.`;
+    try { this.checkWriter(rt, driver, false); }
+    catch (error) { return `${saved} ${(error as Error).message}`; }
+
+    try {
+      const queueId = `q_${rec.requestId}`;
+      if (!rt.userQueue.some(entry => entry.queueId === queueId && entry.opId === intent.opId)) {
+        const answers = answersByQuestion(question.body, answer);
+        const reply = Object.entries(answers).map(([prompt, value]) => `${prompt}\n${value}`).join("\n\n");
+        this.enqueueUser(rt, [{ type: "text", text: `Answers to your questions:\n\n${reply}` }], {}, driver, intent.opId, undefined, queueId);
+      }
+    } catch (error) {
+      this.opts.log(`thread ${rt.id}: could not save the mesh answer in the queue: ${(error as Error).message}`);
+      this.watchRequestStorage(rt);
+      return storage;
+    }
+    if (rt.queueLedgerUnknown) {
+      this.watchRequestStorage(rt);
+      return storage;
+    }
+    if (!this.commitMeshAnswer(rt, rec, intent.resolution)) return storage;
+    this.pump(rt);
+    return null;
+  }
+
+  private commitMeshAnswer(rt: ThreadRuntime, rec: RequestRecord, resolution: RequestResolution, handoff?: () => void): boolean {
+    // A returned tool result is recoverable through the original call identity.
+    // A queued result is already on disk and fenced until this record commits.
+    const question = rec.meshQuestion!;
+    const { answerIntent, ...saved } = question;
+    const next: RequestRecord = {
+      ...rec, state: "resolved", resolution,
+      meshQuestion: { ...saved, answerOp: answerIntent!.opId, ...(!handoff ? { detached: true } : {}) },
+    };
+    try { rt.saveRequests(next); }
+    catch (error) {
+      this.opts.log(`thread ${rt.id}: could not commit the saved mesh answer: ${(error as Error).message}`);
+      this.watchRequestStorage(rt);
+      return false;
+    }
+    Object.assign(rec, next);
+    handoff?.();
+    try { this.publishRequestState(rt, rec, resolution); }
+    catch {
+      this.watchRequestStorage(rt).set(rec.requestId, rec);
+    }
+    return true;
   }
 
   private enqueueQuestionFollowup(rt: ThreadRuntime, rec: RequestRecord): void {
@@ -4132,6 +4281,7 @@ export class Core {
       if (!waiting.size && !rt.requestLedgerUnknown && !rt.hasSpilledRequests && !rt.queueLedgerUnknown) {
         this.requestStorage.delete(rt);
         this.requestStorageNotice(rt, "Request storage recovered.", "info");
+        if (!this.closingRequestStorage) this.resumeMeshAnswers(rt);
         if (!this.closingRequestStorage && rt.pendingRequestCount() === 0) {
           try { if (this.queueRecoveredAnswers(rt) && rt.canDispatch()) this.afterIdle(rt); }
           catch (error) { this.opts.log(`thread ${rt.id}: could not resume queued work: ${(error as Error).message}`); }
@@ -4220,11 +4370,24 @@ export class Core {
         return {};
       }
       if (rec.meshQuestion && questionAnswer) {
-        if (rec.meshQuestion.detached || rt.activeTurn !== rec.turnId) rec.meshQuestion.followupOp = p.opId;
-        this.resolveOwnRequest(rt, rec, questionAnswer, client);
-        this.questionWaiters.get(rec)?.(questionAnswer);
-        this.enqueueQuestionFollowup(rt, rec);
-        this.pump(rt);
+        if (rec.meshQuestion.answerIntent) {
+          throw notActed("question_pending", "An answer is already saved for this question. YAAC is waiting to deliver it.");
+        }
+        if (rt.requestLedgerUnknown || this.requestStorage.has(rt)) {
+          throw notActed("pending_work_unknown", "YAAC is recovering request storage. Answer after storage recovers.");
+        }
+        const resolution: RequestResolution = { by: "client", at: nowIso(), answer: questionAnswer, clientId: client.key };
+        if (client.host) resolution.clientHost = client.host;
+        rec.meshQuestion.answerIntent = { opId: p.opId, resolution };
+        const identity = { opId: p.opId, threadId: rt.id };
+        if (!this.saveObservedRequest(rt, rec)) {
+          throw rpc("outcome_unknown", "YAAC could not confirm that your answer was saved. It will retry saving this answer.", identity);
+        }
+        const waiting = await this.deliverMeshAnswer(rt, rec);
+        if (waiting) {
+          this.notePendingMeshAnswer(rt, rec, waiting);
+          throw rpc("question_pending", waiting, identity);
+        }
         return {};
       }
       const verifiedRemoved = this.retention.deletedNative(rt.record.instance, rt.record.storeKey, rt.record.native, rt.record.createdAt);
@@ -5399,6 +5562,7 @@ export class Core {
         this.compactJournal(rt);
         this.activity.emit();
         this.mesh?.turnCompleted(rt, ev.turnId);
+        this.resumeMeshAnswers(rt);
         if (rt.canDispatch()) this.afterIdle(rt);
         // A turn ended in this checkout: its git status may have changed.
         if (rt.record.repo) void this.gitStatus.refresh(rt.record.repo.root, true);

@@ -540,6 +540,13 @@ removed or the thread cannot start a turn, YAAC keeps the question and its histo
 explains the limitation. Secret answers need the original answer channel because a new
 turn would write the answer into the transcript.
 
+For a YAAC mesh question, an explicit answer submitted while its tool connection is
+away is saved under the original operation ID. The card remains pending with a reason.
+The saved answer goes to the reattached call or, after a verified turn ending, to the
+user queue once YAAC verifies that the same session is present and writable. The card
+resolves after one of those handoffs is durable. A missing session leaves the saved
+answer pending and queues no message.
+
 ### A turn whose harness is gone (P425)
 
 *Confirmed (P425).* A thread never shows **Running** for a turn no harness process runs. That

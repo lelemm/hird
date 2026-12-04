@@ -205,8 +205,12 @@ export interface RequestRecord {
     body: QuestionRequest;
     openedAt: string;
     detached?: boolean;
-    /** The user answered after the tool could no longer receive a result. */
+    /** Older daemons recorded the follow-up after already resolving the card. */
     followupOp?: string;
+    /** Explicit answer awaiting a tool attachment or admission to the user queue. */
+    answerIntent?: { opId: string; resolution: RequestResolution };
+    /** Receipt for checking the original window operation after handoff. */
+    answerOp?: string;
   };
   /** A native question that was still pending when yaacd restarted. */
   recoveredQuestion?: {
