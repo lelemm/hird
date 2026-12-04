@@ -222,8 +222,9 @@ internal sealed class TerminalPane : DockPanel
         status.Text = tab.Value("status").String();
         status.ToolTip = status.Text;
         screen.Exited = tab.Value("exitCode").ValueKind == JsonValueKind.Number || tab.Flag("failed");
-        screen.Menu = tab.Value("menu").Clone();
-        screen.SelectionMenu = tab.Value("selectionMenu").Clone();
+        screen.Menu = tab.Value("menu") is { ValueKind: JsonValueKind.Array } menu ? menu.Clone() : default;
+        screen.SelectionMenu = tab.Value("selectionMenu") is { ValueKind: JsonValueKind.Array } selectionMenu
+            ? selectionMenu.Clone() : default;
         banner.Visibility = status.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         restart.Visibility = bannerRestart.Visibility = screen.Exited ? Visibility.Visible : Visibility.Collapsed;
         if (!switched) return;

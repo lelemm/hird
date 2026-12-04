@@ -243,7 +243,7 @@ public partial class BrowserView : UserControl
             tabReason = "Switch the browser to this PC first";
         filesReason = Text(state, "filesReason");
         terminalReason = Text(state, "terminalReason");
-        addPaneMenu = state.Value("addMenu").Clone();
+        addPaneMenu = state.Value("addMenu") is { ValueKind: JsonValueKind.Array } menu ? menu.Clone() : default;
         RenderTabs(tabs, tabReason);
         var current = active is ulong tabId
             ? tabs.EnumerateArray().FirstOrDefault(t => t.GetProperty("id").GetUInt64() == tabId)

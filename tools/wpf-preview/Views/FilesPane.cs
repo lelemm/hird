@@ -83,9 +83,9 @@ internal sealed class FilesPane : DockPanel
                 tree.Render(files, thread);
             }
         }
-        descriptors = files.Value("tools").Clone();
-        layoutModes = files.Value("modes").Clone();
-        editor.Menu = files.Value("menu").Clone();
+        descriptors = files.Value("tools") is { ValueKind: JsonValueKind.Object } toolsView ? toolsView.Clone() : default;
+        layoutModes = files.Value("modes") is { ValueKind: JsonValueKind.Array } modes ? modes.Clone() : default;
+        editor.Menu = files.Value("menu") is { ValueKind: JsonValueKind.Object } menu ? menu.Clone() : default;
 
         int count = files.Value("changeCount") is { ValueKind: JsonValueKind.Number } n ? n.GetInt32() : 0;
         var nextPath = tab.Value("path").OptionalText() ?? "";
