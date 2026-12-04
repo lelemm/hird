@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -12,6 +13,9 @@ public partial class BrowserView
 {
     private readonly Dictionary<ulong, long> terminalBells = new();
     private readonly List<Button> tabFocus = [];
+    private readonly DispatcherTimer tabScrollLinger = new();
+    private bool updatingTabScrollbar;
+    private bool forceTabScrollbar;
 
     private void TabStripKeyDown(object sender, KeyEventArgs args)
     {
@@ -276,6 +280,32 @@ public partial class BrowserView
     }
 
     internal void RevealSelectedTab() => (rename?.Title.Row ?? selectedTab)?.BringIntoView();
+
+    private void UpdateTabScrollbar()
+    {
+        updatingTabScrollbar = true;
+        TabScrollbar.Maximum = TabScroll.ScrollableWidth;
+        TabScrollbar.ViewportSize = TabScroll.ViewportWidth;
+        TabScrollbar.Value = TabScroll.HorizontalOffset;
+        updatingTabScrollbar = false;
+        bool shown = forceTabScrollbar || TabViewport.IsMouseOver || TabScrollbar.IsMouseCaptureWithin || tabScrollLinger.IsEnabled;
+        TabScrollbar.Visibility = shown && TabScroll.ScrollableWidth > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    internal void ShowCaptureTabScrollbar(string state)
+    {
+        forceTabScrollbar = state.Length > 0;
+        UpdateTabScrollbar();
+        if (state != "hover" || TabScrollbar.Visibility != Visibility.Visible) return;
+        TabScrollbar.ApplyTemplate();
+        if (TabScrollbar.Template.FindName("PART_Track", TabScrollbar) is not Track track) return;
+        track.Thumb.ApplyTemplate();
+        if (track.Thumb.Template.FindName("Grip", track.Thumb) is Border grip)
+        {
+            grip.SetResourceReference(HeightProperty, "Design.scroll.thumbHover");
+            grip.Opacity = 1;
+        }
+    }
 
     private static FrameworkElement Logo(string data, string color) => new System.Windows.Shapes.Path
     {

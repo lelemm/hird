@@ -63,7 +63,11 @@
     <Border Background="Transparent">
       <Border x:Name="Grip" VerticalAlignment="Center" Height="{DynamicResource Design.scroll.thumbRest}"
               CornerRadius="{DynamicResource Design.radius.control.corners}"
-              Background="{DynamicResource YaacMuted}" Opacity="{DynamicResource Design.scroll.restAlpha}" />
+              Background="{DynamicResource YaacMuted}" Opacity="{DynamicResource Design.scroll.restAlpha}">
+        <Border.RenderTransform>
+          <TranslateTransform Y="{Binding Tag, RelativeSource={RelativeSource AncestorType=ScrollBar}, FallbackValue=0, TargetNullValue=0}" />
+        </Border.RenderTransform>
+      </Border>
     </Border>
     <ControlTemplate.Triggers>
       <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=ScrollBar}}" Value="True">

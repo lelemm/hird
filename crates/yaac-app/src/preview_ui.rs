@@ -938,7 +938,7 @@ pub(crate) fn tab_strip(
         }
     }
 
-    let scroll_anchor = format!("{prefix}.tabs.scroll");
+    let scroll_anchor = view.scope.scroll_anchor();
     let forced_scroll = ux_side::forced(&scroll_anchor);
     let scroll_hit = tab_area.with_min_y(tab_area.bottom() - scroll::THUMB_DRAG);
     let thumb = (max_off > 0. && view_w > 0.).then(|| {
@@ -1098,7 +1098,8 @@ pub(crate) fn tab_strip(
     });
 
     if let Some(thumb) = thumb {
-        let recent = ui.data(|d| d.get_temp::<f64>(scroll_time)).is_some_and(|time| now - time < 0.6);
+        let linger = std::time::Duration::from_millis(pane::TAB_SCROLL_LINGER_MS);
+        let recent = ui.data(|d| d.get_temp::<f64>(scroll_time)).is_some_and(|time| now - time < linger.as_secs_f64());
         if whole_tabs || ui.rect_contains_pointer(tab_area) || thumb.dragged() || recent || forced_scroll.hovered || forced_scroll.selected {
             let state = yaac_core::design::Interaction {
                 hovered: thumb.contains_pointer() || thumb.dragged() || forced_scroll.hovered,
@@ -1107,7 +1108,7 @@ pub(crate) fn tab_strip(
             let painted = ux::paint_scrollbar(ui.painter(), p, tab_area, ux::Axis::Horizontal, view_w, total, offset / max_off, state);
             ux_side::record_visible(ui, scroll_anchor, ux::Painted { hit: scroll_hit, ..painted });
             if recent {
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(600));
+                ui.ctx().request_repaint_after(linger);
             }
         }
     }

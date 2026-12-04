@@ -419,6 +419,11 @@ public partial class MainWindow
                 Surface(id, element, element is ButtonBase, label);
             }
             var clip = BoundsIn(pane.TabScroll, root);
+            var tabScrollbar = pane.TabScrollbar;
+            if (tabScrollbar.Visibility == Visibility.Visible &&
+                tabScrollbar.Template.FindName("PART_Track", tabScrollbar) is Track tabTrack &&
+                CaptureDescendant<Border>(tabTrack.Thumb, "Grip") is { } tabGrip)
+                Record(scope + ".tabs.scroll", BoundsIn(tabGrip, root), true, null, hitBounds: BoundsIn(tabScrollbar, root));
             foreach (var element in CaptureControls(pane.TabStrip))
             {
                 var id = AutomationProperties.GetAutomationId(element);

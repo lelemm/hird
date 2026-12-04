@@ -25,7 +25,7 @@
         <Grid x:Name="TabAvailable" ClipToBounds="True">
         <DockPanel x:Name="TabGroup" HorizontalAlignment="Left" ClipToBounds="True">
           <Button x:Name="AddTabButton" DockPanel.Dock="Right" Margin="{DynamicResource Design.space.xs.left}"/>
-          <Grid ClipToBounds="True">
+          <Grid x:Name="TabViewport" ClipToBounds="True">
           <ScrollViewer x:Name="TabScroll" ClipToBounds="True" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled" Focusable="False">
             <StackPanel x:Name="TabStrip" Orientation="Horizontal" VerticalAlignment="Center"/>
           </ScrollViewer>
@@ -35,6 +35,9 @@
             <Rectangle x:Name="RightFade" Width="8" HorizontalAlignment="Right" IsHitTestVisible="False" Visibility="Collapsed" Fill="{DynamicResource YaacPanel}">
               <Rectangle.OpacityMask><LinearGradientBrush StartPoint="0,0" EndPoint="1,0"><GradientStop Color="Transparent"/><GradientStop Color="Black" Offset="1"/></LinearGradientBrush></Rectangle.OpacityMask>
             </Rectangle>
+            <ScrollBar x:Name="TabScrollbar" Orientation="Horizontal" VerticalAlignment="Bottom"
+                       Style="{StaticResource YaacDocumentScrollbar}" Height="{DynamicResource Design.scroll.thumbDrag}"
+                       Tag="{DynamicResource Design.pane.tabThumbOffset}" Visibility="Collapsed" />
           </Grid>
         </DockPanel>
         </Grid>

@@ -69,14 +69,32 @@ public partial class BrowserView : UserControl
         Landing.PreviewKeyDown += LandingKeyDown;
         TabAvailable.SizeChanged += (_, _) => SizeTabs();
         TabStrip.PreviewKeyDown += TabStripKeyDown;
+        TabViewport.MouseEnter += (_, _) => UpdateTabScrollbar();
+        TabViewport.MouseLeave += (_, _) => UpdateTabScrollbar();
+        TabScrollbar.IsMouseCaptureWithinChanged += (_, _) => UpdateTabScrollbar();
+        TabScrollbar.ValueChanged += (_, e) =>
+        {
+            if (!updatingTabScrollbar) TabScroll.ScrollToHorizontalOffset(e.NewValue);
+        };
+        tabScrollLinger.Tick += (_, _) =>
+        {
+            tabScrollLinger.Stop();
+            UpdateTabScrollbar();
+        };
         TabScroll.ScrollChanged += (_, _) =>
         {
             LeftFade.Visibility = TabScroll.HorizontalOffset > .5 ? Visibility.Visible : Visibility.Collapsed;
             RightFade.Visibility = TabScroll.HorizontalOffset + .5 < TabScroll.ScrollableWidth ? Visibility.Visible : Visibility.Collapsed;
+            UpdateTabScrollbar();
         };
         TabScroll.PreviewMouseWheel += (_, e) =>
         {
+            if (TabScroll.ScrollableWidth <= 0) return;
             TabScroll.ScrollToHorizontalOffset(TabScroll.HorizontalOffset - e.Delta);
+            tabScrollLinger.Stop();
+            tabScrollLinger.Interval = TimeSpan.FromMilliseconds(DesignResources.Number("pane.tabScrollLingerMs"));
+            tabScrollLinger.Start();
+            UpdateTabScrollbar();
             e.Handled = true;
         };
         AddressField.GotKeyboardFocus += (_, _) => AddressField.SelectAll();

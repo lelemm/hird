@@ -43,6 +43,10 @@ impl TabScope {
             Self::Terminal => "terminal.panel",
         }
     }
+
+    pub fn scroll_anchor(self) -> String {
+        format!("{}.tabs.scroll", self.anchor())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

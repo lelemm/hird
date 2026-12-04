@@ -153,6 +153,7 @@ pub mod scroll {
     pub const THUMB_HOVER: f32 = 6.0;
     pub const THUMB_DRAG: f32 = 8.0;
     pub const THUMB_MIN: f32 = 28.0;
+    pub const TAB_THUMB_OFFSET: f32 = (THUMB_DRAG - GUTTER) / 2.0;
     /// Opacity of the thumb (the secondary text colour) at rest; opaque on hover and drag.
     pub const REST_ALPHA: f32 = 0.55;
 }
@@ -163,6 +164,7 @@ pub mod pane {
     pub const TAB_STRIP: f32 = 40.0;
     pub const TAB_MIN: f32 = 110.0;
     pub const TAB_MAX: f32 = 200.0;
+    pub const TAB_SCROLL_LINGER_MS: u64 = 600;
     pub const ADDRESS_MIN: f32 = 80.0;
     pub const TERMINAL_SEARCH_W: f32 = 368.0;
     pub const TERMINAL_PANEL_MIN: f32 = 120.0;
@@ -475,7 +477,9 @@ pub fn metrics() -> Value {
         "shell": { "windowMinWidth": shell::WINDOW_MIN_WIDTH, "windowMinHeight": shell::WINDOW_MIN_HEIGHT,
             "splitFrom": shell::SPLIT_FROM, "sidebarInlineFrom": shell::SIDEBAR_INLINE_FROM,
             "sidebarDrawerWidth": shell::SIDEBAR_DRAWER_WIDTH, "titlebar": shell::TITLEBAR, "columnMax": shell::COLUMN_MAX, "chatDefaultWidth": shell::CHAT_DEFAULT_WIDTH, "columnMin": shell::COLUMN_MIN, "paneMin": shell::PANE_MIN, "pillGutter": shell::PILL_GUTTER },
-        "pane": { "menuWidth": pane::MENU_W, "tabStrip": pane::TAB_STRIP, "tabMin": pane::TAB_MIN, "tabMax": pane::TAB_MAX, "addressMin": pane::ADDRESS_MIN, "terminalSearchWidth": pane::TERMINAL_SEARCH_W,
+        "pane": { "menuWidth": pane::MENU_W, "tabStrip": pane::TAB_STRIP, "tabMin": pane::TAB_MIN, "tabMax": pane::TAB_MAX,
+            "tabScrollLingerMs": pane::TAB_SCROLL_LINGER_MS, "tabThumbOffset": scroll::TAB_THUMB_OFFSET,
+            "addressMin": pane::ADDRESS_MIN, "terminalSearchWidth": pane::TERMINAL_SEARCH_W,
             "terminalPanelMin": pane::TERMINAL_PANEL_MIN, "terminalTranscriptMin": pane::TERMINAL_TRANSCRIPT_MIN,
             "terminalDividerHit": pane::TERMINAL_DIVIDER_HIT, "terminalDividerInset": -pane::TERMINAL_DIVIDER_HIT / 2.0,
             "terminalDividerRule": pane::TERMINAL_DIVIDER_RULE, "terminalDividerRuleTop": pane::TERMINAL_DIVIDER_HIT / 2.0 - pane::TERMINAL_DIVIDER_RULE,
