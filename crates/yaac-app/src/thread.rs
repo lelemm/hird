@@ -930,6 +930,15 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         0.0
     };
     let viewport_height = (available - jump_band).max(0.0);
+    // Rail events have already been diverted. A smoothing tail can still move this
+    // scroll area after the reader starts browsing the rail, without new transcript input.
+    let zoom_modifier = ui.ctx().options(|o| o.input_options.zoom_modifier);
+    let fresh_transcript_wheel = ui.input(|i| i.events.iter().any(|event| matches!(
+        event,
+        egui::Event::MouseWheel { delta, modifiers, source, .. }
+            if *delta != egui::Vec2::ZERO && !modifiers.matches_any(zoom_modifier)
+                && *source != egui::MouseWheelSource::Momentum
+    )));
     let mut sa = egui::ScrollArea::vertical()
         .id_salt(("transcript", key.to_string()))
         .max_height(available)
@@ -950,7 +959,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         d.insert_temp(id, layout);
         changed
     });
-    let repositioning = jumping || dragged_to.is_some() || app.ui.scroll_end || layout_changed;
+    let mut repositioning = jumping || dragged_to.is_some() || app.ui.scroll_end || layout_changed;
     let forced_offset = app.ui.timeline.force_inset.as_ref().and_then(|anchor| {
         let item = t.index_of(&anchor.item)?;
         let block = bl.iter().position(|b| block_items(b).contains(&item))?;
@@ -1025,7 +1034,13 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
             // screen (D163). Blocks above it measured since moved it in this layout; the
             // offset moves by as much, so the content does not jump under a still offset and
             // a wheel notch moves it by a notch, however wrong a guessed height was.
-            sa = sa.vertical_scroll_offset((tops[i] + off).max(0.0));
+            let offset = (tops[i] + off).max(0.0);
+            // A prepended page can move the anchor even when the viewport size is unchanged.
+            // Do not let the previous layout's elastic return unpin the reading position.
+            repositioning |= app.ui.timeline.last.as_ref().is_some_and(|(thread, _, top)| {
+                thread == key && (offset - top).abs() > 0.5
+            });
+            sa = sa.vertical_scroll_offset(offset);
         }
     }
     let mut changed = false;
@@ -1049,7 +1064,9 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         ui.spacing_mut().scroll.kinetic.rubber_band = false;
         ui.spacing_mut().scroll.kinetic.decay_time = 0.0;
     }
+    let mut drawn_view_top = 0.0;
     let out = sa.show_viewport(ui, |ui, view| {
+        drawn_view_top = view.top();
         if let Some(scroll) = ui.stack().iter().find(|stack| stack.kind() == Some(egui::UiKind::ScrollArea)) {
             ui.data_mut(|d| d.insert_temp(transcript_scroll_id(), scroll.scope_id));
         }
@@ -1258,6 +1275,12 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     let view_top = out.state.clamped_offset().y;
     let view_rect = out.inner_rect.intersect(area);
     let scroll_range = (out.content_size.y - out.inner_rect.height()).max(0.0);
+    let wheel_moved = fresh_transcript_wheel && ui.rect_contains_pointer(view_rect)
+        && (view_top - drawn_view_top.clamp(0.0, scroll_range)).abs() > 0.01;
+    let dragging_transcript = ui.ctx().is_being_dragged(out.id.with("area"));
+    if jumping || jumped_to_end || dragged_to.is_some() || wheel_moved || dragging_transcript {
+        app.ui.timeline.follow(key);
+    }
     if let Some(target) = reveal {
         let reveal_bottom = view_rect.bottom() - jump_band;
         let delta = if target.top() < view_rect.top() { target.top() - view_rect.top() } else { (target.bottom() - reveal_bottom).max(0.0) };
@@ -1323,8 +1346,13 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
             visible
         };
         let markers = timeline::markers(t, &entries, &bl);
+        let view = timeline::View {
+            prompts: highlight,
+            at_start: view_top <= 1.0 && t.older_cursor.is_none(),
+            at_end: scroll_range - view_top <= 1.0 && !t.history_away && t.newer_cursor.is_none(),
+        };
         if !yaac_core::shell_layout::reflow_chat(rail_area.width())
-            && let Some(item) = crate::timeline::show(ui, &mut app.ui.timeline, &p, key, rail_area, &markers, highlight, now, app.zone)
+            && let Some(item) = crate::timeline::show(ui, &mut app.ui.timeline, &p, key, rail_area, &markers, &view, now, app.zone)
         {
             if t.item(&item).is_none() {
                 actions.push(Action::FocusHistory(key.clone(), item.clone()));

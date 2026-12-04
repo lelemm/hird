@@ -15,7 +15,7 @@ use crate::transcript::Transcript;
 
 /// Spacing between dashes when there is room.
 pub const PITCH: f32 = 8.0;
-/// The closest dashes are drawn; with more prompts than fit, neighbours merge into one dash.
+/// Legacy WPF pitch, pending adoption of the windowed rail.
 pub const MIN_PITCH: f32 = 3.0;
 /// A thread with fewer prompts than this has no timeline.
 pub const MIN_ENTRIES: usize = 2;
@@ -128,6 +128,198 @@ pub fn markers<'a>(transcript: &'a Transcript, prompts: &'a [Entry], blocks: &[B
     after
 }
 
+/// Logical points in the rail, measured from its upper left.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+pub const WINDOW_PITCH: f32 = 12.0;
+pub const MORE: &str = "+";
+pub const SCROLL_LABEL: &str = "Scroll message timeline";
+const SCROLL_GUTTER: f32 = 9.0;
+const SCROLL_REST: f32 = 2.0;
+const SCROLL_ACTIVE: f32 = 4.0;
+
+/// The transcript viewport. Ordinals refer to prompts, without compaction boundaries.
+#[derive(Clone, Debug, PartialEq)]
+pub struct View {
+    pub prompts: Range<usize>,
+    pub at_start: bool,
+    pub at_end: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Page {
+    pub bounds: Rect,
+    pub label: String,
+    pub start: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Scrollbar {
+    pub track: Rect,
+    pub thumb: Rect,
+    pub active_thumb: Rect,
+    last_start: usize,
+}
+
+impl Scrollbar {
+    /// Map the top of the dragged thumb to a window start.
+    pub fn start_at(self, top: f32) -> usize {
+        let travel = self.track.height - self.thumb.height;
+        if travel <= 0.0 {
+            return 0;
+        }
+        let fraction = ((top - self.track.y) / travel).clamp(0.0, 1.0);
+        (fraction * self.last_start as f32).round() as usize
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Rail {
+    /// Indices in the complete, mixed list of prompt and boundary markers.
+    pub window: Range<usize>,
+    pub layout: Layout,
+    pub highlighted: Range<usize>,
+    pub cells: Vec<Cell>,
+    pub earlier: Option<Page>,
+    pub later: Option<Page>,
+    pub scrollbar: Option<Scrollbar>,
+    pub marks: Rect,
+}
+
+/// Keeps manual rail browsing until a transcript navigation explicitly resumes following.
+/// While following, keep the previous window when it still contains the viewport.
+#[derive(Debug, Default)]
+pub struct Window {
+    start: usize,
+    initialized: bool,
+    browsing: bool,
+}
+
+impl Window {
+    pub fn browse(&mut self, start: usize) {
+        self.start = start;
+        self.browsing = true;
+    }
+
+    /// Returns whether manual browsing was active.
+    pub fn follow(&mut self) -> bool {
+        std::mem::take(&mut self.browsing)
+    }
+
+    /// Scroll in logical points. A nonzero discrete wheel event always steps at least one mark.
+    pub fn wheel(&mut self, rail: &Rail, points: f32) -> bool {
+        let Some(scrollbar) = rail.scrollbar else { return false };
+        if points == 0.0 {
+            return false;
+        }
+        let step = (points.abs() / WINDOW_PITCH).round().max(1.0) as usize;
+        let start = if points > 0.0 { rail.window.start.saturating_add(step) }
+            else { rail.window.start.saturating_sub(step) }.min(scrollbar.last_start);
+        if start == rail.window.start {
+            return false;
+        }
+        self.browse(start);
+        true
+    }
+
+    /// Arrow / Home / End navigation through the rail brings an offscreen cursor into it.
+    pub fn reveal(&mut self, rail: &Rail, marker: usize) {
+        if !rail.window.contains(&marker) {
+            self.browse(self.start.min(marker).max((marker + 1).saturating_sub(rail.window.len())));
+        }
+    }
+
+    pub fn describe(&mut self, markers: &[Marker<'_>], height: f32, view: &View) -> Rail {
+        let count = markers.len();
+        if height <= 0.0 || count == 0 || (count < MIN_ENTRIES && markers[0].prompt.is_some()) {
+            return Rail::default();
+        }
+        let initial = !std::mem::replace(&mut self.initialized, true);
+        let overflow = count as f32 * WINDOW_PITCH > height;
+        // Leave room for both page buttons throughout browsing, so the capacity stays
+        // constant when only one button remains at either end.
+        let band = if overflow { COLUMN.min(height / 3.0) } else { 0.0 };
+        let dash_height = height - 2.0 * band;
+        let capacity = ((dash_height / WINDOW_PITCH).floor() as usize).clamp(1, count);
+        let last_start = count - capacity;
+        self.start = self.start.min(last_start);
+        let in_view = |marker: &Marker<'_>| marker.prompt.is_some_and(|i| view.prompts.contains(&i));
+        let highlighted = markers.iter().position(in_view)
+            .zip(markers.iter().rposition(in_view)).map_or(0..0, |(first, last)| first..last + 1);
+        if !self.browsing {
+            let preferred = if view.at_end {
+                last_start
+            } else if view.at_start {
+                0
+            } else if initial && !highlighted.is_empty() {
+                highlighted.start.saturating_sub(capacity.saturating_sub(highlighted.len()) / 2)
+            } else {
+                self.start
+            };
+            self.start = if highlighted.is_empty() {
+                preferred.min(last_start)
+            } else {
+                // Compaction marks can extend past the first or last visible prompt. The
+                // transcript edge is a preference within the starts that keep prompts visible.
+                let high = highlighted.start.min(last_start);
+                let low = highlighted.end.saturating_sub(capacity).min(high);
+                preferred.clamp(low, high)
+            };
+        }
+        let window = self.start..self.start + capacity;
+        let top = (height - WINDOW_PITCH * (capacity - 1) as f32) / 2.0;
+        let layout = Layout {
+            dashes: window.clone().enumerate().map(|(i, marker)| Dash {
+                first: marker, last: marker, y: top + WINDOW_PITCH * i as f32,
+            }).collect(),
+            pitch: WINDOW_PITCH,
+        };
+        let mark_width = if last_start > 0 { COLUMN - SCROLL_GUTTER } else { COLUMN };
+        let mut cells = cells_with_band(&layout, band, dash_height, mark_width.min(dash_height));
+        // The first and last marks can be a few points outside the centred cells when
+        // the available height does not divide evenly into hit targets.
+        if let Some(first) = cells.first_mut() {
+            let start = (top - WINDOW_PITCH / 2.0).max(band).min(first.top);
+            first.height += first.top - start;
+            first.top = start;
+        }
+        if let Some(last) = cells.last_mut() {
+            let end = (height - top + WINDOW_PITCH / 2.0).min(height - band);
+            last.height = last.height.max(end - last.top);
+        }
+        let page = |hidden: &[Marker<'_>], y, direction, start| {
+            if hidden.is_empty() {
+                return None;
+            }
+            let first_prompt = hidden.iter().find_map(|marker| marker.prompt);
+            let last_prompt = hidden.iter().rev().find_map(|marker| marker.prompt);
+            let (count, noun) = first_prompt.zip(last_prompt).map_or((hidden.len(), "mark"),
+                |(first, last)| (last - first + 1, "prompt"));
+            let plural = if count == 1 { "" } else { "s" };
+            Some(Page { bounds: Rect { x: 0.0, y, width: mark_width, height: band },
+                label: format!("{count} {direction} {noun}{plural}"), start })
+        };
+        let earlier = page(&markers[..window.start], 0.0, "earlier", window.start.saturating_sub(capacity));
+        let later = page(&markers[window.end..], height - band, "later", window.end.min(last_start));
+        let scrollbar = (last_start > 0).then(|| {
+            let track = Rect { x: mark_width, y: 0.0, width: SCROLL_GUTTER, height };
+            let length = (height * capacity as f32 / count as f32)
+                .clamp(crate::design::scroll::THUMB_MIN.min(height / 2.0), height);
+            let y = (height - length) * (window.start as f32 / last_start as f32);
+            let thumb = |width| Rect { x: track.x + (track.width - width) / 2.0, y, width, height: length };
+            Scrollbar { track, thumb: thumb(SCROLL_REST), active_thumb: thumb(SCROLL_ACTIVE), last_start }
+        });
+        let marks = Rect { x: 0.0, y: band, width: mark_width, height: dash_height };
+        Rail { window, layout, highlighted, cells, earlier, later, scrollbar, marks }
+    }
+}
+
 /// One dash: the prompts `first..=last` (one, unless the column is too short for all).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Dash {
@@ -148,7 +340,7 @@ pub struct Layout {
     pub pitch: f32,
 }
 
-/// Lay out `n` prompts in a column `height` tall: evenly spaced at [`PITCH`], closer together
+/// Legacy WPF geometry, pending adoption of the windowed rail. Lay out `n` prompts in a column `height` tall: evenly spaced at [`PITCH`], closer together
 /// when they do not fit, and — below [`MIN_PITCH`] — neighbours merged so each dash stands for
 /// an equal share. The dashes sit centred in the column. Fewer than [`MIN_ENTRIES`]: none.
 pub fn layout(n: usize, height: f32) -> Layout {
@@ -234,20 +426,25 @@ pub struct Cell {
     pub dashes: Range<usize>,
     pub prompts: Range<usize>,
     pub top: f32,
+    pub height: f32,
 }
 
 pub fn cells(layout: &Layout, height: f32) -> Vec<Cell> {
+    cells_with_band(layout, 0.0, height, COLUMN)
+}
+
+fn cells_with_band(layout: &Layout, band: f32, height: f32, size: f32) -> Vec<Cell> {
     let len = layout.dashes.len();
-    if len == 0 || height < COLUMN {
+    if len == 0 || size <= 0.0 || height < size {
         return Vec::new();
     }
     let span = layout.dashes[len - 1].y - layout.dashes[0].y;
-    let count = ((span / COLUMN).floor() as usize + 1).min((height / COLUMN).floor() as usize);
-    let top = (height - count as f32 * COLUMN) / 2.0;
+    let count = ((span / size).floor() as usize + 1).min((height / size).floor() as usize);
+    let top = band + (height - count as f32 * size) / 2.0;
     let mut first = 0;
     (0..count).filter_map(|cell| {
-        let start = top + cell as f32 * COLUMN;
-        let end = if cell + 1 == count { len } else { layout.dashes.partition_point(|dash| dash.y < start + COLUMN) };
+        let start = top + cell as f32 * size;
+        let end = if cell + 1 == count { len } else { layout.dashes.partition_point(|dash| dash.y < start + size) };
         if first == end {
             return None;
         }
@@ -255,6 +452,7 @@ pub fn cells(layout: &Layout, height: f32) -> Vec<Cell> {
             dashes: first..end,
             prompts: layout.dashes[first].first..layout.dashes[end - 1].last + 1,
             top: start,
+            height: size,
         };
         first = end;
         Some(cell)
@@ -311,6 +509,138 @@ mod tests {
     use super::*;
     use crate::demo::build::{agent, done, message, received, user};
     use yaac_protocol::{Address, InputPart, MeshMessageKind, MeshPeer, TargetId, TextRole, ThreadId, UserMessageItem};
+
+    fn rail_with(count: usize, test: impl FnOnce(&[Marker<'_>])) {
+        let ids: Vec<_> = (0..count).map(|i| ItemId::new(format!("prompt-{i}"))).collect();
+        let markers: Vec<_> = ids.iter().enumerate().map(|(i, item)| Marker {
+            item, title: "", at: None, prompt: Some(i),
+        }).collect();
+        test(&markers);
+    }
+
+    fn rail_view(first: usize, end: usize) -> View {
+        View { prompts: first..end, at_start: false, at_end: false }
+    }
+
+    #[test]
+    fn a_short_rail_shows_every_prompt_without_paging() {
+        rail_with(5, |markers| {
+            let rail = Window::default().describe(markers, 100.0, &rail_view(2, 4));
+            assert_eq!(rail.window, 0..5);
+            assert_eq!(rail.highlighted, 2..4);
+            assert!(rail.earlier.is_none() && rail.later.is_none() && rail.scrollbar.is_none());
+            assert!(rail.layout.dashes.iter().enumerate().all(|(i, d)| d.first == i && d.last == i));
+        });
+    }
+
+    #[test]
+    fn a_long_rail_at_the_bottom_only_offers_earlier_prompts() {
+        rail_with(100, |markers| {
+            let view = View { at_end: true, ..rail_view(97, 100) };
+            let rail = Window::default().describe(markers, 304.0, &view);
+            assert_eq!(rail.window, 80..100);
+            assert_eq!(rail.earlier.unwrap().label, "80 earlier prompts");
+            assert!(rail.later.is_none());
+            let bar = rail.scrollbar.unwrap();
+            assert_eq!(bar.thumb.y + bar.thumb.height, bar.track.height);
+        });
+    }
+
+    #[test]
+    fn a_long_rail_in_the_middle_offers_earlier_and_later_prompts() {
+        rail_with(100, |markers| {
+            let rail = Window::default().describe(markers, 304.0, &rail_view(49, 51));
+            assert_eq!(rail.window, 40..60);
+            assert_eq!(rail.earlier.unwrap().label, "40 earlier prompts");
+            assert_eq!(rail.later.unwrap().label, "40 later prompts");
+            let bar = rail.scrollbar.unwrap();
+            assert_eq!(bar.start_at(bar.thumb.y), 40);
+            assert_eq!(bar.start_at(-10.0), 0);
+            assert_eq!(bar.start_at(400.0), 80);
+        });
+    }
+
+    #[test]
+    fn a_long_rail_at_the_top_only_offers_later_prompts() {
+        rail_with(100, |markers| {
+            let view = View { at_start: true, ..rail_view(0, 3) };
+            let rail = Window::default().describe(markers, 304.0, &view);
+            assert_eq!(rail.window, 0..20);
+            assert!(rail.earlier.is_none());
+            assert_eq!(rail.later.unwrap().label, "80 later prompts");
+            assert_eq!(rail.scrollbar.unwrap().thumb.y, 0.0);
+        });
+    }
+
+    #[test]
+    fn paging_moves_the_window_and_a_transcript_scroll_resumes_following() {
+        rail_with(100, |markers| {
+            let mut window = Window::default();
+            let view = View { at_end: true, ..rail_view(97, 100) };
+            let rail = window.describe(markers, 304.0, &view);
+            window.browse(rail.earlier.unwrap().start);
+            let rail = window.describe(markers, 304.0, &view);
+            assert_eq!(rail.window, 60..80);
+            assert_eq!(rail.highlighted, 97..100);
+            assert_eq!(rail.later.unwrap().start, 80);
+            assert!(window.follow());
+            let rail = window.describe(markers, 304.0, &rail_view(46, 50));
+            assert_eq!(rail.window, 46..66);
+            let rail = window.describe(markers, 304.0, &rail_view(49, 52));
+            assert_eq!(rail.window, 46..66, "following leaves a window that still fits in place");
+        });
+    }
+
+    #[test]
+    fn a_resize_keeps_the_last_prompt_visible_before_trailing_compactions() {
+        rail_with(104, |markers| {
+            let mut markers = markers.to_vec();
+            for marker in &mut markers[100..] {
+                marker.prompt = None;
+            }
+            let mut window = Window::default();
+            let view = View { at_end: true, ..rail_view(99, 100) };
+            assert_eq!(window.describe(&markers, 304.0, &view).window, 84..104);
+            let rail = window.describe(&markers, 100.0, &view);
+            assert_eq!(rail.highlighted, 99..100);
+            assert_eq!(rail.window, 99..102);
+        });
+    }
+
+    #[test]
+    fn appended_output_does_not_reset_manual_browsing() {
+        rail_with(101, |markers| {
+            let mut window = Window::default();
+            let view = View { at_end: true, ..rail_view(99, 100) };
+            let rail = window.describe(&markers[..100], 304.0, &view);
+            window.browse(rail.earlier.unwrap().start);
+            let live_view = View { at_end: true, ..rail_view(100, 101) };
+            assert_eq!(window.describe(markers, 304.0, &live_view).window, 60..80);
+            assert!(window.follow());
+            assert_eq!(window.describe(markers, 304.0, &live_view).window, 81..101);
+        });
+    }
+
+    #[test]
+    fn a_resize_changes_the_window_at_fixed_pitch() {
+        rail_with(100, |markers| {
+            let mut window = Window::default();
+            let view = View { at_end: true, ..rail_view(97, 100) };
+            let rail = window.describe(markers, 304.0, &view);
+            let taller = window.describe(markers, 424.0, &view);
+            assert_eq!(taller.window, 70..100);
+            assert_eq!(taller.layout.dashes.len(), rail.layout.dashes.len() + 10);
+            assert_eq!(taller.layout.dashes[1].y - taller.layout.dashes[0].y, WINDOW_PITCH);
+            assert!(taller.later.is_none());
+            for height in [40.0, 70.0, 316.0, 424.0] {
+                let rail = window.describe(markers, height, &view);
+                for cell in &rail.cells {
+                    assert!(rail.layout.dashes[cell.dashes.clone()].iter()
+                        .all(|dash| (cell.top..=cell.top + cell.height).contains(&dash.y)));
+                }
+            }
+        });
+    }
 
     #[test]
     fn completed_boundaries_join_the_rail_without_changing_prompt_ordinals() {

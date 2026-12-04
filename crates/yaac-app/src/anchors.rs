@@ -131,7 +131,8 @@ pub(crate) fn owner(id: &str, regions: &Regions) -> Option<&'static str> {
         "chat"
     } else if id.starts_with("thread.notice.") {
         if regions.contains_key("composer") { "composer" } else { "chat" }
-    } else if id == "timeline" || id.starts_with("timeline.cell.") || id.starts_with("timeline.compaction.") {
+    } else if id == "timeline" || id.starts_with("timeline.cell.") || id.starts_with("timeline.compaction.")
+        || matches!(id, "timeline.earlier" | "timeline.later" | "timeline.scrollbar") {
         "chat"
     } else if matches!(id, "sidebar.move.ghost" | "sidebar.rail-preview") {
         return None;

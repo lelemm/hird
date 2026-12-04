@@ -319,18 +319,23 @@ impl UiPrefs {
                 }
             }
             keys::THEME => {
-                if let Some(catalog) = v.get("catalog") {
-                    let Ok(parsed) = serde_json::from_value::<crate::themes::Catalog>(catalog.clone()) else { return };
-                    if !parsed.valid() { return; }
-                    self.themes = std::sync::Arc::new(parsed);
-                }
-                self.theme = match v.get("mode").unwrap_or(v).as_str() {
-                    Some("custom") if self.themes.current().is_some() => ThemePref::Custom,
+                let catalog = match v.get("catalog") {
+                    Some(value) => {
+                        let Ok(catalog) = serde_json::from_value::<crate::themes::Catalog>(value.clone()) else { return };
+                        if !catalog.valid() { return; }
+                        catalog
+                    }
+                    None => crate::themes::Catalog::default(),
+                };
+                let mode = match v.get("mode").unwrap_or(v).as_str() {
+                    Some("custom") if catalog.current().is_some() => ThemePref::Custom,
                     Some("dark") => ThemePref::Dark,
                     Some("light") => ThemePref::Light,
                     Some("system") => ThemePref::System,
-                    _ => self.theme,
-                }
+                    _ => return,
+                };
+                self.theme = mode;
+                self.themes = std::sync::Arc::new(catalog);
             }
             keys::COLLAPSED => self.muted_open = !b("muted", !self.muted_open),
             keys::COLLAPSED_GROUPS => {
@@ -383,6 +388,12 @@ impl UiPrefs {
         }
     }
 
+    /// Clear the outgoing hub's theme selection and its imported catalog.
+    pub fn reset_theme(&mut self) {
+        self.theme = ThemePref::default();
+        self.themes = Default::default();
+    }
+
     /// The keys whose values differ between two sets of choices.
     pub fn changed(&self, before: &UiPrefs) -> Vec<&'static str> {
         keys::ALL.into_iter().filter(|k| self.value(k) != before.value(k)).collect()
@@ -392,6 +403,48 @@ impl UiPrefs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn custom_theme() -> UiPrefs {
+        let mut prefs = UiPrefs { theme: ThemePref::Custom, ..UiPrefs::default() };
+        let theme = crate::themes::Theme::parse(br##"{"name":"Harbor","colors":{"bg":"#131F2B"}}"##).unwrap();
+        std::sync::Arc::make_mut(&mut prefs.themes).import(theme, false).unwrap();
+        prefs
+    }
+
+    #[test]
+    fn an_unconfigured_hub_uses_the_default_theme() {
+        let mut prefs = custom_theme();
+        prefs.reset_theme();
+        assert_eq!(prefs.value(keys::THEME), json!("system"));
+        assert!(prefs.themes.entries.is_empty());
+    }
+
+    #[test]
+    fn a_builtin_theme_string_replaces_the_catalog() {
+        let mut prefs = custom_theme();
+        prefs.load(keys::THEME, &json!("light"));
+        assert_eq!(prefs.theme, ThemePref::Light);
+        assert!(prefs.themes.entries.is_empty());
+
+        let mut prefs = custom_theme();
+        let mut stored = prefs.value(keys::THEME);
+        stored["mode"] = json!("light");
+        prefs.load(keys::THEME, &stored);
+        assert_eq!(prefs.theme, ThemePref::Light);
+        assert_eq!(prefs.themes.entries.len(), 1, "an explicit catalog survives a built-in mode");
+    }
+
+    #[test]
+    fn returning_to_a_hub_restores_its_stored_custom_theme() {
+        let mut prefs = custom_theme();
+        let first = prefs.value(keys::THEME);
+        prefs.reset_theme();
+        prefs.load(keys::THEME, &json!("dark"));
+        prefs.reset_theme();
+        prefs.load(keys::THEME, &first);
+        assert_eq!(prefs.theme, ThemePref::Custom);
+        assert_eq!(prefs.value(keys::THEME), first);
+    }
 
     #[test]
     fn the_agents_panel_width_is_clamped_and_remembered() {
