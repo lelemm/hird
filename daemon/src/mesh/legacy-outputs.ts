@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { sha256Hex } from "../util/fsx.js";
+import { recordCount } from "../util/load.js";
 import { checksumFile } from "../util/persist.js";
 import { natural, recoverFileLines, RecoveryError, recoveryJson, recoveryObject } from "../util/recovery.js";
 
@@ -48,9 +49,15 @@ export function toolOutputs(journal: string, sealed: boolean): Map<string, ToolB
   const result = new Map<string, ToolBody | LegacyOutput>();
   if (stored === undefined && !fs.lstatSync(journal, { throwIfNoEntry: false })) return result;
   const meta = stored === undefined && !sealed ? { headSeq: 0, trimmedThrough: 0 } : stored;
-  if (!recoveryObject(meta) || !natural(meta.headSeq) || !natural(meta.trimmedThrough)
-    || (meta.replayAfterGap !== undefined && (!natural(meta.replayAfterGap) || meta.replayAfterGap > meta.trimmedThrough))) {
+  if (!recoveryObject(meta) || !natural(meta.headSeq) || !natural(meta.trimmedThrough) || meta.trimmedThrough > meta.headSeq
+    || (meta.replayAfterGap !== undefined && (!natural(meta.replayAfterGap) || meta.replayAfterGap > meta.headSeq))) {
     throw new RecoveryError(metaFile, "the legacy reader cannot verify journal replay coverage");
+  }
+  if ((meta.replayAfterGap ?? 0) > meta.trimmedThrough) {
+    if (sealed) throw new RecoveryError(metaFile, "the legacy reader cannot verify journal replay coverage");
+    // Format 2 can reset clients across this gap. The surviving prefix cannot
+    // attest an inherited tool body for a legacy reader.
+    return result;
   }
   if (meta.outputs !== undefined) {
     if (!recoveryObject(meta.outputs)) throw new RecoveryError(metaFile, "invalid tool output references");
@@ -61,6 +68,7 @@ export function toolOutputs(journal: string, sealed: boolean): Map<string, ToolB
   }
   const head = meta.headSeq;
   let last = meta.trimmedThrough;
+  let gap = false;
   for (const name of ["events.jsonl", "events.append.jsonl"]) {
     const previousFileEnd = last;
     recoverFileLines(path.join(journal, name), value => {
@@ -68,7 +76,11 @@ export function toolOutputs(journal: string, sealed: boolean): Map<string, ToolB
       const through = value.through ?? value.seq;
       if (!natural(through) || through < value.seq) throw new Error("invalid journal range");
       if (through <= previousFileEnd) return;
-      if (value.seq <= last || (sealed && value.seq !== last + 1)) throw new Error("journal replay has a gap or overlap");
+      if (value.seq <= last) throw new Error("journal replay has an overlap");
+      if (value.seq !== last + 1) {
+        if (sealed) throw new Error("journal replay has a gap");
+        gap = true;
+      }
       last = through;
       if (sealed && last > head) throw new Error("journal replay exceeds its clean-seal head");
       const event = value.event;
@@ -85,9 +97,10 @@ export function toolOutputs(journal: string, sealed: boolean): Map<string, ToolB
         if (!toolBody(reference)) throw new Error("invalid tool output reference");
         result.set(event.itemId, reference);
       }
-    }, sealed ? () => { throw new Error("incomplete file under a clean seal"); } : undefined, false);
+    }, () => { throw new Error(sealed ? "incomplete file under a clean seal" : "incomplete legacy journal record"); }, false);
   }
   if (sealed && last !== head) throw new RecoveryError(metaFile, "journal replay is shorter than its clean-seal head");
+  if (!sealed && (gap || last < head)) result.clear();
   return result;
 }
 
@@ -109,35 +122,43 @@ export async function matchesShortLegacyProof(file: string, output: ShortLegacyO
     && proof.sha256 === await checksumFile(file, bytes);
 }
 
-/** Capture only already-incomplete, existing aliases, before changing the home format. */
+async function readEvidence<T>(read: () => T | Promise<T>): Promise<T | undefined> {
+  try { return await read(); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") recordCount("mesh format-1 output evidence unavailable");
+    return undefined;
+  }
+}
+
+/** Capture optional rollback evidence. Authoritative recovery and export verify their own inputs. */
 export async function* shortLegacyProofs(home: string): AsyncGenerator<ShortLegacyProof> {
   const threads = path.join(home, "threads");
-  let entries: fs.Dir;
-  try { entries = await fs.promises.opendir(threads); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-    throw error;
-  }
-  for await (const entry of entries) {
-    if (!entry.isDirectory()) continue;
-    const directory = path.join(threads, entry.name);
-    let files: string[];
-    try { files = await fs.promises.readdir(path.join(directory, "outputs")); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-      throw error;
+  const entries = await readEvidence(() => fs.promises.opendir(threads));
+  if (!entries) return;
+  try {
+    for (let entry = await readEvidence(() => entries.read()); entry; entry = await readEvidence(() => entries.read())) {
+      if (!entry.isDirectory()) continue;
+      const thread = entry.name;
+      const directory = path.join(threads, thread);
+      const files = await readEvidence(() => fs.promises.readdir(path.join(directory, "outputs")));
+      if (!files) continue;
+      const aliases = new Set(files.filter(file => /^[a-f0-9]{32}\.out$/.test(file)));
+      if (aliases.size === 0) continue;
+      const outputs = await readEvidence(() => toolOutputs(path.join(directory, "journal"), false));
+      if (!outputs) continue;
+      for (const [id, output] of outputs) {
+        if ("version" in output || !shortLegacyOutput(output)) continue;
+        const alias = legacyAlias(thread, id);
+        if (!aliases.has(path.basename(alias))) continue;
+        const file = path.join(threads, alias);
+        const bytes = await readEvidence(() => outputFileSize(file, true));
+        if (bytes === undefined || bytes >= BigInt(output.bytes)) continue;
+        const sha256 = await readEvidence(() => checksumFile(file, bytes));
+        if (sha256 !== undefined) yield { alias, reference: legacyReference(output), bytes: String(bytes), sha256 };
+      }
     }
-    const aliases = new Set(files.filter(file => /^[a-f0-9]{32}\.out$/.test(file)));
-    if (aliases.size === 0) continue;
-    for (const [id, output] of toolOutputs(path.join(directory, "journal"), false)) {
-      if ("version" in output || !shortLegacyOutput(output)) continue;
-      const alias = legacyAlias(entry.name, id);
-      if (!aliases.has(path.basename(alias))) continue;
-      const file = path.join(threads, alias);
-      const bytes = await outputFileSize(file, true);
-      if (bytes === undefined || bytes >= BigInt(output.bytes)) continue;
-      yield { alias, reference: legacyReference(output), bytes: String(bytes), sha256: await checksumFile(file, bytes) };
-    }
+  } finally {
+    await readEvidence(() => entries.close());
   }
 }
 

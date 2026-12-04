@@ -413,6 +413,10 @@ counts puts. It omits changes to older deliveries, receipts, policy, tickets and
    and journal reference before writing format 2. The restore must verify all three
    against that backup. Its report counts these aliases separately, since the full
    output was already unavailable in the legacy reader.
+   Migration omits optional proof when the alias or its journal history cannot be
+   verified. Missing proof leaves the format-2 upgrade available. The restore still
+   requires proof for each short alias it needs and refuses a replay gap that the
+   legacy reader cannot recover from.
    The restore also refuses while a P584 question or its saved answer still needs
    delivery through the newer request ledger. Keep using the newer daemon until
    the answer is settled so the older build cannot discard it on startup. If request

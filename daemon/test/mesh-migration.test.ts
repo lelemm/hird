@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { FORMAT_ONE_BACKUPS } from "../src/mesh/backup.js";
+import { toolOutputs } from "../src/mesh/legacy-outputs.js";
 import { readFormatOne, type MessageRecord } from "../src/mesh/store.js";
 import { meshTransactionsDir } from "../src/mesh/transactions.js";
 import { fenceRestoredHome, readLoadReport, restoreFormatOne } from "../src/session/daemon.js";
@@ -433,6 +434,85 @@ test("rollback refuses a mismatched preserved copy and unreadable tool output wi
   assert.equal(marker(home).stateFormat, 2);
 });
 
+function legacyThread(home: string, id: string): string {
+  const dir = path.join(home, "threads", threadDirName(id));
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "thread.json"), JSON.stringify({
+    id, native: `native-${id}`, instance: "pi_fake", kind: "fake", storeKey: null, cwd: home,
+    originKind: "yaac", createdAt: "2026-12-03T00:00:00Z", updatedAt: "2026-12-03T00:00:00Z",
+  }));
+  return dir;
+}
+
+function legacySpool(home: string, seq: number) {
+  const dir = legacyThread(home, "t_legacy_spool");
+  const journal = path.join(dir, "journal");
+  const outputDir = path.join(dir, "outputs");
+  fs.mkdirSync(journal);
+  fs.mkdirSync(outputDir);
+  fs.writeFileSync(path.join(journal, "meta.json"), JSON.stringify({
+    epoch: 1, headSeq: seq, trimmedThrough: 0,
+    ...(seq > 1 ? { replayAfterGap: seq - 1 } : {}), complete: seq === 1,
+  }));
+  const id = "legacy-output";
+  const body = "z".repeat(40000);
+  fs.writeFileSync(path.join(journal, "events.jsonl"), `${JSON.stringify({
+    seq, event: { type: "itemCompleted", item: { id, turnId: "native-turn", kind: "toolCall", tool: "command",
+      title: "legacy output", status: "completed", output: body.slice(0, 16384), outputTruncated: true, outputBytes: body.length } },
+  })}\n`);
+  return { journal, outputDir, body, file: path.join(outputDir, `${sha256Hex(id).slice(0, 32)}.out`) };
+}
+
+for (const variant of ["recorded gap", "unreadable outputs"] as const) {
+  test(`optional rollback evidence cannot block format-2 startup (${variant})`, async (t) => {
+    const home = tmpHome("ymig-no-output-evidence-");
+    t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+    legacy(home);
+    const { file, body, outputDir, journal } = legacySpool(home, variant === "recorded gap" ? 2 : 1);
+    fs.writeFileSync(file, body);
+    if (variant === "recorded gap") {
+      assert.throws(() => toolOutputs(journal, true), /the legacy reader cannot verify journal replay coverage/);
+    }
+    const questionThread = "t_other";
+    const question = legacyThread(home, questionThread);
+    fs.writeFileSync(path.join(question, "requests.json"), JSON.stringify([{
+      requestId: "pending-unrelated", itemId: "request:pending-unrelated", turnId: "t2", requestKind: "question", state: "pending",
+      secretQuestions: [], meshQuestion: { body: { questions: [{ id: "q1", text: "Still pending?", options: [] }] },
+        openedAt: "2026-12-03T00:00:00Z", detached: true },
+    }]));
+    const readdir = fs.promises.readdir;
+    let faultObserved = false;
+    const fault = variant === "unreadable outputs" ? t.mock.method(fs.promises, "readdir", async (...args: Parameters<typeof readdir>) => {
+      if (args[0] === outputDir) {
+        faultObserved = true;
+        throw Object.assign(new Error("outputs directory unreadable"), { code: "EACCES" });
+      }
+      return Reflect.apply(readdir, fs.promises, args);
+    }) : undefined;
+    const d = await startDaemon(home).finally(() => fault?.mock.restore());
+    try {
+      assert.equal(marker(home).stateFormat, 2);
+      assert.equal(faultObserved, variant === "unreadable outputs");
+      const c = await client(d);
+      try {
+        const list = await c.request("thread/sync", {});
+        assert.equal(list.changed.find((thread: { id: string }) => thread.id === questionThread)?.state, "needsAttention");
+      } finally {
+        await c.close();
+      }
+      assert.equal(d.core.thread(questionThread)?.requests.get("pending-unrelated")?.state, "pending");
+    } finally {
+      await d.stop("test");
+    }
+    assert.equal(fs.readFileSync(file, "utf8"), body);
+    const manifest = path.join(home, marker(home).meshMigration.backup, "manifest.json");
+    assert.equal(JSON.parse(fs.readFileSync(manifest, "utf8")).shortToolOutputs, undefined);
+    if (variant === "unreadable outputs") {
+      assert.match(readLoadReport(home), /mesh format-1 output evidence unavailable: count=/);
+    }
+  });
+}
+
 for (const variant of ["inherited short", "became short", "changed short"] as const) {
   test(`format-1 rollback verifies a short legacy spool (${variant})`, async (t) => {
     const home = tmpHome("yrb-legacy-spool-");
@@ -442,24 +522,7 @@ for (const variant of ["inherited short", "became short", "changed short"] as co
       fs.rmSync(saved, { recursive: true, force: true });
     });
     legacy(home);
-    const threadId = "t_legacy_spool";
-    const dir = path.join(home, "threads", threadDirName(threadId));
-    const journal = path.join(dir, "journal");
-    const outputDir = path.join(dir, "outputs");
-    fs.mkdirSync(journal, { recursive: true });
-    fs.mkdirSync(outputDir);
-    fs.writeFileSync(path.join(dir, "thread.json"), JSON.stringify({
-      id: threadId, native: "native-legacy-spool", instance: "pi_fake", kind: "fake", storeKey: null, cwd: home,
-      originKind: "yaac", createdAt: "2026-12-03T00:00:00Z", updatedAt: "2026-12-03T00:00:00Z",
-    }));
-    fs.writeFileSync(path.join(journal, "meta.json"), JSON.stringify({ epoch: 1, headSeq: 1, trimmedThrough: 0, complete: true }));
-    const id = "legacy-short";
-    const body = "z".repeat(40000);
-    fs.writeFileSync(path.join(journal, "events.jsonl"), `${JSON.stringify({
-      seq: 1, event: { type: "itemCompleted", item: { id, turnId: "native-turn", kind: "toolCall", tool: "command",
-        title: "legacy output", status: "completed", output: body.slice(0, 16384), outputTruncated: true, outputBytes: body.length } },
-    })}\n`);
-    const file = path.join(outputDir, `${sha256Hex(id).slice(0, 32)}.out`);
+    const { file, body } = legacySpool(home, 1);
     const original = Buffer.from("short legacy bytes");
     fs.writeFileSync(file, variant === "became short" ? body : original);
     const d = await startDaemon(home);

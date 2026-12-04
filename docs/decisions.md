@@ -293,6 +293,8 @@ marker with its epoch fence after every export barrier.
 Record the reference and available bytes of existing short legacy output aliases
 in the format-1 backup. A verified matching alias keeps its original bytes, and
 the rollback receipt counts it separately from published full bodies.
+Omit proof that cannot be established during migration. Rollback still requires a
+verified proof for a short alias and a replay history the legacy reader supports.
 
 **P563. Proposed.** Publish authoritative thread records with the ordered persistence
 service. Keep the last published snapshot for external readers. A new thread becomes
