@@ -228,6 +228,9 @@ impl ActionView {
     }
 }
 
+pub const SHOW_CREDENTIAL: &str = "Show";
+pub const HIDE_CREDENTIAL: &str = "Hide";
+
 pub const SSH_BUSY: &str = "Wait for the current SSH operation to finish.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -937,9 +940,9 @@ pub fn setup_flow(setup: &SshSetup, input: SetupInput<'_>) -> Flow {
                     flow.actions.push(ActionView::new(
                         A::Reveal,
                         if input.credential_revealed {
-                            "Hide"
+                            HIDE_CREDENTIAL
                         } else {
-                            "Show"
+                            SHOW_CREDENTIAL
                         },
                     ));
                 }
@@ -959,9 +962,9 @@ pub fn setup_flow(setup: &SshSetup, input: SetupInput<'_>) -> Flow {
                     flow.actions.push(ActionView::new(
                         A::Reveal,
                         if input.credential_revealed {
-                            "Hide"
+                            HIDE_CREDENTIAL
                         } else {
-                            "Show"
+                            SHOW_CREDENTIAL
                         },
                     ));
                 }

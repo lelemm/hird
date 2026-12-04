@@ -7,6 +7,8 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Media;
+using System.Windows.Input;
+using System.Windows.Threading;
 using System.Windows.Media.Imaging;
 
 namespace Yaac.WpfPreview.Views;
@@ -235,6 +237,7 @@ public partial class SettingsView
         private readonly StackPanel rowHost = new();
         private readonly WrapPanel previews = new();
         private string previewState = "";
+        private bool presented;
         private readonly Dictionary<string, Row> rows = new(StringComparer.Ordinal);
         private readonly Row header;
 
@@ -294,7 +297,19 @@ public partial class SettingsView
                 title.TextWrapping = TextWrapping.NoWrap;
                 rowHost.Margin = new Thickness(0, Metric("space.s"), 0, 0);
             }
-            AutomationProperties.SetAutomationId(title, Str(section, "anchor"));
+            var anchor = Str(section, "anchor");
+            if (IsPanel && anchor.Length > 0)
+            {
+                Root.Margin = new Thickness(0, Metric("space.l"), 0, 0);
+                Root.Padding = new Thickness(Metric("space.l"));
+                Root.BorderThickness = new Thickness();
+                Root.SetResourceReference(Border.BackgroundProperty, "YaacPanel");
+                AutomationProperties.SetAutomationId(Root, anchor);
+                title.FontSize = Metric("type.section.size");
+                title.LineHeight = Metric("type.section.line");
+                title.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+            }
+            AutomationProperties.SetAutomationId(title, IsPanel && anchor.Length > 0 ? anchor + ".title" : anchor);
             Panel actionParent = inlineActions ? titleRow : sectionActions;
             if (!actionParent.Children.Contains(header.Root))
             {
@@ -337,6 +352,17 @@ public partial class SettingsView
             }
             Arrange(rowHost, rows, Items(section, "rows"), item => Str(item, "id"),
                 _ => new Row(owner), (row, item) => row.Apply(item), row => row.Root, row => row.Detach());
+            if (!presented && Flag(section, "focus"))
+            {
+                Root.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+                {
+                    if (!Root.IsVisible || owner.IsVisible && Keyboard.FocusedElement is DependencyObject focused &&
+                        Window.GetWindow(owner)?.IsActive == true && !owner.IsAncestorOf(focused)) return;
+                    Root.BringIntoView();
+                    Root.MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
+                });
+            }
+            presented = true;
         }
 
         private static async System.Threading.Tasks.Task LoadPreviewAsync(string path, Image image, TextBlock status)
@@ -451,6 +477,7 @@ public partial class SettingsView
                     SayStatus(Str(row, "status"), Str(row, "tone"));
                     owner.SayDetail(detail, layout == "code" ? "" : rowDetail);
                     SetCode(layout == "code" ? rowDetail : "", rowLabel);
+                    AutomationProperties.SetAutomationId(code, Str(row, "codeAnchor"));
                     Arrange(fieldHost, fields, Items(row, "fields"), item => Str(item, "id"),
                         item => new Field(owner, DraftChanged, Str(item, "id")), (field, item) => field.Apply(item, reset),
                         field => field.Root, field => field.Detach());

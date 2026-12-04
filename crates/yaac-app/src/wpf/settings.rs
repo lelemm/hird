@@ -2436,6 +2436,9 @@ fn ssh_command(app: &mut YaacApp, id: &str, values: &Value) -> Result<(), String
                 name: record.entry.name.to_string(),
                 host: transport.host.clone(),
                 port: transport.port.unwrap_or(22),
+            if app.ui.platform != yaac_core::input::Platform::Android {
+                return targets::confirm_ready_revoke(app);
+            }
                 user: transport.user.clone().unwrap_or_default(),
             };
             start_revoke(app, target, conn, key);

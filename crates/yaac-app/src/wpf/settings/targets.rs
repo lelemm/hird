@@ -1,7 +1,7 @@
 //! Adapt the shared Targets page to the WPF Settings controls.
 use super::*;
 use yaac_core::settings::targets_page::{
-    self as shared, ActionId, ActionStyle, ActionView, DistroControl, DistroInput, SectionId, Tone,
+    self as shared, ActionId, ActionStyle, ActionView, DistroControl, DistroInput, FieldId, SectionId, Step, Tone,
 };
 
 pub(super) fn model(app: &YaacApp) -> shared::TargetsPage {
@@ -91,18 +91,8 @@ pub(super) fn view(app: &YaacApp) -> Value {
             "inlineActions": !group.actions.is_empty(),
             "actions": group.actions.iter().map(|item| section_action(group.id, item)).collect::<Vec<_>>(),
         })));
-        if group.id == SectionId::Ssh {
-            if let Some(panel) = &app.ui.set.ssh {
-                sections.push(super::ssh_panel(app, panel));
-            }
-            if let Some(panel) = &app.ui.set.revoke {
-                sections.push(super::revoke_panel(app, panel));
-            }
-            if app.ui.set.ssh.is_none() && app.ui.set.revoke.is_none()
-                && let Some(flow) = &page.ssh_flow
-            {
-                sections.push(import(flow));
-            }
+        if group.id == SectionId::Ssh && let Some(flow) = &page.ssh_flow {
+            sections.push(ssh_flow(app, flow));
         }
         if group.id == SectionId::Wsl && let Some(add) = &page.add_distro {
             sections.push(distro(app, add));
@@ -111,17 +101,110 @@ pub(super) fn view(app: &YaacApp) -> Value {
     json!({ "title": page.title, "sections": sections })
 }
 
-fn import(flow: &shared::Flow) -> Value {
-    let rows = flow.statuses.iter().enumerate().map(|(index, state)| json!({
-        "id": format!("status-{index}"), "status": state.text, "tone": status_tone(state.tone),
-    })).collect();
-    let mut actions: Vec<_> = flow.choices.iter().enumerate().map(|(index, item)| {
-        let id = format!("ssh.importHost.{index}");
-        args(action(&id, &item.label, item.enabled), json!({ "host": item.argument }))
+fn ssh_flow(app: &YaacApp, flow: &shared::Flow) -> Value {
+    let base = format!("settings.flow.{}", flow.step.as_str());
+    let mut rows = Vec::new();
+    if let Some(summary) = &flow.summary {
+        rows.push(json!({ "id": "summary", "detail": summary }));
+    }
+    rows.extend(flow.statuses.iter().enumerate().map(|(index, state)| json!({
+        "id": format!("status-{index}"), "status": state.text, "detail": state.detail,
+        "tone": status_tone(state.tone),
+    })));
+    if flow.step == Step::Import {
+        let actions: Vec<_> = flow.choices.iter().enumerate().map(|(index, item)| {
+            let command = format!("ssh.importHost.{index}");
+            let alias = item.argument.as_deref().unwrap_or_default();
+            let anchor = format!("{base}.action.{}.{alias}", item.id.as_str());
+            args(target_action(&command, &anchor, item), json!({ "host": alias }))
+        }).collect();
+        rows.push(json!({ "id": "hosts", "layout": "form", "actions": actions }));
+    }
+    if let Some(code) = &flow.code {
+        let actions = code.action.as_ref().map(|control| vec![with(
+            target_action("ssh.copy", &format!("{base}.action.copy"), control),
+            json!({ "kind": "copy", "text": code.text }),
+        )]).unwrap_or_default();
+        rows.push(json!({ "id": "code", "label": code.label, "layout": "code", "detail": code.text,
+            "codeAnchor": format!("{base}.code"), "actions": actions }));
+    }
+
+    let mut fields = Vec::new();
+    if let Some(panel) = &app.ui.set.ssh {
+        if flow.step == Step::SignIn {
+            let method = |id| if id == ActionId::Password { "password" } else { "key" };
+            let options = flow.choices.iter().map(|item| action(method(item.id), &item.label, item.enabled))
+                .collect();
+            fields.push(with(choice("method", "", flow.selected.map(method), "ssh.method", options),
+                json!({ "type": "radio" })));
+        }
+        for descriptor in &flow.fields {
+            let draft: &str = match descriptor.id {
+                FieldId::Name => &panel.name,
+                FieldId::User => &panel.user,
+                FieldId::Host => &panel.host,
+                FieldId::Port => &panel.port,
+                FieldId::KeyPath => &panel.key_path,
+                _ => "",
+            };
+            let control = |id| flow.actions.iter().find(|item| item.id == id);
+            let reveal = control(ActionId::Reveal);
+            let browse = control(ActionId::Browse);
+            let mut input = with(field(descriptor.id.as_str(), &descriptor.label, draft, &descriptor.placeholder), json!({
+                "anchor": format!("{base}.field.{}", descriptor.id.as_str()),
+                "detail": descriptor.invalid.as_ref().or(descriptor.detail.as_ref()),
+                "required": matches!(descriptor.id, FieldId::Host | FieldId::Port | FieldId::KeyPath),
+            }));
+            match descriptor.id {
+                FieldId::Port => input["validation"] = json!("port"),
+                FieldId::Password | FieldId::Passphrase => {
+                    // The native credential stays in the field until Connect is explicitly invoked.
+                    input["type"] = json!("password");
+                    input["show"] = json!(reveal.is_some());
+                    input["showLabel"] = json!(shared::SHOW_CREDENTIAL);
+                    input["hideLabel"] = json!(shared::HIDE_CREDENTIAL);
+                }
+                FieldId::KeyPath if browse.is_some() => {
+                    input["type"] = json!("file");
+                    input["browseLabel"] = json!(browse.map(|item| &item.label));
+                }
+                _ => {}
+            }
+            fields.push(input);
+        }
+    }
+    let actions: Vec<_> = flow.actions.iter().filter_map(|control| {
+        let id = match control.id {
+            ActionId::Probe => "ssh.setup",
+            ActionId::ConfirmHost => "ssh.confirmHost",
+            ActionId::Connect => "ssh.signIn",
+            ActionId::Done => "ssh.close",
+            ActionId::RevokeReady => "ssh.revokeReady",
+            ActionId::TryAgain => "ssh.tryAgain",
+            ActionId::RetryRevoke => "ssh.revokeRetry",
+            ActionId::RemovedByHand => "ssh.revokeRemoved",
+            ActionId::Close => match flow.step {
+                Step::Revoked | Step::CouldNotRevoke => "ssh.revokeClose",
+                _ => "ssh.close",
+            },
+            ActionId::Reveal | ActionId::Browse => return None,
+            _ => unreachable!("unexpected SSH flow action"),
+        };
+        let anchor = format!("{base}.action.{}", control.id.as_str());
+        let button = target_action(id, &anchor, control);
+        Some(match control.id {
+            ActionId::Close => with(button, json!({ "cancel": true })),
+            ActionId::Probe => submit(primary(with(button, json!({ "enabled": true }))), false),
+            ActionId::Connect => submit(primary(button), false),
+            ActionId::Done | ActionId::ConfirmHost | ActionId::TryAgain | ActionId::RetryRevoke => primary(button),
+            _ => button,
+        })
     }).collect();
-    actions.extend(flow.actions.iter().map(|item| cancel("ssh.close", &item.label)));
-    with(section("sshImport", &flow.title, rows), json!({
-        "kind": "panel", "detail": flow.note, "actions": actions,
+    rows.push(json!({
+        "id": "input", "layout": "form", "detail": flow.note, "fields": fields, "actions": actions,
+    }));
+    with(section(flow.step.as_str(), &flow.title, rows), json!({
+        "kind": "panel", "anchor": base, "focus": true,
     }))
 }
 
@@ -157,7 +240,7 @@ fn distro(app: &YaacApp, add: &shared::AddDistro) -> Value {
     }).collect::<Vec<_>>();
     with(section("wslAdd", &add.title, vec![json!({
         "id": "add", "layout": "form", "detail": note, "fields": [input, user], "actions": actions,
-    }), json!({"id": "note", "detail": add.note})]), json!({ "kind": "panel", "anchor": base }))
+    }), json!({"id": "note", "detail": add.note})]), json!({ "kind": "panel", "anchor": base, "focus": true }))
 }
 
 pub(super) fn begin_confirmation(app: &mut YaacApp, target: &TargetId, id: ActionId) -> Result<(), String> {
@@ -168,5 +251,13 @@ pub(super) fn begin_confirmation(app: &mut YaacApp, target: &TargetId, id: Actio
         .ok_or("This action is unavailable.")?;
     let confirmation = item.confirm.as_deref().ok_or("This action needs a confirmation.")?;
     crate::settings::targets::begin_confirmation(app, confirmation.clone(), Some(target.clone()));
+    Ok(())
+}
+
+pub(super) fn confirm_ready_revoke(app: &mut YaacApp) -> Result<(), String> {
+    let flow = crate::settings::targets::flow_view(app).ok_or("The setup panel has closed.")?;
+    let confirm = flow.actions.iter().find(|item| item.id == ActionId::RevokeReady)
+        .and_then(|item| item.confirm.as_deref()).ok_or("YAAC installed no key on this server.")?;
+    crate::settings::targets::begin_confirmation(app, confirm.clone(), None);
     Ok(())
 }

@@ -17,6 +17,9 @@ public partial class SettingsView
 {
     private sealed class Field
     {
+        private string showLabel = "Show";
+        private string hideLabel = "Hide";
+        private Button? browseButton;
         private readonly SettingsView owner;
         private readonly Action changed;
         private readonly TextBlock label = Heading(12);
@@ -152,6 +155,13 @@ public partial class SettingsView
                         ? Math.Max(0, length) : 0;
                 }
 
+                if (browseButton is not null)
+                    browseButton.Content = Str(field, "browseLabel", "Browse…");
+                showLabel = Str(field, "showLabel", "Show");
+                hideLabel = Str(field, "hideLabel", "Hide");
+                if (revealButton is not null)
+                    revealButton.Content = revealed ? hideLabel : showLabel;
+
                 fontSample = Str(field, "sample");
                 codeFont = Flag(field, "codeFont");
                 required = Flag(field, "required");
@@ -221,6 +231,7 @@ public partial class SettingsView
             selection = null;
             options.Clear();
             text = null;
+            browseButton = null;
             secret = null;
             reveal = null;
             revealButton = null;
@@ -290,7 +301,7 @@ public partial class SettingsView
             };
             text.TextChanged += (_, _) => Edited();
             text.SetResourceReference(Control.FontFamilyProperty, YaacFonts.CodeResource);
-            var browse = new Button
+            var browse = browseButton = new Button
             {
                 Content = "Browse…",
                 Margin = new Thickness(6, 0, 0, 0),
@@ -365,7 +376,7 @@ public partial class SettingsView
                 revealed = show;
                 reveal.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
                 secret.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
-                revealButton.Content = show ? "Hide" : "Show";
+                revealButton.Content = show ? hideLabel : showLabel;
                 if (focus)
                 {
                     if (show)
