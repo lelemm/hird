@@ -364,8 +364,14 @@ test("Claude peer delivery uses next priority, waits for acknowledgement, and ca
     assert.equal(of(r.events, "turnStarted").length, 1);
     assert.ok(!q.calls.some(([name]) => name === "interrupt" || name === "setPermissionMode"));
 
-    const wake = r.provider.startTurn(thread, peer, {});
+    await assert.rejects(r.provider.startTurn(thread, {
+      ...peer, beforeSend: () => { throw new Error("Scheduled wake was cancelled"); },
+    }, {}), /Scheduled wake was cancelled/);
+    assert.equal(of(r.events, "turnStarted").length, 1);
+    let fenced = false;
+    const wake = r.provider.startTurn(thread, { ...peer, beforeSend: () => { fenced = true; } }, {});
     const idle = await q.nextUser(3);
+    assert.equal(fenced, true);
     assert.equal(idle.origin?.kind, "peer");
     q.push({ type: "command_lifecycle", command_uuid: idle.uuid, state: "queued" });
     assert.equal(await wake, idle.uuid);

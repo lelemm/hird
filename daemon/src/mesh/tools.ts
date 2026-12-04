@@ -45,6 +45,7 @@ export const SERVER_INSTRUCTIONS = [
   "- To hand work to new agents (\"spawn three Opus workers\"): `list_models` to see which providers and models exist, then `spawn_thread` once per worker, then `wait` for their results.",
   "- To learn what another agent is doing without interrupting it: `read_thread`.",
   "- To block until a reply, a result, or a worker finishing: `wait` (it returns after at most 45 seconds; call it again after a timeout. If it says a user message is queued, end the turn so YAAC can deliver it).",
+  "- To end this turn and have YAAC wake you later: `wake_me_in` (duration in seconds, optional quantity).",
   "- To be sure another thread hears when you finish: `notify_when_done`.",
   "- To call off work you handed out: `stop_thread` (one worker and its own workers) or `stop_all`.",
   OTHER_AGENTS_SERVER_INSTRUCTIONS,
@@ -193,6 +194,19 @@ const MESH_TOOLS: ToolDef[] = [
         timeoutSecs: int("How long to wait, at most 45 (default 45).", 1, 45),
         cursor: str("The cursor from your previous `wait`."),
       },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "wake_me_in",
+    description: "Schedule YAAC to wake this thread in a new turn, even with the hub closed. End your turn to let the wake run. Each subsequent delay starts after the previous wake's turn ends. Replaces any existing schedule.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        duration: int("Delay in seconds before each wake (60 seconds to 24 hours).", 60, 86_400),
+        quantity: int("Number of times to wake (default 1).", 1, 100),
+      },
+      required: ["duration"],
       additionalProperties: false,
     },
   },

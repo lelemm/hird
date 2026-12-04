@@ -3,6 +3,7 @@ import { recoveryJson, RecoveryError, recoveryObject } from "../util/recovery.js
 import { incomingBytes, StorageBackpressure, type InputAdmission, type Persistence } from "../util/persist.js";
 import { Troubleshooter } from "./troubleshoot.js";
 import { chooseWorkerMode, exceeds, neverAsks } from "../mesh/modes.js";
+import { scheduledWakeFrame, scheduledWakeId } from "../mesh/format.js";
 import { BRIDGE_DISCONNECTED } from "../mesh/link.js";
 import { hasQuestionReceipt, saveQuestionReceipt } from "../mesh/question-receipt.js";
 import { answersByQuestion, validateQuestionAnswers } from "../mesh/user-questions.js";
@@ -84,6 +85,7 @@ import type {
   QueueChange,
   TurnStartOutcome,
 } from "../protocol/generated/types.js";
+import { METHODS } from "../protocol/generated/constants.js";
 import { canonical } from "../protocol/json.js";
 import { RpcError } from "../protocol/rpc.js";
 import { InputOutcomeUnknown, PeerInputDenied } from "../providers/types.js";
@@ -98,10 +100,10 @@ import { restoreGeneratedImage } from "../providers/codex/mapping.js";
 import { Emitter } from "../util/emitter.js";
 import { ensureDir, nowIso, randomId, sha256Hex, syncDirectory, writeCompleteSync } from "../util/fsx.js";
 import { GenerationClosed } from "../util/generation.js";
-import { OUTPUT_HEAD_BYTES, Projection, applyDelta, clone, coversHookFeedback, hookCount, incrementHookCount, utf8Head } from "./items.js";
+import { OUTPUT_HEAD_BYTES, Projection, applyDelta, clone, coversHookFeedback, hookCount, incrementHookCount, utf8Head, wakeScheduleAnchor } from "./items.js";
 import { generateThreadTitle } from "./thread-title.js";
 import { CommandExplanations } from "./command-explanations.js";
-import { Journal, lastSeqOf, type JournalEntry, type JournalOptions } from "./journal.js";
+import { Journal, lastSeqOf, type JournalEntry, type JournalOptions, type WakeNotice, isWakeSchedule } from "./journal.js";
 import { NotActed, OpLog, type Reconciler } from "./ops.js";
 import { PendingWriteUncertain } from "./pending-ledger.js";
 import { ThreadIndex, type Holder, type IndexCheckpoint } from "./thread-index.js";
@@ -232,7 +234,9 @@ export interface CoreMeshHooks {
   /** Store any automatic reports before closing the turn in the journal. */
   turnFinishing(rt: ThreadRuntime, turnId: TurnId, status: string, error: string | null): Promise<void>;
   /** A turn ended (journaled already), before queued work is dispatched. */
-  turnCompleted(rt: ThreadRuntime, turnId: TurnId): void | Promise<void>;
+  turnCompleted(rt: ThreadRuntime, turnId: TurnId, at: string): void | Promise<void>;
+  cancelWake?(rt: ThreadRuntime, wakeId?: string): void;
+  checkWakeEligibility?(rt: ThreadRuntime): void;
   /** Recovers durable mesh items missing from the retained journal. */
   transcriptItems(rt: ThreadRuntime, includeNotices: boolean): Item[];
   /** An item reached its final state. */
@@ -314,6 +318,8 @@ export interface AgentDispatch {
   overrides?: TurnOverrides;
   /** Durably record the intent before the harness is asked. */
   beforeStart?: () => void | Promise<void>;
+  /** Check eligibility and persist intent immediately before calling the provider. */
+  beforeHandoff?: () => void;
   /** The harness accepted the turn: record its id. */
   onStarted?: (turnId: TurnId) => void | Promise<void>;
   /** The harness refused or failed. The dispatch is not retried automatically. */
@@ -898,7 +904,8 @@ export class Core {
         const turnId = rt.activeTurn;
         const status = end?.type === "turnCompleted" ? end.status : "interrupted";
         const error = end?.type === "turnCompleted" ? end.error ?? null : "yaacd stopped while the turn was running";
-        if (!end) await this.appendDurable(rt, { type: "turnCompleted", turnId, status, error, at: nowIso() });
+        const at = end?.type === "turnCompleted" && end.at ? end.at : new Date().toISOString();
+        if (!end) await this.appendDurable(rt, { type: "turnCompleted", turnId, status, error, at });
         await this.mesh?.turnFinishing(rt, turnId, status, error);
         rt.activeTurn = null;
         rt.turnOrigin = null;
@@ -908,7 +915,7 @@ export class Core {
           this.appendControl(rt);
         }
         await rt.saveRuntime();
-        await this.mesh?.turnCompleted(rt, turnId);
+        await this.mesh?.turnCompleted(rt, turnId, at);
       }
       for (const r of rt.requests.values()) await this.enqueueQuestionFollowup(rt, r);
       if (rt.record.standaloneDeleteIntent) {
@@ -2064,6 +2071,7 @@ export class Core {
       return;
     }
     this.deferredIndex.delete(rt);
+    this.mesh?.checkWakeEligibility?.(rt);
     // Active again: it is among the most recent now.
     if (rt.record.capped && rt.activeTurn) {
       rt.record.capped = false;
@@ -2393,7 +2401,13 @@ export class Core {
       rt.projectionLoading = (async () => {
         const journal = this.journalOf(rt);
         let base: Item[] = [];
-        if ((!journal.complete || this.hasProviderGap(rt)) && !this.requestStorage.has(rt)) {
+        const wakeHistory = journal.wakeHistory();
+        const openingIds = wakeHistory.size
+          ? new Set(journal.entries().flatMap(({ event }) => event.type === "itemCompleted" ? [event.item.id] : []))
+          : new Set<string>();
+        const wakeWithoutOpening = [...wakeHistory.values()].some(({ item }) => item.noticeKind === "wake" && !item.turnId && !openingIds.has(item.id));
+        const nativeHistoryNeeded = !journal.complete || this.hasProviderGap(rt);
+        if ((nativeHistoryNeeded || wakeWithoutOpening) && !this.requestStorage.has(rt)) {
           const inst = this.registry.get(rt.record.instance);
           const provider = inst?.provider;
           // Not from another store than the thread's (P10, P300): what the journal has is shown.
@@ -2415,19 +2429,87 @@ export class Core {
         this.flushDeltas(rt);
         const p = new Projection();
         const inJournal = new Set<string>();
+        const wakes = new Map<string, WakeNotice>();
+        const unconfirmedWakes = new Map<string, WakeNotice>();
+        const schedules = new Map<string, Item[]>();
+        const scheduleById = new Map<string, Item>();
+        if (!journal.complete || wakeWithoutOpening) {
+          for (const { item } of journal.wakeHistory().values()) {
+            if (isWakeSchedule(item)) {
+              const rows = schedules.get(item.turnId) ?? [];
+              rows.push(item);
+              scheduleById.set(item.id, item);
+              schedules.set(item.turnId, rows);
+            } else if (item.turnId) wakes.set(item.turnId, item);
+            else unconfirmedWakes.set(item.id, item);
+          }
+        }
         for (const e of journal.entries()) {
           const ev = e.event as unknown as { item?: Item; itemId?: string };
           if (ev.item?.id) inJournal.add(ev.item.id);
-        }
-        for (const item of base) {
-          if (inJournal.has(item.id) || coversHookFeedback(item, (id) => inJournal.has(id))) continue;
-          const copy = clone(item);
-          if (copy.kind === "toolCall") {
-            const version = await this.boundToolOutput(rt, copy);
-            if (version) rt.nativeOutputVersions.set(copy.id, version);
+          if (ev.item && isWakeSchedule(ev.item)) scheduleById.set(ev.item.id, ev.item);
+          if (ev.item?.kind === "notice" && ev.item.noticeKind === "wake") {
+            wakes.set(ev.item.turnId, ev.item);
+            unconfirmedWakes.delete(ev.item.id);
           }
-          p.upsert(copy);
         }
+        const wakeEchoes = new Set<string>();
+        for (const item of base) {
+          const text = item.kind === "userMessage"
+            ? item.parts.flatMap(part => part.type === "text" ? [part.text] : [])
+            : item.kind === "notice" && item.body ? [item.body] : [];
+          const known = wakes.get(item.turnId);
+          for (const body of text) {
+            const marker = scheduledWakeId(body);
+            const wake = known ?? (marker && unconfirmedWakes.get(marker));
+            if (!wake || !body.includes(scheduledWakeFrame(wake.id, wake.text))) continue;
+            if (!known) {
+              wakes.set(item.turnId, { ...wake, turnId: item.turnId, startedAt: item.startedAt, completedAt: item.completedAt });
+              unconfirmedWakes.delete(wake.id);
+            }
+            wakeEchoes.add(item.id);
+            break;
+          }
+        }
+        let nativeTurn: string | undefined;
+        const insertSchedules = (turn: string | undefined, fallback = false) => {
+          if (turn === undefined) return;
+          const unresolved = [];
+          for (const row of schedules.get(turn) ?? []) {
+            if (p.has(row.id)) continue;
+            const after = wakeScheduleAnchor(row)?.afterItemId;
+            if (!fallback && after && !p.has(after)) unresolved.push(row);
+            else p.upsert(row);
+          }
+          if (unresolved.length) schedules.set(turn, unresolved);
+          else schedules.delete(turn);
+        };
+        for (const item of base) {
+          if (nativeTurn !== item.turnId) {
+            insertSchedules(nativeTurn);
+            nativeTurn = item.turnId;
+          }
+          const wake = wakes.get(item.turnId);
+          if (wake && !p.has(wake.id)) p.upsert(wake);
+          if (!wakeEchoes.has(item.id) && (wake || nativeHistoryNeeded) && !inJournal.has(item.id)
+              && !coversHookFeedback(item, (id) => inJournal.has(id))) {
+            const copy = clone(item);
+            if (copy.kind === "toolCall") {
+              const version = await this.boundToolOutput(rt, copy);
+              if (version) rt.nativeOutputVersions.set(copy.id, version);
+            }
+            p.upsert(copy);
+          }
+          // Native tool history identifies the original call even when its card was trimmed.
+          if (nativeHistoryNeeded && item.kind === "toolCall" && item.tool === "mcp"
+              && (item.title === "yaac.wake_me_in" || item.title === "yaac: wake_me_in")) {
+            const id = /Wake schedule ID: ([0-9a-f-]+)/.exec(item.output ?? "")?.[1];
+            const schedule = id ? scheduleById.get(`wake-schedule:${id}`) : undefined;
+            if (schedule?.turnId === item.turnId && !p.has(schedule.id)) p.upsert(schedule, item.id);
+          }
+        }
+        insertSchedules(nativeTurn);
+        for (const wake of wakes.values()) if (!inJournal.has(wake.id) && !p.has(wake.id)) p.upsert(wake);
         const meshItems = this.mesh?.transcriptItems(rt, !journal.complete) ?? [];
         for (const item of meshItems) {
           if (!inJournal.has(item.id)) p.upsert(item);
@@ -2461,8 +2543,10 @@ export class Core {
         for (const [id, request] of missingBodies) p.upsert(this.unreadableRequestCard(id, request));
         for (const e of journal.entries()) {
           if (e.event.type === "requestChanged" && missingBodies.has(e.event.itemId)) continue;
+          if (e.event.type === "turnCompleted") insertSchedules(e.event.turnId);
           p.apply(this.restoreJournalEvent(e.event));
         }
+        for (const turn of schedules.keys()) insertSchedules(turn, true);
         for (const item of meshItems) {
           const existing = p.get(item.id);
           if (existing?.kind === "meshSent" && item.kind === "meshSent") existing.receipt = item.receipt;
@@ -4218,6 +4302,16 @@ export class Core {
         throw notActed("thread_in_use", "the recipient became unavailable before handoff");
       }
       if (work.mesh) input.mesh = work.mesh;
+      const beforeHandoff = work.beforeHandoff;
+      if (beforeHandoff) input.beforeSend = () => {
+        if (this.queueWrites.has(rt) || (rt.userQueue.length > 0 && !rt.queuePaused)) {
+          throw notActed("composer_queue_pending", "A queued composer message has priority over the scheduled wake.");
+        }
+        if (rt.activeTurn || rt.claimed || rt.dispatchHeld || rt.external.external || rt.pendingRequestCount() > 0) {
+          throw notActed("thread_in_use", "The recipient became unavailable before handoff.");
+        }
+        beforeHandoff();
+      };
       rt.expectTurn = { origin: work.origin, parts: work.parts, driver: work.driver, ...(work.journalItems ? { items: work.journalItems } : {}), ...(work.opId ? { opId: work.opId } : {}) };
       const expected = rt.expectTurn;
       // A queued turn keeps its explicit choice; otherwise use the session's current speed.
@@ -4311,6 +4405,7 @@ export class Core {
         resolve,
         reject,
         ...(dispatch.beforeStart ? { beforeStart: dispatch.beforeStart } : {}),
+        ...(dispatch.beforeHandoff ? { beforeHandoff: dispatch.beforeHandoff } : {}),
         ...(dispatch.onStarted ? { onStarted: dispatch.onStarted } : {}),
         ...(dispatch.onFailed ? { onFailed: dispatch.onFailed } : {}),
         ...(dispatch.journalItems ? { journalItems: dispatch.journalItems } : {}),
@@ -4415,6 +4510,26 @@ export class Core {
     await this.appendDurable(rt, { type: "itemCompleted", item });
   }
 
+  /** Remember the position observed at acceptance, even if the card write fails. */
+  wakeScheduleAnchor(rt: ThreadRuntime): { afterItemId?: string } | undefined {
+    const turnId = rt.activeTurn;
+    if (!turnId) return;
+    const after = rt.journal?.entries().findLast(({ event }) =>
+      (event.type === "itemStarted" || event.type === "itemCompleted") && event.item.turnId === turnId)?.event;
+    const afterItemId = after?.type === "itemStarted" || after?.type === "itemCompleted"
+      ? after.item.id : rt.projection?.items().findLast(item => item.turnId === turnId)?.id;
+    return { afterItemId };
+  }
+
+  /** Replay-safe upsert of a schedule card at its original transcript position. */
+  async journalWakeSchedule(rt: ThreadRuntime, item: WakeNotice): Promise<void> {
+    const journal = this.journalOf(rt);
+    const latest = journal.entries().findLast(({ event }) => event.type === "itemCompleted" && event.item.id === item.id)?.event;
+    const existing = latest?.type === "itemCompleted" ? latest.item : journal.wakeHistory().get(item.id)?.item;
+    if (existing?.kind === "notice" && existing.text === item.text) return;
+    await this.appendDurable(rt, { type: "itemCompleted", item });
+  }
+
   /** A waiting agent cannot receive the reply until both transcript entries can replay. */
   async journalMeshOffer(rt: ThreadRuntime, item: Item): Promise<void> {
     if (this.journalOf(rt).entries().some(({ event }) => event.type === "itemCompleted" && event.item.id === item.id)) return;
@@ -4422,6 +4537,24 @@ export class Core {
       this.appendDurable(rt, { type: "itemStarted", item }),
       this.appendDurable(rt, { type: "itemCompleted", item }),
     ]);
+  }
+
+  /** Reserve the transport identity so native history can recover attribution after a crash. */
+  reserveWake(rt: ThreadRuntime, item: WakeNotice): void {
+    this.journalOf(rt).reserveWake(item);
+  }
+
+  /** Recover a wake's opening and completion from the durable thread journal. */
+  journalWake(rt: ThreadRuntime, id: string, knownTurn?: string): { turnId: string; endedAt?: string } | undefined {
+    const journal = this.journalOf(rt);
+    const entries = journal.entries();
+    const archived = journal.wakeHistory().get(id);
+    const opened = knownTurn ? undefined : entries.findLast(({ event }) =>
+      event.type === "itemCompleted" && event.item.id === id);
+    const turnId = knownTurn ?? (opened?.event.type === "itemCompleted" ? opened.event.item.turnId : archived?.item.turnId);
+    if (!turnId) return;
+    const done = entries.findLast(({ event }) => event.type === "turnCompleted" && event.turnId === turnId);
+    return { turnId, endedAt: done?.event.type === "turnCompleted" ? done.event.at ?? archived?.endedAt : archived?.endedAt };
   }
 
   /** Recovers opening attribution for a turn started before the mesh saved it explicitly. */
@@ -5042,8 +5175,9 @@ export class Core {
   }
 
   /** Whether the thread is idle and not known to be held elsewhere (no harness round trip). */
-  dispatchableNow(rt: ThreadRuntime): boolean {
-    return rt.canDispatch() && rt.queue.length === 0 && rt.userQueue.length === 0 && rt.pendingRequestCount() === 0;
+  dispatchableNow(rt: ThreadRuntime, allowPausedQueue = false): boolean {
+    const queueAvailable = rt.userQueue.length === 0 || (allowPausedQueue && rt.queuePaused);
+    return rt.canDispatch() && rt.queue.length === 0 && queueAvailable && rt.pendingRequestCount() === 0;
   }
 
   /** Asks the provider who holds the thread (public for the mesh). */
@@ -5053,6 +5187,13 @@ export class Core {
 
   // ── Turn control ───────────────────────────────────────────────────────────────────────
 
+  async threadWakeStop(threadId: string, wakeId: string, opId: string): Promise<Record<string, never>> {
+    return this.ops.run(METHODS.THREAD_WAKE_STOP, opId, async () => {
+      this.mesh?.cancelWake?.(await this.requireThread(threadId), wakeId);
+      return {};
+    });
+  }
+
   async turnInterrupt(client: ClientLink, p: TurnInterruptParams): Promise<void> {
     const received = performance.now();
     const rt = await this.requireThread(p.threadId);
@@ -5060,6 +5201,7 @@ export class Core {
       throw rpc("turn_mismatch", `turn ${String(p.turnId)} is not the running turn`, rt.activeTurn ? { activeTurn: rt.activeTurn } : undefined);
     }
     this.checkWriter(rt, client, false);
+    this.mesh?.cancelWake?.(rt);
     if (p.hold === true && !rt.record.hold) await this.setHold(rt, { label: "the user", at: nowIso() });
     const provider = this.provider(rt);
     recordTime("stop dispatch to provider invocation", received);
@@ -7005,6 +7147,7 @@ export class Core {
   }
 
   private async completeTurn(rt: ThreadRuntime, ev: Extract<ProviderEvent, { type: "turnCompleted" }>, admission?: InputAdmission): Promise<void> {
+    const at = rt.turnOrigin === "mesh" ? new Date().toISOString() : ev.at ?? nowIso();
     const stop = this.stopTimings.get(rt);
     if (stop?.turn === ev.turnId) {
       recordTime("stop provider invocation to completion event", stop.invoked);
@@ -7031,7 +7174,7 @@ export class Core {
       this.append(rt, { type: "itemStarted", item: notice });
       this.append(rt, { type: "itemCompleted", item: notice });
     }
-    const done: ThreadEvent = { type: "turnCompleted", turnId: ev.turnId, status, at: ev.at ?? nowIso() };
+    const done: ThreadEvent = { type: "turnCompleted", turnId: ev.turnId, status, at };
     if (ev.error) done.error = ev.error;
     if (ev.usage) done.usage = ev.usage;
     await this.appendDurable(rt, done, undefined, undefined, undefined, admission);
@@ -7057,7 +7200,7 @@ export class Core {
     this.updateIndex(rt);
     this.journalOf(rt).requestCompaction();
     this.activity.emit();
-    await this.mesh?.turnCompleted(rt, ev.turnId);
+    await this.mesh?.turnCompleted(rt, ev.turnId, at);
     this.resumeMeshAnswers(rt);
     if (rt.canDispatch()) this.afterIdle(rt);
     // A turn ended in this checkout: its git status may have changed.

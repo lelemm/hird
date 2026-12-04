@@ -163,6 +163,8 @@ enum Call {
     ImageChunk(u64),
     /// Generated artifact transfer.
     ArtifactChunk(u64),
+    /// A request to stop a scheduled wake.
+    WakeStop(ThreadKey),
     /// One `thread/archive` of a bulk Archive (D138).
     BulkArchive { batch: u64, key: ThreadKey },
     /// One `thread/move` (D144); `before`: the summary to put back if it is refused.
@@ -1395,6 +1397,7 @@ impl Client {
                 self.state.hub.attached = true;
                 self.state.hub.thread_family_retention = hello.thread_family_retention == Some(true);
                 self.state.hub.thread_family_delete = hello.thread_family_delete == Some(true);
+                self.state.hub.thread_wake = hello.thread_wake == Some(true);
                 self.state.hub.message_source = hello.message_source == Some(true);
                 if self.family_archive_report.is_none()
                     && let Some(pending) = hello.latest_family_retention
@@ -1667,7 +1670,7 @@ impl Client {
                     answer.saved_op = None;
                 }
             }
-            Call::Ignore | Call::TargetAction { .. } | Call::Advisory | Call::Interrupt(_) | Call::UpdateDaemon(_) | Call::StartTarget(_) => {}
+            Call::Ignore | Call::TargetAction { .. } | Call::Advisory | Call::WakeStop(_) | Call::Interrupt(_) | Call::UpdateDaemon(_) | Call::StartTarget(_) => {}
             // `project/updated` brings the new state to every window.
             Call::ProjectDiscovery { .. } => {}
             Call::CatalogList => {
@@ -1723,6 +1726,7 @@ impl Client {
                     let title = draft.draft.text.lines().map(|l| l.trim_start_matches('#').trim()).find(|l| !l.is_empty()).unwrap_or("New thread").to_owned();
                     let now = Timestamp::new("");
                     let summary = ThreadSummary {
+                        wake: None,
                         id: thread_id,
                         instance: draft.instance.clone().unwrap_or_default(),
                         title,
@@ -1979,6 +1983,14 @@ impl Client {
         }
         match call {
             Call::Advisory => {}
+            Call::WakeStop(key) => {
+                let message = if error.code == ErrorCode::OutcomeUnknown {
+                    format!("Could not confirm whether the wake schedule stopped: {}", error.message)
+                } else {
+                    format!("Could not stop the wake schedule: {}", error.message)
+                };
+                self.error(Some(key), message);
+            }
             Call::Interrupt(key) => {
                 if error.code == ErrorCode::TurnMismatch
                     || error.message.trim().trim_end_matches('.').eq_ignore_ascii_case("no active turn to interrupt")
@@ -3094,6 +3106,21 @@ impl Client {
             self.load.approval.pending = Some((key.clone(), request_id.clone(), Instant::now()));
         }
         self.routed(&key.target, m::REQUEST_RESPOND, params, Call::Respond { key: key.clone(), request_id: request_id.clone(), op });
+    }
+
+    /// Stop the displayed wake schedule. Its ID also fences the request at the daemon.
+    pub fn stop_wake(&mut self, key: &ThreadKey, wake_id: &str) {
+        if !self.state.hub.thread_wake
+            || !self.state.summary(key).and_then(|s| s.wake.as_ref()).is_some_and(|w| w.id == wake_id)
+        {
+            return;
+        }
+        let params = yaac_protocol::ThreadWakeStopParams {
+            op_id: self.op_id().into(),
+            thread_id: key.thread.clone(),
+            wake_id: wake_id.to_owned(),
+        };
+        self.routed(&key.target, m::THREAD_WAKE_STOP, json!(params), Call::WakeStop(key.clone()));
     }
 
     /// Stop the running turn (by turn id, so a late Stop never hits the next turn).
@@ -4751,6 +4778,52 @@ mod history_tests {
             assert!(client.errors.is_empty());
             assert!(client.pending.is_empty());
         }
+    }
+
+    #[test]
+    fn a_wake_divider_seeks_its_outcome_by_id_on_an_older_page() {
+        let mut client = Client::new(Box::new(crate::link::DetachedLink), "test", ClientId::new("window"));
+        client.pending.clear();
+        let key = ThreadKey::new(TargetId::new("local"), ThreadId::new("chat"));
+        let position = JournalPosition { epoch: Epoch(3), seq: Seq(1) };
+        let schedule = crate::wake::item_id("fixture");
+        let delivery: yaac_protocol::Item = serde_json::from_value(json!({
+            "id": "m_wake_fixture_1", "turnId": "wake-turn", "status": "completed",
+            "kind": "notice", "noticeKind": "wake", "text": "YAAC: Scheduled wake 1 of 1 requested by this thread.",
+            "details": { "type": "wakeDelivery", "scheduleId": "fixture", "ordinal": 1, "total": 1 },
+        })).unwrap();
+        let mut transcript = Transcript::new();
+        transcript.position = Some(position);
+        transcript.prompts = Some(Vec::new());
+        transcript.older_cursor = Some("history:m_wake_fixture_1".into());
+        transcript.replace_all(vec![delivery.clone()], 1);
+        client.state.transcripts.insert(key.clone(), transcript);
+
+        let mut legacy = delivery.clone();
+        if let yaac_protocol::ItemBody::Notice(notice) = &mut legacy.body {
+            notice.details = None;
+        }
+        assert_eq!(crate::wake::destination(&client.state, &key, &legacy), None);
+        assert!(client.state.transcripts[&key].item(&schedule).is_none());
+        let destination = crate::wake::destination(&client.state, &key, &delivery);
+        let Some(crate::wake::Destination::Transcript(id)) = destination else {
+            panic!("unloaded schedule needs a history link, got {destination:?}");
+        };
+        assert_eq!(id, schedule);
+        client.focus_history_item(&key, id);
+        let read = client.pending.drain().next().unwrap().1;
+        assert!(matches!(&read, Call::ReadAround(thread, item) if thread == &key && item == &schedule));
+        client.on_result(read, json!({
+            "items": [{
+                "id": schedule, "turnId": "call-turn", "status": "completed",
+                "kind": "notice", "noticeKind": "info", "text": "Wake schedule finished",
+                "details": { "type": "wakeSchedule", "scheduleId": "fixture", "state": "finished", "total": 1 },
+            }],
+            "position": position,
+            "newerCursor": "history-newer:wake-schedule:fixture",
+        }));
+        let outcome = client.state.transcripts[&key].item(&schedule).expect("the seek loaded the outcome");
+        assert!(matches!(crate::wake::row(outcome, crate::time::Zone::UTC), Some(crate::wake::Row::Ended { .. })));
     }
 
     #[test]

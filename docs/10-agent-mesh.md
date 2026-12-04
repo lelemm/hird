@@ -80,6 +80,7 @@ machine. With the hub down, unreachable, or never started:
 | `spawn_thread` on the same target, on any provider instance and model there | `spawn_thread` on another target — fails at once with a readable reason; a spawn cannot be queued |
 | `wait`, `read_thread`, `stop_thread`, `notify_when_done` for same-target threads | the same tools for threads on other targets |
 | `whoami`, `list_threads` and `list_models` for this target | `list_targets`, and listings of other targets — answered from the last roster the hub sent, marked as possibly stale |
+| `wake_me_in` schedules and delivers a wake to the calling thread | Wake status reaches the hub when it reconnects |
 | User questions stay recorded on this target | Question cards and notifications reach desktop and phone when the hub reconnects |
 | The permission prompt, limits, and budget for work on this target | Budget spent on other targets, reconciled when the hub returns |
 
@@ -192,11 +193,51 @@ separate `yaac_questions` MCP entry so it can wait with its own tool-call deadli
 | `spawn_thread` | Start a **new thread** on any target, provider instance, and model, with a first message. Returns its address. The new thread is a child of the caller. |
 | `send_message` | Send a message to a thread, either **queued** (the default: it reaches the recipient at its next supported boundary without interrupting work) or **now** (it reaches the recipient at once, even mid-turn). Returns a delivery receipt. See [queued or now](#queued-or-now). |
 | `wait` | Block until something happens: a message arrives for the caller, or one of the named threads finishes its turn, needs attention, or fails. **Bounded at 45 seconds** — it then returns "nothing yet" with a cursor, and is called again. Harnesses time tool calls out (Codex defaults to 300 s; YAAC configures 60 s for this server), and a long silent call is indistinguishable from a hung one. |
+| `wake_me_in` | Schedule YAAC to wake the calling thread after a delay, even while the hub is down. See [scheduled wakes](#scheduled-wakes). |
 | `notify_when_done` | Register "when my current turn ends, send my final answer to *that* thread". `yaacd` carries it out, so it still happens if the agent forgets or is cut off. |
 | `stop_thread` | Stop a worker **and everything it spawned**, and hold them stopped. Only for threads beneath the caller. Reports what actually happened. See [stopping workers](#stopping-workers). |
 | `stop_all` | Stop every worker beneath the caller, in one call. |
 
 | `pr_list` · `pr_get` · `pr_create` · `pr_checks` · `pr_rerun_checks` · `pr_comments` · `pr_reply` | Pull requests of the caller's branch — see [pull requests](#pull-requests). |
+
+#### Scheduled wakes
+
+`wake_me_in(duration, quantity?)` schedules a system message to the calling thread.
+`duration` is a whole number of seconds from 60 through 86,400 (24 hours). `quantity`
+is a whole number from 1 through 100 and defaults to 1. A new call replaces the
+thread's outstanding schedule. While the harness is confirming receipt of a wake
+already handed over, YAAC reports the handoff and refuses the replacement. After
+the tool returns, the agent can end its turn to let the wake run.
+
+The first delay starts when YAAC accepts the call. A due wake waits for the next
+available turn if the thread is running, waiting for the user, or open elsewhere.
+Delivery-ready composer messages take precedence, including messages queued while
+the harness prepares to start the wake. A paused composer queue leaves the wake eligible.
+Wake turns count toward the originating orchestration’s agent-turn budget and wait
+while it is exhausted. Each subsequent delay starts at the recorded end of the turn
+that received the previous wake. This keeps at most one wake due at a time.
+
+`yaacd` saves the schedule on the target before confirming the call and stays alive
+while a wake is pending. If it restarts with an overdue deadline, it delivers one
+wake and uses the usual turn-end anchor for the next delay. If the daemon cannot
+prove whether a wake reached the harness during a restart or other interrupted
+handoff, it records the uncertainty in the transcript and ends that schedule.
+The harness receives a system wake attributed to YAAC. In the chat, the wake
+opens its turn with a clock divider that links to the original schedule. The
+schedule card stays above the composer while active and records the outcome at the
+original call after it ends.
+
+Archiving, deleting or placing the thread on hold cancels its schedule. The user's
+**Stop** for a running thread cancels the schedule as well. The scheduled-wake
+**Stop** in the [chat card](07-ui.md#scheduled-wake-card) cancels the outstanding
+schedule and leaves any already-started turn running.
+
+##### P589 follow-up 1
+
+Preserve call order when replaying two schedule outcomes at the same transcript
+position. If both cards fail their initial journal writes, one schedule is
+replaced, the replacement is stopped, and the daemon restarts, recovery can
+show the two outcomes in reverse order.
 
 #### User messages during `wait`
 

@@ -23,6 +23,9 @@ mod discovery;
 
 /// Opt-in footer comparisons and native interaction proofs.
 const OPT_IN_SCREENS: &[(&str, &str)] = &[
+    ("wake-active", "wake-active"),
+    ("wake-ended", "wake-ended"),
+    ("wake-divider", "wake-divider"),
     ("timeline-bottom", "timeline"),
     ("timeline-middle", "timeline"),
     ("timeline-short", "timeline"),
@@ -1075,7 +1078,85 @@ pub(crate) fn scene_theme(id: &str, default: ThemeChoice) -> ThemeChoice {
     if id == "settings-appearance@custom" { ThemeChoice::Custom } else { default }
 }
 
+pub(crate) fn wake_schedule_item(state: &str, at: i64) -> yaac_protocol::Item {
+    serde_json::from_value(serde_json::json!({
+        "id": "wake-schedule:fixture", "turnId": "wake-request", "status": "completed",
+        "kind": "notice", "noticeKind": "info", "text": "Wake schedule",
+        "startedAt": yaac_core::time::timestamp(at),
+        "details": { "type": "wakeSchedule", "scheduleId": "fixture", "state": state, "total": 3 },
+    })).expect("wake schedule fixture")
+}
+
+pub(crate) fn wake_delivery_item(at: i64) -> yaac_protocol::Item {
+    serde_json::from_value(serde_json::json!({
+        "id": "m_wake_fixture_3", "turnId": "wake-delivery", "status": "completed",
+        "startedAt": yaac_core::time::timestamp(at),
+        "kind": "notice", "noticeKind": "wake", "text": "YAAC: Scheduled wake 1 of 3 requested by this thread.",
+        "details": { "type": "wakeDelivery", "scheduleId": "fixture", "ordinal": 1, "total": 3 },
+    })).expect("wake delivery fixture")
+}
+
+fn wake_fixture(app: &mut YaacApp, scene: &str) {
+    use yaac_core::time::{secs, timestamp};
+    let key = app.client.state.selected_thread().cloned().expect("open demo thread");
+    let due = secs(&"2026-11-20T16:42:00Z".into()).unwrap();
+    app.zone = yaac_core::time::Zone::new(0);
+    app.clock = crate::app::Clock::Story { base: due - 600, frozen: true };
+    let active = scene != "wake-ended";
+    app.client.state.hub.thread_wake = true;
+    let summary = &mut app.client.state.threads.get_mut(&key).unwrap().summary;
+    if let Some(commands) = &mut summary.running_commands {
+        for command in commands {
+            command.observed_at = timestamp(due - 618);
+        }
+    }
+    summary.wake = active.then(|| yaac_protocol::ThreadWake {
+        id: "fixture".into(), remaining: if scene == "wake-divider" { 2 } else { 3 }, total: 3,
+        queued: false, next_fire_at: (scene != "wake-divider").then(|| timestamp(due)),
+    });
+    let item = |id, turn, body: serde_json::Value| {
+        let mut item = serde_json::json!({
+            "id": id, "turnId": turn, "status": "completed",
+            "startedAt": timestamp(if turn == "wake-request" { due - 600 } else { due }),
+        });
+        item.as_object_mut().unwrap().extend(body.as_object().unwrap().clone());
+        serde_json::from_value(item).expect("wake screenshot transcript item")
+    };
+    let mut items = vec![
+        item("wake-user", "wake-request", serde_json::json!({
+            "kind": "userMessage", "parts": [{ "type": "text", "text": "Check the rollout every ten minutes. Three checks should be enough." }],
+        })),
+        item("wake-tool", "wake-request", serde_json::json!({
+            "kind": "toolCall", "tool": "mcp", "title": "yaac.wake_me_in",
+            "input": { "duration": 600, "quantity": 3 },
+            "output": "YAAC scheduled 3 wakes.\nWake schedule ID: fixture",
+        })),
+        wake_schedule_item(if active { "active" } else { "finished" }, due - 600),
+        item("wake-reply", "wake-request", serde_json::json!({
+            "kind": "agentMessage", "text": "I’ll check the deployment health and report any errors.",
+        })),
+    ];
+    if scene == "wake-divider" {
+        items.extend([
+            wake_delivery_item(due),
+            item("wake-report", "wake-delivery", serde_json::json!({
+                "kind": "agentMessage", "text": "The first check passed. All instances are healthy and the error rate is steady.",
+            })),
+        ]);
+    }
+    let transcript = app.client.state.transcripts.get_mut(&key).expect("demo transcript");
+    transcript.replace_all(items, transcript.revision + 1);
+    transcript.active_turn = None;
+    app.ui.scroll_to = None;
+    app.ui.scroll_end = true;
+}
+
 pub(crate) fn setup(app: &mut YaacApp, id: &str) {
+    if matches!(id, "wake-active" | "wake-ended" | "wake-divider") {
+        setup(app, if id == "wake-active" { "143@process" } else { "03" });
+        wake_fixture(app, id);
+        return;
+    }
     if matches!(id, "36@usage-actions" | "112@usage-actions") {
         let (base, _) = id.split_once('@').expect("footer action fixture");
         setup(app, base);

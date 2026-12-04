@@ -293,6 +293,7 @@ impl DemoHub {
             hub_kind: None,
             thread_family_retention: None,
             thread_family_delete: None,
+            thread_wake: None,
             message_source: None,
             latest_family_retention: None,
         });

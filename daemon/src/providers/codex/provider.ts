@@ -17,6 +17,7 @@ import { createHmac } from "node:crypto";
 import type {
   Capability,
   Item,
+  ItemStatus,
   ModeInfo,
   ModelInfo,
   RequestResponse,
@@ -70,7 +71,7 @@ import { CompactionUnconfirmed } from "../types.js";
 import { connectBackend, planEndpoint, realExec, type EndpointPlan, type Exec } from "./backend.js";
 import { collabStatus, fastTier, subagentStatusOf, mapItem, mapModel, mapServerRequest, planState, skillPathKey, threadInfo, tokenUsage, turnStatus, usageDelta, type MappedRequest } from "./mapping.js";
 import { InputOutcomeUnknown } from "../types.js";
-import { peerXml, supportsPeerInput } from "../../mesh/format.js";
+import { scheduledWakeId, peerXml, supportsPeerInput } from "../../mesh/format.js";
 import { CodexConnection, CodexRpcError, type ServerRequest } from "./rpc.js";
 import { CodexCommands } from "./commands.js";
 import { CodexRateLimits, type CodexAccountResponse, type CodexRateLimitSnapshot, type CodexRateLimitsResponse } from "./ratelimits.js";
@@ -1184,6 +1185,17 @@ export class CodexProvider implements HarnessProvider {
 
   // ── History ──────────────────────────────────────────────────────────────────────────────
 
+  private historyItem(raw: ThreadItem, turnId: TurnId, status: ItemStatus): Item[] {
+    if (!isYaacPeerOutput(raw)) {
+      return [mapItem(raw, turnId, status, this.skillPaths, this.ctx.storeToolImage)];
+    }
+    if (raw.type !== "functionCallOutput" || typeof raw.output !== "string") return [];
+    const envelope = /^<codex_delegation>\n  <source_thread_id>yaac<\/source_thread_id>\n  <input>\[YAAC peer message: (m_wake_[0-9a-f-]+_\d+)\]\n/.exec(raw.output);
+    if (!envelope || scheduledWakeId(raw.output) !== envelope[1]) return [];
+    // The core checks the original frame against its durable wake intent.
+    return [{ id: raw.id, turnId, status, kind: "notice", noticeKind: "info", text: "YAAC peer input", body: raw.output }];
+  }
+
   async readThread(thread: NativeId, page: PageRequest): Promise<ItemPage> {
     const conn = await this.ensure();
     try {
@@ -1193,14 +1205,14 @@ export class CodexProvider implements HarnessProvider {
         sortDirection: "asc",
         ...(page.cursor ? { cursor: page.cursor } : {}),
       })) as Paged<ThreadItemEntry>;
-      return { items: (res.data ?? []).filter((e) => !isYaacPeerOutput(e.item)).map((e) => mapItem(e.item, e.turnId, "completed", this.skillPaths, this.ctx.storeToolImage)), cursor: res.nextCursor ?? null };
+      return { items: (res.data ?? []).flatMap(e => this.historyItem(e.item, e.turnId, "completed")), cursor: res.nextCursor ?? null };
     } catch (e) {
       if (page.cursor) throw e;
       // Older history without item paging: one full read.
       const r = (await conn.request("thread/read", { threadId: thread, includeTurns: true })) as { thread: Thread };
       const items: Item[] = [];
       for (const turn of r.thread.turns ?? []) for (const raw of turn.items ?? []) {
-        if (!isYaacPeerOutput(raw)) items.push(mapItem(raw, turn.id, turn.status === "inProgress" ? "inProgress" : "completed", this.skillPaths, this.ctx.storeToolImage));
+        items.push(...this.historyItem(raw, turn.id, turn.status === "inProgress" ? "inProgress" : "completed"));
       }
       return { items, cursor: null };
     }
@@ -1477,11 +1489,13 @@ export class CodexProvider implements HarnessProvider {
     let peer = this.peerOutput(input);
     const effort = o.effort ?? st.pendingEffort;
     const tier = this.serviceTierFor(o.model ?? st.model, o.fast ?? null, o.ultrafast === true);
+    input.beforeSend?.();
     st.sentClientIds.add(clientId);
     st.starting = true;
     st.held = [];
     const seenBefore = new Set(st.turnsSeen);
     let turnId: TurnId;
+    let checkingFallback = false;
     try {
       const params = {
         threadId: st.native,
@@ -1502,6 +1516,9 @@ export class CodexProvider implements HarnessProvider {
         // Unsupported experimental fields can be explicitly rejected. No fallback after a
         // timeout or disconnect, which could have happened after acceptance.
         if (input.origin === "yaac" || !peer || !(e instanceof CodexRpcError) || ![-32600, -32601, -32602].includes(e.code ?? 0)) throw e;
+        checkingFallback = true;
+        input.beforeSend?.();
+        checkingFallback = false;
         peer = null;
         response = await send(null);
       }
@@ -1511,6 +1528,7 @@ export class CodexProvider implements HarnessProvider {
       st.starting = false;
       st.sentClientIds.delete(clientId);
       this.flushHeld(st);
+      if (checkingFallback) throw e;
       if (!(e instanceof CodexRpcError) || e.code === undefined || e.code === -32603 ||
           (input.mesh?.length && ![-32600, -32601, -32602].includes(e.code))) {
         throw new InputOutcomeUnknown((e as Error).message);

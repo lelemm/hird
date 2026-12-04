@@ -2098,6 +2098,7 @@ export class ClaudeProvider implements HarnessProvider {
     // Spawn tasks use the first-prompt path. A mailbox wake on an existing session uses
     // the native peer command's uuid as the turn id when Claude reports it has started.
     const message = input.mesh?.some((m) => m.task) ? null : this.peerMessage(live, input, turnId);
+    input.beforeSend?.();
     if (message) {
       if (!await this.enqueuePeer(live, turnId, message)) throw this.notTaken(live);
       if (!live.turn && live.peerCommands.has(turnId)) this.beginTurn(live, turnId, input.origin);

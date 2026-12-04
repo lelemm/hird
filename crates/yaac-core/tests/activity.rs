@@ -35,6 +35,7 @@ fn shape(c: &yaac_core::client::Client, key: &ThreadKey, e: &Expansion) -> Vec<S
             }
             Block::Copy { worker, item } => format!("copy[{worker}/{item}]"),
             Block::Compaction { .. } => "compaction".to_owned(),
+            Block::Wake { index } => format!("wake[{index}]"),
             Block::Worked { text, .. } => format!("worked[{text}]"),
         })
         .collect()

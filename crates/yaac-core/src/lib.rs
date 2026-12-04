@@ -41,6 +41,7 @@ pub mod display;
 pub mod first_run;
 pub mod fork;
 pub mod header;
+pub mod wake;
 pub mod hints;
 pub mod history;
 pub mod hover;

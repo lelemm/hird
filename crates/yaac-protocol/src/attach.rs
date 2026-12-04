@@ -491,6 +491,9 @@ pub struct HelloResult {
     /// The hub can forward the attached client's device identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_source: Option<bool>,
+    /// Whether this hub relays pending wake schedules and accepts Stop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_wake: Option<bool>,
     /// Latest journaled family operation, including a result that settled while no window was attached.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest_family_retention: Option<HubThreadFamilyUpdate>,

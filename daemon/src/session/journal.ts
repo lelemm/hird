@@ -83,6 +83,17 @@ export interface JournalEntry {
   meta?: EntryMeta;
 }
 
+export type WakeNotice = Extract<Item, { kind: "notice" }>;
+
+export function isWakeSchedule(item: Item): boolean {
+  return item.kind === "notice" && item.id.startsWith("wake-schedule:");
+}
+
+interface WakeHistory {
+  item: WakeNotice;
+  endedAt?: string;
+}
+
 export function lastSeqOf(e: JournalEntry): number {
   return e.through ?? e.seq;
 }
@@ -191,6 +202,8 @@ export class Journal {
   private ackWriting?: Promise<void>;
   private ackDirty = false;
   private ackFailing = false;
+  private readonly wakeFile: string;
+  private wakes?: Map<string, WakeHistory>;
   private listeners = new Set<(entry: JournalEntry) => void>();
   /** No rewrite is tried before this time (one failed recently). */
   private rewriteRetryAt = 0;
@@ -234,6 +247,7 @@ export class Journal {
     this.eventsFile = path.join(dir, "events.jsonl");
     this.fallbackFile = path.join(dir, "events.append.jsonl");
     this.metaFile = path.join(dir, "meta.json");
+    this.wakeFile = path.join(dir, "wakes.json");
     this.ackFile = path.join(dir, "acks.json");
     this.requestCheckpointFile = path.join(dir, "requests.checkpoint.json");
   }
@@ -969,6 +983,7 @@ export class Journal {
     let openedFallback = false;
     let installed = false;
     try {
+      this.retainTrimmedWakes(drop);
       // Publish checkpoint bodies before a replacement can remove their replay records.
       const requests = this.checkpointTrimmedRequests(drop);
       const checkpointName = requests !== undefined && this.meta.requestCheckpoint !== true;
@@ -1180,6 +1195,56 @@ export class Journal {
     await this.ackWriting;
   }
 
+  /** Wake identities survive handoff, and their known turns and endings survive trimming. */
+  wakeHistory(): ReadonlyMap<string, WakeHistory> {
+    if (!this.wakes) {
+      const rows = recoveryJson<Array<WakeHistory | WakeNotice>>(this.wakeFile) ?? [];
+      this.wakes = new Map(rows.map(row => {
+        const record = "item" in row ? row : { item: row };
+        return [record.item.id, record];
+      }));
+    }
+    return this.wakes;
+  }
+
+  private saveWakeHistory(next: Map<string, WakeHistory>): void {
+    this.assertOwner();
+    writeJsonAtomic(this.wakeFile, [...next.values()]);
+    syncDirectory(this.dir);
+    this.wakes = next;
+  }
+
+  reserveWake(item: WakeNotice): void {
+    const next = new Map(this.wakeHistory());
+    // A refused handoff can be attempted again with the same transport identity.
+    if (next.has(item.id)) return;
+    next.set(item.id, { item });
+    this.saveWakeHistory(next);
+  }
+
+  private retainTrimmedWakes(idx: number): void {
+    if (idx === 0) return;
+    // Preserve completions while the scheduler is recovering from a failed advance
+    // write, even if the corresponding opening was trimmed earlier.
+    const history = this.wakeHistory();
+    const byTurn = new Map([...history.values()].filter(row => row.item.turnId && row.item.noticeKind === "wake").map(row => [row.item.turnId, row.item.id]));
+    const updates = new Map<string, WakeHistory>();
+    for (let i = 0; i < idx; i++) {
+      const event = this.list[i]!.event;
+      if (event.type === "itemCompleted" && event.item.kind === "notice" && event.item.noticeKind === "wake") {
+        byTurn.set(event.item.turnId, event.item.id);
+        updates.set(event.item.id, { ...history.get(event.item.id), item: event.item });
+      } else if (event.type === "itemCompleted" && event.item.kind === "notice" && isWakeSchedule(event.item)) {
+        updates.set(event.item.id, { item: event.item });
+      } else if (event.type === "turnCompleted" && event.at) {
+        const id = byTurn.get(event.turnId);
+        const row = id ? updates.get(id) ?? history.get(id) : undefined;
+        if (id && row) updates.set(id, { ...row, endedAt: event.at });
+      }
+    }
+    if (updates.size) this.saveWakeHistory(new Map([...history, ...updates]));
+  }
+
   /** Drops every event at or below `seq`. */
   trimThrough(seq: number): void {
     this.assertOpen();
@@ -1236,6 +1301,7 @@ export class Journal {
       }
       // Retain references to full outputs and the head before dropping their last replay records.
       const trim = this.indexAfter(entries[0] ? entries[0].seq - 1 : this.headSeq);
+      this.retainTrimmedWakes(trim);
       const changedOutputs = this.retainTrimmedOutputs(trim);
       const requests = this.checkpointTrimmedRequests(trim);
       const checkpointName = requests !== undefined && this.meta.requestCheckpoint !== true;

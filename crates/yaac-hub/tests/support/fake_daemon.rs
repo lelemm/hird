@@ -168,6 +168,7 @@ fn frame(message: &Message) -> Vec<u8> {
 
 pub fn summary(id: &str) -> ThreadSummary {
     ThreadSummary {
+        wake: None,
         id: ThreadId::new(id),
         instance: InstanceId::new("fake"),
         native_id: Some(format!("native-{id}")),
@@ -1100,6 +1101,19 @@ impl FakeDaemon {
                     conn.subs.insert(p.thread_id);
                 }
                 Ok(serde_json::to_value(result).unwrap())
+            }
+            names::THREAD_WAKE_STOP => {
+                let p: yaac_protocol::ThreadWakeStopParams = serde_json::from_value(params).map_err(bad)?;
+                let t = s.threads.get_mut(&p.thread_id)
+                    .ok_or_else(|| ErrorObject::new(ErrorCode::ThreadNotFound, "no such thread"))?;
+                if t.summary.wake.as_ref().is_some_and(|w| w.id == p.wake_id) {
+                    t.summary.wake = None;
+                    let thread = t.summary.clone();
+                    s.index_changes += 1;
+                    let token = yaac_protocol::SyncToken::new(format!("fake:{}", s.index_changes));
+                    out.push(Message::notification(names::THREAD_UPDATED, json!({ "thread": thread, "token": token })));
+                }
+                Ok(json!({}))
             }
             names::THREAD_UNSUBSCRIBE => {
                 let id = params

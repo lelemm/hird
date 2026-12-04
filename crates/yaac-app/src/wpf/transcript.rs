@@ -771,7 +771,7 @@ impl Projection<'_> {
                 None => self.render(index, None, None),
             },
             Block::Task { index } | Block::Prose { index }
-            | Block::Card { index } | Block::Handoff { index } => self.render(index, None, None),
+            | Block::Card { index } | Block::Wake { index } | Block::Handoff { index } => self.render(index, None, None),
             Block::Compaction { index, summary } => {
                 let item = &items[index];
                 let Some((label, at, complete)) = activity::compaction(item) else { return };
