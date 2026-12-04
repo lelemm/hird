@@ -30,7 +30,9 @@ internal sealed class ModalSurface : FloatingPlate
         SetResourceReference(ShadowFeatherProperty, "Design.depth.dialog.blur");
         HorizontalAlignment = HorizontalAlignment.Stretch;
         VerticalAlignment = VerticalAlignment.Center;
-        var heading = new TextBlock { Name = "Heading", Text = title, FontWeight = FontWeights.Bold, TextWrapping = TextWrapping.Wrap };
+        var heading = new TextBlock { Name = "Heading", Text = title, FontWeight = FontWeights.Bold,
+            TextWrapping = TextWrapping.Wrap, LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
+            HorizontalAlignment = HorizontalAlignment.Left };
         heading.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.title.size");
         heading.SetResourceReference(TextBlock.LineHeightProperty, "Design.type.title.line");
         heading.SetResourceReference(MarginProperty, "Design.space.l.bottom");

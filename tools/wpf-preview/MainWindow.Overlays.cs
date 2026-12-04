@@ -28,6 +28,7 @@ public partial class MainWindow
     private TextBlock? dialogError;
     private bool dialogExplicit;
     private bool dialogKeyless;
+    private bool dialogCtrlEnter;
     private bool captureCalendarOpen;
     private ulong sharedPullRequestEdit;
     private ModalSurface? TopModal => ModalLayer.Children.Count > 1 ? ModalLayer.Children[^1] as ModalSurface : null;
@@ -87,6 +88,26 @@ public partial class MainWindow
         return button;
     }
 
+    private static void SetDialogActionText(Button button, string label, string hint)
+    {
+        if (button.Content is not StackPanel { Children: { Count: 2 } } text)
+        {
+            text = new StackPanel { Orientation = Orientation.Horizontal };
+            var main = DialogText(label);
+            main.Name = "ActionLabel";
+            text.Children.Add(main);
+            var key = DialogText(hint, caption: true);
+            key.SetResourceReference(MarginProperty, "Design.space.s.left");
+            text.Children.Add(key);
+            button.Content = text;
+        }
+        ((TextBlock)text.Children[0]).Text = label;
+        var shortcut = (TextBlock)text.Children[1];
+        shortcut.Text = hint;
+        shortcut.Visibility = hint.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        AutomationProperties.SetName(button, label);
+    }
+
     private void RenderDialog(JsonElement data)
     {
         var id = Text(data, "id");
@@ -119,6 +140,7 @@ public partial class MainWindow
             dialogExplicit = Flag(primaryAction, "explicit") || descriptor.ValueKind != JsonValueKind.Object
                 && id is "mode" or "ultrafast" or "delete" or "update";
             dialogKeyless = dialogExplicit || Flag(primaryAction, "keyless");
+            dialogCtrlEnter = Flag(data, "ctrlEnter");
             var width = Text(descriptor, "width");
             if (width.Length == 0) width = data.Value("fields").Elements().Any() || id == "pullRequest" ? "form" : "confirm";
             dialog = Overlay(Text(data, "title"), width);
@@ -134,7 +156,7 @@ public partial class MainWindow
             if (Text(primaryAction, "kind").Length == 0)
                 dialogSubmit = DialogAction(Text(data, "submit"), id is "mode" or "delete" ? "danger" : "primary");
             AutomationProperties.SetAutomationId(dialogSubmit, scope + ".action." + Text(primaryAction, "name"));
-            dialogSubmit.IsDefault = !dialogKeyless;
+            dialogSubmit.IsDefault = !dialogKeyless && !dialogCtrlEnter;
             dialogSubmit.Click += (_, _) =>
             {
                 if (dialogDeciding) return;
@@ -147,15 +169,7 @@ public partial class MainWindow
                         : fieldValues.ToDictionary(field => field.Key, field => field.Value()),
                 });
             };
-            var cancelLabel = Text(secondary, "label");
-            var cancelText = new StackPanel { Orientation = Orientation.Horizontal };
-            cancelText.Children.Add(DialogText(cancelLabel.Length == 0 ? "Cancel" : cancelLabel));
-            var cancelHint = DialogText("Esc", caption: true);
-            cancelHint.SetResourceReference(MarginProperty, "Design.space.s.left");
-            cancelText.Children.Add(cancelHint);
             var cancel = DialogAction("", "quiet");
-            cancel.Content = cancelText;
-            AutomationProperties.SetName(cancel, cancelLabel.Length == 0 ? "Cancel" : cancelLabel);
             AutomationProperties.SetAutomationId(cancel, scope + ".action." + Text(secondary, "name"));
             cancel.Visibility = id == "updateNotice" ? Visibility.Collapsed : Visibility.Visible;
             dialogCancel = cancel;
@@ -204,7 +218,14 @@ public partial class MainWindow
             surface.PreviewKeyDown += (_, e) =>
             {
                 var key = e.Key == Key.System ? e.SystemKey : e.Key;
-                if (dialogKeyless && key == Key.Enter && Keyboard.FocusedElement is not TextBox { AcceptsReturn: true })
+                if (key != Key.Enter) return;
+                if (dialogCtrlEnter && Keyboard.Modifiers == ModifierKeys.Control)
+                {
+                    if (!dialogKeyless && !e.IsRepeat && dialogSubmit is { IsEnabled: true, IsVisible: true } submitButton)
+                        submitButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, submitButton));
+                    e.Handled = true;
+                }
+                else if ((dialogKeyless || dialogCtrlEnter) && Keyboard.FocusedElement is not TextBox { AcceptsReturn: true })
                     e.Handled = true;
             };
             surface.Closing += (_, e) =>
@@ -222,18 +243,24 @@ public partial class MainWindow
         dialogBody.Visibility = dialogBody.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         var submit = Text(data, "submit");
         var blocked = Text(data, "submitBlocked");
-        dialogSubmit!.Content = submit;
-        dialogSubmit.Visibility = submit.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        var hints = data.Value("actionHints");
+        var describedActions = descriptor.Value("actions").Elements().ToArray();
+        var submitDescriptor = describedActions.FirstOrDefault(action => Text(action, "kind") is "primary" or "danger");
+        var cancelDescriptor = describedActions.FirstOrDefault(action => Text(action, "kind") == "cancel");
+        var cancelLabel = Text(cancelDescriptor, "label");
+        SetDialogActionText(dialogCancel!, cancelLabel.Length == 0 ? "Cancel" : cancelLabel,
+            descriptor.ValueKind == JsonValueKind.Object ? Text(hints, Text(cancelDescriptor, "name")) : "Esc");
+        SetDialogActionText(dialogSubmit!, submit, Text(hints, Text(submitDescriptor, "name")));
+        dialogSubmit!.Visibility = submit.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         dialogSubmit.IsEnabled = data.Value("submitBlocked").ValueKind != JsonValueKind.String;
         dialogSubmit.ToolTip = blocked.Length == 0 ? null : blocked;
         ToolTipService.SetShowOnDisabled(dialogSubmit, true);
         if (descriptor.ValueKind == JsonValueKind.Object)
         {
-            var primary = descriptor.Value("actions").Elements().FirstOrDefault(action => Text(action, "kind") is "primary" or "danger");
-            var secondary = descriptor.Value("actions").Elements().FirstOrDefault(action => Text(action, "kind") == "cancel");
-            dialogKeyless = Flag(primary, "explicit") || Flag(primary, "keyless");
-            dialogSubmit.IsDefault = !dialogKeyless;
-            dialogCancel!.IsEnabled = secondary.Value("disabled").ValueKind != JsonValueKind.String;
+            dialogKeyless = Flag(submitDescriptor, "explicit") || Flag(submitDescriptor, "keyless");
+            dialogCtrlEnter = Flag(data, "ctrlEnter");
+            dialogSubmit.IsDefault = !dialogKeyless && !dialogCtrlEnter;
+            dialogCancel!.IsEnabled = cancelDescriptor.Value("disabled").ValueKind != JsonValueKind.String;
             dialog!.KeepOnEscape = Flag(descriptor, "keepsOnEsc");
             var fieldRevision = data.Value("fieldRevision");
             var editRevision = data.Value("editRevision");

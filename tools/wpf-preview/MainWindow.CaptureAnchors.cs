@@ -201,7 +201,7 @@ public partial class MainWindow
             {
                 var anchor = AutomationProperties.GetAutomationId(control);
                 if (anchor.StartsWith(id + ".", StringComparison.Ordinal) && control.Visibility == Visibility.Visible)
-                    Record(anchor, BoundsIn(control, root), hit: true);
+                    Surface(anchor, control, true, CaptureDescendant<TextBlock>(control, "ActionLabel"));
             }
         }
         else if (CommanderOverlay.Visibility == Visibility.Visible)
