@@ -351,6 +351,7 @@ public partial class SettingsView
                 title.LineHeight = Metric("type.section.line");
                 title.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
             }
+            if (Flag(section, "tightTitle")) title.Margin = new Thickness();
             var sharedHeader = setting && inlineActions;
             var appearanceHeader = Str(section, "id") == "customThemes";
             title.Name = sharedHeader ? "SettingName" : "";
@@ -432,6 +433,7 @@ public partial class SettingsView
             {
                 row.ResizeSavedHub(width);
                 row.ResizeAppearance(width);
+                row.ResizeDistro(Math.Max(0, width - Root.Padding.Left - Root.Padding.Right));
             }
             if (targetSlots.Length == 0) return;
             var targets = rows.Values.Where(row => row.IsTarget).ToArray();
@@ -567,6 +569,7 @@ public partial class SettingsView
             applying = true;
             try
             {
+                DetachDistroReason();
                 if (!actionsOnly)
                 {
                     var layout = Str(row, "layout");
@@ -582,6 +585,12 @@ public partial class SettingsView
                     Say(label, rowLabel);
                     SayStatus(Str(row, "status"), Str(row, "tone"));
                     owner.SayDetail(detail, layout == "code" ? "" : rowDetail);
+                    if (Flag(row, "targetNote"))
+                    {
+                        Root.Margin = new Thickness(0, Flag(row, "noteGap") ? Metric("space.s") : 0, 0, 0);
+                        detail.Margin = new Thickness();
+                        detail.MinHeight = Flag(row, "lastNote") ? Metric("type.caption.line") : 0;
+                    }
                     SetCode(layout == "code" ? rowDetail : "", rowLabel);
                     AutomationProperties.SetAutomationId(code, Str(row, "codeAnchor"));
                     Arrange(fieldHost, fields, Items(row, "fields"), item => Str(item, "id"),
@@ -611,6 +620,7 @@ public partial class SettingsView
                     _ => new ActionControl(owner, InvokeAction), (action, item) => action.Apply(item),
                     action => action.Root);
                 if (!actionsOnly) ApplyAppearance(row);
+                if (Flag(row, "distroLayout")) ApplyDistro(row);
                 Root.Visibility = actionsOnly && actions.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
             }
             finally

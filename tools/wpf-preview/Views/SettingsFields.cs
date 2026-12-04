@@ -554,6 +554,31 @@ public partial class SettingsView
             selector.MaxWidth = Metric("settings.choiceMax") + 2 * Metric("space.s");
         }
 
+        public void SizeDistroField(double width, bool first)
+        {
+            var gap = Metric("space.s");
+            Root.Width = width;
+            Root.Margin = new Thickness(0, 0, first ? gap : 0, 0);
+            label.FontWeight = FontWeights.Normal;
+            label.LineHeight = Metric("type.caption.line");
+            label.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+            label.Margin = new Thickness(0, 0, 0, Metric("space.labelGap"));
+            label.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
+            detail.Margin = new Thickness(0, Metric("space.labelGap"), 0, 0);
+            if (first && selector is not null)
+            {
+                body.RenderTransform = new TranslateTransform(-gap, 0);
+                selector.HorizontalContentAlignment = HorizontalAlignment.Left;
+                selector.Padding = new Thickness(gap, 0, gap, 0);
+            }
+            if (body.Content is FrameworkElement inner)
+            {
+                inner.Width = width;
+                inner.Height = Metric("control.height");
+            }
+            if (text is not null) text.Height = Metric("control.height");
+        }
+
         private void SyncSelection()
         {
             if (combo is not null)

@@ -293,6 +293,8 @@ public partial class MainWindow
                     ?? CaptureDescendant<TextBlock>(control, "CompactBackLabel")
                     ?? CaptureDescendant<TextBlock>(control, "WideBackLabel")
                     ?? CaptureDescendant<TextBlock>(control, "SettingName");
+                if (control is Border && id.StartsWith("settings.flow.", StringComparison.Ordinal) && id.Count(ch => ch == '.') == 2)
+                    label = null;
                 var clip = new Rect(size);
                 if (viewport is not null && viewport.IsAncestorOf(control))
                     clip = Rect.Intersect(clip, BoundsIn(viewport, root));

@@ -25,6 +25,8 @@ public partial class SettingsView
         private bool checkedValue;
         private string detail = "";
         private string copyText = "";
+        private string plainLabel = "";
+        private string keyHint = "";
 
         public ContentControl Root { get; } = new()
         {
@@ -63,6 +65,7 @@ public partial class SettingsView
             copyText = Str(action, "text");
             CopyField = Str(action, "copyField");
             var label = Str(action, "label", Id);
+            plainLabel = label;
             detail = Str(action, "detail");
             var newKind = Str(action, "kind");
             if (Items(action, "children").Any())
@@ -74,6 +77,7 @@ public partial class SettingsView
             if (control is ToggleButton toggle && toggle.IsChecked != checkedValue)
                 toggle.IsChecked = checkedValue;
             var hint = Str(action, "keyHint");
+            keyHint = hint;
             var text = kind == "menu" ? label + "  ▾" : label;
             if (hint.Length > 0) text += "  " + hint;
             VisibleLabel = text;
@@ -114,6 +118,40 @@ public partial class SettingsView
                 SyncMenu(menu.Items, children, Items(action, "children"), owner.SendAction);
 
             Validate(applicable);
+        }
+
+        public void SetDistroButtonGeometry()
+        {
+            var bold = kind == "primary";
+            var label = PreferenceText(plainLabel, "ui");
+            label.Name = "SettingName";
+            label.FontWeight = bold ? FontWeights.Bold : FontWeights.Normal;
+            var width = owner.SettingsTextWidth(plainLabel, "ui", bold) + 2 * Metric("control.padX");
+            if (keyHint.Length == 0)
+                control.Content = label;
+            else
+            {
+                var hint = PreferenceText(keyHint, "caption");
+                var hintWidth = owner.SettingsTextWidth(keyHint, "caption");
+                if (keyHint == "Enter")
+                {
+                    hint.FontFamily = YaacFonts.Icons;
+                    hint.SetResourceReference(TextBlock.TextProperty, "Design.icons.return");
+                    hintWidth = Metric("type.caption.size");
+                    hint.Width = hintWidth;
+                }
+                hint.Margin = new Thickness(Metric("row.gap"), 0, 0, 0);
+                hint.VerticalAlignment = label.VerticalAlignment = VerticalAlignment.Center;
+                hint.FontWeight = FontWeights.Normal;
+                var text = new StackPanel { Orientation = Orientation.Horizontal };
+                text.Children.Add(label);
+                text.Children.Add(hint);
+                control.Content = text;
+                width += Metric("row.gap") + hintWidth;
+                AutomationProperties.SetAcceleratorKey(control, keyHint);
+            }
+            Root.Width = Math.Ceiling(width);
+            Root.Margin = new Thickness(0, 0, Metric("space.s"), 0);
         }
 
         private void Create(string newKind)
