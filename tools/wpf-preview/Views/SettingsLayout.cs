@@ -818,7 +818,13 @@ public partial class SettingsView
             actionHost.Margin = new Thickness(0, 0, -Metric("control.padX"), 0);
             actionHost.HorizontalAlignment = HorizontalAlignment.Right;
             actionHost.VerticalAlignment = VerticalAlignment.Center;
-            foreach (var action in actions.Values) action.Root.Margin = new Thickness();
+            // Follow the shared header and body order in native Tab navigation.
+            if (Root.Children.IndexOf(actionHost) > Root.Children.IndexOf(fieldHost))
+            {
+                Root.Children.Remove(actionHost);
+                Root.Children.Insert(Root.Children.IndexOf(fieldHost), actionHost);
+            }
+            PositionSectionActions(reserveLeadingGap: false);
         }
 
         private void PositionStatusForm(JsonElement row)
