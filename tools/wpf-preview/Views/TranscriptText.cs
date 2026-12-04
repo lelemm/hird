@@ -255,10 +255,10 @@ internal sealed class TranscriptText : ContentControl
         }
     }
 
-    internal IEnumerable<Rect> LinkBounds(Visual root)
+    internal IEnumerable<Rect> LinkBounds(UIElement root)
     {
         if (Content is not RichTextBox editor || !editor.IsArrangeValid) yield break;
-        var transform = editor.TransformToAncestor(root);
+        var origin = editor.TranslatePoint(new Point(), root);
         var pointer = editor.Document.ContentStart;
         while (pointer is not null && pointer.CompareTo(editor.Document.ContentEnd) < 0)
         {
@@ -273,7 +273,11 @@ internal sealed class TranscriptText : ContentControl
                     if (end.CompareTo(first) <= 0) break;
                     var rect = CharacterBounds(first.GetCharacterRect(LogicalDirection.Forward),
                         end.GetCharacterRect(LogicalDirection.Backward));
-                    if (!rect.IsEmpty) yield return transform.TransformBounds(rect);
+                    if (!rect.IsEmpty)
+                    {
+                        rect.Offset(origin.X, origin.Y);
+                        yield return rect;
+                    }
                     first = end;
                 }
                 pointer = link.ElementEnd;
