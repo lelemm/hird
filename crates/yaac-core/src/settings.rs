@@ -584,6 +584,10 @@ pub struct HomeField {
 }
 
 impl HomeField {
+    pub fn display_path(&self) -> &str {
+        self.set.as_deref().or(self.effective.as_deref()).unwrap_or("Harness default")
+    }
+
     /// The placeholder of an empty field: the folder in use, or the default in words.
     pub fn placeholder(&self) -> String {
         self.effective.as_ref().map_or_else(|| "Harness default".to_owned(), |e| format!("Default · {e}"))
@@ -646,6 +650,16 @@ pub const PROVIDER_DISCOVERY_CAPTION: &str = "Look for sessions started directly
 pub const PROVIDER_DISCOVERY_PENDING: &str = "Wait for the current change to finish.";
 pub const PROVIDER_DISCOVERY_LOADING: &str = "Reading session discovery…";
 pub const PROVIDER_DISCOVERY_UNAVAILABLE: &str = "Session discovery settings require an updated target daemon.";
+
+pub const PROVIDER_TOOLS: &str = "Offer YAAC tools outside YAAC";
+pub const PROVIDER_TOOLS_CAPTION: &str = "Edits this harness’s own configuration.";
+pub const PROVIDER_TRUST: &str = "Trust folders YAAC works in";
+pub const PROVIDER_TRUST_CAPTION: &str = "Trust project folders when YAAC starts a thread there.";
+pub const PROVIDER_HOME: &str = "Harness home";
+
+pub fn provider_guidance_label(count: usize) -> String {
+    format!("Model guidance · {count} {}", if count == 1 { "model" } else { "models" })
+}
 
 pub const PROVIDER_INSTANCE_CONTROLS: [(&str, &str); 3] =
     [("refresh", "Refresh"), ("edit", "Edit"), ("remove", "Remove")];

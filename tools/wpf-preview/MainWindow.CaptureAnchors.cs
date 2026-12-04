@@ -339,6 +339,13 @@ public partial class MainWindow
                 if (viewport is not null && viewport.IsAncestorOf(control))
                     clip = Rect.Intersect(clip, BoundsIn(viewport, root));
                 var controlBounds = BoundsIn(control, root);
+                if (control.Tag is string tag && tag == "settings-label-column" && label?.Parent is FrameworkElement column)
+                {
+                    controlBounds.Width = BoundsIn(column, root).Width;
+                    if (CaptureDescendant<TextBlock>(control, "SettingName") is { } name && name.Parent is Panel stack)
+                        controlBounds.Height = Math.Min(controlBounds.Height, stack.Children.OfType<TextBlock>()
+                            .Where(block => block.Visibility == Visibility.Visible).Sum(block => block.ActualHeight) + 2 * DesignResources.Number("row.padY"));
+                }
                 if (CaptureDescendant<Border>(control, "AppearanceSample") is { } appearanceSample)
                     controlBounds.Height = Math.Max(0, BoundsIn(appearanceSample, root).Top - controlBounds.Top);
                 var bounds = Rect.Intersect(controlBounds, clip);

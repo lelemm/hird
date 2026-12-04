@@ -549,8 +549,8 @@ fn instance(
             ui,
             &p,
             &format!("{id}.tools"),
-            "Offer YAAC tools outside YAAC",
-            "Edits this harness’s own configuration.",
+            shared::PROVIDER_TOOLS,
+            shared::PROVIDER_TOOLS_CAPTION,
             item.outside_tools,
             disabled,
         ) {
@@ -565,8 +565,8 @@ fn instance(
                 ui,
                 &p,
                 &format!("{id}.trust"),
-                "Trust folders YAAC works in",
-                "Trust project folders when YAAC starts a thread there.",
+                shared::PROVIDER_TRUST,
+                shared::PROVIDER_TRUST_CAPTION,
                 trusted,
                 disabled,
             )
@@ -599,17 +599,13 @@ fn harness_home(
         pos2(rect.right() - width / 2.0, rect.center().y),
         vec2(width, control::HEIGHT),
     );
-    let path = home
-        .set
-        .as_deref()
-        .or(home.effective.as_deref())
-        .unwrap_or("Harness default");
+    let path = home.display_path();
     label(
         ui,
         &p,
         rect.with_max_x(button.left() - space::L),
         &format!("{id}.home"),
-        "Harness home",
+        shared::PROVIDER_HOME,
         Some(path),
         false,
     );
@@ -674,11 +670,7 @@ fn model_guidance(
     let response = ui.interact(rect, Id::unique(&anchor), Sense::click());
     let state = ux_side::state(&response, &anchor);
     ux::row_back(ui.painter(), &p, rect, state);
-    let count = item.model_guidance.len();
-    let disclosure = format!(
-        "Model guidance · {count} {}",
-        if count == 1 { "model" } else { "models" }
-    );
+    let disclosure = shared::provider_guidance_label(item.model_guidance.len());
     let verb = if expanded { "Hide" } else { "Show" };
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{verb} {disclosure}"))

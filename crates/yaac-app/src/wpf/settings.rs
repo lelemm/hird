@@ -767,6 +767,7 @@ fn providers(app: &YaacApp, target: Option<&TargetId>) -> Value {
             "anchor": "settings.row.providerTarget.choice", "menu": "providerTarget" }));
         connection.push(json!({
             "id": "selection", "label": "Target", "layout": "setting", "anchor": "settings.row.providerTarget",
+            "providerSelector": true, "labelColumn": true,
             "detail": offline.as_ref().map(|_| model::PROVIDER_OFFLINE_CAPTION), "fields": [target_selector],
         }));
     } else {
@@ -785,7 +786,7 @@ fn providers(app: &YaacApp, target: Option<&TargetId>) -> Value {
             }
             connection.push(json!({
                 "id": "automatic", "layout": if native { "setting" } else { "form" },
-                "label": native.then_some(model::PROVIDER_DISCOVERY),
+                "label": native.then_some(model::PROVIDER_DISCOVERY), "labelColumn": native,
                 "anchor": "settings.row.providerDiscovery", "detail": model::PROVIDER_DISCOVERY_CAPTION,
                 "actions": [control],
             }));
@@ -800,7 +801,7 @@ fn providers(app: &YaacApp, target: Option<&TargetId>) -> Value {
             "anchor": "settings.section.providerTarget.action", "kind": "quiet"
         }))).collect();
         vec![with(setting_section("providerTarget", model::PROVIDER_CONNECTION, connection),
-            json!({ "actions": actions, "inlineActions": true }))]
+            json!({ "actions": actions, "inlineActions": true, "labelHeader": true }))]
     } else {
         vec![section("target", "", connection)]
     };
@@ -809,7 +810,7 @@ fn providers(app: &YaacApp, target: Option<&TargetId>) -> Value {
     };
     let target = &v.target;
     let mut rows = Vec::new();
-    for row in &v.rows {
+    for (index, row) in v.rows.iter().enumerate() {
         let context = json!({ "target": target, "instance": row.instance });
         let base = format!("settings.row.provider.{}.{}", target, row.instance);
         let mut actions: Vec<_> = model::PROVIDER_INSTANCE_CONTROLS.into_iter()
@@ -819,7 +820,7 @@ fn providers(app: &YaacApp, target: Option<&TargetId>) -> Value {
                 let mut control = args(action(&command, label, !v.offline), context.clone());
                 if native {
                     control = with(control, json!({ "anchor": format!("{base}.action.{id}"),
-                        "kind": "quiet", "detail": offline, "slot": id,
+                        "kind": "quiet", "detail": offline, "slot": id, "explicit": id == "remove",
                     }));
                 }
                 control
@@ -828,7 +829,7 @@ fn providers(app: &YaacApp, target: Option<&TargetId>) -> Value {
         if native {
             on = with(on, json!({ "anchor": format!("{base}.toggle"), "iconOnly": true, "detail": offline, "slot": "toggle" }));
         }
-        if native { actions.push(on); } else { actions.insert(0, on); }
+        actions.insert(0, on);
         let mut facts = row.facts.clone();
         if let Some(socket) = &row.socket {
             facts.push(format!("`{socket}`"));
@@ -837,28 +838,25 @@ fn providers(app: &YaacApp, target: Option<&TargetId>) -> Value {
             "detail": facts.join(" · "), "tone": tone(row.mark), "actions": actions });
         if native {
             instance = with(instance, json!({ "anchor": base, "layout": "setting", "bold": true,
+                "providerInstance": true, "instanceGap": index > 0,
                 "detail": row.caption(), "status": row.status_phrase(), "tone": "muted",
                 "columnActions": model::PROVIDER_INSTANCE_CONTROLS.into_iter().map(|(id, label)| json!({ "id": id, "label": label })).collect::<Vec<_>>(),
                 "statusSample": "Not signed in", "columnToggle": true,
             }));
         }
         rows.push(instance);
-        if let Some((edit_target, instance, name, socket)) = &app.ui.set.edit
-            && edit_target == target
-            && instance == &row.instance
-        {
-            rows.push(json!({ "id": format!("edit:{}:{}", target, row.instance), "layout": "inline",
-                "fields": [field("name", "Name (optional)", name, "Name"), field("socket", "Socket (optional)", socket, "/path/to/control.sock")],
-                "actions": [
-                    submit(args(action("provider.save", "Save", !v.offline), context.clone()), false),
-                    cancel("provider.cancel", "Cancel")
-                ]
-            }));
-        }
         // The harness home (P300): the folder in use, Change, the inline field, and the
         // confirmation when the new folder is another store.
         if let Some(home) = &row.home {
             let editing = app.ui.set.home_edit.as_ref().filter(|(t, i, _)| t == target && i == &row.instance);
+            if native {
+                let anchor = format!("{base}.home");
+                let change = with(args(action("provider.homeEdit", "Change", !v.offline), context.clone()),
+                    json!({ "anchor": format!("{anchor}.action.change"), "kind": "quiet", "detail": offline }));
+                rows.push(json!({ "id": format!("home:{}:{}", target, row.instance), "anchor": anchor,
+                    "label": model::PROVIDER_HOME, "detail": home.display_path(), "layout": "setting",
+                    "providerIndent": true, "labelColumn": true, "actions": [change] }));
+            }
             if let Some((_, _, text)) = editing {
                 let mut acts = vec![submit(args(action("provider.homeSave", "Save", !v.offline), context.clone()), false)];
                 if home.set.is_some() {
@@ -866,11 +864,11 @@ fn providers(app: &YaacApp, target: Option<&TargetId>) -> Value {
                 }
                 acts.push(cancel("provider.homeCancel", "Cancel"));
                 rows.push(json!({ "id": format!("home-edit:{}:{}", target, row.instance), "layout": "inline",
-                    "detail": "Empty: the harness default. Threads stay with the store they belong to.",
+                    "detail": "Empty: the harness default. Threads stay with the store they belong to.", "providerIndent": native,
                     "fields": [field("home", "Harness home", text, &home.placeholder())],
                     "actions": acts }));
-            } else {
-                rows.push(json!({ "id": format!("home:{}:{}", target, row.instance), "label": "Harness home",
+            } else if !native {
+                rows.push(json!({ "id": format!("home:{}:{}", target, row.instance), "label": model::PROVIDER_HOME,
                     "detail": home.line(),
                     "actions": [args(action("provider.homeEdit", "Change", !v.offline), context.clone())] }));
             }
@@ -881,32 +879,55 @@ fn providers(app: &YaacApp, target: Option<&TargetId>) -> Value {
                     "actions": [primary(action("provider.homeConfirm", "Change home", !v.offline)), action("provider.homeKeep", "Keep current", true)] }));
             }
         }
-        let mut prefs = vec![args(
-            toggle(
-                "provider.outside",
-                "Offer YAAC tools to sessions started outside YAAC",
-                row.outside_tools,
-                !v.offline,
-            ),
-            context.clone(),
-        )];
-        if let Some(on) = row.trust_folders {
-            prefs.push(args(
-                toggle(
-                    "provider.trust",
-                    "Trust folders YAAC works in",
-                    on,
-                    !v.offline,
-                ),
-                context.clone(),
-            ));
+        if let Some((edit_target, instance, name, socket)) = &app.ui.set.edit
+            && edit_target == target
+            && instance == &row.instance
+        {
+            rows.push(json!({ "id": format!("edit:{}:{}", target, row.instance), "layout": "inline", "providerIndent": native,
+                "fields": [field("name", "Name (optional)", name, "Name"), field("socket", "Socket (optional)", socket, "/path/to/control.sock")],
+                "actions": [
+                    submit(args(action("provider.save", "Save", !v.offline), context.clone()), false),
+                    cancel("provider.cancel", "Cancel")
+                ]
+            }));
         }
-        rows.push(json!({ "id": format!("prefs:{}:{}", target, row.instance), "layout": "form", "actions": prefs }));
+        let preferences = [
+            ("tools", "provider.outside", model::PROVIDER_TOOLS, model::PROVIDER_TOOLS_CAPTION, Some(row.outside_tools)),
+            ("trust", "provider.trust", model::PROVIDER_TRUST, model::PROVIDER_TRUST_CAPTION, row.trust_folders),
+        ];
+        let mut compact = Vec::new();
+        for (key, command, label, detail, on) in preferences {
+            let Some(on) = on else { continue };
+            let control_label = if !native && key == "tools" { "Offer YAAC tools to sessions started outside YAAC" } else { label };
+            let control = args(toggle(command, control_label, on, !v.offline), context.clone());
+            if native {
+                let anchor = format!("{base}.{key}");
+                rows.push(json!({ "id": anchor, "anchor": anchor, "label": label, "detail": detail,
+                    "layout": "setting", "providerIndent": true, "labelColumn": true, "actions": [
+                        with(control, json!({ "anchor": format!("{anchor}.toggle"), "iconOnly": true, "detail": offline }))
+                    ] }));
+            } else {
+                compact.push(control);
+            }
+        }
+        if !native {
+            rows.push(json!({ "id": format!("prefs:{}:{}", target, row.instance), "layout": "form", "actions": compact }));
+        }
         if !row.model_guidance.is_empty() {
             let context = json!({ "target": target, "instance": row.instance });
             let expanded = app.ui.set.model_guidance_panel.as_ref() == Some(&(target.clone(), row.instance.clone()));
-            rows.push(json!({ "id": format!("model-guidance:{target}:{}", row.instance), "label": "Model guidance",
-                "actions": [args(action("provider.bestUsePanel", if expanded { "Hide" } else { "Show" }, true), context)] }));
+            let verb = if expanded { "Hide" } else { "Show" };
+            let disclosure_action = args(action("provider.bestUsePanel", verb, true), context);
+            let summary = if native {
+                let label = model::provider_guidance_label(row.model_guidance.len());
+                json!({ "layout": "disclosure", "providerIndent": true, "actions": [with(disclosure_action, json!({
+                    "kind": "disclosure", "anchor": format!("{base}.modelGuidance"), "disclosureLabel": label,
+                    "accessName": format!("{verb} {label}"),
+                }))] })
+            } else {
+                json!({ "label": "Model guidance", "actions": [disclosure_action] })
+            };
+            rows.push(with(summary, json!({ "id": format!("model-guidance:{target}:{}", row.instance) })));
             if expanded {
                 for model in &row.model_guidance {
                     let context = json!({ "target": target, "instance": row.instance, "model": model.id,
@@ -914,14 +935,17 @@ fn providers(app: &YaacApp, target: Option<&TargetId>) -> Value {
                     let id = format!("best-use:{target}:{}:{}", row.instance, model.id);
                     let dimmed = model.enabled == Some(false);
                     let mut acts = Vec::new();
+                    let anchor = format!("{base}.model.{}", model.id);
                     if let Some(on) = model.enabled {
-                        acts.push(args(toggle("provider.modelEnabled", "Model enabled", on, !v.offline), context.clone()));
+                        let toggle = args(toggle("provider.modelEnabled", "Model enabled", on, !v.offline), context.clone());
+                        acts.push(if native { with(toggle, json!({ "anchor": format!("{anchor}.toggle"),
+                            "iconOnly": true, "detail": offline })) } else { toggle });
                     }
                     if let Some(edit) = app.ui.set.model_guidance_edit.as_ref().filter(|edit| edit.matches(target, &row.instance, model)) {
                         acts.push(submit(args(action("provider.bestUseSave", "Save", !v.offline), context), true));
                         acts.push(cancel("provider.bestUseCancel", "Cancel"));
                         rows.push(json!({ "id": format!("{id}:edit"), "label": model.name, "layout": "form", "dimmed": dimmed,
-                            "fields": [with(field("bestUse", "Best used as", &edit.text, "Best used as"), json!({ "required": true }))],
+                            "providerIndent": native, "fields": [with(field("bestUse", "Best used as", &edit.text, "Best used as"), json!({ "required": true }))],
                             "actions": acts }));
                     } else {
                         if model.guidance_editable {
@@ -930,8 +954,11 @@ fn providers(app: &YaacApp, target: Option<&TargetId>) -> Value {
                                 acts.push(args(action("provider.bestUseReset", "Reset to generated", !v.offline), context));
                             }
                         }
-                        rows.push(json!({ "id": id, "label": model.name, "status": model.provenance(), "dimmed": dimmed,
-                            "detail": model.guidance_editable.then(|| format!("Best used as: {}", model.summary())), "actions": acts }));
+                        rows.push(if native { json!({ "id": id, "anchor": anchor,
+                            "label": model.name, "detail": model.caption(), "layout": "setting", "bold": true,
+                            "providerIndent": true, "labelColumn": true, "dimmed": dimmed, "actions": acts }) }
+                        else { json!({ "id": id, "label": model.name, "status": model.provenance(), "dimmed": dimmed,
+                            "detail": model.guidance_editable.then(|| format!("Best used as: {}", model.summary())), "actions": acts }) });
                     }
                 }
             }
@@ -940,7 +967,7 @@ fn providers(app: &YaacApp, target: Option<&TargetId>) -> Value {
     if native {
         let reason = offline.as_deref().or(v.kinds.is_empty().then_some(model::NO_PROVIDER_KIND));
         sections.push(with(setting_section("providerInstances", &format!("Instances on {}", v.target_name), vec![]),
-            json!({ "inlineActions": true, "actions": [with(action("provider.openAdd", model::ADD_PROVIDER_INSTANCE, reason.is_none()),
+            json!({ "inlineActions": true, "labelHeader": true, "actions": [with(action("provider.openAdd", model::ADD_PROVIDER_INSTANCE, reason.is_none()),
                 json!({ "kind": "quiet", "anchor": "settings.section.providerInstances.action", "detail": reason }))] })));
     } else {
         sections.push(section("instances", "Instances", std::mem::take(&mut rows)));

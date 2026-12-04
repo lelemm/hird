@@ -6,6 +6,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Data;
 
 namespace Yaac.WpfPreview.Views;
 
@@ -112,7 +113,25 @@ public partial class SettingsView
                     control.FontSize = Metric("type.ui.size");
                 }
             }
-            AutomationProperties.SetName(control, label);
+            if (kind == "disclosure")
+            {
+                var body = new DockPanel();
+                var verb = PreferenceText(label, "ui");
+                DockPanel.SetDock(verb, Dock.Right);
+                body.Children.Add(verb);
+                var caption = PreferenceText(Str(action, "disclosureLabel"), "ui");
+                caption.Name = "SettingName";
+                body.Children.Add(caption);
+                control.Content = body;
+                control.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+                control.Padding = new Thickness(Metric("space.s"), 0, Metric("space.s"), 0);
+                Root.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+                Root.SetBinding(FrameworkElement.WidthProperty, new Binding(nameof(FrameworkElement.ActualWidth))
+                {
+                    RelativeSource = new RelativeSource(RelativeSourceMode.FindAncestor, typeof(WrapPanel), 1),
+                });
+            }
+            AutomationProperties.SetName(control, Str(action, "accessName", label));
             Describe(control, detail);
             if (control.ContextMenu is { } menu)
                 SyncMenu(menu.Items, children, Items(action, "children"), owner.SendAction);
@@ -172,7 +191,7 @@ public partial class SettingsView
                 var button = new Button { Padding = new Thickness(10, 4, 10, 4), MinHeight = 28 };
                 if (kind == "primary")
                     button.Style = (Style)owner.FindResource("YaacPrimaryButton");
-                else if (kind is "quiet" or "danger")
+                else if (kind is "quiet" or "danger" or "disclosure")
                 {
                     button.Style = (Style)owner.FindResource("YaacQuietButton");
                     if (kind == "danger") button.SetResourceReference(Control.ForegroundProperty, "YaacFailure");
