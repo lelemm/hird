@@ -112,9 +112,11 @@ public partial class MainWindow
                 else CommanderBack.ClearValue(Control.BackgroundProperty);
                 CommanderBack.Visibility = chip.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             }
-            var pickedPendingQuery = commanderPick is { } pick && pick.Query == commanderPendingQuery
-                && IsCommanderReply(reply, pick.Serial);
-            if (pageChanged || pickedPendingQuery || commanderPendingQuery == query)
+            var pickedQuery = commanderPick is { } pick && IsCommanderReply(reply, pick.Serial)
+                ? pick.Query : null;
+            var resetCursor = pageChanged || pickedQuery is not null && pickedQuery != query;
+            if (pageChanged || pickedQuery is not null && pickedQuery == commanderPendingQuery
+                || commanderPendingQuery == query)
                 commanderPendingQuery = null;
             if (commanderPendingQuery is null && CommanderQuery.Text != query)
             {
@@ -124,13 +126,13 @@ public partial class MainWindow
             if (pageChanged) CommanderQuery.Focus();
             CommanderPlaceholder.Text = Text(view, "placeholder");
             CommanderPlaceholder.Visibility = CommanderQuery.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-            if (!pageChanged && !queryChanged && signature == commanderSignature) return;
+            if (!resetCursor && !queryChanged && signature == commanderSignature) return;
 
             commanderRenderedQuery = query;
             commanderSignature = signature;
             var selected = CommanderRows.SelectedItem as ListBoxItem;
             var keyed = selected is not null && GetCommanderKeyboardCursor(selected);
-            var previous = !pageChanged && !queryChanged ? selected?.Tag as string : null;
+            var previous = !resetCursor && !queryChanged ? selected?.Tag as string : null;
             CommanderRows.Items.Clear();
             var leading = Flag(view, "leadingCheck");
             foreach (var row in view.GetProperty("entries").EnumerateArray())
@@ -153,7 +155,7 @@ public partial class MainWindow
             if (cursor is null && step.Length > 0 && query.Length == 0)
                 cursor = choices.Find(row => AutomationProperties.GetItemStatus(row) == "Current");
             SelectCommand(cursor ?? choices.FirstOrDefault(),
-                pageChanged ? Flag(data, "keyed") : keyed || queryChanged);
+                resetCursor ? Flag(data, "keyed") : keyed || queryChanged);
         }
         finally
         {
