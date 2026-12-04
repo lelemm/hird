@@ -19,7 +19,9 @@ public partial class MainWindow
         {
             if (visual.IsEmpty || visual.Width <= 0 || visual.Height <= 0) return;
             var fields = new Dictionary<string, double[]> { ["visual"] = RectValues(visual) };
-            if (hit) fields["hit"] = RectValues(hitBounds ?? visual);
+            var hitRect = hitBounds ?? visual;
+            if (hit && !hitRect.IsEmpty && hitRect.Width > 0 && hitRect.Height > 0)
+                fields["hit"] = RectValues(hitRect);
             if (text is Rect bounds && !bounds.IsEmpty) fields["text"] = RectValues(bounds);
             anchors[id] = fields;
         }
