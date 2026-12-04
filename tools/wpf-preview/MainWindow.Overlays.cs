@@ -27,6 +27,8 @@ public partial class MainWindow
     private bool dialogDeciding;
     private TextBlock? dialogError;
     private bool dialogExplicit;
+    private bool dialogKeyless;
+    private bool captureCalendarOpen;
     private ModalSurface? TopModal => ModalLayer.Children.Count > 1 ? ModalLayer.Children[^1] as ModalSurface : null;
 
     internal ModalSurface Overlay(string title, string width = "confirm") => new(this, title, width);
@@ -107,6 +109,7 @@ public partial class MainWindow
             previous?.Close();
         }
         activeDialog = key;
+        captureCalendarOpen = captureFile is not null && Flag(data, "calendarOpen");
         if (id.Length == 0) return;
         var opening = dialog is null;
         var descriptor = data.Value("presentation");
@@ -122,7 +125,7 @@ public partial class MainWindow
             var secondary = actions.FirstOrDefault(action => Text(action, "kind") == "cancel");
             dialogExplicit = Flag(primaryAction, "explicit") || descriptor.ValueKind != JsonValueKind.Object
                 && id is "mode" or "ultrafast" or "delete" or "update";
-            var keyless = dialogExplicit || Flag(primaryAction, "keyless");
+            dialogKeyless = dialogExplicit || Flag(primaryAction, "keyless");
             var width = Text(descriptor, "width");
             if (width.Length == 0) width = data.Value("fields").Elements().Any() || id == "pullRequest" ? "form" : "confirm";
             dialog = Overlay(Text(data, "title"), width);
@@ -138,7 +141,7 @@ public partial class MainWindow
             if (Text(primaryAction, "kind").Length == 0)
                 dialogSubmit = DialogAction(Text(data, "submit"), id is "mode" or "delete" ? "danger" : "primary");
             AutomationProperties.SetAutomationId(dialogSubmit, scope + ".action." + Text(primaryAction, "name"));
-            dialogSubmit.IsDefault = !keyless;
+            dialogSubmit.IsDefault = !dialogKeyless;
             dialogSubmit.Click += (_, _) =>
             {
                 if (dialogDeciding) return;
@@ -208,7 +211,7 @@ public partial class MainWindow
             surface.PreviewKeyDown += (_, e) =>
             {
                 var key = e.Key == Key.System ? e.SystemKey : e.Key;
-                if (keyless && key == Key.Enter && Keyboard.FocusedElement is not TextBox { AcceptsReturn: true })
+                if (dialogKeyless && key == Key.Enter && Keyboard.FocusedElement is not TextBox { AcceptsReturn: true })
                     e.Handled = true;
             };
             surface.Closing += (_, e) =>
@@ -233,7 +236,10 @@ public partial class MainWindow
         ToolTipService.SetShowOnDisabled(dialogSubmit, true);
         if (descriptor.ValueKind == JsonValueKind.Object)
         {
-            RenderDialogPresentation(descriptor, id, instance);
+            var primary = descriptor.Value("actions").Elements().FirstOrDefault(action => Text(action, "kind") is "primary" or "danger");
+            dialogKeyless = Flag(primary, "explicit") || Flag(primary, "keyless");
+            dialogSubmit.IsDefault = !dialogKeyless;
+            RenderDialogPresentation(descriptor, id, instance, Text(data, "calendarStart"));
             if (opening && !dialogExplicit)
             {
                 if (firstPresentedControl is { } first) first.Focus();

@@ -12,8 +12,9 @@ public partial class MainWindow
 {
     private string? presentationBodySignature;
     private FrameworkElement? firstPresentedControl;
+    private Action? captureCalendar;
 
-    private void RenderDialogPresentation(JsonElement descriptor, string identifier, string instance)
+    private void RenderDialogPresentation(JsonElement descriptor, string identifier, string instance, string calendarStart)
     {
         var body = descriptor.Value("body");
         var signature = body.GetRawText();
@@ -23,10 +24,11 @@ public partial class MainWindow
         var scope = "dialog." + Text(descriptor, "id");
         var focusedId = Keyboard.FocusedElement is DependencyObject focused
             ? AutomationProperties.GetAutomationId(focused) : "";
-        var previousIsField = Keyboard.FocusedElement is TextBox;
+        var previousField = Keyboard.FocusedElement as TextBox;
         var drafts = fieldValues.ToDictionary(field => field.Key, field => field.Value());
         fieldValues.Clear();
         firstPresentedControl = null;
+        captureCalendar = null;
         dialogFields!.Children.Clear();
         FrameworkElement? restore = null;
         FrameworkElement? priorBlock = null;
@@ -70,30 +72,9 @@ public partial class MainWindow
                     break;
                 case "selector":
                     var selector = new StackPanel();
-                    var selectorName = Text(block, "name");
-                    var selectorText = new StackPanel { Orientation = Orientation.Horizontal };
-                    var selectorLabel = DialogText(Text(block, "label"));
-                    selectorLabel.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
-                    selectorText.Children.Add(selectorLabel);
-                    var selectorValue = DialogText(Text(block, "value"));
-                    selectorValue.SetResourceReference(MarginProperty, "Design.space.s.left");
-                    selectorText.Children.Add(selectorValue);
-                    var choice = DialogAction("", "quiet");
-                    choice.Content = selectorText;
-                    choice.HorizontalAlignment = HorizontalAlignment.Left;
-                    choice.IsEnabled = block.Value("menu").Elements().Any();
-                    choice.ToolTip = block.Value("reason").OptionalText();
-                    ToolTipService.SetShowOnDisabled(choice, true);
-                    AutomationProperties.SetName(choice, Text(block, "label"));
-                    choice.Click += (_, _) => OpenDialogMenu(choice, scope + "." + selectorName,
-                        block.Value("menu"), item => Send("dialog.change", new
-                        {
-                            id = identifier, instance, values = new { choice = item },
-                        }));
-                    selector.Children.Add(choice);
+                    selector.Children.Add(Selector(block));
                     if (block.Value("caption").OptionalText() is { } reason)
                         selector.Children.Add(DialogText(reason, caption: true));
-                    AddControl(choice, selectorName);
                     element = selector;
                     break;
                 case "group":
@@ -107,29 +88,85 @@ public partial class MainWindow
                         content.SetResourceReference(MarginProperty, "Design.space.labelGap.top");
                         group.Children.Add(content);
                     }
-                    foreach (var control in value.Value("controls").Elements())
+                    var controls = value.Value("controls").Elements().ToArray();
+                    if (controls.Length > 0)
                     {
-                        if (Text(control, "kind") != "field") continue;
-                        var field = Text(control, "name");
-                        var input = new TextBox { Text = drafts.GetValueOrDefault(field) as string ?? Text(control, "value"),
-                            VerticalContentAlignment = VerticalAlignment.Center, ToolTip = Text(control, "placeholder") };
-                        input.SetResourceReference(MinHeightProperty, "Design.control.height");
-                        input.SetResourceReference(MarginProperty, "Design.space.labelGap.top");
-                        AutomationProperties.SetName(input, label);
-                        fieldValues[field] = () => input.Text;
-                        input.TextChanged += (_, _) =>
+                        var line = new WrapPanel();
+                        line.SetResourceReference(MarginProperty, "Design.space.labelGap.top");
+                        TextBox? date = null;
+                        foreach (var control in controls)
                         {
-                            if (dialogSubmit is not null) dialogSubmit.IsEnabled = input.Text.Trim().Length > 0;
-                        };
-                        AddControl(input, field);
-                        group.Children.Add(input);
-                        var error = Text(control, "error");
-                        if (error.Length > 0)
-                        {
-                            var errorText = DialogText(error, caption: true);
-                            errorText.SetResourceReference(TextBlock.ForegroundProperty, "YaacFailure");
-                            group.Children.Add(errorText);
+                            var field = Text(control, "name");
+                            switch (Text(control, "kind"))
+                            {
+                                case "field":
+                                    var input = new TextBox
+                                    {
+                                        Text = drafts.GetValueOrDefault(field) as string ?? Text(control, "value"),
+                                        VerticalContentAlignment = VerticalAlignment.Center,
+                                        ToolTip = Text(control, "placeholder"),
+                                    };
+                                    input.SetResourceReference(MinHeightProperty, "Design.control.height");
+                                    if (control.Value("lines").ValueKind == JsonValueKind.Number &&
+                                        control.Value("lines").GetInt32() is int lines && lines > 1)
+                                    {
+                                        input.AcceptsReturn = true;
+                                        input.TextWrapping = TextWrapping.Wrap;
+                                        input.VerticalContentAlignment = VerticalAlignment.Top;
+                                        input.MinHeight = lines * DesignResources.Number("type.ui.line")
+                                            + 2 * DesignResources.Number("space.m");
+                                    }
+                                    if (control.Value("width").ValueKind == JsonValueKind.Number)
+                                    {
+                                        input.Width = control.Value("width").GetDouble();
+                                        input.SetResourceReference(MarginProperty, "Design.space.xs.right");
+                                    }
+                                    AutomationProperties.SetName(input, label);
+                                    fieldValues[field] = () => input.Text;
+                                    input.TextChanged += (_, _) =>
+                                    {
+                                        if (identifier is "mute" or "fork")
+                                            Send("dialog.change", new { id = identifier, instance,
+                                                values = new Dictionary<string, string> { [field] = input.Text } });
+                                        else if (dialogSubmit is not null)
+                                            dialogSubmit.IsEnabled = input.Text.Trim().Length > 0;
+                                    };
+                                    AddControl(input, field);
+                                    if (field == "date") date = input;
+                                    if (controls.Length == 1 && double.IsNaN(input.Width))
+                                    {
+                                        group.Children.Add(input);
+                                        input.SetResourceReference(MarginProperty, "Design.space.labelGap.top");
+                                    }
+                                    else line.Children.Add(input);
+                                    var error = Text(control, "error");
+                                    if (error.Length > 0)
+                                    {
+                                        var errorText = DialogText(error, caption: true);
+                                        errorText.SetResourceReference(TextBlock.ForegroundProperty, "YaacFailure");
+                                        group.Children.Add(errorText);
+                                    }
+                                    break;
+                                case "selector":
+                                    line.Children.Add(Selector(control));
+                                    break;
+                                case "icon" when field == "calendar" && date is { } text:
+                                    var icon = DialogText(Text(control, "icon"));
+                                    icon.FontFamily = YaacFonts.Icons;
+                                    var openCalendar = DialogAction("", "quiet");
+                                    openCalendar.Content = icon;
+                                    openCalendar.SetResourceReference(WidthProperty, "Design.row.iconHit");
+                                    openCalendar.Padding = new Thickness(0);
+                                    openCalendar.ToolTip = Text(control, "tip");
+                                    AutomationProperties.SetName(openCalendar, Text(control, "tip"));
+                                    AddControl(openCalendar, field);
+                                    openCalendar.Click += (_, _) => OpenDialogCalendar(openCalendar, text, calendarStart);
+                                    captureCalendar = () => OpenDialogCalendar(openCalendar, text, calendarStart);
+                                    line.Children.Add(openCalendar);
+                                    break;
+                            }
                         }
+                        if (line.Children.Count > 0) group.Children.Add(line);
                     }
                     if (block.Value("caption").OptionalText() is { Length: > 0 } caption)
                     {
@@ -167,8 +204,44 @@ public partial class MainWindow
             dialogFields.Children.Add(element);
             priorBlock = element;
         }
-        if (restore is not null) restore.Focus();
-        else if (previousIsField && firstPresentedControl is not null) firstPresentedControl.Focus();
+        if (restore is not null)
+        {
+            restore.Focus();
+            if (previousField is not null && restore is TextBox input)
+                input.Select(Math.Min(previousField.SelectionStart, input.Text.Length), previousField.SelectionLength);
+        }
+        else if (previousField is not null && firstPresentedControl is not null) firstPresentedControl.Focus();
+
+        Button Selector(JsonElement selector)
+        {
+            var name = Text(selector, "name");
+            var label = Text(selector, "label");
+            var content = new StackPanel { Orientation = Orientation.Horizontal };
+            if (label.Length > 0)
+            {
+                var secondary = DialogText(label);
+                secondary.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
+                secondary.SetResourceReference(MarginProperty, "Design.space.s.right");
+                content.Children.Add(secondary);
+            }
+            var value = Text(selector, "value");
+            var entries = selector.Value("menu").Clone();
+            content.Children.Add(DialogText(value));
+            var button = DialogAction("", "quiet");
+            button.Content = content;
+            button.HorizontalAlignment = HorizontalAlignment.Left;
+            button.IsEnabled = entries.Elements().Any();
+            button.ToolTip = selector.Value("reason").OptionalText();
+            ToolTipService.SetShowOnDisabled(button, true);
+            AutomationProperties.SetName(button, label.Length == 0 ? value : label);
+            AddControl(button, name);
+            button.Click += (_, _) => OpenDialogMenu(button, scope + "." + name,
+                entries, item => Send("dialog.change", new
+                {
+                    id = identifier, instance, values = new { selector = name, choice = item },
+                }));
+            return button;
+        }
 
         void AddControl(FrameworkElement control, string name)
         {

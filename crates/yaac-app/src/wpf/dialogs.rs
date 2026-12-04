@@ -68,6 +68,11 @@ pub(super) fn view(app: &YaacApp) -> Value {
         described("delete", d.view())
     } else if let Some(d) = &u.bulk_archive {
         described("bulkArchive", d.view())
+    } else if let Some(d) = &u.mute && u.platform != yaac_core::input::Platform::Android {
+        let mut form = described("mute", d.view(app.now(), app.zone));
+        form["calendarStart"] = json!(yaac_core::time::date_in(app.now(), app.zone));
+        form["calendarOpen"] = json!(d.calendar_open);
+        form
     } else if let Some(d) = &u.mute {
         let options = [
             ("forever", "Until I unmute it"),
@@ -162,6 +167,14 @@ pub(super) fn view(app: &YaacApp) -> Value {
     } else if let Some(d) = &u.fork
         && let Some(v) = fork::view(state, &d.key, &d.choice)
     {
+        if u.platform != yaac_core::input::Platform::Android {
+            let draft = fork::DialogDraft {
+                preview_open: d.preview_open,
+                keep_children: fork::can_keep_children(state, &d.key).then_some(d.keep_children),
+                message: &d.message,
+            };
+            return described("fork", fork::dialog(&v, &d.choice, draft));
+        }
         let mut fields = vec![choice(
             "provider",
             "Continue with",
@@ -459,6 +472,12 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
         }
         return Ok(());
     }
+    if name == "dialog.action" && id == "fork" && p["action"] == "preview" {
+        if let Some(d) = &mut app.ui.fork {
+            d.preview_open = !d.preview_open;
+        }
+        return Ok(());
+    }
     if name == "dialog.change" {
         match id {
             "rename" => {
@@ -479,6 +498,9 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
             }
             "mute" => {
                 if let Some(d) = &mut app.ui.mute {
+                    if let (Some(selector), Some(item)) = (v["selector"].as_str(), v["choice"].as_str()) {
+                        d.choose(selector, item);
+                    }
                     update_mute(d, v);
                 }
             }
@@ -507,7 +529,17 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
             "fork" => {
                 if let Some(d) = &mut app.ui.fork
                     && let Some(fields) = fork::view(&app.client.state, &d.key, &d.choice) {
-                    if let Some(provider) = v["provider"].as_str()
+                    if let Some(message) = v["message"].as_str() {
+                        d.message = message.to_owned();
+                    }
+                    if let Some(keep) = v["keep_children"].as_bool()
+                        && fork::can_keep_children(&app.client.state, &d.key) {
+                        d.keep_children = keep;
+                    }
+                    if let Some(choice) = v["choice"].as_str().and_then(|item| fork::choice_of(&fields, item)) {
+                        app.client.fork_preview(&d.key, &choice.instance);
+                        d.choice = choice;
+                    } else if let Some(provider) = v["provider"].as_str()
                         && fields.destinations.iter().any(|dest| dest.instance.as_str() == provider && dest.reason.is_none()) {
                         let instance = InstanceId::from(provider);
                         d.choice = fork::ForkChoice { instance: instance.clone(), model: None };
@@ -595,12 +627,15 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
                 Action::CreateProject(d)
             })
         }
-        "move" => app
-            .ui
-            .move_dialog
-            .as_ref()
-            .filter(|d| d.can_move(&app.client.state))
-            .map(|d| Action::Move(d.moves(&app.client.state), None)),
+        "move" => app.ui.move_dialog.as_ref().filter(|dialog| dialog.can_move(&app.client.state)).map(|dialog| {
+            let state = &app.client.state;
+            let moves = dialog.moves(state);
+            let label = dialog.destination().map(|to| yaac_core::moving::label(state, &dialog.target, &to)).unwrap_or_default();
+            let notice = (!dialog.changes_folder(state)).then(|| {
+                yaac_core::moving::notice(state, &moves.iter().map(|(key, _)| key.clone()).collect::<Vec<_>>(), &label)
+            });
+            Action::Move(moves, notice)
+        }),
         "fork" => {
             let Some(d) = &app.ui.fork else {
                 return Ok(());
@@ -619,7 +654,7 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
                 d.key.clone(),
                 d.choice.clone(),
                 view.handoff.then(|| message.to_owned()),
-                v["keepChildren"].as_bool().unwrap_or(d.keep_children),
+                v["keep_children"].as_bool().or_else(|| v["keepChildren"].as_bool()).unwrap_or(d.keep_children),
             ))
         }
         "scene" => { app.ui.scene_dialog = None; None }
@@ -773,18 +808,18 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = crate::app::tests::demo_app(&ctx);
         app.ui.mute = Some(mute::MuteDialog::new(threads::billing(), "Billing", app.now(), app.zone));
-        assert!(view(&app)["hint"].is_null());
+        assert_eq!(view(&app)["presentation"]["body"][0]["value"], "Until I unmute it");
         let change = |app: &mut YaacApp, values| {
             command(app, "dialog.change", &json!({ "id": "mute", "values": values })).unwrap();
         };
-        change(&mut app, json!({ "when": "for" }));
+        change(&mut app, json!({ "selector": "kind", "choice": mute::KIND_FOR }));
         change(&mut app, json!({ "amount": "0" }));
         assert_eq!(view(&app)["submitBlocked"], "Enter a number above zero");
         change(&mut app, json!({ "amount": "5" }));
-        assert!(string(&view(&app), "hint").starts_with("until "));
+        assert!(string(&view(&app)["presentation"]["body"][1], "caption").starts_with("until "));
         assert!(view(&app)["submitBlocked"].is_null());
-        change(&mut app, json!({ "when": "until" }));
-        assert_eq!(view(&app)["fields"][1]["type"], "date");
+        change(&mut app, json!({ "selector": "kind", "choice": mute::KIND_UNTIL }));
+        assert_eq!(view(&app)["presentation"]["body"][1]["value"]["controls"][0]["name"], "date");
         change(&mut app, json!({ "date": "not a date" }));
         assert!(!view(&app)["submitBlocked"].is_null());
     }

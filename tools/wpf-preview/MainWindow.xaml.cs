@@ -201,6 +201,7 @@ public partial class MainWindow : Window
             root.UpdateLayout();
             ApplyCommanderCapturePose();
             if (captureSettingsPages && settingsOpen) SettingsPane.ShowCapturePageMenu();
+            if (captureCalendarOpen) captureCalendar?.Invoke();
             root.UpdateLayout();
             var bitmap = new RenderTargetBitmap((int)dimensions.Width, (int)dimensions.Height, 96, 96, PixelFormats.Pbgra32);
             bitmap.Render(root);

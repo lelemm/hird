@@ -1,7 +1,9 @@
 using System.Text.Json;
+using System.Globalization;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using Yaac.WpfPreview.Views;
 
@@ -9,7 +11,7 @@ namespace Yaac.WpfPreview;
 
 public partial class MainWindow
 {
-    private ListBox? dialogMenu;
+    private FrameworkElement? dialogMenu;
     private Button? dialogMenuOpener;
 
     private void DismissDialogMenu()
@@ -29,13 +31,10 @@ public partial class MainWindow
         args.Handled = true;
     }
 
-    private void OpenDialogMenu(Button opener, string scope, JsonElement entries, Action<string> choose)
+    internal void OpenDialogMenu(Button opener, string scope, JsonElement entries, Action<string> choose)
     {
         DismissDialogMenu();
-        var root = (FrameworkElement)Content;
-        var bounds = opener.TransformToAncestor(root).TransformBounds(new Rect(opener.RenderSize));
         var pad = DesignResources.Number("menu.pad");
-        var gap = DesignResources.Number("space.xs");
         var menu = new ListBox
         {
             Style = (Style)FindResource("YaacVerticalList"),
@@ -52,8 +51,9 @@ public partial class MainWindow
         {
             var name = Text(entry, "label");
             var header = Text(entry, "type") == "header";
-            var disabled = entry.Value("disabled").OptionalText();
-            var item = new ListBoxItem { IsEnabled = !header && disabled is null, ToolTip = disabled };
+            var disabled = entry.Value("disabled");
+            var item = new ListBoxItem { IsEnabled = !header && disabled.ValueKind != JsonValueKind.String,
+                ToolTip = disabled.OptionalText() };
             ToolTipService.SetShowOnDisabled(item, true);
             var detail = entry.Value("detail").OptionalText();
             item.SetResourceReference(HeightProperty, header ? "Design.menu.header"
@@ -99,17 +99,6 @@ public partial class MainWindow
             menu.Items.Add(item);
             if (item.IsEnabled && Flag(entry, "checked")) menu.SelectedItem = item;
         }
-        double width = Math.Min(root.ActualWidth, DesignResources.Number("menu.width"));
-        if (width <= 0 || root.ActualHeight <= 0) return;
-        menu.Measure(new Size(width, double.PositiveInfinity));
-        menu.Width = Math.Min(width, Math.Max(DesignResources.Number("menu.selectorMin"), menu.DesiredSize.Width));
-        var below = root.ActualHeight - bounds.Bottom - gap;
-        var above = bounds.Top - gap;
-        var preferBelow = below >= menu.DesiredSize.Height || below >= above;
-        menu.MaxHeight = Math.Max(0, preferBelow ? below : above);
-        Canvas.SetTop(menu, preferBelow ? bounds.Bottom + gap : Math.Max(0, above - menu.DesiredSize.Height));
-        Canvas.SetLeft(menu, Math.Clamp(bounds.Left, 0, root.ActualWidth - menu.Width));
-
         void Activate(ListBoxItem item)
         {
             if (item is not { IsEnabled: true, Tag: string value }) return;
@@ -129,10 +118,7 @@ public partial class MainWindow
             Activate(item);
             args.Handled = true;
         };
-        dialogMenu = menu;
-        dialogMenuOpener = opener;
-        DialogMenuCanvas.Children.Add(menu);
-        DialogMenuLayer.Visibility = Visibility.Visible;
+        if (!ShowDialogMenu(opener, menu)) return;
         menu.SelectedItem ??= menu.Items.OfType<ListBoxItem>().FirstOrDefault(item => item.IsEnabled);
         if (menu.SelectedItem is ListBoxItem selected)
         {
@@ -140,5 +126,70 @@ public partial class MainWindow
             selected.Focus();
         }
         else menu.Focus();
+    }
+
+    private void OpenDialogCalendar(Button opener, TextBox input, string earliest)
+    {
+        DismissDialogMenu();
+        var calendar = new System.Windows.Controls.Calendar
+        {
+            SelectionMode = CalendarSelectionMode.SingleDate,
+            FirstDayOfWeek = DayOfWeek.Monday,
+            Background = Palette.Brush("YaacRaised"),
+        };
+        if (DateTime.TryParseExact(earliest, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var start))
+            calendar.DisplayDateStart = start;
+        if (DateTime.TryParseExact(input.Text, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var selected)
+            && (calendar.DisplayDateStart is null || selected >= calendar.DisplayDateStart))
+        {
+            calendar.DisplayDate = selected;
+            calendar.SelectedDate = selected;
+        }
+        AutomationProperties.SetAutomationId(calendar, "dialog.mute.calendar");
+        KeyboardNavigation.SetTabNavigation(calendar, KeyboardNavigationMode.Cycle);
+        void Pick(DateTime date)
+        {
+            if (calendar.DisplayDateStart is { } first && date < first) return;
+            DismissDialogMenu();
+            input.Text = date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        }
+        calendar.PreviewKeyDown += (_, args) =>
+        {
+            if (args.Key is not (Key.Enter or Key.Space) || calendar.DisplayMode != CalendarMode.Month ||
+                calendar.SelectedDate is not { } date) return;
+            Pick(date);
+            args.Handled = true;
+        };
+        calendar.PreviewMouseLeftButtonUp += (_, args) =>
+        {
+            if (TranscriptView.FindAncestor<CalendarDayButton>(args.OriginalSource as DependencyObject)
+                is not { IsEnabled: true, DataContext: DateTime date }) return;
+            Pick(date);
+            args.Handled = true;
+        };
+        if (ShowDialogMenu(opener, calendar) && !calendar.MoveFocus(new TraversalRequest(FocusNavigationDirection.First)))
+            calendar.Focus();
+    }
+
+    private bool ShowDialogMenu(Button opener, FrameworkElement menu)
+    {
+        var root = (FrameworkElement)Content;
+        var bounds = opener.TransformToAncestor(root).TransformBounds(new Rect(opener.RenderSize));
+        var gap = DesignResources.Number("space.xs");
+        var width = Math.Min(root.ActualWidth, DesignResources.Number("menu.width"));
+        if (width <= 0 || root.ActualHeight <= 0) return false;
+        menu.Measure(new Size(width, double.PositiveInfinity));
+        menu.Width = Math.Min(width, Math.Max(DesignResources.Number("menu.selectorMin"), menu.DesiredSize.Width));
+        var below = root.ActualHeight - bounds.Bottom - gap;
+        var above = bounds.Top - gap;
+        var preferBelow = below >= menu.DesiredSize.Height || below >= above;
+        menu.MaxHeight = Math.Max(0, preferBelow ? below : above);
+        Canvas.SetTop(menu, preferBelow ? bounds.Bottom + gap : Math.Max(0, above - menu.DesiredSize.Height));
+        Canvas.SetLeft(menu, Math.Clamp(bounds.Left, 0, root.ActualWidth - menu.Width));
+        dialogMenu = menu;
+        dialogMenuOpener = opener;
+        DialogMenuCanvas.Children.Add(menu);
+        DialogMenuLayer.Visibility = Visibility.Visible;
+        return true;
     }
 }
