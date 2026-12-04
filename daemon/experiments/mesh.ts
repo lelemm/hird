@@ -4,6 +4,7 @@
 // P pairs of fake threads (A_i, B_i). Each A_i sends one mesh message to B_i, which wakes B_i
 // for a short turn. Counts fsyncs, blocked milliseconds and host notifications per message.
 // env: P (pairs), SUBS (how many of the 2P threads the host client subscribes to)
+// EXP_FAKE_TMP isolates the fake harness's synchronous writes on a separate volume.
 
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -99,13 +100,16 @@ async function pingRole(): Promise<void> {
 
 async function main(): Promise<void> {
   const home = fs.mkdtempSync(path.join(process.env.EXP_TMP ?? os.tmpdir(), "ym-"));
+  let fakeStore: string | undefined;
   let daemon: Daemon | undefined;
   let client: TestClient | undefined;
   try {
+    if (process.env.EXP_FAKE_TMP) fakeStore = fs.mkdtempSync(path.join(process.env.EXP_FAKE_TMP, "ym-fake-"));
     const running = daemon = await Daemon.start({
       home,
       build: "0.1.0+exp",
-      env: { YAAC_FAKE_PROVIDER: "1", YAAC_CODEX_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0", FAKE_PACE_MS: "1" },
+      env: { YAAC_FAKE_PROVIDER: "1", YAAC_CODEX_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0", FAKE_PACE_MS: "1",
+        ...(fakeStore ? { FAKE_STORE: fakeStore } : {}) },
       idleTimeoutMs: 0,
       tempDir: path.join(home, "tmp"),
     });
@@ -151,8 +155,10 @@ async function main(): Promise<void> {
             stdio: ["ignore", "ignore", "inherit", "ipc"],
             env: { ...process.env, EXP_MESH_SOCKET: running.socketPath },
           });
-          const signal = await Promise.race([once(ping, "message"), once(ping, "exit")]);
-          if (signal[0] !== "ready") throw new Error("mesh ping probe exited before connecting");
+          const [ready] = await Promise.race([once(ping, "message"), once(ping, "exit").then(([code, signal]) => {
+            throw new Error(`mesh ping probe exited before connecting (${signal ?? code})`);
+          })]);
+          if (ready !== "ready") throw new Error("mesh ping probe sent an invalid ready message");
         }
         c.notifications.length = 0;
         c.rawIn.length = 0;
@@ -175,7 +181,10 @@ async function main(): Promise<void> {
         const ms = performance.now() - t0;
         let pingMs;
         if (ping) {
-          const report = Promise.race([once(ping, "message"), once(ping, "exit")]);
+          if (ping.exitCode !== null || ping.signalCode !== null) throw new Error(`mesh ping probe exited (${ping.signalCode ?? ping.exitCode})`);
+          const report = Promise.race([once(ping, "message"), once(ping, "exit").then(([code, signal]) => {
+            throw new Error(`mesh ping probe exited (${signal ?? code})`);
+          })]);
           ping.send("stop");
           [pingMs] = await report;
           if (!pingMs || typeof pingMs !== "object") throw new Error("mesh ping probe exited without measurements");
@@ -186,7 +195,8 @@ async function main(): Promise<void> {
         const r = (x: number) => Math.round(x * 10) / 10;
         const n = pairs.length;
         console.log(JSON.stringify({
-          scenario: { phase, pairs: reportParent ? n : P, messages: n, SUBS, threadsOnTarget: 2 * P + Number(!!reportParent) },
+          scenario: { phase, pairs: reportParent ? n : P, messages: n, SUBS, threadsOnTarget: 2 * P + Number(!!reportParent),
+            fakeStoreOverride: fakeStore !== undefined },
           wallMs: Math.round(ms), pingMs,
           perMessage: {
             fsyncs: r((disk.fsyncs - d0.fsyncs) / n),
@@ -216,6 +226,7 @@ async function main(): Promise<void> {
     client?.socket.destroy();
     await daemon?.stop("experiment over").catch(() => {});
     fs.rmSync(home, { recursive: true, force: true });
+    if (fakeStore) fs.rmSync(fakeStore, { recursive: true, force: true });
   }
 }
 

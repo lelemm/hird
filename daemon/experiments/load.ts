@@ -84,8 +84,8 @@ async function daemonRole(): Promise<void> {
       env: { ...process.env, ROLE: "client", SOCK: daemon.socketPath },
       stdio: ["ignore", "pipe", "inherit"],
     });
-    const done = new Promise<number | null>((resolve, reject) => {
-      child!.once("close", resolve);
+    const done = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
+      child!.once("close", (code, signal) => resolve({ code, signal }));
       child!.once("error", reject);
     });
     let out = "";
@@ -102,7 +102,10 @@ async function daemonRole(): Promise<void> {
       }),
       done.then(() => false),
     ]);
-    if (!ready) throw new Error("the benchmark client exited before starting");
+    if (!ready) {
+      const result = await done;
+      throw new Error(`the benchmark client exited before starting (${result.signal ?? result.code})`);
+    }
     const h = monitorEventLoopDelay({ resolution: 1 });
     h.enable();
     const cpu0 = process.cpuUsage();
@@ -113,7 +116,8 @@ async function daemonRole(): Promise<void> {
       for (const c of daemon!.core.clients as unknown as Set<{ view: { backlogBytes(): number } }>) backlog.push(c.view.backlogBytes());
     }, 50);
     try {
-      if (await done !== 0 || !out.includes("RESULT")) throw new Error("the benchmark client failed");
+      const result = await done;
+      if (result.code !== 0 || !out.includes("RESULT")) throw new Error(`the benchmark client failed (${result.signal ?? result.code})`);
     } finally {
       clearInterval(sampler);
       h.disable();
