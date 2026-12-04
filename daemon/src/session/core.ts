@@ -829,7 +829,7 @@ export class Core {
           await this.uncertainQueued(rt, q, "yaacd stopped during delivery.");
         }
       }
-      if (rt.activeTurn && !ended) rt.saveRuntime();
+      if (rt.activeTurn && !ended) await rt.saveRuntime();
       if (rt.activeTurn && ended) {
         const turnId = rt.activeTurn;
         const status = end?.type === "turnCompleted" ? end.status : "interrupted";
@@ -843,7 +843,7 @@ export class Core {
           rt.driver = null;
           this.appendControl(rt);
         }
-        rt.saveRuntime();
+        await rt.saveRuntime();
         await this.mesh?.turnCompleted(rt, turnId);
       }
       for (const r of rt.requests.values()) await this.enqueueQuestionFollowup(rt, r);
@@ -2989,9 +2989,9 @@ export class Core {
     rt.activeTurn = turnId;
     rt.turnOrigin = origin;
     rt.driver = driver;
-    rt.saveRuntime();
+    const runtime = rt.saveRuntime();
     const at = nowIso();
-    const writes = [this.appendDurable(rt, { type: "turnStarted", turnId, origin, at }, undefined, undefined, undefined, admission)];
+    const writes = [this.appendDurable(rt, { type: "turnStarted", turnId, origin, at }, runtime, undefined, undefined, admission)];
     if (items) {
       // Mesh input is journaled as what it is (`meshReceived`), never as a user message.
       // On disk before anything else (one fsync per turn): a crash of the machine right after
@@ -5682,21 +5682,20 @@ export class Core {
           const x = rt.expectTurn;
           return this.turnBegan(rt, ev.turnId, x.origin, x.parts, x.driver, x.items, x.opId, admission);
         }
+        this.threadViews.set(rt, this.committedThreadView(rt));
         rt.activeTurn = ev.turnId;
         const origin = ev.origin ?? "external";
         rt.turnOrigin = origin;
         rt.driver = ev.origin === "user" ? rt.compactDriver : null;
         rt.lastStatus = null;
-        rt.saveRuntime();
-        const appended = this.appendObserved(rt, { type: "turnStarted", turnId: ev.turnId, origin, at: ev.at ?? nowIso() }, admission);
-        const publish = async () => {
+        const runtime = rt.saveRuntime();
+        return this.appendDurable(rt, { type: "turnStarted", turnId: ev.turnId, origin, at: ev.at ?? nowIso() },
+          runtime, undefined, undefined, admission).then(async () => {
           if (rt.driver) this.appendControl(rt);
+          await this.mesh?.turnStarted(rt, ev.turnId, origin);
           this.updateIndex(rt);
           this.activity.emit();
-          await this.mesh?.turnStarted(rt, ev.turnId, origin);
-        };
-        if (appended) return appended.then(publish);
-        return publish();
+        });
       }
       case "turnCompleted":
         return this.completeTurn(rt, ev, admission);
@@ -5930,10 +5929,14 @@ export class Core {
     rt.interruptReason = null;
     rt.lastStatus = status;
     rt.waiting.clear();
-    rt.saveRuntime();
-    if (hadDriver) this.appendControl(rt);
-    rt.record.updatedAt = nowIso();
-    rt.saveRecord();
+    const runtime = rt.saveRuntime();
+    try {
+      if (hadDriver) this.appendControl(rt);
+      rt.record.updatedAt = nowIso();
+      rt.saveRecord();
+    } finally {
+      await runtime;
+    }
     this.updateIndex(rt);
     // Last of the bookkeeping, and never fatal: compaction is an optimisation, and a failed
     // one leaves the journal whole (on Windows it once aborted the turn's completion here).

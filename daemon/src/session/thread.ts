@@ -380,10 +380,10 @@ export class ThreadRuntime {
     if (!this.deleted) this.persistence.replaceSync(path.join(this.dir, "thread.json"), "thread.json", JSON.stringify(this.record), true, [], bestEffort);
   }
 
-  saveRuntime(): void {
+  async saveRuntime(): Promise<void> {
     if (this.deleted) return;
     const r: RuntimeFile = { activeTurn: this.activeTurn, driver: this.driver, turnOrigin: this.turnOrigin, lastStatus: this.lastStatus, context: this.context, tokens: this.tokens };
-    this.persistence.replaceSync(path.join(this.dir, "runtime.json"), "thread/runtime.json", JSON.stringify(r));
+    await this.persistence.replace(path.join(this.dir, "runtime.json"), "thread/runtime.json", JSON.stringify(r));
   }
 
   loadRuntime(): RuntimeFile | undefined {

@@ -729,6 +729,9 @@ yaacd:  { mode: "replay", epoch: 3, fromSeq: 399, headSeq: 431, control: "free" 
   advance with their journal entries.
 - **The client commits atomically.** The host cache stores a thread's items and its position
   in one transaction, so a crash cannot leave "data at 410, position at 398" or the reverse.
+- A turn opening waits for its runtime snapshot and journal barriers. After a durable
+  ending, recovery can reconcile an older runtime snapshot from the journal.
+
 - `thread/ack { threadId, epoch, seq }` tells `yaacd` how far this client has durably got.
   The hub checks changed positions every five seconds and when a window releases a thread
   or detaches. Its store worker verifies the saved positions after a complete SQLite WAL

@@ -13,7 +13,7 @@ import { Core } from "../src/session/core.js";
 import { listenExclusive, SealBusy, socketPathFor, WriterBusy } from "../src/session/server.js";
 import { threadDirName } from "../src/session/thread.js";
 import { UploadStore } from "../src/session/uploads.js";
-import { sha256Hex, writeAtomic } from "../src/util/fsx.js";
+import { fsio, sha256Hex, writeAtomic } from "../src/util/fsx.js";
 import { Persistence } from "../src/util/persist.js";
 import { recoveryBytes } from "../src/util/recovery.js";
 import { client, fakeOf, opId, startDaemon, startThread, text, tmpHome, until, waitTurnDone } from "./helpers.js";
@@ -404,6 +404,65 @@ test("an uncertain tool-output revision cannot replace the last published output
     Persistence.prototype.replaceStream = write;
     await connection.close();
     await daemon.stop("test cleanup");
+  }
+});
+
+test("a named runtime snapshot is required before a turn opening can be read or acknowledged", async (t) => {
+  const home = tmpHome();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const d = await startDaemon(home);
+  const c = await client(d);
+  const hit = gate();
+  const release = gate();
+  const open = fs.promises.open;
+  const rename = fsio.rename;
+  try {
+    const { threadId, turnId } = await startThread(c, "/fake say ready");
+    await c.request("thread/subscribe", { threadId });
+    await waitTurnDone(c, threadId, turnId);
+    const rt = d.core.thread(threadId)!;
+    const file = path.join(rt.dir, "runtime.json");
+    await until(() => JSON.parse(fs.readFileSync(file, "utf8")).activeTurn === null);
+    const before = d.core.summaryOf(rt);
+    let named = false;
+    fsio.rename = async (source, destination) => {
+      await rename(source, destination);
+      if (destination === file && JSON.parse(fs.readFileSync(file, "utf8")).activeTurn) named = true;
+    };
+    fs.promises.open = (async (...args: Parameters<typeof open>) => {
+      const handle = await open(...args);
+      if (args[0] === rt.dir && named) {
+        const sync = handle.sync.bind(handle);
+        handle.sync = async () => {
+          hit.resolve();
+          await release.promise;
+          return sync();
+        };
+      }
+      return handle;
+    }) as typeof open;
+
+    let replied = false;
+    const opening = c.request<{ turnId: string }>("turn/start", {
+      opId: opId(), threadId, input: text("/fake say next"),
+    }).then(result => { replied = true; return result; });
+    void opening.catch(() => {});
+    await hit.promise;
+    await c.request("ping", {});
+    assert.equal(replied, false);
+    assert.equal(d.core.summaryOf(rt).state, before.state);
+    const pendingTurn = JSON.parse(fs.readFileSync(file, "utf8")).activeTurn;
+    assert.ok(pendingTurn && pendingTurn !== turnId);
+    assert.ok(!rt.journal!.entries().some(({ event }) => event.type === "turnStarted" && event.turnId === pendingTurn));
+    release.resolve();
+    assert.equal((await opening).turnId, pendingTurn);
+    assert.ok(rt.journal!.entries().some(({ event }) => event.type === "turnStarted" && event.turnId === pendingTurn));
+  } finally {
+    release.resolve();
+    fsio.rename = rename;
+    fs.promises.open = open;
+    await c.close();
+    await d.stop("test");
   }
 });
 

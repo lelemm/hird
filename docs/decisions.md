@@ -275,6 +275,12 @@ segment. Serialize store edits against admitted transactions and publish the mai
 and its indexes only after the file barrier. Refuse a migration that cannot preserve
 its backup and keep the format-1 root selected.
 
+**P561. Proposed.** Submit runtime snapshots to the ordered persistence service.
+The turn opening waits for the snapshot's file and name barriers before its journal
+publication. Recovery can use a published ending when the runtime snapshot still
+names the previous turn. Replacements of the same runtime path finish in submission
+order.
+
 **P562. Proposed.** Prepare format-1 rollback offline against a separate preserved
 copy of the stopped format-2 home. Carry forward terminal dispositions, pair
 watermarks, incoming relay deduplication records, non-runnable sender receipt links and

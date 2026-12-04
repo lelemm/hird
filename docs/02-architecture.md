@@ -892,6 +892,11 @@ every ten seconds. It logs the heaviest synchronous disk stores in a window wher
 maximum observed event-loop delay exceeded 100 ms. The `load` section combines 10-second
 event-loop and CPU samples with process-lifetime timing histograms, counters, and current
 journal and transport sizes. The interval can lag when the loop is blocked.
+Runtime snapshots are written asynchronously in submission order. The turn opening
+waits for its runtime file and directory barrier before it can be published. After
+a turn ends, the journal keeps the durable ending while the runtime snapshot catches
+up. A newer snapshot cannot be replaced by completion of an older write.
+
 Run `yaacd load` on a target to print its latest sample with the current downgrade status.
 The command reads the current durable stop marker and checks that the daemon has released
 the state directory. For a format-2 store it gives the migration time and path to the

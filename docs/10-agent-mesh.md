@@ -726,7 +726,8 @@ any other. Each provider adapter has a test proving the model can tell an agent'
   and their receipts from the durable mailbox record.
 - Being *stored in the mailbox* and being *consumed by a turn* are tracked separately. Before
   `yaacd` asks the harness to accept the message, it records the intent on disk. Once the
-  harness acknowledges, it records the turn id. A timeout, disconnect, or daemon crash during
+  harness acknowledges, it records the turn id. A new turn's opening waits for its
+  runtime and journal barriers. A timeout, disconnect, or daemon crash during
   handoff leaves the result **uncertain**. The receipt says so and the message is never sent
   again automatically.
 - At shutdown `yaacd` stops starting mailbox deliveries, drains handoffs already underway,
