@@ -250,9 +250,9 @@ internal sealed class DialogLayoutView : StackPanel
                 var box = new TextBox { Text = Text(id, node.Value("default").Scalar() ?? ""), IsEnabled = On(node), Width = type == "date" ? 120 : 100, HorizontalAlignment = HorizontalAlignment.Left };
                 if (hosted && type == "number")
                 {
-                    box.Width = double.NaN;
+                    box.Width = 480;
                     box.MaxWidth = 480;
-                    box.HorizontalAlignment = HorizontalAlignment.Stretch;
+                    box.HorizontalAlignment = HorizontalAlignment.Left;
                 }
                 if (type == "date") box.ToolTip = "YYYY-MM-DD";
                 box.TextChanged += (_, _) => values[id] = box.Text;
