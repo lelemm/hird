@@ -51,7 +51,11 @@ public partial class MainWindow
         var sidebarBounds = BoundsIn(sidebar, root);
         Record("shell.divider.sidebar", Rect.Intersect(new Rect(sidebarBounds.Right - 1, workspaceBounds.Top, 1, workspaceBounds.Height), new Rect(size)));
         if (IsIncludedInCapture(BrowserDivider, root) && CaptureDescendant<Border>(BrowserDivider, "DividerRule") is { } dividerRule)
-            Surface("shell.divider.pane", dividerRule);
+        {
+            var bounds = BoundsIn(dividerRule, root);
+            if (IsIncludedInCapture(PaneCaptionRule, root)) bounds.Union(BoundsIn(PaneCaptionRule, root));
+            Record("shell.divider.pane", Rect.Intersect(bounds, new Rect(size)));
+        }
         bool useRailControls = sidebarCollapsed && !narrowSidebarOpen;
         if (narrowSidebarOpen)
         {
