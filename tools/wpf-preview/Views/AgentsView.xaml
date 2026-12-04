@@ -77,7 +77,7 @@
           <ContentControl Content="{Binding Data}" ContentTemplate="{StaticResource AgentsHarness}"
                           IsTabStop="False" Focusable="False" VerticalAlignment="Center" />
           <TextBlock Text="{Binding Data.Flow}" HorizontalAlignment="Right"
-                     FontSize="12" FontWeight="SemiBold" />
+                     FontFamily="{DynamicResource YaacIconFont}" FontSize="{DynamicResource Design.type.caption.size}" />
         </Grid>
       </Button>
     </DataTemplate>
@@ -167,7 +167,8 @@
               <ContentControl x:Name="CardLogo" Content="{Binding Data}" Margin="0,0,4,0"
                               ContentTemplate="{StaticResource AgentsHarness}" Focusable="False" IsTabStop="False" />
               <Grid x:Name="DockMark" Width="18" Height="18" Visibility="Collapsed" Margin="0,0,3,0" VerticalAlignment="Top">
-                <TextBlock Text="{Binding Data.Mark}" Foreground="{Binding Data.MarkColor}" TextAlignment="Center" FontWeight="SemiBold" />
+                <TextBlock Text="{Binding Data.Mark}" Foreground="{Binding Data.MarkColor}" TextAlignment="Center"
+                           FontFamily="{DynamicResource YaacIconFont}" FontSize="{DynamicResource Design.row.icon}" />
                 <preview:RunningSpinner Width="14" Height="14" Foreground="{Binding Data.MarkColor}"
                                         Fast="{Binding Data.Fast}" Ultrafast="{Binding Data.Ultrafast}"
                                         Visibility="{Binding Data.Running, Converter={StaticResource AgentsVisible}}" />
@@ -177,8 +178,8 @@
                   <TextBlock x:Name="RowAge" DockPanel.Dock="Right" Text="{Binding Data.Age}" Style="{StaticResource AgentsMeta}"
                              Margin="6,0,0,0" VerticalAlignment="Center" ToolTip="Last activity"
                              Visibility="{Binding Data.HasAge, Converter={StaticResource AgentsVisible}}" />
-                  <TextBlock DockPanel.Dock="Right" Text="{Binding Data.Flow}" FontWeight="SemiBold"
-                             Margin="2,0,0,0" />
+                  <TextBlock DockPanel.Dock="Right" Text="{Binding Data.Flow}" FontFamily="{DynamicResource YaacIconFont}"
+                             FontSize="{DynamicResource Design.type.caption.size}" Margin="2,0,0,0" />
                   <TextBlock DockPanel.Dock="Right" Text="🔒" Foreground="{DynamicResource YaacMuted}"
                              Margin="2,0,0,0" Visibility="{Binding Data.ReadOnly, Converter={StaticResource AgentsVisible}}" />
                   <Path x:Name="SpeedBolt" DockPanel.Dock="Right" Data="{StaticResource YaacSpeedBolt}"
@@ -318,9 +319,8 @@
       <ItemsControl x:Name="PillItems" ItemTemplateSelector="{StaticResource AgentsTemplates}" />
     </preview:FloatingPlate>
 
-    <Popup x:Name="Floating" PlacementTarget="{Binding ElementName=FloatingAnchor}" Placement="Custom"
-           AllowsTransparency="True" StaysOpen="True" Opened="OnFloatingOpened">
-      <Border x:Name="Card" AutomationProperties.AutomationId="agents.card" Width="{DynamicResource Design.agentsPill.cardWidth}" Background="{DynamicResource YaacCard}" BorderBrush="{DynamicResource YaacRule}"
+    <Canvas x:Name="CardSource">
+      <Border x:Name="Card" Visibility="Collapsed" Width="{DynamicResource Design.agentsPill.cardWidth}" Background="{DynamicResource YaacCard}" BorderBrush="{DynamicResource YaacRule}"
               BorderThickness="1" CornerRadius="9" Padding="9"
               TextElement.Foreground="{DynamicResource YaacText}" TextElement.FontSize="13"
               KeyboardNavigation.TabNavigation="Cycle" MouseEnter="OnCardEnter" MouseMove="OnAgentHover" MouseLeave="OnCardLeave"
@@ -343,7 +343,7 @@
                 </ControlTemplate>
               </Thumb.Template>
             </Thumb>
-            <TextBlock x:Name="CardTitle" FontWeight="SemiBold" VerticalAlignment="Center"
+            <TextBlock x:Name="CardTitle" AutomationProperties.AutomationId="agents.card.title" FontWeight="SemiBold" VerticalAlignment="Center"
                        AutomationProperties.HeadingLevel="Level1" />
           </DockPanel>
           <Button x:Name="MarkCard" DockPanel.Dock="Top" Click="OnMarkRead"
@@ -362,7 +362,7 @@
           <ListBox x:Name="CardRows" Style="{StaticResource AgentsList}" />
         </DockPanel>
       </Border>
-    </Popup>
+    </Canvas>
 
     <Border x:Name="Docked" Background="{DynamicResource YaacPanel}"
             Padding="{DynamicResource Design.row.inset.horizontal}" Visibility="Collapsed"

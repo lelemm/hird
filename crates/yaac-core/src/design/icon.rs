@@ -144,3 +144,16 @@ mod tests {
         assert_eq!(get("nope"), None);
     }
 }
+
+pub fn mark_glyph(m: crate::attention::Mark) -> Option<char> {
+    use crate::attention::Mark as M;
+    match m {
+        M::NeedsYou => Some(NEEDS_YOU),
+        M::Paused => Some(PAUSED),
+        M::Waiting => Some(WAITING),
+        M::Background => Some(BACKGROUND),
+        M::Done => Some(DONE),
+        M::Failed => Some(FAILED),
+        M::Running | M::Idle | M::Offline | M::Off => None,
+    }
+}

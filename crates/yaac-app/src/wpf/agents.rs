@@ -34,12 +34,14 @@ fn row(app: &YaacApp, row: &AgentRow, now: i64) -> Value {
         "id": row_id(row), "title": row.title, "canOpen": link.is_some(), "self": row.is_self, "provider": row.provider,
         "model": row.model, "target": row.target, "origin": row.origin, "subagent": row.subagent,
         "lastAction": row.last_action, "activity": row.activity, "age": row.activity_age(now), "mark": sidebar_view::tone(row.display.mark),
+        "markGlyph": yaac_core::design::icon::mark_glyph(row.display.mark),
         "markLabel": row.display.mark.word(), "attention": row.display.attention.map(|a| a.word()),
         "pillCorner": pill_corner.map(|(icon, _)| icon), "pillCornerAlert": pill_corner.is_some_and(|(_, alert)| alert),
         "markTip": link.filter(|_| row.display.mark == yaac_core::attention::Mark::Background).and_then(|key| yaac_core::attention::background_tip(&app.client.state, key)),
-        "unseen": row.display.unseen, "finished": row.finished, "readOnly": row.display.read_only,
+        "unseen": row.display.unseen, "pillUnseen": agents::pill_unseen(&app.client.state, row), "finished": row.finished, "readOnly": row.display.read_only,
         "fast": row.display.fast, "ultrafast": row.display.ultrafast, "git": git, "actions": actions,
         "logo": logo.map(|(logo, _)| crate::logos::source(logo).0), "logoColor": logo_color, "badge": badge,
+        "flowGlyph": row.flow.map(Flow::glyph),
         "flow": row.flow.map(|flow| match flow { Flow::Sending => "sending", Flow::Receiving => "receiving" }),
     })
 }
@@ -141,7 +143,10 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, ctx: Option<&egui::Context
     }).collect();
     json!({
         "visible": !groups.is_empty() || budget.is_some() || matches!(panel.spawned_by, SpawnedBy::Agent(_)),
-        "threadId": thread.address(), "mode": if docked { "docked" } else { "pill" },
+        "threadId": thread.address(), "mode": match app.ui.panel {
+            PanelMode::Docked => "docked", PanelMode::Card => "card", PanelMode::Pill => "pill",
+        },
+        "openAtOverflow": app.ui.card_to_hidden,
         "pillPosition": app.ui.pill_position,
         "canDock": !docked, "canUndock": docked, "canMarkRead": panel.all().chain(&panel.siblings).any(|r| r.display.unseen && r.key.is_some()),
         "groups": groups, "budget": budget,

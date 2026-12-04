@@ -261,18 +261,7 @@ pub(crate) fn anatomy(rect: Rect, lead: bool, depth: u32) -> Anatomy {
 }
 
 /// The glyph of a state mark; the running mark is the spinner, idle ones draw nothing.
-pub(crate) fn mark_glyph(m: yaac_core::attention::Mark) -> Option<char> {
-    use yaac_core::attention::Mark as M;
-    match m {
-        M::NeedsYou => Some(icon::NEEDS_YOU),
-        M::Paused => Some(icon::PAUSED),
-        M::Waiting => Some(icon::WAITING),
-        M::Background => Some(icon::BACKGROUND),
-        M::Done => Some(icon::DONE),
-        M::Failed => Some(icon::FAILED),
-        M::Running | M::Idle | M::Offline | M::Off => None,
-    }
-}
+pub(crate) use yaac_core::design::icon::mark_glyph;
 
 /// A state mark centred at `c`: a glyph of the icon table at 16, or the spinner at the row's
 /// mark size.

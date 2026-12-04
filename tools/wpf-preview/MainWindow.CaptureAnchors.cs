@@ -250,12 +250,14 @@ public partial class MainWindow
             if (id.StartsWith("composer.commands.", StringComparison.Ordinal))
                 Surface(id, button, button.IsEnabled);
         }
-        if (CaptionAgents.IsVisible || RailAgents.IsVisible)
+        if (IsIncludedInCapture(CaptionAgents, root) || IsIncludedInCapture(RailAgents, root))
         {
-            var trigger = CaptionAgents.IsVisible ? CaptionAgents : RailAgents;
+            var trigger = IsIncludedInCapture(CaptionAgents, root) ? CaptionAgents : RailAgents;
             Surface("agents.compact", trigger, true, CaptureDescendant<TextBlock>(trigger, "CompactAgentsCount"));
         }
         Surface("agents.floating.pill", AgentsPane.Pill);
+        Surface(AgentsPane.CompactCard ? "agents.compact.card" : "agents.floating.card", AgentsPane.Card);
+        Surface("agents.dock-button", AgentsPane.DockButton, true);
         Surface("agents.dock", AgentsPane.Docked);
         Surface("agents.dock.resize", DockSplitter, true);
         for (int i = 0, rowIndex = 0; i < AgentsPane.PillItems.Items.Count; i++)

@@ -66,6 +66,8 @@ public partial class MainWindow : Window
         ComposerPane.DropOverlayChanged += visible =>
             ComposerDropOverlay.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
         AgentsPane.Command += Send;
+        AgentsPane.AttachCard(AgentsOverlay);
+        PreviewMouseDown += (_, args) => AgentsPane.DismissCardOutside(args.OriginalSource as DependencyObject);
         AgentsPane.HoverPreviewEnded += () => TranscriptPreview.Visibility = Visibility.Collapsed;
         TranscriptPreview.IsVisibleChanged += (_, _) => UpdatePreviewCursor();
         Deactivated += (_, _) => AgentsPane.CancelHoverPreview();
@@ -206,6 +208,8 @@ public partial class MainWindow : Window
             // The workspace's responsive layout also reacts to its first arranged size.
             if (captureSidebarDrawer && NarrowWorkspace) OpenNarrowSidebar();
             else UpdatePaneLayout();
+            root.UpdateLayout();
+            AgentsPane.PrepareCapture();
             root.UpdateLayout();
             // Document decoding and terminal painting run independently of the first browser view.
             // Let their dispatcher work finish before recording the fixture.

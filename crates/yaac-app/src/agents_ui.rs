@@ -187,16 +187,8 @@ fn relation_glyph(painter: &egui::Painter, c: egui::Pos2, relation: Relation, p:
     crate::ux::glyph(painter, c, yaac_core::design::text::CAPTION.size, g, p.text2);
 }
 
-/// The mesh direction of a message in flight: out while sending, in while receiving.
-fn flow_glyph(flow: Flow) -> char {
-    match flow {
-        Flow::Sending => icon::MESH_OUT,
-        Flow::Receiving => icon::MESH_IN,
-    }
-}
-
 fn arrow(painter: &egui::Painter, c: egui::Pos2, flow: Flow, p: &Palette) {
-    crate::ux::glyph(painter, c, yaac_core::design::text::CAPTION.size, flow_glyph(flow), p.text);
+    crate::ux::glyph(painter, c, yaac_core::design::text::CAPTION.size, flow.glyph(), p.text);
 }
 
 pub(crate) fn pill_cap_for(thread: Rect) -> usize {

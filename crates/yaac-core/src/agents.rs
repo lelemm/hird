@@ -17,6 +17,16 @@ pub enum Flow {
     Receiving,
 }
 
+impl Flow {
+    pub fn glyph(self) -> char {
+        use crate::design::icon;
+        match self {
+            Self::Sending => icon::MESH_OUT,
+            Self::Receiving => icon::MESH_IN,
+        }
+    }
+}
+
 /// Where an agent sits relative to the open thread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {

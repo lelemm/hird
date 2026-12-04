@@ -344,6 +344,7 @@
       </Grid>
     </Grid>
 
+    <Canvas x:Name="AgentsOverlay" Panel.ZIndex="2" />
     <Grid x:Name="SidebarDrawer" Panel.ZIndex="3" Visibility="Collapsed" Margin="{DynamicResource Design.shell.titlebar.top}"
           KeyboardNavigation.TabNavigation="Cycle" KeyboardNavigation.ControlTabNavigation="Cycle">
       <Border Background="{DynamicResource YaacScrim}" MouseLeftButtonDown="DismissSidebarDrawer" MouseRightButtonDown="DismissSidebarDrawer" />
