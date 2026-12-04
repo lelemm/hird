@@ -41,22 +41,36 @@
       </DockPanel>
     </Grid>
     <StackPanel Grid.Row="1" x:Name="BrowserToolbar">
-      <Border Height="36" Padding="4,0" Background="{DynamicResource YaacCanvas}" BorderBrush="{DynamicResource YaacRule}" BorderThickness="0,0,0,1">
+      <Border Height="{DynamicResource Design.shell.titlebar}" Padding="{DynamicResource Design.space.s.horizontal}" Background="{DynamicResource YaacCanvas}">
         <DockPanel>
-          <Button x:Name="Back"/><Button x:Name="Forward"/><Button x:Name="Reload"/>
-          <Button DockPanel.Dock="Right" x:Name="Inspect"/><Button DockPanel.Dock="Right" x:Name="External"/>
-          <Button DockPanel.Dock="Right" x:Name="MoreTools" Visibility="Collapsed"/>
-          <Border Height="{DynamicResource Design.control.height}" CornerRadius="{DynamicResource Design.radius.control.corners}" Background="{DynamicResource YaacInput}" BorderBrush="{DynamicResource YaacRule}" BorderThickness="1" Margin="4,0" ClipToBounds="True">
+          <Button x:Name="Back" Margin="{DynamicResource Design.space.xs.right}"/>
+          <Button x:Name="Forward" Margin="{DynamicResource Design.space.xs.right}"/>
+          <Button x:Name="Reload" Margin="{DynamicResource Design.space.xs.right}"/>
+          <Button DockPanel.Dock="Right" x:Name="Inspect" Margin="{DynamicResource Design.space.xs.left}"/>
+          <Button DockPanel.Dock="Right" x:Name="External" Margin="{DynamicResource Design.space.xs.left}"/>
+          <Button DockPanel.Dock="Right" x:Name="MoreTools" Visibility="Collapsed" Margin="{DynamicResource Design.space.xs.left}"/>
+          <Border x:Name="AddressPlate" Height="{DynamicResource Design.control.height}" CornerRadius="{DynamicResource Design.radius.control.corners}" Background="{DynamicResource YaacInput}" ClipToBounds="True">
             <Grid>
-              <DockPanel Margin="6,0,3,0">
-                <ContentControl x:Name="AddressIcon" Width="16" VerticalAlignment="Center"/>
-                <Grid>
-                <TextBox x:Name="AddressField" Padding="5,0" Background="Transparent" BorderThickness="0" VerticalContentAlignment="Center" AutomationProperties.Name="Address" ToolTip="Address (Ctrl+L)"/>
+              <DockPanel Margin="{DynamicResource Design.control.inputPadX.horizontal}">
+                <ContentControl x:Name="AddressIcon" Width="{DynamicResource Design.row.slot}" Margin="{DynamicResource Design.row.gap.right}" VerticalAlignment="Center"/>
+                <Grid Margin="{DynamicResource Design.space.xs.top}">
+                <TextBox x:Name="AddressField" Padding="0" FontSize="{DynamicResource Design.type.ui.size}" Background="Transparent" BorderThickness="0" VerticalContentAlignment="Center" AutomationProperties.Name="Address" ToolTip="Address (Ctrl+L)"/>
                 <Border x:Name="AddressDisplay" Background="{DynamicResource YaacInput}" IsHitTestVisible="False">
-                  <TextBlock Text="{Binding Text, ElementName=AddressField}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="5,0"/>
+                  <TextBlock x:Name="AddressLabel" Text="{Binding Text, ElementName=AddressField}" FontSize="{DynamicResource Design.type.ui.size}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
                 </Border>
                 </Grid>
               </DockPanel>
+              <Border IsHitTestVisible="False" CornerRadius="{DynamicResource Design.radius.control.corners}" BorderThickness="{DynamicResource Design.line.focus.thickness}">
+                <Border.Style>
+                  <Style TargetType="Border">
+                    <Style.Triggers>
+                      <DataTrigger Binding="{Binding IsKeyboardFocusWithin, ElementName=AddressPlate}" Value="True">
+                        <Setter Property="BorderBrush" Value="{DynamicResource YaacAccent}"/>
+                      </DataTrigger>
+                    </Style.Triggers>
+                  </Style>
+                </Border.Style>
+              </Border>
               <Border x:Name="ProgressLine" Height="2" VerticalAlignment="Bottom" Background="{DynamicResource YaacAccent}" Visibility="Collapsed"/>
             </Grid>
           </Border>

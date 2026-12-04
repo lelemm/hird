@@ -22,9 +22,6 @@ internal static class PaneIcon
         ["Stop"] = Shape("M3 3 H13 V13 H3 Z"),
         ["Open in browser"] = Shape("M7 3 H2 V14 H13 V9 M8 8 L15 1 M9 1 H15 V7"),
         ["Inspect"] = Shape("M5 3 L1 8 L5 13 M11 3 L15 8 L11 13"),
-        ["Full screen"] = Shape("M2 2 H14 V14 H2 Z"),
-        ["Restore"] = Shape("M2 5 H11 V14 H2 Z M5 5 V2 H14 V11 H11"),
-        ["New tab"] = Shape("M8 2 V14 M2 8 H14"),
         ["Close"] = Shape("M3 3 L13 13 M13 3 L3 13"),
         ["Show ignored"] = Shape("M1 8 Q8 -2 15 8 Q8 18 1 8 Z M10 8 A2 2 0 1 1 6 8 A2 2 0 1 1 10 8"),
         ["Collapse all"] = Shape("M3 8 L8 3 L13 8 M3 13 L8 8 L13 13"),
@@ -55,13 +52,26 @@ internal static class PaneIcon
 
     internal static void Set(Button button, string name, string? tip = null, bool strip = false)
     {
-        button.Content = Draw(name);
         if (strip)
         {
+            var glyph = new TextBlock { FontFamily = YaacFonts.Icons };
+            glyph.SetResourceReference(TextBlock.FontSizeProperty, "Design.row.icon");
+            glyph.SetResourceReference(TextBlock.TextProperty, "Design.icons." + (name switch
+            {
+                "New tab" => "add",
+                "Full screen" => "screen-full",
+                "Restore" => "screen-normal",
+                _ => "close",
+            }));
+            button.Content = glyph;
             button.SetResourceReference(FrameworkElement.WidthProperty, "Design.row.iconHit");
             button.SetResourceReference(FrameworkElement.HeightProperty, "Design.row.iconHit");
         }
-        else button.Width = button.Height = 28;
+        else
+        {
+            button.Content = Draw(name);
+            button.Width = button.Height = 28;
+        }
         button.Padding = new Thickness(0);
         button.ToolTip = tip ?? name;
         button.SetResourceReference(FrameworkElement.StyleProperty, "YaacQuietButton");

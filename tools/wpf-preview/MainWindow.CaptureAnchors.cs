@@ -186,18 +186,19 @@ public partial class MainWindow
             if (!IsIncludedInCapture(pane, root)) return;
             Region(terminal ? "terminal-panel" : "side-pane", pane);
             var scope = terminal ? "terminal.panel" : "pane";
+            void Tool(string id, Button button) => Surface(id, button, true, button.Content as TextBlock);
             Surface(scope + ".strip", pane.TabsBar);
-            Surface(scope + ".add", pane.AddTabButton, true);
-            Surface(scope + (terminal ? ".maximise" : ".fullscreen"), pane.Fullscreen, true);
-            if (terminal) Surface(scope + ".hide", pane.PanelClose, true);
+            Tool(scope + ".add", pane.AddTabButton);
+            Tool(scope + (terminal ? ".maximise" : ".fullscreen"), pane.Fullscreen);
+            if (terminal) Tool(scope + ".hide", pane.PanelClose);
             else
             {
                 foreach (var control in new[] { pane.Back, pane.Forward, pane.Reload, pane.External, pane.Inspect, pane.MoreTools })
                 {
                     var id = AutomationProperties.GetAutomationId(control);
-                    if (id.Length > 0) Surface(id, control, true);
+                    if (id.Length > 0) Tool(id, control);
                 }
-                Surface("pane.browser.address", pane.AddressField, !pane.AddressField.IsReadOnly);
+                Surface("pane.browser.address", pane.AddressPlate, !pane.AddressField.IsReadOnly, pane.AddressLabel);
                 foreach (var element in CaptureControls(pane))
                 {
                     var id = AutomationProperties.GetAutomationId(element);
@@ -215,7 +216,7 @@ public partial class MainWindow
                     else if (id.StartsWith("pane.files.", StringComparison.Ordinal) ||
                         id.StartsWith("pane.diff.", StringComparison.Ordinal) ||
                         id == "pane.document.reload")
-                        Surface(id, element, element.IsEnabled, CaptureDescendant<TextBlock>(element, "FileGitLabel"));
+                        Surface(id, element, element.IsEnabled, (element as Button)?.Content as TextBlock);
                 }
             }
             foreach (var element in CaptureControls(pane))
@@ -232,8 +233,11 @@ public partial class MainWindow
                 var id = AutomationProperties.GetAutomationId(element);
                 if (!id.StartsWith(scope + ".tab.", StringComparison.Ordinal) || !IsIncludedInCapture(element, root)) continue;
                 var label = CaptureDescendant<TextBlock>(element, "PaneTabLabel");
+                if (element is Button close && close.Content is TextBlock glyph) label = glyph;
+                var pick = CaptureDescendant<Button>(element, "PaneTabPick");
                 Record(id, Rect.Intersect(BoundsIn(element, root), clip), true,
-                    label is null ? null : Rect.Intersect(TextBounds(label, root), clip));
+                    label is null ? null : Rect.Intersect(TextBounds(label, root), clip),
+                    hitBounds: pick is null ? null : Rect.Intersect(BoundsIn(pick, root), clip));
             }
         }
         Pane(BrowserPane, terminal: false);
