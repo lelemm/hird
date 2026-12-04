@@ -223,9 +223,12 @@ public partial class ComposerView
             AutomationProperties.SetAutomationId(button, $"composer.commands.{id[(id.IndexOf(':') + 1)..]}.{commandVerb}");
         if (id == "startWsl")
             AutomationProperties.SetAutomationId(button, "composer.notice.startWsl");
-        if (id == "model")
+        if (id is "model" or "agents")
         {
             button.SetResourceReference(HeightProperty, "Design.control.height");
+        }
+        if (id == "model")
+        {
             button.SetResourceReference(MarginProperty, "Design.space.xs.horizontal");
         }
         if (id is "fast" or "speed")
