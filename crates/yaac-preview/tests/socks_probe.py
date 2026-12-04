@@ -10,6 +10,7 @@ import sys
 import socket
 import tempfile
 
+ARTIFACT_URL = "https://artifact.invalid/document"
 PAGE = b"""<body><script>
 new WebSocket('ws://' + location.host + '/ws').onmessage = () =>
     document.body.style.background = '#112233';
@@ -40,6 +41,12 @@ async def target(reader, writer, seen, origin_port):
         if host == "target-only.invalid":
             writer.write(b"HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: 6\r\n\r\ntarget")
             seen.add("external")
+        elif headers.startswith(b"GET /snapshot.css "):
+            write_http(writer, b"text/css", b"body {color: rgb(17, 34, 51)}")
+            seen.add("snapshot.css")
+        elif headers.startswith(b"GET /snapshot.js "):
+            write_http(writer, b"text/javascript", b"document.body.dataset.remote = 'executed';")
+            seen.add("snapshot.js")
         elif headers.startswith(b"GET /ws "):
             key = next(
                 line.split(b":", 1)[1].strip() for line in headers.splitlines()
@@ -53,10 +60,7 @@ async def target(reader, writer, seen, origin_port):
             )
             seen.add("websocket")
         else:
-            writer.write(
-                b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n"
-                + f"Content-Length: {len(PAGE)}\r\n\r\n".encode() + PAGE
-            )
+            write_http(writer, b"text/html", PAGE)
             seen.add("http")
         await writer.drain()
     except (EOFError, ConnectionError):
@@ -65,7 +69,14 @@ async def target(reader, writer, seen, origin_port):
         writer.close()
 
 
-async def host_test(binary, profile, port, origin_port):
+def write_http(writer, mime, content):
+    writer.write(
+        b"HTTP/1.1 200 OK\r\nContent-Type: " + mime + b"\r\nConnection: close\r\n"
+        + f"Content-Length: {len(content)}\r\n\r\n".encode() + content
+    )
+
+
+async def host_test(binary, profile, port, origin_port, seen):
     proc = await asyncio.create_subprocess_exec(
         binary, "--yaac-browser-host",
         env=dict(os.environ, YAAC_PREVIEW_SESSION=profile),
@@ -73,18 +84,27 @@ async def host_test(binary, profile, port, origin_port):
         limit=8 * 1024 * 1024,
     )
 
+    tab = 1
+    scroll = None
+
     async def send(action):
-        proc.stdin.write(json.dumps({"tab": 1, "action": action}).encode() + b"\n")
+        proc.stdin.write(json.dumps({"tab": tab, "action": action}).encode() + b"\n")
         await proc.stdin.drain()
 
     async def receive(test):
+        nonlocal scroll
         while line := await proc.stdout.readline():
-            event = json.loads(line)["event"]
+            notice = json.loads(line)
+            if notice["tab"] != tab:
+                continue
+            event = notice["event"]
+            if isinstance(event, dict) and "ScrollOffset" in event:
+                scroll = event["ScrollOffset"]
             if isinstance(event, dict) and "Error" in event:
                 raise RuntimeError(event["Error"])
             if isinstance(event, dict) and "Paint" in event:
                 frame = event["Paint"]
-                surface = Path(profile) / ("1-%d.bgra" % frame["popup"])
+                surface = Path(profile) / ("%d-%d.bgra" % (tab, frame["popup"]))
                 pixels = surface.read_bytes()
                 assert len(pixels) == frame["size"][0] * frame["size"][1] * 4
                 await send({"Consumed": {"popup": frame["popup"]}})
@@ -137,6 +157,60 @@ async def host_test(binary, profile, port, origin_port):
             print("JS prompt and native context menu callbacks passed", flush=True)
             await send("Close")
             await receive(lambda e: e == "Closed")
+            file = Path(profile) / "artifact.htm"
+            file.write_text(f"""<!doctype html>
+<link rel="stylesheet" href="http://localhost:{origin_port}/snapshot.css">
+<body style="min-height: 2000px">
+<p>Isolated HTML</p>
+<script>
+document.body.dataset.inline = eval("'executed'");
+try {{ localStorage.setItem('snapshot', 'value'); }}
+catch (error) {{ document.body.dataset.storage = error.name; }}
+</script>
+<script src="http://localhost:{origin_port}/snapshot.js"></script>
+""", encoding="utf-8")
+            neighboring_file = Path(profile) / "other.html"
+            neighboring_file.write_text("<p>Separate file</p>", encoding="utf-8")
+            for javascript, network in [(False, False), (False, True), (True, False), (True, True)]:
+                tab += 1
+                scroll = None
+                seen.difference_update({"snapshot.css", "snapshot.js"})
+                await send({"Open": {
+                    "url": ARTIFACT_URL, "socks": port, "snapshot": str(file),
+                    "html": {"javascript": javascript, "network": network, "scroll": [0, 420]},
+                }})
+                await receive(lambda e: isinstance(e, dict) and e.get("Url") == ARTIFACT_URL)
+                await receive(lambda e: isinstance(e, dict) and e.get("Loading", {}).get("busy") is False)
+                state = await devtools(3, "Runtime.evaluate", {
+                    "expression": """({
+                        url: location.href,
+                        inline: document.body.dataset.inline ?? null,
+                        remote: document.body.dataset.remote ?? null,
+                        storage: document.body.dataset.storage ?? null,
+                        color: getComputedStyle(document.body).color
+                    })""",
+                    "returnByValue": True,
+                })
+                assert state["result"]["value"] == {
+                    "url": ARTIFACT_URL,
+                    "inline": "executed" if javascript else None,
+                    "remote": "executed" if javascript and network else None,
+                    "storage": "SecurityError" if javascript else None,
+                    "color": "rgb(17, 34, 51)" if network else "rgb(0, 0, 0)",
+                }, (javascript, network, state)
+                assert ("snapshot.css" in seen) == network
+                assert ("snapshot.js" in seen) == (javascript and network)
+                if not scroll or scroll[1] == 0:
+                    await receive(lambda e: isinstance(e, dict) and e.get("ScrollOffset", [0, 0])[1] > 0)
+                assert scroll == [0, 420], scroll
+
+                for destination in [f"http://localhost:{origin_port}/other", neighboring_file.as_uri()]:
+                    await send({"Navigate": destination})
+                    state = await devtools(4, "Runtime.evaluate", {"expression": "location.href", "returnByValue": True})
+                    assert state["result"]["value"] == ARTIFACT_URL
+                await send("Close")
+                await receive(lambda e: e == "Closed")
+            print("All four HTML permission combinations preserve scroll, navigation and storage isolation", flush=True)
             await send("Shutdown")
             proc.stdin.close()
             assert await proc.wait() == 0
@@ -162,7 +236,7 @@ async def run(origin_port):
         port = server.sockets[0].getsockname()[1]
         with tempfile.TemporaryDirectory() as profile:
             if sys.argv[1] == "--host":
-                await host_test(sys.argv[2], profile, port, origin_port)
+                await host_test(sys.argv[2], profile, port, origin_port, seen)
             else:
                 env = dict(os.environ, PROBE_PORT=str(port), PROBE_PROFILE=profile, PROBE_ORIGIN=f"http://localhost:{origin_port}/", TMPDIR=profile)
                 proc = await asyncio.create_subprocess_exec(*sys.argv[1:], env=env)
@@ -173,7 +247,7 @@ async def run(origin_port):
                         proc.kill()
                         await proc.wait()
             assert not list(Path(profile).glob("yaac-browser-*")), "browser session cleanup incomplete"
-            assert seen == ({"http", "websocket", "external"} if sys.argv[1] == "--host" else {"http", "websocket"}), seen
+            assert seen == ({"http", "websocket", "external", "snapshot.css", "snapshot.js"} if sys.argv[1] == "--host" else {"http", "websocket"}), seen
 
 
 if __name__ == "__main__":

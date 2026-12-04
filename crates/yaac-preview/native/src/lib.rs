@@ -12,7 +12,7 @@ use std::{
     path::PathBuf,
     rc::Rc as Shared,
 };
-use wire::{Action, Event, Notice, Request};
+use wire::{ARTIFACT_URL, Action, Event, HtmlOptions, Notice, Request, snapshot_url};
 thread_local! {
  static TABS:RefCell<HashMap<u64,Tab>>=RefCell::new(HashMap::new());
  static TOOL_WINDOWS:RefCell<HashMap<i32,(Browser,String)>>=RefCell::new(HashMap::new());
@@ -38,7 +38,8 @@ struct Tab {
 struct State {
     id: u64,
     voice: bool,
-    isolated_html: bool,
+    html: Option<HtmlOptions>,
+    restore_scroll: Cell<Option<[f64; 2]>>,
     ctrl_click: Cell<Option<std::time::Instant>>,
     bounds: Cell<(i32, i32, f32)>,
     surface: [RefCell<Surface>; 2],
@@ -158,6 +159,13 @@ wrap_render_handler! {
                 Event::Popup((show != 0).then(|| self.s.popup.get())),
             );
         }
+        fn on_scroll_offset_changed(&self, browser: Option<&mut Browser>, x: f64, y: f64) {
+            if self.s.html.is_some() && x.is_finite() && y.is_finite()
+                && browser.and_then(|browser| browser.main_frame()).is_some_and(|frame| snapshot_frame(&frame))
+            {
+                emit(self.s.id, Event::ScrollOffset([x, y]));
+            }
+        }
         fn on_paint(
             &self,
             _browser: Option<&mut Browser>,
@@ -258,6 +266,7 @@ wrap_download_image_callback! {
 wrap_display_handler! {
     struct Display {
         id: u64,
+        snapshot_html: bool,
     }
     impl DisplayHandler {
         fn on_favicon_urlchange(
@@ -265,6 +274,8 @@ wrap_display_handler! {
             browser: Option<&mut Browser>,
             icons: Option<&mut CefStringList>,
         ) {
+            // DownloadImage is a browser-initiated fetch outside the document's CSP.
+            if self.snapshot_html { return }
             if let (Some(h), Some(url)) = (
                 browser.and_then(|b| b.host()),
                 icons.and_then(|i| i.clone().into_iter().next()),
@@ -338,7 +349,7 @@ wrap_display_handler! {
 }
 wrap_load_handler! {
     struct Load {
-        id: u64,
+        s: Shared<State>,
     }
     impl LoadHandler {
         fn on_loading_state_change(
@@ -349,13 +360,26 @@ wrap_load_handler! {
             can_go_forward: i32,
         ) {
             emit(
-                self.id,
+                self.s.id,
                 Event::Loading {
                     busy: is_loading != 0,
                     back: can_go_back != 0,
                     forward: can_go_forward != 0,
                 },
             );
+        }
+        fn on_load_end(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, status: i32) {
+            if status != 200 || !frame.is_some_and(|frame| snapshot_frame(frame)) { return; }
+            let Some([x, y]) = self.s.restore_scroll.take() else { return };
+            let Some(host) = browser.and_then(|browser| browser.host()) else { return };
+            // The privileged, fixed expression restores the root scroll position even when
+            // Chromium disables document scripts. It runs only on the snapshot's main frame.
+            let message = serde_json::json!({
+                "id": RESTORE_SCROLL_CALL,
+                "method": "Runtime.evaluate",
+                "params": { "expression": format!("scrollTo({{left:{x}, top:{y}, behavior:'instant'}})") },
+            });
+            host.send_dev_tools_message(Some(message.to_string().as_bytes()));
         }
     }
 }
@@ -375,6 +399,10 @@ wrap_dialog_handler! {
             _descriptions: Option<&mut CefStringList>,
             callback: Option<&mut FileDialogCallback>,
         ) -> i32 {
+            if self.s.html.is_some() {
+                if let Some(callback) = callback { callback.cancel(); }
+                return 1;
+            }
             self.s.file_dialog.replace(callback.cloned());
             emit(
                 self.s.id,
@@ -530,10 +558,10 @@ wrap_client! {
             Some(Life::new(self.s.clone()))
         }
         fn load_handler(&self) -> Option<LoadHandler> {
-            Some(Load::new(self.s.id))
+            Some(Load::new(self.s.clone()))
         }
         fn display_handler(&self) -> Option<DisplayHandler> {
-            Some(Display::new(self.s.id))
+            Some(Display::new(self.s.id, self.s.html.is_some()))
         }
         fn context_menu_handler(&self) -> Option<ContextMenuHandler> {
             Some(Menus::new(self.s.clone()))
@@ -547,18 +575,21 @@ wrap_client! {
     }
 }
 
-const ARTIFACT_URL: &str = "https://artifact.invalid/document";
+fn snapshot_frame(frame: &Frame) -> bool {
+    frame.is_main() != 0 && snapshot_url(&CefString::from(&frame.url()).to_string())
+}
 
 wrap_request_handler! {
     struct PageNavigation { s: Shared<State> }
     impl RequestHandler {
-        fn on_before_browse(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>,
-            request: Option<&mut cef::Request>, _user_gesture: i32, _is_redirect: i32) -> i32 {
-            if !self.s.isolated_html { return 0; }
-            let Some(request) = request else { return 1 };
-            let url = CefString::from(&request.url()).to_string();
-            let page = url.split('#').next().unwrap_or_default();
-            i32::from(!matches!(page, ARTIFACT_URL | "about:blank"))
+        fn on_before_browse(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>,
+            request: Option<&mut cef::Request>, _user_gesture: i32, redirect: i32) -> i32 {
+            if self.s.html.is_none() { return 0; }
+            i32::from(redirect != 0 || !frame.is_some_and(|frame| frame.is_main() != 0)
+                || !request.is_some_and(|request| {
+                    let url = CefString::from(&request.url()).to_string();
+                    snapshot_url(&url) || url == "about:blank"
+                }))
         }
         fn on_open_urlfrom_tab(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>,
             url: Option<&CefString>, disposition: WindowOpenDisposition, user_gesture: i32) -> i32 {
@@ -579,6 +610,8 @@ impl State {
         true
     }
 }
+const RESTORE_SCROLL_CALL: i32 = -1;
+
 wrap_dev_tools_message_observer! {
     struct Observer {
         id: u64,
@@ -588,6 +621,7 @@ wrap_dev_tools_message_observer! {
             if let Some(mut v) =
                 message.and_then(|s| serde_json::from_slice::<serde_json::Value>(s).ok())
             {
+                if v["id"].as_i64() == Some(i64::from(RESTORE_SCROLL_CALL)) { return 1; }
                 if v.get("id").is_none() {
                     let params = &v["params"];
                     let method = v["method"].as_str().unwrap_or_default();
@@ -642,7 +676,7 @@ fn context_proxy(ctx: &RequestContext, socks: u16) -> Result<(), String> {
 // Only the private controller pipe supplies this path. No part of a browser URL
 // is interpreted as a host filename, and other tabs have separate request contexts.
 wrap_resource_handler! {
-    struct ArtifactResponse { stream: ResourceHandler, html: bool }
+    struct ArtifactResponse { stream: ResourceHandler, csp: Option<String> }
     impl ResourceHandler {
         fn open(&self, request: Option<&mut cef::Request>, handle: Option<&mut i32>, callback: Option<&mut Callback>) -> i32 {
             self.stream.open(request, handle, callback)
@@ -652,11 +686,11 @@ wrap_resource_handler! {
             self.stream.response_headers(Some(response), length, redirect);
             response.set_header_by_name(Some(&"X-Content-Type-Options".into()), Some(&"nosniff".into()), 1);
             response.set_header_by_name(Some(&"Cache-Control".into()), Some(&"no-store".into()), 1);
-            if self.html {
+            if let Some(csp) = &self.csp {
                 response.set_charset(Some(&"utf-8".into()));
-                response.set_header_by_name(Some(&"Content-Security-Policy".into()),
-                    Some(&"sandbox allow-popups; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'".into()), 1);
+                response.set_header_by_name(Some(&"Content-Security-Policy".into()), Some(&csp.as_str().into()), 1);
                 response.set_header_by_name(Some(&"Referrer-Policy".into()), Some(&"no-referrer".into()), 1);
+                response.set_header_by_name(Some(&"X-DNS-Prefetch-Control".into()), Some(&"off".into()), 1);
             }
         }
         fn read(&self, output: *mut u8, count: i32, read: Option<&mut i32>, callback: Option<&mut ResourceReadCallback>) -> i32 {
@@ -666,17 +700,20 @@ wrap_resource_handler! {
 }
 
 wrap_scheme_handler_factory! {
-    struct SnapshotResource { path: String, mime: String }
+    struct SnapshotResource { path: String, mime: String, csp: Option<String> }
     impl SchemeHandlerFactory {
         fn create(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>,
             _scheme: Option<&CefString>, request: Option<&mut cef::Request>) -> Option<ResourceHandler> {
             use cef::wrapper::stream_resource_handler::StreamResourceHandler;
-            if CefString::from(&request?.url()).to_string() != ARTIFACT_URL {
+            if !snapshot_url(&CefString::from(&request?.url()).to_string()) {
                 return Some(StreamResourceHandler::new(404, "Not Found".into(), "text/plain".into(), None, None));
             }
-            let stream = stream_reader_create_for_file(Some(&self.path.as_str().into()))?;
+            let Some(stream) = stream_reader_create_for_file(Some(&self.path.as_str().into())) else {
+                // Never fall back to requesting the synthetic origin through the target proxy.
+                return Some(StreamResourceHandler::new(404, "Not Found".into(), "text/plain".into(), None, None));
+            };
             Some(ArtifactResponse::new(
-                StreamResourceHandler::new_with_stream(self.mime.clone(), stream), self.mime == "text/html"))
+                StreamResourceHandler::new_with_stream(self.mime.clone(), stream), self.csp.clone()))
         }
     }
 }
@@ -686,6 +723,7 @@ wrap_request_context_handler! {
         url: String,
         socks: Option<u16>,
         snapshot: Option<PathBuf>,
+        html: Option<HtmlOptions>,
         voice: bool,
     }
     impl RequestContextHandler {
@@ -703,13 +741,17 @@ wrap_request_context_handler! {
                     Some("webp") => "image/webp", Some("jpg" | "jpeg") => "image/jpeg",
                     _ => { emit(self.id, Event::Error("Unsupported document type".into())); return; }
                 };
-                let mut factory = SnapshotResource::new(path.to_string_lossy().into_owned(), mime.into());
+                let mut factory = SnapshotResource::new(path.to_string_lossy().into_owned(), mime.into(),
+                    self.html.map(HtmlOptions::content_security_policy));
                 if ctx.register_scheme_handler_factory(Some(&"https".into()), Some(&"artifact.invalid".into()), Some(&mut factory)) == 0 {
                     emit(self.id, Event::Error("Cannot display this document".into()));
                     return;
                 }
             }
-            if let Some(port) = self.socks {
+            // With Network off, even a request that skips CSP and the resource filter
+            // has no usable proxy. Port zero cannot be a listening TCP endpoint.
+            let socks = if self.html.is_some_and(|html| !html.network) { Some(0) } else { self.socks };
+            if let Some(port) = socks {
                 if let Err(e) = context_proxy(ctx, port)
                 {
                     emit(self.id, Event::Error(e));
@@ -723,20 +765,51 @@ wrap_request_context_handler! {
             // Queue navigation so create_browser_sync has returned before we access the tab.
             post(Job::Ready(self.id, self.url.clone()));
         }
+        fn resource_request_handler(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>,
+            _request: Option<&mut cef::Request>, navigation: i32, download: i32,
+            _initiator: Option<&CefString>, _disable_default: Option<&mut i32>) -> Option<ResourceRequestHandler> {
+            self.html.map(|html| HtmlRequests::new(html, navigation != 0, download != 0))
+        }
     }
 }
-fn open(id: u64, url: String, socks: Option<u16>, snapshot: Option<PathBuf>, voice: bool) -> Result<(), String> {
-    let isolated_html = snapshot.as_deref().and_then(|path| path.extension()).and_then(|ext| ext.to_str())
-        .is_some_and(|ext| matches!(ext, "html" | "htm"));
+wrap_resource_request_handler! {
+    struct HtmlRequests { html: HtmlOptions, navigation: bool, download: bool }
+    impl ResourceRequestHandler {
+        fn on_before_resource_load(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>,
+            request: Option<&mut cef::Request>, _callback: Option<&mut Callback>) -> ReturnValue {
+            let Some(request) = request else { return ReturnValue::CANCEL };
+            let url = CefString::from(&request.url()).to_string();
+            if !self.download && self.html.allows_request(&url, self.navigation) {
+                ReturnValue::CONTINUE
+            } else {
+                ReturnValue::CANCEL
+            }
+        }
+    }
+}
+
+fn open(id: u64, mut url: String, socks: Option<u16>, snapshot: Option<PathBuf>,
+    options: Option<HtmlOptions>, voice: bool) -> Result<(), String> {
+    let html = snapshot.as_deref().and_then(|path| path.extension()).and_then(|ext| ext.to_str())
+        .filter(|ext| matches!(*ext, "html" | "htm")).map(|_| options.unwrap_or_default());
+    if html.is_some_and(|html| html.network) && socks.is_none() {
+        return Err("HTML network access needs a target proxy".into());
+    }
+    if html.is_some() && !snapshot_url(&url) {
+        url = ARTIFACT_URL.into();
+    }
     let mut ctx = request_context_create_context(
         Some(&RequestContextSettings::default()),
-        Some(&mut ContextReady::new(id, url, socks, snapshot, voice)),
+        Some(&mut ContextReady::new(id, url, socks, snapshot, html, voice)),
     )
     .ok_or("request context unavailable")?;
+    let restore_scroll = html.and_then(|html| html.scroll)
+        .filter(|offset| offset.iter().all(|value| value.is_finite()));
     let state = Shared::new(State {
         id,
         voice,
-        isolated_html,
+        html,
+        restore_scroll: Cell::new(restore_scroll),
         ctrl_click: Cell::new(None),
         bounds: Cell::new(if voice { (1, 1, 1.0) } else { (800, 600, 1.0) }),
         surface: Default::default(),
@@ -755,7 +828,13 @@ fn open(id: u64, url: String, socks: Option<u16>, snapshot: Option<PathBuf>, voi
         Some(&mut client),
         Some(&"about:blank".into()),
         Some(&BrowserSettings {
-            javascript: if isolated_html { cef::State::DISABLED } else { cef::State::DEFAULT },
+            javascript: match html {
+                Some(html) if html.javascript => cef::State::ENABLED,
+                Some(_) => cef::State::DISABLED,
+                None => cef::State::DEFAULT,
+            },
+            javascript_access_clipboard: if html.is_some() { cef::State::DISABLED } else { cef::State::DEFAULT },
+            javascript_dom_paste: if html.is_some() { cef::State::DISABLED } else { cef::State::DEFAULT },
             ..Default::default()
         }),
         None,
@@ -851,15 +930,15 @@ fn handle(req: Request) {
     use Action::*;
     let id = req.tab;
     match req.action {
-        Open { url, socks, snapshot } => {
-            if !voice_process() && let Err(e) = open(id, url, socks, snapshot, false) {
+        Open { url, socks, snapshot, html } => {
+            if !voice_process() && let Err(e) = open(id, url, socks, snapshot, html, false) {
                 emit(id, Event::Error(e))
             }
             return;
         }
         OpenCall => {
             if voice_process() && TABS.with_borrow(|tabs| tabs.is_empty())
-                && let Err(e) = open(id, voice_call::URL.into(), None, None, true)
+                && let Err(e) = open(id, voice_call::URL.into(), None, None, None, true)
             {
                 emit(id, Event::Error(e));
             }

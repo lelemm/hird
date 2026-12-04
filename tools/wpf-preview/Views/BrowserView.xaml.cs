@@ -41,7 +41,7 @@ public partial class BrowserView : UserControl
 
     internal bool TerminalFocused => terminal?.GridFocused == true;
     internal bool OwnsKeyboard => PageInput.IsKeyboardFocused || AddressField.IsKeyboardFocused ||
-        PortList.IsKeyboardFocusWithin || files.OwnsKeyboard;
+        PortList.IsKeyboardFocusWithin || HtmlPermissions.IsKeyboardFocusWithin || files.OwnsKeyboard;
 
     public BrowserView()
     {
@@ -63,12 +63,18 @@ public partial class BrowserView : UserControl
             if (args.WidthChanged) UpdateBrowserTools(args.NewSize.Width);
         };
         MoreTools.Click += (_, _) => OpenBrowserTools();
+        foreach (var toggle in new[] { HtmlJavascript, HtmlNetwork })
+            toggle.Click += (_, _) =>
+            {
+                if (toggle.Tag is string permission)
+                    Send("htmlPermission", new { permission, enabled = toggle.IsChecked == true });
+            };
         PaneIcon.Set(DismissError, "Close", "Dismiss error");
         AutomationProperties.SetName(DismissError, "Dismiss error");
         DismissError.Click += (_, _) => { dismissedError = ErrorBanner.Text; ErrorRow.Visibility = Visibility.Collapsed; };
         DiscoverySpinner.Content = new RunningSpinner();
         Landing.PreviewKeyDown += LandingKeyDown;
-        NavigationTools.PreviewKeyDown += (_, args) => MoveTabFocus(args, browserToolbarStops);
+        BrowserToolbar.PreviewKeyDown += (_, args) => MoveTabFocus(args, browserToolbarStops);
         TabAvailable.SizeChanged += (_, _) => SizeTabs();
         TabStrip.PreviewKeyDown += TabStripKeyDown;
         TabViewport.MouseEnter += (_, _) => UpdateTabScrollbar();
@@ -296,6 +302,14 @@ public partial class BrowserView : UserControl
         var url = Text(current, "url");
         var newTab = url.Length == 0;
         PlaceAddress(newTab);
+        var toggles = current.Value("htmlToggles");
+        HtmlPermissions.Visibility = toggles.ValueKind == JsonValueKind.Array
+            ? Visibility.Visible : Visibility.Collapsed;
+        if (HtmlPermissions.Visibility == Visibility.Visible)
+        {
+            SetHtmlPermission(HtmlJavascript, toggles[0]);
+            SetHtmlPermission(HtmlNetwork, toggles[1]);
+        }
         var artifact = Flag(current, "artifact");
         var addressModeChanged = AddressField.IsReadOnly != artifact;
         if (addressModeChanged || switched)
@@ -367,6 +381,17 @@ public partial class BrowserView : UserControl
         }
     }
 
+    private static void SetHtmlPermission(CheckBox control, JsonElement toggle)
+    {
+        control.Tag = Text(toggle, "action");
+        var label = Text(toggle, "label");
+        control.Content = label;
+        control.ToolTip = Text(toggle, "hint");
+        control.IsChecked = Flag(toggle, "enabled");
+        AutomationProperties.SetName(control, label);
+        AutomationProperties.SetAutomationId(control, Text(toggle, "id"));
+    }
+
     internal void SetSharedTools(JsonElement tools)
     {
         sharedTools = tools.Clone();
@@ -385,6 +410,8 @@ public partial class BrowserView : UserControl
             "pane.browser.external" => External,
             "pane.browser.inspect" => Inspect,
             "pane.browser.more" => MoreTools,
+            "pane.browser.html.javascript" => HtmlJavascript,
+            "pane.browser.html.network" => HtmlNetwork,
             _ => null,
         }).OfType<Control>().ToArray();
         UpdateBrowserTools(BrowserToolbar.ActualWidth);

@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 use url::Url;
-use yaac_core::{ThreadKey, client::Client};
+use yaac_core::{ThreadKey, client::Client, pane_view::{HtmlPermission, HtmlPermissions}};
 use yaac_protocol::{PreviewPort, PreviewPortsResult, attach, rpc::RpcId};
 
 use crate::file_pane::{Document, FileRequest, FileTree, TabKind, Work};
@@ -17,6 +17,7 @@ struct ArtifactSnapshot {
     #[cfg_attr(not(feature = "preview"), allow(dead_code))]
     path: std::path::PathBuf,
     name: String,
+    html: Option<HtmlPermissions>,
 }
 
 #[derive(Default)]
@@ -38,6 +39,8 @@ pub(crate) struct BrowserTab {
     /// harness logo beside the title (docs/11-preview.md#the-browser-area).
     pub(crate) agent: Option<String>,
     snapshot: Option<ArtifactSnapshot>,
+    #[cfg(feature = "preview")]
+    pub(crate) snapshot_scroll: Option<[f64; 2]>,
     /// For an external host (Android): a navigation serial, raised by every load or history
     /// step the host must carry out, and which history step it is (`None`: load `url`).
     pub(crate) nav: u64,
@@ -54,6 +57,10 @@ pub(crate) struct BrowserTab {
 }
 
 impl BrowserTab {
+    pub(crate) fn html_permissions(&self) -> Option<HtmlPermissions> {
+        self.snapshot.as_ref()?.html
+    }
+
     pub(crate) fn artifact_name(&self) -> Option<&str> {
         let snapshot = self.snapshot.as_ref()?;
         let page = self.url.split('#').next().unwrap_or_default();
@@ -572,8 +579,35 @@ impl Browsers {
         client.track_browser_host(key);
         let url = Url::parse(ARTIFACT_URL).expect("static document URL");
         let id = self.new_tab(client, key)?;
-        self.tab_mut(key, id).expect("new tab").snapshot = Some(ArtifactSnapshot { path: file.to_owned(), name });
+        let html = file.extension().and_then(|ext| ext.to_str())
+            .filter(|ext| matches!(*ext, "html" | "htm"))
+            .map(|_| HtmlPermissions::default());
+        self.tab_mut(key, id).expect("new tab").snapshot = Some(ArtifactSnapshot {
+            path: file.to_owned(), name, html,
+        });
         self.load_url(client, key, id, url)
+    }
+
+    /// UI command for the active tab. Agent tools never enter this path.
+    pub(crate) fn set_html_permission(
+        &mut self, key: &ThreadKey, id: u64, permission: HtmlPermission, enabled: bool,
+    ) -> bool {
+        let Some(area) = self.areas.get_mut(key).filter(|area| !area.chat && area.active == id) else {
+            return false;
+        };
+        let Some(tab) = area.tabs.iter_mut().find(|tab| tab.id == id) else { return false };
+        let Some(permissions) = tab.snapshot.as_mut().and_then(|snapshot| snapshot.html.as_mut()) else {
+            return false;
+        };
+        if !permissions.set(permission, enabled) { return false }
+        if tab.started || tab.socks.is_some() {
+            tab.started = false;
+            tab.loading = true;
+            tab.error = None;
+            tab.back = false;
+            tab.forward = false;
+        }
+        true
     }
 
     pub(crate) fn navigate(
@@ -585,6 +619,9 @@ impl Browsers {
     ) -> Result<(), String> {
         if !supported(client, key) {
             return Err("Target port forwarding unavailable".into());
+        }
+        if self.tab(key, id).is_some_and(|tab| tab.html_permissions().is_some()) {
+            return Err("This HTML tab is confined to its document".into());
         }
         let url = address(input)?;
         if client.browser_host(key).is_some_and(|host| !host.here) {
@@ -637,7 +674,12 @@ impl Browsers {
         tab.error = None;
         let url = tab.url.clone();
         let snapshot = tab.snapshot.as_ref().map(|snapshot| snapshot.path.clone());
-        Some(self.host.open_document(&url, Some(socks), snapshot, wake))
+        let html = tab.html_permissions().map(|permissions| yaac_preview::wire::HtmlOptions {
+            javascript: permissions.javascript,
+            network: permissions.network,
+            scroll: tab.snapshot_scroll,
+        });
+        Some(self.host.open_document(&url, Some(socks), snapshot, html, wake))
     }
 
     #[cfg(feature = "preview")]
@@ -982,11 +1024,43 @@ mod tests {
     }
 
     #[test]
+    fn only_the_selected_html_tab_accepts_user_permissions() {
+        use HtmlPermission::{Javascript, Network};
+        let key = yaac_core::demo::threads::orchestrator();
+        let mut browsers = Browsers::default();
+        let html = browsers.insert(&key);
+        let second = browsers.insert(&key);
+        let regular = browsers.insert(&key);
+        for id in [html, second] {
+            let tab = browsers.tab_mut(&key, id).unwrap();
+            tab.snapshot = Some(ArtifactSnapshot {
+                path: "snapshot.htm".into(), name: "demo.htm".into(),
+                html: Some(HtmlPermissions::default()),
+            });
+            tab.started = true;
+        }
+
+        assert!(!browsers.set_html_permission(&key, regular, Javascript, true));
+        assert!(!browsers.set_html_permission(&key, html, Javascript, true));
+        browsers.select(&key, html);
+        assert!(browsers.set_html_permission(&key, html, Javascript, true));
+        assert!(!browsers.set_html_permission(&key, html, Javascript, true));
+        assert!(!browsers.tab(&key, html).unwrap().started);
+        assert!(browsers.set_html_permission(&key, html, Network, true));
+        assert!(browsers.set_html_permission(&key, html, Javascript, false));
+        assert_eq!(browsers.tab(&key, html).unwrap().html_permissions(),
+            Some(HtmlPermissions { javascript: false, network: true }));
+        assert_eq!(browsers.tab(&key, second).unwrap().html_permissions(), Some(HtmlPermissions::default()));
+        assert!(browsers.tab(&key, regular).unwrap().html_permissions().is_none());
+    }
+
+    #[test]
     fn generated_document_displays_its_original_filename() {
         let mut tab = BrowserTab {
             snapshot: Some(ArtifactSnapshot {
                 path: "YAAC-document-123.txt".into(),
                 name: "runbook.md".into(),
+                html: None,
             }),
             ..BrowserTab::default()
         };

@@ -8,6 +8,7 @@ use std::{
     process::{Command, Stdio},
     sync::{
         Arc, Mutex, Weak,
+        atomic::{AtomicI32, Ordering},
         mpsc::{self, Receiver, Sender},
     },
     thread,
@@ -178,7 +179,7 @@ impl BrowserHost {
         socks: Option<u16>,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Tab {
-        self.open_document(url, socks, None, wake)
+        self.open_document(url, socks, None, None, wake)
     }
 
     /// Opens a tab, optionally serving a host-prepared snapshot in this tab's own context.
@@ -187,9 +188,10 @@ impl BrowserHost {
         url: &str,
         socks: Option<u16>,
         snapshot: Option<std::path::PathBuf>,
+        html: Option<crate::wire::HtmlOptions>,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Tab {
-        self.open_tab(Action::Open { url: url.into(), socks, snapshot }, false, wake)
+        self.open_tab(Action::Open { url: url.into(), socks, snapshot, html }, false, wake)
     }
 
     fn open_tab(
@@ -248,7 +250,6 @@ impl BrowserHost {
             id,
             session,
             updates,
-            call: 2,
             diagnostics,
         };
         let _ = tab.session.commands.send(Request {
@@ -296,7 +297,6 @@ pub struct Tab {
     id: u64,
     session: Arc<Session>,
     updates: Receiver<Update>,
-    call: i32,
     diagnostics: Arc<Mutex<Diagnostics>>,
 }
 impl Tab {
@@ -381,13 +381,16 @@ impl Tab {
     /// Responses carry the returned id in Event::DevTools. Unsolicited console/exception/network
     /// events carry a CDP method. There is no remote debugging port.
     pub fn devtools_command(&mut self, method: &str, params: serde_json::Value) -> i32 {
-        self.call += 1;
+        // The visible tab can survive a CEF recreation. Never reuse a reply id on its
+        // replacement while the controller could still be waiting for an old command.
+        static NEXT_CALL: AtomicI32 = AtomicI32::new(3);
+        let id = NEXT_CALL.fetch_add(1, Ordering::Relaxed);
         self.send(Action::DevTools {
-            id: self.call,
+            id,
             method: method.into(),
             params,
         });
-        self.call
+        id
     }
 }
 impl Drop for Tab {

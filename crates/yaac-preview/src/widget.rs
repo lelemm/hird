@@ -29,6 +29,7 @@ struct Dialog {
 /// egui adapter for one tab. Call set_hidden(true) when the owner stops drawing it;
 /// ui restores visibility. BrowserHost also provides a renderer-neutral tab API.
 pub struct Preview {
+    pub scroll_offset: Option<[f64; 2]>,
     pub tab: Tab,
     pub state: PageState,
     pub devtools_title: String,
@@ -67,6 +68,7 @@ impl Preview {
             }
         });
         Self {
+            scroll_offset: None,
             tab,
             state: PageState {
                 url: url.into(),
@@ -149,6 +151,7 @@ impl Preview {
                         filters,
                     } => self.tab.choose_files(mode, title, default_path, filters),
                     Event::Url(s) => self.state.url = s,
+                    Event::ScrollOffset(offset) => self.scroll_offset = Some(offset),
                     Event::ExternalLink(url) => {
                         self.external_links.push(url);
                         ctx.request_repaint();

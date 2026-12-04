@@ -1,6 +1,12 @@
 //! Private controller/browser-host pipe protocol. Coordinates are CEF device-independent pixels.
 use serde::{Deserialize, Serialize};
 
+pub const ARTIFACT_URL: &str = "https://artifact.invalid/document";
+
+pub fn snapshot_url(url: &str) -> bool {
+    url.split('#').next() == Some(ARTIFACT_URL)
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Request {
     pub tab: u64,
@@ -13,6 +19,8 @@ pub enum Action {
         socks: Option<u16>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         snapshot: Option<std::path::PathBuf>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        html: Option<HtmlOptions>,
     },
     Close,
     Shutdown,
@@ -66,6 +74,39 @@ pub enum Action {
         params: serde_json::Value,
     },
 }
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub struct HtmlOptions {
+    pub javascript: bool,
+    pub network: bool,
+    pub scroll: Option<[f64; 2]>,
+}
+
+impl HtmlOptions {
+    pub fn content_security_policy(self) -> String {
+        let scripts = if self.javascript { " allow-scripts" } else { "" };
+        let remote = if self.network { " http: https:" } else { "" };
+        let script_src = if self.javascript {
+            format!("'unsafe-inline' 'unsafe-eval' data: blob:{remote}")
+        } else {
+            "'none'".into()
+        };
+        let connect_src = if self.network { "http: https: ws: wss:" } else { "'none'" };
+        let media_src = if self.network { "data: http: https:" } else { "'none'" };
+        // The sandbox omits allow-same-origin even when JavaScript is enabled. Frame, worker,
+        // object and manifest sources inherit default-src 'none'.
+        format!("sandbox allow-popups{scripts}; default-src 'none'; script-src {script_src}; \
+            style-src 'unsafe-inline'{remote}; img-src data:{remote}; font-src data:{remote}; \
+            media-src {media_src}; connect-src {connect_src}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+    }
+
+    pub fn allows_request(self, url: &str, navigation: bool) -> bool {
+        if navigation { return snapshot_url(url) || url == "about:blank"; }
+        url.starts_with("data:") || url.starts_with("blob:")
+            || (self.network && ["http://", "https://", "ws://", "wss://"]
+                .iter().any(|prefix| url.starts_with(prefix)))
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Pointer {
     Move,
@@ -94,6 +135,7 @@ pub enum Event {
         filters: Vec<String>,
     },
     Url(String),
+    ScrollOffset([f64; 2]),
     ExternalLink(String),
     Title(String),
     Loading {
@@ -149,6 +191,35 @@ pub const WEBRTC_POLICY: (&str, &str) = ("webrtc.ip_handling_policy", "disable_n
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn html_permissions_default_off_and_never_remove_the_origin_sandbox() {
+        let old: Request = serde_json::from_value(serde_json::json!({
+            "tab": 1,
+            "action": { "Open": { "url": ARTIFACT_URL, "socks": 1234, "snapshot": "page.htm" } }
+        })).unwrap();
+        assert!(matches!(old.action, Action::Open { html: None, .. }));
+        let default = HtmlOptions::default();
+        assert!(!default.javascript);
+        assert!(!default.network);
+        for javascript in [false, true] {
+            for network in [false, true] {
+                let permissions = HtmlOptions { javascript, network, scroll: None };
+                let csp = permissions.content_security_policy();
+                assert_eq!(csp.contains("allow-scripts"), javascript);
+                assert_eq!(csp.contains("https:"), network);
+                assert!(!csp.contains("allow-same-origin"));
+                assert!(csp.contains("form-action 'none'"));
+                assert!(permissions.allows_request(ARTIFACT_URL, true));
+                assert!(permissions.allows_request("data:image/png;base64,", false));
+                assert_eq!(permissions.allows_request("https://example.org/style.css", false), network);
+                assert!(!permissions.allows_request("https://example.org/other", true));
+                for url in ["file:///tmp/other", "chrome://settings", "devtools://devtools/"] {
+                    assert!(!permissions.allows_request(url, false));
+                }
+            }
+        }
+    }
+
     #[test]
     fn every_host_goes_through_the_target_proxy() {
         let settings = proxy_settings(4321);
