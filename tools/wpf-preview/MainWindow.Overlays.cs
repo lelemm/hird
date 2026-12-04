@@ -216,7 +216,7 @@ public partial class MainWindow
                 Send("dialog.cancel", new { id, instance });
             };
             surface.Show();
-            if (dialogExplicit) cancel.Focus();
+            if (dialogExplicit) FocusDialogWhenArranged(surface, cancel);
         }
         dialogBody!.Text = Text(data, "body");
         dialogBody.Visibility = dialogBody.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
@@ -244,11 +244,8 @@ public partial class MainWindow
                 keepDraftsFromNewerEdits: editedSinceFrame, lockFields: Flag(data, "creating") || Flag(data, "writing"),
                 lockChecks: Flag(data, "creating"));
             if (opening && !dialogExplicit)
-            {
-                if (firstPresentedControl is { } first) first.Focus();
-                else if (dialogSubmit.Visibility == Visibility.Visible) dialogSubmit.Focus();
-                else dialogCancel!.Focus();
-            }
+                FocusDialogWhenArranged(dialog!, firstPresentedControl ??
+                    (dialogSubmit.Visibility == Visibility.Visible ? dialogSubmit : dialogCancel!));
             return;
         }
         if (pullRequestForm is { } pr)
@@ -333,6 +330,16 @@ public partial class MainWindow
         }
         if (opening && dialog!.IsKeyboardFocused)
             dialog.MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
+    }
+
+    private void FocusDialogWhenArranged(ModalSurface surface, FrameworkElement control)
+    {
+        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Input, () =>
+        {
+            if (TopModal != surface || !control.IsVisible || !control.IsEnabled) return;
+            if (Keyboard.FocusedElement == surface || !surface.IsKeyboardFocusWithin)
+                control.Focus();
+        });
     }
 
     private void RenderDialogExtras(JsonElement data, string id, string instance)
