@@ -285,6 +285,16 @@ pub const FILES_UNAVAILABLE: &str = "The target is offline or does not offer its
 pub const OPEN_THREAD_FIRST: &str = "Open a thread first";
 pub const INSPECT_BINDING: &str = "F12";
 pub const BROWSER_ADDRESS: &str = "Address";
+pub const BROWSER_ADDRESS_ANCHOR: &str = "pane.browser.address";
+pub const BROWSER_LEADING_TOOLS: [Tool; 3] = [Tool::Back, Tool::Forward, Tool::ReloadPage];
+pub const BROWSER_TRAILING_TOOLS: [Tool; 2] = [Tool::OpenExternal, Tool::Inspect];
+
+pub fn browser_toolbar_focus_order() -> impl Iterator<Item = &'static str> {
+    BROWSER_LEADING_TOOLS.into_iter().map(|tool| tool.view().0)
+        .chain(std::iter::once(BROWSER_ADDRESS_ANCHOR))
+        .chain(BROWSER_TRAILING_TOOLS.into_iter().map(|tool| tool.view().0))
+        .chain(std::iter::once(Tool::BrowserMore.view().0))
+}
 pub const ADDRESS_PROMPT: &str = "Enter a URL or a port";
 pub const BROWSER_TOOLS_MIN_WIDTH: f32 = 5.0 * (row::ICON_HIT + space::XS) + pane::ADDRESS_MIN;
 pub const START_SERVER: &str = "Start your dev server — it shows up here.";

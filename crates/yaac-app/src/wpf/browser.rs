@@ -11,12 +11,16 @@ use super::files::{self, FilesPipe};
 use crate::{app::YaacApp, preview_controller};
 
 pub(super) fn tools() -> Value {
-    use yaac_core::pane_view::Tool;
-    [Tool::Back, Tool::Forward, Tool::ReloadPage, Tool::StopPage, Tool::OpenExternal, Tool::Inspect, Tool::BrowserMore]
-        .into_iter().map(|tool| {
+    use yaac_core::pane_view::{self, Tool};
+    let mut tools = pane_view::BROWSER_LEADING_TOOLS.into_iter()
+        .chain(pane_view::BROWSER_TRAILING_TOOLS)
+        .chain([Tool::StopPage, Tool::BrowserMore])
+        .map(|tool| {
             let (id, label, glyph) = tool.view();
             (id.to_owned(), json!({ "id": id, "label": label, "glyph": glyph, "shortcut": tool.shortcut() }))
-        }).collect::<serde_json::Map<_, _>>().into()
+        }).collect::<serde_json::Map<_, _>>();
+    tools.insert("focusOrder".into(), json!(pane_view::browser_toolbar_focus_order().collect::<Vec<_>>()));
+    tools.into()
 }
 
 #[cfg(feature = "preview")]

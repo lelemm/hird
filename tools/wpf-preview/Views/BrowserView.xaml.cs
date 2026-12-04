@@ -22,6 +22,7 @@ public partial class BrowserView : UserControl
     private bool windowShown;
     private bool addressDirty, updatingAddress, composing;
     private bool browserActive, chat;
+    private Control[] browserToolbarStops = [];
     private string chatTitle = "", chatLogo = "", chatLogoColor = "", dismissedError = "";
     private bool chatMarked;
     private string chatTone = "";
@@ -67,6 +68,7 @@ public partial class BrowserView : UserControl
         DismissError.Click += (_, _) => { dismissedError = ErrorBanner.Text; ErrorRow.Visibility = Visibility.Collapsed; };
         DiscoverySpinner.Content = new RunningSpinner();
         Landing.PreviewKeyDown += LandingKeyDown;
+        NavigationTools.PreviewKeyDown += (_, args) => MoveTabFocus(args, browserToolbarStops);
         TabAvailable.SizeChanged += (_, _) => SizeTabs();
         TabStrip.PreviewKeyDown += TabStripKeyDown;
         TabViewport.MouseEnter += (_, _) => UpdateTabScrollbar();
@@ -374,6 +376,17 @@ public partial class BrowserView : UserControl
         SetTool(External, "pane.browser.external");
         SetTool(Inspect, "pane.browser.inspect");
         SetTool(MoreTools, "pane.browser.more");
+        browserToolbarStops = tools.Value("focusOrder").Elements().Select(item => item.GetString() switch
+        {
+            "pane.browser.back" => Back,
+            "pane.browser.forward" => Forward,
+            "pane.browser.reload" => Reload,
+            "pane.browser.address" => (Control)AddressField,
+            "pane.browser.external" => External,
+            "pane.browser.inspect" => Inspect,
+            "pane.browser.more" => MoreTools,
+            _ => null,
+        }).OfType<Control>().ToArray();
         UpdateBrowserTools(BrowserToolbar.ActualWidth);
     }
 
@@ -518,13 +531,15 @@ public partial class BrowserView : UserControl
         Command?.Invoke("browser.new", new { thread });
     }
 
-    private void LandingKeyDown(object sender, KeyEventArgs e)
+    private void LandingKeyDown(object sender, KeyEventArgs e) =>
+        MoveTabFocus(e, PortList.Children.OfType<Button>().Cast<Control>().Prepend(AddressField));
+
+    private static void MoveTabFocus(KeyEventArgs e, IEnumerable<Control> controls)
     {
         if (e.Key != Key.Tab || Keyboard.Modifiers is not (ModifierKeys.None or ModifierKeys.Shift))
             return;
 
-        var stops = PortList.Children.OfType<Button>().Cast<Control>().Prepend(AddressField)
-            .Where(control => control.IsVisible && control.IsEnabled).ToArray();
+        var stops = controls.Where(control => control.IsVisible && control.IsEnabled && control.Focusable).ToArray();
         var focused = Array.IndexOf(stops, Keyboard.FocusedElement as Control);
         var next = focused + (Keyboard.Modifiers == ModifierKeys.Shift ? -1 : 1);
         if (focused >= 0 && next >= 0 && next < stops.Length)

@@ -1276,7 +1276,7 @@ fn address_field(
     } else {
         ux::glyph(ui.painter(), c, row::ICON, if state.read_only { icon::FILE } else { icon::GLOBE }, p.text2);
     }
-    ux_side::record_visible(ui, "pane.browser.address", crate::anchors::Anchor {
+    ux_side::record_visible(ui, pane_view::BROWSER_ADDRESS_ANCHOR, crate::anchors::Anchor {
         visual: rect, hit: (!state.read_only).then_some(rect), text: r.text,
     });
     if state.read_only {
@@ -1432,18 +1432,20 @@ fn draw(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey) {
                 egui::Vec2::splat(row::ICON_HIT),
             );
             let stride = row::ICON_HIT + space::XS;
-            back |= tool_at(ui, &p, hit(row.left()), Tool::Back, None, tab.back && has_page).clicked();
-            forward |= tool_at(ui, &p, hit(row.left() + stride), Tool::Forward, None, tab.forward && has_page).clicked();
-            reload |= tool_at(ui, &p, hit(row.left() + stride * 2.), if tab.loading { Tool::StopPage } else { Tool::ReloadPage }, None, has_page).clicked();
-            let address_left = row.left() + stride * 3.;
+            let [back_tool, forward_tool, reload_tool] = pane_view::BROWSER_LEADING_TOOLS;
+            back |= tool_at(ui, &p, hit(row.left()), back_tool, None, tab.back && has_page).clicked();
+            forward |= tool_at(ui, &p, hit(row.left() + stride), forward_tool, None, tab.forward && has_page).clicked();
+            reload |= tool_at(ui, &p, hit(row.left() + stride * 2.), if tab.loading { Tool::StopPage } else { reload_tool }, None, has_page).clicked();
+            let address_left = row.left() + stride * pane_view::BROWSER_LEADING_TOOLS.len() as f32;
             let right = hit(row.right() - row::ICON_HIT);
             let trailing = if fits { 2. } else { 1. };
             let field_rect = row.shrink2(egui::vec2(0., (BAR_H - control::HEIGHT) / 2.))
                 .with_min_x(address_left).with_max_x(row.right() - trailing * stride);
             let r = address_field(ui, &p, edit, address_id, field_rect, field);
             if fits {
-                external = tool_at(ui, &p, right.translate(egui::vec2(-stride, 0.)), Tool::OpenExternal, None, can_open).clicked();
-                inspect |= tool_at(ui, &p, right, Tool::Inspect, None, has_page).clicked();
+                let [external_tool, inspect_tool] = pane_view::BROWSER_TRAILING_TOOLS;
+                external = tool_at(ui, &p, right.translate(egui::vec2(-stride, 0.)), external_tool, None, can_open).clicked();
+                inspect |= tool_at(ui, &p, right, inspect_tool, None, has_page).clicked();
             } else {
                 match browser_overflow(ui, &p, right, can_open, has_page, force) {
                     Some(Tool::OpenExternal) => external = true,
