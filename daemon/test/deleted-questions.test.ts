@@ -59,15 +59,41 @@ test("a deleted request survives primary storage failure and opens from its dura
   const { requestId } = first.pending()[0]!;
   const saved = path.join(home, "deleted-question-recovery", `${requestId}.json`);
   assert.equal(JSON.parse(fs.readFileSync(saved, "utf8")).request.questions[0].text, "Where next?");
-  fs.unlinkSync(primary);
   first.close();
   const recovered = new DeletedQuestions(home, () => {});
-  assert.equal(recovered.pending()[0]?.requestId, requestId);
-  await recovered.respond(requestId, { requestKind: "dialog", cancelled: true }, () => undefined);
-  recovered.close();
-  const settled = new DeletedQuestions(home, () => {});
-  t.after(() => settled.close());
-  assert.deepEqual(settled.pending(), []);
+  try {
+    assert.equal(recovered.pending()[0]?.requestId, requestId);
+    let effects = 0;
+    const response = { requestKind: "dialog", action: "answer", values: { q0: "Continue here" } };
+    const provider = {
+      hasPendingRequest: () => true,
+      respond: async () => {
+        effects++;
+        assert.equal(JSON.parse(fs.readFileSync(saved, "utf8")).phase, "offered");
+      },
+    } as unknown as HarnessProvider;
+    await recovered.respond(requestId, response, () => provider);
+    assert.equal(effects, 1);
+    recovered.close();
+
+    const afterOffer = new DeletedQuestions(home, () => {});
+    try {
+      assert.match(JSON.stringify(afterOffer.pending()[0]), /could not confirm delivery/);
+      await assert.rejects(afterOffer.respond(requestId, response, () => provider));
+      await afterOffer.respond(requestId, { requestKind: "dialog", cancelled: true }, () => undefined);
+      assert.equal(effects, 1);
+      assert.equal(JSON.parse(fs.readFileSync(saved, "utf8")).phase, "dismissed");
+    } finally { afterOffer.close(); }
+  } finally { recovered.close(); }
+  const logs: string[] = [];
+  const settled = new DeletedQuestions(home, () => {}, line => logs.push(line));
+  try {
+    assert.deepEqual(settled.pending(), []);
+    fs.unlinkSync(primary);
+    await until(() => logs.some(line => line.includes("storage recovered")));
+    settled.observe({ ...source, requestId: "new" }, { requestKind: "question", questions: [{ id: "q", text: "Another question" }] });
+    assert.ok(fs.existsSync(primary));
+  } finally { settled.close(); }
 });
 
 test("a deleted request waiting for both stores is published only after local storage recovers", async (t) => {

@@ -282,6 +282,42 @@ test("a native singleton Delete question goes to the inbox and submits to the or
   assert.equal(await visible(), false);
 });
 
+test("a daemon reopens a staged deleted question while its primary store is still blocked", async (t) => {
+  const home = tmpHome();
+  let daemon = await startDaemon(home);
+  let host = await client(daemon);
+  t.after(async () => {
+    await host.close();
+    await daemon.stop("test");
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const start = await startThread(host, "/fake say done");
+  const surviving = await startThread(host, "/fake say still here");
+  for (const { threadId, turnId } of [start, surviving]) {
+    await host.request("thread/subscribe", { threadId, epoch: 1, afterSeq: 0 });
+    await waitTurnDone(host, threadId, turnId);
+  }
+  const { native } = daemon.core.thread(start.threadId)!.record;
+  await host.request("thread/delete", { threadId: start.threadId, opId: opId(), alsoInHarness: true });
+  const primary = path.join(home, "deleted-questions");
+  fs.writeFileSync(primary, "fixture: primary directory unavailable");
+  emitLateDeletedQuestion(daemon, native, "before-reopen");
+  const inbox = () => host.request<InboxListResult>("inbox/list", {});
+  const [late] = (await inbox()).requests;
+  assert.ok(late);
+  await host.close();
+  await daemon.stop("reopen with broken primary");
+  daemon = await startDaemon(home);
+  host = await client(daemon);
+  assert.equal((await inbox()).requests[0]?.requestId, late.requestId);
+  assert.ok((await readAll(host, surviving.threadId)).flatMap(page => page.items)
+    .some(item => item.kind === "agentMessage" && item.text === "still here"));
+  await host.request("inbox/respond", { opId: opId(), requestId: late.requestId,
+    response: { requestKind: "dialog", cancelled: true } });
+  assert.deepEqual((await inbox()).requests, []);
+  assert.ok(fs.statSync(primary).isFile());
+});
+
 test("input validation: models from the live list, images only where the model can see them", async () => {
   const home = tmpHome();
   const daemon = await startDaemon(home);

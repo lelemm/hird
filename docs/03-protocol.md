@@ -282,7 +282,9 @@ P587 uses the same inbox dialog for late requests from verified native Deletes.
 can submit. An answer requires a verified pending request in the original provider
 store and a durable handoff record. Dismiss settles the entry locally. A verified
 native Delete excludes the conversation from sidebar, lookup and discovery results,
-even when the provider still returns its metadata.
+even when the provider still returns its metadata. A request staged in the recovery
+store stays available after a restart with the primary still blocked. Its answer
+fence and terminal state use the same recovery store.
 
 A thread dialog uses `thread/event` and `request/respond`. Updating `channelOpen` or
 resolving a thread dialog replaces the request item with `itemUpdated`. The daemon validates

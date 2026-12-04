@@ -18,6 +18,8 @@ interface DeletedQuestion {
   request: RaisedRequest;
   phase: "pending" | "offered" | "resolved" | "dismissed" | "unknown";
   answer?: RequestResponse;
+  /** Once staged here, all answer fences and outcomes are written here too. */
+  recoveryOwner?: true;
 }
 
 const PREFIX = "deleted-question-";
@@ -121,6 +123,7 @@ export class DeletedQuestions {
   private readonly dir: string;
   private readonly recoveryDir: string;
   private readonly rows = new Map<string, DeletedQuestion>();
+  private readonly storageUnavailable = new Set<string>();
   private readonly unwritten = new Map<string, DeletedQuestion>();
   private retry: ReturnType<typeof setTimeout> | undefined;
   private closed = false;
@@ -129,28 +132,46 @@ export class DeletedQuestions {
     private readonly log: (message: string) => void = () => {}) {
     this.dir = path.join(home, "deleted-questions");
     this.recoveryDir = path.join(home, "deleted-question-recovery");
-    // The recovery directory contains only initial raises. A later primary phase is authoritative.
-    this.load(this.recoveryDir);
     this.load(this.dir);
+    this.load(this.recoveryDir);
+    this.scheduleRecovery();
   }
 
   private load(dir: string): void {
-    let files: string[];
-    try { files = fs.readdirSync(dir); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-      throw error;
-    }
-    for (const file of files) {
-      if (!/^deleted-question-[a-f0-9]{64}\.json$/.test(file)) continue;
-      const record = readJson<DeletedQuestion>(path.join(dir, file));
-      if (!record?.source || questionId(record.source) + ".json" !== file
-        || !REQUEST_KINDS.has(record.request?.requestKind)
-        || (record.request.requestKind === "question" && !Array.isArray(record.request.questions))
-        || !PHASES.has(record.phase) || (dir === this.recoveryDir && record.phase !== "pending")) {
-        throw new Error(`Invalid deleted-worker request record: ${file}`);
+    try {
+      let files: string[];
+      try { files = fs.readdirSync(dir); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        files = [];
       }
-      this.rows.set(file.slice(0, -5), record.phase === "offered" ? { ...record, phase: "unknown" } : record);
+      const loaded: Array<[string, DeletedQuestion]> = [];
+      for (const file of files) {
+        if (!/^deleted-question-[a-f0-9]{64}\.json$/.test(file)) continue;
+        const record = readJson<DeletedQuestion>(path.join(dir, file));
+        if (!record?.source || questionId(record.source) + ".json" !== file
+          || !REQUEST_KINDS.has(record.request?.requestKind)
+          || (record.request.requestKind === "question" && !Array.isArray(record.request.questions))
+          || !PHASES.has(record.phase) || (record.recoveryOwner && dir !== this.recoveryDir)) {
+          throw new Error(`Invalid deleted-worker request record: ${file}`);
+        }
+        loaded.push([file.slice(0, -5), record.phase === "offered" ? { ...record, phase: "unknown" } : record]);
+      }
+      const recovered = this.storageUnavailable.delete(dir);
+      for (const [id, record] of loaded) {
+        const current = this.rows.get(id);
+        // A staged raise can share a name with a primary rename whose fsync failed.
+        // Never replace a durable answer fence or settled state with an earlier raise.
+        if (current && (!isOpen(current) || (record.phase === "pending"
+          && (current.phase !== "pending" || (current.recoveryOwner && dir === this.dir))))) continue;
+        this.rows.set(id, record);
+        if (recovered) this.notify(item(id, record));
+      }
+      if (recovered) this.log(`Deleted-worker request storage recovered: ${dir}.`);
+    } catch (error) {
+      const reason = (error as NodeJS.ErrnoException).code ?? (error instanceof SyntaxError ? "invalid JSON" : (error as Error).message);
+      if (!this.storageUnavailable.has(dir)) this.log(`Deleted-worker request storage is unavailable: ${dir}: ${reason}`);
+      this.storageUnavailable.add(dir);
     }
   }
 
@@ -163,6 +184,7 @@ export class DeletedQuestions {
   }
 
   close(): void {
+    if (this.closed) return;
     clearTimeout(this.retry);
     this.flushRaises();
     if (this.unwritten.size) this.log(`Storage still unavailable for ${this.unwritten.size} deleted-worker requests at shutdown.`);
@@ -181,14 +203,21 @@ export class DeletedQuestions {
     if (this.writeRaise(id, record)) return;
     this.log(`Deleted-worker request ${id} is waiting for storage.`);
     this.unwritten.set(id, record);
-    this.scheduleRaises();
+    this.scheduleRecovery();
   }
 
   private writeRaise(id: string, record: DeletedQuestion): boolean {
-    try { this.write(this.dir, id, record); }
-    catch {
-      try { this.write(this.recoveryDir, id, record); }
+    try {
+      if (this.storageUnavailable.has(this.dir)) throw new Error("Primary store recovery is pending.");
+      this.write(this.dir, id, record);
+    } catch {
+      // A successful primary read ruled out a previous offer for this id. If that
+      // read failed, stage the raise but require recovery before offering an answer.
+      if (this.storageUnavailable.has(this.recoveryDir)) return false;
+      const staged: DeletedQuestion = this.storageUnavailable.has(this.dir) ? record : { ...record, recoveryOwner: true };
+      try { this.write(this.recoveryDir, id, staged); }
       catch { return false; }
+      record = staged;
     }
     this.publish(id, record);
     return true;
@@ -196,16 +225,17 @@ export class DeletedQuestions {
 
   private flushRaises(): void {
     for (const [id, record] of this.unwritten) {
-      if (this.writeRaise(id, record)) this.unwritten.delete(id);
+      if (this.rows.has(id) || this.writeRaise(id, record)) this.unwritten.delete(id);
     }
   }
 
-  private scheduleRaises(): void {
-    if (this.retry || this.closed || !this.unwritten.size) return;
+  private scheduleRecovery(): void {
+    if (this.retry || this.closed || !(this.unwritten.size || this.storageUnavailable.size)) return;
     this.retry = setTimeout(() => {
       this.retry = undefined;
+      for (const dir of [...this.storageUnavailable]) this.load(dir);
       this.flushRaises();
-      this.scheduleRaises();
+      this.scheduleRecovery();
     }, 500);
     this.retry.unref();
   }
@@ -226,6 +256,9 @@ export class DeletedQuestions {
     const record = this.rows.get(id);
     if (!record || !isOpen(record)) throw new RpcError("request_not_pending", "This question has already been settled.");
     const { answer } = parseAnswer(raw, layout(record));
+    if (!record.recoveryOwner && (this.storageUnavailable.has(this.dir) || this.storageUnavailable.has(this.recoveryDir))) {
+      throw new RpcError("pending_work_unknown", "YAAC is recovering this request's storage. Try again after storage recovers.");
+    }
     if (answer.cancelled) {
       this.save(id, { ...record, phase: "dismissed" });
       return;
@@ -250,7 +283,7 @@ export class DeletedQuestions {
 
   private save(id: string, record: DeletedQuestion): void {
     if (this.closed) throw new RpcError("outcome_unknown", "The target is stopping.");
-    this.write(this.dir, id, record);
+    this.write(record.recoveryOwner ? this.recoveryDir : this.dir, id, record);
     this.publish(id, record);
   }
 

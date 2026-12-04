@@ -838,7 +838,8 @@ removed worker appears as “From a deleted worker” in the target's Needs you 
 (P587). The daemon records each request before publishing it. If the primary write
 fails, it tries the separate recovery directory. When both writes fail, the daemon
 keeps the observation and retries local storage without asking the harness to emit
-it again. Late approvals require a deliberate decision from the user, using the
+it again. A blocked primary store can recover in the background. Requests already
+staged in recovery keep their handoff fence and answer there. Late approvals require a deliberate decision from the user, using the
 choices the harness supplied. The daemon sends an explicit answer only to a
 verified pending request, after durably recording the handoff. When delivery is
 uncertain, the inbox retains the request and offers Dismiss. Verified native
