@@ -40,6 +40,7 @@ public partial class SettingsView
         private bool clearOnSubmit;
         private bool enabled;
         private bool revealed;
+        private bool panelField;
         private string validation = "";
         private string? selection;
         private string selectorScope = "";
@@ -164,17 +165,26 @@ public partial class SettingsView
                 if (reveal is not null)
                     AutomationProperties.SetName(reveal, name);
 
+                panelField = Flag(field, "panelField");
                 if (type == "textarea" && text is not null)
                 {
                     if (field.TryGetProperty("height", out var height) && height.TryGetDouble(out var pixels))
                         text.Height = Math.Clamp(pixels, 64, 500);
                     text.MaxLength = field.TryGetProperty("maxLength", out var limit) && limit.TryGetInt32(out var length)
                         ? Math.Max(0, length) : 0;
-                    if (Flag(field, "panelField"))
+                    if (panelField)
                     {
                         Root.MaxWidth = double.PositiveInfinity;
                         Root.Margin = new Thickness();
-                        text.SetResourceReference(BackgroundProperty, "YaacPanelInput");
+                        text.Style = (Style)owner.FindResource("YaacSettingsPanelInput");
+                        text.VerticalContentAlignment = VerticalAlignment.Stretch;
+                        text.SetResourceReference(Control.FontSizeProperty, "Design.type.ui.size");
+                        var x = Metric("control.inputPadX");
+                        var y = Metric("space.m");
+                        text.Padding = new Thickness(x, y, x, y);
+                        placeholder.Margin = new Thickness(x, y, x, 0);
+                        placeholder.VerticalAlignment = VerticalAlignment.Top;
+                        placeholder.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.ui.size");
                     }
                 }
 
@@ -780,6 +790,7 @@ public partial class SettingsView
             var empty = type switch
             {
                 "text" or "file" => string.IsNullOrEmpty(text?.Text),
+                "textarea" when panelField => string.IsNullOrEmpty(text?.Text),
                 "choice" => selection is null,
                 "password" => !HasValue,
                 _ => false

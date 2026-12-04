@@ -319,9 +319,9 @@ fn troubleshoot(ui: &mut Ui, app: &mut YaacApp) {
         "settings.flow.troubleshoot",
         model::TROUBLESHOOT_TITLE,
         |ui, p| {
-            ui.add_space(space::L);
+            ui.add_space(model::TROUBLESHOOT_GUIDANCE_GAP);
             paragraph(ui, p, GUIDANCE, text::CAPTION);
-            ui.add_space(space::L);
+            ui.add_space(model::TROUBLESHOOT_GUIDANCE_GAP);
             ui.add_enabled_ui(!pending, |ui| {
                 multiline(
                     ui,

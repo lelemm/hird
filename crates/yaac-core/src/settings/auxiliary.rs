@@ -22,6 +22,7 @@ pub const SOURCE_REPOSITORY: &str = "Source repository";
 pub const OPEN_IN_BROWSER: &str = "Open in browser";
 
 pub const TROUBLESHOOT_GUIDANCE: &str = "Describe the problem and how to reproduce it. YAAC sends the filtered symptom and public source excerpts to the selected harness. Review the report before sharing.";
+pub const TROUBLESHOOT_GUIDANCE_GAP: f32 = crate::design::space::L;
 pub const TROUBLESHOOT_TITLE: &str = "Describe the problem";
 pub const TROUBLESHOOT_NAME: &str = "Support diagnosis";
 pub const TROUBLESHOOT_ACTION: &str = "Diagnose";

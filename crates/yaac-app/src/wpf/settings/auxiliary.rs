@@ -182,5 +182,6 @@ fn troubleshoot_form(app: &YaacApp) -> Value {
         }));
     }
     json!({ "id": "troubleshootForm", "anchor": "settings.flow.troubleshoot", "kind": "panel",
-        "title": shared::TROUBLESHOOT_TITLE, "detail": shared::TROUBLESHOOT_GUIDANCE, "focus": true, "rows": rows })
+        "title": shared::TROUBLESHOOT_TITLE, "detail": shared::TROUBLESHOOT_GUIDANCE,
+        "guidanceGap": shared::TROUBLESHOOT_GUIDANCE_GAP, "focus": true, "rows": rows })
 }

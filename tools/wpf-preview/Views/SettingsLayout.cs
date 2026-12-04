@@ -370,6 +370,13 @@ public partial class SettingsView
                 RevealBottomInset = editor.GetProperty("revealBottomInset").GetDouble();
             }
             if (Flag(section, "tightTitle")) title.Margin = new Thickness();
+            if (section.Value("guidanceGap") is { ValueKind: JsonValueKind.Number } guidance)
+            {
+                var gap = guidance.GetDouble();
+                title.Margin = new Thickness();
+                detail.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.caption.size");
+                detail.Margin = new Thickness(0, gap, 0, gap);
+            }
             var sharedHeader = setting && inlineActions;
             var appearanceHeader = Str(section, "id") == "customThemes";
             var auxiliaryHeader = sharedHeader && Flag(section, "flushRows");
@@ -543,6 +550,7 @@ public partial class SettingsView
         private string statusSample = "";
         private bool columnToggle, providerInstance, providerFormNavigation;
         private bool applying;
+        private TextBlock? formStatusMark;
 
         public bool IsTarget { get; private set; }
         public double StatusWidth => Math.Ceiling(owner.SettingsTextWidth(status.Text, "ui"));
@@ -641,18 +649,7 @@ public partial class SettingsView
                         field => field.Root, field => field.Detach());
                     PositionActions(layout);
                     if (Flag(row, "controlsFirst"))
-                    {
-                        Grid.SetRow(lines, 2);
-                        Grid.SetColumnSpan(lines, 2);
-                        Grid.SetRow(fieldHost, 0);
-                        Grid.SetColumnSpan(actionHost, 1);
-                        Grid.SetColumn(actionHost, 2);
-                        actionHost.HorizontalAlignment = HorizontalAlignment.Right;
-                        actionHost.VerticalAlignment = VerticalAlignment.Bottom;
-                        lines.Children.Remove(label);
-                        lines.Children.Add(label);
-                        AutomationProperties.SetAutomationId(label, Str(row, "labelAnchor"));
-                    }
+                        PositionStatusForm(row);
                     if (Flag(row, "reservedChoice"))
                         ReserveChoiceColumn();
                     else if (Flag(row, "measuredChoice"))
@@ -698,6 +695,47 @@ public partial class SettingsView
         {
             SayRich(status, state);
             status.Foreground = owner.Tone(tone.Length == 0 ? "accent" : tone);
+        }
+
+        private void PositionStatusForm(JsonElement row)
+        {
+            if (formStatusMark is null)
+            {
+                var statusLine = new DockPanel();
+                formStatusMark = new TextBlock { FontFamily = YaacFonts.Icons };
+                formStatusMark.SetResourceReference(TextBlock.TextProperty, "Design.icons.error");
+                formStatusMark.SetResourceReference(FrameworkElement.WidthProperty, "Design.row.slot");
+                formStatusMark.SetResourceReference(TextBlock.FontSizeProperty, "Design.row.icon");
+                formStatusMark.SetResourceReference(TextBlock.ForegroundProperty, "YaacFailure");
+                formStatusMark.SetResourceReference(MarginProperty, "Design.row.gap.right");
+                lines.Children.Remove(status);
+                statusLine.Children.Add(formStatusMark);
+                statusLine.Children.Add(status);
+                Grid.SetRow(statusLine, 1);
+                Grid.SetColumnSpan(statusLine, Root.ColumnDefinitions.Count);
+                Root.Children.Add(statusLine);
+            }
+            bool error = Str(row, "tone") == "error";
+            formStatusMark.Visibility = error ? Visibility.Visible : Visibility.Collapsed;
+            status.SetResourceReference(TextBlock.ForegroundProperty, error ? "YaacText" : "YaacMuted");
+            status.SetResourceReference(TextBlock.FontSizeProperty, error ? "Design.type.ui.size" : "Design.type.caption.size");
+            status.SetResourceReference(TextBlock.LineHeightProperty, error ? "Design.type.ui.line" : "Design.type.caption.line");
+            status.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+            Root.Margin = new Thickness();
+            Grid.SetRow(fieldHost, 0);
+            Grid.SetRow(lines, 2);
+            Grid.SetColumnSpan(lines, 2);
+            lines.SetResourceReference(MarginProperty, "Design.space.l.right");
+            Grid.SetColumnSpan(actionHost, 1);
+            Grid.SetColumn(actionHost, 2);
+            actionHost.HorizontalAlignment = HorizontalAlignment.Right;
+            actionHost.VerticalAlignment = VerticalAlignment.Center;
+            label.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.ui.size");
+            label.SetResourceReference(TextBlock.LineHeightProperty, "Design.type.ui.line");
+            label.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+            label.Height = Metric("control.height");
+            label.Padding = new Thickness(0, (label.Height - label.LineHeight) / 2, 0, 0);
+            AutomationProperties.SetAutomationId(label, Str(row, "labelAnchor"));
         }
 
         public void PositionSectionActions(bool reserveLeadingGap = true)
