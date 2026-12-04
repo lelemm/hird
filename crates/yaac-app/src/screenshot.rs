@@ -28,6 +28,7 @@ const OPT_IN_SCREENS: &[(&str, &str)] = &[
     ("notice-recovered", "footer-target-recovered"),
     ("notice-result", "footer-capitalized-result"),
     ("commander-open-proof", "commander-open-proof"),
+    ("d-inbox-edit-proof", "integrator-edit-proof"),
 ];
 
 /// The screens, by brief number and file name.
@@ -410,7 +411,6 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     // An integrator's dialog from a target's inbox (docs/16): its layout on the dialog host.
     ("d-inbox-table", "integrator-table"),
     ("d-inbox-inputs", "integrator-inputs"),
-    ("d-inbox-edit-proof", "integrator-edit-proof"),
     ("d-inbox-image", "integrator-image"),
     ("d-inbox-nested", "integrator-nested"),
     ("d-inbox-many", "integrator-many-actions"),
