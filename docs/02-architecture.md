@@ -819,7 +819,7 @@ object on Windows, a distro shutdown on WSL. Each is specified and tested on its
 | --- | --- | --- |
 | Conversation transcripts | The **harness** (Codex rollouts, Claude session files) | Single source of truth. `yaacd` does not keep a second transcript. |
 | Thread registry: instance bindings, fork lineage, title overrides, provider-instance config | **Target**, in `~/.yaac/` | It describes things on that machine, and a second host should see the same picture. |
-| Journals and the thread index | **Target**, in `~/.yaac/` | What the host has not seen yet. |
+| Journals and the thread index | **Target**, in `~/.yaac/` | What the host has not seen yet. Pending requests remain readable from the local records while provider metadata is unavailable. |
 | Uploaded attachments | **Target**, in the system temp directory | The harness reads them there; the operating system cleans them up. |
 | Fork handoff transcripts | **Target**, in `~/.yaac/` | A forked thread's inherited history must outlive a reboot. |
 | Targets (SSH and WSL connections, how each SSH connection was set up), appearance, UI preferences | **Host** settings file | They describe this host's view of the world. |

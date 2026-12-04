@@ -927,9 +927,7 @@ export class Core {
       !!rt.activeTurn ||
       rt.runningCommands.length > 0 ||
       rt.dispatching ||
-      rt.pendingRequestCount() > 0 ||
-      this.requestStorage.has(rt) ||
-      this.channels.threadHasPending(rt.id) ||
+      this.hasPendingUserWork(rt) ||
       rt.waiting.size > 0 ||
       rt.queue.length > 0 ||
       rt.userQueue.length > 0 ||
@@ -945,8 +943,8 @@ export class Core {
 
   /** Whether a thread is in the index (listed to clients). */
   private listed(rt: ThreadRuntime, depth = 0): boolean {
-    if (this.channels.threadHasPending(rt.id)) return true;
-    if (rt.record.metadataPending) return this.metadataFailed(rt) && rt.pendingRequestCount() > 0;
+    if (this.hasPendingUserWork(rt)) return true;
+    if (rt.record.metadataPending) return false;
     if (this.neverCut(rt) || this.isOpen(rt)) return true;
     if (this.discoveryOff(rt, depth)) return false;
     return !rt.record.capped || !!rt.record.broughtIn;
@@ -1004,8 +1002,8 @@ export class Core {
   findThread(id: unknown): ThreadRuntime | undefined {
     if (typeof id !== "string") return undefined;
     const rt = this.threads.get(id);
-    if (rt && !rt.deleted && (!rt.record.metadataPending || this.metadataFailed(rt))) {
-      if (!this.index.get(rt.id) && rt.record.capped) this.bringIn(rt);
+    if (rt && !rt.deleted && (!rt.record.metadataPending || this.hasPendingUserWork(rt) || this.metadataFailed(rt))) {
+      if (!rt.record.metadataPending && !this.index.get(rt.id) && rt.record.capped) this.bringIn(rt);
       return rt;
     }
     const memo = this.olderMemo.get(id);
@@ -1578,9 +1576,13 @@ export class Core {
    * background agents run — is waiting on them, as on mesh workers (D188), until they end
    * and the harness resumes it.
    */
+  private hasPendingUserWork(rt: ThreadRuntime): boolean {
+    return rt.pendingRequestCount() > 0 || this.requestStorage.has(rt) || this.channels.threadHasPending(rt.id);
+  }
+
   private stateOf(rt: ThreadRuntime, depth = 0): ThreadSummary["state"] {
     const r = rt.record;
-    if (rt.pendingRequestCount() > 0 || this.requestStorage.has(rt) || this.channels.threadHasPending(rt.id)) return "needsAttention";
+    if (this.hasPendingUserWork(rt)) return "needsAttention";
     if (r.hold) return "stopped";
     if (rt.waiting.size > 0) return "waiting";
     if (rt.activeTurn) return "running";
