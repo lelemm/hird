@@ -25,6 +25,7 @@ import {
   TestClient,
 } from "./helpers.js";
 import { threadDirName } from "../src/session/thread.js";
+import type { ClientSession } from "../src/session/client.js";
 
 const SCRIPT = [
   "Please do the thing.",
@@ -438,6 +439,67 @@ test("backpressure: a client that falls behind gets one itemUpdated with through
   assert.match(timings, /stop provider invocation to completion event: count=\d+/);
   await c.close();
   await daemon.stop("test");
+});
+
+test("the event pump visits ready threads in order, including a wake while the connection is full", async (t) => {
+  const home = tmpHome();
+  const daemon = await startDaemon(home);
+  const host = await client(daemon);
+  t.after(async () => {
+    await host.close();
+    await daemon.stop("test");
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const ids: string[] = [];
+  for (const name of ["first", "second", "idle"]) {
+    const { threadId } = await startThread(host, `/fake say ${name}`);
+    ids.push(threadId);
+    await until(() => daemon.core.thread(threadId)?.lastStatus === "completed");
+    await host.request("thread/subscribe", { threadId });
+  }
+  // Let the replies' initial replay wakes settle before counting live work.
+  await host.request("ping", {});
+  const first = ids[0]!;
+  const second = ids[1]!;
+  const session = [...daemon.core.clients][0] as ClientSession;
+  const backlog = session.view.backlogBytes.bind(session.view);
+  let full = true;
+  let writable: (() => void) | undefined;
+  const lookups: string[] = [];
+  const entries = daemon.core.entriesAfter.bind(daemon.core);
+  const query = t.mock.method(daemon.core, "entriesAfter", (threadId: string, after: number) => {
+    lookups.push(threadId);
+    return entries(threadId, after);
+  });
+  const water = t.mock.method(session.view, "backlogBytes", () => full ? 256 * 1024 : backlog());
+  const resume = t.mock.method(session.view, "whenWritable", (listener: () => void) => { writable = listener; });
+  const append = (id: string, prefix: string) => {
+    const journal = daemon.core.thread(id)!.journal!;
+    for (let n = 1; n <= 3; n++) {
+      const item = { id: `fairness-${prefix}${n}`, turnId: "", kind: "notice" as const,
+        status: "inProgress" as const, noticeKind: "info" as const, text: `${prefix}${n}` };
+      journal.append({ type: "itemStarted", item });
+    }
+  };
+  try {
+    append(first, "a");
+    await until(() => writable, "the pump to park at high water");
+    append(second, "b");
+    assert.equal(lookups.length, 0);
+    full = false;
+    writable!();
+    await host.waitEvent(({ event }) => event.type === "itemStarted" && event.item.id === "fairness-b3", "both threads to get all events");
+    const notices = host.notifications.flatMap(({ method, params }) => {
+      if (method !== "thread/event" || params.event.type !== "itemStarted" || !params.event.item.id.startsWith("fairness-")) return [];
+      return [params.event.item.id];
+    });
+    assert.deepEqual(notices, ["fairness-a1", "fairness-b1", "fairness-a2", "fairness-b2", "fairness-a3", "fairness-b3"]);
+    assert.deepEqual(lookups, [first, second, first, second, first, second]);
+  } finally {
+    water.mock.restore();
+    resume.mock.restore();
+    query.mock.restore();
+  }
 });
 
 test("a retried opId acts once", async () => {

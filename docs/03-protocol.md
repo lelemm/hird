@@ -736,6 +736,9 @@ yaacd:  { mode: "replay", epoch: 3, fromSeq: 399, headSeq: 431, control: "free" 
   Sidebar sync, lookup and subscription details keep the last published view while a thread's
   barrier is pending. Preview, waiting state, usage and the mesh's completed-item notification
   advance with their journal entries.
+- **Ready subscriptions rotate.** A connection sends one event or folded range from each
+  ready thread in turn. A thread that gains new events while the writer is full joins the
+  same round when the writer resumes.
 - **The client commits atomically.** The host cache stores a thread's items and its position
   in one transaction, so a crash cannot leave "data at 410, position at 398" or the reverse.
 - A turn opening waits for its runtime snapshot and journal barriers. After a durable

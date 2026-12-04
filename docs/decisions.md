@@ -320,6 +320,9 @@ applies. Stream the committed prefix through the persistence service. Events rec
 during installation keep their input credit and sequence order. A known failed swap
 keeps the old replay inode and its P426 fallback. An uncertain publication fences
 the affected journal until recovery.
+On a subscribed connection, visit only threads with unsent events. Rotate after each
+event or folded range. Reinsert new wakes during writer backpressure so they survive
+the stall in the same order.
 
 **P564. Proposed.** Bound the wait for provider disposal during shutdown to five seconds.
 On failure or timeout, fence both the registry and native ingress, drain accepted storage

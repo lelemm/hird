@@ -921,6 +921,8 @@ The journal maintenance worker processes one thread at a time, after a turn or w
 busy journal crosses a byte threshold. It streams a committed prefix through the same
 ordered writer, then publishes the replacement name before removing any replay data from
 the in-memory view. New events wait in the accounted append queue during that swap.
+Each target connection keeps a ready set of subscriptions with unsent events. The pump
+visits them in round-robin order and retains new wakes while its writer is backpressured.
 
 Run `yaacd load` on a target to print its latest sample with the current downgrade status.
 The command reads the current durable stop marker and checks that the daemon has released

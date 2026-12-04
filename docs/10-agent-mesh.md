@@ -744,6 +744,7 @@ any other. Each provider adapter has a test proving the model can tell an agent'
   listing uses the local binding and ledger while native metadata is unavailable.
 - A completed worker turn can report its result while journal maintenance is pending. A
   later mesh item or request still waits for its own journal and delivery barriers.
+  A target connection rotates between worker subscriptions that have events ready to send.
 - A `wait` does not destroy what it returns. It hands over messages up to a **cursor**, and the
   mailbox advances only when the agent's next call or next turn confirms that cursor. A `wait`
   that times out or is cancelled has consumed nothing.
