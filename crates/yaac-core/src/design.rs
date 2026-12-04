@@ -165,6 +165,7 @@ pub mod pane {
     pub const LINE_NUMBER_PAD: f32 = super::space::S;
     pub const LINE_NUMBER_END_INSET: f32 = super::space::XS;
     pub const DIFF_SIGN_WIDTH: f32 = super::space::L;
+    pub const DIFF_COLUMN_GAP: f32 = super::space::S;
     pub const FILE_BODY_INSET: f32 = 2.0;
 }
 
@@ -442,7 +443,8 @@ pub fn metrics() -> Value {
             "terminalPanelMin": pane::TERMINAL_PANEL_MIN, "terminalTranscriptMin": pane::TERMINAL_TRANSCRIPT_MIN,
             "terminalDividerHit": pane::TERMINAL_DIVIDER_HIT, "terminalDividerInset": -pane::TERMINAL_DIVIDER_HIT / 2.0,
             "terminalDividerRule": pane::TERMINAL_DIVIDER_RULE, "terminalDividerRuleTop": pane::TERMINAL_DIVIDER_HIT / 2.0 - pane::TERMINAL_DIVIDER_RULE,
-            "lineNumberPad": pane::LINE_NUMBER_PAD, "lineNumberEndInset": pane::LINE_NUMBER_END_INSET, "diffSignWidth": pane::DIFF_SIGN_WIDTH,
+            "lineNumberPad": pane::LINE_NUMBER_PAD, "lineNumberEndInset": pane::LINE_NUMBER_END_INSET,
+            "diffSignWidth": pane::DIFF_SIGN_WIDTH, "diffColumnGap": pane::DIFF_COLUMN_GAP,
             "fileBodyInset": pane::FILE_BODY_INSET,
             "browserToolsMinWidth": crate::pane_view::BROWSER_TOOLS_MIN_WIDTH },
         "commander": {

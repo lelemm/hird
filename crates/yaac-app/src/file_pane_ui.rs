@@ -838,7 +838,7 @@ fn viewer(
                     });
                 };
                 if layout.side {
-                    ui.spacing_mut().item_spacing.x = space::S;
+                    ui.spacing_mut().item_spacing.x = yaac_core::design::pane::DIFF_COLUMN_GAP;
                     ui.columns(2, |ui| {
                         column(&mut ui[0], false);
                         column(&mut ui[1], true);

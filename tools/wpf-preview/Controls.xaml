@@ -59,6 +59,68 @@
           </ControlTemplate.Triggers>
   </ControlTemplate>
 
+  <ControlTemplate x:Key="YaacDocumentScrollThumb" TargetType="Thumb">
+    <Border Background="Transparent">
+      <Border x:Name="Grip" VerticalAlignment="Center" Height="{DynamicResource Design.scroll.thumbRest}"
+              CornerRadius="{DynamicResource Design.radius.control.corners}"
+              Background="{DynamicResource YaacMuted}" Opacity="{DynamicResource Design.scroll.restAlpha}" />
+    </Border>
+    <ControlTemplate.Triggers>
+      <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=ScrollBar}}" Value="True">
+        <Setter TargetName="Grip" Property="Height" Value="{DynamicResource Design.scroll.thumbHover}" />
+        <Setter TargetName="Grip" Property="Opacity" Value="1" />
+      </DataTrigger>
+      <Trigger Property="IsDragging" Value="True">
+        <Setter TargetName="Grip" Property="Height" Value="{DynamicResource Design.scroll.thumbDrag}" />
+        <Setter TargetName="Grip" Property="Opacity" Value="1" />
+      </Trigger>
+    </ControlTemplate.Triggers>
+  </ControlTemplate>
+
+  <Style x:Key="YaacDocumentScrollbar" TargetType="ScrollBar">
+    <Setter Property="Focusable" Value="False" />
+    <Setter Property="UseLayoutRounding" Value="False" />
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="ScrollBar">
+          <Track x:Name="PART_Track" Orientation="{TemplateBinding Orientation}">
+            <Track.DecreaseRepeatButton>
+              <RepeatButton x:Name="Previous" Style="{StaticResource YaacScrollPage}" Command="ScrollBar.PageLeftCommand" />
+            </Track.DecreaseRepeatButton>
+            <Track.Thumb>
+              <Thumb x:Name="DocumentGrip" Template="{StaticResource YaacDocumentScrollThumb}"
+                     MinWidth="{DynamicResource Design.scroll.thumbMin}" />
+            </Track.Thumb>
+            <Track.IncreaseRepeatButton>
+              <RepeatButton x:Name="Next" Style="{StaticResource YaacScrollPage}" Command="ScrollBar.PageRightCommand" />
+            </Track.IncreaseRepeatButton>
+          </Track>
+          <ControlTemplate.Triggers>
+            <Trigger Property="Orientation" Value="Vertical">
+              <Setter TargetName="PART_Track" Property="IsDirectionReversed" Value="True" />
+              <Setter TargetName="Previous" Property="Command" Value="ScrollBar.PageUpCommand" />
+              <Setter TargetName="Next" Property="Command" Value="ScrollBar.PageDownCommand" />
+              <Setter TargetName="DocumentGrip" Property="Template" Value="{StaticResource YaacSharedScrollThumb}" />
+              <Setter TargetName="DocumentGrip" Property="MinWidth" Value="0" />
+              <Setter TargetName="DocumentGrip" Property="MinHeight" Value="{DynamicResource Design.scroll.thumbMin}" />
+            </Trigger>
+            <Trigger Property="Maximum" Value="0">
+              <Setter TargetName="PART_Track" Property="Visibility" Value="Hidden" />
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+    <Style.Triggers>
+      <Trigger Property="Orientation" Value="Vertical">
+        <Setter Property="Width" Value="{DynamicResource Design.scroll.gutter}" />
+      </Trigger>
+      <Trigger Property="Orientation" Value="Horizontal">
+        <Setter Property="Height" Value="{DynamicResource Design.scroll.gutter}" />
+      </Trigger>
+    </Style.Triggers>
+  </Style>
+
   <ControlTemplate x:Key="YaacVerticalViewport" TargetType="ScrollViewer">
     <Grid ClipToBounds="True" Background="{TemplateBinding Background}">
       <Grid.ColumnDefinitions>

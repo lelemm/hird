@@ -35,14 +35,12 @@ internal sealed class FilesEditor : Grid
         ColumnDefinitions.Add(new ColumnDefinition());
         ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0) });
         ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0) });
+        ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0) });
         left = CreateEditor(false);
         right = CreateEditor(true);
-        var divider = new Border();
-        divider.SetResourceReference(BackgroundProperty, "YaacRule");
-        SetColumn(divider, 1);
         SetColumn(right, 2);
+        SetColumnSpan(right, 2);
         Children.Add(left);
-        Children.Add(divider);
         Children.Add(right);
         left.TextArea.TextView.ScrollOffsetChanged += (_, _) => Sync(left, right);
         right.TextArea.TextView.ScrollOffsetChanged += (_, _) => Sync(right, left);
@@ -101,6 +99,7 @@ internal sealed class FilesEditor : Grid
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
         };
+        editor.Resources[typeof(System.Windows.Controls.Primitives.ScrollBar)] = FindResource("YaacDocumentScrollbar");
         editor.SetResourceReference(Control.FontSizeProperty, "Design.type.mono.size");
         editor.SetResourceReference(Control.FontFamilyProperty, YaacFonts.CodeResource);
         editor.SetResourceReference(BackgroundProperty, "YaacCanvas");
@@ -227,11 +226,13 @@ internal sealed class FilesEditor : Grid
     private void Apply(FileLayout value, int? anchor)
     {
         layout = value;
-        ColumnDefinitions[1].Width = new GridLength(value.Right is null ? 0 : 1);
-        ColumnDefinitions[2].Width = value.Right is null ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
-        right.Visibility = value.Right is null ? Visibility.Collapsed : Visibility.Visible;
-        Attach(left, value.Left, value.Right is not null);
-        if (value.Right is { } workingCopy) Attach(right, workingCopy, true);
+        bool paired = value.Right is not null;
+        ColumnDefinitions[1].Width = new GridLength(paired ? DesignResources.Number("pane.diffColumnGap") : 0);
+        ColumnDefinitions[2].Width = paired ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+        ColumnDefinitions[3].Width = new GridLength(paired ? DesignResources.Number("scroll.gutter") : 0);
+        right.Visibility = paired ? Visibility.Visible : Visibility.Collapsed;
+        Attach(left, value.Left, paired);
+        if (value.Right is { } workingCopy) Attach(right, workingCopy, paired, rightColumn: true);
         else right.Document = null;
 
         if (anchor is int row) GoTo(revision, row);
@@ -242,7 +243,7 @@ internal sealed class FilesEditor : Grid
         }
     }
 
-    private static void Attach(TextEditor editor, EditorDocument view, bool paired)
+    private static void Attach(TextEditor editor, EditorDocument view, bool paired, bool rightColumn = false)
     {
         var margin = (DiffMargin)editor.Tag;
         editor.ShowLineNumbers = view.Rows is null;
@@ -251,7 +252,8 @@ internal sealed class FilesEditor : Grid
         else if (view.Rows is null)
             editor.TextArea.LeftMargins.Remove(margin);
         editor.HorizontalScrollBarVisibility = paired ? ScrollBarVisibility.Visible : ScrollBarVisibility.Auto;
-        editor.VerticalScrollBarVisibility = paired ? ScrollBarVisibility.Visible : ScrollBarVisibility.Auto;
+        editor.VerticalScrollBarVisibility = !paired ? ScrollBarVisibility.Auto
+            : rightColumn ? ScrollBarVisibility.Visible : ScrollBarVisibility.Hidden;
         view.Text.SetOwnerThread(Thread.CurrentThread);
         editor.Document = view.Text;
         margin.InvalidateMeasure();
