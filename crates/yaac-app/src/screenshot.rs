@@ -230,6 +230,7 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("34s", "settings-wsl-off"),
     ("35", "sidebar-strip"),
     ("36", "sidebar-wide"),
+    ("36@usage-actions", "expanded-usage-actions"),
     ("discovery-baseline", "sidebar"),
     ("discovery-baseline@folders", "sidebar"),
     ("discovery-baseline@temp-actions", "sidebar"),
@@ -466,6 +467,7 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("110", "rate-limits"),
     ("111", "rate-limits-tooltip"),
     ("112", "rate-limits-strip"),
+    ("112@usage-actions", "compact-usage-actions"),
     ("120", "running-queue"),
     ("120@e-min", "running-queue"),
     ("120@e-pane", "running-queue"),
@@ -1051,6 +1053,25 @@ fn spawn_fixture(app: &mut YaacApp, id: &str) {
 }
 
 pub(crate) fn setup(app: &mut YaacApp, id: &str) {
+    if matches!(id, "36@usage-actions" | "112@usage-actions") {
+        let (base, _) = id.split_once('@').expect("footer action fixture");
+        setup(app, base);
+        if let Some(target) = app.client.state.targets.iter_mut().find(|target| target.entry.enabled && target.connected()) {
+            target.entry.state.daemon = Some(yaac_protocol::attach::DaemonSummary {
+                build: "0.1.0+1".into(),
+                older: true,
+                schema_hash_matches: true,
+                can_update: false,
+                port_forward: false,
+                file_view: false,
+                terminal: false,
+                budget_time_limit: false,
+                terminal_unavailable_reason: None,
+            });
+        }
+        app.ui.limits_tip_force = Some("usage".into());
+        return;
+    }
     if id.starts_with("feedback-1280-spawn-") {
         spawn_fixture(app, id);
         return;
