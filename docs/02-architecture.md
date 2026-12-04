@@ -1262,7 +1262,9 @@ An inconclusive DXGI probe leaves the normal plan in place.
 The executable has no static `opengl32.dll` import. Glutin resolves context operations,
 pixel formats, swaps and procedure lookups through the selected WGL module. Native WGL
 loads System32 OpenGL in both glutin and wgpu's WGL backend. The software path loads `renderers/mesa-26.3.1/opengl32.dll` by absolute
-path, with dependency lookup confined to that directory and System32. It logs GL vendor,
+path, with dependency lookup confined to that directory and System32. Driver loading starts
+on a worker after renderer selection while the app prepares its hub view and native window.
+The startup thread waits for the module only when it creates the WGL display. YAAC logs GL vendor,
 renderer and version, requires llvmpipe and tests a hidden present before creating the app.
 A driver or context failure goes directly to wgpu/DX12 WARP. The existing first-frame marker
 also lets the next start bypass a Mesa attempt that crashed. Settings reports the fallback

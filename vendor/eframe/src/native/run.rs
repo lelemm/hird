@@ -514,7 +514,7 @@ pub fn run_glow(
 
     let software_gl = native_options.software_gl.clone();
     #[cfg(windows)]
-    let driver = software_gl.as_ref().map(|settings| settings.driver.clone());
+    let driver = software_gl.as_ref().map(|settings| (settings.driver.clone(), settings.prepared.clone()));
     let run = || {
         #[cfg(not(target_os = "ios"))]
         if native_options.run_and_return {
@@ -531,8 +531,8 @@ pub fn run_glow(
         run_and_exit(event_loop, glow_eframe, software_gl)
     };
     #[cfg(windows)]
-    if let Some(driver) = driver {
-        return glutin::api::wgl::display::with_driver(&driver, run);
+    if let Some((driver, prepared)) = driver {
+        return glutin::api::wgl::display::with_driver(&driver, prepared, run);
     }
     run()
 }

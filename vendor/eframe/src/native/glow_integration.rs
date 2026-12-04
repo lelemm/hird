@@ -348,7 +348,7 @@ impl<'app> GlowWinitApp<'app> {
             let load = display.load_duration();
             observer(LoadDriver, load);
             observer(Preflight, preflight);
-            observer(Context, started.elapsed().saturating_sub(load + preflight));
+            observer(Context, started.elapsed().saturating_sub(display.load_wait_duration() + preflight));
         }
 
         Ok((glutin_window_context, painter))

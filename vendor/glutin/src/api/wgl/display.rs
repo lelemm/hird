@@ -4,7 +4,8 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::ffi::{self, CStr};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread::{self, JoinHandle};
 use std::fmt;
 use std::time::{Duration, Instant};
 
@@ -25,19 +26,70 @@ use super::WglExtra;
 
 use super::dispatch::Wgl;
 
-thread_local! {
-    static DRIVER: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+type LoadedWgl = Result<(Arc<Wgl>, Duration)>;
+
+/// A Windows OpenGL module being loaded on a worker, with no HWND or GL context.
+#[derive(Clone)]
+pub struct PreparedDriver(Arc<DriverLoad>);
+
+struct DriverLoad {
+    task: Mutex<Option<JoinHandle<LoadedWgl>>>,
+    result: OnceLock<LoadedWgl>,
 }
 
-/// Select an absolute WGL driver path for displays created by this closure on its thread.
-pub fn with_driver<T>(path: &Path, run: impl FnOnce() -> T) -> T {
-    struct Restore(Option<PathBuf>);
+impl fmt::Debug for PreparedDriver {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PreparedDriver")
+            .field("joined", &self.0.result.get().is_some())
+            .finish()
+    }
+}
+
+impl PreparedDriver {
+    /// Begin loading an absolute WGL driver path before a display needs it.
+    pub fn start(path: PathBuf) -> std::io::Result<Self> {
+        let worker = thread::Builder::new().name("wgl-driver".into())
+            .spawn(move || load_wgl(Some(&path)))?;
+        Ok(Self(Arc::new(DriverLoad {
+            task: Mutex::new(Some(worker)),
+            result: OnceLock::new(),
+        })))
+    }
+
+    fn wait(&self) -> LoadedWgl {
+        self.0.result.get_or_init(|| {
+            let worker = self.0.task.lock().unwrap().take().expect("initialized once");
+            worker.join().unwrap_or_else(|_| Err(ErrorKind::InitializationFailed.into()))
+        }).clone()
+    }
+}
+
+fn load_wgl(path: Option<&Path>) -> LoadedWgl {
+    let started = Instant::now();
+    let wgl = Arc::new(Wgl::load(path)?);
+    Ok((wgl, started.elapsed()))
+}
+
+enum Driver {
+    Path(PathBuf),
+    Prepared(PreparedDriver),
+}
+
+thread_local! {
+    static DRIVER: RefCell<Option<Driver>> = const { RefCell::new(None) };
+}
+
+/// Select an absolute WGL driver path, optionally already loading through `prepared`,
+/// for displays created by this closure on its thread.
+pub fn with_driver<T>(path: &Path, prepared: Option<PreparedDriver>, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Driver>);
     impl Drop for Restore {
         fn drop(&mut self) {
             DRIVER.with(|driver| driver.replace(self.0.take()));
         }
     }
-    let _restore = Restore(DRIVER.with(|driver| driver.replace(Some(path.to_owned()))));
+    let selected = prepared.map_or_else(|| Driver::Path(path.to_owned()), Driver::Prepared);
+    let _restore = Restore(DRIVER.with(|driver| driver.replace(Some(selected))));
     run()
 }
 
@@ -72,9 +124,14 @@ impl Display {
             return Err(ErrorKind::NotSupported("provided native display is not supported").into());
         }
 
-        let load_started = Instant::now();
-        let wgl = DRIVER.with(|driver| Wgl::load(driver.borrow().as_deref()))?;
-        let load_duration = load_started.elapsed();
+        let wait_started = Instant::now();
+        let (wgl, load_duration) = DRIVER.with(|driver| match driver.borrow().as_ref() {
+            Some(Driver::Path(path)) => load_wgl(Some(path)),
+            Some(Driver::Prepared(driver)) => driver.wait(),
+            None => load_wgl(None),
+        })?;
+
+        let load_wait_duration = wait_started.elapsed();
 
         // In case native window was provided init extra functions.
         let (wgl_extra, client_extensions) =
@@ -93,7 +150,7 @@ impl Display {
 
         let features = Self::extract_display_features(&client_extensions);
 
-        let inner = Arc::new(DisplayInner { wgl, wgl_extra, features, client_extensions, load_duration });
+        let inner = Arc::new(DisplayInner { wgl, wgl_extra, features, client_extensions, load_duration, load_wait_duration });
 
         Ok(Display { inner })
     }
@@ -101,6 +158,11 @@ impl Display {
     /// Time spent loading the driver module and resolving its base WGL symbols.
     pub fn load_duration(&self) -> Duration {
         self.inner.load_duration
+    }
+
+    /// Time the window thread waited for the driver module and symbol table.
+    pub fn load_wait_duration(&self) -> Duration {
+        self.inner.load_wait_duration
     }
 
     fn extract_display_features(extensions: &HashSet<&'static str>) -> DisplayFeatures {
@@ -225,7 +287,7 @@ impl Sealed for Display {}
 
 pub(crate) struct DisplayInner {
     /// Client WGL extensions.
-    pub(super) wgl: Wgl,
+    pub(super) wgl: Arc<Wgl>,
 
     /// Extra functions used by the impl.
     pub(crate) wgl_extra: Option<WglExtra>,
@@ -235,6 +297,7 @@ pub(crate) struct DisplayInner {
     pub(crate) client_extensions: HashSet<&'static str>,
 
     load_duration: Duration,
+    load_wait_duration: Duration,
 }
 
 impl fmt::Debug for DisplayInner {

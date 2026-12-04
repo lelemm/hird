@@ -441,6 +441,9 @@ pub struct NativeOptions {
 pub struct SoftwareGl {
     /// Absolute path of the WGL DLL.
     pub driver: std::path::PathBuf,
+    /// Driver loading already in progress on a worker, if any.
+    #[cfg(all(windows, feature = "glow"))]
+    pub prepared: Option<crate::PreparedWglDriver>,
     /// Minimum time between follow-up frames.
     pub frame_interval: std::time::Duration,
     /// Minimum gap between input events that starts a new burst.
