@@ -56,13 +56,13 @@ internal static class Palette
     internal static void SetDesignColors(JsonElement palettes)
     {
         if (palettes.ValueKind != JsonValueKind.Array || palettes.GetArrayLength() != 2) return;
-        design = palettes;
+        design = palettes.Clone();
         Refresh();
     }
 
     internal static void SetTheme(string theme, JsonElement palette = default)
     {
-        custom = theme == "custom" ? palette : default;
+        custom = theme == "custom" && palette.ValueKind == JsonValueKind.Object ? palette.Clone() : default;
         requested = custom.ValueKind == JsonValueKind.Object ? (custom.GetProperty("dark").GetBoolean() ? "dark" : "light") : theme;
         var app = Application.Current;
 #pragma warning disable WPF0001 // Preview uses WPF's Fluent control resources.
