@@ -653,11 +653,13 @@ public partial class SettingsView
                         detail.MinHeight = Metric("type.caption.line");
                         detail.Visibility = Visibility.Visible;
                     }
-                    if (Flag(row, "targetNote"))
+                    if (row.Value("targetNoteLine") is { ValueKind: JsonValueKind.Number } noteLine)
                     {
                         Root.Margin = new Thickness(0, Flag(row, "noteGap") ? Metric("space.s") : 0, 0, 0);
                         detail.Margin = new Thickness();
                         detail.MinHeight = Flag(row, "lastNote") ? Metric("type.caption.line") : 0;
+                        detail.LineHeight = noteLine.GetDouble();
+                        detail.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
                     }
                     SetCode(layout == "code" ? rowDetail : "", rowLabel);
                     AutomationProperties.SetAutomationId(code, Str(row, "codeAnchor"));

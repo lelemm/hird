@@ -374,6 +374,9 @@ pub struct Section {
     pub note: Option<String>,
 }
 
+/// Line advance of the guidance paragraph beneath a Targets section.
+pub const SECTION_NOTE_LINE: f32 = 14.0;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum FieldId {

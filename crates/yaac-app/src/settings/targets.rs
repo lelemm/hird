@@ -59,7 +59,8 @@ pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
             if !section.rows.is_empty() {
                 ui.add_space(space::S);
             }
-            paragraph(ui, &p, note, text::CAPTION);
+            ui.add(egui::Label::new(egui::RichText::new(note).font(ux::font(text::CAPTION))
+                .line_height(Some(model::SECTION_NOTE_LINE)).color(p.text2)).wrap());
         }
         if section.id == SectionId::Ssh {
             if let Some(ref flow) = view.ssh_flow {
