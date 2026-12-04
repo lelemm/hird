@@ -1,3 +1,4 @@
+import { hookGroupId } from "../hook-notices.js";
 // Translation from Codex app-server shapes to the YAAC item model and contract types.
 // Models, efforts, and modalities are copied from what the harness reports.
 
@@ -390,11 +391,16 @@ export function mapItem(raw: ThreadItem, turnId: string, final: ItemStatus, skil
       return { ...base, status: "completed", kind: "notice", noticeKind: "info", text: `${raw.type === "enteredReviewMode" ? "Entered" : "Left"} review mode${str(it.review) ? `: ${it.review}` : ""}` };
     case "hookPrompt":
     {
-      const body = arr(it.fragments)
-        .map((f) => str(obj(f).text) ?? "")
-        .filter((t) => t.trim())
-        .join("\n\n");
-      return { ...base, status: "completed", kind: "notice", noticeKind: "info", text: "A hook added a prompt.", ...(body ? { body } : {}), details: { fragments: it.fragments ?? [] } };
+      const fragments = arr(it.fragments);
+      const body = fragments.map((f) => str(obj(f).text) ?? "").filter((t) => t.trim()).join("\n\n");
+      const groups = fragments.flatMap((fragment) => {
+        const { hookRunId, text } = obj(fragment);
+        return typeof hookRunId === "string" && hookRunId.startsWith("stop:") && typeof text === "string"
+          ? [hookGroupId(turnId, hookRunId, text.trim())] : [];
+      });
+      // Keep the native feedback unless every fragment already has a journaled notice.
+      const details = { fragments, ...(groups.length && groups.length === fragments.length ? { hookFeedbackFor: groups } : {}) };
+      return { ...base, status: "completed", kind: "notice", noticeKind: "info", text: "A hook added a prompt.", ...(body ? { body } : {}), details };
     }
     default: {
       const { id: _id, type, ...rest } = it;
