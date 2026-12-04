@@ -22,6 +22,37 @@ public class FloatingPlate : Border
     public double ShadowOffset { get => (double)GetValue(ShadowOffsetProperty); set => SetValue(ShadowOffsetProperty, value); }
     public double ShadowFeather { get => (double)GetValue(ShadowFeatherProperty); set => SetValue(ShadowFeatherProperty, value); }
 
+    internal static FloatingPlate Menu(FrameworkElement content)
+    {
+        var plate = new FloatingPlate();
+        plate.SetResourceReference(BackgroundProperty, "YaacRaised");
+        plate.SetResourceReference(CornerRadiusProperty, "Design.radius.card.corners");
+        plate.SetResourceReference(ShadowInkProperty, "YaacMenuShadow");
+        plate.SetResourceReference(ShadowOffsetProperty, "Design.depth.menu.y");
+        plate.SetResourceReference(ShadowFeatherProperty, "Design.depth.menu.blur");
+        var edge = new Border { IsHitTestVisible = false };
+        edge.SetResourceReference(CornerRadiusProperty, "Design.radius.card.corners");
+        edge.SetResourceReference(BorderThicknessProperty, "Design.line.hairline.thickness");
+        edge.SetResourceReference(BorderBrushProperty, "YaacRule");
+        var layers = new Grid();
+        layers.Children.Add(content);
+        layers.Children.Add(edge);
+        plate.Child = layers;
+        return plate;
+    }
+
+    internal static Point MenuPosition(Rect window, Rect anchor, Size menu, bool rightAligned)
+    {
+        var inset = DesignResources.Number("space.s");
+        var gap = anchor.Width > 0 || anchor.Height > 0 ? DesignResources.Number("space.xs") : 0;
+        var x = rightAligned ? anchor.Right - menu.Width : anchor.Left;
+        var y = anchor.Bottom + gap;
+        if (y + menu.Height > window.Bottom - inset)
+            y = anchor.Top - gap - menu.Height;
+        return new Point(Math.Max(window.Left + inset, Math.Min(x, window.Right - inset - menu.Width)),
+            Math.Max(window.Top + inset, Math.Min(y, window.Bottom - inset - menu.Height)));
+    }
+
     protected override void OnRender(DrawingContext drawing)
     {
         if (ShadowInk is { Color.A: > 0 } ink && ShadowFeather > 0 && RenderSize.Width > 1 && RenderSize.Height > 1)

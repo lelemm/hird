@@ -138,7 +138,7 @@ public partial class SettingsView
                     (Str(option, "id"), Str(option, "label"), Str(option, "id") == Str(control, "selected"),
                         option.Value("disabled").OptionalText())).ToArray();
                 choice.Click += (_, _) => OpenSettingsMenu(choice, options,
-                    value => SendAction(command.Action, new() { [command.Field] = value }));
+                    value => SendAction(command.Action, new() { [command.Field] = value }), id);
                 widget = choice;
                 break;
             case "action":

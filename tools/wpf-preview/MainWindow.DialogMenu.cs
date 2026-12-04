@@ -5,6 +5,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Media;
 using Yaac.WpfPreview.Views;
 
 namespace Yaac.WpfPreview;
@@ -42,7 +43,7 @@ public partial class MainWindow
             ItemContainerStyle = (Style)FindResource("YaacNavigationItem"),
             Padding = new Thickness(pad),
             BorderThickness = new Thickness(0),
-            Background = Palette.Brush("YaacRaised"),
+            Background = Brushes.Transparent,
         };
         AutomationProperties.SetAutomationId(menu, "menu.surface." + scope);
         ScrollViewer.SetHorizontalScrollBarVisibility(menu, ScrollBarVisibility.Disabled);
@@ -180,20 +181,21 @@ public partial class MainWindow
         var root = (FrameworkElement)Content;
         var bounds = pointer is { } at ? new Rect(at, new Size())
             : opener.TransformToAncestor(root).TransformBounds(new Rect(opener.RenderSize));
-        var gap = DesignResources.Number("space.xs");
-        var width = Math.Min(root.ActualWidth, DesignResources.Number("menu.width"));
-        if (width <= 0 || root.ActualHeight <= 0) return false;
+        var inset = DesignResources.Number("space.s");
+        var width = Math.Min(root.ActualWidth - 2 * inset, DesignResources.Number("menu.width"));
+        var height = root.ActualHeight - 2 * inset;
+        if (width <= 0 || height <= 0) return false;
         menu.Measure(new Size(width, double.PositiveInfinity));
         menu.Width = Math.Min(width, Math.Max(DesignResources.Number("menu.selectorMin"), menu.DesiredSize.Width));
-        var below = root.ActualHeight - bounds.Bottom - gap;
-        var above = bounds.Top - gap;
-        var preferBelow = below >= menu.DesiredSize.Height || below >= above;
-        menu.MaxHeight = Math.Max(0, preferBelow ? below : above);
-        Canvas.SetTop(menu, preferBelow ? bounds.Bottom + gap : Math.Max(0, above - menu.DesiredSize.Height));
-        Canvas.SetLeft(menu, Math.Clamp(bounds.Left, 0, root.ActualWidth - menu.Width));
+        menu.MaxHeight = height;
+        var location = FloatingPlate.MenuPosition(new Rect(root.RenderSize), bounds,
+            new Size(menu.Width, Math.Min(height, menu.DesiredSize.Height)), rightAligned: false);
+        var plate = FloatingPlate.Menu(menu);
+        Canvas.SetTop(plate, location.Y);
+        Canvas.SetLeft(plate, location.X);
         dialogMenu = menu;
         dialogMenuOpener = opener;
-        DialogMenuCanvas.Children.Add(menu);
+        DialogMenuCanvas.Children.Add(plate);
         DialogMenuLayer.Visibility = Visibility.Visible;
         return true;
     }

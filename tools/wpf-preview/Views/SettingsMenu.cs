@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
 
 namespace Yaac.WpfPreview.Views;
 
@@ -77,7 +78,7 @@ public partial class SettingsView
     private void CompactPageClicked(object sender, RoutedEventArgs e) =>
         OpenSettingsMenu(CompactSettingsPage, pages.Select(entry =>
             (entry.Id, entry.Label, entry.Id == activePage, (string?)null)), id => Emit("settings.page", new { id }),
-            pageMenu: true);
+            "pages", pageMenu: true);
 
     private void DismissSettingsMenuClicked(object sender, MouseButtonEventArgs args)
     {
@@ -95,7 +96,7 @@ public partial class SettingsView
     }
 
     private void OpenSettingsMenu(Button opener, IEnumerable<(string Id, string Label, bool Checked, string? Reason)> entries,
-        Action<string> choose, bool pageMenu = false)
+        Action<string> choose, string scope, bool pageMenu = false)
     {
         if (settingsMenuOpener == opener)
         {
@@ -105,20 +106,21 @@ public partial class SettingsView
         DismissSettingsMenu();
         var bounds = opener.TransformToAncestor(SettingsRoot).TransformBounds(new Rect(opener.RenderSize));
         var minimum = DesignResources.Number("menu.selectorMin");
-        var width = Math.Max(0, Math.Min(SettingsRoot.ActualWidth, pageMenu ? minimum : Math.Max(bounds.Width, minimum)));
-        var top = bounds.Bottom + DesignResources.Number("space.xs");
+        var inset = DesignResources.Number("space.s");
+        var caption = DesignResources.Number("shell.titlebar");
+        var available = new Rect(0, caption, SettingsRoot.ActualWidth, Math.Max(0, SettingsRoot.ActualHeight - caption));
+        var maxWidth = Math.Min(DesignResources.Number("menu.width"), available.Width - 2 * inset);
+        var maxHeight = available.Height - 2 * inset;
+        if (maxHeight <= 0 || maxWidth <= 0) return;
         var menu = new ListBox
         {
-            Width = width,
             Padding = new Thickness(DesignResources.Number("menu.pad")),
-            MaxHeight = Math.Max(0, SettingsRoot.ActualHeight - top - DesignResources.Number("space.s")),
             Style = (Style)FindResource("YaacVerticalList"),
             ItemContainerStyle = (Style)FindResource("YaacNavigationItem"),
             BorderThickness = new Thickness(0),
+            Background = Brushes.Transparent,
         };
-        if (pageMenu) AutomationProperties.SetAutomationId(menu, "menu.surface.settings.pages");
-        menu.SetResourceReference(BackgroundProperty, "YaacRaised");
-        menu.SetResourceReference(BorderBrushProperty, "YaacRule");
+        AutomationProperties.SetAutomationId(menu, "menu.surface.settings." + scope);
         KeyboardNavigation.SetTabNavigation(menu, KeyboardNavigationMode.Cycle);
         ScrollViewer.SetHorizontalScrollBarVisibility(menu, ScrollBarVisibility.Disabled);
         ScrollViewer.SetVerticalScrollBarVisibility(menu, ScrollBarVisibility.Auto);
@@ -130,12 +132,14 @@ public partial class SettingsView
             check.SetResourceReference(MarginProperty, "Design.row.gap.right");
             if (entry.Checked) check.SetResourceReference(TextBlock.TextProperty, "Design.icons.check");
             content.Children.Add(check);
-            content.Children.Add(new TextBlock { Name = "SettingsMenuLabel", Text = entry.Label });
+            var label = PreferenceText(entry.Label, "ui");
+            label.Name = "SettingsMenuLabel";
+            content.Children.Add(label);
             var item = new ListBoxItem { Content = content,
                 Tag = entry.Id, ToolTip = entry.Reason, IsEnabled = entry.Reason is null };
             item.SetResourceReference(HeightProperty, "Design.row.one");
             AutomationProperties.SetName(item, entry.Label);
-            if (pageMenu) AutomationProperties.SetAutomationId(item, "menu.item.settings.pages." + entry.Id);
+            AutomationProperties.SetAutomationId(item, "menu.item.settings." + scope + "." + entry.Id);
             menu.Items.Add(item);
             if (entry.Checked) menu.SelectedItem = item;
         }
@@ -158,12 +162,20 @@ public partial class SettingsView
             Pick(item);
             args.Handled = true;
         };
-        Canvas.SetLeft(menu, Math.Clamp(bounds.Left, 0, Math.Max(0, SettingsRoot.ActualWidth - width)));
-        Canvas.SetTop(menu, top);
+        menu.Measure(new Size(maxWidth, double.PositiveInfinity));
+        var desired = menu.DesiredSize;
+        var overflow = desired.Height > maxHeight ? DesignResources.Number("scroll.gutter") : 0;
+        menu.Width = Math.Min(maxWidth, Math.Max(minimum, desired.Width + overflow));
+        menu.MaxHeight = maxHeight;
+        var position = FloatingPlate.MenuPosition(available, bounds,
+            new Size(menu.Width, Math.Min(desired.Height, maxHeight)), rightAligned: !pageMenu);
+        var plate = FloatingPlate.Menu(menu);
+        Canvas.SetLeft(plate, position.X);
+        Canvas.SetTop(plate, position.Y);
         settingsMenuOpener = opener;
-        SettingsMenuCanvas.Children.Add(menu);
+        SettingsMenuCanvas.Children.Add(plate);
         SettingsMenuLayer.Visibility = Visibility.Visible;
-        menu.Focus();
+        menu.SelectedItem ??= menu.Items.OfType<ListBoxItem>().FirstOrDefault(item => item.IsEnabled);
         if (menu.SelectedItem is ListBoxItem selected)
         {
             menu.ScrollIntoView(selected);
