@@ -104,12 +104,17 @@ fn rename(hub: &str, own_name: &str, label: &str) -> Value {
 
 #[cfg(feature = "hub")]
 fn panel(id: &str, label: &str, anchor: &str, form: Value) -> Value {
-    with(section(id, label, vec![form]), json!({ "kind": "panel", "anchor": anchor, "focus": true }))
+    let layout = shared::HUB_FORM_LAYOUT;
+    let form = with(form, json!({
+        "panelTextFieldGap": layout.field_gap,
+        "formActions": { "gapBefore": layout.actions_gap, "spacing": layout.actions_spacing, "noteGap": layout.note_gap },
+    }));
+    with(section(id, label, vec![form]), json!({ "kind": "panel", "anchor": anchor, "focus": true, "tightTitle": true }))
 }
 
 #[cfg(feature = "hub")]
 fn submit_button(base: &str, id: &str, label: &str) -> Value {
-    submit(primary(with(action(id, label, true), json!({ "anchor": format!("{base}.action.save") }))), false)
+    submit(primary(with(action(id, label, true), json!({ "anchor": format!("{base}.action.submit") }))), false)
 }
 
 #[cfg(feature = "hub")]

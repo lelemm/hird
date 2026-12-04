@@ -220,7 +220,7 @@ fn hub_row(ui: &mut Ui, app: &mut YaacApp, hub: &HubRow, actions: &mut Vec<Actio
                 value,
                 &format!("Default: {}", hub.own_name),
             );
-            ui.add_space(space::XL);
+            ui.add_space(model::HUB_FORM_LAYOUT.actions_gap);
             (save, cancel) = form_actions(ui, p, "renameHub", "Save", None);
             save |= enter(ui, &response);
         });
@@ -263,7 +263,7 @@ fn add(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>, opener: &str) 
             label,
             "",
         );
-        ui.add_space(space::L);
+        ui.add_space(model::HUB_FORM_LAYOUT.note_gap);
         paragraph(
             ui,
             p,
@@ -273,7 +273,7 @@ fn add(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>, opener: &str) 
         if let Some(error) = &error {
             status(ui, p, error, true);
         }
-        ui.add_space(space::XL);
+        ui.add_space(model::HUB_FORM_LAYOUT.actions_gap);
         let reason = address
             .trim()
             .is_empty()
@@ -510,7 +510,7 @@ pub(super) fn field(
     value: &mut String,
     placeholder: &str,
 ) -> egui::Response {
-    ui.add_space(space::L);
+    ui.add_space(model::HUB_FORM_LAYOUT.field_gap);
     paragraph(ui, p, label, text::CAPTION);
     ui.add_space(space::LABEL_GAP);
     let rect = bounds(ui, control::HEIGHT);
@@ -542,6 +542,7 @@ pub(super) fn form_actions(
     reason: Option<&str>,
 ) -> (bool, bool) {
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = model::HUB_FORM_LAYOUT.actions_spacing;
         let button = ux::ButtonText {
             variant: ButtonVariant::Primary,
             label: primary,

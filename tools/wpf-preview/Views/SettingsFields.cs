@@ -783,6 +783,25 @@ public partial class SettingsView
             }
         }
 
+        public void SizePanelText(double width, double gap)
+        {
+            if (text is null || body.Content is not Grid plate) return;
+            Root.MaxWidth = double.PositiveInfinity;
+            Root.Width = plate.Width = width;
+            Root.Margin = new Thickness(0, gap, 0, 0);
+            label.FontWeight = FontWeights.Normal;
+            label.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.caption.size");
+            label.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
+            label.SetResourceReference(MarginProperty, "Design.space.labelGap.bottom");
+            text.Style = (Style)owner.FindResource("YaacSettingsPanelInput");
+            text.SetResourceReference(HeightProperty, "Design.control.height");
+            text.SetResourceReference(Control.FontSizeProperty, "Design.type.ui.size");
+            text.SetResourceReference(Control.PaddingProperty, "Design.control.inputPadX.horizontal");
+            text.VerticalContentAlignment = VerticalAlignment.Center;
+            placeholder.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.ui.size");
+            placeholder.SetResourceReference(MarginProperty, "Design.control.inputPadX.horizontal");
+        }
+
         private void SyncSelection()
         {
             if (combo is not null)

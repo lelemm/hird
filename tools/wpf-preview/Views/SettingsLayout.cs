@@ -472,6 +472,7 @@ public partial class SettingsView
                 row.ResizeAppearance(width);
                 row.ResizeDistro(contentWidth);
                 row.ResizeSshSignIn(contentWidth);
+                row.ResizePanelText(contentWidth);
             }
             if (targetSlots.Length == 0) return;
             var targets = rows.Values.Where(row => row.IsTarget).ToArray();
@@ -535,6 +536,7 @@ public partial class SettingsView
         private string nameActionId = "";
         private JsonElement nameActionValues;
         private (double ColumnGap, double GroupGap, double FieldWidthAtLeast)? sshSignIn;
+        private double? panelTextFieldGap;
         private readonly WrapPanel fieldHost = new();
         private readonly WrapPanel actionHost = new();
         private readonly Grid targetHost = new();
@@ -662,6 +664,13 @@ public partial class SettingsView
                         ? (signIn.GetProperty("columnGap").GetDouble(), signIn.GetProperty("groupGap").GetDouble(),
                             signIn.GetProperty("fieldWidthAtLeast").GetDouble())
                         : null;
+                    panelTextFieldGap = row.Value("panelTextFieldGap") is { ValueKind: JsonValueKind.Number } gap
+                        ? gap.GetDouble() : null;
+                    if (panelTextFieldGap is not null && lines.Children[^1] != status)
+                    {
+                        lines.Children.Remove(status);
+                        lines.Children.Add(status);
+                    }
                     PositionActions(layout);
                     if (Flag(row, "controlsFirst"))
                         PositionStatusForm(row);
@@ -730,6 +739,12 @@ public partial class SettingsView
             var width = Math.Max((room - layout.ColumnGap) / 2, Math.Min(room, layout.FieldWidthAtLeast));
             foreach (var field in fields.Values)
                 field.SizeSshSignIn(room, width, layout.ColumnGap, layout.GroupGap);
+        }
+
+        public void ResizePanelText(double room)
+        {
+            if (panelTextFieldGap is not double gap || room <= 0) return;
+            foreach (var field in fields.Values) field.SizePanelText(room, gap);
         }
 
         private void PositionFlowStatus(JsonElement presentation)
