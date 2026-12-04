@@ -93,6 +93,20 @@ public partial class MainWindow
         Surface("composer.actions", ComposerPane.EditorActions);
         Surface("composer.action.stop", ComposerPane.StopButton, true);
         Surface("composer.attach.pick", ComposerPane.AttachButton, true);
+        Surface("agents.floating.pill", AgentsPane.Pill, true);
+        Surface("agents.dock", AgentsPane.Docked);
+        Surface("agents.dock.resize", DockSplitter, true);
+        for (var i = 0; i < AgentsPane.PillItems.Items.Count; i++)
+            if (AgentsPane.PillItems.ItemContainerGenerator.ContainerFromIndex(i) is FrameworkElement row)
+                Surface($"agents.pill.row.{i}", row, true);
+        foreach (var element in CaptureControls(AgentsPane.Docked))
+        {
+            var id = AutomationProperties.GetAutomationId(element);
+            if (id.StartsWith("agents.", StringComparison.Ordinal))
+                Surface(id, element, element is ButtonBase, element as TextBlock);
+            else if (element is Button { Name: "OpenRow", DataContext: Views.AgentsRow agent })
+                Surface("agents.row." + agent.CommandId, element, element.IsEnabled, CaptureDescendant<TextBlock>(element, "Title"));
+        }
         Region("chat", ChatRegion);
         Region("chat-surface", ChatWork);
         Region("composer", ComposerColumn);
@@ -113,6 +127,12 @@ public partial class MainWindow
                     if (id.Length > 0) Surface(id, control, true);
                 }
                 Surface("pane.browser.address", pane.AddressField, !pane.AddressField.IsReadOnly);
+                foreach (var element in CaptureControls(pane))
+                {
+                    var id = AutomationProperties.GetAutomationId(element);
+                    if (id.StartsWith("pane.files.", StringComparison.Ordinal))
+                        Surface(id, element, element.IsEnabled, CaptureDescendant<TextBlock>(element, "FileRowLabel"));
+                }
             }
             var clip = BoundsIn(pane.TabScroll, root);
             foreach (var element in CaptureControls(pane.TabStrip))

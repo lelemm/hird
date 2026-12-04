@@ -15,7 +15,8 @@
           <Setter.Value>
             <ControlTemplate TargetType="TreeViewItem">
               <StackPanel>
-                <Border x:Name="Row" MouseLeftButtonUp="FolderRowClicked" Height="{DynamicResource Design.row.one}" CornerRadius="{DynamicResource Design.radius.control.corners}" Background="Transparent">
+                <Border x:Name="Row" MouseLeftButtonUp="FolderRowClicked" Height="{DynamicResource Design.row.one}" CornerRadius="{DynamicResource Design.radius.control.corners}" Background="Transparent"
+                        AutomationProperties.AutomationId="{Binding Path, StringFormat=pane.files.row.{0}}">
                   <ContentPresenter ContentSource="Header" VerticalAlignment="Center"/>
                 </Border>
                 <ItemsPresenter x:Name="Children" Margin="{DynamicResource Design.row.indent.left}"/>
@@ -60,7 +61,7 @@
                   </Style>
                 </Path.Style>
               </Path>
-              <TextBlock Text="{Binding Name}" VerticalAlignment="Center"/>
+              <TextBlock x:Name="FileRowLabel" Text="{Binding Name}" VerticalAlignment="Center"/>
             </StackPanel>
           </Button>
           <TextBlock Text="●" Foreground="{DynamicResource YaacWarning}" Margin="4,0"
@@ -79,6 +80,7 @@
           <Button Content="{Binding Mark}" Style="{StaticResource YaacQuietButton}"
                   Visibility="{Binding MarkVisibility}" Foreground="{Binding MarkBrush}" Padding="4,1"
                   ToolTip="{Binding MarkLabel}" AutomationProperties.Name="{Binding MarkLabel}"
+                  AutomationProperties.AutomationId="{Binding Path, StringFormat=pane.files.row.{0}.git}"
                   Click="OpenMark" PreviewMouseDown="MiddleMark" />
         </StackPanel>
       </HierarchicalDataTemplate>
