@@ -88,8 +88,12 @@ public partial class SettingsView
         }
 
         public bool IsValid => !IncludeInSubmit ||
-            ((!required || HasValue) && (validation != "port" ||
-                (type is "text" or "file" && ushort.TryParse(Value.Trim(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var port) && port > 0)));
+            ((!required || HasValue) && validation switch
+            {
+                "port" => ushort.TryParse(Value.Trim(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var port) && port > 0,
+                "noNull" => !Value.Contains('\0'),
+                _ => true,
+            });
 
         public Field(SettingsView owner, Action changed, string id)
         {
@@ -133,6 +137,7 @@ public partial class SettingsView
                 if (input is not null)
                 {
                     AutomationProperties.SetName(input, name.Length == 0 ? hint : name);
+                    AutomationProperties.SetAutomationId(input, Str(field, "anchor"));
                     AutomationProperties.SetLabeledBy(input, label);
                     Describe(input, description);
                 }

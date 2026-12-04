@@ -19,7 +19,7 @@ mod auxiliary;
 mod hubs;
 mod preferences;
 mod providers;
-mod targets;
+pub(crate) mod targets;
 
 pub(crate) use appearance::quiet_action as quiet_setting_action;
 pub(crate) use hubs::{guard_explicit, status_message};

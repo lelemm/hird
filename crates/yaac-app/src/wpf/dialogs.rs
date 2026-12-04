@@ -45,6 +45,7 @@ fn settings_dialog(app: &YaacApp) -> Option<Value> {
     let u = &app.ui;
     if u.platform == yaac_core::input::Platform::Android || !u.settings { return None; }
     let view = match u.settings_page {
+        Page::Targets => crate::settings::targets::confirmation_view(app)?,
         Page::Keyboard => {
             let (command, chord, other) = u.set.keys.conflict.as_ref()?;
             settings::keyboard::conflict(*command, chord, *other)
@@ -496,6 +497,19 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
         return Ok(());
     }
     let v = &p["values"];
+    if id == "settingsTarget" {
+        let decision = match name {
+            "dialog.cancel" => "cancel",
+            "dialog.action" => string(p, "action"),
+            "dialog.submit" => current["presentation"]["actions"].as_array()
+                .and_then(|actions| actions.iter()
+                    .find(|action| matches!(action["kind"].as_str(), Some("primary" | "danger"))))
+                .map_or("", |action| string(action, "name")),
+            _ => return Ok(()),
+        };
+        crate::settings::targets::resolve_confirmation(app, decision);
+        return Ok(());
+    }
     if name == "dialog.cancel" {
         let u = &mut app.ui;
         match id {

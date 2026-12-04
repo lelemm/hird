@@ -16,6 +16,7 @@ public partial class MainWindow
     private TextBlock? dialogHint;
     private Button? dialogSubmit;
     private Button? dialogCancel;
+    private Button? targetConfirmAlternate;
     private StackPanel? dialogFields;
     private StackPanel? dialogExtras;
     private PullRequestForm? pullRequestForm;
@@ -174,6 +175,22 @@ public partial class MainWindow
                 };
                 buttons.Children.Add(all);
             }
+            targetConfirmAlternate = null;
+            if (id == "settingsTarget" && actions.FirstOrDefault(action => Text(action, "kind") == "quiet") is
+                { ValueKind: JsonValueKind.Object } alternate)
+            {
+                var alternateName = Text(alternate, "name");
+                var button = DialogAction(Text(alternate, "label"), "quiet");
+                targetConfirmAlternate = button;
+                AutomationProperties.SetAutomationId(button, scope + ".action." + alternateName);
+                button.Click += (_, _) =>
+                {
+                    if (dialogDeciding) return;
+                    dialogDeciding = true;
+                    Send("dialog.action", new { id, instance, action = alternateName });
+                };
+                buttons.Children.Add(button);
+            }
             buttons.Children.Add(cancel);
             dialogBody = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8) };
             dialogHint = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0), Visibility = Visibility.Collapsed };
@@ -234,6 +251,13 @@ public partial class MainWindow
             dialogKeyless = Flag(primary, "explicit") || Flag(primary, "keyless");
             dialogSubmit.IsDefault = !dialogKeyless;
             dialogCancel!.IsEnabled = secondary.Value("disabled").ValueKind != JsonValueKind.String;
+            if (id == "settingsTarget" && targetConfirmAlternate is { } alternate)
+            {
+                var item = descriptor.Value("actions").Elements().FirstOrDefault(action => Text(action, "kind") == "quiet");
+                alternate.ToolTip = item.Value("disabled").OptionalText();
+                alternate.IsEnabled = alternate.ToolTip is null;
+                ToolTipService.SetShowOnDisabled(alternate, true);
+            }
             dialog!.KeepOnEscape = Flag(descriptor, "keepsOnEsc");
             var fieldRevision = data.Value("fieldRevision");
             var editRevision = data.Value("editRevision");

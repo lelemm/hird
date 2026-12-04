@@ -18,6 +18,8 @@ use yaac_core::state::HelloOutcome;
 use yaac_protocol::attach::{ConnectionStatus, SshTransport, TargetTransport, WslTransport};
 use yaac_protocol::{InstanceId, TargetId};
 
+mod targets;
+
 const REPOSITORY: &str = "https://github.com/lelemm/yaac";
 
 fn action(id: &str, label: &str, enabled: bool) -> Value {
@@ -98,6 +100,7 @@ fn settings_target<'a>(app: &'a YaacApp, target: Option<&'a TargetId>) -> Option
 }
 
 pub(super) fn upkeep(app: &mut YaacApp, target: Option<&TargetId>) {
+    crate::settings::targets::poll_import(app);
     let mut actions = Vec::new();
     if let Some(s) = &mut app.ui.set.ssh
         && let Phase::Ready(record) = &s.setup.phase
@@ -191,6 +194,7 @@ pub(super) fn view(app: &YaacApp, target: Option<&TargetId>) -> Value {
     }
     let page = app.ui.settings_page;
     let content = match page {
+        Page::Targets if app.ui.platform != yaac_core::input::Platform::Android => targets::view(app),
         Page::Targets => targets(app),
         Page::Providers => providers(app, target),
         Page::Skills => crate::catalog_settings::wpf_view(app),
@@ -1690,6 +1694,7 @@ pub(super) fn command(
             return Ok(());
         }
         "ssh.add" => {
+            crate::settings::targets::cancel_import(app);
             app.ui.set.ssh = Some(SshPanel::new(app.now(), None));
             app.ui.set.revoke = None;
             if !app.ui.settings || app.ui.settings_page != Page::Targets {
@@ -1702,6 +1707,9 @@ pub(super) fn command(
         "target.updateDaemon" => Action::UpdateDaemon(target_id(app, values)?),
         "target.remove" => {
             let target = target_id(app, values)?;
+            if app.ui.platform != yaac_core::input::Platform::Android {
+                return targets::begin_confirmation(app, &target, model::targets_page::ActionId::Remove);
+            }
             if app
                 .client
                 .state
@@ -1728,6 +1736,16 @@ pub(super) fn command(
             return Ok(());
         }
         "wsl.enabled" if app.host_windows => Action::WslOn(checked(values)?),
+        "wsl.open" if app.host_windows && app.client.state.wsl_on => {
+            app.ui.set.wsl_add_open = true;
+            Action::LoadDistros
+        }
+        "wsl.close" => {
+            app.ui.set.wsl_add_open = false;
+            app.ui.set.wsl_distro.clear();
+            app.ui.set.wsl_user.clear();
+            return Ok(());
+        }
         "wsl.refresh" if app.host_windows && app.client.state.wsl_on => Action::LoadDistros,
         "wsl.choose" if app.host_windows && app.client.state.wsl_on => {
             let distro = string(values, "distro");
@@ -1758,6 +1776,10 @@ pub(super) fn command(
                 return Err("Choose a distribution to add.".into());
             }
             let user = string(values, "user").trim();
+            if user.contains('\0') {
+                return Err("Remove the null character from the user name.".into());
+            }
+            app.ui.set.wsl_add_open = false;
             let name = if user.is_empty() {
                 format!("wsl: {distro}")
             } else {
@@ -2252,7 +2274,12 @@ pub(super) fn keyboard_command(app: &mut YaacApp, id: &str, values: &Value) -> R
 
 fn ssh_command(app: &mut YaacApp, id: &str, values: &Value) -> Result<(), String> {
     match id {
-        "ssh.import" => app.ui.set.ssh_config_hosts = Some(ssh_config_hosts()),
+        "ssh.import" => {
+            app.ui.set.ssh = None;
+            app.ui.set.revoke = None;
+            app.ui.set.ssh_config_hosts = None;
+            crate::settings::targets::start_import(app);
+        }
         id if id.starts_with("ssh.importHost.") => {
             let host = string(values, "host");
             if !app
@@ -2373,6 +2400,7 @@ fn ssh_command(app: &mut YaacApp, id: &str, values: &Value) -> Result<(), String
             s.setup.try_again();
         }
         "ssh.close" => {
+            crate::settings::targets::cancel_import(app);
             if app
                 .ui
                 .set
@@ -2385,6 +2413,9 @@ fn ssh_command(app: &mut YaacApp, id: &str, values: &Value) -> Result<(), String
         }
         "ssh.revoke" => {
             let target = target_id(app, values)?;
+            if app.ui.platform != yaac_core::input::Platform::Android {
+                return targets::begin_confirmation(app, &target, model::targets_page::ActionId::Revoke);
+            }
             let record = app
                 .client
                 .state
@@ -2484,31 +2515,6 @@ fn start_revoke(
     app.ui.set.revoke = Some(RevokePanel { target, revoke });
     app.ui.set.ssh = None;
     app.ui.set.remove_confirm = None;
-}
-
-fn ssh_config_hosts() -> Vec<String> {
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
-    let Some(config) = home.and_then(|h| {
-        std::fs::read_to_string(std::path::Path::new(&h).join(".ssh").join("config")).ok()
-    }) else {
-        return Vec::new();
-    };
-    let mut result = Vec::new();
-    for line in config.lines() {
-        let line = line.split('#').next().unwrap_or_default();
-        let mut parts = line.split_whitespace();
-        if parts
-            .next()
-            .is_some_and(|key| key.eq_ignore_ascii_case("host"))
-        {
-            for alias in parts {
-                if !alias.contains(['*', '?', '!']) && !result.iter().any(|seen| seen == alias) {
-                    result.push(alias.to_owned());
-                }
-            }
-        }
-    }
-    result
 }
 
 #[cfg(test)]

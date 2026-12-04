@@ -68,10 +68,33 @@ public partial class SettingsView
 
             if (control is ToggleButton toggle && toggle.IsChecked != checkedValue)
                 toggle.IsChecked = checkedValue;
+            var hint = Str(action, "keyHint");
             var text = kind == "menu" ? label + "  ▾" : label;
-            if (!Equals(control.Content, text))
-                control.Content = text;
+            if (hint.Length > 0) text += "  " + hint;
+            object? content = Flag(action, "iconOnly") ? null : text;
+            if (!Equals(control.Content, content))
+                control.Content = content;
 
+            var anchor = Str(action, "anchor");
+            AutomationProperties.SetAutomationId(control, anchor);
+            if (anchor.Length > 0)
+            {
+                var switchOnly = kind == "toggle" && content is null;
+                var inset = 2 * Metric("space.xs");
+                control.Height = switchOnly ? Metric("control.toggleH") + inset : Metric("control.height");
+                control.MinHeight = control.Height;
+                if (switchOnly)
+                {
+                    control.Width = Metric("control.toggleW") + inset;
+                    Root.Margin = new Thickness(0, 0, -Metric("space.xs"), 0);
+                }
+                else
+                {
+                    Root.Margin = new Thickness();
+                    control.Padding = new Thickness(Metric("control.padX"), 0, Metric("control.padX"), 0);
+                    control.FontSize = Metric("type.ui.size");
+                }
+            }
             AutomationProperties.SetName(control, label);
             Describe(control, detail);
             if (control.ContextMenu is { } menu)
@@ -98,6 +121,11 @@ public partial class SettingsView
                 var button = new Button { Padding = new Thickness(10, 4, 10, 4), MinHeight = 28 };
                 if (kind == "primary")
                     button.Style = (Style)owner.FindResource("YaacPrimaryButton");
+                else if (kind is "quiet" or "danger")
+                {
+                    button.Style = (Style)owner.FindResource("YaacQuietButton");
+                    if (kind == "danger") button.SetResourceReference(Control.ForegroundProperty, "YaacFailure");
+                }
                 else if (kind == "link")
                     button.Style = (Style)owner.FindResource("YaacLinkButton");
                 else if (kind == "menu")

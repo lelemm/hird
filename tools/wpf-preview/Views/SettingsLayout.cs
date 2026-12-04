@@ -230,7 +230,7 @@ public partial class SettingsView
         private readonly bool card;
         private readonly TextBlock title = Heading(17);
         private readonly TextBlock detail = Text(13);
-        private readonly StackPanel titleRow = new();
+        private readonly Grid titleRow = new();
         private readonly StackPanel sectionActions = new();
         private readonly StackPanel rowHost = new();
         private readonly WrapPanel previews = new();
@@ -253,6 +253,8 @@ public partial class SettingsView
 
             title.Margin = new Thickness(0, 0, 0, 5);
             detail.Margin = new Thickness(0, 0, 0, 6);
+            titleRow.ColumnDefinitions.Add(new ColumnDefinition());
+            titleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             titleRow.Children.Add(title);
             stack.Children.Add(titleRow);
             stack.Children.Add(detail);
@@ -266,6 +268,7 @@ public partial class SettingsView
         public void Apply(JsonElement section)
         {
             IsPanel = Str(section, "kind") == "panel";
+            var setting = Str(section, "kind") == "setting";
             var framed = card || IsPanel;
             Root.Margin = card ? new Thickness(6, 0, 6, 12) : new Thickness(0, 15, 0, 4);
             Root.BorderThickness = framed ? new Thickness(1) : new Thickness();
@@ -277,15 +280,28 @@ public partial class SettingsView
             Say(detail, Str(section, "detail"));
             detail.Foreground = owner.Tone(Str(section, "tone"));
             var inlineActions = Flag(section, "inlineActions");
-            titleRow.Orientation = inlineActions ? Orientation.Horizontal : Orientation.Vertical;
             title.Margin = inlineActions ? new Thickness() : new Thickness(0, 0, 0, 5);
             title.VerticalAlignment = inlineActions ? VerticalAlignment.Center : VerticalAlignment.Stretch;
-            var actionParent = inlineActions ? titleRow : sectionActions;
+            if (setting)
+            {
+                Root.Margin = new Thickness(0, Metric("space.xl"), 0, 0);
+                title.Margin = new Thickness();
+                title.FontWeight = FontWeights.Bold;
+                title.FontSize = Metric("type.section.size");
+                title.LineHeight = Metric("type.section.line");
+                title.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+                title.TextTrimming = TextTrimming.CharacterEllipsis;
+                title.TextWrapping = TextWrapping.NoWrap;
+                rowHost.Margin = new Thickness(0, Metric("space.s"), 0, 0);
+            }
+            AutomationProperties.SetAutomationId(title, Str(section, "anchor"));
+            Panel actionParent = inlineActions ? titleRow : sectionActions;
             if (!actionParent.Children.Contains(header.Root))
             {
-                (inlineActions ? sectionActions : titleRow).Children.Remove(header.Root);
+                (inlineActions ? (Panel)sectionActions : titleRow).Children.Remove(header.Root);
                 actionParent.Children.Add(header.Root);
-                header.Root.Margin = inlineActions ? new Thickness(12, 0, 0, 0) : new Thickness();
+                Grid.SetColumn(header.Root, 1);
+                header.Root.Margin = inlineActions ? new Thickness(Metric("space.s"), 0, 0, 0) : new Thickness();
             }
             header.Apply(section, true);
             if (section.TryGetProperty("cards", out var cards) && cards.GetRawText() != previewState)
@@ -428,6 +444,8 @@ public partial class SettingsView
                     var layout = Str(row, "layout");
                     var rowLabel = Str(row, "label");
                     var rowDetail = Str(row, "detail");
+                    if (layout == "setting")
+                        PresentSetting(row, rowDetail.Length > 0);
                     lines.Opacity = Flag(row, "dimmed") ? 0.65 : 1.0;
                     Say(label, rowLabel);
                     SayStatus(Str(row, "status"), Str(row, "tone"));
@@ -488,6 +506,11 @@ public partial class SettingsView
             var inline = showFields && layout == "inline";
             var form = (showFields && !inline) || layout == "form";
             fieldHost.Visibility = showFields ? Visibility.Visible : Visibility.Collapsed;
+            if (layout == "setting")
+            {
+                Root.RowDefinitions[0].Height = new GridLength(1, GridUnitType.Star);
+                actionHost.VerticalAlignment = VerticalAlignment.Center;
+            }
             // Give multi-field forms space to wrap.
             Grid.SetRow(fieldHost, 1);
             Grid.SetColumn(fieldHost, 0);
@@ -497,7 +520,39 @@ public partial class SettingsView
             Grid.SetRow(actionHost, form ? 2 : inline ? 1 : 0);
             Grid.SetColumn(actionHost, form ? 0 : 2);
             Grid.SetColumnSpan(actionHost, form ? 3 : 1);
-            Grid.SetColumnSpan(lines, form || inline ? 3 : 2);
+            Grid.SetColumnSpan(lines, form || inline ? 3 : layout == "setting" ? 1 : 2);
+        }
+
+        private void PresentSetting(JsonElement row, bool withCaption)
+        {
+            var anchor = Str(row, "anchor");
+            AutomationProperties.SetAutomationId(Root, anchor);
+            AutomationProperties.SetAutomationId(detail, anchor + ".caption");
+            AutomationProperties.SetAutomationId(status, anchor + ".status");
+            label.Name = "SettingName";
+            Root.Margin = new Thickness();
+            Root.MinHeight = Metric(withCaption ? "row.two" : "row.one");
+            lines.VerticalAlignment = VerticalAlignment.Center;
+            lines.Margin = new Thickness(0, 0, Metric("space.l"), 0);
+            detail.Margin = new Thickness();
+            label.FontWeight = FontWeights.Normal;
+            foreach (var (block, role) in new[] { (label, "ui"), (detail, "caption"), (status, "caption") })
+            {
+                block.TextWrapping = TextWrapping.NoWrap;
+                block.TextTrimming = TextTrimming.CharacterEllipsis;
+                block.FontSize = Metric("type." + role + ".size");
+                block.LineHeight = Metric("type." + role + ".line");
+                block.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+            }
+            if (lines.Children.Contains(status))
+            {
+                lines.Children.Remove(status);
+                status.Margin = new Thickness(0, 0, Metric("space.l"), 0);
+                Grid.SetColumn(status, 1);
+                Root.Children.Add(status);
+            }
+            status.VerticalAlignment = VerticalAlignment.Center;
+            status.HorizontalAlignment = HorizontalAlignment.Right;
         }
 
         public bool Contains(DependencyObject? element) => Root == Ancestor<Grid>(element) ||
