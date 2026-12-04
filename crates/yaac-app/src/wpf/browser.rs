@@ -155,6 +155,20 @@ impl BrowserPipe {
         let chat_logo = thread
             .and_then(|key| client.state.provider_of(key))
             .and_then(|provider| crate::logos::for_kind(provider.kind.as_str()));
+        let server_list = thread.zip(area).map(|(key, area)| {
+            use yaac_core::pane_view;
+            let machine = client.state.target_name(&key.target);
+            let folder = client.state.project_of(key).map(|project| project.folder.as_str())
+                .or_else(|| client.state.summary(key).map(|summary| summary.cwd.as_str()));
+            let ports = area.ports.iter().map(|port| {
+                let server = pane_view::ServerView::new(port, folder);
+                json!({ "title": server.title, "detail": server.detail, "url": server.url,
+                    "anchor": server.anchor(), "accessibleName": server.accessible_label() })
+            }).collect::<Vec<_>>();
+            json!({ "heading": pane_view::servers_title(&machine), "addressHint": pane_view::ADDRESS_PROMPT,
+                "empty": pane_view::no_servers(&machine), "start": pane_view::START_SERVER,
+                "discovering": !area.ports_discovered, "error": area.ports_error, "ports": ports })
+        });
         let mut state = json!({
             "thread": thread.map(ThreadKey::address),
             "chat": area.is_some_and(|a| a.chat),
@@ -163,9 +177,7 @@ impl BrowserPipe {
             "chatTitle": thread.and_then(|key| client.state.summary(key)).map(|s| &s.title),
             "chatLogo": chat_logo.map(|(logo, _)| crate::logos::source(logo).0),
             "chatLogoColor": chat_logo.and_then(|(_, color)| color).map(|c| format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b())),
-            "machine": thread.map(|key| client.state.target_name(&key.target)),
-            "project": thread.and_then(|key| client.state.project_of(key)).map(|p| &p.folder),
-            "discovering": area.is_some_and(|a| !a.ports_discovered),
+            "serverList": server_list,
             "reason": reason,
             "host": thread.and_then(|key| client.browser_host(key)),
             "filesReason": files::reason(client, thread),
@@ -197,11 +209,6 @@ impl BrowserPipe {
                 "agentLogoColor": tab.agent.as_deref().and_then(crate::logos::for_kind).and_then(|(_, color)| color)
                     .map(|c| format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b())),
             })).collect::<Vec<_>>()).unwrap_or_default(),
-            "ports": area.map(|area| area.ports.iter().map(|port| json!({
-                "port": port.port, "command": port.command, "cwd": port.cwd,
-                "url": preview_controller::listener_url(port),
-            })).collect::<Vec<_>>()).unwrap_or_default(),
-            "portsError": area.and_then(|area| area.ports_error.as_deref()),
         });
         super::terminal::tabs::decorate(&mut state,browsers,client,thread,prefs);
         use yaac_core::pane_view::{self, AddPaneRow, PaneChoice};
