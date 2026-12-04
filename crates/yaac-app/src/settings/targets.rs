@@ -9,7 +9,7 @@ use egui::{Id, Rect, Response, Sense, Ui, pos2, vec2};
 use yaac_core::attention::Mark;
 use yaac_core::design::sheet::{ButtonVariant, SelectorStyle};
 use yaac_core::design::{
-    control, depth, icon, line, menu, radius, row, settings as metrics, space, text,
+    control, depth, line, menu, radius, row, settings as metrics, space, text,
 };
 use yaac_core::settings::targets_page::{
     self as model, ActionId, ActionStyle, ActionView, Confirmation, DistroControl, Field, FieldId,
