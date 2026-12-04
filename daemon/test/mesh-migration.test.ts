@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { FORMAT_ONE_BACKUPS } from "../src/mesh/backup.js";
-import { readFormatOne } from "../src/mesh/store.js";
+import { readFormatOne, type MessageRecord } from "../src/mesh/store.js";
 import { meshTransactionsDir } from "../src/mesh/transactions.js";
 import { fenceRestoredHome, readLoadReport, restoreFormatOne } from "../src/session/daemon.js";
 import { fsio, sha256Hex } from "../src/util/fsx.js";
@@ -185,6 +185,7 @@ test("format-1 rollback reconciles local mail, quarantines relays, and retains t
   const content = "x".repeat(39996) + "TAIL";
   let output!: string;
   let versioned!: string;
+  let implicit!: string;
   try {
     const { threadId, turnId } = await startThread(c, "/fake say ready");
     const rt = d.core.thread(threadId)!;
@@ -193,12 +194,21 @@ test("format-1 rollback reconciles local mail, quarantines relays, and retains t
       id, turnId, kind: "toolCall", tool: "command", title: "output fixture", status: "completed", output: content,
     } });
     const reference = await until(() => rt.journal?.outputReference(id));
+    await until(() => !rt.activeTurn);
+    await rt.journal!.drain();
     assert.equal(reference.bytes, Buffer.byteLength(content));
     output = path.join(rt.dir, "outputs", `${sha256Hex(id).slice(0, 32)}.out`);
     versioned = output.replace(/\.out$/, `.${sha256Hex(reference.version).slice(0, 32)}.out`);
     assert.equal(fs.existsSync(output), false);
     // References remain recoverable even after their original item rows leave the journal.
     rt.journal!.trimThrough(rt.journal!.headSeq);
+    const implicitId = "legacy-output";
+    implicit = path.join(rt.dir, "outputs", `${sha256Hex(implicitId).slice(0, 32)}.out`);
+    fs.writeFileSync(implicit, content + "extra bytes");
+    await rt.journal!.appendDurable({ type: "itemCompleted", item: {
+      id: implicitId, turnId, kind: "toolCall", tool: "command", title: "legacy output",
+      status: "completed", output: content.slice(0, 16_384), outputBytes: Buffer.byteLength(content), outputTruncated: true,
+    } });
     await d.mesh.store.edit(edit => {
       edit.update("before-update", { inState: "consumed", turnId: "turn-2", receipt: { status: "delivered" } });
       const record = structuredClone(original.rec);
@@ -211,6 +221,14 @@ test("format-1 rollback reconciles local mail, quarantines relays, and retains t
     await d.stop("test");
   }
   fs.appendFileSync(versioned, "uncommitted suffix");
+  assert.equal(fs.statSync(implicit).size, Buffer.byteLength(content + "extra bytes"));
+  const journal = path.join(path.dirname(path.dirname(implicit)), "journal");
+  const replay = ["events.jsonl", "events.append.jsonl"].map(name => {
+    const file = path.join(journal, name);
+    return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+  }).join("");
+  assert.ok(replay.includes("legacy-output"));
+  assert.match(fs.readFileSync(path.join(journal, "meta.json"), "utf8"), /"rollback-output"/);
   fs.cpSync(home, saved, { recursive: true });
   assert.equal(marker(home).clean, true);
   const priorRoot = fs.readFileSync(path.join(home, "state.json"));
@@ -221,6 +239,7 @@ test("format-1 rollback reconciles local mail, quarantines relays, and retains t
   });
   await assert.rejects(restoreFormatOne(home, saved), /rollback disk full/);
   assert.deepEqual(fs.readFileSync(path.join(home, "state.json")), priorRoot);
+  assert.equal(fs.readFileSync(implicit, "utf8"), content);
   fault.mock.restore();
 
   const result = await restoreFormatOne(home, saved);
@@ -232,6 +251,7 @@ test("format-1 rollback reconciles local mail, quarantines relays, and retains t
   assert.match(readLoadReport(home), /restore fence: pending[\s\S]*mesh rollback: 1 quarantined/);
   assert.deepEqual(fs.readFileSync(path.join(saved, "state.json")), priorRoot);
   assert.equal(fs.readFileSync(output, "utf8"), content);
+  assert.equal(fs.readFileSync(implicit, "utf8"), content);
 
   const restored = readFormatOne(home);
   assert.equal(restored.records.get("before-update")?.inState, "consumed");
@@ -240,6 +260,62 @@ test("format-1 rollback reconciles local mail, quarantines relays, and retains t
   assert.equal(restored.records.get("relay")?.receipt?.status, "outcomeUnknown");
   assert.equal(restored.records.get("after-update"), undefined);
   assert.equal(restored.state.seqs["local/worker\u0000local/parent"], 8);
+});
+
+test("rollback preserves incoming deduplication and outstanding terminal receipts across migration", async (t) => {
+  const home = tmpHome("yrb-incoming-");
+  const saved = tmpHome("yrb-preserved-");
+  t.after(() => {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(saved, { recursive: true, force: true });
+  });
+  legacy(home);
+  const delivery = { status: "delivered", handling: "delivered" } as const;
+  const incoming = (id: string, seq: number): MessageRecord => ({
+    message: { id, from: "other/worker", to: "local/parent", seq, kind: "message", text: "report", sentAt: new Date().toISOString() },
+    inbox: true, outbox: false, inState: "pending", recipient: "parent", receipt: { status: "queued" }, storedAt: Date.now(),
+  });
+  const rows = [incoming("owed", 1), incoming("quarantined", 2), {
+    ...incoming("already-acked", 3), inState: "consumed", receipt: delivery, receiptPending: true,
+  }];
+  for (const rec of rows) fs.appendFileSync(path.join(home, "mesh", "messages.jsonl"), `${JSON.stringify({ op: "put", rec })}\n`);
+
+  const d = await startDaemon(home);
+  try {
+    await d.mesh.store.edit(edit => {
+      edit.update("owed", { inState: "consumed", turnId: "turn-2", receipt: delivery, receiptPending: true });
+      edit.update("already-acked", { receiptPending: false });
+      edit.put({ ...incoming("late-consumed", 4), inState: "consumed", turnId: "turn-3", receipt: delivery, receiptPending: true });
+      edit.put(incoming("late-pending", 5));
+      edit.put({ ...incoming("late-rejected", 6), inbox: false, outState: "done", receipt: { status: "failed", reason: "threadDeleted" } });
+    });
+  } finally {
+    await d.stop("test");
+  }
+  fs.cpSync(home, saved, { recursive: true });
+  const result = await restoreFormatOne(home, saved);
+  assert.match(result, /3 incoming IDs retained for deduplication and 4 pending receipt obligations/);
+  const records = readFormatOne(home).records;
+  assert.equal(records.get("owed")?.inState, "consumed");
+  assert.deepEqual(records.get("owed")?.receipt, delivery);
+  assert.equal(records.get("quarantined")?.inState, "outcomeUnknown");
+  assert.equal(records.get("quarantined")?.receipt?.status, "outcomeUnknown");
+  for (const id of ["late-consumed", "late-pending", "late-rejected"]) {
+    assert.equal(records.get(id)?.inbox, false);
+    assert.equal(records.get(id)?.outbox, false);
+  }
+  assert.deepEqual(records.get("late-consumed")?.receipt, delivery);
+  assert.equal(records.get("late-pending")?.receipt?.status, "outcomeUnknown");
+  assert.equal(records.get("late-rejected")?.receipt?.reason, "threadDeleted");
+  assert.deepEqual([...records.values()].filter(record => record.receiptPending).map(record => record.message.id),
+    ["owed", "quarantined", "late-consumed", "late-pending"]);
+  const receiptFile = path.join(home, "mesh-format1-rollback.json");
+  const receipt = JSON.parse(fs.readFileSync(receiptFile, "utf8"));
+  delete receipt.deduplicated;
+  delete receipt.receiptsOwed;
+  fs.writeFileSync(receiptFile, JSON.stringify(receipt));
+  assert.match(readLoadReport(home), /mesh downgrade: restore the preserved format-2 home/);
+  await assert.rejects(restoreFormatOne(home, saved), /protect cross-target deliveries/);
 });
 
 test("rollback refuses a mismatched preserved copy and unreadable tool output without selecting format 1", async (t) => {

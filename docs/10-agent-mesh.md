@@ -710,8 +710,11 @@ any other. Each provider adapter has a test proving the model can tell an agent'
   covered segments. Messages that arrive during the snapshot go to the next segment.
 - A format-1 rollback reconciles the verified pre-migration copy with the committed
   format-2 mailbox. It preserves known terminal dispositions and quarantines uncertain
-  or still-runnable mail before an older dispatcher can see it. Pair watermarks carry
-  forward so later messages keep their order. See
+  or still-runnable mail before an older dispatcher can see it. Incoming IDs recorded
+  during format 2 survive outside the legacy mailbox so a hub retry returns the receipt
+  without dispatching again. The legacy daemon forwards outstanding terminal receipts
+  until the hub confirms them. Pair watermarks carry forward so later messages keep
+  their order. See
   [Restoring format 1](09-compatibility.md#restoring-format-1).
 - A local send reserves its sender transcript work before writing the mailbox entry. If there
   is too little space in the input queue, the daemon refuses the send before advancing the

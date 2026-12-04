@@ -7,7 +7,7 @@ import { sha256Hex } from "../util/fsx.js";
 import { natural, recoverFileLines, RecoveryError, recoveryJson, recoveryObject } from "../util/recovery.js";
 import { verifyLegacyBackup, type MeshMigration } from "./backup.js";
 import { readFormatOne, type MessageRecord } from "./store.js";
-import { TransactionalMeshStore } from "./transaction-store.js";
+import { TransactionalMeshStore, type ReadOnly } from "./transaction-store.js";
 import { meshTransactionsDir } from "./transactions.js";
 
 interface ToolBody {
@@ -23,6 +23,8 @@ export interface LegacyRollback {
   messageCount: number;
   settled: number;
   quarantined: number;
+  deduplicated: number;
+  receiptsOwed: number;
   outputs: number;
 }
 
@@ -142,8 +144,14 @@ async function collectToolExports(home: string): Promise<ExportedTool[]> {
         const bytes = BigInt(Buffer.byteLength(output.inline));
         const existing = await byteSize(destination, true);
         if (output.truncated && (output.bytes === undefined || BigInt(output.bytes) > bytes)) {
-          if (existing === undefined || (output.bytes !== undefined && existing < BigInt(output.bytes))) {
+          const committed = output.bytes === undefined ? undefined : BigInt(output.bytes);
+          if (existing === undefined || (committed !== undefined && existing < committed)) {
             throw new RecoveryError(destination, "legacy tool output is incomplete");
+          }
+          // Format 2 caps this implicit spool at the committed length. The old
+          // reader uses the file size, so remove any tail beyond that boundary.
+          if (committed !== undefined && existing > committed) {
+            results.push({ source: destination, destination, sourceBytes: existing, bytes: committed });
           }
         } else if (existing !== undefined) {
           // The old reader checks the alias before looking at the current inline item.
@@ -155,17 +163,38 @@ async function collectToolExports(home: string): Promise<ExportedTool[]> {
   return results;
 }
 
+function terminalInbox(record: ReadOnly<MessageRecord>): boolean {
+  return record.inState === "consumed" || record.inState === "failed" || record.inState === "outcomeUnknown";
+}
+
+function mayHaveInboundRelay(record: ReadOnly<MessageRecord>): boolean {
+  // Both formats mark locally routed inbox rows as local. A rejected inbound
+  // envelope has neither mailbox flag, so keep its ID too.
+  return !record.outbox && record.outState !== "local";
+}
+
+function carryReceipt(record: MessageRecord, current: ReadOnly<MessageRecord>, quarantined: boolean, remote: boolean): void {
+  record.receipt = quarantined || !current.receipt ? { ...uncertain } : { ...current.receipt };
+  record.receiptPending = current.receiptPending === true
+    || (quarantined && remote && current.inbox && current.message.kind !== "notice");
+  if (current.noticeJournaled) record.noticeJournaled = true;
+}
+
 /** Builds a legacy image whose previously runnable mail cannot call a harness or relay. */
-function reconcileLegacyMail(record: MessageRecord, current: ReturnType<TransactionalMeshStore["get"]>): "settled" | "quarantined" | undefined {
+function reconcileLegacyMail(record: MessageRecord, current: ReadOnly<MessageRecord> | undefined, remote: boolean): "settled" | "quarantined" | undefined {
   const runnable = record.inbox && (record.inState === "pending" || record.inState === "dispatching" || record.inState === "offered");
   const relay = record.outbox && record.outState === "relayPending";
-  if (!runnable && !relay) return;
+  if (!runnable && !relay && !remote) return;
   if (!current || current.message.seq !== record.message.seq || current.message.text !== record.message.text) {
     throw new Error(`mesh rollback: cannot establish the fate of message ${record.message.id}`);
   }
+  if (!runnable && !relay) {
+    carryReceipt(record, current, false, remote);
+    return;
+  }
   let quarantined = false;
   if (runnable) {
-    if (current.inState === "consumed" || current.inState === "failed" || current.inState === "outcomeUnknown") {
+    if (terminalInbox(current)) {
       record.inState = current.inState;
       record.turnId = current.turnId;
     } else {
@@ -178,8 +207,7 @@ function reconcileLegacyMail(record: MessageRecord, current: ReturnType<Transact
     record.outState = "done";
     if (current.outState !== "done" && current.outState !== "relayed") quarantined = true;
   }
-  record.receipt = quarantined || !current.receipt ? { ...uncertain } : { ...current.receipt };
-  record.receiptPending = false;
+  carryReceipt(record, current, quarantined, remote);
   return quarantined ? "quarantined" : "settled";
 }
 
@@ -191,10 +219,26 @@ export async function prepareLegacyRollback(home: string, preserved: string, mig
   let settled = 0;
   let quarantined = 0;
   for (const record of legacy.records.values()) {
-    const outcome = reconcileLegacyMail(record, current.get(record.message.id));
+    const outcome = reconcileLegacyMail(record, current.get(record.message.id), mayHaveInboundRelay(record));
     if (outcome === "settled") settled++;
     if (outcome === "quarantined") quarantined++;
   }
+  let deduplicated = 0;
+  for (const incoming of current.all()) {
+    if (legacy.records.has(incoming.message.id) || !mayHaveInboundRelay(incoming)) continue;
+    // A hub may still hold this envelope if its handoff reply was lost. Keep
+    // the ID and its receipt without putting it back into a legacy mailbox.
+    const uncertainHandoff = incoming.inbox && !terminalInbox(incoming);
+    const record: MessageRecord = {
+      message: structuredClone(incoming.message), inbox: false, outbox: false, outState: "done",
+      inState: uncertainHandoff ? "outcomeUnknown" : incoming.inState, storedAt: incoming.storedAt,
+    };
+    carryReceipt(record, incoming, uncertainHandoff, true);
+    legacy.records.set(record.message.id, record);
+    deduplicated++;
+    if (uncertainHandoff) quarantined++;
+  }
+  const receiptsOwed = [...legacy.records.values()].filter(record => record.receiptPending).length;
   for (const [pair, position] of Object.entries(current.state.seqs)) {
     legacy.state.seqs[pair] = Math.max(legacy.state.seqs[pair] ?? 0, position);
   }
@@ -221,5 +265,5 @@ export async function prepareLegacyRollback(home: string, preserved: string, mig
   }
   await owner.replaceStream(path.join(home, "mesh", "messages.jsonl"), "legacy mesh mailbox", mailbox());
   await owner.replaceStream(path.join(home, "mesh", "state.json"), "legacy mesh state", [state]);
-  return { messageCount: legacy.records.size, settled, quarantined, outputs: outputs.length };
+  return { messageCount: legacy.records.size - deduplicated, settled, quarantined, deduplicated, receiptsOwed, outputs: outputs.length };
 }

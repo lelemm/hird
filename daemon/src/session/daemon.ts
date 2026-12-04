@@ -163,11 +163,17 @@ interface LegacyRollbackReceipt extends LegacyRollback {
   preservedHome: string;
 }
 
+function rollbackCoversRelays(receipt: LegacyRollbackReceipt): boolean {
+  return natural(receipt.deduplicated) && natural(receipt.receiptsOwed);
+}
+
+const obsoleteRollback = "restore the preserved format-2 home and prepare the rollback again to protect cross-target deliveries";
+
 function describeLegacyRollback(receipt: LegacyRollbackReceipt, pending: boolean): string {
-  const { preparedAt, messageCount, settled, quarantined, outputs } = receipt;
+  const { preparedAt, messageCount, settled, quarantined, deduplicated, receiptsOwed, outputs } = receipt;
   const fence = pending ? "Restore fence pending. Start and stop the format-1-compatible intermediate build before connecting the hub."
     : "Restore fence applied. Verify the intermediate build's clean stop before connecting the hub.";
-  return `mesh rollback prepared at ${preparedAt}: ${messageCount} legacy messages, ${settled} terminal dispositions restored, ${quarantined} quarantined, ${outputs} tool bodies published. ${fence}`;
+  return `mesh rollback prepared at ${preparedAt}: ${messageCount} legacy messages, ${settled} terminal dispositions restored, ${quarantined} quarantined, ${outputs} tool bodies published. ${deduplicated} incoming IDs retained for deduplication and ${receiptsOwed} pending receipt obligations carried forward. ${fence}`;
 }
 
 function rollbackReceiptPath(home: string): string {
@@ -190,6 +196,7 @@ export async function restoreFormatOne(home: string, preserved: string, env: Nod
     if (state?.stateFormat === LEGACY_STATE_FORMAT && state.restoreFence) {
       const receipt = recoveryJson<LegacyRollbackReceipt>(rollbackReceiptPath(home));
       if (receipt?.preparedAt === state.restoreFence.requestedAt && receipt.preservedHome === preserved) {
+        if (!rollbackCoversRelays(receipt)) throw new Error(`mesh rollback: ${obsoleteRollback}`);
         return describeLegacyRollback(receipt, !state.restoreFence.appliedAt);
       }
     }
@@ -237,6 +244,7 @@ export function readLoadReport(home: string): string {
     // The marker can be inspected even if diagnostics could not be written.
   }
   let stoppedSafely = false;
+  let obsoleteExport = false;
   let formatTwoClean = false;
   let legacyJournalGap = false;
   let legacyPendingWork = false;
@@ -253,7 +261,10 @@ export function readLoadReport(home: string): string {
       if (state.stateFormat === LEGACY_STATE_FORMAT) {
         const prepared = recoveryJson<LegacyRollbackReceipt>(rollbackReceiptPath(home));
         if (prepared?.preparedAt === requestedAt) {
-          restore += `mesh rollback: ${prepared.quarantined} quarantined, ${prepared.outputs} tool bodies published; preserved home ${prepared.preservedHome}\n`;
+          obsoleteExport = !rollbackCoversRelays(prepared);
+          if (!obsoleteExport) {
+            restore += `mesh rollback: ${prepared.quarantined} quarantined, ${prepared.outputs} tool bodies published, ${prepared.deduplicated} incoming IDs retained, ${prepared.receiptsOwed} pending receipt obligations carried forward; preserved home ${prepared.preservedHome}\n`;
+          }
         }
       }
     }
@@ -272,6 +283,8 @@ export function readLoadReport(home: string): string {
   }
   const downgrade = meshMigration
     ? `mesh downgrade: format 2 since ${meshMigration.migratedAt}; verified format-1 copy at ${path.join(home, meshMigration.backup)}`
+    : obsoleteExport
+    ? `mesh downgrade: ${obsoleteRollback}`
     : stoppedSafely
     ? "mesh downgrade: clean stop verified; the legacy pair and retention state are saved"
     : legacyPendingWork

@@ -301,8 +301,9 @@ answers after the recipient's complete mailbox transaction is durable. A duplica
 message id waits for the original transaction's barrier and returns its committed
 receipt. A later provider receipt has its own record and barrier. The storage format
 uses the existing state format field in `initialize` and `daemon/status`. The offline
-rollback preserves known receipts for legacy messages and reports ambiguous work as
-`outcomeUnknown` before the older daemon can dispatch it.
+rollback preserves incoming relay IDs and their known receipts across the format change.
+An ambiguous delivery becomes `outcomeUnknown`. The existing `mesh/deliveryReceipt`
+request forwards any terminal receipt still owed when the hub reconnects.
 
 ### Tunnels and ports
 
