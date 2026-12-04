@@ -542,6 +542,26 @@ fn fold_summary(lines: &[ActivityLine]) -> String {
     }
 }
 
+/// Transfer explicit run disclosures to their current first item after prepending history.
+pub fn rebase_open_runs(state: &AppState, map: &AttentionMap, key: &ThreadKey, expansion: &mut Expansion) {
+    let Some(t) = state.transcripts.get(key) else { return };
+    let runs: Vec<_> = expansion.runs.iter().filter(|(thread, _)| thread == key)
+        .filter_map(|(_, id)| t.index_of(id).map(|index| (id.clone(), index))).collect();
+    if runs.is_empty() { return; }
+    for block in blocks_with_wakes(state, map, key, &Expansion::default()) {
+        if let Block::Folded { first, last_index, .. } = block
+            && let Some(start) = t.index_of(&first)
+        {
+            for (old, index) in &runs {
+                if *old != first && (start..=last_index).contains(index) {
+                    expansion.runs.remove(&(key.clone(), old.clone()));
+                    expansion.runs.insert((key.clone(), first.clone()));
+                }
+            }
+        }
+    }
+}
+
 /// The summary rows that remain available for explicitly opened runs.
 pub fn open_runs(state: &AppState, map: &AttentionMap, key: &ThreadKey, expansion: &Expansion) -> BTreeMap<ItemId, (String, bool, usize)> {
     if !expansion.runs.iter().any(|(thread, _)| thread == key) {
@@ -866,7 +886,7 @@ pub fn with_open_run_headers(state: &AppState, map: &AttentionMap, key: &ThreadK
     }
 
     let mut headers = std::collections::BTreeMap::new();
-    for block in blocks(state, map, key, &Expansion::default()) {
+    for block in blocks_with_wakes(state, map, key, &Expansion::default()) {
         if let Block::Folded { first, .. } = &block
             && expansion.runs.contains(&(key.clone(), first.clone()))
         {

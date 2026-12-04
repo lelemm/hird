@@ -285,6 +285,22 @@ pub struct Drag {
 }
 
 impl Drag {
+    /// Preserve the selected text positions when the transcript's items move.
+    pub fn remap_items(&mut self, index: impl Fn(usize) -> Option<usize>) {
+        let remap = |mut pos: TextPos| {
+            pos.unit.item = index(pos.unit.item)?;
+            Some(pos)
+        };
+        self.selection = self.selection.and_then(|s| Some(Selection {
+            anchor: remap(s.anchor)?,
+            focus: remap(s.focus)?,
+        }));
+        self.unit = self.unit.and_then(|(start, end)| Some((remap(start)?, remap(end)?)));
+        if self.selection.is_none() {
+            self.dragging = false;
+        }
+    }
+
     /// A press. `on_text` is the position under the pointer, if it is over selectable text.
     /// A press elsewhere clears the selection.
     pub fn press(&mut self, on_text: Option<TextPos>) {

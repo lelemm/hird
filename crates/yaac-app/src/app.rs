@@ -232,8 +232,11 @@ pub(crate) struct UiState {
     pub scroll_to: Option<ItemId>,
     /// Scroll the transcript to the end on the next frame.
     pub scroll_end: bool,
+    /// A partial opening drawn in this egui pass, acknowledged after the pass settles.
+    pub history_viewport_drawn: Option<ThreadKey>,
+    pub history_page_action: Option<Action>,
     /// The open thread is scrolled up from its newest message (D142): which thread, and how
-    /// many messages it had when the view left the bottom.
+    /// many live messages had arrived when the view left the bottom.
     pub away_from_end: Option<(ThreadKey, usize)>,
     /// The open thread's transcript ended its last pass scrolled to the very end: which
     /// thread, and the height of its view. The next pass starts at the end of its own layout
@@ -453,6 +456,8 @@ impl UiState {
             focus_wake: None,
             scroll_to: None,
             scroll_end: false,
+            history_viewport_drawn: None,
+            history_page_action: None,
             away_from_end: None,
             at_end: None,
             scroll_anchor: None,
@@ -1834,12 +1839,45 @@ impl YaacApp {
     }
 
     pub(crate) fn pump_demo(&mut self) -> bool {
+        let opening = self.client.state.selected_thread().and_then(|key| {
+            let transcript = self.client.state.transcripts.get(key)?;
+            if !transcript.has_opening_edge() { return None; }
+            let expanded = self.ui.expansion.runs.iter().any(|(thread, _)| thread == key);
+            let selection = self.ui.textsel.tracks_selection_in(key)
+                .then(|| transcript.items().iter().map(|item| item.id.clone()).collect::<Vec<_>>());
+            (expanded || selection.is_some())
+                .then(|| (key.clone(), transcript.partial_head.clone(), transcript.older_cursor.clone(), expanded, selection))
+        });
         let mut any = false;
         for _ in 0..1000 {
             if !self.client.pump() {
                 break;
             }
             any = true;
+        }
+        if let Some((key, turn, edge, expanded, selection)) = opening
+            && let Some(transcript) = self.client.state.transcripts.get(&key)
+            && transcript.older_cursor != edge
+        {
+            if let Some(ids) = selection {
+                self.ui.textsel.remap_items(|index| match ids.get(index) {
+                    Some(id) => transcript.index_of(id),
+                    None => Some(transcript.items().len() + (index - ids.len())),
+                });
+            }
+            if expanded {
+                if let Some(turn) = turn
+                    && transcript.partial_head.as_ref() != Some(&turn)
+                    && !self.ui.worked.is_open(&key, &turn)
+                    && self.ui.expansion.runs.iter().any(|(thread, id)| {
+                        thread == &key && transcript.item(id).is_some_and(|item| item.turn_id == turn)
+                    })
+                {
+                    self.ui.worked.toggle(&key, &turn);
+                }
+                let map = AttentionMap::compute(&self.client.state);
+                yaac_core::activity::rebase_open_runs(&self.client.state, &map, &key, &mut self.ui.expansion);
+            }
         }
         any
     }
@@ -3430,6 +3468,9 @@ impl YaacApp {
         // repaint. Arrivals from a real hub wake the window through the link's waker.
         self.updater.poll();
         let arrived = self.pump_demo();
+        if let Some(at) = self.client.history_prefetch_deadline() {
+            ctx.request_repaint_after(at.saturating_duration_since(std::time::Instant::now()));
+        }
         if let Some(open) = self.client.notification_open.pop_front() {
             if !self.client.notification_open.is_empty() { ctx.request_repaint(); }
             let (loc, item) = (open.location, open.item_id);
@@ -3588,6 +3629,7 @@ impl eframe::App for YaacApp {
         if self.shots.is_none() {
             crate::window_host::fit(ctx, frame);
         }
+        self.client.enable_opening_history();
         self.upkeep(ctx);
         if self.shell.hidden || !ctx.input(|i| i.focused) || ctx.input(|i| i.viewport().minimized == Some(true)) {
             self.client.set_visible_requests(Vec::new());
@@ -3629,12 +3671,29 @@ impl eframe::App for YaacApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let started = std::time::Instant::now();
+        self.ui.history_viewport_drawn = None;
+        self.ui.history_page_action = None;
         self.paint_window(ui);
+        self.finish_history_pass(ui.ctx());
         self.client.observe_frame(started.elapsed());
     }
 }
 
 impl YaacApp {
+    pub(crate) fn finish_history_pass(&mut self, ctx: &egui::Context) {
+        let viewport = self.ui.history_viewport_drawn.take();
+        let page = self.ui.history_page_action.take();
+        if ctx.will_discard() { return; }
+        // Near-edge paging observes the gate from before this pass. Acknowledging the
+        // opening schedules another frame for the next page.
+        if let Some(page) = page {
+            self.apply(vec![page]);
+        }
+        if let Some(key) = viewport && self.client.history_viewport_ready(&key) {
+            ctx.request_repaint();
+        }
+    }
+
     pub(crate) fn paint_window(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         crate::icons::set_spinner_window_hidden(&ctx, self.shell.hidden);
@@ -3833,6 +3892,37 @@ pub(crate) mod tests {
 
     use super::*;
     use egui::Modifiers;
+
+    #[test]
+    fn a_discarded_transcript_pass_cannot_request_an_adjacent_page() {
+        let ctx = egui::Context::default();
+        ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::new(2).unwrap());
+        let mut app = demo_app(&ctx);
+        let key = threads::fix();
+        app.apply(vec![Action::Open(key.clone())]);
+        app.pump_demo();
+        app.client.state.transcripts.get_mut(&key).unwrap().older_cursor = Some("history:fixture".into());
+
+        let mut passes = 0;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            passes += 1;
+            if passes == 1 {
+                app.ui.history_page_action = Some(Action::OlderHistory(key.clone()));
+                ui.ctx().request_discard("later layout changed");
+            }
+            app.finish_history_pass(ui.ctx());
+            assert!(!app.client.state.transcripts[&key].loading_older);
+        });
+        output.textures_delta.clear();
+        assert_eq!(passes, 2);
+
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.ui.history_page_action = Some(Action::OlderHistory(key.clone()));
+            app.finish_history_pass(ui.ctx());
+        });
+        output.textures_delta.clear();
+        assert!(app.client.state.transcripts[&key].loading_older);
+    }
 
     pub(crate) fn demo_app(ctx: &egui::Context) -> YaacApp {
         let launch = crate::Launch {
