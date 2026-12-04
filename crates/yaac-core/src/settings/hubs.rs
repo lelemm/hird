@@ -35,6 +35,7 @@ pub struct HubRow {
 pub const SAVED_HUBS: &str = "Saved hubs";
 pub const SAVED_HUBS_NOTE: &str =
     "This window is attached to one hub at a time. Turns on other hubs keep running when you switch.";
+pub const NOT_REACHABLE: &str = "Not reachable";
 pub const ADD_HUB: &str = "Add a hub";
 pub const ADD_HUB_ADDRESS: &str = "Tailscale name or address";
 pub const ADD_HUB_LABEL: &str = "Label (optional)";
