@@ -874,13 +874,11 @@ impl Shots {
             // This display cannot resize the window reliably, so screen 21 lays the shell out in
             // 960 × 720 points and the picture is cropped to it.
             app.ui.layout_size = scene_size(id).filter(|_| !matches!(id, "64@min" | "49@min-language" | "d-inbox-many@min" | "d-inbox-many28@min" | "d-inbox-long@min") && !shell_e_min(id) && !discovery::at_min(id)).map(egui::Vec2::from);
-            app.ui.theme = if dark { ThemeChoice::Dark } else { ThemeChoice::Light };
+            app.ui.theme = scene_theme(id, if dark { ThemeChoice::Dark } else { ThemeChoice::Light });
             if let Some(theme) = &self.theme {
                 let themes = Arc::make_mut(&mut app.ui.themes);
                 themes.selected = theme.name.clone();
                 themes.entries.insert(theme.name.clone(), theme.clone());
-                app.ui.theme = ThemeChoice::Custom;
-            } else if id == "settings-appearance@custom" {
                 app.ui.theme = ThemeChoice::Custom;
             }
             app.applied = None;
@@ -1065,6 +1063,10 @@ fn spawn_fixture(app: &mut YaacApp, id: &str) {
     app.ui.scroll_to = None;
     app.ui.scroll_end = true;
     app.ui.layout_size = scene_size(id).map(Into::into);
+}
+
+pub(crate) fn scene_theme(id: &str, default: ThemeChoice) -> ThemeChoice {
+    if id == "settings-appearance@custom" { ThemeChoice::Custom } else { default }
 }
 
 pub(crate) fn setup(app: &mut YaacApp, id: &str) {
