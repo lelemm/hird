@@ -82,8 +82,8 @@ internal sealed partial class DialogLayoutView : StackPanel
         else if (shown.ValueKind != JsonValueKind.Undefined && TranscriptJson.Same(shown, dialog))
             return;
         shown = dialog.Snapshot();
-        enabled = dialog.Value("enabled").Flag();
-        problems = dialog.Value("problems");
+        enabled = shown.Value("enabled").Flag();
+        problems = shown.Value("problems");
         newerYaac = dialog.Value("newerYaac").OptionalText() ?? newerYaac;
         Children.Clear();
         FirstHostedInput = null;
