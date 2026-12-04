@@ -127,6 +127,7 @@ public sealed class TranscriptRowView : UserControl
             return;
         row = next;
         boundKind = next.Kind;
+        AutomationProperties.SetAutomationId(this, "transcript.row." + row.Id);
         state = row.State;
         row.Changed += Refresh;
         body = CreateText("body");
@@ -206,9 +207,9 @@ public sealed class TranscriptRowView : UserControl
         CloseMenus(attachments);
         row.Changed -= Refresh;
         row = null;
+        ClearValue(AutomationProperties.AutomationIdProperty);
         if (boundKind == "compaction")
         {
-            ClearValue(AutomationProperties.AutomationIdProperty);
             handoffRule.ClearValue(MinHeightProperty);
             handoffRule.Margin = new Thickness(0, 10, 0, 3);
             handoffDivider.ClearValue(FontSizeProperty);
