@@ -544,8 +544,10 @@ For a YAAC mesh question, an explicit answer submitted while its tool connection
 away is saved under the original operation ID. The card remains pending with a reason.
 The saved answer goes to the reattached call or, after a verified turn ending, to the
 user queue once YAAC verifies that the same session is present and writable. The card
-resolves after one of those handoffs is durable. A missing session leaves the saved
-answer pending and queues no message.
+resolves after one of those handoffs is durable. A draft that was never released can
+still reach either route after restart. If the original reply was released and YAAC
+has no receipt, only the original call can recover that result. A missing session
+leaves the saved answer pending and queues no message.
 
 ### A turn whose harness is gone (P425)
 

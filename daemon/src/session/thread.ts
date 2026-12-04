@@ -208,7 +208,12 @@ export interface RequestRecord {
     /** Older daemons recorded the follow-up after already resolving the card. */
     followupOp?: string;
     /** Explicit answer awaiting a tool attachment or admission to the user queue. */
-    answerIntent?: { opId: string; resolution: RequestResolution };
+    answerIntent?: {
+      opId: string;
+      resolution: RequestResolution;
+      /** A transport may have sent the original result. Only that call may retrieve it again. */
+      liveOffered?: true;
+    };
     /** Receipt for checking the original window operation after handoff. */
     answerOp?: string;
   };

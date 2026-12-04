@@ -1,6 +1,7 @@
 import { Troubleshooter } from "./troubleshoot.js";
 import { chooseWorkerMode, exceeds, neverAsks } from "../mesh/modes.js";
 import { BRIDGE_DISCONNECTED } from "../mesh/link.js";
+import { hasQuestionReceipt, recordQuestionReceipt } from "../mesh/question-receipt.js";
 import { answersByQuestion, validateQuestionAnswers } from "../mesh/user-questions.js";
 import type { ThreadSetModeParams } from "../protocol/generated/types.js";
 import { Terminals } from "./terminals.js";
@@ -81,7 +82,7 @@ import type {
 import { canonical } from "../protocol/json.js";
 import { RpcError } from "../protocol/rpc.js";
 import { InputOutcomeUnknown, PeerInputDenied } from "../providers/types.js";
-import type { ExternalControl, HarnessProvider, MeshInputMessage, RaisedRequest, NativeArchiveMember, NativeDeleteMember, NativeId, NativeThreadInfo, ProviderEvent, ProviderFactory, ProviderInput, StartThreadParams, TurnOverrides } from "../providers/types.js";
+import type { ExternalControl, HarnessProvider, MeshInputMessage, MeshToolResult, RaisedRequest, NativeArchiveMember, NativeDeleteMember, NativeId, NativeThreadInfo, ProviderEvent, ProviderFactory, ProviderInput, StartThreadParams, TurnOverrides } from "../providers/types.js";
 import { CompactionUnconfirmed } from "../providers/types.js";
 import { ProviderRegistry, type Instance } from "../providers/registry.js";
 import { withoutSkillCatalog } from "../providers/markup.js";
@@ -400,6 +401,11 @@ function notActed(code: string, message: string, data?: unknown): NotActed {
   return new NotActed(new RpcError(code, message, data));
 }
 
+type MeshQuestionAnswer = {
+  answer: RequestResponse;
+  handoff?: NonNullable<MeshToolResult["questionHandoff"]>;
+};
+
 export class Core {
   readonly troubleshooter: Troubleshooter;
   readonly terminals = new Terminals(() => this.uploads.allocateStream(), () => this.activity.emit());
@@ -432,7 +438,8 @@ export class Core {
   private readonly retentionAdmissions = new Map<string, number>();
   private readonly legacyRetention = new Set<string>();
   private readonly legacyNativeDeletes = new Set<string>();
-  private readonly questionWaiters = new Map<RequestRecord, (answer: RequestResponse | null) => void>();
+  private readonly questionWaiters = new Map<RequestRecord, (result: MeshQuestionAnswer | null) => void>();
+  private readonly acknowledgedQuestionAnswers = new WeakSet<RequestRecord>();
   /** Only observed changes with no durable copy are retained in memory here. */
   private readonly requestStorage = new Map<ThreadRuntime, Map<string, RequestRecord>>();
   private requestStorageTimer: NodeJS.Timeout | undefined;
@@ -3701,7 +3708,7 @@ export class Core {
   /** Opens a question, or reattaches the original call after its transport reconnects. */
   askMeshQuestion(
     rt: ThreadRuntime, requestId: string, body: QuestionRequest | null, signal?: AbortSignal,
-  ): Promise<RequestResponse | null> {
+  ): Promise<MeshQuestionAnswer | null> {
     if (signal?.aborted) return Promise.resolve(null);
     let rec = rt.requests.get(requestId);
     if (!rec) {
@@ -3725,18 +3732,22 @@ export class Core {
     if (question.detached) {
       const message = rec.state === "resolved"
         ? "The user answered after the tool call ended. Their answer is sent as their next message."
-        : "The question stays open in YAAC. Its answer will be sent as the user's next message.";
+        : question.answerIntent?.liveOffered
+          ? "The original tool may have received the answer. YAAC will not send it again without confirmation."
+          : "The question stays open in YAAC. Its answer will be sent as the user's next message.";
       throw rpc("question_pending", message);
     }
-    if (rec.state !== "pending") return Promise.resolve(rec.resolution?.answer ?? null);
+    if (rec.state !== "pending") {
+      return Promise.resolve(rec.resolution?.answer ? { answer: rec.resolution.answer } : null);
+    }
     const pending = rec;
     return new Promise((resolve) => {
       // The socket can close before its previous listener observes a replacement connection.
       this.questionWaiters.get(pending)?.(null);
-      const finish = (answer: RequestResponse | null) => {
+      const finish = (result: MeshQuestionAnswer | null) => {
         signal?.removeEventListener("abort", abort);
         this.questionWaiters.delete(pending);
-        resolve(answer);
+        resolve(result);
       };
       const abort = () => {
         if (signal?.reason === BRIDGE_DISCONNECTED) finish(null);
@@ -3791,8 +3802,9 @@ export class Core {
   private notePendingMeshAnswer(rt: ThreadRuntime, rec: RequestRecord, reason: string): void {
     if (this.closingRequestStorage || rt.deleted || rec.state !== "pending") return;
     try {
+      const offered = rec.meshQuestion?.answerIntent?.liveOffered ? ":offered" : "";
       this.journalMeshNotice(rt, {
-        id: `notice:mesh-answer-pending:${rec.requestId}`, turnId: rec.turnId,
+        id: `notice:mesh-answer-pending:${rec.requestId}${offered}`, turnId: rec.turnId,
         kind: "notice", status: "completed", noticeKind: "info", text: reason,
       });
     } catch (error) {
@@ -3811,6 +3823,20 @@ export class Core {
     const storage = `${saved} YAAC is recovering pending-work storage.`;
     const closing = `${saved} YAAC is shutting down.`;
     if (this.closingRequestStorage) return closing;
+    const receiptId = { thread: threadDirName(rt.id), answer: sha256Hex(JSON.stringify([rec.requestId, intent.opId])) };
+    const settleReceived = () => {
+      try {
+        if (!this.acknowledgedQuestionAnswers.has(rec) && !hasQuestionReceipt(this.opts.home, receiptId)) return undefined;
+        return this.commitMeshAnswer(rt, rec, "live") ? null : storage;
+      } catch (error) {
+        this.opts.log(`thread ${rt.id}: could not read the live answer receipt: ${(error as Error).message}`);
+        return `${saved} YAAC could not verify whether the original tool received it.`;
+      }
+    };
+    if (intent.liveOffered) {
+      const settled = settleReceived();
+      if (settled !== undefined) return settled;
+    }
     const unavailable = () => this.nativeDeleteUnavailable(rt) ?? this.storeAway(rt)
       ?? (rt.deleted || this.retention.deletedNative(rt.record.instance, rt.record.storeKey, rt.record.native, rt.record.createdAt)
         ? "The harness session was removed." : null);
@@ -3825,7 +3851,27 @@ export class Core {
       const writer = this.subagentReadOnly(rt) ? this.subagentParent(rt) : rt;
       try { if (writer) this.checkWriter(writer, driver, false, true); }
       catch (error) { return `${saved} ${(error as Error).message}`; }
-      return this.commitMeshAnswer(rt, rec, intent.resolution, () => waiter(answer)) ? null : storage;
+      let acknowledged!: () => void;
+      const receipt = new Promise<void>(resolve => { acknowledged = resolve; });
+      waiter({ answer, handoff: {
+        begin: () => this.beginMeshAnswerOffer(rt, rec),
+        receipt: receiptId,
+        acknowledge: () => {
+          this.acknowledgedQuestionAnswers.add(rec);
+          try { recordQuestionReceipt(this.opts.home, receiptId); }
+          catch (error) { this.opts.log(`thread ${rt.id}: could not save the live answer receipt: ${(error as Error).message}`); }
+          if (!this.closingRequestStorage) this.commitMeshAnswer(rt, rec, "live");
+          acknowledged();
+        },
+      } });
+      if (await within(receipt, NOW_INTERRUPT_WAIT_MS)) return rec.resolution ? null : storage;
+      if (this.closingRequestStorage) return closing;
+      const settled = settleReceived();
+      return settled === undefined ? `${saved} YAAC has not received the original tool's acknowledgement.` : settled;
+    }
+
+    if (intent.liveOffered) {
+      return `${saved} The original tool may have received the answer. YAAC will not send it in a new turn without confirmation.`;
     }
 
     // Ending the tool normally (for example its deadline) allows the ordinary
@@ -3851,6 +3897,9 @@ export class Core {
     // Another trigger can complete the same answer during the provider read.
     if (rec.state !== "pending") return rec.resolution ? null : "The question is no longer pending.";
     if (this.closingRequestStorage) return closing;
+    if (rec.meshQuestion?.answerIntent?.liveOffered) {
+      return `${saved} The original tool may have received the answer. YAAC will not send it in a new turn without confirmation.`;
+    }
     const changed = unavailable();
     if (changed) return `${saved} ${changed}`;
     if (provider !== this.registry.get(rt.record.instance)?.provider) {
@@ -3877,19 +3926,45 @@ export class Core {
       this.watchRequestStorage(rt);
       return storage;
     }
-    if (!this.commitMeshAnswer(rt, rec, intent.resolution)) return storage;
+    if (!this.commitMeshAnswer(rt, rec, "followup")) return storage;
     this.pump(rt);
     return null;
   }
 
-  private commitMeshAnswer(rt: ThreadRuntime, rec: RequestRecord, resolution: RequestResolution, handoff?: () => void): boolean {
-    // A returned tool result is recoverable through the original call identity.
-    // A queued result is already on disk and fenced until this record commits.
+  /** Before release the saved answer may take either route after a restart.
+   * After release, a missing receipt is uncertain. Only the same call may recover. */
+  private beginMeshAnswerOffer(rt: ThreadRuntime, rec: RequestRecord): boolean {
+    const question = rec.meshQuestion;
+    const intent = question?.answerIntent;
+    if (this.closingRequestStorage || rt.deleted || rec.state !== "pending" || !question || !intent
+      || question.detached || rt.activeTurn !== rec.turnId || rt.record.nativeDeleteInterrupted || this.storeAway(rt)
+      || this.retention.deletedNative(rt.record.instance, rt.record.storeKey, rt.record.native, rt.record.createdAt)
+      || rt.requestLedgerUnknown || this.requestStorage.has(rt)
+      || rt.userQueue.some(entry => entry.opId === intent.opId)) return false;
+    if (intent.liveOffered) return true;
+    const next: RequestRecord = {
+      ...rec, meshQuestion: { ...question, answerIntent: { ...intent, liveOffered: true } },
+    };
+    try {
+      rt.saveRequests(next);
+      Object.assign(rec, next);
+      return true;
+    } catch (error) {
+      this.opts.log(`thread ${rt.id}: could not record the live answer offer: ${(error as Error).message}`);
+      this.watchRequestStorage(rt);
+      return false;
+    }
+  }
+
+  private commitMeshAnswer(rt: ThreadRuntime, rec: RequestRecord, route: "live" | "followup"): boolean {
+    if (rec.state === "resolved") return true;
     const question = rec.meshQuestion!;
-    const { answerIntent, ...saved } = question;
+    const { answerIntent, detached: _detached, ...saved } = question;
+    if (rt.deleted || rec.state !== "pending" || !answerIntent || (route === "live" && !answerIntent.liveOffered)) return false;
+    const resolution = answerIntent.resolution;
     const next: RequestRecord = {
       ...rec, state: "resolved", resolution,
-      meshQuestion: { ...saved, answerOp: answerIntent!.opId, ...(!handoff ? { detached: true } : {}) },
+      meshQuestion: { ...saved, answerOp: answerIntent.opId, ...(route === "followup" ? { detached: true } : {}) },
     };
     try { rt.saveRequests(next); }
     catch (error) {
@@ -3898,7 +3973,7 @@ export class Core {
       return false;
     }
     Object.assign(rec, next);
-    handoff?.();
+    this.acknowledgedQuestionAnswers.delete(rec);
     try { this.publishRequestState(rt, rec, resolution); }
     catch {
       this.watchRequestStorage(rt).set(rec.requestId, rec);

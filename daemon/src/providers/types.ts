@@ -1,3 +1,4 @@
+import type { QuestionReceipt } from "../mesh/question-receipt.js";
 // The provider contract inside yaacd (docs/04-providers.md#the-contract).
 //
 // A provider translates one harness into the YAAC item model. It never sees the wire
@@ -268,12 +269,20 @@ export interface MeshToolCall {
   signal?: AbortSignal;
   /** A bridge-generated identity. Reattaching uses the same identity but never creates a request. */
   question?: { id: string; resume: boolean };
+  /** The link will acknowledge the delivery instead of the in-process consumer. */
+  deferQuestionHandoff?: boolean;
 }
 
 export interface MeshToolResult {
   image?: { type: "image"; mimeType: "image/png"; data: string };
   text: string;
   isError: boolean;
+  /** Internal transport callbacks, never serialized as part of the tool result. */
+  questionHandoff?: {
+    begin?: () => boolean;
+    acknowledge: () => void;
+    receipt?: QuestionReceipt;
+  };
 }
 
 /**

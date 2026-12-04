@@ -129,14 +129,14 @@ test("after cancellation of the MCP call, the question stays open and its answer
 
 const crashFixture = fileURLToPath(new URL("./fixtures/mesh-question-crash.js", import.meta.url));
 
-async function meshCrash(t: TestContext, surviving: boolean) {
+async function meshCrash(t: TestContext, surviving: boolean, cut = "question", exitCode = 90) {
   const home = tmpHome("yaac-mesh-crash-");
   let close = async () => {};
   t.after(async () => {
     await close();
     fs.rmSync(home, { recursive: true, force: true });
   });
-  await assert.rejects(promisify(execFile)(process.execPath, [crashFixture, home, "question"]), { code: 90 });
+  await assert.rejects(promisify(execFile)(process.execPath, [crashFixture, home, cut]), { code: exitCode });
   const { threadId, turnId, native, requestId, storeDir, recordDir } = JSON.parse(
     fs.readFileSync(path.join(home, "mesh-crash.json"), "utf8"),
   ) as { threadId: string; turnId: string; native: string; requestId: string; storeDir: string; recordDir: string };
@@ -259,4 +259,66 @@ test("after a crash between queue admission and mesh settlement, the saved answe
     [[native, "user", "Answers to your questions:\n\nShip it?\nNo"]]);
   const messages = await kinds(c, threadId, "userMessage");
   assert.equal(messages.filter(message => message.opId === params.opId).length, 1);
+});
+
+for (const [cut, exitCode] of [["before-release", 92], ["after-release", 93], ["after-receipt", 94], ["after-live-commit", 95]] as const) {
+  test(`live mesh answer crash at ${cut} reconciles without blind delivery`, async (t) => {
+    const { params, open, threadId, turnId, requestId, native, recordDir } = await meshCrash(t, false, cut, exitCode);
+    const stored = () => JSON.parse(fs.readFileSync(path.join(recordDir, "requests.json"), "utf8"))[0];
+    assert.equal(stored().state, cut === "after-live-commit" ? "resolved" : "pending");
+    const { d, c, rt, fake } = await open();
+    assert.notEqual(rt.activeTurn, turnId);
+    assert.ok(await fake.lookupThread(native));
+    if (cut === "after-release") {
+      await assert.rejects(c.request("request/respond", params), {
+        code: "question_pending", message: /may have received the answer.*will not send/,
+      });
+      const cards = await kinds(c, threadId, "request");
+      assert.equal(cards[0]?.state, "pending");
+      assert.equal(rt.userQueue.length, 0);
+      assert.equal(fake.received.length, 0);
+      assert.equal(stored().meshQuestion.answerIntent.liveOffered, true);
+    } else {
+      await c.request("request/respond", params);
+      if (cut === "before-release") await until(() => fake.received.length === 1, "the undelivered answer's follow-up");
+      await untilIdle(d, threadId);
+      await c.request("request/respond", params);
+      assert.equal(rt.requests.get(requestId)?.state, "resolved");
+      assert.deepEqual(fake.received.map(({ input }) => [input.origin, input.text]), cut === "before-release"
+        ? [["user", "Answers to your questions:\n\nShip it?\nNo"]] : []);
+      assert.equal(stored().meshQuestion.answerOp, params.opId);
+      assert.equal(rt.userQueue.length, 0);
+    }
+  });
+}
+
+test("an unacknowledged live answer can be recovered by the same tool call", async (t) => {
+  const { params, open, threadId, native, requestId } = await meshCrash(t, true, "after-release", 93);
+  const { d, c, rt, fake } = await open();
+  await assert.rejects(c.request("request/respond", params), { code: "question_pending" });
+  const result = await d.mesh.callTool(rt, {
+    tool: ASK_USER_QUESTIONS, args: {}, question: { id: requestId, resume: true }, meta: { threadId: native },
+  });
+  assert.deepEqual(result, { text: '{"answers":{"Ship it?":"No"}}', isError: false });
+  await until(() => rt.requests.get(requestId)?.state === "resolved");
+  await c.request("request/respond", params);
+  assert.equal(rt.userQueue.length, 0);
+  assert.equal(fake.received.length, 0);
+  assert.equal((await kinds(c, threadId, "request"))[0]?.state, "resolved");
+});
+
+test("a crash before saving the live answer leaves the user free to submit explicitly", async (t) => {
+  const { params, open, threadId, requestId } = await meshCrash(t, false, "before-draft", 96);
+  const { d, c, rt, fake } = await open();
+  await assert.rejects(c.request("request/respond", params), { code: "outcome_unknown" });
+  assert.equal(rt.requests.get(requestId)?.state, "pending");
+  assert.equal(rt.requests.get(requestId)?.meshQuestion?.answerIntent, undefined);
+  assert.equal(rt.userQueue.length, 0);
+  assert.equal(fake.received.length, 0);
+
+  await c.request("request/respond", { ...params, opId: "explicit-after-draft-loss" });
+  await until(() => fake.received.length === 1, "the explicitly submitted answer");
+  await untilIdle(d, threadId);
+  assert.equal(fake.received.length, 1);
+  assert.equal(rt.requests.get(requestId)?.state, "resolved");
 });

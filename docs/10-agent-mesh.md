@@ -838,8 +838,16 @@ The question bridge holds its MCP call open across a daemon restart. It reattach
 same recorded request or retrieves its recorded answer, using the bridge call identity.
 An answer submitted during the disconnect remains saved under its window operation ID.
 The card stays pending until the call reattaches or a verified turn ending allows a
-durable follow-up in the same writable session. The original call can retrieve a tool
-result again, or learn that the answer went to the next turn. Rechecking the window
+durable follow-up in the same writable session. Before releasing a live reply, the
+daemon records that it may leave the process. The stdio bridge records a receipt in
+the thread's local directory after its write to the harness, then acknowledges on the
+existing socket. The receipt contains no answer text. Restart recovery can settle the
+card from that receipt even if the acknowledgement on the socket was lost. Older
+bridges can accept the answer, but their delivery stays unconfirmed without a receipt.
+
+The original call can retrieve a live reply again or learn that the answer went to the
+next turn. Without a receipt for a reply that may already have left the daemon, YAAC
+shows uncertainty and holds the answer for the same call. Rechecking the window
 operation cannot send another answer. If the bridge cannot find the request, the tool
 reports the unconfirmed outcome.
 

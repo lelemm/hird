@@ -591,10 +591,16 @@ export class Mesh implements CoreMeshHooks {
           const id = call.question?.id ?? `mq-${randomUUID()}`;
           if (!/^mq-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)) throw new ToolError("Invalid question call identity.");
           const body = resume ? null : parseQuestions(a.questions);
-          const answer = await this.core.askMeshQuestion(rt, id, body, call.signal);
-          if (!answer) return { text: "cancelled", isError: true };
+          const result = await this.core.askMeshQuestion(rt, id, body, call.signal);
+          if (!result || call.signal?.aborted) return { text: "cancelled", isError: true };
           const recorded = rt.requests.get(id)!.meshQuestion!.body;
-          return { text: JSON.stringify({ answers: answersByQuestion(recorded, answer) }), isError: false };
+          const reply = { text: JSON.stringify({ answers: answersByQuestion(recorded, result.answer) }), isError: false };
+          if (!result.handoff) return reply;
+          if (call.deferQuestionHandoff) return { ...reply, questionHandoff: result.handoff };
+          if (!result.handoff.begin?.()) return { text: "The answer is saved in YAAC. Its delivery is still pending.", isError: true };
+          // The in-process consumer gets the result before we acknowledge it.
+          setImmediate(result.handoff.acknowledge);
+          return reply;
         }
         case "list_skills": {
           const skills = await this.catalog.list();

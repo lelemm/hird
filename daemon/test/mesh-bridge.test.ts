@@ -327,6 +327,9 @@ test("a foreground question reattaches over the same stdio session after yaacd r
       assert.equal((error as { code?: string }).code, "question_pending");
     }
     assert.equal((await answer).result.content[0].text, '{"answers":{"Continue?":"After the break"}}');
+    const current = d.core.thread(threadId)!;
+    await until(() => current.requests.get(pending.requestId)?.state === "resolved", "the live stdio receipt");
+    assert.equal(fs.readdirSync(current.dir).filter(name => name.endsWith(".ack")).length, 1);
     await c.request("request/respond", reply);
     assert.equal((await kinds(c, threadId, "request")).length, 1);
     assert.equal(d.core.thread(threadId)!.userQueue.length, 0);
