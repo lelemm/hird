@@ -325,7 +325,9 @@ public partial class MainWindow
             var id = AutomationProperties.GetAutomationId(dialog);
             Record(id, BoundsIn(dialog, root));
             if (CaptureDescendant<TextBlock>(dialog, "Heading") is { } title)
-                Record(id + ".title", BoundsIn(title, root), text: TextBounds(title, root));
+                Record(id + ".title", BoundsIn(title, root), text: title.TextWrapping != TextWrapping.NoWrap
+                    && title.ActualHeight > TextBounds(title, root).Height
+                    ? BoundsIn(title, root) : TextBounds(title, root));
             foreach (var control in CaptureControls(dialog))
             {
                 var anchor = AutomationProperties.GetAutomationId(control);
