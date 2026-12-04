@@ -31,6 +31,7 @@ pub(super) struct TerminalPipe {
     pointer: Option<(usize, usize)>,
     pointer_changed: bool,
     highlights: Vec<(Span, Highlight)>,
+    shown_focused: bool,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -126,6 +127,7 @@ impl TerminalPipe {
         };
         session.term.set_theme(theme, pixels);
         session.term.snapshot(&mut session.frame);
+        self.shown_focused = session.shown_focused;
         self.write(&session.frame, theme, out)?;
         if self.outstanding.is_some() {
             self.next_frame = Some(Instant::now() + Duration::from_millis(16));
@@ -282,6 +284,7 @@ impl TerminalPipe {
             height: usize,
             rows: Vec<(usize, Vec<Run>)>,
             cursor: (usize, usize, &'static str, u32, bool, bool),
+            shown_focused: bool,
             glyph: Option<(u32, u8, String)>,
             mouse: bool,
             selection: bool,
@@ -327,6 +330,7 @@ impl TerminalPipe {
                 c.wide,
                 c.blinking,
             ),
+            shown_focused: self.shown_focused,
             mouse: frame.modes.mouse(),
             selection: frame.selection.is_some(),
         };

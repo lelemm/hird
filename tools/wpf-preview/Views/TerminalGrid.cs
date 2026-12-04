@@ -26,7 +26,7 @@ internal sealed partial class TerminalGrid : FrameworkElement
     private long blinkUntil;
     private bool cursorOn = true;
     private int cx, cy;
-    private bool wide, blinking;
+    private bool wide, blinking, shownFocused;
     private string shape = "hidden";
     private int cursorColor;
     private TerminalRun? cursorGlyph;
@@ -166,6 +166,7 @@ internal sealed partial class TerminalGrid : FrameworkElement
         shape = frame.Shape;
         cursorColor = frame.CursorColor;
         wide = frame.Wide;
+        shownFocused = frame.ShownFocused;
         if (blinking != frame.Blinking)
         {
             blinking = frame.Blinking;
@@ -314,7 +315,7 @@ internal sealed partial class TerminalGrid : FrameworkElement
         }
         if (!cursorOn || shape == "hidden") return;
         var ink = Ink(cursorColor);
-        if (!IsKeyboardFocused || shape == "hollow") dc.DrawRectangle(null, new Pen(ink, 1), bounds);
+        if ((!IsKeyboardFocused && !shownFocused) || shape == "hollow") dc.DrawRectangle(null, new Pen(ink, 1), bounds);
         else if (shape == "bar") dc.DrawRectangle(ink, null, new Rect(bounds.TopLeft, new Size(2, Line)));
         else if (shape == "underline") dc.DrawRectangle(ink, null, new Rect(bounds.X, bounds.Bottom - 2, bounds.Width, 2));
         else
