@@ -12,8 +12,9 @@ import { ClaudeProvider, claudeProviderFactory, opUuid, setRunsAsRootForTests, t
 import type { AgentEntry, ClaudeCli, ClaudeSdk, SdkQuery } from "../src/providers/claude/sdk.js";
 import { historyItems } from "../src/providers/claude/translate.js";
 import { InputOutcomeUnknown, PeerInputDenied, type ProviderEvent, type ProviderInput } from "../src/providers/types.js";
-import type { Item } from "../src/protocol/generated/types.js";
+import type { Item, ThreadStartResult } from "../src/protocol/generated/types.js";
 import { UploadStore } from "../src/session/uploads.js";
+import { client, opId, readAll, startDaemon, text, until as untilDaemon } from "./helpers.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 // Compiled to dist/test-build/test/; the fixtures stay in the source tree.
@@ -669,6 +670,60 @@ for (const version of ["2.1.332", "2.1.329"]) {
     });
   }
 }
+
+test("Claude SessionStart can request a stop while the prompt still completes", async () => {
+  const { sessionStart } = JSON.parse(fs.readFileSync(path.join(FIXTURES, "hooks-continuation-2.1.332.json"), "utf8")) as {
+    sessionStart: SDKMessage[];
+  };
+  const r = rig();
+  try {
+    const { q } = await startedThread(r);
+    q.push(...sessionStart);
+    const done = await until(() => of(r.events, "turnCompleted")[0], "native result");
+    assert.equal(done.status, "completed");
+    const notice = completedItems(r.events).find((item) => item.kind === "notice");
+    assert.equal(notice?.noticeKind, "info");
+    assert.equal(notice?.text, "SessionStart:startup hook requested a stop");
+    assert.equal(notice?.body, "fixture-stopped");
+  } finally {
+    await r.provider.dispose();
+  }
+});
+
+test("Claude Stop requests in a live loop are journaled in one notice with a count", async () => {
+  const { stop } = JSON.parse(fs.readFileSync(path.join(FIXTURES, "hooks-continuation-2.1.332.json"), "utf8")) as {
+    stop: SDKMessage[];
+  };
+  const r = rig();
+  const factory = { ...claudeProviderFactory, implicit: () => false, create: () => r.provider };
+  const daemon = await startDaemon(r.dir, {
+    factories: [factory], env: { YAAC_FAKE_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0" },
+  });
+  const host = await client(daemon);
+  try {
+    const { instance } = await host.request("providerInstance/add", { opId: opId(), kind: "claude" });
+    const { threadId, turnId } = await host.request<ThreadStartResult>("thread/start", {
+      opId: opId(), instance: instance.id, cwd: r.dir, input: text("Hook probe"),
+    });
+    const q = r.sdk.queries.at(-1)!;
+    q.push(...stop);
+    const title = `Stop hook blocked · ×${stop.length}`;
+    const notices = await untilDaemon(async () => {
+      const items = (await readAll(host, threadId)).flatMap(({ items }) => items)
+        .filter((item): item is Extract<Item, { kind: "notice" }> => item.kind === "notice" && item.text.startsWith("Stop hook"));
+      return items.some((item) => item.text === title) ? items : undefined;
+    }, "journaled Stop occurrences");
+    assert.equal(stop.length, 9);
+    assert.equal(notices.length, 1);
+    assert.equal(notices[0]?.body, "fixture-blocked");
+    assert.equal(daemon.core.thread(threadId)?.activeTurn, turnId);
+    q.push(result({ num_turns: 1 }));
+    await until(() => daemon.core.thread(threadId)?.lastStatus === "completed", "native result");
+  } finally {
+    await host.close();
+    await daemon.stop("test");
+  }
+});
 
 test("Claude's recorded prompt-block result settles a submitted prompt without a start acknowledgement", async () => {
   const { cases } = JSON.parse(fs.readFileSync(path.join(FIXTURES, "hooks-2.1.329.json"), "utf8"));
@@ -1853,6 +1908,27 @@ test("P344: a `!command` runs in the session's folder, then one SDK message in C
   assert.ok(completedItems(r.events).some((i) => i.kind === "agentMessage" && i.turnId === turn));
   assert.deepEqual(of(r.events, "turnStarted").filter((e) => e.turnId === turn).map((e) => e.origin), ["user"]);
   await r.provider.dispose();
+});
+
+test("a blocked Claude shell answer ends its `!command` turn despite the zero-turn result", async () => {
+  const { cases } = JSON.parse(fs.readFileSync(path.join(FIXTURES, "hooks-2.1.332.json"), "utf8"));
+  const blocked = cases.find((entry: { name: string }) => entry.name === "UserPromptSubmit hook blocked the prompt");
+  const r = rig({ env: { PATH: process.env.PATH ?? "/usr/bin:/bin", SHELL: "/bin/sh" } });
+  try {
+    const { thread, q } = await startedThread(r);
+    q.push(result());
+    await until(() => of(r.events, "turnCompleted")[0], "first turn");
+    const turnId = await r.provider.shellCommand!(thread, "printf shell-probe", {}, "op-hook-block");
+    await q.nextUser(2);
+    q.push(...blocked.stream.filter((message: { type: string }) => ["system", "result"].includes(message.type)));
+    const done = await until(() => of(r.events, "turnCompleted")[1], "blocked shell answer");
+    assert.equal(done.turnId, turnId);
+    assert.equal(done.status, "failed");
+    assert.match(done.error ?? "", /missing\.py/);
+    assert.equal(await r.provider.runningTurn(thread), null);
+  } finally {
+    await r.provider.dispose();
+  }
 });
 
 test("P344: Stop on a running `!command` ends it; the record joins as context only and no answer is asked for", async () => {

@@ -4,7 +4,7 @@
 import { execFile } from "node:child_process";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import type { ThreadStartResult, ThreadSyncResult } from "../src/protocol/generated/types.js";
+import type { Item, ThreadStartResult, ThreadSyncResult } from "../src/protocol/generated/types.js";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -105,12 +105,101 @@ test("Codex Stop hook repetitions survive a turn with no attached client and an 
     assert.equal(notices.length, 1);
     assert.equal(notices[0]!.text, "Stop hook blocked · ×2");
     assert.match(notices[0]!.body ?? "", /missing\.py/);
-    assert.deepEqual(notices[0]!.details, { hookEvent: "Stop" });
+    assert.deepEqual(notices[0]!.details, { hookEvent: "Stop", hookCount: 2 });
   } finally {
     await host.close();
     await offline.stop("test");
   }
 });
+
+for (const scenario of ["steer after history recovery", "Stop grouping after restart"] as const) {
+  test(`Codex hooks: ${scenario}`, async (t) => {
+    const home = tmpHome("yaac-hook-reconnect-");
+    t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+    const fake = await FakeCodex.start(path.join(home, "codex.sock"));
+    t.after(() => fake.close());
+    const { cases } = fixture<{ cases: Array<{ name: string; status: string; stream: Msg[] }> }>("hooks-0.174.0.json");
+    const stop = scenario === "Stop grouping after restart";
+    const { stream } = cases.find(({ name, status }) => status === "completed" &&
+      name === (stop ? "Stop hook blocked" : "UserPromptSubmit hook blocked the prompt"))!;
+    const end = stream.find(({ method }) => method === "turn/completed")!;
+    const native = end.params.threadId;
+    const turn = stream.find(({ method }) => method === "turn/started")!.params.turn;
+    const blocks = stream.filter(({ method, params }) => method === "hook/completed" && params.run.status === "blocked");
+    const completed = stream.filter(({ method }) => method === "item/completed").map(({ params }) => params.item);
+    const user = completed.find((item) => item.type === "userMessage");
+    const echoes = completed.filter((item) => item.type === "hookPrompt");
+    let active = false;
+    let recoveryMarker = "first-history";
+    let nativeItems = [user, ...(stop ? echoes.slice(0, 1) : [])];
+    const nativeThread = () => ({ id: native, cwd: home, source: "vscode", status: { type: active ? "active" : "idle" } });
+    fake.handlers.set("account/read", () => ({ account: { type: "apiKey" } }));
+    fake.handlers.set("model/list", () => ({ data: [], nextCursor: null }));
+    fake.handlers.set("thread/list", () => ({ data: [], nextCursor: null }));
+    fake.handlers.set("thread/read", () => ({ thread: nativeThread() }));
+    fake.handlers.set("thread/start", () => ({ thread: nativeThread() }));
+    fake.handlers.set("thread/resume", () => ({ thread: nativeThread() }));
+    fake.handlers.set("thread/items/list", () => ({ data: [], nextCursor: null }));
+    fake.handlers.set("thread/turns/list", () => ({ data: [{
+      ...turn, status: active ? "inProgress" : "completed",
+      items: [...nativeItems, { id: recoveryMarker, type: "agentMessage", text: "From native history" }],
+    }], nextCursor: null }));
+    fake.handlers.set("turn/start", () => {
+      active = true;
+      return { turn };
+    });
+    const options = { factories: [codexProviderFactory], env: { YAAC_FAKE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0" } };
+    let daemon = await startDaemon(home, options);
+    let host = await client(daemon);
+    try {
+      const { instance } = await host.request("providerInstance/add", { opId: opId(), kind: "codex", endpoint: { socket: fake.socket } });
+      const { threadId } = await host.request<ThreadStartResult>("thread/start", { opId: opId(), instance: instance.id, cwd: home, input: text("Hook probe") });
+      const journalItem = (id: string): Item | null | undefined => {
+        const journal = daemon.core.thread(threadId)?.journal;
+        return journal?.itemStateAt(id, journal.headSeq);
+      };
+      const notices = async () => (await readAll(host, threadId)).flatMap(({ items }) => items)
+        .filter((item): item is Extract<Item, { kind: "notice" }> =>
+          item.kind === "notice" && (item.id.startsWith("notice:hook") || item.text === "A hook added a prompt."));
+      if (stop) {
+        fake.push(blocks[0]!);
+        await until(async () => (await notices()).some((item) => item.text === "Stop hook blocked"), "first committed block");
+        await host.close();
+        await daemon.stop("restart during native Stop loop");
+        daemon = await startDaemon(home, options);
+        host = await client(daemon);
+        await until(() => fake.requests("thread/resume").length > 0, "resume the native turn after restart");
+        assert.equal(daemon.core.thread(threadId)?.activeTurn, turn.id);
+      }
+      const connections = fake.connections;
+      fake.dropConnections();
+      await until(() => fake.connections > connections && journalItem(recoveryMarker), "active native history recovered");
+      if (stop) {
+        assert.deepEqual((await notices()).map((item) => item.text), ["Stop hook blocked"]);
+        fake.push(blocks[1]!);
+        await until(async () => (await notices()).some((item) => item.text === "Stop hook blocked · ×2"), "counter retained after restart");
+        recoveryMarker = "second-history";
+        nativeItems = [user, ...echoes];
+      } else {
+        // An external steer is only observable in its hook frame. The admitted user
+        // message was recovered from native history, never seen by the live listener.
+        fake.push(blocks[0]!);
+        const [warning] = await until(async () => {
+          const items = await notices();
+          return items.length ? items : undefined;
+        }, "the blocked steer");
+        assert.equal(warning?.noticeKind, "warning");
+      }
+      active = false;
+      fake.push(end);
+      await until(() => daemon.core.thread(threadId)?.lastStatus === "completed", "native terminal state");
+      if (stop) assert.deepEqual((await notices()).map((item) => item.text), ["Stop hook blocked · ×2"]);
+    } finally {
+      await host.close();
+      await daemon.stop("test");
+    }
+  });
+}
 
 test("command approval is delivered immediately and updated from an ephemeral Codex turn", async () => {
   const home = tmpHome("yaac-approval-explanation-");

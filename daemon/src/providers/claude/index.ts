@@ -43,6 +43,7 @@ import type {
   TranscriptionOffer,
 } from "../../protocol/generated/types.js";
 import { RpcError } from "../../protocol/rpc.js";
+import { hookGroupId } from "../hook-notices.js";
 import { utf8Head } from "../../session/items.js";
 import { ClaudeCommands, claudeCommandLogs } from "./commands.js";
 import { Emitter } from "../../util/emitter.js";
@@ -1500,9 +1501,9 @@ export class ClaudeProvider implements HarnessProvider {
         }
         const turn = live.turn;
         if (!turn) return;
-        // A `!command`'s turn ends with the result of the answer it asked for. A result with
-        // no model turn (`num_turns: 0`: a context-only append) is not that one (P344).
-        if (turn.shell && (turn.shell.phase === "running" || (m as { num_turns?: number }).num_turns === 0)) return;
+        // During the model answer, a zero-turn result can be either a context-only append
+        // or an explicit refusal to answer the shell prompt.
+        if (turn.shell && (turn.shell.phase === "running" || (m.num_turns === 0 && !turn.promptBlock))) return;
         const usage = usageOf(m.usage);
         // Asked for fast mode, and Claude Code says the turn did not get it (D125): said in
         // the transcript, with Claude Code's reason, never hidden.
@@ -1764,7 +1765,7 @@ export class ClaudeProvider implements HarnessProvider {
       const text = promptHook && blocked ? `${label} hook blocked the prompt` : `${label} hook ${blocked ? "blocked" : "failed"}`;
       const body = message.stderr?.trim() || message.output?.trim() || message.stdout?.trim()
         || (typeof message.exit_code === "number" ? `Hook exited with code ${message.exit_code}` : "");
-      this.hookNotice(live, message.uuid, label, text, body, promptHook && blocked);
+      this.hookNotice(live, message.uuid, label, text, body, promptHook && blocked ? "error" : "warning");
       if (promptHook && blocked && live.turn) live.turn.promptHookNotice = true;
       return;
     }
@@ -1778,8 +1779,16 @@ export class ClaudeProvider implements HarnessProvider {
     const tool = decision.hookSpecificOutput;
     const deniedTool = message.hook_event === "PreToolUse" && tool?.hookEventName === "PreToolUse" && tool.permissionDecision === "deny";
     if (decision.continue !== false && decision.decision !== "block" && !deniedTool) return;
-    const reason = deniedTool ? tool?.permissionDecisionReason : decision.continue === false ? decision.stopReason : decision.reason;
-    this.hookNotice(live, message.uuid, label, `${label} hook blocked`, typeof reason === "string" ? reason.trim() : "", false);
+    const requestedStop = decision.continue === false;
+    const reason = deniedTool ? tool?.permissionDecisionReason : requestedStop ? decision.stopReason : decision.reason;
+    const body = typeof reason === "string" ? reason.trim() : "";
+    if (message.hook_event === "SessionStart" || (requestedStop && !deniedTool && decision.decision !== "block")) {
+      // A success frame describes the request in the hook's output. SessionStart can
+      // return continue:false and the harness still runs the prompt.
+      this.hookNotice(live, message.uuid, label, `${label} hook requested a stop`, body, "info");
+      return;
+    }
+    this.hookNotice(live, message.uuid, label, `${label} hook blocked`, body, "warning", message.hook_event === "Stop");
   }
 
   private recordPromptBlock(live: Live, reason: string): void {
@@ -1788,12 +1797,16 @@ export class ClaudeProvider implements HarnessProvider {
     const turn = live.turn;
     const text = "UserPromptSubmit hook blocked the prompt";
     if (turn) turn.promptBlock = reason || text;
-    if (!turn?.promptHookNotice) this.hookNotice(live, undefined, "UserPromptSubmit", text, reason, true);
+    if (!turn?.promptHookNotice) this.hookNotice(live, undefined, "UserPromptSubmit", text, reason, "error");
   }
 
-  private hookNotice(live: Live, id: string | undefined, hookEvent: string, text: string, body: string, promptBlocked: boolean): void {
-    const item: Item = { id: `notice:hook:${id ?? randomUUID()}`, turnId: live.turn?.turnId ?? "", status: "completed",
-      kind: "notice", noticeKind: promptBlocked ? "error" : "warning", text, ...(body ? { body } : {}), details: { hookEvent } };
+  private hookNotice(live: Live, uuid: string | undefined, hookEvent: string, text: string, body: string,
+    noticeKind: "warning" | "error" | "info", repeat = false): void {
+    const turnId = live.turn?.turnId ?? "";
+    const grouped = repeat && !!turnId;
+    const id = grouped ? hookGroupId(turnId, hookEvent, body) : `notice:hook:${uuid ?? randomUUID()}`;
+    const item: Item = { id, turnId, status: "completed", kind: "notice", noticeKind, text, ...(body ? { body } : {}),
+      details: { hookEvent, ...(grouped ? { hookCount: 1 } : {}) } };
     this.emit({ type: "itemCompleted", thread: live.native, item });
   }
 

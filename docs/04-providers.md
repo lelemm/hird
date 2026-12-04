@@ -229,19 +229,24 @@ sandbox reads anywhere) may ignore them. `forkThread` is only the native fork
 
 Adapters normalize a harness-reported hook failure or block into a journaled transcript notice.
 The label names the hook and the body holds the reported message. These are ordinary
-`warning` or `error` notices with `details.hookEvent` identifying the hook. Older peers can
+notices with `details.hookEvent` identifying the hook. Older peers can
 read them as ordinary notices. Hook completion does not consume an approval or question.
 
 - Codex supplies `hook/completed` on its app-server connection. Only a blocked or stopped
   initial `UserPromptSubmit` without a native user message changes a nominally completed
-  turn to failed. For a Stop hook that repeatedly blocks native completion, each identical
-  diagnostic in the same turn updates the count on a single notice. Codex's identical
-  model-facing Stop feedback is represented by that notice too. The turn keeps its normal
-  interrupt action while Codex continues.
+  turn to failed. Native history can confirm admission after reconnection. A block during
+  `turn/steer` records a warning and leaves the original turn outcome to Codex. Model-facing
+  Stop feedback is covered by a matching journaled notice. Feedback with no matching
+  notice remains visible.
 - Claude's live SDK query requests `includeHookEvents` and reads `system/hook_response`.
   An initial prompt refusal is also reported by `system/informational` and a terminal
-  result with zero model turns. A result that reports the prompt block ends the submitted
-  turn as failed, even when the SDK labels the result successful.
+  result with zero model turns. That terminal result fails the submitted turn, including
+  a blocked answer to a `!command`. A successful SessionStart hook that requests a stop
+  gets an informational notice while Claude proceeds with the prompt.
+
+Repeated identical Stop blocks use a stable notice id per turn and message. The journal
+increments the count so a reconnection or daemon restart can continue the same notice.
+The usual interrupt action remains available while the harness continues.
 
 See [installed harness probes](research/harness-surfaces.md#harness-hook-diagnostics-verified-2026-12-04)
 for the observed payloads and outcomes.

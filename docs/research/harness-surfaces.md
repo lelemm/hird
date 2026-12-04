@@ -1288,7 +1288,7 @@ operation. `hook_name` includes the matcher context, such as
 | PreToolUse | Exit 2 is `outcome: "error"` with stderr. The native `tool_result` reports `is_error: true`, and `tool_result_meta.permission_decision` identifies a hook rejection. Exit-zero JSON `hookSpecificOutput.permissionDecision: "deny"` instead produces `outcome: "success"` and the same kind of rejected tool result. | The tool is blocked and the model runs again. The prompt's result is successful. |
 | PostToolUse | Exit 2 or exit 1 is `outcome: "error"` with stderr. | The tool output stays successful. The model runs again and the turn finishes normally. |
 | UserPromptSubmit | Exit 2 is `outcome: "error"`. Independently, after `command_lifecycle: "started"`, a `system/informational` message has `prevent_continuation: true` and `prompt_submit_outcome: {kind: "blocked_by_hook", prompt_kept: false, reason}`. Exit-zero `continue: false` reports `stopped_by_hook` and `prompt_kept: true`. | Neither case makes a model request. The terminal frame is `result`, `subtype: "success"`, `is_error: false`, `num_turns: 0`, with the reason in `result`, followed by `command_lifecycle: "completed"`. Exit 1 reports a hook error and proceeds with the model. |
-| SessionStart | Exit 2 reports `outcome: "error"` and stderr before the prompt lifecycle. | The prompt still runs and the result is successful. |
+| SessionStart | Exit 2 reports `outcome: "error"` and stderr before the prompt lifecycle. A successful command that returns `continue: false` puts the request in `stdout` with its `stopReason`. | Both cases ran the prompt and reported a successful result. |
 | Stop | Exit 2 or exit 1 reports `outcome: "error"` with stderr and a separate `system/notification` with `key: "stop-hook-error"`. Exit-zero `decision: "block"` instead emits `outcome: "success"` with the structured decision in stdout and a synthetic Stop feedback message. | The missing-script case proceeded directly to a successful result. The explicit blocking decision made follow-on model requests in the same turn. |
 
 To repeat, set a disposable `CLAUDE_CONFIG_DIR` and put the missing-script hook in its
@@ -1299,3 +1299,7 @@ messages through the result. For the tool hooks, emit a Bash tool use that runs
 `printf hook-probe`, then a text response. The checked frames are in
 [`hooks-2.1.332.json`](../../daemon/test/fixtures/claude/hooks-2.1.332.json) and
 [`hooks-2.1.329.json`](../../daemon/test/fixtures/claude/hooks-2.1.329.json).
+
+The [continuation fixture](../../daemon/test/fixtures/claude/hooks-continuation-2.1.332.json)
+records the successful SessionStart stop request followed by a successful model result,
+and nine successive Stop blocks with the same reason and distinct invocation UUIDs.

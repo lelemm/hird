@@ -260,18 +260,45 @@ for (const { name, status, stream } of fixture<{ cases: Array<{ name: string; st
       await until(() => r.events.some((e) => e.type === "turnCompleted"));
       const terminal = r.events.find((e) => e.type === "turnCompleted")!;
       assert.equal(terminal.status, status);
-      const hookEvents = r.events.flatMap((e) => e.type === "itemCompleted" && e.item.kind === "notice" ? [e.item] : []);
+      const hookEvents = r.events.flatMap((e) => e.type === "itemCompleted" && e.item.kind === "notice" && e.item.text.startsWith(name) ? [e.item] : []);
       const expectedCount = name === "Stop hook blocked" ? stream.filter((row) => row.method === "hook/completed" && row.params.run.status === "blocked").length : 1;
       assert.equal(hookEvents.length, expectedCount);
       assert.ok(hookEvents.every((item) => item.turnId === turnId && item.text.startsWith(name)));
       assert.ok(hookEvents.every((item) => /missing\.py|hook exited with code|fixture-stopped/.test(item.body ?? "")));
-      assert.equal(hookEvents.at(-1)!.text, expectedCount > 1 ? `${name} · ×${expectedCount}` : name);
+      assert.equal(hookEvents.at(-1)!.text, name, "the journal formats the durable count");
       assert.equal(new Set(hookEvents.map((item) => item.id)).size, 1, "repetitions update the same item");
     } finally {
       await r.done();
     }
   });
 }
+
+test("a Codex steer hook is a warning even before its RPC reply and without a user item echo", async () => {
+  const { cases } = fixture<{ cases: Array<{ name: string; status: string; stream: Msg[] }> }>("hooks-0.174.0.json");
+  const { stream } = cases.find(({ name, status }) => name.startsWith("UserPromptSubmit hook blocked") && status === "completed")!;
+  const block = stream.find(({ method, params }) => method === "hook/completed" && params.run.status === "blocked")!;
+  const end = stream.find(({ method }) => method === "turn/completed")!;
+  const { threadId, turnId } = block.params;
+  const r = await rig();
+  try {
+    idleThread(r.fake, threadId);
+    r.fake.handlers.set("turn/start", () => ({ turn: { id: turnId } }));
+    r.fake.handlers.set("turn/steer", () => {
+      r.fake.push(block);
+      return { turnId };
+    });
+    await r.provider.startThread({ cwd: r.dir }, input("Hook probe"));
+    await r.provider.steer(threadId, turnId, input("OnlyBlock"));
+    r.fake.push(end);
+    await until(() => r.events.some((event) => event.type === "turnCompleted"));
+    assert.equal(r.events.find((event) => event.type === "turnCompleted")?.status, "completed");
+    const notice = r.events.find((event) => event.type === "itemCompleted" && event.item.kind === "notice");
+    assert.ok(notice?.type === "itemCompleted" && notice.item.kind === "notice");
+    assert.equal(notice.item.noticeKind, "warning");
+  } finally {
+    await r.done();
+  }
+});
 
 test("codex: a recorded turn — reasoning, a command behind an approval, input from another client, usage", async () => {
   const r = await rig();

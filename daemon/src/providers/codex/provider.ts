@@ -29,6 +29,7 @@ import type {
   TranscriptionOffer,
 } from "../../protocol/generated/types.js";
 import { RpcError } from "../../protocol/rpc.js";
+import { hookGroupId } from "../hook-notices.js";
 import { utf8Head } from "../../session/items.js";
 import { Emitter } from "../../util/emitter.js";
 import { EXPLANATION_SOURCE, disabledMcpServers, explainCommand } from "./explanation.js";
@@ -256,7 +257,7 @@ interface ThreadState {
   /** Native prompt admission, including user messages hidden as echoes of YAAC input. */
   promptAccepted?: TurnId;
   promptBlock?: { turnId: TurnId; reason: string };
-  stopHooks?: { turnId: TurnId; notices: Map<string, { itemId: string; count: number }> };
+  steerAdmission?: { turnId: TurnId; pending: number; accepted: boolean };
   /** This subscription has not recovered the native history ahead of its ending. */
   historyPending?: boolean;
   historyPage?: { connection: CodexConnection; turn: TurnId; cursor: string };
@@ -787,7 +788,11 @@ export class CodexProvider implements HarnessProvider {
     }
     const ended = turn.status !== "inProgress";
     for (const raw of turn.items ?? []) {
-      if (isYaacPeerOutput(raw) || (raw.type === "userMessage" && !this.externalHistoryInput(st, raw, turnId))) continue;
+      if (raw.type === "userMessage") {
+        this.admitPrompt(st, turnId);
+        if (!this.externalHistoryInput(st, raw, turnId)) continue;
+      }
+      if (isYaacPeerOutput(raw)) continue;
       verify();
       let resolve!: (ok: boolean) => void;
       const journaled = new Promise<boolean>((done) => { resolve = done; });
@@ -1606,12 +1611,18 @@ export class CodexProvider implements HarnessProvider {
     const clientId = randomId("yaac-", 12);
     st.sentClientIds.add(clientId);
     st.ownInputsPending += 1;
+    if (st.steerAdmission?.turnId !== turn) st.steerAdmission = { turnId: turn, pending: 0, accepted: false };
+    const steering = st.steerAdmission;
+    steering.pending++;
     try {
       await conn.request("turn/steer", { threadId: thread, expectedTurnId: turn, input: this.userInput(input), clientUserMessageId: clientId });
+      steering.accepted = true;
     } catch (e) {
       st.sentClientIds.delete(clientId);
       st.ownInputsPending = Math.max(0, st.ownInputsPending - 1);
       throw e;
+    } finally {
+      steering.pending--;
     }
   }
 
@@ -2576,11 +2587,9 @@ export class CodexProvider implements HarnessProvider {
         if (!item?.id || isYaacPeerOutput(item)) return;
         const turnId = this.turnOf(st, p);
         if (item.type === "userMessage") {
-          st.promptAccepted = turnId;
-          if (st.promptBlock?.turnId === turnId) delete st.promptBlock;
+          this.admitPrompt(st, turnId);
           if (this.isOwnInput(st, item, turnId, method === "item/completed")) return;
         }
-        if (item.type === "hookPrompt" && this.isReportedStopFeedback(st, turnId, item)) return;
         if (item.type === "commandExecution") {
           const output = typeof item.aggregatedOutput === "string" ? item.aggregatedOutput : undefined;
           this.commands.item(native, item.id, turnId, method === "item/started", output);
@@ -2737,6 +2746,11 @@ export class CodexProvider implements HarnessProvider {
     this.emit({ type: "itemCompleted", thread: st.native, item });
   }
 
+  private admitPrompt(st: ThreadState, turnId: TurnId): void {
+    st.promptAccepted = turnId;
+    if (st.promptBlock?.turnId === turnId) delete st.promptBlock;
+  }
+
   private onHookCompleted(st: ThreadState, p: Record<string, unknown>): void {
     const run = p.run as HookRunSummary | undefined;
     if (typeof run?.eventName !== "string" || !run.eventName) return;
@@ -2753,38 +2767,19 @@ export class CodexProvider implements HarnessProvider {
     const promptBlocked = blocked && run.eventName === "userPromptSubmit";
     const title = promptBlocked ? `${label} hook blocked the prompt` : `${label} hook ${blocked ? "blocked" : failed ? "failed" : "warning"}`;
     const reason = diagnostics.map(({ text }) => text).join("\n") || run.statusMessage?.trim() || "";
-    const initialPromptBlocked = promptBlocked && !!turnId && st.promptAccepted !== turnId;
+    const steering = st.steerAdmission;
+    const steered = steering?.turnId === turnId && (steering.accepted || steering.pending > 0);
+    const initialPromptBlocked = promptBlocked && !!turnId && st.promptAccepted !== turnId && !steered;
     if (initialPromptBlocked) st.promptBlock = { turnId, reason: reason || title };
     const body = reason && (!blocked && typeof run.sourcePath === "string")
       ? `${reason}\n\nHook configuration: ${run.sourcePath}`
       : reason;
 
-    let id = randomId("notice:hook:", 16);
-    let count = 1;
-    if (run.status === "blocked" && run.eventName === "stop" && turnId && typeof run.id === "string") {
-      if (st.stopHooks?.turnId !== turnId) st.stopHooks = { turnId, notices: new Map() };
-      const key = JSON.stringify([run.id, body]);
-      const prior = st.stopHooks.notices.get(key);
-      if (prior) {
-        id = prior.itemId;
-        count = ++prior.count;
-      } else {
-        st.stopHooks.notices.set(key, { itemId: id, count });
-      }
-    }
+    const grouped = run.status === "blocked" && run.eventName === "stop" && !!turnId && typeof run.id === "string";
+    const id = grouped ? hookGroupId(turnId, run.id!, body) : randomId("notice:hook:", 16);
     const item: Item = { id, turnId, status: "completed", kind: "notice", noticeKind: initialPromptBlocked ? "error" : "warning",
-      text: count === 1 ? title : `${title} · ×${count}`, ...(body ? { body } : {}), details: { hookEvent: label } };
+      text: title, ...(body ? { body } : {}), details: { hookEvent: label, ...(grouped ? { hookCount: 1 } : {}) } };
     this.emit({ type: "itemCompleted", thread: st.native, item });
-  }
-
-  private isReportedStopFeedback(st: ThreadState, turnId: TurnId, item: ThreadItem): boolean {
-    const fragments = Array.isArray(item.fragments) ? item.fragments as Array<{ text?: unknown; hookRunId?: unknown }> : [];
-    const notices = st.stopHooks?.turnId === turnId ? st.stopHooks.notices : undefined;
-    // Codex echoes Stop feedback as a model-visible hookPrompt. The notice already holds
-    // the same text. Keep prompts with any other fragments on the ordinary mapping path.
-    return !!notices && fragments.length > 0 && fragments.every((fragment) =>
-      typeof fragment?.text === "string" && typeof fragment.hookRunId === "string"
-      && notices.has(JSON.stringify([fragment.hookRunId, fragment.text])));
   }
 
   private legacyCompactionNotice(turnId: string): Item {
@@ -2810,7 +2805,7 @@ export class CodexProvider implements HarnessProvider {
     const reason = turn.error?.message ?? (status === "failed" ? block?.reason ?? null : null);
     if (block) delete st.promptBlock;
     if (st.promptAccepted === turnId) delete st.promptAccepted;
-    if (st.stopHooks?.turnId === turnId) delete st.stopHooks;
+    if (st.steerAdmission?.turnId === turnId) delete st.steerAdmission;
     const preview = reason && utf8Head(reason.slice(0, 4096).replace(/[\uD800-\uDBFF]$/u, ""), 4096);
     const error = preview !== reason ? `${preview}\n[Codex error truncated]` : reason;
     const usage = usageDelta(st.lastUsage, st.usageAtStart);
