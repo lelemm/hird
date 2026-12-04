@@ -27,7 +27,7 @@ internal sealed class TerminalPane : DockPanel
     internal event Action<string, object?>? Command;
     internal event Action<ulong>? Painted;
     internal bool GridFocused => screen.IsKeyboardFocused;
-    internal bool HasFrame { get; private set; }
+    internal bool HasCaptureFrame => screen.HasViewportFrame;
     internal void Paste() => screen.Paste();
     internal void FlushForCapture() => screen.FlushForCapture();
     internal void FocusScreen() => screen.Focus();
@@ -118,7 +118,6 @@ internal sealed class TerminalPane : DockPanel
         };
         screen.Painted += id =>
         {
-            HasFrame = true;
             Painted?.Invoke(id);
         };
         screen.Find += Find;
@@ -231,7 +230,6 @@ internal sealed class TerminalPane : DockPanel
         focusSelectionSearch = false;
         screen.CloseGridMenu();
         screen.Selection = false;
-        HasFrame = false;
         screen.Reset();
         ShowSearch(false);
         binding = true;

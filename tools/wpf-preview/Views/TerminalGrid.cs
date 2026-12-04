@@ -35,6 +35,8 @@ internal sealed partial class TerminalGrid : FrameworkElement
     internal event Action<ulong>? Painted;
     private double Cell { get; set; }
     private double Line { get; set; }
+    private int ViewportRows => Math.Clamp((int)(ActualHeight / Line), 1, 500);
+    internal bool HasViewportFrame => lines.Count - 1 == ViewportRows;
     private readonly ushort[] ascii = new ushort[128];
     private readonly Dictionary<(int Count, double Width), double[]> advanceCache = new();
 

@@ -448,7 +448,8 @@ public partial class BrowserView : UserControl
         TerminalContent.Content = terminal;
         terminal.Command += (name, data) =>
         {
-            if (active is ulong tab && TerminalContent.IsVisible)
+            if (active is ulong tab && (TerminalContent.IsVisible
+                || Capturing && name == "resize" && TerminalContent.Visibility == Visibility.Visible))
                 Command?.Invoke("terminal." + name, new { thread, tab, panel = IsTerminalPanel, data, caret = name == "add" ? ComposerCaret?.Invoke() : null });
         };
         terminal.Painted += frame => Command?.Invoke("terminal.ack", new { thread, tab = active, panel = IsTerminalPanel, frame });
@@ -474,7 +475,7 @@ public partial class BrowserView : UserControl
             var terminalPose = TerminalContent.Visibility == Visibility.Visible;
             if (terminalPose) terminal?.FlushForCapture();
             return (FilesContent.Visibility != Visibility.Visible || files.CaptureReady) &&
-                (!terminalPose || terminal?.HasFrame == true);
+                (!terminalPose || terminal?.HasCaptureFrame == true);
         }
     }
     internal void ShowCaptureDocumentMenu(bool selected) => files.ShowCaptureDocumentMenu(selected);
