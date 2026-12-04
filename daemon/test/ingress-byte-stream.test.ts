@@ -3,11 +3,11 @@ import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import { PassThrough } from "node:stream";
+import { Duplex, PassThrough } from "node:stream";
 import { test } from "node:test";
 import { query, type SpawnedProcess } from "@anthropic-ai/claude-agent-sdk";
 import { CodexConnection } from "../src/providers/codex/rpc.js";
-import { ClaudeStdoutInput, decodeCharge, DecodeBudget } from "../src/providers/ingress-byte-stream.js";
+import { ClaudeStdoutInput, decodeCharge, DecodeBudget, WebSocketInput } from "../src/providers/ingress-byte-stream.js";
 import { FakeCodex } from "./fixtures/codex/fake-codex.js";
 import { tmpHome, until } from "./helpers.js";
 
@@ -47,6 +47,37 @@ test("Codex reserves decode workspace before emitting the next provider carrier"
     conn?.close();
     await fake.close();
     fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("the largest supported Codex carrier reserves workspace before its first body byte", async () => {
+  const maximum = 256 * 1024 * 1024;
+  const inbound = new PassThrough();
+  const outbound = new PassThrough();
+  outbound.resume();
+  const source = Duplex.from({ readable: inbound, writable: outbound });
+  const budget = new DecodeBudget();
+  const input = new WebSocketInput(source, budget, maximum);
+  try {
+    let forwarded = 0;
+    input.stream.on("data", (chunk: Buffer) => { forwarded += chunk.length; });
+    input.stream.on("error", () => {});
+    const handshake = "HTTP/1.1 101 Switching Protocols\r\n\r\n";
+    const frame = Buffer.alloc(10);
+    frame[0] = 0x81;
+    frame[1] = 127;
+    frame.writeBigUInt64BE(BigInt(maximum), 2);
+    inbound.write(handshake);
+    inbound.write(frame);
+    await until(() => forwarded === Buffer.byteLength(handshake) + frame.length);
+    assert.equal(budget.progress.bytes, decodeCharge(maximum));
+    assert.equal(budget.progress.peak, decodeCharge(maximum));
+    source.destroy();
+    input.stream.destroy();
+    await until(() => budget.progress.bytes === 0);
+  } finally {
+    input.stream.destroy();
+    source.destroy();
   }
 });
 
