@@ -181,6 +181,7 @@ public partial class MainWindow : Window
     private Size captureSize = new(1280, 800);
     private bool captureSidebarDrawer;
     private bool captureSettingsPages;
+    private string captureSettingsChoice = "";
     private bool captureBrowserTools;
     private bool capturedShell, capturedTranscript, capturedBrowser;
 
@@ -202,6 +203,7 @@ public partial class MainWindow : Window
             root.UpdateLayout();
             ApplyCommanderCapturePose();
             if (captureSettingsPages && settingsOpen) SettingsPane.ShowCapturePageMenu();
+            if (settingsOpen && captureSettingsChoice.Length > 0) SettingsPane.ShowCaptureChoice(captureSettingsChoice);
             if (captureCalendarOpen) captureCalendar?.Invoke();
             if (captureBrowserTools) BrowserPane.ShowCaptureToolMenu();
             root.UpdateLayout();
@@ -341,6 +343,7 @@ public partial class MainWindow : Window
             captureSize = new Size(size[0].GetDouble(), size[1].GetDouble());
             captureSidebarDrawer = Flag(frame, "captureDrawer");
             captureSettingsPages = Flag(frame, "captureSettingsPages");
+            captureSettingsChoice = Text(frame, "captureSettingsChoice");
             captureBrowserTools = Flag(frame, "captureBrowserTools");
             if (frame.Value("captureCommanderScroll") is { ValueKind: JsonValueKind.Number } scroll)
                 captureCommanderScroll = scroll.GetDouble();

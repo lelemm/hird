@@ -44,6 +44,14 @@ public partial class SettingsView
         }
     }
 
+    internal void ShowCaptureChoice(string setting)
+    {
+        var descriptor = "settings.row." + setting + ".choice";
+        var selector = preferenceRows.Select(row => row.Control).OfType<Button>()
+            .FirstOrDefault(button => AutomationProperties.GetAutomationId(button) == descriptor);
+        if (selector?.IsEnabled == true) selector.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    }
+
     private void RenderPreferences(JsonElement page, Panel panel)
     {
         var focusedId = Keyboard.FocusedElement is DependencyObject focused
