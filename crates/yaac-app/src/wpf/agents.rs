@@ -65,10 +65,10 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, ctx: Option<&egui::Context
     let groups: Vec<_> = agents::clusters(&panel)
         .iter()
         .map(|cluster| {
-            let (id, count, glyph) = match cluster.relation {
-                Relation::SpawnedBy => ("spawnedBy", cluster.rows.len(), "↑"),
-                Relation::Workers => ("workers", panel.direct_workers, "↓"),
-                Relation::InContact => ("contacts", cluster.rows.len(), "↔"),
+            let (id, count) = match cluster.relation {
+                Relation::SpawnedBy => ("spawnedBy", cluster.rows.len()),
+                Relation::Workers => ("workers", panel.direct_workers),
+                Relation::InContact => ("contacts", cluster.rows.len()),
             };
             let mut rows = Vec::new();
             let mut folded = Vec::new();
@@ -78,31 +78,43 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, ctx: Option<&egui::Context
                 match entry {
                     DockEntry::Row(r) => rows.push(row_id(r)),
                     DockEntry::Fold { rows, word } => {
-                        fold_label = Some(format!("{} {word}", rows.len()));
+                        fold_label = Some(agents::fold_label(rows.len(), word));
                         folded.extend(rows.into_iter().map(row_id));
                     }
                 }
             }
+            let docked_count = if cluster.relation == Relation::Workers { count } else { docked.map_or(0, |c| c.rows.len()) };
             json!({
-                "id": id, "label": cluster.relation.heading(), "glyph": glyph, "count": count,
+                "id": id, "label": cluster.relation.heading(), "glyph": cluster.relation.glyph(), "count": count,
                 "rows": cluster.rows.iter().map(|r| row(app, r, now)).collect::<Vec<_>>(),
                 "docked": { "rowIds": rows, "foldIds": folded, "foldLabel": fold_label,
-                    "count": if cluster.relation == Relation::Workers { count } else { docked.map_or(0, |c| c.rows.len()) } },
+                    "heading": agents::section_heading(cluster.relation, docked_count) },
             })
         })
         .collect();
-    let pill = agents::pill(&panel, agents::PILL_MAX);
-    let pill_rows: Vec<_> = pill
-        .clusters
-        .iter()
-        .flat_map(|g| g.rows.iter())
-        .map(|r| row_id(r))
-        .collect();
-    let first_hidden = agents::clusters(&panel)
-        .into_iter()
-        .flat_map(|g| g.rows)
-        .find(|r| !pill.shows(r))
-        .map(row_id);
+    let pills: Vec<_> = (agents::PILL_MIN..=agents::PILL_MAX).map(|cap| {
+        let pill = agents::pill(&panel, cap);
+        let height = agents::pill_height(&pill) + agents::budget_extra(&panel).0;
+        let first_hidden = agents::clusters(&panel)
+            .into_iter()
+            .flat_map(|g| g.rows)
+            .find(|r| !pill.shows(r))
+            .map(row_id);
+        let more = (pill.more.hidden > 0).then(|| json!({
+            "title": agents::MORE_TITLE, "count": agents::more_count(&pill.more),
+            "activity": agents::more_activity(&pill.more), "label": agents::more_label(&pill.more),
+            "height": agents::more_height(&pill.more),
+            "attention": pill.more.needs_you > 0,
+        }));
+        json!({
+            "fromHeight": agents::pill_min_viewport(cap), "height": height,
+            "fitHeight": height + yaac_core::design::space::S,
+            "rowIds": pill.clusters.iter().flat_map(|g| g.rows.iter()).map(|r| row_id(r)).collect::<Vec<_>>(),
+            "more": more, "firstHiddenId": first_hidden,
+        })
+    }).collect();
+    let compact = agents::compact_trigger(&panel);
+    let spawned_by = yaac_core::row_view::spawned_by(&panel);
     let budget = panel.budget.as_ref().map(|b| {
         if let (Some(ctx), Some(secs)) = (ctx, b.next_change(now)) {
             ctx.request_repaint_after(std::time::Duration::from_secs(secs));
@@ -123,7 +135,6 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, ctx: Option<&egui::Context
             },
         })
     });
-    let root = panel.root.as_ref().map(|(title, key)| json!({ "id": key.as_ref().map(ThreadKey::address), "title": title, "canOpen": key.is_some() }));
     let can_mark_read_card = card_groups.iter().flat_map(|(_, rows)| rows).any(|r| r.display.unseen && r.key.is_some());
     let card_groups: Vec<_> = card_groups.into_iter().map(|(label, rows)| {
         json!({ "label": label, "rowIds": rows.into_iter().map(row_id).collect::<Vec<_>>() })
@@ -133,11 +144,17 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, ctx: Option<&egui::Context
         "threadId": thread.address(), "mode": if docked { "docked" } else { "pill" },
         "pillPosition": app.ui.pill_position,
         "canDock": !docked, "canUndock": docked, "canMarkRead": panel.all().chain(&panel.siblings).any(|r| r.display.unseen && r.key.is_some()),
-        "groups": groups, "budget": budget, "root": root,
+        "groups": groups, "budget": budget,
+        "spawnedBy": { "text": spawned_by.text, "link": spawned_by.link, "id": spawned_by.key.as_ref().map(ThreadKey::address), "root": spawned_by.root },
+        "labels": { "dock": agents::DOCK, "undock": agents::UNDOCK, "undockTip": agents::UNDOCK_TIP,
+            "move": agents::MOVE, "markRead": agents::MARK_READ, "siblings": agents::SIBLINGS,
+            "showFewer": agents::SHOW_FEWER },
         "cardGroups": card_groups, "canMarkReadCard": can_mark_read_card,
         "siblings": agents::sibling_rows(&panel).into_iter().map(|r| row(app, r, now)).collect::<Vec<_>>(),
-        "pill": { "rowIds": pill_rows, "hidden": pill.more.hidden, "alive": pill.more.alive,
-            "needsYou": pill.more.needs_you, "firstHiddenId": first_hidden },
+        "pills": pills, "compact": compact, "title": agents::RELATED_AGENTS,
+        "budgetPill": panel.budget.as_ref().is_some_and(|b| b.exhausted).then_some(json!({
+            "glyph": yaac_core::design::icon::PAUSED, "tip": agents::BUDGET_PILL_TIP,
+        })),
     })
 }
 

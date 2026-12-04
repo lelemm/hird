@@ -9,6 +9,7 @@ namespace Yaac.WpfPreview;
 public partial class MainWindow
 {
     private Size reportedViewport;
+    private double captionTitleRight;
     private (string Thread, string Surface) reportedFocus;
 
     private void ReportViewport()
@@ -41,10 +42,9 @@ public partial class MainWindow
         ThreadCaptionRow.Height = new GridLength(height);
         if (WindowChrome.GetWindowChrome(this) is { } chrome) chrome.CaptionHeight = height * fontScale;
         SidebarDrawer.Margin = new Thickness(0, height, 0, 0);
-        var right = layout.GetProperty("titleRight").GetDouble();
-        var total = captureFile is not null ? captureSize.Width : reportedViewport.Width;
-        var margin = CaptionThreadHeader.Margin;
-        CaptionThreadHeader.Margin = new Thickness(margin.Left, 0, Math.Max(0, total - right), 0);
+        captionTitleRight = layout.GetProperty("titleRight").GetDouble();
+        if (paneSizingReady) UpdateDockLayout();
+        else ReserveAgentsCaption(captionTitleRight);
         ApplyChatWidth(BrowserChat.ActualWidth);
         foreach (var slot in layout.Value("slots").Elements())
         {

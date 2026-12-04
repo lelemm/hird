@@ -37,7 +37,6 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, full: egui::Rect, capti
     use yaac_core::design::{row, shell, space};
     use yaac_core::shell_layout::{ChatSplit, chat_split};
     let regular_min = shell::COLUMN_MIN + 2.0 * space::CHAT_GUTTER;
-    let floating_min = shell::COLUMN_MIN + 2.0 * shell::PILL_GUTTER;
     let mut split = center;
     let mut compact = false;
     if let Some(key) = selected.as_ref()
@@ -63,11 +62,12 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, full: egui::Rect, capti
     let chat_dock = (text_region.right() < split.right()).then(|| split.with_min_x(text_region.right()));
     let owns_float = panel.is_some() && chat_dock.is_none() && (!docked || pane);
     let pill_room = split.with_min_y(body_top);
-    compact = owns_float && (compact || one_view_pane || split.width() < floating_min
+    compact = owns_float && (compact || one_view_pane || split.width() < yaac_core::shell_layout::AGENTS_FLOATING_MIN
         || panel.as_ref().is_some_and(|panel| !crate::agents_ui::pill_fits(pill_room, panel)));
     let title_limit = full.left() + caption.title_right;
-    let compact_rect = (compact && title_limit >= center.left() + row::ICON_HIT + space::S).then(|| {
-        let right = title_limit.min(split.right()) - space::S;
+    let compact_rect = compact.then(|| {
+        yaac_core::shell_layout::compact_agents_right(title_limit, center.left(), split.right())
+    }).flatten().map(|right| {
         let center_y = full.top() + crate::titlebar::HEIGHT / 2.0;
         egui::Rect::from_center_size(egui::pos2(right - row::ICON_HIT / 2.0, center_y), egui::Vec2::splat(row::ICON_HIT))
     });

@@ -16,7 +16,7 @@ public sealed class AgentsTemplates : DataTemplateSelector
     public DataTemplate? More { get; set; }
     public DataTemplate? Heading { get; set; }
     public DataTemplate? Info { get; set; }
-    public DataTemplate? Root { get; set; }
+    public DataTemplate? SpawnedBy { get; set; }
     public DataTemplate? Fold { get; set; }
 
     public override DataTemplate? SelectTemplate(object item, DependencyObject container) => (item as AgentsEntry)?.Kind switch
@@ -28,7 +28,7 @@ public sealed class AgentsTemplates : DataTemplateSelector
         "more" => More,
         "heading" => Heading,
         "info" => Info,
-        "root" => Root,
+        "spawnedBy" => SpawnedBy,
         "fold" => Fold,
         _ => base.SelectTemplate(item, container)
     };
@@ -43,7 +43,9 @@ internal sealed class AgentsEntry(string kind) : INotifyPropertyChanged
     public string Kind { get; } = kind;
     public string CommandId { get; set; } = "";
     public string RowId { get; set; } = "";
+    public string AutomationId { get; set; } = "";
     public string GroupId { get; set; } = "";
+    public string ClosedLabel { get; set; } = "";
     public IReadOnlyList<AgentsEntry> FoldRows { get; set; } = [];
     public IReadOnlyList<AgentsAction> Actions { get; set; } = [];
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -88,6 +90,11 @@ internal sealed class AgentsEntry(string kind) : INotifyPropertyChanged
 internal sealed record AgentsData
 {
     public string Title { get; init; } = "";
+    public string Count { get; init; } = "";
+    public string Detail { get; init; } = "";
+    public string Anchor { get; init; } = "";
+    public Thickness SectionMargin { get; init; }
+    public double Height { get; init; }
     public string Tooltip { get; init; } = "";
     public string LastAction { get; init; } = "";
     public string Metadata { get; init; } = "";

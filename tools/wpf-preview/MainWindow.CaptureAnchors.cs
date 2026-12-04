@@ -250,6 +250,11 @@ public partial class MainWindow
             if (id.StartsWith("composer.commands.", StringComparison.Ordinal))
                 Surface(id, button, button.IsEnabled);
         }
+        if (CaptionAgents.IsVisible || RailAgents.IsVisible)
+        {
+            var trigger = CaptionAgents.IsVisible ? CaptionAgents : RailAgents;
+            Surface("agents.compact", trigger, true, CaptureDescendant<TextBlock>(trigger, "CompactAgentsCount"));
+        }
         Surface("agents.floating.pill", AgentsPane.Pill);
         Surface("agents.dock", AgentsPane.Docked);
         Surface("agents.dock.resize", DockSplitter, true);
@@ -265,10 +270,10 @@ public partial class MainWindow
         foreach (var element in CaptureControls(AgentsPane.Docked))
         {
             var id = AutomationProperties.GetAutomationId(element);
-            if (id.StartsWith("agents.", StringComparison.Ordinal))
-                Surface(id, element, element is ButtonBase, element as TextBlock);
-            else if (element is Button { Name: "OpenRow", DataContext: Views.AgentsRow agent })
+            if (element is Button { Name: "OpenRow", DataContext: Views.AgentsEntry agent })
                 Surface("agents.row." + agent.CommandId, element, element.IsEnabled, CaptureDescendant<TextBlock>(element, "Title"));
+            else if (id.StartsWith("agents.", StringComparison.Ordinal))
+                Surface(id, element, element is ButtonBase, element as TextBlock ?? CaptureDescendant<TextBlock>(element, "SectionText"));
         }
         Region("chat", ChatRegion);
         if (panelOpen && !panelMaximised && IsIncludedInCapture(BrowserChat, root))

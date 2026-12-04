@@ -640,7 +640,7 @@ public partial class MainWindow : Window
 
     private void ThreadContentSizeChanged(object sender, SizeChangedEventArgs e)
     {
-        AgentsPane?.SetFloatingViewport(e.NewSize.Height);
+        if (AgentsPane != null) UpdateDockLayout();
     }
 
     private void ChatRegionSizeChanged(object sender, SizeChangedEventArgs e)

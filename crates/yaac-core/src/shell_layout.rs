@@ -156,6 +156,14 @@ pub fn short_view(height: f32) -> bool {
     height < shell::WINDOW_MIN_HEIGHT
 }
 
+pub const AGENTS_FLOATING_MIN: f32 = shell::COLUMN_MIN + 2.0 * shell::PILL_GUTTER;
+pub const AGENTS_COMPACT_RESERVATION: f32 = crate::design::row::ICON_HIT + crate::design::space::S;
+
+pub fn compact_agents_right(title_right: f32, center_left: f32, split_right: f32) -> Option<f32> {
+    (title_right >= center_left + AGENTS_COMPACT_RESERVATION)
+        .then(|| title_right.min(split_right) - crate::design::space::S)
+}
+
 /// The chat's share of the split and where the Related agents trigger fits.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ChatSplit {

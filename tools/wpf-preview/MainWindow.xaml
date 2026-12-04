@@ -127,6 +127,21 @@
         </DataTrigger>
       </DataTemplate.Triggers>
     </DataTemplate>
+      <DataTemplate x:Key="CompactAgentsContent">
+        <Grid Width="{DynamicResource Design.row.iconHit}" Height="{DynamicResource Design.row.iconHit}">
+          <StackPanel HorizontalAlignment="Center">
+            <TextBlock Text="{DynamicResource Design.icons.people}" FontFamily="{DynamicResource YaacIconFont}"
+                       Height="{DynamicResource Design.row.icon}" FontSize="{DynamicResource Design.row.icon}"
+                       Foreground="{DynamicResource YaacMuted}" TextAlignment="Center" />
+            <TextBlock x:Name="CompactAgentsCount" Text="{Binding Count}" FontFamily="{DynamicResource YaacUiFont}"
+                       FontSize="{DynamicResource Design.type.caption.size}" Foreground="{DynamicResource YaacMuted}"
+                       TextAlignment="Center" />
+          </StackPanel>
+          <TextBlock Text="{DynamicResource Design.icons.needs-you}" FontFamily="{DynamicResource YaacIconFont}"
+                     FontSize="{DynamicResource Design.type.caption.size}" Foreground="{DynamicResource YaacFailure}"
+                     HorizontalAlignment="Right" Visibility="{Binding Attention}" />
+        </Grid>
+      </DataTemplate>
   </Window.Resources>
 
   <Grid LayoutTransform="{DynamicResource YaacUiScale}">
@@ -156,6 +171,9 @@
                     Visibility="Collapsed" AutomationProperties.Name="Search threads" ToolTip="Search threads (Ctrl+K)" />
             <Button x:Name="RailNew" Style="{StaticResource CaptionButton}" Content="{DynamicResource Design.icons.add}" Click="RailNewClicked"
                     AutomationProperties.Name="New thread" ToolTip="New thread (Ctrl+N)" />
+            <Button x:Name="RailAgents" AutomationProperties.AutomationId="agents.compact.strip" Style="{StaticResource CaptionButton}" Visibility="Collapsed"
+                    ContentTemplate="{StaticResource CompactAgentsContent}" Click="CompactAgentsClicked"
+                    PreviewKeyDown="CompactAgentsKeyDown" />
             <Button x:Name="RailBack" Style="{StaticResource CaptionButton}" Content="{DynamicResource Design.icons.back}" Click="BackClicked" AutomationProperties.Name="Back" />
             <Button x:Name="RailForward" Style="{StaticResource CaptionButton}" Content="{DynamicResource Design.icons.forward}" Click="ForwardClicked" AutomationProperties.Name="Forward" />
           </StackPanel>
@@ -341,6 +359,9 @@
                      VerticalAlignment="Center" HorizontalAlignment="Center" Visibility="Collapsed"
                      Foreground="{DynamicResource YaacMuted}" Background="{DynamicResource YaacRule}" />
       </Grid>
+      <Button x:Name="CaptionAgents" AutomationProperties.AutomationId="agents.compact" Style="{StaticResource CaptionButton}" Visibility="Collapsed"
+              ContentTemplate="{StaticResource CompactAgentsContent}" Click="CompactAgentsClicked"
+              PreviewKeyDown="CompactAgentsKeyDown" />
       <Button x:Name="CaptionAddPane" Style="{StaticResource CaptionButton}" Content="{DynamicResource Design.icons.add}"
               Click="CaptionAddClicked" AutomationProperties.Name="Add pane" ToolTip="Add pane" />
       <Button x:Name="MinimizeButton" Style="{StaticResource CaptionButton}" Content="{DynamicResource Design.icons.minimize}" Click="MinimizeClicked"

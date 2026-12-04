@@ -23,6 +23,7 @@ public partial class MainWindow
     private double sidebarWidth = 280;
     private double dockWidth = 300;
     private bool floatingChatGutter;
+    private sealed record CompactAgentsContent(int Count, Visibility Attention);
     private PaneDrag? paneDrag;
     private sealed record PaneDrag(bool Sidebar, double Origin, double Width);
 
@@ -128,10 +129,17 @@ public partial class MainWindow
 
         // Fold the dock before shrinking the conversation, and preserve the saved dock preference.
         var available = ChatRegion.ActualWidth;
+        var floatingHeight = ChatRegion.Visibility == Visibility.Visible ? ChatWork.ActualHeight : ThreadColumns.ActualHeight;
+        AgentsPane.SetFloatingViewport(floatingHeight);
         AgentsPane.SetDockFolded(NarrowWorkspace || split && available < minimumChat + DockMinWidth);
         var related = AgentsPane.Visibility == Visibility.Visible;
         bool docked = AgentsPane.IsDocked && related;
-        var floating = related && !docked;
+        var compact = paneSizingReady && related && !docked && available > 0
+            && (available < DesignResources.Number("agentsPill.floatingMin")
+                || floatingHeight < AgentsPane.PillFitHeight);
+        compact |= paneSizingReady && related && ChatRegion.Visibility != Visibility.Visible;
+        var floating = related && !docked && !compact;
+        UpdateCompactAgents(compact, split);
         var requested = paneDrag is { Sidebar: false } drag ? DraggedWidth(drag) : null;
         var width = Math.Clamp(requested ?? dockWidth, DockMinWidth, DockMaxWidth);
         DockColumn.Width = new GridLength(docked
@@ -151,13 +159,65 @@ public partial class MainWindow
         DockSplitter.IsHitTestVisible = paneSizingReady;
         AgentsPane.HorizontalAlignment = docked ? HorizontalAlignment.Stretch : HorizontalAlignment.Right;
         AgentsPane.VerticalAlignment = docked ? VerticalAlignment.Stretch : VerticalAlignment.Center;
-        AgentsPane.Margin = new Thickness(0, 0, floating && paneSizingReady ? DesignResources.Number("space.m") : 0, 0);
+        AgentsPane.Margin = new Thickness(0, 0, floating && paneSizingReady ? DesignResources.Number("agentsPill.right") : 0, 0);
         PaneCaptionRule.Visibility = split ? Visibility.Visible : Visibility.Collapsed;
         if (split && CaptureDescendant<Border>(BrowserDivider, "DividerRule") is { } dividerRule)
             Canvas.SetLeft(PaneCaptionRule, dividerRule.TranslatePoint(new Point(), ThreadContent).X);
         AgentsCaptionRule.Visibility = docked ? Visibility.Visible : Visibility.Collapsed;
         if (docked)
             Canvas.SetLeft(AgentsCaptionRule, AgentsPane.TranslatePoint(new Point(0, 0), ThreadContent).X);
+    }
+
+    private void UpdateCompactAgents(bool compact, bool split)
+    {
+        Button? trigger = null;
+        double titleRight = captionTitleRight;
+        if (compact && captionTitleRight > 0)
+        {
+            var side = ThreadContent.TranslatePoint(new Point(), Workspace).X;
+            var reservation = DesignResources.Number("agentsPill.compactReservation");
+            if (captionTitleRight >= side + reservation)
+            {
+                var chatRight = split ? ChatRegion.TranslatePoint(new Point(ChatRegion.ActualWidth, 0), Workspace).X
+                    : captionTitleRight;
+                var left = Math.Min(captionTitleRight, chatRight) - reservation;
+                Canvas.SetLeft(CaptionAgents, left);
+                Canvas.SetTop(CaptionAgents, (DesignResources.Number("shell.titlebar") - DesignResources.Number("row.iconHit")) / 2);
+                titleRight = left - DesignResources.Number("space.s");
+                trigger = CaptionAgents;
+            }
+            else trigger = RailAgents;
+        }
+
+        if (trigger is not null)
+        {
+            var content = new CompactAgentsContent(AgentsPane.CompactCount,
+                AgentsPane.CompactAttention ? Visibility.Visible : Visibility.Collapsed);
+            if (!Equals(trigger.Content, content)) trigger.Content = content;
+            trigger.ToolTip = AgentsPane.CompactLabel;
+            System.Windows.Automation.AutomationProperties.SetName(trigger, AgentsPane.CompactLabel);
+        }
+        AgentsPane.SetCompactTrigger(trigger);
+        CaptionAgents.Visibility = trigger == CaptionAgents ? Visibility.Visible : Visibility.Collapsed;
+        RailAgents.Visibility = trigger == RailAgents ? Visibility.Visible : Visibility.Collapsed;
+        ReserveAgentsCaption(titleRight);
+    }
+
+    private void ReserveAgentsCaption(double right)
+    {
+        if (right <= 0) return;
+        var total = captureFile is not null ? captureSize.Width : reportedViewport.Width;
+        var margin = CaptionThreadHeader.Margin;
+        CaptionThreadHeader.Margin = new Thickness(margin.Left, margin.Top, Math.Max(0, total - right), margin.Bottom);
+    }
+
+    private void CompactAgentsClicked(object sender, RoutedEventArgs args) => AgentsPane.OpenCompact((Button)sender);
+
+    private void CompactAgentsKeyDown(object sender, KeyEventArgs args)
+    {
+        if (args.Key != Key.Down) return;
+        CompactAgentsClicked(sender, args);
+        args.Handled = true;
     }
 
     private double? DraggedWidth(PaneDrag drag)
