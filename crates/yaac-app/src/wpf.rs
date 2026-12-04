@@ -260,6 +260,7 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
         theme.apply(&mut app);
     }
     if let Some(scene) = scene {
+        crate::anchors::enable(true);
         crate::screenshot::setup(&mut app, scene);
         app.ui.layout_size = Some(crate::screenshot::scene_size(scene).unwrap_or([1280.0, 800.0]).into());
     }
