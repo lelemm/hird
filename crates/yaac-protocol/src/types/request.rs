@@ -419,6 +419,9 @@ pub struct RequestResolution {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestRespondParams {
+    /// Sending device stamped by the hub after negotiating `messageSource`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_device: Option<super::MessageDevice>,
     /// Operation id.
     pub op_id: OpId,
     /// The thread.

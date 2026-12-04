@@ -345,7 +345,7 @@ mod tests {
     }
 
     fn user(id: &str, turn: &str, at: i64) -> Item {
-        item(id, turn, ItemStatus::Completed, ItemBody::UserMessage(UserMessageItem { parts: vec![InputPart::text("Fix it")], op_id: None }), Some((at, at)))
+        item(id, turn, ItemStatus::Completed, ItemBody::UserMessage(UserMessageItem { parts: vec![InputPart::text("Fix it")], op_id: None, sent_from: None }), Some((at, at)))
     }
 
     fn agent(id: &str, turn: &str, at: i64) -> Item {

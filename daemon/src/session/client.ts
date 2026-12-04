@@ -6,7 +6,7 @@ import { recordTime } from "../util/load.js";
 // run of deltas for one item is collapsed into one `itemUpdated` snapshot whose `throughSeq`
 // names the last event it replaces (docs/03-protocol.md#backpressure).
 
-import type { HubHostAbortParams, HubHostCheckRouteParams, HubHostReachJumpParams, HubHostInstallParams, HubHostPutParams, HubHostStartParams, JournalPosition } from "../protocol/generated/types.js";
+import type { MessageSource, HubHostAbortParams, HubHostCheckRouteParams, HubHostReachJumpParams, HubHostInstallParams, HubHostPutParams, HubHostStartParams, JournalPosition } from "../protocol/generated/types.js";
 import { discoverPorts } from "./preview-ports.js";
 import { shells } from "./terminal-shells.js";
 import { Tunnels } from "./tunnels.js";
@@ -103,6 +103,17 @@ export class ClientSession implements SessionHandler, ClientLink {
     return this.hooks.hubHost;
   }
 
+  private messageSource(p: Record<string, unknown>): MessageSource | undefined {
+    if (!this.view.features.allows("messageSource")) return;
+    const raw = p.messageDevice;
+    if (!raw || typeof raw !== "object") return;
+    const { hostname, kind } = raw as Record<string, unknown>;
+    if (typeof hostname !== "string" || !hostname || Buffer.byteLength(hostname) > 253
+      || hostname.trim() !== hostname || /\p{Cc}/u.test(hostname)) return;
+    if (kind !== "egui" && kind !== "wpf" && kind !== "android") return;
+    return { type: "device", device: { hostname, kind }, clientId: this.key };
+  }
+
   async handle(method: string, raw: unknown): Promise<unknown> {
     if (this.hooks.isStopping()) throw new RpcError("internal_error", "yaacd is stopping");
     const p = obj(raw);
@@ -122,10 +133,10 @@ export class ClientSession implements SessionHandler, ClientLink {
     const core = this.core;
     switch (method) {
       case METHODS.INBOX_LIST:
-        return core.channels.inbox();
+        return core.targetInbox();
       case METHODS.INBOX_RESPOND:
         return core.ops.run(method, p.opId, async () => {
-          await core.channels.respond(undefined, str(p, "requestId"), p.response, this);
+          await core.respondInbox(this, str(p, "requestId"), p.response);
           return {};
         });
       case METHODS.PING:
@@ -195,7 +206,7 @@ export class ClientSession implements SessionHandler, ClientLink {
           core.renderSummary(s, h, this.key),
         );
       case METHODS.THREAD_START:
-        return core.threadStart(this, p as never);
+        return core.threadStart(this, p as never, this.messageSource(p));
       case METHODS.THREAD_READ:
         return core.read(this, {
           threadId: str(p, "threadId"),
@@ -236,7 +247,7 @@ export class ClientSession implements SessionHandler, ClientLink {
         return {};
       }
       case METHODS.THREAD_FORK:
-        return core.threadFork(this, p as never);
+        return core.threadFork(this, p as never, this.messageSource(p));
       case METHODS.THREAD_FORK_ONLY:
         return core.threadForkOnly(p as never);
       case METHODS.THREAD_UPDATE:
@@ -320,7 +331,7 @@ export class ClientSession implements SessionHandler, ClientLink {
       case METHODS.TURN_QUEUE_PROMOTE:
         return core.queuePromote(this, p as never);
       case METHODS.TURN_SHELL_COMMAND:
-        return core.turnShellCommand(this, p as never);
+        return core.turnShellCommand(this, p as never, this.messageSource(p));
       case METHODS.THREAD_DELETE:
         await core.threadDelete(this, p as never);
         return {};
@@ -333,17 +344,17 @@ export class ClientSession implements SessionHandler, ClientLink {
       case METHODS.THREAD_CHECK_CONTROL:
         return core.threadCheckControl(p as never);
       case METHODS.TURN_START:
-        return core.turnStart(this, p as never);
+        return core.turnStart(this, p as never, this.messageSource(p));
       case METHODS.TURN_INTERRUPT:
         await core.turnInterrupt(this, { threadId: str(p, "threadId"), turnId: str(p, "turnId"), ...(p.hold === true ? { hold: true } : {}) });
         return {};
       case METHODS.TURN_STEER:
-        await core.turnSteer(this, p as never);
+        await core.turnSteer(this, p as never, this.messageSource(p));
         return {};
       case METHODS.APPROVAL_EXPLAIN:
         return { text: await core.commandExplanations.explain(p as never) };
       case METHODS.REQUEST_RESPOND:
-        await core.requestRespond(this, p as never);
+        await core.requestRespond(this, p as never, this.messageSource(p));
         return {};
       case METHODS.TERMINAL_SHELLS: return { shells: shells() };
       case METHODS.TERMINAL_LIST: return { terminals: core.terminals.list() };

@@ -561,6 +561,9 @@ pub struct ThreadRemovedParams {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadStartParams {
+    /// Sending device stamped by the hub after negotiating `messageSource`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_device: Option<super::MessageDevice>,
     /// Operation id.
     pub op_id: OpId,
     /// The provider instance. Fixed for the life of the thread.
@@ -620,6 +623,9 @@ open_enum! {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadForkParams {
+    /// Sending device stamped by the hub after negotiating `messageSource`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_device: Option<super::MessageDevice>,
     /// Operation id.
     pub op_id: OpId,
     /// The thread to fork from. Not modified; may be in use elsewhere.
@@ -888,6 +894,9 @@ pub struct ThreadMoveResult {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TurnStartParams {
+    /// Sending device stamped by the hub after negotiating `messageSource`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_device: Option<super::MessageDevice>,
     /// Operation id.
     pub op_id: OpId,
     /// The thread.
@@ -930,6 +939,9 @@ pub struct TurnStartParams {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TurnShellCommandParams {
+    /// Sending device stamped by the hub after negotiating `messageSource`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_device: Option<super::MessageDevice>,
     /// Operation id.
     pub op_id: OpId,
     /// The thread.
@@ -1045,6 +1057,9 @@ pub struct TurnInterruptParams {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TurnSteerParams {
+    /// Sending device stamped by the hub after negotiating `messageSource`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_device: Option<super::MessageDevice>,
     /// Operation id.
     pub op_id: OpId,
     /// The thread.

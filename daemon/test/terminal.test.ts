@@ -103,6 +103,9 @@ test("uncredited PTY output stops at 1 MiB, resumes on credit, replay retains 2 
   peer.notify("stream/credit", { stream: replay.stream, bytes: 2 << 20 });
   await until(() => bytes(peer, replay.stream).length === 2 << 20);
   assert.deepEqual(bytes(peer, replay.stream), bytes(peer, stream).subarray(-(2 << 20)));
+  // ENDMARK can reach the live attachment before the shell's next prompt. Both
+  // attachments need enough credit to drain any trailing output before terminal/exited.
+  peer.notify("stream/credit", { stream: replay.stream, bytes: 1 << 16 });
   await peer.request("terminal/close", { terminal });
   await until(() => peer.notifications.some(n => n.method === "terminal/exited"));
 });

@@ -1226,7 +1226,7 @@ export class FakeProvider implements HarnessProvider {
     const t = this.thread(native);
     t.turns += 1;
     const turnId = `turn-${t.turns}`;
-    const user: Item = { id: `user:${turnId}`, turnId, status: "completed", kind: "userMessage", parts: [{ type: "text", text: "(typed in the terminal)" }] };
+    const user: Item = { id: `user:${turnId}`, turnId, status: "completed", kind: "userMessage", parts: [{ type: "text", text: "(typed in the terminal)" }], sentFrom: { type: "outsideYaac" } };
     this.record(native, user);
     const live: LiveTurn = { turnId, abort: new AbortController(), steered: [], done: Promise.resolve() };
     this.live.set(native, live);

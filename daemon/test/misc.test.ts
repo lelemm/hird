@@ -8,6 +8,7 @@ import * as path from "node:path";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { FAKE, TestClient, emitLateDeletedQuestion, client, fakeOf, opId, readAll, sleep, startDaemon, startThread, text, tmpHome, until, waitTurnDone, RpcFailure } from "./helpers.js";
+import type { InboxListResult } from "../src/protocol/generated/types.js";
 import { AlreadyServing } from "../src/session/server.js";
 import { normaliseRemote } from "../src/session/fsinfo.js";
 
@@ -197,7 +198,7 @@ test("delete (D110): YAAC's record always; the harness's session only when asked
   await daemon.stop("test");
 });
 
-test("native singleton Delete retains its provisional visibility gate after restart", async (t) => {
+test("a native singleton Delete question goes to the inbox and submits to the original request once", async (t) => {
   const home = tmpHome();
   let daemon = await startDaemon(home);
   let host = await client(daemon);
@@ -211,22 +212,174 @@ test("native singleton Delete retains its provisional visibility gate after rest
   await waitTurnDone(host, threadId, turnId);
   const runtime = daemon.core.thread(threadId)!;
   const native = runtime.record.native;
+  const info = (await fakeOf(daemon).lookupThread(native))!;
   await host.request("thread/delete", { threadId, opId: opId(), alsoInHarness: true });
   assert.equal(fs.existsSync(runtime.dir), false);
-  emitLateDeletedQuestion(daemon, native, "standalone-late-question");
-  const provisional = await until(() => {
-    const row = daemon.core.threadByNative(FAKE, native);
-    return row?.requests.has("standalone-late-question") ? row : undefined;
-  });
+  fakeOf(daemon).events.emit({ type: "threadChanged", info });
+  const requestId = "standalone-late-question";
+  await emitLateDeletedQuestion(daemon, native, requestId);
+  const inbox = () => host.request<InboxListResult>("inbox/list", {});
+  const [late] = (await inbox()).requests;
+  assert.equal(late?.requestKind, "dialog");
+  assert.equal(late.title, "From a deleted worker");
+  assert.match(JSON.stringify(late.layout), /Where should I continue/);
   const visible = async () => (await host.request<{ changed: { nativeId: string }[] }>("thread/sync", {})).changed.some(row => row.nativeId === native);
   assert.equal(await visible(), false);
-  await assert.rejects(host.request("thread/read", { threadId: provisional.id }), { code: "thread_not_found" });
+  assert.equal(daemon.core.threadByNative(FAKE, native), undefined);
+  await assert.rejects(host.request("thread/read", { threadId }), { code: "thread_not_found" });
   await host.close();
-  await daemon.stop("test offline singleton visibility");
-  daemon = await startDaemon(home, { env: { YAAC_FAKE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0" } });
+  await daemon.stop("reopen singleton question");
+  daemon = await startDaemon(home);
   host = await client(daemon);
   assert.equal(await visible(), false);
-  await assert.rejects(host.request("thread/read", { threadId: provisional.id }), { code: "thread_not_found" });
+  assert.equal((await inbox()).requests[0]?.requestId, late.requestId);
+  const provider = daemon.core.registry.get(FAKE)!.provider!;
+  let effects = 0;
+  provider.hasPendingRequest = (thread, request) => thread === native && request === requestId && effects === 0;
+  provider.respond = async (thread, request, response) => {
+    effects++;
+    assert.equal(thread, native);
+    assert.equal(request, requestId);
+    assert.deepEqual(response, { requestKind: "question", answers: { q: { selected: [], other: "The report" } } });
+    const record = JSON.parse(fs.readFileSync(path.join(home, "deleted-questions", `${late.requestId}.json`), "utf8"));
+    assert.equal(record.phase, "offered");
+    await new Promise<void>((resolve, reject) => fakeOf(daemon).events.emit({
+      type: "requestResolved", thread, requestId: request, by: "client", answer: response,
+      persisted: error => error ? reject(error) : resolve(),
+    }));
+  };
+  const reply = { opId: opId(), requestId: late.requestId, response: { requestKind: "dialog", action: "answer", values: { q0: "The report" } } };
+  await host.request("inbox/respond", reply);
+  await host.request("inbox/respond", reply);
+  await assert.rejects(host.request("inbox/respond", { ...reply, opId: opId() }), { code: "request_not_pending" });
+  assert.equal(effects, 1);
+  assert.deepEqual((await inbox()).requests, []);
+  await emitLateDeletedQuestion(daemon, native, requestId);
+  assert.deepEqual((await inbox()).requests, []);
+  assert.equal(await visible(), false);
+  assert.equal(fs.existsSync(runtime.dir), false);
+  await new Promise<void>((resolve, reject) => fakeOf(daemon).events.emit({
+    type: "requestRaised", thread: native, turnId: "late-turn", requestId: "late-approval",
+    request: { requestKind: "approval", approvalKind: "command", title: "Run report?", command: "echo report",
+      decisions: [{ id: "allow-this-run", label: "Allow", kind: "allow" }] },
+    persisted: error => error ? reject(error) : resolve(),
+  }));
+  const [approval] = (await inbox()).requests;
+  assert.equal(approval?.requestKind, "dialog");
+  assert.equal(approval.title, "From a deleted worker");
+  assert.match(JSON.stringify(approval.layout), /echo report/);
+  assert.equal(effects, 1);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(home, "deleted-questions", `${approval.requestId}.json`), "utf8")).request.requestKind, "approval");
+  provider.hasPendingRequest = (thread, request) => thread === native && request === "late-approval" && effects === 1;
+  provider.respond = async (thread, request, response) => {
+    assert.equal(thread, native);
+    assert.equal(request, "late-approval");
+    assert.deepEqual(response, { requestKind: "approval", decision: "allow-this-run" });
+    effects++;
+    await new Promise<void>((resolve, reject) => fakeOf(daemon).events.emit({
+      type: "requestResolved", thread, requestId: request, by: "client", answer: response,
+      persisted: error => error ? reject(error) : resolve(),
+    }));
+  };
+  const approvalReply = { opId: opId(), requestId: approval.requestId, response: { requestKind: "dialog", action: "decision0" } };
+  await host.request("inbox/respond", approvalReply);
+  await host.request("inbox/respond", approvalReply);
+  assert.equal(effects, 2);
+  assert.deepEqual((await inbox()).requests, []);
+  assert.equal(await visible(), false);
+});
+
+test("a daemon reopens a staged deleted question while its primary store is still blocked", async (t) => {
+  const home = tmpHome();
+  let daemon = await startDaemon(home);
+  let host = await client(daemon);
+  t.after(async () => {
+    await host.close();
+    await daemon.stop("test");
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const start = await startThread(host, "/fake say done");
+  const surviving = await startThread(host, "/fake say still here");
+  for (const { threadId, turnId } of [start, surviving]) {
+    await host.request("thread/subscribe", { threadId, epoch: 1, afterSeq: 0 });
+    await waitTurnDone(host, threadId, turnId);
+  }
+  const { native } = daemon.core.thread(start.threadId)!.record;
+  await host.request("thread/delete", { threadId: start.threadId, opId: opId(), alsoInHarness: true });
+  const primary = path.join(home, "deleted-questions");
+  fs.writeFileSync(primary, "fixture: primary directory unavailable");
+  await emitLateDeletedQuestion(daemon, native, "before-reopen");
+  const inbox = () => host.request<InboxListResult>("inbox/list", {});
+  const [late] = (await inbox()).requests;
+  assert.ok(late);
+  await host.close();
+  await daemon.stop("reopen with broken primary");
+  daemon = await startDaemon(home);
+  host = await client(daemon);
+  assert.equal((await inbox()).requests[0]?.requestId, late.requestId);
+  assert.ok((await readAll(host, surviving.threadId)).flatMap(page => page.items)
+    .some(item => item.kind === "agentMessage" && item.text === "still here"));
+  await host.request("inbox/respond", { opId: opId(), requestId: late.requestId,
+    response: { requestKind: "dialog", cancelled: true } });
+  assert.deepEqual((await inbox()).requests, []);
+  assert.ok(fs.statSync(primary).isFile());
+});
+
+test("a deleted worker request delivered during provider disposal crosses its durability barrier before stop", async (t) => {
+  const home = tmpHome();
+  let daemon = await startDaemon(home);
+  let host = await client(daemon);
+  const open = fs.promises.open;
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  t.after(async () => {
+    fs.promises.open = open;
+    release();
+    await host.close();
+    await daemon.stop("test");
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const started = await startThread(host, "/fake say done");
+  await host.request("thread/subscribe", { threadId: started.threadId, epoch: 1, afterSeq: 0 });
+  await waitTurnDone(host, started.threadId, started.turnId);
+  const { native } = daemon.core.thread(started.threadId)!.record;
+  await host.request("thread/delete", { threadId: started.threadId, opId: opId(), alsoInHarness: true });
+  const provider = fakeOf(daemon);
+  const dispose = provider.dispose.bind(provider);
+  let persisted = false;
+  provider.dispose = async () => {
+    await emitLateDeletedQuestion(daemon, native, "late-during-dispose");
+    persisted = true;
+    await dispose();
+  };
+  let syncing = false;
+  const prefix = path.join(home, "deleted-questions") + path.sep;
+  fs.promises.open = (async (...args: Parameters<typeof open>) => {
+    const fd = await open(...args);
+    if (String(args[0]).startsWith(prefix) && String(args[0]).includes(".tmp-")) {
+      const sync = fd.sync.bind(fd);
+      fd.sync = async () => { syncing = true; await held; await sync(); };
+    }
+    return fd;
+  }) as typeof open;
+  await host.close();
+  const stopped = daemon.stop("hold deleted-worker storage during stop");
+  try {
+    await until(() => syncing);
+    assert.equal(persisted, false);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(home, "state.json"), "utf8")).clean, false);
+  } finally {
+    release();
+    await stopped;
+    fs.promises.open = open;
+  }
+  assert.equal(persisted, true);
+  daemon = await startDaemon(home);
+  host = await client(daemon);
+  const [late] = (await host.request<InboxListResult>("inbox/list", {})).requests;
+  assert.equal(late?.requestKind, "dialog");
+  assert.equal(late.title, "From a deleted worker");
+  assert.match(JSON.stringify(late.layout), /Where should I continue/);
 });
 
 test("input validation: models from the live list, images only where the model can see them", async () => {

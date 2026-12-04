@@ -1471,7 +1471,7 @@ export class ClaudeProvider implements HarnessProvider {
         if (uuid && live.ours.has(uuid)) return;
         if ((m as { isReplay?: boolean }).isReplay) return;
         this.ensureTurn(live, uuid ?? undefined);
-        live.translator.user(content, uuid, (m as { origin?: unknown }).origin, (m as { tool_use_result?: unknown }).tool_use_result, flagsOf(m));
+        live.translator.user(content, uuid, (m as { origin?: unknown }).origin, (m as { tool_use_result?: unknown }).tool_use_result, flagsOf(m), true);
         return;
       }
       case "result": {

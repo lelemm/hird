@@ -11,6 +11,7 @@ import { Terminals } from "./terminals.js";
 import { VoiceSessions } from "../voice/sessions.js";
 import { MAX_SDP_BYTES, VoiceCalls } from "../voice/calls.js";
 import { isLanguageTag } from "../voice/language.js";
+import { DeletedQuestions } from "./deleted-questions.js";
 import { Channels } from "./channels.js";
 import { RetentionJournal, type DeleteEvidence } from "./retention.js";
 import type { HousekeepingCommandRef, HousekeepingReserveParams, HousekeepingStatusParams, HousekeepingStatusResult, ThreadFamilyApplyParams, ThreadFamilyApplyResult } from "../protocol/generated/types.js";
@@ -31,6 +32,7 @@ import type {
   Item,
   JournalPosition,
   ModelId,
+  MessageSource,
   ProviderDescriptor,
   QuestionRequest,
   RequestResolution,
@@ -465,6 +467,7 @@ export class Core {
   readonly ops: OpLog;
   readonly retention: RetentionJournal;
   readonly channels: Channels;
+  private readonly deletedQuestions: DeletedQuestions;
   readonly uploads: UploadStore;
   readonly projects: ProjectStore;
   readonly gitStatus: GitStatusStore;
@@ -523,7 +526,7 @@ export class Core {
   private controlTimer: NodeJS.Timeout | null = null;
   private controlTicking = false;
   /** `thread/older` results, by thread id: what is needed to bring one in when it is opened. */
-  private olderMemo = new Map<string, { instance: string; info: NativeThreadInfo }>();
+  private olderMemo = new Map<string, { instance: string; store: string | null | undefined; info: NativeThreadInfo }>();
   private caps: DiscoveryCaps;
   private readonly capsFile: string;
   /** Harness sessions the user deleted from YAAC only (D110): discovery leaves them out. */
@@ -546,6 +549,10 @@ export class Core {
     this.index = new ThreadIndex(opts.home, opts.persistence);
     this.retention = new RetentionJournal(opts.home, opts.log, Date.now,
       () => opts.persistence.assertWritable("housekeeping/ops/thread-family.jsonl"));
+    this.deletedQuestions = new DeletedQuestions(opts.home, request => {
+      this.broadcast("inbox/updated", { request });
+      this.activity.emit();
+    }, opts.log, opts.persistence);
     this.channels = new Channels(opts.home, {
       thread: (id, nativeThreadId) => {
         const rt = id ? this.threads.get(id) : this.threadForDialog(nativeThreadId);
@@ -951,6 +958,8 @@ export class Core {
     if (!(instance.descriptor.capabilities ?? []).includes("threadList")) return;
     const id = instance.config.id;
     const caps = this.caps;
+    const store = instance.descriptor.store.key;
+    const current = () => !this.closing && this.caps === caps && instance.provider === provider && instance.descriptor.store.key === store;
     const ageCap = caps.enabled && caps.maxAgeDays > 0 ? new Date(Date.now() - caps.maxAgeDays * 86_400_000).toISOString() : null;
     const numCap = caps.enabled && caps.maxThreads > 0 ? caps.maxThreads : null;
     // Threads the caps never cut do not use up the number cap, so the harness is asked for
@@ -965,8 +974,8 @@ export class Core {
     try {
       for (let pages = 0; pages < 10000; pages++) {
         const page = await provider.scanThreads({ cursor, limit: 100, ...(ageCap ? { activeSince: ageCap } : {}), ...(numCap && !someOff ? { max: numCap + kept } : {}) });
-        if (this.closing || this.caps !== caps) return;
-        seen.push(...page.threads);
+        if (!current()) return;
+        seen.push(...page.threads.filter(info => !this.retiredBinding(id, store, info.native)));
         if (page.complete === false) complete = false;
         cursor = page.cursor;
         if (!cursor) break;
@@ -975,7 +984,7 @@ export class Core {
       this.opts.log(`scan of ${id} failed: ${(e as Error).message}`);
       complete = false;
     }
-    if (this.closing || this.caps !== caps) return;
+    if (!current()) return;
     // Which of the listed conversations are within the caps (yaacd applies them itself too).
     const keptNow = (info: NativeThreadInfo) => {
       const rt = this.threadByNative(id, info.native);
@@ -996,7 +1005,7 @@ export class Core {
           continue;
         }
         const repo = info.cwd && fs.existsSync(info.cwd) ? await this.repoOf(info.cwd) : null;
-        if (this.closing || this.caps !== caps) return;
+        if (!current()) return;
         if (this.folderDiscoveryOff(info.cwd, repo)) off.add(info.native);
       }
     }
@@ -1024,14 +1033,15 @@ export class Core {
     // Parents first, so that a sub-agent's parent is known when it is filed.
     seen.sort((a, b) => Number(!!a.parent) - Number(!!b.parent));
     for (const info of seen) {
-      if (this.isForgotten(id, info.native) || this.retention.deletedNative(id, instance.descriptor.store.key, info.native, info.createdAt)) continue;
+      if (this.isForgotten(id, info.native) || this.retiredBinding(id, store, info.native)
+        || this.retention.deletedNative(id, store, info.native, info.createdAt)) continue;
       if (keptNow(info) || within.has(info.native)) {
-        const rt = await this.discovered(instance, info, false);
-        if (rt.record.capped) await this.setCapped(rt, false);
+        const rt = await this.discovered(instance, info, false, store ?? null);
+        if (rt?.record.capped) await this.setCapped(rt, false);
       } else {
         // Repair existing records even if this scan would not bring them in.
         const rt = this.threadByNative(id, info.native);
-        if (rt && this.needsMetadata(rt)) await this.discovered(instance, info, rt.record.capped);
+        if (rt && this.needsMetadata(rt)) await this.discovered(instance, info, rt.record.capped, store ?? null);
       }
     }
     if (complete) {
@@ -1099,9 +1109,7 @@ export class Core {
   /** Whether a thread is in the index (listed to clients). */
   private listed(rt: ThreadRuntime, depth = 0): boolean {
     const r = rt.committedRecord;
-    if (r.metadataPending && this.removedNativeBinding(rt)) {
-      return this.channels.threadHasPending(rt.id) || (this.metadataFailed(rt) && rt.pendingRequestCount() > 0);
-    }
+    if (this.removedNativeBinding(rt)) return false;
     if (this.hasPendingUserWork(rt)) return true;
     if (r.metadataPending) return false;
     if (this.neverCut(rt) || this.isOpen(rt)) return true;
@@ -1162,16 +1170,16 @@ export class Core {
     if (typeof id !== "string") return undefined;
     const rt = this.threads.get(id);
     if (rt?.opening) await this.threadOpening(rt);
-    if (rt && !rt.deleted && (!rt.record.metadataPending || this.metadataFailed(rt)
-      || (this.hasPendingUserWork(rt) && !this.removedNativeBinding(rt)))) {
+    if (rt && !rt.deleted && !this.removedNativeBinding(rt)
+      && (!rt.record.metadataPending || this.metadataFailed(rt) || this.hasPendingUserWork(rt))) {
       if (!rt.record.metadataPending && !this.index.get(rt.id) && rt.record.capped) await this.bringIn(rt);
       return rt;
     }
     const memo = this.olderMemo.get(id);
     const inst = memo ? this.registry.get(memo.instance) : undefined;
-    if (!memo || !inst) return undefined;
-    const brought = await this.discovered(inst, memo.info, true);
-    await this.bringIn(brought);
+    if (!memo || !inst || inst.descriptor.store.key !== memo.store) return undefined;
+    const brought = await this.discovered(inst, memo.info, true, memo.store ?? null);
+    if (brought) await this.bringIn(brought);
     return brought;
   }
 
@@ -1195,28 +1203,34 @@ export class Core {
     if (byId && (!p.instance || byId.record.instance === p.instance)) out.push(byId);
     const instances = this.registry.all().filter((i) => (!p.instance || i.config.id === p.instance) && i.provider && i.descriptor.status === "ready");
     for (const inst of instances) {
+      const provider = inst.provider!;
+      const store = inst.descriptor.store.key;
+      if (this.retiredBinding(inst.config.id, store, id)) continue;
       const known = this.threadByNative(inst.config.id, id);
       if (known) {
         if (this.needsMetadata(known)) await this.recoverMetadata(inst, known, true);
-        if (known.deleted || (known.record.metadataPending && !this.listed(known))) continue;
+        if (inst.provider !== provider || inst.descriptor.store.key !== store || known.deleted
+          || this.removedNativeBinding(known) || (known.record.metadataPending && !this.listed(known))) continue;
         if (!out.includes(known)) out.push(known);
         if (known.record.capped) await this.bringIn(known);
         continue;
       }
-      if (out.length > 0 || typeof inst.provider!.lookupThread !== "function") continue;
+      if (out.length > 0 || typeof provider.lookupThread !== "function") continue;
       let info: NativeThreadInfo | null = null;
       try {
-        info = await inst.provider!.lookupThread(id);
+        info = await provider.lookupThread(id);
       } catch (e) {
         this.opts.log(`lookup in ${inst.config.id} failed: ${(e as Error).message}`);
       }
-      if (!info) continue;
+      if (!info || inst.provider !== provider || inst.descriptor.store.key !== store
+        || this.retiredBinding(inst.config.id, store, info.native)) continue;
       this.remember(inst.config.id, info.native);
-      const rt = await this.discovered(inst, info, true);
+      const rt = await this.discovered(inst, info, true, store ?? null);
+      if (!rt) continue;
       await this.bringIn(rt);
       out.push(rt);
     }
-    return { threads: out.map((rt) => this.summaryFor(rt, client.key)) };
+    return { threads: out.filter(rt => !rt.deleted && !this.removedNativeBinding(rt)).map(rt => this.summaryFor(rt, client.key)) };
   }
 
   /**
@@ -1242,13 +1256,18 @@ export class Core {
     let next: typeof pos | null = null;
     outer: for (let i = pos.i; i < instances.length; i++) {
       const inst = instances[i]!;
+      const provider = inst.provider!;
+      const store = inst.descriptor.store.key;
+      const current = () => inst.provider === provider && inst.descriptor.store.key === store;
       let cursor: string | null = i === pos.i ? pos.c : null;
       let skip = i === pos.i ? pos.s : 0;
       for (let pages = 0; pages < 10000; pages++) {
-        const page = await inst.provider!.scanThreads({ cursor, limit: 100 });
+        const page = await provider.scanThreads({ cursor, limit: 100 });
+        if (!current()) break;
         const list = page.threads;
         for (let k = skip; k < list.length; k++) {
           const info = list[k]!;
+          if (this.retiredBinding(inst.config.id, store, info.native)) continue;
           const legacyId = threadIdFor(inst.config.kind, inst.descriptor.store.key ?? null, inst.config.id, info.native);
           const known = this.threadByNative(inst.config.id, info.native) ?? this.boundThread(legacyId);
           if (known && this.index.get(known.id)) continue;
@@ -1258,6 +1277,8 @@ export class Core {
             rt.record.repo = await this.repoOf(info.cwd);
             rt.record.repoResolved = true;
           }
+          if (!current()) break;
+          if (this.retiredBinding(inst.config.id, store, info.native)) continue;
           const { summary, holder } = this.committedThreadView(rt);
           if (folder && summary.project?.path !== folder) continue;
           if (out.length >= limit) {
@@ -1265,8 +1286,9 @@ export class Core {
             break outer;
           }
           out.push(this.renderSummary(summary, holder, client.key));
-          if (!known) this.rememberOlder(rt.id, inst.config.id, info);
+          if (!known) this.rememberOlder(rt.id, inst.config.id, store, info);
         }
+        if (!current()) break;
         skip = 0;
         if (!page.cursor) break;
         cursor = page.cursor;
@@ -1277,9 +1299,9 @@ export class Core {
     return result;
   }
 
-  private rememberOlder(id: string, instance: string, info: NativeThreadInfo): void {
+  private rememberOlder(id: string, instance: string, store: string | null | undefined, info: NativeThreadInfo): void {
     this.olderMemo.delete(id);
-    this.olderMemo.set(id, { instance, info });
+    this.olderMemo.set(id, { instance, store, info });
     while (this.olderMemo.size > OLDER_MEMO_MAX) this.olderMemo.delete(this.olderMemo.keys().next().value!);
   }
 
@@ -1345,7 +1367,7 @@ export class Core {
   }
 
   allThreads(): ThreadRuntime[] {
-    return [...this.threads.values()].filter((t) => !t.deleted);
+    return [...this.threads.values()].filter(t => !t.deleted && !this.removedNativeBinding(t));
   }
 
   /** The store an instance leads to now, when known. */
@@ -1701,7 +1723,8 @@ export class Core {
     });
   }
 
-  private async discovered(instance: Instance, info: NativeThreadInfo, capped?: boolean, store = this.storeNow(instance.config.id)): Promise<ThreadRuntime> {
+  private async discovered(instance: Instance, info: NativeThreadInfo, capped?: boolean, store = this.storeNow(instance.config.id)): Promise<ThreadRuntime | undefined> {
+    if (this.retiredBinding(instance.config.id, store, info.native)) return undefined;
     const known = this.byNative.get(instance.config.id, info.native, store);
     let rt = known ? this.threads.get(known) : undefined;
     const metadataWasPending = !!rt?.record.metadataPending;
@@ -2056,7 +2079,7 @@ export class Core {
 
   busy(): { runningTurns: number; pendingRequests: number; runningCommands: number } {
     let runningTurns = 0;
-    let pendingRequests = this.channels.waiting;
+    let pendingRequests = this.channels.waiting + this.deletedQuestions.waiting;
     let runningCommands = this.terminals.list().length;
     for (const rt of this.threads.values()) {
       if (rt.deleted) continue;
@@ -3107,7 +3130,7 @@ export class Core {
 
   // ── Starting work: thread/start and the per-thread dispatcher ─────────────────────────
 
-  async threadStart(client: ClientLink, p: ThreadStartParams): Promise<ThreadStartResult> {
+  async threadStart(client: ClientLink, p: ThreadStartParams, source?: MessageSource): Promise<ThreadStartResult> {
     return this.ops.run("thread/start", p.opId, async () => {
       if (typeof p.instance !== "string") throw notActed("invalid_params", "instance is required");
       let usable;
@@ -3173,7 +3196,7 @@ export class Core {
         true,
         launchStoreKey,
       );
-      const driver: Driver = { key: client.key, host: client.host };
+      const driver: Driver = { key: client.key, host: client.host, ...(source ? { source } : {}) };
       await this.finishAcceptedStart(key, rt, async () => {
         await this.turnBegan(rt, started.turn, "user", parts, driver, undefined, p.opId);
         this.trustNotice(rt, trusted);
@@ -3242,7 +3265,7 @@ export class Core {
       }
     } else {
       // The op id lets the window put this in place of its "Sending…" echo (D165).
-      const user: Item = { id: `user:${turnId}`, turnId, status: "completed", kind: "userMessage", parts, ...(opId ? { opId } : {}), startedAt: at, completedAt: at };
+      const user: Item = { id: `user:${turnId}`, turnId, status: "completed", kind: "userMessage", parts, ...(driver?.source ? { sentFrom: driver.source } : {}), ...(opId ? { opId } : {}), startedAt: at, completedAt: at };
       writes.push(this.appendDurable(rt, { type: "itemStarted", item: user }));
       writes.push(this.appendDurable(rt, { type: "itemCompleted", item: user }));
     }
@@ -3382,7 +3405,7 @@ export class Core {
    * `turn/start`: a client's message. With no turn running it starts one. With one running:
    * refused (no `delivery`, as before), queued (`queue`), or delivered now (`now`).
    */
-  async turnStart(client: ClientLink, p: TurnStartParams): Promise<TurnStartResult> {
+  async turnStart(client: ClientLink, p: TurnStartParams, source?: MessageSource): Promise<TurnStartResult> {
     return this.ops.run("turn/start", p.opId, async () => {
       const rt = await this.findThread(p.threadId);
       if (!rt || rt.deleted) throw notActed("thread_not_found", `no thread ${String(p.threadId)} on this target`);
@@ -3408,7 +3431,7 @@ export class Core {
       const imageSupport = p.model ? this.modelImageSupport(inst.descriptor, p.model) : eff.imageInput;
       const parts = this.validateParts(p.input, imageSupport);
       const overrides = { model: p.model ?? null, effort: p.effort ?? null, mode: p.mode ?? null, fast: p.fast ?? null, ultrafast: p.ultrafast ?? null };
-      const driver: Driver = { key: client.key, host: client.host };
+      const driver: Driver = { key: client.key, host: client.host, ...(source ? { source } : {}) };
       const busy = !!rt.activeTurn || rt.dispatching || rt.claimed;
       if (!busy || delivery !== null) await this.mesh?.humanInput?.(rt);
       if (!busy) {
@@ -3437,7 +3460,7 @@ export class Core {
    * there is no `now` for a command. Only a client reaches this: no agent tool or mesh
    * message can run a command, and an agent's message that starts with `!` is plain text.
    */
-  async turnShellCommand(client: ClientLink, p: { opId: string; threadId: string; command: string; delivery?: string | null }): Promise<TurnStartResult> {
+  async turnShellCommand(client: ClientLink, p: { opId: string; threadId: string; command: string; delivery?: string | null }, source?: MessageSource): Promise<TurnStartResult> {
     return this.ops.run("turn/shellCommand", p.opId, async () => {
       const rt = await this.findThread(p.threadId);
       if (!rt || rt.deleted) throw notActed("thread_not_found", `no thread ${String(p.threadId)} on this target`);
@@ -3460,7 +3483,7 @@ export class Core {
       this.checkWriter(rt, client, true);
       if (rt.compactDriver && delivery !== "queue") throw notActed("turn_in_progress", "context is being compacted");
       const parts = shellParts(command);
-      const driver: Driver = { key: client.key, host: client.host };
+      const driver: Driver = { key: client.key, host: client.host, ...(source ? { source } : {}) };
       const busy = !!rt.activeTurn || rt.dispatching || rt.claimed;
       await this.mesh?.humanInput?.(rt);
       if (!busy) {
@@ -3704,7 +3727,7 @@ export class Core {
         if (rt.pendingRequestCount()) throw notActed("awaiting_user", NOW_WHILE_ASKING);
         if (rt.record.hold) await this.releaseHold(rt, false);
         const overrides = { model: entry.model ?? null, effort: entry.effort ?? null, mode: this.queuedMode(rt, entry), fast: entry.fast ?? null, ultrafast: entry.ultrafast ?? null };
-        const driver: Driver = { key: client.key, host: client.host };
+        const driver: Driver = { key: client.key, host: client.host, ...(entry.driver?.source ? { source: entry.driver.source } : {}) };
         const identity = entry.opId ? { opId: entry.opId } : {};
         const result = entry.shellCommand
           ? { turnId: await this.submit(rt, { origin: "user", parts: entry.input, overrides, driver, shellCommand: entry.shellCommand, ...identity }, "now"), outcome: "started" as const }
@@ -3770,12 +3793,15 @@ export class Core {
       }
       // What was added is in the transcript, as what it is.
       const at = nowIso();
-      const items: Item[] = extra.journalItems ?? [{ id: `user:steer:${randomId("", 8)}`, turnId: turn, status: "completed", kind: "userMessage", parts, ...(extra.opId ? { opId: extra.opId } : {}) } as Item];
+      const items = extra.journalItems ?? [this.steeredMessage(turn, parts, extra.opId, driver?.source)];
+      const writes: Promise<JournalEntry>[] = [];
       for (const raw of items) {
         const item = { ...raw, turnId: turn, startedAt: raw.startedAt ?? at, completedAt: raw.completedAt ?? at } as Item;
-        this.append(rt, { type: "itemStarted", item });
-        this.append(rt, { type: "itemCompleted", item });
+        writes.push(this.appendDurable(rt, { type: "itemStarted", item }));
+        writes.push(this.appendDurable(rt, { type: "itemCompleted", item }));
       }
+      try { await Promise.all(writes); }
+      catch (error) { throw rpc("outcome_unknown", `The harness took the input but YAAC could not publish its transcript: ${error}`); }
       await extra.onStarted?.(turn, "steered");
       return { turnId: turn, outcome: "steered" as TurnStartOutcome };
     }
@@ -4290,7 +4316,7 @@ export class Core {
   threadByNative(instance: string, native: NativeId): ThreadRuntime | undefined {
     const id = this.byNative.get(instance, native, this.storeNow(instance));
     const rt = id ? this.threads.get(id) : undefined;
-    return rt && !rt.deleted ? rt : undefined;
+    return rt && !rt.deleted && !this.removedNativeBinding(rt) ? rt : undefined;
   }
 
   /** A hook knows the native conversation key but may not know its YAAC thread id. */
@@ -4578,7 +4604,7 @@ export class Core {
     if (rt.requestLedgerUnknown || this.requestStorage.has(rt)) return storage;
 
     const clientId = intent.resolution.clientId;
-    const driver = clientId ? { key: clientId, host: intent.resolution.clientHost ?? null } : null;
+    const driver = rec.submittedBy ?? (clientId ? { key: clientId, host: intent.resolution.clientHost ?? null } : null);
     const waiter = !question.detached && rt.activeTurn === rec.turnId ? this.questionWaiters.get(rec) : undefined;
     if (waiter) {
       const writer = this.subagentReadOnly(rt) ? this.subagentParent(rt) : rt;
@@ -4718,7 +4744,7 @@ export class Core {
     if (!rt.userQueue.some(q => q.queueId === id)) {
       const answers = answersByQuestion(question.body, resolution.answer);
       const reply = Object.entries(answers).map(([text, answer]) => `${text}\n${answer}`).join("\n\n");
-      const driver = resolution.clientId ? { key: resolution.clientId, host: resolution.clientHost ?? null } : null;
+      const driver = rec.submittedBy ?? (resolution.clientId ? { key: resolution.clientId, host: resolution.clientHost ?? null } : null);
       await this.enqueueUser(rt, [{ type: "text", text: `Answers to your questions:\n\n${reply}` }], {}, driver, opId, undefined, id);
     }
     // The queue owns delivery only after this recovery marker is cleared.
@@ -4755,7 +4781,7 @@ export class Core {
             const content = [...(answer.selected ?? []), ...(answer.other ? [answer.other] : [])].join(", ");
             return `${text}\n${content}`;
           }).join("\n\n");
-          const driver = resolution.clientId ? { key: resolution.clientId, host: resolution.clientHost ?? null } : null;
+          const driver = rec.submittedBy ?? (resolution.clientId ? { key: resolution.clientId, host: resolution.clientHost ?? null } : null);
           const text = `Answer to the question from the previous turn:\n\n${lines}`;
           await this.enqueueUser(rt, [{ type: "text", text }], {}, driver, followup.opId, undefined, queueId);
         }
@@ -5021,7 +5047,15 @@ export class Core {
     if (!this.closing && rt.activeTurn === turn && !rt.deleted) this.noticeItem(rt, "warning", "YAAC could not confirm that the turn ended after Stop. It remains open.");
   }
 
-  async turnSteer(client: ClientLink, p: TurnSteerParams): Promise<void> {
+  private steeredMessage(turnId: TurnId, parts: InputPart[], opId?: string, source?: MessageSource): Item {
+    const at = nowIso();
+    return {
+      id: `user:steer:${randomId("", 8)}`, turnId, status: "completed", kind: "userMessage", parts,
+      startedAt: at, completedAt: at, ...(opId ? { opId } : {}), ...(source ? { sentFrom: source } : {}),
+    };
+  }
+
+  async turnSteer(client: ClientLink, p: TurnSteerParams, source?: MessageSource): Promise<void> {
     await this.ops.run("turn/steer", p.opId, async () => {
       const rt = await this.findThread(p.threadId);
       if (!rt || rt.deleted) throw notActed("thread_not_found", `no thread ${String(p.threadId)} on this target`);
@@ -5041,6 +5075,15 @@ export class Core {
       const input = await this.buildInput(rt.uploadsKey, parts, "user", true);
       if (rt.activeTurn !== p.turnId) throw notActed("turn_mismatch", `turn ${String(p.turnId)} is not the running turn`);
       await provider.steer(rt.record.native, p.turnId, input);
+      const item = this.steeredMessage(p.turnId, parts, p.opId, source);
+      try {
+        await Promise.all([
+          this.appendDurable(rt, { type: "itemStarted", item }),
+          this.appendDurable(rt, { type: "itemCompleted", item }),
+        ]);
+      } catch (error) {
+        throw rpc("outcome_unknown", `The harness took the input but YAAC could not publish its transcript: ${error}`);
+      }
       return {};
     });
   }
@@ -5169,7 +5212,7 @@ export class Core {
     });
   }
 
-  async requestRespond(client: ClientLink, p: RequestRespondParams): Promise<void> {
+  async requestRespond(client: ClientLink, p: RequestRespondParams, source?: MessageSource): Promise<void> {
     const approvalAt = p.response?.requestKind === "approval" ? performance.now() : undefined;
     await this.ops.run("request/respond", p.opId, async () => {
       if (this.channels.isDialogId(p.requestId)) {
@@ -5231,11 +5274,12 @@ export class Core {
             throw notActed("pending_work_unknown", "YAAC is recovering request storage. Answer after storage recovers.");
           }
           const meshQuestion = { ...rec.meshQuestion, answerIntent: { opId: p.opId, resolution } };
-          try { await this.saveObservedRequest(rt, { ...rec, meshQuestion }); }
+          const submittedBy = { key: client.key, host: client.host, ...(source ? { source } : {}) };
+          try { await this.saveObservedRequest(rt, { ...rec, meshQuestion, submittedBy }); }
           catch {
             throw rpc("outcome_unknown", "YAAC could not confirm that your answer was saved. Check the original operation before sending again.", identity);
           }
-          rec.meshQuestion = meshQuestion;
+          Object.assign(rec, { meshQuestion, submittedBy });
         });
         const waiting = await this.deliverMeshAnswer(rt, rec);
         if (waiting) {
@@ -5275,7 +5319,7 @@ export class Core {
         if (rec.state !== "pending") throw notActed("request_not_pending", `the request is ${rec.state}`, { state: rec.state });
         const live = pendingInHarness();
         if (rec.recoveredQuestion.detached && live !== true) {
-          await this.answerRecoveredQuestion(rt, rec, client, p, provider);
+          await this.answerRecoveredQuestion(rt, rec, client, p, provider, source);
           return {};
         }
         if (live === false) {
@@ -5283,7 +5327,7 @@ export class Core {
         }
       }
       // Journaled (without the answer) before it is handed over.
-      await this.setRequestState(rt, rec, "submitted", null, { submittedBy: { key: client.key, host: client.host } }, true);
+      await this.setRequestState(rt, rec, "submitted", null, { submittedBy: { key: client.key, host: client.host, ...(source ? { source } : {}) } }, true);
       let invoked: number | undefined;
       if (approvalAt !== undefined) {
         invoked = performance.now();
@@ -5316,7 +5360,7 @@ export class Core {
   }
 
   private async answerRecoveredQuestion(
-    rt: ThreadRuntime, rec: RequestRecord, client: ClientLink, p: RequestRespondParams, provider: HarnessProvider,
+    rt: ThreadRuntime, rec: RequestRecord, client: ClientLink, p: RequestRespondParams, provider: HarnessProvider, source?: MessageSource,
   ): Promise<void> {
     if (rec.secretQuestions.length) {
       throw notActed("provider_unavailable", "This secret question needs the original harness prompt. Its answer cannot be sent in a new turn.");
@@ -5352,8 +5396,9 @@ export class Core {
     const resolution: RequestResolution = { by: "client", at: nowIso(), answer, clientId: client.key };
     if (client.host) resolution.clientHost = client.host;
     const recoveredQuestion: NonNullable<RequestRecord["recoveredQuestion"]> = { detached: true, body, followup: { opId: p.opId } };
+    const submittedBy = { key: client.key, host: client.host, ...(source ? { source } : {}) };
     try {
-      await this.setRequestState(rt, rec, "resolved", resolution, { recoveredQuestion }, true);
+      await this.setRequestState(rt, rec, "resolved", resolution, { recoveredQuestion, submittedBy }, true);
       if (await this.queueRecoveredAnswers(rt)) this.pump(rt);
     } catch (error) {
       if (error instanceof NotActed) throw error;
@@ -5479,7 +5524,7 @@ export class Core {
     return out;
   }
 
-  async threadFork(client: ClientLink, p: ThreadForkParams): Promise<ThreadForkResult> {
+  async threadFork(client: ClientLink, p: ThreadForkParams, source?: MessageSource): Promise<ThreadForkResult> {
     return this.ops.run("thread/fork", p.opId, async () => {
       const src = await this.findThread(p.source);
       if (!src || src.deleted) throw notActed("thread_not_found", `no thread ${String(p.source)} on this target`);
@@ -5489,13 +5534,13 @@ export class Core {
       } catch (e) {
         throw new NotActed(e as RpcError);
       }
-      if (plan.kind === "handoff") return this.handoffFork(client, p, src, plan.dest, plan.unavailable);
+      if (plan.kind === "handoff") return this.handoffFork(client, p, src, plan.dest, plan.unavailable, source);
       const { rt, parts } = await this.forkInto(p, true);
       const turnId = await this.submit(rt, {
         origin: "user",
         parts: parts!,
         overrides: { model: p.model ?? null, effort: p.effort ?? null, mode: p.mode ?? null },
-        driver: { key: client.key, host: client.host },
+        driver: { key: client.key, host: client.host, ...(source ? { source } : {}) },
       }, "now");
       return { threadId: rt.id, turnId, forkKind: "native" as const };
     });
@@ -5605,7 +5650,7 @@ export class Core {
    * the fixed preamble in front of the user's first message; the new thread journals the
    * `handoff` item (the frozen transcript) before its first turn.
    */
-  private async handoffFork(client: ClientLink, p: ThreadForkParams, src: ThreadRuntime, dest: Instance, unavailable: string | null): Promise<ThreadForkResult> {
+  private async handoffFork(client: ClientLink, p: ThreadForkParams, src: ThreadRuntime, dest: Instance, unavailable: string | null, source?: MessageSource): Promise<ThreadForkResult> {
     if (unavailable) throw notActed("capability_missing", unavailable);
     const { provider } = this.registry.usable(dest.config.id);
     const parts = this.validateParts(p.input, this.modelImageSupport(dest.descriptor, this.newThreadModel(dest, p.model)));
@@ -5678,7 +5723,7 @@ export class Core {
     await this.finishAcceptedStart(key, rt, async () => {
       this.append(rt, { type: "itemStarted", item: handoff });
       this.append(rt, { type: "itemCompleted", item: handoff });
-      await this.turnBegan(rt, started.turn, "user", parts, { key: client.key, host: client.host }, undefined, p.opId);
+      await this.turnBegan(rt, started.turn, "user", parts, { key: client.key, host: client.host, ...(source ? { source } : {}) }, undefined, p.opId);
       this.trustNotice(rt, trusted);
     });
     if (typeof provider.rename === "function" && (dest.descriptor.capabilities ?? []).includes("threadRename")) {
@@ -5913,7 +5958,7 @@ export class Core {
     const todo: Array<{ address: string; parent?: string }> = [{ address: p.root }];
     while (todo.length) {
       const { address, parent } = todo.pop()!;
-      if (deleted.has(address)) continue;
+      if (deleted.has(address) || this.retention.retiredAddress(address)) continue;
       if (members.has(address)) {
         block(address, "family_changed", "The family has a duplicate or cyclic ownership edge.");
         continue;
@@ -5926,8 +5971,10 @@ export class Core {
       const provider = instance?.provider;
       const storeKey = instance?.descriptor.store.key;
       const native = rt?.record.native ?? memo?.info.native;
+      if (instance && storeKey && native && this.retiredBinding(instance.config.id, storeKey, native)) continue;
       if (!instance || !storeKey || !native || rt?.deleted || rt?.record.metadataPending
         || (rt && rt.record.storeKey !== storeKey)
+        || (!rt && memo?.store !== storeKey)
         || (!rt && threadIdFor(instance.config.kind, storeKey, instance.config.id, native) !== id)) {
         block(address, "identity_unverified", "The conversation or its bound store could not be verified.");
         continue;
@@ -5953,6 +6000,8 @@ export class Core {
         block(address, "family_changed", "The reviewed branch changed or exceeds the supported size.");
         continue;
       }
+      if (this.retiredBinding(instance.config.id, storeKey, native)) continue;
+      scope = scope.filter(member => !this.retiredBinding(instance.config.id, storeKey, member.info.native));
       const byNative = new Map(scope.map((member) => {
         const current = this.threadByNative(instance.config.id, member.info.native);
         const threadId = member.info.native === native ? id
@@ -6262,10 +6311,31 @@ export class Core {
     });
   }
 
+  private retiredBinding(instance: string, store: string | null | undefined, native: string): boolean {
+    return this.retention.committedNativeDelete(instance, store, native)
+      || this.standaloneDeleted.has(JSON.stringify([instance, store, native]));
+  }
+
   private removedNativeBinding(rt: ThreadRuntime): boolean {
     const { instance, storeKey, native } = rt.record;
-    return this.retention.committedNativeDelete(instance, storeKey, native)
-      || this.standaloneDeleted.has(JSON.stringify([instance, storeKey, native]));
+    return this.retiredBinding(instance, storeKey, native);
+  }
+
+  targetInbox(): ReturnType<Channels["inbox"]> {
+    const inbox = this.channels.inbox();
+    inbox.requests.push(...this.deletedQuestions.pending());
+    return inbox;
+  }
+
+  async respondInbox(client: ClientLink, requestId: string, response: unknown): Promise<void> {
+    if (this.deletedQuestions.owns(requestId)) {
+      await this.deletedQuestions.respond(requestId, response, ({ instance, store }) => {
+        const current = this.registry.get(instance);
+        return current?.descriptor.store.key === store ? current.provider ?? undefined : undefined;
+      });
+    } else {
+      await this.channels.respond(undefined, requestId, response, client);
+    }
   }
 
   private saveForgotten(natives: ReadonlySet<string>, deleted: ReadonlySet<string> = this.standaloneDeleted): void {
@@ -6543,6 +6613,7 @@ export class Core {
     if (ev.type === "descriptorChanged" || ev.type === "rateLimitsChanged") return;
     const store = admission?.ingress?.store ?? this.storeNow(instanceId);
     if (ev.type === "threadChanged") {
+      if (this.retiredBinding(instanceId, store, ev.info.native)) return;
       const known = this.byNative.get(instanceId, ev.info.native, store);
       if (!known && (this.isForgotten(instanceId, ev.info.native)
         || this.retention.deletedNative(instanceId, store, ev.info.native, ev.info.createdAt))) return;
@@ -6575,6 +6646,17 @@ export class Core {
     }
     const id = this.byNative.get(instanceId, ev.thread, store);
     let rt = id ? this.threads.get(id) : undefined;
+    if (store && this.retiredBinding(instanceId, store, ev.thread)) {
+      if (ev.type === "requestRaised") {
+        await this.deletedQuestions.observe({ instance: instanceId, store, native: ev.thread, requestId: ev.requestId }, ev.request);
+      } else if (ev.type === "requestResolved") {
+        await this.deletedQuestions.confirm({ instance: instanceId, store, native: ev.thread, requestId: ev.requestId });
+      } else if (ev.type === "requestExpired") {
+        await this.deletedQuestions.unavailable({ instance: instanceId, store, native: ev.thread, requestId: ev.requestId });
+      }
+      if ("persisted" in ev) ev.persisted?.();
+      return;
+    }
     if (!rt) {
       // An observation alone does not import new external sessions when discovery is off.
       if (ev.type === "threadObserved" && this.caps.autoDiscover === false) return;
@@ -6594,8 +6676,14 @@ export class Core {
         rt = await this.discovered(instance, { native: ev.thread, cwd: this.opts.home, createdAt: nowIso(), updatedAt: nowIso(), originKind: "interactive" }, undefined, store);
       }
     }
-    if (rt.deleted) {
-      if (ev.type === "requestRaised") throw new Error("a provider request reached a removed thread binding");
+    if (!rt || rt.deleted) {
+      // Discovery can wait on local storage while Delete publishes the proof.
+      if (ev.type === "requestRaised") {
+        if (!store || !this.retiredBinding(instanceId, store, ev.thread)) {
+          throw new Error("a provider request reached a removed thread binding");
+        }
+        await this.deletedQuestions.observe({ instance: instanceId, store, native: ev.thread, requestId: ev.requestId }, ev.request);
+      }
       if ("persisted" in ev) ev.persisted?.();
       return;
     }
@@ -6644,6 +6732,8 @@ export class Core {
       case "itemCompleted": {
         if (admission?.ingress && this.journalOf(rt).hasIngress(admission.ingress.id)) return;
         const item = clone(ev.item);
+        // A provider has to identify an outside human prompt explicitly.
+        if (item.kind === "userMessage" && (item.sentFrom?.type !== "outsideYaac" || rt.record.subagent)) delete item.sentFrom;
         const final = ev.type === "itemCompleted";
         const confirm = "persisted" in ev ? ev.persisted : undefined;
         if (confirm && this.journalOf(rt).entries().some(({ event }) => event.type === "itemCompleted" && event.item.id === item.id)) {
@@ -7332,11 +7422,13 @@ export class Core {
         // events can still drain into their journals and the native ingress log.
         this.registry.detach();
         this.providerIngress?.stopAdmission();
+        await this.deletedQuestions.endRecovery();
         if (this.providerDetachIssue !== undefined) {
           this.opts.log(`stop: provider detach unverified, recovery required: ${this.providerDetachIssue}`);
         }
         if (this.providerIngress && !await this.providerIngress.close()) this.providerInputFailed = true;
         while (this.providerEvents.size) await Promise.allSettled(this.providerEvents);
+        this.deletedQuestions.close();
         this.closing = true;
       }
       return false;

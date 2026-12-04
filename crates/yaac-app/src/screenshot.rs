@@ -466,6 +466,8 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("36@usage", "sidebar-wide-usage"),
     ("36@usage-hover", "sidebar-wide-usage-hover"),
     ("103", "message-time"),
+    ("source-hover", "message-source-hover"),
+    ("source-expanded", "message-source-expanded"),
     ("103@e-min", "message-time"),
     ("103@e-pane", "message-time"),
     ("104", "worked-failed"),
@@ -986,7 +988,7 @@ fn compaction_fixture(app: &mut YaacApp, scene: &str) {
         id: id.into(), turn_id: turn.into(), status: ItemStatus::Completed,
         started_at: None, completed_at: None, body,
     };
-    let user = |text| ItemBody::UserMessage(UserMessageItem { parts: vec![InputPart::text(text)], op_id: None });
+    let user = |text| ItemBody::UserMessage(UserMessageItem { parts: vec![InputPart::text(text)], op_id: None, sent_from: None });
     let prose = |text: &str| ItemBody::AgentMessage(AgentMessageItem { text: text.into() });
     let wire = |value| serde_json::from_value(value).expect("fixture item body");
     let boundary = || wire(json!({"kind":"notice","noticeKind":"compaction","text":"Context compacted"}));
@@ -1170,7 +1172,7 @@ pub(crate) fn setup(app: &mut YaacApp, id: &str) {
                 "Construção\nNão iniciou (spec aprovada)\nDesktop aceitar hub mais velho\n",
                 "Construção\nNão iniciou (spec aprovada)\nÍcones de projeto + Settings → Projects\n",
                 "Construção\nNão iniciou (spec aprovada)\nAba Housekeeping\nConstrução\nNão iniciou (spec aprovada)\n```",
-            ))], op_id: None })
+            ))], op_id: None, sent_from: None })
         } else if id.ends_with("glyphs") {
             ItemBody::AgentMessage(AgentMessageItem { text: concat!(
                 "| Stage | Status |\n| --- | --- |\n",
@@ -1981,6 +1983,34 @@ fn setup_scene(app: &mut YaacApp, id: &str) {
             }
             if id == "28" {
                 app.ui.panel = PanelMode::Card;
+            }
+        }
+        "source-hover" | "source-expanded" => {
+            use yaac_protocol::{ItemBody, ItemId};
+
+            play(app, Scene::LongConversation);
+            let key = threads::parser();
+            app.open(&key, None);
+            app.pump_demo();
+            let state = &mut app.client.state;
+            state.hub.message_source = true;
+            let client_id = state.client_id.clone().unwrap();
+            let transcript = state.transcripts.get_mut(&key).unwrap();
+            let item_id = ItemId::new("pl31-u");
+            let mut item = transcript.item(&item_id).unwrap().clone();
+            if let ItemBody::UserMessage(message) = &mut item.body {
+                message.sent_from = Some(yaac_protocol::MessageSource::Device {
+                    device: yaac_protocol::MessageDevice {
+                        hostname: "workstation".into(), kind: yaac_protocol::MessageClientKind::Egui,
+                    },
+                    client_id,
+                });
+            }
+            transcript.upsert(item, transcript.revision + 1);
+            if id == "source-hover" {
+                app.ui.timeline.force_stamp = Some(item_id);
+            } else {
+                app.ui.timeline.force_source = Some(item_id);
             }
         }
         "100" | "101" | "102" | "103" | "104" => {
@@ -3213,7 +3243,7 @@ fn bang(app: &mut YaacApp, id: &str, play: &dyn Fn(&mut YaacApp, Scene)) {
     }
     let at = |s: i64| Some(yaac_core::time::timestamp(STORY_NOW - s));
     let mk = |id: &str, turn: &str, status: ItemStatus, body: ItemBody, ago: i64| Item { id: ItemId::new(id), turn_id: TurnId::new(turn), status, started_at: at(ago), completed_at: at(ago - 1), body };
-    let bang_msg = |text: &str| ItemBody::UserMessage(UserMessageItem { parts: vec![InputPart::Text(TextPart { text: text.into(), role: Some(TextRole::Command), label: None })], op_id: None });
+    let bang_msg = |text: &str| ItemBody::UserMessage(UserMessageItem { parts: vec![InputPart::Text(TextPart { text: text.into(), role: Some(TextRole::Command), label: None })], op_id: None, sent_from: None });
     let call = |title: &str, output: &str, exit: Option<i32>, ms: Option<u64>| {
         ItemBody::ToolCall(ToolCallItem {
             tool: ToolKind::Command,

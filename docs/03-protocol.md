@@ -278,7 +278,17 @@ JSON-RPC 2.0 messages. Channel errors carry integer codes and the YAAC reason in
 | Hub → daemon | `inbox/list` | `{}` → `{ requests, channels }`. Snapshot of the target's pending threadless dialogs and registered channels. |
 | Hub → daemon | `inbox/respond` | `{ opId, requestId, response }` → `{}`. Answer or dismiss a threadless dialog by its daemon-stamped ID. |
 | Daemon → hub | `inbox/updated` | Notification `{ request }`. Upsert pending requests and remove terminal requests from the live inbox. |
+
 | Daemon → hub | `channel/registered` · `channel/closed` | Notifications `{ channelId, name, description? }` and `{ channelId }`. |
+
+P587 uses the same inbox dialog for late requests from verified native Deletes.
+“From a deleted worker” shows the question or approval and the actions the inbox
+can submit. An answer requires a verified pending request in the original provider
+store and a durable handoff record. Dismiss settles the entry locally. A verified
+native Delete excludes the conversation from sidebar, lookup and discovery results,
+even when the provider still returns its metadata. A request staged in the recovery
+store stays available after a restart with the primary still blocked. Its answer
+fence and terminal state use the same recovery store.
 
 A thread dialog uses `thread/event` and `request/respond`. Updating `channelOpen` or
 resolving a thread dialog replaces the request item with `itemUpdated`. The daemon validates
@@ -434,6 +444,20 @@ For P447, when the client offers `workflowCards` in `initialize`, the dialect ca
 The card holds a name, optional description, workflow state, phases containing agent
 labels and optional durations, optional terminal result or error, and `canStop`.
 Peers that omit the extension receive an ordinary tool call at the same item ID.
+
+For P586, `hub/hello` accepts an optional `messageDevice` (hostname and client kind) and
+advertises `messageSource`. The hub holds the device on the attach connection. It strips
+`messageDevice` from window-routed params and supplies the connection's value only on input
+methods and only when the target negotiated `messageSource` in `initialize`. The value is
+device-reported metadata. The target associates it with the hub login from the negotiated
+connection, journals the `userMessage.sentFrom` alongside its input, and retains it through
+queue edits, promotion, and restart. Android uses the device name from system Settings when
+available. The provider marks live native input as `outsideYaac` when it can identify an external human
+prompt. The user role alone is insufficient evidence because it also carries agent and harness input.
+For Codex this requires a native client input ID on a foreign turn. For Claude Code it requires
+the SDK's explicit human origin on a non-metadata prompt in the main conversation.
+Items with no reliable source omit the field. The dialect omits sources for peers without
+the extension and omits device metadata for other hub logins.
 
 Every item has an `id`, a `turnId`, and a `status` (`inProgress`, `completed`, `failed`,
 `declined`). Unknown kinds must round-trip and render as a collapsed generic block.
