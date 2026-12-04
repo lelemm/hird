@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
+import { once } from "node:events";
 import path from "node:path";
 import { test } from "node:test";
+import type { Item } from "../src/protocol/generated/types.js";
 import { codexProviderFactory, type CodexProvider } from "../src/providers/codex/index.js";
+import type { CodexConnection } from "../src/providers/codex/rpc.js";
 import { Persistence } from "../src/util/persist.js";
 import { FakeCodex } from "./fixtures/codex/fake-codex.js";
+import type { ProviderIngress } from "../src/providers/ingress.js";
 import { client, opId, readAll, startDaemon, text, tmpHome, until } from "./helpers.js";
 
 const native = "same-native-thread";
@@ -13,6 +18,241 @@ const options = {
   factories: [codexProviderFactory],
   env: { YAAC_FAKE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0" },
 };
+
+test("Codex request ingress survives a kill before or after its journal barrier", async () => {
+  for (const synced of [false, true]) {
+    const home = tmpHome("codex-ingress-crash-");
+    const fake = await FakeCodex.start(path.join(home, "codex.sock"));
+    let d: Awaited<ReturnType<typeof startDaemon>> | undefined;
+    let c: Awaited<ReturnType<typeof client>> | undefined;
+    let cleanupChild = async () => {};
+    try {
+      backend(fake, home, path.join(home, "native-store"));
+      d = await startDaemon(home, options);
+      c = await client(d);
+      const { instance } = await c.request("providerInstance/add", { opId: opId(), kind: "codex", endpoint: { socket: fake.socket } });
+      const { threadId } = await c.request("thread/start", { opId: opId(), instance: instance.id, cwd: home, input: text("go") });
+      const dir = d.core.thread(threadId)!.dir;
+      await c.close();
+      c = undefined;
+      await d.stop("seed ingress crash");
+      d = undefined;
+      const child = spawn(process.execPath, ["--input-type=module", "-e", `
+        import { startDaemon } from ${JSON.stringify(new URL("./helpers.js", import.meta.url).href)};
+        import { codexProviderFactory } from ${JSON.stringify(new URL("../src/providers/codex/index.js", import.meta.url).href)};
+        import { Persistence } from ${JSON.stringify(new URL("../src/util/persist.js", import.meta.url).href)};
+        const d = await startDaemon(${JSON.stringify(home)}, { ...${JSON.stringify({ env: options.env })}, factories: [codexProviderFactory] });
+        await d.core.providerIngress.drain();
+        const original = Persistence.prototype.syncOpenFile;
+        Persistence.prototype.syncOpenFile = async function(fd, kind, directory) {
+          if (kind !== "journal/events.jsonl") return original.call(this, fd, kind, directory);
+          if (${synced}) await original.call(this, fd, kind, directory);
+          process.stdout.write("request barrier\\n");
+          await new Promise(() => {});
+        };
+        process.stdout.write("ready\\n");
+      `], { stdio: ["ignore", "pipe", "inherit"] });
+      const exited = once(child, "exit") as Promise<[number | null, NodeJS.Signals | null]>;
+      cleanupChild = async () => {
+        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+        await exited;
+      };
+      let transcript = "";
+      child.stdout.on("data", (data: Buffer) => { transcript += data.toString(); });
+      await until(() => transcript.includes("ready") || child.exitCode !== null);
+      assert.match(transcript, /ready/);
+      const journalPath = path.join(dir, "journal", "events.jsonl");
+      const confirmed = fs.readFileSync(journalPath);
+      approval(fake, home, 91);
+      await until(() => transcript.includes("request barrier") || child.exitCode !== null);
+      assert.match(transcript, /request barrier/);
+      await cleanupChild();
+      assert.equal((await exited)[1], "SIGKILL");
+      if (!synced) fs.writeFileSync(journalPath, confirmed);
+      d = await startDaemon(home, options);
+      c = await client(d);
+      const rt = d.core.thread(threadId)!;
+      assert.equal(rt.requests.size, 1);
+      const [request] = rt.requests.values();
+      assert.equal(request?.state, "pending");
+      assert.equal(rt.journal!.entries().filter(({ event }) =>
+        event.type === "itemStarted" && event.item.kind === "request" && event.item.requestId === request!.requestId).length, 1);
+      assert.equal(fake.replies.size, 0);
+      assert.equal(fake.requests("turn/start").length, 1);
+    } finally {
+      await cleanupChild();
+      await c?.close();
+      await d?.stop("test cleanup");
+      await fake.close();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  }
+});
+
+test("a held session inbox retains a Codex notice and an approval settled by another client", async () => {
+  const home = tmpHome("codex-ingress-retained-");
+  const fake = await FakeCodex.start(path.join(home, "codex.sock"));
+  let daemon: Awaited<ReturnType<typeof startDaemon>> | undefined;
+  let c: Awaited<ReturnType<typeof client>> | undefined;
+  let release = () => {};
+  try {
+    backend(fake, home, path.join(home, "native-store"));
+    daemon = await startDaemon(home, options);
+    c = await client(daemon);
+    const { instance } = await c.request("providerInstance/add", { opId: opId(), kind: "codex", endpoint: { socket: fake.socket } });
+    const { threadId } = await c.request("thread/start", { opId: opId(), instance: instance.id, cwd: home, input: text("go") });
+    const state = daemon.core as unknown as { providerIngress: ProviderIngress; opts: { persistence: Persistence } };
+    const ingress = state.providerIngress.storage;
+    const p = state.opts.persistence;
+    await until(() => ingress.progress.applied === ingress.progress.committed && !ingress.progress.pendingBytes);
+    const head = ingress.progress.committed;
+    const capacity = 64 * 1024 * 1024 * 7 / 8 - p.inputLoad.queued;
+    assert.ok(p.reserveInput(capacity));
+    release = () => { p.releaseInput(capacity); release = () => {}; };
+    fake.push({ method: "guardianWarning", params: { threadId: native, turnId: turn, message: "remember this warning" } });
+    approval(fake, home, 91);
+    fake.push({ method: "serverRequest/resolved", params: { threadId: native, requestId: 91 } });
+    await until(() => ingress.progress.committed >= head + 4, "the ingress facts to cross their separate barrier");
+    assert.equal(ingress.progress.applied, head);
+    assert.equal(daemon.core.thread(threadId)!.requests.size, 0);
+    release();
+    await until(() => ingress.progress.applied === ingress.progress.committed);
+    const assertTranscript = async () => {
+      const { items } = await c!.request("thread/read", { threadId }) as { items: Item[] };
+      assert.equal(items.filter((item) => item.kind === "notice" && item.text === "remember this warning").length, 1);
+      const asks = items.filter((item) => item.kind === "request");
+      assert.equal(asks.length, 1);
+      assert.equal(asks[0]?.kind === "request" && asks[0].state, "resolved");
+    };
+    await assertTranscript();
+    assert.equal(fake.replies.size, 0);
+    await c.close();
+    await daemon.stop("committed ingress");
+    daemon = await startDaemon(home, options);
+    c = await client(daemon);
+    await assertTranscript();
+    assert.equal(fake.requests("turn/start").length, 1);
+  } finally {
+    release();
+    await c?.close();
+    await daemon?.stop("test cleanup");
+    await fake.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("a Codex reply behind a full ingress spool times out without losing the observed prefix", async () => {
+  const home = tmpHome("codex-ingress-quota-");
+  const fake = await FakeCodex.start(path.join(home, "codex.sock"));
+  let d: Awaited<ReturnType<typeof startDaemon>> | undefined;
+  let c: Awaited<ReturnType<typeof client>> | undefined;
+  let release = () => {};
+  try {
+    backend(fake, home, path.join(home, "native-store"));
+    fake.handlers.set("fixture/control", () => ({ received: true }));
+    d = await startDaemon(home, options);
+    c = await client(d);
+    const { instance } = await c.request("providerInstance/add", { opId: opId(), kind: "codex", endpoint: { socket: fake.socket } });
+    const { threadId } = await c.request("thread/start", { opId: opId(), instance: instance.id, cwd: home, input: text("go") });
+    const core = d.core as unknown as { providerIngress: ProviderIngress; opts: { persistence: Persistence } };
+    const storage = core.providerIngress.storage;
+    const p = core.opts.persistence;
+    const provider = d.core.registry.get(instance.id)!.provider as unknown as { conn: CodexConnection };
+    await until(() => storage.progress.applied === storage.progress.committed && !storage.progress.pendingBytes);
+    const limits = storage as unknown as { limits: { diskBytes: number } };
+    limits.limits = { ...limits.limits, diskBytes: 146 * 1024 };
+    const prefix = storage.progress.committed;
+    const size = 64 * 1024 * 1024 * 7 / 8 - p.inputLoad.queued;
+    assert.ok(p.reserveInput(size));
+    release = () => { p.releaseInput(size); release = () => {}; };
+    const notice = (message: string) => fake.push({ method: "guardianWarning", params: { threadId: native, turnId: turn, message } });
+    const first = "x".repeat(28 * 1024);
+    const second = "y".repeat(64 * 1024);
+    notice(first);
+    await until(() => storage.progress.committed === prefix + 2);
+    notice(second);
+    await assert.rejects(provider.conn.request("fixture/control", {}, 40), /no reply from Codex/);
+    assert.equal(storage.progress.committed, prefix + 2);
+    await c.request("ping");
+    release();
+    const journal = d.core.thread(threadId)!.journal!;
+    await until(() => journal.entries().some(({ event }) =>
+      event.type === "itemCompleted" && event.item.kind === "notice" && event.item.text === second));
+    assert.deepEqual(await provider.conn.request("fixture/control"), { received: true });
+    const messages = journal.entries().flatMap(({ event }) =>
+      event.type === "itemCompleted" && event.item.kind === "notice" ? [event.item.text] : []);
+    assert.deepEqual(messages.filter(message => message === first || message === second), [first, second]);
+    assert.equal(fake.requests("turn/start").length, 1);
+  } finally {
+    release();
+    await c?.close();
+    await d?.stop("test cleanup");
+    await fake.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("Codex ingress preserves a foreign opening and a positive deletion while the journal is full", async () => {
+  const home = tmpHome("codex-ingress-lifecycle-");
+  const fake = await FakeCodex.start(path.join(home, "codex.sock"));
+  let d: Awaited<ReturnType<typeof startDaemon>> | undefined;
+  let c: Awaited<ReturnType<typeof client>> | undefined;
+  let release = () => {};
+  try {
+    backend(fake, home, path.join(home, "native-store"));
+    d = await startDaemon(home, options);
+    c = await client(d);
+    const { instance } = await c.request("providerInstance/add", { opId: opId(), kind: "codex", endpoint: { socket: fake.socket } });
+    const { threadId } = await c.request("thread/start", { opId: opId(), instance: instance.id, cwd: home, input: text("go") });
+    const r = () => d!.core.thread(threadId)!;
+    const hold = () => {
+      const { opts: { persistence }, providerIngress } = d!.core as unknown as { opts: { persistence: Persistence }; providerIngress: ProviderIngress };
+      const room = 64 * 1024 * 1024 * 7 / 8 - persistence.inputLoad.queued;
+      assert.ok(persistence.reserveInput(room));
+      release = () => { persistence.releaseInput(room); release = () => {}; };
+      return providerIngress.storage;
+    };
+    fake.push({ method: "turn/completed", params: { threadId: native, turn: { id: turn, status: "completed", items: [] } } });
+    await until(() => !r().activeTurn);
+    const foreign = "other-driver";
+    let storage = hold();
+    let head = storage.progress.committed;
+    fake.push({ method: "turn/started", params: { threadId: native, turn: { id: foreign, status: "inProgress", items: [] } } });
+    fake.push({ method: "turn/completed", params: { threadId: native, turn: { id: foreign, status: "completed", items: [] } } });
+    await until(() => storage.progress.committed >= head + 2);
+    release();
+    const fromForeign = () => r().journal!.entries().flatMap<string | null | undefined>(({ event }) => {
+      if (event.type === "turnStarted" && event.turnId === foreign) return [event.origin];
+      if (event.type === "turnCompleted" && event.turnId === foreign) return [event.status];
+      return [];
+    });
+    await until(() => fromForeign().length === 2);
+    assert.deepEqual(fromForeign(), ["external", "completed"]);
+    await c.close();
+    await d.stop("after external turn");
+    d = await startDaemon(home, options);
+    c = await client(d);
+    assert.deepEqual(fromForeign(), ["external", "completed"]);
+    storage = hold();
+    head = storage.progress.committed;
+    fake.push({ method: "thread/deleted", params: { threadId: native } });
+    await until(() => storage.progress.committed > head);
+    assert.ok(r() && !r().deleted);
+    release();
+    await until(() => !r() || r().deleted);
+    await c.close();
+    await d.stop("after native deletion");
+    d = await startDaemon(home, options);
+    assert.equal(d.core.allThreads().some((rt) => rt.id === threadId), false);
+    assert.equal(fake.requests("turn/start").length, 1);
+  } finally {
+    release();
+    await c?.close();
+    await d?.stop("test cleanup");
+    await fake.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
 
 function backend(fake: FakeCodex, home: string, store: string, status = "active", responseId = native) {
   const thread = { id: responseId, status: { type: status }, cwd: home };
@@ -142,7 +382,7 @@ test("two Codex instances can recover the same native id against independent sto
   }
 });
 
-test("Codex reissues a refused approval after bounded input detaches and rejoins the native turn", async () => {
+test("Codex reissues an approval after disconnect while bounded ingress retains the original", async () => {
   const home = tmpHome("cxpressure-");
   const fake = await FakeCodex.start(path.join(home, "cc.sock"));
   let d: Awaited<ReturnType<typeof startDaemon>> | undefined;
@@ -170,14 +410,15 @@ test("Codex reissues a refused approval after bounded input detaches and rejoins
     release = () => { storage.releaseInput(all); release = () => {}; };
     const prior = fake.requests("thread/resume").length;
     approval(fake, home, 81);
-    await until(() => storage.inputLoad.refusals > 0, "saturated admission to refuse the inbound request");
+    await until(() => storage.inputLoad.refusals > 0, "saturated session admission to hold the durable inbound request");
     await c.request("ping");
     assert.equal(rt.requests.size, 0);
     assert.equal(fake.requests("thread/resume").length, prior);
     assert.equal(fake.replies.size, 0);
 
+    fake.dropConnections();
     release();
-    const request = await until(() => [...rt.requests.values()][0], "Codex to reissue the unadmitted approval");
+    const request = await until(() => [...rt.requests.values()][0], "the admitted approval to reach the journal");
     assert.equal(request.state, "pending");
     await until(() => rt.journal?.entries().some(({ event }) => event.type === "itemUpdated" && event.item.id === "native-missed"), "native item to be restored");
     assert.equal(rt.requests.size, 1);
@@ -194,7 +435,7 @@ test("Codex reissues a refused approval after bounded input detaches and rejoins
 });
 
 for (const [terminal, stopWhileWaiting] of [["turn", false], ["request", false], ["request", true]] as const) {
-  test(`Codex journals a refused terminal ${terminal} observation across ${stopWhileWaiting ? "stop" : "rejoin"}`, async () => {
+  test(`Codex journals a retained terminal ${terminal} observation across ${stopWhileWaiting ? "stop" : "rejoin"}`, async () => {
     const home = tmpHome("cx-terminal-");
     const fake = await FakeCodex.start(path.join(home, "cc.sock"));
     let d: Awaited<ReturnType<typeof startDaemon>> | undefined;
@@ -237,7 +478,7 @@ for (const [terminal, stopWhileWaiting] of [["turn", false], ["request", false],
       } else fake.push({ method: "serverRequest/resolved", params: { threadId: native, requestId: 81 } });
       await until(() => storage.inputLoad.refusals > refusals, "the terminal notification to first hit full admission");
       assert.equal(owner(), turn);
-      assert.ok(storage.inputLoad.queued > fill && storage.inputLoad.queued <= capacity);
+      assert.ok(storage.inputLoad.queued >= fill && storage.inputLoad.queued <= capacity);
       assert.equal(fake.requests("thread/resume").length, resumed);
 
       let entered = false;
@@ -249,9 +490,9 @@ for (const [terminal, stopWhileWaiting] of [["turn", false], ["request", false],
         return normalSync.call(this, fd, kind, directory);
       };
       const stopped = stopWhileWaiting ? d.stop("drain terminal input") : undefined;
+      if (!stopWhileWaiting) fake.dropConnections();
       releaseInput();
       await until(() => entered, "the retained event to reach the journal barrier");
-      if (!stopWhileWaiting) assert.equal(fake.requests("thread/resume").length, resumed + 1);
       assert.equal(owner(), turn);
       const ending = () => rt.journal!.entries().filter(({ event }) => terminal === "turn"
         ? event.type === "turnCompleted" && event.turnId === turn
@@ -261,6 +502,7 @@ for (const [terminal, stopWhileWaiting] of [["turn", false], ["request", false],
       if (stopWhileWaiting) assert.equal(JSON.parse(fs.readFileSync(path.join(home, "state.json"), "utf8")).clean, false);
       releaseJournal();
       await until(() => ending().length === 1 && (requestId ? rt.requests.get(requestId)?.state === "resolved" : !rt.activeTurn), "the terminal event to commit");
+      if (!stopWhileWaiting) await until(() => fake.requests("thread/resume").length === resumed + 1);
       if (stopped) {
         await stopped;
         assert.equal(JSON.parse(fs.readFileSync(path.join(home, "state.json"), "utf8")).clean, true);
@@ -345,7 +587,7 @@ test("a Codex peer follow-on waits for the previous turn's journal ending", asyn
   }
 });
 
-test("refusing each Codex event boundary recovers the same final journal state", async () => {
+test("held Codex observations and lost native history recover the same final journal state", async () => {
   const boundaries = ["turn start", "item start", "delta", "request raised", "request resolved", "item completion", "turn ending", "history read", "history unavailable", "history pagination", "stop before history", "cold history unavailable"] as const;
   type Boundary = typeof boundaries[number];
   async function run(pressure?: Boundary) {
@@ -417,7 +659,6 @@ test("refusing each Codex event boundary recovers the same final journal state",
         release();
       }
       const { threadId } = await started;
-      if (pressure === "turn start") await until(() => fake.requests("thread/resume").length > resumesBeforeStart, "the native turn to rejoin after launch");
       let rt = d.core.thread(threadId)!;
       let journal = rt.journal!;
 
@@ -425,18 +666,13 @@ test("refusing each Codex event boundary recovers the same final journal state",
       const cold = pressure === "stop before history" || pressure === "cold history unavailable";
       const recoverEnding = cold || pressure === "history read" || pressure === "history unavailable" || pressure === "history pagination";
       const emit = async (boundary: Boundary, action: () => void) => {
-        const refused = pressure === boundary || (recoverEnding && boundary === "turn ending");
+        const refused = pressure === boundary;
         const refusals = storage.inputLoad.refusals;
         if (refused) fill();
         action();
         if (!refused) return;
         await until(() => storage.inputLoad.refusals > refusals, `${boundary} to reach the capacity gate`);
-        if (cold) return;
         release();
-        if (pressure === "history read") {
-          await until(() => storage.inputLoad.refusals > refusals + 1, "the first recovered item to reach the capacity gate");
-          release();
-        }
       };
       const observed = () => {
         const value = journal.itemStateAt(item().id, journal.headSeq);
@@ -467,14 +703,21 @@ test("refusing each Codex event boundary recovers the same final journal state",
         await emit("item completion", () => notify("item/completed", { item: item() }));
         await until(() => journal.headSeq > beforeCompletion, "the accepted item completion or recovered update");
       }
-      await emit("turn ending", () => {
-        active = false;
-        notify("turn/completed", { turn: { id: turn, status: "completed", items: [] } });
-      });
+      active = false;
+      if (!recoverEnding) {
+        await emit("turn ending", () => notify("turn/completed", { turn: { id: turn, status: "completed", items: [] } }));
+      } else if (!cold) {
+        const refusals = storage.inputLoad.refusals;
+        fake.dropConnections();
+        if (pressure === "history read") {
+          await until(() => storage.inputLoad.refusals > refusals, "the recovered item to reach the capacity gate");
+          release();
+        }
+      }
       if (cold) {
         await c.close();
         await d.stop("unrecovered native history");
-        assert.equal(JSON.parse(fs.readFileSync(path.join(home, "state.json"), "utf8")).clean, false);
+        assert.equal(JSON.parse(fs.readFileSync(path.join(home, "state.json"), "utf8")).clean, true);
         release();
         unavailable = pressure === "cold history unavailable";
         d = await startDaemon(home, options);

@@ -978,6 +978,19 @@ retained turn, and commits its items before its ending.
 The daemon records a stable Codex input origin before starting a user turn. On recovery,
 it can recognize that turn's input echo and preserve a separately identified external
 input in the same conversation.
+Provider coverage is published under `provider-ingress/` before Codex subscriptions or
+Claude query stdout can supply observations. Incoming carriers reserve decode workspace.
+When storage is slow, the daemon can keep receiving into a bounded, ordered ingress log.
+The ingress writer syncs its own files independently of the session journal. Both use the
+same storage volume. The applied cursor advances after destination barriers and permits
+reclaiming the covered segments. `yaacd load` reports reserved bytes, committed and
+applied positions, and possible history gaps.
+
+If the provider can have dropped events upstream during an outage, the daemon retains
+the last verified prefix and shows “History may be incomplete since ‹time›” for the
+affected coverage. Reopening a thread can reread history the provider still has.
+Questions reissued by the provider follow the usual request and journal barriers.
+Codex continues running independently of the target connection.
 Recovery treats a missing file as first use or an absent optional snapshot. Uncertain reads
 of authoritative files stop recovery before serving or rewriting them. Claude also requires
 verified process-exit or PID-reuse evidence before removing a child from its ledger.

@@ -252,6 +252,11 @@ Bind the generated client input identity to the verified native store and conver
 When recovering an owned turn, retain independently identified external input. A legacy
 echo without an attributable client identity remains ambiguous.
 
+**P558. Proposed.** Keep a bounded provider ingress log separate from session journals.
+A durable coverage marker precedes subscription or Claude query stdout. Apply observations
+in source order and retain the destination's ingress identity until its applied cursor
+is durable. A control reply remains local to the current provider connection.
+
 **Proposed.** Use the kernel's local address reservation to hold one writer claim per target
 state directory. Hold it across transport shutdown and keep the numeric PID for older builds.
 Report a busy writer through the connection bridge's standard error. Hubs that recognize

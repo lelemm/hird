@@ -566,6 +566,9 @@ export interface ProviderContext {
   stateDir: string;
   /** The target writer for authoritative provider state. */
   persistence?: import("../util/persist.js").Persistence;
+  /** Opens durable observation coverage before the harness can publish to this adapter. */
+  openIngress?: (store: string) => Promise<import("./ingress.js").IngressSource>;
+  decodeBudget?: import("./ingress-byte-stream.js").DecodeBudget;
   /** The yaacd home directory (`~/.yaac`, or `YAAC_HOME`). */
   home: string;
   /**

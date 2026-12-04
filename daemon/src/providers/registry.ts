@@ -92,6 +92,8 @@ export class ProviderRegistry {
     private readonly providerRemoved?: (id: string) => void,
     private readonly storeToolImage?: StoreToolImage,
     private readonly persistence = new Persistence(log),
+    private readonly openIngress?: (instance: string, store: string) => Promise<import("./ingress.js").IngressSource>,
+    private readonly decodeBudget?: import("./ingress-byte-stream.js").DecodeBudget,
   ) {
     this.file = path.join(home, "instances.json");
     this.bestUses = new ModelBestUses(home, (kind) => {
@@ -264,6 +266,8 @@ export class ProviderRegistry {
         config: this.applied(config),
         stateDir,
         persistence: this.persistence,
+        ...(this.openIngress ? { openIngress: (store: string) => this.openIngress!(config.id, store) } : {}),
+        decodeBudget: this.decodeBudget,
         home: this.home,
         env: this.env,
         log: (l) => this.log(`[${config.id}] ${l}`),

@@ -660,6 +660,12 @@ It can read more pages or retry an unavailable page in the background. The origi
 stays open until the daemon can journal its recovered items and ending in order.
 Codex recovery retains independently identified external input and uses the original
 client input identity to suppress the duplicate echo of a YAAC turn opening.
+The daemon records the provider source identity with an ingress-backed journal event.
+Replay can then recognize that event if the daemon stopped before checkpointing ingress
+application. This identity is local to the storage format. Clients still receive the
+thread's existing journal epoch and sequence. A known coverage gap appears as a warning
+item, and rereading through the existing thread history path can recover information
+still present at the provider.
 
 ```
 UI:     thread/subscribe { threadId, epoch: 3, afterSeq: 398 }

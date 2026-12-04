@@ -37,6 +37,7 @@ import type { Dictation, DictationEvents, DictationOptions, VoiceCall, VoiceCall
 import { startCodexVoiceCall } from "./voice-call.js";
 import { randomId, sha256Hex } from "../../util/fsx.js";
 import { incomingBytes, Persistence, StorageBackpressure } from "../../util/persist.js";
+import type { IngressSource } from "../ingress.js";
 import { recoveryJson, recoveryObject, RecoveryError } from "../../util/recovery.js";
 import { QUESTION_INSTRUCTIONS, QUESTION_SERVER_NAME, QUESTION_TIMEOUT_SECS } from "../../mesh/user-questions.js";
 import type {
@@ -261,7 +262,8 @@ interface ThreadState {
   /** turn/start or turn/steer in flight: events are held until we know whose turn it is. */
   starting: boolean;
   compact?: { item?: Item; legacy?: string; candidate?: Turn; finish: (error: Error | null) => void };
-  held: Array<{ method: string; params: Record<string, unknown>; bytes: number }>;
+  held: Array<{ method: string; params: Record<string, unknown>; release(): void }>;
+  flushing?: Promise<void>;
   /** Turn ids seen in `turn/started` (to detect `turn/start` joining a running turn). */
   turnsSeen: Set<TurnId>;
   /** `clientUserMessageId`s of input yaacd sent; their `userMessage` items are not re-emitted. */
@@ -429,19 +431,37 @@ export class CodexProvider implements HarnessProvider {
   // ── Connection ───────────────────────────────────────────────────────────────────────────
 
   private inputInterrupted = false;
+  private flushingInput = 0;
+  private ingressSource?: IngressSource;
+  private readonly ingressClosings = new Set<Promise<void>>();
   private readonly inputStop = new AbortController();
   private readonly terminalInput: Array<{ event: TerminalInput; bytes: number }> = [];
   private readonly terminalWrites = new Set<Promise<boolean>>();
   private terminalDrain?: Promise<void>;
 
   private emit(ev: ProviderEvent): boolean {
-    if (this.disposed) return true;
-    if (this.events.emit(this.shellAlias(ev))) return true;
+    if (this.disposed && !this.flushingInput) return true;
+    if (this.offerObservation(this.shellAlias(ev))) return true;
     if ("thread" in ev && (ev.type === "itemStarted" || ev.type === "itemUpdated" || ev.type === "itemDelta" || ev.type === "itemCompleted" || ev.type === "turnStarted")) {
       this.state(ev.thread).historyPending = true;
     }
     this.recoverInputOnReconnect();
     return false;
+  }
+
+  private offerObservation(event: ProviderEvent): boolean {
+    if (this.ingressSource && event.type !== "descriptorChanged" && event.type !== "rateLimitsChanged") {
+      return this.ingressSource.offer(event);
+    }
+    return this.events.emit(event);
+  }
+
+  private closeIngress(source: IngressSource, quiesced: boolean): void {
+    const closed = source.close(quiesced).catch((error: unknown) => {
+      this.backgroundSaveFailed ??= error;
+      this.ctx.log(`could not close Codex ingress coverage: ${error}`);
+    }).finally(() => this.ingressClosings.delete(closed));
+    this.ingressClosings.add(closed);
   }
 
   private recoverInputOnReconnect(): void {
@@ -480,7 +500,7 @@ export class CodexProvider implements HarnessProvider {
   }
 
   private sendTerminal(event: TerminalInput): boolean {
-    const accepted = this.events.emit(event);
+    const accepted = this.offerObservation(event);
     // A standalone adapter has no owning session journal.
     if (accepted && !this.ctx.persistence) event.persisted?.();
     return accepted;
@@ -566,7 +586,9 @@ export class CodexProvider implements HarnessProvider {
   }
 
   private async connect(): Promise<CodexConnection> {
-    const result = await connectBackend(this.plan, { exec: this.exec, mayStart: true, log: (l) => this.ctx.log(l) });
+    const result = await connectBackend(this.plan, {
+      exec: this.exec, mayStart: true, log: (l) => this.ctx.log(l), decodeBudget: this.ctx.decodeBudget,
+    });
     if (!result.ok) {
       this.lastFailure = { status: result.status, message: result.message };
       throw new Error(result.message);
@@ -574,11 +596,18 @@ export class CodexProvider implements HarnessProvider {
     const conn = result.connection;
     this.backendOrigin = result.started ? "startedByYaac" : "foundRunning";
     let init: InitializeResponse;
+    let source: IngressSource | undefined;
     try {
       init = await conn.initialize(
         { name: this.options.clientName ?? CLIENT_NAME, title: "YAAC", version: this.options.clientVersion ?? DEFAULT_CLIENT_VERSION },
         // experimentalApi: needed for `availableDecisions` on approvals and for requestUserInput.
         { experimentalApi: true },
+        async (reply) => {
+          if (!reply.codexHome || !this.ctx.openIngress) return;
+          const store = storeKey(reply.codexHome);
+          const before = this.init?.codexHome;
+          if (!before || storeKey(before) === store) source = await this.ctx.openIngress(store);
+        },
       );
     } catch (e) {
       conn.close();
@@ -587,6 +616,7 @@ export class CodexProvider implements HarnessProvider {
     }
     if (this.disposed) {
       conn.close();
+      if (source) this.closeIngress(source, false);
       throw new Error("the Codex provider was disposed");
     }
     const before = this.init;
@@ -602,10 +632,13 @@ export class CodexProvider implements HarnessProvider {
     this.init = init;
     this.lastFailure = null;
     this.conn = conn;
+    this.ingressSource = source;
+    const ingress = source as IngressSource | undefined;
+    if (ingress) conn.setReadGate((bytes, signal) => ingress.waitUntilReadable(bytes, signal));
     this.commands.connect(conn);
     this.gen += 1;
     this.reconnectDelay = this.options.reconnectMinMs ?? 500;
-    conn.notifications.on((n) => this.onNotification(n.method, n.params));
+    conn.notifications.on((n) => this.onNotification(n.method, n.params, n.takeCredit));
     conn.requests.on((r) => this.onServerRequest(conn, r));
     conn.closed.on(() => this.onClosed(conn));
     if (before && (before.codexHome !== init.codexHome || before.userAgent !== init.userAgent)) this.emit({ type: "descriptorChanged" });
@@ -623,11 +656,14 @@ export class CodexProvider implements HarnessProvider {
     const subscribed: NativeId[] = [];
     for (const st of this.threads.values()) {
       if (st.subscribed || st.historyPending) subscribed.push(st.native);
+      if (!this.disposed && this.ingressSource && st.subscribed && (st.ownTurn || st.foreignTurn)) st.historyPending = true;
       st.subscribed = false;
       st.compact?.finish(new CompactionUnconfirmed("Lost the Codex connection before compaction was confirmed"));
     }
     this.resubscribe = new Set([...this.resubscribe, ...subscribed]);
     if (this.disposed) return;
+    if (this.ingressSource) this.closeIngress(this.ingressSource, false);
+    this.ingressSource = undefined;
     this.ctx.log("the connection to the Codex daemon closed; reconnecting");
     if (!this.inputInterrupted) for (const st of this.threads.values()) this.publishControl(st);
     this.scheduleReconnect();
@@ -1368,8 +1404,9 @@ export class CodexProvider implements HarnessProvider {
   }
 
   async deliverPeer(thread: NativeId, turn: TurnId, input: ProviderInput, beforeSend: () => boolean, beforeFollowOn?: () => void): Promise<TurnId | null> {
-    const conn = this.conn;
     const st = this.state(thread);
+    await st.flushing;
+    const conn = this.conn;
     const output = this.peerOutput(input);
     if (!output || !conn?.isOpen || st.ownTurn !== turn || st.starting || !beforeSend()) return null;
     st.starting = true;
@@ -1382,7 +1419,7 @@ export class CodexProvider implements HarnessProvider {
         const later = st.held.filter((h) => this.turnOf(st, h.params) === accepted.id || (h.params.turn as Turn | undefined)?.id === accepted.id);
         st.held = st.held.filter((h) => !later.includes(h));
         try {
-          this.flushHeld(st);
+          await this.flushHeld(st);
           const ending = st.finishing.get(turn);
           if (ending) {
             if (!await ending) throw new Error("the previous Codex turn's ending could not be recorded");
@@ -1410,6 +1447,7 @@ export class CodexProvider implements HarnessProvider {
   }
 
   private async beginTurn(st: ThreadState, input: ProviderInput, o: { model: string | null; effort: string | null; mode: CodexMode | null; fast?: boolean | null; ultrafast?: boolean | null; cwd?: string | null }): Promise<TurnId> {
+    await st.flushing;
     const conn = await this.ensure();
     this.primeSkills(o.cwd ?? st.cwd);
     const clientId = this.clientInputId(conn, st.native);
@@ -1494,11 +1532,35 @@ export class CodexProvider implements HarnessProvider {
     this.emit({ type: "turnStarted", thread: st.native, turnId, origin, at: new Date().toISOString() });
   }
 
-  private flushHeld(st: ThreadState): void {
-    const held = st.held;
-    st.held = [];
-    for (const h of held) this.persistence.releaseReadAhead(h.bytes);
-    for (const h of held) this.onThreadNotification(st, h.method, h.params);
+  private flushHeld(st: ThreadState): Promise<void> {
+    if (st.flushing) return st.flushing;
+    if (!st.held.length) return Promise.resolve();
+    return st.flushing = this.drainHeld(st).catch((error: unknown) => {
+      this.backgroundSaveFailed ??= error;
+      this.ctx.log(`could not retain buffered Codex observations: ${(error as Error).message}`);
+      this.recoverInputOnReconnect();
+    }).finally(() => {
+      st.flushing = undefined;
+      if (!st.starting && st.held.length) void this.flushHeld(st);
+    });
+  }
+
+  private async drainHeld(st: ThreadState): Promise<void> {
+    do {
+      const held = st.held.splice(0);
+      let consumed = 0;
+      try {
+        for (const h of held) {
+          if (this.ingressSource) await this.ingressSource.waitUntilReadable();
+          consumed++;
+          this.flushingInput++;
+          try { this.onThreadNotification(st, h.method, h.params); }
+          finally { this.flushingInput--; h.release(); }
+        }
+      } finally {
+        for (let i = consumed; i < held.length; i++) held[i]!.release();
+      }
+    } while (!st.starting && st.held.length);
   }
 
   async interrupt(thread: NativeId, turn: TurnId): Promise<void> {
@@ -1544,6 +1606,7 @@ export class CodexProvider implements HarnessProvider {
    */
   async shellCommand(thread: NativeId, command: string, overrides: TurnOverrides, _opId?: string): Promise<TurnId> {
     const st = this.state(thread);
+    await st.flushing;
     if (st.ownTurn || st.foreignTurn || st.starting || st.compact) throw new Error("a turn is already running in this Codex thread");
     if (overrides.cwd) st.cwd = overrides.cwd;
     if (!st.subscribed) {
@@ -1762,6 +1825,7 @@ export class CodexProvider implements HarnessProvider {
     const conn = await this.ensure();
     if (live.finishing || this.requests.get(requestId) !== live) throw new Error(`request ${requestId} is no longer pending in Codex`);
     if (live.gen !== this.gen) throw new Error("the request has not been re-delivered since the Codex connection was re-established");
+    if (this.ingressSource && !this.ingressSource.canAnswer()) throw new StorageBackpressure("storage is behind on Codex input; the answer was not sent");
     const body = live.mapped.encode(response);
     live.answered = response;
     conn.reply(live.rpcId, body);
@@ -2009,6 +2073,7 @@ export class CodexProvider implements HarnessProvider {
     // Closing our connection unsubscribes us; it never stops the Codex daemon.
     this.conn?.close();
     this.conn = null;
+    await Promise.all([...this.threads.values()].map((st) => this.flushHeld(st)));
     await this.drainTerminalInput();
     for (const { event, bytes } of this.terminalInput.splice(0)) {
       event.persisted?.(new Error("Codex native history is still incomplete"));
@@ -2020,6 +2085,9 @@ export class CodexProvider implements HarnessProvider {
       await this.drainTerminalInput();
     }
     while (this.terminalWrites.size) await Promise.all(this.terminalWrites);
+    if (this.ingressSource) this.closeIngress(this.ingressSource, !this.inputInterrupted);
+    this.ingressSource = undefined;
+    while (this.ingressClosings.size) await Promise.all(this.ingressClosings);
     if ([...this.threads.values()].some((st) => st.historyPending) || [...this.requests.values()].some((live) => live.deferred)) {
       this.backgroundSaveFailed ??= new Error("Codex provider observations still need native reconciliation");
     }
@@ -2052,15 +2120,15 @@ export class CodexProvider implements HarnessProvider {
     });
   }
 
-  private onNotification(method: string, raw: unknown): void {
+  private onNotification(method: string, raw: unknown, takeCredit?: () => (() => void) | undefined): void {
     try {
-      this.handleNotification(method, raw);
+      this.handleNotification(method, raw, takeCredit);
     } catch (e) {
       this.ctx.log(`Codex notification ${method} could not be handled: ${(e as Error).message}`);
     }
   }
 
-  private handleNotification(method: string, raw: unknown): void {
+  private handleNotification(method: string, raw: unknown, takeCredit?: () => (() => void) | undefined): void {
     const p = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
     const thread = p.thread as Thread | undefined;
     if (thread?.id && this.isExplanationThread(thread)) {
@@ -2162,13 +2230,15 @@ export class CodexProvider implements HarnessProvider {
         const id = typeof p.threadId === "string" ? p.threadId : null;
         if (!id) return; // account, MCP, fs, … notifications: not about a thread
         const st = this.state(id);
-        if (st.starting) {
-          const bytes = incomingBytes(p);
-          if (this.persistence.reserveReadAhead(bytes)) st.held.push({ method, params: p, bytes });
-          else {
-            st.historyPending = true;
-            this.recoverInputOnReconnect();
+        if (st.starting || st.flushing) {
+          const inherited = takeCredit?.();
+          if (inherited) {
+            st.held.push({ method, params: p, release: inherited });
+            return;
           }
+          const bytes = incomingBytes(p);
+          if (this.persistence.reserveReadAhead(bytes)) st.held.push({ method, params: p, release: () => this.persistence.releaseReadAhead(bytes) });
+          else { st.historyPending = true; this.recoverInputOnReconnect(); }
           return;
         }
         this.onThreadNotification(st, method, p);

@@ -443,8 +443,14 @@ export class Journal {
     return this.list;
   }
 
+  hasIngress(id: string): boolean {
+    return this.ingressEntries.has(id);
+  }
+
   outputReference(itemId: string): OutputReference | undefined {
-    const latest = this.list.findLast(({ event }) => "item" in event && event.item.kind === "toolCall" && event.item.id === itemId);
+    const latest = this.list.findLast(({ event, meta }) =>
+      ("item" in event && event.item.kind === "toolCall" && event.item.id === itemId)
+      || (event.type === "itemDelta" && event.itemId === itemId && meta?.output));
     if (latest) return latest.meta?.output;
     return this.meta.outputs && Object.hasOwn(this.meta.outputs, itemId) ? this.meta.outputs[itemId] : undefined;
   }
@@ -457,6 +463,7 @@ export class Journal {
     yield* Object.entries(this.meta.outputs ?? {});
     for (const { event, meta } of this.list) {
       if (meta?.output && "item" in event && event.item.kind === "toolCall") yield [event.item.id, meta.output];
+      else if (meta?.output && event.type === "itemDelta") yield [event.itemId, meta.output];
     }
   }
 
@@ -1008,8 +1015,9 @@ export class Journal {
     let outputs: Record<string, OutputReference> | undefined;
     for (let i = 0; i < trim; i++) {
       const { event, meta } = this.list[i]!;
-      if (!("item" in event) || event.item.kind !== "toolCall") continue;
-      const id = event.item.id;
+      const id = "item" in event && event.item.kind === "toolCall" ? event.item.id
+        : event.type === "itemDelta" && meta?.output ? event.itemId : undefined;
+      if (id === undefined) continue;
       if (!meta?.output && !Object.hasOwn(outputs ?? this.meta.outputs ?? {}, id)) continue;
       outputs ??= Object.assign(Object.create(null), this.meta.outputs);
       if (meta?.output) outputs![id] = meta.output;

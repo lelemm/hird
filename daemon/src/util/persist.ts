@@ -29,6 +29,7 @@ export class StorageBackpressure extends Error {}
 export interface InputAdmission {
   bytes: number;
   retained: boolean;
+  ingress?: { id: string; position: number; store: string; replay: boolean };
 }
 
 export function incomingBytes(value: unknown): number {
@@ -150,6 +151,10 @@ export class Persistence {
   }
 
   /** Input waiting for a writer has separate headroom so it cannot starve that writer. */
+  fitsInput(bytes: number): boolean {
+    return bytes <= this.maxInputBytes - this.readAheadLimit;
+  }
+
   reserveInput(bytes: number): boolean {
     if (this.stopping || this.inputBytes + bytes > this.maxInputBytes - this.readAheadLimit) {
       this.inputRefusals++;

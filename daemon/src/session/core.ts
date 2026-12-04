@@ -80,6 +80,9 @@ import { InputOutcomeUnknown, PeerInputDenied } from "../providers/types.js";
 import type { ExternalControl, HarnessProvider, MeshInputMessage, RaisedRequest, NativeId, NativeThreadInfo, ProviderEvent, ProviderFactory, ProviderInput, StartThreadParams, TurnOverrides } from "../providers/types.js";
 import { CompactionUnconfirmed } from "../providers/types.js";
 import { ProviderRegistry, type Instance } from "../providers/registry.js";
+import { ProviderIngress, type CoverageGap } from "../providers/ingress.js";
+import { DecodeBudget } from "../providers/ingress-byte-stream.js";
+import type { Positioned } from "../providers/ingress-log.js";
 import { restoreGeneratedImage } from "../providers/codex/mapping.js";
 import { Emitter } from "../util/emitter.js";
 import { ensureDir, nowIso, randomId, sha256Hex, syncDirectory, writeCompleteSync } from "../util/fsx.js";
@@ -450,6 +453,10 @@ export class Core {
   private subagentKids = new Map<string, Set<string>>();
   private snapshots = new Map<string, Snapshot>();
   private pendingStarts = new Map<string, number>();
+  private readonly ingressStarts = new Map<string, Set<() => void>>();
+  private readonly providerGapNotices = new Set<string>();
+  private providerIngress?: ProviderIngress;
+  private readonly providerDecode = new DecodeBudget();
   private buffered = new Map<string, Array<{ event: ProviderEvent; admission: InputAdmission }>>();
   private readonly pressureReported = new Set<string>();
   private metadataReads = new WeakMap<ThreadRuntime, { pending: Promise<void> | null; failedAt?: number }>();
@@ -477,7 +484,8 @@ export class Core {
     syncDirectory(opts.home);
     this.uploads = new UploadStore(opts.tempDir, undefined, opts.persistence);
     this.registry = new ProviderRegistry(opts.home, opts.env, opts.log, (id) => this.clearInstanceCommands(id),
-      (bytes, name) => this.storeToolImage(bytes, name), opts.persistence);
+      (bytes, name) => this.storeToolImage(bytes, name), opts.persistence,
+      (instance, store) => this.providerIngress!.source(instance, store), this.providerDecode);
     for (const f of opts.factories) this.registry.registerKind(f);
     this.index = new ThreadIndex(opts.home, opts.cleanStart, opts.persistence);
     this.channels = new Channels(opts.home, {
@@ -544,11 +552,17 @@ export class Core {
 
   async start(): Promise<void> {
     await this.ops.ready;
+    const ingress = await ProviderIngress.open(this.opts.home, (record, live) => this.applyIngress(record, live), this.opts.log,
+      (gap) => this.showProviderGap(gap));
+    this.providerIngress = ingress;
+    this.opts.journal.appliedIngress = () => ingress.storage.progress.applied;
     this.loadThreads();
     for (const rt of this.threads.values()) rt.openJournal(this.opts.journal, false);
     this.registry.load();
+    await ingress.drain();
     await this.registry.probe();
     await this.reconcileAfterRestart();
+    for (const gap of ingress.gaps) this.showProviderGap(gap);
     await this.channels.restore();
     await this.scanAll();
     for (const rt of this.threads.values()) this.scheduleOutputSweep(rt);
@@ -1489,8 +1503,8 @@ export class Core {
     });
   }
 
-  private discovered(instance: Instance, info: NativeThreadInfo, capped?: boolean): ThreadRuntime {
-    const known = this.byNative.get(instance.config.id, info.native, this.storeNow(instance.config.id));
+  private discovered(instance: Instance, info: NativeThreadInfo, capped?: boolean, store = this.storeNow(instance.config.id)): ThreadRuntime {
+    const known = this.byNative.get(instance.config.id, info.native, store);
     let rt = known ? this.threads.get(known) : undefined;
     const metadataWasPending = !!rt?.record.metadataPending;
     const parentWasUnknown = !rt || rt.deleted || metadataWasPending;
@@ -1513,7 +1527,7 @@ export class Core {
           ...(instance.config.kind === "codex" ? { metadataPending: false } : {}),
           ...(isCapped ? { capped: true } : {}),
         },
-        false,
+        false, store,
       );
     } else {
       // Keep YAAC's working directory for threads it started or explicitly moved.
@@ -1898,6 +1912,7 @@ export class Core {
   }
 
   private appendObserved(rt: ThreadRuntime, event: ThreadEvent, admission?: InputAdmission, meta?: JournalEntry["meta"]): void | Promise<void> {
+    if (admission?.ingress) return this.appendDurable(rt, event, undefined, meta, undefined, admission).then(() => {});
     try {
       this.append(rt, event, meta, admission);
     } catch (error) {
@@ -1915,6 +1930,10 @@ export class Core {
     }
     const journal = this.journalOf(rt);
     if (!this.threadViews.has(rt)) this.threadViews.set(rt, this.committedThreadView(rt));
+    if (admission?.ingress) {
+      const { id, position } = admission.ingress;
+      meta = { ...meta, ingress: { id, position } };
+    }
     return journal.appendDurable(event, meta, prerequisite, beforePublish, admission);
   }
 
@@ -2062,7 +2081,7 @@ export class Core {
       rt.projectionLoading = (async () => {
         const journal = this.journalOf(rt);
         let base: Item[] = [];
-        if (!journal.complete) {
+        if (!journal.complete || this.hasProviderGap(rt)) {
           const inst = this.registry.get(rt.record.instance);
           const provider = inst?.provider;
           // Not from another store than the thread's (P10, P300): what the journal has is shown.
@@ -2128,6 +2147,7 @@ export class Core {
   /** `thread/read`: newest first, bounded by bytes, from a snapshot bound to its position. */
   async read(client: ClientLink, p: ThreadReadParams): Promise<ThreadReadResult> {
     const rt = this.requireThread(p.threadId);
+    if (!p.cursor && this.hasProviderGap(rt)) rt.projection = null;
     if (!p.cursor || p.around) await this.waitForProjection(rt);
     const limit = Math.max(1024, Math.min(p.maxBytes ?? PAGE_MAX_BYTES, PAGE_MAX_BYTES));
     const maxItems = typeof p.maxItems === "number" && Number.isFinite(p.maxItems) ? Math.max(1, Math.min(200, Math.floor(p.maxItems))) : Infinity;
@@ -2850,6 +2870,8 @@ export class Core {
     const n = (this.pendingStarts.get(instance) ?? 1) - 1;
     if (n > 0) this.pendingStarts.set(instance, n);
     else this.pendingStarts.delete(instance);
+    for (const wake of this.ingressStarts.get(instance) ?? []) wake();
+    this.ingressStarts.delete(instance);
     const events = this.buffered.get(instance) ?? [];
     this.buffered.delete(instance);
     for (const { event, admission } of events) {
@@ -2858,7 +2880,7 @@ export class Core {
   }
 
   /** Journals the start of a turn yaacd asked for: `turnStarted`, then the user's message. */
-  private async turnBegan(rt: ThreadRuntime, turnId: TurnId, origin: TurnOrigin, parts: InputPart[], driver: Driver | null, items?: Item[], opId?: string): Promise<void> {
+  private async turnBegan(rt: ThreadRuntime, turnId: TurnId, origin: TurnOrigin, parts: InputPart[], driver: Driver | null, items?: Item[], opId?: string, admission?: InputAdmission): Promise<void> {
     const began = this.turnBegins.get(rt);
     if (began?.turnId === turnId) return began.committed;
     if (rt.activeTurn === turnId) return;
@@ -2869,7 +2891,7 @@ export class Core {
     rt.driver = driver;
     rt.saveRuntime();
     const at = nowIso();
-    const writes = [this.appendDurable(rt, { type: "turnStarted", turnId, origin, at })];
+    const writes = [this.appendDurable(rt, { type: "turnStarted", turnId, origin, at }, undefined, undefined, undefined, admission)];
     if (items) {
       // Mesh input is journaled as what it is (`meshReceived`), never as a user message.
       // On disk before anything else (one fsync per turn): a crash of the machine right after
@@ -4862,6 +4884,58 @@ export class Core {
     return state.pending;
   }
 
+  private async applyIngress(record: Positioned<ProviderEvent>, live: boolean): Promise<void> {
+    const { source, fact, position } = record;
+    if (fact.type === "descriptorChanged" || fact.type === "rateLimitsChanged") return;
+    const native = "thread" in fact ? fact.thread : fact.type === "threadChanged" ? fact.info.native : undefined;
+    while (native && this.pendingStarts.has(source.instance) && !this.byNative.get(source.instance, native, source.store)) {
+      await new Promise<void>((wake) => {
+        const listeners = this.ingressStarts.get(source.instance) ?? new Set();
+        listeners.add(wake);
+        this.ingressStarts.set(source.instance, listeners);
+      });
+    }
+    if (this.closing) throw new Error("provider observation reached a closed session");
+    const size = incomingBytes(fact);
+    // The ingress reader owns the carrier workspace while a large tool result is spooled.
+    // It cannot consume a second reservation larger than the session queue itself.
+    const fits = this.opts.persistence.fitsInput(size);
+    const toolBody = "item" in fact && fact.item.kind === "toolCall" && typeof fact.item.output === "string";
+    if (!fits && !toolBody) throw new Error("the provider observation exceeds the session input bound");
+    const bytes = fits ? size : 0;
+    while (!this.opts.persistence.reserveInput(bytes)) await this.opts.persistence.waitForCapacity();
+    const work = this.onProviderEvent(source.instance, fact, {
+      bytes, retained: false,
+      ingress: { id: `${source.generation}:${source.ordinal}`, position, store: source.store, replay: !live },
+    });
+    if (work === false) throw new Error("could not apply an admitted provider observation");
+    await work;
+  }
+
+  private hasProviderGap(rt: ThreadRuntime): boolean {
+    return this.providerIngress?.gaps.some(gap => gap.instance === rt.record.instance && gap.store === rt.record.storeKey) ?? false;
+  }
+
+  private showProviderGap(gap: CoverageGap): void {
+    const id = `provider-history-gap:${sha256Hex(JSON.stringify(gap)).slice(0, 32)}`;
+    for (const rt of this.allThreads()) {
+      if (rt.record.instance !== gap.instance || rt.record.storeKey !== gap.store) continue;
+      const key = `${rt.id}:${id}`;
+      if (this.providerGapNotices.has(key)) continue;
+      const journal = this.journalOf(rt);
+      if (journal.itemStateAt(id, journal.headSeq)) continue;
+      const item: Item = {
+        id, turnId: rt.activeTurn ?? "", kind: "notice", status: "completed", noticeKind: "warning",
+        text: `History may be incomplete since ${gap.gapSince}. Reopen this thread to read the history the provider still has.`,
+      };
+      this.providerGapNotices.add(key);
+      const work = this.appendDurable(rt, { type: "itemCompleted", item })
+        .then(() => { rt.projection = null; })
+        .finally(() => this.providerGapNotices.delete(key));
+      this.trackProviderEvent("could not publish a provider history gap", work);
+    }
+  }
+
   private onProviderEvent(instanceId: string, ev: ProviderEvent, reserved?: InputAdmission): void | Promise<void> | false {
     if (ev.type === "descriptorChanged" || ev.type === "rateLimitsChanged") return;
     let admission: InputAdmission;
@@ -4883,7 +4957,9 @@ export class Core {
     const finish = () => { if (!admission.retained) this.opts.persistence.releaseInput(admission.bytes); };
     const native = "thread" in ev ? ev.thread : ev.type === "threadChanged" ? ev.info.native : undefined;
     const key = native === undefined ? undefined : this.nativeKey(instanceId, native);
-    const rt = native === undefined ? undefined : this.threadByNative(instanceId, native);
+    const ingress = admission.ingress;
+    const ingressThread = native === undefined || !ingress ? undefined : this.byNative.get(instanceId, native, ingress.store);
+    const rt = native === undefined ? undefined : ingress ? (ingressThread ? this.threads.get(ingressThread) : undefined) : this.threadByNative(instanceId, native);
     const starting = rt && this.turnBegins.get(rt);
     const previous = (key === undefined ? undefined : this.providerTails.get(key)) ?? (starting && !starting.settled ? starting.committed : undefined);
     try {
@@ -4902,14 +4978,17 @@ export class Core {
         confirm(error);
         throw error;
       }) : work;
-      const pending = this.trackProviderEvent(`provider event ${ev.type} from ${instanceId} failed`, handled.finally(finish));
+      const settled = handled.finally(finish);
+      const background = this.trackProviderEvent(`provider event ${ev.type} from ${instanceId} failed`, settled);
+      const pending = ingress ? settled : background;
       if (key !== undefined) {
         this.providerTails.set(key, pending);
-        void pending.then(() => {
+        const clear = () => {
           if (this.providerTails.get(key) !== pending) return;
           this.providerTails.delete(key);
           if (rt?.journal?.mayReclaimOutputs && this.spoolSweepDeferred.has(rt)) this.scheduleOutputSweep(rt);
-        });
+        };
+        void pending.then(clear, clear);
       }
       return pending;
     } catch (e) {
@@ -4917,6 +4996,7 @@ export class Core {
       if ("persisted" in ev) ev.persisted?.(e);
       this.providerInputFailed = true;
       this.opts.log(`provider event ${ev.type} from ${instanceId} failed: ${(e as Error).stack ?? e}`);
+      if (ingress) return Promise.reject(e);
     }
   }
 
@@ -4932,38 +5012,41 @@ export class Core {
 
   private handleProviderEvent(instanceId: string, ev: ProviderEvent, admission?: InputAdmission): void | Promise<void> {
     if (this.closing) {
+      if (admission?.ingress) throw new Error("provider observation reached a closed session");
       if ("persisted" in ev) ev.persisted?.(new Error("provider input arrived after shutdown drain"));
       return;
     }
     const instance = this.registry.get(instanceId);
     if (!instance) {
+      if (admission?.ingress) throw new Error(`provider ${instanceId} is unavailable for ingress recovery`);
       if ("persisted" in ev) ev.persisted?.(new Error("provider instance is no longer registered"));
       return;
     }
     // Not about a thread: the registry's listeners (re-probe; rate limits, session/ratelimits.ts) take these.
     if (ev.type === "descriptorChanged" || ev.type === "rateLimitsChanged") return;
+    const store = admission?.ingress?.store ?? this.storeNow(instanceId);
     if (ev.type === "threadChanged") {
-      if (this.pendingStarts.has(instanceId) && !this.byNative.has(instanceId, ev.info.native, this.storeNow(instanceId))) {
+      if (!admission?.ingress && this.pendingStarts.has(instanceId) && !this.byNative.has(instanceId, ev.info.native, store)) {
         this.bufferEvent(instanceId, ev, admission);
         return;
       }
-      const known = this.threadByNative(instanceId, ev.info.native);
+      const known = this.byNative.get(instanceId, ev.info.native, store);
       if (!known && this.isForgotten(instanceId, ev.info.native)) return;
       if (!known && this.caps.autoDiscover === false
         && !(ev.info.parent && this.threadByNative(instanceId, ev.info.parent))) return;
-      this.discovered(instance, ev.info);
+      this.discovered(instance, ev.info, undefined, store);
       return;
     }
     if (ev.type === "threadRemoved") {
-      const id = this.byNative.get(instanceId, ev.thread, this.storeNow(instanceId));
+      const id = this.byNative.get(instanceId, ev.thread, store);
       const rt = id ? this.threads.get(id) : undefined;
       if (rt) return this.forget(rt);
       return;
     }
-    const id = this.byNative.get(instanceId, ev.thread, this.storeNow(instanceId));
+    const id = this.byNative.get(instanceId, ev.thread, store);
     let rt = id ? this.threads.get(id) : undefined;
     if (!rt) {
-      if (this.pendingStarts.has(instanceId)) {
+      if (!admission?.ingress && this.pendingStarts.has(instanceId)) {
         this.bufferEvent(instanceId, ev, admission);
         return;
       }
@@ -4977,16 +5060,16 @@ export class Core {
       if (instance.config.kind === "codex") {
         // Events and approvals must reach the journal even if we do not yet know how to file
         // the conversation. In particular an externally spawned sub-agent can arrive here.
-        rt = this.createThread(instance, ev.thread, { cwd: "", originKind: "programmatic", metadataPending: true }, false);
+        rt = this.createThread(instance, ev.thread, { cwd: "", originKind: "programmatic", metadataPending: true }, false, store);
       } else {
-        rt = this.discovered(instance, { native: ev.thread, cwd: this.opts.home, createdAt: nowIso(), updatedAt: nowIso(), originKind: "interactive" });
+        rt = this.discovered(instance, { native: ev.thread, cwd: this.opts.home, createdAt: nowIso(), updatedAt: nowIso(), originKind: "interactive" }, undefined, store);
       }
     }
     if (rt.deleted) {
       if ("persisted" in ev) ev.persisted?.();
       return;
     }
-    if (this.needsMetadata(rt)) void this.recoverMetadata(instance, rt);
+    if (this.needsMetadata(rt) && !this.storeAway(rt)) void this.recoverMetadata(instance, rt);
     switch (ev.type) {
       case "threadObserved":
         return;
@@ -4999,10 +5082,15 @@ export class Core {
         return;
       }
       case "turnStarted": {
-        if (rt.activeTurn === ev.turnId) return;
+        if (rt.activeTurn === ev.turnId) {
+          if (admission?.ingress?.replay && !this.journalOf(rt).entries().some(({ event }) => event.type === "turnStarted" && event.turnId === ev.turnId)) {
+            return this.appendObserved(rt, { type: "turnStarted", turnId: ev.turnId, origin: ev.origin ?? "external", at: ev.at ?? nowIso() }, admission);
+          }
+          return;
+        }
         if (rt.expectTurn && (!ev.origin || ev.origin === rt.expectTurn.origin)) {
           const x = rt.expectTurn;
-          return this.turnBegan(rt, ev.turnId, x.origin, x.parts, x.driver, x.items, x.opId);
+          return this.turnBegan(rt, ev.turnId, x.origin, x.parts, x.driver, x.items, x.opId, admission);
         }
         rt.activeTurn = ev.turnId;
         const origin = ev.origin ?? "external";
@@ -5026,6 +5114,7 @@ export class Core {
       case "itemStarted":
       case "itemUpdated":
       case "itemCompleted": {
+        if (admission?.ingress && this.journalOf(rt).hasIngress(admission.ingress.id)) return;
         const item = clone(ev.item);
         const final = ev.type === "itemCompleted";
         const confirm = "persisted" in ev ? ev.persisted : undefined;
@@ -5057,6 +5146,7 @@ export class Core {
         return record();
       }
       case "itemDelta": {
+        if (admission?.ingress) return this.applyIngressDelta(rt, ev, admission);
         if (ev.field === "output") {
           const kept = this.trackOutput(rt, ev.itemId, ev.delta);
           if (kept) this.delta(rt, ev.itemId, "output", kept, admission);
@@ -5070,6 +5160,7 @@ export class Core {
       case "requestResolved": {
         const rec = rt.requests.get(ev.requestId);
         if (!rec || rec.state === "resolved") {
+          if (rec && admission?.ingress?.replay) return this.recoverIngressRequestChange(rt, rec, admission);
           ev.persisted?.();
           return;
         }
@@ -5097,6 +5188,7 @@ export class Core {
         if (rec && (rec.state === "pending" || rec.state === "submitted")) {
           return this.setRequestState(rt, rec, "expired", null, undefined, false, admission).then(() => ev.persisted?.());
         }
+        if (rec?.state === "expired" && admission?.ingress?.replay) return this.recoverIngressRequestChange(rt, rec, admission);
         ev.persisted?.();
         return;
       }
@@ -5148,7 +5240,7 @@ export class Core {
       state: "pending", secretQuestions: secret, raised: { request: req, blocking: ev.blocking ?? true, at: nowIso() },
     };
     if (req.requestKind === "approval" && !ev.userRule) rec.approval = req;
-    const auto = this.admissionStopped ? null : this.automaticApproval(rt, req, ev.mode ?? null, ev.userRule ?? null);
+    const auto = this.admissionStopped || admission?.ingress?.replay ? null : this.automaticApproval(rt, req, ev.mode ?? null, ev.userRule ?? null);
     if (auto) {
       // A P342 auto-approval enters the transcript as submitted before contacting the harness.
       rec.automatic = auto.automatic;
@@ -5156,13 +5248,40 @@ export class Core {
       rec.resolution = { by: "yaacd", automatic: auto.automatic, answer: auto.answer, at: nowIso() };
     }
     const item = this.raisedRequestItem(rec);
-    if (!(await this.recordRaisedRequest(rt, rec, (snapshot) => this.appendDurable(rt, { type: "itemStarted", item }, snapshot, undefined, undefined, admission)))) return;
+    if (!(await this.recordRaisedRequest(rt, rec, (snapshot) => this.appendDurable(rt, { type: "itemStarted", item }, snapshot, undefined, undefined, admission)))) {
+      if (admission?.ingress?.replay) await this.recoverIngressRequestStart(rt, rt.requests.get(rec.requestId)!, admission);
+      return;
+    }
     if (auto) this.approveAutomatically(rt, rec, auto.answer, source);
     else {
       this.updateIndex(rt);
       this.activity.emit();
       this.mesh?.requestRaised(rt, rec);
     }
+  }
+
+  private recoverIngressRequestStart(rt: ThreadRuntime, rec: RequestRecord, admission: InputAdmission): Promise<void> {
+    return this.editRequests(rt, async () => {
+      const journal = this.journalOf(rt);
+      if (!rec.raised || journal.itemStateAt(rec.itemId, journal.headSeq)) return;
+      const unsubmitted = rec.automatic && rec.state === "submitted" && journal.complete;
+      const restored: RequestRecord = unsubmitted ? { ...rec, state: "pending", automatic: undefined, resolution: undefined } : rec;
+      const snapshot = unsubmitted ? rt.saveRequests(restored) : undefined;
+      await this.appendDurable(rt, { type: "itemStarted", item: this.raisedRequestItem(restored) }, snapshot, undefined, undefined, admission);
+      if (unsubmitted) Object.assign(rec, restored);
+    });
+  }
+
+  private recoverIngressRequestChange(rt: ThreadRuntime, rec: RequestRecord, admission: InputAdmission): Promise<void> {
+    return this.editRequests(rt, async () => {
+      const journal = this.journalOf(rt);
+      const current = journal.itemStateAt(rec.itemId, journal.headSeq);
+      if (current?.kind === "request" && current.state === rec.state) return;
+      await this.appendDurable(rt, {
+        type: "requestChanged", requestId: rec.requestId, itemId: rec.itemId, state: rec.state,
+        ...(rec.resolution ? { resolution: rec.resolution } : {}),
+      }, undefined, undefined, undefined, admission);
+    });
   }
 
   private async completeTurn(rt: ThreadRuntime, ev: Extract<ProviderEvent, { type: "turnCompleted" }>, admission?: InputAdmission): Promise<void> {
@@ -5329,6 +5448,19 @@ export class Core {
   }
 
   /** Records streamed output; returns the part that still fits the inline head. */
+  private async applyIngressDelta(rt: ThreadRuntime, ev: Extract<ProviderEvent, { type: "itemDelta" }>, admission: InputAdmission): Promise<void> {
+    if (!ev.delta || this.journalOf(rt).hasIngress(admission.ingress!.id)) return;
+    const event: ThreadEvent = { type: "itemDelta", itemId: ev.itemId, field: ev.field, delta: ev.delta };
+    if (ev.field === "output") {
+      event.delta = this.trackOutput(rt, ev.itemId, ev.delta);
+      const track = rt.outputs.get(ev.itemId)!;
+      await this.sealStreamOutput(rt, track);
+      await this.appendDurable(rt, event, undefined, { output: { version: track.version, bytes: track.bytes } }, undefined, admission);
+    } else if (ev.field === "text" || ev.field === "reasoning") {
+      await this.appendDurable(rt, event, undefined, undefined, undefined, admission);
+    }
+  }
+
   private trackOutput(rt: ThreadRuntime, itemId: string, delta: string): string {
     this.opts.persistence.assertWritable("tool output spool");
     const t = rt.outputs.get(itemId) ?? this.resumeOutput(rt, itemId);
@@ -5477,17 +5609,7 @@ export class Core {
       item.outputBytes = track.bytes;
     }
     if (!version && track && item.outputTruncated) {
-      if (track.failure) throw track.failure.error;
-      if (track.sealedBytes < track.bytes) {
-        const file = await fs.promises.open(track.file, "r+");
-        try {
-          await this.opts.persistence.syncOpenFile(file.fd, "tool output spool", path.dirname(track.file));
-          if (track.sealedBytes === 0) await this.opts.persistence.syncDirectory(rt.dir);
-        } finally {
-          await file.close();
-        }
-        track.sealedBytes = track.bytes;
-      }
+      await this.sealStreamOutput(rt, track);
       version = track.version;
     }
     if (!version && item.outputTruncated) {
@@ -5495,6 +5617,19 @@ export class Core {
       if (prior && prior.bytes === item.outputBytes) version = prior.version;
     }
     return version;
+  }
+
+  private async sealStreamOutput(rt: ThreadRuntime, track: OutputTrack): Promise<void> {
+    if (track.failure) throw track.failure.error;
+    if (track.sealedBytes >= track.bytes) return;
+    const file = await fs.promises.open(track.file, "r+");
+    try {
+      await this.opts.persistence.syncOpenFile(file.fd, "tool output spool", path.dirname(track.file));
+      if (track.sealedBytes === 0) await this.opts.persistence.syncDirectory(rt.dir);
+    } finally {
+      await file.close();
+    }
+    track.sealedBytes = track.bytes;
   }
 
   private async toolOutputHead(name: string, bytes: number): Promise<string> {
@@ -5542,10 +5677,25 @@ export class Core {
           `models: ${(d.models ?? []).length}${d.modelsComplete ? "" : " (incomplete listing)"}`,
           `threads: ${threads}${this.index.staleInstances().includes(d.instance) ? " (last scan incomplete)" : ""}`,
           `revision: ${d.revision}`,
+          ...(this.providerIngress?.gaps.filter(gap => gap.instance === d.instance)
+            .map(gap => `History may be incomplete since ${gap.gapSince} for an affected provider store.`) ?? []),
         ],
       });
     }
     return { sections };
+  }
+
+  providerIngressLoad(): string[] {
+    if (!this.providerIngress) return [];
+    const progress = this.providerIngress.storage.progress;
+    const pressure = this.providerIngress.pressure;
+    return [
+      `provider ingress: disk bytes=${progress.diskBytes} queued bytes=${progress.pendingBytes} committed=${progress.committed} applied=${progress.applied}`,
+      `provider ingress ${pressure.blockedCarriers ? "behind" : "ready"}: retained bytes=${pressure.retainedBytes} blocked carriers=${pressure.blockedCarriers}`,
+      `provider decode: reserved bytes=${this.providerDecode.progress.bytes} peak reserved bytes=${this.providerDecode.progress.peak} blocked=${this.providerDecode.progress.blocked}`,
+      ...(progress.failure ? [`provider ingress stalled: ${progress.failure}`] : []),
+      ...this.providerIngress.gaps.slice(0, 32).map(gap => `[${gap.instance}] History may be incomplete since ${gap.gapSince}.`),
+    ];
   }
 
   /** Release files opened before recovery failed, without writing a clean checkpoint. */
@@ -5595,6 +5745,7 @@ export class Core {
         return false;
       } finally {
         while (this.providerEvents.size) await Promise.allSettled(this.providerEvents);
+        if (this.providerIngress && !await this.providerIngress.close()) this.providerInputFailed = true;
         this.closing = true;
       }
     })();

@@ -7,6 +7,7 @@
 // query whose process runs background work (subagents, shells) is never closed (D160).
 
 import { randomUUID } from "node:crypto";
+import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -45,6 +46,7 @@ import { ClaudeCommands, claudeCommandLogs } from "./commands.js";
 import { Emitter } from "../../util/emitter.js";
 import { sha256Hex } from "../../util/fsx.js";
 import { incomingBytes, Persistence } from "../../util/persist.js";
+import { ClaudeStdoutInput, type DecodeBudget } from "../ingress-byte-stream.js";
 import { recoveryJson, recoveryObject, RecoveryError } from "../../util/recovery.js";
 import type {
   ExternalControl,
@@ -246,6 +248,7 @@ class InputQueue implements AsyncIterable<SDKUserMessage> {
 
 class Live {
   query!: SdkQuery;
+  stdoutGate?: ClaudeStdoutInput;
   readonly input = new InputQueue();
   pid: number | null = null;
   pidKnown!: Promise<void>;
@@ -351,6 +354,8 @@ export interface ClaudeProviderOptions {
   /** Where the per-thread settings are kept. */
   stateDir: string;
   persistence?: Persistence;
+  openIngress?: ProviderContext["openIngress"];
+  decodeBudget?: DecodeBudget;
   storeToolImage?: StoreToolImage;
   /** Close a live query after this long without a turn, an open request, or background work. 0: never. */
   idleMs?: number;
@@ -511,6 +516,22 @@ export class ClaudeProvider implements HarnessProvider {
   private directVoiceAvailable = false;
   private harnessVersion: string | null = null;
   private readonly persistence: Persistence;
+  private ingressSource?: Awaited<ReturnType<NonNullable<ProviderContext["openIngress"]>>>;
+  private ingressStore?: string;
+  private ingressOpening?: Promise<void>;
+
+  private async ensureIngress(): Promise<void> {
+    if (!this.options.openIngress) return;
+    const store = claudeStoreKey(this.configDir);
+    if (this.ingressSource) {
+      if (store !== this.ingressStore) throw new Error("the Claude store changed while provider ingress is open");
+      return;
+    }
+    return this.ingressOpening ??= this.options.openIngress(store).then((source) => {
+      this.ingressSource = source;
+      this.ingressStore = store;
+    }).finally(() => { this.ingressOpening = undefined; });
+  }
 
   constructor(readonly options: ClaudeProviderOptions) {
     this.cli = options.cli ?? (options.executable ? realCli(options.executable, options.env) : null);
@@ -600,7 +621,7 @@ export class ClaudeProvider implements HarnessProvider {
 
   private emit(event: ProviderEvent, producerKeepsEvent = false): boolean {
     if (this.disposed) return true;
-    if (this.decodedInput.length === 0 && this.events.emit(event)) return true;
+    if (this.decodedInput.length === 0 && this.offerObservation(event)) return true;
     const bytes = incomingBytes(event);
     if (!this.persistence.reserveReadAhead(bytes)) {
       if (producerKeepsEvent) return false;
@@ -615,10 +636,21 @@ export class ClaudeProvider implements HarnessProvider {
     return true;
   }
 
+  private offerObservation(event: ProviderEvent): boolean {
+    if (this.ingressSource && event.type !== "descriptorChanged" && event.type !== "rateLimitsChanged") {
+      return this.ingressSource.offer(event, true);
+    }
+    return this.events.emit(event);
+  }
+
+  private waitForObservationCapacity(): Promise<void> {
+    return this.ingressSource?.waitForCapacity() ?? this.persistence.waitForCapacity();
+  }
+
   private publishCritical(event: ProviderEvent): Promise<void> | undefined {
     if (this.emit(event, true)) return undefined;
     const publish = (async () => {
-      do { await this.persistence.waitForCapacity(); }
+      do { await this.waitForObservationCapacity(); }
       while (!this.emit(event, true));
     })();
     this.criticalInput.add(publish);
@@ -643,12 +675,12 @@ export class ClaudeProvider implements HarnessProvider {
 
   private async drainDecodedInput(): Promise<void> {
     for (let entry = this.decodedInput[0]; entry; entry = this.decodedInput[0]) {
-      await this.persistence.waitForInput();
-      if (this.events.emit(entry.event)) {
+      if (!this.ingressSource) await this.persistence.waitForInput();
+      if (this.offerObservation(entry.event)) {
         this.decodedInput.shift();
         this.persistence.releaseReadAhead(entry.bytes);
       } else {
-        await this.persistence.waitForCapacity();
+        await this.waitForObservationCapacity();
       }
     }
   }
@@ -1169,6 +1201,7 @@ export class ClaudeProvider implements HarnessProvider {
     const resumed = s.stored === true;
     const spawnedBy = this.startingParents.get(native) ?? null;
     const extras = (await this.extrasHook?.({ native, cwd: s.cwd, resumed, ...(spawnedBy ? { spawnedBy } : {}) })) ?? {};
+    await this.ensureIngress();
     // Allowed (never entered unless the thread's mode is bypass), so that switching to bypass
     // later is `setPermissionMode` on the live query, not a re-open — except as root, where
     // Claude Code refuses to start with it (see BYPASS_MODE).
@@ -1203,6 +1236,18 @@ export class ClaudeProvider implements HarnessProvider {
         live.stderrTail = (live.stderrTail + data).slice(-2000);
       },
     };
+    const budget = this.options.decodeBudget;
+    const ingress = this.ingressSource;
+    if (budget && ingress) {
+      options.spawnClaudeCodeProcess = ({ command, args, cwd, env, signal }) => {
+        const child = spawn(command, args, { cwd, env, signal, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+        const stdout = new ClaudeStdoutInput(child.stdout, budget, 256 * 1024 * 1024, (bytes, received) => ingress.waitUntilReadable(bytes, received));
+        live.stdoutGate = stdout;
+        Object.defineProperty(child, "stdout", { value: stdout.stream });
+        child.stderr.setEncoding("utf8").on("data", (text: string) => options.stderr?.(text));
+        return child;
+      };
+    }
     live.query = sdk.query({ prompt: live.input, options });
     this.live.set(native, live);
     if (!resumed) {
@@ -1235,12 +1280,16 @@ export class ClaudeProvider implements HarnessProvider {
     let failure: string | null = null;
     try {
       for await (const m of live.query) {
-        this.onMessage(live, m);
+        try { this.onMessage(live, m); }
+        finally { live.stdoutGate?.consumed(m.type); }
         if (this.decodedInputWork) await this.decodedInputWork;
-        if (this.persistence.inputIsSlow) await this.persistence.waitForInput(this.inputStop.signal);
+        if (this.ingressSource) await this.ingressSource.waitUntilReadable();
+        else if (this.persistence.inputIsSlow) await this.persistence.waitForInput(this.inputStop.signal);
       }
     } catch (e) {
       failure = (e as Error).message;
+    } finally {
+      live.stdoutGate?.close();
     }
     for (const command of live.peerCommands.values()) command.acknowledge(new InputOutcomeUnknown(failure ?? "the Claude Code process closed during peer delivery"));
     live.peerCommands.clear();
@@ -1757,7 +1806,7 @@ export class ClaudeProvider implements HarnessProvider {
     input: Record<string, unknown>,
     opts: Parameters<NonNullable<Options["canUseTool"]>>[2],
   ): Promise<PermissionResult> {
-    if (this.persistence.inputIsSlow) await this.persistence.waitForInput(opts.signal);
+    if (!this.ingressSource && this.persistence.inputIsSlow) await this.persistence.waitForInput(opts.signal);
     const extra = (opts as { decisionReasonType?: unknown }).decisionReasonType;
     const reasonType = typeof extra === "string" ? extra : null;
     const ctx: ToolPermissionContext = {
@@ -1815,7 +1864,7 @@ export class ClaudeProvider implements HarnessProvider {
         resolve(response ? answeredInput(input, response) : null);
       });
     });
-    const answer = this.persistence.inputIsSlow ? this.persistence.waitForInput(signal).then(raise) : raise();
+    const answer = !this.ingressSource && this.persistence.inputIsSlow ? this.persistence.waitForInput(signal).then(raise) : raise();
     live.asking.set(requestId, answer);
     return answer;
   }
@@ -1834,7 +1883,7 @@ export class ClaudeProvider implements HarnessProvider {
   }
 
   private async onElicitation(live: Live, request: ElicitationRequest, signal: AbortSignal): Promise<ElicitationResult> {
-    if (this.persistence.inputIsSlow) await this.persistence.waitForInput(signal);
+    if (!this.ingressSource && this.persistence.inputIsSlow) await this.persistence.waitForInput(signal);
     const raised: RaisedRequest = {
       requestKind: "form",
       message: request.message,
@@ -1852,6 +1901,7 @@ export class ClaudeProvider implements HarnessProvider {
   }
 
   async respond(thread: NativeId, requestId: string, response: RequestResponse): Promise<void> {
+    if (this.ingressSource && !this.ingressSource.canAnswer()) throw new Error("storage is behind on Claude Code input; the answer was not sent");
     // A subagent's request is held by its session's query (D162).
     const live = this.live.get(thread) ?? this.live.get(parseSubagentNative(thread)?.sessionId ?? "");
     const pending = live?.requests.get(requestId);
@@ -2635,6 +2685,8 @@ export class ClaudeProvider implements HarnessProvider {
       if (this.inputFailure) throw this.inputFailure;
     } finally {
       this.disposed = true;
+      await this.ingressOpening;
+      await this.ingressSource?.close(!this.inputFailure);
     }
   }
 }
@@ -2695,6 +2747,8 @@ export const claudeProviderFactory: ProviderFactory = {
       env: childEnv(base, cfg),
       stateDir: ctx.stateDir,
       persistence: ctx.persistence,
+      openIngress: ctx.openIngress,
+      decodeBudget: ctx.decodeBudget,
       storeToolImage: ctx.storeToolImage,
       idleMs: intVar(cfg[IDLE_MS_VAR] ?? base[IDLE_MS_VAR], DEFAULT_IDLE_MS),
       maxLive: intVar(cfg[MAX_LIVE_VAR] ?? base[MAX_LIVE_VAR], DEFAULT_MAX_LIVE) || DEFAULT_MAX_LIVE,
