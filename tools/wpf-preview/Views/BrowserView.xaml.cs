@@ -40,7 +40,8 @@ public partial class BrowserView : UserControl
     private readonly Dictionary<ulong, BitmapImage> icons = new();
 
     internal bool TerminalFocused => terminal?.GridFocused == true;
-    internal bool OwnsKeyboard => PageInput.IsKeyboardFocused || AddressField.IsKeyboardFocused || files.OwnsKeyboard;
+    internal bool OwnsKeyboard => PageInput.IsKeyboardFocused || AddressField.IsKeyboardFocused ||
+        PortList.IsKeyboardFocusWithin || files.OwnsKeyboard;
 
     public BrowserView()
     {
@@ -66,6 +67,7 @@ public partial class BrowserView : UserControl
         AutomationProperties.SetName(DismissError, "Dismiss error");
         DismissError.Click += (_, _) => { dismissedError = ErrorBanner.Text; ErrorRow.Visibility = Visibility.Collapsed; };
         DiscoverySpinner.Content = new RunningSpinner();
+        Landing.PreviewKeyDown += LandingKeyDown;
         TabAvailable.SizeChanged += (_, _) => SizeTabs();
         TabStrip.PreviewKeyDown += TabStripKeyDown;
         TabScroll.ScrollChanged += (_, _) =>
@@ -484,6 +486,19 @@ public partial class BrowserView : UserControl
     {
         focusNewTab = true;
         Command?.Invoke("browser.new", new { thread });
+    }
+
+    private void LandingKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Tab || Keyboard.Modifiers is not (ModifierKeys.None or ModifierKeys.Shift))
+            return;
+
+        var stops = PortList.Children.OfType<Button>().Cast<Control>().Prepend(AddressField)
+            .Where(control => control.IsVisible && control.IsEnabled).ToArray();
+        var focused = Array.IndexOf(stops, Keyboard.FocusedElement as Control);
+        var next = focused + (Keyboard.Modifiers == ModifierKeys.Shift ? -1 : 1);
+        if (focused >= 0 && next >= 0 && next < stops.Length)
+            e.Handled = stops[next].Focus();
     }
 
     private void PlaceAddress(bool landing)
