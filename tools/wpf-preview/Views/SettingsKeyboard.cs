@@ -17,9 +17,9 @@ public partial class SettingsView
 
     private static double Metric(string name) => DesignResources.Number(name);
 
-    private double SettingsTextWidth(string value, string role)
+    private double SettingsTextWidth(string value, string role, bool bold = false)
     {
-        var font = new Typeface(YaacFonts.Ui, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
+        var font = new Typeface(YaacFonts.Ui, FontStyles.Normal, bold ? FontWeights.Bold : FontWeights.Normal, FontStretches.Normal);
         var line = new FormattedText(value, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, font,
             Metric("type." + role + ".size"), Brushes.Black, VisualTreeHelper.GetDpi(this).PixelsPerDip);
         return line.WidthIncludingTrailingWhitespace;

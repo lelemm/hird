@@ -524,7 +524,7 @@ fn distro_form(
     ui.add_space(depth::DIALOG_GROUP_GAP);
     let mut submitted = false;
     let mut field_enter = false;
-    let width = ((ui.available_width() - space::S) / 2.0).min(space::XXL * 7.0);
+    let width = ((ui.available_width() - space::S) / 2.0).min(metrics::DISTRO_FIELD_MAX);
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| match &view.picker {
             DistroControl::Typed { .. } => {

@@ -258,6 +258,8 @@ public partial class MainWindow
                     ?? CaptureDescendant<TextBlock>(control, "CompactBackLabel")
                     ?? CaptureDescendant<TextBlock>(control, "WideBackLabel")
                     ?? CaptureDescendant<TextBlock>(control, "SettingName");
+                if (control is Border && id.StartsWith("settings.flow.", StringComparison.Ordinal) && id.Count(ch => ch == '.') == 2)
+                    label = null;
                 var clip = new Rect(size);
                 if (viewport is not null && viewport.IsAncestorOf(control))
                     clip = Rect.Intersect(clip, BoundsIn(viewport, root));
@@ -271,7 +273,7 @@ public partial class MainWindow
                 var text = label is null ? (Rect?)null : TextBounds(label, root);
                 if (text is Rect ink && label?.TextAlignment == TextAlignment.Right)
                     text = new Rect(BoundsIn(label, root).Right - ink.Width, ink.Y, ink.Width, ink.Height);
-                Record(id, visual, control is ButtonBase or ListBoxItem || labelButton is not null,
+                Record(id, visual, control is ButtonBase or ListBoxItem or TextBox or PasswordBox || labelButton is not null,
                     text is Rect measured ? Rect.Intersect(clip, measured) : null,
                     hitBounds: labelButton is null ? bounds : Rect.Intersect(BoundsIn(labelButton, root), clip));
             }

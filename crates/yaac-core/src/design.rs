@@ -232,6 +232,7 @@ pub mod settings {
     pub const CHOICE_MAX: f32 = 240.0;
     pub const THEME_SWATCH: f32 = 12.0;
     pub const THEME_SWATCH_RADIUS: f32 = 4.0;
+    pub const DISTRO_FIELD_MAX: f32 = 7.0 * super::space::XXL;
 }
 
 pub mod shell {
@@ -379,7 +380,8 @@ pub fn metrics() -> Value {
             "rowHeight": crate::running_commands::ROW_HEIGHT },
         "settings": { "navWidth": settings::NAV_WIDTH, "navContentEdge": settings::NAV_CONTENT_EDGE,
             "nameColumnMin": settings::NAME_COLUMN_MIN, "choiceMax": settings::CHOICE_MAX,
-            "themeSwatch": settings::THEME_SWATCH, "themeSwatchRadius": settings::THEME_SWATCH_RADIUS },
+            "themeSwatch": settings::THEME_SWATCH, "themeSwatchRadius": settings::THEME_SWATCH_RADIUS,
+            "distroFieldMax": settings::DISTRO_FIELD_MAX },
         "shell": { "windowMinWidth": shell::WINDOW_MIN_WIDTH, "windowMinHeight": shell::WINDOW_MIN_HEIGHT,
             "splitFrom": shell::SPLIT_FROM, "sidebarInlineFrom": shell::SIDEBAR_INLINE_FROM,
             "sidebarDrawerWidth": shell::SIDEBAR_DRAWER_WIDTH, "titlebar": shell::TITLEBAR, "columnMax": shell::COLUMN_MAX, "chatDefaultWidth": shell::CHAT_DEFAULT_WIDTH, "columnMin": shell::COLUMN_MIN, "paneMin": shell::PANE_MIN, "pillGutter": shell::PILL_GUTTER },

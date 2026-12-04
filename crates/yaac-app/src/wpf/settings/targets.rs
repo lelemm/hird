@@ -52,7 +52,8 @@ fn status_tone(tone: Tone) -> &'static str {
 pub(super) fn view(app: &YaacApp) -> Value {
     let page = model(app);
     let mut sections = Vec::new();
-    for group in page.sections {
+    let mut groups = page.sections.into_iter().peekable();
+    while let Some(group) = groups.next() {
         let mut rows = Vec::new();
         for row in group.rows {
             let base = format!("settings.row.{}", row.id);
@@ -86,7 +87,10 @@ pub(super) fn view(app: &YaacApp) -> Value {
             }));
         }
         if let Some(note) = group.note {
-            rows.push(json!({ "id": "note", "detail": note }));
+            rows.push(json!({
+                "id": "note", "detail": note, "targetNote": true, "noteGap": !rows.is_empty(),
+                "lastNote": groups.peek().is_none(),
+            }));
         }
         sections.push(with(section(group.id.as_str(), &group.title, rows), json!({
             "anchor": format!("settings.section.{}", group.id.as_str()), "kind": "setting",
@@ -237,13 +241,20 @@ fn distro(app: &YaacApp, add: &shared::AddDistro) -> Value {
                 submit(primary(with(button, json!({ "enabled": ready }))), true)
             }
             ActionId::Refresh => target_action("wsl.refresh", &anchor, item),
-            ActionId::Close => with(cancel("wsl.close", &item.label), json!({ "anchor": anchor })),
+            ActionId::Close => with(target_action("wsl.close", &anchor, item), json!({ "cancel": true })),
             _ => unreachable!("unexpected distro action"),
         }
     }).collect::<Vec<_>>();
+    let reason = if add.user.invalid.is_none() {
+        add.actions.iter().find_map(|item| item.reason.as_deref())
+    } else {
+        None
+    };
     with(section("wslAdd", &add.title, vec![json!({
-        "id": "add", "layout": "form", "detail": note, "fields": [input, user], "actions": actions,
-    }), json!({"id": "note", "detail": add.note})]), json!({ "kind": "panel", "anchor": base, "focus": true }))
+        "id": "add", "layout": "form", "distroLayout": true, "distroNote": add.note, "distroHelp": note,
+        "distroReason": reason, "distroReasonAnchor": format!("{base}.reason"),
+        "fields": [input, user], "actions": actions,
+    })]), json!({ "kind": "panel", "anchor": base, "focus": true, "tightTitle": true }))
 }
 
 pub(super) fn begin_confirmation(app: &mut YaacApp, target: &TargetId, id: ActionId) -> Result<(), String> {
