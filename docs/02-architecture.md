@@ -994,6 +994,8 @@ shows current and peak input bytes and admission refusals.
 Operation-log compaction at startup uses that writer's replacement path and completes the
 directory barrier before the daemon opens the log for new operations. A repaired tail also
 crosses a recovery barrier. The dispatcher bounds batch copies and rotates between files.
+Session and ingress writers share an fsync limit. The default pool allows three syncs at
+once, leaving one worker available for other I/O. Load diagnostics include fsync queue time.
 Startup pruning defers when the retained operation records exceed the replacement budget or
 the temporary write fails. The original log and its operation ids stay active in that case.
 If rename succeeds and directory sync fails, the active writer carries that directory

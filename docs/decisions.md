@@ -323,6 +323,8 @@ the affected journal until recovery.
 On a subscribed connection, visit only threads with unsent events. Rotate after each
 event or folded range. Reinsert new wakes during writer backpressure so they survive
 the stall in the same order.
+Cap concurrent fsyncs across the session and ingress owners at three. Reserve a
+worker for other I/O whenever the configured libuv pool has more than one worker.
 
 **P564. Proposed.** Bound the wait for provider disposal during shutdown to five seconds.
 On failure or timeout, fence both the registry and native ingress, drain accepted storage

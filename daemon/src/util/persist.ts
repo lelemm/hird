@@ -11,7 +11,13 @@ import { Generation } from "./generation.js";
 
 const MAX_PENDING_BYTES = 64 * 1024 * 1024;
 const MAX_INCOMING_BYTES = 64 * 1024 * 1024;
-const MAX_RUNNING = 2;
+const MAX_RUNNING = 3;
+// Provider ingress has a separate file owner. Leave one libuv worker available
+// during simultaneous syncs across owners without increasing libuv's pool.
+const UV_WORKERS = Number.parseInt(process.env.UV_THREADPOOL_SIZE ?? "4", 10) || 1;
+const FSYNC_SLOTS = Math.max(1, Math.min(MAX_RUNNING, UV_WORKERS - 1));
+const waitingForSync: Array<() => void> = [];
+let fsyncsRunning = 0;
 const MAX_BATCH_BYTES = 256 * 1024;
 const MAX_BATCH_RECORDS = 512;
 const MAX_SNAPSHOT_CHUNK_BYTES = 64 * 1024;
@@ -689,11 +695,21 @@ async function completeWrite(bytes: Buffer, write: (remaining: Buffer) => Promis
 }
 
 async function measuredSync(kind: string, sync: () => Promise<void>): Promise<void> {
+  if (fsyncsRunning < FSYNC_SLOTS) {
+    fsyncsRunning++;
+  } else {
+    const queued = performance.now();
+    await new Promise<void>(resume => { waitingForSync.push(resume); });
+    recordTime("persist fsync queue", queued);
+  }
   const started = performance.now();
   try {
     await sync();
   } finally {
     recordTime(`async fsync ${kind}`, started);
+    const next = waitingForSync.shift();
+    if (next) next();
+    else fsyncsRunning--;
   }
 }
 

@@ -103,6 +103,31 @@ test("an append shares only its own file's barrier and later appends wait for a 
   }
 });
 
+test("daemon and ingress owners share a bounded fsync admission queue", async () => {
+  const disk = new FakeDisk();
+  const owners = [new Persistence(() => {}, disk), new Persistence(() => {}, disk)];
+  const configured = Number.parseInt(process.env.UV_THREADPOOL_SIZE ?? "4", 10) || 1;
+  const capacity = Math.max(1, Math.min(3, configured - 1));
+  const completed: number[] = [];
+  const writes = Array.from({ length: capacity + 1 }, (_, fd) => owners[fd % 2]!.syncOpenFile(fd, "fixture")
+    .then(() => { completed.push(fd); }));
+  try {
+    await disk.waitForSync(capacity - 1);
+    await new Promise<void>(resume => setImmediate(resume));
+    assert.equal(disk.syncing.length, capacity);
+    assert.equal(completed.length, 0);
+    disk.syncing[0]!.sync.resolve();
+    await disk.waitForSync(capacity);
+    await writes[0];
+    assert.deepEqual(completed, [0]);
+    assert.equal(disk.syncing.at(-1)?.fd, capacity);
+  } finally {
+    disk.releaseAll();
+    await Promise.allSettled(writes);
+    await Promise.all(owners.map(owner => owner.close()));
+  }
+});
+
 test("a failed fsync withholds the whole batch, including queued dependent appends", async () => {
   const { disk, persistence, file, cleanup, errors } = fixture();
   const log = persistence.openAppend(file("ops"), "ops");
