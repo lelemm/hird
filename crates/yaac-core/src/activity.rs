@@ -179,9 +179,13 @@ pub struct ActivityLine {
 }
 
 impl ActivityLine {
-    /// A tool failure gets its own row, including dynamic tools without a shell exit code.
-    pub(crate) fn is_failed_tool_call(&self, item: &Item) -> bool {
-        self.failed && matches!(&item.body, ItemBody::ToolCall(_))
+    /// A failed tool or a reported hook problem gets its own row outside the activity folds.
+    pub(crate) fn is_visible_problem(&self, item: &Item) -> bool {
+        match &item.body {
+            ItemBody::ToolCall(_) => self.failed,
+            ItemBody::Notice(notice) => notice.details.as_ref().and_then(|details| details["hookEvent"].as_str()).is_some(),
+            _ => false,
+        }
     }
 }
 
@@ -578,13 +582,13 @@ pub fn blocks(state: &AppState, map: &AttentionMap, key: &ThreadKey, expansion: 
     let flush = |run: &mut Vec<ActivityLine>, out: &mut Vec<Block>| {
         // Splitting a long run must keep its smaller groups folded, too.
         let fold = run.len() > FOLD_AFTER;
-        if !run.iter().any(|line| line.failed) {
+        if !run.iter().any(|line| line.is_visible_problem(&t.items()[line.index])) {
             emit_run(std::mem::take(run), out, fold);
             return;
         }
         let mut group = Vec::new();
         for line in std::mem::take(run) {
-            if line.is_failed_tool_call(&t.items()[line.index]) {
+            if line.is_visible_problem(&t.items()[line.index]) {
                 emit_run(std::mem::take(&mut group), out, fold);
                 out.push(Block::Run { lines: vec![line] });
             } else {

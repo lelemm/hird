@@ -4,13 +4,13 @@
 import { execFile } from "node:child_process";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import type { ThreadSyncResult } from "../src/protocol/generated/types.js";
+import type { ThreadStartResult, ThreadSyncResult } from "../src/protocol/generated/types.js";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { codexProviderFactory } from "../src/providers/codex/index.js";
 import { client, opId, readAll, startDaemon, text, tmpHome, until } from "./helpers.js";
-import { FakeCodex, fixture, type Step } from "./fixtures/codex/fake-codex.js";
+import { FakeCodex, fixture, type Msg, type Step } from "./fixtures/codex/fake-codex.js";
 
 test("a journaled question with missing native metadata remains readable after an offline restart", { skip: process.platform === "win32" }, async (t) => {
   const home = tmpHome("yaac-index-question-");
@@ -57,6 +57,58 @@ test("a journaled question with missing native metadata remains readable after a
   } finally {
     await host.close();
     await daemon.stop("test");
+  }
+});
+
+test("Codex Stop hook repetitions survive a turn with no attached client and an offline restart", async (t) => {
+  const home = tmpHome("yaac-hook-journal-");
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const { cases } = fixture<{ cases: Array<{ name: string; status: string; stream: Msg[] }> }>("hooks-0.174.0.json");
+  const { stream } = cases.find(({ name, status }) => name === "Stop hook blocked" && status === "completed")!;
+  const native = stream[0]!.params.threadId;
+  const turn = stream.find((row) => row.method === "turn/started")!.params.turn;
+  const thread = { id: native, cwd: home, source: "vscode", status: { type: "idle" } };
+  const fake = await FakeCodex.start(path.join(home, "codex.sock"));
+  fake.handlers.set("account/read", () => ({ account: { type: "apiKey" } }));
+  fake.handlers.set("model/list", () => ({ data: [], nextCursor: null }));
+  fake.handlers.set("thread/list", () => ({ data: [], nextCursor: null }));
+  fake.handlers.set("thread/read", () => ({ thread }));
+  fake.handlers.set("thread/items/list", () => ({ data: [], nextCursor: null }));
+  fake.handlers.set("thread/start", () => ({ thread }));
+  fake.handlers.set("turn/start", () => ({ turn }));
+  const env = { YAAC_FAKE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0" };
+  const daemon = await startDaemon(home, { factories: [codexProviderFactory], env });
+  let threadId: string;
+  try {
+    const c = await client(daemon);
+    try {
+      const { instance } = await c.request("providerInstance/add", { opId: opId(), kind: "codex", endpoint: { socket: fake.socket } });
+      const started = await c.request<ThreadStartResult>("thread/start", { opId: opId(), instance: instance.id, cwd: home, input: text("Hook probe") });
+      threadId = started.threadId;
+    } finally {
+      await c.close();
+    }
+    const rt = daemon.core.thread(threadId)!;
+    assert.equal(rt.activeTurn, turn.id);
+    for (const message of stream) fake.push(message);
+    await until(() => !rt.activeTurn && rt.lastStatus === "completed", "completion committed without a client");
+  } finally {
+    await daemon.stop("test");
+    await fake.close();
+  }
+
+  const offline = await startDaemon(home, { factories: [], env });
+  const host = await client(offline);
+  try {
+    const items = (await readAll(host, threadId)).flatMap((page) => page.items);
+    const notices = items.filter((item) => item.kind === "notice");
+    assert.equal(notices.length, 1);
+    assert.equal(notices[0]!.text, "Stop hook blocked · ×2");
+    assert.match(notices[0]!.body ?? "", /missing\.py/);
+    assert.deepEqual(notices[0]!.details, { hookEvent: "Stop" });
+  } finally {
+    await host.close();
+    await offline.stop("test");
   }
 });
 

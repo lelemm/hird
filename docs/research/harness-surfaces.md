@@ -1229,3 +1229,73 @@ space check refused it. The Claude adapter saw an old unfinished child as
 unknown despite an empty matching-store external census. Adding an explicit
 terminal marker admitted the same scope, and archive and restore both read
 back for the same parent and child.
+
+## Harness hook diagnostics (verified 2026-12-04)
+
+Installed binaries were Codex CLI **0.172.0**, the managed app-server executable
+**0.174.0** (confirmed in `initialize.result.userAgent`), and Claude Code **2.1.332**
+with Agent SDK **0.3.329**. The prompt block was also reproduced on Claude Code
+**2.1.329** with SDK hook events disabled. The experiments used isolated OS and
+harness homes, disposable working directories and loopback model fixtures. Both
+app-server stdio and the Unix WebSocket transport were exercised. Fixtures retain
+the selected raw frames with temporary paths replaced.
+
+### Codex app-server
+
+Subscribe by starting a thread after an experimental `initialize`. The generated
+0.174.0 bindings declare `hook/started` and `hook/completed`, both with
+`{threadId, turnId, run}`. The `turnId` can be null. In the cases below it named the
+active turn, including `SessionStart` with `scope: "thread"`. `run` carries
+`id`, `eventName`, `scope`, `sourcePath`, `source`, `handlerType`,
+`executionMode`, `statusMessage`, timing fields, `status`, and
+`entries[{kind,text}]`. The run ID identifies the configured hook and recurs on
+successive invocations in the same turn. A started run has `status: "running"`.
+
+| Hook | Recorded completion | Observed turn behavior |
+| --- | --- | --- |
+| PreToolUse | A missing Python script exits 2 and produces `blocked` with a `feedback` entry containing stderr. Exit-zero JSON `permissionDecision: "deny"` also produces `blocked` with the supplied reason. | No command execution item for the blocked tool. The model receives a tool result and continues. `turn/completed` says `completed`. |
+| PostToolUse | Exit 2 produces `blocked` with stderr as `feedback`. Forcing exit 1 produces `failed` with an `error` entry, `hook exited with code 1`. | The successful tool item has already completed. A follow-on model request runs and the turn completes. |
+| UserPromptSubmit | Exit 2 produces `blocked` with stderr as `feedback`. Exit-zero `continue: false` produces `stopped` with a `stop` entry. | Zero model requests, no native user-message item, and `turn/completed` is `completed` with no error. Exit 1 under the default policy instead produces `failed` for the hook, admits the prompt and runs the model. During a running turn, `turn/steer` acknowledged the input before the hook blocked it. The original model work still finished and the turn completed. |
+| SessionStart | Exit 2 produces `failed` with an `error` entry, `hook exited with code 2`. The app-server frame does not carry the stderr text in this case. | The first turn still admits the prompt and completes. |
+| Stop | Default exit 2 produces `blocked` with stderr as `feedback`, then a native `hookPrompt` item with the same text and a `hookRunId`. Exit 1 produces `failed` with the exit-code message. | Exit 2 starts a follow-on in the same turn. An always-failing hook kept asking the model throughout a 12-second probe. A hook that failed twice and then succeeded took three model requests and completed normally. The ordinary `turn/interrupt` after two blocks was acknowledged and produced `turn/completed` with `interrupted`. Exit 1 allowed the native turn to finish after one model request. |
+
+For a repeat, generate the managed executable's TypeScript surface with
+`app-server generate-ts --experimental --out DIR`. Create a fresh `CODEX_HOME`
+and use a loopback Responses model configured with `wire_api = "responses"`. In
+its `hooks.json`, configure one command at a time, for example
+`/usr/bin/python3 /nonexistent/yaac-hook-probe/missing.py`. In the disposable
+home only, use `hooks/list` to get the hook's `key` and `currentHash` and put it
+in the private `config.toml` as `[hooks.state."<key>"]` with
+`trusted_hash = "<currentHash>"`. Reopen the private server. Return an
+`exec_command` function call followed by a text answer to exercise the tool
+hooks. For Stop, return text and use a marker in that disposable home to allow
+the hook to succeed on its third invocation. The checked frames are in
+[`hooks-0.174.0.json`](../../daemon/test/fixtures/codex/hooks-0.174.0.json).
+
+### Claude Code stream-json through the Agent SDK
+
+SDK `includeHookEvents: true` requests `system/hook_started`, `hook_progress`
+and `hook_response` for all hook kinds. The SDK declaration says SessionStart
+and Setup events are always included. A `hook_response` has
+`{uuid, session_id, hook_id, hook_name, hook_event, output, stdout, stderr,
+exit_code?, outcome}`. `outcome` distinguishes `success`, `error`, and
+`cancelled`. A command can succeed while its structured output blocks the
+operation. `hook_name` includes the matcher context, such as
+`PreToolUse:Bash` or `SessionStart:startup`.
+
+| Hook | Recorded response | Observed turn behavior |
+| --- | --- | --- |
+| PreToolUse | Exit 2 is `outcome: "error"` with stderr. The native `tool_result` reports `is_error: true`, and `tool_result_meta.permission_decision` identifies a hook rejection. Exit-zero JSON `hookSpecificOutput.permissionDecision: "deny"` instead produces `outcome: "success"` and the same kind of rejected tool result. | The tool is blocked and the model runs again. The prompt's result is successful. |
+| PostToolUse | Exit 2 or exit 1 is `outcome: "error"` with stderr. | The tool output stays successful. The model runs again and the turn finishes normally. |
+| UserPromptSubmit | Exit 2 is `outcome: "error"`. Independently, after `command_lifecycle: "started"`, a `system/informational` message has `prevent_continuation: true` and `prompt_submit_outcome: {kind: "blocked_by_hook", prompt_kept: false, reason}`. Exit-zero `continue: false` reports `stopped_by_hook` and `prompt_kept: true`. | Neither case makes a model request. The terminal frame is `result`, `subtype: "success"`, `is_error: false`, `num_turns: 0`, with the reason in `result`, followed by `command_lifecycle: "completed"`. Exit 1 reports a hook error and proceeds with the model. |
+| SessionStart | Exit 2 reports `outcome: "error"` and stderr before the prompt lifecycle. | The prompt still runs and the result is successful. |
+| Stop | Exit 2 or exit 1 reports `outcome: "error"` with stderr and a separate `system/notification` with `key: "stop-hook-error"`. Exit-zero `decision: "block"` instead emits `outcome: "success"` with the structured decision in stdout and a synthetic Stop feedback message. | The missing-script case proceeded directly to a successful result. The explicit blocking decision made follow-on model requests in the same turn. |
+
+To repeat, set a disposable `CLAUDE_CONFIG_DIR` and put the missing-script hook in its
+`settings.json`. Run the Agent SDK with `pathToClaudeCodeExecutable`, a dummy API key
+and loopback `ANTHROPIC_BASE_URL` serving synthetic Messages events. Keep the input stream
+open, supply a user message UUID and `replay-user-messages` like YAAC, and record SDK
+messages through the result. For the tool hooks, emit a Bash tool use that runs
+`printf hook-probe`, then a text response. The checked frames are in
+[`hooks-2.1.332.json`](../../daemon/test/fixtures/claude/hooks-2.1.332.json) and
+[`hooks-2.1.329.json`](../../daemon/test/fixtures/claude/hooks-2.1.329.json).

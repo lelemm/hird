@@ -14,7 +14,7 @@ import { mapItem } from "../src/providers/codex/mapping.js";
 import type { Exec } from "../src/providers/codex/backend.js";
 import { CodexConnection, ConnectError } from "../src/providers/codex/rpc.js";
 import { InputOutcomeUnknown, type ProviderEvent, type ProviderInput } from "../src/providers/types.js";
-import { FakeCodex, fixture, rpcError, type Step } from "./fixtures/codex/fake-codex.js";
+import { FakeCodex, fixture, rpcError, type Msg, type Step } from "./fixtures/codex/fake-codex.js";
 
 function tmp(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "yaac-cx-"));
@@ -235,6 +235,43 @@ test("codex peer output keeps a busy turn, wakes an idle thread, and distinguish
     await r.done();
   }
 });
+
+for (const { name, status, stream } of fixture<{ cases: Array<{ name: string; status: string; stream: Msg[] }> }>("hooks-0.174.0.json").cases) {
+  test(`Codex app-server 0.174.0: ${name} ${status}`, async () => {
+    const r = await rig();
+    try {
+      const threadId = stream[0]!.params.threadId;
+      const turnId = stream.find((entry) => entry.method === "turn/started")!.params.turn.id;
+      idleThread(r.fake, threadId);
+      r.fake.handlers.set("turn/start", () => ({ turn: { id: turnId } }));
+      r.fake.handlers.set("turn/interrupt", () => ({}));
+      const started = await r.provider.startThread({ cwd: r.dir }, input("Hook probe"));
+
+      const end = stream.find((message) => message.method === "turn/completed")!;
+      for (const row of stream) if (row !== end) r.fake.push(row);
+      await until(() => r.events.some((e) => e.type === "itemCompleted" && e.item.kind === "notice" && e.item.text.startsWith(name)));
+      assert.equal(r.events.some((e) => e.type === "turnCompleted"), false, "a hook outcome alone does not end the turn");
+      if (status === "interrupted") {
+        await r.provider.interrupt(started.thread, turnId);
+        assert.equal(r.fake.requests("turn/interrupt").length, 1);
+      }
+
+      r.fake.push(end);
+      await until(() => r.events.some((e) => e.type === "turnCompleted"));
+      const terminal = r.events.find((e) => e.type === "turnCompleted")!;
+      assert.equal(terminal.status, status);
+      const hookEvents = r.events.flatMap((e) => e.type === "itemCompleted" && e.item.kind === "notice" ? [e.item] : []);
+      const expectedCount = name === "Stop hook blocked" ? stream.filter((row) => row.method === "hook/completed" && row.params.run.status === "blocked").length : 1;
+      assert.equal(hookEvents.length, expectedCount);
+      assert.ok(hookEvents.every((item) => item.turnId === turnId && item.text.startsWith(name)));
+      assert.ok(hookEvents.every((item) => /missing\.py|hook exited with code|fixture-stopped/.test(item.body ?? "")));
+      assert.equal(hookEvents.at(-1)!.text, expectedCount > 1 ? `${name} · ×${expectedCount}` : name);
+      assert.equal(new Set(hookEvents.map((item) => item.id)).size, 1, "repetitions update the same item");
+    } finally {
+      await r.done();
+    }
+  });
+}
 
 test("codex: a recorded turn — reasoning, a command behind an approval, input from another client, usage", async () => {
   const r = await rig();

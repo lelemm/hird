@@ -77,6 +77,7 @@ import type { RateLimitReport } from "../ratelimits.js";
 import {
   THREAD_SOURCE_KINDS,
   type GetAccountResponse,
+  type HookRunSummary,
   type InitializeResponse,
   type Model,
   type Paged,
@@ -252,6 +253,10 @@ interface ThreadState {
   /** Its ending is known and still waiting for the session journal. */
   finishing: Map<TurnId, Promise<boolean>>;
   nativeEnded?: TurnId;
+  /** Native prompt admission, including user messages hidden as echoes of YAAC input. */
+  promptAccepted?: TurnId;
+  promptBlock?: { turnId: TurnId; reason: string };
+  stopHooks?: { turnId: TurnId; notices: Map<string, { itemId: string; count: number }> };
   /** This subscription has not recovered the native history ahead of its ending. */
   historyPending?: boolean;
   historyPage?: { connection: CodexConnection; turn: TurnId; cursor: string };
@@ -2570,7 +2575,12 @@ export class CodexProvider implements HarnessProvider {
         const item = p.item as ThreadItem | undefined;
         if (!item?.id || isYaacPeerOutput(item)) return;
         const turnId = this.turnOf(st, p);
-        if (item.type === "userMessage" && this.isOwnInput(st, item, turnId, method === "item/completed")) return;
+        if (item.type === "userMessage") {
+          st.promptAccepted = turnId;
+          if (st.promptBlock?.turnId === turnId) delete st.promptBlock;
+          if (this.isOwnInput(st, item, turnId, method === "item/completed")) return;
+        }
+        if (item.type === "hookPrompt" && this.isReportedStopFeedback(st, turnId, item)) return;
         if (item.type === "commandExecution") {
           const output = typeof item.aggregatedOutput === "string" ? item.aggregatedOutput : undefined;
           this.commands.item(native, item.id, turnId, method === "item/started", output);
@@ -2654,6 +2664,9 @@ export class CodexProvider implements HarnessProvider {
         }
         return;
       }
+      case "hook/completed":
+        this.onHookCompleted(st, p);
+        return;
       case "error": {
         const err = (p.error ?? {}) as Record<string, unknown>;
         const retry = p.willRetry === true;
@@ -2666,7 +2679,7 @@ export class CodexProvider implements HarnessProvider {
         if (typeof p.message === "string") this.notice(st, p, "warning", p.message, null);
         return;
       default:
-        return; // hooks, diffs, moderation, goals, realtime, … : nothing the item model needs
+        return; // diffs, moderation, goals, realtime, … : nothing the item model needs
     }
   }
 
@@ -2724,6 +2737,56 @@ export class CodexProvider implements HarnessProvider {
     this.emit({ type: "itemCompleted", thread: st.native, item });
   }
 
+  private onHookCompleted(st: ThreadState, p: Record<string, unknown>): void {
+    const run = p.run as HookRunSummary | undefined;
+    if (typeof run?.eventName !== "string" || !run.eventName) return;
+    const blocked = run.status === "blocked" || run.status === "stopped";
+    const failed = run.status === "failed";
+    const entries = (Array.isArray(run.entries) ? run.entries : []).flatMap((entry) =>
+      typeof entry?.text === "string" && entry.text.trim() ? [{ kind: entry.kind, text: entry.text.trim() }] : []);
+    // A continued failure can be a warning entry even when the hook's status is completed.
+    const diagnostics = entries.filter(({ kind }) => kind === "warning" || kind === "error" || kind === "feedback" || kind === "stop");
+    if (!blocked && !failed && !diagnostics.some(({ kind }) => kind === "warning" || kind === "error")) return;
+
+    const turnId = this.turnOf(st, p);
+    const label = run.eventName[0]!.toUpperCase() + run.eventName.slice(1);
+    const promptBlocked = blocked && run.eventName === "userPromptSubmit";
+    const title = promptBlocked ? `${label} hook blocked the prompt` : `${label} hook ${blocked ? "blocked" : failed ? "failed" : "warning"}`;
+    const reason = diagnostics.map(({ text }) => text).join("\n") || run.statusMessage?.trim() || "";
+    const initialPromptBlocked = promptBlocked && !!turnId && st.promptAccepted !== turnId;
+    if (initialPromptBlocked) st.promptBlock = { turnId, reason: reason || title };
+    const body = reason && (!blocked && typeof run.sourcePath === "string")
+      ? `${reason}\n\nHook configuration: ${run.sourcePath}`
+      : reason;
+
+    let id = randomId("notice:hook:", 16);
+    let count = 1;
+    if (run.status === "blocked" && run.eventName === "stop" && turnId && typeof run.id === "string") {
+      if (st.stopHooks?.turnId !== turnId) st.stopHooks = { turnId, notices: new Map() };
+      const key = JSON.stringify([run.id, body]);
+      const prior = st.stopHooks.notices.get(key);
+      if (prior) {
+        id = prior.itemId;
+        count = ++prior.count;
+      } else {
+        st.stopHooks.notices.set(key, { itemId: id, count });
+      }
+    }
+    const item: Item = { id, turnId, status: "completed", kind: "notice", noticeKind: initialPromptBlocked ? "error" : "warning",
+      text: count === 1 ? title : `${title} · ×${count}`, ...(body ? { body } : {}), details: { hookEvent: label } };
+    this.emit({ type: "itemCompleted", thread: st.native, item });
+  }
+
+  private isReportedStopFeedback(st: ThreadState, turnId: TurnId, item: ThreadItem): boolean {
+    const fragments = Array.isArray(item.fragments) ? item.fragments as Array<{ text?: unknown; hookRunId?: unknown }> : [];
+    const notices = st.stopHooks?.turnId === turnId ? st.stopHooks.notices : undefined;
+    // Codex echoes Stop feedback as a model-visible hookPrompt. The notice already holds
+    // the same text. Keep prompts with any other fragments on the ordinary mapping path.
+    return !!notices && fragments.length > 0 && fragments.every((fragment) =>
+      typeof fragment?.text === "string" && typeof fragment.hookRunId === "string"
+      && notices.has(JSON.stringify([fragment.hookRunId, fragment.text])));
+  }
+
   private legacyCompactionNotice(turnId: string): Item {
     return { id: `compact:${turnId}`, turnId, status: "completed", kind: "notice", noticeKind: "compaction", text: "Context compacted" };
   }
@@ -2741,8 +2804,13 @@ export class CodexProvider implements HarnessProvider {
       if (live.finishing || live.mapped.threadId !== native || (live.mapped.turnId && live.mapped.turnId !== turnId)) continue;
       this.finishRequest(live, live.answered ? "resolved" : "expired");
     }
-    const status = turnStatus(turn.status);
-    const reason = turn.error?.message ?? null;
+    const block = st.promptBlock?.turnId === turnId ? st.promptBlock : undefined;
+    const nativeStatus = turnStatus(turn.status);
+    const status = block && nativeStatus === "completed" ? "failed" : nativeStatus;
+    const reason = turn.error?.message ?? (status === "failed" ? block?.reason ?? null : null);
+    if (block) delete st.promptBlock;
+    if (st.promptAccepted === turnId) delete st.promptAccepted;
+    if (st.stopHooks?.turnId === turnId) delete st.stopHooks;
     const preview = reason && utf8Head(reason.slice(0, 4096).replace(/[\uD800-\uDBFF]$/u, ""), 4096);
     const error = preview !== reason ? `${preview}\n[Codex error truncated]` : reason;
     const usage = usageDelta(st.lastUsage, st.usageAtStart);

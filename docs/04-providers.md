@@ -225,6 +225,27 @@ life. A provider that confines reads (Claude Code) keeps them; one that does not
 sandbox reads anywhere) may ignore them. `forkThread` is only the native fork
 ([05 Threads](05-threads.md#fork)).
 
+### Harness hook diagnostics
+
+Adapters normalize a harness-reported hook failure or block into a journaled transcript notice.
+The label names the hook and the body holds the reported message. These are ordinary
+`warning` or `error` notices with `details.hookEvent` identifying the hook. Older peers can
+read them as ordinary notices. Hook completion does not consume an approval or question.
+
+- Codex supplies `hook/completed` on its app-server connection. Only a blocked or stopped
+  initial `UserPromptSubmit` without a native user message changes a nominally completed
+  turn to failed. For a Stop hook that repeatedly blocks native completion, each identical
+  diagnostic in the same turn updates the count on a single notice. Codex's identical
+  model-facing Stop feedback is represented by that notice too. The turn keeps its normal
+  interrupt action while Codex continues.
+- Claude's live SDK query requests `includeHookEvents` and reads `system/hook_response`.
+  An initial prompt refusal is also reported by `system/informational` and a terminal
+  result with zero model turns. A result that reports the prompt block ends the submitted
+  turn as failed, even when the SDK labels the result successful.
+
+See [installed harness probes](research/harness-surfaces.md#harness-hook-diagnostics-verified-2026-12-04)
+for the observed payloads and outcomes.
+
 ### Running shell processes
 
 Providers publish the currently observed processes by owning thread, separately from turn events.

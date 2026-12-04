@@ -227,12 +227,12 @@ fn block_ids<'a>(b: &'a Block, t: &'a Transcript) -> Vec<&'a ItemId> {
 }
 
 /// Blocks that stay visible in a collapsed turn: the prompt, what needs the user, the
-/// summary of the files it changed, and any failed tool call.
+/// summary of the files it changed, and any failed tool call or reported hook problem.
 fn always_shown(b: &Block, t: &Transcript) -> bool {
     match b {
         Block::User { .. } | Block::Task { .. } | Block::Handoff { .. } | Block::Compaction { .. } | Block::TurnChanges { .. } => true,
         Block::Run { lines } => match lines.as_slice() {
-            [line] => t.items().get(line.index).is_some_and(|item| line.is_failed_tool_call(item)),
+            [line] => t.items().get(line.index).is_some_and(|item| line.is_visible_problem(item)),
             _ => false,
         },
         Block::Card { index } => t.items().get(*index).is_some_and(|i| match &i.body {
@@ -413,6 +413,24 @@ mod tests {
         let separator = expanded.iter().position(|b| matches!(b, Block::Compaction { index: 2, .. })).unwrap();
         assert!(matches!(&expanded[separator - 1], Block::Run { lines } if lines.last().unwrap().index == 1));
         assert!(matches!(&expanded[separator + 1], Block::Run { lines } if lines.first().unwrap().index == 3));
+    }
+
+    #[test]
+    fn a_hook_warning_stays_visible_when_successful_work_is_folded() {
+        let mut items = worked_turn();
+        let mut warning = notice(NoticeKind::Warning, "Stop hook blocked · ×2",
+            Some(serde_json::json!({ "hookEvent": "Stop" })));
+        if let ItemBody::Notice(notice) = &mut warning {
+            notice.body = Some("The hook script could not be opened.".into());
+        }
+        items.insert(3, item("hook", "t1", ItemStatus::Completed, warning, None));
+        let t = transcript(items);
+        assert_eq!(finished(&t, &"t1".into()).unwrap().outcome, Outcome::Completed);
+        let closed = shown(&t, &Opened::default());
+        assert!(closed.iter().any(|block| matches!(block, Block::Run { lines }
+            if lines.len() == 1 && lines[0].text == "Stop hook blocked · ×2")));
+        let ItemBody::Notice(notice) = &t.items()[3].body else { panic!("expected a notice") };
+        assert_eq!(crate::activity::notice_detail(notice), Some("The hook script could not be opened."));
     }
 
     fn worked_turn() -> Vec<Item> {

@@ -162,3 +162,13 @@ export const THREAD_SOURCE_KINDS = [
 
 /** Source kinds that mean "a person in a Codex interface". Everything else is programmatic. */
 export const INTERACTIVE_SOURCES = new Set(["cli", "vscode"]);
+
+/** `hook/completed` run summary, from the app-server 0.174.0 generated bindings. */
+export interface HookRunSummary {
+  id?: string;
+  eventName?: string;
+  status?: string;
+  sourcePath?: string;
+  statusMessage?: string | null;
+  entries?: Array<{ kind?: string; text?: string }>;
+}

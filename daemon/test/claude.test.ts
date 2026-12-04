@@ -45,6 +45,7 @@ class StubQuery implements SdkQuery {
     private readonly version: string,
     exitBeforeReading: boolean,
     exitAfterReading: string | null,
+    replayPrompts: boolean,
   ) {
     this.model = options.model ?? null;
     this.effort = (options.effort as string | undefined) ?? null;
@@ -58,7 +59,7 @@ class StubQuery implements SdkQuery {
         }
         // Ordinary prompts have no priority or command envelope. Peer and slash command
         // acknowledgements are driven explicitly by their test.
-        if (!u.priority && u.uuid && !u.isSynthetic) {
+        if (replayPrompts && !u.priority && u.uuid && !u.isSynthetic) {
           this.push({ type: "user", uuid: u.uuid, isReplay: true, message: u.message, parent_tool_use_id: null });
         }
       }
@@ -166,8 +167,9 @@ class StubSdk implements ClaudeSdk {
   /** The next query's process ends at once with this error. */
   exitNext: string | null = null;
   exitOnRead: string | null = null;
+  replayPrompts = true;
   query(params: { prompt: AsyncIterable<SDKUserMessage>; options: Options }): SdkQuery {
-    const q = new StubQuery(params.options, params.prompt, MODELS, this.version, this.exitNext !== null, this.exitOnRead);
+    const q = new StubQuery(params.options, params.prompt, MODELS, this.version, this.exitNext !== null, this.exitOnRead, this.replayPrompts);
     this.exitOnRead = null;
     this.queries.push(q);
     if (this.exitNext !== null) {
@@ -628,6 +630,65 @@ test("a recorded turn (Bash, then AskUserQuestion) replays into items whose ids 
   assert.equal(req.id, `request:${ask.toolUseID}`);
   assert.equal(req.state, "resolved");
   await r.provider.dispose();
+});
+
+for (const version of ["2.1.332", "2.1.329"]) {
+  const { cases } = JSON.parse(fs.readFileSync(path.join(FIXTURES, `hooks-${version}.json`), "utf8")) as {
+    cases: Array<{ name: string; status: string; stream: Array<Record<string, unknown>> }>;
+  };
+  for (const { name, status, stream } of cases) {
+    test(`Claude Code ${version}: ${name}`, async () => {
+      const r = rig();
+      r.sdk.version = version;
+      r.sdk.replayPrompts = false;
+      try {
+        const starting = r.provider.startThread({ cwd: r.dir }, input("Hook probe"));
+        const q = await until(() => r.sdk.queries.at(-1), "open query");
+        const prompt = await q.nextUser();
+        assert.equal(q.options.includeHookEvents, true);
+        for (const row of stream) {
+          if (row.type === "fixture_prompt") continue;
+          q.push(row.type === "command_lifecycle" ? { ...row, command_uuid: prompt.uuid }
+            : row.isReplay ? { ...row, uuid: prompt.uuid } : row);
+        }
+        const { thread, turn } = await starting;
+        const done = await until(() => of(r.events, "turnCompleted")[0], "turn completion");
+        assert.equal(done.status, status);
+        assert.equal(done.turnId, turn);
+        assert.equal(await r.provider.runningTurn(thread), null);
+        const notices = completedItems(r.events).filter((item) => item.kind === "notice");
+        assert.equal(notices.length, 1);
+        assert.equal(notices[0]!.text, name);
+        assert.match(notices[0]!.body ?? "", /missing\.py|fixture-denied|fixture-stopped/);
+        assert.equal(notices[0]!.turnId, name.startsWith("SessionStart") ? "" : turn);
+        assert.equal(of(r.events, "turnStarted").length, 1);
+        if (status === "failed") assert.match(done.error ?? "", /missing\.py|fixture-stopped/);
+      } finally {
+        await r.provider.dispose();
+      }
+    });
+  }
+}
+
+test("Claude's recorded prompt-block result settles a submitted prompt without a start acknowledgement", async () => {
+  const { cases } = JSON.parse(fs.readFileSync(path.join(FIXTURES, "hooks-2.1.329.json"), "utf8"));
+  const result = cases[0].stream.find((message: { type: string }) => message.type === "result");
+  const r = rig();
+  r.sdk.replayPrompts = false;
+  try {
+    const starting = r.provider.startThread({ cwd: r.dir }, input("Hook probe"));
+    const q = await until(() => r.sdk.queries.at(-1), "open query");
+    await q.nextUser();
+    q.push(result);
+    const { turn } = await starting;
+    const done = await until(() => of(r.events, "turnCompleted")[0], "failed turn");
+    assert.equal(done.turnId, turn);
+    assert.equal(done.status, "failed");
+    assert.match(done.error ?? "", /missing\.py/);
+    assert.ok(!done.error?.includes("Original prompt"));
+  } finally {
+    await r.provider.dispose();
+  }
 });
 
 test("an approval offers the decisions Claude Code makes available and returns the chosen one", async () => {
