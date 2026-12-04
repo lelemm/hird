@@ -4,7 +4,6 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Documents;
-using System.Windows.Input;
 using System.Windows.Media;
 
 namespace Yaac.WpfPreview.Views;
@@ -225,12 +224,6 @@ public partial class SettingsView
             {
                 if (fixedScope is null) owner.StartCapture(this);
             };
-            shortcut.PreviewKeyDown += (_, args) =>
-            {
-                if (args.Key != Key.Enter || Keyboard.Modifiers != ModifierKeys.None || owner.capturing is not null) return;
-                args.Handled = true;
-                if (!args.IsRepeat && fixedScope is null) owner.StartCapture(this);
-            };
             shortcut.LostKeyboardFocus += (_, _) =>
             {
                 if (owner.capturing == this) owner.StopCapture();
@@ -330,7 +323,6 @@ public partial class SettingsView
         {
             recording = active;
             PaintRecorder();
-            if (active) Keyboard.Focus(shortcut);
         }
 
         private void PaintRecorder()
