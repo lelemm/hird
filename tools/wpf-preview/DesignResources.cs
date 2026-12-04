@@ -41,7 +41,7 @@ internal static class DesignResources
                 resources[key] = points;
                 continue;
             }
-            if (prefix is "Design.icons." or "Design.symbols.")
+            if (prefix is "Design.icons." or "Design.symbols." or "Design.commander.symbols.")
             {
                 resources[key] = char.ConvertFromUtf32(property.Value.GetInt32());
                 continue;

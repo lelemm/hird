@@ -125,6 +125,15 @@ pub fn caption_symbol(symbol: char) -> Option<char> {
     CAPTION_SYMBOLS.iter().find(|(text, _)| *text == symbol).map(|(_, glyph)| *glyph)
 }
 
+/// Menu shortcuts use directional arrows for the Up and Down keys.
+pub fn menu_caption_symbol(symbol: char) -> Option<char> {
+    match symbol {
+        '↑' => Some(UP),
+        '↓' => Some(DOWN),
+        _ => caption_symbol(symbol),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

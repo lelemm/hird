@@ -31,13 +31,14 @@ public partial class MainWindow
     private string? commanderStep;
     private string? commanderRootCursor;
     private string commanderRenderedQuery = "";
+    private string? commanderPendingQuery;
     private string? commanderSignature;
     private ListBoxItem? commanderPressedRow;
     private ulong commanderSerial;
     private (ulong Serial, string Id, string Thread, IInputElement? Opener)? commanderPick;
     private string commanderSourceThread = "";
 
-    private void OpenCommander()
+    private void OpenCommander(bool keyed)
     {
         if (CommanderOverlay.Visibility == Visibility.Visible)
         {
@@ -47,7 +48,7 @@ public partial class MainWindow
         commanderPreviousFocus = Keyboard.FocusedElement;
         commanderSourceThread = headerKey;
         var approval = TranscriptPane.FocusedApproval;
-        Send("commander.open", new { card = approval?.ActionId, threadId = approval?.ThreadId });
+        Send("commander.open", new { card = approval?.ActionId, threadId = approval?.ThreadId, keyed });
     }
 
     private void RenderCommander(JsonElement data)
@@ -59,6 +60,7 @@ public partial class MainWindow
             if (commanderPreviousFocus is UIElement { IsVisible: true, IsEnabled: true } opener)
                 Keyboard.Focus(opener);
             commanderPreviousFocus = null;
+            commanderPendingQuery = null;
             commanderPressedRow = null;
             return;
         }
@@ -85,6 +87,7 @@ public partial class MainWindow
             {
                 commanderPreviousFocus ??= Keyboard.FocusedElement;
                 commanderRootCursor = null;
+                commanderLastPointer = null;
                 AgentsPane.DismissFloatingCard();
                 CommanderOverlay.Visibility = Visibility.Visible;
                 CommanderOverlay.SizeChanged -= ResizeCommander;
@@ -110,10 +113,15 @@ public partial class MainWindow
                 if (Flag(data, "backHover")) CommanderBack.SetResourceReference(Control.BackgroundProperty, "CommanderHover");
                 else CommanderBack.ClearValue(Control.BackgroundProperty);
                 CommanderBack.Visibility = chip.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            }
+            if (pageChanged || commanderPick is not null || commanderPendingQuery == query)
+                commanderPendingQuery = null;
+            if (commanderPendingQuery is null && CommanderQuery.Text != query)
+            {
                 CommanderQuery.Text = query;
                 CommanderQuery.CaretIndex = query.Length;
-                CommanderQuery.Focus();
             }
+            if (pageChanged) CommanderQuery.Focus();
             CommanderPlaceholder.Text = Text(view, "placeholder");
             CommanderPlaceholder.Visibility = CommanderQuery.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
             if (!pageChanged && !queryChanged && signature == commanderSignature) return;
@@ -212,7 +220,7 @@ public partial class MainWindow
             int start = 0;
             for (int i = 0; i < trailing.Length; ++i)
             {
-                if (Application.Current.TryFindResource("Design.symbols." + trailing[i]) is not string glyph) continue;
+                if (Application.Current.TryFindResource("Design.commander.symbols." + trailing[i]) is not string glyph) continue;
                 if (i > start) suffix.Inlines.Add(new System.Windows.Documents.Run(trailing[start..i]));
                 suffix.Inlines.Add(new System.Windows.Documents.Run(glyph) { FontFamily = YaacFonts.Icons });
                 start = i + 1;
@@ -289,7 +297,10 @@ public partial class MainWindow
     {
         CommanderPlaceholder.Visibility = CommanderQuery.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         if (!renderingCommander && CommanderOverlay.Visibility == Visibility.Visible)
-            Send("commander.query", new { text = CommanderQuery.Text });
+        {
+            commanderPendingQuery = CommanderQuery.Text;
+            Send("commander.query", new { text = commanderPendingQuery });
+        }
     }
 
     private void CommanderOutsideClicked(object sender, MouseButtonEventArgs args)
@@ -318,7 +329,7 @@ public partial class MainWindow
                 Send(string.IsNullOrEmpty(commanderStep) ? "commander.close" : "commander.back");
                 break;
             case Key.Enter when !CommanderBack.IsKeyboardFocused && Keyboard.Modifiers == ModifierKeys.None:
-                PickCommand();
+                PickCommand(keyed: true);
                 break;
             case Key.Back when CommanderQuery.Text.Length == 0 && !string.IsNullOrEmpty(commanderStep):
                 Send("commander.back");
@@ -389,17 +400,17 @@ public partial class MainWindow
         var pick = row is { IsEnabled: true } && ReferenceEquals(row, commanderPressedRow);
         commanderPressedRow = null;
         if (!pick) return;
-        PickCommand();
+        PickCommand(keyed: false);
         args.Handled = true;
     }
 
-    private void PickCommand()
+    private void PickCommand(bool keyed)
     {
         if (commanderPick is not null || CommanderQuery.Text != commanderRenderedQuery
             || CommanderRows.SelectedItem is not ListBoxItem { IsEnabled: true, Tag: string id }) return;
         if (string.IsNullOrEmpty(commanderStep)) commanderRootCursor = id;
         commanderPick = (++commanderSerial, id, commanderSourceThread, commanderPreviousFocus);
-        Send("commander.pick", new { id, request = commanderSerial, query = commanderRenderedQuery, threadId = commanderSourceThread });
+        Send("commander.pick", new { id, request = commanderSerial, query = commanderRenderedQuery, threadId = commanderSourceThread, keyed });
     }
 
     private void ApplyCommanderReply(JsonElement reply)

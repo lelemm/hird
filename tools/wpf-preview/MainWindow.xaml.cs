@@ -860,11 +860,16 @@ public partial class MainWindow : Window
         }
         if (CommanderOverlay.IsVisible)
         {
+            if (key == Key.Apps || key == Key.F10 && Keyboard.Modifiers == ModifierKeys.Shift)
+            {
+                args.Handled = true;
+                return;
+            }
             var commanderKey = Views.SettingsView.CanonicalKey(key, Keyboard.Modifiers) ?? key.ToString();
             if (!args.IsRepeat && shortcuts.TryGetValue((commanderKey, Keyboard.Modifiers), out var shortcut)
                 && shortcut.Id == "commander")
             {
-                OpenCommander();
+                OpenCommander(keyed: true);
                 args.Handled = true;
             }
             return;
@@ -934,7 +939,11 @@ public partial class MainWindow : Window
         if (shortcut.Id is "next-terminal" or "prev-terminal" && !TerminalFocused) return false;
         if (TerminalFocused ? !shortcut.InTerminal : inText && !shortcut.InText) return false;
         if (repeat && !shortcut.Repeat) return true;
-        if (shortcut.Id == "commander") { OpenCommander(); return true; }
+        if (shortcut.Id == "commander")
+        {
+            OpenCommander(keyed: key is not "MouseBack" and not "MouseForward");
+            return true;
+        }
         if (!settingsOpen)
         {
             switch (shortcut.Id)

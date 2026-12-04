@@ -1217,7 +1217,7 @@ pub(crate) fn note_input(ctx: &egui::Context) {
     }
 }
 
-/// Screenshots: whether a menu opened now counts as opened from the keyboard.
+/// Records the input mode supplied by a native renderer or a screenshot fixture.
 pub(crate) fn set_last_input_keys(ctx: &egui::Context, keys: bool) {
     ctx.data_mut(|d| d.insert_temp(last_input_id(), keys));
 }
@@ -1290,12 +1290,7 @@ pub(crate) fn menu_text(ui: &Ui, label: &str, font: egui::FontId, color: Color32
     job.wrap = egui::text::TextWrapping { max_width: max_width.max(0.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
     let mut start = 0;
     for (at, ch) in label.char_indices() {
-        let glyph = match ch {
-            '↑' => Some(icon::UP),
-            '↓' => Some(icon::DOWN),
-            _ => symbol_glyph(ch),
-        };
-        let Some(glyph) = glyph else { continue };
+        let Some(glyph) = icon::menu_caption_symbol(ch) else { continue };
         if start < at {
             job.append(&label[start..at], 0.0, egui::TextFormat::simple(font.clone(), color));
         }

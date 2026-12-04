@@ -28,6 +28,7 @@ const OPT_IN_SCREENS: &[(&str, &str)] = &[
     ("notice-recovered", "footer-target-recovered"),
     ("notice-result", "footer-capitalized-result"),
     ("commander-open-proof", "commander-open-proof"),
+    ("commander-reopen-proof", "commander-reopen-proof"),
     ("d-inbox-edit-proof", "integrator-edit-proof"),
 ];
 
@@ -3161,6 +3162,14 @@ The target is offline. The hub retains its last provider list until the target r
         "commander-open-proof" => {
             app.open(&threads::orchestrator(), None);
             app.ui.focus_composer = true;
+        }
+        "commander-reopen-proof" => {
+            use yaac_core::commands::Cmd;
+            app.open(&threads::orchestrator(), None);
+            let mut commander = crate::commander::CommanderUi::at(None, None);
+            commander.query = "Commander".into();
+            commander.scene_cursor(Cmd::Commander, true);
+            app.ui.commander = Some(commander);
         }
         "64" | "64@min" | "64@keyboard" | "64@hover" | "64@scrolled" | "65" | "65@empty" | "66" | "66@back-hover" | "66@disabled" => {
             // The Commander (D130): over the orchestrator, every group (64); typed "agent" (65);

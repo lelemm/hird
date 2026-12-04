@@ -511,6 +511,9 @@ pub fn metrics() -> Value {
         "commander": {
             "width": commander::WIDTH, "top": commander::TOP, "query": commander::QUERY,
             "bottom": commander::BOTTOM, "queryPad": commander::QUERY_PAD,
+            "symbols": icon::CAPTION_SYMBOLS.iter().filter_map(|(text, _)| {
+                icon::menu_caption_symbol(*text).map(|glyph| (text.to_string(), json!(u32::from(glyph))))
+            }).collect::<serde_json::Map<String, Value>>(),
         },
         "menu": { "pad": menu::PAD, "header": menu::HEADER, "width": menu::WIDTH, "selectorMin": menu::SELECTOR_MIN,
             "checkItemFrame": menu::CHECK_ITEM_FRAME, "typeAheadMs": menu::TYPE_AHEAD_MS },

@@ -104,7 +104,7 @@ impl CommanderUi {
         root
     }
 
-    fn open(step: Option<(Cmd, StepKind)>, card: Option<(ThreadKey, ItemId)>, ctx: &egui::Context) -> Self {
+    pub(crate) fn open(step: Option<(Cmd, StepKind)>, card: Option<(ThreadKey, ItemId)>, ctx: &egui::Context) -> Self {
         let mut palette = Self::at(step, card);
         palette.opener = ctx.memory(|m| m.focused());
         palette.menu.by_keys = ux_side::last_input_was_key(ctx);

@@ -40,7 +40,8 @@ pub(super) fn command(
         "commander.open" => {
             if app.ui.commander.is_none() {
                 let card = focused_card(app, payload);
-                app.ui.commander = Some(CommanderUi::at(None, card));
+                crate::ux_side::set_last_input_keys(ctx, payload["keyed"] == true);
+                app.ui.commander = Some(CommanderUi::open(None, card, ctx));
             }
         }
         "commander.close" => app.ui.commander = None,
@@ -76,6 +77,7 @@ pub(super) fn command(
                     commands::note_recent(&mut app.ui.recent, id);
                     return Ok(Some(id));
                 }
+                crate::ux_side::set_last_input_keys(ctx, payload["keyed"] == true);
                 commander::activate(app, ctx, ui, &row, &mut actions);
                 app.apply(actions);
             } else {
@@ -161,6 +163,25 @@ mod tests {
     use super::*;
     use yaac_core::demo::threads;
     use yaac_protocol::{ItemBody, RequestState};
+
+    #[test]
+    fn native_commander_preserves_input_mode_when_a_filtered_command_reopens() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        command(&mut app, &ctx, "commander.open", &json!({ "keyed": false })).unwrap();
+        assert_eq!(command_view(&app)["keyed"], false);
+        command(&mut app, &ctx, "commander.close", &Value::Null).unwrap();
+        command(&mut app, &ctx, "commander.open", &json!({ "keyed": true })).unwrap();
+        assert_eq!(command_view(&app)["keyed"], true);
+        command(&mut app, &ctx, "commander.query", &json!({ "text": "Commander" })).unwrap();
+        command(&mut app, &ctx, "commander.pick", &json!({
+            "id": "commander", "query": "Commander", "keyed": true,
+        })).unwrap();
+        let view = command_view(&app);
+        assert_eq!(view["query"], "");
+        assert_eq!(view["keyed"], true);
+        assert!(view["step"].is_null());
+    }
 
     #[test]
     fn commander_keeps_the_focused_approval_scoped_to_its_thread() {
