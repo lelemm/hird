@@ -133,6 +133,8 @@ public partial class MainWindow : Window
 
     private void ApplyFontScale(JsonElement shell)
     {
+        // Parity captures use the host scale while still showing the fixture's chosen font size.
+        if (captureFile is not null) return;
         if (!shell.TryGetProperty("fontScale", out var value) || value.ValueKind != JsonValueKind.Number
             || !value.TryGetDouble(out var scale) || !double.IsFinite(scale) || scale <= 0 || fontScale == scale)
             return;
