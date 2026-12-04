@@ -41,6 +41,30 @@ async function ensureDirectory(directory: string): Promise<void> {
   if (!(await fs.lstat(directory)).isDirectory()) throw new Error(`mesh migration: expected a directory at ${directory}`);
 }
 
+async function backupShortToolOutputs(home: string, proofFile: string, budget: bigint, writer: Persistence):
+  Promise<BackupManifest["shortToolOutputs"]> {
+  const proofs = shortLegacyProofs(home);
+  try {
+    const first = await proofs.next();
+    if (first.done) return undefined;
+    await writer.replaceStream(proofFile, "mesh format-1 short tool output evidence", async function* (chunkBytes) {
+      let totalProofBytes = 0n;
+      for (let next: IteratorResult<ShortLegacyProof> = first; !next.done; next = await proofs.next()) {
+        const row = Buffer.from(`${JSON.stringify(next.value)}\n`);
+        totalProofBytes += BigInt(row.length);
+        if (totalProofBytes > budget) throw new Error("mesh migration: insufficient space for legacy tool output evidence");
+        for (let offset = 0; offset < row.length; offset += chunkBytes) {
+          yield row.subarray(offset, offset + chunkBytes);
+        }
+      }
+    });
+    const bytes = (await sizeOf(proofFile))!;
+    return { bytes: String(bytes), sha256: await checksumFile(proofFile, bytes) };
+  } finally {
+    await proofs.return(undefined);
+  }
+}
+
 /** Called under the home claim after verifying the format-1 recovery inputs. */
 export async function backupLegacyMesh(home: string, previousMessages: number, writer: Persistence): Promise<MeshMigration> {
   const inputs = [];
@@ -80,24 +104,10 @@ export async function backupLegacyMesh(home: string, previousMessages: number, w
     const sha256 = await writer.copyVerified(source, path.join(pending, relative), "mesh format-1 backup", bytes);
     files.push({ path: relative, bytes: bytes.toString(), sha256 });
   }
-  const proofFile = path.join(pending, LEGACY_PROOFS);
-  await writer.replaceStream(proofFile, "mesh format-1 short tool output evidence", async function* (chunkBytes) {
-    let totalProofBytes = 0n;
-    for await (const proof of shortLegacyProofs(home)) {
-      const row = Buffer.from(`${JSON.stringify(proof)}\n`);
-      totalProofBytes += BigInt(row.length);
-      if (totalProofBytes > available - required) throw new Error("mesh migration: insufficient space for legacy tool output evidence");
-      for (let offset = 0; offset < row.length; offset += chunkBytes) {
-        yield row.subarray(offset, offset + chunkBytes);
-      }
-    }
-  });
-  const proofBytes = (await sizeOf(proofFile))!;
+  const shortToolOutputs = await backupShortToolOutputs(home, path.join(pending, LEGACY_PROOFS), available - required, writer);
   const name = randomId("backup-", 12);
   const migration: MeshMigration = { migratedAt: new Date().toISOString(), previousMessages, backup: `${FORMAT_ONE_BACKUPS}/${name}` };
-  const manifest: BackupManifest = {
-    format: 1, ...migration, files, shortToolOutputs: { bytes: String(proofBytes), sha256: await checksumFile(proofFile, proofBytes) },
-  };
+  const manifest: BackupManifest = { format: 1, ...migration, files, shortToolOutputs };
   await writer.replace(path.join(pending, "manifest.json"), "mesh format-1 backup manifest", `${JSON.stringify(manifest)}\n`);
   await writer.runMaintenance(() => fs.rename(pending, path.join(backups, name)));
   await writer.syncDirectory(backups);
