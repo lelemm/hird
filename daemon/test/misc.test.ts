@@ -8,6 +8,7 @@ import * as path from "node:path";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { FAKE, TestClient, emitLateDeletedQuestion, client, fakeOf, opId, readAll, sleep, startDaemon, startThread, text, tmpHome, until, waitTurnDone, RpcFailure } from "./helpers.js";
+import type { InboxListResult } from "../src/protocol/generated/types.js";
 import { AlreadyServing } from "../src/session/server.js";
 import { normaliseRemote } from "../src/session/fsinfo.js";
 
@@ -197,7 +198,7 @@ test("delete (D110): YAAC's record always; the harness's session only when asked
   await daemon.stop("test");
 });
 
-test("native singleton Delete retains its provisional visibility gate after restart", async (t) => {
+test("a native singleton Delete question goes to the inbox and submits to the original request once", async (t) => {
   const home = tmpHome();
   let daemon = await startDaemon(home);
   let host = await client(daemon);
@@ -213,20 +214,45 @@ test("native singleton Delete retains its provisional visibility gate after rest
   const native = runtime.record.native;
   await host.request("thread/delete", { threadId, opId: opId(), alsoInHarness: true });
   assert.equal(fs.existsSync(runtime.dir), false);
-  emitLateDeletedQuestion(daemon, native, "standalone-late-question");
-  const provisional = await until(() => {
-    const row = daemon.core.threadByNative(FAKE, native);
-    return row?.requests.has("standalone-late-question") ? row : undefined;
-  });
+  const requestId = "standalone-late-question";
+  emitLateDeletedQuestion(daemon, native, requestId);
+  const inbox = () => host.request<InboxListResult>("inbox/list", {});
+  const [late] = (await inbox()).requests;
+  assert.equal(late?.requestKind, "dialog");
+  assert.equal(late.title, "From a deleted worker");
+  assert.match(JSON.stringify(late.layout), /Where should I continue/);
   const visible = async () => (await host.request<{ changed: { nativeId: string }[] }>("thread/sync", {})).changed.some(row => row.nativeId === native);
   assert.equal(await visible(), false);
-  await assert.rejects(host.request("thread/read", { threadId: provisional.id }), { code: "thread_not_found" });
+  assert.equal(daemon.core.threadByNative(FAKE, native), undefined);
+  await assert.rejects(host.request("thread/read", { threadId }), { code: "thread_not_found" });
   await host.close();
-  await daemon.stop("test offline singleton visibility");
-  daemon = await startDaemon(home, { env: { YAAC_FAKE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0" } });
+  await daemon.stop("reopen singleton question");
+  daemon = await startDaemon(home);
   host = await client(daemon);
   assert.equal(await visible(), false);
-  await assert.rejects(host.request("thread/read", { threadId: provisional.id }), { code: "thread_not_found" });
+  assert.equal((await inbox()).requests[0]?.requestId, late.requestId);
+  const provider = daemon.core.registry.get(FAKE)!.provider!;
+  let effects = 0;
+  provider.hasPendingRequest = (thread, request) => thread === native && request === requestId && effects === 0;
+  provider.respond = async (thread, request, response) => {
+    effects++;
+    assert.equal(thread, native);
+    assert.equal(request, requestId);
+    assert.deepEqual(response, { requestKind: "question", answers: { q: { selected: [], other: "The report" } } });
+    const record = JSON.parse(fs.readFileSync(path.join(home, "deleted-questions", `${late.requestId}.json`), "utf8"));
+    assert.equal(record.phase, "offered");
+    fakeOf(daemon).events.emit({ type: "requestResolved", thread, requestId: request, by: "client", answer: response });
+  };
+  const reply = { opId: opId(), requestId: late.requestId, response: { requestKind: "dialog", action: "answer", values: { q0: "The report" } } };
+  await host.request("inbox/respond", reply);
+  await host.request("inbox/respond", reply);
+  await assert.rejects(host.request("inbox/respond", { ...reply, opId: opId() }), { code: "request_not_pending" });
+  assert.equal(effects, 1);
+  assert.deepEqual((await inbox()).requests, []);
+  emitLateDeletedQuestion(daemon, native, requestId);
+  assert.deepEqual((await inbox()).requests, []);
+  assert.equal(await visible(), false);
+  assert.equal(fs.existsSync(runtime.dir), false);
 });
 
 test("input validation: models from the live list, images only where the model can see them", async () => {

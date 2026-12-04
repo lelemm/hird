@@ -53,8 +53,7 @@ export function writeAtomic(file: string, data: string | Buffer, mode = 0o600): 
   const tmp = `${file}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
   const fd = fs.openSync(tmp, "w", mode);
   try {
-    if (typeof data === "string") fs.writeSync(fd, data);
-    else fs.writeSync(fd, data);
+    fs.writeFileSync(fd, data);
     fs.fsyncSync(fd);
   } finally {
     fs.closeSync(fd);
@@ -69,6 +68,12 @@ export function writeAtomic(file: string, data: string | Buffer, mode = 0o600): 
 
 export function writeJsonAtomic(file: string, value: unknown): void {
   writeAtomic(file, `${JSON.stringify(value)}\n`);
+}
+
+export function syncDirectory(dir: string): void {
+  if (process.platform === "win32") return;
+  const fd = fs.openSync(dir, "r");
+  try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
 }
 
 /** Reads JSON; `undefined` when absent; throws when present but unreadable. */

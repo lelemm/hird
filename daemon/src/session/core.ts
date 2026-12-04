@@ -8,6 +8,7 @@ import { Terminals } from "./terminals.js";
 import { VoiceSessions } from "../voice/sessions.js";
 import { MAX_SDP_BYTES, VoiceCalls } from "../voice/calls.js";
 import { isLanguageTag } from "../voice/language.js";
+import { DeletedQuestions } from "./deleted-questions.js";
 import { Channels } from "./channels.js";
 import { RetentionJournal, type DeleteEvidence } from "./retention.js";
 import type { HousekeepingCommandRef, HousekeepingReserveParams, HousekeepingStatusParams, HousekeepingStatusResult, ThreadFamilyApplyParams, ThreadFamilyApplyResult } from "../protocol/generated/types.js";
@@ -88,7 +89,7 @@ import { ProviderRegistry, type Instance } from "../providers/registry.js";
 import { withoutSkillCatalog } from "../providers/markup.js";
 import { restoreGeneratedImage } from "../providers/codex/mapping.js";
 import { Emitter } from "../util/emitter.js";
-import { ensureDir, nowIso, randomId, readJson, sha256Hex, writeJsonAtomic } from "../util/fsx.js";
+import { ensureDir, nowIso, randomId, readJson, sha256Hex, syncDirectory, writeJsonAtomic } from "../util/fsx.js";
 import { OUTPUT_HEAD_BYTES, Projection, applyDelta, clone, utf8Head } from "./items.js";
 import { generateThreadTitle } from "./thread-title.js";
 import { CommandExplanations } from "./command-explanations.js";
@@ -420,6 +421,7 @@ export class Core {
   readonly ops: OpLog;
   readonly retention: RetentionJournal;
   readonly channels: Channels;
+  private readonly deletedQuestions: DeletedQuestions;
   readonly uploads: UploadStore;
   readonly projects: ProjectStore;
   readonly gitStatus: GitStatusStore;
@@ -481,6 +483,10 @@ export class Core {
     this.index = new ThreadIndex(opts.home, opts.cleanStart);
     this.ops = new OpLog(path.join(opts.home, "ops.jsonl"), (method, opId, previous) => this.reconcileQueueOperation(method, opId, previous));
     this.retention = new RetentionJournal(opts.home, opts.log);
+    this.deletedQuestions = new DeletedQuestions(opts.home, request => {
+      this.broadcast("inbox/updated", { request });
+      this.activity.emit();
+    });
     this.channels = new Channels(opts.home, {
       thread: (id, nativeThreadId) => {
         const rt = id ? this.threads.get(id) : this.threadForDialog(nativeThreadId);
@@ -946,9 +952,7 @@ export class Core {
 
   /** Whether a thread is in the index (listed to clients). */
   private listed(rt: ThreadRuntime, depth = 0): boolean {
-    if (rt.record.metadataPending && this.removedNativeBinding(rt)) {
-      return this.channels.threadHasPending(rt.id) || (this.metadataFailed(rt) && rt.pendingRequestCount() > 0);
-    }
+    if (rt.record.metadataPending && this.removedNativeBinding(rt)) return false;
     if (this.hasPendingUserWork(rt)) return true;
     if (rt.record.metadataPending) return false;
     if (this.neverCut(rt) || this.isOpen(rt)) return true;
@@ -1008,8 +1012,8 @@ export class Core {
   findThread(id: unknown): ThreadRuntime | undefined {
     if (typeof id !== "string") return undefined;
     const rt = this.threads.get(id);
-    if (rt && !rt.deleted && (!rt.record.metadataPending || this.metadataFailed(rt)
-      || (this.hasPendingUserWork(rt) && !this.removedNativeBinding(rt)))) {
+    if (rt && !rt.deleted && (!rt.record.metadataPending || (!this.removedNativeBinding(rt)
+      && (this.metadataFailed(rt) || this.hasPendingUserWork(rt))))) {
       if (!rt.record.metadataPending && !this.index.get(rt.id) && rt.record.capped) this.bringIn(rt);
       return rt;
     }
@@ -1796,7 +1800,7 @@ export class Core {
 
   busy(): { runningTurns: number; pendingRequests: number; runningCommands: number } {
     let runningTurns = 0;
-    let pendingRequests = this.channels.waiting;
+    let pendingRequests = this.channels.waiting + this.deletedQuestions.waiting;
     let runningCommands = this.terminals.list().length;
     for (const rt of this.threads.values()) {
       if (rt.deleted) continue;
@@ -5438,10 +5442,31 @@ export class Core {
     });
   }
 
+  private retiredBinding(instance: string, store: string | null | undefined, native: string): boolean {
+    return this.retention.committedNativeDelete(instance, store, native)
+      || this.standaloneDeleted.has(JSON.stringify([instance, store, native]));
+  }
+
   private removedNativeBinding(rt: ThreadRuntime): boolean {
     const { instance, storeKey, native } = rt.record;
-    return this.retention.committedNativeDelete(instance, storeKey, native)
-      || this.standaloneDeleted.has(JSON.stringify([instance, storeKey, native]));
+    return this.retiredBinding(instance, storeKey, native);
+  }
+
+  targetInbox(): ReturnType<Channels["inbox"]> {
+    const inbox = this.channels.inbox();
+    inbox.requests.push(...this.deletedQuestions.pending());
+    return inbox;
+  }
+
+  async respondInbox(client: ClientLink, requestId: string, response: unknown): Promise<void> {
+    if (this.deletedQuestions.owns(requestId)) {
+      await this.deletedQuestions.respond(requestId, response, ({ instance, store }) => {
+        const current = this.registry.get(instance);
+        return current?.descriptor.store.key === store ? current.provider ?? undefined : undefined;
+      });
+    } else {
+      this.channels.respond(undefined, requestId, response, client);
+    }
   }
 
   private saveForgotten(deleted: ReadonlySet<string> = this.standaloneDeleted): void {
@@ -5453,10 +5478,7 @@ export class Core {
     const deleted = new Set(this.standaloneDeleted).add(key);
     try {
       this.saveForgotten(deleted);
-      if (process.platform !== "win32") {
-        const dir = fs.openSync(this.opts.home, "r");
-        try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); }
-      }
+      syncDirectory(this.opts.home);
       this.standaloneDeleted.add(key);
     } catch (error) {
       throw rpc("outcome_unknown", `The harness removed the session but YAAC could not record the removal: ${(error as Error).message}`);
@@ -5577,8 +5599,19 @@ export class Core {
       }
       return;
     }
-    const id = this.byNative.get(instanceId, ev.thread, this.storeNow(instanceId));
+    const store = this.storeNow(instanceId);
+    const id = this.byNative.get(instanceId, ev.thread, store);
     let rt = id ? this.threads.get(id) : undefined;
+    if (store && (!rt || rt.record.metadataPending) && this.retiredBinding(instanceId, store, ev.thread)) {
+      if (ev.type === "requestRaised" && ev.request.requestKind === "question") {
+        this.deletedQuestions.observe({ instance: instanceId, store, native: ev.thread, requestId: ev.requestId }, ev.request);
+      } else if (ev.type === "requestResolved") {
+        this.deletedQuestions.confirm({ instance: instanceId, store, native: ev.thread, requestId: ev.requestId });
+      } else if (ev.type === "requestExpired") {
+        this.deletedQuestions.unavailable({ instance: instanceId, store, native: ev.thread, requestId: ev.requestId });
+      }
+      return;
+    }
     if (!rt) {
       if (this.pendingStarts.has(instanceId)) {
         this.bufferEvent(instanceId, ev);
@@ -5951,6 +5984,7 @@ export class Core {
     if (!(await within(this.registry.dispose().catch(() => {}), CLOSE_DISPOSE_WAIT_MS))) {
       this.opts.log(`stop: a provider had not finished closing after ${CLOSE_DISPOSE_WAIT_MS} ms; not waiting for it`);
     }
+    this.deletedQuestions.close();
   }
 
   /** Expose for tests: the last journal sequence of a thread. */

@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { HousekeepingStatusResult, ThreadFamilyApplyResult, ThreadFamilyForecastResult, ThreadOlderResult, ThreadSyncResult } from "../src/protocol/generated/types.js";
+import type { InboxListResult, HousekeepingStatusResult, ThreadFamilyApplyResult, ThreadFamilyForecastResult, ThreadOlderResult, ThreadSyncResult } from "../src/protocol/generated/types.js";
 import { fsio, sha256Hex } from "../src/util/fsx.js";
 import { canonical } from "../src/protocol/json.js";
 import { MeshStore } from "../src/mesh/store.js";
@@ -448,19 +448,26 @@ for (const outcome of ["complete", "late question", "interrupted local commit"] 
       .some((item) => item.kind === "meshSent" && item.message.id === messageId && item.receipt.reason === "threadDeleted"));
     const native = leaf.record.native;
     emitLateDeletedQuestion(daemon, native, "family-late-question");
-    const provisional = await until(() => {
-      const row = daemon.core.threadByNative(FAKE, native);
-      return row?.requests.has("family-late-question") ? row : undefined;
-    }, "the original provisional request staging");
-    assert.equal(provisional.record.metadataPending, true);
+    const inbox = () => host.request<InboxListResult>("inbox/list", {});
+    const [late] = (await inbox()).requests;
+    assert.equal(late?.requestKind, "dialog");
+    assert.equal(late.title, "From a deleted worker");
+    assert.match(JSON.stringify(late.layout), /Where should I continue/);
+    assert.equal(daemon.core.threadByNative(FAKE, native), undefined);
     assert.ok(!(await sync()).changed?.some(row => row.nativeId === native));
-    await assert.rejects(host.request("thread/read", { threadId: provisional.id }), { code: "thread_not_found" });
+    await assert.rejects(host.request("thread/read", { threadId: child.id }), { code: "thread_not_found" });
     await host.close();
     await daemon.stop("test offline Delete visibility");
     daemon = await startDaemon(home, { env: { YAAC_FAKE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0" } });
     host = await attach();
     assert.ok(!(await sync()).changed?.some(row => row.nativeId === native));
-    await assert.rejects(host.request("thread/read", { threadId: provisional.id }), { code: "thread_not_found" });
+    assert.equal((await inbox()).requests[0]?.requestId, late.requestId);
+    await assert.rejects(host.request("inbox/respond", { opId: opId(), requestId: late.requestId,
+      response: { requestKind: "dialog", action: "answer", values: { q0: "The report" } } }), { code: "provider_unavailable" });
+    assert.equal((await inbox()).requests[0]?.state, "pending");
+    await host.request("inbox/respond", { opId: opId(), requestId: late.requestId, response: { requestKind: "dialog", cancelled: true } });
+    assert.deepEqual((await inbox()).requests, []);
+    assert.equal(fs.existsSync(leaf.dir), false);
   });
 }
 

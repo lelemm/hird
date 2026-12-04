@@ -833,6 +833,12 @@ Codex's MCP deadline ended the call, the user can still answer. The answer is qu
 as a marked user message with the same delivery and uncertain-outcome handling as other
 queued user input.
 
+After a completed family or singleton native Delete, a late question from the
+removed worker appears as “From a deleted worker” in the target's Needs you inbox
+(P587). A confirmed live native request can receive the user's explicit answer
+after YAAC durably records the handoff. When that delivery is uncertain, the
+inbox retains the question and offers Dismiss. The thread remains removed.
+
 Codex's question server uses `tool_timeout_sec = 9007199254740991`, which accepted a tool
 call on the installed binary. The `yaac` server retains its 60-second tool deadline.
 The question bridge holds its MCP call open across a daemon restart. It reattaches to the
