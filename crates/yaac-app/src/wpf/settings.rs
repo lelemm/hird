@@ -2709,9 +2709,10 @@ mod tests {
         })).unwrap();
         let view = providers(&app, Some(&local));
         let rows = view["sections"].as_array().unwrap().iter().find(|section| section["id"] == "instances").unwrap()["rows"].as_array().unwrap();
-        let row = rows.iter().find(|row| row["detail"] == "Best used as: Small tests").unwrap();
-        assert_eq!(row["status"], "User-edited");
-        command(&mut app, &mut selected, "settings.action", &row["actions"][0]).unwrap();
+        let row = rows.iter().find(|row| row["detail"] == "Small tests · User-edited").unwrap();
+        let edit = row["actions"].as_array().unwrap().iter()
+            .find(|action| action["id"] == "provider.bestUseEdit").unwrap();
+        command(&mut app, &mut selected, "settings.action", edit).unwrap();
         assert_eq!(app.ui.set.model_guidance_edit.as_ref().unwrap().text, "Small tests");
         let mut values = identity;
         values["bestUse"] = json!("Review focused changes");
