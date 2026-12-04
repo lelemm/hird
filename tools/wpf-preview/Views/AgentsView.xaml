@@ -345,11 +345,11 @@
     <Border x:Name="Docked" Background="{DynamicResource YaacPanel}" Padding="11,8" Visibility="Collapsed"
             MouseEnter="OnAgentHover" MouseMove="OnAgentHover" MouseLeave="OnDockLeave">
       <DockPanel>
-        <DockPanel DockPanel.Dock="Top" Margin="2,0,0,5">
+        <DockPanel DockPanel.Dock="Top" Margin="9,0,0,5">
           <Button x:Name="UndockButton" DockPanel.Dock="Right" Click="OnUndock" Content="Undock"
                   ToolTip="Back to the pill" Padding="8,2" Width="72" Height="32" Margin="0,-4,-3,0"
                   AutomationProperties.AutomationId="agents.undock" />
-          <TextBlock Text="Related agents" FontWeight="SemiBold" VerticalAlignment="Center"
+          <TextBlock Text="Related agents" FontSize="16" FontWeight="Bold" VerticalAlignment="Center"
                      TextTrimming="CharacterEllipsis" AutomationProperties.HeadingLevel="Level1"
                      AutomationProperties.AutomationId="agents.title" />
         </DockPanel>
