@@ -272,10 +272,21 @@ public partial class MainWindow
             foreach (var element in CaptureControls(pane))
             {
                 var id = AutomationProperties.GetAutomationId(element);
-                if (id.StartsWith("terminal.", StringComparison.Ordinal) &&
-                    !id.StartsWith("terminal.panel.", StringComparison.Ordinal) && id != "terminal.grid")
-                    Surface(id, element, element is ButtonBase or TextBox,
-                        element as TextBlock ?? CaptureDescendant<TextBlock>(element, "TerminalLabel"));
+                if (!id.StartsWith("terminal.", StringComparison.Ordinal) ||
+                    id.StartsWith("terminal.panel.", StringComparison.Ordinal) || id == "terminal.grid")
+                    continue;
+                if (element is TextBox query && IsIncludedInCapture(query, root))
+                {
+                    var bounds = BoundsIn(query, root);
+                    var left = query.BorderThickness.Left + query.Padding.Left;
+                    var right = query.BorderThickness.Right + query.Padding.Right;
+                    var field = new Rect(bounds.Left + left, bounds.Top, Math.Max(0, bounds.Width - left - right), bounds.Height);
+                    Record(id, bounds, true, query.Text.Length == 0 ? null : MeasureCaptureText(query, query.Text, field));
+                    continue;
+                }
+                var label = element as TextBlock ?? (element as ButtonBase)?.Content as TextBlock
+                    ?? CaptureDescendant<TextBlock>(element, "TerminalLabel");
+                Surface(id, element, element is ButtonBase, label);
             }
             var clip = BoundsIn(pane.TabScroll, root);
             foreach (var element in CaptureControls(pane.TabStrip))
