@@ -83,6 +83,8 @@ pub struct Type {
 pub mod text {
     use super::Type;
     pub const CAPTION: Type = Type { size: 12.0, line: 16.0, bold: false };
+    /// Wrapped guidance uses the font's compact paragraph advance.
+    pub const CAPTION_PARAGRAPH: Type = Type { line: 14.0, ..CAPTION };
     pub const UI: Type = Type { size: 14.0, line: 20.0, bold: false };
     pub const ROW_TITLE: Type = Type { size: 14.0, line: 20.0, bold: true };
     pub const MESSAGE: Type = Type { size: 15.0, line: 22.0, bold: false };

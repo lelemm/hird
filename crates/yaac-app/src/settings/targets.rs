@@ -1,7 +1,7 @@
 //! Targets layout and its bindings to the desktop controller.
 
 use crate::anchors::PopupSurface as _;
-use super::{heading, paragraph, single_line, tip};
+use super::{caption_paragraph, heading, paragraph, single_line, tip};
 
 use std::sync::mpsc;
 
@@ -57,8 +57,7 @@ pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
         }
         if let Some(note) = &section.note {
             ui.add_space(section.note_gap());
-            ui.add(egui::Label::new(egui::RichText::new(note).font(ux::font(text::CAPTION))
-                .line_height(Some(model::SECTION_NOTE_LINE)).color(p.text2)).wrap());
+            caption_paragraph(ui, &p, note);
         }
         if section.id == SectionId::Ssh {
             if let Some(ref flow) = view.ssh_flow {

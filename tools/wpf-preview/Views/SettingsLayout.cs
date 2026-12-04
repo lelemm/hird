@@ -378,6 +378,8 @@ public partial class SettingsView
                 title.Margin = new Thickness();
                 detail.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.caption.size");
                 detail.Margin = new Thickness(0, gap, 0, gap);
+                detail.LineHeight = section.GetProperty("guidanceLine").GetDouble();
+                detail.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
             }
             var sharedHeader = setting && inlineActions;
             var appearanceHeader = Str(section, "id") == "customThemes";
@@ -841,7 +843,7 @@ public partial class SettingsView
             formStatusMark.Visibility = error ? Visibility.Visible : Visibility.Collapsed;
             status.SetResourceReference(TextBlock.ForegroundProperty, error ? "YaacText" : "YaacMuted");
             status.SetResourceReference(TextBlock.FontSizeProperty, error ? "Design.type.ui.size" : "Design.type.caption.size");
-            status.SetResourceReference(TextBlock.LineHeightProperty, error ? "Design.type.ui.line" : "Design.type.caption.line");
+            status.LineHeight = row.GetProperty("statusLine").GetDouble();
             status.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
             Root.Margin = new Thickness();
             Grid.SetRow(fieldHost, 0);
@@ -855,6 +857,7 @@ public partial class SettingsView
             label.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.ui.size");
             label.SetResourceReference(TextBlock.LineHeightProperty, "Design.type.ui.line");
             label.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+            label.FontWeight = Flag(row, "labelBold") ? FontWeights.Bold : FontWeights.Normal;
             label.Height = Metric("control.height");
             label.Padding = new Thickness(0, (label.Height - label.LineHeight) / 2, 0, 0);
             AutomationProperties.SetAutomationId(label, Str(row, "labelAnchor"));

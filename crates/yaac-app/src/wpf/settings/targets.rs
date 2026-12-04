@@ -88,7 +88,7 @@ pub(super) fn view(app: &YaacApp) -> Value {
         }
         if let Some(note) = group.note {
             rows.push(json!({
-                "id": "note", "detail": note, "targetNoteLine": shared::SECTION_NOTE_LINE,
+                "id": "note", "detail": note, "targetNoteLine": yaac_core::design::text::CAPTION_PARAGRAPH.line,
                 "noteGap": note_gap,
             }));
         }
