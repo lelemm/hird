@@ -183,12 +183,68 @@ fn an_update_that_arrives_before_a_live_item_started_survives_the_start() {
     t.apply(&event, 2);
     known_turn.apply(&event, 2);
     assert!(t.item(&start.id).is_none());
-    assert!(known_turn.item(&start.id).is_none(), "even an active turn does not establish an item's position");
+    assert_eq!(text(&known_turn, "live"), "partial", "active recovery restores a running row immediately");
     for transcript in [&mut t, &mut known_turn] {
         transcript.apply(&ev(3, ThreadEvent::ItemStarted(ItemEvent { item: start.clone() })), 3);
         assert_eq!(text(transcript, "live"), "partial");
         assert_eq!(transcript.index_of(&start.id), Some(1));
     }
+}
+
+#[test]
+fn a_live_recovery_update_places_the_running_item_and_accepts_deltas() {
+    let mut t = Transcript::new();
+    let prior = Item {
+        started_at: Some(yaac_core::time::timestamp(100)),
+        ..agent("prior", "Earlier reply", ItemStatus::Completed)
+    };
+    t.replace_all(vec![prior], 1);
+    t.older_cursor = Some("history:prior".into());
+    t.active_turn = Some("running".into());
+    let recovered = Item {
+        turn_id: "running".into(),
+        ..agent("a", "recovered", ItemStatus::InProgress)
+    };
+    let update = |seq, item| ev(seq, ThreadEvent::ItemUpdated(ItemUpdatedEvent { item, through_seq: None }));
+    t.apply(&update(2, recovered), 2);
+    assert_eq!(t.index_of(&"a".into()), Some(1));
+    t.apply(&delta(3, " text"), 3);
+    assert_eq!(text(&t, "a"), "recovered text");
+
+    // A creation time after the window is evidence of live placement even before the
+    // subscription has identified the active turn. A completion time by itself is not.
+    let recently_started = Item {
+        started_at: Some(yaac_core::time::timestamp(101)),
+        ..agent("new", "A new item", ItemStatus::Completed)
+    };
+    let historical = Item {
+        started_at: Some(yaac_core::time::timestamp(90)),
+        completed_at: Some(yaac_core::time::timestamp(102)),
+        turn_id: "running".into(),
+        ..agent("off-page", "Off-page item from the active turn", ItemStatus::InProgress)
+    };
+    t.apply(&update(4, recently_started), 4);
+    t.apply(&update(5, historical), 5);
+    assert_eq!(t.index_of(&"new".into()), Some(2));
+    assert!(t.item(&"off-page".into()).is_none());
+}
+
+#[test]
+fn a_replayed_start_keeps_the_held_bodys_sequence_floor() {
+    let mut t = Transcript::new();
+    let update = |seq, body| ev(seq, ThreadEvent::ItemUpdated(ItemUpdatedEvent {
+        item: agent("a", body, ItemStatus::InProgress), through_seq: None,
+    }));
+    t.apply(&update(9, "at nine"), 9);
+    t.begin_reset();
+    t.finish_reset(JournalPosition { epoch: Epoch(3), seq: Seq(3) }, 10);
+    t.apply(&ev(4, ThreadEvent::ItemStarted(ItemEvent { item: agent("a", "", ItemStatus::InProgress) })), 11);
+    assert_eq!(text(&t, "a"), "at nine");
+    assert!(!t.apply(&update(5, "stale update"), 12));
+    assert!(!t.apply(&delta(9, "stale delta"), 13));
+    assert_eq!(text(&t, "a"), "at nine");
+    assert!(t.apply(&delta(10, " plus fresh delta"), 14));
+    assert_eq!(text(&t, "a"), "at nine plus fresh delta");
 }
 
 #[test]

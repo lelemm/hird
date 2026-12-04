@@ -314,17 +314,20 @@ impl Transcript {
                     self.active_turn = None;
                 }
             }
-            ThreadEvent::ItemStarted(e) => self.place_item(&e.item, seq, rev, false),
+            // A recovered item may already have a full body when its original start arrives.
+            ThreadEvent::ItemStarted(e) if !self.index.contains_key(&e.item.id) => self.place_item(&e.item, seq, rev, false),
+            ThreadEvent::ItemStarted(_) => {}
             ThreadEvent::ItemCompleted(e) => self.place_item(&e.item, seq, rev, true),
             ThreadEvent::ItemUpdated(e) => {
                 let item = &e.item;
                 let actionable = matches!(&item.body, ItemBody::Request(r)
                     if matches!(r.state, RequestState::Pending | RequestState::Submitted));
-                if self.index.contains_key(&item.id) || actionable || self.pending.iter().any(|p| p.matches(item)) {
-                    self.apply_item(item, rev);
+                if self.index.contains_key(&item.id) || actionable || self.pending.iter().any(|p| p.matches(item))
+                    || self.is_live_update(item)
+                {
+                    self.place_item(item, seq, rev, true);
                 } else {
                     // Even a loaded turn may have earlier rows beyond the history edge.
-                    // Only history or the item's own start/completion can place this ID.
                     self.hold_update(item.clone(), seq);
                 }
             }
@@ -372,6 +375,22 @@ impl Transcript {
         }
     }
 
+    fn is_live_update(&self, item: &Item) -> bool {
+        if self.history_away || self.newer_cursor.is_some() {
+            return false;
+        }
+        // Use creation time, since a historical card can get a fresh completion timestamp.
+        let started_at = |item: &Item| item.started_at.as_ref().and_then(crate::time::secs);
+        let started = started_at(item);
+        let newer = started.zip(self.items.iter().rev().find_map(started_at)).is_some_and(|(item, last)| item > last);
+        let before_window = self.older_cursor.is_some()
+            && started.zip(self.items.iter().find_map(started_at)).is_some_and(|(item, first)| item < first);
+        // Recovery can publish an in-progress item before its start event. A completed
+        // historical row sharing that turn still needs its original position from history.
+        let running = self.active_turn.as_ref() == Some(&item.turn_id) && item.status == yaac_protocol::ItemStatus::InProgress;
+        newer || (running && !before_window)
+    }
+
     fn hold_update(&mut self, item: Item, seq: Seq) {
         if self.unplaced_updates.get(&item.id).is_some_and(|(_, held_seq)| *held_seq >= seq) {
             return;
@@ -389,9 +408,13 @@ impl Transcript {
             self.apply_item(item, rev);
             return;
         };
-        let (item, seq) = if completed && seq >= held_seq { (item, seq) } else { (&held, held_seq) };
-        if !self.apply_item(item, rev) {
-            self.hold_update(item.clone(), seq);
+        let (item, body_seq) = if completed && seq >= held_seq { (item, seq) } else { (&held, held_seq) };
+        if self.apply_item(item, rev) {
+            if body_seq > seq {
+                self.cover_item_through(&item.id, body_seq);
+            }
+        } else {
+            self.hold_update(item.clone(), body_seq);
         }
     }
 
@@ -533,11 +556,15 @@ impl Transcript {
 
     /// Record which items are already up to date past the first page's journal position.
     pub(crate) fn cover_history_items(&mut self, covered: HashMap<ItemId, Seq>) {
-        self.covered_through = self.covered_through.max(covered.values().copied().max().unwrap_or_default());
         for (id, seq) in covered {
-            let covered = self.covered_items.entry(id).or_default();
-            *covered = (*covered).max(seq);
+            self.cover_item_through(&id, seq);
         }
+    }
+
+    fn cover_item_through(&mut self, id: &ItemId, seq: Seq) {
+        self.covered_through = self.covered_through.max(seq);
+        let covered = self.covered_items.entry(id.clone()).or_default();
+        *covered = (*covered).max(seq);
     }
 
     fn history_items(&mut self, mut items: Vec<Item>, snapshot_seq: Seq) -> Vec<Item> {
@@ -547,8 +574,7 @@ impl Transcript {
             let snapshot_seq = self.covered_items.get(&item.id).copied().unwrap_or_default().max(snapshot_seq);
             let covered = merge_held_item(&mut self.unplaced_updates, item, snapshot_seq);
             if covered > current {
-                self.covered_through = self.covered_through.max(covered);
-                self.covered_items.insert(item.id.clone(), covered);
+                self.cover_item_through(&item.id, covered);
             }
         }
         items.reverse();
