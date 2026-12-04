@@ -259,6 +259,7 @@ pub mod settings {
     pub const THEME_SWATCH: f32 = 12.0;
     pub const THEME_SWATCH_RADIUS: f32 = 4.0;
     pub const DISTRO_FIELD_MAX: f32 = 7.0 * super::space::XXL;
+    pub const SECTION_ACTION_OUTSET: f32 = super::control::PAD_X;
 
     #[derive(Clone, Copy, serde::Serialize)]
     #[serde(rename_all = "camelCase")]

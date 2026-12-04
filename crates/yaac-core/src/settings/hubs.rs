@@ -50,6 +50,7 @@ pub struct HubFormLayout {
     pub note_gap: f32,
     pub actions_gap: f32,
     pub actions_spacing: f32,
+    pub rename_after: f32,
 }
 
 pub const HUB_FORM_LAYOUT: HubFormLayout = HubFormLayout {
@@ -57,6 +58,7 @@ pub const HUB_FORM_LAYOUT: HubFormLayout = HubFormLayout {
     note_gap: crate::design::space::L,
     actions_gap: crate::design::space::XL,
     actions_spacing: crate::design::space::ITEM_GAP_X,
+    rename_after: crate::design::space::L,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

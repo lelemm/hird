@@ -43,7 +43,8 @@ fn desktop(app: &YaacApp) -> Value {
                 saved_hub_heading()));
             let base = "settings.flow.renameHub";
             let form = rename(&hub.name, &hub.own_name, label);
-            sections.push(panel("renameHub", &format!("Rename {}", hub.name), base, form));
+            sections.push(with(panel("renameHub", &format!("Rename {}", hub.name), base, form),
+                json!({ "gapAfter": shared::HUB_FORM_LAYOUT.rename_after })));
         }
     }
     if sections.is_empty() {
@@ -125,7 +126,9 @@ fn cancel_button(base: &str, id: &str) -> Value {
 #[cfg(feature = "hub")]
 fn saved_hub_heading() -> Value {
     json!({
-        "detail": shared::SAVED_HUBS_NOTE, "inlineActions": true, "actions": [
+        "detail": shared::SAVED_HUBS_NOTE, "inlineActions": true, "labelHeader": true,
+        "headerActionOutset": yaac_core::design::settings::SECTION_ACTION_OUTSET,
+        "actions": [
             with(action("hubs.openAdd", shared::ADD_HUB, true), json!({
                 "kind": "quiet", "anchor": "settings.section.savedHubs.action.add",
             }))

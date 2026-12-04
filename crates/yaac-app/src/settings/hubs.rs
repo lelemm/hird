@@ -234,7 +234,7 @@ fn hub_row(ui: &mut Ui, app: &mut YaacApp, hub: &HubRow, actions: &mut Vec<Actio
             }
             focus(ui, &format!("{base}.action.rename"));
         }
-        ui.add_space(space::L);
+        ui.add_space(model::HUB_FORM_LAYOUT.rename_after);
     }
 }
 
@@ -377,7 +377,7 @@ pub(super) fn header(
     };
     let bounds = bounds(ui, row::ONE);
     let width = button_size(ui, value).x;
-    let hit = bounds.with_min_x(bounds.right() - width + control::PAD_X);
+    let hit = bounds.with_min_x(bounds.right() - width + settings::SECTION_ACTION_OUTSET);
     let hit = Rect::from_min_size(hit.min, vec2(width, control::HEIGHT));
     let title_box = bounds.with_max_x(hit.left() - space::L);
     let ink = single_line(ui, title_box, title, text::SECTION, p.text, false);

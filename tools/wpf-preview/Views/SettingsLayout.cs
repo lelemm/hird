@@ -350,7 +350,9 @@ public partial class SettingsView
             var anchor = Str(section, "anchor");
             if (IsPanel && anchor.Length > 0)
             {
-                Root.Margin = new Thickness(0, Metric(Flag(section, "providerForm") ? "settings.providerForm.openGap" : "space.l"), 0, 0);
+                var after = section.Value("gapAfter") is { ValueKind: JsonValueKind.Number } gapAfter
+                    ? gapAfter.GetDouble() : 0;
+                Root.Margin = new Thickness(0, Metric(Flag(section, "providerForm") ? "settings.providerForm.openGap" : "space.l"), 0, after);
                 Root.Padding = new Thickness(Metric("space.l"));
                 Root.BorderThickness = new Thickness();
                 Root.SetResourceReference(Border.BackgroundProperty, "YaacPanel");
@@ -398,7 +400,9 @@ public partial class SettingsView
                 header.PositionSectionActions(!labelHeader && !auxiliaryHeader);
             if (titleOwnsAnchor)
             {
-                header.Root.Margin = new Thickness(0, 0, labelHeader ? 0 : -Metric("control.padX"), 0);
+                var outset = section.Value("headerActionOutset") is { ValueKind: JsonValueKind.Number } headerOutset
+                    ? headerOutset.GetDouble() : labelHeader ? 0 : Metric("control.padX");
+                header.Root.Margin = new Thickness(0, 0, -outset, 0);
                 title.Margin = new Thickness(0, 0, Metric(auxiliaryHeader || labelHeader ? "space.l" : "space.s"), 0);
                 title.Height = Metric("control.height");
                 title.Padding = new Thickness(0, (title.Height - title.LineHeight) / 2, 0, 0);
