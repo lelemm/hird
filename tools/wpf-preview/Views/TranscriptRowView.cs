@@ -22,6 +22,7 @@ public sealed class TranscriptRowView : UserControl
     private readonly TextBlock stamp = Label(color: TranscriptColors.Muted);
     private readonly WrapPanel taskHeader = new() { Margin = new Thickness(0, 0, 0, 5) };
     private readonly TextBlock handoffDivider = Label(color: TranscriptColors.Muted);
+    internal TextBlock CompactionCaptionForCapture => handoffDivider;
     private readonly Grid handoffRule = new() { Margin = new Thickness(0, 10, 0, 3) };
     private readonly WrapPanel attachments = new();
     private readonly WrapPanel actions = new();
