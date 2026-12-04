@@ -586,7 +586,7 @@ public partial class MainWindow : Window
 
     private void PositionFirstRun()
     {
-        SettingsPane.Margin = new Thickness(firstRun ? SidebarColumn.Width.Value + SidebarGap.Width.Value : 0, 0, 0, 0);
+        SettingsPane.Margin = new Thickness(firstRun ? SidebarColumn.Width.Value : 0, 0, 0, 0);
     }
 
     private void RailNewClicked(object sender, RoutedEventArgs args) => Send("shell.new");
@@ -647,7 +647,7 @@ public partial class MainWindow : Window
     private void ApplyChatWidth(double viewport)
     {
         if (!paneSizingReady || viewport <= 0 || ComposerColumn is null || TranscriptPane is null || TranscriptPreviewPane is null) return;
-        var gutter = DesignResources.Number("space.chatGutter");
+        var gutter = DesignResources.Number(floatingChatGutter ? "shell.pillGutter" : "space.chatGutter");
         var rail = DesignResources.Number("timeline.column");
         var minimum = Math.Min(DesignResources.Number("shell.columnMin"), Math.Max(0, viewport - rail - DesignResources.Number("scroll.gutter")));
         var max = Math.Max(minimum, viewport - Math.Max(gutter, rail) - gutter);

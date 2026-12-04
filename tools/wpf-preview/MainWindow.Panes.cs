@@ -22,6 +22,7 @@ public partial class MainWindow
     private bool narrowSidebarOpen;
     private double sidebarWidth = 280;
     private double dockWidth = 300;
+    private bool floatingChatGutter;
     private PaneDrag? paneDrag;
     private sealed record PaneDrag(bool Sidebar, double Origin, double Width);
 
@@ -124,29 +125,35 @@ public partial class MainWindow
     {
         double room = Math.Max(0, ThreadColumns.ActualWidth - 5);
         bool split = BrowserPane.Visibility == Visibility.Visible && BrowserDivider.Visibility == Visibility.Visible;
-        const double minimumPane = 280, minimumChat = 360, pillGutter = 64;
+        const double minimumPane = 280, minimumChat = 360;
         BrowserColumn.MinWidth = split ? Math.Min(minimumPane, Math.Max(0, room - minimumChat)) : 0;
         BrowserChatColumn.MinWidth = split ? Math.Min(minimumChat, room) : 0;
 
         // Fold the dock before shrinking the conversation, and preserve the saved dock preference.
         var available = ChatRegion.ActualWidth;
         AgentsPane.SetDockFolded(NarrowWorkspace || split && available < minimumChat + DockMinWidth);
-        bool docked = AgentsPane.IsDocked && AgentsPane.Visibility == Visibility.Visible;
+        var related = AgentsPane.Visibility == Visibility.Visible;
+        bool docked = AgentsPane.IsDocked && related;
+        var floating = related && !docked;
         var requested = paneDrag is { Sidebar: false } drag ? DraggedWidth(drag) : null;
         var width = Math.Clamp(requested ?? dockWidth, DockMinWidth, DockMaxWidth);
-        DockColumn.Width = new GridLength(AgentsPane.Visibility != Visibility.Visible ? 0 : docked
+        DockColumn.Width = new GridLength(docked
             ? Math.Min(width, Math.Min(Workspace.ActualWidth * .4, Math.Max(DockMinWidth, available - minimumChat)))
-            : Math.Min(pillGutter, available));
+            : 0);
+        Grid.SetColumn(AgentsPane, docked ? 1 : 0);
         ChatWork.Visibility = panelMaximised && docked ? Visibility.Collapsed : Visibility.Visible;
-        TerminalPanelHost.Margin = new Thickness(0, 0, panelMaximised && !docked ? DockColumn.Width.Value : 0, 0);
-        var floatingReserve = AgentsPane.Visibility == Visibility.Visible && !docked
-            ? Math.Min(pillGutter, Math.Max(0, available - minimumChat) / 2) : 0;
-        BrowserChat.Margin = new Thickness(floatingReserve, 0, 0, 0);
+        var pillGutter = paneSizingReady ? DesignResources.Number("shell.pillGutter") : 0;
+        TerminalPanelHost.Margin = new Thickness(0, 0, panelMaximised && floating ? pillGutter : 0, 0);
+        if (floatingChatGutter != floating)
+        {
+            floatingChatGutter = floating;
+            ApplyChatWidth(BrowserChat.ActualWidth);
+        }
         DockSplitter.Visibility = docked ? Visibility.Visible : Visibility.Collapsed;
         DockSplitter.IsHitTestVisible = paneSizingReady;
-        AgentsPane.HorizontalAlignment = docked ? HorizontalAlignment.Stretch : HorizontalAlignment.Center;
+        AgentsPane.HorizontalAlignment = docked ? HorizontalAlignment.Stretch : HorizontalAlignment.Right;
         AgentsPane.VerticalAlignment = docked ? VerticalAlignment.Stretch : VerticalAlignment.Center;
-        AgentsPane.Margin = new Thickness(0);
+        AgentsPane.Margin = new Thickness(0, 0, floating && paneSizingReady ? DesignResources.Number("space.m") : 0, 0);
         PaneCaptionRule.Visibility = split ? Visibility.Visible : Visibility.Collapsed;
         if (split)
             Canvas.SetLeft(PaneCaptionRule, BrowserDivider.TranslatePoint(new Point(BrowserDivider.ActualWidth / 2, 0), ThreadContent).X);

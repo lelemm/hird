@@ -132,7 +132,7 @@
     <Grid x:Name="Workspace">
       <Grid.ColumnDefinitions>
         <ColumnDefinition x:Name="SidebarColumn" Width="280" />
-        <ColumnDefinition x:Name="SidebarGap" Width="1" />
+        <ColumnDefinition Width="0" />
         <ColumnDefinition Width="*" />
       </Grid.ColumnDefinitions>
 
@@ -176,6 +176,8 @@
           </Popup>
         </Grid>
       </Border>
+      <Border Grid.Column="0" HorizontalAlignment="Right" Width="1" Panel.ZIndex="2" IsHitTestVisible="False"
+              Background="{DynamicResource YaacRule}" />
       <Thumb x:Name="SidebarSplitter" Grid.Column="1" Panel.ZIndex="3" Style="{StaticResource PaneSplitter}"
              Margin="-3,0,-3,0" HorizontalAlignment="Center" IsHitTestVisible="False"
              DragStarted="PaneDragStarted" DragDelta="PaneDragDelta" DragCompleted="PaneDragCompleted"
