@@ -71,7 +71,9 @@ public sealed partial class TranscriptRowView
         {
             var origin = new WrapPanel();
             var caption = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
-            caption.Children.Add(RequestLabel(peer.Value("headingPrefix").Text(), "caption", TranscriptColors.Muted));
+            var prefix = RequestLabel(peer.Value("headingPrefix").Text(), "caption", TranscriptColors.Muted);
+            prefix.Name = "ApprovalOriginPrefix";
+            caption.Children.Add(prefix);
             var bound = row;
             void Activate(JsonElement descriptor)
             {
@@ -81,7 +83,9 @@ public sealed partial class TranscriptRowView
             approvalOrigin.SetResourceReference(MinHeightProperty, "Design.type.caption.line");
             approvalOrigin.ToolTip = peer.Value("detail").OptionalText();
             caption.Children.Add(approvalOrigin);
-            caption.Children.Add(RequestLabel(peer.Value("suffix").Text(), "caption", TranscriptColors.Muted));
+            var suffix = RequestLabel(peer.Value("suffix").Text(), "caption", TranscriptColors.Muted);
+            suffix.Name = "ApprovalOriginSuffix";
+            caption.Children.Add(suffix);
             AutomationProperties.SetAutomationId(caption, anchor + ".origin");
             caption.SetResourceReference(MarginProperty, "Design.space.s.right");
             origin.Children.Add(caption);
@@ -96,6 +100,7 @@ public sealed partial class TranscriptRowView
 
         var title = RequestLabel(data.Value("title").Text(), "rowTitle", TranscriptColors.Text);
         AutomationProperties.SetAutomationId(title, anchor + ".title");
+        AutomationProperties.SetItemStatus(title, title.Text);
         AddApprovalLine(RequestGlyphLine(title, data.Value("icon").OptionalText(), "row.icon", "row.slot", "row.gap"), "xs");
 
         foreach (var line in data.Value("lines").Elements())
@@ -186,11 +191,13 @@ public sealed partial class TranscriptRowView
         var x = DesignResources.Number("space.m");
         command.Padding = new Thickness(x, copyMargin, copyMargin, copyMargin);
         AutomationProperties.SetAutomationId(command, anchor + ".command");
-        void ShowCopy() => copy.Opacity = command.IsMouseOver || copy.IsKeyboardFocused || feedback.IsEnabled ? 1 : 0;
+        var copyLabel = (TextBlock)copy.Content;
+        void ShowCopy() => copy.Opacity = command.IsMouseOver || copy.IsKeyboardFocused || feedback.IsEnabled
+            || Application.Current.MainWindow is MainWindow { IsPreparingCapture: true } ? 1 : 0;
         feedback.Tick += (_, _) =>
         {
             feedback.Stop();
-            copy.Content = copyText;
+            copyLabel.Text = copyText;
             AutomationProperties.SetName(copy, copyText);
             ShowCopy();
         };
@@ -201,7 +208,7 @@ public sealed partial class TranscriptRowView
         copy.Click += (_, _) =>
         {
             TranscriptText.Copy(full);
-            copy.Content = copied;
+            copyLabel.Text = copied;
             AutomationProperties.SetName(copy, copied);
             feedback.Stop();
             feedback.Start();
@@ -225,7 +232,7 @@ public sealed partial class TranscriptRowView
                 saved.Expanded[anchor] = expanded;
                 body.Text = expanded ? full : folded;
                 var caption = fold.Value(expanded ? "fewer" : "all").Text();
-                toggle.Content = caption;
+                ((TextBlock)toggle.Content).Text = caption;
                 AutomationProperties.SetName(toggle, caption);
             };
             prose.Children.Add(toggle);
@@ -247,9 +254,9 @@ public sealed partial class TranscriptRowView
         var hint = descriptor.Value("key").OptionalText();
         if (hint is not null)
         {
-            var caption = RequestLabel(descriptor.Value("label").Text(), "ui", TranscriptColors.Text);
-            caption.Foreground = (Brush)button.FindResource(primary ? "YaacOnAccent" : "YaacText");
-            caption.FontWeight = button.FontWeight;
+            var caption = (TextBlock)button.Content;
+            button.Content = null;
+            caption.TextWrapping = TextWrapping.NoWrap;
             var key = hint == "Enter" ? RequestGlyph("return", "type.caption.size",
                 primary ? caption.Foreground : TranscriptColors.Muted)
                 : RequestLabel(hint, "caption", TranscriptColors.Muted);
@@ -271,9 +278,17 @@ public sealed partial class TranscriptRowView
         var button = new Button
         {
             Style = (Style)Application.Current.FindResource(primary ? "YaacPrimaryButton" : "YaacQuietButton"),
-            Content = label,
+            Content = RequestLabel(label, small ? "caption" : "ui",
+                small ? TranscriptColors.Muted : TranscriptColors.Text),
             VerticalAlignment = VerticalAlignment.Center,
         };
+        var text = (TextBlock)button.Content;
+        text.Name = "ApprovalButtonLabel";
+        if (primary)
+        {
+            text.SetResourceReference(TextBlock.ForegroundProperty, "YaacOnAccent");
+            text.FontWeight = button.FontWeight;
+        }
         button.SetResourceReference(Control.FontSizeProperty, small ? "Design.type.caption.size" : "Design.type.ui.size");
         button.SetResourceReference(MinHeightProperty, small ? "Design.control.heightSmall" : "Design.control.height");
         button.SetResourceReference(Control.PaddingProperty, small ? "Design.control.padXSmall.horizontal" : "Design.control.padX.horizontal");
@@ -374,6 +389,8 @@ internal sealed class ApprovalActionPanel : Panel
             {
                 var child = InternalChildren[item];
                 var width = Math.Min(widths[item], room);
+                if (child is Button { Content: DockPanel face } && face.Children[^1] is TextBlock caption)
+                    caption.TextWrapping = width < widths[item] ? TextWrapping.Wrap : TextWrapping.NoWrap;
                 child.Measure(new Size(width, available.Height));
                 height = Math.Max(height, child.DesiredSize.Height);
                 positions.Add((child, new Rect(left, top, width, child.DesiredSize.Height)));

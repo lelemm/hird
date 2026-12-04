@@ -396,7 +396,7 @@ public sealed partial class TranscriptRowView : UserControl
         taskHeader.Children.Clear();
         if (peer.ValueKind != JsonValueKind.Object)
             return;
-        var from = Label(peer.Value("headingPrefix").OptionalText() ?? "From ", color: TranscriptColors.Muted);
+        var from = Label(peer.Value("headingPrefix").Text(), color: TranscriptColors.Muted);
         taskHeader.Children.Add(from);
         var bound = row;
         taskHeader.Children.Add(TranscriptActivity.AgentPill(peer, descriptor =>

@@ -11,6 +11,8 @@ namespace Yaac.WpfPreview;
 
 public partial class MainWindow
 {
+    internal bool IsPreparingCapture => captureFile is not null;
+
     private void SaveCaptureAnchors(FrameworkElement root, string file, Size size)
     {
         var anchors = new Dictionary<string, object>();
@@ -197,10 +199,20 @@ public partial class MainWindow
             if (id.StartsWith("transcript.card.", StringComparison.Ordinal) && IsIncludedInCapture(element, root))
             {
                 var clip = Rect.Intersect(BoundsIn(TranscriptPane.Rows, root), new Rect(size));
-                var label = element as TextBlock ?? CaptureDescendant<TextBlock>(element, "AgentLabel");
-                var text = label is null ? (Rect?)null : Rect.Intersect(TextBounds(label, root), clip);
-                var visual = element is TextBlock && text.HasValue ? text.Value : Rect.Intersect(BoundsIn(element, root), clip);
-                Record(id, visual, element is Button, text);
+                var label = element as TextBlock ?? CaptureDescendant<TextBlock>(element, "AgentLabel")
+                    ?? CaptureDescendant<TextBlock>(element, "ApprovalButtonLabel");
+                var text = label is null ? (Rect?)null : TextBounds(label, root);
+                if (id.EndsWith(".origin", StringComparison.Ordinal) && text is Rect originText)
+                {
+                    foreach (var name in new[] { "ApprovalOriginPrefix", "ApprovalOriginSuffix" })
+                        if (CaptureDescendant<TextBlock>(element, name) is { } part)
+                            originText.Union(TextBounds(part, root));
+                    text = originText;
+                }
+                var visual = text.HasValue && (element is TextBlock || id.EndsWith(".origin", StringComparison.Ordinal))
+                    ? text.Value : BoundsIn(element, root);
+                Record(id, Rect.Intersect(visual, clip), element is Button,
+                    text.HasValue ? Rect.Intersect(text.Value, clip) : null);
             }
             else if (id.StartsWith("transcript.agent.", StringComparison.Ordinal) ||
                 id.StartsWith("transcript.row.", StringComparison.Ordinal) && id.Contains(".agent.", StringComparison.Ordinal))
