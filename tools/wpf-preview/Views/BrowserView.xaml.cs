@@ -17,6 +17,7 @@ public partial class BrowserView : UserControl
     private string thread = "";
     private ulong? active;
     internal bool IsTerminalPanel { get; set; }
+    internal bool Capturing { get; set; }
     private bool panelMaximised;
     private bool full, busy, focusNewTab, focusWhenConnected;
     private bool windowShown;
@@ -402,12 +403,13 @@ public partial class BrowserView : UserControl
 
     internal void ShowCaptureAddMenu()
     {
-        if (AddTabButton.IsVisible) OpenAddMenu(AddTabButton);
+        if (AddTabButton.Visibility == Visibility.Visible) OpenAddMenu(AddTabButton);
     }
 
     internal void OpenAddMenu(FrameworkElement target)
     {
-        if (Window.GetWindow(target) is not MainWindow window || addPaneMenu.ValueKind != JsonValueKind.Array) return;
+        var window = Window.GetWindow(target) as MainWindow ?? (Capturing ? Application.Current.MainWindow as MainWindow : null);
+        if (window is null || addPaneMenu.ValueKind != JsonValueKind.Array) return;
         var items = addPaneMenu;
         var scope = thread;
         window.OpenDialogMenu(target, "pane.add", items, id =>
@@ -452,7 +454,8 @@ public partial class BrowserView : UserControl
 
     internal void ReceiveTerminal(TerminalFrame frame)
     {
-        if (frame.Tab == active && TerminalContent.IsVisible)
+        if (frame.Tab == active && (TerminalContent.IsVisible ||
+            Capturing && TerminalContent.Visibility == Visibility.Visible))
             EnsureTerminal().Frame(frame);
         else Command?.Invoke("terminal.ack", new { tab = frame.Tab, panel = frame.Panel, frame = frame.Serial });
     }
@@ -461,9 +464,10 @@ public partial class BrowserView : UserControl
     {
         get
         {
-            if (TerminalContent.IsVisible) terminal?.FlushForCapture();
-            return (!FilesContent.IsVisible || files.CaptureReady) &&
-                (!TerminalContent.IsVisible || terminal?.HasFrame == true);
+            var terminalPose = TerminalContent.Visibility == Visibility.Visible;
+            if (terminalPose) terminal?.FlushForCapture();
+            return (FilesContent.Visibility != Visibility.Visible || files.CaptureReady) &&
+                (!terminalPose || terminal?.HasFrame == true);
         }
     }
     internal void ShowCaptureDocumentMenu(bool selected) => files.ShowCaptureDocumentMenu(selected);

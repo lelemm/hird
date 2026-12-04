@@ -174,6 +174,7 @@ public partial class MainWindow : Window
     internal async Task CaptureDemoAsync(Func<Controller> connect, string file)
     {
         captureFile = file;
+        BrowserPane.Capturing = true;
         await StartAsync(connect);
         if (!closed && !captureQueued)
             FailCapture("The controller closed before returning a demo frame.");
@@ -310,7 +311,7 @@ public partial class MainWindow : Window
     {
         if (closed) return;
         if (frame.TryGetProperty("terminalPasteConfirm", out var pastePrompt)) ConfirmTerminalPaste(pastePrompt);
-        if (frame.TryGetProperty("terminalFocus", out var focus))
+        if (TopModal is null && frame.TryGetProperty("terminalFocus", out var focus))
         {
             if (focus.Flag("composer")) ComposerPane.Editor.Focus();
             else

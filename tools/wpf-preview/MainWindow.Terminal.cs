@@ -98,13 +98,16 @@ public partial class MainWindow
         {
             if (panelTabs is null)
             {
-                panelTabs = new BrowserView { IsTerminalPanel = true };
+                panelTabs = new BrowserView { IsTerminalPanel = true, Capturing = captureFile is not null };
                 panelTabs.Command += Send;
                 panelTabs.ComposerCaret = () => ComposerPane.CaretIndex;
                 TerminalPanelHost.Content = panelTabs;
             }
             panelTabs.Render(panel);
-            if (opening) Dispatcher.BeginInvoke(DispatcherPriority.Input, () => { if (panelOpen) panelTabs.FocusTerminal(); });
+            if (opening) Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
+            {
+                if (panelOpen && TopModal is null) panelTabs.FocusTerminal();
+            });
         }
         else if (closing) ComposerPane.Editor.Focus();
     }

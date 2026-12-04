@@ -182,7 +182,9 @@ public partial class MainWindow
                 foreach (var element in CaptureControls(pane))
                 {
                     var id = AutomationProperties.GetAutomationId(element);
-                    if (id.StartsWith("pane.files.", StringComparison.Ordinal))
+                    if (id.StartsWith("pane.files.", StringComparison.Ordinal) ||
+                        id.StartsWith("pane.diff.", StringComparison.Ordinal) ||
+                        id == "pane.document.reload")
                         Surface(id, element, element.IsEnabled, CaptureDescendant<TextBlock>(element, "FileRowLabel"));
                 }
             }

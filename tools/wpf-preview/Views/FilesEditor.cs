@@ -114,7 +114,9 @@ internal sealed class FilesEditor : Grid
         editor.Tag = new DiffMargin(this, second);
         editor.TextArea.TextView.LineTransformers.Add(new SyntaxColorizer(() => View(second)));
         editor.TextArea.TextView.BackgroundRenderers.Add(new DiffBackground(() => View(second)));
-        AutomationProperties.SetName(editor, second ? "Working copy" : "File or diff contents");
+        var accessibleName = second ? "Working copy" : "File or diff contents";
+        AutomationProperties.SetName(editor.TextArea, accessibleName);
+        AutomationProperties.SetAutomationId(editor.TextArea, second ? "pane.document.editor.right" : "pane.document.editor.left");
 
         editor.PreviewMouseRightButtonUp += (_, e) =>
             e.Handled = OpenDocumentMenu(editor, second, e.GetPosition(editor));
@@ -147,11 +149,11 @@ internal sealed class FilesEditor : Grid
 
     private void CloseDocumentMenu() => menuWindow?.DismissDialogMenu();
 
-    private bool OpenDocumentMenu(TextEditor editor, bool second, Point? at)
+    private bool OpenDocumentMenu(TextEditor editor, bool second, Point? at, bool capture = false)
     {
         var choices = Menu.Value("choices");
-        if (choices.ValueKind != JsonValueKind.Array || Window.GetWindow(this) is not MainWindow window ||
-            window.Content is not FrameworkElement root) return false;
+        var window = Window.GetWindow(this) as MainWindow ?? (capture ? Application.Current.MainWindow as MainWindow : null);
+        if (choices.ValueKind != JsonValueKind.Array || window?.Content is not FrameworkElement root) return false;
         var reason = editor.SelectionLength > 0 ? null : Menu.Value("selectionRequired").OptionalText();
         var entries = JsonSerializer.SerializeToElement(choices.Elements().Select(item => new
         {
@@ -173,13 +175,13 @@ internal sealed class FilesEditor : Grid
 
     internal void ShowCaptureMenu(bool selected)
     {
-        if (!left.IsVisible) return;
+        if (Visibility != Visibility.Visible || left.Visibility != Visibility.Visible) return;
         if (selected && left.Document is { TextLength: > 0 } document)
         {
             var first = document.GetLineByNumber(1);
             left.Select(first.Offset, first.Length);
         }
-        OpenDocumentMenu(left, false, null);
+        OpenDocumentMenu(left, false, null, capture: true);
     }
 
     private EditorDocument? View(bool second) => second ? layout?.Right : layout?.Left;
