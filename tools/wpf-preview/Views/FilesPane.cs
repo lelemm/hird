@@ -31,10 +31,10 @@ internal sealed class FilesPane : DockPanel
 
     internal FilesPane()
     {
-        var toolbar = new Border { Height = DesignResources.Number("shell.titlebar"), Child = tools };
+        var toolbar = new Border { Child = tools };
+        toolbar.SetResourceReference(HeightProperty, "Design.shell.titlebar");
         toolbar.SetResourceReference(BackgroundProperty, "YaacCanvas");
-        var inset = DesignResources.Number("space.s");
-        tools.Margin = new Thickness(inset, 0, inset, 0);
+        tools.SetResourceReference(MarginProperty, "Design.space.s.horizontal");
         SetDock(toolbar, Dock.Top);
         status.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
         SetDock(status, Dock.Top);
