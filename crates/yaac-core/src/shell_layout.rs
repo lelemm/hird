@@ -5,7 +5,8 @@ use crate::design::{row, shell, space};
 pub const DISMISS_NOTICE: &str = "Dismiss notice";
 
 /// Caption controls in right-to-left priority order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum CaptionControl {
     Close,
     Maximize,
@@ -15,14 +16,16 @@ pub enum CaptionControl {
 }
 
 /// One 32-point caption slot, relative to the window's top left.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CaptionSlot {
     pub control: CaptionControl,
     pub left: f32,
     pub top: f32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CaptionLayout {
     pub slots: Vec<CaptionSlot>,
     pub height: f32,

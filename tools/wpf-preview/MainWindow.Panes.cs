@@ -9,7 +9,6 @@ namespace Yaac.WpfPreview;
 public partial class MainWindow
 {
     // The controller uses the same limits in yaac_core::strip and yaac_core::prefs.
-    private const double NarrowWorkspaceWidth = 1000;
     private const double SidebarStripWidth = 48;
     private const double SidebarMinWidth = 220;
     private const double SidebarMaxWidth = 480;
@@ -26,7 +25,9 @@ public partial class MainWindow
     private PaneDrag? paneDrag;
     private sealed record PaneDrag(bool Sidebar, double Origin, double Width);
 
-    private bool NarrowWorkspace => Workspace.ActualWidth is > 0 and < NarrowWorkspaceWidth;
+    private bool NarrowWorkspace => paneSizingReady && Workspace.ActualWidth > 0
+        && Workspace.ActualWidth < DesignResources.Number("shell.sidebarInlineFrom");
+    private IInputElement? drawerOpener;
 
     private void RenderPaneSizing(JsonElement panes)
     {
@@ -41,17 +42,27 @@ public partial class MainWindow
     {
         if (!NarrowWorkspace) narrowSidebarOpen = false;
         var requested = paneDrag is { Sidebar: true } drag ? DraggedWidth(drag) : null;
-        bool collapsed = NarrowWorkspace ? !narrowSidebarOpen
-            : requested is double width ? width < SidebarCollapseBelow : sidebarPreference;
+        bool collapsed = NarrowWorkspace || (requested is double width ? width < SidebarCollapseBelow : sidebarPreference);
         SidebarColumn.Width = new GridLength(collapsed
             ? SidebarStripWidth
             : Math.Clamp(requested ?? sidebarWidth, SidebarMinWidth, SidebarMaxWidth));
         SidebarSplitter.IsHitTestVisible = paneSizingReady && !NarrowWorkspace;
+        if (narrowSidebarOpen && SidebarDrawerCard.Child is null)
+        {
+            Workspace.Children.Remove(SidebarPane);
+            SidebarDrawerCard.Child = SidebarPane;
+        }
+        else if (!narrowSidebarOpen && SidebarDrawerCard.Child is not null)
+        {
+            SidebarDrawerCard.Child = null;
+            Workspace.Children.Insert(0, SidebarPane);
+        }
+        SidebarDrawer.Visibility = narrowSidebarOpen ? Visibility.Visible : Visibility.Collapsed;
+        SidebarPane.Visibility = !collapsed || narrowSidebarOpen ? Visibility.Visible : Visibility.Collapsed;
+        SidebarRail.Visibility = collapsed ? Visibility.Visible : Visibility.Collapsed;
         if (collapsed != sidebarCollapsed)
         {
             sidebarCollapsed = collapsed;
-            SidebarPane.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
-            SidebarRail.Visibility = collapsed ? Visibility.Visible : Visibility.Collapsed;
             if (collapsed) RenderRail();
             else CloseRailHover();
         }
@@ -61,7 +72,10 @@ public partial class MainWindow
 
     private void OpenNarrowSidebar()
     {
+        if (narrowSidebarOpen) return;
+        drawerOpener = Keyboard.FocusedElement;
         narrowSidebarOpen = true;
+        CloseRailHover();
         UpdatePaneLayout();
     }
 
@@ -70,6 +84,15 @@ public partial class MainWindow
         if (!narrowSidebarOpen) return;
         narrowSidebarOpen = false;
         UpdatePaneLayout();
+        if (drawerOpener is UIElement { IsVisible: true, IsEnabled: true } opener) Keyboard.Focus(opener);
+        else RailExpand.Focus();
+        drawerOpener = null;
+    }
+
+    private void DismissSidebarDrawer(object sender, MouseButtonEventArgs args)
+    {
+        CloseNarrowSidebar();
+        args.Handled = true;
     }
 
     private void ToggleNarrowSidebar()

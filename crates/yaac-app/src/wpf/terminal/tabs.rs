@@ -9,7 +9,7 @@ use yaac_core::{ThreadKey, attachments::DraftRef, client::Client};
 
 pub(in crate::wpf) fn active(b: &Browsers, key: &ThreadKey, panel: bool) -> Option<(u64, u64)> {
     if panel {
-        if !b.chat_visible(key) {
+        if b.one_view || !b.chat_visible(key) {
             return None;
         }
         let p = b.terms.panel(key).filter(|p| p.open)?;
@@ -67,7 +67,7 @@ pub(in crate::wpf) fn decorate(
             .filter_map(|&id| Some(describe(id, b.terms.get(id)?)))
             .collect();
         state["terminalPanel"] = json!({ "thread":key.address(),"tabs":tabs, "active":p.active,
-            "open":p.open, "maximised":p.maximised, "share":prefs.panel_share,
+            "open":p.open && !b.one_view, "maximised":p.maximised && !b.one_view, "share":prefs.panel_share,
             "terminalReason":reason, "shells":shells });
     }
 }

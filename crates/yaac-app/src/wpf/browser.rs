@@ -128,7 +128,7 @@ impl BrowserPipe {
         let reason = browsers.reason(client, thread);
         let area = thread.and_then(|thread| browsers.areas.get(thread));
         let attention = thread
-            .filter(|_| area.is_some_and(|area| area.full_screen && !area.chat))
+            .filter(|_| area.is_some_and(|area| area.tabs_full_screen() && !area.chat))
             .map(|key| {
                 let map = yaac_core::attention::AttentionMap::compute(&client.state);
                 let mark = yaac_core::attention::display(&client.state, &map, key).mark;
@@ -155,7 +155,10 @@ impl BrowserPipe {
             "external": reason.is_some() && thread.is_some_and(|k| preview_controller::supported(client, k)),
             "active": area.map(|area| area.active),
             "ratio": area.map(|area| area.ratio),
-            "fullScreen": area.is_some_and(|area| area.full_screen),
+            "fullScreen": area.is_some_and(|area| area.tabs_full_screen()),
+            "oneView": browsers.one_view,
+            "conversation": yaac_core::pane_view::CONVERSATION,
+            "splitReason": yaac_core::pane_view::SPLIT_NEEDS_ROOM,
             "tabSwitcher": thread.and_then(|thread| browsers.switch_tab_index(thread)).zip(area).map(|(index, area)| json!({
                 "index": index,
                 "tabs": std::iter::once("Chat").chain(area.tabs.iter().map(|tab| {

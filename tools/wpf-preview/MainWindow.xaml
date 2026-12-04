@@ -4,7 +4,7 @@
         xmlns:preview="clr-namespace:Yaac.WpfPreview"
         xmlns:views="clr-namespace:Yaac.WpfPreview.Views"
         xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
-        Title="YAAC · WPF preview" Icon="Assets/yaac.ico" Width="1440" Height="900" MinWidth="960" MinHeight="600"
+        Title="YAAC · WPF preview" Icon="Assets/yaac.ico" Width="1440" Height="900" MinWidth="720" MinHeight="600"
         ResizeMode="CanResize" WindowState="Maximized"
         WindowStartupLocation="CenterScreen"
         Background="{DynamicResource YaacCanvas}" Foreground="{DynamicResource YaacText}"
@@ -12,7 +12,7 @@
         UseLayoutRounding="True" SnapsToDevicePixels="True"
         PreviewKeyDown="WindowKey" PreviewMouseDown="WindowMouse">
   <shell:WindowChrome.WindowChrome>
-    <shell:WindowChrome CaptionHeight="42" ResizeBorderThickness="5" GlassFrameThickness="0"
+    <shell:WindowChrome CaptionHeight="40" ResizeBorderThickness="5" GlassFrameThickness="0"
                         CornerRadius="0" UseAeroCaptionButtons="False" />
   </shell:WindowChrome.WindowChrome>
   <Window.Template>
@@ -26,8 +26,8 @@
   </Window.Template>
   <Window.Resources>
     <Style x:Key="CaptionButton" TargetType="Button" BasedOn="{StaticResource YaacQuietButton}">
-      <Setter Property="Width" Value="44" />
-      <Setter Property="Height" Value="42" />
+      <Setter Property="Width" Value="{DynamicResource Design.row.iconHit}" />
+      <Setter Property="Height" Value="{DynamicResource Design.row.iconHit}" />
       <Setter Property="Padding" Value="0" />
       <Setter Property="FontSize" Value="12" />
       <Setter Property="Foreground" Value="{DynamicResource YaacMuted}" />
@@ -182,7 +182,7 @@
              AutomationProperties.Name="Resize sidebar" />
       <Grid Grid.Column="2" x:Name="ThreadContent">
         <Grid.RowDefinitions>
-          <RowDefinition Height="42" />
+          <RowDefinition x:Name="ThreadCaptionRow" Height="{DynamicResource Design.shell.titlebar.grid}" />
           <RowDefinition Height="*" />
         </Grid.RowDefinitions>
         <DockPanel x:Name="CaptionThreadHeader" Margin="28,0,176,0" HorizontalAlignment="Left">
@@ -279,9 +279,17 @@
       </Grid>
     </Grid>
 
-    <views:SettingsView x:Name="SettingsPane" Visibility="Collapsed" />
-    <StackPanel Panel.ZIndex="4" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top">
-      <Grid x:Name="CaptionUpdate" Width="44" Height="42" Visibility="Collapsed" Background="Transparent"
+    <Grid x:Name="SidebarDrawer" Panel.ZIndex="3" Visibility="Collapsed"
+          KeyboardNavigation.TabNavigation="Cycle" KeyboardNavigation.ControlTabNavigation="Cycle">
+      <Border Background="Transparent" MouseLeftButtonDown="DismissSidebarDrawer" MouseRightButtonDown="DismissSidebarDrawer" />
+      <Border x:Name="SidebarDrawerCard" HorizontalAlignment="Left" Background="{DynamicResource YaacPanel}"
+              BorderBrush="{DynamicResource YaacRule}" BorderThickness="0,0,1,0"
+              Width="{DynamicResource Design.shell.sidebarDrawerWidth}"
+              Margin="{DynamicResource Design.shell.titlebar.top}" />
+    </Grid>
+    <views:SettingsView x:Name="SettingsPane" Panel.ZIndex="3" Visibility="Collapsed" />
+    <Canvas x:Name="CaptionActions" Panel.ZIndex="4" VerticalAlignment="Top" Height="{DynamicResource Design.shell.titlebar}">
+      <Grid x:Name="CaptionUpdate" Width="{DynamicResource Design.row.iconHit}" Height="{DynamicResource Design.row.iconHit}" Visibility="Collapsed" Background="Transparent"
             shell:WindowChrome.IsHitTestVisibleInChrome="True">
         <Button x:Name="CaptionUpdateButton" Style="{StaticResource CaptionButton}" Click="CaptionUpdateClicked" />
         <ProgressBar x:Name="CaptionUpdateProgress" Minimum="0" Maximum="1" Width="28" Height="4"
@@ -290,13 +298,13 @@
       </Grid>
       <Button x:Name="CaptionAddPane" Style="{StaticResource CaptionButton}" Content="+"
               Click="CaptionAddClicked" AutomationProperties.Name="Add pane" ToolTip="Add pane" />
-      <Button Style="{StaticResource CaptionButton}" Content="&#xEABA;" Click="MinimizeClicked"
+      <Button x:Name="MinimizeButton" Style="{StaticResource CaptionButton}" Content="&#xEABA;" Click="MinimizeClicked"
               AutomationProperties.Name="Minimize" ToolTip="Minimize" />
       <Button x:Name="MaximizeButton" Style="{StaticResource CaptionButton}" Content="&#xEAB9;" Click="MaximizeClicked"
               AutomationProperties.Name="Maximize" ToolTip="Maximize" />
-      <Button Style="{StaticResource CaptionButton}" Content="&#xEAB8;" Click="CloseClicked"
+      <Button x:Name="CloseButton" Style="{StaticResource CaptionButton}" Content="&#xEAB8;" Click="CloseClicked"
               AutomationProperties.Name="Close" ToolTip="Close" />
-    </StackPanel>
+    </Canvas>
     <DockPanel x:Name="StatusNotice" Panel.ZIndex="4" VerticalAlignment="Bottom" HorizontalAlignment="Center"
                Background="{DynamicResource YaacCanvas}" Margin="5" MaxWidth="640" Visibility="Collapsed">
       <Button DockPanel.Dock="Right" Style="{StaticResource YaacQuietButton}" Content="&#x00D7;" Padding="6,1"

@@ -215,14 +215,17 @@ public partial class BrowserView : UserControl
         chat = nextChat;
         panelMaximised = Flag(state, "maximised");
         PanelClose.Visibility = IsTerminalPanel ? Visibility.Visible : Visibility.Collapsed;
-        chatTitle = Text(state, "chatTitle");
+        var oneView = Flag(state, "oneView");
+        chatTitle = oneView ? Text(state, "conversation") : Text(state, "chatTitle");
+        if (!IsTerminalPanel) Fullscreen.IsEnabled = !oneView;
         chatLogo = Text(state, "chatLogo");
         chatLogoColor = Text(state, "chatLogoColor");
         chatMarked = Flag(state, "chatMarked");
         chatTone = Text(state, "chatTone");
         ChatHost.Visibility = chat ? Visibility.Visible : Visibility.Collapsed;
         var expanded = IsTerminalPanel ? panelMaximised : full;
-        var buttonTip = expanded ? "Restore" : IsTerminalPanel ? "Maximise terminal panel" : "Full screen";
+        var buttonTip = !IsTerminalPanel && oneView ? Text(state, "splitReason")
+            : expanded ? "Restore" : IsTerminalPanel ? "Maximise terminal panel" : "Full screen";
         if ((string?)Fullscreen.ToolTip != buttonTip)
             PaneIcon.Set(Fullscreen, expanded ? "Restore" : "Full screen", buttonTip);
         var tabs = state.GetProperty("tabs");

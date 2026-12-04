@@ -87,7 +87,9 @@ public partial class MainWindow : Window
         Workspace.SizeChanged += (_, e) =>
         {
             if (e.WidthChanged) UpdatePaneLayout();
+            if (e.WidthChanged || e.HeightChanged) ReportViewport();
         };
+        Workspace.GotKeyboardFocus += (_, _) => ReportPaneFocus();
         UpdateCaption();
         IsVisibleChanged += (_, _) => UpdateVisibility();
         Closing += (_, e) =>
@@ -132,7 +134,7 @@ public partial class MainWindow : Window
 
         fontScale = scale;
         Application.Current.Resources["YaacUiScale"] = new ScaleTransform(scale, scale);
-        WindowChrome.GetWindowChrome(this).CaptionHeight = 42 * scale;
+        WindowChrome.GetWindowChrome(this).CaptionHeight = DesignResources.Number("shell.titlebar") * scale;
 
         // In-tree popups copy the accumulated layout transform when they open.
         ComposerPane.DismissPickers();
@@ -176,6 +178,7 @@ public partial class MainWindow : Window
     }
 
     private Size captureSize = new(1280, 800);
+    private bool captureSidebarDrawer;
 
     private void SaveDemoCapture()
     {
@@ -190,7 +193,8 @@ public partial class MainWindow : Window
             root.Arrange(new Rect(dimensions));
             root.UpdateLayout();
             // The workspace's responsive layout also reacts to its first arranged size.
-            UpdatePaneLayout();
+            if (captureSidebarDrawer && NarrowWorkspace) OpenNarrowSidebar();
+            else UpdatePaneLayout();
             root.UpdateLayout();
             var bitmap = new RenderTargetBitmap((int)dimensions.Width, (int)dimensions.Height, 96, 96, PixelFormats.Pbgra32);
             bitmap.Render(root);
@@ -227,6 +231,7 @@ public partial class MainWindow : Window
                 return;
             }
             Send("shell.ready", new { tray = tray is not null });
+            ReportViewport();
             ReportSystemTheme();
             UpdateVisibility();
             await Task.Run(() => session.RunAsync(
@@ -319,13 +324,17 @@ public partial class MainWindow : Window
         if (frame.TryGetProperty("copy", out var copy)) Send("shell.copy", copy.GetString());
         DesignResources.Apply(frame.Value("designMetrics"));
         if (captureFile is not null && frame.Value("captureSize") is { ValueKind: JsonValueKind.Array } size)
+        {
             captureSize = new Size(size[0].GetDouble(), size[1].GetDouble());
+            captureSidebarDrawer = Flag(frame, "captureDrawer");
+        }
         if (!frame.TryGetProperty("views", out var views)) return;
         if (views.TryGetProperty("paneSizing", out var panes)) RenderPaneSizing(panes);
         bool hasShell = views.TryGetProperty("shell", out var shell);
         if (hasShell) RenderShell(shell);
         if (views.TryGetProperty("browser", out var browser)) RenderBrowser(browser);
         if (views.TryGetProperty("captionUpdate", out var update)) RenderCaptionUpdate(update);
+        if (views.TryGetProperty("captionLayout", out var layout)) RenderCaptionLayout(layout);
         if (views.TryGetProperty("shortcuts", out var bindings)) RenderShortcuts(bindings);
         if (views.TryGetProperty("sidebar", out var sidebar))
         {
@@ -609,7 +618,6 @@ public partial class MainWindow : Window
     {
         var visible = update.ValueKind == JsonValueKind.Object;
         CaptionUpdate.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
-        CaptionThreadHeader.Margin = new Thickness(28, 0, 176 + (visible ? CaptionUpdate.Width : 0), 0);
         if (!visible) return;
 
         var action = Text(update, "action");
@@ -767,7 +775,7 @@ public partial class MainWindow : Window
         if (SettingsPane.IsRecordingShortcut || BrowserPane.OwnsKeyboard ||
             (key == Key.F12 && BrowserPane.IsKeyboardFocusWithin && !TerminalFocused)) return;
         if (key == Key.Escape && Keyboard.Modifiers == ModifierKeys.None &&
-            narrowSidebarOpen && SidebarPane.IsKeyboardFocusWithin && !SidebarPane.SearchHasText)
+            narrowSidebarOpen && !SidebarPane.SearchHasText)
         {
             CloseNarrowSidebar();
             RailExpand.Focus();

@@ -261,7 +261,9 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
     }
     if let Some(scene) = scene {
         crate::screenshot::setup(&mut app, scene);
+        app.ui.layout_size = Some(crate::screenshot::scene_size(scene).unwrap_or([1280.0, 800.0]).into());
     }
+    let mut pane_focus = std::collections::HashMap::new();
     app.display.first_frame();
     app.images.use_wpf();
     let mut previous = Map::new();
@@ -396,6 +398,20 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
                 composer::upkeep(&mut app);
             }
             crate::agents_ui::poll_dock_hover(&mut app, &ctx);
+            if let Some(size) = app.ui.layout_size {
+                let one_view = yaac_core::shell_layout::one_view(size.x);
+                app.browsers.one_view = one_view;
+                if let Some(thread) = selected_thread(&app).cloned() {
+                    let mut focused = pane_focus.get(&thread).copied().unwrap_or_default();
+                    if let Some(scene) = scene {
+                        if scene.starts_with("narrow-") && (scene.ends_with("-files") || scene.ends_with("-browser") ||
+                            scene.ends_with("-browser-update") || scene.ends_with("-many-tabs")) {
+                            focused = crate::preview_controller::ViewFocus::Pane;
+                        }
+                    }
+                    app.browsers.fit_window(&thread, one_view, focused);
+                }
+            }
             let current = view(
                 &app,
                 selected_settings_target.as_ref(),
@@ -435,6 +451,7 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
                     frame["designMetrics"] = yaac_core::design::metrics();
                     if let Some(scene) = scene {
                         frame["captureSize"] = json!(crate::screenshot::scene_size(scene).unwrap_or([1280.0, 800.0]));
+                        frame["captureDrawer"] = json!(app.ui.sidebar_drawer.is_some());
                     }
                 }
                 if let Some(reply) = commander_reply.take() {
@@ -478,6 +495,29 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
                     let action = navigation::command(&mut app, &ctx, command, payload).map_err(io::Error::other)?;
                     commander_reply = Some(json!({ "request": request, "action": action }));
                     once = true;
+                    continue;
+                }
+                if command == "shell.viewport" {
+                    if let (Some(width), Some(height)) = (payload["width"].as_f64(), payload["height"].as_f64())
+                        && (0.0..100_000.0).contains(&width) && (0.0..100_000.0).contains(&height)
+                    {
+                        app.ui.layout_size = Some(egui::vec2(width as f32, height as f32));
+                        once = true;
+                    }
+                    continue;
+                }
+                if command == "shell.paneFocus" {
+                    use crate::preview_controller::ViewFocus;
+                    if !app.browsers.one_view && let Some(thread) = selected_thread(&app).cloned() {
+                        let focus = match string(payload, "surface") {
+                            "pane" => Some(ViewFocus::Pane),
+                            "conversation" => Some(ViewFocus::Conversation),
+                            "terminal" => app.browsers.terms.panel(&thread).filter(|panel| panel.open)
+                                .map(|panel| ViewFocus::TerminalPanel(panel.active)),
+                            _ => None,
+                        };
+                        if let Some(focus) = focus { pane_focus.insert(thread, focus); }
+                    }
                     continue;
                 }
                 if command == "shell.browserInteraction" {
@@ -690,6 +730,9 @@ fn view(
             "dockWidth": app.ui.agents_width,
         })),
         ("captionUpdate".into(), caption_update(app.updater.caption())),
+        ("captionLayout".into(), json!(app.ui.layout_size.map(|size| yaac_core::shell_layout::caption(
+            size.x, true, app.updater.caption().is_some(), !app.ui.settings && selected_thread(app).is_some(),
+        )))),
         (
             "sidebar".into(),
             sidebar_view::view(app, &attention, selection_epoch),
