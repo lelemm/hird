@@ -43,6 +43,7 @@ internal sealed class ModalSurface : FloatingPlate
         stack.Children.Add(body);
         Child = stack;
         Focusable = true;
+        KeyboardNavigation.SetIsTabStop(this, false);
         KeyboardNavigation.SetTabNavigation(this, KeyboardNavigationMode.Cycle);
         KeyboardNavigation.SetControlTabNavigation(this, KeyboardNavigationMode.Cycle);
         Title = title;
