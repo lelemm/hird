@@ -575,7 +575,7 @@ fn question_body(
     item: &yaac_protocol::Item,
     actions: &mut Vec<Action>,
 ) {
-    use yaac_core::design::{control, space, text};
+    use yaac_core::design::{space, text};
 
     let p = v.p;
     let draft = v.ui.questions.entry((key.clone(), r.request_id.clone())).or_default();
@@ -597,10 +597,7 @@ fn question_body(
             let input_id = id.with("other");
             let other = draft.other.entry(question.id.clone()).or_default();
             let placeholder = if question.options.is_empty() { requests::QUESTION_TEXT_PLACEHOLDER } else { requests::QUESTION_OTHER_PLACEHOLDER };
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), control::HEIGHT), egui::Sense::hover());
-            let hover = ui.interact(rect, input_id.with("plate"), egui::Sense::hover());
-            let st = ux::interaction(&hover);
-            let response = crate::ux_dialog::edit_text_with(ui, &p, rect, input_id, other, placeholder, 1, st, question.secret);
+            let (response, rect) = crate::ux_dialog::question_answer(ui, &p, input_id, other, placeholder, question.secret);
             ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(label));
             crate::ux_side::record_visible(ui, format!("{prefix}.other"), crate::anchors::Anchor { visual: rect, hit: Some(rect), text: None });
             other_focus.get_or_insert(input_id);
