@@ -275,6 +275,76 @@
     <Setter Property="FontWeight" Value="SemiBold" />
   </Style>
 
+  <Style x:Key="YaacSettingsPanelPrimary" TargetType="Button" BasedOn="{StaticResource YaacPrimaryButton}">
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="Button">
+          <Grid>
+            <Border x:Name="Surface" Background="{TemplateBinding Background}"
+                    CornerRadius="{DynamicResource Design.radius.control.corners}" />
+            <ContentPresenter Margin="{TemplateBinding Padding}" RecognizesAccessKey="True"
+                              HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                              VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+            <Border x:Name="FocusRing" IsHitTestVisible="False"
+                    CornerRadius="{DynamicResource Design.radius.control.corners}"
+                    BorderThickness="{DynamicResource Design.line.focus.thickness}" />
+          </Grid>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+              <Setter TargetName="Surface" Property="Background" Value="{DynamicResource YaacAccentHover}" />
+            </Trigger>
+            <Trigger Property="IsPressed" Value="True">
+              <Setter TargetName="Surface" Property="Background" Value="{DynamicResource YaacAccentPressed}" />
+            </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+              <Setter TargetName="FocusRing" Property="BorderBrush" Value="{DynamicResource YaacFocus}" />
+            </Trigger>
+            <Trigger Property="IsEnabled" Value="False">
+              <Setter TargetName="Surface" Property="Background" Value="{DynamicResource YaacPressed}" />
+              <Setter Property="Foreground" Value="{DynamicResource YaacUnavailable}" />
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
+  <Style x:Key="YaacSettingsPanelInput" TargetType="TextBox">
+    <Setter Property="Background" Value="{DynamicResource YaacPanelInput}" />
+    <Setter Property="Foreground" Value="{DynamicResource YaacText}" />
+    <Setter Property="CaretBrush" Value="{DynamicResource YaacText}" />
+    <Setter Property="SelectionBrush" Value="{DynamicResource YaacSelected}" />
+    <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="TextBox">
+          <Grid>
+            <Border x:Name="Surface" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}"
+                    CornerRadius="{DynamicResource Design.radius.control.corners}">
+              <ScrollViewer x:Name="PART_ContentHost" Focusable="False"
+                            VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+            </Border>
+            <Border x:Name="FocusRing" IsHitTestVisible="False"
+                    CornerRadius="{DynamicResource Design.radius.control.corners}"
+                    BorderThickness="{DynamicResource Design.line.focus.thickness}" />
+          </Grid>
+          <ControlTemplate.Triggers>
+            <MultiTrigger>
+              <MultiTrigger.Conditions>
+                <Condition Property="IsMouseOver" Value="True" />
+                <Condition Property="IsKeyboardFocused" Value="False" />
+              </MultiTrigger.Conditions>
+              <Setter TargetName="Surface" Property="Background" Value="{DynamicResource YaacHover}" />
+            </MultiTrigger>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+              <Setter TargetName="FocusRing" Property="BorderBrush" Value="{DynamicResource YaacFocus}" />
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
   <Style x:Key="YaacQuietButton" TargetType="Button" BasedOn="{StaticResource YaacButtonBase}">
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="BorderBrush" Value="Transparent" />

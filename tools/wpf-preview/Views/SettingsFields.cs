@@ -591,6 +591,7 @@ public partial class SettingsView
                 var padY = field.GetProperty("padY").GetDouble();
                 body.HorizontalContentAlignment = HorizontalAlignment.Stretch;
                 input.Width = double.NaN;
+                text.Style = (Style)owner.FindResource("YaacSettingsPanelInput");
                 text.Height = field.GetProperty("height").GetDouble();
                 text.Padding = new Thickness(padX, padY, padX, padY);
                 text.SetResourceReference(Control.FontSizeProperty, "Design.type.ui.size");
@@ -663,8 +664,13 @@ public partial class SettingsView
                 Root.Margin = new Thickness(0, Metric("settings.providerForm.fieldGap"), 0, 0);
                 body.HorizontalContentAlignment = HorizontalAlignment.Stretch;
                 input.Width = double.NaN;
+                text.Style = (Style)owner.FindResource("YaacSettingsPanelInput");
                 text.Height = Metric("settings.providerForm.fieldHeight");
-                text.Padding = new Thickness(Metric("settings.providerForm.inputPadX"), 0, Metric("settings.providerForm.inputPadX"), 0);
+                var pad = Metric("settings.providerForm.inputPadX");
+                text.Padding = new Thickness(pad, 0, pad, 0);
+                placeholder.Margin = new Thickness(pad, 0, pad, 0);
+                text.SetResourceReference(Control.FontSizeProperty, "Design.type.ui.size");
+                placeholder.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.ui.size");
                 text.VerticalContentAlignment = VerticalAlignment.Center;
             }
         }

@@ -141,8 +141,15 @@ public partial class SettingsView
 
         public UIElement FormFocusTarget => control;
 
+        public void UseSettingsPanelPrimary()
+        {
+            if (kind == "primary")
+                ((Button)control).Style = (Style)owner.FindResource("YaacSettingsPanelPrimary");
+        }
+
         public void AlignProviderFormButton()
         {
+            UseSettingsPanelPrimary();
             var label = PreferenceText(plainLabel, "ui");
             label.Name = "SettingName";
             label.FontWeight = kind == "primary" ? FontWeights.Bold : FontWeights.Normal;
