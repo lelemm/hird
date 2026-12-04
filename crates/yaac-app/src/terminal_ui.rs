@@ -1409,10 +1409,6 @@ pub(crate) fn tab(ui: &mut egui::Ui, app: &mut YaacApp, session: u64) {
 
 // ---- the panel under the composer (P338) ----------------------------------------------------
 
-/// The panel's minimum height, and the transcript's above the composer.
-pub(crate) const PANEL_MIN: f32 = 120.;
-pub(crate) const TRANSCRIPT_MIN: f32 = 160.;
-
 /// The terminal panel: the side pane's tab strip (every tab a terminal; + adds one with the
 /// default shell; Maximise / Restore and Close panel at the right end), then the active
 /// terminal.
@@ -1498,8 +1494,8 @@ pub(crate) fn panel(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey, rect:
 
 /// The panel's height in a chat column of `column` points (the divider's share, clamped).
 pub(crate) fn panel_height(share: f32, column: f32, composer: f32) -> f32 {
-    let max = (column - composer - TRANSCRIPT_MIN).max(PANEL_MIN);
-    (share * column).clamp(PANEL_MIN, max)
+    let max = (column - composer - pane::TERMINAL_TRANSCRIPT_MIN).max(pane::TERMINAL_PANEL_MIN);
+    (share * column).clamp(pane::TERMINAL_PANEL_MIN, max)
 }
 
 #[cfg(test)]

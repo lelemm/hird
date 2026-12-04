@@ -170,7 +170,9 @@ fn body(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &ThreadKe
         }
         let h = crate::terminal_ui::panel_height(app.ui.terminal.panel_share, column.height(), 130.0);
         let top = column.bottom() - h;
-        let divider = egui::Rect::from_center_size(egui::pos2(column.center().x, top), egui::vec2(column.width(), 6.0));
+        let rule = yaac_core::design::pane::TERMINAL_DIVIDER_RULE;
+        let divider = egui::Rect::from_center_size(egui::pos2(column.center().x, top),
+            egui::vec2(column.width(), yaac_core::design::pane::TERMINAL_DIVIDER_HIT));
         let drag = ui.interact(divider, ui.scope_id().with(("terminal-divider", key)), egui::Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeVertical);
         if drag.dragged()
             && let Some(pos) = drag.interact_pointer_pos()
@@ -183,8 +185,8 @@ fn body(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &ThreadKe
             crate::terminal_ui::panel(ui, app, key, r);
         });
         app.ui.terminal_top = Some(top);
-        let y = ui.painter().round_to_pixel_center(top - 0.5);
-        ui.painter().hline(column.x_range(), y, egui::Stroke::new(1.0, p.border));
+        let y = ui.painter().round_to_pixel_center(top - rule / 2.0);
+        ui.painter().hline(column.x_range(), y, egui::Stroke::new(rule, p.border));
     }
     // The whole region: while the pill floats, it sits in the column's wider margin (and left
     // of the scrollbar's gutter), so nothing is narrowed for it.

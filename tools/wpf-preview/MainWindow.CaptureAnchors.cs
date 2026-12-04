@@ -237,7 +237,14 @@ public partial class MainWindow
                 Surface("agents.row." + agent.CommandId, element, element.IsEnabled, CaptureDescendant<TextBlock>(element, "Title"));
         }
         Region("chat", ChatRegion);
-        Region("chat-surface", ChatWork);
+        if (panelOpen && !panelMaximised && IsIncludedInCapture(BrowserChat, root))
+        {
+            var chat = BoundsIn(BrowserChat, root);
+            chat.Height = Math.Max(0, BoundsIn(ChatRegion, root).Bottom - chat.Top);
+            var extent = Rect.Intersect(chat, new Rect(size));
+            if (!extent.IsEmpty) regions["chat-surface"] = RectValues(extent);
+        }
+        else Region("chat-surface", ChatWork);
         Region("composer", ComposerColumn);
 
         void Pane(Views.BrowserView pane, bool terminal)

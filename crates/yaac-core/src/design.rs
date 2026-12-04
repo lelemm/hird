@@ -158,6 +158,10 @@ pub mod pane {
     pub const TAB_MAX: f32 = 200.0;
     pub const ADDRESS_MIN: f32 = 80.0;
     pub const TERMINAL_SEARCH_W: f32 = 368.0;
+    pub const TERMINAL_PANEL_MIN: f32 = 120.0;
+    pub const TERMINAL_TRANSCRIPT_MIN: f32 = 160.0;
+    pub const TERMINAL_DIVIDER_HIT: f32 = 6.0;
+    pub const TERMINAL_DIVIDER_RULE: f32 = 1.0;
 }
 
 /// A shadow: offset down, blur, and black's opacity in dark and in light.
@@ -431,6 +435,9 @@ pub fn metrics() -> Value {
             "splitFrom": shell::SPLIT_FROM, "sidebarInlineFrom": shell::SIDEBAR_INLINE_FROM,
             "sidebarDrawerWidth": shell::SIDEBAR_DRAWER_WIDTH, "titlebar": shell::TITLEBAR, "columnMax": shell::COLUMN_MAX, "chatDefaultWidth": shell::CHAT_DEFAULT_WIDTH, "columnMin": shell::COLUMN_MIN, "paneMin": shell::PANE_MIN, "pillGutter": shell::PILL_GUTTER },
         "pane": { "menuWidth": pane::MENU_W, "tabStrip": pane::TAB_STRIP, "tabMin": pane::TAB_MIN, "tabMax": pane::TAB_MAX, "addressMin": pane::ADDRESS_MIN, "terminalSearchWidth": pane::TERMINAL_SEARCH_W,
+            "terminalPanelMin": pane::TERMINAL_PANEL_MIN, "terminalTranscriptMin": pane::TERMINAL_TRANSCRIPT_MIN,
+            "terminalDividerHit": pane::TERMINAL_DIVIDER_HIT, "terminalDividerInset": -pane::TERMINAL_DIVIDER_HIT / 2.0,
+            "terminalDividerRule": pane::TERMINAL_DIVIDER_RULE, "terminalDividerRuleTop": pane::TERMINAL_DIVIDER_HIT / 2.0 - pane::TERMINAL_DIVIDER_RULE,
             "browserToolsMinWidth": crate::pane_view::BROWSER_TOOLS_MIN_WIDTH },
         "commander": {
             "width": commander::WIDTH, "top": commander::TOP, "query": commander::QUERY,

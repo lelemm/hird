@@ -225,7 +225,6 @@
           <Grid x:Name="ChatRegion" ClipToBounds="True" SizeChanged="ChatRegionSizeChanged">
             <Grid.RowDefinitions>
               <RowDefinition x:Name="ConversationRow" Height="*"/>
-              <RowDefinition x:Name="TerminalDividerRow" Height="0"/>
               <RowDefinition x:Name="TerminalPanelRow" Height="0"/>
             </Grid.RowDefinitions>
             <Grid x:Name="ChatWork" SizeChanged="ThreadContentSizeChanged" Panel.ZIndex="1" ClipToBounds="True">
@@ -284,10 +283,20 @@
              DragStarted="PaneDragStarted" DragDelta="PaneDragDelta" DragCompleted="PaneDragCompleted"
              AutomationProperties.Name="Resize docked agents panel" />
           </Grid>
-            <GridSplitter x:Name="TerminalDivider" Grid.Row="1" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
-                          ResizeDirection="Rows" ResizeBehavior="PreviousAndNext" Background="{DynamicResource YaacRule}"
-                          DragCompleted="TerminalHeightChanged" Visibility="Collapsed" AutomationProperties.Name="Resize terminal panel"/>
-            <ContentControl Grid.Row="2" x:Name="TerminalPanelHost" HorizontalContentAlignment="Stretch"
+            <GridSplitter x:Name="TerminalDivider" Grid.Row="1" Panel.ZIndex="2" HorizontalAlignment="Stretch" VerticalAlignment="Top"
+                          Height="{DynamicResource Design.pane.terminalDividerHit}" Margin="{DynamicResource Design.pane.terminalDividerInset.top}"
+                          ResizeDirection="Rows" ResizeBehavior="PreviousAndCurrent"
+                          DragCompleted="TerminalHeightChanged" Visibility="Collapsed" AutomationProperties.Name="Resize terminal panel">
+              <GridSplitter.Template>
+                <ControlTemplate TargetType="GridSplitter">
+                  <Grid Background="Transparent">
+                    <Border Background="{DynamicResource YaacRule}" IsHitTestVisible="False" VerticalAlignment="Top"
+                            Height="{DynamicResource Design.pane.terminalDividerRule}" Margin="{DynamicResource Design.pane.terminalDividerRuleTop.top}" />
+                  </Grid>
+                </ControlTemplate>
+              </GridSplitter.Template>
+            </GridSplitter>
+            <ContentControl Grid.Row="1" x:Name="TerminalPanelHost" HorizontalContentAlignment="Stretch"
                             VerticalContentAlignment="Stretch" Visibility="Collapsed"/>
           </Grid>
           <GridSplitter x:Name="BrowserDivider" Grid.Column="1" HorizontalAlignment="Stretch"

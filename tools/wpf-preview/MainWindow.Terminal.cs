@@ -99,7 +99,7 @@ public partial class MainWindow
         ComposerPane.TerminalToggle.Background = panelOpen ? Palette.Brush("YaacSelected") : System.Windows.Media.Brushes.Transparent;
         UpdateTerminalTip();
         TerminalPanelHost.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
-        Grid.SetRowSpan(ChatWork, panelMaximised ? 3 : 1);
+        Grid.SetRowSpan(ChatWork, panelMaximised ? 2 : 1);
         BrowserChat.Visibility = panelMaximised ? Visibility.Collapsed : Visibility.Visible;
         UpdateDockLayout();
         TerminalDivider.Visibility = open && !maximised ? Visibility.Visible : Visibility.Collapsed;
@@ -127,12 +127,12 @@ public partial class MainWindow
         if (TerminalDivider.IsDragging) return;
         double room = ChatRegion.ActualHeight;
         bool split = panelOpen && !panelMaximised;
-        double minChat = split ? Math.Min(room, 160 + ComposerColumn.ActualHeight + HeaderDetails.ActualHeight) : 0;
-        double maxPanel = Math.Max(0, room - minChat - 5);
+        double minChat = split ? Math.Min(room, DesignResources.Number("pane.terminalTranscriptMin")
+            + ComposerColumn.ActualHeight + HeaderDetails.ActualHeight) : 0;
+        double maxPanel = Math.Max(0, room - minChat);
         ConversationRow.MinHeight = minChat;
         ConversationRow.Height = panelMaximised ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
-        TerminalPanelRow.MinHeight = split ? Math.Min(120,maxPanel) : 0;
-        TerminalDividerRow.Height = new GridLength(split ? 5 : 0);
+        TerminalPanelRow.MinHeight = split ? Math.Min(DesignResources.Number("pane.terminalPanelMin"), maxPanel) : 0;
         TerminalPanelRow.Height = panelMaximised ? new GridLength(1,GridUnitType.Star)
             : new GridLength(split ? Math.Clamp(TerminalPanelBodyHeight * (panelHeight ?? 1.0 / 3), TerminalPanelRow.MinHeight, maxPanel) : 0);
     }
