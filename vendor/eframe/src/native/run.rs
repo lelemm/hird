@@ -391,6 +391,14 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
                         if let Some(window_id) =
                             self.winit_app.window_id_from_viewport_id(viewport_id)
                         {
+                            if let Some(settings) = &self.software_gl
+                                && settings.synthetic_input.is_some_and(|input| input())
+                                && self.frame_limits.entry(window_id).or_default()
+                                    .input(Instant::now(), settings.input_burst_gap)
+                            {
+                                self.handle_event_result(event_loop, Ok(EventResult::RepaintNow(window_id)));
+                                return;
+                            }
                             // Throttle repaints for invisible windows to prevent
                             // high CPU usage on Windows.
                             // See: https://github.com/emilk/egui/issues/7776

@@ -261,6 +261,11 @@ impl<'app> GlowWinitApp<'app> {
         native_options: &mut NativeOptions,
     ) -> Result<(GlutinWindowContext, egui_glow::Painter)> {
         profiling::function_scope!();
+        #[cfg(windows)]
+        let measure = native_options.software_gl.as_ref().and_then(|settings| settings.startup_observer);
+        #[cfg(windows)]
+        let context_started = measure.map(|_| Instant::now());
+
         let mut window_settings = epi_integration::load_window_settings(storage);
 
         let winit_window_builder = epi_integration::viewport_builder(
@@ -295,6 +300,8 @@ impl<'app> GlowWinitApp<'app> {
         };
 
         #[cfg(windows)]
+        let mut preflight = std::time::Duration::ZERO;
+        #[cfg(windows)]
         if native_options.software_gl.is_some() {
             use glow::HasContext as _;
 
@@ -309,6 +316,7 @@ impl<'app> GlowWinitApp<'app> {
                 return Err(crate::Error::AppCreation("the software WGL driver is not llvmpipe".into()));
             }
 
+            let preflight_started = measure.map(|_| Instant::now());
             // Verify a hidden frame before constructing the application. A broken Mesa
             // context can therefore be discarded and the same launch can initialize WARP.
             // SAFETY: the GL context and its root window surface are current.
@@ -321,6 +329,7 @@ impl<'app> GlowWinitApp<'app> {
             glutin_window_context.viewports[&ViewportId::ROOT]
                 .gl_surface.as_ref().unwrap()
                 .swap_buffers(glutin_window_context.current_gl_context.as_ref().unwrap())?;
+            preflight = preflight_started.map_or(std::time::Duration::ZERO, |started| started.elapsed());
         }
 
         let painter = egui_glow::Painter::new(
@@ -329,6 +338,18 @@ impl<'app> GlowWinitApp<'app> {
             native_options.glow_options.shader_version,
             native_options.dithering,
         )?;
+
+        #[cfg(windows)]
+        if let (Some(observer), Some(started)) = (measure, context_started)
+            && let glutin::display::Display::Wgl(display) = glutin_window_context.gl_config.display()
+        {
+            use crate::SoftwareGlStage::{Context, LoadDriver, Preflight};
+
+            let load = display.load_duration();
+            observer(LoadDriver, load);
+            observer(Preflight, preflight);
+            observer(Context, started.elapsed().saturating_sub(load + preflight));
+        }
 
         Ok((glutin_window_context, painter))
     }

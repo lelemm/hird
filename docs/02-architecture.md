@@ -1252,9 +1252,9 @@ D132. A window hidden in the tray used 0 ms of CPU over 15 s while the demo flee
 
 ### Windows software OpenGL (P595)
 
-On Windows, **Automatic** probes for a usable DXGI hardware adapter with a D3D device and
-window swap chain. If enumeration completes without one, YAAC also checks for an accelerated
-system WGL context. On a software-only session it first tries the installer’s Mesa llvmpipe
+On Windows, **Automatic** reads DXGI adapter descriptions and software flags without creating
+a D3D device. If enumeration completes without a hardware adapter, YAAC checks for an accelerated
+system WGL context. YAAC caches the result for the lifetime of the window process. On a software-only session it first tries the installer’s Mesa llvmpipe
 through egui/glow. Hardware sessions keep the normal renderer plan, and explicit renderer
 choices still take precedence. An inconclusive DXGI probe leaves the normal plan in place.
 

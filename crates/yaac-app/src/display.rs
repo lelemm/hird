@@ -248,8 +248,18 @@ fn mesa_candidate(choice: Renderer) -> bool {
     if choice != Renderer::Auto {
         return false;
     }
-    let d3d = yaac_winsys::hardware_d3d_available();
-    should_try(true, d3d, d3d == Some(false) && eframe::windows_hardware_gl_available())
+    static DECISION: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DECISION.get_or_init(|| {
+        #[cfg(feature = "renderer-benchmark")]
+        let started = std::time::Instant::now();
+        let d3d = yaac_winsys::hardware_d3d_available();
+        #[cfg(feature = "renderer-benchmark")]
+        let (dxgi, wgl_started) = (started.elapsed(), std::time::Instant::now());
+        let wgl = d3d == Some(false) && eframe::windows_hardware_gl_available();
+        #[cfg(feature = "renderer-benchmark")]
+        crate::renderer_benchmark::record_detection(dxgi, wgl_started.elapsed());
+        should_try(true, d3d, wgl)
+    })
 }
 
 /// Runs the window to its end on the planned renderer, falling back once. `base` builds the
@@ -316,12 +326,24 @@ pub(crate) fn run_window(base: &dyn Fn() -> eframe::NativeOptions, plan: &Plan, 
                     continue;
                 }
             };
-            options.software_gl = Some(eframe::SoftwareGl { driver, frame_interval: FRAME, input_burst_gap: INPUT_BURST_GAP });
+            options.software_gl = Some(eframe::SoftwareGl {
+                driver,
+                frame_interval: FRAME,
+                input_burst_gap: INPUT_BURST_GAP,
+                startup_observer: None,
+                synthetic_input: None,
+            });
+            #[cfg(all(windows, feature = "renderer-benchmark"))]
+            if let Some(settings) = &mut options.software_gl {
+                crate::renderer_benchmark::observe(settings);
+            }
         }
         let result = eframe::run_native(
             "YAAC",
             options,
             Box::new(|cc| {
+                #[cfg(all(windows, feature = "renderer-benchmark"))]
+                crate::renderer_benchmark::app_start();
                 if fail && (r == Renderer::Glow || mesa) {
                     return Err("YAAC_RENDERER_FAIL is set".into());
                 }

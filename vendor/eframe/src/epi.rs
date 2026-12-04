@@ -445,6 +445,21 @@ pub struct SoftwareGl {
     pub frame_interval: std::time::Duration,
     /// Minimum gap between input events that starts a new burst.
     pub input_burst_gap: std::time::Duration,
+    /// Optional startup diagnostic callback for an offline benchmark.
+    pub startup_observer: Option<fn(SoftwareGlStage, std::time::Duration)>,
+    /// Consume a queued input notification from an offline fixture.
+    pub synthetic_input: Option<fn() -> bool>,
+}
+
+/// Stages of Windows software OpenGL initialization.
+#[derive(Clone, Copy, Debug)]
+pub enum SoftwareGlStage {
+    /// Loading the driver and binding WGL symbols.
+    LoadDriver,
+    /// Creating the window, contexts and painter.
+    Context,
+    /// Testing a hidden present.
+    Preflight,
 }
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -4,8 +4,8 @@ use egui::{Context, Event};
 use serde_json::{Value, json};
 use std::fs::File;
 use std::io::{BufWriter, Write};
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 use yaac_core::display::{InUse, Renderer};
 
@@ -14,11 +14,23 @@ struct Probe {
     start: Instant,
     phase: AtomicUsize,
     pending: AtomicUsize,
+    input_notification: AtomicBool,
+    startup: Mutex<Startup>,
     frames: AtomicU64,
     requests: AtomicU64,
     inputs: AtomicU64,
     ticks: AtomicU64,
     proof: AtomicU64,
+}
+
+#[derive(Default)]
+struct Startup {
+    dxgi: Duration,
+    wgl_probe: Duration,
+    mesa_load: Option<Duration>,
+    context_painter: Duration,
+    hidden_preflight: Duration,
+    app_started: Option<Instant>,
 }
 
 static PROBE: OnceLock<Probe> = OnceLock::new();
@@ -33,6 +45,8 @@ pub(crate) fn configure(demo: bool) -> Option<[f32; 2]> {
         start: Instant::now(),
         phase: 0.into(),
         pending: 0.into(),
+        input_notification: false.into(),
+        startup: Mutex::default(),
         frames: 0.into(),
         requests: 0.into(),
         inputs: 0.into(),
@@ -40,6 +54,37 @@ pub(crate) fn configure(demo: bool) -> Option<[f32; 2]> {
         proof: 0.into(),
     }).ok()?;
     Some([960., 600.])
+}
+
+pub(crate) fn record_detection(dxgi: Duration, wgl: Duration) {
+    if let Some(probe) = PROBE.get() {
+        let mut startup = probe.startup.lock().expect("benchmark startup");
+        startup.dxgi = dxgi;
+        startup.wgl_probe = wgl;
+    }
+}
+
+pub(crate) fn app_start() {
+    if let Some(probe) = PROBE.get() {
+        probe.startup.lock().expect("benchmark startup").app_started = Some(Instant::now());
+    }
+}
+
+pub(crate) fn observe(settings: &mut eframe::SoftwareGl) {
+    if PROBE.get().is_none() {
+        return;
+    }
+    settings.startup_observer = Some(|stage, elapsed| {
+        let mut startup = PROBE.get().expect("enabled benchmark").startup.lock().expect("benchmark startup");
+        match stage {
+            eframe::SoftwareGlStage::LoadDriver => startup.mesa_load = Some(elapsed),
+            eframe::SoftwareGlStage::Context => startup.context_painter = elapsed,
+            eframe::SoftwareGlStage::Preflight => startup.hidden_preflight = elapsed,
+        }
+    });
+    settings.synthetic_input = Some(|| {
+        PROBE.get().is_some_and(|probe| probe.input_notification.swap(false, Relaxed))
+    });
 }
 
 pub(crate) fn prepare(cc: &eframe::CreationContext<'_>, app: &mut YaacApp, choice: Renderer, in_use: &InUse) {
@@ -137,9 +182,24 @@ pub(crate) fn frame(app: &YaacApp, ctx: &Context) {
         "driver": driver, "fallback": fallback, "firstUiMs": p.start.elapsed().as_secs_f64() * 1000.,
         "widthPx": size.x.round(), "heightPx": size.y.round(),
     });
+    let diagnostics = {
+        let timing = p.startup.lock().expect("benchmark startup");
+        timing.mesa_load.map(|load| {
+            let millis = |duration: Duration| duration.as_secs_f64() * 1000.;
+            json!({
+                "phase": "startup",
+                "dxgiMs": millis(timing.dxgi),
+                "wglProbeMs": millis(timing.wgl_probe),
+                "mesaLoadMs": millis(load),
+                "contextPainterMs": millis(timing.context_painter),
+                "hiddenPreflightMs": millis(timing.hidden_preflight),
+                "firstUiAfterCreationMs": millis(timing.app_started.map_or(Duration::ZERO, |at| at.elapsed())),
+            })
+        })
+    };
     let ctx = ctx.clone();
     std::thread::spawn(move || {
-        let result = measure(p, &ctx, startup);
+        let result = measure(p, &ctx, startup, diagnostics);
         if let Err(error) = &result {
             eprintln!("egui capture: {error}");
         }
@@ -147,10 +207,13 @@ pub(crate) fn frame(app: &YaacApp, ctx: &Context) {
     });
 }
 
-fn measure(p: &Probe, ctx: &Context, startup: Value) -> std::io::Result<()> {
+fn measure(p: &Probe, ctx: &Context, startup: Value, diagnostics: Option<Value>) -> std::io::Result<()> {
     let mut file = BufWriter::new(File::create(&p.path)?);
     writeln!(file, "{startup}")?;
     file.flush()?;
+    if let (Some(path), Some(diagnostics)) = (std::env::var_os("YAAC_EGUI_SPIKE_DIAGNOSTICS"), diagnostics) {
+        writeln!(File::create(path)?, "{diagnostics}")?;
+    }
     std::thread::sleep(Duration::from_secs(3));
     let counters = || [p.frames.load(Relaxed), p.requests.load(Relaxed), p.inputs.load(Relaxed), p.ticks.load(Relaxed)];
     for (index, phase) in ["idle", "typing", "scroll", "stream"].into_iter().enumerate() {
@@ -165,6 +228,7 @@ fn measure(p: &Probe, ctx: &Context, startup: Value) -> std::io::Result<()> {
                 let hz = if phase == "typing" { 10 } else { 30 };
                 for n in 1..=hz * 5 {
                     p.pending.fetch_add(1, Relaxed);
+                    p.input_notification.store(true, Relaxed);
                     ctx.request_repaint();
                     std::thread::sleep(Duration::from_secs_f64(f64::from(n) / f64::from(hz)).saturating_sub(start.elapsed()));
                 }

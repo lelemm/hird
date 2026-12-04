@@ -6,6 +6,7 @@ use std::ffi::{self, CStr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::fmt;
+use std::time::{Duration, Instant};
 
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 use windows_sys::Win32::Graphics::Gdi::HDC;
@@ -71,7 +72,9 @@ impl Display {
             return Err(ErrorKind::NotSupported("provided native display is not supported").into());
         }
 
+        let load_started = Instant::now();
         let wgl = DRIVER.with(|driver| Wgl::load(driver.borrow().as_deref()))?;
+        let load_duration = load_started.elapsed();
 
         // In case native window was provided init extra functions.
         let (wgl_extra, client_extensions) =
@@ -90,9 +93,14 @@ impl Display {
 
         let features = Self::extract_display_features(&client_extensions);
 
-        let inner = Arc::new(DisplayInner { wgl, wgl_extra, features, client_extensions });
+        let inner = Arc::new(DisplayInner { wgl, wgl_extra, features, client_extensions, load_duration });
 
         Ok(Display { inner })
+    }
+
+    /// Time spent loading the driver module and resolving its base WGL symbols.
+    pub fn load_duration(&self) -> Duration {
+        self.inner.load_duration
     }
 
     fn extract_display_features(extensions: &HashSet<&'static str>) -> DisplayFeatures {
@@ -225,6 +233,8 @@ pub(crate) struct DisplayInner {
     pub(crate) features: DisplayFeatures,
 
     pub(crate) client_extensions: HashSet<&'static str>,
+
+    load_duration: Duration,
 }
 
 impl fmt::Debug for DisplayInner {
