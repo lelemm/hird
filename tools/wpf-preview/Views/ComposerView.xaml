@@ -39,10 +39,17 @@
         </Setter.Value>
       </Setter>
     </Style>
-    <Style x:Key="ComposerIconButton" TargetType="Button" BasedOn="{StaticResource ComposerButton}">
+    <Style x:Key="ComposerEditorButton" TargetType="Button" BasedOn="{StaticResource YaacQuietButton}">
+      <Setter Property="MinHeight" Value="{DynamicResource Design.control.height}" />
+      <Setter Property="Padding" Value="{DynamicResource Design.control.padX.horizontal}" />
+      <Setter Property="Margin" Value="{DynamicResource Design.space.xs.left}" />
+      <Setter Property="FontSize" Value="{DynamicResource Design.type.ui.size}" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style x:Key="ComposerIconButton" TargetType="Button" BasedOn="{StaticResource ComposerEditorButton}">
       <Setter Property="Width" Value="{DynamicResource Design.row.iconHit}" />
       <Setter Property="Height" Value="{DynamicResource Design.control.height}" />
-      <Setter Property="Padding" Value="4,2" />
+      <Setter Property="Padding" Value="0" />
       <Setter Property="Foreground" Value="{DynamicResource YaacMuted}" />
     </Style>
     <DataTemplate x:Key="ComposerAttachIcon">
@@ -85,6 +92,13 @@
           <Setter Property="FontWeight" Value="Normal" />
         </Trigger>
       </Style.Triggers>
+    </Style>
+    <Style x:Key="ComposerEditorPrimaryButton" TargetType="Button" BasedOn="{StaticResource ComposerPrimaryButton}">
+      <Setter Property="MinHeight" Value="{DynamicResource Design.control.height}" />
+      <Setter Property="Padding" Value="{DynamicResource Design.control.padX.horizontal}" />
+      <Setter Property="Margin" Value="{DynamicResource Design.space.xs.left}" />
+      <Setter Property="FontSize" Value="{DynamicResource Design.type.ui.size}" />
+      <Setter Property="FontWeight" Value="Bold" />
     </Style>
     <Style x:Key="ComposerQuietText" TargetType="TextBlock">
       <Setter Property="Foreground" Value="{DynamicResource YaacMuted}" />
@@ -255,21 +269,26 @@
               </Grid>
               <DockPanel Grid.Row="1" Margin="{DynamicResource Design.space.s.top}"
                          MinHeight="{DynamicResource Design.control.height}">
-                <WrapPanel x:Name="EditorActions" DockPanel.Dock="Right" VerticalAlignment="Center">
+                <WrapPanel x:Name="EditorActions" DockPanel.Dock="Right" VerticalAlignment="Center"
+                           KeyboardNavigation.TabNavigation="Local">
                   <Button x:Name="AttachButton" Style="{StaticResource ComposerIconButton}" Click="AttachClicked"
-                          ContentTemplate="{StaticResource ComposerAttachIcon}" />
+                          ContentTemplate="{StaticResource ComposerAttachIcon}" TabIndex="6"
+                          AutomationProperties.AutomationId="composer.attach.pick" />
                   <Button x:Name="VoiceButton" Style="{StaticResource ComposerIconButton}" Click="VoiceClicked"
-                          ContentTemplate="{StaticResource ComposerVoiceIcon}" Visibility="Collapsed" />
+                          ContentTemplate="{StaticResource ComposerVoiceIcon}" Visibility="Collapsed" TabIndex="5" />
                   <Button x:Name="CallButton" Style="{StaticResource ComposerIconButton}" Click="CallClicked"
-                          ToolTip="Start voice call" AutomationProperties.Name="Start voice call" Visibility="Collapsed">
+                          ToolTip="Start voice call" AutomationProperties.Name="Start voice call" Visibility="Collapsed" TabIndex="4">
                     <Path Width="16" Height="16" Stretch="Uniform" StrokeThickness="1.4" StrokeLineJoin="Round"
                           Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                           Data="M 3,2 L 7,2 8.5,6.5 6.5,8 9,11 12,13.5 13.5,11.5 18,13 18,17 16,18 11.5,17 8,15 4.5,11.5 2.5,8 2,4 Z" />
                   </Button>
-                  <Button x:Name="CancelEditButton" Style="{StaticResource ComposerButton}" Click="CancelEditClicked" />
-                  <Button x:Name="SendButton" Style="{StaticResource ComposerPrimaryButton}" Click="SendClicked" />
-                  <Button x:Name="SendNowButton" Style="{StaticResource ComposerButton}" Click="SendNowClicked" />
-                  <Button x:Name="StopButton" Style="{StaticResource ComposerButton}" Click="StopClicked" />
+                  <Button x:Name="CancelEditButton" Style="{StaticResource ComposerEditorButton}" Click="CancelEditClicked" TabIndex="3"
+                          AutomationProperties.AutomationId="composer.queue.cancelEdit" />
+                  <Button x:Name="SendButton" Style="{StaticResource ComposerEditorPrimaryButton}" Click="SendClicked" TabIndex="2" />
+                  <Button x:Name="SendNowButton" Style="{StaticResource ComposerEditorButton}" Click="SendNowClicked" TabIndex="1"
+                          AutomationProperties.AutomationId="composer.action.sendNow" />
+                  <Button x:Name="StopButton" Style="{StaticResource ComposerEditorButton}" Click="StopClicked" TabIndex="0"
+                          AutomationProperties.AutomationId="composer.action.stop" />
                 </WrapPanel>
                 <TextBlock x:Name="Hint" Style="{StaticResource ComposerQuietText}"
                            FontSize="{DynamicResource Design.type.caption.size}" VerticalAlignment="Center"

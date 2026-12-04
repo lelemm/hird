@@ -149,8 +149,12 @@ public partial class MainWindow
         Surface("composer", ComposerPane.EditorPlate);
         Surface("composer.editor", ComposerPane.Editor, true);
         Surface("composer.actions", ComposerPane.EditorActions);
-        Surface("composer.action.stop", ComposerPane.StopButton, true);
-        Surface("composer.attach.pick", ComposerPane.AttachButton, true);
+        foreach (var button in ComposerPane.EditorActions.Children.OfType<Button>())
+        {
+            var id = AutomationProperties.GetAutomationId(button);
+            if (id.Length > 0)
+                Surface(id, button, button.IsEnabled);
+        }
         foreach (var button in CaptureControls(ComposerPane.CommandArea).OfType<Button>())
         {
             var id = AutomationProperties.GetAutomationId(button);
