@@ -531,7 +531,8 @@ public partial class SettingsView
         {
             var showFields = fields.Count > 0;
             var inline = showFields && layout == "inline";
-            var form = (showFields && !inline) || layout == "form";
+            var rightChoice = showFields && layout == "setting";
+            var form = (showFields && !inline && !rightChoice) || layout == "form";
             fieldHost.Visibility = showFields ? Visibility.Visible : Visibility.Collapsed;
             if (layout == "setting")
             {
@@ -539,9 +540,10 @@ public partial class SettingsView
                 actionHost.VerticalAlignment = VerticalAlignment.Center;
             }
             // Give multi-field forms space to wrap.
-            Grid.SetRow(fieldHost, 1);
-            Grid.SetColumn(fieldHost, 0);
-            Grid.SetColumnSpan(fieldHost, inline ? 2 : 3);
+            Grid.SetRow(fieldHost, rightChoice ? 0 : 1);
+            Grid.SetColumn(fieldHost, rightChoice ? 2 : 0);
+            Grid.SetColumnSpan(fieldHost, rightChoice ? 1 : inline ? 2 : 3);
+            fieldHost.VerticalAlignment = rightChoice ? VerticalAlignment.Center : VerticalAlignment.Top;
             actionHost.MaxWidth = form ? double.PositiveInfinity : 345;
             actionHost.HorizontalAlignment = form ? HorizontalAlignment.Left : HorizontalAlignment.Right;
             Grid.SetRow(actionHost, form ? 2 : inline ? 1 : 0);

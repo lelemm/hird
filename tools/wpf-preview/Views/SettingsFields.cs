@@ -139,7 +139,7 @@ public partial class SettingsView
                 var input = (Control?)secret ?? (Control?)text ?? (Control?)combo ?? progress;
                 if (input is not null)
                 {
-                    AutomationProperties.SetName(input, name.Length == 0 ? hint : name);
+                    AutomationProperties.SetName(input, Str(field, "accessName", name.Length == 0 ? hint : name));
                     AutomationProperties.SetAutomationId(input, Str(field, "anchor"));
                     AutomationProperties.SetLabeledBy(input, label);
                     Describe(input, description);

@@ -18,6 +18,7 @@ use yaac_core::state::HelloOutcome;
 use yaac_protocol::attach::{ConnectionStatus, SshTransport, TargetTransport, WslTransport};
 use yaac_protocol::{InstanceId, TargetId};
 
+mod auxiliary;
 mod targets;
 
 const REPOSITORY: &str = "https://github.com/lelemm/yaac";
@@ -75,6 +76,12 @@ fn section(id: &str, title: &str, rows: Vec<Value>) -> Value {
     let mut section = json!({ "id": id, "title": title });
     section["rows"] = Value::Array(rows);
     section
+}
+
+fn setting_section(id: &str, label: &str, rows: Vec<Value>) -> Value {
+    with(section(id, label, rows), json!({
+        "kind": "setting", "anchor": format!("settings.section.{id}"),
+    }))
 }
 
 fn tone(mark: Mark) -> &'static str {
@@ -201,6 +208,7 @@ pub(super) fn view(app: &YaacApp, target: Option<&TargetId>) -> Value {
         Page::Appearance if app.ui.platform != yaac_core::input::Platform::Android => appearance_native(app),
         Page::Appearance => appearance(app),
         Page::Window => window(app),
+        Page::Android if app.ui.platform != yaac_core::input::Platform::Android => auxiliary::android(app),
         Page::Android => android(app),
         Page::Terminal => terminal_settings(app),
         Page::Keyboard if app.ui.platform != yaac_core::input::Platform::Android => json!({
@@ -245,7 +253,9 @@ pub(super) fn view(app: &YaacApp, target: Option<&TargetId>) -> Value {
             json!({ "sections": [section("notifications", "Notifications", rows)] })
         }
         Page::Hubs => hubs_page(app),
+        Page::Advanced if app.ui.platform != yaac_core::input::Platform::Android => auxiliary::advanced(app),
         Page::Advanced => advanced(app),
+        Page::About if app.ui.platform != yaac_core::input::Platform::Android => auxiliary::about(app),
         Page::About => about(app),
     };
     with(
@@ -1147,16 +1157,6 @@ fn voice_language_row(app: &YaacApp) -> Value {
 /// setting is the hub's; in the Android app the page says so, naming the hub's computer.
 fn android(app: &YaacApp) -> Value {
     let hub = &app.client.state.hub;
-    if app.ui.platform != yaac_core::input::Platform::Android {
-        let view = model::auxiliary::android(&app.client.state);
-        let control = view.tailscale;
-        return json!({ "sections": [section("tailscale", "Tailscale", vec![
-            json!({ "id": "tailscale", "label": control.name, "detail": control.caption,
-                "actions": [with(toggle("android.tailscale", control.name, control.on, control.disabled.is_none()),
-                    json!({ "detail": control.disabled }))] }),
-            json!({ "id": "tailscaleStatus", "status": view.status }),
-        ])] });
-    }
     let pc = app.hub_machine().unwrap_or_else(|| "the PC".into());
     let detail = format!("This setting belongs to the hub on {pc}. With it on, the hub accepts this phone over Tailscale, only from devices signed in to the same Tailscale account. Nothing is paired or stored. Turning it off ends this phone's connection.");
     json!({
@@ -1526,12 +1526,7 @@ fn about(app: &YaacApp) -> Value {
         .enumerate()
         .map(|(i, c)| component_row(c, &format!("component-{i}"), false, None))
         .collect();
-    let last_checked = if app.updater.refreshing {
-        Some("Checking for a release…".into())
-    } else { app.updater.last_checked.map(|when| {
-        let local = chrono::DateTime::<chrono::Local>::from(when);
-        format!("Last checked {}", local.format("%Y-%m-%d %H:%M"))
-    }) };
+    let last_checked = crate::settings::release_status(app);
     components.push(component_row(
         components::release(&app.updater.check, crate::BUILD),
         "release",
@@ -2436,14 +2431,14 @@ fn ssh_command(app: &mut YaacApp, id: &str, values: &Value) -> Result<(), String
                 name: record.entry.name.to_string(),
                 host: transport.host.clone(),
                 port: transport.port.unwrap_or(22),
-            if app.ui.platform != yaac_core::input::Platform::Android {
-                return targets::confirm_ready_revoke(app);
-            }
                 user: transport.user.clone().unwrap_or_default(),
             };
             start_revoke(app, target, conn, key);
         }
         "ssh.revokeReady" => {
+            if app.ui.platform != yaac_core::input::Platform::Android {
+                return targets::confirm_ready_revoke(app);
+            }
             let s = app
                 .ui
                 .set

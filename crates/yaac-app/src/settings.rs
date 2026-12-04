@@ -517,6 +517,17 @@ fn read_ssh_config_hosts() -> Vec<String> {
     out
 }
 
+pub(crate) fn release_status(app: &YaacApp) -> Option<String> {
+    if app.updater.refreshing {
+        Some("Checking for a release…".into())
+    } else {
+        app.updater.last_checked.map(|at| {
+            let local = chrono::DateTime::<chrono::Local>::from(at);
+            format!("Last checked {}", local.format("%Y-%m-%d %H:%M"))
+        })
+    }
+}
+
 // ── Android: the Android client over Tailscale (P377) ──────────────────────────────────
 
 // ── Hubs (P412) and moving the hub (docs/15-hub-transfer.md) ────────────────────────────
