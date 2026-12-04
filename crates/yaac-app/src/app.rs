@@ -2716,6 +2716,12 @@ impl YaacApp {
             (conn, backend)
         } else {
             self.close_thread_views();
+            // The next frame can arrive before the new hub's preferences.
+            self.saved_prefs.reset_theme();
+            self.ui.theme = self.saved_prefs.theme;
+            self.ui.themes = self.saved_prefs.themes.clone();
+            self.theme_import = Default::default();
+            self.applied = None;
             let (conn, client, backend) = connect_hub(config, &self.ctx);
             self.client = client;
             self.ui.sidebar_discovery = Default::default();
