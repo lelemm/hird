@@ -106,6 +106,11 @@
       </ScrollBar>
     </Grid>
     <ControlTemplate.Triggers>
+      <Trigger Property="Tag" Value="settings">
+        <Setter TargetName="ScrollColumn" Property="Width" Value="{DynamicResource Design.scroll.gutter.grid}" />
+        <Setter TargetName="PART_VerticalScrollBar" Property="MinWidth" Value="0" />
+        <Setter TargetName="PART_VerticalScrollBar" Property="Width" Value="{DynamicResource Design.scroll.gutter}" />
+      </Trigger>
       <Trigger Property="Tag" Value="commander">
         <Setter TargetName="ScrollColumn" Property="Width" Value="{DynamicResource Design.scroll.gutter.grid}" />
         <Setter TargetName="PART_VerticalScrollBar" Property="Tag" Value="commander" />
@@ -321,15 +326,20 @@
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="CheckBox">
-          <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Background="Transparent">
-            <Border x:Name="Track" Width="31" Height="17" CornerRadius="9" Padding="2"
+          <StackPanel x:Name="SwitchContent" Orientation="Horizontal" VerticalAlignment="Center" Background="Transparent">
+            <Border x:Name="Track" Width="{DynamicResource Design.control.toggleW}" Height="{DynamicResource Design.control.toggleH}"
+                    CornerRadius="9" Padding="{DynamicResource Design.space.hair.thickness}"
                     Background="{DynamicResource YaacRaised}" BorderBrush="{DynamicResource YaacRule}" BorderThickness="1">
               <Ellipse x:Name="Thumb" Fill="{DynamicResource YaacMuted}" Width="11" Height="11"
                        HorizontalAlignment="Left" />
             </Border>
-            <ContentPresenter Margin="7,0,0,0" VerticalAlignment="Center" RecognizesAccessKey="True" />
+            <ContentPresenter x:Name="SwitchLabel" Margin="7,0,0,0" VerticalAlignment="Center" RecognizesAccessKey="True" />
           </StackPanel>
           <ControlTemplate.Triggers>
+            <Trigger Property="Content" Value="{x:Null}">
+              <Setter TargetName="SwitchLabel" Property="Visibility" Value="Collapsed" />
+              <Setter TargetName="SwitchContent" Property="HorizontalAlignment" Value="Center" />
+            </Trigger>
             <Trigger Property="IsChecked" Value="True">
               <Setter TargetName="Track" Property="Background" Value="{DynamicResource YaacAccent}" />
               <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource YaacAccent}" />

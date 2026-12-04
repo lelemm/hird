@@ -15,11 +15,11 @@ public partial class MainWindow
     {
         var anchors = new Dictionary<string, object>();
         var regions = new Dictionary<string, double[]>();
-        void Record(string id, Rect visual, bool hit = false, Rect? text = null)
+        void Record(string id, Rect visual, bool hit = false, Rect? text = null, Rect? hitBounds = null)
         {
             if (visual.IsEmpty || visual.Width <= 0 || visual.Height <= 0) return;
             var fields = new Dictionary<string, double[]> { ["visual"] = RectValues(visual) };
-            if (hit) fields["hit"] = RectValues(visual);
+            if (hit) fields["hit"] = RectValues(hitBounds ?? visual);
             if (text is Rect bounds && !bounds.IsEmpty) fields["text"] = RectValues(bounds);
             anchors[id] = fields;
         }
@@ -115,10 +115,15 @@ public partial class MainWindow
                 if (!IsIncludedInCapture(control, SettingsPane) ||
                     !id.StartsWith("settings.", StringComparison.Ordinal) &&
                     !id.StartsWith("menu.", StringComparison.Ordinal)) continue;
-                var label = CaptureDescendant<TextBlock>(control, "SettingsMenuLabel")
-                    ?? CaptureDescendant<TextBlock>(control, "CompactBackLabel");
-                Record(id, Rect.Intersect(BoundsIn(control, root), new Rect(size)),
-                    control is ButtonBase or ListBoxItem, label is null ? null : TextBounds(label, root));
+                var label = control as TextBlock ?? CaptureDescendant<TextBlock>(control, "SettingsMenuLabel")
+                    ?? CaptureDescendant<TextBlock>(control, "CompactBackLabel")
+                    ?? CaptureDescendant<TextBlock>(control, "SettingName");
+                var clip = new Rect(size);
+                var bounds = Rect.Intersect(BoundsIn(control, root), clip);
+                var visual = control is CheckBox && CaptureDescendant<Border>(control, "Track") is { } track
+                    ? Rect.Intersect(BoundsIn(track, root), clip) : bounds;
+                Record(id, visual, control is ButtonBase or ListBoxItem, label is null ? null : TextBounds(label, root),
+                    hitBounds: bounds);
             }
         }
         if (dialogMenu is { } menu)

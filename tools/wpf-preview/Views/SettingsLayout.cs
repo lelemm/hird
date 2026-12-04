@@ -88,13 +88,15 @@ public partial class SettingsView
             {
                 Root.HorizontalAlignment = HorizontalAlignment.Left;
                 Root.SetResourceReference(MaxWidthProperty, "Design.shell.columnMax");
-                Root.SetResourceReference(MarginProperty, "Design.space.xl.thickness");
+                var inset = DesignResources.Number("space.xl");
+                Root.Margin = new Thickness(inset, inset, inset - DesignResources.Number("scroll.gutter"), inset);
                 title.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.title.size");
                 title.SetResourceReference(TextBlock.LineHeightProperty, "Design.type.title.line");
                 title.FontWeight = FontWeights.Bold;
                 title.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+                System.Windows.Automation.AutomationProperties.SetAutomationId(title, "settings.title");
             }
-            var intro = new StackPanel { Margin = new Thickness(0, 0, 0, settings ? 2 : 24) };
+            var intro = new StackPanel { Margin = new Thickness(0, 0, 0, settings ? 0 : 24) };
             if (!settings)
             {
                 title.TextAlignment = TextAlignment.Center;
@@ -103,7 +105,7 @@ public partial class SettingsView
                 SetTextSize(title, 32);
             }
 
-            title.Margin = new Thickness(0, 0, 0, 6);
+            title.Margin = new Thickness(0, 0, 0, settings ? 0 : 6);
             detail.MaxWidth = settings ? double.PositiveInfinity : 640;
             intro.Children.Add(title);
             intro.Children.Add(detail);

@@ -64,6 +64,7 @@
         </StackPanel>
         <ScrollViewer x:Name="Scroller" Grid.Column="1" VerticalScrollBarVisibility="Auto"
                       HorizontalScrollBarVisibility="Disabled" Focusable="False"
+                      Tag="settings" Template="{StaticResource YaacVerticalViewport}"
                       PreviewMouseWheel="HandleScrollInput">
             <ContentControl x:Name="SurfaceHost" HorizontalContentAlignment="Stretch"
                             VerticalContentAlignment="Stretch" Focusable="False"/>

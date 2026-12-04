@@ -55,6 +55,7 @@ public partial class SettingsView
         {
             var header = PreferenceText(Str(section, "title"), "section");
             header.FontWeight = FontWeights.Bold;
+            AutomationProperties.SetAutomationId(header, "settings.section." + Str(section, "id"));
             header.SetResourceReference(MarginProperty, "Design.space.xl.top");
             var rows = new StackPanel();
             rows.SetResourceReference(MarginProperty, "Design.space.s.top");
@@ -67,13 +68,20 @@ public partial class SettingsView
                 var caption = Str(row, "caption");
                 var inert = Str(row, "inert");
                 var details = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-                details.Children.Add(PreferenceText(name, "ui"));
-                if (caption.Length > 0) details.Children.Add(PreferenceText(caption, "caption"));
+                var title = PreferenceText(name, "ui");
+                title.Name = "SettingName";
+                details.Children.Add(title);
+                if (caption.Length > 0)
+                {
+                    var help = PreferenceText(caption, "caption");
+                    AutomationProperties.SetAutomationId(help, "settings.row." + id + ".caption");
+                    details.Children.Add(help);
+                }
                 var control = row.Value("control");
                 var model = PreferenceControl(id, name, control);
                 var frame = new Grid { ToolTip = inert.Length == 0 ? null : inert };
                 AutomationProperties.SetAutomationId(frame, "settings.row." + id);
-                frame.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                frame.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
                 frame.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
                 frame.ColumnDefinitions.Add(new ColumnDefinition());
                 frame.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -108,6 +116,9 @@ public partial class SettingsView
                 var toggle = new CheckBox { Style = (Style)FindResource("YaacSwitch"),
                     IsChecked = Flag(control, "on"), IsEnabled = control.Value("disabled").OptionalText() is null,
                     ToolTip = control.Value("disabled").OptionalText() };
+                var inset = 2 * DesignResources.Number("space.xs");
+                toggle.Width = DesignResources.Number("control.toggleW") + inset;
+                toggle.MinHeight = DesignResources.Number("control.toggleH") + inset;
                 toggle.Click += (_, _) => SendAction(command.Action, new() { [command.Field] = toggle.IsChecked == true });
                 widget = toggle;
                 break;

@@ -38,8 +38,7 @@ public partial class SettingsView
     private static void SetSettingsWidth(Surface surface, double available)
     {
         var pad = DesignResources.Number("space.xl");
-        var gutter = DesignResources.Number("scroll.gutter");
-        surface.Root.Width = Math.Clamp(available - pad * 2 - gutter, 0, DesignResources.Number("shell.columnMax"));
+        surface.Root.Width = Math.Clamp(available - pad * 2, 0, DesignResources.Number("shell.columnMax"));
     }
 
     private double LayoutCompactPageStrip(double width)
