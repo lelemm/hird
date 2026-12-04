@@ -400,7 +400,7 @@
       <Setter.Value>
         <ControlTemplate TargetType="TextBox">
           <Grid>
-            <Border x:Name="Surface" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}"
+            <Border x:Name="Surface" Background="{TemplateBinding Background}"
                     CornerRadius="{DynamicResource Design.radius.control.corners}">
               <ScrollViewer x:Name="PART_ContentHost" Focusable="False"
                             VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
