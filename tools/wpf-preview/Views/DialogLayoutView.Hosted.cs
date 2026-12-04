@@ -101,7 +101,8 @@ internal sealed partial class DialogLayoutView
         editor.SetResourceReference(Control.FontSizeProperty, "Design.type.ui.size");
         editor.SetResourceReference(Control.ForegroundProperty, editor.IsEnabled ? "YaacText" : "YaacUnavailable");
         FieldName(editor, node, id);
-        var plate = new Grid { Height = field.Number("height", (int)Metric("control.height")), ClipToBounds = true };
+        var height = field.Value("height");
+        var plate = new Grid { Height = height.ValueKind == JsonValueKind.Number ? height.GetDouble() : Metric("control.height"), ClipToBounds = true };
         plate.ColumnDefinitions.Add(new ColumnDefinition { MaxWidth = Metric("inbox.fieldMax") });
         plate.Children.Add(editor);
         plate.Children.Add(hint);
@@ -127,13 +128,15 @@ internal sealed partial class DialogLayoutView
             Label = entry.Value("label").Text(),
             Detail = entry.Value("detail").OptionalText(),
         }).ToArray();
-        var label = HostedLabel(options.FirstOrDefault(option => option.Value == current)?.Label ?? hint);
+        var active = On(node);
+        var label = HostedLabel(options.FirstOrDefault(option => option.Value == current)?.Label ?? hint,
+            ink: active ? "YaacText" : "YaacUnavailable");
         label.Name = "InboxLabel";
         label.TextTrimming = TextTrimming.CharacterEllipsis;
         label.TextWrapping = TextWrapping.NoWrap;
         var button = new Button
         {
-            Style = (Style)FindResource("InboxSelect"), IsEnabled = On(node),
+            Style = (Style)FindResource("InboxSelect"), IsEnabled = active,
             HorizontalAlignment = HorizontalAlignment.Left,
             Margin = new Thickness(-Metric("space.s"), 0, 0, 0),
             MaxWidth = Metric("inbox.fieldMax"), Content = label,
@@ -159,6 +162,10 @@ internal sealed partial class DialogLayoutView
             }, onClose: () => button.Tag = null);
         }
         button.Click += (_, _) => Open();
+        button.Unloaded += (_, _) =>
+        {
+            if (button.Tag is "open") owner?.DismissDialogMenu();
+        };
         button.PreviewKeyDown += (_, e) =>
         {
             if (e.Key != Key.Enter || Keyboard.Modifiers != ModifierKeys.None) return;
