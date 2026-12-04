@@ -296,6 +296,11 @@ public partial class MainWindow
         }
         switch (args.Key)
         {
+            case Key.Tab when Keyboard.Modifiers is ModifierKeys.None or ModifierKeys.Shift:
+                if (Keyboard.Modifiers == ModifierKeys.Shift && CommanderBack.IsVisible && !CommanderBack.IsKeyboardFocused)
+                    CommanderBack.Focus();
+                else CommanderQuery.Focus();
+                break;
             case Key.Escape when Keyboard.Modifiers == ModifierKeys.None:
                 Send(string.IsNullOrEmpty(commanderStep) ? "commander.close" : "commander.back");
                 break;
@@ -345,9 +350,14 @@ public partial class MainWindow
         if (CommanderOverlay.Visibility != Visibility.Visible
             || CommanderRows.Template.FindName("ResultsViewport", CommanderRows) is not ScrollViewer scroll) return;
         if (captureCommanderScroll is double offset) scroll.ScrollToVerticalOffset(offset);
+        scroll.UpdateLayout();
         if (scroll.Template.FindName("PART_VerticalScrollBar", scroll) is ScrollBar bar
-            && bar.Template.FindName("PART_Track", bar) is Track track)
-            track.Thumb.SetValue(CommanderForcedHoverProperty, commanderScrollHover);
+            && bar.Template.FindName("PART_Track", bar) is Track track
+            && commanderScrollHover && CaptureDescendant<Border>(track.Thumb, "Grip") is { } grip)
+        {
+            grip.SetResourceReference(FrameworkElement.WidthProperty, "Design.scroll.thumbHover");
+            grip.Opacity = 1;
+        }
     }
 
     private void CommanderRowPressed(object sender, MouseButtonEventArgs args)
