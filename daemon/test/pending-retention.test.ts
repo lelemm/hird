@@ -644,7 +644,7 @@ for (const cut of ["before", "after"] as const) {
       await close();
       fs.rmSync(home, { recursive: true, force: true });
     });
-    const script = fileURLToPath(new URL("./fixtures/standalone-delete-crash.js", import.meta.url));
+    const script = fileURLToPath(new URL("./fixtures/pending-question-crash.js", import.meta.url));
     await assert.rejects(promisify(execFile)(process.execPath, [script, home, cut]), { code: 86 });
     const fixture = JSON.parse(fs.readFileSync(path.join(home, "delete-crash.json"), "utf8")) as {
       threadId: string; opId: string; requestId: string; native: string; turnId: string; storeDir: string; recordDir: string;
@@ -689,9 +689,8 @@ for (const cut of ["before", "after"] as const) {
     await verify();
     await host.close();
     await daemon.stop("test");
-    // The live turn can become unobservable at a later restart. Its idle
-    // probe still cannot expire the question left by the earlier Delete.
-    if (cut === "before") fs.unlinkSync(survivors);
+    // The request remains pending across another restart, including when
+    // the native session itself is already gone.
     daemon = await startDaemon(home);
     host = await client(daemon);
     await verify();

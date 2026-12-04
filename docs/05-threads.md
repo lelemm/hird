@@ -524,6 +524,22 @@ A process that was idle when `yaacd` died ends by itself (its input is closed); 
 few seconds for that. Its own MCP tools (the mesh) died with the old `yaacd`, so an orphan that
 calls one gets an error — it cannot be re-attached.
 
+### Questions after a daemon crash
+
+Under P584, a pending question stays in **Needs you** after a daemon restart, even if
+the original turn ended while the daemon was down. An answer goes to the original native
+request if its answer channel is available. Once the turn is known to have ended, the
+user's explicit answer is saved and queued as a user message in a new turn on the same
+thread. The message is labelled **Answer to the question from the previous turn** and
+includes the original question. The same operation cannot deliver the answer twice.
+An uncertain handoff is reported and is never repeated automatically.
+
+If the harness has not exposed the surviving request again, the question stays pending
+and YAAC explains that it cannot deliver the answer yet. If the native session was
+removed or the thread cannot start a turn, YAAC keeps the question and its history and
+explains the limitation. Secret answers need the original answer channel because a new
+turn would write the answer into the transcript.
+
 ### A turn whose harness is gone (P425)
 
 *Confirmed (P425).* A thread never shows **Running** for a turn no harness process runs. That

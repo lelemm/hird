@@ -3,10 +3,13 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { client, fakeOf, opId, readAll, sleep, startDaemon, startThread, tmpHome, until, waitTurnDone, RpcFailure, text } from "./helpers.js";
-import type { Item } from "../src/protocol/generated/types.js";
+import type { Item, RequestResponse, ThreadSyncResult } from "../src/protocol/generated/types.js";
 
 function requests(items: Item[]): any[] {
   return items.filter((i) => i.kind === "request");
@@ -194,4 +197,149 @@ test("a secret answer reaches the harness but is never journaled or sent back in
   // Nothing yaacd wrote under its home contains it.
   const hits = grepTree(home, SECRET);
   assert.deepEqual(hits, []);
+});
+
+for (const state of ["waiting", "ended", "secret"] as const) {
+  test(`a question from a daemon crash stays pending with its native turn ${state}`, async (t) => {
+    const home = tmpHome("yaac-question-crash-");
+    let close = async () => {};
+    t.after(async () => {
+      await close();
+      fs.rmSync(home, { recursive: true, force: true });
+    });
+    const script = fileURLToPath(new URL("./fixtures/pending-question-crash.js", import.meta.url));
+    await assert.rejects(promisify(execFile)(process.execPath, [script, home, state === "secret" ? "secret" : "ordinary"]), { code: 86 });
+    const { threadId, requestId, native, turnId, storeDir, recordDir } = JSON.parse(
+      fs.readFileSync(path.join(home, "question-crash.json"), "utf8"),
+    ) as { threadId: string; requestId: string; native: string; turnId: string; storeDir: string; recordDir: string };
+    assert.equal(JSON.parse(fs.readFileSync(path.join(recordDir, "thread.json"), "utf8")).standaloneDeleteIntent, undefined);
+    if (state === "waiting") {
+      fs.writeFileSync(path.join(storeDir, "survivors.json"), JSON.stringify([{ native, turnId }]));
+    }
+    const reopen = async () => {
+      const daemon = await startDaemon(home);
+      const host = await client(daemon, "c_test", "test-host");
+      close = async () => {
+        await host.close();
+        await daemon.stop("test");
+      };
+      return { daemon, host };
+    };
+    let { daemon, host } = await reopen();
+    await host.request("thread/subscribe", { threadId });
+    const pending = async () => {
+      const sync = await host.request<ThreadSyncResult>("thread/sync", {});
+      assert.equal(sync.changed?.find(row => row.id === threadId)?.state, "needsAttention");
+      const cards = requests((await readAll(host, threadId)).flatMap(page => page.items));
+      assert.equal(cards.length, 1);
+      assert.equal(cards[0].requestId, requestId);
+      assert.equal(cards[0].state, "pending");
+    };
+    await pending();
+    const rt = daemon.core.thread(threadId)!;
+    const fake = fakeOf(daemon);
+    assert.equal(rt.activeTurn, state === "waiting" ? turnId : null);
+    assert.equal(fake.received.length, 0, "nothing is delivered before the user answers");
+
+    const canary = "secret-canary-no-new-turn";
+    const response: RequestResponse = { requestKind: "question", answers: {
+      q1: state === "secret" ? { other: canary } : { selected: ["B"] },
+    } };
+    const params = { opId: opId(), threadId, requestId, response };
+    const delivered: unknown[] = [];
+    Object.assign(fake, { hasPendingRequest: () => false });
+    fake.respond = async (id, request, supplied) => {
+      delivered.push([id, request, supplied]);
+      fake.events.emit({ type: "requestResolved", thread: id, requestId: request, by: "client", answer: supplied });
+    };
+    if (state === "secret") {
+      await assert.rejects(host.request("request/respond", params), { code: "provider_unavailable", message: /original harness prompt/ });
+      await pending();
+      assert.deepEqual(grepTree(home, canary), []);
+      assert.deepEqual(fake.received, []);
+      assert.deepEqual(delivered, []);
+      return;
+    }
+    if (state === "waiting") {
+      // The fake models a separate harness with a surviving turn. Only
+      // an available answer channel can acknowledge the original request.
+      await assert.rejects(host.request("request/respond", params), { code: "provider_unavailable", message: /still pending/ });
+      await pending();
+      assert.deepEqual(delivered, []);
+      Object.assign(fake, { hasPendingRequest: (id: string, request: string) => id === native && request === requestId });
+      fake.events.emit({
+        type: "requestRaised", thread: native, requestId, turnId, blocking: true,
+        request: {
+          requestKind: "question",
+          questions: [{ id: "q1", text: "Which version?", header: "Which version?", options: [{ label: "A" }, { label: "B" }] }],
+        },
+      });
+      await pending();
+      await host.request("request/respond", params);
+      await host.request("request/respond", params);
+      assert.deepEqual(delivered, [[native, requestId, response]]);
+      assert.deepEqual(fake.received, [], "the surviving turn received an answer, with no new turn");
+    } else {
+      const text = "Answer to the question from the previous turn:\n\nWhich version?\nB";
+      await host.request("request/respond", params);
+      const started = await host.waitEvent(({ event }) => event.type === "turnStarted" && event.turnId !== turnId, "the answer turn");
+      assert.equal(started.event.type, "turnStarted");
+      assert.equal(started.event.origin, "user");
+      await waitTurnDone(host, threadId, started.event.turnId);
+      await host.request("request/respond", params);
+      assert.deepEqual(delivered, []);
+      assert.deepEqual(fake.received.map(({ thread, input }) => [thread, input.origin, input.text]), [[native, "user", text]]);
+    }
+    const assertResolved = async () => {
+      const cards = requests((await readAll(host, threadId)).flatMap(page => page.items));
+      assert.equal(cards.length, 1);
+      assert.equal(cards[0].state, "resolved");
+      assert.equal(cards[0].resolution.by, "client");
+      assert.equal(cards[0].resolution.clientId, "c_test");
+      assert.equal(cards[0].resolution.clientHost, "test-host");
+      assert.deepEqual(cards[0].resolution.answer, response);
+    };
+    await assertResolved();
+    if (state === "ended") {
+      await close();
+      ({ daemon, host } = await reopen());
+      await host.request("request/respond", params);
+      await assertResolved();
+      assert.equal(daemon.core.thread(threadId)?.userQueue.length, 0);
+      assert.deepEqual(fakeOf(daemon).received, [], "restart and op replay do not deliver another turn");
+    }
+  });
+}
+
+test("a crash after queueing a recovered answer hands it over once under the original op id", async (t) => {
+  const home = tmpHome("yaac-question-handoff-");
+  let close = async () => {};
+  t.after(async () => {
+    await close();
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const script = fileURLToPath(new URL("./fixtures/pending-question-crash.js", import.meta.url));
+  await assert.rejects(promisify(execFile)(process.execPath, [script, home, "ordinary"]), { code: 86 });
+  await assert.rejects(promisify(execFile)(process.execPath, [script, home, "handoff"]), { code: 87 });
+  const { threadId, requestId, native } = JSON.parse(fs.readFileSync(path.join(home, "question-crash.json"), "utf8"));
+  const daemon = await startDaemon(home);
+  const host = await client(daemon);
+  close = async () => {
+    await host.close();
+    await daemon.stop("test");
+  };
+  const answerOp = "crash-during-answer-handoff";
+  const params = {
+    opId: answerOp, threadId, requestId, response: { requestKind: "question", answers: { q1: { selected: ["B"] } } },
+  };
+  await host.request("request/respond", params);
+  const rt = daemon.core.thread(threadId)!;
+  const received = () => fakeOf(daemon).received.filter(entry => entry.thread === native);
+  await until(() => received().length === 1 && !rt.activeTurn && !rt.userQueue.length, "the recovered answer to complete");
+  await host.request("request/respond", params);
+  assert.deepEqual(received().map(({ input }) => [input.origin, input.text]), [
+    ["user", "Answer to the question from the previous turn:\n\nWhich version?\nB"],
+  ]);
+  const history = (await readAll(host, threadId)).flatMap(page => page.items);
+  assert.equal(history.filter(item => item.kind === "userMessage" && item.opId === answerOp).length, 1);
 });

@@ -1774,6 +1774,11 @@ export class ClaudeProvider implements HarnessProvider {
     });
   }
 
+  hasPendingRequest(thread: NativeId, requestId: string): boolean {
+    const live = this.live.get(thread) ?? this.live.get(parseSubagentNative(thread)?.sessionId ?? "");
+    return live?.requests.get(requestId)?.thread === thread;
+  }
+
   async respond(thread: NativeId, requestId: string, response: RequestResponse): Promise<void> {
     // A subagent's request is held by its session's query (D162).
     const live = this.live.get(thread) ?? this.live.get(parseSubagentNative(thread)?.sessionId ?? "");

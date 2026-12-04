@@ -1413,14 +1413,6 @@ export class CodexProvider implements HarnessProvider {
     return true;
   }
 
-  async wasTurnInterrupted(thread: NativeId, turn: TurnId): Promise<boolean> {
-    const conn = await this.ensure();
-    const { data } = (await conn.request("thread/turns/list", {
-      threadId: thread, limit: 5, sortDirection: "desc",
-    }, 4000)) as Paged<Turn>;
-    return data.some(t => t.id === turn && t.status === "interrupted");
-  }
-
   async runningTurn(thread: NativeId): Promise<TurnId | null> {
     const conn = await this.ensure();
     const meta = await this.readThreadMeta(thread);
@@ -1475,6 +1467,11 @@ export class CodexProvider implements HarnessProvider {
     const st = this.state(mapped.threadId);
     const turnId = mapped.turnId || st.ownTurn || st.foreignTurn || "";
     this.emit({ type: "requestRaised", thread: mapped.threadId, turnId, requestId, request: mapped.request, blocking: mapped.blocking, mode: st.mode });
+  }
+
+  hasPendingRequest(thread: NativeId, requestId: string): boolean {
+    const live = this.requests.get(requestId);
+    return live?.mapped.threadId === thread && live.gen === this.gen;
   }
 
   async respond(thread: NativeId, requestId: string, response: RequestResponse): Promise<void> {

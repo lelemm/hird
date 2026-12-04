@@ -690,14 +690,11 @@ export class Core {
       const turn = rt.activeTurn;
       // A durable ending wins over the runtime file, which may have survived a crash
       // between journaling the ending and clearing the runner.
-      const end = turn ? journal.entries().findLast(({ event }) => event.type === "turnCompleted" && event.turnId === turn)?.event : undefined;
+      const endings = new Map(journal.entries().flatMap(({ event }) =>
+        event.type === "turnCompleted" ? [[event.turnId, event] as const] : []));
+      const end = turn ? endings.get(turn) : undefined;
       const running = turn && !end ? await this.probeRunningTurn(rt, NOW_INTERRUPT_WAIT_MS) : undefined;
       const ended = turn !== null && rt.activeTurn === turn && (!!end || running === null);
-      let interrupted = end?.type === "turnCompleted" && end.status.startsWith("interrupted");
-      if (ended && !end && turn && [...rt.requests.values()].some(r => r.meshQuestion && r.turnId === turn && r.state === "pending")) {
-        const provider = this.registry.get(rt.record.instance)?.provider;
-        interrupted = (await provider?.wasTurnInterrupted?.(rt.record.native, turn).catch(() => false)) === true;
-      }
       if (turn && rt.activeTurn === turn && running !== turn && !ended) {
         this.noticeItem(rt, "warning", "YAAC could not verify whether the previous turn is still running. It remains open.");
       }
@@ -706,8 +703,7 @@ export class Core {
           if (r.state === "pending" && !journal.entries().some(({ event }) => event.type === "itemStarted" && event.item.id === r.itemId)) {
             this.journalQuestion(rt, r);
           }
-          if (ended && r.turnId === turn) this.endMeshQuestion(rt, r, interrupted);
-          else if (r.turnId !== rt.activeTurn) this.endMeshQuestion(rt, r, false);
+          if ((ended && r.turnId === turn) || r.turnId !== rt.activeTurn) this.endMeshQuestion(rt, r, false);
           continue;
         }
         if (r.openingItem && !journal.entries().some(({ event }) => event.type === "itemStarted" && event.item.id === r.itemId)) {
@@ -717,6 +713,12 @@ export class Core {
         delete r.openingItem;
         // An answer handed over but not confirmed: yaacd cannot tell whether it arrived.
         if (r.state === "submitted") this.setRequestState(rt, r, "unknown", null);
+        else if (r.state === "pending" && r.requestKind === "question") {
+          // The turn ending during downtime does not answer its question.
+          r.recoveredQuestion ??= {};
+          const turnEnded = (ended && r.turnId === turn) || endings.has(r.turnId);
+          if (turnEnded) r.recoveredQuestion.detached = true;
+        }
         // An idle turn probe cannot settle a request recovered from staging.
         else if (r.state === "pending" && ended && r.turnId === turn && r.requestKind !== "meshPermission"
           && !r.recoveredPending && !rt.record.nativeDeleteInterrupted && !this.requestProtectedByDelete(rt.id)) {
@@ -762,6 +764,7 @@ export class Core {
       }
       this.updateIndex(rt);
       if (rt.hasSpilledRequests) this.watchRequestStorage(rt);
+      this.queueRecoveredAnswers(rt);
     }
   }
 
@@ -2956,6 +2959,15 @@ export class Core {
   }
 
   private async reconcileQueueOperation(...[method, opId, previous]: Parameters<Reconciler>): ReturnType<Reconciler> {
+    if (method === "request/respond") {
+      for (const rt of this.threads.values()) {
+        for (const request of rt.requests.values()) {
+          const followup = request.recoveredQuestion?.followup;
+          if (followup?.opId === opId && followup.queued) return { ok: true, result: {} };
+        }
+      }
+      return null;
+    }
     if (method !== "turn/start" && method !== "turn/shellCommand") return null;
     const data = previous?.data as { queueAdmission?: boolean; threadId?: string } | undefined;
     const knownThread = data?.queueAdmission && data.threadId ? this.threads.get(data.threadId) : undefined;
@@ -3020,6 +3032,12 @@ export class Core {
     const e = rt.userQueue.find((q) => q.queueId === queueId);
     if (!e) throw notActed("queue_entry_not_found", `no queued message ${String(queueId)} in this thread (it may have been delivered)`);
     if (e.dispatching) throw notActed("queue_entry_not_found", "that message is being delivered now");
+    if (e.opId && [...rt.requests.values()].some(request => {
+      const followup = request.recoveredQuestion?.followup;
+      return followup?.opId === e.opId && !followup?.queued;
+    })) {
+      throw notActed("pending_work_unknown", "YAAC is still saving the recovered answer. The message cannot be changed yet.");
+    }
     return e;
   }
 
@@ -3442,6 +3460,7 @@ export class Core {
   private pump(rt: ThreadRuntime): void {
     if (!rt.canDispatch() || rt.record.nativeDeleteInterrupted || this.retentionFencesThread(rt.id)
       || rt.queueLedgerUnknown || rt.requestLedgerUnknown || this.requestStorage.has(rt)) return;
+    if (!this.queueRecoveredAnswers(rt)) return;
     // A queue recovered after startup can contain an older, unacknowledged
     // delivery. It has the same no-replay path as recovery during startup.
     for (const entry of rt.userQueue.filter((q) => q.dispatching)) {
@@ -3733,7 +3752,7 @@ export class Core {
     if (interrupted) this.setRequestState(rt, rec, "expired", null);
     else if (!rec.meshQuestion.detached) {
       rec.meshQuestion.detached = true;
-      rt.saveRequests(rec);
+      this.saveObservedRequest(rt, rec);
     }
     this.questionWaiters.get(rec)?.(null);
   }
@@ -3753,6 +3772,47 @@ export class Core {
     // The queue owns delivery only after this recovery marker is cleared.
     delete question.followupOp;
     rt.saveRequests(rec);
+  }
+
+  /** Commit handoff to the ordinary user queue before it can dispatch the answer. */
+  private queueRecoveredAnswers(rt: ThreadRuntime): boolean {
+    for (const rec of rt.requests.values()) {
+      const question = rec.recoveredQuestion;
+      const followup = question?.followup;
+      const resolution = rec.resolution;
+      if (!question?.body || !followup || followup.queued || resolution?.answer?.requestKind !== "question" || rec.state !== "resolved") continue;
+      if (rt.record.nativeDeleteInterrupted) return false;
+      if (rt.requestLedgerUnknown || rt.queueLedgerUnknown || this.requestStorage.has(rt)) {
+        this.watchRequestStorage(rt);
+        return false;
+      }
+      const queueId = `q_${rec.requestId}`;
+      try {
+        if (!rt.userQueue.some(entry => entry.queueId === queueId)) {
+          const answers = resolution.answer.answers;
+          const lines = question.body.questions.map(({ id, text }) => {
+            const answer = answers[id]!;
+            const content = [...(answer.selected ?? []), ...(answer.other ? [answer.other] : [])].join(", ");
+            return `${text}\n${content}`;
+          }).join("\n\n");
+          const driver = resolution.clientId ? { key: resolution.clientId, host: resolution.clientHost ?? null } : null;
+          const text = `Answer to the question from the previous turn:\n\n${lines}`;
+          this.enqueueUser(rt, [{ type: "text", text }], {}, driver, followup.opId, undefined, queueId);
+        }
+        const next: RequestRecord = { ...rec, recoveredQuestion: { ...question, followup: { ...followup, queued: true } } };
+        rt.saveRequests(next);
+        Object.assign(rec, next);
+      } catch (error) {
+        this.opts.log(`thread ${rt.id}: could not queue the recovered answer: ${(error as Error).message}`);
+        this.watchRequestStorage(rt);
+        return false;
+      }
+      if (rt.requestLedgerUnknown || rt.queueLedgerUnknown) {
+        this.watchRequestStorage(rt);
+        return false;
+      }
+    }
+    return true;
   }
 
   /**
@@ -4058,6 +4118,7 @@ export class Core {
         continue;
       }
       if (rt.hasSpilledRequests || !waiting.size) rt.retryRequestLedger();
+      if (!waiting.size && rt.queueLedgerUnknown) rt.loadQueue();
       for (const rec of [...waiting.values()]) {
         if (!this.saveObservedRequest(rt, rec)) continue;
         try {
@@ -4068,11 +4129,11 @@ export class Core {
           this.opts.log(`thread ${rt.id}: could not publish the saved request: ${(error as Error).message}`);
         }
       }
-      if (!waiting.size && !rt.requestLedgerUnknown && !rt.hasSpilledRequests) {
+      if (!waiting.size && !rt.requestLedgerUnknown && !rt.hasSpilledRequests && !rt.queueLedgerUnknown) {
         this.requestStorage.delete(rt);
         this.requestStorageNotice(rt, "Request storage recovered.", "info");
-        if (!this.closingRequestStorage && rt.pendingRequestCount() === 0 && rt.canDispatch()) {
-          try { this.afterIdle(rt); }
+        if (!this.closingRequestStorage && rt.pendingRequestCount() === 0) {
+          try { if (this.queueRecoveredAnswers(rt) && rt.canDispatch()) this.afterIdle(rt); }
           catch (error) { this.opts.log(`thread ${rt.id}: could not resume queued work: ${(error as Error).message}`); }
         }
       }
@@ -4102,20 +4163,21 @@ export class Core {
   private setRequestState(
     rt: ThreadRuntime, rec: RequestRecord, state: RequestRecord["state"], resolution: RequestResolution | null,
     observed = false,
-  ): void {
+  ): boolean {
     const next = { ...rec, state, ...(resolution ? { resolution } : {}) };
     if (observed) {
       Object.assign(rec, next);
-      if (!this.saveObservedRequest(rt, rec)) return;
+      if (!this.saveObservedRequest(rt, rec)) return false;
       if (rec.openingItem) {
         this.publishNativeRequest(rt, rec);
-        return;
+        return true;
       }
     } else {
       rt.saveRequests(next);
       Object.assign(rec, next);
     }
     this.publishRequestState(rt, rec, resolution);
+    return true;
   }
 
   async requestRespond(client: ClientLink, p: RequestRespondParams): Promise<void> {
@@ -4178,8 +4240,30 @@ export class Core {
       } catch (e) {
         throw new NotActed(e as RpcError);
       }
-      if (this.requestStorage.has(rt)) {
+      if (this.requestStorage.has(rt) || (rec.recoveredQuestion && rt.requestLedgerUnknown)) {
         throw notActed("pending_work_unknown", "YAAC is recovering request storage. Answer after storage recovers.");
+      }
+      if (rec.recoveredQuestion) {
+        const pendingInHarness = () => provider.hasPendingRequest?.(rt.record.native, rec.requestId);
+        if (!rec.recoveredQuestion.detached && pendingInHarness() !== true) {
+          if (rt.activeTurn === rec.turnId) await this.endLostTurn(rt, rec.turnId, NOW_INTERRUPT_WAIT_MS);
+          else {
+            const completed = this.journalOf(rt).entries().some(({ event }) =>
+              event.type === "turnCompleted" && event.turnId === rec.turnId);
+            if (completed || (!rt.activeTurn && (await this.probeRunningTurn(rt, NOW_INTERRUPT_WAIT_MS)) === null)) {
+              rec.recoveredQuestion.detached = true;
+            }
+          }
+        }
+        if (rec.state !== "pending") throw notActed("request_not_pending", `the request is ${rec.state}`, { state: rec.state });
+        const live = pendingInHarness();
+        if (rec.recoveredQuestion.detached && live !== true) {
+          await this.answerRecoveredQuestion(rt, rec, client, p, provider);
+          return {};
+        }
+        if (live === false) {
+          throw notActed("provider_unavailable", "The harness has not made this question available to YAAC again. It is still pending.");
+        }
       }
       rec.submittedBy = { key: client.key, host: client.host };
       // Journaled (without the answer) before it is handed over.
@@ -4192,6 +4276,53 @@ export class Core {
       }
       return {};
     });
+  }
+
+  private async answerRecoveredQuestion(
+    rt: ThreadRuntime, rec: RequestRecord, client: ClientLink, p: RequestRespondParams, provider: HarnessProvider,
+  ): Promise<void> {
+    if (rec.secretQuestions.length) {
+      throw notActed("provider_unavailable", "This secret question needs the original harness prompt. Its answer cannot be sent in a new turn.");
+    }
+    if (this.subagentReadOnly(rt) || rt.record.metadataPending) {
+      throw notActed("provider_unavailable", "This thread cannot start a new turn. The question is still pending.");
+    }
+    if (provider.lookupThread) {
+      const lookup = provider.lookupThread(rt.record.native).catch(() => null);
+      const current = await within(lookup, NOW_INTERRUPT_WAIT_MS) ? await lookup : null;
+      if (!current || current.native !== rt.record.native) {
+        throw notActed("provider_unavailable", "YAAC could not verify the original harness session. The question is still pending.");
+      }
+    }
+    const journal = this.journalOf(rt);
+    const item = journal.itemStateAt(rec.itemId, journal.headSeq) ?? (await this.ensureProjection(rt)).get(rec.itemId);
+    if (rec.state !== "pending") throw notActed("request_not_pending", `the request is ${rec.state}`, { state: rec.state });
+    if (rt.deleted || rt.record.nativeDeleteInterrupted || this.storeAway(rt) || this.registry.get(rt.record.instance)?.provider !== provider) {
+      throw notActed("provider_unavailable", "YAAC could not verify the harness session. The question is still pending.");
+    }
+    if (rt.requestLedgerUnknown || rt.queueLedgerUnknown || this.requestStorage.has(rt)) {
+      throw notActed("pending_work_unknown", "YAAC is recovering pending work. Answer after storage recovers.");
+    }
+    this.checkWriter(rt, client, true);
+    if (item?.kind !== "request" || item.requestKind !== "question") {
+      throw notActed("provider_unavailable", "YAAC could not recover the original question. It is still pending.");
+    }
+    const body: QuestionRequest = { questions: item.questions };
+    let answer: RequestResponse;
+    try { answer = validateQuestionAnswers(body, p.response); }
+    catch (error) { throw new NotActed(error as RpcError); }
+    const resolution: RequestResolution = { by: "client", at: nowIso(), answer, clientId: client.key };
+    if (client.host) resolution.clientHost = client.host;
+    rec.recoveredQuestion = { detached: true, body, followup: { opId: p.opId } };
+    try {
+      if (this.setRequestState(rt, rec, "resolved", resolution, true) && this.queueRecoveredAnswers(rt)) this.pump(rt);
+    } catch (error) {
+      this.opts.log(`thread ${rt.id}: could not publish the recovered answer: ${(error as Error).message}`);
+      this.watchRequestStorage(rt).set(rec.requestId, rec);
+    }
+    if (!rec.recoveredQuestion.followup?.queued) {
+      throw rpc("outcome_unknown", "YAAC could not yet confirm the recovered answer was queued. Check the original operation before sending again.", { opId: p.opId });
+    }
   }
 
   // ── Fork (docs/05-threads.md#fork) ───────────────────────────────────────────────────
@@ -5229,12 +5360,13 @@ export class Core {
         for (const r of rt.requests.values()) {
           if (r.turnId !== ev.turnId) continue;
           if (r.meshQuestion) {
-            this.endMeshQuestion(rt, r, ev.status === "interrupted");
+            this.endMeshQuestion(rt, r, ev.status === "interrupted" && !r.recoveredPending);
             continue;
           }
           // A mesh permission prompt is yaacd's own, not the harness's: it outlives the turn.
           if (r.requestKind === "meshPermission") continue;
-          if (r.state === "pending" && !rt.record.nativeDeleteInterrupted && !this.requestProtectedByDelete(rt.id)) this.setRequestState(rt, r, "expired", null, true);
+          if (r.state === "pending" && r.recoveredQuestion) r.recoveredQuestion.detached = true;
+          else if (r.state === "pending" && !rt.record.nativeDeleteInterrupted && !this.requestProtectedByDelete(rt.id)) this.setRequestState(rt, r, "expired", null, true);
           else if (r.state === "submitted") this.setRequestState(rt, r, "unknown", null, true);
         }
         const status = rt.interruptReason === "update" && ev.status === "interrupted" ? "interruptedByUpdate" : ev.status;
@@ -5302,6 +5434,9 @@ export class Core {
       }
       case "requestRaised": {
         const req = ev.request;
+        // The new transport may deliver the same question again. It now owns
+        // the native callback, while the existing record owns the card and answer.
+        if (req.requestKind === "question" && rt.requests.get(ev.requestId)?.requestKind === "question") return;
         const itemId = `request:${ev.requestId}`;
         const secret = req.requestKind === "question" ? (req.questions ?? []).filter((q) => q.secret).map((q) => q.id) : [];
         const rec: RequestRecord = { requestId: ev.requestId, itemId, turnId: ev.turnId, requestKind: req.requestKind, state: "pending", secretQuestions: secret };
@@ -5355,6 +5490,7 @@ export class Core {
       }
       case "requestExpired": {
         const rec = rt.requests.get(ev.requestId);
+        if (rec?.state === "pending" && rec.recoveredQuestion) return;
         if (rec && (rec.state === "pending" || rec.state === "submitted")) this.setRequestState(rt, rec, "expired", null, true);
         return;
       }

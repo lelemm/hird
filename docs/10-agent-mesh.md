@@ -826,9 +826,11 @@ value.
 
 YAAC writes the request durably before notifying the host and uses the existing question
 card, needs-attention state and notification path. The user answers with an operation ID.
-Interrupting the turn closes the pending question as cancelled. If Codex's MCP deadline
-ends the call, the question stays open. Its answer is queued as the user's next message,
-with the same delivery and uncertain-outcome handling as other queued user input.
+Interrupting a live turn closes its question as cancelled. A daemon crash keeps a
+pending question open under P584. If the question's turn ended during the crash, or
+Codex's MCP deadline ended the call, the user can still answer. The answer is queued
+as a marked user message with the same delivery and uncertain-outcome handling as other
+queued user input.
 
 Codex's question server uses `tool_timeout_sec = 9007199254740991`, which accepted a tool
 call on the installed binary. The `yaac` server retains its 60-second tool deadline.

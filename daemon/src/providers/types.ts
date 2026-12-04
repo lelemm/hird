@@ -489,6 +489,9 @@ export interface HarnessProvider {
   /** Hands an answer to the harness. Confirm with `requestResolved { by: "client" }`. */
   respond(thread: NativeId, requestId: RequestId, response: RequestResponse): Promise<void>;
 
+  /** Whether a previously admitted request has a live answer channel on this connection. */
+  hasPendingRequest?(thread: NativeId, requestId: RequestId): boolean;
+
   /** Capabilities and settings for one conversation, given its model and current state. */
   effective(thread: NativeId): Promise<ThreadEffective>;
   /** Whether another client or program is currently driving (or has open) this conversation. */
@@ -505,8 +508,6 @@ export interface HarnessProvider {
    * when the provider has confirmed no turn is running. Reject when the state is unknown.
    */
   runningTurn?(thread: NativeId): Promise<TurnId | null>;
-  /** Positive evidence of interruption for a turn that ended during daemon downtime. */
-  wasTurnInterrupted?(thread: NativeId, turn: TurnId): Promise<boolean>;
 
   // Optional — presence must match the declared capabilities.
   forkThread?(thread: NativeId, opts: ForkOptions): Promise<NativeId>;

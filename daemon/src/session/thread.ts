@@ -208,6 +208,13 @@ export interface RequestRecord {
     /** The user answered after the tool could no longer receive a result. */
     followupOp?: string;
   };
+  /** A native question that was still pending when yaacd restarted. */
+  recoveredQuestion?: {
+    detached?: true;
+    body?: QuestionRequest;
+    /** Retain the responding operation until the durable queue owns delivery. */
+    followup?: { opId: string; queued?: true };
+  };
   /** Repairs a crash between durable provider admission and transcript publication. */
   openingItem?: Extract<Item, { kind: "request" }>;
   /** An unsettled request was staged or admitted during Delete. An idle
@@ -388,19 +395,24 @@ export class ThreadRuntime {
   }
 
   retryRequestLedger(): void {
-    this.mergeRequests(this.requestLedger.retryRecovery());
+    this.mergeRequests(this.requestLedger.retryRecovery(), true);
   }
 
-  private mergeRequests(records: RequestRecord[]): void {
+  private mergeRequests(records: RequestRecord[], recovering = false): void {
     for (const record of records) {
       this.requestLedgerRevision = Math.max(this.requestLedgerRevision, record.ledgerRevision ?? 0);
       // Keep live objects used by the original request's waiter.
-      if (!this.requests.has(record.requestId)) this.requests.set(record.requestId, record);
+      if (this.requests.has(record.requestId)) continue;
+      if (recovering && record.state === "pending" && record.requestKind === "question") {
+        if (record.meshQuestion) record.recoveredPending = true;
+        else record.recoveredQuestion ??= {};
+      }
+      this.requests.set(record.requestId, record);
     }
   }
 
   loadRequests(): void {
-    this.mergeRequests(this.requestLedger.load(retainPendingRequest));
+    this.mergeRequests(this.requestLedger.load(retainPendingRequest), true);
   }
 
   saveQueue(prospective = this.userQueue, changes = prospective): void {
