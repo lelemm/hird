@@ -243,6 +243,7 @@ public partial class SettingsView
         private readonly WrapPanel previews = new();
         private string previewState = "";
         private bool presented;
+        private string[] targetSlots = [];
         private readonly Dictionary<string, Row> rows = new(StringComparer.Ordinal);
         private readonly Row header;
 
