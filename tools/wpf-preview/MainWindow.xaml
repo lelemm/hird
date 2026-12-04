@@ -295,13 +295,11 @@
       </Grid>
     </Grid>
 
-    <Grid x:Name="SidebarDrawer" Panel.ZIndex="3" Visibility="Collapsed"
+    <Grid x:Name="SidebarDrawer" Panel.ZIndex="3" Visibility="Collapsed" Margin="{DynamicResource Design.shell.titlebar.top}"
           KeyboardNavigation.TabNavigation="Cycle" KeyboardNavigation.ControlTabNavigation="Cycle">
-      <Border Background="Transparent" MouseLeftButtonDown="DismissSidebarDrawer" MouseRightButtonDown="DismissSidebarDrawer" />
+      <Border Background="{DynamicResource YaacScrim}" MouseLeftButtonDown="DismissSidebarDrawer" MouseRightButtonDown="DismissSidebarDrawer" />
       <Border x:Name="SidebarDrawerCard" HorizontalAlignment="Left" Background="{DynamicResource YaacPanel}"
-              BorderBrush="{DynamicResource YaacRule}" BorderThickness="0,0,1,0"
-              Width="{DynamicResource Design.shell.sidebarDrawerWidth}"
-              Margin="{DynamicResource Design.shell.titlebar.top}" />
+              Width="{DynamicResource Design.shell.sidebarDrawerWidth}" />
     </Grid>
     <views:SettingsView x:Name="SettingsPane" Panel.ZIndex="3" Visibility="Collapsed" />
     <Canvas x:Name="CaptionActions" Panel.ZIndex="4" VerticalAlignment="Top" Height="{DynamicResource Design.shell.titlebar}">
