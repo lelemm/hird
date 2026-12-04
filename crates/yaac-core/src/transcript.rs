@@ -108,6 +108,8 @@ struct HeldUpdate {
     body: Option<(Item, Seq)>,
     changes: Vec<(Seq, HeldChange)>,
     opening_completion: Option<Seq>,
+    /// An opening can hold live rows that the older cursor will never return.
+    retain_until_loaded: bool,
 }
 
 impl HeldUpdate {
@@ -485,7 +487,9 @@ impl Transcript {
                 }
             }
             // A recovered item may already have a full body when its original start arrives.
-            ThreadEvent::ItemStarted(e) if !self.index.contains_key(&e.item.id) => self.place_item(&e.item, seq, rev, false),
+            ThreadEvent::ItemStarted(e) if !self.index.contains_key(&e.item.id)
+                && !self.unplaced_updates.get(&e.item.id).is_some_and(|held| held.opening_completion.is_some()) =>
+                self.place_item(&e.item, seq, rev, false),
             ThreadEvent::ItemStarted(_) => {}
             ThreadEvent::ItemCompleted(e) if self.defer_opening_completion(&e.item) => {
                 self.hold_update(e.item.clone(), seq, true);
@@ -566,6 +570,7 @@ impl Transcript {
 
     fn hold_update(&mut self, item: Item, seq: Seq, opening_completion: bool) {
         let held = self.unplaced_updates.entry(item.id.clone()).or_default();
+        held.retain_until_loaded |= self.partial_head.is_some();
         if opening_completion {
             held.opening_completion.get_or_insert(seq);
         }
@@ -579,17 +584,17 @@ impl Transcript {
     fn hold_change(&mut self, id: &ItemId, seq: Seq, change: HeldChange) {
         let held = self.unplaced_updates.entry(id.clone()).or_default();
         if seq <= held.last_seq() { return; }
-        // A snapshot may cover part of this run, so retain each change's own position.
-        if held.changes.len() == MAX_HELD_UPDATES {
-            held.changes.remove(0);
-        }
+        held.retain_until_loaded |= self.partial_head.is_some();
+        // A snapshot may cover part of this run. Every later change must survive the merge.
         held.changes.push((seq, change));
         self.trim_held_updates();
     }
 
     fn trim_held_updates(&mut self) {
-        if self.unplaced_updates.len() > MAX_HELD_UPDATES
-            && let Some(id) = self.unplaced_updates.iter().min_by_key(|(_, held)| held.last_seq()).map(|(id, _)| id.clone())
+        if self.partial_head.is_some() || self.unplaced_updates.len() <= MAX_HELD_UPDATES { return; }
+        let ordinary = self.unplaced_updates.iter().filter(|(_, held)| !held.retain_until_loaded);
+        if ordinary.clone().nth(MAX_HELD_UPDATES).is_some()
+            && let Some(id) = ordinary.min_by_key(|(_, held)| held.last_seq()).map(|(id, _)| id.clone())
         {
             self.unplaced_updates.remove(&id);
         }
@@ -601,13 +606,19 @@ impl Transcript {
             return;
         };
         let mut item = item.clone();
+        let retain_until_loaded = held.retain_until_loaded;
         let body_seq = held.merge(&mut item, seq, !completed);
         if self.apply_item(&item, rev) {
             if body_seq > seq {
                 self.cover_item_through(&item.id, body_seq);
             }
         } else {
-            self.hold_update(item, body_seq, false);
+            self.unplaced_updates.insert(item.id.clone(), HeldUpdate {
+                body: Some((item, body_seq)),
+                retain_until_loaded,
+                ..Default::default()
+            });
+            self.trim_held_updates();
         }
     }
 
@@ -953,6 +964,74 @@ mod opening_tests {
             body: ItemBody::AgentMessage(AgentMessageItem { text: text.into() }),
             started_at: None, completed_at: None,
         }
+    }
+
+    fn cut_opening() -> Transcript {
+        let mut t = Transcript::new();
+        t.replace_all(vec![message("end", "End")], 1);
+        t.position = Some(JournalPosition { epoch: Epoch(1), seq: Seq(1) });
+        t.partial_head = Some("turn".into());
+        t.opening_history = Some(OpeningHistory::new());
+        t
+    }
+
+    fn journal_event(seq: u64, event: ThreadEvent) -> ThreadEventParams {
+        ThreadEventParams { thread_id: "thread".into(), epoch: Epoch(1), seq: Seq(seq), event }
+    }
+
+    #[test]
+    fn completing_the_cut_retains_all_completion_only_rows_past_the_latest_cursor() {
+        let mut t = cut_opening();
+        for seq in 2..=130 {
+            let item = message(&format!("live-{seq}"), "Live completion");
+            t.apply(&journal_event(seq, ThreadEvent::ItemCompleted(yaac_protocol::ItemEvent { item })), seq);
+        }
+        t.prepend_opening_history(vec![message("prefix", "Prefix")], false, Seq(1), 131);
+
+        assert!(t.partial_head.is_none());
+        let expected = ["prefix".to_owned(), "end".to_owned()].into_iter().chain((2..=130).map(|seq| format!("live-{seq}")));
+        assert!(t.items().iter().map(|item| item.id.as_str()).eq(expected));
+        assert_eq!(t.message_arrivals, 129);
+    }
+
+    #[test]
+    fn an_ordinary_older_snapshot_does_not_drop_any_newer_held_deltas() {
+        let mut t = Transcript::new();
+        t.replace_all(vec![message("latest", "Latest")], 1);
+        t.position = Some(JournalPosition { epoch: Epoch(1), seq: Seq(1) });
+        t.older_cursor = Some("history:latest".into());
+        t.apply(&journal_event(2, ThreadEvent::ItemUpdated(yaac_protocol::ItemUpdatedEvent {
+            item: message("older", "Body"), through_seq: None,
+        })), 2);
+        for seq in 3..=131 {
+            t.apply(&journal_event(seq, ThreadEvent::ItemDelta(ItemDeltaEvent {
+                item_id: "older".into(), field: DeltaField::Text,
+                delta: if seq == 3 { " first" } else { "!" }.into(),
+            })), seq);
+        }
+
+        assert!(t.item(&"older".into()).is_none());
+        t.prepend_history(vec![message("older", "Body")], Seq(2), 132);
+        let ItemBody::AgentMessage(ref got) = t.item(&"older".into()).unwrap().body else { panic!("expected message") };
+        assert_eq!(got.text, format!("Body first{}", "!".repeat(128)));
+    }
+
+    #[test]
+    fn completion_then_delayed_start_keeps_the_first_journal_position() {
+        let mut t = cut_opening();
+        let recovered = message("recovered", "Recovered");
+        let next = serde_json::from_value(serde_json::json!({
+            "id": "next", "turnId": "next-turn", "kind": "userMessage", "status": "completed",
+            "parts": [{ "type": "text", "text": "Next prompt" }],
+        })).unwrap();
+        let started = Item { status: ItemStatus::InProgress, ..recovered.clone() };
+        t.apply(&journal_event(2, ThreadEvent::ItemCompleted(yaac_protocol::ItemEvent { item: recovered })), 2);
+        t.apply(&journal_event(3, ThreadEvent::ItemCompleted(yaac_protocol::ItemEvent { item: next })), 3);
+        t.apply(&journal_event(4, ThreadEvent::ItemStarted(yaac_protocol::ItemEvent { item: started })), 4);
+        t.prepend_opening_history(vec![message("prefix", "Prefix")], false, Seq(1), 5);
+
+        assert!(t.items().iter().map(|item| item.id.as_str()).eq(["prefix", "end", "recovered", "next"]));
+        assert_eq!(t.item(&"recovered".into()).unwrap().status, ItemStatus::Completed);
     }
 
     #[test]
