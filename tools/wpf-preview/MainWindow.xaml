@@ -148,7 +148,7 @@
             <TextBlock Text="Y" Height="42" HorizontalAlignment="Center" Padding="0,9,0,0" FontWeight="Bold" FontSize="18" />
             <Button x:Name="RailExpand" Style="{StaticResource RailButton}" Content="◫" Click="SidebarClicked"
                     AutomationProperties.Name="Expand sidebar" ToolTip="Expand the sidebar (Ctrl+B)" />
-            <Button Style="{StaticResource RailButton}" Content="+" Click="RailNewClicked"
+            <Button x:Name="RailNew" Style="{StaticResource RailButton}" Content="+" Click="RailNewClicked"
                     AutomationProperties.Name="New thread" ToolTip="New thread (Ctrl+N)" />
             <UniformGrid Rows="1">
               <Button x:Name="RailBack" Padding="0" Content="‹" Click="BackClicked" AutomationProperties.Name="Back" />

@@ -14,6 +14,7 @@ public partial class MainWindow
     private void SaveCaptureAnchors(FrameworkElement root, string file, Size size)
     {
         var anchors = new Dictionary<string, object>();
+        var regions = new Dictionary<string, double[]>();
         void Record(string id, Rect visual, bool hit = false, Rect? text = null)
         {
             if (visual.IsEmpty || visual.Width <= 0 || visual.Height <= 0) return;
@@ -22,6 +23,64 @@ public partial class MainWindow
             if (text is Rect bounds && !bounds.IsEmpty) fields["text"] = RectValues(bounds);
             anchors[id] = fields;
         }
+        void Surface(string id, FrameworkElement control, bool hit = false, TextBlock? label = null)
+        {
+            if (!IsIncludedInCapture(control, root)) return;
+            var bounds = Rect.Intersect(BoundsIn(control, root), new Rect(size));
+            Record(id, bounds, hit, label is null ? null : TextBounds(label, root));
+        }
+        void Region(string id, FrameworkElement control)
+        {
+            if (!IsIncludedInCapture(control, root)) return;
+            var bounds = Rect.Intersect(BoundsIn(control, root), new Rect(size));
+            if (!bounds.IsEmpty) regions[id] = RectValues(bounds);
+        }
+
+        Region("titlebar", CaptionActions);
+        Surface("titlebar.close", CloseButton, true);
+        Surface("titlebar.maximize", MaximizeButton, true);
+        Surface("titlebar.minimize", MinimizeButton, true);
+        Surface("titlebar.add-pane", CaptionAddPane, true);
+        Surface("titlebar.update", CaptionUpdate, true);
+        var sidebar = sidebarCollapsed ? (FrameworkElement)SidebarRail : SidebarPane;
+        Surface("shell.sidebar", sidebar);
+        Region("sidebar", sidebar);
+        Surface("sidebar.bar.back", sidebarCollapsed ? RailBack : SidebarPane.BackButton, true);
+        Surface("sidebar.bar.forward", sidebarCollapsed ? RailForward : SidebarPane.ForwardButton, true);
+        Surface("sidebar.bar.needs", sidebarCollapsed ? RailNeeds : SidebarPane.NeedsButton, true);
+        Surface("sidebar.bar.new", sidebarCollapsed ? RailNew : SidebarPane.NewButton, true);
+        Surface("sidebar.search", SidebarPane.SearchBox, true);
+        Surface("thread.title", ThreadTitle, label: ThreadTitle);
+        Surface("thread.transcript", TranscriptPane);
+        Surface("composer", ComposerColumn);
+        Surface("composer.editor", ComposerPane.Editor, true);
+        Surface("composer.actions", ComposerPane.EditorActions);
+        Surface("composer.action.stop", ComposerPane.StopButton, true);
+        Surface("composer.attach.pick", ComposerPane.AttachButton, true);
+        Region("chat", ChatRegion);
+        Region("chat-surface", ChatWork);
+        Region("composer", ComposerColumn);
+
+        void Pane(Views.BrowserView pane, bool terminal)
+        {
+            if (!IsIncludedInCapture(pane, root)) return;
+            var scope = terminal ? "terminal.panel" : "pane";
+            Surface(scope + ".strip", pane.TabsBar);
+            Surface(scope + ".add", pane.AddTabButton, true);
+            Surface(scope + (terminal ? ".maximise" : ".fullscreen"), pane.Fullscreen, true);
+            if (terminal) Surface(scope + ".hide", pane.PanelClose, true);
+            var clip = BoundsIn(pane.TabScroll, root);
+            foreach (var element in CaptureControls(pane.TabStrip))
+            {
+                var id = AutomationProperties.GetAutomationId(element);
+                if (!id.StartsWith(scope + ".tab.", StringComparison.Ordinal) || !IsIncludedInCapture(element, root)) continue;
+                var label = CaptureDescendant<TextBlock>(element, "PaneTabLabel");
+                Record(id, Rect.Intersect(BoundsIn(element, root), clip), true,
+                    label is null ? null : Rect.Intersect(TextBounds(label, root), clip));
+            }
+        }
+        Pane(BrowserPane, terminal: false);
+        if (panelTabs is not null) Pane(panelTabs, terminal: true);
 
         if (settingsOpen)
         {
@@ -102,7 +161,7 @@ public partial class MainWindow
         if (anchors.Count == 0) return;
         File.WriteAllText(Path.ChangeExtension(file, ".anchors.json"), JsonSerializer.Serialize(new
         {
-            viewport = new[] { size.Width, size.Height }, anchors,
+            viewport = new[] { size.Width, size.Height }, anchors, regions,
         }, new JsonSerializerOptions { WriteIndented = true }));
     }
 
@@ -127,16 +186,16 @@ public partial class MainWindow
             ? new Typeface(label.FontFamily, label.FontStyle, label.FontWeight, label.FontStretch)
             : new Typeface(((Control)owner).FontFamily, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
         double size = owner is TextBlock block ? block.FontSize : ((Control)owner).FontSize;
+        var runs = owner is TextBlock { Name: "Trailing" } caption
+            ? caption.Inlines.OfType<System.Windows.Documents.Run>().Where(run => run.Text.Length > 0).ToArray() : [];
+        if (runs.Length > 0) text = string.Concat(runs.Select(run => run.Text));
         var format = new FormattedText(text, CultureInfo.CurrentUICulture, owner.FlowDirection,
             style, size, Brushes.Black, VisualTreeHelper.GetDpi(owner).PixelsPerDip);
-        if (owner is TextBlock { Name: "Trailing" } caption)
+        int offset = 0;
+        foreach (var run in runs)
         {
-            int offset = 0;
-            foreach (var run in caption.Inlines.OfType<System.Windows.Documents.Run>())
-            {
-                format.SetFontFamily(run.FontFamily, offset, run.Text.Length);
-                offset += run.Text.Length;
-            }
+            format.SetFontFamily(run.FontFamily, offset, run.Text.Length);
+            offset += run.Text.Length;
         }
         return new Rect(bounds.Left, bounds.Top + (bounds.Height - format.Height) / 2,
             Math.Min(format.Width, bounds.Width), format.Height);

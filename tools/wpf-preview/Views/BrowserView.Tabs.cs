@@ -86,6 +86,8 @@ public partial class BrowserView
             var hit = DesignResources.Number("row.iconHit");
             var row = new Border { ClipToBounds = true, Height = DesignResources.Number("row.one"),
                 VerticalAlignment = VerticalAlignment.Center };
+            var anchor = (IsTerminalPanel ? "terminal.panel" : "pane") + ".tab." + (id?.ToString() ?? "chat");
+            AutomationProperties.SetAutomationId(row, anchor);
             row.SetResourceReference(Border.CornerRadiusProperty, "Design.radius.control.corners");
             var body = new Grid();
             row.Child = body;
@@ -96,6 +98,7 @@ public partial class BrowserView
             close.Content = PaneIcon.Draw("Close", 12);
             close.Width = close.Height = hit;
             AutomationProperties.SetName(close, $"Close {title}");
+            AutomationProperties.SetAutomationId(close, anchor + ".close");
             close.ToolTip = $"Close {title} (middle-click tab)";
             if (id is ulong value)
             {
@@ -153,7 +156,7 @@ public partial class BrowserView
                     VerticalAlignment = VerticalAlignment.Bottom });
             }
             label.Children.Add(icon);
-            var caption = new TextBlock { Text = title, TextTrimming = TextTrimming.CharacterEllipsis,
+            var caption = new TextBlock { Name = "PaneTabLabel", Text = title, TextTrimming = TextTrimming.CharacterEllipsis,
                 Foreground = Palette.Brush(selected ? "YaacText" : "YaacMuted"), VerticalAlignment = VerticalAlignment.Center,
                 FontWeight = selected ? FontWeights.Bold : FontWeights.Normal };
             label.Children.Add(caption);
