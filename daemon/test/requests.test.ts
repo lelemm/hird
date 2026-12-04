@@ -4,6 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 import { syncBuiltinESMExports } from "node:module";
 import { execFile } from "node:child_process";
 import * as path from "node:path";
@@ -17,8 +18,11 @@ function requests(items: Item[]): any[] {
   return items.filter((i) => i.kind === "request");
 }
 
-for (const blockLedger of [false, true]) {
-  test(`a trimmed question survives a fresh read and reopen (${blockLedger ? "unreadable ledger" : "readable ledger"})`, async (t) => {
+for (const [fault, blockLedger] of [
+  ["none", false], ["none", true], ["position", false], ["text", false],
+  ["valid-but-different text", false], ["invalid JSON", false], ["text", true],
+] as const) {
+  test(`a trimmed question survives reopen (checkpoint ${fault}, ledger ${blockLedger ? "unreadable" : "readable"})`, async (t) => {
     const home = tmpHome();
     let daemon = await startDaemon(home);
     let sender = await client(daemon);
@@ -56,7 +60,7 @@ for (const blockLedger of [false, true]) {
       const all = (await readAll(fresh, threadId)).flatMap(page => page.items);
       assert.deepEqual(all.filter(item => item.id === request.itemId), [original]);
       const latest = await fresh.request<ThreadReadResult>("thread/read", { threadId, maxItems: 1 });
-      assert.deepEqual(latest.requiredItems?.filter(item => item.id === request.itemId), [original]);
+      assert.deepEqual([...latest.items, ...(latest.requiredItems ?? [])].filter(item => item.id === request.itemId), [original]);
       const { changed } = await fresh.request<ThreadSyncResult>("thread/sync", {});
       assert.equal(changed?.find(row => row.id === threadId)?.state, "needsAttention");
     };
@@ -65,6 +69,18 @@ for (const blockLedger of [false, true]) {
     await fresh.close();
     await sender.close();
     await daemon.stop("reopen trimmed journal");
+    const checkpoint = path.join(journal.dir, "requests.checkpoint.json");
+    if (fault === "invalid JSON") fs.writeFileSync(checkpoint, "{");
+    else if (fault !== "none") {
+      const saved = JSON.parse(fs.readFileSync(checkpoint, "utf8"));
+      const entry = saved[request.itemId];
+      if (fault === "position") entry.seq = 0;
+      else entry.item.questions[0].text = "Wrong text from checkpoint";
+      if (fault === "valid-but-different text") {
+        entry.checksum = createHash("sha256").update(JSON.stringify([entry.seq, entry.item])).digest("hex");
+      }
+      fs.writeFileSync(checkpoint, JSON.stringify(saved));
+    }
     if (blockLedger) {
       const file = path.join(rt.dir, "requests.json");
       fs.readFileSync = ((...args: Parameters<typeof readFile>) => {
@@ -77,7 +93,18 @@ for (const blockLedger of [false, true]) {
     sender = await client(daemon);
     fresh = await client(daemon, "c_trim_reader");
     assert.equal(daemon.core.thread(threadId)?.requestLedgerUnknown, blockLedger);
-    await checkCard();
+    if (fault !== "none" && blockLedger) {
+      const history = (await readAll(fresh, threadId)).flatMap(page => page.items);
+      assert.ok(!history.some(item => item.id === request.itemId));
+      assert.ok(!JSON.stringify(history).includes("Wrong text from checkpoint"));
+      const marker = history.find(item => item.kind === "request" && item.state === "unknown");
+      assert.ok(marker);
+      assert.match(JSON.stringify(marker), /could not read this saved request/);
+      const latest = await fresh.request<ThreadReadResult>("thread/read", { threadId, maxItems: 1 });
+      assert.ok(latest.requiredItems?.some(item => item.id === marker.id));
+      const { changed } = await fresh.request<ThreadSyncResult>("thread/sync", {});
+      assert.equal(changed?.find(row => row.id === threadId)?.state, "needsAttention");
+    } else await checkCard();
     if (blockLedger) {
       await assert.rejects(fresh.request("request/respond", { opId: opId(), threadId, requestId: request.requestId,
         response: { requestKind: "question", answers: {} } }), { code: "pending_work_unknown" });

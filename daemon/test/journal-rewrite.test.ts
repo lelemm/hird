@@ -1272,7 +1272,7 @@ test("a request trim publishes its checkpoint before the replay name and retires
   const dir = tmpHome();
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const disk = powerLossDisk(dir);
-  const metadata = path.join(dir, "meta.json");
+  const checkpointFile = path.join(dir, "requests.checkpoint.json");
   const item: Item = { kind: "request", requestKind: "question", id: "card", turnId: "turn",
     requestId: "request", status: "inProgress", state: "pending", questions: [{ id: "q", text: "Continue?" }] };
   const initial = Journal.open(dir, DEFAULT_JOURNAL_OPTIONS, true);
@@ -1286,12 +1286,18 @@ test("a request trim publishes its checkpoint before the replay name and retires
     const syncDirectory = fsio.syncJournalDirectory;
     fsio.syncJournalDirectory = file => {
       syncDirectory(file);
-      const bytes = fs.readFileSync(metadata);
-      if (JSON.parse(bytes.toString("utf8")).requests?.[item.id]) checkpoint = bytes;
+      if (!fs.existsSync(checkpointFile)) return;
+      const bytes = fs.readFileSync(checkpointFile);
+      if (JSON.parse(bytes.toString("utf8"))[item.id]) checkpoint = bytes;
     };
     const rename = fsio.renameSync;
     fsio.renameSync = (from, to) => {
-      if (to === disk.primary) assert.deepEqual(JSON.parse(checkpoint!.toString("utf8")).requests[item.id], { seq: 1, item });
+      if (to === disk.primary) {
+        const saved = JSON.parse(checkpoint!.toString("utf8"))[item.id];
+        assert.equal(saved.seq, 1);
+        assert.deepEqual(saved.item, item);
+        assert.match(saved.checksum, /^[a-f0-9]{64}$/);
+      }
       rename(from, to);
     };
     initial.trimThrough(1);
@@ -1301,7 +1307,7 @@ test("a request trim publishes its checkpoint before the replay name and retires
 
   for (const image of [beforeSwap!, afterSwap!]) {
     disk.restore(image);
-    fs.writeFileSync(metadata, checkpoint!);
+    fs.writeFileSync(checkpointFile, checkpoint!);
     const reopened = Journal.open(dir, DEFAULT_JOURNAL_OPTIONS, false);
     try {
       assert.deepEqual([...reopened.unresolvedRequestItems()], [item]);

@@ -17,7 +17,7 @@ import * as path from "node:path";
 import type { Item, ThreadEvent } from "../protocol/generated/types.js";
 import { applyDelta, clone, eventItemId } from "./items.js";
 import { recordBytes, recordTime } from "../util/load.js";
-import { ensureDir, fsio, randomId, removeQuietly, renameReplacing, syncDirectory, writeCompleteSync, writeJsonAtomic } from "../util/fsx.js";
+import { ensureDir, fsio, randomId, removeQuietly, renameReplacing, sha256Hex, syncDirectory, writeCompleteSync, writeJsonAtomic } from "../util/fsx.js";
 import { natural, recoverLines, recoveryBytes, recoveryJson, RecoveryError, recoveryObject } from "../util/recovery.js";
 import { StorageBackpressure, UnknownPublication, type InputAdmission, type Persistence } from "../util/persist.js";
 
@@ -39,10 +39,26 @@ interface OutputReference { version: string; bytes: number }
 
 type RequestCard = Extract<Item, { kind: "request" }>;
 interface RequestCheckpoint { seq: number; item: RequestCard }
+interface CheckedRequestCheckpoint extends RequestCheckpoint { checksum: string }
+type RequestCheckpoints = Record<string, CheckedRequestCheckpoint | null>;
+
+function requestCheckpointChecksum({ seq, item }: RequestCheckpoint): string {
+  return sha256Hex(JSON.stringify([seq, item]));
+}
+
+function requestCheckpointId(event: ThreadEvent): string | undefined {
+  if ("item" in event && event.item?.kind === "request") return event.item.id;
+  return event.type === "requestChanged" ? event.itemId : undefined;
+}
+
+function replacesRequestBody(event: ThreadEvent): boolean {
+  return ("item" in event && event.item?.kind === "request")
+    || (event.type === "requestChanged" && event.state !== "pending" && event.state !== "submitted");
+}
 
 function advanceRequestCheckpoint(rows: Map<string, RequestCheckpoint>, { event, seq }: JournalEntry): void {
-  const card = "item" in event && event.item.kind === "request" ? event.item : undefined;
-  const id = card?.id ?? (event.type === "requestChanged" ? event.itemId : undefined);
+  const card = "item" in event && event.item?.kind === "request" ? event.item : undefined;
+  const id = requestCheckpointId(event);
   if (id === undefined) return;
   const previous = rows.get(id);
   if (previous && previous.seq >= seq) return;
@@ -87,8 +103,10 @@ interface MetaFile {
   sealedInodes?: { primary: string | null; fallback: string | null };
   /** File references whose item records were removed by a journal trim. */
   outputs?: Record<string, OutputReference>;
-  /** Unresolved request bodies at the trim cut. These records do not occupy replay positions. */
-  requests?: Record<string, RequestCheckpoint>;
+  /** Detect a missing optional body file after its first publication. */
+  requestCheckpoint?: true;
+  /** Read the short-lived inline checkpoint used by earlier stage-0 candidates. */
+  requests?: unknown;
 }
 
 // The legacy reader uses this lease like any other client cursor. It preserves the
@@ -201,7 +219,11 @@ export class Journal {
   private foldRequested = false;
   private nextFoldCheck = RECLAIM_BYTES;
   private requestedTrim = 0;
+  private requestCheckpoints: RequestCheckpoints = Object.create(null);
   private readonly openRequests = new Map<string, RequestCheckpoint>();
+  private readonly unreadableRequests = new Set<string>();
+
+  private readonly requestCheckpointFile: string;
 
   private constructor(
     readonly dir: string,
@@ -213,6 +235,7 @@ export class Journal {
     this.fallbackFile = path.join(dir, "events.append.jsonl");
     this.metaFile = path.join(dir, "meta.json");
     this.ackFile = path.join(dir, "acks.json");
+    this.requestCheckpointFile = path.join(dir, "requests.checkpoint.json");
   }
 
   /** Publish a brand-new journal through the file owner. Existing directories must be recovered. */
@@ -259,10 +282,6 @@ export class Journal {
     if (meta.sealedInodes !== undefined && !validSeal(meta.sealedInodes)) throw new RecoveryError(metaFile, "invalid journal seal");
     if (meta.outputs !== undefined && (!recoveryObject(meta.outputs) || !Object.values(meta.outputs).every(validOutputReference))) {
       throw new RecoveryError(metaFile, "invalid retained tool output references");
-    }
-    if (meta.requests !== undefined && (!recoveryObject(meta.requests)
-      || !Object.entries(meta.requests).every(([id, value]) => validRequestCheckpoint(id, value, meta.headSeq)))) {
-      throw new RecoveryError(metaFile, "invalid retained request bodies");
     }
     if (!primary && !fallback && meta.headSeq > 0) throw new RecoveryError(eventsFile, "both journal data files are missing");
     const shutdownAcks = meta.acks;
@@ -344,14 +363,32 @@ export class Journal {
     // The swap commits the trim. Recover the boundary if a crash kept the previous meta.
     this.meta.trimmedThrough = this.list[0] ? this.list[0].seq - 1 : this.meta.headSeq;
     if (this.meta.trimmedThrough > 0) this.meta.complete = false;
-    for (const [id, checkpoint] of Object.entries(this.meta.requests ?? {})) this.openRequests.set(id, checkpoint);
-    for (const entry of this.list) advanceRequestCheckpoint(this.openRequests, entry);
+    this.loadRequestCheckpoints();
+    for (const [id, checkpoint] of Object.entries(this.requestCheckpoints)) {
+      if (checkpoint) this.openRequests.set(id, checkpoint);
+      else this.unreadableRequests.add(id);
+    }
+    for (const entry of this.list) this.observeRequestEntry(entry);
     const newGap = this.inspectCoverage();
     // An empty sealed journal has no replay inode yet. Opening one here would
     // manufacture a lineage mismatch before the seal can be verified.
     if (deferWriter && !newGap && fallback === undefined) return false;
     this.openReplayWriter(fallback !== undefined);
     return newGap;
+  }
+
+  private loadRequestCheckpoints(): void {
+    let raw = this.meta.requests;
+    if (this.meta.requestCheckpoint === true) {
+      try { raw = recoveryJson<unknown>(this.requestCheckpointFile); }
+      catch { raw = null; }
+    } else if (raw === undefined) return;
+    const checkpoints = recoveryObject(raw) ? Object.entries(raw) : [["", null]] as const;
+    const checked = checkpoints.map(([id, value]) => [id, validRequestCheckpoint(id, value, this.headSeq) ? value : null] as const);
+    if (checked.some(([, value]) => value === null)) {
+      this.opts.log?.(`journal ${this.dir}: a saved request checkpoint is unreadable`);
+    }
+    this.requestCheckpoints = Object.fromEntries(checked);
   }
 
   private openReplayWriter(fallback: boolean): { file: string; fd: number } {
@@ -640,7 +677,7 @@ export class Journal {
     for (const { entry, bytes } of records) {
       this.meta.headSeq = entry.seq;
       this.list.push(entry);
-      advanceRequestCheckpoint(this.openRequests, entry);
+      this.observeRequestEntry(entry);
       if (entry.meta?.ingress) this.ingressEntries.set(entry.meta.ingress.id, entry);
       const { event } = entry;
       recordBytes(`journal ${"item" in event ? event.item.kind : event.type}`, bytes);
@@ -773,8 +810,19 @@ export class Journal {
     return (this.meta.replayAfterGap ?? 0) <= this.trimmedThrough;
   }
 
+  private observeRequestEntry(entry: JournalEntry): void {
+    advanceRequestCheckpoint(this.openRequests, entry);
+    if (this.unreadableRequests.size && replacesRequestBody(entry.event)) {
+      this.unreadableRequests.delete(requestCheckpointId(entry.event)!);
+    }
+  }
+
   *retainedRequestItems(): IterableIterator<RequestCard> {
-    for (const { item } of Object.values(this.meta.requests ?? {})) yield item;
+    for (const checkpoint of Object.values(this.requestCheckpoints)) if (checkpoint) yield checkpoint.item;
+  }
+
+  unreadableRequestIds(): ReadonlySet<string> {
+    return this.unreadableRequests;
   }
 
   *unresolvedRequestItems(): IterableIterator<RequestCard> {
@@ -782,12 +830,12 @@ export class Journal {
   }
 
   hasRetainedRequest(id: string): boolean {
-    return this.meta.requests !== undefined && Object.hasOwn(this.meta.requests, id);
+    return Object.hasOwn(this.requestCheckpoints, id) && this.requestCheckpoints[id] !== null;
   }
 
   /** The item as it was after every event up to and including `seq`; null if unknown. */
   itemStateAt(itemId: string, seq: number): Item | null {
-    const checkpoint = this.hasRetainedRequest(itemId) ? this.meta.requests![itemId] : undefined;
+    const checkpoint = this.hasRetainedRequest(itemId) ? this.requestCheckpoints[itemId] : undefined;
     const base = checkpoint && checkpoint.seq <= seq ? checkpoint : undefined;
     let state: Item | null = base ? clone(base.item) : null;
     for (const e of this.list) {
@@ -923,9 +971,15 @@ export class Journal {
     try {
       // Publish checkpoint bodies before a replacement can remove their replay records.
       const requests = this.checkpointTrimmedRequests(drop);
-      if (this.retainTrimmedOutputs(drop) || entries.length === 0 || requests) {
-        await persistence.replaceStream(this.metaFile, "journal/meta.json", [JSON.stringify(requests ? { ...this.meta, requests } : this.meta)]);
-        if (requests) this.meta.requests = requests;
+      const checkpointName = requests !== undefined && this.meta.requestCheckpoint !== true;
+      if (requests) {
+        await persistence.replaceStream(this.requestCheckpointFile, "journal/requests.checkpoint.json", [JSON.stringify(requests)]);
+        this.requestCheckpoints = requests;
+      }
+      if (this.retainTrimmedOutputs(drop) || entries.length === 0 || checkpointName) {
+        const metadata = checkpointName ? { ...this.meta, requestCheckpoint: true } : this.meta;
+        await persistence.replaceStream(this.metaFile, "journal/meta.json", [JSON.stringify(metadata)]);
+        if (checkpointName) this.meta.requestCheckpoint = true;
       }
       // A denied rename and primary reopen can leave this inode in the replay set.
       if (!fallback && this.unsyncedFiles.has(this.eventsFile)) {
@@ -1184,14 +1238,23 @@ export class Journal {
       const trim = this.indexAfter(entries[0] ? entries[0].seq - 1 : this.headSeq);
       const changedOutputs = this.retainTrimmedOutputs(trim);
       const requests = this.checkpointTrimmedRequests(trim);
-      if (entries.length === 0 || changedOutputs || requests) {
-        const previous = this.meta.requests;
-        if (requests) this.meta.requests = requests;
+      const checkpointName = requests !== undefined && this.meta.requestCheckpoint !== true;
+      if (requests) {
+        const owner = this.owner;
+        if (owner) owner.replaceSync(this.requestCheckpointFile, "journal/requests.checkpoint.json", JSON.stringify(requests));
+        else {
+          writeJsonAtomic(this.requestCheckpointFile, requests);
+          fsio.syncJournalDirectory(this.dir);
+        }
+        this.requestCheckpoints = requests;
+      }
+      if (entries.length === 0 || changedOutputs || checkpointName) {
+        if (checkpointName) this.meta.requestCheckpoint = true;
         try {
           this.writeMeta();
           this.syncNames();
         } catch (error) {
-          this.meta.requests = previous;
+          if (checkpointName) delete this.meta.requestCheckpoint;
           throw error;
         }
       }
@@ -1263,16 +1326,30 @@ export class Journal {
     for (const listener of this.rewriteListeners) listener();
   }
 
-  private checkpointTrimmedRequests(drop: number): MetaFile["requests"] {
+  private checkpointTrimmedRequests(drop: number): RequestCheckpoints | undefined {
     let requests: Map<string, RequestCheckpoint> | undefined;
+    let unreadable: Set<string> | undefined;
     for (let i = 0; i < drop; i++) {
       const entry = this.list[i]!;
-      const { event } = entry;
-      if (event.type !== "requestChanged" && !("item" in event && event.item.kind === "request")) continue;
-      requests ??= new Map(Object.entries(this.meta.requests ?? {}));
+      const id = requestCheckpointId(entry.event);
+      if (id === undefined) continue;
+      if (!requests) {
+        requests = new Map();
+        unreadable = new Set();
+        for (const [key, checkpoint] of Object.entries(this.requestCheckpoints)) {
+          if (checkpoint) requests.set(key, checkpoint);
+          else unreadable.add(key);
+        }
+      }
       advanceRequestCheckpoint(requests, entry);
+      if (replacesRequestBody(entry.event)) unreadable!.delete(id);
     }
-    return requests ? Object.fromEntries(requests) : undefined;
+    if (!requests) return undefined;
+    const checkpoints: Array<[string, CheckedRequestCheckpoint | null]> = [...unreadable!].map(id => [id, null]);
+    for (const [id, record] of requests) {
+      checkpoints.push([id, "checksum" in record ? record as CheckedRequestCheckpoint : { ...record, checksum: requestCheckpointChecksum(record) }]);
+    }
+    return Object.fromEntries(checkpoints);
   }
 
   private retainTrimmedOutputs(trim: number): boolean {
@@ -1469,13 +1546,16 @@ function validSeal(value: unknown): boolean {
   return recoveryObject(value) && [value.primary, value.fallback].every((identity) => identity === null || typeof identity === "string");
 }
 
-function validRequestCheckpoint(id: string, value: unknown, head: number): boolean {
-  if (!recoveryObject(value) || !natural(value.seq) || value.seq === 0 || value.seq > head || !recoveryObject(value.item)) return false;
+function validRequestCheckpoint(id: string, value: unknown, head: number): value is CheckedRequestCheckpoint {
+  if (!recoveryObject(value) || !natural(value.seq) || value.seq === 0 || value.seq > head || !recoveryObject(value.item)
+    || typeof value.checksum !== "string" || !/^[a-f0-9]{64}$/.test(value.checksum)) return false;
   const { item } = value;
-  return item.kind === "request" && item.id === id && typeof item.turnId === "string"
-    && typeof item.requestId === "string" && typeof item.requestKind === "string"
-    && (item.state === "pending" || item.state === "submitted")
-    && (item.requestKind !== "question" || Array.isArray(item.questions));
+  if (item.kind !== "request" || item.id !== id || typeof item.turnId !== "string"
+    || typeof item.requestId !== "string" || typeof item.requestKind !== "string"
+    || (item.state !== "pending" && item.state !== "submitted")
+    || (item.requestKind === "question" && !Array.isArray(item.questions))) return false;
+  try { return value.checksum === requestCheckpointChecksum(value as unknown as RequestCheckpoint); }
+  catch { return false; }
 }
 
 function validOutputReference(value: unknown): value is OutputReference {

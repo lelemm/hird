@@ -921,11 +921,13 @@ The journal maintenance worker processes one thread at a time, after a turn or w
 busy journal crosses a byte threshold. It streams a committed prefix through the same
 ordered writer, then publishes the replacement name before removing any replay data from
 the in-memory view. New events wait in the accounted append queue during that swap.
-Before publishing a trim, the journal checkpoints unresolved request bodies
-with the trim metadata. Reads and reset snapshots reconstruct those openings
-and apply any newer replayed request state. When the request ledger is
-unreadable, the journal still shows the pending card and the roster marks the
-thread as needing attention. Answers wait for ledger recovery.
+Before publishing a trim, the journal checksums unresolved request bodies and
+publishes an independent `requests.checkpoint.json` beside its replay files.
+The request ledger supplies the authoritative card. When that ledger cannot
+supply the body, the journal uses a verified checkpoint and applies its newer
+replay state. Damage to the optional checkpoint cannot prevent startup.
+An unreadable pending card still flags Needs you and shows that its body is
+unavailable. An answer requires an independently verified request record.
 Each target connection keeps a ready set of subscriptions with unsent events. The pump
 visits them in round-robin order and retains new wakes while its writer is backpressured.
 

@@ -888,8 +888,9 @@ Interrupting a live turn closes its question as cancelled. A daemon crash keeps 
 pending question open under P584. A surviving local thread stays listed and readable while
 the provider or native metadata is unavailable. If the question's turn ended during the crash, or
 Codex's MCP deadline ended the call, the user can still answer. After a journal trim, a fresh transcript can recover an unresolved request from
-the journal checkpoint even when its request ledger is unreadable. Answers wait
-for access to the ledger to return. A follow-up answer is queued
+the verified journal checkpoint when its request ledger is unreadable. If both
+copies are unavailable, Needs you shows the unreadable request. YAAC requires
+a verified request record before sending an answer. A follow-up answer is queued
 as a marked user message with the same delivery and uncertain-outcome handling as other
 queued user input. The queue entry and the request's handoff marker are durable before
 the dispatcher can send that answer. They share a stable entry id across recovery.

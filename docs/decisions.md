@@ -320,9 +320,10 @@ applies. Stream the committed prefix through the persistence service. Events rec
 during installation keep their input credit and sequence order. A known failed swap
 keeps the old replay inode and its P426 fallback. An uncertain publication fences
 the affected journal until recovery.
-Before publishing a trim, save unresolved request bodies and their positions in
-the journal checkpoint. Full and bounded reads can recover the card when the
-separate request ledger is unreadable. Answering still requires ledger recovery.
+Before publishing a trim, save checksummed unresolved request bodies and their
+positions in a separate journal checkpoint. It backs up the request ledger and
+is optional at startup. Full and bounded reads show an unreadable request when
+the body has no verified copy. Answering requires a verified request record.
 On a subscribed connection, visit only threads with unsent events. Rotate after each
 event or folded range. Reinsert new wakes during writer backpressure so they survive
 the stall in the same order.

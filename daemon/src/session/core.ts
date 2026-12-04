@@ -1805,6 +1805,7 @@ export class Core {
 
   private journalHasUnverifiedRequest(rt: ThreadRuntime): boolean {
     if (!rt.requestLedgerUnknown || !rt.journal) return false;
+    if (rt.journal.unreadableRequestIds().size) return true;
     for (const item of rt.journal.unresolvedRequestItems()) if (item.state === "pending") return true;
     return false;
   }
@@ -2389,15 +2390,28 @@ export class Core {
         for (const item of meshItems) {
           if (!inJournal.has(item.id)) p.upsert(item);
         }
-        // Replay applies newer request state changes to the trim checkpoint.
-        for (const item of journal.retainedRequestItems()) {
-          if (!inJournal.has(item.id)) p.upsert(clone(item));
-        }
-        // Older trims could leave the ledger as the only readable body.
+        const knownRequests = new Set<string>();
+        const missingBodies = new Set<string>();
         for (const r of rt.requests.values()) {
-          if ((r.state !== "pending" && r.state !== "submitted") || inJournal.has(r.itemId) || p.get(r.itemId)) continue;
-          if (r.meshQuestion) p.upsert(this.meshQuestionItem(r));
-          else if (r.raised || r.openingItem) p.upsert(this.raisedRequestItem(r));
+          if (inJournal.has(r.itemId) || (r.state !== "pending" && r.state !== "submitted")) {
+            knownRequests.add(r.itemId);
+            continue;
+          }
+          const card = this.requestCardFromLedger(r);
+          if (card) {
+            knownRequests.add(r.itemId);
+            p.upsert(card);
+          } else missingBodies.add(r.itemId);
+        }
+        // The request ledger and surviving replay remain authoritative. Only
+        // use a checked trim body when neither can supply this opening.
+        for (const item of journal.retainedRequestItems()) {
+          if (!knownRequests.has(item.id) && !inJournal.has(item.id)
+            && (rt.requestLedgerUnknown || missingBodies.has(item.id))) p.upsert(clone(item));
+        }
+        for (const id of journal.unreadableRequestIds()) {
+          if (!knownRequests.has(id) && !inJournal.has(id)
+            && (rt.requestLedgerUnknown || missingBodies.has(id))) p.upsert(this.unreadableRequestCard(id));
         }
         for (const e of journal.entries()) p.apply(this.restoreJournalEvent(e.event));
         for (const item of meshItems) {
@@ -2485,6 +2499,10 @@ export class Core {
               included.add(item.id);
             }
           }
+        }
+        for (const id of journal.unreadableRequestIds()) {
+          const marker = projection.get(this.unreadableRequestCardId(id));
+          if (marker && !included.has(marker.id)) required.push(marker);
         }
         required.push(...this.channels.threadItems(rt.id).filter((item) => !included.has(item.id)));
         if (required.length) result.requiredItems = required;
@@ -5166,10 +5184,12 @@ export class Core {
       }
       if (rt.requestLedgerUnknown) {
         await this.editRequests(rt, async () => { rt.retryRequestLedger(); });
-        if (rt.requestLedgerUnknown) throw notActed("pending_work_unknown", "YAAC is recovering request storage. Answer after storage recovers.");
       }
       const rec = rt.requests.get(p.requestId);
-      if (!rec) throw notActed("request_not_found", `no request ${String(p.requestId)} in this thread`);
+      if (!rec) {
+        if (rt.requestLedgerUnknown) throw notActed("pending_work_unknown", "YAAC is recovering request storage. Answer after storage recovers.");
+        throw notActed("request_not_found", `no request ${String(p.requestId)} in this thread`);
+      }
       // A read-only harness sub-agent's request (D162) is answered by whoever may write to its
       // parent: the sub-agent is held by the agent that started it, which is not the one asking
       // for its approval — the user is.
@@ -5312,7 +5332,8 @@ export class Core {
       }
     }
     const journal = this.journalOf(rt);
-    const item = journal.itemStateAt(rec.itemId, journal.headSeq) ?? (await this.ensureProjection(rt)).get(rec.itemId);
+    const item = this.requestCardFromLedger(rec) ?? journal.itemStateAt(rec.itemId, journal.headSeq)
+      ?? (await this.ensureProjection(rt)).get(rec.itemId);
     if (rec.state !== "pending") throw notActed("request_not_pending", `the request is ${rec.state}`, { state: rec.state });
     if (rt.deleted || rt.record.nativeDeleteInterrupted || this.storeAway(rt) || this.registry.get(rt.record.instance)?.provider !== provider) {
       throw notActed("provider_unavailable", "YAAC could not verify the harness session. The question is still pending.");
@@ -6731,6 +6752,22 @@ export class Core {
         return this.appendObserved(rt, u, admission);
       }
     }
+  }
+
+  private requestCardFromLedger(rec: RequestRecord): Item | undefined {
+    if (rec.meshQuestion) return this.meshQuestionItem(rec);
+    if (rec.raised || rec.openingItem) return this.raisedRequestItem(rec);
+    return undefined;
+  }
+
+  private unreadableRequestCardId(checkpointId: string): string {
+    return `unreadable-request:${sha256Hex(checkpointId).slice(0, 24)}`;
+  }
+
+  private unreadableRequestCard(checkpointId: string): Item {
+    const id = this.unreadableRequestCardId(checkpointId);
+    return { id, turnId: "", status: "inProgress", kind: "request", requestKind: "question", state: "unknown",
+      requestId: id, questions: [{ id: "unreadable", text: "YAAC could not read this saved request." }] };
   }
 
   private raisedRequestItem(rec: RequestRecord): Item {
