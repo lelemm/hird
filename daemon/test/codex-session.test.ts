@@ -1,13 +1,64 @@
 // The Codex provider under the real session layer: a yaacd with the Codex factory, an
 // instance pointed at a fake app-server replaying the recorded turn, and a protocol client.
 
+import { execFile } from "node:child_process";
 import { test } from "node:test";
+import { promisify } from "node:util";
+import type { ThreadSyncResult } from "../src/protocol/generated/types.js";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { codexProviderFactory } from "../src/providers/codex/index.js";
 import { client, opId, readAll, startDaemon, text, tmpHome, until } from "./helpers.js";
 import { FakeCodex, fixture, type Step } from "./fixtures/codex/fake-codex.js";
+
+test("a journaled question with missing native metadata remains readable after an offline restart", { skip: process.platform === "win32" }, async (t) => {
+  const home = tmpHome("yaac-index-question-");
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const env = { YAAC_FAKE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0" };
+  const child = `
+    import fs from "node:fs";
+    import path from "node:path";
+    import { codexProviderFactory } from ${JSON.stringify(new URL("../src/providers/codex/index.js", import.meta.url).href)};
+    import { FakeCodex, fixture, rpcError } from ${JSON.stringify(new URL("./fixtures/codex/fake-codex.js", import.meta.url).href)};
+    import { client, opId, readAll, startDaemon, until } from ${JSON.stringify(new URL("./helpers.js", import.meta.url).href)};
+    const home = process.argv[1];
+    const fake = await FakeCodex.start(path.join(home, "codex.sock"), {
+      userAgent: "test", codexHome: path.join(home, "codex-fixture"), platformFamily: "unix", platformOs: "linux"
+    });
+    fake.handlers.set("account/read", () => ({ account: { type: "apiKey" }, requiresOpenaiAuth: true }));
+    fake.handlers.set("model/list", () => ({ data: [], nextCursor: null }));
+    fake.handlers.set("thread/list", () => ({ data: [], nextCursor: null }));
+    fake.handlers.set("thread/read", () => rpcError(-32600, "rollout not yet materialized"));
+    const daemon = await startDaemon(home, { env: ${JSON.stringify(env)}, factories: [codexProviderFactory] });
+    const c = await client(daemon);
+    await c.request("providerInstance/add", { opId: opId(), kind: "codex", endpoint: { socket: fake.socket } });
+    const { request } = fixture("user-input.json");
+    fake.push(request);
+    const { id } = await until(async () => (await c.request("thread/sync", {})).changed.find(row =>
+      row.nativeId === request.params.threadId && row.state === "needsAttention"), "the pending question");
+    const pending = (await readAll(c, id)).flatMap(page => page.items).find(item => item.kind === "request");
+    if (!pending || pending.state !== "pending") throw new Error("the pending request is not readable");
+    fs.writeFileSync(path.join(home, "offline-question.json"), JSON.stringify({ id, requestId: pending.requestId }));
+    process.kill(process.pid, "SIGKILL");`;
+  await assert.rejects(promisify(execFile)(process.execPath, ["--input-type=module", "-e", child, home], { timeout: 15_000 }), { signal: "SIGKILL" });
+  const { id, requestId } = JSON.parse(fs.readFileSync(path.join(home, "offline-question.json"), "utf8"));
+  const daemon = await startDaemon(home, { env, factories: [] });
+  const host = await client(daemon);
+  try {
+    const listing = await host.request<ThreadSyncResult>("thread/sync", {});
+    const row = listing.changed?.find(summary => summary.id === id);
+    assert.equal(listing.full, true);
+    assert.equal(row?.state, "needsAttention");
+    assert.ok(row.unavailable);
+    assert.equal(daemon.core.thread(id)?.record.metadataPending, true);
+    const pending = (await readAll(host, id)).flatMap(page => page.items).find(item => item.kind === "request" && item.requestId === requestId);
+    assert.ok(pending?.kind === "request" && pending.state === "pending");
+  } finally {
+    await host.close();
+    await daemon.stop("test");
+  }
+});
 
 test("command approval is delivered immediately and updated from an ephemeral Codex turn", async () => {
   const home = tmpHome("yaac-approval-explanation-");

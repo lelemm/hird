@@ -528,6 +528,7 @@ export class Core {
   private readonly capsFile: string;
   /** Harness sessions the user deleted from YAAC only (D110): discovery leaves them out. */
   private readonly forgottenFile: string;
+  private readonly standaloneDeleted = new Set<string>();
   private forgotten: Set<string>;
   /** Threads the host keeps (`thread/keep`): never cut by the discovery caps. */
   private kept = new Set<string>();
@@ -590,12 +591,14 @@ export class Core {
     }
     this.caps = { ...DEFAULT_CAPS, ...discovery?.caps };
     this.forgottenFile = path.join(opts.home, "forgotten.json");
-    const forgotten = recoveryJson<{ natives?: string[] }>(this.forgottenFile);
-    if (forgotten !== undefined && (!recoveryObject(forgotten) || (forgotten.natives !== undefined
-      && (!Array.isArray(forgotten.natives) || forgotten.natives.some((id) => typeof id !== "string"))))) {
+    const forgotten = recoveryJson<{ natives?: string[]; deleted?: string[] }>(this.forgottenFile);
+    if (forgotten !== undefined && (!recoveryObject(forgotten)
+      || [forgotten.natives, forgotten.deleted].some(ids => ids !== undefined
+        && (!Array.isArray(ids) || ids.some(id => typeof id !== "string"))))) {
       throw new RecoveryError(this.forgottenFile, "invalid forgotten-thread list");
     }
     this.forgotten = new Set(forgotten?.natives);
+    for (const key of forgotten?.deleted ?? []) this.standaloneDeleted.add(key);
     this.keepFile = path.join(opts.home, "keep.json");
     const keep = recoveryJson<{ threadIds: string[] }>(this.keepFile);
     if (keep !== undefined && (!recoveryObject(keep) || !Array.isArray(keep.threadIds) || keep.threadIds.some((id) => typeof id !== "string"))) {
@@ -1094,6 +1097,9 @@ export class Core {
   /** Whether a thread is in the index (listed to clients). */
   private listed(rt: ThreadRuntime, depth = 0): boolean {
     const r = rt.committedRecord;
+    if (r.metadataPending && this.removedNativeBinding(rt)) {
+      return this.channels.threadHasPending(rt.id) || (this.metadataFailed(rt) && rt.pendingRequestCount() > 0);
+    }
     if (this.hasPendingUserWork(rt)) return true;
     if (r.metadataPending) return false;
     if (this.neverCut(rt) || this.isOpen(rt)) return true;
@@ -1154,7 +1160,8 @@ export class Core {
     if (typeof id !== "string") return undefined;
     const rt = this.threads.get(id);
     if (rt?.opening) await this.threadOpening(rt);
-    if (rt && !rt.deleted && (!rt.record.metadataPending || this.hasPendingUserWork(rt) || this.metadataFailed(rt))) {
+    if (rt && !rt.deleted && (!rt.record.metadataPending || this.metadataFailed(rt)
+      || (this.hasPendingUserWork(rt) && !this.removedNativeBinding(rt)))) {
       if (!rt.record.metadataPending && !this.index.get(rt.id) && rt.record.capped) await this.bringIn(rt);
       return rt;
     }
@@ -6124,6 +6131,7 @@ export class Core {
       return this.withLegacyRetention(rt, async () => {
         await this.refreshExternal(rt);
         this.checkWriter(rt, client, true);
+        let verifyNativeRemoval: (() => void) | undefined;
         if (p.alsoInHarness === true) {
           const provider = await this.gated(rt, "threadDelete", "remove");
           const evidence = new Map<string, NativeDeleteMember>();
@@ -6172,18 +6180,25 @@ export class Core {
             this.updateIndex(rt);
             throw rpc(workBlocker || disposition === "unchanged" ? "retention_stopped" : "outcome_unknown", message);
           }
+          verifyNativeRemoval = () => {
+            if ([...rt.requests.values()].some(request => !earlierRequests.has(request))) {
+              throw rpc("outcome_unknown", "A request arrived while the harness was deleting this thread. YAAC kept the thread and its history.");
+            }
+            this.recordStandaloneRemoval(instance, store, nativeId);
+          };
         }
         await this.forget(rt, () => {
-          if (p.alsoInHarness === true) {
+          if (verifyNativeRemoval) {
             try { this.assertRetentionWorkSettled(rt); }
             catch (error) {
               const message = error instanceof NotActed ? error.error.message : (error as Error).message;
               throw rpc("outcome_unknown", `${message} YAAC kept the thread and its history.`);
             }
+            verifyNativeRemoval();
           } else {
             this.assertRetentionWorkSettled(rt);
             const next = new Set(this.forgotten).add(this.nativeKey(rt.record.instance, rt.record.native));
-            this.opts.persistence.replaceSync(this.forgottenFile, "forgotten.json", JSON.stringify({ natives: [...next] }));
+            this.saveForgotten(next);
             this.forgotten = next;
           }
         });
@@ -6192,14 +6207,39 @@ export class Core {
     });
   }
 
+  private removedNativeBinding(rt: ThreadRuntime): boolean {
+    const { instance, storeKey, native } = rt.record;
+    return this.retention.committedNativeDelete(instance, storeKey, native)
+      || this.standaloneDeleted.has(JSON.stringify([instance, storeKey, native]));
+  }
+
+  private saveForgotten(natives: ReadonlySet<string>, deleted: ReadonlySet<string> = this.standaloneDeleted): void {
+    this.opts.persistence.replaceSync(this.forgottenFile, "forgotten.json", JSON.stringify({ natives: [...natives], deleted: [...deleted] }));
+  }
+
+  private recordStandaloneRemoval(instance: string, store: string, native: string): void {
+    const key = JSON.stringify([instance, store, native]);
+    const deleted = new Set(this.standaloneDeleted).add(key);
+    try {
+      this.saveForgotten(this.forgotten, deleted);
+      this.standaloneDeleted.add(key);
+    } catch (error) {
+      throw rpc("outcome_unknown", `The harness removed the session but YAAC could not record the removal: ${(error as Error).message}`);
+    }
+  }
+
   private isForgotten(instanceId: string, native: string): boolean {
     return this.forgotten.has(this.nativeKey(instanceId, native));
   }
 
   /** An explicit lookup found a forgotten session: it is wanted again. */
   private remember(instanceId: string, native: string): void {
-    if (this.forgotten.delete(this.nativeKey(instanceId, native))) {
-      this.opts.persistence.replaceSync(this.forgottenFile, "forgotten.json", JSON.stringify({ natives: [...this.forgotten] }));
+    const key = this.nativeKey(instanceId, native);
+    if (this.forgotten.has(key)) {
+      const next = new Set(this.forgotten);
+      next.delete(key);
+      this.saveForgotten(next);
+      this.forgotten = next;
     }
   }
 
