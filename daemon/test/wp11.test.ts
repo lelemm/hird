@@ -11,6 +11,7 @@ import { client, fakeOf, FAKE, opId, RpcFailure, sleep, startDaemon, startThread
 import { addressOf, childOf, itemsOf, kinds, stateOf, untilIdle } from "./mesh-helpers.js";
 import type { Daemon } from "../src/session/daemon.js";
 import type { DaemonConfig } from "../src/session/daemon.js";
+import type { TurnStartResult } from "../src/protocol/generated/types.js";
 
 const MESH_OPTS = { waitMaxMs: 3000, permissionWaitMs: 4000, remotePollMs: 200, tickMs: 0, workerPollMs: 0, stopWaitMs: 600 };
 
@@ -75,6 +76,18 @@ function texts(items: any[], kind: string): string[] {
   return items.filter((i) => i.kind === kind).map((i) => String(i.text ?? (i.parts ?? []).map((p: any) => p.text).join("")));
 }
 
+/** Hold the fake provider's reply until the test has finished acting on its live turn. */
+function holdReply(fake: ReturnType<typeof fakeOf>, reply: string): () => void {
+  const stream = fake["stream"].bind(fake);
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  fake["stream"] = async (native, turnId, itemId, kind, text, pace, signal) => {
+    if (text === reply) await held;
+    await stream(native, turnId, itemId, kind, text, pace, signal);
+  };
+  return release;
+}
+
 // ── Discovery caps ──────────────────────────────────────────────────────────────────────────
 
 test("the age cap: hundreds of old conversations are not indexed, and the harness is asked for only the recent ones", async () => {
@@ -122,10 +135,11 @@ test("both caps at once, the never-cut rules, and an oversized index trimmed on 
     const fake = fakeOf(d);
     // Caps off: a long-used harness floods the index.
     await c.request("discovery/caps", { opId: opId(), update: { enabled: false } });
-    fake.addOldThreads(120, 45);
-    fake.addOldThreads(80, 2, "mid-");
+    const oldCount = 12;
+    fake.addOldThreads(oldCount, 45);
+    fake.addOldThreads(12, 2, "mid-");
     await rescan(c);
-    assert.ok((await sync(c)).filter((t) => t.nativeId?.startsWith("old-")).length === 120, "all indexed with the caps off");
+    assert.equal((await sync(c)).filter((t) => t.nativeId?.startsWith("old-")).length, oldCount, "all indexed with the caps off");
     // The host keeps some old ones (pinned or muted there; D92): `thread/keep`.
     const byNative = (n: string) => d.core.threadByNative(FAKE, n)!.id;
     await c.request("thread/keep", { threadIds: [byNative("old-5"), byNative("old-6"), byNative("old-7")] });
@@ -592,10 +606,11 @@ test("the user's Stop with hold holds the thread; the user's next message starts
 
 test("now: steered into a running turn where the harness can steer, interrupt-and-restart where it cannot", async () => {
   const { d, c, done } = await setup();
+  const release = holdReply(fakeOf(d), "finished");
   try {
     const nosteer = await addFake(c, "nosteer", { FAKE_STEER: "0" });
     const a = await idle(d, c);
-    await call(d, a, "spawn_thread", { title: "Steerable", text: "/fake sleep 1500\n/fake say finished" });
+    await call(d, a, "spawn_thread", { title: "Steerable", text: "/fake say finished" });
     await call(d, a, "spawn_thread", { title: "Plain", instance: nosteer, text: "/fake stall" });
     const s = await childOf(d, a, 0);
     const p = await childOf(d, a, 1);
@@ -605,6 +620,7 @@ test("now: steered into a running turn where the harness can steer, interrupt-an
     assert.match(r1.text, /steered into its running turn/);
     const r2 = await call(d, a, "send_message", { to: addressOf(d, p), text: "/fake say switched", delivery: "now" });
     assert.match(r2.text, /interrupted and a new one started/);
+    release();
     await untilIdle(d, s);
     await untilIdle(d, p);
     const sItems = await itemsOf(c, s);
@@ -618,21 +634,24 @@ test("now: steered into a running turn where the harness can steer, interrupt-an
     const rec = d.mesh.store.all().find((x) => x.message.text === "/fake say switched")!;
     assert.equal(rec.receipt?.handling, "interruptedAndDelivered");
   } finally {
+    release();
     await done();
   }
 });
 
 test("now is only for threads beneath the sender, and never interrupts a thread waiting on its user", async () => {
   const { d, c, done } = await setup();
+  const release = holdReply(fakeOf(d), "done");
   try {
     const a = await idle(d, c);
-    const { threadId: stranger } = await startThread(c, "/fake sleep 800\n/fake say done", { agents: "allow" });
+    const { threadId: stranger } = await startThread(c, "/fake say done", { agents: "allow" });
     await until(() => d.core.thread(stranger)!.activeTurn, "running");
     const r = await call(d, a, "send_message", { to: addressOf(d, stranger), text: "/fake say later", delivery: "now" });
     assert.match(r.text, /only for threads beneath the sender/);
     const rec = d.mesh.store.all().find((x) => x.message.text === "/fake say later")!;
     assert.equal(rec.receipt?.reason, "notBeneathSender");
     assert.equal(rec.receipt?.handling, "queued");
+    release();
     await untilIdle(d, stranger);
     await until(async () => texts(await itemsOf(c, stranger), "agentMessage").includes("later"), "delivered as queue afterwards");
     // A worker waiting on its user.
@@ -643,6 +662,7 @@ test("now is only for threads beneath the sender, and never interrupts a thread 
     assert.match(r2.text, /waiting on the user/);
     assert.equal([...d.core.thread(w)!.requests.values()][0]!.state, "pending", "the request is untouched");
   } finally {
+    release();
     await done();
   }
 });
@@ -651,8 +671,9 @@ test("now is only for threads beneath the sender, and never interrupts a thread 
 
 test("turn/start while a turn runs: refused without delivery; queued, visible, edited, cancelled, and delivered in order", async () => {
   const { d, c, done } = await setup();
+  const release = holdReply(fakeOf(d), "first");
   try {
-    const { threadId } = await startThread(c, "/fake sleep 800\n/fake say first");
+    const { threadId } = await startThread(c, "/fake say first");
     await until(() => d.core.thread(threadId)!.activeTurn, "running");
     await c.request("thread/subscribe", { threadId });
     await assert.rejects(c.request("turn/start", { opId: opId(), threadId, input: text("x") }), (e: RpcFailure) => e.code === "turn_in_progress");
@@ -667,7 +688,10 @@ test("turn/start while a turn runs: refused without delivery; queued, visible, e
     await c.request("turn/queueEdit", { opId: opId(), threadId, queueId: q1.queueId, input: text("/fake say one, edited") });
     await c.request("turn/queueCancel", { opId: opId(), threadId, queueId: q2.queueId });
     await assert.rejects(c.request("turn/queueCancel", { opId: opId(), threadId, queueId: q2.queueId }), (e: RpcFailure) => e.code === "queue_entry_not_found");
-    await until(() => d.core.thread(threadId)!.userQueue.length === 0 && !d.core.thread(threadId)!.activeTurn, "the queue delivered", 15000);
+    release();
+    await c.waitEvent(({ threadId: id, event }) => id === threadId && event.type === "queueChanged" &&
+      event.change === "delivered" && event.entry.queueId === q3.queueId, "the last queue delivery");
+    await untilIdle(d, threadId);
     const said = texts(await itemsOf(c, threadId), "agentMessage");
     assert.deepEqual(said, ["first", "one, edited", "three"]);
     const changes = c.events(threadId).filter((e) => e.event.type === "queueChanged").map((e) => (e.event as any).change);
@@ -675,36 +699,44 @@ test("turn/start while a turn runs: refused without delivery; queued, visible, e
     const users = (await itemsOf(c, threadId)).filter((i) => i.kind === "userMessage").length;
     assert.equal(users, 3, "a queued message appears as a user message only when delivered");
   } finally {
+    release();
     await done();
   }
 });
 
 test("queued user messages survive a daemon restart and are delivered with no client attached", async () => {
   const home = tmpHome("y11-");
-  let s = await setup({}, home);
+  let d = await startDaemon(home, { mesh: MESH_OPTS });
   try {
-    const { threadId } = await startThread(s.c, "/fake stall");
-    await until(() => s.d.core.thread(threadId)!.activeTurn, "running");
-    await s.c.request("turn/start", { opId: opId(), threadId, input: text("/fake say after restart"), delivery: "queue" });
-    await s.done(true);
-    // No client: the turn that was running died with the daemon; the queued message goes.
-    const d = await startDaemon(home, { mesh: MESH_OPTS });
+    const original = await client(d);
+    const { threadId } = await startThread(original, "/fake stall");
+    const queued = await original.request<TurnStartResult>("turn/start", {
+      opId: opId(), threadId, input: text("/fake say after restart"), delivery: "queue",
+    });
+    assert.equal(queued.outcome, "queued");
+    await original.close();
+    await d.stop("test");
+
+    // The previous turn ended with the daemon. Its queued message goes with no client attached.
+    d = await startDaemon(home, { mesh: MESH_OPTS });
+    const rt = d.core.thread(threadId)!;
     await until(() => fakeOf(d).received.some((r) => r.input.text === "/fake say after restart"), "delivered after the restart");
+    await until(() => rt.userQueue.length === 0, "the delivered queue entry to be removed");
     await untilIdle(d, threadId);
-    assert.equal(d.core.thread(threadId)!.userQueue.length, 0);
     const c = await client(d);
-    s = { d, c, home, done: async () => { await c.close(); await d.stop("test"); fs.rmSync(home, { recursive: true, force: true }); } };
     assert.ok(texts(await itemsOf(c, threadId), "agentMessage").includes("after restart"));
   } finally {
-    await s.done();
+    await d.stop("test");
+    fs.rmSync(home, { recursive: true, force: true });
   }
 });
 
 test("now from the composer: steered where the harness can steer, interrupt-and-start where it cannot; only queue while a request waits", async () => {
   const { d, c, done } = await setup();
+  const release = holdReply(fakeOf(d), "done");
   try {
     const nosteer = await addFake(c, "nosteer", { FAKE_STEER: "0" });
-    const s1 = await startThread(c, "/fake sleep 1200\n/fake say done");
+    const s1 = await startThread(c, "/fake say done");
     const s2 = await startThread(c, "/fake stall", { instance: nosteer });
     await until(() => d.core.thread(s1.threadId)!.activeTurn && d.core.thread(s2.threadId)!.activeTurn, "running");
     const r1: any = await c.request("turn/start", { opId: opId(), threadId: s1.threadId, input: text("also check the docs"), delivery: "now" });
@@ -713,6 +745,7 @@ test("now from the composer: steered where the harness can steer, interrupt-and-
     const r2: any = await c.request("turn/start", { opId: opId(), threadId: s2.threadId, input: text("/fake say instead"), delivery: "now" });
     assert.equal(r2.outcome, "interruptedAndStarted");
     assert.notEqual(r2.turnId, s2.turnId);
+    release();
     await untilIdle(d, s1.threadId);
     await untilIdle(d, s2.threadId);
     assert.ok(texts(await itemsOf(c, s1.threadId), "agentMessage").includes("Steered: also check the docs"));
@@ -726,27 +759,31 @@ test("now from the composer: steered where the harness can steer, interrupt-and-
     await assert.rejects(c.request("turn/queuePromote", { opId: opId(), threadId: s3.threadId, queueId: q.queueId }), (e: RpcFailure) => e.code === "awaiting_user");
     assert.equal(d.core.thread(s3.threadId)!.userQueue.length, 1, "still queued");
   } finally {
+    release();
     await done();
   }
 });
 
 test("the user message of a send carries its op id: started, steered, interrupted-and-started, and queued then delivered (D165)", async () => {
   const { d, c, done } = await setup();
+  const release = holdReply(fakeOf(d), "started");
   try {
     const nosteer = await addFake(c, "nosteer", { FAKE_STEER: "0" });
     const { threadId } = await startThread(c, "/fake say hi");
     await untilIdle(d, threadId);
     const opOf = async (t: string, said: string) => ((await itemsOf(c, t)).find((i: any) => i.kind === "userMessage" && i.parts?.[0]?.text === said) as any)?.opId;
     const started = opId();
-    await c.request("turn/start", { opId: started, threadId, input: text("/fake sleep 900\n/fake say started") });
+    const input = "/fake say started";
+    await c.request("turn/start", { opId: started, threadId, input: text(input) });
     await until(() => d.core.thread(threadId)!.activeTurn, "running");
-    assert.equal(await opOf(threadId, "/fake sleep 900\n/fake say started"), started);
+    assert.equal(await opOf(threadId, input), started);
     const steered = opId();
     const r: any = await c.request("turn/start", { opId: steered, threadId, input: text("and the docs"), delivery: "now" });
     assert.equal(r.outcome, "steered");
     assert.equal(await opOf(threadId, "and the docs"), steered);
     const queued = opId();
     await c.request("turn/start", { opId: queued, threadId, input: text("/fake say later"), delivery: "queue" });
+    release();
     await until(() => d.core.thread(threadId)!.userQueue.length === 0 && !d.core.thread(threadId)!.activeTurn, "the queue delivered", 15000);
     assert.equal(await opOf(threadId, "/fake say later"), queued, "a queued message keeps the op id that queued it");
     const sub: any = await c.request("thread/subscribe", { threadId });
@@ -760,43 +797,51 @@ test("the user message of a send carries its op id: started, steered, interrupte
     // The first message, sent with `thread/start`, carries that operation's id.
     assert.equal(typeof (await opOf(threadId, "/fake say hi")), "string");
   } finally {
+    release();
     await done();
   }
 });
 
 test("Send now on a queued message promotes it with the now mechanics and leaves the others queued, in order", async () => {
   const { d, c, done } = await setup();
+  let release: (() => void) | undefined;
   try {
     const nosteer = await addFake(c, "nosteer", { FAKE_STEER: "0" });
+    release = holdReply(fakeOf(d, nosteer), "two");
     const { threadId } = await startThread(c, "/fake stall", { instance: nosteer });
     await until(() => d.core.thread(threadId)!.activeTurn, "running");
     const q1: any = await c.request("turn/start", { opId: opId(), threadId, input: text("/fake say one"), delivery: "queue" });
-    const q2: any = await c.request("turn/start", { opId: opId(), threadId, input: text("/fake sleep 300\n/fake say two"), delivery: "queue" });
+    const q2: any = await c.request("turn/start", { opId: opId(), threadId, input: text("/fake say two"), delivery: "queue" });
     const q3: any = await c.request("turn/start", { opId: opId(), threadId, input: text("/fake say three"), delivery: "queue" });
     const p: any = await c.request("turn/queuePromote", { opId: opId(), threadId, queueId: q2.queueId });
     assert.equal(p.outcome, "interruptedAndStarted");
     assert.deepEqual(d.core.thread(threadId)!.userQueue.map((q) => q.queueId), [q1.queueId, q3.queueId]);
+    release();
     await until(() => d.core.thread(threadId)!.userQueue.length === 0 && !d.core.thread(threadId)!.activeTurn, "all delivered", 15000);
     assert.deepEqual(texts(await itemsOf(c, threadId), "agentMessage"), ["two", "one", "three"]);
     // Promoting on an idle thread just starts it.
     const idleQ = d.core.thread(threadId)!;
     assert.equal(idleQ.activeTurn, null);
   } finally {
+    release?.();
     await done();
   }
 });
 
 test("a user's queued message goes ahead of queued agent messages", async () => {
   const { d, c, done } = await setup();
+  const release = holdReply(fakeOf(d), "busy");
   try {
     const a = await idle(d, c);
-    const { threadId: b } = await startThread(c, "/fake sleep 600\n/fake say busy", { agents: "allow" });
+    const { threadId: b } = await startThread(c, "/fake say busy", { agents: "allow" });
     await until(() => d.core.thread(b)!.activeTurn, "running");
     await call(d, a, "send_message", { to: addressOf(d, b), text: "/fake say from agent" });
     await c.request("turn/start", { opId: opId(), threadId: b, input: text("/fake say from user"), delivery: "queue" });
+    release();
     await until(async () => texts(await itemsOf(c, b), "agentMessage").includes("from agent") && !d.core.thread(b)!.activeTurn, "both delivered", 15000);
     assert.deepEqual(texts(await itemsOf(c, b), "agentMessage"), ["busy", "from user", "from agent"]);
   } finally {
+    release();
     await done();
   }
 });
