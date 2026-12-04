@@ -152,7 +152,7 @@ impl Preview {
                     } => self.tab.choose_files(mode, title, default_path, filters),
                     Event::Url(s) => self.state.url = s,
                     Event::ScrollOffset(offset) => self.scroll_offset = Some(offset),
-                    Event::ExternalLink(url) => {
+                    Event::ExternalLink(url) | Event::ConfirmExternalLink(url) => {
                         self.external_links.push(url);
                         ctx.request_repaint();
                     }

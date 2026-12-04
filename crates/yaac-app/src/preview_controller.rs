@@ -149,10 +149,20 @@ pub(crate) enum Pending {
     Ports(ThreadKey, u64),
 }
 
+pub(crate) struct ExternalConfirmation {
+    pub(crate) serial: u64,
+    thread: ThreadKey,
+    tab: u64,
+    pub(crate) url: Url,
+}
+
 #[derive(Default)]
 pub(crate) struct Browsers {
     pub(crate) areas: HashMap<ThreadKey, BrowserArea>,
     pub(crate) notice: Option<String>,
+    pub(crate) external_confirmation: Option<ExternalConfirmation>,
+    #[cfg(any(feature = "preview", test))]
+    next_confirmation: u64,
     #[cfg(feature = "preview")]
     probe: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
     #[cfg(feature = "preview")]
@@ -730,10 +740,49 @@ impl Browsers {
     }
 
     #[cfg(feature = "preview")]
-    pub(crate) fn external_link(&mut self, client: &mut Client, key: &ThreadKey, input: &str) {
+    pub(crate) fn external_link(&mut self, client: &mut Client, key: &ThreadKey, id: u64, input: &str, shown: bool) {
         let Ok(url) = Url::parse(input) else { return };
         if !matches!(url.scheme(), "http" | "https") { return; }
-        if target_local(&url) {
+        let Some(tab) = self.tab(key, id) else { return };
+        if tab.html_permissions().is_some() {
+            if shown { self.request_external_confirmation(key, id, url); }
+        } else {
+            self.open_external_link(client, key, &url);
+        }
+    }
+
+    #[cfg(any(feature = "preview", test))]
+    fn request_external_confirmation(&mut self, key: &ThreadKey, id: u64, url: Url) {
+        if self.external_confirmation.is_some() || !self.is_active_tab(key, id)
+            || !matches!(url.scheme(), "http" | "https") || url.host().is_none()
+        {
+            return;
+        }
+        self.next_confirmation += 1;
+        self.external_confirmation = Some(ExternalConfirmation {
+            serial: self.next_confirmation, thread: key.clone(), tab: id, url,
+        });
+    }
+
+    fn is_active_tab(&self, key: &ThreadKey, id: u64) -> bool {
+        self.areas.get(key).is_some_and(|area| !area.chat && area.active == id)
+    }
+
+    pub(crate) fn external_confirmation(&self, visible: Option<&ThreadKey>) -> Option<&ExternalConfirmation> {
+        self.external_confirmation.as_ref()
+            .filter(|request| Some(&request.thread) == visible && self.is_active_tab(&request.thread, request.tab))
+    }
+
+    pub(crate) fn answer_external_link(&mut self, client: &mut Client, accept: bool) {
+        if let Some(request) = self.external_confirmation.take()
+            && accept && self.is_active_tab(&request.thread, request.tab)
+        {
+            self.open_external_link(client, &request.thread, &request.url);
+        }
+    }
+
+    fn open_external_link(&mut self, client: &mut Client, key: &ThreadKey, url: &Url) {
+        if target_local(url) {
             if let Err(error) = self.external_address(client, key, url.as_str()) { self.notice = Some(error); }
         } else {
             crate::browser::open(url.as_str());
@@ -766,6 +815,9 @@ impl Browsers {
     }
 
     pub(crate) fn tick(&mut self, client: &mut Client, visible: Option<&ThreadKey>, now: Instant) -> Option<Duration> {
+        if self.external_confirmation(visible).is_none() {
+            self.external_confirmation = None;
+        }
         if self.external.is_some() {
             client.register_browser(attach::BrowserDevice::Phone);
         }
@@ -1021,6 +1073,29 @@ mod tests {
         for input in ["0", "65536", "file:///etc", ""] {
             assert!(address(input).is_err());
         }
+    }
+
+    #[test]
+    fn external_confirmation_keeps_the_url_until_cancel_and_rejects_stale_tabs() {
+        let key = yaac_core::demo::threads::orchestrator();
+        let (mut client, _) = crate::app::demo_client(yaac_core::demo::Scenario::Fleet);
+        let mut browsers = Browsers::default();
+        let id = browsers.insert(&key);
+        let first = Url::parse("http://localhost:3101/first").unwrap();
+        let second = Url::parse("http://localhost:3101/second").unwrap();
+        browsers.request_external_confirmation(&key, id, first.clone());
+        browsers.request_external_confirmation(&key, id, second.clone());
+        assert_eq!(browsers.external_confirmation(Some(&key)).unwrap().url, first);
+        assert!(browsers.pending.is_empty());
+        browsers.answer_external_link(&mut client, false);
+        assert!(browsers.external_confirmation(Some(&key)).is_none());
+
+        browsers.request_external_confirmation(&key, id, second);
+        browsers.insert(&key);
+        assert!(browsers.external_confirmation(Some(&key)).is_none());
+        browsers.answer_external_link(&mut client, true);
+        assert!(browsers.pending.is_empty());
+        assert!(browsers.notice.is_none());
     }
 
     #[test]

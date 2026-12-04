@@ -604,8 +604,8 @@ impl State {
             || !self.ctrl_click.take().is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) {
             return false;
         }
-        if let Some(url) = url {
-            emit(self.id, Event::ExternalLink(url.to_string()));
+        if let Some(event) = url.and_then(|url| wire::ctrl_click_event(self.html.is_some(), url.to_string())) {
+            emit(self.id, event);
         }
         true
     }

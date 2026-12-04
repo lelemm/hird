@@ -116,7 +116,7 @@ impl Renderer {
                 tab.snapshot_scroll = Some(offset);
             }
             for link in std::mem::take(&mut p.external_links) {
-                browsers.external_link(client, &key, &link);
+                browsers.external_link(client, &key, id, &link, Some(id) == active);
             }
             if let Some(error) = p.host_exit.take() {
                 if !p.state.url.is_empty() && let Some(tab) = browsers.tab_mut(&key, id) {

@@ -98,6 +98,8 @@ async def host_test(binary, profile, port, origin_port, seen):
             if notice["tab"] != tab:
                 continue
             event = notice["event"]
+            if tab > 1 and isinstance(event, dict):
+                assert "ExternalLink" not in event, event
             if isinstance(event, dict) and "ScrollOffset" in event:
                 scroll = event["ScrollOffset"]
             if isinstance(event, dict) and "Error" in event:
@@ -162,6 +164,7 @@ async def host_test(binary, profile, port, origin_port, seen):
 <link rel="stylesheet" href="http://localhost:{origin_port}/snapshot.css">
 <body style="min-height: 2000px">
 <p>Isolated HTML</p>
+<a href="https://example.invalid/outside" style="position: fixed; top: 10px; left: 10px">External link</a>
 <script>
 document.body.dataset.inline = eval("'executed'");
 try {{ localStorage.setItem('snapshot', 'value'); }}
@@ -203,6 +206,14 @@ catch (error) {{ document.body.dataset.storage = error.name; }}
                 if not scroll or scroll[1] == 0:
                     await receive(lambda e: isinstance(e, dict) and e.get("ScrollOffset", [0, 0])[1] > 0)
                 assert scroll == [0, 420], scroll
+
+                if not javascript and not network:
+                    for up in (False, True):
+                        await send({"Pointer": {"x": 20, "y": 15, "flags": 4 if up else 20,
+                            "kind": {"Button": {"button": 0, "up": up, "count": 1}}}})
+                    confirm = await receive(lambda e: isinstance(e, dict) and "ConfirmExternalLink" in e)
+                    assert confirm == {"ConfirmExternalLink": "https://example.invalid/outside"}, confirm
+                    print("Snapshot Ctrl-click requested confirmation with Network off", flush=True)
 
                 for destination in [f"http://localhost:{origin_port}/other", neighboring_file.as_uri()]:
                     await send({"Navigate": destination})

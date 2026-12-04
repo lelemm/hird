@@ -119,7 +119,9 @@ The Rust window controller keeps the tab list, active tab, split ratio, and full
 - A tab driven by an agent shows a small agent mark (the harness logo) beside its title while
   the agent acts on it.
 - Ctrl-clicking an HTTP or HTTPS link opens it in the UI host's default browser. Loopback links
-  use the target's existing forward. The page's context menu follows the host UI theme.
+  use the target's existing forward. On an isolated HTML tab, Ctrl-click asks **Open in your
+  browser?**, shows the HTTP(S) URL and focuses **Cancel**. Only confirming opens the link,
+  even when **Network** is off. The page's context menu follows the host UI theme.
 
 ### Isolated HTML tabs (P364, P593)
 
@@ -162,7 +164,9 @@ exercises the four permission combinations at the CEF pipe.
   document starts off/off. Ordinary web tabs and non-HTML artifacts have no checkboxes.
 - With both on, verify that ordinary clicks and script navigation cannot leave the snapshot,
   another tab's cookies and local storage are unavailable, and a file URL cannot read a
-  neighboring file. Check page Inspect and Ctrl-click behavior with the matching CEF build.
+  neighboring file. Check page Inspect. Ctrl-click an HTTPS link with Network off and verify
+  that only **Open** launches it and **Cancel** starts focused. Verify that Ctrl-click filters
+  links with other schemes.
 
 ### Ports
 

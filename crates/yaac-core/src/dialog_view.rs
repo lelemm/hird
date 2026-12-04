@@ -612,6 +612,24 @@ pub fn page_dialog(kind: u32, origin: &str, message: &str, text: &str) -> Dialog
     v
 }
 
+/// A user gesture on a link in an isolated HTML document.
+pub fn confirm_external_link(url: &str) -> DialogView {
+    let mut v = DialogView::new("external-link", "Open in your browser?", DialogWidth::Confirm);
+    v.body.push(Block::prose(url));
+    v.actions = vec![Action::primary("open", "Open").explicit(true), Action::cancel()];
+    v
+}
+
+#[cfg(test)]
+#[test]
+fn an_external_snapshot_link_opens_on_cancel() {
+    let url = "https://example.org/next";
+    let view = confirm_external_link(url);
+    assert_eq!(view.body, vec![Block::prose(url)]);
+    assert_eq!(view.initial_focus().as_deref(), Some("action.cancel"));
+    assert!(view.enter_action().is_none());
+}
+
 /// "Open in browser…" from the side pane's `+` menu: an address (a URL or a port on the
 /// thread's machine), Open in browser (Enter) and Cancel. A failure shows inside it and keeps
 /// what was typed.

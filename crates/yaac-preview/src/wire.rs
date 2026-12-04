@@ -137,6 +137,7 @@ pub enum Event {
     Url(String),
     ScrollOffset([f64; 2]),
     ExternalLink(String),
+    ConfirmExternalLink(String),
     Title(String),
     Loading {
         busy: bool,
@@ -167,6 +168,15 @@ pub enum Event {
     Closed,
 }
 
+/// The pipe distinguishes a snapshot's user gesture from a regular external link.
+pub fn ctrl_click_event(isolated_html: bool, url: String) -> Option<Event> {
+    if !isolated_html {
+        return Some(Event::ExternalLink(url));
+    }
+    (url.starts_with("https://") || url.starts_with("http://"))
+        .then_some(Event::ConfirmExternalLink(url))
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub enum CallEvent {
     Offer(String),
@@ -191,6 +201,16 @@ pub const WEBRTC_POLICY: (&str, &str) = ("webrtc.ip_handling_policy", "disable_n
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn snapshot_ctrl_click_requests_confirmation_and_rejects_other_schemes() {
+        let url = "https://example.org/outside";
+        assert!(matches!(ctrl_click_event(true, url.into()), Some(Event::ConfirmExternalLink(value)) if value == url));
+        assert!(matches!(ctrl_click_event(false, url.into()), Some(Event::ExternalLink(value)) if value == url));
+        for url in ["file:///tmp/other", "mailto:user@example.org", "javascript:alert(1)"] {
+            assert!(ctrl_click_event(true, url.into()).is_none());
+        }
+    }
+
     #[test]
     fn html_permissions_default_off_and_never_remove_the_origin_sandbox() {
         let old: Request = serde_json::from_value(serde_json::json!({

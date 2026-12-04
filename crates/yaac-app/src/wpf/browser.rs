@@ -62,10 +62,14 @@ impl BrowserPipe {
             app.ctx.request_repaint();
         }
         app.browsers.set_file_wake(wake.clone());
+        let external_confirmation = app.browsers.external_confirmation.as_ref().map(|request| request.serial);
         let next = app.browsers.tick(&mut app.client, visible, Instant::now());
 
         #[cfg(feature = "preview")]
         let updates = self.native.pump(&mut app.browsers, &mut app.client, visible, wake.clone());
+        if app.browsers.external_confirmation.as_ref().map(|request| request.serial) != external_confirmation {
+            app.ctx.request_repaint();
+        }
         #[cfg(feature = "preview")]
         let next = match (next, app.browsers.browser_retry(Instant::now())) {
             (Some(a), Some(b)) => Some(a.min(b)),

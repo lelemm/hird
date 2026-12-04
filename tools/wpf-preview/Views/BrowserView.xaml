@@ -84,11 +84,7 @@
         </DockPanel>
       </Border>
       <StackPanel x:Name="HtmlPermissions" Orientation="Horizontal" Visibility="Collapsed"
-                  Background="{DynamicResource YaacCanvas}" Margin="{DynamicResource Design.space.s.horizontal}">
-        <CheckBox x:Name="HtmlJavascript" Style="{StaticResource YaacDialogCheck}"
-                  Margin="{DynamicResource Design.space.s.right}" />
-        <CheckBox x:Name="HtmlNetwork" Style="{StaticResource YaacDialogCheck}" />
-      </StackPanel>
+                  Background="{DynamicResource YaacCanvas}" Margin="{DynamicResource Design.space.s.horizontal}"/>
       <DockPanel x:Name="ErrorRow" Margin="8,0" Visibility="Collapsed">
         <Button x:Name="DismissError" DockPanel.Dock="Right"/>
         <TextBlock x:Name="ErrorBanner" VerticalAlignment="Center" Foreground="{DynamicResource YaacFailure}" TextTrimming="CharacterEllipsis"/>

@@ -63,12 +63,6 @@ public partial class BrowserView : UserControl
             if (args.WidthChanged) UpdateBrowserTools(args.NewSize.Width);
         };
         MoreTools.Click += (_, _) => OpenBrowserTools();
-        foreach (var toggle in new[] { HtmlJavascript, HtmlNetwork })
-            toggle.Click += (_, _) =>
-            {
-                if (toggle.Tag is string permission)
-                    Send("htmlPermission", new { permission, enabled = toggle.IsChecked == true });
-            };
         PaneIcon.Set(DismissError, "Close", "Dismiss error");
         AutomationProperties.SetName(DismissError, "Dismiss error");
         DismissError.Click += (_, _) => { dismissedError = ErrorBanner.Text; ErrorRow.Visibility = Visibility.Collapsed; };
@@ -302,14 +296,7 @@ public partial class BrowserView : UserControl
         var url = Text(current, "url");
         var newTab = url.Length == 0;
         PlaceAddress(newTab);
-        var toggles = current.Value("htmlToggles");
-        HtmlPermissions.Visibility = toggles.ValueKind == JsonValueKind.Array
-            ? Visibility.Visible : Visibility.Collapsed;
-        if (HtmlPermissions.Visibility == Visibility.Visible)
-        {
-            SetHtmlPermission(HtmlJavascript, toggles[0]);
-            SetHtmlPermission(HtmlNetwork, toggles[1]);
-        }
+        RenderHtmlPermissions(current.Value("htmlToggles"));
         var artifact = Flag(current, "artifact");
         var addressModeChanged = AddressField.IsReadOnly != artifact;
         if (addressModeChanged || switched)
@@ -381,6 +368,37 @@ public partial class BrowserView : UserControl
         }
     }
 
+    private void RenderHtmlPermissions(JsonElement toggles)
+    {
+        var descriptors = toggles.Elements().ToArray();
+        HtmlPermissions.Visibility = descriptors.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (descriptors.Length == 0) return;
+
+        var previous = HtmlPermissions.Children.OfType<CheckBox>().ToDictionary(AutomationProperties.GetAutomationId);
+        var ordered = new List<CheckBox>(descriptors.Length);
+        foreach (var descriptor in descriptors)
+        {
+            var id = Text(descriptor, "id");
+            if (!previous.TryGetValue(id, out var control))
+            {
+                control = new CheckBox();
+                control.SetResourceReference(StyleProperty, "YaacDialogCheck");
+                control.SetResourceReference(MarginProperty, "Design.space.s.right");
+                control.Click += (_, _) =>
+                {
+                    if (control.Tag is string permission)
+                        Send("htmlPermission", new { permission, enabled = control.IsChecked == true });
+                };
+            }
+            SetHtmlPermission(control, descriptor);
+            ordered.Add(control);
+        }
+        if (HtmlPermissions.Children.OfType<CheckBox>().SequenceEqual(ordered)) return;
+        HtmlPermissions.Children.Clear();
+        foreach (var control in ordered) HtmlPermissions.Children.Add(control);
+        UpdateBrowserToolbarStops();
+    }
+
     private static void SetHtmlPermission(CheckBox control, JsonElement toggle)
     {
         control.Tag = Text(toggle, "action");
@@ -401,7 +419,14 @@ public partial class BrowserView : UserControl
         SetTool(External, "pane.browser.external");
         SetTool(Inspect, "pane.browser.inspect");
         SetTool(MoreTools, "pane.browser.more");
-        browserToolbarStops = tools.Value("focusOrder").Elements().Select(item => item.GetString() switch
+        UpdateBrowserToolbarStops();
+        UpdateBrowserTools(BrowserToolbar.ActualWidth);
+    }
+
+    private void UpdateBrowserToolbarStops()
+    {
+        var htmlControls = HtmlPermissions.Children.OfType<CheckBox>().ToDictionary(AutomationProperties.GetAutomationId);
+        browserToolbarStops = sharedTools.Value("focusOrder").Elements().Select(item => item.GetString() switch
         {
             "pane.browser.back" => Back,
             "pane.browser.forward" => Forward,
@@ -410,11 +435,9 @@ public partial class BrowserView : UserControl
             "pane.browser.external" => External,
             "pane.browser.inspect" => Inspect,
             "pane.browser.more" => MoreTools,
-            "pane.browser.html.javascript" => HtmlJavascript,
-            "pane.browser.html.network" => HtmlNetwork,
+            { } id when htmlControls.TryGetValue(id, out var control) => control,
             _ => null,
         }).OfType<Control>().ToArray();
-        UpdateBrowserTools(BrowserToolbar.ActualWidth);
     }
 
     private bool SetTool(Button button, string id) => SetTool(button, sharedTools.Value(id));

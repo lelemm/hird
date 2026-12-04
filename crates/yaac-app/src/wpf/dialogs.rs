@@ -308,6 +308,10 @@ pub(super) fn view(app: &YaacApp) -> Value {
         dialog
     } else if u.ultrafast_confirm.as_ref().and_then(|draft| app.composer_speed(draft)).is_some_and(|control| control.offers_ultrafast) {
         described("ultrafast", dialog_view::ultrafast_consent())
+    } else if let Some(request) = app.external_link_confirmation() {
+        let mut dialog = described("externalLink", dialog_view::confirm_external_link(request.url.as_str()));
+        dialog["instance"] = json!(request.serial.to_string());
+        dialog
     } else if let Some((thread, address, error)) = &u.open_address {
         let mut dialog = described("openAddress", dialog_view::open_address(address, error.as_deref()));
         dialog["instance"] = json!(thread.address());
@@ -538,6 +542,14 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
             _ => return Ok(()),
         };
         crate::settings::targets::resolve_confirmation(app, decision);
+        return Ok(());
+    }
+    if id == "externalLink" {
+        match name {
+            "dialog.submit" => app.browsers.answer_external_link(&mut app.client, true),
+            "dialog.cancel" => app.browsers.answer_external_link(&mut app.client, false),
+            _ => {}
+        }
         return Ok(());
     }
     if name == "dialog.cancel" {

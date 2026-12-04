@@ -216,7 +216,9 @@ impl Surfaces {
                         closed.push(id);
                         break;
                     }
-                    Update::Event(Event::ExternalLink(url)) => external_links.push((surface.thread.clone(), url)),
+                    Update::Event(Event::ExternalLink(url) | Event::ConfirmExternalLink(url)) => {
+                        external_links.push((surface.thread.clone(), id, url, foreground));
+                    }
                     Update::Event(Event::Url(url)) => tab.url = url,
                     Update::Event(Event::ScrollOffset(offset)) => tab.snapshot_scroll = Some(offset),
                     Update::Event(Event::Title(title)) => tab.title = title,
@@ -283,8 +285,8 @@ impl Surfaces {
         for id in closed {
             self.tabs.remove(&id);
         }
-        for (thread, url) in external_links {
-            browsers.external_link(client, &thread, &url);
+        for (thread, id, url, foreground) in external_links {
+            browsers.external_link(client, &thread, id, &url, foreground);
         }
         updates
     }
