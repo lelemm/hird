@@ -779,10 +779,11 @@ for (const result of ["present", "removed", "removed before the native error", "
       fs.rmSync(home, { recursive: true, force: true });
     });
     const { threadId, turnId } = await startThread(host, "/fake say Finished before verification.");
-    await host.request("thread/subscribe", { threadId });
+    await host.request("thread/subscribe", { threadId, epoch: 1, afterSeq: 0 });
     await waitTurnDone(host, threadId, turnId);
     await host.request("thread/unsubscribe", { threadId });
     const runtime = daemon.core.thread(threadId)!;
+    await until(() => !runtime.activeTurn, "the initial turn to settle");
     const provider = fakeOf(daemon);
     const native = runtime.record.native;
     const remove = provider.remove.bind(provider);

@@ -315,6 +315,17 @@ export function threadDirName(id: string): string {
 
 export class ThreadRuntime {
   private readonly requestLedger: PendingLedger<RequestRecord>;
+  private lastRecordWrite?: { body: string; barrier: Promise<void> };
+  private publishedRecord: ThreadRecord;
+  holdEdits = 0;
+  opening = false;
+
+  get committedRecord(): Readonly<ThreadRecord> { return this.publishedRecord; }
+
+  /** Block autonomous input throughout a change to the durable hold. */
+  get dispatchHeld(): boolean {
+    return this.holdEdits > 0 || !!(this.record.hold || this.publishedRecord.hold);
+  }
   private requestLedgerRevision = 0;
   private readonly queueLedger: PendingLedger<QueuedEntry>;
 
@@ -368,6 +379,7 @@ export class ThreadRuntime {
     readonly dir: string,
     private readonly persistence = new Persistence(() => {}),
   ) {
+    this.publishedRecord = structuredClone(record);
     this.requestLedger = new PendingLedger(path.join(dir, "requests.json"), (entry): entry is RequestRecord => {
       const request = entry as RequestRecord | null;
       return !!request && typeof request.requestId === "string" && typeof request.state === "string" &&
@@ -400,8 +412,24 @@ export class ThreadRuntime {
     return this.journal;
   }
 
-  saveRecord(bestEffort = false): void {
-    if (!this.deleted) this.persistence.replaceSync(path.join(this.dir, "thread.json"), "thread.json", JSON.stringify(this.record), true, [], bestEffort);
+  async saveRecord(bestEffort = false): Promise<void> {
+    if (this.deleted) return;
+    const body = JSON.stringify(this.record);
+    if (this.lastRecordWrite?.body === body) return this.lastRecordWrite.barrier;
+    const snapshot = structuredClone(this.record);
+    const barrier = this.persistence.replace(path.join(this.dir, "thread.json"), "thread.json", body, true, bestEffort)
+      .then(() => { this.publishedRecord = snapshot; });
+    const write = { body, barrier };
+    this.lastRecordWrite = write;
+    try { await barrier; }
+    catch (error) {
+      if (this.lastRecordWrite === write) this.lastRecordWrite = undefined;
+      throw error;
+    }
+  }
+
+  async drainRecord(): Promise<void> {
+    await this.lastRecordWrite?.barrier.catch(() => {});
   }
 
   async saveRuntime(): Promise<void> {
@@ -479,7 +507,7 @@ export class ThreadRuntime {
   canDispatch(): boolean {
     // Only positive evidence of another holder blocks dispatch; "uncertain" is free.
     // A held (stopped) thread starts nothing by itself; a claimed one waits for its `now` input.
-    return !this.deleted && !this.record.metadataPending && !this.activeTurn && !this.dispatching && !this.external.external && !this.record.hold && !this.claimed;
+    return !this.deleted && !this.opening && !this.record.metadataPending && !this.activeTurn && !this.dispatching && !this.external.external && !this.dispatchHeld && !this.claimed;
   }
 }
 

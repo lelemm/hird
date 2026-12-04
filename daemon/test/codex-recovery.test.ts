@@ -261,7 +261,7 @@ test("a Codex reply behind a full ingress spool times out without losing the obs
   }
 });
 
-test("Codex ingress preserves a foreign opening and a positive deletion while the journal is full", async () => {
+test("Codex ingress preserves a foreign opening and a native deletion report while the journal is full", async () => {
   const home = tmpHome("codex-ingress-lifecycle-");
   const fake = await FakeCodex.start(path.join(home, "codex.sock"));
   let d: Awaited<ReturnType<typeof startDaemon>> | undefined;
@@ -306,13 +306,16 @@ test("Codex ingress preserves a foreign opening and a positive deletion while th
     head = storage.progress.committed;
     fake.push({ method: "thread/deleted", params: { threadId: native } });
     await until(() => storage.progress.committed > head);
-    assert.ok(r() && !r().deleted);
+    assert.equal(r().record.nativeDeleteInterrupted, undefined);
     release();
-    await until(() => !r() || r().deleted);
+    await until(() => r().journal!.entries().some(({ event }) => event.type === "itemCompleted"
+      && event.item.kind === "notice" && event.item.text.includes("harness reported this session deleted")));
+    assert.equal(r().record.nativeDeleteInterrupted, "reported");
     await c.close();
     await d.stop("after native deletion");
     d = await startDaemon(home, options);
-    assert.equal(d.core.allThreads().some((rt) => rt.id === threadId), false);
+    assert.equal(r().record.nativeDeleteInterrupted, "reported");
+    assert.deepEqual(fromForeign(), ["external", "completed"]);
     assert.equal(fake.requests("turn/start").length, 1);
   } finally {
     release();

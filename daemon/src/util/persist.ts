@@ -305,8 +305,8 @@ export class Persistence {
   }
 
   /** Replacements of the same path finish in submission order, even when other files write. */
-  replace(file: string, kind: string, data: string, durable = true): Promise<void> {
-    return this.submitReplacement(file, kind, data, durable, false).then(() => {});
+  replace(file: string, kind: string, data: string, durable = true, recoverable = false): Promise<void> {
+    return this.submitReplacement(file, kind, data, durable, false, recoverable).then(() => {});
   }
 
   /** The caller owns its deferred input. Only active workers allocate an encoding buffer. */

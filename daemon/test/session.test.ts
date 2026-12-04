@@ -158,8 +158,7 @@ test("replay across a compacted range yields the finished item", async () => {
   await c.request("thread/subscribe", { threadId, epoch: 1, afterSeq: 0 });
   await waitTurnDone(c, threadId, turnId);
   const journal = daemon.core.thread(threadId)!.journal!;
-  const compacted = journal.entries().find((e) => e.through !== undefined);
-  assert.ok(compacted, "the delta run was compacted");
+  const compacted = await until(() => journal.entries().find((e) => e.through !== undefined), "the delta run to be compacted");
   assert.equal(compacted.event.type, "itemUpdated");
   // A client that saw only part of the run replays across it.
   const mid = compacted.seq + 1;

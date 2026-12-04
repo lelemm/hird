@@ -42,9 +42,7 @@ const requestsOf = async (c: TestClient, threadId: string) => (await readAll(c, 
 
 test("an automatic approval waits for the committed request prefix before reaching the harness", async () => {
   const { d, c, done } = await setup();
-  let enter!: () => void;
   let release!: () => void;
-  const entered = new Promise<void>((resolve) => { enter = resolve; });
   const held = new Promise<void>((resolve) => { release = resolve; });
   const sync = Persistence.prototype.syncOpenFile;
   let once = false;
@@ -54,19 +52,18 @@ test("an automatic approval waits for the committed request prefix before reachi
     await until(() => !rt.activeTurn);
     const journal = rt.journal!;
     const log = path.join(journal.dir, "events.jsonl");
-    const inode = fs.statSync(log);
     await c.request("thread/subscribe", { threadId, epoch: journal.epoch, afterSeq: journal.headSeq });
     Persistence.prototype.syncOpenFile = async function(fd, kind, dir) {
       const current = fs.fstatSync(fd);
-      if (!once && inode.ino === current.ino && inode.dev === current.dev && fs.readFileSync(log, "utf8").includes('"by":"yaacd"')) {
+      const inode = fs.statSync(log, { throwIfNoEntry: false });
+      if (!once && inode?.ino === current.ino && inode.dev === current.dev && fs.readFileSync(log, "utf8").includes('"by":"yaacd"')) {
         once = true;
-        enter();
         await held;
       }
       return sync.call(this, fd, kind, dir);
     };
     const started = c.request("turn/start", { opId: opId(), threadId, input: text("/fake approve preview checksum") });
-    await entered;
+    await until(() => once, "the automatic approval journal barrier");
     await c.request("ping");
     assert.match(fs.readFileSync(path.join(rt.dir, "requests.json"), "utf8"), /"state":"submitted"/);
     assert.deepEqual(fakeOf(d).answers, []);
@@ -118,8 +115,6 @@ test("stopping during the automatic approval barrier keeps the request without c
   const sync = Persistence.prototype.syncOpenFile;
   let release!: () => void;
   const held = new Promise<void>((resolve) => { release = resolve; });
-  let enter!: () => void;
-  const entered = new Promise<void>((resolve) => { enter = resolve; });
   try {
     const { threadId } = await startThread(c, "/fake say ready", { mode: "f-bypass" });
     const rt = d.core.thread(threadId)!;
@@ -133,19 +128,18 @@ test("stopping during the automatic approval barrier keeps the request without c
     fake.respond = (...args) => { invocations++; return respond(...args); };
     const capturedAnswer = fake.respond;
     const log = path.join(rt.journal!.dir, "events.jsonl");
-    const inode = fs.statSync(log);
     let intercept = false;
     Persistence.prototype.syncOpenFile = async function(fd, kind, dir) {
       const stat = fs.fstatSync(fd);
-      if (!intercept && stat.ino === inode.ino && stat.dev === inode.dev && fs.readFileSync(log, "utf8").includes('"by":"yaacd"')) {
+      const inode = fs.statSync(log, { throwIfNoEntry: false });
+      if (!intercept && stat.ino === inode?.ino && stat.dev === inode.dev && fs.readFileSync(log, "utf8").includes('"by":"yaacd"')) {
         intercept = true;
-        enter();
         await held;
       }
       return sync.call(this, fd, kind, dir);
     };
     const start = c.request("turn/start", { opId: opId(), threadId, input: text("/fake approve preview checksum") }).catch(() => null);
-    await entered;
+    await until(() => intercept, "the automatic approval journal barrier");
     const stopping = d.stop("held approval during shutdown");
     await until(() => disposing, "provider to enter disposal");
     assert.equal(invocations, 0);
@@ -177,8 +171,6 @@ for (const automatic of [false, true]) {
       const sync = Persistence.prototype.syncOpenFile;
       let release!: () => void;
       const held = new Promise<void>((resolve) => { release = resolve; });
-      let arrive!: () => void;
-      const arrived = new Promise<void>((resolve) => { arrive = resolve; });
       let returned!: () => void;
       const reply = new Promise<void>((resolve) => { returned = resolve; });
       let answers = 0;
@@ -188,7 +180,6 @@ for (const automatic of [false, true]) {
         await until(() => !rt.activeTurn);
         const journal = rt.journal!;
         const log = path.join(journal.dir, "events.jsonl");
-        const inode = fs.statSync(log);
         const requestId = "approval-race";
         const response = { requestKind: "approval", decision: "allow" } as const;
         fake.respond = async () => {
@@ -208,10 +199,10 @@ for (const automatic of [false, true]) {
         let intercepted = false;
         Persistence.prototype.syncOpenFile = async function(fd, kind, dir) {
           const opened = fs.fstatSync(fd);
-          if (!intercepted && opened.ino === inode.ino && opened.dev === inode.dev &&
+          const inode = fs.statSync(log, { throwIfNoEntry: false });
+          if (!intercepted && opened.ino === inode?.ino && opened.dev === inode.dev &&
               fs.readFileSync(log, "utf8").includes(`"requestId":"${requestId}","state":"${heldState}"`)) {
             intercepted = true;
-            arrive();
             await held;
           }
           return sync.call(this, fd, kind, dir);
@@ -219,7 +210,7 @@ for (const automatic of [false, true]) {
         const confirm = () => fake.events.emit({ type: "requestResolved", thread: rt.record.native, requestId, by: "client", answer: response });
         if (order === "reject first") returned();
         else confirm();
-        await arrived;
+        await until(() => intercepted, "the request resolution journal barrier");
         if (order === "client disconnects") await c.close();
         if (order !== "reject first") returned();
         // The competing answer arrives while the previous one is still locked on its barrier.
@@ -269,7 +260,7 @@ test("P342: a tool approval in a never-ask mode is journaled, then approved by y
     assert.equal(req.command, "rm -rf build");
     // Journaled before the answer was handed over: it enters the transcript already submitted
     // by yaacd (never shown as waiting for the user), and the harness's confirmation resolves it.
-    const rt = d.core.threadByNative(FAKE, d.core.requireThread(threadId).record.native)!;
+    const rt = d.core.threadByNative(FAKE, (await d.core.requireThread(threadId)).record.native)!;
     const entries = rt.journal!.entries().map((e) => e.event as any);
     const raisedAt = entries.findIndex((e) => e.type === "itemStarted" && e.item.kind === "request");
     assert.equal(entries[raisedAt].item.state, "submitted");
@@ -346,7 +337,7 @@ test("P342: an asking mode still asks, and a mode switch mid-thread changes the 
   }
 });
 
-test("P342 with Codex: full access approves a command itself; an asking mode leaves the next one to the user", async () => {
+test("P342 with Codex: full access approves a command itself; an asking mode leaves the next one to the user", async (t) => {
   const home = tmpHome("yaa-cx-");
   const fake = await FakeCodex.start(path.join(home, "codex.sock"));
   const thread = { id: "auto-thread", cwd: home, status: { type: "idle" } };
@@ -358,6 +349,17 @@ test("P342 with Codex: full access approves a command itself; an asking mode lea
   fake.handlers.set("thread/read", () => ({ thread }));
   fake.handlers.set("turn/start", () => ({ turn: { id: `turn-${++turnN}`, status: "inProgress" } }));
   const daemon = await startDaemon(home, { factories: [codexProviderFactory], env: { YAAC_FAKE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0" } });
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  let finishing = false;
+  const completed = daemon.mesh.turnCompleted.bind(daemon.mesh);
+  const finish = t.mock.method(daemon.mesh, "turnCompleted", async (...args: Parameters<typeof completed>) => {
+    if (args[1] === "turn-1") {
+      finishing = true;
+      await held;
+    }
+    return completed(...args);
+  });
   try {
     const c = await client(daemon);
     const added = await c.request("providerInstance/add", { opId: opId(), kind: "codex", endpoint: { socket: fake.socket } });
@@ -378,14 +380,18 @@ test("P342 with Codex: full access approves a command itself; an asking mode lea
     assert.equal(req.reason, "starts a background process");
     fake.push({ method: "turn/completed", params: { threadId: thread.id, turn: { id: "turn-1", status: "completed", items: [], error: null } } });
     await until(() => c.events(threadId).some((e) => e.event.type === "turnCompleted"), "turn 1 done");
+    await until(() => finishing, "completion bookkeeping after the durable ending");
 
     await c.request("turn/start", { opId: opId(), threadId, input: text("again"), mode: "codex:auto" });
+    release();
     approval(32, "turn-2", "exec-b");
     await until(() => daemon.busy().pendingRequests === 1, "the second approval to be pending");
     await sleep(200);
     assert.equal(fake.replies.has(32), false, "an asking mode leaves it to the user");
     await c.close();
   } finally {
+    release();
+    finish.mock.restore();
     await daemon.stop("test");
     await fake.close();
     fs.rmSync(home, { recursive: true, force: true });
@@ -398,7 +404,7 @@ test("P342: in a never-ask thread, an approval the user's own ask rule forced an
     const { threadId, turnId } = await startThread(c, "/fake say ready", { mode: "f-bypass" });
     await c.request("thread/subscribe", { threadId, epoch: 1, afterSeq: 0 });
     await waitTurnDone(c, threadId, turnId);
-    const native = d.core.requireThread(threadId).record.native;
+    const native = (await d.core.requireThread(threadId)).record.native;
     const raise = (requestId: string, request: unknown, extra: Record<string, unknown> = {}) =>
       (d.core as any).handleProviderEvent(FAKE, { type: "requestRaised", thread: native, turnId: "", requestId, request, blocking: true, mode: "f-bypass", ...extra });
     raise("r-rule", { requestKind: "approval", approvalKind: "command", title: "Run `rm -rf d`", command: "rm -rf d", reason: null, decisions: [{ id: "allow", label: "Allow once", kind: "allow" }, { id: "deny", label: "Deny", kind: "deny" }] }, { userRule: "Bash(rm:*) (projectSettings)" });
@@ -421,11 +427,11 @@ test("P356 applies an idle mode once, refuses an unconfirmed interruption and re
     const params = { opId: opId(), threadId, sourceTarget: "another", sourceInstance: "different", sourceTitle: "Coordinator",
       mode: MODES[1], allowInterrupt: false };
     await assert.rejects(c.request("thread/setMode", params), /interrupt/i);
-    assert.equal(d.core.requireThread(threadId).activeTurn, turnId);
+    assert.equal((await d.core.requireThread(threadId)).activeTurn, turnId);
     const confirmed = { ...params, opId: opId(), allowInterrupt: true };
     await c.request("thread/setMode", confirmed);
     await c.request("thread/setMode", confirmed);
-    const rt = d.core.requireThread(threadId);
+    const rt = await d.core.requireThread(threadId);
     assert.equal(rt.record.selectedMode, "f-bypass");
     const events = rt.journal!.entries().map(e => e.event);
     assert.equal(events.filter(e => e.type === "turnStarted" && e.origin === "yaac").length, 1);
@@ -477,7 +483,7 @@ test("P356 changes a live worker in place and rejects a cross-instance mode abov
     await change(MODES[0]!);
     await assert.rejects(change({ id: "read", displayName: "Read only", autonomy: "readOnly" }), /equivalent/i);
     assert.deepEqual(changes, ["f-bypass", "f-ask"]);
-    assert.equal(d.core.requireThread(threadId).activeTurn, turnId);
+    assert.equal((await d.core.requireThread(threadId)).activeTurn, turnId);
     assert.equal(d.busy().pendingRequests, 1);
   } finally {
     await done();

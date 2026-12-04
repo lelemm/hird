@@ -392,7 +392,7 @@ test("codex + session layer: early foreign events are journaled before a sub-age
     await c.request("provider/refresh", { instance: instance.id });
     const before = daemon.core.threadByNative(instance.id, legacy.id)!;
     delete before.record.metadataPending; // Restore the record shape the old unknown-event path wrote.
-    before.saveRecord();
+    await before.saveRecord();
     const sync = () => c.request("thread/sync", {});
     assert.equal((await sync()).changed.find((t: any) => t.nativeId === legacy.id).cwd, home);
 

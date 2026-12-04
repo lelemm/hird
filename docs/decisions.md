@@ -291,6 +291,13 @@ Quarantine legacy mail that could otherwise be handed over again.
 Publish complete committed tool bodies at the legacy names. Publish the format-1
 marker with its epoch fence after every export barrier.
 
+**P563. Proposed.** Publish authoritative thread records with the ordered persistence
+service. Keep the last published snapshot for external readers. A new thread becomes
+addressable after its record and directory names are durable. Its accepted provider
+observations wait for the opening journal events and retain their original order.
+Block autonomous delivery throughout a pending hold change. Wait for the record before
+acknowledging an effect that depends on it.
+
 **P564. Proposed.** Bound the wait for provider disposal during shutdown to five seconds.
 On failure or timeout, fence both the registry and native ingress, drain accepted storage
 work and release the home with an unverified stop marker. Recover the next start like a

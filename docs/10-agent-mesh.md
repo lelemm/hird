@@ -477,7 +477,8 @@ in, and every approval that mode still asks for goes to the user as usual.
 - **Stopped means held.** A stopped thread does not start again by itself. Messages already in
   its mailbox, and any that arrive from other agents, wait; their senders are told it is
   stopped. It runs again when the agent that stopped it — or the user — sends it a message, or
-  the user resumes it. Its state is shown as *stopped*, with who stopped it.
+  the user resumes it. Its state is shown as *stopped*, with who stopped it. Automatic
+  delivery waits through the hold change until the record and its journal event are durable.
 - **The worker is told.** A confirmed stop puts "Stopped by *orchestrator*" in its transcript, so the
   next turn, and the user reading it, know why the work broke off.
 - **A real answer.** The tool reports, per thread: *stopped*, *was not running*, or *did not

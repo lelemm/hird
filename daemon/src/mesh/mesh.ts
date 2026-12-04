@@ -601,7 +601,7 @@ export class Mesh implements CoreMeshHooks {
       }
       if (call.signal?.aborted) throw new ToolError("The yaac tool call was cancelled.");
       if (!rec.native || !rt) throw new ToolError("This thread is not yet known to yaacd; try again in a moment.");
-      await this.core.workerOpening(rt);
+      await this.core.threadOpening(rt);
       if (call.signal?.aborted) throw new ToolError("The yaac tool call was cancelled.");
       // Where the harness states the calling thread, it must be the ticket's.
       const metaThread = call.meta && typeof call.meta.threadId === "string" ? call.meta.threadId : null;
@@ -670,7 +670,7 @@ export class Mesh implements CoreMeshHooks {
           const title = a.title ?? name;
           if (typeof title !== "string" || !title.trim() || Buffer.byteLength(title) > 160) throw new ToolError("provide a title of 1–160 bytes");
           const bytes = await artifactBytes(rt.record.cwd, a.path);
-          text = this.publishArtifact(rt, bytes, name, title);
+          text = await this.publishArtifact(rt, bytes, name, title);
           break;
         }
         case "whoami":
@@ -758,7 +758,7 @@ export class Mesh implements CoreMeshHooks {
       `Spawned by: ${tm?.spawnedBy ? `${tm.spawnedBy} (${this.labelOf(tm.spawnedBy)}) — your parent; it speaks for the user in your task` : "nobody (started by a person or outside YAAC)"}`,
       `Workers: ${tm && tm.children.length > 0 ? tm.children.map((c) => `${c} (${this.labelOf(c)})`).join("; ") : "none"}`,
       `Orchestration root: ${this.rootOf(rt)}`,
-      `Agents setting of this chat: ${rt.record.agents ?? "ask"}`,
+      `Agents setting of this chat: ${rt.committedRecord.agents ?? "ask"}`,
     ];
     return lines.join("\n");
   }
@@ -783,7 +783,7 @@ export class Mesh implements CoreMeshHooks {
     }
   }
 
-  private publishArtifact(rt: ThreadRuntime, bytes: Buffer, name: string, title: string, inlinePreview = false): string {
+  private async publishArtifact(rt: ThreadRuntime, bytes: Buffer, name: string, title: string, inlinePreview = false): Promise<string> {
     if (rt.deleted) throw new ToolError("this thread no longer exists");
     const previous = rt.record.artifacts ?? [];
     const snapshot = this.core.uploads.storeArtifact(bytes, name, id => {
@@ -792,10 +792,15 @@ export class Mesh implements CoreMeshHooks {
     });
     const existing = previous.find(row => row.uploadId === snapshot.uploadId);
     if (!existing || (inlinePreview && !existing.inlinePreview)) {
-      rt.record.artifacts = existing
+      const artifacts = existing
         ? previous.map(row => row === existing ? { ...row, inlinePreview: true } : row)
         : [...previous, { ...snapshot, title, size: bytes.length, publishedAt: nowIso(), ...(inlinePreview && { inlinePreview: true }) }];
-      try { rt.saveRecord(); } catch (error) { rt.record.artifacts = previous; throw error; }
+      rt.record.artifacts = artifacts;
+      try { await rt.saveRecord(); }
+      catch (error) {
+        if (rt.record.artifacts === artifacts) rt.record.artifacts = previous;
+        throw error;
+      }
     }
     this.core.updateIndex(rt);
     return `Presented ${snapshot.name} (${snapshot.uploadId}).`;
@@ -841,7 +846,7 @@ export class Mesh implements CoreMeshHooks {
     if (!bytes.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex")) || bytes.toString("base64") !== reply.png) {
       throw new ToolError("Invalid preview image.");
     }
-    const text = this.publishArtifact(rt, bytes, "theme-preview.png", params.name + " theme preview", true);
+    const text = await this.publishArtifact(rt, bytes, "theme-preview.png", params.name + " theme preview", true);
     return (await this.core.computeEffective(rt)).imageInput === "supported"
       ? { isError: false, text, image: { type: "image", mimeType: "image/png", data: reply.png } }
       : { isError: false, text };
@@ -964,6 +969,7 @@ export class Mesh implements CoreMeshHooks {
   private localRows(pred: (rt: ThreadRuntime, s: ThreadSummary) => boolean): Array<{ info: MeshThreadInfo; summary: ThreadSummary; updatedAt: number }> {
     const out = [];
     for (const rt of this.core.allThreads()) {
+      if (rt.opening) continue;
       const s = this.core.summaryOf(rt);
       if (!pred(rt, s)) continue;
       out.push({ info: this.infoOf(rt), summary: s, updatedAt: Date.parse(s.updatedAt) || 0 });
@@ -1141,7 +1147,7 @@ export class Mesh implements CoreMeshHooks {
 
   /** The hub's matching, over this target's threads only. */
   findLocal(query: string, state: ThreadState | null): { rows: MeshThreadInfo[]; ambiguous: boolean } {
-    const all = this.core.allThreads().filter((t) => !state || this.core.summaryOf(t).state === state);
+    const all = this.core.allThreads().filter((t) => !t.opening && (!state || this.core.summaryOf(t).state === state));
     if (looksLikeId(query)) {
       const q = query.trim();
       const exact = all.filter((t) => t.id === q || t.record.native === q || this.addressOf(t.id) === this.normalise(q));
@@ -1409,7 +1415,7 @@ export class Mesh implements CoreMeshHooks {
     }
     const rs = this.rootState(root);
     if (rs.granted) return;
-    if ((rt.record.agents ?? "ask") === "allow" && mode !== "askFirst") {
+    if ((rt.committedRecord.agents ?? "ask") === "allow" && mode !== "askFirst") {
       await this.store.edit(draft => { this.editRoot(draft, root).granted = true; });
       return;
     }
@@ -1519,9 +1525,13 @@ export class Mesh implements CoreMeshHooks {
     if (response.decision === "allow" && response.alwaysAllow && rt.record.agents !== "allow"
       && this.rootState(root).permissionSeq === decision.seq && (rt.record.agentsUpdatedAt ?? 0) <= decision.actedAt) {
       const agents = rt.record.agents;
+      const updatedAt = rt.record.agentsUpdatedAt;
       rt.record.agents = "allow";
-      try { rt.saveRecord(); }
-      catch (error) { rt.record.agents = agents; throw error; }
+      try { await rt.saveRecord(); }
+      catch (error) {
+        if (rt.record.agents === "allow" && rt.record.agentsUpdatedAt === updatedAt) rt.record.agents = agents;
+        throw error;
+      }
     }
   }
 
@@ -1920,10 +1930,11 @@ export class Mesh implements CoreMeshHooks {
   private receiptFor(rt: ThreadRuntime, m: MeshMessage): Receipt {
     const q = (reason: ReceiptReason, detail: string): Receipt => ({ status: "queued", reason, detail });
     if (rt.external.external) return q("inUseElsewhere", `the thread is open in ${rt.external.holder ?? "another program"}; YAAC delivers it when that program lets go`);
-    const hold = rt.record.hold;
+    const hold = rt.committedRecord.hold;
     if (hold && !(m.kind === "message" && hold.by && this.normalise(hold.by) === this.normalise(m.from))) {
       return q("stopped", `the thread was stopped by ${hold.label}; it waits until ${hold.by ? "that agent" : "the user"} or the user sends it a message`);
     }
+    if (!hold && rt.dispatchHeld) return q("stopped", "the recipient's hold is being saved");
     const why = wakes(m) ? this.exhaustedReason(m.root ?? null) : null;
     if (why) return q("budgetExhausted", `the orchestration's budget is used up (${why}); it is delivered after the user chooses Continue`);
     if (rt.pendingRequestCount() > 0) return q("awaitingUser", "the thread is waiting for its user to answer a question or approval");
@@ -2228,7 +2239,7 @@ export class Mesh implements CoreMeshHooks {
    */
   private async deliver(threadId: string): Promise<void> {
     const rt = this.core.thread(threadId);
-    if (!rt || rt.deleted || this.core.retentionFencesThread(threadId)) return;
+    if (!rt || rt.deleted || rt.opening || this.core.retentionFencesThread(threadId)) return;
     const pending = this.store.inbox(threadId, ["pending"]);
     if (pending.length === 0) return;
     // A message from the agent that stopped a thread is what starts it again.
@@ -2253,7 +2264,7 @@ export class Mesh implements CoreMeshHooks {
     if (this.dispatches.has(threadId)) return;
     // Only an opted-in report reminder can wake a thread on its own as a notice.
     if (!pending.some((r) => wakes(r.message))) return;
-    if (rt.activeTurn && !rt.dispatching && !rt.claimed && !rt.record.hold && !rt.external.external && rt.pendingRequestCount() === 0) {
+    if (rt.activeTurn && !rt.dispatching && !rt.claimed && !rt.dispatchHeld && !rt.external.external && rt.pendingRequestCount() === 0) {
       const first = pending.find((r) => wakes(r.message));
       if (first && !this.exhaustedReason(first.message.root ?? null)) {
         void this.track(this.deliverPeer(rt, first, rt.activeTurn)).catch((error: Error) => {
@@ -2489,8 +2500,10 @@ export class Mesh implements CoreMeshHooks {
       for (const r of eligible) await degrade(r, "awaitingUser", "the thread is waiting on the user (a question or an approval); `now` never interrupts that: it is queued");
       return;
     }
-    if (rt.record.hold) {
-      for (const r of eligible) await degrade(r, "stopped", `the thread was stopped by ${rt.record.hold.label}; it is queued`);
+    if (rt.dispatchHeld) {
+      const heldBy = rt.committedRecord.hold?.label;
+      const detail = heldBy ? `the thread was stopped by ${heldBy}; it is queued` : "the recipient's hold is being saved";
+      for (const r of eligible) await degrade(r, "stopped", detail);
       return;
     }
     if (!rt.activeTurn && !rt.dispatching) return this.kick(rt.id); // idle: an ordinary delivery
@@ -2566,7 +2579,7 @@ export class Mesh implements CoreMeshHooks {
   }
 
   private waitable(rt: ThreadRuntime, recs: ReadOnly<MessageRecord>[]): ReadOnly<MessageRecord>[] {
-    if (rt.external.external || rt.record.hold || rt.pendingRequestCount() > 0) return [];
+    if (rt.external.external || rt.dispatchHeld || rt.pendingRequestCount() > 0) return [];
     return recs.filter((r) => !wakes(r.message) || !this.exhaustedReason(r.message.root ?? null));
   }
 

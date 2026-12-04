@@ -662,7 +662,7 @@ test("a turn completes (thread record and index updated) when the journal cannot
   Object.assign(fsio, real);
   const second: any = await c.request("turn/start", { opId: opId(), threadId, input: text("/fake say again and again and again") });
   await waitTurnDone(c, threadId, second.turnId);
-  assert.ok(!journal.entries().some((e) => e.event.type === "itemDelta"), "the delta runs were compacted");
+  await until(() => !journal.entries().some((e) => e.event.type === "itemDelta"), "the delta runs to be compacted");
   assert.deepEqual(onDisk(path.join(dir, "journal")), JSON.parse(JSON.stringify(journal.entries())));
   await c.close();
   await daemon.stop("test");
@@ -683,7 +683,7 @@ test("a question and its turn completion reach the client during an append reope
     };
     await c.request("thread/subscribe", { threadId, epoch: 1, afterSeq: 0 });
     await waitTurnDone(c, threadId, turnId);
-    assert.ok(renames.attempts > 0);
+    await until(() => renames.attempts > 0, "the journal compaction attempt");
 
     const next = await c.request("turn/start", { opId: opId(), threadId, input: text("/fake ask Continue? | yes | no") });
     const question = await c.waitEvent(({ event }) => event.type === "itemStarted" && event.item.kind === "request", "question on fallback journal");

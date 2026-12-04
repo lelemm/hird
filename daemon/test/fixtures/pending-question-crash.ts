@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ThreadRecord } from "../../src/session/thread.js";
-import { client, fakeOf, startDaemon, startThread, until, waitTurnDone } from "../helpers.js";
+import { client, fakeOf, startDaemon, startThread, until } from "../helpers.js";
 
 const [home, cut] = process.argv.slice(2);
 assert.ok(home && (cut === "before" || cut === "after" || cut === "ordinary" || cut === "secret" || cut === "handoff"));
@@ -45,18 +45,18 @@ if (cut === "ordinary" || cut === "secret") {
   }));
   process.exit(86);
 }
-const { threadId, turnId } = await startThread(host, "/fake say Before native Delete.");
-await host.request("thread/subscribe", { threadId });
-await waitTurnDone(host, threadId, turnId);
-await host.request("thread/unsubscribe", { threadId });
+const { threadId } = await startThread(host, "/fake say Before native Delete.");
 const rt = daemon.core.thread(threadId)!;
+await host.request("thread/subscribe", { threadId });
+await until(() => !rt.activeTurn && rt.lastStatus === "completed", "the original turn to be recorded");
+await host.request("thread/unsubscribe", { threadId });
 const fake = fakeOf(daemon);
 // The local record's timestamp comes from YAAC, which can create it a
 // different clock tick from the native conversation.
 const info = await fake.lookupThread(rt.record.native);
 assert.ok(info);
 rt.record.createdAt = new Date(Date.parse(info.createdAt) + 1000).toISOString();
-rt.saveRecord();
+await rt.saveRecord();
 const remove = fake.remove.bind(fake);
 const opId = "standalone-delete-crash";
 

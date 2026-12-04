@@ -418,7 +418,7 @@ test("a named runtime snapshot is required before a turn opening can be read or 
   const rename = fsio.rename;
   try {
     const { threadId, turnId } = await startThread(c, "/fake say ready");
-    await c.request("thread/subscribe", { threadId });
+    await c.request("thread/subscribe", { threadId, epoch: 1, afterSeq: 0 });
     await waitTurnDone(c, threadId, turnId);
     const rt = d.core.thread(threadId)!;
     const file = path.join(rt.dir, "runtime.json");
@@ -461,6 +461,128 @@ test("a named runtime snapshot is required before a turn opening can be read or 
     release.resolve();
     fsio.rename = rename;
     fs.promises.open = open;
+    await c.close();
+    await d.stop("test");
+  }
+});
+
+test("thread record readers and operation replies wait for publication and preserve write order", async (t) => {
+  const home = tmpHome();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const d = await startDaemon(home);
+  const c = await client(d);
+  const hit = gate();
+  const release = gate();
+  const open = fs.promises.open;
+  const rename = fsio.rename;
+  try {
+    const { threadId, turnId } = await startThread(c, "/fake say ready", { agents: "allow" });
+    await c.request("thread/subscribe", { threadId, epoch: 1, afterSeq: 0 });
+    await waitTurnDone(c, threadId, turnId);
+    const rt = d.core.thread(threadId)!;
+    const file = path.join(rt.dir, "thread.json");
+    let named = false;
+    fsio.rename = async (source, destination) => {
+      await rename(source, destination);
+      if (destination === file && JSON.parse(fs.readFileSync(file, "utf8")).agents === "deny") named = true;
+    };
+    fs.promises.open = (async (...args: Parameters<typeof open>) => {
+      const handle = await open(...args);
+      if (args[0] === rt.dir && named) {
+        const sync = handle.sync.bind(handle);
+        handle.sync = async () => {
+          hit.resolve();
+          await release.promise;
+          return sync();
+        };
+      }
+      return handle;
+    }) as typeof open;
+
+    let replies = 0;
+    const action = (agents: string) => c.request("thread/update", { opId: opId(), threadId, agents })
+      .then(value => { replies++; return value; });
+    const first = action("deny");
+    void first.catch(() => {});
+    await hit.promise;
+    const second = action("ask");
+    void second.catch(() => {});
+    await c.request("ping", {});
+    assert.equal(replies, 0);
+    assert.equal(d.core.summaryOf(rt).agents, "allow");
+    release.resolve();
+    await Promise.all([first, second]);
+    assert.equal(d.core.summaryOf(rt).agents, "ask");
+    assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).agents, "ask");
+  } finally {
+    release.resolve();
+    fsio.rename = rename;
+    fs.promises.open = open;
+    await c.close();
+    await d.stop("test");
+  }
+});
+
+test("a new thread keeps provider observations in order while its directory is being published", async (t) => {
+  const home = tmpHome();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const d = await startDaemon(home);
+  const c = await client(d);
+  const named = gate();
+  const release = gate();
+  const openingSnapshot = gate();
+  const releaseOpening = gate();
+  const nativeEnded = gate();
+  let nativeId: string | undefined;
+  const off = fakeOf(d).events.on(event => {
+    if (event.type === "turnCompleted") {
+      nativeId = event.thread;
+      nativeEnded.resolve();
+    }
+  });
+  const sync = Persistence.prototype.syncDirectory;
+  const fault = t.mock.method(Persistence.prototype, "syncDirectory", async function (this: Persistence, dir: string) {
+    if (dir === path.join(home, "threads")) {
+      named.resolve();
+      await release.promise;
+    }
+    await sync.call(this, dir);
+  });
+  const replace = Persistence.prototype.replace;
+  const runtimeFault = t.mock.method(Persistence.prototype, "replace", async function (this: Persistence, ...args: Parameters<Persistence["replace"]>) {
+    if (args[1] === "thread/runtime.json" && JSON.parse(args[2]).activeTurn) {
+      openingSnapshot.resolve();
+      await releaseOpening.promise;
+    }
+    await replace.apply(this, args);
+  });
+  try {
+    let replied = false;
+    const opening = startThread(c, "/fake say while publishing").then(result => { replied = true; return result; });
+    void opening.catch(() => {});
+    await Promise.all([named.promise, nativeEnded.promise]);
+    const sync = await c.request("thread/sync", {});
+    assert.ok(!(sync.changed ?? []).some((row: { nativeId: string }) => row.nativeId === nativeId));
+    assert.equal(replied, false);
+    release.resolve();
+    await openingSnapshot.promise;
+    const indexing = await c.request("thread/sync", {});
+    assert.ok(!(indexing.changed ?? []).some((row: { nativeId: string }) => row.nativeId === nativeId));
+    assert.equal(replied, false);
+    releaseOpening.resolve();
+    const { threadId, turnId } = await opening;
+    await c.request("thread/subscribe", { threadId, epoch: 1, afterSeq: 0 });
+    await waitTurnDone(c, threadId, turnId);
+    const thread = d.core.thread(threadId)!;
+    const boundaries = thread.journal!.entries().flatMap(({ event }) => event.type === "turnStarted" || event.type === "turnCompleted" ? [event.type] : []);
+    assert.deepEqual(boundaries, ["turnStarted", "turnCompleted"]);
+    await until(() => thread.activeTurn === null, "the opened turn to finish");
+  } finally {
+    release.resolve();
+    releaseOpening.resolve();
+    off();
+    fault.mock.restore();
+    runtimeFault.mock.restore();
     await c.close();
     await d.stop("test");
   }

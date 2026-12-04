@@ -813,6 +813,10 @@ yaacd:  { changed: [ …summaries… ], removed: [ …ids… ], token: "idx3:891
 ## Idempotency
 
 A dropped connection after `thread/start` must not create two threads or pay for two turns.
+If the harness accepted a new conversation but the daemon cannot publish its record
+and directory names, `thread/start` reports `outcome_unknown`. A successful opening
+and an index row both depend on the durable record. A deletion notification from the
+harness is recorded as unavailable while YAAC retains the local transcript for review.
 
 - Every state-changing request — `thread/start`, `turn/start`, `turn/steer`, `thread/fork`,
   `request/respond`, `inbox/respond` — carries a client-generated `opId`. A local integrator

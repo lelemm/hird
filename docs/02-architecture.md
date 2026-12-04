@@ -896,6 +896,10 @@ Runtime snapshots are written asynchronously in submission order. The turn openi
 waits for its runtime file and directory barrier before it can be published. After
 a turn ends, the journal keeps the durable ending while the runtime snapshot catches
 up. A newer snapshot cannot be replaced by completion of an older write.
+Thread record replacements use the same ordered service. The roster and mesh readers
+use published records. A new thread's record, journal metadata and directory names
+reach disk before its open state can be observed. Provider observations collected during
+that publication are applied after its opening in their original order.
 
 Run `yaacd load` on a target to print its latest sample with the current downgrade status.
 The command reads the current durable stop marker and checks that the daemon has released

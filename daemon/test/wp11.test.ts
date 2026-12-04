@@ -133,7 +133,7 @@ test("both caps at once, the never-cut rules, and an oversized index trimmed on 
     const mine = await idle(d, c, "/fake say mine");
     const rt = d.core.thread(mine)!;
     rt.record.updatedAt = "2025-01-01T00:00:00.000Z";
-    rt.saveRecord();
+    await rt.saveRecord();
     // Caps on again (30 days, 10 per instance): the index is trimmed by the same rules.
     const before = (await c.request("thread/sync", { token: "" })) as any;
     await c.request("discovery/caps", { opId: opId(), update: { enabled: true, maxThreads: 10 } });

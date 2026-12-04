@@ -180,6 +180,23 @@ export class Journal {
     this.ackFile = path.join(dir, "acks.json");
   }
 
+  /** Publish a brand-new journal through the file owner. Existing directories must be recovered. */
+  static async createIfAbsent(dir: string, opts: JournalOptions, fresh: boolean, owner: Persistence): Promise<Journal | undefined> {
+    owner.assertWritable(`journal ${dir}`);
+    try { await fs.promises.mkdir(dir, { mode: 0o700 }); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") return undefined;
+      throw error;
+    }
+    const meta: MetaFile = { epoch: 1, headSeq: 0, trimmedThrough: 0, complete: fresh };
+    const journal = new Journal(dir, opts, meta);
+    await owner.replace(journal.metaFile, "journal/meta.json", JSON.stringify({ ...meta, acks: {} }));
+    await owner.syncDirectory(path.dirname(dir));
+    // The first append opens the replay file and publishes its name with that file's barrier.
+    journal.outputReclaimSafe = true;
+    return journal;
+  }
+
   /** Opens (or creates) the journal in `dir`. `fresh`: a newly created thread. */
   static open(dir: string, opts: JournalOptions, fresh: boolean): Journal {
     (opts.owner ?? opts.persistence)?.assertWritable(`journal ${dir}`);
