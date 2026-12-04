@@ -370,6 +370,8 @@ export type RaisedRequest =
  *   resolves — with the same turn id the call returns.
  * - Do **not** emit `userMessage` items for input yaacd sent: yaacd journals the original
  *   input parts itself. Emit them only for messages that came from elsewhere.
+ *   Set `sentFrom: { type: "outsideYaac" }` only with evidence of human input from a native
+ *   client. Agent-authored prompts and harness-injected user-role items carry no stamp.
  * - `requestRaised` must be emitted the moment the harness asks; yaacd journals it before
  *   anything else happens to it. Never answer or time out a request inside the provider.
  * - Item ids are unique within the conversation.

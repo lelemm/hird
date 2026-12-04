@@ -2177,6 +2177,12 @@ export class CodexProvider implements HarnessProvider {
           this.commands.item(native, item.id, turnId, method === "item/started", output);
         }
         const mapped = mapItem(item, turnId, method === "item/started" ? "inProgress" : "completed", this.skillPaths, this.ctx.storeToolImage);
+        // The native client supplied an input ID and is not this adapter (isOwnInput above).
+        // Session origin or user-role content alone also occurs on generated prompts.
+        if (mapped.kind === "userMessage" && typeof item.clientId === "string" && item.clientId
+          && (st.foreignTurn === turnId || st.lastForeignTurn === turnId) && !this.subagentIds.has(native)) {
+          mapped.sentFrom = { type: "outsideYaac" };
+        }
         if (st.compact && item.type === "contextCompaction") {
           // The composer already shows progress. Wait for the native turn outcome before
           // journaling success, as a completed item may arrive during a failed turn.

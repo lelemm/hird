@@ -449,6 +449,9 @@ pub struct HelloParams {
     /// A window-run identifier for reclaiming that window's view lease after reconnect.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view_lease: Option<String>,
+    /// Presence opts this connection in to message source attribution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_device: Option<crate::MessageDevice>,
 }
 
 /// `hub/hello` result.
@@ -485,6 +488,9 @@ pub struct HelloResult {
     /// This hub can coordinate native family Delete.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_family_delete: Option<bool>,
+    /// The hub can forward the attached client's device identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_source: Option<bool>,
     /// Latest journaled family operation, including a result that settled while no window was attached.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest_family_retention: Option<HubThreadFamilyUpdate>,

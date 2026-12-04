@@ -245,6 +245,7 @@ fn requests_notifications_peer_requests_and_data_after_the_handshake() {
 
     // A typed request goes out through the dialect, and its typed result comes back.
     let params = TurnStartParams {
+        message_device: None,
         op_id: OpId::new("op-1"),
         thread_id: ThreadId::new("codex:1"),
         input: vec![InputPart::text("hello")],

@@ -113,7 +113,7 @@ fn earlier_commands_are_this_threads_bang_messages_user_run_items_and_queued_one
         completed_at: None,
         body,
     };
-    t.upsert(mk("u1", yaac_protocol::ItemBody::UserMessage(yaac_protocol::UserMessageItem { parts: vec![InputPart::text_as("!ls", TextRole::Command, None)], op_id: None })), rev);
+    t.upsert(mk("u1", yaac_protocol::ItemBody::UserMessage(yaac_protocol::UserMessageItem { parts: vec![InputPart::text_as("!ls", TextRole::Command, None)], op_id: None, sent_from: None })), rev);
     let tool = |title: &str| yaac_protocol::ToolCallItem {
         tool: yaac_protocol::ToolKind::Command,
         title: title.into(),
@@ -132,7 +132,7 @@ fn earlier_commands_are_this_threads_bang_messages_user_run_items_and_queued_one
     };
     t.upsert(mk("c1", yaac_protocol::ItemBody::ToolCall(tool("ls"))), rev);
     t.upsert(mk("c2", yaac_protocol::ItemBody::ToolCall(tool("git log -1"))), rev);
-    t.upsert(mk("u2", yaac_protocol::ItemBody::UserMessage(yaac_protocol::UserMessageItem { parts: vec![InputPart::text("!not a command part")], op_id: None })), rev);
+    t.upsert(mk("u2", yaac_protocol::ItemBody::UserMessage(yaac_protocol::UserMessageItem { parts: vec![InputPart::text("!not a command part")], op_id: None, sent_from: None })), rev);
     let mut agents = tool("cargo build");
     agents.source = None;
     t.upsert(mk("c3", yaac_protocol::ItemBody::ToolCall(agents)), rev);

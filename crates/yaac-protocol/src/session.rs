@@ -181,7 +181,7 @@ impl ClientSession {
             client,
             message_chunks: offer_extensions.then_some(true),
             workflow_cards: offer_extensions.then_some(true),
-            client_features: offer_extensions.then(|| vec![crate::Capability::ThreadFamilyRetention, crate::Capability::ThreadFamilyDelete]),
+            client_features: offer_extensions.then(|| vec![crate::Capability::ThreadFamilyRetention, crate::Capability::ThreadFamilyDelete, crate::Capability::MessageSource]),
         };
         let params = serde_json::to_value(params).unwrap_or(Value::Null);
         let id = session.queue_request(names::INITIALIZE, params, Class::Control).expect("initialize fits a frame");

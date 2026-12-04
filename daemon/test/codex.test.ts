@@ -698,10 +698,20 @@ test("codex: control — not loaded is free; loaded elsewhere is in use; a forei
     await until(() => r.events.some((e) => e.type === "turnCompleted"));
     assert.deepEqual(await r.provider.control(THREAD_ID), { external: false });
     r.fake.push({ method: "turn/started", params: { threadId: THREAD_ID, turn: { id: "foreign-1", status: "inProgress", items: [] } } });
-    r.fake.push({ method: "item/started", params: { threadId: THREAD_ID, turnId: "foreign-1", item: { type: "userMessage", id: "u-f", clientId: null, content: [{ type: "text", text: "typed in a terminal" }] } } });
+    r.fake.push({ method: "item/started", params: { threadId: THREAD_ID, turnId: "foreign-1", item: { type: "userMessage", id: "u-f", clientId: "native-terminal-prompt", content: [{ type: "text", text: "typed in a terminal" }] } } });
     await until(() => r.events.some((e) => e.type === "turnStarted" && e.turnId === "foreign-1"));
     assert.equal((r.events.find((e) => e.type === "turnStarted" && e.turnId === "foreign-1") as any).origin, "external");
     await until(() => r.events.some((e) => e.type === "itemStarted" && e.item.id === "u-f"));
+    const externalPrompt = r.events.find((e) => e.type === "itemStarted" && e.item.id === "u-f");
+    assert.ok(externalPrompt?.type === "itemStarted" && externalPrompt.item.kind === "userMessage");
+    assert.deepEqual(externalPrompt.item.sentFrom, { type: "outsideYaac" });
+    r.fake.push({ method: "item/started", params: { threadId: THREAD_ID, turnId: "foreign-1", item: {
+      type: "userMessage", id: "injected", clientId: null, content: [{ type: "text", text: "unattributed context" }],
+    } } });
+    await until(() => r.events.some((e) => e.type === "itemStarted" && e.item.id === "injected"));
+    const injected = r.events.find((e) => e.type === "itemStarted" && e.item.id === "injected");
+    assert.ok(injected?.type === "itemStarted" && injected.item.kind === "userMessage");
+    assert.equal(injected.item.sentFrom, undefined);
     await until(() => r.events.some((e) => e.type === "controlChanged" && e.thread === THREAD_ID && e.control.external));
     // While the other client's turn runs, the thread cannot be taken over (D140): input would join it.
     status = { type: "active", activeFlags: [] };

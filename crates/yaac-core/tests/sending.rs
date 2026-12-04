@@ -182,7 +182,7 @@ fn from_a_yaacd_without_op_ids_the_same_message_in_the_sends_turn_replaces_the_e
         id: ItemId::new(id),
         turn_id: TurnId::new(turn),
         status: ItemStatus::Completed,
-        body: ItemBody::UserMessage(UserMessageItem { parts: vec![InputPart::text("continue")], op_id: None }),
+        body: ItemBody::UserMessage(UserMessageItem { parts: vec![InputPart::text("continue")], op_id: None, sent_from: None }),
         started_at: None,
         completed_at: None,
     };

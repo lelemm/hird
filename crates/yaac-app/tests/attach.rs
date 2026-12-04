@@ -79,6 +79,7 @@ impl Profile {
             remote: None,
             bridge: None,
             expected_hub_id: None,
+            client_hostname: None,
         }
     }
 

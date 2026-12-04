@@ -62,7 +62,12 @@ object PlatformBridge {
     /** The current activity (for views and dialogs), else the application. */
     fun context(): Context? = current?.get() ?: app
 
-        /** Where the controller keeps its own files (`dataDir` for hub mode, fonts). */
+    /** The device's name as shown in Android system Settings. */
+    val deviceName: String? get() = app?.let {
+        runCatching { android.provider.Settings.Global.getString(it.contentResolver, "device_name") }.getOrNull()
+    }?.trim()?.takeIf { it.isNotEmpty() }
+
+    /** Where the controller keeps its own files (`dataDir` for hub mode, fonts). */
     val dataDir: String get() = (app ?: error("PlatformBridge.init was not called")).filesDir.absolutePath
 
     /**

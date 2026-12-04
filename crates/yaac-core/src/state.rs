@@ -307,6 +307,8 @@ pub struct HubState {
     pub thread_family_retention: bool,
     /// The hub can coordinate native Delete and keep orphan threads.
     pub thread_family_delete: bool,
+    /// The hub supports durable sending-device stamps.
+    pub message_source: bool,
     /// A lost attach is being replaced. The last target and transcript state stays visible.
     pub reconnecting: bool,
     /// How `hub/hello` ended.
