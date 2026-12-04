@@ -381,6 +381,7 @@
               <ControlTemplate TargetType="ListBox">
                 <ScrollViewer x:Name="ResultsViewport" Focusable="False" CanContentScroll="False"
                               HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto"
+                              AutomationProperties.AutomationId="commander.viewport"
                               Tag="commander" Template="{StaticResource YaacVerticalViewport}">
                   <ItemsPresenter />
                 </ScrollViewer>
