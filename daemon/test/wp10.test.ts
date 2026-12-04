@@ -358,10 +358,14 @@ test("item/read: byte ranges of a large output, never splitting a character", as
   await daemon.stop("test");
 });
 
-test("items carry timestamps; subscribe and read carry context usage; fork without a first message", async () => {
+test("items carry timestamps; subscribe and read carry context usage; fork without a first message", async (test) => {
   const home = tmpHome();
   const daemon = await startDaemon(home);
   const c = await client(daemon);
+  test.after(async () => {
+    await c.close();
+    await daemon.stop("test");
+  });
   const t: any = await startThread(c, "/fake reason thinking\n/fake usage\n/fake say done");
   await c.request("thread/subscribe", { threadId: t.threadId, epoch: 1, afterSeq: 0 });
   await waitTurnDone(c, t.threadId, t.turnId);
@@ -382,12 +386,10 @@ test("items carry timestamps; subscribe and read carry context usage; fork witho
   assert.equal(fork.turnId, undefined);
   const fakeProvider = fakeOf(daemon);
   const handed = fakeProvider.received.length;
-  const turn: any = await c.request("turn/start", { opId: opId(), threadId: fork.threadId, input: text("/fake say first message of the fork") });
   await c.request("thread/subscribe", { threadId: fork.threadId, epoch: 1, afterSeq: 0 });
+  const turn: any = await c.request("turn/start", { opId: opId(), threadId: fork.threadId, input: text("/fake say first message of the fork") });
   await waitTurnDone(c, fork.threadId, turn.turnId);
   assert.equal(fakeProvider.received.length, handed + 1, "nothing was sent until turn/start");
-  await c.close();
-  await daemon.stop("test");
 });
 
 test("a thread has one attachment folder for its whole life, and parts carry the file's name", async () => {

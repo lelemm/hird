@@ -57,6 +57,7 @@ test("sending devices survive replay, queue edits, promotion, and target restart
     await d.stop("test");
     d = await startDaemon(home);
     c = await attach(d);
+    await until(async () => (await sources(c, threadId)).has("/fake say after restart"), "restored queued input in the committed journal");
     await untilIdle(d, threadId);
     const afterRestart = await sources(c, threadId);
     assert.deepEqual(afterRestart.get("/fake stall"), stamp(desk));
@@ -82,10 +83,14 @@ test("sending devices survive replay, queue edits, promotion, and target restart
 
     const parent = await startThread(c, "/fake subagent Explore | Map the parser | Found it.", { messageDevice: desk });
     await untilIdle(d, parent.threadId);
-    const index = await c.request("thread/sync", { token: "" });
-    const child = index.changed.find((thread: { subagent?: unknown; title: string }) => thread.subagent && thread.title === "Map the parser");
-    assert.ok(child, "the harness reported its own subagent");
-    const childSources = await sources(c, child.id);
+    const child = await until(async () => {
+      const index = await c.request("thread/sync", { token: "" });
+      return index.changed.find((thread: { subagent?: unknown; title: string }) => thread.subagent && thread.title === "Map the parser");
+    }, "reported native subagent");
+    const childSources = await until(async () => {
+      const observed = await sources(c, child.id);
+      return observed.has("Map the parser") ? observed : undefined;
+    }, "published native subagent prompt");
     assert.ok(childSources.has("Map the parser"), "the agent-authored prompt is still present");
     assert.equal(childSources.get("Map the parser"), undefined, "agent-authored input is not an external human prompt");
 

@@ -219,7 +219,7 @@ test("a spawned worker's identity names its parent from the first turn, by the l
     // The task frame uses the same name.
     assert.match(received(d, worker)[0]!.input.text, /^\[Task from your parent Claude agent "Lead" on Parent host — via YAAC\./);
     // Resumed later (a new attachment from the thread's record), it still names its parent.
-    const again = (d as unknown as { mesh: { open(i: string, r: unknown): { identity: string } } }).mesh.open(d.core.thread(worker)!.record.instance, { native, cwd: home, phase: "resume" });
+    const again = await (d as unknown as { mesh: { open(i: string, r: unknown): Promise<{ identity: string }> } }).mesh.open(d.core.thread(worker)!.record.instance, { native, cwd: home, phase: "resume" });
     assert.match(again.identity, /You are a worker started by Claude agent "Lead" on Parent host \(its address: tg_parent\/t_parent1\)/);
     assert.match(again.identity, /^You are running inside YAAC as thread tg_worker\//);
   } finally {

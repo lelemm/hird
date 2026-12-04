@@ -184,7 +184,7 @@ pub fn run(args: &[String]) -> ExitCode {
     {
         if args.first().is_some_and(|a| a == "--help" || a == "-h") {
             #[cfg(feature = "hub")]
-            println!("yaac hub [--activate|--retire|--reclaim] | yaac quit | yaac autostart on|off|status|sync [--start] | yaac wsl-hub --distro <name> | yaac local-daemon | yaac --version");
+            println!("yaac hub [--activate|--retire|--reclaim|--load] | yaac quit | yaac autostart on|off|status|sync [--start] | yaac wsl-hub --distro <name> | yaac local-daemon | yaac --version");
             #[cfg(not(feature = "hub"))]
             println!("yaac --version");
             return ExitCode::SUCCESS;
@@ -275,7 +275,7 @@ fn run_window(args: &[String]) -> ExitCode {
                 i += 1;
             }
             "--help" | "-h" => {
-                println!("yaac [--hub <host[:port]>] | yaac hub [--activate|--retire|--reclaim] | yaac --version | yaac quit [--wait-for <exe>] | yaac autostart on|off|status|sync [--start] | yaac remove-data | yaac --demo [fleet|fresh] [--theme dark|light|system] [--host windows|linux] [--screenshots <dir> [--only 01,02] [--offscreen] [--zoom 1.25]] [--capture-ui <png> [--theme-file <json>]] [--renderer auto|dx12|vulkan|wgpu-gl|glow|software|windows-wpf]");
+                println!("yaac [--hub <host[:port]>] | yaac hub [--activate|--retire|--reclaim|--load] | yaac --version | yaac quit [--wait-for <exe>] | yaac autostart on|off|status|sync [--start] | yaac remove-data | yaac --demo [fleet|fresh] [--theme dark|light|system] [--host windows|linux] [--screenshots <dir> [--only 01,02] [--offscreen] [--zoom 1.25]] [--capture-ui <png> [--theme-file <json>]] [--renderer auto|dx12|vulkan|wgpu-gl|glow|software|windows-wpf]");
                 return ExitCode::SUCCESS;
             }
             other => eprintln!("ignoring unknown argument {other}"),

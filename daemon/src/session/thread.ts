@@ -1,6 +1,5 @@
 // Per-thread runtime state and its on-disk record.
 
-import { fsyncSync } from "node:fs";
 import * as path from "node:path";
 import type {
   GeneratedArtifact,
@@ -25,11 +24,13 @@ import type {
   TurnOrigin,
   WorktreeRef,
 } from "../protocol/generated/types.js";
-import type { ExternalControl, MeshInputMessage, NativeDeleteMember, NativeId, TurnOverrides } from "../providers/types.js";
+import type { ExternalControl, MeshInputMessage, NativeDeleteMember, NativeId, RaisedRequest, TurnOverrides } from "../providers/types.js";
 import { Journal, type JournalOptions } from "./journal.js";
 import type { Projection } from "./items.js";
+import { sha256Hex } from "../util/fsx.js";
+import { Persistence } from "../util/persist.js";
+import { recoveryJson, RecoveryError, recoveryObject } from "../util/recovery.js";
 import { PendingLedger } from "./pending-ledger.js";
-import { fsio, readJson, sha256Hex, writeJsonAtomic } from "../util/fsx.js";
 
 /** The immutable binding plus what YAAC itself knows about a thread (`thread.json`). */
 export interface ThreadRecord {
@@ -69,6 +70,8 @@ export interface ThreadRecord {
   alsoVisibleTo?: string[];
   /** The chat's agents policy (`ask` when absent). */
   agents?: AgentsPolicy;
+  /** A newer explicit choice supersedes a recovered mesh permission grant. */
+  agentsUpdatedAt?: number;
   /** Where the working directory sits in a repository (null: not in one). */
   repo?: RepoLocation | null;
   /** Whether `repo` has been looked up. */
@@ -195,12 +198,16 @@ export interface RequestRecord {
   itemId: string;
   turnId: TurnId;
   requestKind: string;
+  /** Enough to rebuild the display item if the request snapshot outlived its journal append. */
+  raised?: { request: RaisedRequest; blocking: boolean; at: string };
   state: RequestState;
   /** Orders changes to this request independently of which file admitted them. */
   ledgerRevision?: number;
   secretQuestions: string[];
   /** Only stored when the original tool approval was eligible for P342. */
   approval?: Extract<import("../providers/types.js").RaisedRequest, { requestKind: "approval" }>;
+  /** Prepared while pending. The root can apply it once the resolution reached the journal. */
+  permissionDecision?: MeshPermissionDecision;
   /** A question owned by yaacd. The body also repairs a crash before the journal append. */
   meshQuestion?: {
     body: QuestionRequest;
@@ -236,9 +243,18 @@ export interface RequestRecord {
   resolution?: RequestResolution | null;
 }
 
+export interface MeshPermissionDecision {
+  root: string;
+  seq: number;
+  actedAt: number;
+  resolution: RequestResolution;
+}
+
 const requestStateOrder: Record<RequestState, number> = { pending: 0, submitted: 1, unknown: 2, expired: 3, resolved: 4 };
 
 function mergeRequestRecords(previous: RequestRecord, incoming: RequestRecord): RequestRecord {
+  if (previous.state === "resolved" && incoming.state !== "resolved") return previous;
+  if (incoming.state === "resolved" && previous.state !== "resolved") return incoming;
   const previousOrder = requestStateOrder[previous.state];
   const incomingOrder = requestStateOrder[incoming.state];
   const previousSettled = previousOrder >= requestStateOrder.expired;
@@ -268,7 +284,7 @@ export interface Work {
   driver: Driver | null;
   beforeStart?: () => void | Promise<void>;
   onStarted?: (turnId: TurnId) => void | Promise<void>;
-  onFailed?: (error: Error) => void;
+  onFailed?: (error: Error) => void | Promise<void>;
   /** Mesh (WP7): items journaled at the turn's start instead of a user message (`meshReceived`). */
   journalItems?: Item[];
   /** Mesh (WP7): the agent messages the turn carries, sender and body apart. */
@@ -286,9 +302,12 @@ export interface Work {
 
 export interface OutputTrack {
   file: string;
+  version: string;
   bytes: number;
+  sealedBytes: number;
   headBytes: number;
   truncated: boolean;
+  failure?: { error: unknown };
 }
 
 export function threadDirName(id: string): string {
@@ -297,6 +316,17 @@ export function threadDirName(id: string): string {
 
 export class ThreadRuntime {
   private readonly requestLedger: PendingLedger<RequestRecord>;
+  private lastRecordWrite?: { body: string; barrier: Promise<void> };
+  private publishedRecord: ThreadRecord;
+  holdEdits = 0;
+  opening = false;
+
+  get committedRecord(): Readonly<ThreadRecord> { return this.publishedRecord; }
+
+  /** Block autonomous input throughout a change to the durable hold. */
+  get dispatchHeld(): boolean {
+    return this.holdEdits > 0 || !!(this.record.hold || this.publishedRecord.hold);
+  }
   private requestLedgerRevision = 0;
   private readonly queueLedger: PendingLedger<QueuedEntry>;
 
@@ -322,10 +352,13 @@ export class ThreadRuntime {
   compactDriver: Driver | null = null;
   /** Set while yaacd waits for the harness to start a turn it asked for. */
   expectTurn: { origin: TurnOrigin; parts: InputPart[]; driver: Driver | null; items?: Item[]; opId?: string } | null = null;
-  pendingDeltas = new Map<string, { itemId: string; field: "text" | "reasoning" | "output"; delta: string }>();
+  pendingDeltas = new Map<string, { itemId: string; field: "text" | "reasoning" | "output"; delta: string; inputBytes: number }>();
   pendingDeltaBytes = 0;
   flushTimer: NodeJS.Timeout | null = null;
+  deltaWaiting?: Promise<void>;
+  deltaWriteFailure?: { error: unknown };
   outputs = new Map<string, OutputTrack>();
+  nativeOutputVersions = new Map<string, string>();
   interruptReason: "update" | null = null;
   effective: ThreadEffective | null = null;
   deleted = false;
@@ -345,19 +378,30 @@ export class ThreadRuntime {
   constructor(
     public record: ThreadRecord,
     readonly dir: string,
+    private readonly persistence = new Persistence(() => {}),
   ) {
+    this.publishedRecord = structuredClone(record);
     this.requestLedger = new PendingLedger(path.join(dir, "requests.json"), (entry): entry is RequestRecord => {
       const request = entry as RequestRecord | null;
       return !!request && typeof request.requestId === "string" && typeof request.state === "string" &&
         Object.hasOwn(requestStateOrder, request.state) &&
         (request.ledgerRevision === undefined || (Number.isSafeInteger(request.ledgerRevision) && request.ledgerRevision > 0)) &&
-        typeof request.itemId === "string" && typeof request.turnId === "string" && Array.isArray(request.secretQuestions);
+         typeof request.itemId === "string" && typeof request.turnId === "string" && Array.isArray(request.secretQuestions)
+         && (request.permissionDecision === undefined || (recoveryObject(request.permissionDecision)
+           && typeof request.permissionDecision.root === "string" && Number.isSafeInteger(request.permissionDecision.seq)
+           && request.permissionDecision.seq >= 1 && Number.isSafeInteger(request.permissionDecision.actedAt)
+           && recoveryObject(request.permissionDecision.resolution)
+           && request.permissionDecision.resolution.answer?.requestKind === "meshPermission"))
+         && (request.raised === undefined || (recoveryObject(request.raised) && recoveryObject(request.raised.request)
+           && request.raised.request.requestKind === request.requestKind && typeof request.raised.blocking === "boolean"
+           && typeof request.raised.at === "string"));
     }, (entry) => entry.requestId, (entry) => JSON.stringify([entry.requestId, entry.turnId, entry.itemId]),
-    mergeRequestRecords, path.join(dir, "journal"));
+     mergeRequestRecords, path.join(dir, "journal"), () => this.persistence.assertWritable("thread/requests.json"));
     this.queueLedger = new PendingLedger(path.join(dir, "queue.json"), (entry): entry is QueuedEntry => {
       const queued = entry as QueuedEntry | null;
       return !!queued && typeof queued.queueId === "string" && Array.isArray(queued.input);
-    }, (entry) => entry.queueId, (entry) => entry.queueId, (previous) => previous);
+     }, (entry) => entry.queueId, (entry) => entry.queueId, (previous) => previous, undefined,
+     () => this.persistence.assertWritable("thread/queue.json"));
   }
 
   get id(): string {
@@ -369,33 +413,53 @@ export class ThreadRuntime {
     return this.journal;
   }
 
-  saveRecord(durable = false): void {
+  async saveRecord(bestEffort = false): Promise<void> {
     if (this.deleted) return;
-    writeJsonAtomic(path.join(this.dir, "thread.json"), this.record);
-    if (durable && process.platform !== "win32") {
-      const dir = fsio.openSync(this.dir, "r");
-      try { fsyncSync(dir); } finally { fsio.closeSync(dir); }
+    const body = JSON.stringify(this.record);
+    if (this.lastRecordWrite?.body === body) return this.lastRecordWrite.barrier;
+    const snapshot = structuredClone(this.record);
+    const barrier = this.persistence.replace(path.join(this.dir, "thread.json"), "thread.json", body, true, bestEffort)
+      .then(() => { this.publishedRecord = snapshot; });
+    const write = { body, barrier };
+    this.lastRecordWrite = write;
+    try { await barrier; }
+    catch (error) {
+      if (this.lastRecordWrite === write) this.lastRecordWrite = undefined;
+      throw error;
     }
   }
 
-  saveRuntime(): void {
+  async drainRecord(cutoff?: () => void): Promise<void> {
+    let pending = this.lastRecordWrite;
+    while (pending) {
+      await pending.barrier.catch(() => {});
+      if (pending === this.lastRecordWrite) break;
+      pending = this.lastRecordWrite;
+    }
+    cutoff?.();
+  }
+
+  async saveRuntime(): Promise<void> {
     if (this.deleted) return;
     const r: RuntimeFile = { activeTurn: this.activeTurn, driver: this.driver, turnOrigin: this.turnOrigin, lastStatus: this.lastStatus, context: this.context, tokens: this.tokens };
-    writeJsonAtomic(path.join(this.dir, "runtime.json"), r);
+    await this.persistence.replace(path.join(this.dir, "runtime.json"), "thread/runtime.json", JSON.stringify(r));
   }
 
   loadRuntime(): RuntimeFile | undefined {
-    try {
-      return readJson<RuntimeFile>(path.join(this.dir, "runtime.json"));
-    } catch {
-      return undefined;
+    const file = path.join(this.dir, "runtime.json");
+    const runtime = recoveryJson<RuntimeFile>(file);
+    if (runtime !== undefined && (!recoveryObject(runtime) || [runtime.activeTurn, runtime.turnOrigin, runtime.lastStatus]
+      .some((value) => value !== null && value !== undefined && typeof value !== "string"))) {
+      throw new RecoveryError(file, "invalid thread runtime");
     }
+    return runtime;
   }
 
-  saveRequests(changed: RequestRecord): void {
-    if (this.deleted) return;
+  async saveRequests(changed: RequestRecord): Promise<void> {
+    if (this.deleted) throw new Error("thread was removed");
     changed.ledgerRevision = ++this.requestLedgerRevision;
-    this.mergeRequests(this.requestLedger.record(changed, retainPendingRequest) ?? []);
+    this.mergeRequests(await this.requestLedger.recordAsync(changed, requestSnapshot(this.requests, changed), this.persistence,
+      retainPendingRequest) ?? [], false, changed.requestId);
   }
 
   get hasSpilledRequests(): boolean { return this.requestLedger.hasSpill; }
@@ -408,11 +472,11 @@ export class ThreadRuntime {
     this.mergeRequests(this.requestLedger.retryRecovery(), true);
   }
 
-  private mergeRequests(records: RequestRecord[], recovering = false): void {
+  private mergeRequests(records: RequestRecord[], recovering = false, pendingId?: string): void {
     for (const record of records) {
       this.requestLedgerRevision = Math.max(this.requestLedgerRevision, record.ledgerRevision ?? 0);
       // Keep live objects used by the original request's waiter.
-      if (this.requests.has(record.requestId)) continue;
+      if (record.requestId === pendingId || this.requests.has(record.requestId)) continue;
       if (recovering && record.state === "pending" && record.requestKind === "question") {
         if (record.meshQuestion) record.recoveredPending = true;
         else record.recoveredQuestion ??= {};
@@ -425,14 +489,16 @@ export class ThreadRuntime {
     this.mergeRequests(this.requestLedger.load(retainPendingRequest), true);
   }
 
-  saveQueue(prospective = this.userQueue, changes = prospective): void {
-    if (this.deleted) return;
-    const combined = this.queueLedger.save(prospective, changes);
+  async saveQueue(prospective: QueuedEntry[], additions?: QueuedEntry[]): Promise<void> {
+    if (this.deleted) throw new Error("thread was removed");
+    const combined = await this.queueLedger.saveAsync(prospective, additions, this.persistence);
     this.userQueue = combined ?? prospective;
   }
 
   loadQueue(): void {
+    const wasUnknown = this.queueLedger.isUnknown;
     this.userQueue = this.queueLedger.load();
+    if (wasUnknown && !this.queueLedger.isUnknown) this.persistence.published(path.join(this.dir, "queue.json"));
   }
 
   pendingRequestCount(): number {
@@ -450,6 +516,17 @@ export class ThreadRuntime {
   canDispatch(): boolean {
     // Only positive evidence of another holder blocks dispatch; "uncertain" is free.
     // A held (stopped) thread starts nothing by itself; a claimed one waits for its `now` input.
-    return !this.deleted && !this.record.metadataPending && !this.activeTurn && !this.dispatching && !this.external.external && !this.record.hold && !this.claimed;
+    return !this.deleted && !this.opening && !this.record.metadataPending && !this.activeTurn && !this.dispatching && !this.external.external && !this.dispatchHeld && !this.claimed;
   }
+}
+
+function* requestSnapshot(records: ReadonlyMap<string, RequestRecord>, next: RequestRecord): Generator<string> {
+  yield "[";
+  let separator = "";
+  for (const record of records.values()) {
+    if (record.requestId === next.requestId) continue;
+    yield separator + JSON.stringify(record);
+    separator = ",";
+  }
+  yield separator + JSON.stringify(next) + "]\n";
 }

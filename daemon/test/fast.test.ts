@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { FAKE, RpcFailure, client, fakeOf, opId, startDaemon, startThread, text, tmpHome, waitTurnDone } from "./helpers.js";
+import { FAKE, RpcFailure, client, fakeOf, opId, startDaemon, startThread, text, tmpHome, until, waitTurnDone } from "./helpers.js";
 import { CodexProvider } from "../src/providers/codex/index.js";
 import { fastTier, mapModel } from "../src/providers/codex/mapping.js";
 import type { Exec } from "../src/providers/codex/backend.js";
@@ -189,21 +189,24 @@ test("codex: Fast and Ultrafast use the advertised per-turn service tier", async
   }
 });
 
-test("a harness that refuses fast mode turns the thread's setting off (D133)", async () => {
+test("a harness that refuses fast mode turns the thread's setting off (D133)", async (t) => {
   const home = tmpHome();
   const daemon = await startDaemon(home);
   const c = await client(daemon);
+  t.after(async () => {
+    await c.close();
+    await daemon.stop("test");
+    fs.rmSync(home, { recursive: true, force: true });
+  });
   const { threadId, turnId } = await startThread(c, "/fake say quick", { model: "fake-large", fast: true });
   await c.request("thread/subscribe", { threadId, epoch: 1, afterSeq: 0 });
   await waitTurnDone(c, threadId, turnId);
   assert.equal(summaryOf(daemon, threadId).fast, true);
   const native = daemon.core.thread(threadId)!.record.native;
   (fakeOf(daemon) as unknown as { emit(e: unknown): void }).emit({ type: "fastRefused", thread: native });
-  assert.equal(summaryOf(daemon, threadId).fast, undefined, "off after the refusal");
+  await until(() => !summaryOf(daemon, threadId).fast, "the refusal to clear fast mode");
   // The next turn is not asked for it.
   const t2: any = await c.request("turn/start", { opId: opId(), threadId, input: text("/fake say again") });
   assert.equal(fakeOf(daemon).received.at(-1)!.fast, false);
   await waitTurnDone(c, threadId, t2.turnId);
-  await c.close();
-  await daemon.stop("test");
 });

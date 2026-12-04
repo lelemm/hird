@@ -36,22 +36,14 @@ export function fakeOf(daemon: Daemon, id = FAKE): FakeProvider {
   return daemon.core.registry.get(id)!.provider as FakeProvider;
 }
 
-/** Send a late Codex observation while its native metadata is unavailable. */
-export function emitLateDeletedQuestion(daemon: Daemon, native: string, requestId: string): void {
-  const instance = daemon.core.registry.get(FAKE)!;
+/** Simulates a request from a session already removed in the harness. */
+export function emitLateDeletedQuestion(daemon: Daemon, native: string, requestId: string): Promise<void> {
   const fake = fakeOf(daemon);
-  const previous = instance.config.kind;
-  const lookup = fake.lookupThread.bind(fake);
-  // The deleted incarnation has no native listing row. Keep the fallback lookup
-  // outstanding so only local visibility can make this request appear.
-  fake.lookupThread = (id) => id === native ? new Promise(() => {}) : lookup(id);
-  instance.config.kind = "codex";
-  try {
-    fake.events.emit({ type: "requestRaised", thread: native, turnId: "late-turn", requestId, blocking: true,
-      request: { requestKind: "question", questions: [{ id: "q", text: "Where should I continue?", options: [] }] } });
-  } finally {
-    instance.config.kind = previous;
-  }
+  return new Promise<void>((resolve, reject) => fake.events.emit({
+    type: "requestRaised", thread: native, turnId: "late-turn", requestId, blocking: true,
+    request: { requestKind: "question", questions: [{ id: "q", text: "Where should I continue?", options: [] }] },
+    persisted: error => error ? reject(error) : resolve(),
+  }));
 }
 
 export class RpcFailure extends Error {

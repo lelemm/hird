@@ -188,7 +188,7 @@ impl LocalConnector {
             .arg("connect")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(if config.inherit_stderr { Stdio::inherit() } else { Stdio::null() })
+            .stderr(Stdio::piped())
             .kill_on_drop(true);
         #[cfg(windows)]
         command.creation_flags(crate::CREATE_NO_WINDOW);
@@ -199,7 +199,8 @@ impl LocalConnector {
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             return Err(ConnectError::Other("the child's standard streams were not captured".into()));
         };
-        Ok(Stream { reader: Box::new(stdout), writer: Box::new(stdin), child: ChildGuard::process(child) })
+        let child = ChildGuard::process_with_stderr(child, config.inherit_stderr);
+        Ok(Stream { reader: Box::new(stdout), writer: Box::new(stdin), child })
     }
 }
 

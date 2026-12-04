@@ -601,6 +601,17 @@ ssh/wsl/local child ──► yaacd connect   (a small stdio ⇄ socket bridge)
 `yaacd connect` attaches to the running daemon, starting it first if needed. This is the same
 shape Codex itself uses.
 
+If the previous daemon is sealing inherited journals after an upgrade, the successor waits
+for its writer claim. It reports `yaacd startup sealing: N/M` on standard error while it waits.
+The wait scales with the remaining work and caps at 35 seconds, leaving room to initialize
+within the release hub's 45-second silence limit. The release window shows Connecting… while
+the bridge waits. An expired wait reports the completed and total journals on standard error.
+A hub that recognizes daemon startup refusals shows the reason and waits for an explicit
+reconnect. Release 1083 treats the failed bridge as an ordinary closed connection and retains
+its backoff behavior. The window may alternate between Connecting… and Offline until the
+claim is released. These attempts check ownership without repeating the predecessor's seal.
+`yaacd load` on the target reports the predecessor's seal progress.
+
 **Umask.** Stage 0 runs under `umask 077`, so what it installs stays private, and passes the
 user's previous umask on in `YAAC_USER_UMASK`. `yaacd serve` restores it before it starts
 anything, so the harnesses, terminals and `!` commands it launches create files as the user's
@@ -618,7 +629,13 @@ that was already running keeps the umask it started with until Codex restarts it
   unloaded because nobody is connected.
 - Every event is appended to that thread's **journal** — an on-disk, per-thread log with
   sequence numbers ([protocol: journal and replay](03-protocol.md#journal-and-replay)). The
-  journal is what makes "nothing is lost" true even if `yaacd` itself restarts.
+  journal is what makes "nothing is lost" true even if `yaacd` itself restarts. An unclean
+  restart keeps surviving entries and issues a new journal epoch, so the host rebuilds
+  a transcript whose old positions could be ambiguous.
+- Before serving, `yaacd` reads the persisted thread records, journal, operation log and
+  mailbox. An unreadable file, a file that changes during recovery, or a malformed complete
+  record blocks startup. `yaacd serve`, the connection bridge, and `yaacd load` report the
+  affected file. The failed startup cannot certify a clean stop.
 - Approvals and questions stay **pending**. The agent waits; `yaacd` never answers for the user
   and never times a request out on its own — the one exception is a tool approval in a thread
   whose mode never asks, which `yaacd` approves and records as automatic
@@ -645,9 +662,9 @@ daemon and are re-attached to (`runningTurn`) instead. See
 
 ### One serving daemon per user
 
-On a target there is at most **one** `yaacd serve` per user, enforced by a start-up lock —
-regardless of how many hosts or YAAC versions connect. Two daemons would otherwise both own the
-same registry, journal, and live harness sessions.
+On a target there is at most **one** writer for a user's daemon state directory. A kernel-held
+claim covers startup, serving, and shutdown regardless of how many hosts connect. The daemon
+uses the existing startup lock when checking or replacing the transport socket.
 
 **Decided:** a newer UI never forces out an older daemon. It attaches to whatever is serving,
 speaks that daemon's protocol version, shows a warning that the target is on an older version
@@ -685,8 +702,11 @@ connections (invariant #14).
   flushes its journals and marks its state clean first. The hub sees the stream end and
   reconnects through its normal path — the same one connection, never a side channel
   (invariant #1) — and stage 0 starts the newest build, which migrates the state. A starting
-  `yaacd` waits (at most 8 s) for the process named in `run/yaacd.pid` to exit, so the new
-  daemon never opens state the old one is still writing.
+  `yaacd` waits up to 8 s for the writer to release the state directory. The running daemon
+  holds a local kernel claim through its final writes, including after its transport stops
+  accepting connections. The lock carries no traffic. A legacy daemon can also hold the
+  directory through its live PID. If the writer stays busy, the target and update screens
+  show the reason and the hub waits for an explicit reconnect.
 - **The loop guard** (invariant #10). The hub remembers, per target, the pair of builds it
   asked for. It asks a pair at most once per hub run. If after the reconnect the same older
   build serves again (the new build did not start, or the connector started the old one), or
@@ -789,13 +809,13 @@ The start-up step runs in `yaac_app::run` before the window is created.
   - Nothing else counts as activity: journal writes, uploads (a dropped connection discards its
     partial uploads), mail waiting in the outbox for the hub (on disk, sent when a hub returns),
     and open provider connections (a Codex daemon is left running) do not hold the daemon.
-  - Stopping is bounded: journals are flushed and closed first; then it waits at most 2 s for
-    git status work in flight and 5 s for the providers to close, so an idle exit or a signal
-    always ends the process.
+  - During stop the daemon waits at most 5 s for provider disposal and 2 s for git-status work.
+    It drains storage already admitted before releasing ownership. If provider disposal
+    cannot be verified, the next start recovers as it would after a crash.
 - Idle SDK-backed threads are evicted: their harness process is closed after an idle timeout and
   transparently resumed on the next message.
-- Journals are compacted and trimmed, so disk use tracks what the host has not yet seen, not the
-  lifetime of the thread.
+- Journals retain unacknowledged and recent events. Batched trimming and a per-thread ceiling
+  bound their disk use.
 
 Detaching correctly is platform-specific — surviving the SSH session's cleanup on Linux, a job
 object on Windows, a distro shutdown on WSL. Each is specified and tested on its own (spike S8).
@@ -819,8 +839,9 @@ object on Windows, a distro shutdown on WSL. Each is specified and tested on its
 | --- | --- | --- |
 | Conversation transcripts | The **harness** (Codex rollouts, Claude session files) | Single source of truth. `yaacd` does not keep a second transcript. |
 | Thread registry: instance bindings, fork lineage, title overrides, provider-instance config | **Target**, in `~/.yaac/` | It describes things on that machine, and a second host should see the same picture. |
-| Journals and the thread index | **Target**, in `~/.yaac/` | What the host has not seen yet. Pending requests in surviving threads remain readable from local records while provider metadata is unavailable. |
-| Requests from deleted workers | **Target**, in `~/.yaac/deleted-questions/` with first-write recovery in `deleted-question-recovery/` | The native binding, raised request, offered answer and terminal state. A staged record keeps its answer fence and terminal state in the recovery store. Startup retries unavailable stores while other threads remain available. Secret values stay out of the saved answer. |
+| Journals | **Target**, in `~/.yaac/` | Durable replay for host cursors. Pending requests in surviving threads remain readable from local records while provider metadata is unavailable. |
+| Thread index | **Target**, in `~/.yaac/index.json` | A derived cache of the target's thread records and pending work. |
+| Requests from deleted workers | **Target**, in `~/.yaac/deleted-questions/` with first-write recovery in `deleted-question-recovery/` | The native binding, raised request, offered answer and terminal state. A staged record keeps its answer fence and terminal state in the recovery store. Startup retries unavailable stores while other threads remain available. Publication uses the session writer and its directory barriers. Secret values stay out of the saved answer. |
 | Uploaded attachments | **Target**, in the system temp directory | The harness reads them there; the operating system cleans them up. |
 | Fork handoff transcripts | **Target**, in `~/.yaac/` | A forked thread's inherited history must outlive a reboot. |
 | Targets (SSH and WSL connections, how each SSH connection was set up), appearance, UI preferences | **Host** settings file | They describe this host's view of the world. |
@@ -863,6 +884,221 @@ object on Windows, a distro shutdown on WSL. Each is specified and tested on its
   thumbnails. It lives in the user's private data directory with user-only permissions.
   Removing a target from settings deletes that target's cached data, and "clear cache" removes
   all of it. Diagnostic logs never contain message content.
+
+## Load diagnostics
+
+Settings → Advanced → Diagnostics shows connection information. The load measurements
+are also available from the target's existing `diagnostics/get` method, in its `load` section,
+and in `logs/yaacd-load.txt` beneath its daemon state directory. The target replaces the file
+every ten seconds. It logs the heaviest synchronous disk stores in a window where the
+maximum observed event-loop delay exceeded 100 ms. The `load` section combines 10-second
+event-loop and CPU samples with process-lifetime timing histograms, counters, and current
+journal and transport sizes. The interval can lag when the loop is blocked.
+Runtime snapshots are written asynchronously in submission order. The turn opening
+waits for its runtime file and directory barrier before it can be published. After
+a turn ends, the journal keeps the durable ending while the runtime snapshot catches
+up. A newer snapshot cannot be replaced by completion of an older write.
+Thread record replacements use the same ordered service. The roster and mesh readers
+use published records. A new thread's record, journal metadata and directory names
+reach disk before its open state can be observed. Provider observations collected during
+that publication are applied after its opening in their original order.
+If mandatory bookkeeping fails after the harness accepts a new conversation, the
+operation log retains its uncertain outcome under the original operation ID.
+Queued user input has one edit lane per thread. It streams each new ledger snapshot
+through the ordered persistence service. A durable dispatch marker precedes the
+harness call, including when a user promotes a queued message. Recovery keeps a
+handoff without a confirmed outcome visible as uncertain and withholds another send.
+The queue hooks wake an existing mesh wait after the ledger and queue event are
+durable. Reopening a paused queue can wake the wait if an entry remains.
+The format-1 migration backup also records existing short legacy tool outputs.
+Rollback verifies their reference, length and checksum before retaining them.
+The operation ledger streams its retained snapshot during startup or an idle maintenance
+window. Calls admitted during rotation wait for the selected writer. Diagnostics report
+the retained count and whether maintenance is waiting, rotating or stalled.
+The thread index writes a coalesced cache asynchronously at most every two seconds.
+A clean stop syncs its final file before certifying its checksum and inode. When
+that checkpoint cannot be verified, the next daemon builds a fresh generation
+from the durable thread records and pending work before clients can sync.
+A sealed journal with no events can keep both replay files absent through startup.
+Pending requests keep their thread discoverable and readable from its local records
+even when native metadata is missing and the provider is offline.
+The journal maintenance worker processes one thread at a time, after a turn or when a
+busy journal crosses a byte threshold. It streams a committed prefix through the same
+ordered writer, then publishes the replacement name before removing any replay data from
+the in-memory view. New events wait in the accounted append queue during that swap.
+Before publishing a trim, the journal checksums unresolved request bodies and
+publishes an independent `requests.checkpoint.json` beside its replay files.
+The request ledger supplies the authoritative card. When that ledger cannot
+supply the body, the journal uses a verified checkpoint and applies its newer
+replay state. Damage to the optional checkpoint cannot prevent startup.
+An unreadable pending card still flags Needs you and shows that its body is
+unavailable. When a legacy ledger supplies the request ID without its body,
+the unreadable card keeps that ID. An answer requires a verified request body
+and record.
+Each target connection keeps a ready set of subscriptions with unsent events. The pump
+visits them in round-robin order and retains new wakes while its writer is backpressured.
+
+Run `yaacd load` on a target to print its latest sample with the current downgrade status.
+The command reads the current durable stop marker and checks that the daemon has released
+the state directory. For a format-2 store it gives the migration time and path to the
+verified format-1 copy. The sample counts new mesh puts since migration. The
+offline format-1 restore uses a separate preserved home and certifies reconciliation
+of the legacy mailbox, incoming relay IDs, sender receipt links, outstanding terminal
+receipts and legacy tool-body filenames before it selects the legacy storage marker.
+After restoring a backup, keep the hub disconnected and run `yaacd restore --fence` on
+the stopped target. The command takes the home writer claim and durably records a pending
+reset. Running it again before startup keeps the same request. `yaacd load` shows when the
+reset was requested or applied. If the command dies while holding its startup lock, the
+next holder of the kernel claim clears that lock and reports it in `yaacd load`.
+Start a build that understands the fence before reconnecting
+the hub. To return to a legacy daemon from format 2, use the
+[format-1 restore procedure](09-compatibility.md#restoring-format-1).
+
+Run `yaac hub --load` on the machine serving the hub to collect its latest sample and request
+each connected target's load section over the regular target connection. The command uses
+the existing hub and writes JSON to standard output. The hub also replaces `hub-load.json`
+in the hub data directory every ten seconds. Its report includes target intake age, decode
+and service time, ping round trips, bytes written, writer queue age, per-window attach queue
+depth, store worker execution and queue age, and roster fan-out. It uses counts, bytes,
+durations, and target identifiers.
+
+The cache metrics report SQLite event commit and WAL checkpoint timings, plus rewritten item
+rows and bytes after applying deltas. The hub samples Stop and approval intake, routing,
+writer selection, and writes. The target measures provider invocation and confirmation.
+
+The Troubleshoot report includes message pump and frame time. For a matching Stop or approval
+event it records time from sending to receiving the event and to issuing a frame. In egui the
+frame is built on the UI thread. For WPF and Android it is the controller's view update.
+Each process measures its durations on its own clock.
+
+The daemon's ordered persistence service groups writes for one file behind that file's data
+barrier. It handles short writes at known byte offsets, publishes authoritative replacements in
+order, and fences a file after an uncertain write or sync failure. The stores determine which
+effects can follow a completed barrier. The daemon keeps ownership through the final drain.
+Provider disposal ends the captured adapter generation before teardown begins. A continuation
+that was waiting for a journal barrier cannot invoke that adapter after teardown.
+The live journal, transcript snapshots and thread summaries publish request state after both
+the request snapshot and journal barriers. Successive provider inputs for a thread wait for
+its pending requests and turn transitions. The daemon holds turns through the journaled
+completion and its report bookkeeping before continuing idle dispatch. Tool output spools
+sync their bytes and names before a journal entry advertises the extended output. Reused
+uploads verify the existing content-addressed inode and its metadata before returning a
+reference. Closing journals drains pending barriers and seals modified replay files off the loop.
+Output maintenance reclaims versioned spools after replay names and metadata are durably
+published, preserving referenced versions and work in flight. The daemon load report samples
+the retained bytes.
+The owner accounts for incoming provider and mesh payloads before they enter a queue. Its
+64 MiB input allowance includes up to 8 MiB already decoded by an adapter while it stops
+pulling. This allowance is separate from the 64 MiB writer budget. An admitted provider event
+can transfer its credit to the journal until the file's barrier releases it. If a projection
+needs more credit, it stays in its already-accounted provider lane until the journal can admit
+it. The active persistence workers use fixed-size encoding buffers for streamed snapshots, so
+a snapshot can supply the prerequisite for a journal entry even when both queues are full.
+Providers that pull their input pause at the input watermark. If Codex saturates admission,
+yaacd detaches only its connection and uses the verified store and thread subscription to
+recover native items and pending requests. A separate part of the read-ahead allowance keeps
+closed-turn and resolved-request observations through the detach. Their native identities
+remain owned until the session journal confirms the transition. When a recovered item is
+refused, the next verified history read completes the items before their turn's ending is
+published. An unavailable history read can be retried with backoff on the existing verified
+subscription. An oversized native error uses a bounded preview with a truncation marker. Shutdown
+drains accepted observations while the journal is open. If native history is still missing, the
+next start can recover from the original store using the recorded turn identity. The load report
+shows current and peak input bytes and admission refusals.
+Operation-log compaction at startup uses that writer's replacement path and completes the
+directory barrier before the daemon opens the log for new operations. A repaired tail also
+crosses a recovery barrier. The dispatcher bounds batch copies and rotates between files.
+Session and ingress writers share an fsync limit. The default pool allows three syncs at
+once, leaving one worker available for other I/O. Load diagnostics include fsync queue time.
+Startup pruning defers when the retained operation records exceed the replacement budget or
+the temporary write fails. The original log and its operation ids stay active in that case.
+If rename succeeds and directory sync fails, the active writer carries that directory
+barrier into its next durable append or clean close.
+
+The operation log records a successful end after the effect's own publication barrier.
+Project changes publish a complete snapshot with bounded buffers before returning or
+broadcasting it. Authoritative thread, provider and mesh snapshots also sync their directory
+entries before relying on the new names. Codex may recover a missing ownership entry from a
+YAAC journaled turn when the bound store and live harness both confirm that identity.
+Cold Codex recovery verifies the store binding and a journaled YAAC turn before probing.
+It checks the returned native thread id and joins an owned turn once per connection.
+A mismatched or unreachable backend leaves the original turn and pending requests open.
+If the verified native history is temporarily unavailable, the daemon schedules another
+read. It follows the provider’s history cursor in bounded batches until it finds the
+retained turn, and commits its items before its ending.
+The daemon records a stable Codex input origin before starting a user turn. On recovery,
+it can recognize that turn's input echo and preserve a separately identified external
+input in the same conversation.
+Provider coverage is published under `provider-ingress/` before Codex subscriptions or
+Claude query stdout can supply observations. Incoming carriers reserve decode workspace.
+When storage is slow, the daemon can keep receiving into a bounded, ordered ingress log.
+The ingress writer syncs its own files independently of the session journal. Both use the
+same storage volume. The applied cursor advances after destination barriers and permits
+reclaiming the covered segments. `yaacd load` reports reserved bytes, committed and
+applied positions, and possible history gaps.
+The provider registry captures the emitting adapter and its store before admitting an
+observation. Queued and buffered observations keep that binding across a provider
+reconfiguration. A pending request belongs to the store that raised it.
+The request ledger durably admits a change in an immutable recovery segment before it
+replaces `requests.json`. The ordinary request path publishes both files asynchronously.
+An unreadable primary or segment fences family retention and keeps verified records
+available. If the ledger paths fail, an already observed request can use the separate
+journal recovery directory. While all paths are unavailable, its input charge stays held
+until a durable copy exists or shutdown leaves ingress application pending.
+Family Delete drains outstanding record writes before its final local check. A request
+in the provider carrier, the thread input queue, or the pending ledger blocks removal.
+The final check and local cutoff execute together. The provider's receipt for a raised
+request follows the request ledger and journal barriers.
+For a recovered question, the ledger keeps both the original request identity and its
+saved answer. A live mesh tool receives the answer after the offer is durable. The
+daemon verifies its receipt before resolving the question. A detached question uses a
+stable queue entry and a durable handoff marker before a follow-up turn can start.
+Codex notifications that become transcript notices get a unique item ID at observation.
+Ingress records keep that ID through replay, so a later notice in the same turn or idle
+thread appears as a separate item after restart.
+
+If the provider can have dropped events upstream during an outage, the daemon retains
+the last verified prefix and shows “History may be incomplete since ‹time›” for the
+affected coverage. Reopening a thread can reread history the provider still has.
+Questions reissued by the provider follow the usual request and journal barriers.
+Codex continues running independently of the target connection.
+Recovery treats a missing file as first use or an absent optional snapshot. Uncertain reads
+of authoritative files stop recovery before serving or rewriting them. Claude also requires
+verified process-exit or PID-reuse evidence before removing a child from its ledger.
+An inspection failure leaves the last verified ownership and turn in place. The orphan
+poller reports the failure and backs off, and Stop withholds signals until it can verify
+the PID. A legacy daemon whose PID cannot be inspected prevents a successor from serving.
+
+On shutdown the daemon closes admission, stops scheduling new deliveries and drains accepted
+operations through their outcome. It keeps provider listeners and journals active through
+provider teardown, so requests and final output delivered in that interval reach the journal.
+Codex teardown detaches the YAAC connection. Claude Code teardown closes YAAC-owned queries
+and waits for their final events. If teardown fails or exceeds its wait, the daemon closes
+both adapter admission paths, drains accepted facts, and records an unverified stop in
+`yaacd load`. An open native coverage record remains recoverable. The clean marker follows
+the journal and store barriers, and the writer claim is released last. The load report
+includes the serving Node version.
+Failed initialization closes input sources and the persistence owner before releasing the
+same claim. A late cache result still belongs to the closed owner and cannot publish through
+it after a successor takes over.
+Provider-owned uploads use that same owner for blob and metadata publication. A finished
+Claude orphan poll checks its source again before translating history into transcript items
+or writing tool images. Claude query consumers finish under the old claim.
+
+Startup verifies existing journal replay data. An idle primary can open for append when it
+first receives an event. Reusing a seal requires both a clean root that records this seal
+format and matching journal file identities. The first clean stop after upgrading from a
+legacy writer, and clean stops after restoring a copy or returning from a legacy writer,
+seal any inherited journals. Two workers flush the replay data and publish its metadata
+off the event loop. `yaacd load` reports progress, and the root stays unclean until the
+work finishes. An unverified lineage or a cursor ahead of the recovered head starts a new
+epoch. Changes to positions, leases, replay coverage, recovered data or file names
+also require their own barriers before a clean marker.
+After an interrupted seal, a matching replay inode stamp preserves that inode's data
+barrier. Recovery still changes epochs and republishes the journal metadata and names.
+Journal maintenance checks the home writer claim and the journal's lifetime before
+replacing files. A closing writer drains admitted cursor maintenance, including its
+temporary file cleanup, before releasing the home.
 
 ## Window input and frames
 

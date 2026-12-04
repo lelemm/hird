@@ -55,6 +55,10 @@ fn a_failed_commit_changes_neither_items_nor_position() {
     cache.inject_fault(Some(Fault::BeforePosition));
     assert!(cache.commit_events(&x, &t, &[delta(4), delta(5)], delta(5).position_after()).is_err());
     cache.inject_fault(None);
+    assert!(matches!(
+        cache.commit_events(&x, &t, &[delta(6)], delta(6).position_after()),
+        Err(yaac_hub::cache::CacheError::JournalGap)
+    ));
     drop(cache);
     let mut cache = Cache::open(&path).unwrap();
     assert_eq!(text_and_position(&mut cache), Some((expected(3), 3)));

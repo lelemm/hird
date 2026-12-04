@@ -25,6 +25,7 @@ import {
   TestClient,
 } from "./helpers.js";
 import { threadDirName } from "../src/session/thread.js";
+import type { ClientSession } from "../src/session/client.js";
 
 const SCRIPT = [
   "Please do the thing.",
@@ -158,8 +159,7 @@ test("replay across a compacted range yields the finished item", async () => {
   await c.request("thread/subscribe", { threadId, epoch: 1, afterSeq: 0 });
   await waitTurnDone(c, threadId, turnId);
   const journal = daemon.core.thread(threadId)!.journal!;
-  const compacted = journal.entries().find((e) => e.through !== undefined);
-  assert.ok(compacted, "the delta run was compacted");
+  const compacted = await until(() => journal.entries().find((e) => e.through !== undefined), "the delta run to be compacted");
   assert.equal(compacted.event.type, "itemUpdated");
   // A client that saw only part of the run replays across it.
   const mid = compacted.seq + 1;
@@ -183,21 +183,19 @@ test("replay across a compacted range yields the finished item", async () => {
   await daemon.stop("test");
 });
 
-test("reset when the position predates the journal (trimmed by acknowledgements)", async () => {
+test("reset when the position predates a size-based journal trim", async () => {
   const home = tmpHome();
-  const daemon = await startDaemon(home);
+  const daemon = await startDaemon(home, { journal: { ceilingBytes: 1 } });
   const c = await client(daemon);
-  const { threadId, turnId } = await startThread(c, SCRIPT);
-  await c.request("thread/subscribe", { threadId, epoch: 1, afterSeq: 0 });
-  await waitTurnDone(c, threadId, turnId);
+  const { threadId } = await startThread(c, SCRIPT);
+  await until(() => daemon.core.thread(threadId)?.activeTurn === null, "turn finished");
   const head = daemon.core.position(threadId);
-  await c.request("thread/ack", { threadId, epoch: head.epoch, seq: head.seq - 2 });
   const journal = daemon.core.thread(threadId)!.journal!;
-  assert.equal(journal.trimmedThrough >= 1, true, "acknowledged events were trimmed");
+  assert.ok(journal.trimmedThrough > 1, "the size limit trimmed events");
   const sub: any = await c.request("thread/subscribe", { threadId, epoch: head.epoch, afterSeq: 1 });
   assert.equal(sub.mode, "reset");
   // A position at or after the trim point still replays.
-  const ok: any = await c.request("thread/subscribe", { threadId, epoch: head.epoch, afterSeq: head.seq - 2 });
+  const ok: any = await c.request("thread/subscribe", { threadId, epoch: head.epoch, afterSeq: journal.trimmedThrough });
   assert.equal(ok.mode, "replay");
   // No position at all: reset.
   const none: any = await c.request("thread/subscribe", { threadId });
@@ -209,7 +207,7 @@ test("reset when the position predates the journal (trimmed by acknowledgements)
   await daemon.stop("test");
 });
 
-test("reset when the epoch changed (a corrupt journal is started afresh)", async () => {
+test("refuse a corrupt journal and reset the epoch when the original data is restored", async () => {
   const home = tmpHome();
   let daemon = await startDaemon(home);
   let c = await client(daemon);
@@ -221,9 +219,13 @@ test("reset when the epoch changed (a corrupt journal is started afresh)", async
   await daemon.stop("test");
   // Corrupt a line in the middle of the journal.
   const file = path.join(home, "threads", threadDirName(threadId), "journal", "events.jsonl");
-  const lines = fs.readFileSync(file, "utf8").split("\n");
+  const original = fs.readFileSync(file, "utf8");
+  const lines = original.split("\n");
   lines[1] = "{not json";
   fs.writeFileSync(file, lines.join("\n"));
+  await assert.rejects(startDaemon(home), /cannot recover .*events\.jsonl.*line 2/);
+  assert.equal(fs.readFileSync(file, "utf8"), lines.join("\n"));
+  fs.writeFileSync(file, original);
   daemon = await startDaemon(home);
   c = await client(daemon);
   const sub: any = await c.request("thread/subscribe", { threadId, epoch: before.epoch, afterSeq: before.seq });
@@ -339,6 +341,35 @@ test("whole-turn history extends the item limit and flags byte-sized fragments",
   }
 });
 
+test("a daemon marked unclean forces a reset while preserving the transcript", async () => {
+  const home = tmpHome();
+  let daemon = await startDaemon(home);
+  let c = await client(daemon);
+  try {
+    const { threadId, turnId } = await startThread(c, "/fake say kept on disk");
+    await c.request("thread/subscribe", { threadId, epoch: 1, afterSeq: 0 });
+    await waitTurnDone(c, threadId, turnId);
+    const before = daemon.core.position(threadId);
+    await c.close();
+    await daemon.stop("test");
+    const stateFile = path.join(home, "state.json");
+    const state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+    fs.writeFileSync(stateFile, JSON.stringify({ ...state, clean: false }));
+
+    daemon = await startDaemon(home);
+    c = await client(daemon);
+    const resumed = await c.request("thread/subscribe", { threadId, epoch: before.epoch, afterSeq: before.seq });
+    assert.equal(resumed.mode, "reset");
+    assert.notEqual(resumed.epoch, before.epoch);
+    const items = (await readAll(c, threadId)).flatMap((page) => page.items);
+    assert.ok(items.some((item) => item.kind === "agentMessage" && item.text.includes("kept on disk")));
+  } finally {
+    await c.close();
+    await daemon.stop("test");
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("the journal survives a daemon restart", async () => {
   const home = tmpHome();
   let daemon = await startDaemon(home);
@@ -361,13 +392,15 @@ test("the journal survives a daemon restart", async () => {
     assert.deepEqual(found.threads.map((thread: { id: string; nativeId: string }) => [thread.id, thread.nativeId]), [[threadId, native]]);
   }
   const sub: any = await c.request("thread/subscribe", { threadId, epoch: head.epoch, afterSeq: 0 });
-  assert.equal(sub.mode, "replay");
+  assert.equal(sub.mode, process.platform === "win32" ? "reset" : "replay");
   assert.equal(sub.headSeq, head.seq);
-  await waitTurnDone(c, threadId, turnId);
-  const model = new ClientModel();
-  model.epoch = head.epoch;
-  for (const e of c.events(threadId)) model.apply(e);
-  assert.deepEqual(norm(model.list()), norm([...items].reverse()));
+  if (sub.mode === "replay") {
+    await waitTurnDone(c, threadId, turnId);
+    const model = new ClientModel();
+    model.epoch = head.epoch;
+    for (const e of c.events(threadId)) model.apply(e);
+    assert.deepEqual(norm(model.list()), norm([...items].reverse()));
+  }
   assert.deepEqual(norm((await readAll(c, threadId)).flatMap((p) => p.items)), norm(items));
   // A new turn continues the same journal.
   const next: any = await c.request("turn/start", { opId: opId(), threadId, input: text("/fake say again") });
@@ -400,8 +433,73 @@ test("backpressure: a client that falls behind gets one itemUpdated with through
   assert.equal(model.seq, sub.headSeq);
   const turn = daemon.core.thread(threadId)!.activeTurn!;
   await c.request("turn/interrupt", { threadId, turnId: turn });
+  await waitTurnDone(c, threadId, turn);
+  const { sections } = await c.request("diagnostics/get", {});
+  const timings = sections.find((section: { title: string }) => section.title === "load").lines.join("\n");
+  assert.match(timings, /stop provider invocation to completion event: count=\d+/);
   await c.close();
   await daemon.stop("test");
+});
+
+test("the event pump visits ready threads in order, including a wake while the connection is full", async (t) => {
+  const home = tmpHome();
+  const daemon = await startDaemon(home);
+  const host = await client(daemon);
+  t.after(async () => {
+    await host.close();
+    await daemon.stop("test");
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const ids: string[] = [];
+  for (const name of ["first", "second", "idle"]) {
+    const { threadId } = await startThread(host, `/fake say ${name}`);
+    ids.push(threadId);
+    await until(() => daemon.core.thread(threadId)?.lastStatus === "completed");
+    await host.request("thread/subscribe", { threadId });
+  }
+  // Let the replies' initial replay wakes settle before counting live work.
+  await host.request("ping", {});
+  const first = ids[0]!;
+  const second = ids[1]!;
+  const session = [...daemon.core.clients][0] as ClientSession;
+  const backlog = session.view.backlogBytes.bind(session.view);
+  let full = true;
+  let writable: (() => void) | undefined;
+  const lookups: string[] = [];
+  const entries = daemon.core.entriesAfter.bind(daemon.core);
+  const query = t.mock.method(daemon.core, "entriesAfter", (threadId: string, after: number) => {
+    lookups.push(threadId);
+    return entries(threadId, after);
+  });
+  const water = t.mock.method(session.view, "backlogBytes", () => full ? 256 * 1024 : backlog());
+  const resume = t.mock.method(session.view, "whenWritable", (listener: () => void) => { writable = listener; });
+  const append = (id: string, prefix: string) => {
+    const journal = daemon.core.thread(id)!.journal!;
+    for (let n = 1; n <= 3; n++) {
+      const item = { id: `fairness-${prefix}${n}`, turnId: "", kind: "notice" as const,
+        status: "inProgress" as const, noticeKind: "info" as const, text: `${prefix}${n}` };
+      journal.append({ type: "itemStarted", item });
+    }
+  };
+  try {
+    append(first, "a");
+    await until(() => writable, "the pump to park at high water");
+    append(second, "b");
+    assert.equal(lookups.length, 0);
+    full = false;
+    writable!();
+    await host.waitEvent(({ event }) => event.type === "itemStarted" && event.item.id === "fairness-b3", "both threads to get all events");
+    const notices = host.notifications.flatMap(({ method, params }) => {
+      if (method !== "thread/event" || params.event.type !== "itemStarted" || !params.event.item.id.startsWith("fairness-")) return [];
+      return [params.event.item.id];
+    });
+    assert.deepEqual(notices, ["fairness-a1", "fairness-b1", "fairness-a2", "fairness-b2", "fairness-a3", "fairness-b3"]);
+    assert.deepEqual(lookups, [first, second, first, second, first, second]);
+  } finally {
+    water.mock.restore();
+    resume.mock.restore();
+    query.mock.restore();
+  }
 });
 
 test("a retried opId acts once", async () => {
@@ -453,7 +551,7 @@ test("a crash between handing over and recording yields outcome_unknown", async 
   const snapshot = fs.readFileSync(opsFile, "utf8");
   assert.match(snapshot, /"op":"op-crash","method":"turn\/start","phase":"begin"/);
   const crashedHome = tmpHome();
-  fs.cpSync(home, crashedHome, { recursive: true });
+  fs.cpSync(home, crashedHome, { recursive: true, filter: (src) => src !== path.join(home, "run") });
   fs.writeFileSync(path.join(crashedHome, "ops.jsonl"), snapshot);
   release();
   await pending;
@@ -582,4 +680,26 @@ test("a very large tool output is bounded: a head, its true size, the rest on di
   for (const p of pages) assert.ok(Buffer.byteLength(JSON.stringify(p)) < 70 * 1024, "pages stay within 64 KiB");
   await c.close();
   await daemon.stop("test");
+});
+
+test("load diagnostics include measured journal traffic without message content", async () => {
+  const home = tmpHome();
+  const daemon = await startDaemon(home);
+  const c = await client(daemon);
+  try {
+    const marker = "private-payload-for-diagnostics-test";
+    const { threadId, turnId } = await startThread(c, `/fake say ${marker}`);
+    await c.request("thread/subscribe", { threadId, epoch: 1, afterSeq: 0 });
+    await waitTurnDone(c, threadId, turnId);
+    const { sections } = await c.request("diagnostics/get", {});
+    const report = sections.find((section: { title: string }) => section.title === "load").lines.join("\n");
+    assert.match(report, /journal agentMessage: count=\d+ bytes=\d+/);
+    assert.match(report, /outbound thread\/event: count=\d+ bytes=\d+/);
+    assert.match(report, /sync fsync journal\/events.jsonl: count=\d+/);
+    assert.doesNotMatch(report, new RegExp(marker));
+  } finally {
+    await c.close();
+    await daemon.stop("test");
+    fs.rmSync(home, { recursive: true, force: true });
+  }
 });

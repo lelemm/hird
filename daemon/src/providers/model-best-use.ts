@@ -2,7 +2,9 @@
 import * as path from "node:path";
 import type { ModelBestUse, ModelInfo } from "../protocol/generated/types.js";
 import { RpcError } from "../protocol/rpc.js";
-import { readJson, sha256Hex, writeJsonAtomic } from "../util/fsx.js";
+import { sha256Hex } from "../util/fsx.js";
+import { Persistence } from "../util/persist.js";
+import { recoveryJson, recoveryObject, RecoveryError } from "../util/recovery.js";
 
 const GUIDES = new Map([
   ["codex", "https://developers.openai.com/api/docs/guides/model-selection.md"],
@@ -157,14 +159,17 @@ export class ModelBestUses {
     private readonly changed: (kind: string) => void,
     private readonly log: (message: string) => void,
     private readonly loadGuide = downloadGuide,
+    private readonly persistence = new Persistence(log),
   ) {
     this.file = path.join(home, "model-best-use.json");
-    try {
-      this.saved = readJson<Record<string, CatalogState>>(this.file) ?? {};
-    } catch (error) {
-      this.log(`Could not read model guidance: ${String(error)}`);
-      this.saved = {};
+    const saved = recoveryJson<Record<string, CatalogState>>(this.file);
+    const strings = (value: unknown) => Array.isArray(value) && value.every((entry) => typeof entry === "string");
+    const pairs = (value: unknown) => Array.isArray(value) && value.every((entry) => strings(entry) && entry.length === 2);
+    if (saved !== undefined && (!recoveryObject(saved) || Object.values(saved).some((record) => !recoveryObject(record) ||
+      typeof record.fingerprint !== "string" || !strings(record.seen) || !pairs(record.generated) || !pairs(record.custom)))) {
+      throw new RecoveryError(this.file, "invalid model guidance records");
     }
+    this.saved = saved ?? {};
   }
 
   private catalog(kind: string): Catalog {
@@ -186,7 +191,7 @@ export class ModelBestUses {
       generated: [...catalog.generated], custom: [...catalog.custom],
     };
     const saved = { ...this.saved, [kind]: next };
-    writeJsonAtomic(this.file, saved);
+    this.persistence.replaceSync(this.file, "model-best-use.json", JSON.stringify(saved));
     this.saved[kind] = next;
   }
 

@@ -288,16 +288,22 @@ test("forge/pr/create: a timed-out create is outcome_unknown, recorded, and neve
   await daemon.stop("test");
 });
 
-test("forge/prs/changed after a commit; forge/pr/get with reviewers and checks", async () => {
+test("forge/prs/changed after a commit; forge/pr/get with reviewers and checks", async (t) => {
   const gh = new FakeGh();
   gh.prs = [{ number: 7, title: "Badge", state: "OPEN", headRefName: "feature/pr-badge", baseRefName: "main", body: "Desc", checks: [{ name: "lint", status: "COMPLETED", conclusion: "SUCCESS" }] }];
   const { daemon, c, threadId, work } = await setup(gh);
+  t.after(async () => {
+    await c.close();
+    await daemon.stop("test");
+  });
   await c.request("forge/prs", { threadId });
   const before = gh.calls.filter((x) => x[1] === "list").length;
   gh.prs[0]!.checks = [{ name: "lint", status: "IN_PROGRESS", conclusion: "" }];
   fs.writeFileSync(path.join(work, "c.txt"), "c\n");
   git(work, "add", ".");
   git(work, "commit", "-q", "-m", "More");
+  // A refresh already running before the commit can return the old HEAD.
+  await daemon.core.gitStatus.idle();
   await daemon.core.gitStatus.refresh(daemon.core.thread(threadId)!.record.repo!.root, true);
   const n = await until(() => c.notifications.find((x) => x.method === "forge/prs/changed" && x.params.prs[0]?.checks === "pending"), "refresh after the commit");
   assert.equal(n.params.prs[0].number, 7);
@@ -309,8 +315,6 @@ test("forge/prs/changed after a commit; forge/pr/get with reviewers and checks",
     { name: "reviewer2", state: "requested", required: false },
   ]);
   assert.equal(d.checks[0].name, "CI / lint");
-  await c.close();
-  await daemon.stop("test");
 });
 
 test("a fork with an upstream remote opens pull requests upstream, head owner:branch", async () => {

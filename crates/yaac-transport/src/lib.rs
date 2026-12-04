@@ -21,8 +21,9 @@
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::{Arc, Mutex};
 
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 
 pub mod bootstrap;
 pub mod local;
@@ -99,17 +100,29 @@ impl fmt::Debug for Stream {
 pub struct ChildGuard {
     child: Option<tokio::process::Child>,
     on_drop: Option<Box<dyn FnOnce() + Send>>,
+    stderr: Option<ChildStderr>,
+}
+
+struct ChildStderr {
+    tail: Arc<Mutex<Vec<u8>>>,
+    drain: tokio::task::JoinHandle<()>,
 }
 
 impl ChildGuard {
     /// Guards a child process: it is killed when the guard is dropped.
     pub fn process(child: tokio::process::Child) -> Self {
-        Self { child: Some(child), on_drop: None }
+        Self { child: Some(child), on_drop: None, stderr: None }
+    }
+
+    /// Guards a process and drains its piped stderr for startup diagnostics.
+    pub fn process_with_stderr(mut child: tokio::process::Child, inherit: bool) -> Self {
+        let stderr = child.stderr.take().map(|stderr| capture_stderr(stderr, inherit));
+        Self { child: Some(child), on_drop: None, stderr }
     }
 
     /// A guard that runs `f` when dropped (in-memory peers in tests).
     pub fn on_drop(f: impl FnOnce() + Send + 'static) -> Self {
-        Self { child: None, on_drop: Some(Box::new(f)) }
+        Self { child: None, on_drop: Some(Box::new(f)), stderr: None }
     }
 
     /// A guard that owns nothing.
@@ -136,11 +149,40 @@ impl ChildGuard {
             let _ = child.start_kill();
         }
     }
+
+    /// The bridge reports a refused daemon startup on stderr, outside the protocol stream.
+    pub async fn daemon_startup_error(&mut self) -> Option<String> {
+        const PREFIX: &str = "yaacd startup blocked: ";
+        let capture = self.stderr.as_mut()?;
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(250), &mut capture.drain).await;
+        let tail = capture.tail.lock().ok()?;
+        wsl::console_text(&tail).lines().rev().find_map(|line|
+            line.strip_prefix(PREFIX).map(|detail| detail.chars().take(1200).collect()))
+    }
+}
+
+fn capture_stderr(mut stderr: tokio::process::ChildStderr, inherit: bool) -> ChildStderr {
+    let tail = Arc::new(Mutex::new(Vec::new()));
+    let sink = tail.clone();
+    let drain = tokio::spawn(async move {
+        let mut buf = [0_u8; 4096];
+        while let Ok(n) = stderr.read(&mut buf).await {
+            if n == 0 { break; }
+            if inherit { eprint!("{}", String::from_utf8_lossy(&buf[..n])); }
+            if let Ok(mut data) = sink.lock() {
+                data.extend_from_slice(&buf[..n]);
+                let excess = data.len().saturating_sub(8192);
+                data.drain(..excess);
+            }
+        }
+    });
+    ChildStderr { tail, drain }
 }
 
 impl Drop for ChildGuard {
     fn drop(&mut self) {
         self.kill();
+        if let Some(stderr) = &self.stderr { stderr.drain.abort(); }
         if let Some(f) = self.on_drop.take() {
             f();
         }

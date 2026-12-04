@@ -5,6 +5,8 @@
 //   yaacd channel    debug bridge to the local channel endpoint
 //   yaacd mcp        the `yaac` MCP server on stdio, for one harness thread (started by the
 //                    harness; see src/mesh/bridge.ts)
+//   yaacd load       inspect the latest load sample and the current stop marker
+//   yaacd restore --fence  replace restored journal epochs at the next start
 //   yaacd version    print the build
 //
 // Environment: YAAC_HOME (state directory, default ~/.yaac), YAAC_SOCKET (socket path),
@@ -19,6 +21,8 @@ import { isMainThread } from "node:worker_threads";
 
 declare const __YAAC_BUILD__: string | undefined;
 export const BUILD: string = typeof __YAAC_BUILD__ === "string" ? __YAAC_BUILD__ : "0.1.0+dev";
+const STARTUP_BLOCKED = "yaacd startup blocked: ";
+const STARTUP_SEALING = "yaacd startup sealing: ";
 
 function flag(args: string[], name: string): string | undefined {
   const i = args.indexOf(name);
@@ -43,6 +47,7 @@ async function serve(args: string[]): Promise<void> {
       idleTimeoutMs,
       // How often a parent asks other targets for its workers' states (default 10 s).
       ...(env.YAAC_MESH_WORKER_POLL_MS && /^\d+$/.test(env.YAAC_MESH_WORKER_POLL_MS) ? { mesh: { workerPollMs: Number(env.YAAC_MESH_WORKER_POLL_MS) } } : {}),
+      onStartupSealing: ({ done, total }) => { process.stderr.write(`${STARTUP_SEALING}${done}/${total}\n`); },
       onExit: () => process.exit(0),
     });
   } catch (e) {
@@ -50,7 +55,9 @@ async function serve(args: string[]): Promise<void> {
       process.stderr.write(`yaacd: ${e.message}\n`);
       process.exit(0);
     }
-    throw e;
+    const detail = (e as Error).message.replace(/[\r\n]+/g, " ");
+    process.stderr.write(`${STARTUP_BLOCKED}${detail}\n`, () => process.exit(1));
+    return;
   }
   for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
     process.on(sig, () => void daemon.stop(`signal ${sig}`));
@@ -59,29 +66,63 @@ async function serve(args: string[]): Promise<void> {
 
 async function connect(channel?: { name: string; description?: string }): Promise<void> {
   const env = process.env;
-  const { defaultHome } = await import("./session/daemon.js");
-  const { channelPathFor, connectChannelSocket, connectDaemonSocket, socketPathFor } = await import("./session/server.js");
+  const { defaultHome, readStartupError } = await import("./session/daemon.js");
+  const { channelPathFor, connectChannelSocket, connectDaemonSocket, sealingRefusal, socketPathFor } = await import("./session/server.js");
   const home = defaultHome(env);
   const socket = channel ? channelPathFor(home) : socketPathFor(home, env);
   const dial = channel ? connectChannelSocket : connectDaemonSocket;
+  const startupError = (): string | undefined => {
+    try {
+      return readStartupError(home);
+    } catch (error) {
+      return (error as Error).message;
+    }
+  };
+  let childError = "";
+  let lastSeal: import("./session/server.js").SealProgress | undefined;
+  let lastSealAt = -Infinity;
+  const blocked = (): string | undefined => childError.split("\n")
+    .slice(0, -1)
+    .find((line) => line.startsWith(STARTUP_BLOCKED))?.slice(STARTUP_BLOCKED.length);
   let sock = await dial(socket);
   if (!sock) {
     // Nothing is serving: start the daemon, detached, so it outlives this bridge.
     const child = spawn(process.execPath, [...process.execArgv, process.argv[1]!, "serve"], {
       detached: true,
       windowsHide: true,
-      stdio: "ignore",
+      stdio: ["ignore", "ignore", "pipe"],
       env,
     });
+    let partial = "";
+    child.stderr?.setEncoding("utf8").on("data", (text: string) => {
+      childError = (childError + text).slice(-8192);
+      const lines = (partial + text).split("\n");
+      partial = lines.pop()!.slice(-1024);
+      for (const line of lines) {
+        if (!line.startsWith(STARTUP_SEALING)) continue;
+        const progress = /^(\d{1,9})\/(\d{1,9})$/.exec(line.slice(STARTUP_SEALING.length));
+        if (!progress) continue;
+        lastSeal = { done: Number(progress[1]), total: Number(progress[2]) };
+        lastSealAt = performance.now();
+        process.stderr.write(`${line}\n`);
+      }
+    });
+    child.on("error", (error) => { childError = `${STARTUP_BLOCKED}${error.message}\n`; });
     child.unref();
-    const deadline = Date.now() + 15000;
-    while (!sock && Date.now() < deadline) {
+    const began = performance.now();
+    const timeRemains = () => {
+      const now = performance.now();
+      return now - began < 15_000 || (now - began < 39_000 && now - lastSealAt < 4000);
+    };
+    while (!sock && !blocked() && timeRemains()) {
       await new Promise((r) => setTimeout(r, 50));
       sock = await dial(socket);
     }
     if (!sock) {
-      process.stderr.write(`yaacd ${channel ? "channel" : "connect"}: no daemon is serving on ${socket}\n`);
-      process.exit(1);
+      const error = blocked() ?? (lastSeal && sealingRefusal(lastSeal)) ?? startupError();
+      const line = error ? `${STARTUP_BLOCKED}${error}` : `yaacd ${channel ? "channel" : "connect"}: no daemon is serving on ${socket}`;
+      process.stderr.write(`${line}\n`, () => process.exit(1));
+      return;
     }
   }
   const s = sock;
@@ -92,11 +133,19 @@ async function connect(channel?: { name: string; description?: string }): Promis
   }
   process.stdin.pipe(s);
   s.pipe(process.stdout);
+  let receivedData = false;
+  let socketFailed = false;
+  s.once("data", () => { receivedData = true; });
   process.stdin.on("end", () => s.end());
   s.on("close", () => {
-    process.stdout.end(() => process.exit(0));
+    const error = receivedData ? undefined : blocked() ?? startupError();
+    if (error) {
+      process.stderr.write(`${STARTUP_BLOCKED}${error}\n`, () => process.stdout.end(() => process.exit(1)));
+    } else {
+      process.stdout.end(() => process.exit(socketFailed ? 1 : 0));
+    }
   });
-  s.on("error", () => process.exit(1));
+  s.on("error", () => { socketFailed = true; });
 }
 
 async function main(): Promise<void> {
@@ -122,12 +171,36 @@ async function main(): Promise<void> {
       await runBridge(process.env, [process.argv[1]!]);
       return;
     }
+    case "load": {
+      const { defaultHome, readLoadReport } = await import("./session/daemon.js");
+      process.stdout.write(readLoadReport(defaultHome()));
+      return;
+    }
+    case "restore": {
+      const fence = args.length === 1 && args[0] === "--fence";
+      const formatOne = args.length === 3 && args[0] === "--format-1" && args[1] === "--preserved-home";
+      if (!fence && !formatOne) {
+        process.stderr.write("usage: yaacd restore --fence | yaacd restore --format-1 --preserved-home <path>\n");
+        process.exitCode = 2;
+        return;
+      }
+      const { defaultHome, fenceRestoredHome, restoreFormatOne } = await import("./session/daemon.js");
+      try {
+        const home = defaultHome();
+        const result = fence ? await fenceRestoredHome(home) : await restoreFormatOne(home, args[2]!);
+        process.stdout.write(`${result}\n`);
+      } catch (error) {
+        process.stderr.write(`yaacd restore: ${(error as Error).message}\n`);
+        process.exitCode = 1;
+      }
+      return;
+    }
     case "version":
     case "--version":
       process.stdout.write(`${BUILD}\n`);
       return;
     default:
-      process.stderr.write("usage: yaacd serve [--idle-timeout <ms>] | yaacd connect | yaacd channel --name <app> | yaacd mcp | yaacd version\n");
+      process.stderr.write("usage: yaacd serve [--idle-timeout <ms>] | yaacd connect | yaacd channel --name <app> | yaacd mcp | yaacd load | yaacd restore --fence | yaacd version\n");
       process.exit(2);
   }
 }

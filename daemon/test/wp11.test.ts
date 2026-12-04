@@ -133,11 +133,11 @@ test("both caps at once, the never-cut rules, and an oversized index trimmed on 
     const mine = await idle(d, c, "/fake say mine");
     const rt = d.core.thread(mine)!;
     rt.record.updatedAt = "2025-01-01T00:00:00.000Z";
-    rt.saveRecord();
+    await rt.saveRecord();
     // Caps on again (30 days, 10 per instance): the index is trimmed by the same rules.
     const before = (await c.request("thread/sync", { token: "" })) as any;
     await c.request("discovery/caps", { opId: opId(), update: { enabled: true, maxThreads: 10 } });
-    await until(async () => !(await sync(c)).some((t) => t.nativeId === "old-0"), "the trim");
+    await rescan(c);
     const after = await sync(c);
     const natives = after.map((t) => t.nativeId);
     assert.deepEqual(natives.filter((n) => n?.startsWith("mid-")).sort(), Array.from({ length: 10 }, (_, i) => `mid-${i}`).sort(), "the 10 newest within 30 days");
@@ -515,9 +515,10 @@ test("stop_thread stops the whole subtree and holds it: notices, a real outcome 
     // The stopper's message starts it again (and the queued one goes with it).
     const back = await call(s.d, a, "send_message", { to: addressOf(s.d, w1), text: "/fake say resumed" });
     assert.equal(back.isError, false, back.text);
-    await until(() => !s.d.core.thread(w1)!.record.hold, "the hold released");
-    await untilIdle(s.d, w1);
-    const said = texts(await itemsOf(s.c, w1), "agentMessage");
+    const said = await until(async () => {
+      const output = texts(await itemsOf(s.c, w1), "agentMessage");
+      return output.includes("resumed") && output.includes("from other") ? output : undefined;
+    }, "both messages to appear after the durable hold release");
     assert.ok(said.includes("resumed") && said.includes("from other"), said.join(" | "));
   } finally {
     await s.done();

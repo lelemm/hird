@@ -14,7 +14,14 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Address, MeshBudget, MeshLimits, MeshMessage, MeshPeer, Receipt, RosterEntry, SpawnedThread, ThreadState, TurnId } from "../protocol/generated/types.js";
-import { ensureDir, readJson, removeQuietly, renameReplacing, writeJsonAtomic } from "../util/fsx.js";
+import { recordBytes, recordTime } from "../util/load.js";
+import { natural, recoverFileLines, recoveryJson, RecoveryError, recoveryObject } from "../util/recovery.js";
+import { ensureDir, fsyncMeasuredSync, syncDirectory, writeAtomic, writeCompleteSync } from "../util/fsx.js";
+import { Persistence } from "../util/persist.js";
+
+// Stable IDs also let the legacy dispatcher deduplicate a recovered passive report.
+export const TURN_REPORT = "m_turn_report_";
+export const SPAWN_RESULT = "m_spawn_result_";
 
 /** A message's life on this target. */
 export interface MessageRecord {
@@ -91,6 +98,8 @@ export interface RootState {
   granted: boolean;
   denied?: boolean;
   pendingRequest?: string | null;
+  /** Last journal-backed permission decision applied to this root. */
+  permissionSeq?: number;
   /** A budget notice is showing (until Continue). */
   exhaustedNoticed?: boolean;
 }
@@ -153,16 +162,111 @@ export const DEFAULT_POLICY: MeshPolicyState = {
 
 type LogLine = { op: "put"; rec: MessageRecord } | { op: "upd"; id: string; patch: Partial<MessageRecord> };
 
+/** Read the authoritative format-1 prefix without changing the originals during migration. */
+export function readFormatOne(home: string, truncateTail = false) {
+  const stateFile = path.join(home, "mesh", "state.json");
+  const logFile = path.join(home, "mesh", "messages.jsonl");
+  const loaded = readLegacyState(stateFile);
+  const state: StateFile = {
+    self: loaded.self ?? null,
+    roster: loaded.roster ?? [],
+    rosterAt: loaded.rosterAt ?? null,
+    policy: {
+      mode: typeof loaded.policy?.mode === "string" ? loaded.policy.mode : DEFAULT_POLICY.mode,
+      acceptFromOtherTargets: typeof loaded.policy?.acceptFromOtherTargets === "boolean" ? loaded.policy.acceptFromOtherTargets : DEFAULT_POLICY.acceptFromOtherTargets,
+      budget: { ...DEFAULT_POLICY.budget, ...(loaded.policy?.budget ?? {}) },
+      limits: { ...DEFAULT_POLICY.limits, ...(loaded.policy?.limits ?? {}) },
+    },
+    threads: loaded.threads ?? {},
+    roots: loaded.roots ?? {},
+    remoteRoots: loaded.remoteRoots ?? {},
+    tickets: loaded.tickets ?? {},
+    seqs: loaded.seqs ?? {},
+    labels: loaded.labels ?? {},
+    noTimeLimitDefault: true,
+  };
+  // P351, once per state file: the old 12-hour default becomes no time limit, for the
+  // target's default budget and for every root that took it from there (before P351 a
+  // 12-hour limit cannot be told apart from the default). A 12-hour limit chosen later stays.
+  if (!loaded.noTimeLimitDefault) {
+    if (state.policy.budget.wallClockSecs === OLD_DEFAULT_WALL_CLOCK) state.policy.budget.wallClockSecs = NO_TIME_LIMIT;
+    for (const rs of Object.values(state.roots)) {
+      if (rs?.allowance?.wallClockSecs === OLD_DEFAULT_WALL_CLOCK) rs.allowance.wallClockSecs = NO_TIME_LIMIT;
+    }
+  }
+  const records = new Map<string, MessageRecord>();
+  let lines = 0;
+  const existing = recoverFileLines(logFile, (line) => {
+    if (!recoveryObject(line)) throw new Error("expected a mesh log record");
+    if (line.op === "put") {
+      if (!recoveryObject(line.rec)) throw new Error("missing message record");
+      const rec = line.rec as unknown as MessageRecord;
+      const message = recoverMessage(rec.message);
+      if (records.has(message.id)) throw new Error("duplicate mesh message put");
+      advancePair(state, message);
+      records.set(message.id, rec);
+    } else if (line.op === "upd") {
+      if (typeof line.id !== "string" || !recoveryObject(line.patch)) throw new Error("invalid message update");
+      const record = records.get(line.id);
+      if (!record) throw new Error("message update has no original put");
+      if (line.patch.message !== undefined) {
+        const message = recoverMessage(line.patch.message);
+        if (message.id !== line.id || message.seq !== record.message.seq) throw new Error("message update changes its ID or sequence");
+        advancePair(state, message);
+      }
+      Object.assign(record, line.patch);
+    } else {
+      throw new Error("unknown mesh log record");
+    }
+    lines++;
+  }, undefined, truncateTail);
+  return { state, records, lines, existing };
+}
+
+function readLegacyState(stateFile: string): Partial<StateFile> {
+  const state = recoveryJson<Partial<StateFile>>(stateFile);
+  if (state === undefined) return {};
+  if (!recoveryObject(state)) throw new RecoveryError(stateFile, "expected a state object");
+  for (const key of ["threads", "roots", "remoteRoots", "tickets", "seqs", "labels", "policy"] as const) {
+    if (state[key] !== undefined && !recoveryObject(state[key])) {
+      throw new RecoveryError(stateFile, `invalid ${key} table`);
+    }
+  }
+  if (state.roster !== undefined && !Array.isArray(state.roster)) {
+    throw new RecoveryError(stateFile, "invalid roster");
+  }
+  if (Object.values(state.seqs ?? {}).some((seq) => !natural(seq))) {
+    throw new RecoveryError(stateFile, "invalid pair sequence");
+  }
+  return state;
+}
+
+function recoverMessage(value: unknown): MeshMessage {
+  if (!recoveryObject(value) || typeof value.id !== "string" || typeof value.from !== "string"
+    || typeof value.to !== "string" || !natural(value.seq) || typeof value.text !== "string") {
+    throw new Error("invalid mesh message");
+  }
+  return value as unknown as MeshMessage;
+}
+
+function advancePair(state: StateFile, { from, to, seq }: MeshMessage): void {
+  const key = `${from}\u0000${to}`;
+  state.seqs[key] = Math.max(state.seqs[key] ?? 0, seq);
+}
+
 export class MeshStore {
   readonly dir: string;
   state: StateFile;
   private readonly records = new Map<string, MessageRecord>();
+  private readonly sent = new Map<string, MessageRecord[]>();
   private readonly logFile: string;
   private readonly stateFile: string;
   private fd: number;
   private lines = 0;
+  private writeFailure: Error | undefined;
+  private closed = false;
 
-  constructor(home: string) {
+  constructor(home: string, private readonly persistence = new Persistence(() => {})) {
     this.dir = path.join(home, "mesh");
     ensureDir(this.dir);
     try {
@@ -172,91 +276,67 @@ export class MeshStore {
     }
     this.stateFile = path.join(this.dir, "state.json");
     this.logFile = path.join(this.dir, "messages.jsonl");
-    const loaded = readJson<Partial<StateFile>>(this.stateFile) ?? {};
-    this.state = {
-      self: loaded.self ?? null,
-      roster: loaded.roster ?? [],
-      rosterAt: loaded.rosterAt ?? null,
-      policy: {
-        mode: typeof loaded.policy?.mode === "string" ? loaded.policy.mode : DEFAULT_POLICY.mode,
-        acceptFromOtherTargets: typeof loaded.policy?.acceptFromOtherTargets === "boolean" ? loaded.policy.acceptFromOtherTargets : DEFAULT_POLICY.acceptFromOtherTargets,
-        budget: { ...DEFAULT_POLICY.budget, ...(loaded.policy?.budget ?? {}) },
-        limits: { ...DEFAULT_POLICY.limits, ...(loaded.policy?.limits ?? {}) },
-      },
-      threads: loaded.threads ?? {},
-      roots: loaded.roots ?? {},
-      remoteRoots: loaded.remoteRoots ?? {},
-      tickets: loaded.tickets ?? {},
-      seqs: loaded.seqs ?? {},
-      labels: loaded.labels ?? {},
-      noTimeLimitDefault: true,
-    };
-    // P351, once per state file: the old 12-hour default becomes no time limit, for the
-    // target's default budget and for every root that took it from there (before P351 a
-    // 12-hour limit cannot be told apart from the default). A 12-hour limit chosen later stays.
-    if (!loaded.noTimeLimitDefault) {
-      if (this.state.policy.budget.wallClockSecs === OLD_DEFAULT_WALL_CLOCK) this.state.policy.budget.wallClockSecs = NO_TIME_LIMIT;
-      for (const rs of Object.values(this.state.roots)) {
-        if (rs?.allowance?.wallClockSecs === OLD_DEFAULT_WALL_CLOCK) rs.allowance.wallClockSecs = NO_TIME_LIMIT;
-      }
-    }
-    const incompleteLine = this.load();
-    this.fd = fs.openSync(this.logFile, "a", 0o600);
-    if (incompleteLine) fs.writeSync(this.fd, "\n");
+    const { state, records, lines, existing } = readFormatOne(home, true);
+    this.state = state;
+    for (const record of records.values()) this.remember(record);
+    this.lines = lines;
     if (this.lines > 2 * this.records.size + 1000) this.compact();
+    const append = fs.constants.O_WRONLY | fs.constants.O_APPEND;
+    this.fd = fs.openSync(this.logFile, existing ? append : append | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
+    try {
+      // A prior process could have left a complete record in the page cache, or created
+      // the name without syncing its parent. Duplicate puts must be durable as well.
+      fsyncMeasuredSync(this.fd, "mesh/messages.jsonl");
+      syncDirectory(this.dir);
+      syncDirectory(home);
+    } catch (error) {
+      this.close();
+      throw error;
+    }
   }
 
-  private load(): boolean {
-    let text = "";
-    try {
-      text = fs.readFileSync(this.logFile, "utf8");
-    } catch {
-      return false;
+  private remember(rec: MessageRecord): void {
+    advancePair(this.state, rec.message);
+    this.records.set(rec.message.id, rec);
+    if (rec.outbox && rec.sender && rec.sentTurn !== undefined) {
+      const earlier = this.sent.get(rec.sender);
+      if (earlier) earlier.push(rec);
+      else this.sent.set(rec.sender, [rec]);
     }
-    for (const raw of text.split("\n")) {
-      if (!raw.trim()) continue;
-      let line: LogLine;
-      try {
-        line = JSON.parse(raw) as LogLine;
-      } catch {
-        continue; // a torn last line: that write was never acknowledged
-      }
-      this.lines++;
-      if (line.op === "put") {
-        if (!this.records.has(line.rec.message.id)) this.records.set(line.rec.message.id, line.rec);
-      } else {
-        const r = this.records.get(line.id);
-        if (r) Object.assign(r, line.patch);
-      }
-    }
-    // Keep future puts readable even if the last write stopped partway through a line.
-    return text.length > 0 && !text.endsWith("\n");
   }
 
   private append(line: LogLine): void {
-    fs.writeSync(this.fd, `${JSON.stringify(line)}\n`);
-    fs.fsyncSync(this.fd);
+    this.requireWritable();
+    const started = performance.now();
+    const data = `${JSON.stringify(line)}\n`;
+    try {
+      writeCompleteSync(this.fd, data, this.logFile);
+      fsyncMeasuredSync(this.fd, "mesh/messages.jsonl");
+    } catch (error) {
+      this.writeFailure = error as Error;
+      throw error;
+    }
+    recordBytes(`mesh ${line.op}`, Buffer.byteLength(data));
+    recordTime(`mesh ${line.op}`, started);
     this.lines++;
   }
 
-  /** Rewrites the log with one line per record. */
-  compact(): void {
-    const tmp = `${this.logFile}.tmp`;
-    const body = [...this.records.values()].map((rec) => JSON.stringify({ op: "put", rec } satisfies LogLine)).join("\n");
-    fs.writeFileSync(tmp, body ? `${body}\n` : "", { mode: 0o600 });
-    const fd = fs.openSync(tmp, "r");
-    fs.fsyncSync(fd);
-    fs.closeSync(fd);
-    // Windows does not replace a file that has an open handle: ours is closed for the swap.
-    fs.closeSync(this.fd);
-    try {
-      renameReplacing(tmp, this.logFile);
-      this.lines = this.records.size;
-    } catch {
-      removeQuietly(tmp); // the log is kept whole; compaction is retried on a later start
-    } finally {
-      this.fd = fs.openSync(this.logFile, "a", 0o600);
+  /** Rewrites the log with one line per record, before opening the writer. */
+  private compact(): void {
+    function* puts(records: Iterable<MessageRecord>): Generator<string> {
+      for (const rec of records) yield `${JSON.stringify({ op: "put", rec } satisfies LogLine)}\n`;
     }
+    writeAtomic(this.logFile, puts(this.records.values()));
+    this.lines = this.records.size;
+  }
+
+  private requireWritable(): void {
+    if (this.writeFailure) throw this.writeFailure;
+    if (this.closed) throw new Error("mesh store is closed");
+  }
+
+  get writable(): boolean {
+    return !this.closed && !this.writeFailure;
   }
 
   get(id: string): MessageRecord | undefined {
@@ -265,9 +345,10 @@ export class MeshStore {
 
   /** Stores a new message durably. Returns false (and changes nothing) when the id is known. */
   put(rec: MessageRecord): boolean {
+    this.requireWritable();
     if (this.records.has(rec.message.id)) return false;
     this.append({ op: "put", rec });
-    this.records.set(rec.message.id, rec);
+    this.remember(rec);
     return true;
   }
 
@@ -275,12 +356,21 @@ export class MeshStore {
     const r = this.records.get(id);
     if (!r) return undefined;
     this.append({ op: "upd", id, patch });
+    if (patch.message) advancePair(this.state, patch.message);
     Object.assign(r, patch);
     return r;
   }
 
+  get size(): number {
+    return this.records.size;
+  }
+
   all(): MessageRecord[] {
     return [...this.records.values()];
+  }
+
+  sentBy(threadId: string): readonly MessageRecord[] {
+    return this.sent.get(threadId) ?? [];
   }
 
   /** A thread's mailbox entries in a given state, in arrival order. */
@@ -292,8 +382,21 @@ export class MeshStore {
     return out;
   }
 
-  save(): void {
-    writeJsonAtomic(path.join(this.dir, "state.json"), this.state);
+  save(state = this.state): void {
+    this.requireWritable();
+    try {
+      this.persistence.replaceSync(this.stateFile, "mesh/state.json", JSON.stringify(state));
+    } catch (error) {
+      this.writeFailure = error as Error;
+      throw error;
+    }
+  }
+
+  /** Publish recovered pair sequences before allowing a return to a pre-log-recovery build. */
+  saveForDowngrade(): void {
+    this.requireWritable();
+    fsyncMeasuredSync(this.fd, "mesh/messages.jsonl");
+    this.save();
   }
 
   thread(id: string): ThreadMesh {
@@ -310,13 +413,17 @@ export class MeshStore {
   }
 
   nextSeq(from: Address, to: Address): number {
-    const key = `${from}\u0000${to}`;
-    const n = (this.state.seqs[key] ?? 0) + 1;
-    this.state.seqs[key] = n;
-    return n;
+    const key = this.pairKey(from, to);
+    return (this.state.seqs[key] ?? 0) + 1;
+  }
+
+  private pairKey(from: Address, to: Address): string {
+    return `${from}\u0000${to}`;
   }
 
   close(): void {
+    if (this.closed) return;
+    this.closed = true;
     try {
       fs.closeSync(this.fd);
     } catch {

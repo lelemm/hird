@@ -17,7 +17,10 @@ import type {
 } from "../protocol/generated/types.js";
 import { canonical } from "../protocol/json.js";
 import { RpcError } from "../protocol/rpc.js";
-import { ensureDir, randomId, readJson, writeJsonAtomic } from "../util/fsx.js";
+import { ensureDir, randomId, syncDirectory } from "../util/fsx.js";
+import { Generation } from "../util/generation.js";
+import { Persistence } from "../util/persist.js";
+import { recoveryJson, recoveryObject, RecoveryError } from "../util/recovery.js";
 import { hasModelBestUse, ModelBestUses, modelUseId } from "./model-best-use.js";
 import type { StoreToolImage } from "./tool-images.js";
 import type { HarnessHome, HarnessProvider, MeshHooks, ProbeResult, ProviderEvent, ProviderFactory } from "./types.js";
@@ -28,9 +31,17 @@ export interface Instance {
   descriptor: ProviderDescriptor;
   /** The harness catalog before applying instance settings. */
   catalog: ModelInfo[];
-  /** Unsubscribes from the provider's events. */
+  /** Ends calls through the adapter and unsubscribes from its events. */
   off?: () => void;
 }
+
+/** A provider observation keeps the adapter and store that produced it. */
+export interface ProviderEventBinding {
+  readonly instance: Instance | undefined;
+  readonly store: string | null;
+}
+
+type EventListener = (instance: string, event: ProviderEvent, binding: ProviderEventBinding) => void;
 
 interface InstancesFile {
   instances: ProviderInstanceConfig[];
@@ -45,12 +56,37 @@ function kindDisplayName(kind: string): string {
   return kind.length > 0 ? kind[0]!.toUpperCase() + kind.slice(1) : kind;
 }
 
+function guardAdapter(adapter: HarnessProvider, id: string, generation: Generation): HarnessProvider {
+  const methods = new Map<PropertyKey, { method: unknown; guarded: (...args: unknown[]) => unknown }>();
+  return new Proxy(adapter, {
+    get(target, key) {
+      const method = Reflect.get(target, key, target);
+      if (typeof method !== "function") return method;
+      const known = methods.get(key);
+      if (known && known.method === method) return known.guarded;
+      const guarded = (...args: unknown[]): unknown => {
+        if (key === "dispose") {
+          generation.end();
+          return Reflect.apply(method, target, args);
+        }
+        generation.check(`provider ${id} ${String(key)}`);
+        return Reflect.apply(method, target, args);
+      };
+      methods.set(key, { method, guarded });
+      return guarded;
+    },
+  });
+}
+
 export class ProviderRegistry {
+  private disposing = false;
+  private detached = false;
+  private readonly backgroundProbes = new Set<Promise<void>>();
   private factories = new Map<string, ProviderFactory>();
   private byId = new Map<string, Instance>();
   private stored: ProviderInstanceConfig[] = [];
   private revisions: Record<string, number> = {};
-  private eventListeners = new Set<(instance: string, event: ProviderEvent) => void>();
+  private eventListeners = new Set<EventListener>();
   private descriptorListeners = new Set<(descriptor: ProviderDescriptor) => void>();
   private readonly file: string;
   private readonly bestUses: ModelBestUses;
@@ -63,13 +99,16 @@ export class ProviderRegistry {
     private readonly log: (line: string) => void,
     private readonly providerRemoved?: (id: string) => void,
     private readonly storeToolImage?: StoreToolImage,
+    private readonly persistence = new Persistence(log),
+    private readonly openIngress?: (instance: string, store: string) => Promise<import("./ingress.js").IngressSource>,
+    private readonly decodeBudget?: import("./ingress-byte-stream.js").DecodeBudget,
   ) {
     this.file = path.join(home, "instances.json");
     this.bestUses = new ModelBestUses(home, (kind) => {
       for (const instance of this.byId.values()) {
         if (instance.config.kind === kind) this.setDescriptor(instance, instance.descriptor, false);
       }
-    }, log);
+    }, log, undefined, persistence);
   }
 
   /** The agent mesh: offer the `yaac` tools to every provider instance, now and when created. */
@@ -87,7 +126,7 @@ export class ProviderRegistry {
     return [...this.factories.keys()];
   }
 
-  onEvent(listener: (instance: string, event: ProviderEvent) => void): () => void {
+  onEvent(listener: EventListener): () => void {
     this.eventListeners.add(listener);
     return () => this.eventListeners.delete(listener);
   }
@@ -99,7 +138,13 @@ export class ProviderRegistry {
 
   /** Reads the stored configuration and creates every instance (not yet probed). */
   load(): void {
-    const file = readJson<InstancesFile>(this.file) ?? { instances: [] };
+    const recovered = recoveryJson<InstancesFile>(this.file);
+    const file = recovered === undefined ? { instances: [] } : recovered;
+    if (!recoveryObject(file) || !Array.isArray(file.instances) || file.instances.some((instance) => !recoveryObject(instance) ||
+      typeof instance.id !== "string" || typeof instance.kind !== "string") ||
+      (file.revisions !== undefined && (!recoveryObject(file.revisions) || Object.values(file.revisions).some((value) => !Number.isSafeInteger(value))))) {
+      throw new RecoveryError(this.file, "invalid provider instance snapshot");
+    }
     this.stored = file.instances ?? [];
     this.revisions = file.revisions ?? {};
     for (const config of this.configs()) this.materialise(config);
@@ -119,7 +164,7 @@ export class ProviderRegistry {
   }
 
   private save(): void {
-    writeJsonAtomic(this.file, { instances: this.stored, revisions: this.revisions } satisfies InstancesFile);
+    this.persistence.replaceSync(this.file, "instances.json", JSON.stringify({ instances: this.stored, revisions: this.revisions } satisfies InstancesFile));
   }
 
   private displayName(config: ProviderInstanceConfig, base?: string): string {
@@ -213,6 +258,7 @@ export class ProviderRegistry {
   }
 
   private materialise(config: ProviderInstanceConfig): Instance {
+    const generation = new Generation();
     const factory = this.factories.get(config.kind);
     let provider: HarnessProvider | null = null;
     let descriptor: ProviderDescriptor;
@@ -223,23 +269,44 @@ export class ProviderRegistry {
     } else {
       const stateDir = path.join(this.home, "providers", config.id);
       ensureDir(stateDir);
-      provider = factory.create({
+      syncDirectory(path.dirname(stateDir));
+      syncDirectory(this.home);
+      provider = guardAdapter(factory.create({
         config: this.applied(config),
         stateDir,
+        persistence: this.persistence,
+        ...(this.openIngress ? { openIngress: (store: string) => this.openIngress!(config.id, store) } : {}),
+        decodeBudget: this.decodeBudget,
         home: this.home,
         env: this.env,
         log: (l) => this.log(`[${config.id}] ${l}`),
         storeToolImage: this.storeToolImage,
-      });
+      }), config.id, generation);
       if (this.meshHooks) provider.attachMesh?.(this.meshHooks(config.id));
       descriptor = this.placeholder(config, "probing");
     }
     const instance: Instance = { config, provider, descriptor, catalog: [] };
     if (provider) {
-      instance.off = provider.events.on((event) => {
-        if (event.type === "descriptorChanged") void this.probe(config.id);
-        for (const l of [...this.eventListeners]) l(config.id, event);
+      const off = provider.events.on((event) => {
+        const binding = { instance, store: instance.descriptor.store.key ?? null };
+        if (event.type === "descriptorChanged" && !this.disposing) {
+          const probe = this.probe(config.id);
+          this.backgroundProbes.add(probe);
+          const remove = () => this.backgroundProbes.delete(probe);
+          void probe.then(remove, remove);
+        }
+        let accepted = true;
+        for (const l of [...this.eventListeners]) {
+          const result: unknown = l(config.id, event, binding);
+          if (result === false) accepted = false;
+        }
+        return accepted;
       });
+      instance.off = () => {
+        generation.end();
+        off();
+        instance.off = undefined;
+      };
     }
     this.byId.set(config.id, instance);
     return instance;
@@ -323,7 +390,7 @@ export class ProviderRegistry {
 
   private setDescriptor(instance: Instance, next: ProviderDescriptor, observe = true, config = instance.config): void {
     // Ignore a probe finishing after its instance was replaced or removed.
-    if (this.byId.get(config.id) !== instance) return;
+    if (this.detached || this.byId.get(config.id) !== instance) return;
     const off = new Set(config.disabledModelIds ?? []);
     const fallback = this.needsModelFallback(instance.catalog, off)
       ? instance.catalog.find((m) => !m.hidden && !off.has(m.id))?.id : undefined;
@@ -356,7 +423,7 @@ export class ProviderRegistry {
       if (index < 0) instances.push(config);
       else instances[index] = config;
     }
-    writeJsonAtomic(this.file, { instances, revisions } satisfies InstancesFile);
+    this.persistence.replaceSync(this.file, "instances.json", JSON.stringify({ instances, revisions } satisfies InstancesFile));
     this.revisions = revisions;
     this.stored = instances;
     instance.config = config;
@@ -493,9 +560,9 @@ export class ProviderRegistry {
       instance.config = config;
       return config;
     }
+    await instance.provider?.dispose().catch(() => {});
     instance.off?.();
     this.providerRemoved?.(instance.config.id);
-    await instance.provider?.dispose().catch(() => {});
     const next = this.materialise(this.stored.find((c) => c.id === config.id) ?? config);
     next.descriptor = { ...next.descriptor, revision: instance.descriptor.revision };
     await this.probeOne(next);
@@ -508,18 +575,32 @@ export class ProviderRegistry {
     if (instance.config.implicit) {
       throw new RpcError("invalid_params", "an implicit default instance cannot be removed; disable it instead");
     }
+    await instance.provider?.dispose().catch(() => {});
     instance.off?.();
     this.providerRemoved?.(instance.config.id);
-    await instance.provider?.dispose().catch(() => {});
     this.byId.delete(id);
     this.stored = this.stored.filter((c) => c.id !== id);
     this.save();
   }
 
   async dispose(): Promise<void> {
-    for (const i of this.byId.values()) {
-      i.off?.();
-      await i.provider?.dispose().catch(() => {});
-    }
+    this.disposing = true;
+    await Promise.allSettled(this.backgroundProbes);
+    if (this.detached) return;
+    const settled = await Promise.allSettled([...this.byId.values()].map(async (instance) => {
+      try {
+        await instance.provider?.dispose();
+      } finally {
+        instance.off?.();
+      }
+    }));
+    const failed = settled.find((result): result is PromiseRejectedResult => result.status === "rejected");
+    if (failed) throw failed.reason;
+  }
+
+  /** Close the YAAC side of the boundary even when a provider never confirms disposal. */
+  detach(): void {
+    this.detached = true;
+    for (const instance of this.byId.values()) instance.off?.();
   }
 }

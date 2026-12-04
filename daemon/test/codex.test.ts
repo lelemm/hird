@@ -12,6 +12,7 @@ import { ThreadInUseError } from "../src/providers/codex/provider.js";
 import { acceptedKinds, serverVersion } from "../src/providers/codex/provider.js";
 import { mapItem } from "../src/providers/codex/mapping.js";
 import type { Exec } from "../src/providers/codex/backend.js";
+import { CodexConnection, ConnectError } from "../src/providers/codex/rpc.js";
 import { InputOutcomeUnknown, type ProviderEvent, type ProviderInput } from "../src/providers/types.js";
 import { FakeCodex, fixture, rpcError, type Step } from "./fixtures/codex/fake-codex.js";
 
@@ -57,9 +58,12 @@ async function rig(opts: Partial<CodexOptions> = {}, init?: unknown): Promise<Ri
     events,
     logs,
     async done() {
-      await provider.dispose();
-      await fake.close();
-      fs.rmSync(dir, { recursive: true, force: true });
+      try {
+        await provider.dispose();
+      } finally {
+        await fake.close();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
     },
   };
 }
@@ -842,6 +846,7 @@ test("codex: reconnects when the socket drops and rejoins the threads it held", 
     r.fake.handlers.set("turn/start", () => ({ turn: { id: TURN_ID, status: "inProgress" } }));
     await r.provider.startThread({ cwd: "/w" }, input("go"));
     assert.equal(r.fake.connections, 1);
+    idleThread(r.fake, THREAD_ID, { type: "active" });
     r.fake.dropConnections();
     await until(() => r.events.some((e) => e.type === "controlChanged" && e.thread === THREAD_ID && !!e.control.uncertain));
     await until(() => r.fake.connections === 2 && r.fake.requests("thread/resume").length === 1);
@@ -933,6 +938,18 @@ test("codex backend: an explicit socket is connect-only; distinct failure reason
     const r0 = await p0.probe();
     assert.equal(r0.status, "unreachable");
     await p0.dispose();
+
+    const open = CodexConnection.open;
+    CodexConnection.open = async () => { throw new ConnectError("other", "endpoint inspection EIO"); };
+    const unknown = homeProvider(dir, failExec);
+    try {
+      const status = await unknown.probe();
+      assert.equal(status.status, "unreachable");
+      assert.match(status.statusMessage ?? "", /endpoint inspection EIO/);
+    } finally {
+      CodexConnection.open = open;
+      await unknown.dispose();
+    }
 
     const cases: Array<[Record<string, Awaited<ReturnType<Exec>>>, string]> = [
       [{ "--version": { code: null, stdout: "", stderr: "", spawnError: "ENOENT" } }, "notInstalled"],

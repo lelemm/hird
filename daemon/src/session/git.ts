@@ -13,7 +13,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { GitStatus, RepoLocation } from "../protocol/generated/types.js";
 import { Limiter, run } from "../util/exec.js";
-import { nowIso, readJson, writeJsonAtomic } from "../util/fsx.js";
+import { nowIso, readJson } from "../util/fsx.js";
+import { Persistence } from "../util/persist.js";
 
 export const GIT_TIMEOUT_MS = 10_000;
 /** The empty tree: what a repository without commits is compared with. */
@@ -170,6 +171,7 @@ export class GitStatusStore {
     private readonly git: GitRunner,
     private readonly limiter: Limiter,
     private readonly onChange: (root: string) => void,
+    private readonly persistence = new Persistence(() => {}),
   ) {
     let loaded: StoreFile | undefined;
     try {
@@ -230,11 +232,12 @@ export class GitStatusStore {
   }
 
   save(): void {
+    if (this.closed) return;
     if (this.saveTimer) {
       clearTimeout(this.saveTimer);
       this.saveTimer = null;
     }
-    writeJsonAtomic(this.file, this.data);
+    this.persistence.replaceSync(this.file, "git-status.json", JSON.stringify(this.data), false);
   }
 
   /** Resolves once nothing is being computed (tests, shutdown). */

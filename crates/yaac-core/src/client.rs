@@ -2,7 +2,8 @@
 //! hub's answers and notifications to [`AppState`], and remembers what each outstanding
 //! request was for. No I/O of its own: everything goes through a [`HubLink`].
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::time::Instant;
 
 use serde_json::{Value, json};
 use yaac_protocol::attach::{self, HelloResult, RoutedNotification, RoutedRequest, TargetStateParams};
@@ -12,7 +13,7 @@ use yaac_protocol::{
     Address, ClientId, Control, InstanceId, ItemBody, ItemId, MeshBudgetAction, MeshBudgetResult, NoticeKind,
     OpId, ProviderListResult, ProviderUpdatedParams, RequestId, RequestResponse, RequestState, SubscribeMode,
     TargetId, ThreadEvent, ThreadEventParams, ThreadId, ThreadReadResult, ThreadRemovedParams, ThreadState,
-    ThreadSubscribeResult, ThreadSummary, ThreadSyncResult, ThreadUpdatedParams, Timestamp,
+    ThreadSubscribeResult, ThreadSummary, ThreadSyncResult, ThreadUpdatedParams, Timestamp, TurnId,
 };
 
 use crate::agents::root_of;
@@ -305,8 +306,86 @@ struct ModeChangeResults {
     offline: Vec<String>,
 }
 
+#[derive(Debug, Default)]
+struct WindowLoad {
+    pumps: u64,
+    active_pumps: u64,
+    messages: u64,
+    max_messages: u64,
+    pump_us: u64,
+    max_pump_us: u64,
+    frames: u64,
+    frame_us: u64,
+    max_frame_us: u64,
+    max_pumps_per_frame: u64,
+    pumps_at_frame: u64,
+    stop: WindowControl<TurnId>,
+    approval: WindowControl<RequestId>,
+}
+
+#[derive(Debug)]
+struct WindowControl<T> {
+    pending: Option<(ThreadKey, T, Instant)>,
+    next_frame: Option<Instant>,
+    to_event: VecDeque<u64>,
+    to_frame: VecDeque<u64>,
+}
+
+impl<T> Default for WindowControl<T> {
+    fn default() -> Self {
+        Self { pending: None, next_frame: None, to_event: VecDeque::new(), to_frame: VecDeque::new() }
+    }
+}
+
+impl<T: PartialEq> WindowControl<T> {
+    fn confirm(&mut self, key: &ThreadKey, id: &T) {
+        if self.pending.as_ref().is_some_and(|(thread, expected, _)| thread == key && expected == id)
+            && let Some((_, _, sent)) = self.pending.take()
+        {
+            Self::record(&mut self.to_event, sent);
+            self.next_frame = Some(sent);
+        }
+    }
+
+    fn frame(&mut self) {
+        if let Some(sent) = self.next_frame.take() {
+            Self::record(&mut self.to_frame, sent);
+        }
+    }
+
+    fn record(samples: &mut VecDeque<u64>, sent: Instant) {
+        if samples.len() == 128 { samples.pop_front(); }
+        samples.push_back(sent.elapsed().as_micros() as u64);
+    }
+
+    fn summarize(samples: &VecDeque<u64>) -> String {
+        let mut ordered: Vec<_> = samples.iter().copied().collect();
+        ordered.sort_unstable();
+        let percentile = |pct: usize| ordered.get((pct * ordered.len()).div_ceil(100).saturating_sub(1)).copied().unwrap_or(0);
+        format!("n={} p50={} µs p95={} µs p99={} µs max={} µs", ordered.len(), percentile(50), percentile(95), percentile(99), ordered.last().copied().unwrap_or(0))
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn control_timing_waits_for_matching_event_and_frame() {
+    let thread = ThreadKey::new(TargetId::new("test-target"), ThreadId::new("test-thread"));
+    let turn = TurnId::new("running-turn");
+    let mut load = WindowControl::default();
+    load.pending = Some((thread.clone(), turn.clone(), Instant::now()));
+    load.confirm(&thread, &TurnId::new("different-turn"));
+    assert!(load.to_event.is_empty());
+    load.confirm(&thread, &turn);
+    assert_eq!(load.to_event.len(), 1);
+    assert!(load.to_frame.is_empty());
+    load.frame();
+    assert_eq!(load.to_frame.len(), 1);
+    assert!(load.pending.is_none());
+}
+
 /// The window's attach-protocol client.
 pub struct Client {
+    load: WindowLoad,
     message_device: Option<yaac_protocol::MessageDevice>,
     /// The state everything is drawn from.
     pub state: AppState,
@@ -456,6 +535,7 @@ impl Client {
         message_device: Option<yaac_protocol::MessageDevice>,
     ) -> Self {
         let mut c = Self {
+            load: WindowLoad::default(),
             message_device,
             state: AppState::new(),
             host_update_op: None,
@@ -564,6 +644,8 @@ impl Client {
 
     /// Fail the old link's unanswered calls as uncertain while keeping the window's state.
     pub fn connection_lost(&mut self) {
+        self.load.stop.pending = None;
+        self.load.approval.pending = None;
         for target in &mut self.state.targets {
             target.older_sessions_unsupported = false;
         }
@@ -627,6 +709,9 @@ impl Client {
 
     /// Apply hub messages and local call failures. Returns whether anything was processed.
     pub fn pump(&mut self) -> bool {
+        let started = std::time::Instant::now();
+        self.load.pumps += 1;
+        let mut messages = 0;
         let unavailable = std::mem::take(&mut self.unavailable);
         let mut any = !unavailable.is_empty();
         if any {
@@ -638,14 +723,50 @@ impl Client {
         for _ in 0..100_000 {
             let Some(msg) = self.link.poll() else { break };
             any = true;
+            messages += 1;
             self.handle(msg);
         }
         if any {
             // Targets may have been added or changed: show the hub's SSH records on them.
             self.map_ssh_records();
             if self.state.copies.dirty && !self.state.hub.reconnecting { self.follow_copies(); }
+            let elapsed = started.elapsed().as_micros() as u64;
+            self.load.active_pumps += 1;
+            self.load.messages += messages;
+            self.load.max_messages = self.load.max_messages.max(messages);
+            self.load.pump_us += elapsed;
+            self.load.max_pump_us = self.load.max_pump_us.max(elapsed);
         }
         any
+    }
+
+    /// Records renderer-side work without blocking or scheduling another frame.
+    pub fn observe_frame(&mut self, elapsed: std::time::Duration) {
+        let elapsed = elapsed.as_micros() as u64;
+        let load = &mut self.load;
+        load.frames += 1;
+        load.frame_us += elapsed;
+        load.max_frame_us = load.max_frame_us.max(elapsed);
+        load.max_pumps_per_frame = load.max_pumps_per_frame.max(load.pumps - load.pumps_at_frame);
+        load.pumps_at_frame = load.pumps;
+        load.stop.frame();
+        load.approval.frame();
+    }
+
+    /// Aggregate message-pump and rendering costs for the existing diagnostic report.
+    pub fn load_summary(&self) -> String {
+        let load = &self.load;
+        format!(
+            "messages={} active pumps={} max messages/pump={} mean pump={:.1} µs max pump={} µs\nframes={} mean frame={:.1} µs max frame={} µs max pumps/frame={}\nStop send to event {}\nStop send to frame {}\nApproval send to event {}\nApproval send to frame {}",
+            load.messages, load.active_pumps, load.max_messages,
+            load.pump_us as f64 / load.active_pumps.max(1) as f64, load.max_pump_us,
+            load.frames, load.frame_us as f64 / load.frames.max(1) as f64, load.max_frame_us,
+            load.max_pumps_per_frame,
+            WindowControl::<TurnId>::summarize(&load.stop.to_event),
+            WindowControl::<TurnId>::summarize(&load.stop.to_frame),
+            WindowControl::<RequestId>::summarize(&load.approval.to_event),
+            WindowControl::<RequestId>::summarize(&load.approval.to_frame),
+        )
     }
 
     fn request(&mut self, method: &str, params: Value, call: Call) -> RpcId {
@@ -2439,6 +2560,15 @@ impl Client {
                     ThreadEvent::ItemStarted(e) | ThreadEvent::ItemCompleted(e)
                         if matches!(&e.item.body, ItemBody::Notice(nn) if nn.notice_kind == NoticeKind::BudgetExhausted));
                 self.state.apply_thread_event(&target, &ev);
+                if !stale_epoch {
+                    match &ev.event {
+                        ThreadEvent::TurnCompleted(event) => self.load.stop.confirm(&key, &event.turn_id),
+                        ThreadEvent::RequestChanged(event) if event.state == RequestState::Resolved => {
+                            self.load.approval.confirm(&key, &event.request_id);
+                        }
+                        _ => {}
+                    }
+                }
                 if stale_epoch {
                     // A new journal: rebuild from a snapshot.
                     if let Some(t) = self.state.transcripts.get_mut(&key) {
@@ -2960,6 +3090,9 @@ impl Client {
         }
         let op = saved_op.unwrap_or_else(|| self.op_id());
         let params = json!({ "opId": op, "threadId": key.thread, "requestId": request_id, "response": response });
+        if matches!(response, RequestResponse::Approval(_)) && !self.state.hub.reconnecting {
+            self.load.approval.pending = Some((key.clone(), request_id.clone(), Instant::now()));
+        }
         self.routed(&key.target, m::REQUEST_RESPOND, params, Call::Respond { key: key.clone(), request_id: request_id.clone(), op });
     }
 
@@ -2967,6 +3100,9 @@ impl Client {
     pub fn interrupt(&mut self, key: &ThreadKey) {
         let Some(turn) = self.state.transcripts.get(key).and_then(|t| t.active_turn.clone()) else { return };
         let params = json!({ "threadId": key.thread, "turnId": turn });
+        if !self.state.hub.reconnecting {
+            self.load.stop.pending = Some((key.clone(), turn, Instant::now()));
+        }
         self.routed(&key.target, m::TURN_INTERRUPT, params, Call::Interrupt(key.clone()));
     }
 

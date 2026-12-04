@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { SUBAGENT_READ_ONLY } from "../src/providers/fake/index.js";
-import { client, fakeOf, opId, readAll, startDaemon, startThread, text, tmpHome, until, waitTurnDone, RpcFailure } from "./helpers.js";
+import { FAKE, client, fakeOf, opId, readAll, startDaemon, startThread, text, tmpHome, until, waitTurnDone, RpcFailure } from "./helpers.js";
 
 const inUse = (e: unknown) => e instanceof RpcFailure && e.code === "thread_in_use";
 
@@ -121,7 +121,7 @@ test("sub-agents: an approval a sub-agent asks for is on its own thread, journal
   await daemon.stop("test");
 });
 
-test("sub-agents: stored ones are listed under their parent, outside the number cap, old ones cut by age", async () => {
+test("sub-agents: stored ones are listed under their parent, outside the number cap, old ones cut by age", async (t) => {
   const home = tmpHome();
   const daemon = await startDaemon(home);
   const fake = fakeOf(daemon);
@@ -131,8 +131,13 @@ test("sub-agents: stored ones are listed under their parent, outside the number 
   fake.addStoredSubagent(parent, { title: "Old helper", daysOld: 90 });
   for (let i = 0; i < 5; i++) fake.addStoredSubagent(lonely, { title: `Helper ${i}` });
   const c = await client(daemon);
+  t.after(async () => {
+    await c.close();
+    await daemon.stop("test");
+    fs.rmSync(home, { recursive: true, force: true });
+  });
   await c.request("discovery/caps", { opId: opId(), update: { maxThreads: 4 } });
-  await until(async () => (await summaries(c)).some((s) => s.title === "Recent helper"), "the stored sub-agent");
+  await c.request("provider/refresh", { instance: FAKE });
   const all = await summaries(c);
   const p = all.find((s) => s.nativeId === parent);
   const recent = all.find((s) => s.title === "Recent helper");
@@ -146,8 +151,6 @@ test("sub-agents: stored ones are listed under their parent, outside the number 
   assert.ok(top.some((s) => s.nativeId === parent) && top.some((s) => s.nativeId === lonely));
   assert.equal(all.filter((s) => s.subagent && s.spawnedBy.endsWith(`/${all.find((x) => x.nativeId === lonely).id}`)).length, 4, "at most maxThreads per parent");
   assert.equal(p.children, 1);
-  await c.close();
-  await daemon.stop("test");
 });
 
 test("sub-agents: a parent whose turn ended while its background sub-agents run is waiting, then running when the harness resumes it", async () => {

@@ -217,7 +217,7 @@ test("a native singleton Delete question goes to the inbox and submits to the or
   assert.equal(fs.existsSync(runtime.dir), false);
   fakeOf(daemon).events.emit({ type: "threadChanged", info });
   const requestId = "standalone-late-question";
-  emitLateDeletedQuestion(daemon, native, requestId);
+  await emitLateDeletedQuestion(daemon, native, requestId);
   const inbox = () => host.request<InboxListResult>("inbox/list", {});
   const [late] = (await inbox()).requests;
   assert.equal(late?.requestKind, "dialog");
@@ -243,7 +243,10 @@ test("a native singleton Delete question goes to the inbox and submits to the or
     assert.deepEqual(response, { requestKind: "question", answers: { q: { selected: [], other: "The report" } } });
     const record = JSON.parse(fs.readFileSync(path.join(home, "deleted-questions", `${late.requestId}.json`), "utf8"));
     assert.equal(record.phase, "offered");
-    fakeOf(daemon).events.emit({ type: "requestResolved", thread, requestId: request, by: "client", answer: response });
+    await new Promise<void>((resolve, reject) => fakeOf(daemon).events.emit({
+      type: "requestResolved", thread, requestId: request, by: "client", answer: response,
+      persisted: error => error ? reject(error) : resolve(),
+    }));
   };
   const reply = { opId: opId(), requestId: late.requestId, response: { requestKind: "dialog", action: "answer", values: { q0: "The report" } } };
   await host.request("inbox/respond", reply);
@@ -251,15 +254,16 @@ test("a native singleton Delete question goes to the inbox and submits to the or
   await assert.rejects(host.request("inbox/respond", { ...reply, opId: opId() }), { code: "request_not_pending" });
   assert.equal(effects, 1);
   assert.deepEqual((await inbox()).requests, []);
-  emitLateDeletedQuestion(daemon, native, requestId);
+  await emitLateDeletedQuestion(daemon, native, requestId);
   assert.deepEqual((await inbox()).requests, []);
   assert.equal(await visible(), false);
   assert.equal(fs.existsSync(runtime.dir), false);
-  fakeOf(daemon).events.emit({
+  await new Promise<void>((resolve, reject) => fakeOf(daemon).events.emit({
     type: "requestRaised", thread: native, turnId: "late-turn", requestId: "late-approval",
     request: { requestKind: "approval", approvalKind: "command", title: "Run report?", command: "echo report",
       decisions: [{ id: "allow-this-run", label: "Allow", kind: "allow" }] },
-  });
+    persisted: error => error ? reject(error) : resolve(),
+  }));
   const [approval] = (await inbox()).requests;
   assert.equal(approval?.requestKind, "dialog");
   assert.equal(approval.title, "From a deleted worker");
@@ -272,7 +276,10 @@ test("a native singleton Delete question goes to the inbox and submits to the or
     assert.equal(request, "late-approval");
     assert.deepEqual(response, { requestKind: "approval", decision: "allow-this-run" });
     effects++;
-    fakeOf(daemon).events.emit({ type: "requestResolved", thread, requestId: request, by: "client", answer: response });
+    await new Promise<void>((resolve, reject) => fakeOf(daemon).events.emit({
+      type: "requestResolved", thread, requestId: request, by: "client", answer: response,
+      persisted: error => error ? reject(error) : resolve(),
+    }));
   };
   const approvalReply = { opId: opId(), requestId: approval.requestId, response: { requestKind: "dialog", action: "decision0" } };
   await host.request("inbox/respond", approvalReply);
@@ -280,6 +287,80 @@ test("a native singleton Delete question goes to the inbox and submits to the or
   assert.equal(effects, 2);
   assert.deepEqual((await inbox()).requests, []);
   assert.equal(await visible(), false);
+});
+
+test("queued questions from a deleted worker keep their original store after a provider rebind", async (t) => {
+  const home = tmpHome();
+  const daemon = await startDaemon(home);
+  const host = await client(daemon);
+  const open = fs.promises.open;
+  let release!: () => void;
+  const proceed = new Promise<void>(resolve => { release = resolve; });
+  t.after(async () => {
+    release();
+    fs.promises.open = open;
+    await host.close();
+    await daemon.stop("test");
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const { threadId, turnId } = await startThread(host, "/fake say ready");
+  await host.request("thread/subscribe", { threadId, epoch: 1, afterSeq: 0 });
+  await waitTurnDone(host, threadId, turnId);
+  const { native, storeKey } = daemon.core.thread(threadId)!.record;
+  assert.ok(storeKey);
+  await host.request("thread/delete", { threadId, opId: opId(), alsoInHarness: true });
+  const beforeRebind = fakeOf(daemon);
+  const primary = path.join(home, "deleted-questions");
+  let reached!: () => void;
+  let held = false;
+  const fsync = new Promise<void>(resolve => { reached = resolve; });
+  fs.promises.open = async (...args) => {
+    const handle = await open(...args);
+    const file = String(args[0]);
+    if (!held && path.dirname(file) === primary && path.basename(file).includes(".tmp-")) {
+      held = true;
+      const sync = handle.sync.bind(handle);
+      handle.sync = async () => { reached(); await proceed; await sync(); };
+    }
+    return handle;
+  };
+  const first = emitLateDeletedQuestion(daemon, native, "old-store-first");
+  void first.catch(() => {});
+  await fsync;
+  const both = Promise.all([first, emitLateDeletedQuestion(daemon, native, "old-store-second")]);
+  void both.catch(() => {});
+  try {
+    await host.request("providerInstance/update", {
+      opId: opId(), id: FAKE, env: { FAKE_STORE: path.join(home, "store-b") }, confirmStoreChange: true,
+    });
+    assert.notEqual(daemon.core.registry.get(FAKE)?.descriptor.store.key, storeKey);
+    assert.notEqual(fakeOf(daemon), beforeRebind);
+  } finally {
+    release();
+  }
+  await both;
+  const { requests } = await host.request<InboxListResult>("inbox/list", {});
+  assert.equal(requests.length, 2);
+  const observed = requests.map(item => {
+    assert.equal(item.requestKind, "dialog");
+    const { requestId, title } = item;
+    assert.equal(title, "From a deleted worker");
+    const { source } = JSON.parse(fs.readFileSync(path.join(primary, requestId + ".json"), "utf8"));
+    assert.equal(source.store, storeKey);
+    assert.equal(source.native, native);
+    return source.requestId;
+  });
+  assert.deepEqual(observed.sort(), ["old-store-first", "old-store-second"]);
+  assert.equal(daemon.core.threadByNative(FAKE, native), undefined);
+  const replacement = daemon.core.registry.get(FAKE)!.provider!;
+  let answers = 0;
+  replacement.hasPendingRequest = () => true;
+  replacement.respond = async () => { answers++; };
+  await assert.rejects(host.request("inbox/respond", {
+    opId: opId(), requestId: requests[1]!.requestId,
+    response: { requestKind: "dialog", action: "answer", values: { q0: "Stay here" } },
+  }), code("provider_unavailable"));
+  assert.equal(answers, 0);
 });
 
 test("a daemon reopens a staged deleted question while its primary store is still blocked", async (t) => {
@@ -301,7 +382,7 @@ test("a daemon reopens a staged deleted question while its primary store is stil
   await host.request("thread/delete", { threadId: start.threadId, opId: opId(), alsoInHarness: true });
   const primary = path.join(home, "deleted-questions");
   fs.writeFileSync(primary, "fixture: primary directory unavailable");
-  emitLateDeletedQuestion(daemon, native, "before-reopen");
+  await emitLateDeletedQuestion(daemon, native, "before-reopen");
   const inbox = () => host.request<InboxListResult>("inbox/list", {});
   const [late] = (await inbox()).requests;
   assert.ok(late);
@@ -316,6 +397,63 @@ test("a daemon reopens a staged deleted question while its primary store is stil
     response: { requestKind: "dialog", cancelled: true } });
   assert.deepEqual((await inbox()).requests, []);
   assert.ok(fs.statSync(primary).isFile());
+});
+
+test("a deleted worker request delivered during provider disposal crosses its durability barrier before stop", async (t) => {
+  const home = tmpHome();
+  let daemon = await startDaemon(home);
+  let host = await client(daemon);
+  const open = fs.promises.open;
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  t.after(async () => {
+    fs.promises.open = open;
+    release();
+    await host.close();
+    await daemon.stop("test");
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const started = await startThread(host, "/fake say done");
+  await host.request("thread/subscribe", { threadId: started.threadId, epoch: 1, afterSeq: 0 });
+  await waitTurnDone(host, started.threadId, started.turnId);
+  const { native } = daemon.core.thread(started.threadId)!.record;
+  await host.request("thread/delete", { threadId: started.threadId, opId: opId(), alsoInHarness: true });
+  const provider = fakeOf(daemon);
+  const dispose = provider.dispose.bind(provider);
+  let persisted = false;
+  provider.dispose = async () => {
+    await emitLateDeletedQuestion(daemon, native, "late-during-dispose");
+    persisted = true;
+    await dispose();
+  };
+  let syncing = false;
+  const prefix = path.join(home, "deleted-questions") + path.sep;
+  fs.promises.open = (async (...args: Parameters<typeof open>) => {
+    const fd = await open(...args);
+    if (String(args[0]).startsWith(prefix) && String(args[0]).includes(".tmp-")) {
+      const sync = fd.sync.bind(fd);
+      fd.sync = async () => { syncing = true; await held; await sync(); };
+    }
+    return fd;
+  }) as typeof open;
+  await host.close();
+  const stopped = daemon.stop("hold deleted-worker storage during stop");
+  try {
+    await until(() => syncing);
+    assert.equal(persisted, false);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(home, "state.json"), "utf8")).clean, false);
+  } finally {
+    release();
+    await stopped;
+    fs.promises.open = open;
+  }
+  assert.equal(persisted, true);
+  daemon = await startDaemon(home);
+  host = await client(daemon);
+  const [late] = (await host.request<InboxListResult>("inbox/list", {})).requests;
+  assert.equal(late?.requestKind, "dialog");
+  assert.equal(late.title, "From a deleted worker");
+  assert.match(JSON.stringify(late.layout), /Where should I continue/);
 });
 
 test("input validation: models from the live list, images only where the model can see them", async () => {

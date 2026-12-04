@@ -156,6 +156,7 @@ test("P344: a queued `!command` edited without its `!` becomes an ordinary messa
     sub = await c.request("thread/subscribe", { threadId });
     assert.equal(sub.queued[0].shellCommand, undefined);
     await waitTurnDone(c, threadId, turnId);
+    await until(() => fakeOf(d).received.at(-1)?.input.text === "/fake say plain now", "dispatch of the edited queued input");
     await untilIdle(d, threadId);
     assert.equal(fakeOf(d).shellRuns.length, 0);
     assert.equal(fakeOf(d).received.at(-1)!.input.text, "/fake say plain now");

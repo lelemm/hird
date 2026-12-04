@@ -443,7 +443,7 @@ test("codex + session layer: early foreign events are journaled before a sub-age
     await c.request("provider/refresh", { instance: instance.id });
     const before = daemon.core.threadByNative(instance.id, legacy.id)!;
     delete before.record.metadataPending; // Restore the record shape the old unknown-event path wrote.
-    before.saveRecord();
+    await before.saveRecord();
     const sync = () => c.request("thread/sync", {});
     assert.equal((await sync()).changed.find((t: any) => t.nativeId === legacy.id).cwd, home);
 
@@ -576,8 +576,7 @@ test("a queued Codex turn whose start reply is lost is shown as uncertain and ne
     const uncertain = () => rt.journal!.entries().some(({ event }) => event.type === "itemCompleted" &&
       event.item.kind === "notice" && event.item.text.includes("Delivery of a queued message is uncertain") &&
       event.item.text.includes("Exactly once"));
-    await until(uncertain, "the uncertain-delivery notice");
-    assert.equal(rt.userQueue.length, 0);
+    await until(() => uncertain() && rt.userQueue.length === 0, "the uncertain-delivery notice and retired queue entry");
     await c.close();
     await daemon.stop("test restart");
 

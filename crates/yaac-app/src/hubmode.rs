@@ -12,6 +12,42 @@ use yaac_hub::{HubConfig, HubError, run_hub, run_wanted_hub};
 
 use crate::{attach::AttachConfig, local_hub};
 
+/// Use the ordinary attach connection. This command never starts a hub.
+fn print_load(build: &str) -> Result<(), Box<dyn std::error::Error>> {
+    use std::time::Duration;
+    use serde_json::{Value, json};
+    use yaac_protocol::attach::{self, ConnectionStatus, HelloResult};
+
+    let timeout = Duration::from_secs(3);
+    let paths = yaac_hub::HubPaths::from_env()?;
+    let client = yaac_hub::client::HubClient::connect(&paths.socket())?;
+    let hello: HelloResult = serde_json::from_value(
+        client.request_blocking(attach::names::HELLO, json!({ "build": build }), timeout)
+            .map_err(|error| error.message)?
+    )?;
+    client.request_blocking(yaac_hub::protocol::names::STATUS, json!({}), timeout)
+        .map_err(|error| error.message)?;
+    let mut daemons = Vec::new();
+    for target in hello.targets.iter().filter(|target| target.state.status == ConnectionStatus::Connected) {
+        let outcome = client.request_blocking(attach::names::REQUEST, json!({
+            "target": target.id,
+            "method": yaac_protocol::methods::names::DIAGNOSTICS_GET,
+            "params": {},
+        }), timeout);
+        let load = match outcome {
+            Ok(result) => result["sections"].as_array().and_then(|sections| {
+                sections.iter().find(|section| section["title"] == "load").cloned()
+            }).unwrap_or(Value::Null),
+            Err(error) => json!({ "errorCode": error.code }),
+        };
+        daemons.push(json!({ "target": target.id, "load": load }));
+    }
+    let hub = std::fs::read(paths.data_dir.join("hub-load.json"))
+        .ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    println!("{}", serde_json::to_string_pretty(&json!({ "hub": hub, "daemons": daemons }))?);
+    Ok(())
+}
+
 /// Run the hub until it exits (idle with nothing attached and `always` off, `hub/shutdown`, a
 /// signal, or a move to another machine). `args`: after `hub`.
 pub fn run(build: &str, args: &[String]) -> ExitCode {
@@ -19,6 +55,15 @@ pub fn run(build: &str, args: &[String]) -> ExitCode {
         [] => (false, false),
         [flag] if flag == "--reclaim" => (true, false),
         [flag] if flag == "--if-wanted" => (false, true),
+        [flag] if flag == "--load" => {
+            return match print_load(build) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("yaac hub: {error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         [flag] if flag == "--activate" || flag == "--retire" => {
             let result = AttachConfig::from_env().and_then(|config| {
                 if flag == "--activate" {
@@ -36,7 +81,7 @@ pub fn run(build: &str, args: &[String]) -> ExitCode {
             };
         }
         _ => {
-            eprintln!("usage: yaac hub [--activate|--retire|--reclaim]");
+            eprintln!("usage: yaac hub [--activate|--retire|--reclaim|--load]");
             return ExitCode::from(2);
         }
     };

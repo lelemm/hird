@@ -16,7 +16,8 @@ import type {
 import type { NativeDeleteMember } from "../providers/types.js";
 import { canonical } from "../protocol/json.js";
 import { RpcError } from "../protocol/rpc.js";
-import { ensureDir, sha256Hex } from "../util/fsx.js";
+import { ensureDir, fsyncMeasuredSync, sha256Hex, syncDirectory, writeCompleteSync } from "../util/fsx.js";
+import { recoverFileLines } from "../util/recovery.js";
 import type { ArchiveSpaceSample } from "./retention-space.js";
 
 const LEASE_MS = 120_000;
@@ -102,23 +103,27 @@ export class RetentionJournal {
   private readonly preparing = new Map<string, string>();
   private readonly sealed = new Set<string>();
   private readonly invoking = new Set<string>();
+  private readonly committing = new Map<string, { info: Command; work: Promise<void> }>();
   private readonly closedDeleteAddresses = new Map<string, string>();
   private readonly removedNatives = new Set<string>();
   private readonly retiredAddresses = new Set<string>();
   private readonly committedNativeRemovals = new Set<string>();
   private usable = true;
 
-  constructor(private readonly home: string, log: (line: string) => void, private readonly now = Date.now) {
+  constructor(private readonly home: string, log: (line: string) => void, private readonly now = Date.now,
+    private readonly requireOwner = () => {}) {
     this.file = path.join(home, "housekeeping", "ops", "thread-family.jsonl");
     try {
-      const raw = fs.readFileSync(this.file, "utf8");
-      const lines = raw.split("\n");
-      // An incomplete tail was never acknowledged as durably recorded. Do not
-      // append over it and turn it into a complete, corrupt record.
-      const tail = lines.pop();
-      if (tail) this.usable = false;
-      for (const line of lines.filter(Boolean)) this.replay(JSON.parse(line) as Entry);
-      if (!this.usable) log("Family retention journal ends in a partial record. Review is required before another operation.");
+      const exists = recoverFileLines(this.file, row => this.replay(row as Entry), () => {
+        this.usable = false;
+        log("Family retention journal ends in a partial record. Review is required before another operation.");
+      }, false);
+      if (exists && this.usable) {
+        const fd = fs.openSync(this.file, "r");
+        try { fsyncMeasuredSync(fd, "housekeeping/ops/thread-family.jsonl"); }
+        finally { fs.closeSync(fd); }
+        this.syncNames(path.dirname(this.file));
+      }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
         this.usable = false;
@@ -189,27 +194,29 @@ export class RetentionJournal {
   private write(entry: Entry): void {
     if (!this.usable) throw new RpcError("retention_journal_unavailable", "The target could not verify its retention journal.");
     try {
+      this.requireOwner();
       const directory = path.dirname(this.file);
       ensureDir(directory);
       const newFile = !fs.existsSync(this.file);
       const fd = fs.openSync(this.file, "a", 0o600);
       try {
-        fs.writeFileSync(fd, JSON.stringify(entry) + "\n");
-        fs.fsyncSync(fd);
+        writeCompleteSync(fd, JSON.stringify(entry) + "\n", this.file);
+        fsyncMeasuredSync(fd, "housekeeping/ops/thread-family.jsonl");
       } finally {
         fs.closeSync(fd);
       }
-      if (newFile && process.platform !== "win32") {
-        for (let parent = directory; ; parent = path.dirname(parent)) {
-          const dir = fs.openSync(parent, "r");
-          try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); }
-          if (parent === this.home || path.dirname(parent) === parent) break;
-        }
-      }
+      if (newFile) this.syncNames(directory);
       this.replay(entry);
     } catch (error) {
       this.usable = false;
       throw new RpcError("retention_journal_unavailable", `The target could not journal this step: ${(error as Error).message}`);
+    }
+  }
+
+  private syncNames(directory: string): void {
+    for (let parent = directory; ; parent = path.dirname(parent)) {
+      syncDirectory(parent);
+      if (parent === this.home || path.dirname(parent) === parent) break;
     }
   }
 
@@ -338,21 +345,36 @@ export class RetentionJournal {
     }
   }
 
-  async commitDelete(command: HousekeepingCommandRef, verify: VerifyDelete, publish: (evidence: DeleteEvidence[]) => void): Promise<void> {
+  async commitDelete(command: HousekeepingCommandRef, verify: VerifyDelete,
+    publish: (evidence: DeleteEvidence[]) => Promise<void>): Promise<void> {
     const { info, receipt } = this.duplicate("deleteCommit", command);
     if (receipt?.committed) return;
+    const inflight = this.committing.get(info.cleanupId);
+    if (inflight) {
+      if (info.inputDigest === inflight.info.inputDigest) return inflight.work;
+      throw new RpcError("retention_stopped", "Another local Delete commit is in progress for this family.");
+    }
+    const work = this.finishDeleteCommit(command, info, verify, publish);
+    this.committing.set(info.cleanupId, { info, work });
+    try { await work; }
+    finally { this.committing.delete(info.cleanupId); }
+  }
+
+  private async finishDeleteCommit(command: HousekeepingCommandRef, info: Command, verify: VerifyDelete,
+    publish: (evidence: DeleteEvidence[]) => Promise<void>): Promise<void> {
     const operation = this.matching(command, true);
     if (operation.plan.action !== "delete"
       || (operation.commit && operation.commit.entry.opId !== command.opId)) {
       throw new RpcError("retention_stopped", "This participant has not verified all native removals.");
     }
     const evidence = await this.verifyDelete(operation, verify);
+    this.duplicate("deleteCommit", command);
     if (operation.commit?.entry.opId === command.opId && operation.commit.committed) return;
     if (this.matching(command, true) !== operation || (operation.commit && operation.commit.entry.opId !== command.opId)) {
       throw new RpcError("family_changed", "The reserved Delete changed before its local commit.");
     }
     if (!operation.commit) this.write({ ...info, kind: "deleteCommit" });
-    publish(evidence);
+    await publish(evidence);
     this.write({ kind: "deleteCommitted", cleanupId: command.cleanupId, opId: command.opId });
   }
 

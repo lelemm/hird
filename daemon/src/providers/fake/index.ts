@@ -212,7 +212,7 @@ export class FakeProvider implements HarnessProvider {
   private external = new Map<NativeId, ExternalControl>();
   private timers = new Set<NodeJS.Timeout>();
   /** Background sub-agents still running (`/fake subagent … | background`), stopped on dispose. */
-  private backgroundRuns = new Set<AbortController>();
+  private backgroundRuns = new Map<AbortController, Promise<void>>();
   private disposed = false;
   /** Conversations deleted here (a shared store must not bring them back). */
   private removed = new Set<NativeId>();
@@ -303,8 +303,17 @@ export class FakeProvider implements HarnessProvider {
     return t;
   }
 
-  private emit(event: ProviderEvent): void {
-    if (!this.disposed) this.events.emit(event);
+  private emit(event: ProviderEvent): boolean {
+    return this.disposed || this.events.emit(event);
+  }
+
+  private async emitWithCredit(event: ProviderEvent, signal: AbortSignal): Promise<void> {
+    do {
+      const persistence = this.ctx.persistence;
+      if (!persistence || signal.aborted) throw new Aborted();
+      await persistence.waitForCapacity(signal);
+      if (signal.aborted) throw new Aborted();
+    } while (!this.emit(event));
   }
 
   private later(ms: number, fn: () => void): void {
@@ -475,7 +484,7 @@ export class FakeProvider implements HarnessProvider {
       settings: { model: params.model ?? "fake-large", effort: params.effort ?? null, mode: params.mode ?? this.defaultMode },
       turnLog: [],
     };
-    this.attachMeshTo(native, params.cwd, "start", params.spawnedBy ?? null);
+    await this.attachMeshTo(native, params.cwd, "start", params.spawnedBy ?? null);
     const turn = await this.beginTurn(native, input, "user", params.fast ?? null);
     return { thread: native, turn };
   }
@@ -495,7 +504,7 @@ export class FakeProvider implements HarnessProvider {
       if (this.options.moveCwd === false) throw new Error("fake: this harness cannot change a conversation's working directory");
       t.info.cwd = overrides.cwd;
     }
-    if (!this.attachments.has(thread)) this.attachMeshTo(thread, t.info.cwd, "resume");
+    if (!this.attachments.has(thread)) await this.attachMeshTo(thread, t.info.cwd, "resume");
     return this.beginTurn(thread, input, input.origin, overrides.fast ?? null, overrides.cwd ?? null);
   }
 
@@ -566,6 +575,7 @@ export class FakeProvider implements HarnessProvider {
     try {
       for (const step of steps) {
         if (signal.aborted) throw new Aborted();
+        if (this.ctx.persistence?.inputIsSlow) await this.ctx.persistence.waitForInput(signal);
         switch (step.k) {
           case "say":
             await this.stream(native, turnId, id("msg"), "agentMessage", step.text, pace, signal);
@@ -790,12 +800,15 @@ export class FakeProvider implements HarnessProvider {
     for (const piece of chunks(text)) {
       if (pace > 0) await sleep(pace, signal);
       else if (signal.aborted) throw new Aborted();
+      if (this.ctx.persistence?.inputIsSlow) await this.ctx.persistence.waitForInput(signal);
       acc += piece;
-      this.emit({ type: "itemDelta", thread: native, itemId, field, delta: piece });
+      const event = { type: "itemDelta", thread: native, itemId, field, delta: piece } as const;
+      if (!this.emit(event)) await this.emitWithCredit(event, signal);
     }
     const done: Item = { ...start, status: "completed", ...(kind === "agentMessage" ? { text: acc } : { reasoning: acc }) } as Item;
     this.record(native, done);
-    this.emit({ type: "itemCompleted", thread: native, item: done });
+    const completed = { type: "itemCompleted", thread: native, item: done } as const;
+    if (!this.emit(completed)) await this.emitWithCredit(completed, signal);
   }
 
   private async tool(
@@ -817,12 +830,15 @@ export class FakeProvider implements HarnessProvider {
     for (const piece of pieces) {
       if (pace > 0) await sleep(pace, signal);
       else if (signal.aborted) throw new Aborted();
-      this.emit({ type: "itemDelta", thread: native, itemId, field: "output", delta: piece });
+      if (this.ctx.persistence?.inputIsSlow) await this.ctx.persistence.waitForInput(signal);
+      const event = { type: "itemDelta", thread: native, itemId, field: "output", delta: piece } as const;
+      if (!this.emit(event)) await this.emitWithCredit(event, signal);
     }
     const done: Item = { ...start, status: exitCode === 0 ? "completed" : "failed", output, exitCode, outputBytes: Buffer.byteLength(output) } as Item;
     // The harness's own store keeps the output; a 2 MB string in the fake's JSON store is fine.
     this.record(native, done);
-    this.emit({ type: "itemCompleted", thread: native, item: done });
+    const completed = { type: "itemCompleted", thread: native, item: done } as const;
+    if (!this.emit(completed)) await this.emitWithCredit(completed, signal);
   }
 
   private commandApproval(native: NativeId, command: string): RaisedRequest {
@@ -869,9 +885,13 @@ export class FakeProvider implements HarnessProvider {
           resolve(answer);
         },
       });
-      this.emit({ type: "requestRaised", thread: native, turnId, requestId, request, blocking: true, mode: this.thread(native).settings.mode ?? this.defaultMode });
-      if (mods.elsewhereMs !== null) this.later(mods.elsewhereMs, () => this.resolveElsewhere(native, requestId));
-      if (mods.expireMs !== null) this.later(mods.expireMs, () => this.expireRequest(native, requestId));
+      const event = { type: "requestRaised", thread: native, turnId, requestId, request, blocking: true, mode: this.thread(native).settings.mode ?? this.defaultMode } as const;
+      const startTimers = () => {
+        if (mods.elsewhereMs !== null) this.later(mods.elsewhereMs, () => this.resolveElsewhere(native, requestId));
+        if (mods.expireMs !== null) this.later(mods.expireMs, () => this.expireRequest(native, requestId));
+      };
+      if (this.emit(event)) startTimers();
+      else void this.emitWithCredit(event, signal).then(startTimers, reject);
     });
   }
 
@@ -903,7 +923,8 @@ export class FakeProvider implements HarnessProvider {
       process.kill(process.pid, "SIGKILL");
     }
     this.markRequest(thread, requestId, "resolved");
-    this.emit({ type: "requestResolved", thread, requestId, by: "client", answer: response });
+    const confirmation = { type: "requestResolved", thread, requestId, by: "client", answer: response } as const;
+    if (!this.emit(confirmation)) await this.emitWithCredit(confirmation, this.live.get(thread)?.abort.signal ?? new AbortController().signal);
     pending.resolve(response);
   }
 
@@ -1071,8 +1092,10 @@ export class FakeProvider implements HarnessProvider {
     this.disposed = true;
     for (const t of this.timers) clearTimeout(t);
     this.timers.clear();
-    for (const live of this.live.values()) live.abort.abort();
-    for (const a of this.backgroundRuns) a.abort();
+    const active = [...this.live.values()];
+    for (const live of active) live.abort.abort();
+    for (const a of this.backgroundRuns.keys()) a.abort();
+    await Promise.all([...active.map((live) => live.done), ...this.backgroundRuns.values()]);
   }
 
   // ── The agent mesh ─────────────────────────────────────────────────────────────────────
@@ -1082,8 +1105,8 @@ export class FakeProvider implements HarnessProvider {
     if (!hooks) this.attachments.clear();
   }
 
-  private attachMeshTo(native: NativeId, cwd: string, phase: "start" | "resume", spawnedBy: string | null = null): void {
-    const att = this.meshHooks?.open({ native, cwd, phase, ...(spawnedBy ? { spawnedBy } : {}) });
+  private async attachMeshTo(native: NativeId, cwd: string, phase: "start" | "resume", spawnedBy: string | null = null): Promise<void> {
+    const att = await this.meshHooks?.open({ native, cwd, phase, ...(spawnedBy ? { spawnedBy } : {}) });
     if (att) this.attachments.set(native, att);
   }
 
@@ -1275,8 +1298,7 @@ export class FakeProvider implements HarnessProvider {
    */
   private runBackgroundSubagent(parent: NativeId, step: Extract<Step, { k: "subagent" }>, pace: number): void {
     const abort = new AbortController();
-    this.backgroundRuns.add(abort);
-    void this.runSubagent(parent, step, pace, abort.signal)
+    const task = this.runSubagent(parent, step, pace, abort.signal)
       .then(
         () => {
           if (this.disposed || this.live.has(parent)) return;
@@ -1291,6 +1313,7 @@ export class FakeProvider implements HarnessProvider {
         () => {},
       )
       .finally(() => this.backgroundRuns.delete(abort));
+    this.backgroundRuns.set(abort, task.then(() => {}));
   }
 
   /** A fake sub-agent's description; its agent id is the part of its native id after the parent's (`agent-N`). */

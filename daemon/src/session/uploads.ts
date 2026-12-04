@@ -17,7 +17,9 @@ import { createHash, type Hash } from "node:crypto";
 import type { UploadBeginParams, UploadBeginResult, UploadEndResult, UploadReadResult } from "../protocol/generated/types.js";
 import { RpcError } from "../protocol/rpc.js";
 import { ReceiveWindow } from "../protocol/scheduler.js";
-import { randomId, readJson, sha256Hex, writeJsonAtomic } from "../util/fsx.js";
+import { fsyncMeasuredSync, randomId, sha256Hex, syncDirectory, writeCompleteSync } from "../util/fsx.js";
+import { Persistence } from "../util/persist.js";
+import { natural, recoveryJson, recoveryObject, RecoveryError } from "../util/recovery.js";
 
 export const UPLOAD_WINDOW = 256 * 1024;
 export const UPLOAD_MAX_FILE = 512 * 1024 * 1024;
@@ -86,6 +88,8 @@ export class UploadStore {
   readonly root: string;
   private partials = new Map<string, Partial>();
   private byStream = new Map<number, Partial>();
+  private readonly publishedBlobs = new Map<string, string>();
+  private readonly publishedMetadata = new Map<string, string>();
   private nextStream = 1;
 
   /** Uploads and tunnels share the wire's stream-number space. */
@@ -93,11 +97,12 @@ export class UploadStore {
     if (this.nextStream > 0xffffffff) throw new RpcError("limit_exceeded", "data stream numbers exhausted");
     return this.nextStream++;
   }
-  constructor(tempDir: string = os.tmpdir(), user: string = os.userInfo().username) {
+  constructor(tempDir: string = os.tmpdir(), user: string = os.userInfo().username, private readonly persistence = new Persistence(() => {})) {
     this.root = path.join(tempDir, `yaac-${sanitiseName(user)}`, "uploads");
   }
 
   private prepare(): void {
+    this.persistence.assertWritable("upload storage");
     // The system can remove temporary directories while yaacd is still running.
     const top = path.dirname(this.root);
     fs.mkdirSync(path.dirname(top), { recursive: true });
@@ -108,6 +113,12 @@ export class UploadStore {
 
   private blobPath(sha: string): string {
     return path.join(this.root, "blobs", sha);
+  }
+
+  private blobStat(file: string): fs.Stats | undefined {
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (stat && !stat.isFile()) throw new RecoveryError(file, "expected a regular upload blob");
+    return stat;
   }
 
   private metaPath(uploadId: string): string {
@@ -128,23 +139,22 @@ export class UploadStore {
   }
 
   private storeSnapshot(bytes: Buffer, label: string, mediaType: string, kind: string, accept?: (uploadId: string) => void) {
+    this.persistence.assertWritable("upload snapshot");
     const sha256 = sha256Hex(bytes);
     const uploadId = `u_${kind}_${sha256}`;
     accept?.(uploadId);
     this.prepare();
     const blob = this.blobPath(sha256);
-    if (!fs.existsSync(blob)) {
-      const temp = path.join(this.root, "partial", randomId("tool_", 12));
-      try {
-        fs.writeFileSync(temp, bytes, { flag: "wx", mode: 0o600 });
-        fs.renameSync(temp, blob);
-      } finally {
-        fs.rmSync(temp, { force: true });
-      }
+    if (!this.blobStat(blob)) {
+      this.persistence.replaceSync(blob, "upload blob", bytes);
+      this.rememberPublished(this.publishedBlobs, blob, this.blobStamp(blob, bytes.length));
     }
-    if (!fs.existsSync(this.metaPath(uploadId))) {
-      writeJsonAtomic(this.metaPath(uploadId), { uploadId, sha256, size: bytes.length, name: sanitiseName(label), mediaType });
+    const prior = this.meta(uploadId);
+    if (prior && (prior.sha256 !== sha256 || prior.size !== bytes.length)) {
+      throw new RecoveryError(this.metaPath(uploadId), "upload metadata does not identify the referenced blob");
     }
+    const meta = prior ?? { uploadId, sha256, size: bytes.length, name: sanitiseName(label), mediaType };
+    this.publishUpload(blob, meta);
     return { uploadId, name: label };
   }
 
@@ -168,8 +178,8 @@ export class UploadStore {
       mediaType: params.mediaType ?? null,
     };
     const blob = this.blobPath(params.sha256);
-    if (fs.existsSync(blob) && fs.statSync(blob).size === params.size) {
-      writeJsonAtomic(this.metaPath(uploadId), meta);
+    if (this.blobStat(blob)) {
+      this.publishUpload(blob, meta);
       return { uploadId, exists: true };
     }
     const mine = [...this.partials.values()].filter((p) => p.owner === owner);
@@ -205,11 +215,18 @@ export class UploadStore {
   onData(stream: number, bytes: Buffer, owner: object, grant: (stream: number, bytes: number) => void): void {
     const p = this.byStream.get(stream);
     if (!p || p.owner !== owner) return; // may cross a cancel
+    this.persistence.assertWritable("upload stream");
     p.window.onReceived(bytes.length);
     if (p.received + bytes.length > p.meta.size) {
       p.received += bytes.length; // remembered as a mismatch; nothing more is written
     } else {
-      fs.writeSync(p.fd, bytes);
+      try {
+        writeCompleteSync(p.fd, bytes, p.file);
+      } catch (error) {
+        this.drop(p);
+        try { fs.rmSync(p.file, { force: true }); } catch { /* retain the original failure */ }
+        throw error;
+      }
       p.hash.update(bytes);
       p.received += bytes.length;
     }
@@ -220,6 +237,7 @@ export class UploadStore {
   end(uploadId: string, owner: object): UploadEndResult {
     const p = this.partials.get(uploadId);
     if (!p || p.owner !== owner) throw new RpcError("upload_not_found", `no upload ${uploadId} in progress`);
+    this.persistence.assertWritable("upload publication");
     this.drop(p);
     const digest = p.hash.digest("hex");
     if (p.received !== p.meta.size || digest !== p.meta.sha256) {
@@ -234,17 +252,72 @@ export class UploadStore {
     }
     const head = Buffer.alloc(16);
     const fd = fs.openSync(p.file, "r");
-    fs.readSync(fd, head, 0, 16, 0);
-    fs.closeSync(fd);
+    try {
+      fs.readSync(fd, head, 0, 16, 0);
+    } finally {
+      fs.closeSync(fd);
+    }
     p.meta.mediaType = sniffMediaType(head) ?? p.meta.mediaType;
-    fs.renameSync(p.file, this.blobPath(p.meta.sha256));
-    writeJsonAtomic(this.metaPath(uploadId), p.meta);
+    const blob = this.blobPath(p.meta.sha256);
+    fs.renameSync(p.file, blob);
+    this.publishUpload(blob, p.meta, true);
     return { uploadId, size: p.meta.size };
+  }
+
+  private blobStamp(file: string, expectedSize: number): string {
+    const stat = this.blobStat(file);
+    if (!stat || stat.size !== expectedSize) throw new RecoveryError(file, "upload blob is missing or has the wrong size");
+    return this.fileStamp(stat);
+  }
+
+  private fileStamp(stat: fs.Stats): string {
+    return `${stat.dev}/${stat.ino}/${stat.size}/${stat.mtimeMs}/${stat.ctimeMs}`;
+  }
+
+  private rememberPublished(cache: Map<string, string>, file: string, stamp: string): void {
+    if (cache.size >= 512 && !cache.has(file)) cache.delete(cache.keys().next().value!);
+    cache.set(file, stamp);
+  }
+
+  private publishUpload(blob: string, meta: UploadMeta, verifiedBytes = false): void {
+    this.persistence.assertWritable("upload publication");
+    const stamp = this.blobStamp(blob, meta.size);
+    if (this.publishedBlobs.get(blob) !== stamp) {
+      const fd = fs.openSync(blob, "r+");
+      try {
+        if (!verifiedBytes) {
+          const hash = createHash("sha256");
+          const chunk = Buffer.alloc(Math.min(128 * 1024, meta.size));
+          for (let offset = 0; offset < meta.size;) {
+            const count = fs.readSync(fd, chunk, 0, Math.min(chunk.length, meta.size - offset), offset);
+            if (!count) throw new RecoveryError(blob, "upload blob ended before its recorded size");
+            hash.update(chunk.subarray(0, count));
+            offset += count;
+          }
+          if (hash.digest("hex") !== meta.sha256) throw new RecoveryError(blob, "upload blob does not match its recorded hash");
+        }
+        if (this.fileStamp(fs.fstatSync(fd)) !== stamp || this.blobStamp(blob, meta.size) !== stamp) {
+          throw new RecoveryError(blob, "upload blob changed during validation");
+        }
+        fsyncMeasuredSync(fd, "upload blob");
+      } finally {
+        fs.closeSync(fd);
+      }
+      syncDirectory(path.dirname(blob));
+      this.rememberPublished(this.publishedBlobs, blob, stamp);
+    }
+    const file = this.metaPath(meta.uploadId);
+    const current = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (current && this.publishedMetadata.get(file) === this.fileStamp(current)) return;
+    this.persistence.replaceSync(file, "upload metadata", JSON.stringify(meta), true,
+      [this.root, path.dirname(this.root), path.dirname(path.dirname(this.root))]);
+    this.rememberPublished(this.publishedMetadata, file, this.fileStamp(fs.lstatSync(file)));
   }
 
   cancel(uploadId: string, owner: object): void {
     const p = this.partials.get(uploadId);
     if (!p || p.owner !== owner) return;
+    this.persistence.assertWritable("upload cancellation");
     this.drop(p);
     fs.rmSync(p.file, { force: true });
   }
@@ -266,29 +339,35 @@ export class UploadStore {
 
   meta(uploadId: string): UploadMeta | null {
     if (!/^u_[A-Za-z0-9_-]+$/.test(uploadId)) return null;
-    try {
-      return readJson<UploadMeta>(this.metaPath(uploadId)) ?? null;
-    } catch {
-      return null;
-    }
+    const file = this.metaPath(uploadId);
+    const record = recoveryJson<UploadMeta>(file);
+    if (record === undefined) return null;
+    if (!recoveryObject(record) || record.uploadId !== uploadId || typeof record.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(record.sha256) ||
+      !natural(record.size) || typeof record.name !== "string" || sanitiseName(record.name) !== record.name ||
+      (record.mediaType != null && typeof record.mediaType !== "string")) throw new RecoveryError(file, "invalid upload metadata");
+    return { ...record, mediaType: record.mediaType ?? null };
   }
 
   present(uploadId: string): boolean {
     const m = this.meta(uploadId);
-    return !!m && fs.existsSync(this.blobPath(m.sha256));
+    return !!m && !!this.blobStat(this.blobPath(m.sha256));
   }
 
   read(uploadId: string, offset: number, maxBytes: number): UploadReadResult {
     const m = this.meta(uploadId);
     const blob = m ? this.blobPath(m.sha256) : null;
-    if (!m || !blob || !fs.existsSync(blob)) return { present: false };
-    const size = fs.statSync(blob).size;
+    const stat = blob ? this.blobStat(blob) : undefined;
+    if (!m || !blob || !stat) return { present: false };
+    const size = stat.size;
     const start = Math.max(0, Math.min(offset, size));
     const n = Math.max(0, Math.min(maxBytes, UPLOAD_READ_MAX, size - start));
     const buf = Buffer.alloc(n);
     const fd = fs.openSync(blob, "r");
     try {
-      fs.readSync(fd, buf, 0, n, start);
+      const opened = fs.fstatSync(fd);
+      if (opened.dev !== stat.dev || opened.ino !== stat.ino || opened.size !== size || fs.readSync(fd, buf, 0, n, start) !== n) {
+        throw new RecoveryError(blob, "upload blob changed or ended during read");
+      }
     } finally {
       fs.closeSync(fd);
     }
@@ -309,9 +388,10 @@ export class UploadStore {
     const m = this.meta(uploadId);
     if (!m) throw new RpcError("upload_not_found", `no upload ${uploadId} on this target`);
     const blob = this.blobPath(m.sha256);
-    if (!fs.existsSync(blob)) throw new RpcError("upload_not_found", `${m.name} is no longer on the target; attach it again`);
+    const stat = this.blobStat(blob);
+    if (!stat) throw new RpcError("upload_not_found", `${m.name} is no longer on the target; attach it again`);
     const existing = fs.readdirSync(dir);
-    const same = existing.find((f) => f.endsWith(`-${m.name}`) && fs.statSync(path.join(dir, f)).ino === fs.statSync(blob).ino);
+    const same = existing.find((f) => f.endsWith(`-${m.name}`) && fs.statSync(path.join(dir, f)).ino === stat.ino);
     if (same) return { path: path.join(dir, same), meta: m };
     const target = path.join(dir, `${existing.length + 1}-${m.name}`);
     try {
@@ -323,6 +403,7 @@ export class UploadStore {
   }
 
   removeThread(threadKey: string): void {
+    this.persistence.assertWritable("thread uploads");
     fs.rmSync(path.join(this.root, "threads", sha256Hex(threadKey).slice(0, 24)), { recursive: true, force: true });
   }
 }

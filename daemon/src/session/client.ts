@@ -1,3 +1,4 @@
+import { recordTime } from "../util/load.js";
 // One attached client: request handling and its live event stream.
 //
 // Events are pulled from each subscribed thread's journal as the connection can take them,
@@ -32,6 +33,7 @@ export const DEFAULT_CLIENT_OPTIONS: ClientOptions = { highWaterBytes: 256 * 102
 export type MethodHandler = (client: ClientSession, params: Record<string, unknown>) => Promise<unknown> | unknown;
 
 export interface DaemonHooks {
+  isStopping(): boolean;
   diagnostics(): Array<{ title: string; lines: string[] }>;
   extraMethods: Map<string, MethodHandler>;
   log(line: string): void;
@@ -68,11 +70,16 @@ export class ClientSession implements SessionHandler, ClientLink {
   readonly host: string | null;
   private readonly tunnels: Tunnels;
   private subs = new Map<string, Subscription>();
+  private readonly readyThreads = new Set<string>();
   private pumping = false;
   private pumpScheduled = false;
   private waitingWritable = false;
   private closed = false;
   private closeListeners: Array<() => void> = [];
+
+  get subscriptionCount(): number {
+    return this.subs.size;
+  }
 
   constructor(
     private readonly core: Core,
@@ -108,6 +115,7 @@ export class ClientSession implements SessionHandler, ClientLink {
   }
 
   async handle(method: string, raw: unknown): Promise<unknown> {
+    if (this.hooks.isStopping()) throw new RpcError("internal_error", "yaacd is stopping");
     const p = obj(raw);
     const threadId = typeof p.threadId === "string" ? p.threadId : typeof p.source === "string" ? p.source : null;
     const info = METHOD_INFO[method as keyof typeof METHOD_INFO];
@@ -215,6 +223,7 @@ export class ClientSession implements SessionHandler, ClientLink {
           this,
           { threadId, epoch: p.epoch as number | null, afterSeq: p.afterSeq as number | null },
           (cursor, mode) => {
+            this.readyThreads.delete(threadId);
             this.subs.set(threadId, { cursor, epoch: core.position(threadId).epoch, mode, snapshotSeen: false, historyFor });
           },
           historyFor !== undefined,
@@ -223,13 +232,18 @@ export class ClientSession implements SessionHandler, ClientLink {
         setImmediate(() => this.wake(threadId));
         return result;
       }
-      case METHODS.THREAD_UNSUBSCRIBE:
-        this.subs.delete(str(p, "threadId"));
+      case METHODS.THREAD_UNSUBSCRIBE: {
+        const threadId = str(p, "threadId");
+        this.subs.delete(threadId);
+        this.readyThreads.delete(threadId);
         return {};
+      }
       case METHODS.THREAD_ACK: {
         const threadId = str(p, "threadId");
         if (typeof p.epoch !== "number" || typeof p.seq !== "number") throw new RpcError("invalid_params", "epoch and seq are required");
+        const started = performance.now();
         core.ack(this, threadId, p.epoch, p.seq);
+        recordTime("journal ack dispatch", started);
         return {};
       }
       case METHODS.THREAD_FORK:
@@ -442,6 +456,7 @@ export class ClientSession implements SessionHandler, ClientLink {
     this.core.clients.delete(this);
     this.core.uploads.dropOwner(this);
     this.subs.clear();
+    this.readyThreads.clear();
   }
 
   notify(method: string, params: unknown): void {
@@ -465,7 +480,10 @@ export class ClientSession implements SessionHandler, ClientLink {
   // ── Live events ────────────────────────────────────────────────────────────────────────
 
   wake(threadId: string): void {
-    if (this.closed || !this.subs.has(threadId) || this.pumpScheduled || this.waitingWritable) return;
+    const sub = this.subs.get(threadId);
+    if (this.closed || !sub || sub.blocked) return;
+    this.readyThreads.add(threadId);
+    if (this.pumpScheduled || this.waitingWritable) return;
     this.pumpScheduled = true;
     queueMicrotask(() => {
       this.pumpScheduled = false;
@@ -477,27 +495,26 @@ export class ClientSession implements SessionHandler, ClientLink {
     if (this.pumping || this.closed) return;
     this.pumping = true;
     try {
-      let progressed = true;
-      while (progressed) {
-        progressed = false;
-        for (const [threadId, sub] of this.subs) {
-          if (this.view.backlogBytes() >= this.opts.highWaterBytes) {
-            this.waitingWritable = true;
-            this.view.whenWritable(() => {
-              this.waitingWritable = false;
-              this.pump();
-            });
-            return;
-          }
-          if (this.sendNext(threadId, sub)) progressed = true;
+      for (const threadId of this.readyThreads) {
+        if (this.view.backlogBytes() >= this.opts.highWaterBytes) {
+          this.waitingWritable = true;
+          this.view.whenWritable(() => {
+            this.waitingWritable = false;
+            this.pump();
+          });
+          return;
         }
+        // Set iteration visits reinserted threads after threads already waiting.
+        this.readyThreads.delete(threadId);
+        const sub = this.subs.get(threadId);
+        if (sub && this.sendNext(threadId, sub)) this.readyThreads.add(threadId);
       }
     } finally {
       this.pumping = false;
     }
   }
 
-  /** Sends the next event (or collapsed run) of one thread. Returns whether it sent one. */
+  /** Sends the next event or collapsed run. Returns whether this thread still has entries. */
   private sendNext(threadId: string, sub: Subscription): boolean {
     if (sub.blocked) return false;
     const thread = this.core.thread(threadId);
@@ -519,7 +536,7 @@ export class ClientSession implements SessionHandler, ClientLink {
         const item = this.core.itemStateAt(threadId, id, through);
         if (item && this.view.sendEvent({ threadId, epoch, seq: first.seq, event: { type: "itemUpdated", item, throughSeq: through } })) {
           sub.cursor = through;
-          return true;
+          return sub.cursor < headSeq;
         }
       }
     }
@@ -529,7 +546,7 @@ export class ClientSession implements SessionHandler, ClientLink {
       return false;
     }
     sub.cursor = lastSeqOf(first);
-    return true;
+    return sub.cursor < headSeq;
   }
 
 }

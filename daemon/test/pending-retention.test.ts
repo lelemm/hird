@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { FakeProvider } from "../src/providers/fake/index.js";
 import { fsio } from "../src/util/fsx.js";
+import { Persistence } from "../src/util/persist.js";
 import { PendingLedger } from "../src/session/pending-ledger.js";
 import { ThreadRuntime, type RequestRecord, type ThreadRecord } from "../src/session/thread.js";
 import type { RequestResponse, ThreadSyncResult, TurnStartResult } from "../src/protocol/generated/types.js";
@@ -21,6 +22,14 @@ function segments(file: string): string[] {
   const prefix = path.basename(file) + ".pending-recovery.";
   return fs.readdirSync(path.dirname(file)).filter((name) => name.startsWith(prefix)).sort()
     .map((name) => path.join(path.dirname(file), name));
+}
+
+function failRename(inject: (destination: string) => void): () => void {
+  const sync = fsio.renameSync;
+  const asyncRename = fsio.rename;
+  fsio.renameSync = (from, to) => { inject(to); sync(from, to); };
+  fsio.rename = async (from, to) => { inject(to); await asyncRename(from, to); };
+  return () => { fsio.renameSync = sync; fsio.rename = asyncRename; };
 }
 
 test("a startup EACCES preserves both primary ledgers across new work, permission recovery and another restart", { skip: !eaccesSupported }, async (t) => {
@@ -95,18 +104,20 @@ test("a startup EACCES preserves both primary ledgers across new work, permissio
   assert.equal(queue().queueLedgerUnknown || questions().requestLedgerUnknown, false);
 });
 
-test("a recovery witness keeps an absent primary unknown and a completed merge is idempotent", (t) => {
+test("a recovery witness keeps an absent primary unknown and a completed merge is idempotent", async (t) => {
   const home = tmpHome("yaac-ledger-witness-");
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const file = path.join(home, "pending.json");
   const buffer = file + ".pending-recovery";
   const write = (destination: string, entries: string[]) => fs.writeFileSync(destination, JSON.stringify(entries));
   const open = () => new PendingLedger(file, (entry): entry is string => typeof entry === "string", (entry) => entry);
+  const persistence = new Persistence(() => {});
+  t.after(() => persistence.close());
   write(buffer, ["buffered"]);
   const recovering = open();
   assert.deepEqual(recovering.load(), ["buffered"]);
   assert.equal(recovering.isUnknown, true);
-  assert.equal(recovering.save(["buffered", "new"], ["new"]), undefined);
+  assert.equal(await recovering.saveAsync(["buffered", "new"], ["new"], persistence), undefined);
   assert.equal(fs.existsSync(file), false);
   assert.deepEqual(JSON.parse(fs.readFileSync(buffer, "utf8")), ["buffered"]);
   assert.deepEqual(segments(file).flatMap(read), ["new"]);
@@ -142,17 +153,15 @@ test("a native question stays pending when all five healthy primary replacements
   assert.equal(read(file)[0]!.state, "resolved");
   const primary = fs.readFileSync(file);
 
-  const rename = fsio.renameSync;
   const staged: Array<ReturnType<typeof read>> = [];
   let calls = 0;
-  fsio.renameSync = (from, to) => {
+  const restoreRename = failRename(to => {
     if (to === file) {
       calls++;
       staged.push(segments(file).flatMap(read));
       throw Object.assign(new Error("fixture: the existing primary is held"), { code: "EBUSY" });
     }
-    rename(from, to);
-  };
+  });
   const prompt = "Keep this exact question when the primary is busy?";
   let late: string;
   try {
@@ -163,7 +172,7 @@ test("a native question stays pending when all five healthy primary replacements
     }, {});
     late = await until(() => [...runtime().requests.keys()].find((id) => id !== first));
   } finally {
-    fsio.renameSync = rename;
+    restoreRename();
   }
   assert.equal(calls, 5);
   assert.deepEqual(staged.map((entries) => entries.map((entry) => entry.requestId)),
@@ -204,9 +213,9 @@ for (const fault of ["first segment", "both ledger paths", "all request paths"] 
     const home = tmpHome("yaac-request-admission-");
     let daemon = await startDaemon(home);
     let host = await client(daemon);
-    const rename = fsio.renameSync;
+    let restoreRename = () => {};
     t.after(async () => {
-      fsio.renameSync = rename;
+      restoreRename();
       await host.close();
       await daemon.stop("test");
       fs.rmSync(home, { recursive: true, force: true });
@@ -227,7 +236,7 @@ for (const fault of ["first segment", "both ledger paths", "all request paths"] 
     let segmentFailures = 0;
     let primaryFailures = 0;
     let spillFailures = 0;
-    fsio.renameSync = (from, to) => {
+    restoreRename = failRename(to => {
       const fail = (message: string) => { throw Object.assign(new Error(message), { code: "EIO" }); };
       if (to.startsWith(file + ".pending-recovery.") && (fault !== "first segment" || !segmentFailures)) {
         segmentFailures++;
@@ -241,14 +250,16 @@ for (const fault of ["first segment", "both ledger paths", "all request paths"] 
         spillFailures++;
         fail("fixture: cannot commit emergency recovery data");
       }
-      rename(from, to);
-    };
+    });
     const prompt = "Keep this exact question if admission storage fails?";
     const input = `/fake ask ${prompt} | Yes | No`;
     await fakeOf(daemon).startTurn(runtime().record.native, {
       parts: [{ type: "text", text: input }], text: input, images: [], files: [], origin: "user",
     }, {});
-    const late = await until(() => [...runtime().requests.keys()].find((id) => id !== first));
+    const nativePending = fakeOf(daemon) as unknown as { requests: ReadonlyMap<string, unknown> };
+    const late = await until(() => fault === "all request paths"
+      ? (spillFailures > 0 ? [...nativePending.requests.keys()].find(id => id !== first) : undefined)
+      : [...runtime().requests.keys()].find(id => id !== first));
     const archive = () => host.request("thread/archive", { threadId, opId: opId() });
     const items = async () => (await readAll(host, threadId)).flatMap((page) => page.items);
     const prompts = async () => (await items()).flatMap((item) =>
@@ -282,7 +293,7 @@ for (const fault of ["first segment", "both ledger paths", "all request paths"] 
         assert.deepEqual(await prompts(), [prompt]);
         await assert.rejects(archive(), { code: "pending_work_unknown" });
       }
-      fsio.renameSync = rename;
+      restoreRename();
       await until(async () => !runtime().requestLedgerUnknown &&
         (await items()).some((item) => item.kind === "notice" && item.text === "Request storage recovered."));
       assert.deepEqual(await prompts(), [prompt]);
@@ -326,13 +337,13 @@ for (const settlementFile of ["primary", "segment"] as const) {
     assert.equal(read(file)[0]!.state, "resolved");
     assert.deepEqual(segments(file), []);
 
-    const rename = fsio.renameSync;
     const unlink = fs.unlinkSync;
+    const unlinkAsync = fs.promises.unlink;
     let settling = false;
     let missedStage = 0;
     let missedCleanup = 0;
     let oldSegment: string | undefined;
-    fsio.renameSync = (from, to) => {
+    const restoreRename = failRename(to => {
       const stage = to.startsWith(file + ".pending-recovery.");
       if (settlementFile === "primary" && settling && stage) {
         missedStage++;
@@ -341,15 +352,15 @@ for (const settlementFile of ["primary", "segment"] as const) {
       if (to === file && (settlementFile === "segment" ? settling : !settling)) {
         throw Object.assign(new Error("fixture: primary replacement failed"), { code: "EIO" });
       }
-      rename(from, to);
-    };
-    fs.unlinkSync = (destination) => {
+    });
+    const failUnlink = (destination: fs.PathLike) => {
       if (oldSegment && destination === oldSegment) {
         missedCleanup++;
         throw Object.assign(new Error("fixture: crash before retiring the pending segment"), { code: "EBUSY" });
       }
-      unlink(destination);
     };
+    fs.unlinkSync = (destination) => { failUnlink(destination); unlink(destination); };
+    fs.promises.unlink = async (destination) => { failUnlink(destination); await unlinkAsync(destination); };
     syncBuiltinESMExports();
     const prompt = "Which settlement survives recovery?";
     let late: string;
@@ -379,8 +390,9 @@ for (const settlementFile of ["primary", "segment"] as const) {
       assert.equal(missedStage, settlementFile === "primary" ? 1 : 0);
       assert.equal(missedCleanup, settlementFile === "primary" ? 1 : 0);
     } finally {
-      fsio.renameSync = rename;
+      restoreRename();
       fs.unlinkSync = unlink;
+      fs.promises.unlink = unlinkAsync;
       syncBuiltinESMExports();
     }
 
@@ -406,7 +418,7 @@ for (const settlementFile of ["primary", "segment"] as const) {
   });
 }
 
-test("request recovery keeps the last committed lifecycle state across crash images", (t) => {
+test("request recovery keeps the last committed lifecycle state across crash images", async (t) => {
   const dir = tmpHome("yaac-request-order-");
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const journal = path.join(dir, "journal");
@@ -429,12 +441,13 @@ test("request recovery keeps the last committed lifecycle state across crash ima
   ];
   for (const states of lifecycles) {
     const writer = new ThreadRuntime(record, dir);
-    const history = states.map((state) => {
+    const history: RequestRecord[] = [];
+    for (const state of states) {
       const entry: RequestRecord = { requestId: "request", itemId: "item", turnId: "turn", requestKind: "approval",
         state, secretQuestions: [] };
-      writer.saveRequests(entry);
-      return entry;
-    });
+      await writer.saveRequests(entry);
+      history.push(entry);
+    }
     for (const removeRevisions of [false, true]) {
       for (let committed = 1; committed <= history.length; committed++) {
         const prefix = history.slice(0, committed).map((entry) => ({ ...entry }));
@@ -556,19 +569,21 @@ for (const primaryReadable of [false, true]) {
   });
 }
 
-test("recovery segments write only each arrival during a prolonged outage", { skip: !eaccesSupported }, (t) => {
+test("recovery segments write only each arrival during a prolonged outage", { skip: !eaccesSupported }, async (t) => {
   const home = tmpHome("yaac-linear-recovery-");
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const file = path.join(home, "queue.json");
   fs.writeFileSync(file, JSON.stringify(["original"]));
   fs.chmodSync(file, 0);
   const ledger = new PendingLedger(file, (entry): entry is string => typeof entry === "string", (entry) => entry);
+  const persistence = new Persistence(() => {});
+  t.after(() => persistence.close());
   ledger.load();
   const work: string[] = [];
   for (let i = 0; i < 128; i++) {
     const entry = `${i}: ${"x".repeat(256)}`;
     work.push(entry);
-    assert.equal(ledger.save(work, [entry]), undefined);
+    assert.equal(await ledger.saveAsync(work, [entry], persistence), undefined);
   }
   const bytes = segments(file).map((file) => fs.statSync(file).size).reduce((a, b) => a + b, 0);
   assert.ok(bytes < 36_000, `segment bytes: ${bytes}`);
@@ -577,8 +592,118 @@ test("recovery segments write only each arrival during a prolonged outage", { sk
   assert.deepEqual(segments(file), []);
 });
 
-for (const uncertain of [false, true]) {
-  test(`queue admission ${uncertain ? "reconciles a committed write by operation ID" : "never dispatches a refused write"}`, async (t) => {
+test("queued input waits for both publication and a durable dispatch marker", async (t) => {
+  const home = tmpHome("yaac-queue-barrier-");
+  const daemon = await startDaemon(home);
+  const host = await client(daemon);
+  const open = fs.promises.open;
+  const rename = fsio.rename;
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  let resumeDispatch!: () => void;
+  const dispatchHeld = new Promise<void>(resolve => { resumeDispatch = resolve; });
+  t.after(async () => {
+    release();
+    resumeDispatch();
+    fs.promises.open = open;
+    fsio.rename = rename;
+    await host.close();
+    await daemon.stop("test");
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const { threadId, turnId } = await startThread(host, "/fake stall");
+  const runtime = daemon.core.thread(threadId)!;
+  const file = path.join(runtime.dir, "queue.json");
+  let candidate: "first" | "dispatch" | null = null;
+  let publicationPaused = false;
+  let dispatchPaused = false;
+  fsio.rename = async (from, to) => {
+    await rename(from, to);
+    if (to !== file) return;
+    const entries = read(file);
+    if (!publicationPaused) candidate = "first";
+    else if (!dispatchPaused && entries[0]?.dispatching === true) candidate = "dispatch";
+  };
+  fs.promises.open = async (...args: Parameters<typeof open>) => {
+    const handle = await open(...args);
+    if (args[0] === runtime.dir && candidate) {
+      const pending = candidate;
+      candidate = null;
+      const sync = handle.sync.bind(handle);
+      handle.sync = async () => {
+        if (pending === "first") { publicationPaused = true; await held; }
+        else { dispatchPaused = true; await dispatchHeld; }
+        await sync();
+      };
+    }
+    return handle;
+  };
+  const admit = (label: string) => host.request<TurnStartResult>("turn/start", {
+    opId: opId(), threadId, delivery: "queue", input: text(`/fake say ${label}`),
+  });
+  let firstReply = false;
+  const first = admit("first").then(value => { firstReply = true; return value; });
+  void first.catch(() => {});
+  await until(() => publicationPaused, "the first queue name barrier");
+  const second = admit("second");
+  void second.catch(() => {});
+  await host.request("ping");
+  assert.equal(firstReply, false);
+  assert.deepEqual(daemon.core.queuedOf(runtime), []);
+  release();
+  const accepted = await Promise.all([first, second]);
+  assert.deepEqual(read(file).map(entry => entry.queueId), accepted.map(entry => entry.queueId));
+  await host.request("turn/interrupt", { threadId, turnId });
+  await until(() => dispatchPaused, "the first queue dispatch name barrier");
+  assert.equal(fakeOf(daemon).received.length, 1);
+  resumeDispatch();
+  await until(() => fakeOf(daemon).received.length === 3 && runtime.userQueue.length === 0, "both queued inputs delivered");
+  assert.deepEqual(fakeOf(daemon).received.map(entry => entry.input.text), ["/fake stall", "/fake say first", "/fake say second"]);
+});
+
+test("a crash after the queued handoff marker leaves an uncertain outcome and never resends", { skip: process.platform !== "linux" }, async (t) => {
+  const home = tmpHome("yaac-queue-crash-");
+  const child = `
+    import fs from "node:fs";
+    import { join } from "node:path";
+    import { Persistence } from ${JSON.stringify(new URL("../src/util/persist.js", import.meta.url).href)};
+    import { client, opId, startDaemon, startThread, text } from ${JSON.stringify(new URL("./helpers.js", import.meta.url).href)};
+    const home = process.argv[1];
+    const daemon = await startDaemon(home);
+    const c = await client(daemon);
+    const { threadId, turnId } = await startThread(c, "/fake stall");
+    const queued = await c.request("turn/start", {
+      opId: opId(), threadId, delivery: "queue", input: text("/fake say never resend after a crash")
+    });
+    fs.writeFileSync(join(home, "queue-crash.json"), JSON.stringify({ threadId, queueId: queued.queueId }));
+    const replace = Persistence.prototype.replaceLedger;
+    Persistence.prototype.replaceLedger = async function (file, kind, parts) {
+      await replace.call(this, file, kind, parts);
+      if (kind === "thread/queue.json" && JSON.parse(fs.readFileSync(file, "utf8")).some(entry => entry.dispatching)) {
+        process.kill(process.pid, "SIGKILL");
+      }
+    };
+    await c.request("turn/interrupt", { threadId, turnId });
+  `;
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  await assert.rejects(promisify(execFile)(process.execPath, ["--input-type=module", "-e", child, home], { timeout: 15_000 }), { signal: "SIGKILL" });
+  const { threadId, queueId } = JSON.parse(fs.readFileSync(path.join(home, "queue-crash.json"), "utf8"));
+  const daemon = await startDaemon(home);
+  const host = await client(daemon);
+  try {
+    assert.equal(daemon.core.thread(threadId)!.userQueue.length, 0);
+    const items = (await readAll(host, threadId)).flatMap(page => page.items);
+    assert.ok(items.some(item => item.kind === "notice" && item.id === `notice:queued:${queueId}` && item.text.includes("uncertain")));
+    assert.equal(fakeOf(daemon).received.length, 0);
+  } finally {
+    await host.close();
+    await daemon.stop("test");
+  }
+});
+
+for (const fault of ["before rename", "after rename", "directory fsync"] as const) {
+  const uncertain = fault !== "before rename";
+  test(`queue admission ${uncertain ? "reconciles a committed write by operation ID" : "never dispatches a refused write"} (${fault})`, async (t) => {
     const home = tmpHome("yaac-queue-admission-");
     const daemon = await startDaemon(home);
     const host = await client(daemon);
@@ -593,27 +718,34 @@ for (const uncertain of [false, true]) {
     const attempt = { threadId, opId: opId(), input: text("/fake say banked message"), delivery: "queue" };
     assert.equal(runtime.userQueue.length, 0);
     let injected = false;
-    const originalRename = fsio.renameSync;
-    const originalOpen = fsio.openSync;
-    fsio.renameSync = (from, to) => {
-      if (!injected && !uncertain && to === file) {
+    const originalRename = fsio.rename;
+    const originalOpen = fs.promises.open;
+    fsio.rename = async (from, to) => {
+      if (!injected && fault === "before rename" && to === file) {
         injected = true;
         throw Object.assign(new Error("fixture: prior bytes still intact"), { code: "EIO" });
       }
-      originalRename(from, to);
-    };
-    fsio.openSync = (place, flags, mode) => {
-      if (!injected && uncertain && place === runtime.dir && fs.existsSync(file)) {
+      await originalRename(from, to);
+      if (!injected && fault === "after rename" && to === file) {
         injected = true;
-        throw Object.assign(new Error("fixture: candidate renamed before directory acknowledgement"), { code: "EIO" });
+        throw Object.assign(new Error("fixture: rename ran but its reply was lost"), { code: "EIO" });
       }
-      return originalOpen(place, flags, mode);
+    };
+    fs.promises.open = async (...args: Parameters<typeof originalOpen>) => {
+      const handle = await originalOpen(...args);
+      if (!injected && fault === "directory fsync" && args[0] === runtime.dir && fs.existsSync(file)) {
+        handle.sync = async () => {
+          injected = true;
+          throw Object.assign(new Error("fixture: candidate renamed before directory acknowledgement"), { code: "EIO" });
+        };
+      }
+      return handle;
     };
     try {
       await assert.rejects(host.request("turn/start", attempt), { code: uncertain ? "outcome_unknown" : "queue_not_saved" });
     } finally {
-      fsio.renameSync = originalRename;
-      fsio.openSync = originalOpen;
+      fsio.rename = originalRename;
+      fs.promises.open = originalOpen;
     }
     assert.equal(injected, true);
     assert.equal(runtime.userQueue.length, 0);
@@ -769,10 +901,11 @@ for (const result of ["present", "removed", "removed before the native error", "
       fs.rmSync(home, { recursive: true, force: true });
     });
     const { threadId, turnId } = await startThread(host, "/fake say Finished before verification.");
-    await host.request("thread/subscribe", { threadId });
+    await host.request("thread/subscribe", { threadId, epoch: 1, afterSeq: 0 });
     await waitTurnDone(host, threadId, turnId);
     await host.request("thread/unsubscribe", { threadId });
     const runtime = daemon.core.thread(threadId)!;
+    await until(() => !runtime.activeTurn, "the initial turn to settle");
     const provider = fakeOf(daemon);
     const native = runtime.record.native;
     const remove = provider.remove.bind(provider);

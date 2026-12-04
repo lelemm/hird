@@ -124,6 +124,126 @@ fn a_connection_killed_mid_stream_loses_nothing_and_duplicates_nothing() {
 }
 
 #[test]
+fn lost_ack_allows_replay_and_the_hub_discards_overlapping_deltas() {
+    let home = Home::new();
+    let fake = FakeDaemon::new("alpha");
+    home.fakes.add(&fake);
+    fake.add_thread("t1");
+    let hub = home.start();
+    let c = hub.client();
+    let target = c.add_target("alpha").id;
+    c.wait_status(&target, ConnectionStatus::Connected);
+    c.subscribe(&target, "t1");
+    let delta = |text: &str| yaac_protocol::ThreadEvent::ItemDelta(yaac_protocol::ItemDeltaEvent {
+        item_id: yaac_protocol::ItemId::new("long"),
+        field: yaac_protocol::DeltaField::Text,
+        delta: text.into(),
+    });
+    fake.emit("t1", yaac_protocol::ThreadEvent::ItemStarted(yaac_protocol::ItemEvent {
+        item: support::fake_daemon::agent_item("long", "u1", "", yaac_protocol::ItemStatus::InProgress),
+    }));
+    let seq = fake.emit("t1", delta("once"));
+    wait_until("delta committed and acked", || fake.acks().iter().any(|a| a.seq.0 == seq));
+    c.drain();
+
+    fake.set_offline(true);
+    fake.replay_with_overlap(1);
+    let next = fake.emit("t1", delta(" more"));
+    fake.set_offline(false);
+    wait_until("the replay was committed", || cached_text(&home, &target, "t1", "long").is_some_and(|(_, _, seq)| seq == next));
+    assert_eq!(cached_text(&home, &target, "t1", "long").unwrap().0, "once more");
+    wait_until("only new replay data reached the window", || {
+        let seqs = thread_events(&c.drain());
+        assert!(seqs.iter().all(|(_, seq)| *seq == next));
+        !seqs.is_empty()
+    });
+}
+
+#[test]
+fn unsubscribe_and_detach_ack_committed_events_without_the_periodic_tick() {
+    let home = Home::new();
+    let fake = FakeDaemon::new("alpha");
+    home.fakes.add(&fake);
+    fake.add_thread("t1");
+    let mut config = home.config();
+    config.ack_interval = Duration::from_secs(3600);
+    let hub = home.start_with(config);
+    let c = hub.client();
+    let target = c.add_target("alpha").id;
+    c.wait_status(&target, ConnectionStatus::Connected);
+    c.subscribe(&target, "t1");
+    fake.turn("t1", "u1", 1);
+    let first = fake.head("t1");
+    wait_until("first turn committed", || cached_text(&home, &target, "t1", "u1-msg").is_some_and(|(_, _, seq)| seq == first.seq.0));
+    c.routed(&target, "thread/unsubscribe", json!({ "threadId": "t1" })).unwrap();
+    wait_until("unsubscribe ack", || fake.acks().iter().any(|a| a.seq == first.seq));
+    c.subscribe(&target, "t1");
+    fake.turn("t1", "u2", 1);
+    let second = fake.head("t1");
+    wait_until("second turn committed", || cached_text(&home, &target, "t1", "u2-msg").is_some_and(|(_, _, seq)| seq == second.seq.0));
+    drop(c);
+    wait_until("detach ack", || fake.acks().iter().any(|a| a.seq == second.seq));
+}
+
+#[test]
+fn a_pinned_wal_withholds_the_ack_even_when_the_last_window_releases_the_thread() {
+    let home = Home::new();
+    let fake = FakeDaemon::new("alpha");
+    home.fakes.add(&fake);
+    fake.add_thread("t1");
+    let hub = home.start();
+    let c = hub.client();
+    let target = c.add_target("alpha").id;
+    c.wait_status(&target, ConnectionStatus::Connected);
+    c.subscribe(&target, "t1");
+    fake.turn("t1", "u1", 1);
+    let first = fake.head("t1");
+    wait_until("first checkpoint ack", || fake.acks().iter().any(|ack| ack.seq == first.seq));
+
+    let reader = rusqlite::Connection::open_with_flags(
+        home.paths().cache_file(),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    ).unwrap();
+    reader.execute_batch("BEGIN; SELECT count(*) FROM thread_positions;").unwrap();
+    fake.turn("t1", "u2", 1);
+    let second = fake.head("t1");
+    wait_until("new rows visible", || cached_text(&home, &target, "t1", "u2-msg").is_some_and(|(_, _, seq)| seq == second.seq.0));
+    c.routed(&target, "thread/unsubscribe", json!({ "threadId": "t1" })).unwrap();
+
+    // Wait for an observed barrier failure. A fixed sleep could pass with the checkpoint
+    // still in the queue, without ever exercising the ack gate.
+    let load = home.paths().data_dir.join("hub-load.json");
+    wait_until("the checkpoint withheld the ack", || {
+        c.call(ext::STATUS, json!({})).unwrap();
+        std::fs::read(&load).ok().and_then(|body| serde_json::from_slice::<serde_json::Value>(&body).ok())
+            .and_then(|report| report["ackCheckpointsWithheld"].as_u64()).is_some_and(|n| n > 0)
+    });
+    assert!(fake.acks().iter().all(|ack| ack.seq.0 <= first.seq.0));
+    reader.execute_batch("ROLLBACK").unwrap();
+    c.subscribe(&target, "t1");
+    wait_until("complete checkpoint acks the newer position", || fake.acks().iter().any(|ack| ack.seq == second.seq));
+}
+
+#[test]
+fn hub_status_requests_a_load_dump_without_changing_its_reply() {
+    let home = Home::new();
+    let fake = FakeDaemon::new("alpha");
+    home.fakes.add(&fake);
+    let hub = home.start();
+    let c = hub.client();
+    let target = c.add_target("alpha").id;
+    c.wait_status(&target, ConnectionStatus::Connected);
+    let status = c.call(ext::STATUS, json!({})).unwrap();
+    assert!(status.get("load").is_none());
+    let path = home.paths().data_dir.join("hub-load.json");
+    wait_until("load dump published", || path.is_file());
+    let report: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(report["targets"][0]["target"], target.as_str());
+    assert!(report["targets"][0]["intakeAge"]["count"].as_u64().unwrap() > 0);
+    assert!(report["store"]["queue"].is_object());
+}
+
+#[test]
 fn a_reset_rebuilds_the_cached_thread() {
     let home = Home::new();
     let fake = FakeDaemon::new("alpha");
