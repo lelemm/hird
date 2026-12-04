@@ -8,8 +8,18 @@ pub(super) fn command_view(app: &YaacApp) -> Value {
     };
     let (rows, leading_check) = commander::level_rows(app, ui);
     let step = ui.step.map(|(cmd, _)| cmd);
+    let view = yaac_core::commander::view(step, &rows, &app.ui.bindings, leading_check);
+    let (cursor, keyed) = ui.native_cursor();
+    let hovered = view.entries.iter().find_map(|entry| match entry {
+        yaac_core::commander::Entry::Item { id, .. }
+            if crate::ux_side::forced(&format!("menu.item.{id}")).hovered => Some(id),
+        _ => None,
+    });
     json!({
-        "view": yaac_core::commander::view(step, &rows, &app.ui.bindings, leading_check),
+        "view": view, "cursor": cursor, "keyed": keyed,
+        "hovered": hovered,
+        "backHover": crate::ux_side::forced("commander.back").hovered,
+        "scrollHover": crate::ux_side::forced(commander::SCROLL_ID).hovered,
         "query": ui.query,
         "step": step.map(|cmd| commands::def_of(cmd).id),
     })

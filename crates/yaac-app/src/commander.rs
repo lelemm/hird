@@ -98,6 +98,10 @@ impl CommanderUi {
         palette
     }
 
+    pub(crate) fn native_cursor(&self) -> (Option<&'static str>, bool) {
+        (self.cursor_at.map(|cmd| cmds::def_of(cmd).id), self.menu.by_keys)
+    }
+
     pub(crate) fn scene_cursor(&mut self, command: Cmd, by_keys: bool) {
         self.cursor_at = Some(command);
         self.menu.by_keys = by_keys;

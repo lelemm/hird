@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using Yaac.WpfPreview.Views;
@@ -14,6 +15,15 @@ public partial class MainWindow
         DependencyProperty.RegisterAttached("CommanderKeyboardCursor", typeof(bool), typeof(MainWindow));
     public static bool GetCommanderKeyboardCursor(DependencyObject element) =>
         (bool)element.GetValue(CommanderKeyboardCursorProperty);
+
+    public static readonly DependencyProperty CommanderForcedHoverProperty =
+        DependencyProperty.RegisterAttached("CommanderForcedHover", typeof(bool), typeof(MainWindow));
+    public static bool GetCommanderForcedHover(DependencyObject element) =>
+        (bool)element.GetValue(CommanderForcedHoverProperty);
+
+    private Point? commanderLastPointer;
+    private double? captureCommanderScroll;
+    private bool commanderScrollHover;
 
     private IInputElement? commanderPreviousFocus;
     private bool renderingCommander;
@@ -85,12 +95,14 @@ public partial class MainWindow
                 var back = new StackPanel { Orientation = Orientation.Horizontal };
                 var arrow = CommanderText("", caption: true);
                 arrow.FontFamily = YaacFonts.Mono;
-                arrow.SetResourceReference(FrameworkElement.WidthProperty, "Design.row.icon");
+                arrow.SetResourceReference(FrameworkElement.WidthProperty, "Design.type.caption.size");
                 arrow.SetResourceReference(FrameworkElement.MarginProperty, "Design.space.xs.right");
                 arrow.SetResourceReference(TextBlock.TextProperty, "Design.icons.back");
                 back.Children.Add(arrow);
                 back.Children.Add(CommanderText(chip, caption: true));
                 CommanderBack.Content = back;
+                if (Flag(data, "backHover")) CommanderBack.Background = Palette.Brush("YaacHover");
+                else CommanderBack.ClearValue(Control.BackgroundProperty);
                 CommanderBack.Visibility = chip.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
                 CommanderQuery.Text = query;
                 CommanderQuery.CaretIndex = query.Length;
@@ -116,15 +128,19 @@ public partial class MainWindow
                         "menu.header", caption: true);
                     continue;
                 }
-                CommanderRows.Items.Add(CommanderRow(row, leading));
+                var item = CommanderRow(row, leading);
+                item.SetValue(CommanderForcedHoverProperty, Text(row, "id") == Text(data, "hovered"));
+                CommanderRows.Items.Add(item);
             }
             if (CommanderRows.Items.Count == 0)
                 AddCommanderCaption(Text(view, "empty"), "commander.empty", "row.one", caption: false);
             var choices = CommanderChoices();
-            var cursor = choices.Find(row => Equals(row.Tag, previous));
+            commanderScrollHover = Flag(data, "scrollHover");
+            var cursor = choices.Find(row => Equals(row.Tag, previous ?? Text(data, "cursor")));
             if (cursor is null && step.Length > 0 && query.Length == 0)
                 cursor = choices.Find(row => AutomationProperties.GetItemStatus(row) == "Current");
-            SelectCommand(cursor ?? choices.FirstOrDefault(), !opening && (keyed || queryChanged && !pageChanged));
+            SelectCommand(cursor ?? choices.FirstOrDefault(),
+                Flag(data, "keyed") || !opening && (keyed || queryChanged && !pageChanged));
         }
         finally
         {
@@ -224,14 +240,14 @@ public partial class MainWindow
     private List<ListBoxItem> CommanderChoices() =>
         CommanderRows.Items.OfType<ListBoxItem>().Where(item => item.IsEnabled).ToList();
 
-    private void SelectCommand(ListBoxItem? row, bool keyed)
+    private void SelectCommand(ListBoxItem? row, bool keyed, bool reveal = true)
     {
         if (CommanderRows.SelectedItem is ListBoxItem previous)
             previous.SetValue(CommanderKeyboardCursorProperty, false);
         CommanderRows.SelectedItem = row;
         if (row is null) return;
         row.SetValue(CommanderKeyboardCursorProperty, keyed);
-        CommanderRows.ScrollIntoView(row);
+        if (reveal) CommanderRows.ScrollIntoView(row);
     }
 
     private void CommanderQueryChanged(object sender, TextChangedEventArgs args)
@@ -258,10 +274,10 @@ public partial class MainWindow
         }
         switch (args.Key)
         {
-            case Key.Escape:
+            case Key.Escape when Keyboard.Modifiers == ModifierKeys.None:
                 Send(string.IsNullOrEmpty(commanderStep) ? "commander.close" : "commander.back");
                 break;
-            case Key.Enter when !CommanderBack.IsKeyboardFocused:
+            case Key.Enter when !CommanderBack.IsKeyboardFocused && Keyboard.Modifiers == ModifierKeys.None:
                 PickCommand();
                 break;
             case Key.Back when CommanderQuery.Text.Length == 0 && !string.IsNullOrEmpty(commanderStep):
@@ -279,8 +295,8 @@ public partial class MainWindow
                 {
                     Key.Home => 0,
                     Key.End => choices.Count - 1,
-                    Key.Up => Math.Max(0, current - 1),
-                    _ => Math.Min(choices.Count - 1, current + 1),
+                    Key.Up => current <= 0 ? choices.Count - 1 : current - 1,
+                    _ => (current + 1) % choices.Count,
                 };
                 SelectCommand(choices[index], keyed: true);
                 break;
@@ -292,6 +308,24 @@ public partial class MainWindow
 
     private ListBoxItem? CommanderRowAt(object source) => source is DependencyObject element
         ? ItemsControl.ContainerFromElement(CommanderRows, element) as ListBoxItem : null;
+
+    private void CommanderPointerMoved(object sender, MouseEventArgs args)
+    {
+        var point = args.GetPosition(CommanderRows);
+        if (point == commanderLastPointer) return;
+        commanderLastPointer = point;
+        if (CommanderRowAt(args.OriginalSource) is { IsEnabled: true } row)
+            SelectCommand(row, keyed: false, reveal: false);
+    }
+
+    private void ApplyCommanderCapturePose()
+    {
+        if (CommanderOverlay.Visibility != Visibility.Visible
+            || CommanderRows.Template.FindName("ResultsViewport", CommanderRows) is not ScrollViewer scroll) return;
+        if (captureCommanderScroll is double offset) scroll.ScrollToVerticalOffset(offset);
+        if (scroll.Template.FindName("PART_VerticalScrollBar", scroll) is ScrollBar bar)
+            bar.SetValue(CommanderForcedHoverProperty, commanderScrollHover);
+    }
 
     private void CommanderRowPressed(object sender, MouseButtonEventArgs args)
     {

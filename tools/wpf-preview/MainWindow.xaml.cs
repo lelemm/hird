@@ -179,6 +179,7 @@ public partial class MainWindow : Window
 
     private Size captureSize = new(1280, 800);
     private bool captureSidebarDrawer;
+    private bool capturedShell, capturedTranscript, capturedBrowser;
 
     private void SaveDemoCapture()
     {
@@ -195,6 +196,8 @@ public partial class MainWindow : Window
             // The workspace's responsive layout also reacts to its first arranged size.
             if (captureSidebarDrawer && NarrowWorkspace) OpenNarrowSidebar();
             else UpdatePaneLayout();
+            root.UpdateLayout();
+            ApplyCommanderCapturePose();
             root.UpdateLayout();
             var bitmap = new RenderTargetBitmap((int)dimensions.Width, (int)dimensions.Height, 96, 96, PixelFormats.Pbgra32);
             bitmap.Render(root);
@@ -327,6 +330,8 @@ public partial class MainWindow : Window
         {
             captureSize = new Size(size[0].GetDouble(), size[1].GetDouble());
             captureSidebarDrawer = Flag(frame, "captureDrawer");
+            if (frame.Value("captureCommanderScroll") is { ValueKind: JsonValueKind.Number } scroll)
+                captureCommanderScroll = scroll.GetDouble();
         }
         if (!frame.TryGetProperty("views", out var views)) return;
         if (views.TryGetProperty("paneSizing", out var panes)) RenderPaneSizing(panes);
@@ -378,10 +383,16 @@ public partial class MainWindow : Window
             Send("shell.focusSearchDone");
         }
         if (frame.TryGetProperty("commanderReply", out var reply)) ApplyCommanderReply(reply);
-        if (captureFile is not null && !captureQueued && hasShell && views.TryGetProperty("transcript", out _))
+        if (captureFile is not null && !captureQueued)
         {
-            captureQueued = true;
-            Dispatcher.InvokeAsync(SaveDemoCapture, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            capturedShell |= hasShell;
+            capturedTranscript |= views.TryGetProperty("transcript", out _);
+            capturedBrowser |= views.TryGetProperty("browser", out _);
+            if (capturedShell && capturedTranscript && capturedBrowser)
+            {
+                captureQueued = true;
+                Dispatcher.InvokeAsync(SaveDemoCapture, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            }
         }
         if (views.TryGetProperty("sidebar", out _) || views.TryGetProperty("agents", out _)
             || views.TryGetProperty("shell", out _) || views.TryGetProperty("transcript", out _) || views.TryGetProperty("transcriptPreview", out _))

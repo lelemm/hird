@@ -367,7 +367,7 @@
                    ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                    ScrollViewer.VerticalScrollBarVisibility="Auto"
                    AutomationProperties.Name="Commands" PreviewMouseLeftButtonDown="CommanderRowPressed"
-                   PreviewMouseLeftButtonUp="CommanderRowClicked">
+                   PreviewMouseLeftButtonUp="CommanderRowClicked" PreviewMouseMove="CommanderPointerMoved">
             <ListBox.Template>
               <ControlTemplate TargetType="ListBox">
                 <ScrollViewer x:Name="ResultsViewport" Focusable="False" CanContentScroll="False"
@@ -407,6 +407,9 @@
                           <Setter TargetName="Face" Property="Background" Value="Transparent" />
                           <Setter Property="Foreground" Value="{DynamicResource YaacMuted}" />
                         </Trigger>
+                        <DataTrigger Binding="{Binding (preview:MainWindow.CommanderForcedHover), RelativeSource={RelativeSource TemplatedParent}}" Value="True">
+                          <Setter TargetName="Face" Property="Background" Value="{DynamicResource YaacHover}" />
+                        </DataTrigger>
                       </ControlTemplate.Triggers>
                     </ControlTemplate>
                   </Setter.Value>
