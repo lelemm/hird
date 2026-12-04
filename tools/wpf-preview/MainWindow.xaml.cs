@@ -212,6 +212,11 @@ public partial class MainWindow : Window
                 (!BrowserPane.PaneCaptureReady || panelTabs is { PaneCaptureReady: false }); attempt++)
                 await Task.Delay(50);
             ApplyCommanderCapturePose();
+            if (settingsOpen)
+            {
+                SettingsPane.PrepareCaptureScroll();
+                root.UpdateLayout();
+            }
             if (captureSettingsPages && settingsOpen) SettingsPane.ShowCapturePageMenu();
             if (settingsOpen && captureSettingsChoice.Length > 0) SettingsPane.ShowCaptureChoice(captureSettingsChoice);
             if (captureCalendarOpen) captureCalendar?.Invoke();

@@ -183,6 +183,12 @@ public partial class SettingsView
 
         public void ResizeKeyboard() => keyboard?.Resize(Root.Width);
 
+        public void RevealInitialSection()
+        {
+            var section = sections.Values.FirstOrDefault(item => item.RevealOnOpen);
+            if (section is not null) owner.RevealSection(section.Root);
+        }
+
         private void SizeCards()
         {
             var width = Root.ActualWidth;
@@ -249,6 +255,7 @@ public partial class SettingsView
 
         public Border Root { get; }
         public bool IsPanel { get; private set; }
+        public bool RevealOnOpen { get; private set; }
         public IEnumerable<Row> Rows => rows.Values.Prepend(header);
 
         public Section(SettingsView owner, bool card)
@@ -320,7 +327,10 @@ public partial class SettingsView
                 title.LineHeight = Metric("type.section.line");
                 title.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
             }
-            AutomationProperties.SetAutomationId(title, IsPanel && anchor.Length > 0 ? anchor + ".title" : anchor);
+            var sharedHeader = setting && inlineActions;
+            title.Name = sharedHeader ? "SettingName" : "";
+            AutomationProperties.SetAutomationId(title, sharedHeader ? "" : IsPanel && anchor.Length > 0 ? anchor + ".title" : anchor);
+            AutomationProperties.SetAutomationId(titleRow, sharedHeader ? anchor : "");
             Panel actionParent = inlineActions ? titleRow : sectionActions;
             if (!actionParent.Children.Contains(header.Root))
             {
@@ -330,6 +340,8 @@ public partial class SettingsView
                 header.Root.Margin = inlineActions ? new Thickness(Metric("space.s"), 0, 0, 0) : new Thickness();
             }
             header.Apply(section, true);
+            if (sharedHeader)
+                header.PositionSectionActions();
             if (section.TryGetProperty("cards", out var cards) && cards.GetRawText() != previewState)
             {
                 previewState = cards.GetRawText();
@@ -368,13 +380,14 @@ public partial class SettingsView
                 ? slots.EnumerateArray().Select(item => item.String()).ToArray()
                 : [];
             ResizeTargetRows(Root.ActualWidth);
-            if (!presented && Flag(section, "focus"))
+            RevealOnOpen = Flag(section, "focus");
+            if (!presented && RevealOnOpen)
             {
                 Root.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
                 {
                     if (!Root.IsVisible || owner.IsVisible && Keyboard.FocusedElement is DependencyObject focused &&
                         Window.GetWindow(owner)?.IsActive == true && !owner.IsAncestorOf(focused)) return;
-                    Root.BringIntoView();
+                    owner.RevealSection(Root);
                     Root.MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
                 });
             }
@@ -499,6 +512,7 @@ public partial class SettingsView
             Grid.SetRow(fontSample, 3);
             Grid.SetColumnSpan(fontSample, 3);
             fontSample.Margin = new Thickness(0, 3, 0, 5);
+            fontSample.Visibility = Visibility.Collapsed;
             Root.Children.Add(fontSample);
             code.SetResourceReference(Control.FontFamilyProperty, YaacFonts.CodeResource);
         }
@@ -565,6 +579,16 @@ public partial class SettingsView
         {
             SayRich(status, state);
             status.Foreground = owner.Tone(tone.Length == 0 ? "accent" : tone);
+        }
+
+        public void PositionSectionActions()
+        {
+            var gap = Metric("space.s");
+            foreach (var action in actions.Values)
+            {
+                action.Root.Width = TargetActionWidth(action);
+                action.Root.Margin = new Thickness(gap, 0, 0, 0);
+            }
         }
 
         private void SetCode(string text, string accessibleName)

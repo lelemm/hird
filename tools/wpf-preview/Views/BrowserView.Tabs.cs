@@ -112,7 +112,9 @@ public partial class BrowserView
                 body.Children.Add(close);
             }
             var label = new DockPanel();
-            var icon = new Grid { Width = 16, Height = 16, Margin = new Thickness(0, 0, 6,0) };
+            var slotWidth = DesignResources.Number("row.slot");
+            var icon = new Grid { Width = slotWidth, Height = slotWidth,
+                Margin = new Thickness(0, 0, DesignResources.Number("row.gap"), 0) };
             FrameworkElement glyph = id is null && chatLogo.Length > 0 ? Logo(chatLogo, chatLogoColor) :
                 id is null ? PaneIcon.Draw("Chat") : Text(tab, "kind") switch
                 {
@@ -161,6 +163,9 @@ public partial class BrowserView
                 FontWeight = selected ? FontWeights.Bold : FontWeights.Normal };
             label.Children.Add(caption);
             var pick = QuietButton(label, title);
+            var pad = DesignResources.Number("row.padX");
+            var tail = selected && id.HasValue ? DesignResources.Number("space.s") : pad;
+            pick.Padding = new Thickness(pad, 0, tail, 0);
             pick.Tag = (id, false);
             pick.HorizontalContentAlignment = HorizontalAlignment.Stretch;
             pick.SetResourceReference(FontSizeProperty, "Design.type.ui.size");
@@ -236,7 +241,7 @@ public partial class BrowserView
                     FontWeight = FontWeights.Bold };
                 measure.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
                 row.Tag = Math.Ceiling(measure.DesiredSize.Width) + closeSpace
-                    + DesignResources.Number("row.slot") + DesignResources.Number("row.gap") + 2 * DesignResources.Number("row.padX");
+                    + slotWidth + DesignResources.Number("row.gap") + pad + tail;
             }
             void Update()
             {
@@ -259,14 +264,14 @@ public partial class BrowserView
     {
         int count = TabStrip.Children.Count;
         if (count < 1) return;
-        var hit = DesignResources.Number("row.iconHit");
+        var add = DesignResources.Number("row.iconHit") + DesignResources.Number("space.xs");
         var min = DesignResources.Number("pane.tabMin");
         var max = DesignResources.Number("pane.tabMax");
-        var room = Math.Max(0, TabAvailable.ActualWidth - hit);
+        var room = Math.Max(0, TabAvailable.ActualWidth - add);
         var activeWidth = selectedTab?.Tag is double natural ? Math.Clamp(natural, min, max) : 0;
         var rest = count - (selectedTab is null ? 0 : 1);
         var shared = Math.Clamp((room - activeWidth) / Math.Max(1, rest), min, max);
-        TabGroup.Width = Math.Min(TabAvailable.ActualWidth, activeWidth + rest * shared + hit);
+        TabGroup.Width = Math.Min(TabAvailable.ActualWidth, activeWidth + rest * shared + add);
         foreach (var row in TabStrip.Children.OfType<Border>())
             row.Width = row == selectedTab ? activeWidth : shared;
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => (rename?.Title.Row ?? selectedTab)?.BringIntoView());

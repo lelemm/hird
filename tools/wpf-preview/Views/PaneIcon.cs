@@ -53,10 +53,15 @@ internal static class PaneIcon
         return new Viewbox { Width = size, Height = size, Child = canvas };
     }
 
-    internal static void Set(Button button, string name, string? tip = null)
+    internal static void Set(Button button, string name, string? tip = null, bool strip = false)
     {
         button.Content = Draw(name);
-        button.Width = button.Height = 28;
+        if (strip)
+        {
+            button.SetResourceReference(FrameworkElement.WidthProperty, "Design.row.iconHit");
+            button.SetResourceReference(FrameworkElement.HeightProperty, "Design.row.iconHit");
+        }
+        else button.Width = button.Height = 28;
         button.Padding = new Thickness(0);
         button.ToolTip = tip ?? name;
         button.SetResourceReference(FrameworkElement.StyleProperty, "YaacQuietButton");
