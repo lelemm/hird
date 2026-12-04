@@ -29,8 +29,7 @@ internal sealed record TerminalFrame(ulong Tab, ulong Serial, int Height, Termin
             new(caret[0].GetInt32(), caret[4].GetBoolean() ? 2 : 1, glyph[0].GetInt32(),
                 -1, glyph[1].GetInt32(), glyph[2].GetString()!) : null;
         string? query = frame.Value("search").OptionalText();
-        string status = string.IsNullOrEmpty(query) ? "" : !frame.Flag("found") ? "No results" :
-            frame.Value("matches").TryGetInt32(out int count) && count > 0 ? $"{count} here" : "";
+        string status = frame.Value("searchStatus").String();
         return new(frame.GetProperty("tab").GetUInt64(), frame.GetProperty("frame").GetUInt64(),
             frame.GetProperty("height").GetInt32(), decoded, caret[0].GetInt32(), caret[1].GetInt32(),
             caret[2].GetString()!, caret[3].GetInt32(), caret[4].GetBoolean(), caret[5].GetBoolean(), frame.Flag("mouse"), frame.Flag("selection"), query, frame.Flag("panel"), cursorGlyph, status);

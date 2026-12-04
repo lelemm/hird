@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Automation;
 using System.Windows.Controls.Primitives;
 using System.Windows.Threading;
 using Yaac.WpfPreview.Views;
@@ -20,16 +21,38 @@ public partial class MainWindow
     private void ConfirmTerminalPaste(JsonElement prompt)
     {
         terminalPasteDialog?.Close();
-        var dialog = Overlay("Paste into terminal");
+        var view = prompt.Value("presentation");
+        var dialog = Overlay(Text(view, "title"), Text(view, "width"));
+        AutomationProperties.SetAutomationId(dialog, "dialog.paste");
         terminalPasteDialog = dialog;
         var box = new StackPanel();
-        box.Children.Add(new TextBlock { Text = $"Paste {prompt.GetProperty("lines").GetInt32()} lines? They will run." });
-        var remember = new CheckBox { Content = "Don’t ask again", Margin = new Thickness(0,12,0,12) };
+        var warning = view.Value("body").Elements().First(row => Text(row, "kind") == "status");
+        box.Children.Add(DialogText(Text(warning, "text")));
+        var check = view.Value("body").Elements().First(row => Text(row, "kind") == "check");
+        var remember = new CheckBox { Content = Text(check, "label"), ToolTip = Text(check, "tip") };
+        remember.SetResourceReference(MarginProperty, "Design.depth.dialogGroupGap.top");
+        AutomationProperties.SetAutomationId(remember, "dialog.paste.field.dont_ask");
         box.Children.Add(remember);
         var buttons = new WrapPanel();
         buttons.SetResourceReference(MarginProperty, "Design.depth.dialogActionsGap.top");
-        var cancel = DialogAction("Cancel  Esc", "quiet");
-        var paste = DialogAction("Paste", "primary");
+        var cancelDescriptor = view.Value("actions").Elements().First(row => Text(row, "kind") == "cancel");
+        var cancel = DialogAction("", "quiet");
+        var cancelLabel = new StackPanel { Orientation = Orientation.Horizontal };
+        cancelLabel.Children.Add(DialogText(Text(cancelDescriptor, "label")));
+        var esc = DialogText("Esc", caption: true);
+        esc.SetResourceReference(MarginProperty, "Design.space.s.left");
+        cancelLabel.Children.Add(esc);
+        cancel.Content = cancelLabel;
+        AutomationProperties.SetName(cancel, Text(cancelDescriptor, "label"));
+        AutomationProperties.SetAutomationId(cancel, "dialog.paste.action.cancel");
+        var pasteDescriptor = view.Value("actions").Elements().First(row => Text(row, "name") == "paste");
+        var paste = DialogAction(Text(pasteDescriptor, "label"), Text(pasteDescriptor, "kind"));
+        AutomationProperties.SetAutomationId(paste, "dialog.paste.action.paste");
+        dialog.PreviewKeyDown += (_, args) =>
+        {
+            if (paste.IsKeyboardFocused && args.Key == System.Windows.Input.Key.Enter)
+                args.Handled = true;
+        };
         buttons.Children.Add(paste);
         buttons.Children.Add(cancel);
         box.Children.Add(buttons);
@@ -46,7 +69,7 @@ public partial class MainWindow
         paste.Click += (_, _) => { allow = true; dialog.Close(); };
         cancel.Click += (_, _) => dialog.Close();
         dialog.Show();
-        cancel.Focus();
+        FocusDialogWhenArranged(dialog, cancel);
     }
 
     private void RenderTerminalPanel(JsonElement browser)

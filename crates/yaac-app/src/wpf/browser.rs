@@ -97,6 +97,9 @@ impl BrowserPipe {
             let request_focus = active.is_some_and(|(_, id)| app.browsers.terms.focus == Some(id));
             let session = active.and_then(|(tab,id)| Some((tab,app.browsers.terms.get_mut(id)?)));
             pipe.surface(panel);
+            pipe.sync_paste_prompt(visible.zip(session.as_ref()).and_then(|(key, (tab, session))| {
+                Some((key, *tab, session.paste_confirm.as_deref()?))
+            }));
             if let Some(wait) = pipe.update(session, terminal_theme, stdout)? {
                 next = Some(next.map_or(wait, |existing| existing.min(wait)));
             }

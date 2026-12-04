@@ -38,6 +38,13 @@ fn describe(id: u64, s: &Session) -> Value {
             })
             .collect::<Vec<_>>()
     };
+    use pane_view::Tool;
+    let tools: serde_json::Map<_, _> = [Tool::TerminalSearch, Tool::TerminalClear, Tool::TerminalRestart,
+        Tool::TerminalSearchPrevious, Tool::TerminalSearchNext, Tool::TerminalSearchClose]
+        .into_iter().map(|tool| {
+            let (id, label, glyph) = tool.view();
+            (id.into(), json!({ "label": label, "glyph": glyph }))
+        }).collect();
     let shell = s.shell_name();
     json!({ "kind":"terminal", "id":id, "title":s.title(), "shell":shell, "cwd":s.cwd,
         "failed":matches!(s.state,SessionState::Failed(_)), "unread":s.unseen, "bell":u8::from(s.bell(Instant::now())),
@@ -46,7 +53,8 @@ fn describe(id: u64, s: &Session) -> Value {
             SessionState::Reconnecting=>Some("Reconnecting…"), _=>None },
         "location": pane_view::terminal_location(&shell, s.folder()),
         "status": status.as_ref().map(TerminalStatus::label),
-        "menu": menu(false), "selectionMenu": menu(true),
+        "menu": menu(false), "selectionMenu": menu(true), "tools": tools,
+        "searchLabel": pane_view::SEARCH_TERMINAL,
     })
 }
 
@@ -275,17 +283,7 @@ pub(in crate::wpf) fn command(
                 "terminal.paste" => {
                     if let Some(text) = data["text"].as_str() {
                         terms.paste(client, id, text, !app.ui.terminal.confirm_multiline_paste);
-                        if terms
-                            .get(id)
-                            .is_some_and(|session| session.paste_confirm.is_some())
-                        {
-                            pipe.paste_token += 1;
-                            let lines = text.replace("\r\n", "\n").split(['\n', '\r']).count();
-                            pipe.paste_prompt = Some(
-                                json!({ "thread":key.address(), "tab":tab, "panel":pipe.panel,
-                                "token":pipe.paste_token, "lines":lines }),
-                            );
-                        }
+
                     }
                 }
                 _ => {

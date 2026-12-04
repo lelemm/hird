@@ -1,6 +1,8 @@
 using System.Text;
 using System.Windows;
 using System.Windows.Input;
+using System.Windows.Automation;
+using System.Windows.Automation.Peers;
 using System.Windows.Media;
 using System.Windows.Threading;
 
@@ -40,6 +42,8 @@ internal sealed partial class TerminalGrid : FrameworkElement
     {
         MeasureFont();
         Focusable = true;
+        AutomationProperties.SetAutomationId(this, "terminal.grid");
+        AutomationProperties.SetName(this, "Terminal grid");
         ClipToBounds = true;
         lines = new(this) { cursor };
         SizeChanged += (_, _) => ResizeGrid();
@@ -65,6 +69,8 @@ internal sealed partial class TerminalGrid : FrameworkElement
         InitializeInput();
         SetResourceReference(CodeFontProperty, YaacFonts.TerminalResource);
     }
+
+    protected override AutomationPeer OnCreateAutomationPeer() => new FrameworkElementAutomationPeer(this);
 
     private void ApplyFont(FontFamily? family)
     {

@@ -134,6 +134,14 @@ public partial class MainWindow
                         Surface(id, element, element.IsEnabled, CaptureDescendant<TextBlock>(element, "FileRowLabel"));
                 }
             }
+            foreach (var element in CaptureControls(pane))
+            {
+                var id = AutomationProperties.GetAutomationId(element);
+                if (id.StartsWith("terminal.", StringComparison.Ordinal) &&
+                    !id.StartsWith("terminal.panel.", StringComparison.Ordinal) && id != "terminal.grid")
+                    Surface(id, element, element is ButtonBase or TextBox,
+                        element as TextBlock ?? CaptureDescendant<TextBlock>(element, "TerminalLabel"));
+            }
             var clip = BoundsIn(pane.TabScroll, root);
             foreach (var element in CaptureControls(pane.TabStrip))
             {
