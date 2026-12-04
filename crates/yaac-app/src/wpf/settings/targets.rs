@@ -111,12 +111,15 @@ fn ssh_flow(app: &YaacApp, flow: &shared::Flow) -> Value {
     let base = format!("settings.flow.{}", flow.step.as_str());
     let mut rows = Vec::new();
     if let Some(summary) = &flow.summary {
-        rows.push(json!({ "id": "summary", "detail": summary }));
+        rows.push(json!({ "id": "summary", "detail": summary, "flowSummary": true }));
     }
-    rows.extend(flow.statuses.iter().enumerate().map(|(index, state)| json!({
-        "id": format!("status-{index}"), "status": state.text, "detail": state.detail,
-        "tone": status_tone(state.tone),
-    })));
+    rows.extend(flow.statuses.iter().enumerate().map(|(index, state)| {
+        let first_gap = if index == 0 { shared::SSH_SIGN_IN_LAYOUT.field_group_gap } else { 0.0 };
+        json!({
+            "id": format!("status-{index}"), "status": state.text, "detail": state.detail,
+            "flowStatus": { "glyph": state.flow_mark().glyph(), "tone": status_tone(state.tone), "gapBefore": first_gap },
+        })
+    }));
     if flow.step == Step::Import {
         let actions: Vec<_> = flow.choices.iter().enumerate().map(|(index, item)| {
             let command = format!("ssh.importHost.{index}");
@@ -220,7 +223,7 @@ fn ssh_flow(app: &YaacApp, flow: &shared::Flow) -> Value {
         }),
     }));
     with(section(flow.step.as_str(), &flow.title, rows), json!({
-        "kind": "panel", "anchor": base, "focus": true,
+        "kind": "panel", "anchor": base, "focus": true, "tightTitle": true,
     }))
 }
 

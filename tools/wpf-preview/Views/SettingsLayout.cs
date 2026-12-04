@@ -530,6 +530,7 @@ public partial class SettingsView
         private readonly TextBlock detail = Text(12);
         private readonly StackPanel lines = new();
         private readonly TextBlock selectionMark = PreferenceText("✓", "ui");
+        private ContentControl? flowStatusLead;
         private Button? nameButton;
         private string nameActionId = "";
         private JsonElement nameActionValues;
@@ -634,6 +635,13 @@ public partial class SettingsView
                     Say(label, rowLabel);
                     SayStatus(Str(row, "status"), Str(row, "tone"));
                     owner.SayDetail(detail, layout == "code" ? "" : rowDetail);
+                    if (Flag(row, "flowSummary"))
+                    {
+                        Root.Margin = detail.Margin = new Thickness();
+                        detail.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.caption.size");
+                    }
+                    if (row.Value("flowStatus") is { ValueKind: JsonValueKind.Object } flowStatus)
+                        PositionFlowStatus(flowStatus);
                     if (providerInstance)
                     {
                         detail.MinHeight = Metric("type.caption.line");
@@ -722,6 +730,53 @@ public partial class SettingsView
             var width = Math.Max((room - layout.ColumnGap) / 2, Math.Min(room, layout.FieldWidthAtLeast));
             foreach (var field in fields.Values)
                 field.SizeSshSignIn(room, width, layout.ColumnGap, layout.GroupGap);
+        }
+
+        private void PositionFlowStatus(JsonElement presentation)
+        {
+            if (flowStatusLead is null)
+            {
+                flowStatusLead = new ContentControl
+                {
+                    HorizontalContentAlignment = HorizontalAlignment.Center,
+                    VerticalContentAlignment = VerticalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Top,
+                    Focusable = false,
+                };
+                flowStatusLead.SetResourceReference(WidthProperty, "Design.row.slot");
+                flowStatusLead.SetResourceReference(HeightProperty, "Design.type.ui.line");
+                flowStatusLead.SetResourceReference(MarginProperty, "Design.row.gap.right");
+                var layout = new DockPanel();
+                Root.Children.Remove(lines);
+                layout.Children.Add(flowStatusLead);
+                layout.Children.Add(lines);
+                Grid.SetColumnSpan(layout, Root.ColumnDefinitions.Count);
+                Root.Children.Add(layout);
+                status.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.ui.size");
+                status.SetResourceReference(TextBlock.LineHeightProperty, "Design.type.ui.line");
+                status.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+                detail.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.caption.size");
+                detail.SetResourceReference(TextBlock.LineHeightProperty, "Design.type.caption.line");
+                detail.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+                detail.SetResourceReference(MarginProperty, "Design.space.labelGap.top");
+            }
+            Root.Margin = new Thickness(0, presentation.GetProperty("gapBefore").GetDouble(), 0, 0);
+            status.SetResourceReference(TextBlock.ForegroundProperty, "YaacText");
+            var glyph = Str(presentation, "glyph");
+            if (glyph.Length == 0)
+            {
+                if (flowStatusLead.Content is RunningSpinner) return;
+                var spinner = new RunningSpinner { Foreground = RunningSpinner.Ink(false, false) };
+                spinner.SetResourceReference(WidthProperty, "Design.mark.row");
+                spinner.SetResourceReference(HeightProperty, "Design.mark.row");
+                flowStatusLead.Content = spinner;
+                return;
+            }
+            var mark = flowStatusLead.Content as TextBlock ?? new TextBlock { FontFamily = YaacFonts.Icons };
+            mark.Text = glyph;
+            mark.SetResourceReference(TextBlock.FontSizeProperty, "Design.row.icon");
+            mark.Foreground = owner.Tone(Str(presentation, "tone"));
+            flowStatusLead.Content = mark;
         }
 
         private void PositionFormHeader(JsonElement header)

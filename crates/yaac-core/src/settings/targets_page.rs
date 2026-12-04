@@ -258,12 +258,43 @@ pub struct Status {
     pub detail: Option<String>,
 }
 
+pub enum FlowStatusMark {
+    Connected,
+    Running,
+    Information,
+    Error,
+    Warning,
+}
+
+impl FlowStatusMark {
+    pub fn glyph(&self) -> Option<char> {
+        use crate::design::icon;
+        match self {
+            Self::Connected => Some(icon::DONE),
+            Self::Running => None,
+            Self::Information => Some(icon::INFO),
+            Self::Error => Some(icon::ERROR),
+            Self::Warning => Some(icon::WARNING),
+        }
+    }
+}
+
 impl Status {
     fn new(text: impl Into<String>, tone: Tone) -> Self {
         Self {
             text: text.into(),
             tone,
             detail: None,
+        }
+    }
+
+    pub fn flow_mark(&self) -> FlowStatusMark {
+        match self.tone {
+            Tone::Connected => FlowStatusMark::Connected,
+            Tone::Working => FlowStatusMark::Running,
+            Tone::Neutral | Tone::Muted => FlowStatusMark::Information,
+            Tone::Failed => FlowStatusMark::Error,
+            Tone::Warning => FlowStatusMark::Warning,
         }
     }
 }

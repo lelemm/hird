@@ -918,7 +918,7 @@ fn inline_flow(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>, flow: 
         }
         let mut focus = focus_new && app.ui.set.target_confirmation.is_none();
         if !flow.statuses.is_empty() {
-            ui.add_space(depth::DIALOG_GROUP_GAP);
+            ui.add_space(yaac_core::settings::targets_page::SSH_SIGN_IN_LAYOUT.field_group_gap);
             for status in &flow.statuses {
                 status_row(ui, p, status);
             }
@@ -1261,6 +1261,7 @@ fn field_tail(
 }
 
 fn status_row(ui: &mut Ui, p: &Palette, status: &Status) {
+    use yaac_core::settings::targets_page::FlowStatusMark;
     let rect = Rect::from_min_size(
         ui.next_widget_position(),
         vec2(ui.available_width(), text::UI.line),
@@ -1271,17 +1272,20 @@ fn status_row(ui: &mut Ui, p: &Palette, status: &Status) {
         rect,
         &status.text,
         status.detail.as_deref(),
-        |center| match status.tone {
-            Tone::Connected => ux::paint_mark(ui.painter(), p, center, Mark::Done, None),
-            Tone::Working => ux::paint_mark(ui.painter(), p, center, Mark::Running, None),
-            Tone::Neutral | Tone::Muted => {
-                ux::glyph(ui.painter(), center, row::ICON, icon::INFO, p.text2);
-            }
-            Tone::Failed => {
-                ux::glyph(ui.painter(), center, row::ICON, icon::ERROR, p.failed);
-            }
-            Tone::Warning => {
-                ux::glyph(ui.painter(), center, row::ICON, icon::WARNING, p.needs);
+        |center| {
+            let mark = status.flow_mark();
+            let ink = match mark {
+                FlowStatusMark::Connected => p.mark(Mark::Done),
+                FlowStatusMark::Information => p.text2,
+                FlowStatusMark::Error => p.failed,
+                FlowStatusMark::Warning => p.needs,
+                FlowStatusMark::Running => {
+                    ux::paint_mark(ui.painter(), p, center, Mark::Running, None);
+                    return;
+                }
+            };
+            if let Some(glyph) = mark.glyph() {
+                ux::glyph(ui.painter(), center, row::ICON, glyph, ink);
             }
         },
     );
