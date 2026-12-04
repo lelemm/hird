@@ -41,7 +41,8 @@ public partial class TranscriptView : UserControl
     private bool jumpingLatest;
     private ThreadViewState? thread;
     private ScrollViewer? scroll;
-    private double chatGutter = 28;
+    private double leadingGutter = 28;
+    private double trailingGutter = 28;
     private ScrollContentPresenter? viewport;
     private TranscriptPanel? panel;
     private ScrollPin? pendingPin;
@@ -134,21 +135,22 @@ public partial class TranscriptView : UserControl
         ? FindAncestor<TranscriptRowView>(Keyboard.FocusedElement as DependencyObject)?.FocusedApproval
         : null;
 
-    public void SetChatGutter(double width)
+    public void SetChatGutters(double leading, double trailing)
     {
-        chatGutter = width;
-        TimelineColumn.Width = new GridLength(width);
+        leadingGutter = leading;
+        trailingGutter = trailing;
+        TimelineColumn.Width = new GridLength(leading);
         ApplyChatPadding();
     }
 
     private void ApplyChatPadding()
     {
-        var rightPadding = chatGutter;
+        var rightPadding = trailingGutter;
         if (scroll?.Template.FindName("PART_VerticalScrollBar", scroll) is ScrollBar scrollbar)
         {
-            scrollbar.MaxWidth = chatGutter;
+            scrollbar.MaxWidth = trailingGutter;
             if (scroll.ComputedVerticalScrollBarVisibility == Visibility.Visible)
-                rightPadding -= Math.Min(scrollbar.Width, chatGutter);
+                rightPadding -= Math.Min(scrollbar.Width, trailingGutter);
         }
         Rows.Padding = new Thickness(0, 0, rightPadding, 16);
     }
@@ -744,8 +746,8 @@ public partial class TranscriptView : UserControl
         AutomationProperties.SetName(Latest, LatestLabel.Text);
         LatestHint.Text = latestShortcut;
         LatestHint.Visibility = latestShortcut.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-        var left = chatGutter;
-        var right = ActualWidth - chatGutter;
+        var left = leadingGutter;
+        var right = ActualWidth - trailingGutter;
         var width = Math.Max(0, right - left);
         Latest.Visibility = Visibility.Visible;
         Latest.Measure(new Size(width, double.PositiveInfinity));

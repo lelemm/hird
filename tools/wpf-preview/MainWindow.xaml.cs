@@ -660,21 +660,27 @@ public partial class MainWindow : Window
         var minimum = Math.Min(DesignResources.Number("shell.columnMin"), Math.Max(0, viewport - rail - DesignResources.Number("scroll.gutter")));
         var max = Math.Max(minimum, viewport - Math.Max(gutter, rail) - gutter);
         var width = Math.Clamp(draggingComposer ? draggedComposerWidth : preferredChatWidth ?? max, minimum, max);
-        var padding = Math.Max(0, (viewport - width) / 2);
-        var edge = Math.Min(rail, padding);
+        var free = Math.Max(0, viewport - width);
+        var left = Math.Min(free, Math.Max(free / 2, rail));
+        var right = free - left;
+        var leadingGutter = Math.Min(rail, left);
+        var trailingGutter = Math.Min(rail, right);
         ComposerColumn.Width = width;
+        var composerMargin = ComposerColumn.Margin;
+        ComposerColumn.Margin = new Thickness(left, composerMargin.Top, 0, composerMargin.Bottom);
         ComposerPane.ApplyViewport(width, Workspace.ActualHeight);
-        TranscriptPane.Width = width + edge * 2;
-        TranscriptPane.SetChatGutter(edge);
+        TranscriptPane.Width = width + leadingGutter + trailingGutter;
+        TranscriptPane.Margin = TranscriptPreviewPane.Margin = new Thickness(left - leadingGutter, 0, 0, 0);
+        TranscriptPane.SetChatGutters(leadingGutter, trailingGutter);
         TranscriptPreviewPane.Width = TranscriptPane.Width;
-        TranscriptPreviewPane.SetChatGutter(edge);
+        TranscriptPreviewPane.SetChatGutters(leadingGutter, trailingGutter);
         var detailsMargin = HeaderDetails.Margin;
-        HeaderDetails.Margin = new Thickness(padding, detailsMargin.Top, padding, detailsMargin.Bottom);
+        HeaderDetails.Margin = new Thickness(left, detailsMargin.Top, right, detailsMargin.Bottom);
         if (BrowserChat.IsDescendantOf(ThreadContent))
         {
-            var left = BrowserChat.TranslatePoint(new Point(padding, 0), ThreadContent).X;
+            var titleLeft = BrowserChat.TranslatePoint(new Point(left, 0), ThreadContent).X;
             var margin = CaptionThreadHeader.Margin;
-            CaptionThreadHeader.Margin = new Thickness(Math.Max(0, left - ThreadMarkSlot.Width - ThreadMarkSlot.Margin.Right),
+            CaptionThreadHeader.Margin = new Thickness(Math.Max(0, titleLeft - ThreadMarkSlot.Width - ThreadMarkSlot.Margin.Right),
                 margin.Top, margin.Right, margin.Bottom);
         }
     }
