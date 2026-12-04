@@ -16,11 +16,16 @@
         </Setter.Value>
       </Setter>
     </Style>
-    <Style x:Key="TimelineButton" TargetType="Button" BasedOn="{StaticResource YaacQuietButton}">
-      <Setter Property="Padding" Value="0" />
-      <Setter Property="MinHeight" Value="0" />
-      <Setter Property="Height" Value="9" />
-      <Setter Property="Width" Value="14" />
+    <Style x:Key="TimelineCell" TargetType="Button">
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border Background="Transparent">
+              <ContentPresenter />
+            </Border>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
     </Style>
     <Style x:Key="LatestPill" TargetType="Button" BasedOn="{StaticResource YaacButtonBase}">
       <Setter Property="Background" Value="{DynamicResource YaacRaised}" />
@@ -66,9 +71,12 @@
       <ColumnDefinition x:Name="TimelineColumn" Width="28" />
       <ColumnDefinition Width="*" />
     </Grid.ColumnDefinitions>
-    <Canvas x:Name="Timeline" Margin="0,4" ClipToBounds="True" Background="Transparent" Panel.ZIndex="1"
-            SizeChanged="TimelineSizeChanged" GotKeyboardFocus="TimelineFocused" PreviewKeyDown="TimelineKey"
-            AutomationProperties.Name="Message timeline" />
+    <Canvas x:Name="TimelineHost" Panel.ZIndex="1">
+      <Canvas x:Name="Timeline" ClipToBounds="True" PreviewKeyDown="TimelineKey"
+              MouseLeave="TimelineMouseLeave" GotKeyboardFocus="TimelineFocusChanged"
+              LostKeyboardFocus="TimelineFocusChanged" AutomationProperties.AutomationId="timeline" />
+    </Canvas>
+    <Canvas x:Name="TimelineCards" Grid.ColumnSpan="2" Panel.ZIndex="3" IsHitTestVisible="False" />
     <ListBox x:Name="Rows" Grid.Column="1" IsTabStop="False" FocusVisualStyle="{x:Null}"
              Style="{StaticResource YaacVerticalList}"
              Background="Transparent" BorderThickness="0" Padding="0,0,28,16"

@@ -30,8 +30,6 @@ public partial class TranscriptView : UserControl
     private readonly TranscriptSelection selection;
     private sealed record Prompt(string Id, string Title, string? Stamp, bool Boundary = false);
     private Prompt[] prompts = [];
-    private Prompt[] markers = [];
-    private bool timelineDirty;
     private Prompt[]? promptIndex;
     private readonly Dictionary<string, TranscriptRow> promptRows = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> promptNumbers = new(StringComparer.Ordinal);
@@ -100,10 +98,10 @@ public partial class TranscriptView : UserControl
         scroll = FindVisual<ScrollViewer>(Rows);
         scroll?.ApplyTemplate();
         ApplyChatPadding();
-        viewport = scroll is null ? null : FindVisual<ScrollContentPresenter>(scroll);
+        AttachTimelineViewport(scroll is null ? null : FindVisual<ScrollContentPresenter>(scroll));
         panel = viewport is null ? null : FindVisual<TranscriptPanel>(viewport);
         PinPanel();
-        RebuildTimeline();
+        MeasureTimelineViewport();
     }
 
     internal void PrepareCapture()
@@ -264,26 +262,17 @@ public partial class TranscriptView : UserControl
             structureChanged = true;
         }
 
-        var changedTimeline = view.Value("timeline");
-        if (changedTimeline.ValueKind == JsonValueKind.Array)
-        {
-            var nextMarkers = changedTimeline.Elements().Select(marker => new Prompt(marker.Value("id").Text(),
-                marker.Value("title").Text(), marker.Value("stamp").OptionalText(), marker.Value("boundary").Flag())).ToArray();
-            timelineDirty = !nextMarkers.SequenceEqual(markers);
-            markers = nextMarkers;
-        }
+        if (view.TryGetProperty("timeline", out var changedTimeline))
+            RenderTimeline(changedTimeline, switched);
         else if (switched)
-        {
-            markers = [];
-            timelineDirty = true;
-        }
+            RenderTimeline(default, true);
         var empty = items.Count == 0
             ? view.Value("loading").Flag() ? "Loading…" : view.Value("emptyText").OptionalText() ?? ""
             : "";
         Empty.Text = empty;
         Empty.Visibility = empty.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
 
-        if (structureChanged || dataChanged || indexChanged || switched || timelineDirty)
+        if (structureChanged || dataChanged || indexChanged || switched)
         {
             var nextPrompts = promptIndex ?? items.Where(row => row.Kind is "user" or "task")
                 .Select(row => new Prompt(row.ActionId, row.Prompt, row.Data.Value("stamp").OptionalText())).ToArray();
@@ -304,10 +293,7 @@ public partial class TranscriptView : UserControl
             }
             loadedPrompts = loaded.ToArray();
             messages = items.Count(row => row.Kind is "user" or "agent");
-            if (timelineChanged || timelineDirty)
-                RebuildTimeline();
-            else
-                UpdateTimeline();
+            UpdateTimeline();
         }
 
         var requestedFocus = view.Value("focusId").OptionalText();
@@ -349,7 +335,7 @@ public partial class TranscriptView : UserControl
             seen = messages;
             var fromTimeline = requestedFocusRow.ActionId == timelineTarget;
             timelineTarget = null;
-            SetPin(new ScrollPin(requestedFocusRow.Id, fromTimeline ? 10 : 60, 0, false, Focus: !fromTimeline), report: true);
+            SetPin(new ScrollPin(requestedFocusRow.Id, fromTimeline ? DesignResources.Number("timeline.scrollMargin") : 60, 0, false, Focus: !fromTimeline), report: true);
         }
         else if (requestedPin is { } toRestore && FindRow(toRestore.Id) is { } anchorRow)
         {
@@ -462,7 +448,7 @@ public partial class TranscriptView : UserControl
         pageDirection = null;
         if ((prompt.Boundary ? byId : promptRows).TryGetValue(prompt.Id, out var row))
         {
-            SetPin(new ScrollPin(row.Id, 10, 0, false), report: true);
+            SetPin(new ScrollPin(row.Id, DesignResources.Number("timeline.scrollMargin"), 0, false), report: true);
             return;
         }
 
@@ -814,151 +800,6 @@ public partial class TranscriptView : UserControl
         for (var i = 0; i < VisualTreeHelper.GetChildrenCount(element); i++)
             foreach (var hit in JumpControls(VisualTreeHelper.GetChild(element, i), band))
                 yield return hit;
-    }
-
-    private void TimelineSizeChanged(object sender, SizeChangedEventArgs e) => RebuildTimeline();
-
-    private void RebuildTimeline()
-    {
-        if (Timeline is null)
-            return;
-        var restore = Timeline.IsKeyboardFocusWithin && Keyboard.FocusedElement is Button focused
-            ? AutomationProperties.GetAutomationId(focused) : "";
-        Timeline.Children.Clear();
-        timelineDirty = false;
-        var rail = markers.Length > 0 ? markers : prompts;
-        Timeline.Focusable = false;
-        if (rail.Length == 0 || rail.Length < DesignResources.Number("timeline.minEntries") || Timeline.ActualHeight < 6)
-            return;
-        Timeline.Focusable = true;
-        var slots = Math.Min(rail.Length, Math.Max(1, (int)(Timeline.ActualHeight / DesignResources.Number("timeline.minPitch"))));
-        var step = Math.Min(DesignResources.Number("timeline.pitch"), Timeline.ActualHeight / slots);
-        var top = (Timeline.ActualHeight - step * slots) / 2;
-        for (var i = 0; i < slots; i++)
-        {
-            var first = i * rail.Length / slots;
-            var end = (i + 1) * rail.Length / slots;
-            var button = new Button
-            {
-                Style = (Style)FindResource("TimelineButton"),
-                Width = Math.Min(28, Timeline.ActualWidth),
-                Height = step,
-                Cursor = Cursors.Hand,
-                IsTabStop = false,
-                Content = new Border { Width = 7, Height = 2, CornerRadius = new CornerRadius(1), Background = TranscriptColors.Muted },
-                Tag = (first, end),
-            };
-            button.Click += (_, _) => PickPrompt(button, rail, first, end);
-            AutomationProperties.SetAutomationId(button, "timeline.cell." + rail[first].Id);
-            if (end - first == 1 && rail[first].Boundary && button.Content is Border boundary)
-                AutomationProperties.SetAutomationId(boundary, "timeline.compaction." + rail[first].Id);
-            Timeline.Children.Add(button);
-            Canvas.SetTop(button, top + i * step);
-        }
-        UpdateTimeline(labels: true);
-        if (restore.Length > 0 && Timeline.Children.OfType<Button>().FirstOrDefault(
-            button => AutomationProperties.GetAutomationId(button) == restore) is { } previous) previous.Focus();
-    }
-
-    private void TimelineFocused(object sender, KeyboardFocusChangedEventArgs args)
-    {
-        if (args.OriginalSource == Timeline && Timeline.Children.OfType<Button>().FirstOrDefault() is { } first)
-            first.Focus();
-    }
-
-    private void TimelineKey(object sender, KeyEventArgs args)
-    {
-        if (Keyboard.Modifiers != ModifierKeys.None ||
-            args.Key is not (Key.Up or Key.Down or Key.Home or Key.End)) return;
-        if (Keyboard.FocusedElement is not Button focused) return;
-        int index = Timeline.Children.IndexOf(focused);
-        if (index < 0) return;
-        var next = args.Key switch
-        {
-            Key.Home => 0,
-            Key.End => Timeline.Children.Count - 1,
-            Key.Up => Math.Max(0, index - 1),
-            _ => Math.Min(Timeline.Children.Count - 1, index + 1),
-        };
-        ((Button)Timeline.Children[next]).Focus();
-        args.Handled = true;
-    }
-
-    private void PickPrompt(Button button, Prompt[] rail, int first, int end)
-    {
-        if (end - first == 1)
-        {
-            ScrollToPrompt(rail[first]);
-            return;
-        }
-        var menu = new ContextMenu
-        {
-            PlacementTarget = button, Placement = PlacementMode.Right, MaxHeight = 320,
-        };
-        for (var i = first; i < end; i++)
-        {
-            var prompt = rail[i];
-            var item = new MenuItem { Header = prompt.Title, ToolTip = prompt.Stamp };
-            item.Click += (_, _) => ScrollToPrompt(prompt);
-            menu.Items.Add(item);
-        }
-        menu.IsOpen = true;
-    }
-
-    private void UpdateTimeline(bool labels = false)
-    {
-        if (Timeline is null || Timeline.Children.Count == 0)
-            return;
-        var firstVisible = -1;
-        var lastVisible = -1;
-        foreach (var (row, top, bottom) in RealizedRows())
-        {
-            if (bottom <= 0 || top >= (panel?.ViewportHeight ?? 0))
-                continue;
-            var index = row.Index;
-            if (firstVisible < 0)
-                firstVisible = index;
-            lastVisible = index;
-        }
-        var firstPrompt = -1;
-        var lastPrompt = -1;
-        foreach (var (number, row) in loadedPrompts)
-        {
-            if (row <= firstVisible || firstPrompt < 0 && row <= lastVisible)
-                firstPrompt = number;
-            if (row <= lastVisible)
-                lastPrompt = number;
-        }
-        var rail = markers.Length > 0 ? markers : prompts;
-        foreach (Button button in Timeline.Children)
-        {
-            var (first, end) = ((int, int))button.Tag;
-            var prompt = rail[first];
-            if (labels)
-            {
-                var stamp = prompt.Stamp;
-                var line = prompt.Title;
-                var label = (stamp is null ? line : $"{line}\n{stamp}") + (end - first > 1 ? $"\nand {end - first - 1} more" : "");
-                button.ToolTip = new ToolTip
-                {
-                    Placement = PlacementMode.Right,
-                    Content = new TextBlock { Text = label, MaxWidth = 360, TextWrapping = TextWrapping.Wrap },
-                };
-                ToolTipService.SetInitialShowDelay(button, 250);
-                AutomationProperties.SetName(button, label);
-            }
-
-            var lit = firstPrompt >= 0 && rail[first..end].Any(marker =>
-                promptNumbers.TryGetValue(marker.Id, out var index) && index >= firstPrompt && index <= lastPrompt);
-            var dash = (Border)button.Content;
-            var boundary = rail[first..end].All(marker => marker.Boundary);
-            dash.Width = Math.Min(DesignResources.Number(boundary ? "timeline.boundaryWidth" : lit ? "timeline.dashLit" : "timeline.dash"),
-                Math.Max(0, Timeline.ActualWidth - 2));
-            dash.Height = boundary ? DesignResources.Number("timeline.boundaryHeight") : 2;
-            dash.BorderThickness = boundary ? new Thickness(1) : new Thickness();
-            dash.BorderBrush = boundary ? TranscriptColors.Muted : Brushes.Transparent;
-            dash.Background = boundary ? Brushes.Transparent : lit ? TranscriptColors.Text : TranscriptColors.Muted;
-        }
     }
 
     internal static T? FindVisual<T>(DependencyObject parent) where T : DependencyObject

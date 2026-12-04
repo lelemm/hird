@@ -185,6 +185,16 @@ public partial class MainWindow
             Record("transcript.jump", BoundsIn(TranscriptPane.Latest, root), true, text);
         }
         if (TranscriptPane.Timeline.Children.Count > 0) Surface("timeline", TranscriptPane.Timeline);
+        if (dialogMenu is ListBox timelineGroup && AutomationProperties.GetAutomationId(timelineGroup) == "menu.surface.timeline.group")
+        {
+            Surface("menu.surface.timeline.group", timelineGroup.Parent is FrameworkElement plate ? plate : timelineGroup);
+            foreach (var item in timelineGroup.Items.OfType<ListBoxItem>())
+            {
+                var id = AutomationProperties.GetAutomationId(item);
+                if (id.StartsWith("menu.item.timeline.prompt.", StringComparison.Ordinal))
+                    Surface(id, item, true, CaptureDescendant<TextBlock>(item, "DialogMenuLabel"));
+            }
+        }
         foreach (var element in CaptureControls(TranscriptPane))
         {
             if (element is Views.TranscriptRowView { RequestCardForCapture: { } request }

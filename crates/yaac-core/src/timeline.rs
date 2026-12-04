@@ -203,6 +203,31 @@ pub const DASH_LIT: f32 = 12.0;
 pub const BOUNDARY_WIDTH: f32 = 5.0;
 pub const BOUNDARY_HEIGHT: f32 = 3.0;
 
+pub const MARK_LEFT: f32 = crate::design::space::S;
+pub const MARK_GAP: f32 = crate::design::space::XS;
+pub const MARK_STROKE: f32 = crate::design::space::HAIR * 1.5;
+pub const MUTED_DASH: f32 = 0.55;
+pub const MUTED_BOUNDARY: f32 = 0.45;
+
+pub fn boundary_x(has_prompt: bool) -> f32 {
+    MARK_LEFT + if has_prompt { DASH_LIT + MARK_GAP } else { 0.0 }
+}
+
+pub fn group_title(markers: &[Marker<'_>]) -> &'static str {
+    if markers.iter().any(|entry| entry.prompt.is_none()) { MIXED_GROUP_TITLE } else { GROUP_TITLE }
+}
+
+pub fn card_detail(stamp: Option<&str>, more: usize) -> String {
+    let mut detail = stamp.unwrap_or_default().to_owned();
+    if more > 0 {
+        if !detail.is_empty() {
+            detail.push_str(" · ");
+        }
+        detail.push_str(&format!("and {more} more"));
+    }
+    detail
+}
+
 /// A focusable pointer cell contains one or more adjacent dashes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Cell {

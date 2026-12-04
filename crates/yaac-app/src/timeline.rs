@@ -42,6 +42,7 @@ pub(crate) struct TimelineUi {
     /// An expanded dash when several prompts share one mark.
     group: Option<ItemId>,
     cursor: Option<(ThreadKey, ItemId)>,
+    pub(crate) native_viewport: Option<(f32, f32)>,
 }
 
 /// "Go to previous / next message" (Alt+PageUp / Alt+PageDown): the prompt before or after the
@@ -138,9 +139,9 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut TimelineUi, p: &Palette, key: 
     state.cursor = prompt(cursor).map(|(item, _, _)| (key.clone(), item.clone()));
     let keyboard_focus = state.force_cursor.is_some() || (resp.has_focus() && ux_side::last_input_was_key(ui.ctx()));
     let painter = ui.painter_at(col);
-    let x = col.left() + space::S;
+    let x = col.left() + tl::MARK_LEFT;
     let has_prompt = |d: &tl::Dash| markers[d.first..=d.last].iter().any(|marker| marker.prompt.is_some());
-    let boundary_x = |d: &tl::Dash| x + if has_prompt(d) { tl::DASH_LIT + space::XS } else { 0.0 };
+    let boundary_x = |d: &tl::Dash| col.left() + tl::boundary_x(has_prompt(d));
     for (i, d) in layout.dashes.iter().enumerate() {
         let active = keyboard_focus && (d.first..=d.last).contains(&cursor);
         let hot = hovered == Some(i);
@@ -150,9 +151,9 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut TimelineUi, p: &Palette, key: 
             let (length, color, width) = if active {
                 (tl::DASH_LIT, p.focus, yaac_core::design::line::FOCUS)
             } else if hot || lit {
-                (tl::DASH_LIT, p.text, space::HAIR * 1.5)
+                (tl::DASH_LIT, p.text, tl::MARK_STROKE)
             } else {
-                (tl::DASH, p.text2.gamma_multiply(0.55), space::HAIR * 1.5)
+                (tl::DASH, p.text2.gamma_multiply(tl::MUTED_DASH), tl::MARK_STROKE)
             };
             painter.hline(x..=x + length, y, egui::Stroke::new(width, color));
         }
@@ -160,7 +161,7 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut TimelineUi, p: &Palette, key: 
         let mut boundaries = markers[d.first..=d.last].iter().filter(|entry| entry.prompt.is_none()).peekable();
         if boundaries.peek().is_some() {
             let hollow = Rect::from_min_size(pos2(boundary_x(d), y - tl::BOUNDARY_HEIGHT / 2.0), vec2(tl::BOUNDARY_WIDTH, tl::BOUNDARY_HEIGHT));
-            let color = p.text2.gamma_multiply(0.45);
+            let color = p.text2.gamma_multiply(tl::MUTED_BOUNDARY);
             painter.rect_stroke(hollow, 0.0, egui::Stroke::new(yaac_core::design::line::HAIRLINE, color), egui::StrokeKind::Inside);
             mark = if has_prompt(d) { mark.union(hollow) } else { hollow };
             // The hollow mark itself is passive. Its shared 32-point cell owns the hit.
@@ -204,7 +205,7 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut TimelineUi, p: &Palette, key: 
     if let Some(i) = group {
         let range = cells.iter().find(|cell| cell.prompts.contains(&i)).map_or(i..i + 1, |cell| cell.prompts.clone());
         let anchor = cells.iter().find(|cell| cell.prompts.contains(&i)).map(cell_rect).unwrap_or(col);
-        let title = if range.clone().any(|i| markers[i].prompt.is_none()) { tl::MIXED_GROUP_TITLE } else { tl::GROUP_TITLE };
+        let title = tl::group_title(&markers[range.clone()]);
         let mut entries = vec![ux_side::Entry::Section { id: "prompts".into(), label: title.into() }];
         entries.extend(range.clone().filter_map(|i| prompt(i).map(|(item, title, at)| {
             let mut row = ux_side::MenuRow::new(title).id(format!("timeline.prompt.{item}"));
@@ -253,11 +254,8 @@ fn card(ui: &egui::Ui, p: &Palette, at: egui::Pos2, title: &str, stamp: Option<i
     use crate::{ux, ux_side};
     use yaac_core::design::{depth, menu, radius, space, text};
     let width = menu::WIDTH;
-    let mut sub = stamp.map(|a| yaac_core::time::message_time(now, a, zone)).unwrap_or_default();
-    if more > 0 {
-        if !sub.is_empty() { sub.push_str(" · "); }
-        sub.push_str(&format!("and {more} more"));
-    }
+    let stamp = stamp.map(|at| yaac_core::time::message_time(now, at, zone));
+    let sub = tl::card_detail(stamp.as_deref(), more);
     let height = space::M * 2.0 + text::UI.line + if sub.is_empty() { 0.0 } else { text::CAPTION.line };
     let win = ui.ctx().content_rect().shrink(space::S);
     let width = width.min(win.width());

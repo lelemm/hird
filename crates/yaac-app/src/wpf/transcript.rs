@@ -924,6 +924,46 @@ pub(super) fn preview(app: &YaacApp, map: &AttentionMap, markdown: &mut super::m
     conversation(app, map, markdown, key, true)
 }
 
+fn project_timeline(app: &YaacApp, transcript: &yaac_core::transcript::Transcript, blocks: &[activity::Block]) -> Value {
+    use yaac_core::timeline as tl;
+
+    let prompts = tl::entries(transcript, blocks);
+    let markers = tl::markers(transcript, &prompts, blocks);
+    let bounds = app.ui.timeline.native_viewport;
+    let height = bounds.filter(|(width, _)| !yaac_core::shell_layout::reflow_chat(*width))
+        .map_or(0.0, |(_, height)| height - 2.0 * tl::END_INSET);
+    let layout = tl::marker_layout(&markers, height);
+    let stamps: Vec<_> = markers.iter().map(|marker| marker.at.map(|at| yaac_core::time::message_time(app.now(), at, app.zone))).collect();
+    let entries: Vec<_> = markers.iter().zip(&stamps).map(|(marker, stamp)| {
+        json!({ "id": marker.item, "title": marker.title, "stamp": stamp, "boundary": marker.prompt.is_none() })
+    }).collect();
+    let geometry = tl::cells(&layout, height);
+    let cells: Vec<_> = geometry.iter().map(|cell| {
+        let mut group = vec![json!({ "type": "header", "label": tl::group_title(&markers[cell.prompts.clone()]) })];
+        group.extend(cell.prompts.clone().map(|i| json!({
+            "id": format!("timeline.prompt.{}", markers[i].item),
+            "label": markers[i].title, "trailing": stamps[i]
+        })));
+        json!({ "first": cell.prompts.start, "end": cell.prompts.end, "top": cell.top, "group": group, "dashFirst": cell.dashes.start, "dashEnd": cell.dashes.end })
+    }).collect();
+    let dashes: Vec<_> = layout.dashes.iter().map(|dash| {
+        let range = dash.first..=dash.last;
+        let boundary = range.clone().find(|&i| markers[i].prompt.is_none());
+        let has_prompt = range.clone().any(|i| markers[i].prompt.is_some());
+        let more = geometry.iter().find(|cell| cell.prompts.contains(&dash.first))
+            .map_or(dash.last - dash.first, |cell| cell.prompts.len() - 1);
+        let detail = |i: usize| tl::card_detail(stamps[i].as_deref(), more);
+        json!({
+            "first": dash.first, "end": dash.last + 1, "y": dash.y, "prompt": has_prompt,
+            "boundaries": range.filter(|&i| markers[i].prompt.is_none()).collect::<Vec<_>>(),
+            "boundaryX": tl::boundary_x(has_prompt),
+            "detail": detail(dash.first), "boundaryDetail": boundary.map(detail)
+        })
+    }).collect();
+    json!({ "label": tl::LABEL, "bounds": bounds, "entries": entries, "cells": cells, "dashes": dashes,
+        "cursor": app.ui.timeline.force_cursor, "group": app.ui.timeline.force_group, "hover": app.ui.timeline.force_hover })
+}
+
 fn conversation(app: &YaacApp, map: &AttentionMap, markdown: &mut super::markdown_view::MarkdownView, key: &ThreadKey, preview: bool) -> Value {
     use yaac_core::timeline::{JUMP_BOTTOM, JUMP_LATEST, JUMP_NEW_SUFFIX, JUMP_ONE};
     let state = &app.client.state;
@@ -935,13 +975,7 @@ fn conversation(app: &YaacApp, map: &AttentionMap, markdown: &mut super::markdow
         let blocks = activity::blocks(state, map, key, expansion);
         let blocks = turns::collapse(t, key, &blocks, &app.ui.worked, expansion, work_focus(app, key));
         let blocks = yaac_core::copies::with_copies(state, key, blocks);
-        let timeline = if preview { Vec::new() } else {
-            let prompts = yaac_core::timeline::entries(t, &blocks);
-            yaac_core::timeline::markers(t, &prompts, &blocks).into_iter().map(|marker| {
-                let stamp = marker.at.map(|at| yaac_core::time::message_time(app.now(), at, app.zone));
-                json!({ "id": marker.item, "title": marker.title, "stamp": stamp, "boundary": marker.prompt.is_none() })
-            }).collect()
-        };
+        let timeline = (!preview).then(|| project_timeline(app, t, &blocks));
         let mut open_runs = activity::open_runs(state, map, key, expansion);
         let mut projection = Projection {
             app, map, key, transcript: t, markdown, rows: Vec::new(), hidden_runs: Vec::new(),
@@ -952,7 +986,7 @@ fn conversation(app: &YaacApp, map: &AttentionMap, markdown: &mut super::markdow
         let anchor = (!preview).then(|| restore.and_then(|anchor| projection.anchor(anchor))).flatten();
         (projection.rows, anchor, timeline)
     } else {
-        (Vec::new(), None, Vec::new())
+        (Vec::new(), None, None)
     };
     let insertion = rows.iter().rposition(|row| !string(row, "id").starts_with("~copy:")).map_or(0, |i| i + 1);
     let pinned = rows.split_off(insertion);
@@ -1074,6 +1108,14 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
     if let Some(thread) = p["threadId"].as_str()
         && k.address().as_str() != thread
     {
+        return Ok(());
+    }
+    if name == "transcript.timelineViewport" {
+        if let (Some(width), Some(height)) = (p["width"].as_f64(), p["height"].as_f64())
+            && (0.0..100_000.0).contains(&width) && (0.0..100_000.0).contains(&height)
+        {
+            app.ui.timeline.native_viewport = Some((width as f32, height as f32));
+        }
         return Ok(());
     }
     if name == "transcript.page" {

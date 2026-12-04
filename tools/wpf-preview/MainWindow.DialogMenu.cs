@@ -37,7 +37,7 @@ public partial class MainWindow
     }
 
     internal void OpenDialogMenu(FrameworkElement opener, string scope, JsonElement entries, Action<string> choose,
-        Point? pointer = null, bool leadingCheck = true, Action? onClose = null)
+        Point? pointer = null, bool leadingCheck = true, Action? onClose = null, bool fixedWidth = false)
     {
         DismissDialogMenu();
         var pad = DesignResources.Number("menu.pad");
@@ -135,7 +135,7 @@ public partial class MainWindow
             Activate(item);
             args.Handled = true;
         };
-        if (!ShowDialogMenu(opener, menu, pointer))
+        if (!ShowDialogMenu(opener, menu, pointer, fixedWidth))
         {
             onClose?.Invoke();
             return;
@@ -193,7 +193,7 @@ public partial class MainWindow
             calendar.Focus();
     }
 
-    private bool ShowDialogMenu(FrameworkElement opener, FrameworkElement menu, Point? pointer = null)
+    private bool ShowDialogMenu(FrameworkElement opener, FrameworkElement menu, Point? pointer = null, bool fixedWidth = false)
     {
         var root = (FrameworkElement)Content;
         var bounds = pointer is { } at ? new Rect(at, new Size())
@@ -203,7 +203,7 @@ public partial class MainWindow
         var height = root.ActualHeight - 2 * inset;
         if (width <= 0 || height <= 0) return false;
         menu.Measure(new Size(width, double.PositiveInfinity));
-        menu.Width = Math.Min(width, Math.Max(DesignResources.Number("menu.selectorMin"), menu.DesiredSize.Width));
+        menu.Width = fixedWidth ? width : Math.Min(width, Math.Max(DesignResources.Number("menu.selectorMin"), menu.DesiredSize.Width));
         menu.MaxHeight = height;
         var location = FloatingPlate.MenuPosition(new Rect(root.RenderSize), bounds,
             new Size(menu.Width, Math.Min(height, menu.DesiredSize.Height)), rightAligned: false);

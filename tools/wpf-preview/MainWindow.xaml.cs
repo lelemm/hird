@@ -234,7 +234,15 @@ public partial class MainWindow : Window
             if (captureSectionMenu.Length > 0 && IsIncludedInCapture(SidebarPane, root))
                 SidebarPane.ShowCaptureHeaderMenu(captureSectionMenu);
             root.UpdateLayout();
-            if (IsIncludedInCapture(TranscriptPane, root)) TranscriptPane.PrepareCapture();
+            if (IsIncludedInCapture(TranscriptPane, root))
+            {
+                TranscriptPane.PrepareCapture();
+                for (int attempt = 0; attempt < 40 && !TranscriptPane.TimelineCaptureReady; attempt++)
+                    await Task.Delay(50);
+                if (!TranscriptPane.TimelineCaptureReady)
+                    throw new InvalidOperationException("The controller did not project the measured timeline viewport.");
+                TranscriptPane.ApplyTimelineCapturePose(this);
+            }
             if (IsIncludedInCapture(TranscriptPreviewPane, root)) TranscriptPreviewPane.PrepareCapture();
             root.UpdateLayout();
             var bitmap = new RenderTargetBitmap((int)dimensions.Width, (int)dimensions.Height, 96, 96, PixelFormats.Pbgra32);
