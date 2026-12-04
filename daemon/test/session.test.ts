@@ -14,7 +14,6 @@ import {
   norm,
   opId,
   readAll,
-  sleep,
   startDaemon,
   startThread,
   text,
@@ -26,6 +25,7 @@ import {
 } from "./helpers.js";
 import { threadDirName } from "../src/session/thread.js";
 import type { ClientSession } from "../src/session/client.js";
+import type { ThreadReadResult, ThreadSubscribeResult } from "../src/protocol/generated/types.js";
 
 const SCRIPT = [
   "Please do the thing.",
@@ -186,25 +186,29 @@ test("replay across a compacted range yields the finished item", async () => {
 test("reset when the position predates a size-based journal trim", async () => {
   const home = tmpHome();
   const daemon = await startDaemon(home, { journal: { ceilingBytes: 1 } });
-  const c = await client(daemon);
-  const { threadId } = await startThread(c, SCRIPT);
-  await until(() => daemon.core.thread(threadId)?.activeTurn === null, "turn finished");
-  const head = daemon.core.position(threadId);
-  const journal = daemon.core.thread(threadId)!.journal!;
-  assert.ok(journal.trimmedThrough > 1, "the size limit trimmed events");
-  const sub: any = await c.request("thread/subscribe", { threadId, epoch: head.epoch, afterSeq: 1 });
-  assert.equal(sub.mode, "reset");
-  // A position at or after the trim point still replays.
-  const ok: any = await c.request("thread/subscribe", { threadId, epoch: head.epoch, afterSeq: journal.trimmedThrough });
-  assert.equal(ok.mode, "replay");
-  // No position at all: reset.
-  const none: any = await c.request("thread/subscribe", { threadId });
-  assert.equal(none.mode, "reset");
-  // After trimming, a snapshot still has the whole conversation (from the harness's store).
-  const pages = await readAll(c, threadId);
-  assert.equal(pages.flatMap((p) => p.items).length, 5);
-  await c.close();
-  await daemon.stop("test");
+  try {
+    const c = await client(daemon);
+    const { threadId } = await startThread(c, SCRIPT);
+    const rt = daemon.core.thread(threadId)!;
+    const journal = rt.journal!;
+    // At this ceiling only the last entry survives. The turn can go idle before
+    // its final control event and the trim of the preceding entries commit.
+    await until(() => rt.activeTurn === null && !journal.hasUncommittedEntries &&
+      journal.trimmedThrough > 1 && journal.trimmedThrough === journal.headSeq - 1, "the final size-based journal trim");
+    const { epoch, trimmedThrough } = journal;
+    const sub = await c.request<ThreadSubscribeResult>("thread/subscribe", { threadId, epoch, afterSeq: 1 });
+    assert.equal(sub.mode, "reset");
+    const ok = await c.request<ThreadSubscribeResult>("thread/subscribe", { threadId, epoch, afterSeq: trimmedThrough });
+    assert.equal(ok.mode, "replay");
+    const none = await c.request<ThreadSubscribeResult>("thread/subscribe", { threadId });
+    assert.equal(none.mode, "reset");
+    // After trimming, a snapshot still has the whole conversation (from the harness's store).
+    const pages = await readAll(c, threadId);
+    assert.equal(pages.flatMap((p) => p.items).length, 5);
+  } finally {
+    await daemon.stop("test");
+    fs.rmSync(home, { recursive: true, force: true });
+  }
 });
 
 test("refuse a corrupt journal and reset the epoch when the original data is restored", async () => {
@@ -212,7 +216,7 @@ test("refuse a corrupt journal and reset the epoch when the original data is res
   let daemon = await startDaemon(home);
   let c = await client(daemon);
   const { threadId, turnId } = await startThread(c, "/fake say hello there");
-  await c.request("thread/subscribe", { threadId, epoch: 1, afterSeq: 0 });
+  await c.request<ThreadSubscribeResult>("thread/subscribe", { threadId, epoch: 1, afterSeq: 0 });
   await waitTurnDone(c, threadId, turnId);
   const before = daemon.core.position(threadId);
   await c.close();
@@ -228,7 +232,7 @@ test("refuse a corrupt journal and reset the epoch when the original data is res
   fs.writeFileSync(file, original);
   daemon = await startDaemon(home);
   c = await client(daemon);
-  const sub: any = await c.request("thread/subscribe", { threadId, epoch: before.epoch, afterSeq: before.seq });
+  const sub: any = await c.request<ThreadSubscribeResult>("thread/subscribe", { threadId, epoch: before.epoch, afterSeq: before.seq });
   assert.equal(sub.mode, "reset");
   assert.notEqual(sub.epoch, before.epoch);
   const pages = await readAll(c, threadId);
@@ -241,33 +245,44 @@ test("refuse a corrupt journal and reset the epoch when the original data is res
 test("no gap and no duplicate between thread/read and live events", async () => {
   const home = tmpHome();
   const daemon = await startDaemon(home);
-  const c = await client(daemon);
-  const words = Array.from({ length: 60 }, (_, i) => `w${i}`).join(" ");
-  const { threadId, turnId } = await startThread(c, `/fake pace 4\n/fake say ${words}\n/fake tool make => built\n/fake say ${words}`);
-  await sleep(60); // the turn is well under way
-  const sub: any = await c.request("thread/subscribe", { threadId });
-  assert.equal(sub.mode, "reset");
-  // Page the snapshot slowly, in small pages, while events keep arriving.
-  const pages = [];
-  let cursor: string | null | undefined = null;
-  for (;;) {
-    const page: any = await c.request("thread/read", { threadId, cursor, maxBytes: 1024 });
-    pages.push(page);
-    await sleep(15);
-    cursor = page.cursor;
-    if (!cursor) break;
+  try {
+    const c = await client(daemon);
+    const words = Array.from({ length: 60 }, (_, i) => `w${i}`).join(" ");
+    const { threadId, turnId } = await startThread(c,
+      `/fake pace 4\n/fake say ${words}\n/fake tool make => built\n/fake ask Continue? | Yes | No\n/fake say ${words}`);
+    const rt = daemon.core.thread(threadId)!;
+    const request = await until(() => [...rt.requests.values()].find(r => r.state === "pending"), "the mid-turn question");
+    const sub = await c.request<ThreadSubscribeResult>("thread/subscribe", { threadId });
+    assert.equal(sub.mode, "reset");
+
+    // Start the paged snapshot while the turn is held, then let live events arrive.
+    const first = await c.request<ThreadReadResult>("thread/read", { threadId, maxBytes: 1024 });
+    assert.ok(first.cursor, "the snapshot spans multiple pages");
+    await c.request("request/respond", { opId: opId(), threadId, requestId: request.requestId,
+      response: { requestKind: "question", answers: { q1: { selected: ["Yes"] } } } });
+    const pages = [first];
+    let cursor: ThreadReadResult["cursor"] = first.cursor;
+    while (cursor) {
+      const page: ThreadReadResult = await c.request("thread/read", { threadId, cursor, maxBytes: 1024 });
+      pages.push(page);
+      cursor = page.cursor;
+    }
+
+    const position = first.position;
+    assert.ok(pages.every(p => p.position.seq === position.seq), "every page is bound to one snapshot");
+    await waitTurnDone(c, threadId, turnId);
+    await c.waitEvent(({ event }) => event.type === "controlChanged" && event.activeTurn == null, "the turn's final control event");
+    const model = new ClientModel();
+    model.loadSnapshot(pages);
+    for (const e of c.events(threadId)) model.apply(e); // throws on a gap or an overlap
+    assert.equal(model.duplicates, 0);
+    const final = await readAll(c, threadId);
+    assert.deepEqual(norm(model.list()), norm(final.flatMap(p => p.items).reverse()));
+    assert.equal(model.seq, final[0]!.position.seq);
+  } finally {
+    await daemon.stop("test");
+    fs.rmSync(home, { recursive: true, force: true });
   }
-  const position = pages[0].position;
-  assert.ok(pages.every((p: any) => p.position.seq === position.seq), "every page is bound to one snapshot");
-  await waitTurnDone(c, threadId, turnId, 20000);
-  const model = new ClientModel();
-  model.loadSnapshot(pages);
-  for (const e of c.events(threadId)) model.apply(e); // throws on a gap or an overlap
-  const final = await readAll(c, threadId);
-  assert.deepEqual(norm(model.list()), norm(final.flatMap((p) => p.items).reverse()));
-  assert.equal(model.seq, final[0]!.position.seq);
-  await c.close();
-  await daemon.stop("test");
 });
 
 test("interactive history pages are bounded and keep a stable anchor as live items arrive", async () => {

@@ -282,7 +282,11 @@ for (const [cut, exitCode] of [["before-release", 92], ["after-release", 93], ["
       assert.equal(stored().meshQuestion.answerIntent.liveOffered, true);
     } else {
       await c.request("request/respond", params);
-      if (cut === "before-release") await until(() => fake.received.length === 1, "the undelivered answer's follow-up");
+      if (cut === "before-release") {
+        await until(() => fake.received.length === 1, "the undelivered answer's follow-up");
+        // The fast fake turn can finish while its delivered queue entry is still being removed.
+        await until(() => rt.userQueue.length === 0, "the follow-up's queue removal");
+      }
       await untilIdle(d, threadId);
       await c.request("request/respond", params);
       assert.equal(rt.requests.get(requestId)?.state, "resolved");
