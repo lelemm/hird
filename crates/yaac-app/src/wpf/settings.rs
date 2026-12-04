@@ -767,7 +767,7 @@ fn providers(app: &YaacApp, target: Option<&TargetId>) -> Value {
             "anchor": "settings.row.providerTarget.choice", "menu": "providerTarget" }));
         connection.push(json!({
             "id": "selection", "label": "Target", "layout": "setting", "anchor": "settings.row.providerTarget",
-            "providerSelector": true, "labelColumn": true,
+            "reservedChoice": true, "labelColumn": true,
             "detail": offline.as_ref().map(|_| model::PROVIDER_OFFLINE_CAPTION), "fields": [target_selector],
         }));
     } else {
@@ -985,34 +985,39 @@ fn providers(app: &YaacApp, target: Option<&TargetId>) -> Value {
         .iter()
         .map(|kind| action(kind.as_str(), &model::kind_label(state, kind), true))
         .collect();
-    let mut add_fields = vec![
-        with(choice("kind", "Kind", active_kind.map(|kind| kind.as_str()), "provider.kind", choices), json!({
-            "required": true, "type": if native { "selector" } else { "choice" },
-            "anchor": "settings.row.providerKind.choice", "menu": "providerKind",
-        })),
-        with(field("name", "Name (optional)", "", "Name"), json!({ "validation": "any" })),
-        with(field("socket", "Socket (optional)", "", "/path/to/control.sock"), json!({ "validation": "any" })),
-    ];
-    // The harness home (P300), for a kind whose instances report `configurableHome`.
-    if active_kind.is_some_and(|k| v.home_kinds.contains(k)) {
-        add_fields.push(with(field("home", "Harness home (optional)", "", "Harness default"), json!({ "validation": "any" })));
-    }
+    let kind = &model::PROVIDER_KIND_FIELD;
+    let choice_id = kind.id.as_str();
+    let mut add_fields = vec![with(choice(choice_id, kind.label, active_kind.map(|kind| kind.as_str()), "provider.kind", choices), json!({
+        "required": true, "type": if native { "selector" } else { "choice" },
+        "anchor": "settings.row.providerKind.choice", "menu": "providerKind",
+        "placeholder": if native { kind.placeholder } else { kind.compact_placeholder },
+    }))];
+    let home_available = active_kind.is_some_and(|kind| v.home_kinds.contains(kind));
+    add_fields.extend(model::provider_add_text_fields(home_available).map(|descriptor| {
+        let id = descriptor.id.as_str();
+        let (label, placeholder) = if native { (descriptor.label, descriptor.placeholder) }
+                                   else { (descriptor.compact_label, descriptor.compact_placeholder) };
+        with(field(id, label, "", placeholder),
+            json!({ "validation": "any", "anchor": native.then(|| format!("settings.flow.addInstance.field.{id}")) }))
+    }));
     if !native || app.ui.set.providers_add_open {
-        let mut controls = vec![submit(args(action("provider.add", "Add", !v.offline && active_kind.is_some()),
+        let mut controls = vec![submit(args(action("provider.add", model::PROVIDER_ADD_LABEL, !v.offline && active_kind.is_some()),
             json!({ "target": target })), true)];
         if native {
-            controls[0] = primary(with(controls[0].clone(), json!({ "anchor": "settings.flow.addInstance.action.add" })));
-            controls.push(with(cancel("provider.closeAdd", "Cancel"),
-                json!({ "anchor": "settings.flow.addInstance.action.cancel" })));
+            controls[0] = primary(with(controls[0].clone(), json!({ "anchor": "settings.flow.addInstance.action.submit",
+                "detail": offline.as_deref().unwrap_or(model::PROVIDER_ADD_REQUIREMENT) })));
+            controls.push(with(cancel("provider.closeAdd", model::PROVIDER_CANCEL_LABEL),
+                json!({ "anchor": "settings.flow.addInstance.action.cancel", "kind": "quiet" })));
         }
         let mut add = section("add", model::ADD_PROVIDER_INSTANCE, vec![json!({
             "id": format!("add:{target}"),
             "layout": if native { "form" } else { "inline" },
-            "detail": "A second instance of a kind needs a name, its own socket, or its own harness home.",
+            "providerForm": native,
+            "detail": (!native).then_some("A second instance of a kind needs a name, its own socket, or its own harness home."),
             "fields": add_fields, "actions": controls,
         })]);
         if native {
-            add = with(add, json!({ "kind": "panel", "anchor": "settings.flow.addInstance", "focus": true }));
+            add = with(add, json!({ "kind": "panel", "anchor": "settings.flow.addInstance", "focus": true, "tightTitle": true, "providerForm": true }));
         }
         sections.push(add);
     }
@@ -1021,15 +1026,20 @@ fn providers(app: &YaacApp, target: Option<&TargetId>) -> Value {
     }
     for other in state.targets.iter().filter(|t| &t.entry.id != target) {
         if let Some(view) = model::providers_view(state, &other.entry.id) {
-            let needs: Vec<_> = view.rows.iter().filter(|r| r.mark != Mark::Done).map(|row| json!({
-                "id": row.instance, "label": row.name, "status": row.status, "tone": tone(row.mark)
-            })).collect();
+            let heading = model::provider_attention_title(&view.target_name);
+            let section_id = format!("providerAttention.{}", other.entry.id);
+            let needs: Vec<_> = view.rows.iter().filter(|row| row.mark != Mark::Done).map(|row| {
+                if native {
+                    json!({ "id": row.instance, "label": row.name, "detail": row.status, "layout": "setting",
+                        "anchor": format!("settings.row.{section_id}.{}", row.instance),
+                        "labelColumn": true, "reservedChoice": true })
+                } else {
+                    json!({ "id": row.instance, "label": row.name, "status": row.status, "tone": tone(row.mark) })
+                }
+            }).collect();
             if !needs.is_empty() {
-                sections.push(section(
-                    other.entry.id.as_str(),
-                    &format!("{} · needs attention", view.target_name),
-                    needs,
-                ));
+                sections.push(if native { setting_section(&section_id, &heading, needs) }
+                    else { section(other.entry.id.as_str(), &heading, needs) });
             }
         }
     }

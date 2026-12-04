@@ -50,7 +50,7 @@ public partial class SettingsView
             AutomationProperties.SetAutomationId(distroReason!, Str(row, "distroReasonAnchor"));
             if (distroReason!.Visibility == Visibility.Visible)
                 actionHost.Children.Add(distroReason);
-            foreach (var action in actions.Values) action.SetDistroButtonGeometry();
+            foreach (var action in actions.Values) action.SetFormButtonGeometry(Metric("space.s"));
             ResizeDistro(Root.ActualWidth);
         }
 

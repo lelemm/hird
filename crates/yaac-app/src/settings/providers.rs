@@ -180,7 +180,7 @@ pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
         heading(
             ui,
             &p,
-            &format!("{} · needs attention", other_view.target_name),
+            &shared::provider_attention_title(&other_view.target_name),
             text::SECTION,
             &format!("settings.section.providerAttention.{}", other.entry.id),
         );
@@ -338,7 +338,7 @@ fn label(ui: &Ui, p: &Palette, rect: Rect, id: &str, name: &str, detail: Option<
 fn name_slot(ui: &mut Ui, p: &Palette, id: &str, name: &str, detail: Option<&str>) -> Rect {
     let rect = row_rect(ui, if detail.is_some() { row::TWO } else { row::ONE });
     let name_rect =
-        rect.with_max_x(rect.right() - yaac_core::design::settings::CHOICE_MAX - space::L);
+        rect.with_max_x(rect.right() - yaac_core::design::settings::PROVIDER_FORM.choice_name_reserve);
     label(ui, p, name_rect, id, name, detail, false);
     rect
 }
@@ -868,14 +868,14 @@ fn add_instance(
         let label = options
             .iter()
             .find(|row| row.id == selected)
-            .map_or("Choose a kind", |row| &row.label)
+            .map_or(shared::PROVIDER_KIND_FIELD.placeholder, |row| &row.label)
             .to_owned();
-        let rect = name_slot(ui, p, "providerKind", "Kind", None);
+        let rect = name_slot(ui, p, "providerKind", shared::PROVIDER_KIND_FIELD.label, None);
         if let Some(picked) = setting_selector(
             ui,
             app,
             SettingId::ProviderKind,
-            "Kind",
+            shared::PROVIDER_KIND_FIELD.label,
             &Choice {
                 selected,
                 label,
@@ -888,48 +888,24 @@ fn add_instance(
             app.ui.set.add_kind = kinds.iter().find(|kind| kind.as_str() == picked).cloned();
         }
         let s = &mut app.ui.set;
-        field(
-            ui,
-            p,
-            "addInstance",
-            "name",
-            "Name",
-            &mut s.add_name,
-            "Optional",
-        );
-        field(
-            ui,
-            p,
-            "addInstance",
-            "socket",
-            "Socket",
-            &mut s.add_socket,
-            "/path/to/control.sock",
-        );
-        let show_home = s
-            .add_kind
-            .as_ref()
-            .is_some_and(|kind| home_kinds.contains(kind));
-        if show_home {
-            field(
-                ui,
-                p,
-                "addInstance",
-                "home",
-                "Harness home",
-                &mut s.add_home,
-                "Optional",
-            );
+        let show_home = s.add_kind.as_ref().is_some_and(|kind| home_kinds.contains(kind));
+        for descriptor in shared::provider_add_text_fields(show_home) {
+            let value = match descriptor.id {
+                shared::ProviderFieldId::Name => &mut s.add_name,
+                shared::ProviderFieldId::Socket => &mut s.add_socket,
+                shared::ProviderFieldId::Home => &mut s.add_home,
+                shared::ProviderFieldId::Kind => unreachable!("kind is a choice"),
+            };
+            field(ui, p, "addInstance", descriptor.id.as_str(), descriptor.label, value, descriptor.placeholder);
         }
         let home = if show_home {
             s.add_home.trim().to_owned()
         } else {
             String::new()
         };
-        let reason = (s.add_kind.is_none()
-            || (s.add_name.trim().is_empty() && s.add_socket.trim().is_empty() && home.is_empty()))
-        .then_some("Choose a kind and enter a name, socket, or harness home.");
-        let picked = form_actions(ui, p, "addInstance", "Add", disabled.or(reason), false);
+        let ready = shared::provider_add_ready(s.add_kind.is_some(), [&s.add_name, &s.add_socket, &home]);
+        let reason = (!ready).then_some(shared::PROVIDER_ADD_REQUIREMENT);
+        let picked = form_actions(ui, p, "addInstance", shared::PROVIDER_ADD_LABEL, disabled.or(reason), false);
         if picked == Some("submit")
             && let Some(kind) = s.add_kind.clone()
         {
@@ -959,7 +935,7 @@ fn form(
     name: &str,
     body: impl FnOnce(&mut Ui, &Palette) -> bool,
 ) -> bool {
-    ui.add_space(space::L);
+    ui.add_space(yaac_core::design::settings::PROVIDER_FORM.open_gap);
     let plate = inline_plate(ui, p, &format!("settings.flow.{id}"), name, body);
     plate.inner
         || (!egui::Popup::is_any_open(ui.ctx()) && super::hubs::escape(ui, plate.response.rect))
@@ -989,10 +965,11 @@ fn field(
     value: &mut String,
     placeholder: &str,
 ) {
-    ui.add_space(space::L);
+    let layout = yaac_core::design::settings::PROVIDER_FORM;
+    ui.add_space(layout.field_gap);
     paragraph(ui, p, name, text::CAPTION);
-    ui.add_space(space::LABEL_GAP);
-    let rect = row_rect(ui, control::HEIGHT);
+    ui.add_space(layout.label_gap);
+    let rect = row_rect(ui, layout.field_height);
     let name_id = field_id(form, id);
     let widget = Id::unique(&name_id);
     let hover = ui.interact(rect, widget.with("plate"), Sense::hover());
@@ -1022,8 +999,10 @@ fn form_actions(
     reason: Option<&str>,
     default: bool,
 ) -> Option<&'static str> {
-    ui.add_space(space::XL);
+    let layout = yaac_core::design::settings::PROVIDER_FORM;
+    ui.add_space(layout.actions_gap);
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = layout.action_spacing;
         let mut action = None;
         let button = ux::ButtonText {
             variant: ButtonVariant::Primary,
@@ -1055,7 +1034,7 @@ fn form_actions(
         if response.clicked() {
             action = Some("submit");
         }
-        for (key, label) in [("default", "Use default"), ("cancel", "Cancel")] {
+        for (key, label) in [("default", "Use default"), ("cancel", shared::PROVIDER_CANCEL_LABEL)] {
             if key == "default" && !default {
                 continue;
             }

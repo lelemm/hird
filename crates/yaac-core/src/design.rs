@@ -237,6 +237,38 @@ pub mod settings {
     pub const THEME_SWATCH: f32 = 12.0;
     pub const THEME_SWATCH_RADIUS: f32 = 4.0;
     pub const DISTRO_FIELD_MAX: f32 = 7.0 * super::space::XXL;
+
+    #[derive(Clone, Copy, serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct ProviderFormLayout {
+        pub open_gap: f32,
+        pub field_gap: f32,
+        pub label_gap: f32,
+        pub field_height: f32,
+        pub input_pad_x: f32,
+        pub choice_name_reserve: f32,
+        pub choice_max_width: f32,
+        pub choice_outset: f32,
+        pub choice_pad_x: f32,
+        pub actions_gap: f32,
+        pub action_spacing: f32,
+        pub action_pad_x: f32,
+    }
+
+    pub const PROVIDER_FORM: ProviderFormLayout = ProviderFormLayout {
+        open_gap: super::space::L,
+        field_gap: super::space::L,
+        label_gap: super::space::LABEL_GAP,
+        field_height: super::control::HEIGHT,
+        input_pad_x: super::control::INPUT_PAD_X,
+        choice_name_reserve: CHOICE_MAX + super::space::L,
+        choice_max_width: CHOICE_MAX + super::space::S * 2.,
+        choice_outset: super::space::S,
+        choice_pad_x: super::space::S,
+        actions_gap: super::space::XL,
+        action_spacing: super::space::ITEM_GAP_X,
+        action_pad_x: super::control::PAD_X,
+    };
 }
 
 pub mod shell {
@@ -386,7 +418,7 @@ pub fn metrics() -> Value {
         "settings": { "navWidth": settings::NAV_WIDTH, "navContentEdge": settings::NAV_CONTENT_EDGE,
             "nameColumnMin": settings::NAME_COLUMN_MIN, "factNameMaxShare": settings::FACT_NAME_MAX_SHARE, "choiceMax": settings::CHOICE_MAX,
             "themeSwatch": settings::THEME_SWATCH, "themeSwatchRadius": settings::THEME_SWATCH_RADIUS,
-            "distroFieldMax": settings::DISTRO_FIELD_MAX },
+            "distroFieldMax": settings::DISTRO_FIELD_MAX, "providerForm": settings::PROVIDER_FORM },
         "shell": { "windowMinWidth": shell::WINDOW_MIN_WIDTH, "windowMinHeight": shell::WINDOW_MIN_HEIGHT,
             "splitFrom": shell::SPLIT_FROM, "sidebarInlineFrom": shell::SIDEBAR_INLINE_FROM,
             "sidebarDrawerWidth": shell::SIDEBAR_DRAWER_WIDTH, "titlebar": shell::TITLEBAR, "columnMax": shell::COLUMN_MAX, "chatDefaultWidth": shell::CHAT_DEFAULT_WIDTH, "columnMin": shell::COLUMN_MIN, "paneMin": shell::PANE_MIN, "pillGutter": shell::PILL_GUTTER },

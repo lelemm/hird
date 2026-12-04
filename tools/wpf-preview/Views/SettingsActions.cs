@@ -139,7 +139,20 @@ public partial class SettingsView
             Validate(applicable);
         }
 
-        public void SetDistroButtonGeometry()
+        public UIElement FormFocusTarget => control;
+
+        public void AlignProviderFormButton()
+        {
+            var label = PreferenceText(plainLabel, "ui");
+            label.Name = "SettingName";
+            label.FontWeight = kind == "primary" ? FontWeights.Bold : FontWeights.Normal;
+            control.Content = label;
+            var inset = Metric("settings.providerForm.actionPadX");
+            control.Padding = new Thickness(inset, 0, inset, 0);
+            Root.Margin = new Thickness(0, 0, Metric("settings.providerForm.actionSpacing"), 0);
+        }
+
+        public void SetFormButtonGeometry(double trailingGap)
         {
             var bold = kind == "primary";
             var label = PreferenceText(plainLabel, "ui");
@@ -170,7 +183,7 @@ public partial class SettingsView
                 AutomationProperties.SetAcceleratorKey(control, keyHint);
             }
             Root.Width = Math.Ceiling(width);
-            Root.Margin = new Thickness(0, 0, Metric("space.s"), 0);
+            Root.Margin = new Thickness(0, 0, trailingGap, 0);
         }
 
         private void Create(string newKind)

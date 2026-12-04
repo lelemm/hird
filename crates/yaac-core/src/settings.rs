@@ -656,6 +656,63 @@ pub const PROVIDER_TOOLS_CAPTION: &str = "Edits this harness’s own configurati
 pub const PROVIDER_TRUST: &str = "Trust folders YAAC works in";
 pub const PROVIDER_TRUST_CAPTION: &str = "Trust project folders when YAAC starts a thread there.";
 pub const PROVIDER_HOME: &str = "Harness home";
+pub const PROVIDER_ADD_LABEL: &str = "Add";
+pub const PROVIDER_CANCEL_LABEL: &str = "Cancel";
+pub const PROVIDER_ADD_REQUIREMENT: &str = "Choose a kind and enter a name, socket, or harness home.";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ProviderFieldId {
+    Kind,
+    Name,
+    Socket,
+    Home,
+}
+
+impl ProviderFieldId {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Kind => "kind",
+            Self::Name => "name",
+            Self::Socket => "socket",
+            Self::Home => "home",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct ProviderField {
+    pub id: ProviderFieldId,
+    pub label: &'static str,
+    pub placeholder: &'static str,
+    pub compact_label: &'static str,
+    pub compact_placeholder: &'static str,
+}
+
+pub const PROVIDER_KIND_FIELD: ProviderField = ProviderField {
+    id: ProviderFieldId::Kind, label: "Kind", placeholder: "Choose a kind",
+    compact_label: "Kind", compact_placeholder: "",
+};
+
+const PROVIDER_ADD_TEXT_FIELDS: [ProviderField; 3] = [
+    ProviderField { id: ProviderFieldId::Name, label: "Name", placeholder: "Optional",
+        compact_label: "Name (optional)", compact_placeholder: "Name" },
+    ProviderField { id: ProviderFieldId::Socket, label: "Socket", placeholder: "/path/to/control.sock",
+        compact_label: "Socket (optional)", compact_placeholder: "/path/to/control.sock" },
+    ProviderField { id: ProviderFieldId::Home, label: PROVIDER_HOME, placeholder: "Optional",
+        compact_label: "Harness home (optional)", compact_placeholder: "Harness default" },
+];
+
+pub fn provider_add_text_fields(home_available: bool) -> impl Iterator<Item = ProviderField> {
+    PROVIDER_ADD_TEXT_FIELDS.into_iter().filter(move |field| field.id != ProviderFieldId::Home || home_available)
+}
+
+pub fn provider_add_ready(kind_selected: bool, values: [&str; 3]) -> bool {
+    kind_selected && values.iter().any(|value| !value.trim().is_empty())
+}
+
+pub fn provider_attention_title(target: &str) -> String {
+    format!("{target} · needs attention")
+}
 
 pub fn provider_guidance_label(count: usize) -> String {
     format!("Model guidance · {count} {}", if count == 1 { "model" } else { "models" })

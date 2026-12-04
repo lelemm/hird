@@ -342,7 +342,7 @@ public partial class SettingsView
             var anchor = Str(section, "anchor");
             if (IsPanel && anchor.Length > 0)
             {
-                Root.Margin = new Thickness(0, Metric("space.l"), 0, 0);
+                Root.Margin = new Thickness(0, Metric(Flag(section, "providerForm") ? "settings.providerForm.openGap" : "space.l"), 0, 0);
                 Root.Padding = new Thickness(Metric("space.l"));
                 Root.BorderThickness = new Thickness();
                 Root.SetResourceReference(Border.BackgroundProperty, "YaacPanel");
@@ -522,7 +522,7 @@ public partial class SettingsView
         private string resetKey = "";
         private (string Slot, string Label)[] savedHubSlots = [];
         private string statusSample = "";
-        private bool columnToggle, providerInstance;
+        private bool columnToggle, providerInstance, providerFormNavigation;
         private bool applying;
 
         public bool IsTarget { get; private set; }
@@ -621,8 +621,8 @@ public partial class SettingsView
                         item => new Field(owner, DraftChanged, Str(item, "id"), PreviewAppearanceFont), (field, item) => field.Apply(item, reset),
                         field => field.Root, field => field.Detach());
                     PositionActions(layout);
-                    if (Flag(row, "providerSelector"))
-                        AlignProviderSelector();
+                    if (Flag(row, "reservedChoice"))
+                        ReserveChoiceColumn();
                     var sample = Str(row, "fontSample");
                     Say(fontSample, Str(row, "sampleAnchor").Length == 0 ? sample : "");
                     var fontKey = Flag(row, "codeFontSample") ? YaacFonts.CodeResource : YaacFonts.UiResource;
@@ -647,6 +647,7 @@ public partial class SettingsView
                     action => action.Root);
                 if (!actionsOnly) ApplyAppearance(row);
                 if (Flag(row, "distroLayout")) ApplyDistro(row);
+                if (Flag(row, "providerForm")) ApplyProviderForm();
                 Root.Visibility = actionsOnly && actions.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
             }
             finally
@@ -779,11 +780,39 @@ public partial class SettingsView
             status.HorizontalAlignment = HorizontalAlignment.Right;
         }
 
-        private void AlignProviderSelector()
+        private void ApplyProviderForm()
+        {
+            Root.Margin = new Thickness();
+            fieldHost.Orientation = Orientation.Vertical;
+            foreach (var field in fields.Values) field.AlignProviderFormField();
+            actionHost.Margin = new Thickness(0, Metric("settings.providerForm.actionsGap"), 0, 0);
+            foreach (var action in actions.Values) action.AlignProviderFormButton();
+            if (!providerFormNavigation)
+            {
+                Root.PreviewKeyDown += ProviderFormKeyDown;
+                providerFormNavigation = true;
+            }
+        }
+
+        private void ProviderFormKeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.Key != Key.Tab || Keyboard.Modifiers is not (ModifierKeys.None or ModifierKeys.Shift))
+                return;
+
+            var controls = fields.Values.Select(field => field.FormFocusTarget)
+                .Concat(actions.Values.Select(action => action.FormFocusTarget))
+                .Where(control => control is { IsVisible: true, IsEnabled: true }).ToArray();
+            var focused = Array.IndexOf(controls, Keyboard.FocusedElement as UIElement);
+            var next = focused + (Keyboard.Modifiers == ModifierKeys.Shift ? -1 : 1);
+            if (focused >= 0 && next >= 0 && next < controls.Length)
+                e.Handled = controls[next]!.Focus();
+        }
+
+        private void ReserveChoiceColumn()
         {
             foreach (var field in fields.Values) field.AlignSettingSelector();
             Grid.SetColumnSpan(lines, 3);
-            lines.Margin = new Thickness(0, 0, Metric("settings.choiceMax") + Metric("space.l"), 0);
+            lines.Margin = new Thickness(0, 0, Metric("settings.providerForm.choiceNameReserve"), 0);
         }
 
         public void ResizeSavedHub(double width)

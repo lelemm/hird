@@ -52,6 +52,7 @@ public partial class SettingsView
         private ComboBox? combo;
         private WrapPanel? radios;
         private ProgressBar? progress;
+        private Grid? providerKindSlot;
 
         public StackPanel Root { get; } = new()
         {
@@ -243,6 +244,7 @@ public partial class SettingsView
         {
             Detach();
             initialized = true;
+            providerKindSlot = null;
             type = subtype;
             selection = null;
             options.Clear();
@@ -544,6 +546,54 @@ public partial class SettingsView
             }
 
             return checkedOption;
+        }
+
+        public UIElement? FormFocusTarget => (UIElement?)selector ?? text;
+
+        public void AlignProviderFormField()
+        {
+            Root.MaxWidth = double.PositiveInfinity;
+            Root.SetBinding(WidthProperty, new Binding(nameof(FrameworkElement.ActualWidth))
+            {
+                RelativeSource = new RelativeSource(RelativeSourceMode.FindAncestor, typeof(WrapPanel), 1),
+            });
+            label.FontWeight = FontWeights.Normal;
+            label.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
+            label.Margin = new Thickness(0, 0, 0, Metric("settings.providerForm.labelGap"));
+            if (selector is not null)
+            {
+                Root.Margin = new Thickness();
+                if (providerKindSlot is null)
+                {
+                    providerKindSlot = new Grid { Height = Metric("settings.providerForm.fieldHeight") };
+                    Root.Children.Clear();
+                    var caption = new Border { Child = label, Margin = new Thickness(0, 0,
+                        Metric("settings.providerForm.choiceNameReserve"), 0) };
+                    AutomationProperties.SetAutomationId(caption, "settings.row.providerKind");
+                    label.Name = "SettingName";
+                    providerKindSlot.Children.Add(caption);
+                    providerKindSlot.Children.Add(body);
+                    Root.Children.Add(providerKindSlot);
+                }
+                label.FontSize = Metric("type.ui.size");
+                label.Foreground = owner.Tone("normal");
+                label.Margin = new Thickness();
+                label.VerticalAlignment = VerticalAlignment.Center;
+                body.HorizontalAlignment = HorizontalAlignment.Right;
+                var pad = Metric("settings.providerForm.choicePadX");
+                body.Margin = new Thickness(0, 0, -Metric("settings.providerForm.choiceOutset"), 0);
+                selector.Padding = new Thickness(pad, 0, pad, 0);
+                selector.MaxWidth = Metric("settings.providerForm.choiceMaxWidth");
+            }
+            else if (text is not null && body.Content is Grid input)
+            {
+                Root.Margin = new Thickness(0, Metric("settings.providerForm.fieldGap"), 0, 0);
+                body.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+                input.Width = double.NaN;
+                text.Height = Metric("settings.providerForm.fieldHeight");
+                text.Padding = new Thickness(Metric("settings.providerForm.inputPadX"), 0, Metric("settings.providerForm.inputPadX"), 0);
+                text.VerticalContentAlignment = VerticalAlignment.Center;
+            }
         }
 
         public void AlignSettingSelector()
