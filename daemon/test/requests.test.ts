@@ -256,8 +256,8 @@ test("a held journal accounts for provider backpressure and survives a full writ
 
     assert.equal(provider.events.emit(questionEvent("next-question")), true);
     assert.equal(provider.events.emit({ type: "itemCompleted", thread: native, item: { id: "pressure-tool", turnId, kind: "toolCall", status: "completed", tool: "command", title: "fixture", output: "T".repeat(40000) } }), true);
-    const mesh = await c.request("mesh/deliver", { message: { id: "queued-under-pressure", from: "peer/origin", to: d.mesh.addressOf(threadId), kind: "notice", seq: 1, sentAt: new Date().toISOString(), text: "stored" } });
-    assert.ok(mesh.receipt);
+    // Mesh delivery now waits for the same writer credit as the other stores.
+    const mesh = c.call("mesh/deliver", { message: { id: "queued-under-pressure", from: "peer/origin", to: d.mesh.addressOf(threadId), kind: "notice", seq: 1, sentAt: new Date().toISOString(), text: "stored" } });
 
     const chunks = Array.from({ length: 2048 }, (_, index) => String(index).padEnd(1024, "x"));
     let produced = 0;
@@ -280,6 +280,9 @@ test("a held journal accounts for provider backpressure and survives a full writ
     disk.release(filled);
     filled = 0;
     release();
+    const delivered = await mesh;
+    assert.equal(delivered.type, "response");
+    assert.ok((delivered.result as { receipt?: unknown }).receipt);
     await answer;
     await producer;
     await until(() => rt.requests.has("next-question") && journal.outputReference("pressure-tool")?.bytes === 40000, "admitted request and spool to commit");

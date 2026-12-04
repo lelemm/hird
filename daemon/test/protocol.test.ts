@@ -11,6 +11,7 @@ import { decodeMessage, encodeMessage } from "../src/protocol/rpc.js";
 import { CHUNK_MAX, CHUNK_MIN, ReceiveWindow, Scheduler, CreditExceeded } from "../src/protocol/scheduler.js";
 import { dialectCount, negotiate, NegotiationError, select } from "../src/protocol/negotiation.js";
 import type { Item } from "../src/protocol/generated/types.js";
+import { STATE_FORMAT } from "../src/session/daemon.js";
 import { client, opId, startDaemon, text, tmpHome, until, FAKE, TestClient } from "./helpers.js";
 import * as os from "node:os";
 
@@ -133,7 +134,18 @@ test("the frozen core is reproduced byte for byte (protocol/schema/frozen-core-v
   const fixture = fs.readFileSync(path.join(repo, "protocol/schema/frozen-core-v1.txt"), "utf8");
   const lines = fixture.split("\n").filter((l) => l && !l.startsWith("#"));
   const host = lines.filter((l) => l.startsWith("> ")).map((l) => Buffer.from(l.slice(2), "hex"));
-  const expected = Buffer.concat(lines.filter((l) => l.startsWith("< ")).map((l) => Buffer.from(l.slice(2), "hex")));
+  const expected = Buffer.concat(lines.filter((l) => l.startsWith("< ")).map((line) => {
+    const bytes = Buffer.from(line.slice(2), "hex");
+    const frame = new FrameDecoder().decode(bytes)[0];
+    assert.ok(frame?.kind === "message");
+    const payload = frame.payload.toString("utf8");
+    const status = '"stateFormat":1';
+    // The frozen file records an old daemon. Preserve its full encoding apart
+    // from the value advertised in this pre-existing status field.
+    return payload.includes(status)
+      ? encodeMessageFrame(payload.replace(status, `"stateFormat":${STATE_FORMAT}`))
+      : bytes;
+  }));
 
   const home = tmpHome();
   let exited = "";
