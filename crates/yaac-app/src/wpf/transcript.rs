@@ -673,8 +673,10 @@ impl Projection<'_> {
                 let id = yaac_core::copies::copy_id(&worker, &item);
                 row["id"] = json!(id);
                 row["actionId"] = json!(id);
-                let mut peer = sidebar_view::action("openWorker", &origin.text[range.clone()], true);
-                peer["heading"] = json!(&origin.text[..range.start]);
+                let mut peer = sidebar_view::action("openWorker", "Open", true);
+                peer["heading"] = json!(origin.text);
+                peer["headingPrefix"] = json!(&origin.text[..range.start]);
+                peer["inlineName"] = json!(&origin.text[range.clone()]);
                 peer["suffix"] = json!(&origin.text[range.end..]);
                 inline_identity(&mut peer, &agentcall::InlineAgent::thread(state, self.map, &worker));
                 row["taskPeer"] = peer;
@@ -1363,8 +1365,9 @@ mod tests {
         let id = yaac_core::copies::copy_id(&worker, &"i3".into());
         let row = view["rows"].as_array().unwrap().iter().find(|row| row["id"] == id.as_str()).unwrap();
         assert_eq!(row["requestLocation"]["target"], worker.target.as_str());
-        assert_eq!(row["taskPeer"]["heading"], "From ");
-        assert_eq!(row["taskPeer"]["label"], "index-rebuild");
+        assert_eq!(row["taskPeer"]["heading"], "From index-rebuild · Claude on gpu-box");
+        assert_eq!(row["taskPeer"]["label"], "Open");
+        assert_eq!(row["taskPeer"]["inlineName"], "index-rebuild");
         assert_eq!(row["taskPeer"]["suffix"], " · Claude on gpu-box");
         assert_eq!(view["focusId"], id.as_str());
         assert_eq!(app.ui.focus_card.as_ref(), Some(&id));

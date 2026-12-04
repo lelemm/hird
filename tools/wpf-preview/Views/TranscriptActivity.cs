@@ -302,7 +302,7 @@ internal sealed class TranscriptActivity : StackPanel
 
     internal static FrameworkElement AgentPill(JsonElement data, Action<JsonElement> open, bool caption = false)
     {
-        var title = data.Value("label").Text();
+        var title = data.Value("inlineName").OptionalText() ?? data.Value("label").Text();
         var target = data.Value("machine").OptionalText();
         var clickable = data.Value("enabled").Flag();
         var text = Label(title, TranscriptColors.Text);
