@@ -23,6 +23,9 @@ mod discovery;
 
 /// Opt-in footer comparisons and native interaction proofs.
 const OPT_IN_SCREENS: &[(&str, &str)] = &[
+    ("timeline-bottom", "timeline"),
+    ("timeline-middle", "timeline"),
+    ("timeline-short", "timeline"),
     ("notice-legacy-stop", "footer-legacy-stop"),
     ("notice-offline", "footer-target-offline"),
     ("notice-recovered", "footer-target-recovered"),
@@ -2050,6 +2053,12 @@ fn setup_scene(app: &mut YaacApp, id: &str) {
             } else {
                 app.ui.timeline.force_source = Some(item_id);
             }
+        }
+        "timeline-bottom" | "timeline-middle" | "timeline-short" => {
+            let count = if id == "timeline-short" { 5 } else { 192 };
+            play(app, Scene::TimelineWindow(count));
+            let middle = (id == "timeline-middle").then(|| "pl82-u".into());
+            app.open(&threads::parser(), middle);
         }
         "100" | "101" | "102" | "103" | "104" => {
             // Three weeks of prompts on Try the new parser (D153–D156).

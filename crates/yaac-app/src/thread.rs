@@ -924,8 +924,17 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         0.0
     };
     let viewport_height = (available - jump_band).max(0.0);
+    // Route wheel input over the rail before the scroll area can apply it to the transcript.
+    let (rail_wheel, wheel) = if !preview && !yaac_core::shell_layout::reflow_chat(ui.available_width()) {
+        app.ui.timeline.wheel(ui, key, available)
+    } else {
+        (false, 0.0)
+    };
+    let mut scroll_source = egui::scroll_area::ScrollSource::ALL;
+    scroll_source.mouse_wheel = !rail_wheel;
     let mut sa = egui::ScrollArea::vertical()
         .id_salt(("transcript", key.to_string()))
+        .scroll_source(scroll_source)
         .max_height(available)
         .min_scrolled_height(0.0)
         .animated(false)
@@ -1317,8 +1326,14 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
             visible
         };
         let markers = timeline::markers(t, &entries, &bl);
+        let view = timeline::View {
+            prompts: highlight,
+            offset: view_top,
+            at_start: view_top <= 1.0 && t.older_cursor.is_none(),
+            at_end: scroll_range - view_top <= 1.0 && !t.history_away && t.newer_cursor.is_none(),
+        };
         if !yaac_core::shell_layout::reflow_chat(rail_area.width())
-            && let Some(item) = crate::timeline::show(ui, &mut app.ui.timeline, &p, key, rail_area, &markers, highlight, now, app.zone)
+            && let Some(item) = crate::timeline::show(ui, &mut app.ui.timeline, &p, key, rail_area, &markers, &view, wheel, now, app.zone)
         {
             if t.item(&item).is_none() {
                 actions.push(Action::FocusHistory(key.clone(), item.clone()));

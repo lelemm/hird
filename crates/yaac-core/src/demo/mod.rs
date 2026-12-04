@@ -79,6 +79,8 @@ pub enum Scene {
     HarnessMarkup,
     /// 100–103: three weeks of prompts on Try the new parser (D153, D154, D156).
     LongConversation,
+    /// A prompt count for the windowed timeline screenshot and interaction fixtures.
+    TimelineWindow(usize),
     /// 90–93: agents talking to agents (D150): the orchestrator spawns, messages and waits
     /// through YAAC; users-service (Claude Code) runs its own subagents.
     AgentCalls,
@@ -132,6 +134,7 @@ impl Scene {
             Scene::LocalSignedOut => "Claude on this computer is signed out",
             Scene::HarnessMarkup => "A paste, a command, and notices from Claude Code (users-service)",
             Scene::LongConversation => "Three weeks of prompts (Try the new parser)",
+            Scene::TimelineWindow(_) => "A transcript with a windowed timeline",
             Scene::AgentCalls => "Agents talking to agents: spawn, message, wait, Claude Code subagents",
             Scene::HarnessSubagents => "Claude Code's own subagents under search-service",
             Scene::QueueWhileRunning => "billing-service is working; two messages wait in its queue",
@@ -2395,9 +2398,10 @@ impl Inner {
                     self.summary_now(key, |_| {});
                 }
             }
-            Scene::LongConversation => {
+            Scene::LongConversation | Scene::TimelineWindow(_) => {
                 let parser = k(PARSER);
-                for ev in long::events(base) {
+                let count = if let Scene::TimelineWindow(count) = scene { Some(count) } else { None };
+                for ev in long::events(base, count) {
                     self.emit_now(&parser, ev);
                 }
                 self.summary_now(&parser, |s| s.updated_at = crate::time::timestamp(base - 60));
