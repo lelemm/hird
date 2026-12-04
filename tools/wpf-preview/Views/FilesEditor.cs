@@ -78,6 +78,7 @@ internal sealed class FilesEditor : Grid
         navigationRow = null;
         rightActive = false;
         document = value.Data;
+        expanded.UnionWith(document.InitialFolds());
         Apply(value.Layout, null);
     }
 

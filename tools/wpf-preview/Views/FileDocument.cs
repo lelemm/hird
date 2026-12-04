@@ -7,7 +7,7 @@ namespace Yaac.WpfPreview.Views;
 internal sealed record CodeSpan(int Start, int End, string Ink);
 internal sealed record CodeStyle(CodeSpan[] Spans, int[][]? Words);
 internal sealed record CodeSource(string Text, Dictionary<int, CodeStyle> Styles);
-internal sealed record FileDiffFold(string Anchor, string Show, string Hide);
+internal sealed record FileDiffFold(string Anchor, string Show, string Hide, bool Expanded);
 internal sealed record FileDocument(CodeSource? File, CodeSource? Old, CodeSource? New, int?[][]? Rows,
     bool SideBySide, int? LineNumberDigits, Dictionary<int, FileDiffFold>? Folds)
 {
@@ -15,6 +15,9 @@ internal sealed record FileDocument(CodeSource? File, CodeSource? Old, CodeSourc
 
     internal static FileDocument Read(string json) => JsonSerializer.Deserialize<FileDocument>(json, Wire)
         ?? throw new JsonException("Missing file document.");
+
+    internal HashSet<int> InitialFolds() =>
+        Folds?.Where(fold => fold.Value.Expanded).Select(fold => fold.Key).ToHashSet() ?? [];
 
     internal FileLayout Layout(IReadOnlySet<int> expanded, CancellationToken cancel)
     {

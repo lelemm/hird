@@ -154,7 +154,7 @@ public partial class MainWindow : Window
         {
             cancel.ThrowIfCancellationRequested();
             var source = FileDocument.Read(data);
-            var layout = source.Layout(new HashSet<int>(), cancel);
+            var layout = source.Layout(source.InitialFolds(), cancel);
             await Dispatcher.InvokeAsync(() =>
             {
                 if (!closed && !cancel.IsCancellationRequested)

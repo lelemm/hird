@@ -586,6 +586,7 @@ struct WireDiffFold {
     anchor: String,
     show: String,
     hide: String,
+    expanded: bool,
 }
 
 #[derive(Serialize)]
@@ -638,8 +639,10 @@ fn encode(document: &Document, side_by_side: bool) -> io::Result<String> {
                             count,
                         } => {
                             let fold = DiffFold { id: DiffFoldId { old_start, new_start }, count, expanded: false };
+                            let anchor = fold.anchor();
+                            let expanded = crate::ux_side::forced(&anchor).open;
                             data.folds.insert(index, WireDiffFold {
-                                anchor: fold.anchor(), show: fold.label(),
+                                anchor, expanded, show: fold.label(),
                                 hide: DiffFold { expanded: true, ..fold }.label(),
                             });
                             (Some(old_start), Some(new_start), count)
