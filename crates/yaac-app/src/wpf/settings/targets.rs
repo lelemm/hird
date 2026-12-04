@@ -52,8 +52,8 @@ fn status_tone(tone: Tone) -> &'static str {
 pub(super) fn view(app: &YaacApp) -> Value {
     let page = model(app);
     let mut sections = Vec::new();
-    let mut groups = page.sections.into_iter().peekable();
-    while let Some(group) = groups.next() {
+    for group in page.sections {
+        let note_gap = group.note_gap();
         let mut rows = Vec::new();
         for row in group.rows {
             let base = format!("settings.row.{}", row.id);
@@ -89,8 +89,7 @@ pub(super) fn view(app: &YaacApp) -> Value {
         if let Some(note) = group.note {
             rows.push(json!({
                 "id": "note", "detail": note, "targetNoteLine": shared::SECTION_NOTE_LINE,
-                "noteGap": !rows.is_empty(),
-                "lastNote": groups.peek().is_none(),
+                "noteGap": note_gap,
             }));
         }
         sections.push(with(section(group.id.as_str(), &group.title, rows), json!({

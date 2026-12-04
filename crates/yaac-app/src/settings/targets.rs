@@ -56,9 +56,7 @@ pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
             target_row(ui, app, actions, row, &columns);
         }
         if let Some(note) = &section.note {
-            if !section.rows.is_empty() {
-                ui.add_space(space::S);
-            }
+            ui.add_space(section.note_gap());
             ui.add(egui::Label::new(egui::RichText::new(note).font(ux::font(text::CAPTION))
                 .line_height(Some(model::SECTION_NOTE_LINE)).color(p.text2)).wrap());
         }

@@ -655,9 +655,8 @@ public partial class SettingsView
                     }
                     if (row.Value("targetNoteLine") is { ValueKind: JsonValueKind.Number } noteLine)
                     {
-                        Root.Margin = new Thickness(0, Flag(row, "noteGap") ? Metric("space.s") : 0, 0, 0);
+                        Root.Margin = new Thickness(0, row.GetProperty("noteGap").GetDouble(), 0, 0);
                         detail.Margin = new Thickness();
-                        detail.MinHeight = Flag(row, "lastNote") ? Metric("type.caption.line") : 0;
                         detail.LineHeight = noteLine.GetDouble();
                         detail.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
                     }
