@@ -144,12 +144,18 @@ public partial class MainWindow
             if (id.StartsWith("composer.commands.", StringComparison.Ordinal))
                 Surface(id, button, button.IsEnabled);
         }
-        Surface("agents.floating.pill", AgentsPane.Pill, true);
+        Surface("agents.floating.pill", AgentsPane.Pill);
         Surface("agents.dock", AgentsPane.Docked);
         Surface("agents.dock.resize", DockSplitter, true);
-        for (var i = 0; i < AgentsPane.PillItems.Items.Count; i++)
-            if (AgentsPane.PillItems.ItemContainerGenerator.ContainerFromIndex(i) is FrameworkElement row)
-                Surface($"agents.pill.row.{i}", row, true);
+        for (int i = 0, rowIndex = 0; i < AgentsPane.PillItems.Items.Count; i++)
+        {
+            if (AgentsPane.PillItems.Items[i] is not Views.AgentsEntry { Kind: "pillRow" })
+                continue;
+            var anchor = $"agents.pill.row.{rowIndex++}";
+            if (AgentsPane.PillItems.ItemContainerGenerator.ContainerFromIndex(i) is FrameworkElement row
+                && CaptureDescendant<Button>(row, "PillRowButton") is { } button)
+                Surface(anchor, button, true);
+        }
         foreach (var element in CaptureControls(AgentsPane.Docked))
         {
             var id = AutomationProperties.GetAutomationId(element);

@@ -110,7 +110,9 @@ internal sealed record AgentsData
     public string Behind { get; init; } = "";
     public PullRequestBadgeState? Badge { get; init; }
     public bool Attention { get; init; }
-    public bool Waiting { get; init; }
+    public string PillCorner { get; init; } = "";
+    public bool HasPillCorner => PillCorner.Length > 0;
+    public bool PillCornerAlert { get; init; }
     public bool IsSelf { get; init; }
     public bool Unseen { get; init; }
     public bool Running { get; init; }
@@ -189,8 +191,8 @@ internal sealed record AgentsRow(string Id, string CommandId, string Raw, Agents
             Activity = row.StringField("activity"),
             Age = row.StringField("age"),
             Running = row.StringField("mark") == "running",
-            // The corner badge: the hourglass, or the prompt of the background mark (P439).
-            Waiting = row.StringField("mark") is "waiting" or "background",
+            PillCorner = row.StringField("pillCorner"),
+            PillCornerAlert = row.BoolField("pillCornerAlert"),
             Finished = row.BoolField("finished"),
             Attention = row.BoolField("attention") || attention != "" || row.StringField("mark") == "needsYou",
             Unseen = unseen,

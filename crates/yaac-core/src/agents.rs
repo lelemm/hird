@@ -71,6 +71,10 @@ impl PanelMode {
     }
 }
 
+/// Width of the floating pill and the glyph it shows for each agent.
+pub const PILL_WIDTH: f32 = 44.0;
+pub const PILL_ICON: f32 = 22.0;
+
 /// The pill shows at most this many agent icons (D168); a short window shows fewer
 /// ([`pill_cap`]). Beyond it, only the agents that are alive (or finished unseen) are drawn and
 /// every other one is counted in one "more" item at the bottom.
@@ -228,6 +232,19 @@ pub fn more_activity(more: &Overflow) -> Option<String> {
         Some(format!("{} alive", more.alive))
     } else {
         None
+    }
+}
+
+/// The shared corner glyph and whether it uses the attention colour.
+pub fn pill_corner(row: &AgentRow) -> Option<(char, bool)> {
+    use crate::design::icon;
+    if row.display.attention.is_some() {
+        return Some((icon::NEEDS_YOU, true));
+    }
+    match row.display.mark {
+        Mark::Background => Some((icon::BACKGROUND, false)),
+        Mark::Waiting => Some((icon::WAITING, false)),
+        _ => None,
     }
 }
 

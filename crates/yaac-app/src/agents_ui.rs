@@ -105,16 +105,8 @@ fn harness_icon(painter: &egui::Painter, c: egui::Pos2, d: f32, row: &AgentRow, 
         painter.circle_stroke(c, radius, Stroke::new(stroke, p.unseen));
     }
     harness_mark(painter, c, d, row.kind.as_deref(), row.provider.as_deref(), row.finished, p);
-    let corner_glyph = if row.display.attention.is_some() {
-        Some((icon::NEEDS_YOU, p.failed))
-    } else if row.display.mark == Mark::Background {
-        Some((icon::BACKGROUND, p.text))
-    } else if row.display.mark == Mark::Waiting {
-        Some((icon::WAITING, p.text))
-    } else {
-        None
-    };
-    if let Some((g, col)) = corner_glyph {
+    if let Some((g, attention)) = yaac_core::agents::pill_corner(row) {
+        let col = if attention { p.failed } else { p.text };
         let corner = c + vec2(d * 0.34, d * 0.34);
         let size = text::UI.size;
         painter.circle_filled(corner, size / 2.0 + yaac_core::design::space::HAIR, p.raised);
@@ -552,7 +544,7 @@ fn floating_at(ctx: &egui::Context, app: &mut YaacApp, thread: Rect, panel: &Age
                             }
                             ux_side::record_visible(ui, format!("agents.pill.row.{icon}"), Painted { visual: r, hit: r, text: None });
                             icon += 1;
-                            harness_icon(ui.painter(), r.center(), 22.0, row, unseen, &p);
+                            harness_icon(ui.painter(), r.center(), yaac_core::agents::PILL_ICON, row, unseen, &p);
                             if let Some(f) = row.flow {
                                 arrow(ui.painter(), pos2(r.right() - 1.0, r.top() + 8.0), f, &p);
                             }
@@ -804,7 +796,7 @@ pub(crate) fn schedule_activity_ages<'a>(ctx: &egui::Context, app: &YaacApp, row
 const CELL: f32 = rowm::ICON_HIT;
 /// The pill's inner padding.
 const PILL_PAD: f32 = (PILL_W - CELL) / 2.0;
-const PILL_W: f32 = 44.0;
+const PILL_W: f32 = yaac_core::agents::PILL_WIDTH;
 /// The room the floating pill keeps at a chat column's right edge beside the side pane, so
 /// text never runs under it (docs/12-files.md#where-the-pane-sits).
 pub(crate) const PILL_GUTTER: f32 = yaac_core::design::shell::PILL_GUTTER;

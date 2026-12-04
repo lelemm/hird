@@ -22,28 +22,26 @@
 
     <DataTemplate x:Key="AgentsHarness">
       <Grid Width="27" Height="27">
-        <Border x:Name="Initial" Width="20" Height="20" Background="Transparent"
-                BorderBrush="{DynamicResource YaacMuted}" BorderThickness="1" CornerRadius="10">
+        <Border x:Name="Initial" Width="{DynamicResource Design.agentsPill.harness}"
+                Height="{DynamicResource Design.agentsPill.harness}" Background="Transparent"
+                BorderBrush="{DynamicResource YaacMuted}" BorderThickness="1" CornerRadius="11">
           <TextBlock Text="{Binding Initial}" FontSize="10" FontWeight="SemiBold"
                      HorizontalAlignment="Center" VerticalAlignment="Center" />
         </Border>
         <Path x:Name="Logo" Data="{Binding Logo}" Fill="{Binding LogoColor}"
-              Stretch="Uniform" Width="20" Height="20" Visibility="Collapsed" />
-        <Border CornerRadius="14" BorderBrush="{DynamicResource YaacUnread}"
+              Stretch="Uniform" Width="{DynamicResource Design.agentsPill.harness}"
+              Height="{DynamicResource Design.agentsPill.harness}" Visibility="Collapsed" />
+        <Border x:Name="UnreadRing" CornerRadius="14" BorderBrush="{DynamicResource YaacUnread}"
                 BorderThickness="1.5" Visibility="{Binding Unseen, Converter={StaticResource AgentsVisible}}" />
         <preview:RunningSpinner x:Name="PillActivity" Width="27" Height="27"
                                 Visibility="{Binding Running, Converter={StaticResource AgentsVisible}}"
                                 Foreground="{DynamicResource YaacMuted}" />
-        <Border HorizontalAlignment="Right" VerticalAlignment="Bottom"
-                Width="12" Height="12" CornerRadius="6" Background="{DynamicResource YaacRaised}"
-                Visibility="{Binding Waiting, Converter={StaticResource AgentsVisible}}">
-          <TextBlock Text="{Binding Mark}" FontSize="9" Foreground="{Binding MarkColor}"
-                     HorizontalAlignment="Center" VerticalAlignment="Center" />
-        </Border>
-        <Border HorizontalAlignment="Right" VerticalAlignment="Bottom"
-                Width="12" Height="12" CornerRadius="6" Background="{DynamicResource YaacRaised}"
-                Visibility="{Binding Attention, Converter={StaticResource AgentsVisible}}">
-          <TextBlock Text="!" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource YaacFailure}"
+        <Border HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,-2,-2"
+                Width="{DynamicResource Design.agentsPill.corner}" Height="{DynamicResource Design.agentsPill.corner}"
+                CornerRadius="{DynamicResource Design.agentsPill.radius.corners}" Background="{DynamicResource YaacRaised}"
+                Visibility="{Binding HasPillCorner, Converter={StaticResource AgentsVisible}}">
+          <TextBlock x:Name="CornerGlyph" Text="{Binding PillCorner}" FontFamily="{DynamicResource YaacIconFont}"
+                     FontSize="{DynamicResource Design.type.ui.size}" Foreground="{DynamicResource YaacText}"
                      HorizontalAlignment="Center" VerticalAlignment="Center" />
         </Border>
       </Grid>
@@ -55,6 +53,12 @@
         <DataTrigger Binding="{Binding Unseen}" Value="True">
           <Setter TargetName="PillActivity" Property="Foreground" Value="{DynamicResource YaacUnread}" />
         </DataTrigger>
+        <DataTrigger Binding="{Binding Running}" Value="True">
+          <Setter TargetName="UnreadRing" Property="Visibility" Value="Collapsed" />
+        </DataTrigger>
+        <DataTrigger Binding="{Binding PillCornerAlert}" Value="True">
+          <Setter TargetName="CornerGlyph" Property="Foreground" Value="{DynamicResource YaacFailure}" />
+        </DataTrigger>
         <DataTrigger Binding="{Binding Finished}" Value="True">
           <Setter TargetName="Logo" Property="Opacity" Value="0.53" />
           <Setter TargetName="Initial" Property="Opacity" Value="0.53" />
@@ -63,11 +67,12 @@
     </DataTemplate>
 
     <DataTemplate x:Key="AgentsPillRow">
-      <Button Style="{StaticResource AgentsLink}" Padding="0" Height="32"
+      <Button x:Name="PillRowButton" Style="{StaticResource AgentsLink}" Padding="0" Height="{DynamicResource Design.row.iconHit}"
+              Width="{DynamicResource Design.row.iconHit}" HorizontalAlignment="Center"
               IsTabStop="False" Focusable="False" IsEnabled="{Binding Data.CanOpen}"
               HorizontalContentAlignment="Center" Click="OpenAgent" ToolTip="{Binding Data.Tooltip}"
               ToolTipService.ShowOnDisabled="True" AutomationProperties.Name="{Binding Data.Tooltip}">
-        <Grid Width="36">
+        <Grid Width="{DynamicResource Design.row.iconHit}">
           <ContentControl Content="{Binding Data}" ContentTemplate="{StaticResource AgentsHarness}"
                           IsTabStop="False" Focusable="False" VerticalAlignment="Center" />
           <TextBlock Text="{Binding Data.Flow}" HorizontalAlignment="Right"
@@ -275,16 +280,20 @@
   </UserControl.Resources>
 
   <Grid x:Name="FloatingAnchor">
-    <Border x:Name="Pill" Width="44" Margin="0" Padding="3,5" CornerRadius="21"
+    <preview:FloatingPlate x:Name="Pill" Width="{DynamicResource Design.agentsPill.width}"
+            Padding="{DynamicResource Design.agentsPill.padding.thickness}" CornerRadius="{DynamicResource Design.agentsPill.radius.corners}"
             HorizontalAlignment="Right" VerticalAlignment="Center"
-            Background="{DynamicResource YaacCard}" BorderBrush="{DynamicResource YaacRule}" BorderThickness="1"
+            ShadowInk="{DynamicResource YaacMenuShadow}" ShadowOffset="{DynamicResource Design.depth.menu.y}"
+            ShadowFeather="{DynamicResource Design.depth.menu.blur}"
+            Background="{DynamicResource YaacRaised}" BorderBrush="{DynamicResource YaacRule}"
+            BorderThickness="{DynamicResource Design.line.hairline.thickness}"
             Focusable="True" KeyboardNavigation.IsTabStop="True"
             AutomationProperties.Name="Related agents" ToolTip="Related agents"
             MouseEnter="OnPillEnter" MouseLeave="OnPillLeave"
             GotKeyboardFocus="OnPillFocus" LostKeyboardFocus="OnPillFocusLost"
             PreviewKeyDown="OnFloatingKeyDown">
       <ItemsControl x:Name="PillItems" ItemTemplateSelector="{StaticResource AgentsTemplates}" />
-    </Border>
+    </preview:FloatingPlate>
 
     <Popup x:Name="Floating" PlacementTarget="{Binding ElementName=FloatingAnchor}" Placement="Custom"
            AllowsTransparency="True" StaysOpen="True" Opened="OnFloatingOpened">

@@ -29,11 +29,13 @@ fn row(app: &YaacApp, row: &AgentRow, now: i64) -> Value {
     let link = row.open_key();
     let badge = link.and_then(|key| pull_requests::badge(&app.client.state, key));
     let actions = link.map_or_else(Vec::new, |key| sidebar_view::menu(app, key));
+    let pill_corner = agents::pill_corner(row);
     json!({
         "id": row_id(row), "title": row.title, "canOpen": link.is_some(), "self": row.is_self, "provider": row.provider,
         "model": row.model, "target": row.target, "origin": row.origin, "subagent": row.subagent,
         "lastAction": row.last_action, "activity": row.activity, "age": row.activity_age(now), "mark": sidebar_view::tone(row.display.mark),
         "markLabel": row.display.mark.word(), "attention": row.display.attention.map(|a| a.word()),
+        "pillCorner": pill_corner.map(|(icon, _)| icon), "pillCornerAlert": pill_corner.is_some_and(|(_, alert)| alert),
         "markTip": link.filter(|_| row.display.mark == yaac_core::attention::Mark::Background).and_then(|key| yaac_core::attention::background_tip(&app.client.state, key)),
         "unseen": row.display.unseen, "finished": row.finished, "readOnly": row.display.read_only,
         "fast": row.display.fast, "ultrafast": row.display.ultrafast, "git": git, "actions": actions,
