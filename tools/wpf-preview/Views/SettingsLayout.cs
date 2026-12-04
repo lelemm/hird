@@ -203,10 +203,12 @@ public partial class SettingsView
 
         public void ResizeKeyboard() => keyboard?.Resize(Root.Width);
 
-        public void RevealInitialSection()
+        public bool RevealInitialSection()
         {
             var section = sections.Values.FirstOrDefault(item => item.RevealOnOpen);
-            if (section is not null) owner.RevealSection(section.Root, section.RevealBottomInset);
+            if (section is null) return false;
+            owner.RevealSection(section.Root, section.RevealBottomInset);
+            return true;
         }
 
         private Section? InlinePanel => sections.Values.FirstOrDefault(item => item.IsPanel && item.RevealOnOpen);
