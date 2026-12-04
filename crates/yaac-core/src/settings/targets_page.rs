@@ -590,6 +590,31 @@ pub struct TargetsPage {
     pub ssh_flow: Option<Flow>,
 }
 
+pub fn ssh_header_action_anchor(action: ActionId) -> String {
+    format!("settings.section.{}.action.{}", SectionId::Ssh.as_str(), action.as_str())
+}
+
+/// After closing the SSH flow, prefer a surviving action on its server's row.
+pub fn ssh_focus_fallbacks(page: &TargetsPage, target: Option<&TargetId>) -> Vec<String> {
+    let row = target.and_then(|target| {
+        page.sections.iter().find(|section| section.id == SectionId::Ssh)?
+            .rows.iter().find(|row| row.target.as_ref() == Some(target))
+    });
+    let mut anchors = Vec::new();
+    if let Some(row) = row {
+        anchors.extend(row.actions.iter()
+            .filter(|action| {
+                action.enabled && !matches!(action.id, ActionId::Retry | ActionId::UpdateDaemon)
+            })
+            .map(|action| format!("settings.row.{}.action.{}", row.id, action.id.as_str())));
+        if row.toggle.is_some() {
+            anchors.push(format!("settings.row.{}.toggle", row.id));
+        }
+    }
+    anchors.push(ssh_header_action_anchor(ActionId::AddSsh));
+    anchors
+}
+
 /// Binds the visible Add distro form to the controller's current draft.
 #[derive(Debug)]
 pub struct DistroInput<'a> {
