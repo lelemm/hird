@@ -269,11 +269,13 @@ public partial class SettingsView
         private readonly TextBlock detail = Text(13);
         private readonly Grid titleRow = new();
         private readonly StackPanel sectionActions = new();
+        private readonly StackPanel stackedTargetActions = new();
         private readonly StackPanel rowHost = new();
         private readonly WrapPanel previews = new();
         private string previewState = "";
         private bool presented;
         private string[] targetSlots = [];
+        private (double MinimumTitleWidth, double ActionGap, double FirstOutset)? targetHeader;
         private readonly Dictionary<string, Row> rows = new(StringComparer.Ordinal);
         private readonly Row header;
 
@@ -302,6 +304,7 @@ public partial class SettingsView
             titleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             titleRow.Children.Add(title);
             stack.Children.Add(titleRow);
+            stack.Children.Add(stackedTargetActions);
             stack.Children.Add(detail);
             stack.Children.Add(rowHost);
             stack.Children.Add(previews);
@@ -350,7 +353,9 @@ public partial class SettingsView
             var anchor = Str(section, "anchor");
             if (IsPanel && anchor.Length > 0)
             {
-                Root.Margin = new Thickness(0, Metric(Flag(section, "providerForm") ? "settings.providerForm.openGap" : "space.l"), 0, 0);
+                var after = section.Value("gapAfter") is { ValueKind: JsonValueKind.Number } gapAfter
+                    ? gapAfter.GetDouble() : 0;
+                Root.Margin = new Thickness(0, Metric(Flag(section, "providerForm") ? "settings.providerForm.openGap" : "space.l"), 0, after);
                 Root.Padding = new Thickness(Metric("space.l"));
                 Root.BorderThickness = new Thickness();
                 Root.SetResourceReference(Border.BackgroundProperty, "YaacPanel");
@@ -376,6 +381,8 @@ public partial class SettingsView
                 title.Margin = new Thickness();
                 detail.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.caption.size");
                 detail.Margin = new Thickness(0, gap, 0, gap);
+                detail.LineHeight = section.GetProperty("guidanceLine").GetDouble();
+                detail.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
             }
             var sharedHeader = setting && inlineActions;
             var appearanceHeader = Str(section, "id") == "customThemes";
@@ -385,20 +392,20 @@ public partial class SettingsView
             title.Name = sharedHeader ? "SettingName" : "";
             AutomationProperties.SetAutomationId(title, sharedHeader && !titleOwnsAnchor ? "" : IsPanel && anchor.Length > 0 ? anchor + ".title" : anchor);
             AutomationProperties.SetAutomationId(titleRow, sharedHeader && !titleOwnsAnchor ? anchor : "");
-            Panel actionParent = inlineActions ? titleRow : sectionActions;
-            if (!actionParent.Children.Contains(header.Root))
-            {
-                (inlineActions ? (Panel)sectionActions : titleRow).Children.Remove(header.Root);
-                actionParent.Children.Add(header.Root);
-                Grid.SetColumn(header.Root, 1);
+            targetHeader = section.Value("targetHeader") is { ValueKind: JsonValueKind.Object } headerLayout
+                ? (headerLayout.GetProperty("minimumTitleWidth").GetDouble(), headerLayout.GetProperty("actionGap").GetDouble(),
+                    headerLayout.GetProperty("stackedFirstOutset").GetDouble())
+                : null;
+            if (targetHeader is null && MoveHeader(inlineActions ? titleRow : sectionActions))
                 header.Root.Margin = inlineActions ? new Thickness(Metric("space.s"), 0, 0, 0) : new Thickness();
-            }
             header.Apply(section, true);
-            if (sharedHeader)
+            if (sharedHeader && targetHeader is null)
                 header.PositionSectionActions(!labelHeader && !auxiliaryHeader);
             if (titleOwnsAnchor)
             {
-                header.Root.Margin = new Thickness(0, 0, labelHeader ? 0 : -Metric("control.padX"), 0);
+                var outset = section.Value("headerActionOutset") is { ValueKind: JsonValueKind.Number } headerOutset
+                    ? headerOutset.GetDouble() : labelHeader ? 0 : Metric("control.padX");
+                header.Root.Margin = new Thickness(0, 0, -outset, 0);
                 title.Margin = new Thickness(0, 0, Metric(auxiliaryHeader || labelHeader ? "space.l" : "space.s"), 0);
                 title.Height = Metric("control.height");
                 title.Padding = new Thickness(0, (title.Height - title.LineHeight) / 2, 0, 0);
@@ -456,8 +463,26 @@ public partial class SettingsView
             presented = true;
         }
 
+        private bool MoveHeader(Panel target)
+        {
+            if (target.Children.Contains(header.Root)) return false;
+            var focused = header.Root.IsKeyboardFocusWithin ? Keyboard.FocusedElement as UIElement : null;
+            (header.Root.Parent as Panel)?.Children.Remove(header.Root);
+            target.Children.Add(header.Root);
+            Grid.SetColumn(header.Root, 1);
+            focused?.Focus();
+            return true;
+        }
+
         private void ResizeRows(double width)
         {
+            if (targetHeader is { } layout)
+            {
+                var stacked = width > 0 && width <= header.TargetHeaderWidth(layout.ActionGap) + layout.MinimumTitleWidth;
+                MoveHeader(stacked ? stackedTargetActions : titleRow);
+                title.VerticalAlignment = stacked ? VerticalAlignment.Stretch : VerticalAlignment.Center;
+                header.PositionTargetHeaderActions(stacked, layout.ActionGap, layout.FirstOutset);
+            }
             var facts = rows.Values.Where(row => row.IsFact).ToArray();
             if (facts.Length > 0)
             {
@@ -472,6 +497,7 @@ public partial class SettingsView
                 row.ResizeAppearance(width);
                 row.ResizeDistro(contentWidth);
                 row.ResizeSshSignIn(contentWidth);
+                row.ResizePanelText(contentWidth);
             }
             if (targetSlots.Length == 0) return;
             var targets = rows.Values.Where(row => row.IsTarget).ToArray();
@@ -530,10 +556,12 @@ public partial class SettingsView
         private readonly TextBlock detail = Text(12);
         private readonly StackPanel lines = new();
         private readonly TextBlock selectionMark = PreferenceText("✓", "ui");
+        private ContentControl? flowStatusLead;
         private Button? nameButton;
         private string nameActionId = "";
         private JsonElement nameActionValues;
         private (double ColumnGap, double GroupGap, double FieldWidthAtLeast)? sshSignIn;
+        private double? panelTextFieldGap;
         private readonly WrapPanel fieldHost = new();
         private readonly WrapPanel actionHost = new();
         private readonly Grid targetHost = new();
@@ -634,16 +662,24 @@ public partial class SettingsView
                     Say(label, rowLabel);
                     SayStatus(Str(row, "status"), Str(row, "tone"));
                     owner.SayDetail(detail, layout == "code" ? "" : rowDetail);
+                    if (Flag(row, "flowSummary"))
+                    {
+                        Root.Margin = detail.Margin = new Thickness();
+                        detail.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.caption.size");
+                    }
+                    if (row.Value("flowStatus") is { ValueKind: JsonValueKind.Object } flowStatus)
+                        PositionFlowStatus(flowStatus);
                     if (providerInstance)
                     {
                         detail.MinHeight = Metric("type.caption.line");
                         detail.Visibility = Visibility.Visible;
                     }
-                    if (Flag(row, "targetNote"))
+                    if (row.Value("targetNoteLine") is { ValueKind: JsonValueKind.Number } noteLine)
                     {
-                        Root.Margin = new Thickness(0, Flag(row, "noteGap") ? Metric("space.s") : 0, 0, 0);
+                        Root.Margin = new Thickness(0, row.GetProperty("noteGap").GetDouble(), 0, 0);
                         detail.Margin = new Thickness();
-                        detail.MinHeight = Flag(row, "lastNote") ? Metric("type.caption.line") : 0;
+                        detail.LineHeight = noteLine.GetDouble();
+                        detail.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
                     }
                     SetCode(layout == "code" ? rowDetail : "", rowLabel);
                     AutomationProperties.SetAutomationId(code, Str(row, "codeAnchor"));
@@ -654,6 +690,13 @@ public partial class SettingsView
                         ? (signIn.GetProperty("columnGap").GetDouble(), signIn.GetProperty("groupGap").GetDouble(),
                             signIn.GetProperty("fieldWidthAtLeast").GetDouble())
                         : null;
+                    panelTextFieldGap = row.Value("panelTextFieldGap") is { ValueKind: JsonValueKind.Number } gap
+                        ? gap.GetDouble() : null;
+                    if (panelTextFieldGap is not null && lines.Children[^1] != status)
+                    {
+                        lines.Children.Remove(status);
+                        lines.Children.Add(status);
+                    }
                     PositionActions(layout);
                     if (Flag(row, "controlsFirst"))
                         PositionStatusForm(row);
@@ -724,6 +767,59 @@ public partial class SettingsView
                 field.SizeSshSignIn(room, width, layout.ColumnGap, layout.GroupGap);
         }
 
+        public void ResizePanelText(double room)
+        {
+            if (panelTextFieldGap is not double gap || room <= 0) return;
+            foreach (var field in fields.Values) field.SizePanelText(room, gap);
+        }
+
+        private void PositionFlowStatus(JsonElement presentation)
+        {
+            if (flowStatusLead is null)
+            {
+                flowStatusLead = new ContentControl
+                {
+                    HorizontalContentAlignment = HorizontalAlignment.Center,
+                    VerticalContentAlignment = VerticalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Top,
+                    Focusable = false,
+                };
+                flowStatusLead.SetResourceReference(WidthProperty, "Design.row.slot");
+                flowStatusLead.SetResourceReference(HeightProperty, "Design.type.ui.line");
+                flowStatusLead.SetResourceReference(MarginProperty, "Design.row.gap.right");
+                var layout = new DockPanel();
+                Root.Children.Remove(lines);
+                layout.Children.Add(flowStatusLead);
+                layout.Children.Add(lines);
+                Grid.SetColumnSpan(layout, Root.ColumnDefinitions.Count);
+                Root.Children.Add(layout);
+                status.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.ui.size");
+                status.SetResourceReference(TextBlock.LineHeightProperty, "Design.type.ui.line");
+                status.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+                detail.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.caption.size");
+                detail.SetResourceReference(TextBlock.LineHeightProperty, "Design.type.caption.line");
+                detail.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+                detail.SetResourceReference(MarginProperty, "Design.space.labelGap.top");
+            }
+            Root.Margin = new Thickness(0, presentation.GetProperty("gapBefore").GetDouble(), 0, 0);
+            status.SetResourceReference(TextBlock.ForegroundProperty, "YaacText");
+            var glyph = Str(presentation, "glyph");
+            if (glyph.Length == 0)
+            {
+                if (flowStatusLead.Content is RunningSpinner) return;
+                var spinner = new RunningSpinner { Foreground = RunningSpinner.Ink(false, false) };
+                spinner.SetResourceReference(WidthProperty, "Design.mark.row");
+                spinner.SetResourceReference(HeightProperty, "Design.mark.row");
+                flowStatusLead.Content = spinner;
+                return;
+            }
+            var mark = flowStatusLead.Content as TextBlock ?? new TextBlock { FontFamily = YaacFonts.Icons };
+            mark.Text = glyph;
+            mark.SetResourceReference(TextBlock.FontSizeProperty, "Design.row.icon");
+            mark.Foreground = owner.Tone(Str(presentation, "tone"));
+            flowStatusLead.Content = mark;
+        }
+
         private void PositionFormHeader(JsonElement header)
         {
             Root.Margin = new Thickness(0, header.GetProperty("gapBefore").GetDouble(), 0, 0);
@@ -741,7 +837,13 @@ public partial class SettingsView
             actionHost.Margin = new Thickness(0, 0, -Metric("control.padX"), 0);
             actionHost.HorizontalAlignment = HorizontalAlignment.Right;
             actionHost.VerticalAlignment = VerticalAlignment.Center;
-            foreach (var action in actions.Values) action.Root.Margin = new Thickness();
+            // Follow the shared header and body order in native Tab navigation.
+            if (Root.Children.IndexOf(actionHost) > Root.Children.IndexOf(fieldHost))
+            {
+                Root.Children.Remove(actionHost);
+                Root.Children.Insert(Root.Children.IndexOf(fieldHost), actionHost);
+            }
+            PositionSectionActions(reserveLeadingGap: false);
         }
 
         private void PositionStatusForm(JsonElement row)
@@ -766,7 +868,7 @@ public partial class SettingsView
             formStatusMark.Visibility = error ? Visibility.Visible : Visibility.Collapsed;
             status.SetResourceReference(TextBlock.ForegroundProperty, error ? "YaacText" : "YaacMuted");
             status.SetResourceReference(TextBlock.FontSizeProperty, error ? "Design.type.ui.size" : "Design.type.caption.size");
-            status.SetResourceReference(TextBlock.LineHeightProperty, error ? "Design.type.ui.line" : "Design.type.caption.line");
+            status.LineHeight = row.GetProperty("statusLine").GetDouble();
             status.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
             Root.Margin = new Thickness();
             Grid.SetRow(fieldHost, 0);
@@ -780,9 +882,26 @@ public partial class SettingsView
             label.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.ui.size");
             label.SetResourceReference(TextBlock.LineHeightProperty, "Design.type.ui.line");
             label.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+            label.FontWeight = Flag(row, "labelBold") ? FontWeights.Bold : FontWeights.Normal;
             label.Height = Metric("control.height");
             label.Padding = new Thickness(0, (label.Height - label.LineHeight) / 2, 0, 0);
             AutomationProperties.SetAutomationId(label, Str(row, "labelAnchor"));
+        }
+
+        public double TargetHeaderWidth(double gap) => actions.Values.Sum(action => TargetActionWidth(action) + gap);
+
+        public void PositionTargetHeaderActions(bool stacked, double gap, double firstOutset)
+        {
+            Root.Margin = stacked ? new Thickness(0, 0, -gap, 0) : new Thickness();
+            actionHost.HorizontalAlignment = stacked ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+            actionHost.MaxWidth = double.PositiveInfinity;
+            var outset = stacked ? firstOutset : 0;
+            foreach (var action in actions.Values)
+            {
+                action.Root.Width = TargetActionWidth(action);
+                action.Root.Margin = stacked ? new Thickness(-outset, 0, gap + outset, 0) : new Thickness(gap, 0, 0, 0);
+                outset = 0;
+            }
         }
 
         public void PositionSectionActions(bool reserveLeadingGap = true)

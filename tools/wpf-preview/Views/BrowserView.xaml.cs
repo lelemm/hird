@@ -22,6 +22,7 @@ public partial class BrowserView : UserControl
     private bool windowShown;
     private bool addressDirty, updatingAddress, composing;
     private bool browserActive, chat;
+    private Control[] browserToolbarStops = [];
     private string chatTitle = "", chatLogo = "", chatLogoColor = "", dismissedError = "";
     private bool chatMarked;
     private string chatTone = "";
@@ -67,16 +68,35 @@ public partial class BrowserView : UserControl
         DismissError.Click += (_, _) => { dismissedError = ErrorBanner.Text; ErrorRow.Visibility = Visibility.Collapsed; };
         DiscoverySpinner.Content = new RunningSpinner();
         Landing.PreviewKeyDown += LandingKeyDown;
+        NavigationTools.PreviewKeyDown += (_, args) => MoveTabFocus(args, browserToolbarStops);
         TabAvailable.SizeChanged += (_, _) => SizeTabs();
         TabStrip.PreviewKeyDown += TabStripKeyDown;
+        TabViewport.MouseEnter += (_, _) => UpdateTabScrollbar();
+        TabViewport.MouseLeave += (_, _) => UpdateTabScrollbar();
+        TabScrollbar.IsMouseCaptureWithinChanged += (_, _) => UpdateTabScrollbar();
+        TabScrollbar.ValueChanged += (_, e) =>
+        {
+            if (!updatingTabScrollbar) TabScroll.ScrollToHorizontalOffset(e.NewValue);
+        };
+        tabScrollLinger.Tick += (_, _) =>
+        {
+            tabScrollLinger.Stop();
+            UpdateTabScrollbar();
+        };
         TabScroll.ScrollChanged += (_, _) =>
         {
             LeftFade.Visibility = TabScroll.HorizontalOffset > .5 ? Visibility.Visible : Visibility.Collapsed;
             RightFade.Visibility = TabScroll.HorizontalOffset + .5 < TabScroll.ScrollableWidth ? Visibility.Visible : Visibility.Collapsed;
+            UpdateTabScrollbar();
         };
         TabScroll.PreviewMouseWheel += (_, e) =>
         {
+            if (TabScroll.ScrollableWidth <= 0) return;
             TabScroll.ScrollToHorizontalOffset(TabScroll.HorizontalOffset - e.Delta);
+            tabScrollLinger.Stop();
+            tabScrollLinger.Interval = TimeSpan.FromMilliseconds(DesignResources.Number("pane.tabScrollLingerMs"));
+            tabScrollLinger.Start();
+            UpdateTabScrollbar();
             e.Handled = true;
         };
         AddressField.GotKeyboardFocus += (_, _) => AddressField.SelectAll();
@@ -252,6 +272,7 @@ public partial class BrowserView : UserControl
         var kind = Text(current, "kind");
         browserActive = !chat && active is not null && (kind is "" or "browser");
         BrowserToolbar.Visibility = browserActive ? Visibility.Visible : Visibility.Collapsed;
+        DemoPage.Visibility = Visibility.Collapsed;
         bool isTerminal = !chat && kind == "terminal";
         TerminalContent.Visibility = isTerminal ? Visibility.Visible : Visibility.Collapsed;
         if (isTerminal)
@@ -288,14 +309,18 @@ public partial class BrowserView : UserControl
         displayedUrl = url;
         busy = Flag(current, "loading");
         var error = Text(current, "error");
-        var hasSurface = Flag(current, "surface");
+        var demo = state.Value("demoPage");
+        var showDemo = !newTab && demo.ValueKind == JsonValueKind.Object;
+        var hasSurface = !showDemo && Flag(current, "surface");
+        if (showDemo) DemoPage.Show(demo);
         if (ErrorBanner.Text != error) dismissedError = "";
         ErrorBanner.Text = error;
         ErrorRow.Visibility = error != dismissedError && error.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         Surface.Visibility = hasSurface ? Visibility.Visible : Visibility.Collapsed;
         Landing.Visibility = newTab ? Visibility.Visible : Visibility.Collapsed;
-        ConnectingStatus.Visibility = !newTab && !hasSurface && error.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-        Reload.IsEnabled = hasSurface;
+        ConnectingStatus.Visibility = !newTab && !showDemo && !hasSurface && error.Length == 0
+            ? Visibility.Visible : Visibility.Collapsed;
+        Reload.IsEnabled = hasSurface || showDemo;
         var reloadTool = busy ? "pane.browser.stop" : "pane.browser.reload";
         var reloadHint = busy ? "Stop (F5 or Ctrl+R)" : "Reload (F5 or Ctrl+R)";
         var refreshIcon = sharedTools.ValueKind == JsonValueKind.Object
@@ -319,7 +344,7 @@ public partial class BrowserView : UserControl
         Back.IsEnabled = Flag(current, "back");
         Forward.IsEnabled = Flag(current, "forward");
         External.IsEnabled = !artifact && url.Length > 0;
-        Inspect.IsEnabled = hasSurface;
+        Inspect.IsEnabled = hasSurface || showDemo;
 
         if (newTab) RenderPorts(state.Value("serverList"));
         if (switched && hasSurface && hadPageFocus) SendInput(new { Focus = true });
@@ -351,6 +376,17 @@ public partial class BrowserView : UserControl
         SetTool(External, "pane.browser.external");
         SetTool(Inspect, "pane.browser.inspect");
         SetTool(MoreTools, "pane.browser.more");
+        browserToolbarStops = tools.Value("focusOrder").Elements().Select(item => item.GetString() switch
+        {
+            "pane.browser.back" => Back,
+            "pane.browser.forward" => Forward,
+            "pane.browser.reload" => Reload,
+            "pane.browser.address" => (Control)AddressField,
+            "pane.browser.external" => External,
+            "pane.browser.inspect" => Inspect,
+            "pane.browser.more" => MoreTools,
+            _ => null,
+        }).OfType<Control>().ToArray();
         UpdateBrowserTools(BrowserToolbar.ActualWidth);
     }
 
@@ -495,13 +531,15 @@ public partial class BrowserView : UserControl
         Command?.Invoke("browser.new", new { thread });
     }
 
-    private void LandingKeyDown(object sender, KeyEventArgs e)
+    private void LandingKeyDown(object sender, KeyEventArgs e) =>
+        MoveTabFocus(e, PortList.Children.OfType<Button>().Cast<Control>().Prepend(AddressField));
+
+    private static void MoveTabFocus(KeyEventArgs e, IEnumerable<Control> controls)
     {
         if (e.Key != Key.Tab || Keyboard.Modifiers is not (ModifierKeys.None or ModifierKeys.Shift))
             return;
 
-        var stops = PortList.Children.OfType<Button>().Cast<Control>().Prepend(AddressField)
-            .Where(control => control.IsVisible && control.IsEnabled).ToArray();
+        var stops = controls.Where(control => control.IsVisible && control.IsEnabled && control.Focusable).ToArray();
         var focused = Array.IndexOf(stops, Keyboard.FocusedElement as Control);
         var next = focused + (Keyboard.Modifiers == ModifierKeys.Shift ? -1 : 1);
         if (focused >= 0 && next >= 0 && next < stops.Length)

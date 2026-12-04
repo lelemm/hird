@@ -8,6 +8,9 @@ namespace Yaac.WpfPreview.Views;
 
 public partial class SettingsView
 {
+    private sealed record ChoiceMenuLayout(double MinOuterWidth, double? MaxOuterWidth, double OuterFrame,
+        double TrailingGap, bool RightAligned);
+
     private Button? settingsMenuOpener;
     private Action<string?>? settingsMenuPreview;
     internal bool SettingsMenuOpen => settingsMenuOpener is not null;
@@ -109,7 +112,8 @@ public partial class SettingsView
 
     private void OpenSettingsMenu(Button opener, IEnumerable<(string Id, string Label, bool Checked, string? Reason)> entries,
         Action<string> choose, string scope, bool pageMenu = false, IReadOnlyDictionary<string, string>? trailing = null,
-        Action<string?>? preview = null, double? preferredWidth = null, IReadOnlyDictionary<string, string>? aliases = null)
+        Action<string?>? preview = null, double? preferredWidth = null, IReadOnlyDictionary<string, string>? aliases = null,
+        ChoiceMenuLayout? layout = null)
     {
         if (settingsMenuOpener == opener)
         {
@@ -118,16 +122,19 @@ public partial class SettingsView
         }
         DismissSettingsMenu();
         var bounds = opener.TransformToAncestor(SettingsRoot).TransformBounds(new Rect(opener.RenderSize));
-        var minimum = DesignResources.Number("menu.selectorMin");
+        var padding = Metric("menu.pad");
+        var minimum = layout?.MinOuterWidth ?? Metric("menu.selectorMin");
         var inset = DesignResources.Number("space.s");
         var caption = DesignResources.Number("shell.titlebar");
         var available = new Rect(0, caption, SettingsRoot.ActualWidth, Math.Max(0, SettingsRoot.ActualHeight - caption));
-        var maxWidth = Math.Min(DesignResources.Number("menu.width"), available.Width - 2 * inset);
+        var maxWidth = available.Width - 2 * inset;
+        var maxOuterWidth = layout is null ? Metric("menu.width") : layout.MaxOuterWidth;
+        if (maxOuterWidth is double limit) maxWidth = Math.Min(limit, maxWidth);
         var maxHeight = available.Height - 2 * inset;
         if (maxHeight <= 0 || maxWidth <= 0) return;
         var menu = new ListBox
         {
-            Padding = new Thickness(DesignResources.Number("menu.pad")),
+            Padding = new Thickness(padding),
             Style = (Style)FindResource("YaacSettingsMenuList"),
             ItemContainerStyle = (Style)FindResource("YaacSettingsMenuItem"),
             BorderThickness = new Thickness(0),
@@ -138,13 +145,16 @@ public partial class SettingsView
         ScrollViewer.SetCanContentScroll(menu, false);
         ScrollViewer.SetHorizontalScrollBarVisibility(menu, ScrollBarVisibility.Disabled);
         ScrollViewer.SetVerticalScrollBarVisibility(menu, ScrollBarVisibility.Auto);
+        var measuredWidth = 0.0;
         foreach (var entry in entries)
         {
+            var textWidth = layout is null ? 0 : SettingsTextWidth(entry.Label, "ui", shortcutSymbols: true);
             var content = new DockPanel();
             if (trailing?.GetValueOrDefault(entry.Id) is { Length: > 0 } after)
             {
                 var value = PreferenceText(after, "caption");
-                value.Margin = new Thickness(Metric("space.s"), 0, 0, 0);
+                value.Margin = new Thickness(layout?.TrailingGap ?? Metric("space.s"), 0, 0, 0);
+                if (layout is not null) textWidth += layout.TrailingGap + SettingsTextWidth(after, "caption", shortcutSymbols: true);
                 DockPanel.SetDock(value, Dock.Right);
                 content.Children.Add(value);
             }
@@ -169,6 +179,7 @@ public partial class SettingsView
             }
             menu.Items.Add(item);
             if (entry.Checked) menu.SelectedItem = item;
+            if (layout is not null) measuredWidth = Math.Max(measuredWidth, textWidth + layout.OuterFrame);
         }
         void Pick(ListBoxItem item)
         {
@@ -229,11 +240,12 @@ public partial class SettingsView
         menu.Measure(new Size(maxWidth, double.PositiveInfinity));
         var desired = menu.DesiredSize;
         var overflow = desired.Height > maxHeight ? DesignResources.Number("scroll.gutter") : 0;
-        menu.Width = Math.Min(maxWidth, Math.Max(minimum, (preferredWidth ?? desired.Width) + overflow));
+        var width = layout is null ? preferredWidth ?? desired.Width : measuredWidth;
+        menu.Width = Math.Min(maxWidth, Math.Max(minimum, width + overflow));
         if (preferredWidth.HasValue && overflow > 0) menu.Tag = "settings";
         menu.MaxHeight = maxHeight;
         var position = FloatingPlate.MenuPosition(available, bounds,
-            new Size(menu.Width, Math.Min(desired.Height, maxHeight)), rightAligned: !pageMenu);
+            new Size(menu.Width, Math.Min(desired.Height, maxHeight)), rightAligned: layout?.RightAligned ?? !pageMenu);
         var plate = FloatingPlate.Menu(menu);
         Canvas.SetLeft(plate, position.X);
         Canvas.SetTop(plate, position.Y);

@@ -457,6 +457,12 @@ pub(crate) fn single_line(
     }
 }
 
+pub(crate) fn caption_paragraph(ui: &mut Ui, p: &Palette, value: &str) -> Response {
+    let font = text::CAPTION_PARAGRAPH;
+    ui.add(egui::Label::new(egui::RichText::new(value).font(ux::font(font))
+        .line_height(Some(font.line)).color(p.text2)).wrap())
+}
+
 pub(crate) fn paragraph(ui: &mut Ui, p: &Palette, value: &str, font: Type) -> Response {
     ui.add(
         egui::Label::new(egui::RichText::new(value).font(ux::font(font)).color(

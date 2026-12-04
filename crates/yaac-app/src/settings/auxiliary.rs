@@ -6,7 +6,7 @@ use yaac_core::settings::hubs::LifecycleAction;
 use yaac_core::settings::preferences::{Choice, SettingId};
 
 use super::hubs::{action_row, bounds, header, label, status};
-use super::{heading, inline_plate, paragraph, preference_toggle, setting_selector, single_line};
+use super::{caption_paragraph, heading, inline_plate, paragraph, preference_toggle, setting_selector, single_line};
 use crate::anchors::Anchor;
 use crate::app::{Action, YaacApp};
 use crate::theme::Palette;
@@ -320,7 +320,7 @@ fn troubleshoot(ui: &mut Ui, app: &mut YaacApp) {
         model::TROUBLESHOOT_TITLE,
         |ui, p| {
             ui.add_space(model::TROUBLESHOOT_GUIDANCE_GAP);
-            paragraph(ui, p, GUIDANCE, text::CAPTION);
+            caption_paragraph(ui, p, GUIDANCE);
             ui.add_space(model::TROUBLESHOOT_GUIDANCE_GAP);
             ui.add_enabled_ui(!pending, |ui| {
                 multiline(
@@ -337,18 +337,12 @@ fn troubleshoot(ui: &mut Ui, app: &mut YaacApp) {
                 panel.symptom.truncate(at);
             }
             if let Some(label) = panel.pending_label() {
-                status(ui, p, &format!("Diagnosing with {label}…"), false);
+                caption_paragraph(ui, p, &format!("Diagnosing with {label}…"));
             } else if let Some(error) = &panel.error {
                 status(ui, p, error, true);
             } else {
-                status(
-                    ui,
-                    p,
-                    selection
-                        .as_ref()
-                        .map_or(UNAVAILABLE, |value| value.label.as_str()),
-                    false,
-                );
+                caption_paragraph(ui, p, selection.as_ref()
+                    .map_or(UNAVAILABLE, |value| value.label.as_str()));
             }
             let reason = if pending {
                 Some("A diagnosis is running.")

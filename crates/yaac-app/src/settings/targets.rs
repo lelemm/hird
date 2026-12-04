@@ -1,7 +1,7 @@
 //! Targets layout and its bindings to the desktop controller.
 
 use crate::anchors::PopupSurface as _;
-use super::{heading, paragraph, single_line, tip};
+use super::{caption_paragraph, heading, paragraph, single_line, tip};
 
 use std::sync::mpsc;
 
@@ -9,7 +9,7 @@ use egui::{Id, Rect, Response, Sense, Ui, pos2, vec2};
 use yaac_core::attention::Mark;
 use yaac_core::design::sheet::{ButtonVariant, SelectorStyle};
 use yaac_core::design::{
-    control, depth, icon, line, menu, radius, row, settings as metrics, space, text,
+    control, depth, line, radius, row, settings as metrics, space, text,
 };
 use yaac_core::settings::targets_page::{
     self as model, ActionId, ActionStyle, ActionView, Confirmation, DistroControl, Field, FieldId,
@@ -56,10 +56,8 @@ pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
             target_row(ui, app, actions, row, &columns);
         }
         if let Some(note) = &section.note {
-            if !section.rows.is_empty() {
-                ui.add_space(space::S);
-            }
-            paragraph(ui, &p, note, text::CAPTION);
+            ui.add_space(section.note_gap());
+            caption_paragraph(ui, &p, note);
         }
         if section.id == SectionId::Ssh {
             if let Some(ref flow) = view.ssh_flow {
@@ -92,12 +90,13 @@ fn section_header(ui: &mut Ui, app: &mut YaacApp, section: &Section) {
         heading(ui, &p, &section.title, text::SECTION, id);
         return;
     }
+    let layout = model::TARGET_HEADER;
     let controls: f32 = section
         .actions
         .iter()
-        .map(|a| ux::button_size(ui, &button_text(a)).x + space::S)
+        .map(|a| ux::button_size(ui, &button_text(a)).x + layout.action_gap)
         .sum();
-    if ui.available_width() > controls + space::XXL * 2.0 {
+    if ui.available_width() > controls + layout.minimum_title_width {
         let (rect, _) =
             ui.allocate_exact_size(vec2(ui.available_width(), control::HEIGHT), Sense::hover());
         let painted = single_line(ui, rect, &section.title, text::SECTION, p.text, false);
@@ -110,7 +109,7 @@ fn section_header(ui: &mut Ui, app: &mut YaacApp, section: &Section) {
                 text: Some(painted),
             },
         );
-        let mut x = rect.right() - controls + space::S;
+        let mut x = rect.right() - controls + layout.action_gap;
         for action in &section.actions {
             let size = ux::button_size(ui, &button_text(action));
             let hit = Rect::from_min_size(pos2(x, rect.top()), size);
@@ -124,16 +123,17 @@ fn section_header(ui: &mut Ui, app: &mut YaacApp, section: &Section) {
             if response.clicked() && action.enabled {
                 open_header_action(ui, app, action.id, response.id);
             }
-            x += size.x + space::S;
+            x += size.x + layout.action_gap;
         }
     } else {
         heading(ui, &p, &section.title, text::SECTION, id);
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = layout.action_gap;
             for (index, action) in section.actions.iter().enumerate() {
                 let size = ux::button_size(ui, &button_text(action));
                 let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
                 let hit = if index == 0 {
-                    rect.translate(vec2(-control::PAD_X, 0.0))
+                    rect.translate(vec2(-layout.stacked_first_outset, 0.0))
                 } else {
                     rect
                 };
@@ -672,9 +672,12 @@ fn distro_choice(
         })
         .collect();
     let mut picked = None;
-    ux_side::placed(
+    let menu = model::DISTRO_MENU;
+    let edge = if menu.right_aligned { ux_side::AnchorEdge::Right } else { ux_side::AnchorEdge::Left };
+    ux_side::placed_on_edge(
         ux_side::popup(egui::Popup::from_response(&response)),
         response.rect,
+        edge,
     )
     .kind(egui::PopupKind::Menu)
     .open_bool(&mut open)
@@ -685,7 +688,7 @@ fn distro_choice(
             &p,
             egui::Id::unique("settings-distros"),
             &entries,
-            menu::WIDTH,
+            menu.min_outer_width - 2.0 * yaac_core::design::menu::PAD,
             response.id,
         );
     });
@@ -918,7 +921,7 @@ fn inline_flow(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>, flow: 
         }
         let mut focus = focus_new && app.ui.set.target_confirmation.is_none();
         if !flow.statuses.is_empty() {
-            ui.add_space(depth::DIALOG_GROUP_GAP);
+            ui.add_space(yaac_core::settings::targets_page::SSH_SIGN_IN_LAYOUT.field_group_gap);
             for status in &flow.statuses {
                 status_row(ui, p, status);
             }
@@ -1261,6 +1264,7 @@ fn field_tail(
 }
 
 fn status_row(ui: &mut Ui, p: &Palette, status: &Status) {
+    use yaac_core::settings::targets_page::FlowStatusMark;
     let rect = Rect::from_min_size(
         ui.next_widget_position(),
         vec2(ui.available_width(), text::UI.line),
@@ -1271,17 +1275,20 @@ fn status_row(ui: &mut Ui, p: &Palette, status: &Status) {
         rect,
         &status.text,
         status.detail.as_deref(),
-        |center| match status.tone {
-            Tone::Connected => ux::paint_mark(ui.painter(), p, center, Mark::Done, None),
-            Tone::Working => ux::paint_mark(ui.painter(), p, center, Mark::Running, None),
-            Tone::Neutral | Tone::Muted => {
-                ux::glyph(ui.painter(), center, row::ICON, icon::INFO, p.text2);
-            }
-            Tone::Failed => {
-                ux::glyph(ui.painter(), center, row::ICON, icon::ERROR, p.failed);
-            }
-            Tone::Warning => {
-                ux::glyph(ui.painter(), center, row::ICON, icon::WARNING, p.needs);
+        |center| {
+            let mark = status.flow_mark();
+            let ink = match mark {
+                FlowStatusMark::Connected => p.mark(Mark::Done),
+                FlowStatusMark::Information => p.text2,
+                FlowStatusMark::Error => p.failed,
+                FlowStatusMark::Warning => p.needs,
+                FlowStatusMark::Running => {
+                    ux::paint_mark(ui.painter(), p, center, Mark::Running, None);
+                    return;
+                }
+            };
+            if let Some(glyph) = mark.glyph() {
+                ux::glyph(ui.painter(), center, row::ICON, glyph, ink);
             }
         },
     );

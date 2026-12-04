@@ -165,6 +165,9 @@ fn troubleshoot_form(app: &YaacApp) -> Value {
     let mut rows = vec![json!({
         "id": "diagnose", "label": shared::TROUBLESHOOT_NAME,
         "layout": "form", "controlsFirst": true, "labelAnchor": "settings.row.diagnose",
+        "labelBold": yaac_core::design::text::UI.bold,
+        "statusLine": if panel.error.is_some() { yaac_core::design::text::UI.line }
+            else { yaac_core::design::text::CAPTION_PARAGRAPH.line },
         "status": status, "tone": if panel.error.is_some() { "error" } else { "" },
         "fields": [with(field(&shared::TROUBLESHOOT_SYMPTOM, &panel.symptom), json!({
             "enabled": pending.is_none(), "maxLength": MAX_SYMPTOM, "required": true,
@@ -185,5 +188,6 @@ fn troubleshoot_form(app: &YaacApp) -> Value {
     }
     json!({ "id": "troubleshootForm", "anchor": "settings.flow.troubleshoot", "kind": "panel",
         "title": shared::TROUBLESHOOT_TITLE, "detail": shared::TROUBLESHOOT_GUIDANCE,
-        "guidanceGap": shared::TROUBLESHOOT_GUIDANCE_GAP, "focus": true, "rows": rows })
+        "guidanceGap": shared::TROUBLESHOOT_GUIDANCE_GAP,
+        "guidanceLine": yaac_core::design::text::CAPTION_PARAGRAPH.line, "focus": true, "rows": rows })
 }

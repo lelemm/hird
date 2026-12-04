@@ -9,7 +9,8 @@ pub(super) fn view(app: &YaacApp) -> Value {
         .map(|font| (font.id.as_str(), font.label.as_str())).collect::<Vec<_>>();
     let view = shared::appearance(app.ui.theme, &app.ui.themes, app.ui.font_size, &app.ui.fonts, &fonts);
     let mode = setting(SettingId::ThemeMode.as_str(), shared::THEME_NAME, None, vec![
-        selector("theme", SettingId::ThemeMode, "appearance.theme", shared::THEME_NAME, &view.mode, app),
+        with(selector("theme", SettingId::ThemeMode, "appearance.theme", shared::THEME_NAME, &view.mode, app),
+            json!({ "menuLayout": yaac_core::design::menu::SETTINGS_SELECTOR })),
     ]);
     let font = |setting_id: SettingId, row: &FontRow, command: &str, import: &str, code| {
         let id = setting_id.as_str();

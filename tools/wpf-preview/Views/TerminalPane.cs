@@ -66,6 +66,10 @@ internal sealed class TerminalPane : DockPanel
         SetDock(matches, Dock.Right);
         AutomationProperties.SetAutomationId(matches, "terminal.search.results");
         searchBar.Children.Add(matches);
+        query.Style = (Style)FindResource("YaacSettingsPanelInput");
+        query.SetResourceReference(Control.BackgroundProperty, panel ? "YaacRaisedInput" : "YaacInput");
+        query.SetResourceReference(Control.FontSizeProperty, "Design.type.ui.size");
+        query.BorderThickness = new Thickness();
         query.Height = control;
         query.Padding = new Thickness(Metric("control.inputPadX"), 0, Metric("control.inputPadX"), 0);
         AutomationProperties.SetAutomationId(query, "terminal.search.query");

@@ -269,6 +269,7 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
     if let Some(scene) = scene {
         crate::anchors::enable(true);
         crate::screenshot::setup(&mut app, scene);
+        app.ui.theme = crate::screenshot::scene_theme(scene, app.ui.theme);
         app.ui.layout_size = Some(crate::screenshot::scene_size(scene).unwrap_or([1280.0, 800.0]).into());
     }
     let mut pane_focus = std::collections::HashMap::new();
@@ -475,6 +476,9 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
                             frame["captureDocumentMenu"] = json!(document_menu.selected);
                         }
                         frame["capturePaneAdd"] = json!(crate::ux_side::forced("pane.add").open);
+                        let tabs_scroll = crate::ux_side::forced(&yaac_core::pane_view::TabScope::Pane.scroll_anchor());
+                        frame["capturePaneTabScroll"] = json!(if tabs_scroll.hovered { "hover" }
+                            else if tabs_scroll.selected { "rest" } else { "" });
                         frame["captureBrowserTools"] = json!(crate::ux_side::forced(yaac_core::pane_view::Tool::BrowserMore.view().0).open);
                         frame["captureSectionMenu"] = json!(match &app.ui.menu {
                             Some(crate::app::Menu::Header(section)) => Some(section),

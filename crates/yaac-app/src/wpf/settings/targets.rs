@@ -52,8 +52,8 @@ fn status_tone(tone: Tone) -> &'static str {
 pub(super) fn view(app: &YaacApp) -> Value {
     let page = model(app);
     let mut sections = Vec::new();
-    let mut groups = page.sections.into_iter().peekable();
-    while let Some(group) = groups.next() {
+    for group in page.sections {
+        let note_gap = group.note_gap();
         let mut rows = Vec::new();
         for row in group.rows {
             let base = format!("settings.row.{}", row.id);
@@ -88,13 +88,14 @@ pub(super) fn view(app: &YaacApp) -> Value {
         }
         if let Some(note) = group.note {
             rows.push(json!({
-                "id": "note", "detail": note, "targetNote": true, "noteGap": !rows.is_empty(),
-                "lastNote": groups.peek().is_none(),
+                "id": "note", "detail": note, "targetNoteLine": yaac_core::design::text::CAPTION_PARAGRAPH.line,
+                "noteGap": note_gap,
             }));
         }
         sections.push(with(section(group.id.as_str(), &group.title, rows), json!({
             "anchor": format!("settings.section.{}", group.id.as_str()), "kind": "setting",
             "targetSlots": ActionId::ROW_SLOTS.map(ActionId::as_str), "inlineActions": !group.actions.is_empty(),
+            "targetHeader": (!group.actions.is_empty()).then_some(shared::TARGET_HEADER),
             "actions": group.actions.iter().map(|item| section_action(group.id, item)).collect::<Vec<_>>(),
         })));
         if group.id == SectionId::Ssh && let Some(flow) = &page.ssh_flow {
@@ -111,12 +112,15 @@ fn ssh_flow(app: &YaacApp, flow: &shared::Flow) -> Value {
     let base = format!("settings.flow.{}", flow.step.as_str());
     let mut rows = Vec::new();
     if let Some(summary) = &flow.summary {
-        rows.push(json!({ "id": "summary", "detail": summary }));
+        rows.push(json!({ "id": "summary", "detail": summary, "flowSummary": true }));
     }
-    rows.extend(flow.statuses.iter().enumerate().map(|(index, state)| json!({
-        "id": format!("status-{index}"), "status": state.text, "detail": state.detail,
-        "tone": status_tone(state.tone),
-    })));
+    rows.extend(flow.statuses.iter().enumerate().map(|(index, state)| {
+        let first_gap = if index == 0 { shared::SSH_SIGN_IN_LAYOUT.field_group_gap } else { 0.0 };
+        json!({
+            "id": format!("status-{index}"), "status": state.text, "detail": state.detail,
+            "flowStatus": { "glyph": state.flow_mark().glyph(), "tone": status_tone(state.tone), "gapBefore": first_gap },
+        })
+    }));
     if flow.step == Step::Import {
         let actions: Vec<_> = flow.choices.iter().enumerate().map(|(index, item)| {
             let command = format!("ssh.importHost.{index}");
@@ -220,7 +224,7 @@ fn ssh_flow(app: &YaacApp, flow: &shared::Flow) -> Value {
         }),
     }));
     with(section(flow.step.as_str(), &flow.title, rows), json!({
-        "kind": "panel", "anchor": base, "focus": true,
+        "kind": "panel", "anchor": base, "focus": true, "tightTitle": true,
     }))
 }
 
@@ -235,7 +239,7 @@ fn distro(app: &YaacApp, add: &shared::AddDistro) -> Value {
             let options = options.iter().map(|option| with(action(&option.value, &option.label, true),
                 json!({ "detail": option.detail }))).collect();
             (with(choice(name, label, selected.as_deref(), "wsl.choose", options),
-                json!({ "type": "selector", "menu": "wsl" })), None, true)
+                json!({ "type": "selector", "menu": "wsl", "menuLayout": shared::DISTRO_MENU })), None, true)
         }
         DistroControl::Typed { message } => (field(name, label, &app.ui.set.wsl_distro, &add.distro.placeholder),
             Some(message), true),

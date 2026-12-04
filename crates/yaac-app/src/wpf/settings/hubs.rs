@@ -43,7 +43,8 @@ fn desktop(app: &YaacApp) -> Value {
                 saved_hub_heading()));
             let base = "settings.flow.renameHub";
             let form = rename(&hub.name, &hub.own_name, label);
-            sections.push(panel("renameHub", &format!("Rename {}", hub.name), base, form));
+            sections.push(with(panel("renameHub", &format!("Rename {}", hub.name), base, form),
+                json!({ "gapAfter": shared::HUB_FORM_LAYOUT.rename_after })));
         }
     }
     if sections.is_empty() {
@@ -104,12 +105,17 @@ fn rename(hub: &str, own_name: &str, label: &str) -> Value {
 
 #[cfg(feature = "hub")]
 fn panel(id: &str, label: &str, anchor: &str, form: Value) -> Value {
-    with(section(id, label, vec![form]), json!({ "kind": "panel", "anchor": anchor, "focus": true }))
+    let layout = shared::HUB_FORM_LAYOUT;
+    let form = with(form, json!({
+        "panelTextFieldGap": layout.field_gap,
+        "formActions": { "gapBefore": layout.actions_gap, "spacing": layout.actions_spacing, "noteGap": layout.note_gap },
+    }));
+    with(section(id, label, vec![form]), json!({ "kind": "panel", "anchor": anchor, "focus": true, "tightTitle": true }))
 }
 
 #[cfg(feature = "hub")]
 fn submit_button(base: &str, id: &str, label: &str) -> Value {
-    submit(primary(with(action(id, label, true), json!({ "anchor": format!("{base}.action.save") }))), false)
+    submit(primary(with(action(id, label, true), json!({ "anchor": format!("{base}.action.submit") }))), false)
 }
 
 #[cfg(feature = "hub")]
@@ -120,7 +126,9 @@ fn cancel_button(base: &str, id: &str) -> Value {
 #[cfg(feature = "hub")]
 fn saved_hub_heading() -> Value {
     json!({
-        "detail": shared::SAVED_HUBS_NOTE, "inlineActions": true, "actions": [
+        "detail": shared::SAVED_HUBS_NOTE, "inlineActions": true, "labelHeader": true,
+        "headerActionOutset": yaac_core::design::settings::SECTION_ACTION_OUTSET,
+        "actions": [
             with(action("hubs.openAdd", shared::ADD_HUB, true), json!({
                 "kind": "quiet", "anchor": "settings.section.savedHubs.action.add",
             }))

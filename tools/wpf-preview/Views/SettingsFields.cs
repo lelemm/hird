@@ -44,6 +44,7 @@ public partial class SettingsView
         private string validation = "";
         private string? selection;
         private string selectorScope = "";
+        private ChoiceMenuLayout? selectorMenuLayout;
         private string selectorPlaceholder = "";
         private Button? selector;
         private TextBox? text;
@@ -183,6 +184,12 @@ public partial class SettingsView
                 }
 
                 selectorScope = Str(field, "menu");
+                selectorMenuLayout = field.Value("menuLayout") is { ValueKind: JsonValueKind.Object } menu
+                    ? new ChoiceMenuLayout(menu.GetProperty("minOuterWidth").GetDouble(),
+                        menu.GetProperty("maxOuterWidth") is { ValueKind: JsonValueKind.Number } maxWidth ? maxWidth.GetDouble() : null,
+                        menu.GetProperty("outerFrame").GetDouble(), menu.GetProperty("trailingGap").GetDouble(),
+                        menu.GetProperty("rightAligned").GetBoolean())
+                    : null;
                 selectorPlaceholder = hint;
                 if (browseButton is not null)
                 {
@@ -468,7 +475,8 @@ public partial class SettingsView
             var trailing = options.Where(pair => pair.Value.IsEnabled && pair.Value.ToolTip is string)
                 .ToDictionary(pair => pair.Key, pair => (string)pair.Value.ToolTip);
             owner.OpenSettingsMenu(button, choices, Choose, selectorScope, trailing: trailing,
-                preview: fontSample.Length == 0 ? null : id => previewFont(id is null ? null : options.GetValueOrDefault(id)?.Tag as FontFamily));
+                preview: fontSample.Length == 0 ? null : id => previewFont(id is null ? null : options.GetValueOrDefault(id)?.Tag as FontFamily),
+                layout: selectorMenuLayout);
         }
 
         public bool ShowCaptureChoice(string scope)
@@ -781,6 +789,25 @@ public partial class SettingsView
                 box.Padding = new Thickness(Metric("control.inputPadX"), 0, Metric("control.inputPadX"), 0);
                 box.SetResourceReference(Control.FontSizeProperty, "Design.type.ui.size");
             }
+        }
+
+        public void SizePanelText(double width, double gap)
+        {
+            if (text is null || body.Content is not Grid plate) return;
+            Root.MaxWidth = double.PositiveInfinity;
+            Root.Width = plate.Width = width;
+            Root.Margin = new Thickness(0, gap, 0, 0);
+            label.FontWeight = FontWeights.Normal;
+            label.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.caption.size");
+            label.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
+            label.SetResourceReference(MarginProperty, "Design.space.labelGap.bottom");
+            text.Style = (Style)owner.FindResource("YaacSettingsPanelInput");
+            text.SetResourceReference(HeightProperty, "Design.control.height");
+            text.SetResourceReference(Control.FontSizeProperty, "Design.type.ui.size");
+            text.SetResourceReference(Control.PaddingProperty, "Design.control.inputPadX.horizontal");
+            text.VerticalContentAlignment = VerticalAlignment.Center;
+            placeholder.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.ui.size");
+            placeholder.SetResourceReference(MarginProperty, "Design.control.inputPadX.horizontal");
         }
 
         private void SyncSelection()

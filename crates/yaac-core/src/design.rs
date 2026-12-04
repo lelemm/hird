@@ -83,6 +83,8 @@ pub struct Type {
 pub mod text {
     use super::Type;
     pub const CAPTION: Type = Type { size: 12.0, line: 16.0, bold: false };
+    /// Wrapped guidance uses the font's compact paragraph advance.
+    pub const CAPTION_PARAGRAPH: Type = Type { line: 14.0, ..CAPTION };
     pub const UI: Type = Type { size: 14.0, line: 20.0, bold: false };
     pub const ROW_TITLE: Type = Type { size: 14.0, line: 20.0, bold: true };
     pub const MESSAGE: Type = Type { size: 15.0, line: 22.0, bold: false };
@@ -153,6 +155,7 @@ pub mod scroll {
     pub const THUMB_HOVER: f32 = 6.0;
     pub const THUMB_DRAG: f32 = 8.0;
     pub const THUMB_MIN: f32 = 28.0;
+    pub const TAB_THUMB_OFFSET: f32 = (THUMB_DRAG - GUTTER) / 2.0;
     /// Opacity of the thumb (the secondary text colour) at rest; opaque on hover and drag.
     pub const REST_ALPHA: f32 = 0.55;
 }
@@ -163,6 +166,7 @@ pub mod pane {
     pub const TAB_STRIP: f32 = 40.0;
     pub const TAB_MIN: f32 = 110.0;
     pub const TAB_MAX: f32 = 200.0;
+    pub const TAB_SCROLL_LINGER_MS: u64 = 600;
     pub const ADDRESS_MIN: f32 = 80.0;
     pub const TERMINAL_SEARCH_W: f32 = 368.0;
     pub const TERMINAL_PANEL_MIN: f32 = 120.0;
@@ -259,6 +263,7 @@ pub mod settings {
     pub const THEME_SWATCH: f32 = 12.0;
     pub const THEME_SWATCH_RADIUS: f32 = 4.0;
     pub const DISTRO_FIELD_MAX: f32 = 7.0 * super::space::XXL;
+    pub const SECTION_ACTION_OUTSET: f32 = super::control::PAD_X;
 
     #[derive(Clone, Copy, serde::Serialize)]
     #[serde(rename_all = "camelCase")]
@@ -355,9 +360,28 @@ pub mod menu {
     /// Minimum outer width of a selector menu.
     pub const SELECTOR_MIN: f32 = 160.0;
     pub const CHECK_LEAD: f32 = super::row::SLOT + super::row::GAP;
+    pub const TRAILING_GAP: f32 = 2.0 * super::row::GAP;
     pub const ITEM_HORIZONTAL_PADDING: f32 = 2.0 * super::row::PAD_X;
     pub const CHECK_ITEM_FRAME: f32 = ITEM_HORIZONTAL_PADDING + CHECK_LEAD + 2.0 * PAD;
     pub const TYPE_AHEAD_MS: u32 = 750;
+
+    #[derive(Clone, Copy, Debug, serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct CheckedMenuLayout {
+        pub min_outer_width: f32,
+        pub max_outer_width: Option<f32>,
+        pub outer_frame: f32,
+        pub trailing_gap: f32,
+        pub right_aligned: bool,
+    }
+
+    pub const SETTINGS_SELECTOR: CheckedMenuLayout = CheckedMenuLayout {
+        min_outer_width: SELECTOR_MIN,
+        max_outer_width: Some(WIDTH),
+        outer_frame: CHECK_ITEM_FRAME,
+        trailing_gap: TRAILING_GAP,
+        right_aligned: true,
+    };
 }
 
 /// The lift preview for a sidebar drag.
@@ -474,7 +498,9 @@ pub fn metrics() -> Value {
         "shell": { "windowMinWidth": shell::WINDOW_MIN_WIDTH, "windowMinHeight": shell::WINDOW_MIN_HEIGHT,
             "splitFrom": shell::SPLIT_FROM, "sidebarInlineFrom": shell::SIDEBAR_INLINE_FROM,
             "sidebarDrawerWidth": shell::SIDEBAR_DRAWER_WIDTH, "titlebar": shell::TITLEBAR, "columnMax": shell::COLUMN_MAX, "chatDefaultWidth": shell::CHAT_DEFAULT_WIDTH, "columnMin": shell::COLUMN_MIN, "paneMin": shell::PANE_MIN, "pillGutter": shell::PILL_GUTTER },
-        "pane": { "menuWidth": pane::MENU_W, "tabStrip": pane::TAB_STRIP, "tabMin": pane::TAB_MIN, "tabMax": pane::TAB_MAX, "addressMin": pane::ADDRESS_MIN, "terminalSearchWidth": pane::TERMINAL_SEARCH_W,
+        "pane": { "menuWidth": pane::MENU_W, "tabStrip": pane::TAB_STRIP, "tabMin": pane::TAB_MIN, "tabMax": pane::TAB_MAX,
+            "tabScrollLingerMs": pane::TAB_SCROLL_LINGER_MS, "tabThumbOffset": scroll::TAB_THUMB_OFFSET,
+            "addressMin": pane::ADDRESS_MIN, "terminalSearchWidth": pane::TERMINAL_SEARCH_W,
             "terminalPanelMin": pane::TERMINAL_PANEL_MIN, "terminalTranscriptMin": pane::TERMINAL_TRANSCRIPT_MIN,
             "terminalDividerHit": pane::TERMINAL_DIVIDER_HIT, "terminalDividerInset": -pane::TERMINAL_DIVIDER_HIT / 2.0,
             "terminalDividerRule": pane::TERMINAL_DIVIDER_RULE, "terminalDividerRuleTop": pane::TERMINAL_DIVIDER_HIT / 2.0 - pane::TERMINAL_DIVIDER_RULE,

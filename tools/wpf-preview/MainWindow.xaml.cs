@@ -133,6 +133,8 @@ public partial class MainWindow : Window
 
     private void ApplyFontScale(JsonElement shell)
     {
+        // Parity captures use the host scale while still showing the fixture's chosen font size.
+        if (captureFile is not null) return;
         if (!shell.TryGetProperty("fontScale", out var value) || value.ValueKind != JsonValueKind.Number
             || !value.TryGetDouble(out var scale) || !double.IsFinite(scale) || scale <= 0 || fontScale == scale)
             return;
@@ -191,6 +193,7 @@ public partial class MainWindow : Window
     private string captureSectionMenu = "";
     private bool captureBrowserTools;
     private bool capturePaneAdd;
+    private string capturePaneTabScroll = "";
     private bool? captureDocumentMenu;
     private bool capturedShell, capturedTranscript, capturedBrowser;
 
@@ -221,6 +224,8 @@ public partial class MainWindow : Window
             ApplyCommanderCapturePose();
             if (IsIncludedInCapture(BrowserPane, root)) BrowserPane.RevealSelectedTab();
             if (panelTabs is { } terminalTabs && IsIncludedInCapture(terminalTabs, root)) terminalTabs.RevealSelectedTab();
+            root.UpdateLayout();
+            if (capturePaneTabScroll.Length > 0) BrowserPane.ShowCaptureTabScrollbar(capturePaneTabScroll);
             if (settingsOpen)
             {
                 SettingsPane.PrepareCaptureScroll(captureSettingsScroll);
@@ -399,6 +404,7 @@ public partial class MainWindow : Window
             captureSectionMenu = Text(frame, "captureSectionMenu");
             captureBrowserTools = Flag(frame, "captureBrowserTools");
             capturePaneAdd = Flag(frame, "capturePaneAdd");
+            capturePaneTabScroll = Text(frame, "capturePaneTabScroll");
             captureDocumentMenu = frame.Value("captureDocumentMenu").ValueKind is JsonValueKind.True or JsonValueKind.False
                 ? Flag(frame, "captureDocumentMenu") : null;
             if (frame.Value("captureCommanderScroll") is { ValueKind: JsonValueKind.Number } scroll)

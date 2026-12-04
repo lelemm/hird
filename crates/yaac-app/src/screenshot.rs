@@ -874,13 +874,11 @@ impl Shots {
             // This display cannot resize the window reliably, so screen 21 lays the shell out in
             // 960 × 720 points and the picture is cropped to it.
             app.ui.layout_size = scene_size(id).filter(|_| !matches!(id, "64@min" | "49@min-language" | "d-inbox-many@min" | "d-inbox-many28@min" | "d-inbox-long@min") && !shell_e_min(id) && !discovery::at_min(id)).map(egui::Vec2::from);
-            app.ui.theme = if dark { ThemeChoice::Dark } else { ThemeChoice::Light };
+            app.ui.theme = scene_theme(id, if dark { ThemeChoice::Dark } else { ThemeChoice::Light });
             if let Some(theme) = &self.theme {
                 let themes = Arc::make_mut(&mut app.ui.themes);
                 themes.selected = theme.name.clone();
                 themes.entries.insert(theme.name.clone(), theme.clone());
-                app.ui.theme = ThemeChoice::Custom;
-            } else if id == "settings-appearance@custom" {
                 app.ui.theme = ThemeChoice::Custom;
             }
             app.applied = None;
@@ -1065,6 +1063,10 @@ fn spawn_fixture(app: &mut YaacApp, id: &str) {
     app.ui.scroll_to = None;
     app.ui.scroll_end = true;
     app.ui.layout_size = scene_size(id).map(Into::into);
+}
+
+pub(crate) fn scene_theme(id: &str, default: ThemeChoice) -> ThemeChoice {
+    if id == "settings-appearance@custom" { ThemeChoice::Custom } else { default }
 }
 
 pub(crate) fn setup(app: &mut YaacApp, id: &str) {
@@ -1411,7 +1413,7 @@ pub(crate) fn setup(app: &mut YaacApp, id: &str) {
             let id = b.insert(&key);
             if let Some(tab) = b.tab_mut(&key, id) {
                 tab.url = "http://localhost:5173/".into();
-                tab.title = "Project documentation".into();
+                tab.title = yaac_core::pane_view::BROWSER_DEMO_TITLE.into();
             }
             b.areas.get_mut(&key).expect("pane just inserted").ratio = 0.32;
             b.hold_requests(&app.client, &key);
@@ -3394,7 +3396,7 @@ pub(crate) fn pane(app: &mut YaacApp, scene: &str) {
         tab.loading = true;
         let tab = b.tab_mut(&key, page).unwrap();
         tab.url = "http://localhost:5173/".into();
-        tab.title = "Project documentation".into();
+        tab.title = yaac_core::pane_view::BROWSER_DEMO_TITLE.into();
         tab.back = true;
     }
     let mut active = match name {
@@ -3560,7 +3562,7 @@ pub(crate) fn terminal(app: &mut YaacApp, scene: &str) {
             let tab = b.insert(&key);
             if let Some(t) = b.tab_mut(&key, tab) {
                 t.url = "http://localhost:5173/".into();
-                t.title = "Project documentation".into();
+                t.title = yaac_core::pane_view::BROWSER_DEMO_TITLE.into();
             }
             b.set_full_screen(&key, true);
             b.select_chat(&key);

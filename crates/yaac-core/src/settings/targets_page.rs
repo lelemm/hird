@@ -258,12 +258,43 @@ pub struct Status {
     pub detail: Option<String>,
 }
 
+pub enum FlowStatusMark {
+    Connected,
+    Running,
+    Information,
+    Error,
+    Warning,
+}
+
+impl FlowStatusMark {
+    pub fn glyph(&self) -> Option<char> {
+        use crate::design::icon;
+        match self {
+            Self::Connected => Some(icon::DONE),
+            Self::Running => None,
+            Self::Information => Some(icon::INFO),
+            Self::Error => Some(icon::ERROR),
+            Self::Warning => Some(icon::WARNING),
+        }
+    }
+}
+
 impl Status {
     fn new(text: impl Into<String>, tone: Tone) -> Self {
         Self {
             text: text.into(),
             tone,
             detail: None,
+        }
+    }
+
+    pub fn flow_mark(&self) -> FlowStatusMark {
+        match self.tone {
+            Tone::Connected => FlowStatusMark::Connected,
+            Tone::Working => FlowStatusMark::Running,
+            Tone::Neutral | Tone::Muted => FlowStatusMark::Information,
+            Tone::Failed => FlowStatusMark::Error,
+            Tone::Warning => FlowStatusMark::Warning,
         }
     }
 }
@@ -341,6 +372,26 @@ pub struct Section {
     pub rows: Vec<Row>,
     pub actions: Vec<ActionView>,
     pub note: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetHeaderLayout {
+    pub minimum_title_width: f32,
+    pub action_gap: f32,
+    pub stacked_first_outset: f32,
+}
+
+pub const TARGET_HEADER: TargetHeaderLayout = TargetHeaderLayout {
+    minimum_title_width: 2.0 * crate::design::space::XXL,
+    action_gap: crate::design::space::S,
+    stacked_first_outset: crate::design::control::PAD_X,
+};
+
+impl Section {
+    pub fn note_gap(&self) -> f32 {
+        if self.rows.is_empty() { 0.0 } else { crate::design::space::S }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -424,6 +475,13 @@ pub struct AddDistro {
     pub actions: Vec<ActionView>,
     pub note: String,
 }
+
+pub const DISTRO_MENU: crate::design::menu::CheckedMenuLayout = crate::design::menu::CheckedMenuLayout {
+    min_outer_width: crate::design::menu::WIDTH + 2.0 * crate::design::menu::PAD,
+    max_outer_width: None,
+    right_aligned: false,
+    ..crate::design::menu::SETTINGS_SELECTOR
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

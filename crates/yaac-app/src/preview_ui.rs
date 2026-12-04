@@ -938,7 +938,7 @@ pub(crate) fn tab_strip(
         }
     }
 
-    let scroll_anchor = format!("{prefix}.tabs.scroll");
+    let scroll_anchor = view.scope.scroll_anchor();
     let forced_scroll = ux_side::forced(&scroll_anchor);
     let scroll_hit = tab_area.with_min_y(tab_area.bottom() - scroll::THUMB_DRAG);
     let thumb = (max_off > 0. && view_w > 0.).then(|| {
@@ -1098,7 +1098,8 @@ pub(crate) fn tab_strip(
     });
 
     if let Some(thumb) = thumb {
-        let recent = ui.data(|d| d.get_temp::<f64>(scroll_time)).is_some_and(|time| now - time < 0.6);
+        let linger = std::time::Duration::from_millis(pane::TAB_SCROLL_LINGER_MS);
+        let recent = ui.data(|d| d.get_temp::<f64>(scroll_time)).is_some_and(|time| now - time < linger.as_secs_f64());
         if whole_tabs || ui.rect_contains_pointer(tab_area) || thumb.dragged() || recent || forced_scroll.hovered || forced_scroll.selected {
             let state = yaac_core::design::Interaction {
                 hovered: thumb.contains_pointer() || thumb.dragged() || forced_scroll.hovered,
@@ -1107,7 +1108,7 @@ pub(crate) fn tab_strip(
             let painted = ux::paint_scrollbar(ui.painter(), p, tab_area, ux::Axis::Horizontal, view_w, total, offset / max_off, state);
             ux_side::record_visible(ui, scroll_anchor, ux::Painted { hit: scroll_hit, ..painted });
             if recent {
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(600));
+                ui.ctx().request_repaint_after(linger);
             }
         }
     }
@@ -1275,7 +1276,7 @@ fn address_field(
     } else {
         ux::glyph(ui.painter(), c, row::ICON, if state.read_only { icon::FILE } else { icon::GLOBE }, p.text2);
     }
-    ux_side::record_visible(ui, "pane.browser.address", crate::anchors::Anchor {
+    ux_side::record_visible(ui, pane_view::BROWSER_ADDRESS_ANCHOR, crate::anchors::Anchor {
         visual: rect, hit: (!state.read_only).then_some(rect), text: r.text,
     });
     if state.read_only {
@@ -1431,18 +1432,20 @@ fn draw(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey) {
                 egui::Vec2::splat(row::ICON_HIT),
             );
             let stride = row::ICON_HIT + space::XS;
-            back |= tool_at(ui, &p, hit(row.left()), Tool::Back, None, tab.back && has_page).clicked();
-            forward |= tool_at(ui, &p, hit(row.left() + stride), Tool::Forward, None, tab.forward && has_page).clicked();
-            reload |= tool_at(ui, &p, hit(row.left() + stride * 2.), if tab.loading { Tool::StopPage } else { Tool::ReloadPage }, None, has_page).clicked();
-            let address_left = row.left() + stride * 3.;
+            let [back_tool, forward_tool, reload_tool] = pane_view::BROWSER_LEADING_TOOLS;
+            back |= tool_at(ui, &p, hit(row.left()), back_tool, None, tab.back && has_page).clicked();
+            forward |= tool_at(ui, &p, hit(row.left() + stride), forward_tool, None, tab.forward && has_page).clicked();
+            reload |= tool_at(ui, &p, hit(row.left() + stride * 2.), if tab.loading { Tool::StopPage } else { reload_tool }, None, has_page).clicked();
+            let address_left = row.left() + stride * pane_view::BROWSER_LEADING_TOOLS.len() as f32;
             let right = hit(row.right() - row::ICON_HIT);
             let trailing = if fits { 2. } else { 1. };
             let field_rect = row.shrink2(egui::vec2(0., (BAR_H - control::HEIGHT) / 2.))
                 .with_min_x(address_left).with_max_x(row.right() - trailing * stride);
             let r = address_field(ui, &p, edit, address_id, field_rect, field);
             if fits {
-                external = tool_at(ui, &p, right.translate(egui::vec2(-stride, 0.)), Tool::OpenExternal, None, can_open).clicked();
-                inspect |= tool_at(ui, &p, right, Tool::Inspect, None, has_page).clicked();
+                let [external_tool, inspect_tool] = pane_view::BROWSER_TRAILING_TOOLS;
+                external = tool_at(ui, &p, right.translate(egui::vec2(-stride, 0.)), external_tool, None, can_open).clicked();
+                inspect |= tool_at(ui, &p, right, inspect_tool, None, has_page).clicked();
             } else {
                 match browser_overflow(ui, &p, right, can_open, has_page, force) {
                     Some(Tool::OpenExternal) => external = true,
@@ -1517,19 +1520,20 @@ fn draw(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey) {
     }
 }
 
-/// The demo's stand-in page (the same as the WPF renderer's screenshots).
 fn demo_page(ui: &egui::Ui, rect: egui::Rect) {
+    let view = yaac_core::pane_view::BROWSER_DEMO_PAGE;
     let painter = ui.painter_at(rect);
-    let ink = egui::Color32::from_rgb(0x27, 0x33, 0x45);
-    painter.rect_filled(rect, 0., egui::Color32::from_rgb(0xFC, 0xFC, 0xFD));
-    painter.rect_filled(egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), 38.)), 0., egui::Color32::from_rgb(0xEE, 0xF1, 0xF5));
-    let at = |x: f32, y: f32| rect.min + egui::vec2(x, y);
-    painter.text(at(16., 19.), egui::Align2::LEFT_CENTER, "Project documentation", egui::FontId::proportional(12.), ink);
-    painter.text(at(22., 86.), egui::Align2::LEFT_CENTER, "Authentication", theme::bold(20.), ink);
-    painter.text(at(22., 117.), egui::Align2::LEFT_CENTER, "Development environment", egui::FontId::proportional(11.), ink);
-    painter.hline((rect.left() + 22.)..=(rect.right() - 22.), rect.top() + 146., egui::Stroke::new(1., egui::Color32::from_rgb(0xD5, 0xDA, 0xE0)));
-    painter.text(at(22., 180.), egui::Align2::LEFT_CENTER, "Getting started", egui::FontId::proportional(15.), ink);
-    painter.text(at(22., 208.), egui::Align2::LEFT_CENTER, "Run the project and open the local preview.", egui::FontId::proportional(11.), ink);
+    let color = |[r, g, b]: [u8; 3]| egui::Color32::from_rgb(r, g, b);
+    painter.rect_filled(rect, 0., color(view.background));
+    let header = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), view.header_height));
+    painter.rect_filled(header, 0., color(view.header_fill));
+    painter.hline((rect.left() + view.rule_inset)..=(rect.right() - view.rule_inset), rect.top() + view.rule_y,
+        egui::Stroke::new(view.rule_width, color(view.rule_ink)));
+    for label in view.text {
+        let font = if label.bold { theme::bold(label.size) } else { egui::FontId::proportional(label.size) };
+        painter.text(rect.min + egui::vec2(label.left, label.center_y), egui::Align2::LEFT_CENTER,
+            label.label, font, color(view.ink));
+    }
 }
 
 /// The browser's one address field is above this list on a new tab.

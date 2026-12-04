@@ -220,7 +220,7 @@ fn hub_row(ui: &mut Ui, app: &mut YaacApp, hub: &HubRow, actions: &mut Vec<Actio
                 value,
                 &format!("Default: {}", hub.own_name),
             );
-            ui.add_space(space::XL);
+            ui.add_space(model::HUB_FORM_LAYOUT.actions_gap);
             (save, cancel) = form_actions(ui, p, "renameHub", "Save", None);
             save |= enter(ui, &response);
         });
@@ -234,7 +234,7 @@ fn hub_row(ui: &mut Ui, app: &mut YaacApp, hub: &HubRow, actions: &mut Vec<Actio
             }
             focus(ui, &format!("{base}.action.rename"));
         }
-        ui.add_space(space::L);
+        ui.add_space(model::HUB_FORM_LAYOUT.rename_after);
     }
 }
 
@@ -263,7 +263,7 @@ fn add(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>, opener: &str) 
             label,
             "",
         );
-        ui.add_space(space::L);
+        ui.add_space(model::HUB_FORM_LAYOUT.note_gap);
         paragraph(
             ui,
             p,
@@ -273,7 +273,7 @@ fn add(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>, opener: &str) 
         if let Some(error) = &error {
             status(ui, p, error, true);
         }
-        ui.add_space(space::XL);
+        ui.add_space(model::HUB_FORM_LAYOUT.actions_gap);
         let reason = address
             .trim()
             .is_empty()
@@ -377,7 +377,7 @@ pub(super) fn header(
     };
     let bounds = bounds(ui, row::ONE);
     let width = button_size(ui, value).x;
-    let hit = bounds.with_min_x(bounds.right() - width + control::PAD_X);
+    let hit = bounds.with_min_x(bounds.right() - width + settings::SECTION_ACTION_OUTSET);
     let hit = Rect::from_min_size(hit.min, vec2(width, control::HEIGHT));
     let title_box = bounds.with_max_x(hit.left() - space::L);
     let ink = single_line(ui, title_box, title, text::SECTION, p.text, false);
@@ -510,7 +510,7 @@ pub(super) fn field(
     value: &mut String,
     placeholder: &str,
 ) -> egui::Response {
-    ui.add_space(space::L);
+    ui.add_space(model::HUB_FORM_LAYOUT.field_gap);
     paragraph(ui, p, label, text::CAPTION);
     ui.add_space(space::LABEL_GAP);
     let rect = bounds(ui, control::HEIGHT);
@@ -542,6 +542,7 @@ pub(super) fn form_actions(
     reason: Option<&str>,
 ) -> (bool, bool) {
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = model::HUB_FORM_LAYOUT.actions_spacing;
         let button = ux::ButtonText {
             variant: ButtonVariant::Primary,
             label: primary,

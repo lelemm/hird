@@ -45,6 +45,22 @@ pub const ADD_HUB_NOTE: &str = "On the hub, allow clients over Tailscale in Andr
 pub const ADD_HUB_MISSING_ADDRESS: &str = "Enter the hub’s Tailscale name or address.";
 pub const ADD_HUB_SUBMIT: &str = "Add hub";
 
+pub struct HubFormLayout {
+    pub field_gap: f32,
+    pub note_gap: f32,
+    pub actions_gap: f32,
+    pub actions_spacing: f32,
+    pub rename_after: f32,
+}
+
+pub const HUB_FORM_LAYOUT: HubFormLayout = HubFormLayout {
+    field_gap: crate::design::space::L,
+    note_gap: crate::design::space::L,
+    actions_gap: crate::design::space::XL,
+    actions_spacing: crate::design::space::ITEM_GAP_X,
+    rename_after: crate::design::space::L,
+};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SavedHubAction {
     Switch,
