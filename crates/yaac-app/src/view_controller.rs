@@ -6,10 +6,7 @@
 //! leave through any [`Write`], one JSON object per line. The WPF window uses its process's
 //! pipes; the Android library uses channels (`crate::view_protocol`).
 
-use std::io::{self, Write};
-#[cfg(any(test, all(windows, feature = "wpf-preview")))]
-use std::io::BufRead;
-#[cfg(all(windows, feature = "wpf-preview"))]
+use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
 #[cfg(all(windows, feature = "wpf-preview"))]
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -129,13 +126,13 @@ impl WpfFrontend {
     }
 }
 
-#[cfg(all(windows, feature = "wpf-preview"))]
-pub(super) fn wpf_controller_main(scenario: Option<&str>, theme: Option<&str>, scene: Option<&str>) -> ExitCode {
+/// Serve a demo controller over standard input and output.
+pub(super) fn stdio_main(scenario: Option<&str>, theme: Option<&str>, scene: Option<&str>) -> ExitCode {
     let scenario = match scenario {
         Some("fleet") => Scenario::Fleet,
         Some("fresh") => Scenario::Fresh,
         _ => {
-            eprintln!("YAAC: expected a WPF demo scenario (fleet or fresh)");
+            eprintln!("YAAC: expected a demo scenario (fleet or fresh)");
             return ExitCode::FAILURE;
         }
     };
@@ -150,7 +147,7 @@ pub(super) fn wpf_controller_main(scenario: Option<&str>, theme: Option<&str>, s
         Ok(()) => ExitCode::SUCCESS,
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("YAAC WPF controller: {error}");
+            eprintln!("YAAC view controller: {error}");
             ExitCode::FAILURE
         }
     }
@@ -201,7 +198,6 @@ impl Connection {
     }
 
     /// Fed by a reader thread: one JSON command per line of `input`; its end closes the loop.
-    #[cfg(any(test, all(windows, feature = "wpf-preview")))]
     pub(crate) fn new(input: impl BufRead + Send + 'static) -> Self {
         let (sender, receiver) = mpsc::sync_channel(64);
         let stdin_sender = sender.clone();

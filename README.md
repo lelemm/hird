@@ -13,8 +13,8 @@ You see every message they exchange, in both transcripts.
 <sub>Every screenshot shows the dark theme on the left and the light theme on the right. All data is
 the built-in demo (`yaac --demo`).</sub>
 
-- **Native and small.** A Rust window drawn with egui (GPU, or software when there is no GPU), plus a
-  native WPF front end on Windows. It uses no CPU while idle and reads from a local cache on start.
+- **Native and small.** A Rust window drawn with egui, with software rendering available on machines
+  without a GPU. It uses no CPU while idle and reads from a local cache on start.
 - **One connection per target.** Each machine gets one SSH session or one `wsl.exe`, and nothing
   else. Every thread, upload, terminal and browser tab is multiplexed over it.
 - **Nothing is lost while you are away.** Turns keep running when the window closes. The daemon on
@@ -23,8 +23,7 @@ the built-in demo (`yaac --demo`).</sub>
 - **Nothing about models is hardcoded.** Models, effort levels and what each model can do come from
   the target at runtime.
 
-**Contents:** [Feature tour](#feature-tour) · [Native Windows front end](#the-native-windows-front-end-wpf) ·
-[Install](#install) · [Where the UI runs](#where-the-ui-runs) ·
+**Contents:** [Feature tour](#feature-tour) · [Install](#install) · [Where the UI runs](#where-the-ui-runs) ·
 [Extending to Linux and macOS](#extending-to-linux-and-macos) · [Building](#building-from-source) ·
 [Status and docs](#project-status-and-documentation)
 

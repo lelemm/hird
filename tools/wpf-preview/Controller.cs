@@ -27,7 +27,7 @@ internal sealed class Controller : IDisposable
             StandardInputEncoding = new UTF8Encoding(false),
             StandardOutputEncoding = Encoding.UTF8,
         };
-        start.ArgumentList.Add("--wpf-controller");
+        start.ArgumentList.Add("--view-controller");
         start.ArgumentList.Add(scenario);
         start.ArgumentList.Add(theme);
         process = Process.Start(start) ?? throw new InvalidOperationException("The YAAC controller could not start.");

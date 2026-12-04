@@ -9,6 +9,8 @@
 //! yaac --demo [fleet|fresh]  the window on a scripted in-memory hub
 //!      [--theme dark|light|system] [--host windows|linux]
 //!      [--screenshots <dir> [--only 01,02] [--offscreen] [--zoom 1.25]]
+//! yaac --view-controller <fleet|fresh> <theme>
+//!                            serve demo view frames over standard input and output
 //! yaac ... --renderer <id>   start on this renderer once (auto, dx12, vulkan, wgpu-gl, glow,
 //!                            software); see `display`
 //! ```
@@ -161,6 +163,13 @@ pub fn run(args: &[String]) -> ExitCode {
     if let Some(code) = yaac_hub::ssh::askpass::client_main() {
         return code;
     }
+    if matches!(args.first().map(String::as_str), Some("--view-controller" | "--wpf-controller")) {
+        return view_controller::stdio_main(
+            args.get(1).map(String::as_str),
+            args.get(2).map(String::as_str),
+            args.get(3).map(String::as_str),
+        );
+    }
     if args.first().is_some_and(|a| a == "--version" || a == "-V") {
         println!("yaac {BUILD}");
         return ExitCode::SUCCESS;
@@ -184,9 +193,9 @@ pub fn run(args: &[String]) -> ExitCode {
     {
         if args.first().is_some_and(|a| a == "--help" || a == "-h") {
             #[cfg(feature = "hub")]
-            println!("yaac hub [--activate|--retire|--reclaim|--load] | yaac quit | yaac autostart on|off|status|sync [--start] | yaac wsl-hub --distro <name> | yaac local-daemon | yaac --version");
+            println!("yaac hub [--activate|--retire|--reclaim|--load] | yaac quit | yaac autostart on|off|status|sync [--start] | yaac wsl-hub --distro <name> | yaac local-daemon | yaac --version | yaac --view-controller <fleet|fresh> <theme>");
             #[cfg(not(feature = "hub"))]
-            println!("yaac --version");
+            println!("yaac --version | yaac --view-controller <fleet|fresh> <theme>");
             return ExitCode::SUCCESS;
         }
         #[cfg(feature = "hub")]
@@ -199,10 +208,6 @@ pub fn run(args: &[String]) -> ExitCode {
 
 #[cfg(feature = "desktop")]
 fn run_window(args: &[String]) -> ExitCode {
-    #[cfg(all(windows, feature = "wpf-preview"))]
-    if args.first().is_some_and(|a| a == "--wpf-controller") {
-        return view_controller::wpf_controller_main(args.get(1).map(String::as_str), args.get(2).map(String::as_str), args.get(3).map(String::as_str));
-    }
     let mut demo = None;
     let mut theme = theme::ThemeChoice::System;
     let mut shots_dir = None;
@@ -277,7 +282,7 @@ fn run_window(args: &[String]) -> ExitCode {
             }
             "--help" | "-h" => {
                 let wpf = if cfg!(all(windows, feature = "wpf-preview")) { "|windows-wpf" } else { "" };
-                println!("yaac [--hub <host[:port]>] | yaac hub [--activate|--retire|--reclaim|--load] | yaac --version | yaac quit [--wait-for <exe>] | yaac autostart on|off|status|sync [--start] | yaac remove-data | yaac --demo [fleet|fresh] [--theme dark|light|system] [--host windows|linux] [--screenshots <dir> [--only 01,02] [--offscreen] [--zoom 1.25]] [--capture-ui <png> [--theme-file <json>]] [--renderer auto|dx12|vulkan|wgpu-gl|glow|software{wpf}]");
+                println!("yaac [--hub <host[:port]>] | yaac hub [--activate|--retire|--reclaim|--load] | yaac --version | yaac quit [--wait-for <exe>] | yaac autostart on|off|status|sync [--start] | yaac remove-data | yaac --demo [fleet|fresh] [--theme dark|light|system] [--host windows|linux] [--screenshots <dir> [--only 01,02] [--offscreen] [--zoom 1.25]] [--capture-ui <png> [--theme-file <json>]] [--renderer auto|dx12|vulkan|wgpu-gl|glow|software{wpf}] | yaac --view-controller <fleet|fresh> <theme>");
                 return ExitCode::SUCCESS;
             }
             other => eprintln!("ignoring unknown argument {other}"),

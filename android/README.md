@@ -126,7 +126,7 @@ The UI does not know which transport carries the frames (`core/Transport.kt`).
 
   ```sh
   ~/.cargo/bin/cargo build -p yaac-app
-  socat TCP-LISTEN:47100,reuseaddr,fork EXEC:"target/debug/yaac --wpf-controller fleet dark"
+  socat TCP-LISTEN:47100,reuseaddr,fork EXEC:"target/debug/yaac --view-controller fleet dark"
   adb reverse tcp:47100 tcp:47100
   ```
 

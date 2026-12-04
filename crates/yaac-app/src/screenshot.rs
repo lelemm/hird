@@ -321,7 +321,6 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("49@min", "settings-window"),
     ("49@hover", "settings-window"),
     ("49@focus", "settings-window"),
-    ("49@renderer", "settings-window"),
     ("49@language", "settings-window"),
     ("49@min-language", "settings-window"),
     ("49@fallback", "settings-window"),
@@ -3001,7 +3000,7 @@ The target is offline. The hub retains its last provider list until the target r
                 crate::ux_side::request_scroll(&app.ctx, "settings.scroll", 470.0);
             }
         }
-        "49" | "49@min" | "49@hover" | "49@focus" | "49@renderer" | "49@language" | "49@min-language" | "49@fallback" | "49@stale" => {
+        "49" | "49@min" | "49@hover" | "49@focus" | "49@language" | "49@min-language" | "49@fallback" | "49@stale" => {
             use yaac_core::design::Interaction;
             use yaac_core::display::Renderer;
             use yaac_core::settings::preferences::SettingId;
@@ -3009,14 +3008,13 @@ The target is offline. The hub retains its last provider list until the target r
             app.ui.settings_page = Page::Window;
             match id {
                 "49@hover" => crate::ux_side::set_forced(vec![(
-                    "settings.row.renderer.choice".into(),
+                    "settings.row.voiceLanguage.choice".into(),
                     Interaction { hovered: true, ..Default::default() },
                 )]),
                 "49@focus" => crate::ux_side::set_forced(vec![(
                     "settings.row.tray.toggle".into(),
                     Interaction { focused: true, ..Default::default() },
                 )]),
-                "49@renderer" => app.ui.menu = Some(Menu::Preference(SettingId::Renderer)),
                 "49@language" | "49@min-language" => app.ui.menu = Some(Menu::Preference(SettingId::VoiceLanguage)),
                 "49@fallback" => {
                     app.display.file.renderer = Renderer::Vulkan;

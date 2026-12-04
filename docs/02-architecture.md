@@ -1162,10 +1162,9 @@ Design choices that serve the budget:
 - **Reactive repaint.** egui repaints on input or on an explicit request from the I/O thread.
 - **Bounded memory by construction.** Only open threads hold transcripts in memory; everything
   else is rows in SQLite. See [07 UI](07-ui.md#rendering-and-memory).
-- **Renderer chosen by measurement, and by the user.** egui offers an OpenGL backend (`glow`)
-  and a `wgpu` backend; both are GPU-accelerated. Both are built in, and the user picks one
-  ([the renderer](#the-renderer)). *Automatic* is OpenGL through wgpu on Windows (D132) and
-  glow on Linux, with wgpu Vulkan and software available as fallbacks (P434).
+- **egui on desktop.** *Automatic* starts with OpenGL through wgpu on Windows (D132) and glow
+  on Linux, with wgpu Vulkan and software available as fallbacks (P434). Use `--renderer <id>`
+  to select an egui graphics backend for one launch. [The renderer](#the-renderer)
 
 **Web preview.** The optional `preview` feature loads Chromium in a dedicated browser host on
 the first tab. The Rust controller releases that process after the last tab closes. The hub
