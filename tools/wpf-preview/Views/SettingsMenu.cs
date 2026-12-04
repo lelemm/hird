@@ -8,6 +8,7 @@ namespace Yaac.WpfPreview.Views;
 public partial class SettingsView
 {
     private Button? settingsMenuOpener;
+    internal bool SettingsMenuOpen => settingsMenuOpener is not null;
 
     private void SettingsSizeChanged(object sender, SizeChangedEventArgs args)
     {

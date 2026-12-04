@@ -180,15 +180,11 @@
                          TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
             </DockPanel>
             <WrapPanel x:Name="AttachmentRows" Visibility="Collapsed" Margin="0,3,0,3" />
-            <Grid SizeChanged="EditorRowSizeChanged">
+            <Grid>
               <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
               </Grid.RowDefinitions>
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-              </Grid.ColumnDefinitions>
               <Grid TextOptions.TextRenderingMode="Grayscale">
                 <TextBox x:Name="Editor" FontSize="14.5" AcceptsReturn="True" TextWrapping="Wrap"
                          MinLines="2" MaxLines="5" Padding="0,3" BorderThickness="0"
@@ -248,7 +244,7 @@
                            FontSize="{Binding FontSize, ElementName=Editor}"
                            IsHitTestVisible="False" TextTrimming="CharacterEllipsis" Margin="1,4,6,0" />
               </Grid>
-              <WrapPanel x:Name="EditorActions" Grid.Column="1" MaxWidth="330" Margin="4,0,0,0"
+              <WrapPanel x:Name="EditorActions" Grid.Row="1" Margin="{DynamicResource Design.space.xs.top}"
                          HorizontalAlignment="Right" VerticalAlignment="Center">
                 <Button x:Name="CallButton" Style="{StaticResource ComposerIconButton}" Click="CallClicked"
                         ToolTip="Start voice call" AutomationProperties.Name="Start voice call" Visibility="Collapsed">

@@ -185,8 +185,14 @@
           <RowDefinition x:Name="ThreadCaptionRow" Height="{DynamicResource Design.shell.titlebar.grid}" />
           <RowDefinition Height="*" />
         </Grid.RowDefinitions>
+        <Canvas x:Name="CaptionRules" IsHitTestVisible="False">
+          <Border x:Name="PaneCaptionRule" Background="{DynamicResource YaacRule}" Width="1" Visibility="Collapsed"
+                  Height="{Binding ActualHeight, ElementName=CaptionRules}" />
+          <Border x:Name="AgentsCaptionRule" Background="{DynamicResource YaacRule}" Width="1" Visibility="Collapsed"
+                  Height="{Binding ActualHeight, ElementName=CaptionRules}" />
+        </Canvas>
         <DockPanel x:Name="CaptionThreadHeader" Margin="28,0,176,0" HorizontalAlignment="Left">
-          <Grid x:Name="ThreadMarkSlot" DockPanel.Dock="Left" Width="25" Margin="0,0,4,0" VerticalAlignment="Center">
+          <Grid x:Name="ThreadMarkSlot" DockPanel.Dock="Left" Width="{DynamicResource Design.row.slot}" Margin="0,0,4,0" VerticalAlignment="Center">
             <TextBlock x:Name="ThreadMark" FontSize="21" VerticalAlignment="Center" />
             <preview:RunningSpinner x:Name="ThreadSpinner" Width="20" Height="20" Visibility="Collapsed" />
           </Grid>
@@ -245,7 +251,8 @@
               </DockPanel>
             </Grid>
             <Grid Grid.Row="2" x:Name="ComposerColumn" HorizontalAlignment="Center" Margin="0,0,0,10"
-                  Thumb.DragStarted="ComposerResizeStarted" Thumb.DragDelta="ComposerResize">
+                  Thumb.DragStarted="ComposerResizeStarted" Thumb.DragDelta="ComposerResize"
+                  Thumb.DragCompleted="ComposerResizeCompleted" PreviewMouseLeftButtonDown="ComposerGripPressed">
               <views:ComposerView x:Name="ComposerPane" />
             </Grid>
             <Grid x:Name="ComposerDropOverlay" Grid.RowSpan="3" Visibility="Collapsed" IsHitTestVisible="False">

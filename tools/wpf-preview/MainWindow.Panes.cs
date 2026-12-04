@@ -34,8 +34,11 @@ public partial class MainWindow
         sidebarPreference = Flag(panes, "sidebarCollapsed");
         sidebarWidth = panes.GetProperty("sidebarWidth").GetDouble();
         dockWidth = panes.GetProperty("dockWidth").GetDouble();
+        if (panes.TryGetProperty("chatWidth", out var chatWidth))
+            preferredChatWidth = chatWidth.ValueKind == JsonValueKind.Number ? chatWidth.GetDouble() : null;
         paneSizingReady = true;
         UpdatePaneLayout();
+        ApplyChatWidth(BrowserChat.ActualWidth);
     }
 
     private void UpdatePaneLayout()
@@ -136,11 +139,20 @@ public partial class MainWindow
             : Math.Min(pillGutter, available));
         ChatWork.Visibility = panelMaximised && docked ? Visibility.Collapsed : Visibility.Visible;
         TerminalPanelHost.Margin = new Thickness(0, 0, panelMaximised && !docked ? DockColumn.Width.Value : 0, 0);
+        var floatingReserve = AgentsPane.Visibility == Visibility.Visible && !docked
+            ? Math.Min(pillGutter, Math.Max(0, available - minimumChat) / 2) : 0;
+        BrowserChat.Margin = new Thickness(floatingReserve, 0, 0, 0);
         DockSplitter.Visibility = docked ? Visibility.Visible : Visibility.Collapsed;
         DockSplitter.IsHitTestVisible = paneSizingReady;
         AgentsPane.HorizontalAlignment = docked ? HorizontalAlignment.Stretch : HorizontalAlignment.Center;
         AgentsPane.VerticalAlignment = docked ? VerticalAlignment.Stretch : VerticalAlignment.Center;
         AgentsPane.Margin = new Thickness(0);
+        PaneCaptionRule.Visibility = split ? Visibility.Visible : Visibility.Collapsed;
+        if (split)
+            Canvas.SetLeft(PaneCaptionRule, BrowserDivider.TranslatePoint(new Point(BrowserDivider.ActualWidth / 2, 0), ThreadContent).X);
+        AgentsCaptionRule.Visibility = docked ? Visibility.Visible : Visibility.Collapsed;
+        if (docked)
+            Canvas.SetLeft(AgentsCaptionRule, AgentsPane.TranslatePoint(new Point(0, 0), ThreadContent).X);
     }
 
     private double? DraggedWidth(PaneDrag drag)

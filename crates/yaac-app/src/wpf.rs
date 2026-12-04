@@ -754,6 +754,10 @@ fn view(
             "sidebarCollapsed": app.ui.sidebar.collapsed,
             "sidebarWidth": app.ui.sidebar.width,
             "dockWidth": app.ui.agents_width,
+            "chatWidth": match app.ui.chat_width {
+                yaac_core::shell_layout::ChatWidth::Points(width) => Some(width),
+                yaac_core::shell_layout::ChatWidth::Full => None,
+            },
         })),
         ("captionUpdate".into(), caption_update(app.updater.caption())),
         ("captionLayout".into(), json!(app.ui.layout_size.map(|size| yaac_core::shell_layout::caption(
@@ -1065,6 +1069,19 @@ fn dispatch(
         }
         "shell.sidebar" => {
             app.ui.sidebar.toggle();
+            None
+        }
+        "shell.resizeChat" => {
+            use yaac_core::shell_layout::ChatWidth;
+            if let (Some(width), Some(viewport)) = (payload["width"].as_f64(), payload["viewport"].as_f64())
+                && (0.0..100_000.0).contains(&width) && (0.0..100_000.0).contains(&viewport)
+            {
+                app.ui.chat_width = ChatWidth::drag_to(width as f32, viewport as f32, yaac_core::design::space::CHAT_GUTTER);
+            }
+            None
+        }
+        "shell.toggleChatWidth" => {
+            app.ui.chat_width = app.ui.chat_width.toggle();
             None
         }
         "shell.resizeSidebar" => {

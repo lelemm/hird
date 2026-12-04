@@ -337,19 +337,6 @@ public partial class ComposerView : UserControl
 
     private void UpdatePlaceholder() => Placeholder.Visibility = VisibleWhen(Editor.Text.Length == 0);
 
-    private void EditorRowSizeChanged(object sender, SizeChangedEventArgs e)
-    {
-        if (EditorActions is null)
-            return;
-
-        // Keep the editor full width in a narrow pane, as in the egui composer.
-        var stacked = e.NewSize.Width < 500;
-        Grid.SetRow(EditorActions, stacked ? 1 : 0);
-        Grid.SetColumn(EditorActions, stacked ? 0 : 1);
-        EditorActions.Margin = stacked ? new Thickness(0, 4, 0, 0) : new Thickness(8, 0, 0, 0);
-        EditorActions.MaxWidth = stacked ? e.NewSize.Width : Math.Clamp(e.NewSize.Width - 135, 110, 420);
-    }
-
     private void EditorKeyDown(object sender, KeyEventArgs e)
     {
         if (imeComposing || e.Key is Key.ImeProcessed or Key.DeadCharProcessed)

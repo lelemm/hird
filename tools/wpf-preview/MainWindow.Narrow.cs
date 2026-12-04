@@ -43,7 +43,9 @@ public partial class MainWindow
         SidebarDrawerCard.Margin = new Thickness(SidebarStripWidth, height, 0, 0);
         var right = layout.GetProperty("titleRight").GetDouble();
         var total = captureFile is not null ? captureSize.Width : reportedViewport.Width;
-        CaptionThreadHeader.Margin = new Thickness(28, 0, Math.Max(0, total - right), 0);
+        var margin = CaptionThreadHeader.Margin;
+        CaptionThreadHeader.Margin = new Thickness(margin.Left, 0, Math.Max(0, total - right), 0);
+        ApplyChatWidth(BrowserChat.ActualWidth);
         foreach (var slot in layout.Value("slots").Elements())
         {
             FrameworkElement? control = Text(slot, "control") switch

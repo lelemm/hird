@@ -575,7 +575,9 @@ public partial class MainWindow : Window
     }
 
     private void RailNewClicked(object sender, RoutedEventArgs args) => Send("shell.new");
-    private double preferredChatWidth = 860;
+    private double? preferredChatWidth;
+    private bool draggingComposer;
+    private double draggedComposerWidth;
     private (double PointerX, double Width) composerResizeStart;
 
     private void ThreadContentSizeChanged(object sender, SizeChangedEventArgs e)
@@ -592,6 +594,8 @@ public partial class MainWindow : Window
     {
         if (e.OriginalSource is not Thumb { Name: "ComposerResizeLeft" or "ComposerResizeRight" }) return;
         composerResizeStart = (Mouse.GetPosition(BrowserChat).X, ComposerColumn.ActualWidth);
+        draggingComposer = true;
+        draggedComposerWidth = ComposerColumn.ActualWidth;
         e.Handled = true;
     }
 
@@ -599,26 +603,56 @@ public partial class MainWindow : Window
     {
         if (e.OriginalSource is not Thumb { Name: "ComposerResizeLeft" or "ComposerResizeRight" } edge) return;
         var viewport = BrowserChat.ActualWidth;
-        var max = viewport * .95;
-        if (max <= 0) return;
         var direction = edge.Name == "ComposerResizeLeft" ? -1 : 1;
         var delta = Mouse.GetPosition(BrowserChat).X - composerResizeStart.PointerX;
-        preferredChatWidth = Math.Clamp(composerResizeStart.Width + delta * direction * 2, Math.Min(360, max), max);
+        draggedComposerWidth = Math.Max(0, composerResizeStart.Width + delta * direction * 2);
         ApplyChatWidth(viewport);
         e.Handled = true;
     }
 
+    private void ComposerResizeCompleted(object sender, DragCompletedEventArgs args)
+    {
+        if (!draggingComposer) return;
+        draggingComposer = false;
+        var viewport = BrowserChat.ActualWidth;
+        if (!args.Canceled)
+            Send("shell.resizeChat", new { width = draggedComposerWidth, viewport });
+        else ApplyChatWidth(viewport);
+    }
+
+    private void ComposerGripPressed(object sender, MouseButtonEventArgs args)
+    {
+        if (args.ClickCount != 2 || args.OriginalSource is not DependencyObject source
+            || TranscriptView.FindAncestor<Thumb>(source) is not { Name: "ComposerResizeLeft" or "ComposerResizeRight" })
+            return;
+        Send("shell.toggleChatWidth");
+        args.Handled = true;
+    }
+
     private void ApplyChatWidth(double viewport)
     {
-        if (viewport <= 0 || ComposerColumn is null || TranscriptPane is null || TranscriptPreviewPane is null) return;
-        var max = viewport * .95;
-        var width = Math.Clamp(preferredChatWidth, Math.Min(360, max), max);
-        var gutter = Math.Min(28, (viewport - width) / 2);
+        if (!paneSizingReady || viewport <= 0 || ComposerColumn is null || TranscriptPane is null || TranscriptPreviewPane is null) return;
+        var gutter = DesignResources.Number("space.chatGutter");
+        var rail = DesignResources.Number("timeline.column");
+        var minimum = Math.Min(DesignResources.Number("shell.columnMin"), Math.Max(0, viewport - rail - DesignResources.Number("scroll.gutter")));
+        var max = Math.Max(minimum, viewport - Math.Max(gutter, rail) - gutter);
+        var width = Math.Clamp(draggingComposer ? draggedComposerWidth : preferredChatWidth ?? max, minimum, max);
+        var padding = Math.Max(0, (viewport - width) / 2);
+        var edge = Math.Min(rail, padding);
         ComposerColumn.Width = width;
-        TranscriptPane.Width = width + gutter * 2;
-        TranscriptPane.SetChatGutter(gutter);
+        TranscriptPane.Width = width + edge * 2;
+        TranscriptPane.SetChatGutter(edge);
         TranscriptPreviewPane.Width = TranscriptPane.Width;
-        TranscriptPreviewPane.SetChatGutter(gutter);
+        TranscriptPreviewPane.SetChatGutter(edge);
+        var detailsMargin = HeaderDetails.Margin;
+        HeaderDetails.Margin = new Thickness(padding, detailsMargin.Top, padding, detailsMargin.Bottom);
+        if (BrowserChat.IsDescendantOf(ThreadContent))
+        {
+            var left = BrowserChat.TranslatePoint(new Point(padding, 0), ThreadContent).X;
+            var margin = CaptionThreadHeader.Margin;
+            CaptionThreadHeader.Margin = new Thickness(Math.Max(0, left - ThreadMarkSlot.Width - ThreadMarkSlot.Margin.Right),
+                margin.Top, margin.Right, margin.Bottom);
+        }
     }
 
     private void MinimizeClicked(object sender, RoutedEventArgs args) => SystemCommands.MinimizeWindow(this);
@@ -767,7 +801,7 @@ public partial class MainWindow : Window
             }
             return;
         }
-        if (BrowserPane.IsRenamingTerminal || panelTabs?.IsRenamingTerminal == true) return;
+        if (SettingsPane.SettingsMenuOpen || BrowserPane.IsRenamingTerminal || panelTabs?.IsRenamingTerminal == true) return;
         var logical = Views.SettingsView.CanonicalKey(key, Keyboard.Modifiers) ?? key.ToString();
         if (CycleFullscreenTabs(logical, Keyboard.Modifiers, args.IsRepeat))
         {
