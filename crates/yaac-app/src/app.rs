@@ -7629,6 +7629,89 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn transcript_settles_after_loading_and_sending_with_running_commands() {
+        use yaac_protocol::{AgentMessageItem, InputPart, Item, ItemBody, ItemStatus, UserMessageItem};
+
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        crate::screenshot::setup(&mut app, "143@process");
+        crate::anchors::enable(true);
+        let key = app.client.state.selected_thread().cloned().unwrap();
+        let now = app.now();
+        let summary = &mut app.client.state.threads.get_mut(&key).unwrap().summary;
+        let commands = summary.running_commands.as_mut().unwrap();
+        commands[0].observed_at = yaac_core::time::timestamp(now - 58);
+        let mut second = commands[0].clone();
+        second.id = "second-job".into();
+        commands.push(second);
+
+        let t = app.client.state.transcripts.get_mut(&key).unwrap();
+        t.replace_all(Vec::new(), t.revision + 1);
+        let frame = |app: &mut YaacApp, second: i64| {
+            app.clock = Clock::Story { base: now + second, frozen: true };
+            app.ui.geom.clear();
+            window_frame(&ctx, app, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1876.0, 1006.0))),
+                ..Default::default()
+            });
+            let anchors = crate::anchors::snapshot(&ctx);
+            let transcript = anchors["thread.transcript"].visual;
+            let strip = anchors["composer.commands.toggle"].visual;
+            let g = app.ui.geom.last().expect("the transcript is drawn");
+            (transcript, strip, g.clone())
+        };
+
+        // Show the empty view with two live jobs, then load the history in one update.
+        for _ in 0..4 {
+            frame(&mut app, 0);
+        }
+        let history = (0..60).map(|n| Item {
+            id: format!("reply-{n}").into(),
+            turn_id: format!("turn-{n}").into(),
+            status: ItemStatus::Completed,
+            started_at: None,
+            completed_at: None,
+            body: ItemBody::AgentMessage(AgentMessageItem {
+                text: format!("Reply {n}.\n\n") + &"A paragraph from history.\n\n".repeat(n % 5 + 1),
+            }),
+        }).collect();
+        let t = app.client.state.transcripts.get_mut(&key).unwrap();
+        t.replace_all(history, t.revision + 1);
+        let loaded = frame(&mut app, 0);
+        for _ in 0..4 {
+            assert_eq!(frame(&mut app, 0), loaded);
+        }
+
+        // The provider acknowledges the new prompt, then reports that one job exited.
+        let t = app.client.state.transcripts.get_mut(&key).unwrap();
+        t.upsert(Item {
+            id: "just-sent".into(),
+            turn_id: "new-turn".into(),
+            status: ItemStatus::Completed,
+            started_at: None,
+            completed_at: None,
+            body: ItemBody::UserMessage(UserMessageItem {
+                parts: vec![InputPart::text("Run the next check.")],
+                op_id: None,
+                sent_from: None,
+            }),
+        }, t.revision + 1);
+        app.ui.scroll_end = true;
+        let sent = frame(&mut app, 1);
+        let summary = &mut app.client.state.threads.get_mut(&key).unwrap().summary;
+        summary.running_commands.as_mut().unwrap().truncate(1);
+        let settled = frame(&mut app, 2);
+        let geom = &settled.2;
+        assert!(geom.view > sent.2.view, "the finished job gives its space back to the transcript on the same frame");
+        assert!(geom.drawn_offset > 0.0, "the transcript overflows the viewport");
+        assert!((geom.drawn_offset - (geom.content - geom.view)).abs() < 0.1, "the transcript shows the end on the first frame");
+        for second in 3..=12 {
+            assert_eq!(frame(&mut app, second), settled, "frame after send +{second}");
+            assert_eq!(app.ui.geom.len(), 1, "stable layouts do not discard a pass");
+        }
+    }
+
+    #[test]
     fn shell_running_command_controls_target_the_owning_process() {
         use egui::PointerButton;
         use serde_json::json;

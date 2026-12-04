@@ -200,7 +200,6 @@ fn body(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &ThreadKe
 
 fn transcript_and_composer(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &ThreadKey, now: i64, actions: &mut Vec<Action>) -> bool {
     let p = app.p;
-    let mut composer_top = ui.available_rect_before_wrap().bottom();
     let mut contents = |ui: &mut egui::Ui| {
         if let Some(width) = composer_column(ui, app.ui.chat_width, |ui| {
             crate::composer::running_commands(ui, app, key, actions);
@@ -234,13 +233,26 @@ fn transcript_and_composer(ui: &mut egui::Ui, app: &mut YaacApp, map: &Attention
             app.ui.chat_width = width;
         }
     };
-    Panel::bottom("thread-composer")
+    let height_limit = ui.available_height();
+    let frame = egui::Frame::NONE.fill(p.bg).inner_margin(Margin { left: 0, right: 0, top: COMPOSER_GAP, bottom: 10 });
+    let panel = Panel::bottom("thread-composer")
         .show_separator_line(false)
-        .frame(egui::Frame::NONE.fill(p.bg).inner_margin(Margin { left: 0, right: 0, top: COMPOSER_GAP, bottom: 10 }))
+        .frame(frame)
         .show(ui, |ui| {
-            composer_top = ui.max_rect().top();
+            let allocated = ui.max_rect();
             contents(ui);
+            allocated
         });
+    // A bottom panel starts at its previous height. If its contents changed, the panel
+    // has measured its new height, but this pass still places it at the old top.
+    let allocated_height = (panel.inner.height() + frame.total_margin().sum().y).min(height_limit);
+    if (panel.response.rect.height() - allocated_height).abs() > 0.5 {
+        ui.ctx().request_discard("the thread composer changed height");
+        if !ui.ctx().will_discard() {
+            ui.ctx().request_repaint();
+        }
+    }
+    let composer_top = panel.inner.top();
     let preview = app.ui.dock_preview.target(key).cloned();
     egui::CentralPanel::no_frame().show(ui, |ui| {
         // The scroll area uses the same bounds for its extent and its clips. When the
@@ -776,7 +788,7 @@ fn guess(cache: &mut std::collections::HashMap<u64, (u64, f32, f32)>, ident: u64
 
 /// Tests only: how one pass laid the transcript out.
 #[cfg(test)]
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Geom {
     /// The scroll offset the pass drew with, and the one it ended with.
     pub drawn_offset: f32,
