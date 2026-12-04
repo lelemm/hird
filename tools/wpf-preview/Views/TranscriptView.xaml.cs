@@ -62,6 +62,8 @@ public partial class TranscriptView : UserControl
     private JsonElement page;
     private bool historyAway;
     private string latestShortcut = "";
+    private JsonElement latestCopy;
+    private bool latestQueued;
 
     public event Action<string, object?>? Command;
 
@@ -83,6 +85,7 @@ public partial class TranscriptView : UserControl
                 EndScrollbarScroll();
         };
         Unloaded += (_, _) => reportTimer.Stop();
+        SizeChanged += (_, _) => UpdateLatest();
         Loaded += (_, _) =>
         {
             Rows.ApplyTemplate();
@@ -174,6 +177,7 @@ public partial class TranscriptView : UserControl
 
         historyAway = view.Value("historyAway").Flag();
         latestShortcut = view.Value("latestShortcut").Text();
+        latestCopy = view.Value("latestCopy").Snapshot();
         System.Windows.Automation.AutomationProperties.SetAcceleratorKey(Latest, latestShortcut);
         var pageData = view.Value("page");
         var pageChanged = !TranscriptJson.Same(page, pageData);
@@ -697,12 +701,101 @@ public partial class TranscriptView : UserControl
 
     private void UpdateLatest()
     {
+        if (latestQueued) return;
+        latestQueued = true;
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(PositionLatest));
+    }
+
+    internal void PositionLatest()
+    {
+        latestQueued = false;
+        if (latestCopy.ValueKind != JsonValueKind.Object)
+        {
+            Latest.Visibility = Visibility.Collapsed;
+            return;
+        }
+        var band = DesignResources.Number("timeline.jumpBand");
+        var hasRoom = Rows.ActualHeight >= band + DesignResources.Number("control.height");
+        if (!hasRoom || !historyAway && (follow || items.Count == 0 || AtBottom()))
+        {
+            Latest.Visibility = Visibility.Collapsed;
+            return;
+        }
         var fresh = Math.Max(0, messages - seen);
-        var label = historyAway ? "Latest messages" : fresh switch { 0 => "Jump to bottom", 1 => "1 new message", _ => $"{fresh} new messages" };
-        Latest.Content = latestShortcut.Length == 0 ? label : $"{label} ({latestShortcut})";
-        var hasRoom = JumpBand.Height > 0 && ActualHeight >= JumpBand.Height + DesignResources.Number("row.one");
-        JumpBand.Visibility = hasRoom && (historyAway || !follow && items.Count > 0 && !AtBottom())
-            ? Visibility.Visible : Visibility.Collapsed;
+        LatestLabel.Text = historyAway ? latestCopy.Value("latest").Text() : fresh switch
+        {
+            0 => latestCopy.Value("bottom").Text(),
+            1 => latestCopy.Value("one").Text(),
+            _ => fresh + latestCopy.Value("suffix").Text(),
+        };
+        AutomationProperties.SetName(Latest, LatestLabel.Text);
+        LatestHint.Text = latestShortcut;
+        LatestHint.Visibility = latestShortcut.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        var left = chatGutter;
+        var right = ActualWidth - chatGutter;
+        var width = Math.Max(0, right - left);
+        Latest.Visibility = Visibility.Visible;
+        Latest.Measure(new Size(width, double.PositiveInfinity));
+        if (LatestHint.IsVisible && Latest.DesiredSize.Width >= width)
+        {
+            LatestHint.Visibility = Visibility.Collapsed;
+            Latest.Measure(new Size(width, double.PositiveInfinity));
+        }
+        var size = Latest.DesiredSize;
+        if (size.Width <= 0 || size.Width > width)
+        {
+            Latest.Visibility = Visibility.Collapsed;
+            return;
+        }
+        var bottom = Rows.TranslatePoint(new Point(0, Rows.ActualHeight), JumpOverlay).Y;
+        var desired = new Rect((left + right - size.Width) / 2,
+            bottom - DesignResources.Number("timeline.jumpInset") - size.Height, size.Width, size.Height);
+        var hits = JumpHits(new Rect(left, desired.Y, width, desired.Height)).ToArray();
+        var gap = DesignResources.Number("space.xs");
+        var x = new[] { desired.X }.Concat(hits.SelectMany(hit => new[] { hit.Left - size.Width - gap, hit.Right + gap }))
+            .Select(candidate => Math.Clamp(candidate, left, right - size.Width))
+            .Where(candidate => hits.All(hit => candidate >= hit.Right || candidate + size.Width <= hit.Left))
+            .OrderBy(candidate => Math.Abs(candidate - desired.X))
+            .Select(candidate => (double?)candidate).FirstOrDefault();
+        if (x is null)
+        {
+            Latest.Visibility = Visibility.Collapsed;
+            return;
+        }
+        Canvas.SetLeft(Latest, x.Value);
+        Canvas.SetTop(Latest, desired.Y);
+    }
+
+    private IEnumerable<Rect> JumpHits(Rect band)
+    {
+        foreach (var (_, container) in RealizedContainers())
+        {
+            var box = new Rect(container.TranslatePoint(new Point(), JumpOverlay), container.RenderSize);
+            if (!band.IntersectsWith(box)) continue;
+            foreach (var hit in JumpControls(container, band))
+                yield return hit;
+        }
+    }
+
+    private IEnumerable<Rect> JumpControls(DependencyObject element, Rect band)
+    {
+        if (element is UIElement { IsVisible: false } or UIElement { IsHitTestVisible: false }) yield break;
+        if (element is FrameworkElement control && (control is ButtonBase or Selector or Thumb ||
+            control is TextBoxBase { IsReadOnly: false }))
+        {
+            var bounds = new Rect(control.TranslatePoint(new Point(), JumpOverlay), control.RenderSize);
+            if (band.IntersectsWith(bounds)) yield return bounds;
+            yield break;
+        }
+        if (element is TranscriptText text)
+        {
+            foreach (var link in text.LinkBounds(JumpOverlay))
+                if (band.IntersectsWith(link)) yield return link;
+            yield break;
+        }
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(element); i++)
+            foreach (var hit in JumpControls(VisualTreeHelper.GetChild(element, i), band))
+                yield return hit;
     }
 
     private void TimelineSizeChanged(object sender, SizeChangedEventArgs e) => RebuildTimeline();

@@ -872,8 +872,10 @@ pub(super) fn preview(app: &YaacApp, map: &AttentionMap, markdown: &mut super::m
 }
 
 fn conversation(app: &YaacApp, map: &AttentionMap, markdown: &mut super::markdown_view::MarkdownView, key: &ThreadKey, preview: bool) -> Value {
+    use yaac_core::timeline::{JUMP_BOTTOM, JUMP_LATEST, JUMP_NEW_SUFFIX, JUMP_ONE};
     let state = &app.client.state;
     let transcript = state.transcripts.get(key);
+    let restore = app.ui.timeline.force_inset.as_ref().or(app.ui.restore.as_ref());
     let focus = (!preview).then(|| app.ui.focus_card.as_ref().or(app.ui.scroll_to.as_ref())).flatten();
     let (mut rows, anchor, timeline) = if let Some(t) = transcript {
         let expansion = &app.ui.expansion;
@@ -894,7 +896,7 @@ fn conversation(app: &YaacApp, map: &AttentionMap, markdown: &mut super::markdow
         for block in blocks {
             projection.block(block, &mut open_runs);
         }
-        let anchor = (!preview).then(|| app.ui.restore.as_ref().and_then(|anchor| projection.anchor(anchor))).flatten();
+        let anchor = (!preview).then(|| restore.and_then(|anchor| projection.anchor(anchor))).flatten();
         (projection.rows, anchor, timeline)
     } else {
         (Vec::new(), None, Vec::new())
@@ -923,7 +925,7 @@ fn conversation(app: &YaacApp, map: &AttentionMap, markdown: &mut super::markdow
             "emptyText": "No messages yet", "previewTitle": summary.title });
     }
     let focus = focus.and_then(|id| transcript?.item(id).map(row_id).or_else(|| yaac_core::copies::find(state, key, id).map(|c| c.id())));
-    let anchor_token = app.ui.restore.as_ref().map(|a| format!("{}:{}", a.offset, a.item));
+    let anchor_token = restore.map(|a| format!("{}:{}", a.offset, a.item));
     let page = transcript.map(|t| json!({
         "older": t.older_cursor, "newer": t.newer_cursor,
         "loading": t.loading.is_some() || t.loading_older || t.loading_newer,
@@ -936,6 +938,7 @@ fn conversation(app: &YaacApp, map: &AttentionMap, markdown: &mut super::markdow
     json!({ "threadId": key.address(), "rows": rows, "loading": transcript.is_some_and(|t| !t.is_loaded()),
         "page": page, "prompts": prompts, "timeline": timeline, "historyAway": transcript.is_some_and(|t| t.history_away),
         "latestShortcut": app.ui.bindings.label(yaac_core::commands::Cmd::JumpToBottom),
+        "latestCopy": { "latest": JUMP_LATEST, "bottom": JUMP_BOTTOM, "one": JUMP_ONE, "suffix": JUMP_NEW_SUFFIX },
         "emptyText": "No messages yet", "focusId": focus, "focusToken": focus,
         "anchor": anchor, "anchorToken": anchor_token })
 }

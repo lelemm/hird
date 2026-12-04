@@ -1346,11 +1346,12 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         ui.ctx().request_repaint();
     } else if let Some((_, seen)) = app.ui.away_from_end.as_ref().filter(|(k, _)| k == key && jump_band > 0.0) {
         let fresh = messages.saturating_sub(*seen);
+        use yaac_core::timeline::{JUMP_BOTTOM, JUMP_INSET, JUMP_LATEST, JUMP_NEW_SUFFIX, JUMP_ONE};
         let text = match (t.history_away, fresh) {
-            (true, _) => "Latest messages".to_owned(),
-            (_, 0) => "Jump to bottom".to_owned(),
-            (_, 1) => "1 new message".to_owned(),
-            (_, n) => format!("{n} new messages"),
+            (true, _) => JUMP_LATEST.to_owned(),
+            (_, 0) => JUMP_BOTTOM.to_owned(),
+            (_, 1) => JUMP_ONE.to_owned(),
+            (_, n) => format!("{n}{JUMP_NEW_SUFFIX}"),
         };
         let binding = app.ui.bindings.label(yaac_core::commands::Cmd::JumpToBottom);
         // A quiet pill (popup fill, menu shadow) centred over the transcript's bottom edge, 12
@@ -1363,7 +1364,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
             .filter(|g| g.size().x + space::S + label.size().x <= budget);
         let width_hint = hint.as_ref().map_or(0.0, |g| g.size().x + space::S);
         let size = vec2(label.size().x + width_hint + control::PAD_X * 2.0, control::HEIGHT_SMALL);
-        let desired = Rect::from_center_size(pos2(x0 + width / 2.0, viewport_top + available + space::S - space::M - size.y / 2.0), size);
+        let desired = Rect::from_center_size(pos2(x0 + width / 2.0, viewport_top + available - JUMP_INSET - size.y / 2.0), size);
         if let Some(r) = jump_targets.as_ref().and_then(|targets| targets.place(desired, x0, x0 + width)) {
             jump_hit = Some(r);
             let resp = ui.interact(r, ui.scope_id().with(("jump-to-bottom", key.to_string())), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);

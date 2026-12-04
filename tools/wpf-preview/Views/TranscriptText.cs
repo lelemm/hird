@@ -255,6 +255,33 @@ internal sealed class TranscriptText : ContentControl
         }
     }
 
+    internal IEnumerable<Rect> LinkBounds(Visual root)
+    {
+        if (Content is not RichTextBox editor || !editor.IsArrangeValid) yield break;
+        var transform = editor.TransformToAncestor(root);
+        var pointer = editor.Document.ContentStart;
+        while (pointer is not null && pointer.CompareTo(editor.Document.ContentEnd) < 0)
+        {
+            if (pointer.GetPointerContext(LogicalDirection.Forward) == TextPointerContext.ElementStart &&
+                pointer.GetAdjacentElement(LogicalDirection.Forward) is Hyperlink link)
+            {
+                var first = link.ContentStart;
+                while (first.CompareTo(link.ContentEnd) < 0)
+                {
+                    var next = first.GetLineStartPosition(1);
+                    var end = next is not null && next.CompareTo(link.ContentEnd) < 0 ? next : link.ContentEnd;
+                    if (end.CompareTo(first) <= 0) break;
+                    var rect = CharacterBounds(first.GetCharacterRect(LogicalDirection.Forward),
+                        end.GetCharacterRect(LogicalDirection.Backward));
+                    if (!rect.IsEmpty) yield return transform.TransformBounds(rect);
+                    first = end;
+                }
+                pointer = link.ElementEnd;
+            }
+            else pointer = pointer.GetNextContextPosition(LogicalDirection.Forward);
+        }
+    }
+
     internal static Rect CharacterBounds(Rect left, Rect right)
     {
         if (left.IsEmpty || right.IsEmpty || Math.Abs(left.Bottom - right.Bottom) > Math.Max(left.Height, right.Height) / 2)
