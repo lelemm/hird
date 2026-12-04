@@ -129,7 +129,7 @@ public partial class SettingsView
         {
             Padding = new Thickness(DesignResources.Number("menu.pad")),
             Style = (Style)FindResource("YaacVerticalList"),
-            ItemContainerStyle = (Style)FindResource("YaacNavigationItem"),
+            ItemContainerStyle = (Style)FindResource("YaacSettingsMenuItem"),
             BorderThickness = new Thickness(0),
             Background = Brushes.Transparent,
         };
@@ -154,6 +154,7 @@ public partial class SettingsView
             content.Children.Add(check);
             var label = PreferenceText(entry.Label, "ui");
             label.Name = "SettingsMenuLabel";
+            label.ClearValue(TextBlock.ForegroundProperty);
             content.Children.Add(label);
             var item = new ListBoxItem { Content = content,
                 Tag = entry.Id, ToolTip = entry.Reason, IsEnabled = entry.Reason is null };

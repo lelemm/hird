@@ -406,6 +406,37 @@
     </Setter>
   </Style>
 
+  <Style x:Key="YaacSettingsMenuItem" TargetType="ListBoxItem" BasedOn="{StaticResource YaacNavigationItem}">
+    <Setter Property="Margin" Value="0" />
+    <Setter Property="Padding" Value="{DynamicResource Design.row.padX.horizontal}" />
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="ListBoxItem">
+          <Grid>
+            <Border x:Name="Row" Background="{TemplateBinding Background}"
+                    CornerRadius="{DynamicResource Design.radius.control.corners}" />
+            <ContentPresenter Margin="{TemplateBinding Padding}" VerticalAlignment="Center"
+                              HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" />
+            <Border x:Name="FocusRing" IsHitTestVisible="False"
+                    CornerRadius="{DynamicResource Design.radius.control.corners}"
+                    BorderThickness="{DynamicResource Design.line.focus.thickness}" />
+          </Grid>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+              <Setter TargetName="Row" Property="Background" Value="{DynamicResource YaacRaisedHover}" />
+            </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+              <Setter TargetName="FocusRing" Property="BorderBrush" Value="{DynamicResource YaacFocus}" />
+            </Trigger>
+            <Trigger Property="IsEnabled" Value="False">
+              <Setter Property="Foreground" Value="{DynamicResource YaacUnavailable}" />
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
   <Style x:Key="YaacSwitch" TargetType="CheckBox" BasedOn="{StaticResource {x:Type CheckBox}}">
     <Setter Property="Foreground" Value="{DynamicResource YaacText}" />
     <Setter Property="MinHeight" Value="28" />

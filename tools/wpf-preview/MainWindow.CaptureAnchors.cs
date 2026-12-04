@@ -344,7 +344,7 @@ public partial class MainWindow
                 if (!IsIncludedInCapture(control, SettingsPane) ||
                     !id.StartsWith("settings.", StringComparison.Ordinal) &&
                     !id.StartsWith("menu.", StringComparison.Ordinal)) continue;
-                var label = control as TextBlock ?? CaptureDescendant<TextBlock>(control, "SettingsMenuLabel")
+                var label = control is ListBox ? null : control as TextBlock ?? CaptureDescendant<TextBlock>(control, "SettingsMenuLabel")
                     ?? CaptureDescendant<TextBlock>(control, "CompactBackLabel")
                     ?? CaptureDescendant<TextBlock>(control, "WideBackLabel")
                     ?? CaptureDescendant<TextBlock>(control, "SettingName");
