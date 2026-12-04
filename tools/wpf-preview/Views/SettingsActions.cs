@@ -143,17 +143,19 @@ public partial class SettingsView
 
         public void UseSettingsPanelPrimary()
         {
-            if (kind == "primary")
-                ((Button)control).Style = (Style)owner.FindResource("YaacSettingsPanelPrimary");
+            if (kind != "primary") return;
+            ((Button)control).Style = (Style)owner.FindResource("YaacSettingsPanelPrimary");
+            if (control.Content is TextBlock caption)
+                caption.ClearValue(TextBlock.ForegroundProperty);
         }
 
         public void AlignProviderFormButton()
         {
-            UseSettingsPanelPrimary();
             var label = PreferenceText(plainLabel, "ui");
             label.Name = "SettingName";
             label.FontWeight = kind == "primary" ? FontWeights.Bold : FontWeights.Normal;
             control.Content = label;
+            UseSettingsPanelPrimary();
             var inset = Metric("settings.providerForm.actionPadX");
             control.Padding = new Thickness(inset, 0, inset, 0);
             Root.Margin = new Thickness(0, 0, Metric("settings.providerForm.actionSpacing"), 0);

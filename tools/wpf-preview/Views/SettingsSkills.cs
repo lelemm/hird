@@ -60,8 +60,8 @@ public partial class SettingsView
             var buttons = Items(row, "actions").Select(item => actions[Str(item, "id")]).ToArray();
             for (var i = 0; i < buttons.Length; i++)
             {
-                buttons[i].UseSettingsPanelPrimary();
                 buttons[i].SetFormButtonGeometry(i + 1 < buttons.Length ? gap : 0);
+                buttons[i].UseSettingsPanelPrimary();
             }
         }
 
