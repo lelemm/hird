@@ -47,6 +47,7 @@ pub mod space {
     /// Optical glyph alignment and the focus ring only.
     pub const HAIR: f32 = 2.0;
     pub const XS: f32 = 4.0;
+    pub const ITEM_GAP_X: f32 = 6.0;
     pub const S: f32 = 8.0;
     pub const M: f32 = 12.0;
     pub const L: f32 = 16.0;
@@ -231,6 +232,7 @@ pub mod settings {
     pub const NAV_WIDTH: f32 = 220.0;
     pub const NAV_CONTENT_EDGE: f32 = 20.0;
     pub const NAME_COLUMN_MIN: f32 = 200.0;
+    pub const FACT_NAME_MAX_SHARE: f32 = 0.40;
     pub const CHOICE_MAX: f32 = 240.0;
     pub const THEME_SWATCH: f32 = 12.0;
     pub const THEME_SWATCH_RADIUS: f32 = 4.0;
@@ -329,7 +331,7 @@ fn shadow_json(s: Shadow) -> Value {
 pub fn metrics() -> Value {
     json!({
         "space": {
-            "hair": space::HAIR, "xs": space::XS, "s": space::S, "m": space::M, "l": space::L,
+            "hair": space::HAIR, "xs": space::XS, "itemGapX": space::ITEM_GAP_X, "s": space::S, "m": space::M, "l": space::L,
             "xl": space::XL, "xxl": space::XXL, "panelInset": space::PANEL_INSET,
             "chatGutter": space::CHAT_GUTTER, "sectionGap": space::SECTION_GAP, "labelGap": space::LABEL_GAP,
         },
@@ -382,7 +384,7 @@ pub fn metrics() -> Value {
             "logHeight": crate::running_commands::LOG_HEIGHT,
             "rowHeight": crate::running_commands::ROW_HEIGHT },
         "settings": { "navWidth": settings::NAV_WIDTH, "navContentEdge": settings::NAV_CONTENT_EDGE,
-            "nameColumnMin": settings::NAME_COLUMN_MIN, "choiceMax": settings::CHOICE_MAX,
+            "nameColumnMin": settings::NAME_COLUMN_MIN, "factNameMaxShare": settings::FACT_NAME_MAX_SHARE, "choiceMax": settings::CHOICE_MAX,
             "themeSwatch": settings::THEME_SWATCH, "themeSwatchRadius": settings::THEME_SWATCH_RADIUS,
             "distroFieldMax": settings::DISTRO_FIELD_MAX },
         "shell": { "windowMinWidth": shell::WINDOW_MIN_WIDTH, "windowMinHeight": shell::WINDOW_MIN_HEIGHT,

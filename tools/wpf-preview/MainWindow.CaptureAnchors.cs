@@ -331,10 +331,11 @@ public partial class MainWindow
                 var visual = control is CheckBox && CaptureDescendant<Border>(control, "Track") is { } track
                     ? Rect.Intersect(BoundsIn(track, root), clip) : bounds;
                 var labelButton = CaptureDescendant<Button>(control, "SettingNameAction");
-                var text = label is null ? (Rect?)null : TextBounds(label, root);
+                var text = control is TextBox { Name: "SettingsFactValue" }
+                    ? bounds : label is null ? (Rect?)null : TextBounds(label, root);
                 if (text is Rect ink && label?.TextAlignment == TextAlignment.Right)
                     text = new Rect(BoundsIn(label, root).Right - ink.Width, ink.Y, ink.Width, ink.Height);
-                Record(id, visual, control is ButtonBase or ListBoxItem or TextBox or PasswordBox || labelButton is not null,
+                Record(id, visual, control is ButtonBase or ListBoxItem or TextBox { IsReadOnly: false } or PasswordBox || labelButton is not null,
                     text is Rect measured ? Rect.Intersect(clip, measured) : null,
                     hitBounds: labelButton is null ? bounds : Rect.Intersect(BoundsIn(labelButton, root), clip));
             }

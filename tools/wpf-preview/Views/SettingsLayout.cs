@@ -337,7 +337,7 @@ public partial class SettingsView
                 title.TextWrapping = TextWrapping.NoWrap;
                 detail.FontSize = Metric("type.caption.size");
                 detail.Margin = new Thickness();
-                rowHost.Margin = new Thickness(0, Metric("space.s"), 0, 0);
+                rowHost.Margin = new Thickness(0, Flag(section, "flushRows") ? 0 : Metric("space.s"), 0, 0);
             }
             var anchor = Str(section, "anchor");
             if (IsPanel && anchor.Length > 0)
@@ -354,9 +354,11 @@ public partial class SettingsView
             if (Flag(section, "tightTitle")) title.Margin = new Thickness();
             var sharedHeader = setting && inlineActions;
             var appearanceHeader = Str(section, "id") == "customThemes";
+            var auxiliaryHeader = sharedHeader && Flag(section, "flushRows");
+            var titleOwnsAnchor = appearanceHeader || auxiliaryHeader;
             title.Name = sharedHeader ? "SettingName" : "";
-            AutomationProperties.SetAutomationId(title, sharedHeader && !appearanceHeader ? "" : IsPanel && anchor.Length > 0 ? anchor + ".title" : anchor);
-            AutomationProperties.SetAutomationId(titleRow, sharedHeader && !appearanceHeader ? anchor : "");
+            AutomationProperties.SetAutomationId(title, sharedHeader && !titleOwnsAnchor ? "" : IsPanel && anchor.Length > 0 ? anchor + ".title" : anchor);
+            AutomationProperties.SetAutomationId(titleRow, sharedHeader && !titleOwnsAnchor ? anchor : "");
             Panel actionParent = inlineActions ? titleRow : sectionActions;
             if (!actionParent.Children.Contains(header.Root))
             {
@@ -368,10 +370,10 @@ public partial class SettingsView
             header.Apply(section, true);
             if (sharedHeader)
                 header.PositionSectionActions();
-            if (appearanceHeader)
+            if (titleOwnsAnchor)
             {
                 header.Root.Margin = new Thickness(0, 0, -Metric("control.padX"), 0);
-                title.Margin = new Thickness(0, 0, Metric("space.s"), 0);
+                title.Margin = new Thickness(0, 0, Metric(auxiliaryHeader ? "space.l" : "space.s"), 0);
                 title.Height = Metric("control.height");
                 title.Padding = new Thickness(0, (title.Height - title.LineHeight) / 2, 0, 0);
             }
@@ -429,6 +431,13 @@ public partial class SettingsView
 
         private void ResizeRows(double width)
         {
+            var facts = rows.Values.Where(row => row.IsFact).ToArray();
+            if (facts.Length > 0)
+            {
+                var nameWidth = Math.Min(width * Metric("settings.factNameMaxShare"), facts.Max(row => row.FactNameWidth));
+                var stacked = width - nameWidth - Metric("space.l") < Metric("settings.nameColumnMin");
+                foreach (var fact in facts) fact.ResizeFact(nameWidth, stacked);
+            }
             foreach (var row in rows.Values)
             {
                 row.ResizeSavedHub(width);
@@ -573,6 +582,11 @@ public partial class SettingsView
                 if (!actionsOnly)
                 {
                     var layout = Str(row, "layout");
+                    if (layout == "fact")
+                    {
+                        ApplyFact(row);
+                        return;
+                    }
                     IsTarget = Flag(row, "targetRow");
                     savedHubSlots = Items(row, "columnActions").Select(item => (Str(item, "id"), Str(item, "label"))).ToArray();
                     statusSample = Str(row, "statusSample");
