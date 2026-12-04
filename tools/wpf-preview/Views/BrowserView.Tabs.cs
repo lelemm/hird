@@ -94,9 +94,7 @@ public partial class BrowserView
             var close = new Button { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
             Panel.SetZIndex(close, 1);
             close.Tag = (id, true);
-            PaneIcon.Set(close, "Close");
-            close.Content = PaneIcon.Draw("Close", 12);
-            close.Width = close.Height = hit;
+            PaneIcon.Set(close, "Close", strip: true);
             AutomationProperties.SetName(close, $"Close {title}");
             AutomationProperties.SetAutomationId(close, anchor + ".close");
             close.ToolTip = $"Close {title} (middle-click tab)";
@@ -163,6 +161,7 @@ public partial class BrowserView
                 FontWeight = selected ? FontWeights.Bold : FontWeights.Normal };
             label.Children.Add(caption);
             var pick = QuietButton(label, title);
+            pick.Name = "PaneTabPick";
             var pad = DesignResources.Number("row.padX");
             var tail = selected && id.HasValue ? DesignResources.Number("space.s") : pad;
             pick.Padding = new Thickness(pad, 0, tail, 0);
@@ -245,8 +244,7 @@ public partial class BrowserView
             }
             void Update()
             {
-                close.Visibility = selected || row.IsMouseOver || row.IsKeyboardFocusWithin
-                    ? Visibility.Visible : Visibility.Collapsed;
+                close.Visibility = selected ? Visibility.Visible : Visibility.Collapsed;
                 close.Background = Palette.Brush(selected ? "YaacCanvas" : "YaacHover");
                 row.Background = selected ? Palette.Brush("YaacCanvas") : row.IsMouseOver ? Palette.Brush("YaacHover") : Brushes.Transparent;
             }

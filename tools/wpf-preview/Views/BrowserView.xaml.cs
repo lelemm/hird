@@ -297,11 +297,20 @@ public partial class BrowserView : UserControl
         var reloadHint = busy ? "Stop (F5 or Ctrl+R)" : "Reload (F5 or Ctrl+R)";
         var refreshIcon = sharedTools.ValueKind == JsonValueKind.Object
             ? AutomationProperties.GetAutomationId(Reload) != reloadTool : (string?)Reload.ToolTip != reloadHint;
-        if (addressModeChanged || refreshIcon)
+        if (addressModeChanged || switched || refreshIcon || AddressIcon.Content is null)
         {
             if (!SetTool(Reload, reloadTool))
                 PaneIcon.Set(Reload, busy ? "Stop" : "Reload", reloadHint);
-            AddressIcon.Content = busy ? new RunningSpinner { Width = 16, Height = 16 } : PaneIcon.Draw(artifact ? "File" : "Browser");
+            if (busy)
+                AddressIcon.Content = new RunningSpinner { Width = 16, Height = 16 };
+            else
+            {
+                var glyph = new TextBlock { FontFamily = YaacFonts.Icons, HorizontalAlignment = HorizontalAlignment.Center };
+                glyph.SetResourceReference(TextBlock.FontSizeProperty, "Design.row.icon");
+                glyph.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
+                glyph.SetResourceReference(TextBlock.TextProperty, artifact ? "Design.icons.file" : "Design.icons.globe");
+                AddressIcon.Content = glyph;
+            }
         }
         ProgressLine.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
         Back.IsEnabled = Flag(current, "back");
