@@ -80,6 +80,15 @@
           <ControlTemplate TargetType="ScrollBar">
             <Track x:Name="PART_Track" IsDirectionReversed="True"
                    Orientation="{TemplateBinding Orientation}">
+              <Track.Style>
+                <Style TargetType="Track">
+                  <Style.Triggers>
+                    <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType=ScrollBar}}" Value="commander">
+                      <Setter Property="UseLayoutRounding" Value="False" />
+                    </DataTrigger>
+                  </Style.Triggers>
+                </Style>
+              </Track.Style>
               <Track.DecreaseRepeatButton>
                 <RepeatButton Style="{StaticResource YaacScrollPage}" Command="ScrollBar.PageUpCommand" />
               </Track.DecreaseRepeatButton>
