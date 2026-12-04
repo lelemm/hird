@@ -171,8 +171,10 @@ public partial class MainWindow
                 var bounds = Rect.Intersect(BoundsIn(control, root), clip);
                 var visual = control is CheckBox && CaptureDescendant<Border>(control, "Track") is { } track
                     ? Rect.Intersect(BoundsIn(track, root), clip) : bounds;
-                Record(id, visual, control is ButtonBase or ListBoxItem, label is null ? null : TextBounds(label, root),
-                    hitBounds: bounds);
+                var labelButton = CaptureDescendant<Button>(control, "SettingNameAction");
+                Record(id, visual, control is ButtonBase or ListBoxItem || labelButton is not null,
+                    label is null ? null : TextBounds(label, root),
+                    hitBounds: labelButton is null ? bounds : Rect.Intersect(BoundsIn(labelButton, root), clip));
             }
         }
         if (dialogMenu is { } menu)

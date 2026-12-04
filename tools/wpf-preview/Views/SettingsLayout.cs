@@ -414,6 +414,9 @@ public partial class SettingsView
         private readonly TextBlock detail = Text(12);
         private readonly StackPanel lines = new();
         private readonly TextBlock selectionMark = PreferenceText("✓", "ui");
+        private Button? nameButton;
+        private string nameActionId = "";
+        private JsonElement nameActionValues;
         private readonly WrapPanel fieldHost = new();
         private readonly WrapPanel actionHost = new();
         private readonly TextBlock fontSample = Text(14);
@@ -564,6 +567,27 @@ public partial class SettingsView
             AutomationProperties.SetAutomationId(detail, anchor + ".caption");
             AutomationProperties.SetAutomationId(status, anchor + ".status");
             label.Name = "SettingName";
+            if (row.Value("nameAction") is { ValueKind: JsonValueKind.Object } nameAction)
+            {
+                if (nameButton is null)
+                {
+                    nameButton = new Button
+                    {
+                        Style = (Style)owner.FindResource("YaacQuietButton"),
+                        MinHeight = 0, Name = "SettingNameAction",
+                        HorizontalContentAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(),
+                    };
+                    nameButton.Click += (_, _) => owner.SendAction(nameActionId, ReadValues(nameActionValues));
+                    lines.Children.Remove(label);
+                    nameButton.Content = label;
+                    lines.Children.Insert(0, nameButton);
+                }
+                nameActionId = Str(nameAction, "id");
+                nameActionValues = SnapshotValues(nameAction);
+                nameButton.IsEnabled = Flag(nameAction, "enabled");
+                AutomationProperties.SetName(nameButton, Str(row, "label"));
+                Describe(nameButton, Str(nameAction, "detail"));
+            }
             Root.Margin = new Thickness();
             Root.MinHeight = Metric(withCaption ? "row.two" : "row.one");
             lines.VerticalAlignment = VerticalAlignment.Center;
@@ -581,7 +605,7 @@ public partial class SettingsView
             selectionMark.Visibility = check.ValueKind == JsonValueKind.True ? Visibility.Visible : Visibility.Collapsed;
             lines.Margin = new Thickness(hasMark ? Metric("control.height") : 0, 0, Metric("space.l"), 0);
             detail.Margin = new Thickness();
-            label.FontWeight = FontWeights.Normal;
+            label.FontWeight = nameButton is not null || Flag(row, "bold") ? FontWeights.Bold : FontWeights.Normal;
             foreach (var (block, role) in new[] { (label, "ui"), (detail, "caption"), (status, "caption") })
             {
                 block.TextWrapping = TextWrapping.NoWrap;
@@ -600,6 +624,8 @@ public partial class SettingsView
             status.VerticalAlignment = VerticalAlignment.Center;
             status.HorizontalAlignment = HorizontalAlignment.Right;
         }
+
+        public bool ShowCaptureChoice(string scope) => fields.Values.Any(field => field.ShowCaptureChoice(scope));
 
         public bool Contains(DependencyObject? element) => Root == Ancestor<Grid>(element) ||
             (element is Visual visual && Root.IsAncestorOf(visual));
@@ -625,8 +651,6 @@ public partial class SettingsView
                 copied.CopyText();
                 return;
             }
-        public bool ShowCaptureChoice(string scope) => fields.Values.Any(field => field.ShowCaptureChoice(scope));
-
 
             if (check.HasValue)
                 values["checked"] = check.Value;
