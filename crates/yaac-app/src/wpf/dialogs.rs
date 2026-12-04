@@ -251,12 +251,21 @@ pub(super) fn view(app: &YaacApp) -> Value {
 fn project_view(app: &YaacApp, d: &crate::app::CreateProject) -> Value {
     use yaac_core::state::FsListingState;
     let state = &app.client.state;
+    let count = crate::shell::project_thread_count(app, &d.target, d.folder.trim());
+    if app.ui.platform != yaac_core::input::Platform::Android {
+        let browse = d.browse.as_deref().map(|path| yaac_core::projects::browse_view(state, &d.target, path));
+        let mut form = described("project", yaac_core::projects::create_dialog(
+            &state.target_name(&d.target), &d.folder, &d.name, d.repo_root.as_deref(), count, browse.as_ref(),
+        ));
+        form["instance"] = json!(format!("project:{}:{}", d.target, d.for_draft.unwrap_or_default()));
+        form["fieldRevision"] = json!(d.field_revision);
+        return form;
+    }
     let mut form = form("project", "Create project",
         &format!("On {}\nUse a parent folder to include the whole project.", state.target_name(&d.target)),
         "Create project", vec![live_field("folder", "Folder", &d.folder), live_field("name", "Name", &d.name)]);
     form["instance"] = json!(format!("project:{}:{}", d.target, d.for_draft.unwrap_or_default()));
     form["fieldRevision"] = json!(d.field_revision);
-    let count = crate::shell::project_thread_count(app, &d.target, d.folder.trim());
     form["hint"] = json!(format!("{} in this folder will move into the project.", yaac_core::bulk::threads(count)));
     if d.folder.trim().is_empty() {
         form["submitBlocked"] = json!("Enter the project folder.");
@@ -394,23 +403,27 @@ fn project_action(app: &mut YaacApp, p: &Value) -> Option<Action> {
             if d.browse.take().is_some() { return None; }
             d.browse_start()
         }
-        "repoRoot" => {
+        "repoRoot" | "root" => {
             d.folder = d.repo_root.clone()?;
-            d.browse = None;
+            if action == "repoRoot" { d.browse = None; }
             d.field_revision += 1;
             return None;
         }
-        "folder" | "useFolder" => {
+        "folder" | "useFolder" | "use" => {
             let current = d.browse.as_ref()?;
             let Some(FsListingState::Ready(list)) = state.fs_listings.get(&(d.target.clone(), current.clone())) else { return None };
-            if action == "useFolder" {
+            if matches!(action, "useFolder" | "use") {
                 d.folder = format!("{}/", list.path.as_str().trim_end_matches('/'));
                 d.name = yaac_core::projects::suggested_name(list.path.as_str());
                 d.browse = None;
                 d.field_revision += 1;
                 return None;
             }
-            let selected = string(p, "path");
+            let selected = if p["item"] == yaac_core::projects::BROWSE_PARENT {
+                list.parent.as_ref()?.as_str()
+            } else {
+                string(p, "item").strip_prefix("browse.").unwrap_or_else(|| string(p, "path"))
+            };
             if !list.parent.as_ref().is_some_and(|p| p.as_str() == selected)
                 && !list.entries.iter().any(|e| e.kind == FsEntryKind::Directory && e.path.as_str() == selected) {
                 return None;
@@ -762,7 +775,7 @@ mod tests {
         let instance = view(&app)["instance"].clone();
         let args = json!({ "id": "project", "instance": instance, "values": { "name": "" } });
         command(&mut app, "dialog.change", &args).unwrap();
-        assert_eq!(view(&app)["submitBlocked"], "Enter a project name.");
+        assert_eq!(view(&app)["submitBlocked"], "Name the project");
         assert!(matches!(project_action(&mut app, &json!({ "action": "browse" })), Some(Action::FsList(_, path)) if path == "/project"));
         app.client.state.fs_listings.insert((target, "/project".to_owned()), FsListingState::Ready(
             serde_json::from_value(json!({
@@ -772,12 +785,14 @@ mod tests {
                 ]
             })).unwrap()
         ));
-        assert_eq!(view(&app)["folders"]["entries"].as_array().unwrap().len(), 3);
+        assert_eq!(view(&app)["presentation"]["body"][2]["items"].as_array().unwrap().len(), 2);
         assert!(project_action(&mut app, &json!({ "action": "folder", "path": "/project/readme" })).is_none());
         project_action(&mut app, &json!({ "action": "useFolder" }));
         let result = view(&app);
-        assert_eq!(result["fields"][0]["value"], "/project/");
-        assert_eq!(result["fields"][1]["value"], "project");
+        assert_eq!(result["presentation"]["body"][1]["value"]["controls"][0]["value"], "/project/");
+        assert!(result["presentation"]["body"].as_array().unwrap().iter().any(|block| {
+            block["label"] == "Name" && block["value"]["controls"][0]["value"] == "project"
+        }));
         assert_eq!(result["fieldRevision"], 1);
         assert!(result["submitBlocked"].is_null());
     }
@@ -796,10 +811,10 @@ mod tests {
                 "entries": [{ "path": "/home/user/work", "name": "work", "kind": "directory" }]
             })).unwrap()
         ));
-        assert_eq!(view(&app)["fields"][0]["value"], "~");
+        assert_eq!(view(&app)["presentation"]["body"][1]["value"]["controls"][0]["value"], "~");
         let nav = json!({ "action": "folder", "path": "/home/user/work" });
         assert!(matches!(project_action(&mut app, &nav), Some(Action::FsList(_, path)) if path == "/home/user/work"));
-        assert_eq!(view(&app)["fields"][0]["value"], "/home/user/work");
+        assert_eq!(view(&app)["presentation"]["body"][1]["value"]["controls"][0]["value"], "/home/user/work");
         assert_eq!(view(&app)["fieldRevision"], 1);
     }
 

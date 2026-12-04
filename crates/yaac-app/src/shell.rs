@@ -396,22 +396,11 @@ pub(crate) fn empty_workspace(app: &YaacApp) -> String {
 /// machine shown, the folder with Browse… and its folder browser (the target's `fs/list`),
 /// the repository root, the name; Create project (Enter) or Cancel.
 fn create_project_dialog(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Action>) {
-    use yaac_core::state::FsListingState;
     let p = app.p;
     let Some(mut cp) = app.ui.create_project.take() else { return };
     let machine = app.client.state.target_name(&cp.target);
     let moving = project_thread_count(app, &cp.target, &cp.folder);
-    let browse = cp.browse.clone().map(|path| match app.client.state.fs_listings.get(&(cp.target.clone(), path.clone())) {
-        Some(FsListingState::Ready(l)) => yaac_core::projects::Browse {
-            path: l.path.to_string(),
-            parent: l.parent.as_ref().map(ToString::to_string),
-            folders: l.entries.iter().filter(|e| e.kind == yaac_protocol::FsEntryKind::Directory).map(|e| (e.path.to_string(), e.name.clone())).collect(),
-            note: None,
-            truncated: l.truncated,
-        },
-        Some(FsListingState::Failed(e)) => yaac_core::projects::Browse { path, note: Some(e.clone()), ..Default::default() },
-        _ => yaac_core::projects::Browse { path, note: Some("Reading the folder…".into()), ..Default::default() },
-    });
+    let browse = cp.browse.as_deref().map(|path| yaac_core::projects::browse_view(&app.client.state, &cp.target, path));
     let view = yaac_core::projects::create_dialog(&machine, &cp.folder, &cp.name, cp.repo_root.as_deref(), moving, browse.as_ref());
     let mut keep = true;
     for e in crate::ux_dialog::show(ctx, &p, &view) {

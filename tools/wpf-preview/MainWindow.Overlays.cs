@@ -239,7 +239,9 @@ public partial class MainWindow
             var primary = descriptor.Value("actions").Elements().FirstOrDefault(action => Text(action, "kind") is "primary" or "danger");
             dialogKeyless = Flag(primary, "explicit") || Flag(primary, "keyless");
             dialogSubmit.IsDefault = !dialogKeyless;
-            RenderDialogPresentation(descriptor, id, instance, Text(data, "calendarStart"));
+            var fieldRevision = data.Value("fieldRevision");
+            RenderDialogPresentation(descriptor, id, instance, Text(data, "calendarStart"),
+                fieldRevision.ValueKind == JsonValueKind.Number ? fieldRevision.GetRawText() : "");
             if (opening && !dialogExplicit)
             {
                 if (firstPresentedControl is { } first) first.Focus();

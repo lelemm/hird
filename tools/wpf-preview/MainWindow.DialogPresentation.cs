@@ -14,18 +14,22 @@ public partial class MainWindow
     private FrameworkElement? firstPresentedControl;
     private Action? captureCalendar;
 
-    private void RenderDialogPresentation(JsonElement descriptor, string identifier, string instance, string calendarStart)
+    private void RenderDialogPresentation(JsonElement descriptor, string identifier, string instance, string calendarStart,
+        string revision)
     {
         var body = descriptor.Value("body");
         var signature = body.GetRawText();
-        if (signature == presentationBodySignature) return;
+        var replaceDrafts = dialogFieldRevision != revision;
+        if (signature == presentationBodySignature && !replaceDrafts) return;
+        dialogFieldRevision = revision;
         presentationBodySignature = signature;
         DismissDialogMenu();
         var scope = "dialog." + Text(descriptor, "id");
         var focusedId = Keyboard.FocusedElement is DependencyObject focused
             ? AutomationProperties.GetAutomationId(focused) : "";
         var previousField = Keyboard.FocusedElement as TextBox;
-        var drafts = fieldValues.ToDictionary(field => field.Key, field => field.Value());
+        var drafts = replaceDrafts ? new Dictionary<string, object?>()
+            : fieldValues.ToDictionary(field => field.Key, field => field.Value());
         fieldValues.Clear();
         firstPresentedControl = null;
         captureCalendar = null;
@@ -77,6 +81,47 @@ public partial class MainWindow
                         selector.Children.Add(DialogText(reason, caption: true));
                     element = selector;
                     break;
+                case "button":
+                    var actionLine = new WrapPanel();
+                    actionLine.Children.Add(Press(Text(block, "name"), Text(block, "label")));
+                    if (block.Value("caption").OptionalText() is { } hint)
+                        actionLine.Children.Add(DialogText(hint, caption: true));
+                    element = actionLine;
+                    break;
+                case "list":
+                    var folders = new StackPanel();
+                    var folderHeader = new DockPanel();
+                    if (block.Value("action").Elements().ToArray() is [var actionName, var actionLabel])
+                    {
+                        var select = Press(actionName.GetString() ?? "", actionLabel.GetString() ?? "");
+                        DockPanel.SetDock(select, Dock.Right);
+                        folderHeader.Children.Add(select);
+                    }
+                    var location = DialogText(Text(block, "header"));
+                    location.FontFamily = YaacFonts.Mono;
+                    folderHeader.Children.Add(location);
+                    folders.Children.Add(folderHeader);
+                    var folderRows = new StackPanel();
+                    foreach (var item in block.Value("items").Elements())
+                    {
+                        if (item.Elements().ToArray() is not [var itemId, var itemLabel]) continue;
+                        var folderButton = Press("folder", itemLabel.GetString() ?? "", itemId.GetString() ?? "");
+                        folderButton.HorizontalContentAlignment = HorizontalAlignment.Left;
+                        folderButton.HorizontalAlignment = HorizontalAlignment.Stretch;
+                        folderRows.Children.Add(folderButton);
+                    }
+                    if (folderRows.Children.Count > 0)
+                    {
+                        var viewport = new ScrollViewer { Content = folderRows, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false };
+                        viewport.SetResourceReference(MaxHeightProperty, "Design.depth.dialogReveal");
+                        viewport.SetResourceReference(BackgroundProperty, "YaacCode");
+                        folders.Children.Add(viewport);
+                    }
+                    if (block.Value("note").OptionalText() is { } note)
+                        folders.Children.Add(DialogText(note, caption: true));
+                    element = folders;
+                    break;
                 case "group":
                     var group = new StackPanel();
                     var label = Text(block, "label");
@@ -91,8 +136,9 @@ public partial class MainWindow
                     var controls = value.Value("controls").Elements().ToArray();
                     if (controls.Length > 0)
                     {
-                        var line = new WrapPanel();
+                        var line = new Grid();
                         line.SetResourceReference(MarginProperty, "Design.space.labelGap.top");
+                        var errors = new List<TextBlock>();
                         TextBox? date = null;
                         foreach (var control in controls)
                         {
@@ -125,7 +171,7 @@ public partial class MainWindow
                                     fieldValues[field] = () => input.Text;
                                     input.TextChanged += (_, _) =>
                                     {
-                                        if (identifier is "mute" or "fork")
+                                        if (identifier is "mute" or "fork" or "project")
                                             Send("dialog.change", new { id = identifier, instance,
                                                 values = new Dictionary<string, string> { [field] = input.Text } });
                                         else if (dialogSubmit is not null)
@@ -133,22 +179,17 @@ public partial class MainWindow
                                     };
                                     AddControl(input, field);
                                     if (field == "date") date = input;
-                                    if (controls.Length == 1 && double.IsNaN(input.Width))
-                                    {
-                                        group.Children.Add(input);
-                                        input.SetResourceReference(MarginProperty, "Design.space.labelGap.top");
-                                    }
-                                    else line.Children.Add(input);
+                                    Place(input, double.IsNaN(input.Width));
                                     var error = Text(control, "error");
                                     if (error.Length > 0)
                                     {
                                         var errorText = DialogText(error, caption: true);
                                         errorText.SetResourceReference(TextBlock.ForegroundProperty, "YaacFailure");
-                                        group.Children.Add(errorText);
+                                        errors.Add(errorText);
                                     }
                                     break;
                                 case "selector":
-                                    line.Children.Add(Selector(control));
+                                    Place(Selector(control));
                                     break;
                                 case "icon" when field == "calendar" && date is { } text:
                                     var icon = DialogText(Text(control, "icon"));
@@ -162,11 +203,25 @@ public partial class MainWindow
                                     AddControl(openCalendar, field);
                                     openCalendar.Click += (_, _) => OpenDialogCalendar(openCalendar, text, calendarStart);
                                     captureCalendar = () => OpenDialogCalendar(openCalendar, text, calendarStart);
-                                    line.Children.Add(openCalendar);
+                                    Place(openCalendar);
+                                    break;
+                                case "button":
+                                    Place(Press(field, Text(control, "label")));
                                     break;
                             }
                         }
                         if (line.Children.Count > 0) group.Children.Add(line);
+                        foreach (var error in errors) group.Children.Add(error);
+
+                        void Place(FrameworkElement control, bool stretch = false)
+                        {
+                            Grid.SetColumn(control, line.ColumnDefinitions.Count);
+                            line.ColumnDefinitions.Add(new ColumnDefinition
+                            {
+                                Width = stretch ? new GridLength(1, GridUnitType.Star) : GridLength.Auto,
+                            });
+                            line.Children.Add(control);
+                        }
                     }
                     if (block.Value("caption").OptionalText() is { Length: > 0 } caption)
                     {
@@ -211,6 +266,18 @@ public partial class MainWindow
                 input.Select(Math.Min(previousField.SelectionStart, input.Text.Length), previousField.SelectionLength);
         }
         else if (previousField is not null && firstPresentedControl is not null) firstPresentedControl.Focus();
+
+        Button Press(string name, string label, string? item = null)
+        {
+            var button = DialogAction(label, "quiet");
+            AddControl(button, item ?? name);
+            button.Click += (_, _) => Send("dialog.action", new
+            {
+                id = identifier, instance, action = name, item,
+                values = fieldValues.ToDictionary(field => field.Key, field => field.Value()),
+            });
+            return button;
+        }
 
         Button Selector(JsonElement selector)
         {
