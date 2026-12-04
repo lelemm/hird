@@ -125,8 +125,9 @@ internal sealed class FilesEditor : Grid
         editor.PreviewKeyDown += (_, e) =>
         {
             navigationRow = null;
-            if ((e.Key == Key.Apps && Keyboard.Modifiers == ModifierKeys.None) ||
-                (e.Key == Key.F10 && Keyboard.Modifiers == ModifierKeys.Shift))
+            var key = e.Key == Key.System ? e.SystemKey : e.Key;
+            if ((key == Key.Apps && Keyboard.Modifiers == ModifierKeys.None) ||
+                (key == Key.F10 && Keyboard.Modifiers == ModifierKeys.Shift))
             {
                 e.Handled = OpenDocumentMenu(editor, second, null);
                 return;

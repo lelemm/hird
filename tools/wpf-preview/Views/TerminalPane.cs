@@ -237,7 +237,8 @@ internal sealed class TerminalPane : DockPanel
         binding = true;
         query.Clear();
         binding = false;
-        screen.Focus();
+        if (Window.GetWindow(this) is not MainWindow { TerminalUnderDialog: true })
+            screen.Focus();
         screen.ResizeGrid();
     }
 

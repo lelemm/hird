@@ -221,8 +221,9 @@ public partial class BrowserView
                     row.PreviewMouseRightButtonUp += (_, e) => e.Handled = OpenMenu(e.GetPosition(row));
                     pick.PreviewKeyDown += (_, e) =>
                     {
-                        if ((e.Key == Key.Apps && Keyboard.Modifiers == ModifierKeys.None) ||
-                            (e.Key == Key.F10 && Keyboard.Modifiers == ModifierKeys.Shift))
+                        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+                        if ((key == Key.Apps && Keyboard.Modifiers == ModifierKeys.None) ||
+                            (key == Key.F10 && Keyboard.Modifiers == ModifierKeys.Shift))
                             e.Handled = OpenMenu(null);
                     };
                 }
