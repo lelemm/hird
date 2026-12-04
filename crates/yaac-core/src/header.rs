@@ -222,12 +222,11 @@ pub struct WakeView {
     pub can_stop: bool,
 }
 
-pub const WAKE_STOP: &str = "Stop";
-pub const WAKE_STOP_HELP: &str = "Stop scheduled wakes";
+pub use crate::wake::{STOP as WAKE_STOP, STOP_HELP as WAKE_STOP_HELP};
 
 impl WakeView {
     fn new(wake: &yaac_protocol::ThreadWake, can_stop: bool) -> Self {
-        Self { id: wake.id.clone(), next_ordinal: wake.total.saturating_sub(wake.remaining) + 1, total: wake.total,
+        Self { id: wake.id.clone(), next_ordinal: crate::wake::ordinal(wake), total: wake.total,
             next_fire_at: wake.next_fire_at.clone(), queued: wake.queued, can_stop }
     }
 
@@ -238,7 +237,7 @@ impl WakeView {
             (true, Some(at)) => format!("due {at} · waiting for the next available turn"),
             (true, None) => "waiting for the next available turn".to_owned(),
             (false, Some(at)) => format!("next {at}"),
-            (false, None) => "next delay starts when this turn ends".to_owned(),
+            (false, None) => "in progress".to_owned(),
         };
         format!("Scheduled wake · {} of {} · {timing}", self.next_ordinal, self.total)
     }
@@ -395,10 +394,7 @@ pub fn header(state: &AppState, map: &AttentionMap, key: &ThreadKey) -> Option<H
     }
     let budget = (!d.read_only && budget_mark(state, key) == Some(BudgetMark::Reached)).then(|| key.address());
     let mark_tip = (d.mark == Mark::Background).then(|| crate::attention::background_tip(state, key)).flatten();
-    let wake = s.wake.as_ref().filter(|_| state.hub.thread_wake).map(|wake| {
-        let connected = state.target(&key.target).is_some_and(|t| t.entry.state.status == ConnectionStatus::Connected);
-        WakeView::new(wake, connected && !state.hub.reconnecting)
-    });
+    let wake = crate::wake::sticky(state, key).map(|wake| WakeView::new(wake, crate::wake::can_stop(state, key)));
     Some(HeaderView { display: d, title: s.title.clone(), tag, breadcrumb, links, banners, budget, wake, mark_tip })
 }
 
@@ -715,7 +711,7 @@ mod tests {
         wake.next_fire_at = None;
         let view = super::WakeView::new(&wake, false);
         assert!(!view.can_stop);
-        assert_eq!(view.label(zone), "Scheduled wake · 2 of 3 · next delay starts when this turn ends");
+        assert_eq!(view.label(zone), "Scheduled wake · 1 of 3 · in progress");
     }
 
     fn banner(state: serde_json::Value) -> Option<Banner> {

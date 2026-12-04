@@ -757,7 +757,7 @@ export class Mesh implements CoreMeshHooks {
             await this.store.edit(draft => { this.editRoot(draft, root); });
           }
           const wake = this.wakes.schedule(rt, root, duration * 1000, quantity);
-          text = `YAAC scheduled ${quantity === 1 ? "one wake" : `${quantity} wakes`}. The first is due at ${wake.nextFireAt}. End your turn so YAAC can deliver the wake.`;
+          text = `YAAC scheduled ${quantity === 1 ? "one wake" : `${quantity} wakes`}. The first is due at ${wake.nextFireAt}. End your turn so YAAC can deliver the wake.\nWake schedule ID: ${wake.id}`;
           break;
         }
         case "notify_when_done":

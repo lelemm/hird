@@ -224,6 +224,8 @@ pub enum Block {
         /// Item index.
         index: usize,
     },
+    /// A scheduled wake opening or the final state of its schedule.
+    Wake { index: usize },
     /// Inherited history of a fork, with its divider.
     Handoff {
         /// Item index.
@@ -554,7 +556,27 @@ pub fn open_runs(state: &AppState, map: &AttentionMap, key: &ThreadKey, expansio
 
 /// The blocks of a thread's transcript.
 pub fn blocks(state: &AppState, map: &AttentionMap, key: &ThreadKey, expansion: &Expansion) -> Vec<Block> {
+    build_blocks(state, map, key, expansion, false)
+}
+
+/// Chat blocks for renderers with the scheduled wake card and divider.
+pub fn blocks_with_wakes(state: &AppState, map: &AttentionMap, key: &ThreadKey, expansion: &Expansion) -> Vec<Block> {
+    build_blocks(state, map, key, expansion, true)
+}
+
+fn build_blocks(state: &AppState, map: &AttentionMap, key: &ThreadKey, expansion: &Expansion, show_wakes: bool) -> Vec<Block> {
     let Some(t) = state.transcripts.get(key) else { return Vec::new() };
+    use crate::wake::{self, Entry};
+    let active = show_wakes.then(|| wake::sticky(state, key)).flatten();
+    let schedule_ids: std::collections::HashSet<_> = if show_wakes {
+        t.items().iter().filter_map(|item| match wake::entry(item) {
+            Some(Entry::Active(id)) if state.hub.thread_wake => Some(id),
+            Some(Entry::Ended { id, .. }) => Some(id),
+            _ => None,
+        }).chain(active.map(|wake| wake.id.as_str())).collect()
+    } else {
+        std::collections::HashSet::new()
+    };
     let spawned = state.summary(key).is_some_and(|s| s.spawned_by.is_some());
     let focus = state.focus_item.as_ref().filter(|(k, _)| k == key).map(|(_, id)| id);
     let mut out = Vec::new();
@@ -618,6 +640,20 @@ pub fn blocks(state: &AppState, map: &AttentionMap, key: &ThreadKey, expansion: 
             // A run never spans two turns, so a finished turn can fold on its own (D156).
             flush(&mut run, &mut out);
             turn = Some((item.turn_id.clone(), TurnTotals::default(), Vec::new()));
+        }
+        if show_wakes {
+            match wake::entry(item) {
+                Some(Entry::Active(_)) if state.hub.thread_wake => continue,
+                Some(Entry::UncertainNotice(id)) if t.item(&wake::item_id(id))
+                    .and_then(wake::entry).is_some_and(|entry| matches!(entry, Entry::Ended { state: "uncertain", .. })) => continue,
+                Some(Entry::Ended { .. } | Entry::Delivery { .. }) => {
+                    flush(&mut run, &mut out);
+                    out.push(Block::Wake { index });
+                    continue;
+                }
+                _ if wake::tool_schedule(item).is_some_and(|id| schedule_ids.contains(id)) => continue,
+                _ => {}
+            }
         }
         let block = match &item.body {
             ItemBody::UserMessage(_) => {

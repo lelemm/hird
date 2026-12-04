@@ -19,8 +19,17 @@ interface Schedule {
   due: number;
   total: number;
   remaining: number;
+  requestedTurn?: string;
+  requestedAt?: string;
   handoff?: true;
   turnId?: string;
+}
+
+type ScheduleState = "active" | "finished" | "stopped" | "replaced" | "uncertain";
+
+interface ScheduleUpdate {
+  threadId: string;
+  item: WakeNotice;
 }
 
 interface WakeBudget {
@@ -62,6 +71,9 @@ export class Wakes {
   private readonly dispatches = new Map<string, DispatchHandle>();
   private readonly checking = new Set<string>();
   private serving = false;
+  private updates: Map<string, ScheduleUpdate>;
+  private flushing = false;
+  private retryUpdates?: () => void;
 
   constructor(
     private readonly core: Core,
@@ -71,28 +83,37 @@ export class Wakes {
     private readonly clock: WakeClock = systemClock,
   ) {
     this.file = path.join(home, "wakes.json");
-    this.schedules = new Map(readJson<[string, Schedule][]>(this.file));
+    const stored = readJson<[string, Schedule][] | { schedules: [string, Schedule][]; updates: ScheduleUpdate[] }>(this.file);
+    this.schedules = new Map(Array.isArray(stored) ? stored : stored?.schedules);
+    this.updates = new Map((stored && !Array.isArray(stored) ? stored.updates : []).map(row => [row.item.id, row]));
   }
 
   get pending(): boolean {
-    return this.schedules.size > 0;
+    return this.schedules.size > 0 || this.updates.size > 0;
   }
 
   async start(): Promise<void> {
     this.serving = true;
+    await this.flushUpdates();
     for (const [id] of this.schedules) await this.run(id);
   }
 
   close(): void {
     this.serving = false;
+    this.retryUpdates?.();
+    this.retryUpdates = undefined;
     for (const cancel of this.timers.values()) cancel();
     this.timers.clear();
   }
 
   schedule(rt: ThreadRuntime, root: string, intervalMs: number, total: number): ThreadWake {
-    this.checkHandoff(rt.id, this.schedules.get(rt.id));
-    const wake = { id: randomUUID(), root, intervalMs, due: this.clock.now() + intervalMs, total, remaining: total };
-    this.save(rt.id, wake);
+    const previous = this.schedules.get(rt.id);
+    this.checkHandoff(rt.id, previous);
+    const now = this.clock.now();
+    const wake = { id: randomUUID(), root, intervalMs, due: now + intervalMs, total, remaining: total,
+      requestedTurn: rt.activeTurn ?? "", requestedAt: new Date(now).toISOString() };
+    const updates = previous ? [this.update(rt.id, previous, "replaced")] : [];
+    this.save(rt.id, wake, [...updates, this.update(rt.id, wake, "active")]);
     this.dispatches.get(rt.id)?.cancel();
     this.arm(rt.id, intervalMs);
     this.publish(rt);
@@ -100,10 +121,14 @@ export class Wakes {
   }
 
   stop(rt: ThreadRuntime, id?: string, publish = true): void {
+    this.end(rt, "stopped", id, publish);
+  }
+
+  private end(rt: ThreadRuntime, state: ScheduleState, id?: string, publish = true): void {
     const wake = this.schedules.get(rt.id);
     if (wake && (id === undefined || wake.id === id)) {
       if (id !== undefined) this.checkHandoff(rt.id, wake);
-      this.save(rt.id);
+      this.save(rt.id, undefined, [this.update(rt.id, wake, state)]);
       this.disarm(rt.id);
       this.dispatches.get(rt.id)?.cancel();
       if (publish) this.publish(rt);
@@ -134,7 +159,6 @@ export class Wakes {
     const wake = this.schedules.get(rt.id);
     if (!wake || unavailable(rt)) return;
     const remaining = wake.remaining - (wake.turnId ? 1 : 0);
-    if (!remaining) return;
     return {
       id: wake.id, remaining, total: wake.total,
       queued: !wake.turnId && wake.due <= this.clock.now(),
@@ -167,10 +191,10 @@ export class Wakes {
   }
 
   private advance(rt: ThreadRuntime, wake: Schedule, endedAt: string): void {
-    if (wake.remaining === 1) this.save(rt.id);
+    if (wake.remaining === 1) this.save(rt.id, undefined, [this.update(rt.id, wake, "finished")]);
     else {
       const at = Date.parse(endedAt);
-      const next = { id: wake.id, root: wake.root, intervalMs: wake.intervalMs, total: wake.total,
+      const next = { ...wake, handoff: undefined, turnId: undefined,
         remaining: wake.remaining - 1, due: (Number.isFinite(at) ? at : this.clock.now()) + wake.intervalMs };
       this.save(rt.id, next);
       this.arm(rt.id, next.due - this.clock.now());
@@ -183,14 +207,59 @@ export class Wakes {
     this.core.activity.emit();
   }
 
-  private save(id: string, wake?: Schedule): void {
+  private update(threadId: string, wake: Schedule, state: ScheduleState): ScheduleUpdate {
+    const text = state === "active" ? "Wake scheduled" : state === "uncertain"
+      ? "Wake schedule ended — uncertain handoff" : `Wake schedule ${state}`;
+    return { threadId, item: {
+      id: `wake-schedule:${wake.id}`, turnId: wake.requestedTurn ?? "", kind: "notice",
+      status: "completed", noticeKind: "info", text,
+      startedAt: wake.requestedAt,
+      details: { type: "wakeSchedule", scheduleId: wake.id, state, total: wake.total },
+    } };
+  }
+
+  private write(schedules: Map<string, Schedule>, updates: Map<string, ScheduleUpdate>): void {
     this.core.opts.persistence.assertWritable("wake schedule");
+    writeJsonAtomic(this.file, { schedules: [...schedules], updates: [...updates.values()] });
+    syncDirectory(path.dirname(this.file));
+    this.schedules = schedules;
+    this.updates = updates;
+  }
+
+  private save(id: string, wake?: Schedule, changes: ScheduleUpdate[] = []): void {
     const next = new Map(this.schedules);
     if (wake) next.set(id, wake);
     else next.delete(id);
-    writeJsonAtomic(this.file, [...next]);
-    syncDirectory(path.dirname(this.file));
-    this.schedules = next;
+    const updates = new Map(this.updates);
+    for (const row of changes) updates.set(row.item.id, row);
+    this.write(next, updates);
+    if (changes.length) queueMicrotask(() => void this.flushUpdates());
+  }
+
+  /** A crash between saving the schedule and journaling its card leaves this outbox intact. */
+  private async flushUpdates(): Promise<void> {
+    if (!this.serving || this.flushing) return;
+    this.retryUpdates?.();
+    this.retryUpdates = undefined;
+    this.flushing = true;
+    try {
+      while (this.serving && this.updates.size) {
+        const row = this.updates.values().next().value!;
+        const rt = this.core.thread(row.threadId);
+        if (rt && !rt.deleted) await this.core.journalWakeSchedule(rt, row.item);
+        if (!this.serving) break;
+        if (this.updates.get(row.item.id) !== row) continue;
+        const next = new Map(this.updates);
+        next.delete(row.item.id);
+        this.write(this.schedules, next);
+      }
+    } catch (error) {
+      this.log(`wake transcript: ${(error as Error).message}`);
+      if (this.serving) this.retryUpdates = this.clock.after(RETRY_MS, () => void this.flushUpdates());
+    } finally {
+      this.flushing = false;
+      this.core.activity.emit();
+    }
   }
 
   private disarm(id: string): void {
@@ -259,8 +328,9 @@ export class Wakes {
       id: `${itemId(wake)}:uncertain`, turnId: "", status: "completed", kind: "notice",
       noticeKind: "warning",
       text: "YAAC could not confirm whether the scheduled wake reached the harness. The wake schedule ended.",
+      details: { type: "wakeUncertain", scheduleId: wake.id },
     });
-    if (this.schedules.get(rt.id) === wake) this.stop(rt);
+    if (this.schedules.get(rt.id) === wake) this.end(rt, "uncertain");
   }
 
   private dispatch(rt: ThreadRuntime, wake: Schedule): void {
@@ -270,6 +340,7 @@ export class Wakes {
     const item: WakeNotice = {
       id: itemId(wake), turnId: "", status: "completed", kind: "notice", noticeKind: "wake",
       text: `YAAC: ${text}`,
+      details: { type: "wakeDelivery", scheduleId: wake.id, ordinal: k, total: wake.total },
     };
     const source: MeshInputMessage = { id: item.id, from: "yaac", fromLabel: "YAAC", kind: "notice", wake: true, text };
     const intent = { ...wake, handoff: true as const };

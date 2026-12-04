@@ -7633,6 +7633,67 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn wake_card_stays_above_running_commands_and_returns_to_its_transcript_position() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        crate::screenshot::setup(&mut app, "wake-active");
+        crate::anchors::enable(true);
+        let key = app.client.state.selected_thread().cloned().unwrap();
+        let now = app.now();
+        let frame = |app: &mut YaacApp| {
+            for _ in 0..4 {
+                window_frame(&ctx, app, egui::RawInput { screen_rect: screen(), ..Default::default() });
+            }
+            crate::anchors::snapshot(&ctx)
+        };
+        let initial = frame(&mut app);
+        let blocks = yaac_core::activity::blocks_with_wakes(
+            &app.client.state, &AttentionMap::compute(&app.client.state), &key, &app.ui.expansion,
+        );
+        assert!(!blocks.iter().any(|block| matches!(block, yaac_core::activity::Block::Run { lines }
+            if lines.iter().any(|line| line.id.as_str() == "wake-tool"))));
+        let card = initial["wake.schedule.sticky"].visual;
+        assert!(card.bottom() <= initial["composer.commands.toggle"].visual.top());
+        assert!(!initial.contains_key("wake.schedule.ended"));
+
+        let transcript = app.client.state.transcripts.get_mut(&key).unwrap();
+        let id = yaac_core::wake::item_id("fixture");
+        let original_position = transcript.index_of(&id).unwrap();
+        for n in 0..28 {
+            let item = serde_json::from_value(serde_json::json!({
+                "id": format!("more-{n}"), "turnId": format!("later-{n}"), "status": "completed",
+                "kind": "agentMessage", "text": "New activity after the wake was scheduled.",
+            })).unwrap();
+            transcript.upsert(item, transcript.revision + 1);
+        }
+        transcript.upsert(crate::screenshot::wake_delivery_item(now), transcript.revision + 1);
+        app.ui.scroll_end = true;
+        let updated = frame(&mut app);
+        assert_eq!(updated["wake.schedule.sticky"].visual, card);
+        assert!(!updated.contains_key("wake.schedule.ended"));
+        assert!(app.ui.geom.last().unwrap().offset > 0.0);
+
+        app.client.state.threads.get_mut(&key).unwrap().summary.wake = None;
+        let transcript = app.client.state.transcripts.get_mut(&key).unwrap();
+        transcript.upsert(crate::screenshot::wake_schedule_item("finished", now), transcript.revision + 1);
+        assert_eq!(transcript.index_of(&id), Some(original_position));
+        let finished = frame(&mut app);
+        assert!(!finished.contains_key("wake.schedule.sticky"));
+        assert!(!finished.contains_key("wake.schedule.ended"));
+        let divider = finished["wake.delivery"].visual.center();
+        let press = |pressed| egui::Event::PointerButton {
+            pos: divider, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+        };
+        for events in [vec![egui::Event::PointerMoved(divider), press(true)], vec![press(false)]] {
+            window_frame(&ctx, &mut app, egui::RawInput { screen_rect: screen(), events, ..Default::default() });
+        }
+        let original = frame(&mut app);
+        let ended = original["wake.schedule.ended"].visual;
+        assert!(original["thread.transcript"].visual.contains_rect(ended));
+        assert!(!original.contains_key("wake.schedule.sticky"));
+    }
+
+    #[test]
     fn transcript_settles_after_loading_and_sending_with_running_commands() {
         use yaac_protocol::{AgentMessageItem, InputPart, Item, ItemBody, ItemStatus, UserMessageItem};
 

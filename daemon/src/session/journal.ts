@@ -85,6 +85,10 @@ export interface JournalEntry {
 
 export type WakeNotice = Extract<Item, { kind: "notice" }>;
 
+export function isWakeSchedule(item: Item): boolean {
+  return item.kind === "notice" && item.id.startsWith("wake-schedule:");
+}
+
 interface WakeHistory {
   item: WakeNotice;
   endedAt?: string;
@@ -1223,13 +1227,15 @@ export class Journal {
     // Preserve completions while the scheduler is recovering from a failed advance
     // write, even if the corresponding opening was trimmed earlier.
     const history = this.wakeHistory();
-    const byTurn = new Map([...history.values()].filter(row => row.item.turnId).map(row => [row.item.turnId, row.item.id]));
+    const byTurn = new Map([...history.values()].filter(row => row.item.turnId && row.item.noticeKind === "wake").map(row => [row.item.turnId, row.item.id]));
     const updates = new Map<string, WakeHistory>();
     for (let i = 0; i < idx; i++) {
       const event = this.list[i]!.event;
       if (event.type === "itemCompleted" && event.item.kind === "notice" && event.item.noticeKind === "wake") {
         byTurn.set(event.item.turnId, event.item.id);
         updates.set(event.item.id, { ...history.get(event.item.id), item: event.item });
+      } else if (event.type === "itemCompleted" && event.item.kind === "notice" && isWakeSchedule(event.item)) {
+        updates.set(event.item.id, { item: event.item });
       } else if (event.type === "turnCompleted" && event.at) {
         const id = byTurn.get(event.turnId);
         const row = id ? updates.get(id) ?? history.get(id) : undefined;

@@ -222,12 +222,14 @@ while a wake is pending. If it restarts with an overdue deadline, it delivers on
 wake and uses the usual turn-end anchor for the next delay. If the daemon cannot
 prove whether a wake reached the harness during a restart or other interrupted
 handoff, it records the uncertainty in the transcript and ends that schedule.
-The wake message is stamped as a notice from YAAC in the transcript and in the
-input delivered to the harness.
+The harness receives a system wake attributed to YAAC. In the chat, the wake
+opens its turn with a clock divider that links to the original schedule. The
+schedule card stays above the composer while active and records the outcome at the
+original call after it ends.
 
 Archiving, deleting or placing the thread on hold cancels its schedule. The user's
 **Stop** for a running thread cancels the schedule as well. The scheduled-wake
-**Stop** in the [thread header](07-ui.md#scheduled-wake-status) cancels the outstanding
+**Stop** in the [thread header or chat card](07-ui.md#scheduled-wake-status) cancels the outstanding
 schedule and leaves any already-started turn running.
 
 #### User messages during `wait`

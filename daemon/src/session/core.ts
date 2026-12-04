@@ -103,7 +103,7 @@ import { GenerationClosed } from "../util/generation.js";
 import { OUTPUT_HEAD_BYTES, Projection, applyDelta, clone, utf8Head } from "./items.js";
 import { generateThreadTitle } from "./thread-title.js";
 import { CommandExplanations } from "./command-explanations.js";
-import { Journal, lastSeqOf, type JournalEntry, type JournalOptions, type WakeNotice } from "./journal.js";
+import { Journal, lastSeqOf, type JournalEntry, type JournalOptions, type WakeNotice, isWakeSchedule } from "./journal.js";
 import { NotActed, OpLog, type Reconciler } from "./ops.js";
 import { PendingWriteUncertain } from "./pending-ledger.js";
 import { ThreadIndex, type Holder, type IndexCheckpoint } from "./thread-index.js";
@@ -2405,7 +2405,7 @@ export class Core {
         const openingIds = wakeHistory.size
           ? new Set(journal.entries().flatMap(({ event }) => event.type === "itemCompleted" ? [event.item.id] : []))
           : new Set<string>();
-        const wakeWithoutOpening = [...wakeHistory.values()].some(({ item }) => !item.turnId && !openingIds.has(item.id));
+        const wakeWithoutOpening = [...wakeHistory.values()].some(({ item }) => item.noticeKind === "wake" && !item.turnId && !openingIds.has(item.id));
         const nativeHistoryNeeded = !journal.complete || this.hasProviderGap(rt);
         if ((nativeHistoryNeeded || wakeWithoutOpening) && !this.requestStorage.has(rt)) {
           const inst = this.registry.get(rt.record.instance);
@@ -2431,15 +2431,23 @@ export class Core {
         const inJournal = new Set<string>();
         const wakes = new Map<string, WakeNotice>();
         const unconfirmedWakes = new Map<string, WakeNotice>();
+        const schedules = new Map<string, Item[]>();
+        const scheduleById = new Map<string, Item>();
         if (!journal.complete || wakeWithoutOpening) {
           for (const { item } of journal.wakeHistory().values()) {
-            if (item.turnId) wakes.set(item.turnId, item);
+            if (isWakeSchedule(item)) {
+              const rows = schedules.get(item.turnId) ?? [];
+              rows.push(item);
+              scheduleById.set(item.id, item);
+              schedules.set(item.turnId, rows);
+            } else if (item.turnId) wakes.set(item.turnId, item);
             else unconfirmedWakes.set(item.id, item);
           }
         }
         for (const e of journal.entries()) {
           const ev = e.event as unknown as { item?: Item; itemId?: string };
           if (ev.item?.id) inJournal.add(ev.item.id);
+          if (ev.item && isWakeSchedule(ev.item)) scheduleById.set(ev.item.id, ev.item);
           if (ev.item?.kind === "notice" && ev.item.noticeKind === "wake") {
             wakes.set(ev.item.turnId, ev.item);
             unconfirmedWakes.delete(ev.item.id);
@@ -2463,17 +2471,39 @@ export class Core {
             break;
           }
         }
+        let nativeTurn: string | undefined;
+        const insertSchedules = (turn: string | undefined) => {
+          if (turn === undefined) return;
+          for (const row of schedules.get(turn) ?? []) {
+            // Keep the original position even when only its later update survived trim.
+            if (!p.has(row.id)) p.upsert(row);
+          }
+          schedules.delete(turn);
+        };
         for (const item of base) {
+          if (nativeTurn !== item.turnId) {
+            insertSchedules(nativeTurn);
+            nativeTurn = item.turnId;
+          }
           const wake = wakes.get(item.turnId);
           if (wake && !p.has(wake.id)) p.upsert(wake);
-          if (wakeEchoes.has(item.id) || (!wake && !nativeHistoryNeeded) || inJournal.has(item.id)) continue;
-          const copy = clone(item);
-          if (copy.kind === "toolCall") {
-            const version = await this.boundToolOutput(rt, copy);
-            if (version) rt.nativeOutputVersions.set(copy.id, version);
+          if (!wakeEchoes.has(item.id) && (wake || nativeHistoryNeeded) && !inJournal.has(item.id)) {
+            const copy = clone(item);
+            if (copy.kind === "toolCall") {
+              const version = await this.boundToolOutput(rt, copy);
+              if (version) rt.nativeOutputVersions.set(copy.id, version);
+            }
+            p.upsert(copy);
           }
-          p.upsert(copy);
+          // Native tool history identifies the original call even when its card was trimmed.
+          if (nativeHistoryNeeded && item.kind === "toolCall" && item.tool === "mcp"
+              && (item.title === "yaac.wake_me_in" || item.title === "yaac: wake_me_in")) {
+            const id = /Wake schedule ID: ([0-9a-f-]+)/.exec(item.output ?? "")?.[1];
+            const schedule = id ? scheduleById.get(`wake-schedule:${id}`) : undefined;
+            if (schedule?.turnId === item.turnId && !p.has(schedule.id)) p.upsert(schedule);
+          }
         }
+        insertSchedules(nativeTurn);
         for (const wake of wakes.values()) if (!inJournal.has(wake.id) && !p.has(wake.id)) p.upsert(wake);
         const meshItems = this.mesh?.transcriptItems(rt, !journal.complete) ?? [];
         for (const item of meshItems) {
@@ -2508,8 +2538,10 @@ export class Core {
         for (const [id, request] of missingBodies) p.upsert(this.unreadableRequestCard(id, request));
         for (const e of journal.entries()) {
           if (e.event.type === "requestChanged" && missingBodies.has(e.event.itemId)) continue;
+          if (e.event.type === "turnCompleted") insertSchedules(e.event.turnId);
           p.apply(this.restoreJournalEvent(e.event));
         }
+        for (const turn of schedules.keys()) insertSchedules(turn);
         for (const item of meshItems) {
           const existing = p.get(item.id);
           if (existing?.kind === "meshSent" && item.kind === "meshSent") existing.receipt = item.receipt;
@@ -4470,6 +4502,15 @@ export class Core {
   /** Records a passive mesh notice in the transcript before acknowledging its receipt. */
   async journalMeshNotice(rt: ThreadRuntime, item: Item): Promise<void> {
     if (this.journalOf(rt).entries().some(({ event }) => event.type === "itemCompleted" && event.item.id === item.id)) return;
+    await this.appendDurable(rt, { type: "itemCompleted", item });
+  }
+
+  /** Replay-safe upsert of a schedule card at its original transcript position. */
+  async journalWakeSchedule(rt: ThreadRuntime, item: WakeNotice): Promise<void> {
+    const journal = this.journalOf(rt);
+    const latest = journal.entries().findLast(({ event }) => event.type === "itemCompleted" && event.item.id === item.id)?.event;
+    const existing = latest?.type === "itemCompleted" ? latest.item : journal.wakeHistory().get(item.id)?.item;
+    if (existing?.kind === "notice" && existing.text === item.text) return;
     await this.appendDurable(rt, { type: "itemCompleted", item });
   }
 

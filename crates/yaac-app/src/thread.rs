@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 
 use egui::{self, Margin, Panel, Rect, Sense, UiBuilder, pos2, vec2};
 use yaac_core::agentcall::{CallLine, InlineAgent, InlineName};
-use yaac_core::activity::{ActivityLine, Block, LineMark, blocks, thought_text};
+use yaac_core::activity::{ActivityLine, Block, LineMark, blocks_with_wakes as blocks, thought_text};
 use yaac_core::diff::{FileDiff, LineKind};
 use yaac_core::selection::Unit;
 use yaac_core::shell_layout::ChatWidth;
@@ -207,6 +207,9 @@ fn transcript_and_composer(ui: &mut egui::Ui, app: &mut YaacApp, map: &Attention
     let p = app.p;
     let mut contents = |ui: &mut egui::Ui| {
         if let Some(width) = composer_column(ui, app.ui.chat_width, |ui| {
+            if let Some(wake) = yaac_core::wake::sticky(&app.client.state, key) {
+                sticky_wake(ui, &p, key, wake, now, app.zone, yaac_core::wake::can_stop(&app.client.state, key), actions);
+            }
             crate::composer::running_commands(ui, app, key, actions);
             for error in app.client.errors.iter().filter(|e| e.key.as_ref() == Some(key)) {
                 crate::shell::error_notice(ui, app, error, actions);
@@ -590,7 +593,7 @@ fn block_ident(b: &Block, t: &Transcript) -> u64 {
         other => other.map(|(id, _)| id).hash(h),
     };
     match b {
-        Block::User { index } | Block::Task { index } | Block::Prose { index } | Block::Card { index } | Block::Handoff { index } | Block::Compaction { index, .. } => id(*index, &mut h),
+        Block::User { index } | Block::Task { index } | Block::Prose { index } | Block::Card { index } | Block::Wake { index } | Block::Handoff { index } | Block::Compaction { index, .. } => id(*index, &mut h),
         Block::Run { lines } => {
             if let Some(l) = lines.first() {
                 l.id.hash(&mut h);
@@ -607,7 +610,7 @@ fn block_ident(b: &Block, t: &Transcript) -> u64 {
 
 fn block_items(b: &Block) -> Vec<usize> {
     match b {
-        Block::User { index } | Block::Task { index } | Block::Prose { index } | Block::Card { index } | Block::Handoff { index } | Block::Compaction { index, .. } => vec![*index],
+        Block::User { index } | Block::Task { index } | Block::Prose { index } | Block::Card { index } | Block::Wake { index } | Block::Handoff { index } | Block::Compaction { index, .. } => vec![*index],
         Block::Run { lines } => lines.iter().map(|l| l.index).collect(),
         Block::Copy { .. } | Block::Folded { .. } | Block::TurnChanges { .. } | Block::Worked { .. } => vec![],
     }
@@ -616,7 +619,7 @@ fn block_items(b: &Block) -> Vec<usize> {
 /// The unit a block's text belongs to, in reading order.
 fn block_unit(b: &Block, t: &Transcript) -> Unit {
     match b {
-        Block::User { index } | Block::Task { index } | Block::Prose { index } | Block::Card { index } | Block::Handoff { index } | Block::Compaction { index, .. } => Unit::new(*index, 0),
+        Block::User { index } | Block::Task { index } | Block::Prose { index } | Block::Card { index } | Block::Wake { index } | Block::Handoff { index } | Block::Compaction { index, .. } => Unit::new(*index, 0),
         Block::Run { lines } => lines.first().map_or(Unit::new(0, 0), |l| Unit::new(l.index, l.diff.map_or(0, |d| d.file))),
         Block::Copy { .. } => Unit::new(t.items().len(), 0),
         Block::Folded { first, .. } => Unit::new(t.index_of(first).unwrap_or(0), 0),
@@ -759,6 +762,7 @@ fn guess(cache: &mut std::collections::HashMap<u64, (u64, f32, f32)>, ident: u64
         }
         Block::Folded { .. } | Block::TurnChanges { .. } | Block::Worked { .. } => return yaac_core::design::row::ACTIVITY,
         Block::Copy { .. } => return 60.0,
+        Block::Wake { .. } => return yaac_core::wake::TRANSCRIPT_HEIGHT,
         Block::Compaction { summary, .. } => return yaac_core::design::row::TWO
             + summary.as_ref().map_or(0.0, |_| yaac_core::design::row::ACTIVITY),
         _ if flat => return 60.0,
@@ -1696,6 +1700,119 @@ impl View<'_> {
 
 }
 
+fn wake_clock(painter: &egui::Painter, center: egui::Pos2, ink: egui::Color32) {
+    use yaac_core::wake::{CLOCK, CLOCK_STROKE};
+    let stroke = egui::Stroke::new(CLOCK_STROKE, ink);
+    let radius = (CLOCK - CLOCK_STROKE) / 2.0;
+    painter.circle_stroke(center, radius, stroke);
+    painter.line_segment([center - vec2(0.0, radius / 2.0), center], stroke);
+    painter.line_segment([center, center + vec2(radius / 2.0, radius / 4.0)], stroke);
+}
+
+fn wake_stop_focus(key: &ThreadKey, id: &str) -> egui::Id {
+    egui::Id::unique(("wake-schedule-stop", key, id))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sticky_wake(ui: &mut egui::Ui, p: &Palette, key: &ThreadKey, wake: &yaac_protocol::ThreadWake, now: i64, zone: yaac_core::time::Zone, can_stop: bool, actions: &mut Vec<Action>) {
+    use yaac_core::wake;
+    let card = wake::card(wake, now, zone);
+    if let Some(delay) = card.repaint_after {
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(delay));
+    }
+    let stop_id = wake_stop_focus(key, &wake.id);
+    let frame = egui::Frame::new()
+        .fill(p.panel)
+        .stroke(egui::Stroke::new(wake::RULE, p.border))
+        .corner_radius(wake::CARD_RADIUS)
+        .inner_margin(Margin::symmetric(wake::CARD_PAD_X, wake::CARD_PAD_Y));
+    let response = frame.show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = wake::GAP;
+            let (icon, _) = ui.allocate_exact_size(vec2(wake::CLOCK, wake::CLOCK), Sense::hover());
+            wake_clock(ui.painter(), icon.center(), p.text2);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if can_stop {
+                    let response = widgets::link(ui, p, wake::STOP, theme::ui(wake::CAPTION.size)).on_hover_text(wake::STOP_HELP);
+                    ui.ctx().data_mut(|d| d.insert_temp(stop_id, response.id));
+                    crate::ux_side::record_visible(ui, "wake.schedule.stop", crate::ux::Painted::same(response.rect));
+                    if response.clicked() {
+                        actions.push(Action::StopWake(key.clone(), wake.id.clone()));
+                    }
+                }
+                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.add(egui::Label::new(egui::RichText::new(card.title).font(theme::bold(wake::CARD_TITLE.size)).color(p.text)).truncate());
+                    ui.add(egui::Label::new(egui::RichText::new(card.timing).font(theme::ui(wake::CAPTION.size)).color(p.text2)).truncate());
+                });
+            });
+        });
+    }).response;
+    crate::ux_side::record_visible(ui, "wake.schedule.sticky", crate::ux::Painted::same(response.rect));
+    ui.add_space(wake::CARD_SPACING);
+}
+
+fn wake_row(ui: &mut egui::Ui, p: &Palette, state: &yaac_core::state::AppState, key: &ThreadKey, item: &yaac_protocol::Item, zone: yaac_core::time::Zone, actions: &mut Vec<Action>) {
+    use yaac_core::wake::{self, Row};
+    let Some(row) = wake::row(item, zone) else { return };
+    let (label, schedule) = match row {
+        Row::Ended { label } => (label, None),
+        Row::Delivery { label, schedule } => (label, Some(schedule)),
+    };
+    let active = wake::sticky(state, key).filter(|w| schedule.as_ref().is_some_and(|id| wake::item_id(&w.id) == *id));
+    let structured = matches!(&item.body, ItemBody::Notice(n) if n.details.is_some());
+    let navigable = schedule.is_some() && (active.is_some() || structured);
+    let sense = if navigable { Sense::click() } else { Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), wake::TRANSCRIPT_HEIGHT), sense);
+    let response = crate::ux::scroll_control(ui, response);
+    let click = navigable && (response.hovered() || response.has_focus());
+    let ink = if click { p.text } else { p.text2 };
+    let font = if schedule.is_some() { theme::bold(wake::CAPTION.size) } else { theme::ui(wake::CAPTION.size) };
+    let galley = ui.painter().layout_no_wrap(label.clone(), font, ink);
+    let text_width = galley.size().x;
+    let content_width = wake::CLOCK + wake::GAP + text_width;
+    let left = if schedule.is_some() { (rect.center().x - content_width / 2.0).max(rect.left()) } else { rect.left() };
+    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    wake_clock(&painter, pos2(left + wake::CLOCK / 2.0, rect.center().y), ink);
+    let text_at = pos2(left + wake::CLOCK + wake::GAP, rect.center().y - galley.size().y / 2.0);
+    painter.galley(text_at, galley, ink);
+    if let Some(schedule) = schedule {
+        let stroke = egui::Stroke::new(wake::RULE, p.border);
+        let y = painter.round_to_pixel_center(rect.center().y);
+        let start = left - wake::GAP;
+        let end = left + content_width + wake::GAP;
+        if start > rect.left() {
+            painter.hline(rect.left()..=start, y, stroke);
+        }
+        if end < rect.right() {
+            painter.hline(end..=rect.right(), y, stroke);
+        }
+        let response = if navigable {
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, &label));
+            response.on_hover_text(wake::OPEN_SCHEDULE_HELP).on_hover_cursor(egui::CursorIcon::PointingHand)
+        } else {
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
+            response
+        };
+        crate::ux_side::record_visible(ui, "wake.delivery", crate::ux::Painted::same(rect));
+        if response.clicked() {
+            if let Some(wake) = active {
+                let id = wake_stop_focus(key, &wake.id);
+                if wake::can_stop(state, key)
+                    && let Some(button) = ui.ctx().data(|d| d.get_temp::<egui::Id>(id))
+                {
+                    ui.ctx().memory_mut(|m| m.request_focus(button));
+                }
+            } else {
+                actions.push(Action::OpenAt(key.clone(), Some(schedule)));
+            }
+        }
+    } else {
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
+        crate::ux_side::record_visible(ui, "wake.schedule.ended", crate::ux::Painted::same(rect));
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcript, b: &Block, unit: Unit, now: i64, zone: yaac_core::time::Zone, steps: usize, actions: &mut Vec<Action>) -> Option<Rect> {
     let p = v.p;
@@ -1836,6 +1953,7 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
             // A request is anchored as its card only (transcript.card.<request id>).
             ui.push_id((worker, item), |ui| crate::cards::show(ui, &mut v, key, worker, source, index, now, actions));
         }
+        Block::Wake { index } => wake_row(ui, &p, v.state, key, &t.items()[*index], zone, actions),
         Block::Card { index } => {
             let top = ui.cursor().min;
             crate::cards::show(ui, &mut v, key, key, t, *index, now, actions);

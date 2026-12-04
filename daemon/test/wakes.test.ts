@@ -37,6 +37,7 @@ function signal() {
 }
 
 const isWake = (item: Item) => item.kind === "notice" && item.noticeKind === "wake";
+const cardState = (item: Item): unknown => item.kind === "notice" && (item.details as { state?: unknown } | undefined)?.state;
 const at = (value: string | null | undefined) => Date.parse(value ?? "");
 
 async function setup(t: TestContext, message = "/fake say Ready", idleTimeoutMs = 0, clockOffset = 60_000,
@@ -73,7 +74,14 @@ async function setup(t: TestContext, message = "/fake say Ready", idleTimeoutMs 
   const schedule = async (args: Record<string, unknown> = { duration: 60 }) => {
     const result = await tool(args);
     assert.equal(result.isError, false, result.text);
-    return current()!;
+    const id = /Wake schedule ID: ([0-9a-f-]+)/.exec(result.text)?.[1];
+    assert.ok(id, "the successful tool result identifies its schedule");
+    await until(async () => (await itemsOf(c, threadId)).some(item => item.id === `wake-schedule:${id}`),
+      "the original schedule card is journaled");
+    return await until(() => {
+      const wake = current();
+      return wake?.id === id ? wake : undefined;
+    }, "published wake schedule");
   };
   const wakes = async () => (await itemsOf(c, threadId)).filter(isWake);
   return {
@@ -118,6 +126,12 @@ test("timer wakes the calling thread without a hub and attributes its input to Y
   try {
     const items = await itemsOf(c, s.threadId);
     assert.equal(items.filter(i => i.kind === "userMessage").length, 1);
+    const card = await until(async () => {
+      const rows = (await itemsOf(c, s.threadId)).filter(item => item.id === `wake-schedule:${wake.id}`);
+      assert.ok(rows.length <= 1);
+      return rows.find(item => cardState(item) === "finished");
+    }, "the card says the schedule finished");
+    assert.equal(card.id, `wake-schedule:${wake.id}`);
     const notices = items.filter(isWake);
     assert.equal(notices.length, 1);
     assert.match((notices[0] as Extract<Item, { kind: "notice" }>).text, /^YAAC: Scheduled wake 1 of 1/);
@@ -168,7 +182,12 @@ test("an overdue wake waits out the current turn and the next delay starts at wa
   assert.equal((await s.wakes()).length, 1);
   s.clock.advanceTo(next);
   await until(async () => (await s.wakes()).length === 2, "second wake");
-  assert.equal(s.current(), undefined);
+  await until(() => s.current()?.remaining === 0, "the last wake is still in progress");
+  assert.equal(s.current()!.nextFireAt, undefined);
+  const lastTurn = s.rt().activeTurn!;
+  assert.ok(lastTurn);
+  await fake.interrupt(s.rt().record.native, lastTurn);
+  await until(() => s.current() === undefined, "the last wake turn finished");
 });
 
 test("a restart preserves a future schedule and delivers one overdue wake without catching up", async t => {
@@ -245,6 +264,59 @@ test("MCP advertises wake_me_in and its limits are enforced", async t => {
   }
   assert.equal(s.current(), undefined);
   assert.equal((await s.schedule({ duration: 86_400, quantity: 100 })).total, 100);
+});
+
+test("the schedule card keeps its original identity through replacement, Stop, trim, and restart", async t => {
+  const s = await setup(t, "/fake sleep 60000");
+  const old = await s.schedule();
+  const cardId = (id: string) => `wake-schedule:${id}`;
+  const find = async (id: string, state: string) => (await itemsOf(s.c, s.threadId)).find(
+    item => item.id === cardId(id) && cardState(item) === state);
+  assert.equal((await until(() => find(old.id, "active"), "active card")).turnId, s.turnId);
+  const next = await s.schedule({ duration: 120, quantity: 3 });
+  assert.equal((await until(() => find(old.id, "replaced"), "replaced card")).turnId, s.turnId);
+  await until(() => find(next.id, "active"), "replacement card");
+  // Simulate failing to append the Stop outcome after the schedule file was committed.
+  const fault = t.mock.method(s.d.core, "journalWakeSchedule", async () => { throw new Error("injected wake card write failure"); });
+  try {
+    await s.stop(next.id);
+    await until(() => s.current() === undefined, "stopped schedule");
+  } finally {
+    fault.mock.restore();
+  }
+  await s.restart();
+  const stopped = await until(() => find(next.id, "stopped"), "stopped card replayed from the outbox");
+  assert.equal(stopped.turnId, s.turnId);
+
+  await s.c.request("thread/subscribe", { threadId: s.threadId });
+  const journal = s.rt().journal!;
+  const head = journal.headSeq;
+  await s.c.request("thread/ack", { threadId: s.threadId, epoch: journal.epoch, seq: head });
+  await journal.drain();
+  journal.trimThrough(head);
+  assert.ok(journal.wakeHistory().has(cardId(next.id)));
+  await s.restart();
+  const fake = fakeOf(s.d);
+  const read = fake.readThread.bind(fake);
+  fake.readThread = async (id, page) => {
+    const history = await read(id, page);
+    if (!page.cursor) history.items.push(
+      { id: "native-wake-call", turnId: s.turnId, kind: "toolCall", status: "completed",
+        tool: "mcp", title: "yaac.wake_me_in", output: `Wake schedule ID: ${next.id}` },
+      { id: "native-after-call", turnId: s.turnId, kind: "agentMessage", status: "completed", text: "I set the schedule." },
+    );
+    return history;
+  };
+  s.rt().projection = null;
+  const items = await itemsOf(s.c, s.threadId);
+  assert.equal(items.filter(item => item.id === cardId(old.id)).length, 1);
+  assert.equal(items.filter(item => item.id === cardId(next.id)).length, 1);
+  assert.equal(items.findIndex(item => item.id === cardId(next.id)),
+    items.findIndex(item => item.id === "native-wake-call") + 1);
+  assert.equal(items.findIndex(item => item.id === "native-after-call"),
+    items.findIndex(item => item.id === cardId(next.id)) + 1);
+  assert.ok(await find(old.id, "replaced"));
+  assert.ok(await find(next.id, "stopped"));
 });
 
 test("the daemon exposes wake state and Stop only to a client that negotiated them", async t => {
@@ -357,6 +429,7 @@ for (const form of ["user input", "Claude peer notice"] as const) {
     assert.equal(items.filter(isWake).length, 1);
     assert.equal(items.filter(i => i.kind === "userMessage").length, 1);
     assert.ok(items.some(i => i.kind === "notice" && i.noticeKind === "warning" && /could not confirm/.test(i.text)));
+    assert.ok(items.some(i => i.id === `wake-schedule:${wake.id}` && cardState(i) === "uncertain"));
   });
 }
 
