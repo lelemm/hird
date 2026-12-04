@@ -320,7 +320,10 @@ public partial class SettingsView
                 title.LineHeight = Metric("type.section.line");
                 title.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
             }
-            AutomationProperties.SetAutomationId(title, IsPanel && anchor.Length > 0 ? anchor + ".title" : anchor);
+            var sharedHeader = setting && inlineActions;
+            title.Name = sharedHeader ? "SettingName" : "";
+            AutomationProperties.SetAutomationId(title, sharedHeader ? "" : IsPanel && anchor.Length > 0 ? anchor + ".title" : anchor);
+            AutomationProperties.SetAutomationId(titleRow, sharedHeader ? anchor : "");
             Panel actionParent = inlineActions ? titleRow : sectionActions;
             if (!actionParent.Children.Contains(header.Root))
             {
@@ -330,6 +333,8 @@ public partial class SettingsView
                 header.Root.Margin = inlineActions ? new Thickness(Metric("space.s"), 0, 0, 0) : new Thickness();
             }
             header.Apply(section, true);
+            if (sharedHeader)
+                header.PositionSectionActions();
             if (section.TryGetProperty("cards", out var cards) && cards.GetRawText() != previewState)
             {
                 previewState = cards.GetRawText();
@@ -499,6 +504,7 @@ public partial class SettingsView
             Grid.SetRow(fontSample, 3);
             Grid.SetColumnSpan(fontSample, 3);
             fontSample.Margin = new Thickness(0, 3, 0, 5);
+            fontSample.Visibility = Visibility.Collapsed;
             Root.Children.Add(fontSample);
             code.SetResourceReference(Control.FontFamilyProperty, YaacFonts.CodeResource);
         }
@@ -565,6 +571,16 @@ public partial class SettingsView
         {
             SayRich(status, state);
             status.Foreground = owner.Tone(tone.Length == 0 ? "accent" : tone);
+        }
+
+        public void PositionSectionActions()
+        {
+            var gap = Metric("space.s");
+            foreach (var action in actions.Values)
+            {
+                action.Root.Width = TargetActionWidth(action);
+                action.Root.Margin = new Thickness(gap, 0, 0, 0);
+            }
         }
 
         private void SetCode(string text, string accessibleName)
