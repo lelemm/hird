@@ -97,6 +97,9 @@ impl BrowserPipe {
             let request_focus = active.is_some_and(|(_, id)| app.browsers.terms.focus == Some(id));
             let session = active.and_then(|(tab,id)| Some((tab,app.browsers.terms.get_mut(id)?)));
             pipe.surface(panel);
+            pipe.sync_paste_prompt(visible.zip(session.as_ref()).and_then(|(key, (tab, session))| {
+                Some((key, *tab, session.paste_confirm.as_deref()?))
+            }));
             if let Some(wait) = pipe.update(session, terminal_theme, stdout)? {
                 next = Some(next.map_or(wait, |existing| existing.min(wait)));
             }
@@ -195,6 +198,38 @@ impl BrowserPipe {
             "portsError": area.and_then(|area| area.ports_error.as_deref()),
         });
         super::terminal::tabs::decorate(&mut state,browsers,client,thread,prefs);
+        use yaac_core::pane_view::{self, AddPaneRow, PaneChoice};
+        let host = thread.and_then(|key| client.browser_host(key));
+        let browser = state["reason"].as_str().map(str::to_owned).or_else(|| {
+            host.filter(|host| !host.here).map(|_| pane_view::SWITCH_BROWSER_PC.into())
+        });
+        let shells = thread.and_then(|key| browsers.terms.shells.get(&key.target)).and_then(|shells| {
+            match shells {
+                crate::terminal::Shells::Ready(shells) => Some(shells.as_slice()),
+                _ => None,
+            }
+        }).unwrap_or_default();
+        let rows = pane_view::add_pane_rows(browser, state["filesReason"].as_str().map(str::to_owned),
+            state["terminalReason"].as_str().map(str::to_owned), host, shells);
+        state["addMenu"] = json!(rows.into_iter().map(|row| match row {
+            AddPaneRow::Heading { id, label } => json!({ "id": id, "label": label, "type": "header" }),
+            AddPaneRow::Item { id, label, choice, reason } => {
+                let mut item = json!({ "id": id, "label": label, "disabled": reason });
+                match choice {
+                    PaneChoice::Browser => item["choice"] = json!("browser"),
+                    PaneChoice::Files => item["choice"] = json!("files"),
+                    PaneChoice::Terminal(shell) => {
+                        item["choice"] = json!("terminal");
+                        item["shell"] = json!(shell.map(|shell| shell.path));
+                    }
+                    PaneChoice::Host(device) => {
+                        item["choice"] = json!("host");
+                        item["device"] = json!(device);
+                    }
+                }
+                item
+            }
+        }).collect::<Vec<_>>());
         state
     }
 

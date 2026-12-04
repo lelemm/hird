@@ -79,6 +79,10 @@ pub(super) fn handle(
             }
         }
         "terminal.focus" => term.focus(data["focused"] == true),
+        "terminal.selectAll" => {
+            term.select_all();
+            None
+        }
         "terminal.clear" => {
             term.clear();
             None

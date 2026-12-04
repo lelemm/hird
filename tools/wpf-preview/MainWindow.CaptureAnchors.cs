@@ -182,6 +182,7 @@ public partial class MainWindow
         void Pane(Views.BrowserView pane, bool terminal)
         {
             if (!IsIncludedInCapture(pane, root)) return;
+            Region(terminal ? "terminal-panel" : "side-pane", pane);
             var scope = terminal ? "terminal.panel" : "pane";
             Surface(scope + ".strip", pane.TabsBar);
             Surface(scope + ".add", pane.AddTabButton, true);
@@ -198,9 +199,19 @@ public partial class MainWindow
                 foreach (var element in CaptureControls(pane))
                 {
                     var id = AutomationProperties.GetAutomationId(element);
-                    if (id.StartsWith("pane.files.", StringComparison.Ordinal))
+                    if (id.StartsWith("pane.files.", StringComparison.Ordinal) ||
+                        id.StartsWith("pane.diff.", StringComparison.Ordinal) ||
+                        id == "pane.document.reload")
                         Surface(id, element, element.IsEnabled, CaptureDescendant<TextBlock>(element, "FileRowLabel"));
                 }
+            }
+            foreach (var element in CaptureControls(pane))
+            {
+                var id = AutomationProperties.GetAutomationId(element);
+                if (id.StartsWith("terminal.", StringComparison.Ordinal) &&
+                    !id.StartsWith("terminal.panel.", StringComparison.Ordinal) && id != "terminal.grid")
+                    Surface(id, element, element is ButtonBase or TextBox,
+                        element as TextBlock ?? CaptureDescendant<TextBlock>(element, "TerminalLabel"));
             }
             var clip = BoundsIn(pane.TabScroll, root);
             foreach (var element in CaptureControls(pane.TabStrip))
@@ -217,6 +228,9 @@ public partial class MainWindow
 
         if (settingsOpen)
         {
+            Region("settings", SettingsPane);
+            var scroller = SettingsPane.Scroller;
+            var viewport = scroller.Template?.FindName("PART_ScrollContentPresenter", scroller) as FrameworkElement;
             foreach (var control in CaptureControls(SettingsPane))
             {
                 var id = AutomationProperties.GetAutomationId(control);
@@ -225,13 +239,18 @@ public partial class MainWindow
                     !id.StartsWith("menu.", StringComparison.Ordinal)) continue;
                 var label = control as TextBlock ?? CaptureDescendant<TextBlock>(control, "SettingsMenuLabel")
                     ?? CaptureDescendant<TextBlock>(control, "CompactBackLabel")
+                    ?? CaptureDescendant<TextBlock>(control, "WideBackLabel")
                     ?? CaptureDescendant<TextBlock>(control, "SettingName");
                 var clip = new Rect(size);
+                if (viewport is not null && viewport.IsAncestorOf(control))
+                    clip = Rect.Intersect(clip, BoundsIn(viewport, root));
                 var bounds = Rect.Intersect(BoundsIn(control, root), clip);
                 var visual = control is CheckBox && CaptureDescendant<Border>(control, "Track") is { } track
                     ? Rect.Intersect(BoundsIn(track, root), clip) : bounds;
-                Record(id, visual, control is ButtonBase or ListBoxItem, label is null ? null : TextBounds(label, root),
-                    hitBounds: bounds);
+                var labelButton = CaptureDescendant<Button>(control, "SettingNameAction");
+                Record(id, visual, control is ButtonBase or ListBoxItem || labelButton is not null,
+                    label is null ? null : Rect.Intersect(clip, TextBounds(label, root)),
+                    hitBounds: labelButton is null ? bounds : Rect.Intersect(BoundsIn(labelButton, root), clip));
             }
         }
         if (dialogMenu is { } menu)

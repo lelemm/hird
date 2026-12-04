@@ -19,7 +19,7 @@ mod auxiliary;
 mod hubs;
 mod preferences;
 mod providers;
-mod targets;
+pub(crate) mod targets;
 
 pub(crate) use appearance::quiet_action as quiet_setting_action;
 pub(crate) use hubs::{guard_explicit, status_message};
@@ -504,16 +504,28 @@ fn read_ssh_config_hosts() -> Vec<String> {
     let Some(text) = home.and_then(|h| std::fs::read_to_string(std::path::Path::new(&h).join(".ssh").join("config")).ok()) else { return Vec::new() };
     let mut out = Vec::new();
     for line in text.lines() {
-        let line = line.trim();
-        if let Some(rest) = line.strip_prefix("Host ").or_else(|| line.strip_prefix("host ")) {
-            for h in rest.split_whitespace() {
-                if !h.contains(['*', '?', '!']) && !out.iter().any(|x| x == h) {
-                    out.push(h.to_owned());
+        let line = line.split('#').next().unwrap_or_default();
+        let mut parts = line.split_whitespace();
+        if parts.next().is_some_and(|key| key.eq_ignore_ascii_case("host")) {
+            for host in parts {
+                if !host.contains(['*', '?', '!']) && !out.iter().any(|seen| seen == host) {
+                    out.push(host.to_owned());
                 }
             }
         }
     }
     out
+}
+
+pub(crate) fn release_status(app: &YaacApp) -> Option<String> {
+    if app.updater.refreshing {
+        Some("Checking for a release…".into())
+    } else {
+        app.updater.last_checked.map(|at| {
+            let local = chrono::DateTime::<chrono::Local>::from(at);
+            format!("Last checked {}", local.format("%Y-%m-%d %H:%M"))
+        })
+    }
 }
 
 // ── Android: the Android client over Tailscale (P377) ──────────────────────────────────

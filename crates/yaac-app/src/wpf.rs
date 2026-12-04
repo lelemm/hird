@@ -460,8 +460,14 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
                         frame["captureSettingsPages"] = json!(app.ui.menu == Some(crate::app::Menu::SettingsPages));
                         frame["captureSettingsChoice"] = json!(match &app.ui.menu {
                             Some(crate::app::Menu::Preference(id)) => Some(id.as_str()),
+                            Some(crate::app::Menu::WslDistro) => Some("wsl"),
                             _ => None,
                         });
+                        let document_menu = crate::ux_side::forced(yaac_core::pane_view::DOCUMENT_MENU);
+                        if document_menu.open {
+                            frame["captureDocumentMenu"] = json!(document_menu.selected);
+                        }
+                        frame["capturePaneAdd"] = json!(crate::ux_side::forced("pane.add").open);
                         frame["captureBrowserTools"] = json!(crate::ux_side::forced(yaac_core::pane_view::Tool::BrowserMore.view().0).open);
                         frame["captureSectionMenu"] = json!(match &app.ui.menu {
                             Some(crate::app::Menu::Header(section)) => Some(section),
@@ -483,7 +489,7 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
             || browser_deadline.is_some_and(|at| at <= Instant::now())
         {
             browser_deadline = browser
-                .update(&mut app, window_shown, wake_browser.clone(), &mut stdout)?
+                .update(&mut app, window_shown || scene.is_some(), wake_browser.clone(), &mut stdout)?
                 .and_then(|delay| Instant::now().checked_add(delay));
         }
         // A demo hub answers in place and has no waker: when the browser's requests (a folder,
@@ -556,7 +562,7 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
                     continue;
                 }
                 if command.starts_with("browser.") || command.starts_with("files.") || command.starts_with("terminal.") {
-                    match browser.command(&mut app, window_shown, command, payload) {
+                    match browser.command(&mut app, window_shown || scene.is_some(), command, payload) {
                         Ok(changed) => {
                             refresh_browser |= changed;
                             once |= changed && matches!(command, "files.add" | "files.mode" | "terminal.add" | "terminal.pasteDecision" | "terminal.panelHeight");

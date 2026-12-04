@@ -7,6 +7,8 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Media;
+using System.Windows.Input;
+using System.Windows.Threading;
 using System.Windows.Media.Imaging;
 
 namespace Yaac.WpfPreview.Views;
@@ -69,6 +71,7 @@ public partial class SettingsView
         private readonly Dictionary<string, Section> sections = new(StringComparer.Ordinal);
         private readonly Row header;
         private string? preferencesSignature;
+        private KeyboardPage? keyboard;
 
         public StackPanel Root { get; }
         public string Mode { get; }
@@ -142,6 +145,18 @@ public partial class SettingsView
 
         public void Apply(JsonElement view, string defaultTitle)
         {
+            if (view.Value("keyboard") is { ValueKind: JsonValueKind.Object } keyboardView)
+            {
+                if (keyboard is null)
+                {
+                    keyboard = new KeyboardPage(owner);
+                    Root.Children.Clear();
+                    Root.Children.Add(keyboard.Root);
+                }
+                keyboard.Apply(defaultTitle, keyboardView);
+                keyboard.Resize(Root.Width);
+                return;
+            }
             Say(title, Str(view, "title", defaultTitle));
             owner.SayDetail(detail, Str(view, "detail"));
             owner.SayDetail(footer, Str(view, "footer"));
@@ -166,6 +181,8 @@ public partial class SettingsView
                 SizeCards();
         }
 
+        public void ResizeKeyboard() => keyboard?.Resize(Root.Width);
+
         private void SizeCards()
         {
             var width = Root.ActualWidth;
@@ -180,6 +197,9 @@ public partial class SettingsView
             foreach (var section in sections.Values)
                 section.Root.Width = cardWidth;
         }
+
+        public bool ShowCaptureChoice(string scope) =>
+            sections.Values.SelectMany(section => section.Rows).Any(row => row.ShowCaptureChoice(scope));
 
         public Row? FindRow(DependencyObject? origin)
         {
@@ -209,17 +229,21 @@ public partial class SettingsView
         }
     }
 
+    private sealed record TargetColumns(double StatusWidth, (string Slot, double Width)[] Actions, bool Stacked);
+
     private sealed class Section
     {
         private readonly SettingsView owner;
         private readonly bool card;
         private readonly TextBlock title = Heading(17);
         private readonly TextBlock detail = Text(13);
-        private readonly StackPanel titleRow = new();
+        private readonly Grid titleRow = new();
         private readonly StackPanel sectionActions = new();
         private readonly StackPanel rowHost = new();
         private readonly WrapPanel previews = new();
         private string previewState = "";
+        private bool presented;
+        private string[] targetSlots = [];
         private readonly Dictionary<string, Row> rows = new(StringComparer.Ordinal);
         private readonly Row header;
 
@@ -235,9 +259,15 @@ public partial class SettingsView
             Root = new Border { Child = stack };
             if (card)
                 Root.MinHeight = 206;
+            Root.SizeChanged += (_, args) =>
+            {
+                if (args.WidthChanged) ResizeTargetRows(args.NewSize.Width);
+            };
 
             title.Margin = new Thickness(0, 0, 0, 5);
             detail.Margin = new Thickness(0, 0, 0, 6);
+            titleRow.ColumnDefinitions.Add(new ColumnDefinition());
+            titleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             titleRow.Children.Add(title);
             stack.Children.Add(titleRow);
             stack.Children.Add(detail);
@@ -251,8 +281,10 @@ public partial class SettingsView
         public void Apply(JsonElement section)
         {
             IsPanel = Str(section, "kind") == "panel";
+            var setting = Str(section, "kind") == "setting";
             var framed = card || IsPanel;
-            Root.Margin = card ? new Thickness(6, 0, 6, 12) : new Thickness(0, 15, 0, 4);
+            Root.Margin = card ? new Thickness(6, 0, 6, 12)
+                : Str(section, "kind") == "settingContinuation" ? new Thickness() : new Thickness(0, 15, 0, 4);
             Root.BorderThickness = framed ? new Thickness(1) : new Thickness();
             Root.BorderBrush = framed ? owner.BrushFor("YaacRule") : null;
             Root.Background = framed ? owner.BrushFor("YaacCard") : null;
@@ -262,15 +294,40 @@ public partial class SettingsView
             Say(detail, Str(section, "detail"));
             detail.Foreground = owner.Tone(Str(section, "tone"));
             var inlineActions = Flag(section, "inlineActions");
-            titleRow.Orientation = inlineActions ? Orientation.Horizontal : Orientation.Vertical;
             title.Margin = inlineActions ? new Thickness() : new Thickness(0, 0, 0, 5);
             title.VerticalAlignment = inlineActions ? VerticalAlignment.Center : VerticalAlignment.Stretch;
-            var actionParent = inlineActions ? titleRow : sectionActions;
+            if (setting)
+            {
+                Root.Margin = new Thickness(0, Metric("space.xl"), 0, 0);
+                title.Margin = new Thickness();
+                title.FontWeight = FontWeights.Bold;
+                title.FontSize = Metric("type.section.size");
+                title.LineHeight = Metric("type.section.line");
+                title.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+                title.TextTrimming = TextTrimming.CharacterEllipsis;
+                title.TextWrapping = TextWrapping.NoWrap;
+                rowHost.Margin = new Thickness(0, Metric("space.s"), 0, 0);
+            }
+            var anchor = Str(section, "anchor");
+            if (IsPanel && anchor.Length > 0)
+            {
+                Root.Margin = new Thickness(0, Metric("space.l"), 0, 0);
+                Root.Padding = new Thickness(Metric("space.l"));
+                Root.BorderThickness = new Thickness();
+                Root.SetResourceReference(Border.BackgroundProperty, "YaacPanel");
+                AutomationProperties.SetAutomationId(Root, anchor);
+                title.FontSize = Metric("type.section.size");
+                title.LineHeight = Metric("type.section.line");
+                title.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+            }
+            AutomationProperties.SetAutomationId(title, IsPanel && anchor.Length > 0 ? anchor + ".title" : anchor);
+            Panel actionParent = inlineActions ? titleRow : sectionActions;
             if (!actionParent.Children.Contains(header.Root))
             {
-                (inlineActions ? sectionActions : titleRow).Children.Remove(header.Root);
+                (inlineActions ? (Panel)sectionActions : titleRow).Children.Remove(header.Root);
                 actionParent.Children.Add(header.Root);
-                header.Root.Margin = inlineActions ? new Thickness(12, 0, 0, 0) : new Thickness();
+                Grid.SetColumn(header.Root, 1);
+                header.Root.Margin = inlineActions ? new Thickness(Metric("space.s"), 0, 0, 0) : new Thickness();
             }
             header.Apply(section, true);
             if (section.TryGetProperty("cards", out var cards) && cards.GetRawText() != previewState)
@@ -306,6 +363,33 @@ public partial class SettingsView
             }
             Arrange(rowHost, rows, Items(section, "rows"), item => Str(item, "id"),
                 _ => new Row(owner), (row, item) => row.Apply(item), row => row.Root, row => row.Detach());
+            targetSlots = Items(section, "targetSlots").Select(item => item.String()).ToArray();
+            ResizeTargetRows(Root.ActualWidth);
+            if (!presented && Flag(section, "focus"))
+            {
+                Root.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+                {
+                    if (!Root.IsVisible || owner.IsVisible && Keyboard.FocusedElement is DependencyObject focused &&
+                        Window.GetWindow(owner)?.IsActive == true && !owner.IsAncestorOf(focused)) return;
+                    Root.BringIntoView();
+                    Root.MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
+                });
+            }
+            presented = true;
+        }
+
+        private void ResizeTargetRows(double width)
+        {
+            if (targetSlots.Length == 0) return;
+            var targets = rows.Values.Where(row => row.IsTarget).ToArray();
+            if (targets.Length == 0) return;
+            var statusWidth = targets.Max(row => row.StatusWidth);
+            var actions = targetSlots.Select(slot => (Slot: slot, Width: targets.Max(row => row.TargetSlotWidth(slot))))
+                .Where(column => column.Width > 0).ToArray();
+            var cluster = statusWidth + actions.Sum(column => column.Width) + Metric("control.toggleW") + 2 * Metric("space.l");
+            var columns = new TargetColumns(statusWidth, actions, width - cluster < Metric("settings.nameColumnMin"));
+            foreach (var target in targets)
+                target.ResizeTarget(columns);
         }
 
         private static async System.Threading.Tasks.Task LoadPreviewAsync(string path, Image image, TextBlock status)
@@ -352,8 +436,13 @@ public partial class SettingsView
         private readonly TextBlock status = Text(13);
         private readonly TextBlock detail = Text(12);
         private readonly StackPanel lines = new();
+        private readonly TextBlock selectionMark = PreferenceText("✓", "ui");
+        private Button? nameButton;
+        private string nameActionId = "";
+        private JsonElement nameActionValues;
         private readonly WrapPanel fieldHost = new();
         private readonly WrapPanel actionHost = new();
+        private readonly Grid targetHost = new();
         private readonly TextBlock fontSample = Text(14);
         private readonly Dictionary<string, Field> fields = new(StringComparer.Ordinal);
         private readonly Dictionary<string, ActionControl> actions = new(StringComparer.Ordinal);
@@ -367,6 +456,15 @@ public partial class SettingsView
         };
         private string resetKey = "";
         private bool applying;
+
+        public bool IsTarget { get; private set; }
+        public double StatusWidth => Math.Ceiling(owner.SettingsTextWidth(status.Text, "ui"));
+
+        public double TargetSlotWidth(string slot) =>
+            actions.Values.Where(action => action.Slot == slot).Select(TargetActionWidth).DefaultIfEmpty().Max();
+
+        private double TargetActionWidth(ActionControl action) =>
+            Math.Ceiling(owner.SettingsTextWidth(action.VisibleLabel, "ui") + 2 * Metric("control.padX"));
 
         public Grid Root { get; } = new()
         {
@@ -393,6 +491,8 @@ public partial class SettingsView
             Grid.SetColumnSpan(fieldHost, 3);
             Root.Children.Add(fieldHost);
             Root.Children.Add(actionHost);
+            Grid.SetColumnSpan(targetHost, 3);
+            Root.Children.Add(targetHost);
             Grid.SetRow(fontSample, 3);
             Grid.SetColumnSpan(fontSample, 3);
             fontSample.Margin = new Thickness(0, 3, 0, 5);
@@ -411,13 +511,17 @@ public partial class SettingsView
                 if (!actionsOnly)
                 {
                     var layout = Str(row, "layout");
+                    IsTarget = Flag(row, "targetRow");
                     var rowLabel = Str(row, "label");
                     var rowDetail = Str(row, "detail");
+                    if (layout == "setting")
+                        PresentSetting(row, rowDetail.Length > 0);
                     lines.Opacity = Flag(row, "dimmed") ? 0.65 : 1.0;
                     Say(label, rowLabel);
                     SayStatus(Str(row, "status"), Str(row, "tone"));
                     owner.SayDetail(detail, layout == "code" ? "" : rowDetail);
                     SetCode(layout == "code" ? rowDetail : "", rowLabel);
+                    AutomationProperties.SetAutomationId(code, Str(row, "codeAnchor"));
                     Arrange(fieldHost, fields, Items(row, "fields"), item => Str(item, "id"),
                         item => new Field(owner, DraftChanged, Str(item, "id")), (field, item) => field.Apply(item, reset),
                         field => field.Root, field => field.Detach());
@@ -440,7 +544,8 @@ public partial class SettingsView
                 }
 
                 var visibleActions = Items(row, "actions");
-                Arrange(actionHost, actions, reverseActions ? visibleActions.Reverse() : visibleActions, item => Str(item, "id"),
+                Panel controls = IsTarget ? targetHost : actionHost;
+                Arrange(controls, actions, reverseActions ? visibleActions.Reverse() : visibleActions, item => Str(item, "id"),
                     _ => new ActionControl(owner, InvokeAction), (action, item) => action.Apply(item),
                     action => action.Root);
                 Root.Visibility = actionsOnly && actions.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
@@ -470,21 +575,143 @@ public partial class SettingsView
         private void PositionActions(string layout)
         {
             var showFields = fields.Count > 0;
-            var shortcut = showFields && fields.Values.All(field => field.IsShortcut);
             var inline = showFields && layout == "inline";
-            var form = (showFields && !shortcut && !inline) || layout == "form";
+            var rightChoice = showFields && layout == "setting";
+            var form = (showFields && !inline && !rightChoice) || layout == "form";
             fieldHost.Visibility = showFields ? Visibility.Visible : Visibility.Collapsed;
-            // Keep key caps beside the command and give multi-field forms space to wrap.
-            Grid.SetRow(fieldHost, shortcut ? 0 : 1);
-            Grid.SetColumn(fieldHost, shortcut ? 1 : 0);
-            Grid.SetColumnSpan(fieldHost, shortcut ? 1 : inline ? 2 : 3);
+            if (layout == "setting")
+            {
+                Root.RowDefinitions[0].Height = new GridLength(1, GridUnitType.Star);
+                actionHost.VerticalAlignment = VerticalAlignment.Center;
+            }
+            // Give multi-field forms space to wrap.
+            Grid.SetRow(fieldHost, rightChoice ? 0 : 1);
+            Grid.SetColumn(fieldHost, rightChoice ? 2 : 0);
+            Grid.SetColumnSpan(fieldHost, rightChoice ? 1 : inline ? 2 : 3);
+            fieldHost.VerticalAlignment = rightChoice ? VerticalAlignment.Center : VerticalAlignment.Top;
             actionHost.MaxWidth = form ? double.PositiveInfinity : 345;
             actionHost.HorizontalAlignment = form ? HorizontalAlignment.Left : HorizontalAlignment.Right;
             Grid.SetRow(actionHost, form ? 2 : inline ? 1 : 0);
             Grid.SetColumn(actionHost, form ? 0 : 2);
             Grid.SetColumnSpan(actionHost, form ? 3 : 1);
-            Grid.SetColumnSpan(lines, form || inline ? 3 : shortcut ? 1 : 2);
+            Grid.SetColumnSpan(lines, form || inline ? 3 : layout == "setting" ? 1 : 2);
         }
+
+        private void PresentSetting(JsonElement row, bool withCaption)
+        {
+            var anchor = Str(row, "anchor");
+            AutomationProperties.SetAutomationId(Root, anchor);
+            AutomationProperties.SetAutomationId(detail, anchor + ".caption");
+            AutomationProperties.SetAutomationId(status, anchor + ".status");
+            label.Name = "SettingName";
+            if (row.Value("nameAction") is { ValueKind: JsonValueKind.Object } nameAction)
+            {
+                if (nameButton is null)
+                {
+                    nameButton = new Button
+                    {
+                        Style = (Style)owner.FindResource("YaacQuietButton"),
+                        MinHeight = 0, Name = "SettingNameAction",
+                        HorizontalContentAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(),
+                    };
+                    nameButton.Click += (_, _) => owner.SendAction(nameActionId, ReadValues(nameActionValues));
+                    lines.Children.Remove(label);
+                    nameButton.Content = label;
+                    lines.Children.Insert(0, nameButton);
+                }
+                nameActionId = Str(nameAction, "id");
+                nameActionValues = SnapshotValues(nameAction);
+                nameButton.IsEnabled = Flag(nameAction, "enabled");
+                AutomationProperties.SetName(nameButton, Str(row, "label"));
+                Describe(nameButton, Str(nameAction, "detail"));
+            }
+            Root.Margin = new Thickness();
+            Root.MinHeight = Metric(withCaption ? "row.two" : "row.one");
+            lines.VerticalAlignment = VerticalAlignment.Center;
+            var check = row.Value("selected");
+            var hasMark = check.ValueKind is JsonValueKind.True or JsonValueKind.False;
+            if (hasMark && !Root.Children.Contains(selectionMark))
+            {
+                selectionMark.Width = Metric("control.height");
+                selectionMark.TextAlignment = TextAlignment.Center;
+                selectionMark.VerticalAlignment = VerticalAlignment.Top;
+                selectionMark.Margin = new Thickness(0, Metric("row.padY"), 0, 0);
+                selectionMark.HorizontalAlignment = HorizontalAlignment.Left;
+                Root.Children.Add(selectionMark);
+            }
+            selectionMark.Visibility = check.ValueKind == JsonValueKind.True ? Visibility.Visible : Visibility.Collapsed;
+            lines.Margin = new Thickness(hasMark ? Metric("control.height") : 0, 0, Metric("space.l"), 0);
+            detail.Margin = new Thickness();
+            label.FontWeight = nameButton is not null || Flag(row, "bold") ? FontWeights.Bold : FontWeights.Normal;
+            foreach (var (block, role) in new[] { (label, "ui"), (detail, "caption"), (status, "caption") })
+            {
+                block.TextWrapping = TextWrapping.NoWrap;
+                block.TextTrimming = TextTrimming.CharacterEllipsis;
+                block.FontSize = Metric("type." + role + ".size");
+                block.LineHeight = Metric("type." + role + ".line");
+                block.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+            }
+            if (lines.Children.Contains(status))
+            {
+                lines.Children.Remove(status);
+                status.Margin = new Thickness(0, 0, Metric("space.l"), 0);
+                Grid.SetColumn(status, 1);
+                Root.Children.Add(status);
+            }
+            status.VerticalAlignment = VerticalAlignment.Center;
+            status.HorizontalAlignment = HorizontalAlignment.Right;
+        }
+
+        public void ResizeTarget(TargetColumns columns)
+        {
+            var one = Metric("row.one");
+            var nameHeight = detail.Visibility == Visibility.Visible ? Metric("row.two") : one;
+            var gap = Metric("space.l");
+            var toggleWidth = Metric("control.toggleW");
+            var actionsWidth = columns.Actions.Sum(column => column.Width);
+            var actionInset = toggleWidth + gap;
+            var statusInset = columns.Stacked ? 0 : actionInset + actionsWidth + gap;
+            var nameInset = statusInset + columns.StatusWidth + gap;
+            var nameTop = (nameHeight - (Metric("type.ui.line") +
+                (detail.Visibility == Visibility.Visible ? Metric("type.caption.line") : 0))) / 2;
+
+            Root.Height = nameHeight + (columns.Stacked ? one : 0);
+            Grid.SetColumnSpan(lines, 3);
+            lines.VerticalAlignment = VerticalAlignment.Top;
+            lines.Margin = new Thickness(0, nameTop, columns.Stacked ? 0 : nameInset, 0);
+            label.Margin = new Thickness(0, 0, columns.Stacked ? nameInset : 0, 0);
+            Grid.SetColumn(status, 0);
+            Grid.SetColumnSpan(status, 3);
+            status.TextAlignment = TextAlignment.Right;
+            status.Width = columns.StatusWidth;
+            status.Height = Metric("type.ui.line");
+            status.FontSize = Metric("type.ui.size");
+            status.LineHeight = status.Height;
+            status.VerticalAlignment = VerticalAlignment.Top;
+            status.Margin = new Thickness(0, columns.Stacked ? nameTop : (nameHeight - status.Height) / 2, statusInset, 0);
+            var y = columns.Stacked ? nameHeight + one / 2 : nameHeight / 2;
+            var right = actionInset + actionsWidth;
+            foreach (var (slot, width) in columns.Actions)
+            {
+                right -= width;
+                var action = actions.Values.FirstOrDefault(item => item.Slot == slot);
+                if (action is null) continue;
+                var height = Metric("control.height");
+                action.Root.Width = TargetActionWidth(action);
+                Place(action.Root, right, y - height / 2);
+            }
+            if (actions.Values.FirstOrDefault(item => item.Slot == "toggle") is { } toggle)
+                Place(toggle.Root, -Metric("space.xs"), y - (Metric("control.toggleH") + 2 * Metric("space.xs")) / 2);
+
+            static void Place(FrameworkElement control, double right, double top)
+            {
+                control.HorizontalAlignment = HorizontalAlignment.Right;
+                control.VerticalAlignment = VerticalAlignment.Top;
+                control.Margin = new Thickness(0, top, right, 0);
+            }
+        }
+
+        public bool ShowCaptureChoice(string scope) => fields.Values.Any(field => field.ShowCaptureChoice(scope));
 
         public bool Contains(DependencyObject? element) => Root == Ancestor<Grid>(element) ||
             (element is Visual visual && Root.IsAncestorOf(visual));

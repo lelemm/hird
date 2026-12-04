@@ -10,6 +10,8 @@ internal sealed class FilesPane : DockPanel
 {
     private readonly DockPanel tools = new() { Margin = new Thickness(4,0,4,0), LastChildFill = false };
     private string path = "";
+    private JsonElement descriptors;
+    private JsonElement layoutModes;
     private readonly TextBlock counter = new() { VerticalAlignment = VerticalAlignment.Center };
     private int changeCount;
     private int ordinal;
@@ -24,12 +26,15 @@ internal sealed class FilesPane : DockPanel
 
     internal event Action<string, object?>? Command;
     internal bool OwnsKeyboard => editor.IsKeyboardFocusWithin;
+    internal bool CaptureReady => kind is not ("file" or "diff") || displayed is not null ||
+        status.Text != "Loading…";
 
     internal FilesPane()
     {
-        var toolbar = new Border { Height = 36, Child = tools, BorderThickness = new Thickness(0, 0, 0, 1) };
+        var toolbar = new Border { Child = tools };
+        toolbar.SetResourceReference(HeightProperty, "Design.shell.titlebar");
         toolbar.SetResourceReference(BackgroundProperty, "YaacCanvas");
-        toolbar.SetResourceReference(Border.BorderBrushProperty, "YaacRule");
+        tools.SetResourceReference(MarginProperty, "Design.space.s.horizontal");
         SetDock(toolbar, Dock.Top);
         status.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
         SetDock(status, Dock.Top);
@@ -78,6 +83,10 @@ internal sealed class FilesPane : DockPanel
                 tree.Render(files, thread);
             }
         }
+        descriptors = files.Value("tools") is { ValueKind: JsonValueKind.Object } toolsView ? toolsView.Clone() : default;
+        layoutModes = files.Value("modes") is { ValueKind: JsonValueKind.Array } modes ? modes.Clone() : default;
+        editor.Menu = files.Value("menu") is { ValueKind: JsonValueKind.Object } menu ? menu.Clone() : default;
+
         int count = files.Value("changeCount") is { ValueKind: JsonValueKind.Number } n ? n.GetInt32() : 0;
         var nextPath = tab.Value("path").OptionalText() ?? "";
         counter.Text = $"{(ordinal == 0 && count > 0 ? 1 : ordinal)} of {count}";
@@ -135,6 +144,8 @@ internal sealed class FilesPane : DockPanel
         return false;
     }
 
+    internal void ShowCaptureDocumentMenu(bool selected) => editor.ShowCaptureMenu(selected);
+
     internal void Clear()
     {
         if (expected is not null) editor.Clear();
@@ -147,35 +158,35 @@ internal sealed class FilesPane : DockPanel
         tools.LastChildFill = kind != "files";
         if (kind == "files")
         {
-            var eye = ActionButton("Show ignored", () => Command?.Invoke("ignored", new { show = !ignored }));
+            var eye = ActionButton("pane.files.ignored", () => Command?.Invoke("ignored", new { show = !ignored }));
             if (ignored) eye.SetResourceReference(BackgroundProperty, "YaacSelected");
             AutomationProperties.SetItemStatus(eye, ignored ? "On" : "Off");
             AutomationProperties.SetAutomationId(eye, "pane.files.ignored");
-            var refresh = ActionButton("Reload", () => Command?.Invoke("refresh", null), "Refresh (F5)");
-            AutomationProperties.SetAutomationId(refresh, "pane.files.refresh");
-            var collapse = ActionButton("Collapse all", () => Command?.Invoke("collapse", null));
+            ActionButton("pane.files.refresh", () => Command?.Invoke("refresh", null));
+            var collapse = ActionButton("pane.files.collapse.all", () => Command?.Invoke("collapse", null));
             AutomationProperties.SetAutomationId(collapse, "pane.files.collapse.all");
             collapse.IsEnabled = canCollapse;
             return;
         }
 
         // Dock from the right so the path yields space to the controls.
-        var reload = ActionButton("Reload", () => Command?.Invoke("reload", null), "Reload (F5)");
+        var reload = ActionButton("pane.document.reload", () => Command?.Invoke("reload", null));
         SetDock(reload, Dock.Right);
         if (kind == "diff")
         {
-            var next = ActionButton("Next change", () => editor.Navigate(true), "Next change (F7)");
+            var next = ActionButton("pane.diff.next", () => editor.Navigate(true));
             SetDock(next, Dock.Right);
             next.IsEnabled = canNavigate;
             SetDock(counter, Dock.Right);
             tools.Children.Add(counter);
-            var prev = ActionButton("Previous change", () => editor.Navigate(false), "Previous change (Shift+F7)");
+            var prev = ActionButton("pane.diff.previous", () => editor.Navigate(false));
             SetDock(prev, Dock.Right);
             prev.IsEnabled = canNavigate;
             var modes = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            foreach (bool paired in new[] { false, true })
+            foreach (var (mode, index) in layoutModes.Elements().Select((item, index) => (item, index)))
             {
-                var label = paired ? "Side by side" : "Unified";
+                var paired = index != 0;
+                var label = mode.String();
                 var segment = new Button { Content = label, ToolTip = label, Padding = new Thickness(7,3,7,3) };
                 segment.SetResourceReference(StyleProperty, "YaacQuietButton");
                 if (sideBySide == paired) segment.SetResourceReference(BackgroundProperty, "YaacSelected");
@@ -218,11 +229,21 @@ internal sealed class FilesPane : DockPanel
         tools.Children.Add(clip);
     }
 
-    private Button ActionButton(string name, Action action, string? tip = null)
+    private Button ActionButton(string id, Action action)
     {
-        var button = new Button();
-        PaneIcon.Set(button, name, tip);
-        if (tip != null) AutomationProperties.SetName(button, tip.Split(" (")[0]);
+        var descriptor = descriptors.Value(id);
+        var label = descriptor.Value("label").String();
+        var size = DesignResources.Number("row.iconHit");
+        var button = new Button { Content = new TextBlock
+            {
+                Text = descriptor.Value("glyph").String(), FontFamily = YaacFonts.Icons,
+                FontSize = DesignResources.Number("row.icon"),
+            },
+            Width = size, Height = size, Padding = new Thickness(),
+            ToolTip = label, Style = (Style)FindResource("YaacQuietButton"),
+        };
+        AutomationProperties.SetName(button, label);
+        AutomationProperties.SetAutomationId(button, id);
         button.Click += (_, _) => action();
         tools.Children.Add(button);
         return button;

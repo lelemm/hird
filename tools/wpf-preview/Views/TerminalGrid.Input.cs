@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -9,6 +10,9 @@ internal sealed partial class TerminalGrid
     internal event Action? Find;
     internal bool Exited { get; set; }
     internal bool Selection { get; set; }
+    internal JsonElement Menu { get; set; }
+    internal JsonElement SelectionMenu { get; set; }
+    private MainWindow? menuWindow;
     internal bool MouseReporting { get; set; }
 
     private (int Row, int Col)? hover;
@@ -48,6 +52,11 @@ internal sealed partial class TerminalGrid
             var key = e.Key == Key.System ? e.SystemKey : e.Key;
             var mods = Modifiers();
             if (preedit.Length > 0 || key == Key.ImeProcessed) return;
+            if ((key == Key.Apps && mods == 0) || (key == Key.F10 && mods == 1))
+            {
+                e.Handled = OpenGridMenu(null);
+                return;
+            }
             RestartBlink();
             if (mods == 5 && key == Key.F) Find?.Invoke();
             else
@@ -75,33 +84,17 @@ internal sealed partial class TerminalGrid
         MouseDown += (_, e) =>
         {
             Focus();
-            if (e.ChangedButton == MouseButton.Right && (!MouseReporting || (Modifiers() & 1) != 0))
-            {
-                var menu = new ContextMenu();
-                if (Selection)
-                {
-                    Item("Copy", () => Command?.Invoke("copy", null));
-                    Item("Add to composer", () => Command?.Invoke("add", null));
-                    Item("Search for this", () => Command?.Invoke("searchSelection", null));
-                }
-                else Item("Paste", Paste);
-                Item("Clear", () => Command?.Invoke("clear", null));
-                Item("Search", () => Find?.Invoke());
-                if (Exited) Item("Restart", () => Command?.Invoke("restart", null));
-                menu.IsOpen = true;
-                void Item(string title, Action click)
-                {
-                    var item = new MenuItem { Header = title };
-                    item.Click += (_, _) => click();
-                    menu.Items.Add(item);
-                }
-            }
-            else
+            if (e.ChangedButton != MouseButton.Right || (MouseReporting && (Modifiers() & 1) == 0) ||
+                !OpenGridMenu(e.GetPosition(this)))
             {
                 CaptureMouse();
                 MouseAction("down", e.GetPosition(this), e.ChangedButton.ToString(), e.ClickCount);
             }
             e.Handled = true;
+        };
+        IsVisibleChanged += (_, _) =>
+        {
+            if (!IsVisible) CloseGridMenu();
         };
         MouseLeave += (_, _) => Hover(null);
         KeyUp += (_, _) => Hover(Mouse.GetPosition(this));
@@ -123,6 +116,33 @@ internal sealed partial class TerminalGrid
             MouseAction("wheel", e.GetPosition(this), e.Delta > 0 ? "Up" : "Down", 0);
             e.Handled = true;
         };
+    }
+
+    internal void CloseGridMenu() => menuWindow?.DismissDialogMenu();
+
+    private bool OpenGridMenu(Point? point)
+    {
+        var items = Selection ? SelectionMenu : Menu;
+        if (items.ValueKind != JsonValueKind.Array || Window.GetWindow(this) is not MainWindow window ||
+            window.Content is not FrameworkElement root) return false;
+
+        CloseGridMenu();
+        menuWindow = window;
+        window.OpenDialogMenu(this, "terminal", items, id =>
+        {
+            switch (id)
+            {
+                case "terminal.copy": Command?.Invoke("copy", null); break;
+                case "terminal.paste": Paste(); break;
+                case "terminal.add": Command?.Invoke("add", null); break;
+                case "terminal.search.selection": Command?.Invoke("searchSelection", null); break;
+                case "terminal.select.all": Command?.Invoke("selectAll", null); break;
+                case "terminal.clear": Command?.Invoke("clear", null); break;
+                case "terminal.search.open": Find?.Invoke(); break;
+                case "terminal.restart": Command?.Invoke("restart", null); break;
+            }
+        }, TranslatePoint(point ?? new Point(), root), leadingCheck: false, onClose: () => menuWindow = null);
+        return menuWindow is not null;
     }
 
     private (int Col, int Row, bool Right, string Button, int Mods)? lastMotion;

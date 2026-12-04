@@ -204,22 +204,16 @@ struct Columns {
 impl Columns {
     fn new(ui: &Ui, section: &Section) -> Self {
         let mut actions = Vec::new();
-        // Set up and Revoke share a slot, independently of the presence of Retry or Remove.
-        for ids in [
-            &[ActionId::Retry][..],
-            &[ActionId::Revoke, ActionId::SetUp],
-            &[ActionId::UpdateDaemon],
-            &[ActionId::Remove],
-        ] {
+        for slot in ActionId::ROW_SLOTS {
             let width = section
                 .rows
                 .iter()
                 .flat_map(|row| &row.actions)
-                .filter(|action| ids.contains(&action.id))
+                .filter(|action| action.id.row_slot() == slot)
                 .map(|action| ux::button_size(ui, &button_text(action)).x)
                 .fold(0.0, f32::max);
             if width > 0.0 {
-                actions.push((ids[0], width));
+                actions.push((slot, width));
             }
         }
         let status = section
@@ -373,7 +367,7 @@ fn target_row(
     let mut x = actions_left;
     for &(slot, width) in &columns.actions {
         if let Some(action) = row.actions.iter().find(|action| {
-            action.id == slot || (slot == ActionId::Revoke && action.id == ActionId::SetUp)
+            action.id.row_slot() == slot
         }) {
             let size = ux::button_size(ui, &button_text(action));
             let hit = Rect::from_min_size(pos2(x + width - size.x, control_y - size.y / 2.0), size);
@@ -716,7 +710,7 @@ fn local_key_picker(app: &YaacApp) -> bool {
     }
 }
 
-fn flow_view(app: &YaacApp) -> Option<Flow> {
+pub(crate) fn flow_view(app: &YaacApp) -> Option<Flow> {
     if let Some(panel) = &app.ui.set.revoke {
         return Some(model::revoke_flow(
             &panel.revoke,
@@ -748,7 +742,7 @@ fn flow_view(app: &YaacApp) -> Option<Flow> {
         .map(model::import_flow)
 }
 
-fn poll_import(app: &mut YaacApp) {
+pub(crate) fn poll_import(app: &mut YaacApp) {
     if let Some(receiver) = &app.ui.set.ssh_import {
         match receiver.try_recv() {
             Ok(hosts) => {
@@ -814,17 +808,24 @@ fn open_ssh_flow(ui: &Ui, app: &mut YaacApp, action: ActionId, opener: Id) {
     reset_flow_focus(ui);
     match action {
         ActionId::AddSsh => app.ui.set.ssh = Some(SshPanel::new(app.now(), None)),
-        ActionId::Import => {
-            let (tx, rx) = mpsc::channel();
-            let ctx = ui.ctx().clone();
-            app.ui.set.ssh_import = Some(rx);
-            std::thread::spawn(move || {
-                let _ = tx.send(read_ssh_config_hosts());
-                ctx.request_repaint();
-            });
-        }
+        ActionId::Import => start_import(app),
         _ => {}
     }
+}
+
+pub(crate) fn start_import(app: &mut YaacApp) {
+    let (tx, rx) = mpsc::channel();
+    let ctx = app.ctx.clone();
+    app.ui.set.ssh_import = Some(rx);
+    std::thread::spawn(move || {
+        let _ = tx.send(read_ssh_config_hosts());
+        ctx.request_repaint();
+    });
+}
+
+pub(crate) fn cancel_import(app: &mut YaacApp) {
+    app.ui.set.ssh_import = None;
+    app.ui.set.ssh_config_hosts = None;
 }
 
 fn record_ready(app: &mut YaacApp, actions: &mut Vec<Action>) {
@@ -1473,6 +1474,34 @@ fn start_revoke(app: &mut YaacApp, target: Option<&TargetId>) {
         app.ui.set.ssh = None;
         app.ui.set.ssh_config_hosts = None;
         app.ui.set.ssh_import = None;
+    }
+}
+
+pub(crate) fn begin_confirmation(app: &mut YaacApp, view: Confirmation, target: Option<TargetId>) {
+    app.ui.set.target_confirmation = Some(PendingConfirmation {
+        view, target, opener: Id::NULL,
+    });
+}
+
+pub(crate) fn confirmation_view(app: &YaacApp) -> Option<yaac_core::dialog_view::DialogView> {
+    Some(app.ui.set.target_confirmation.as_ref()?.view.dialog(ssh_busy(app)))
+}
+
+pub(crate) fn resolve_confirmation(app: &mut YaacApp, name: &str) {
+    let Some(pending) = app.ui.set.target_confirmation.as_ref() else { return; };
+    let busy = ssh_busy(app);
+    if name != "cancel" && !pending.view.actions.iter().any(|action| {
+        action.id.as_str() == name && action.enabled && action.disabled_reason(busy).is_none()
+    }) {
+        return;
+    }
+    let pending = app.ui.set.target_confirmation.take().unwrap();
+    if name == ActionId::RemoveOnly.as_str() {
+        if let Some(target) = pending.target {
+            app.apply(vec![Action::RemoveTarget(target)]);
+        }
+    } else if pending.view.actions.iter().any(|action| action.id.as_str() == name && action.id.starts_revoke()) {
+        start_revoke(app, pending.target.as_ref());
     }
 }
 

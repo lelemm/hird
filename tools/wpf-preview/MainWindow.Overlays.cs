@@ -16,6 +16,7 @@ public partial class MainWindow
     private TextBlock? dialogHint;
     private Button? dialogSubmit;
     private Button? dialogCancel;
+    private Button? targetConfirmAlternate;
     private StackPanel? dialogFields;
     private StackPanel? dialogExtras;
     private PullRequestForm? pullRequestForm;
@@ -188,6 +189,22 @@ public partial class MainWindow
                 };
                 buttons.Children.Add(all);
             }
+            targetConfirmAlternate = null;
+            if (id == "settingsTarget" && actions.FirstOrDefault(action => Text(action, "kind") == "quiet") is
+                { ValueKind: JsonValueKind.Object } alternate)
+            {
+                var alternateName = Text(alternate, "name");
+                var button = DialogAction(Text(alternate, "label"), "quiet");
+                targetConfirmAlternate = button;
+                AutomationProperties.SetAutomationId(button, scope + ".action." + alternateName);
+                button.Click += (_, _) =>
+                {
+                    if (dialogDeciding) return;
+                    dialogDeciding = true;
+                    Send("dialog.action", new { id, instance, action = alternateName });
+                };
+                buttons.Children.Add(button);
+            }
             buttons.Children.Add(cancel);
             dialogBody = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8) };
             dialogHint = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0), Visibility = Visibility.Collapsed };
@@ -238,6 +255,13 @@ public partial class MainWindow
             };
             surface.Show();
             if (dialogExplicit) FocusDialogWhenArranged(surface, cancel);
+        }
+        if (id == "settingsTarget" && targetConfirmAlternate is { } alternateButton)
+        {
+            var item = descriptor.Value("actions").Elements().FirstOrDefault(action => Text(action, "kind") == "quiet");
+            alternateButton.ToolTip = item.Value("disabled").OptionalText();
+            alternateButton.IsEnabled = alternateButton.ToolTip is null;
+            ToolTipService.SetShowOnDisabled(alternateButton, true);
         }
         dialogBody!.Text = Text(data, "body");
         dialogBody.Visibility = dialogBody.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;

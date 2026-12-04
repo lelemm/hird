@@ -8,6 +8,18 @@ use crate::dialog_view::{Action, Block, DialogView, DialogWidth, Span};
 
 pub const GUIDANCE: &str = "Use a yaac. skill ID in chat to load it on the agent’s target. Enable automatic use if the model should also consider it when relevant.";
 
+pub const CATALOG: &str = "Skill catalog";
+pub const NEW_SKILL: &str = "New skill";
+pub const EDIT_SKILL: &str = "Edit skill";
+pub const SAVE_SKILL: &str = "Save skill";
+pub const CLOSE_EDITOR: &str = "Close editor";
+pub const REMOVE_SKILL: &str = "Remove…";
+pub const OPEN_SKILL: &str = "Edit";
+pub const ACTIVATION: &str = "Activation";
+pub const HEADER_CONTROLS: [(&str, &str); 3] = [
+    ("new", NEW_SKILL), ("import", "Import folder…"), ("refresh", "Refresh"),
+];
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Row<'a> {

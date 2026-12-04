@@ -50,6 +50,7 @@ public partial class SettingsView
         var selector = preferenceRows.Select(row => row.Control).OfType<Button>()
             .FirstOrDefault(button => AutomationProperties.GetAutomationId(button) == descriptor);
         if (selector?.IsEnabled == true) selector.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        else current?.ShowCaptureChoice(setting);
     }
 
     private void RenderPreferences(JsonElement page, Panel panel)

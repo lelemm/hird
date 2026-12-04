@@ -18,6 +18,10 @@ use yaac_core::state::HelloOutcome;
 use yaac_protocol::attach::{ConnectionStatus, SshTransport, TargetTransport, WslTransport};
 use yaac_protocol::{InstanceId, TargetId};
 
+mod auxiliary;
+mod hubs;
+mod targets;
+
 const REPOSITORY: &str = "https://github.com/lelemm/yaac";
 
 fn action(id: &str, label: &str, enabled: bool) -> Value {
@@ -75,6 +79,12 @@ fn section(id: &str, title: &str, rows: Vec<Value>) -> Value {
     section
 }
 
+fn setting_section(id: &str, label: &str, rows: Vec<Value>) -> Value {
+    with(section(id, label, rows), json!({
+        "kind": "setting", "anchor": format!("settings.section.{id}"),
+    }))
+}
+
 fn tone(mark: Mark) -> &'static str {
     match mark {
         Mark::Done => "success",
@@ -87,7 +97,7 @@ fn tone(mark: Mark) -> &'static str {
 
 fn settings_target<'a>(app: &'a YaacApp, target: Option<&'a TargetId>) -> Option<&'a TargetId> {
     let state = &app.client.state;
-    target.filter(|t| state.target(t).is_some()).or_else(|| {
+    target.or(app.ui.set.providers_target.as_ref()).filter(|t| state.target(t).is_some()).or_else(|| {
         state
             .targets
             .iter()
@@ -98,6 +108,7 @@ fn settings_target<'a>(app: &'a YaacApp, target: Option<&'a TargetId>) -> Option
 }
 
 pub(super) fn upkeep(app: &mut YaacApp, target: Option<&TargetId>) {
+    crate::settings::targets::poll_import(app);
     let mut actions = Vec::new();
     if let Some(s) = &mut app.ui.set.ssh
         && let Phase::Ready(record) = &s.setup.phase
@@ -191,15 +202,19 @@ pub(super) fn view(app: &YaacApp, target: Option<&TargetId>) -> Value {
     }
     let page = app.ui.settings_page;
     let content = match page {
+        Page::Targets if app.ui.platform != yaac_core::input::Platform::Android => targets::view(app),
         Page::Targets => targets(app),
         Page::Providers => providers(app, target),
         Page::Skills => crate::catalog_settings::wpf_view(app),
         Page::Appearance if app.ui.platform != yaac_core::input::Platform::Android => appearance_native(app),
         Page::Appearance => appearance(app),
         Page::Window => window(app),
+        Page::Android if app.ui.platform != yaac_core::input::Platform::Android => auxiliary::android(app),
         Page::Android => android(app),
         Page::Terminal => terminal_settings(app),
-        Page::Keyboard if app.ui.platform != yaac_core::input::Platform::Android => keyboard_native(app),
+        Page::Keyboard if app.ui.platform != yaac_core::input::Platform::Android => json!({
+            "keyboard": model::keyboard::view(&app.ui.bindings, app.ui.set.keys.recording),
+        }),
         Page::Keyboard => keyboard(app),
         Page::Approvals => {
             let choices = model::explanation_choices(&app.client.state);
@@ -238,8 +253,11 @@ pub(super) fn view(app: &YaacApp, target: Option<&TargetId>) -> Value {
             ]);
             json!({ "sections": [section("notifications", "Notifications", rows)] })
         }
+        Page::Hubs if app.ui.platform != yaac_core::input::Platform::Android => hubs::view(app),
         Page::Hubs => hubs_page(app),
+        Page::Advanced if app.ui.platform != yaac_core::input::Platform::Android => auxiliary::advanced(app),
         Page::Advanced => advanced(app),
+        Page::About if app.ui.platform != yaac_core::input::Platform::Android => auxiliary::about(app),
         Page::About => about(app),
     };
     with(
@@ -733,76 +751,95 @@ fn target_options(app: &YaacApp) -> Vec<Value> {
 
 fn providers(app: &YaacApp, target: Option<&TargetId>) -> Value {
     let state = &app.client.state;
+    let native = app.ui.platform != yaac_core::input::Platform::Android;
     let target = settings_target(app, target);
+    let view = target.and_then(|t| model::providers_view(state, t));
+    let offline = view.as_ref().and_then(|v| v.offline_reason());
     let refresh = target.and_then(|id| state.target(id)).map(|target| {
-        with(
-            args(
-                action("providers.refresh", "Refresh", target.connected()),
-                json!({ "target": target.entry.id }),
-            ),
-            json!({ "detail": "Re-check all providers and models on this target" }),
-        )
+        with(args(action("providers.refresh", "Refresh", target.connected()), json!({ "target": target.entry.id })),
+            json!({ "detail": offline.as_deref().unwrap_or("Re-check all providers and models on this target") }))
     });
-    let mut sections = vec![section(
-        "target",
-        "",
-        vec![json!({
-            "id": "selection", "layout": "inline",
-            "fields": [choice("target", "Target", target.map(TargetId::as_str), "providers.target", target_options(app))],
-            "actions": refresh.into_iter().collect::<Vec<_>>()
-        })],
-    )];
+    let mut target_selector = choice("target", "Target", target.map(TargetId::as_str), "providers.target", target_options(app));
+    let mut connection = Vec::new();
+    if native {
+        target_selector = with(target_selector, json!({ "type": "selector", "label": "", "accessName": "Target",
+            "anchor": "settings.row.providerTarget.choice", "menu": "providerTarget" }));
+        connection.push(json!({
+            "id": "selection", "label": "Target", "layout": "setting", "anchor": "settings.row.providerTarget",
+            "detail": offline.as_ref().map(|_| model::PROVIDER_OFFLINE_CAPTION), "fields": [target_selector],
+        }));
+    } else {
+        connection.push(json!({ "id": "selection", "layout": "inline", "fields": [target_selector],
+            "actions": refresh.iter().collect::<Vec<_>>() }));
+    }
     if let Some(record) = target.and_then(|id| state.target(id)) {
         let pending = app.client.session_discovery_pending(&record.entry.id);
         if let Some(on) = record.session_discovery {
-            let toggle = args(
-                toggle("providers.sessionDiscovery", "Automatic session discovery", on, record.connected() && !pending),
-                json!({ "target": record.entry.id }),
-            );
-            sections.push(section("session-discovery", "", vec![json!({
-                "id": "automatic", "layout": "form",
-                "detail": "Scan this target for sessions started in its harnesses.",
-                "actions": [toggle],
-            })]));
+            let reason = offline.as_deref().or(pending.then_some(model::PROVIDER_DISCOVERY_PENDING));
+            let mut control = args(toggle("providers.sessionDiscovery", model::PROVIDER_DISCOVERY,
+                on, record.connected() && !pending), json!({ "target": record.entry.id }));
+            if native {
+                control = with(control, json!({ "anchor": "settings.row.providerDiscovery.toggle", "iconOnly": true,
+                    "detail": reason }));
+            }
+            connection.push(json!({
+                "id": "automatic", "layout": if native { "setting" } else { "form" },
+                "label": native.then_some(model::PROVIDER_DISCOVERY),
+                "anchor": "settings.row.providerDiscovery", "detail": model::PROVIDER_DISCOVERY_CAPTION,
+                "actions": [control],
+            }));
         } else if record.connected() {
-            sections.push(section("session-discovery", "", vec![json!({
-                "id": "unavailable",
-                "detail": if pending { "Reading session discovery…" } else { "Automatic session discovery settings require an updated target daemon." },
-            })]));
+            connection.push(json!({ "id": "unavailable",
+                "detail": if pending { model::PROVIDER_DISCOVERY_LOADING } else { model::PROVIDER_DISCOVERY_UNAVAILABLE },
+            }));
         }
     }
-    let Some(v) = target.and_then(|t| model::providers_view(state, t)) else {
+    let mut sections = if native {
+        let actions: Vec<_> = refresh.into_iter().map(|control| with(control, json!({
+            "anchor": "settings.section.providerTarget.action", "kind": "quiet"
+        }))).collect();
+        vec![with(setting_section("providerTarget", model::PROVIDER_CONNECTION, connection),
+            json!({ "actions": actions, "inlineActions": true }))]
+    } else {
+        vec![section("target", "", connection)]
+    };
+    let Some(v) = view else {
         return json!({ "sections": sections, "detail": "No target is connected." });
     };
     let target = &v.target;
     let mut rows = Vec::new();
     for row in &v.rows {
         let context = json!({ "target": target, "instance": row.instance });
-        let mut actions = vec![
-            args(
-                toggle("provider.enabled", "Enabled", row.enabled, !v.offline),
-                context.clone(),
-            ),
-            args(
-                action("providers.refresh", "Refresh", !v.offline),
-                context.clone(),
-            ),
-        ];
-        if row.editable {
-            actions.extend([
-                args(action("provider.edit", "Edit", !v.offline), context.clone()),
-                args(
-                    action("provider.remove", "Remove", !v.offline),
-                    context.clone(),
-                ),
-            ]);
+        let base = format!("settings.row.provider.{}.{}", target, row.instance);
+        let mut actions: Vec<_> = model::PROVIDER_INSTANCE_CONTROLS.into_iter()
+            .filter(|(id, _)| *id == "refresh" || row.editable)
+            .map(|(id, label)| {
+                let command = if id == "refresh" { "providers.refresh".into() } else { format!("provider.{id}") };
+                let mut control = args(action(&command, label, !v.offline), context.clone());
+                if native {
+                    control = with(control, json!({ "anchor": format!("{base}.action.{id}"),
+                        "kind": "quiet", "detail": offline,
+                    }));
+                }
+                control
+            }).collect();
+        let mut on = args(toggle("provider.enabled", if native { &row.name } else { "Enabled" }, row.enabled, !v.offline), context.clone());
+        if native {
+            on = with(on, json!({ "anchor": format!("{base}.toggle"), "iconOnly": true, "detail": offline }));
         }
+        if native { actions.push(on); } else { actions.insert(0, on); }
         let mut facts = row.facts.clone();
         if let Some(socket) = &row.socket {
             facts.push(format!("`{socket}`"));
         }
-        rows.push(json!({ "id": format!("{}:{}", target, row.instance), "label": row.name, "status": row.status,
-            "detail": facts.join(" · "), "tone": tone(row.mark), "actions": actions }));
+        let mut instance = json!({ "id": format!("{}:{}", target, row.instance), "label": row.name, "status": row.status,
+            "detail": facts.join(" · "), "tone": tone(row.mark), "actions": actions });
+        if native {
+            instance = with(instance, json!({ "anchor": base, "layout": "setting", "bold": true,
+                "detail": row.caption(), "status": row.status_phrase(),
+            }));
+        }
+        rows.push(instance);
         if let Some((edit_target, instance, name, socket)) = &app.ui.set.edit
             && edit_target == target
             && instance == &row.instance
@@ -897,7 +934,14 @@ fn providers(app: &YaacApp, target: Option<&TargetId>) -> Value {
             }
         }
     }
-    sections.push(section("instances", "Instances", rows));
+    if native {
+        let reason = offline.as_deref().or(v.kinds.is_empty().then_some(model::NO_PROVIDER_KIND));
+        sections.push(with(setting_section("providerInstances", &format!("Instances on {}", v.target_name), vec![]),
+            json!({ "inlineActions": true, "actions": [with(action("provider.openAdd", model::ADD_PROVIDER_INSTANCE, reason.is_none()),
+                json!({ "kind": "quiet", "anchor": "settings.section.providerInstances.action", "detail": reason }))] })));
+    } else {
+        sections.push(section("instances", "Instances", std::mem::take(&mut rows)));
+    }
 
     let active_kind = app
         .ui
@@ -912,7 +956,10 @@ fn providers(app: &YaacApp, target: Option<&TargetId>) -> Value {
         .map(|kind| action(kind.as_str(), &model::kind_label(state, kind), true))
         .collect();
     let mut add_fields = vec![
-        with(choice("kind", "Kind", active_kind.map(|kind| kind.as_str()), "provider.kind", choices), json!({ "required": true })),
+        with(choice("kind", "Kind", active_kind.map(|kind| kind.as_str()), "provider.kind", choices), json!({
+            "required": true, "type": if native { "selector" } else { "choice" },
+            "anchor": "settings.row.providerKind.choice", "menu": "providerKind",
+        })),
         with(field("name", "Name (optional)", "", "Name"), json!({ "validation": "any" })),
         with(field("socket", "Socket (optional)", "", "/path/to/control.sock"), json!({ "validation": "any" })),
     ];
@@ -920,11 +967,28 @@ fn providers(app: &YaacApp, target: Option<&TargetId>) -> Value {
     if active_kind.is_some_and(|k| v.home_kinds.contains(k)) {
         add_fields.push(with(field("home", "Harness home (optional)", "", "Harness default"), json!({ "validation": "any" })));
     }
-    sections.push(section("add", "Add instance", vec![json!({
-        "id": format!("add:{}", target), "layout": "inline", "detail": "A second instance of a kind needs a name, its own socket, or its own harness home.",
-        "fields": add_fields,
-        "actions": [submit(args(action("provider.add", "Add", !v.offline && active_kind.is_some()), json!({ "target": target })), true)]
-    })]));
+    if !native || app.ui.set.providers_add_open {
+        let mut controls = vec![submit(args(action("provider.add", "Add", !v.offline && active_kind.is_some()),
+            json!({ "target": target })), true)];
+        if native {
+            controls[0] = primary(with(controls[0].clone(), json!({ "anchor": "settings.flow.addInstance.action.add" })));
+            controls.push(with(cancel("provider.closeAdd", "Cancel"),
+                json!({ "anchor": "settings.flow.addInstance.action.cancel" })));
+        }
+        let mut add = section("add", model::ADD_PROVIDER_INSTANCE, vec![json!({
+            "id": format!("add:{target}"),
+            "layout": if native { "form" } else { "inline" },
+            "detail": "A second instance of a kind needs a name, its own socket, or its own harness home.",
+            "fields": add_fields, "actions": controls,
+        })]);
+        if native {
+            add = with(add, json!({ "kind": "panel", "anchor": "settings.flow.addInstance", "focus": true }));
+        }
+        sections.push(add);
+    }
+    if native {
+        sections.push(with(section("instances", "", rows), json!({ "kind": "settingContinuation" })));
+    }
     for other in state.targets.iter().filter(|t| &t.entry.id != target) {
         if let Some(view) = model::providers_view(state, &other.entry.id) {
             let needs: Vec<_> = view.rows.iter().filter(|r| r.mark != Mark::Done).map(|row| json!({
@@ -940,7 +1004,7 @@ fn providers(app: &YaacApp, target: Option<&TargetId>) -> Value {
         }
     }
     json!({
-        "detail": if v.offline { format!("{} is not connected · showing what was last read.", v.target_name) } else { String::new() },
+        "detail": if !native && v.offline { format!("{} is not connected · showing what was last read.", v.target_name) } else { String::new() },
         "sections": sections
     })
 }
@@ -1141,16 +1205,6 @@ fn voice_language_row(app: &YaacApp) -> Value {
 /// setting is the hub's; in the Android app the page says so, naming the hub's computer.
 fn android(app: &YaacApp) -> Value {
     let hub = &app.client.state.hub;
-    if app.ui.platform != yaac_core::input::Platform::Android {
-        let view = model::auxiliary::android(&app.client.state);
-        let control = view.tailscale;
-        return json!({ "sections": [section("tailscale", "Tailscale", vec![
-            json!({ "id": "tailscale", "label": control.name, "detail": control.caption,
-                "actions": [with(toggle("android.tailscale", control.name, control.on, control.disabled.is_none()),
-                    json!({ "detail": control.disabled }))] }),
-            json!({ "id": "tailscaleStatus", "status": view.status }),
-        ])] });
-    }
     let pc = app.hub_machine().unwrap_or_else(|| "the PC".into());
     let detail = format!("This setting belongs to the hub on {pc}. With it on, the hub accepts this phone over Tailscale, only from devices signed in to the same Tailscale account. Nothing is paired or stored. Turning it off ends this phone's connection.");
     json!({
@@ -1192,34 +1246,6 @@ fn terminal_settings(app: &YaacApp) -> Value {
         "id": id, "actions": [toggle(&format!("terminal.{id}"),label,enabled,true)]
     })).collect();
     json!({ "sections": [section("clipboard","Clipboard and selection",rows)] })
-}
-
-fn keyboard_native(app: &YaacApp) -> Value {
-    let view = model::keyboard::view(&app.ui.bindings, app.ui.set.keys.recording);
-    let sections: Vec<_> = view.sections.into_iter().map(|group| {
-        let rows = group.rows.into_iter().map(|row| {
-            let mut shortcut = json!({ "id": "shortcut", "type": "shortcut", "value": row.shortcut,
-                "anchor": format!("settings.row.key.{}.shortcut", row.id), "accessibleName": row.name,
-                "captureLabel": model::keyboard::RECORD_LABEL });
-            let mut actions = Vec::new();
-            let params = json!({ "command": row.id });
-            if row.fixed.is_none() {
-                shortcut["action"] = json!(format!("keys.record/{}", row.id));
-                actions.extend([
-                    args(action("keys.clear", "Clear", row.clear), params.clone()),
-                    args(action("keys.reset", "Reset", row.reset), params.clone())
-                ]);
-            }
-            if let Some(on) = row.in_terminal {
-                actions.push(args(toggle("keys.inTerminal", "Works in the terminal", on, true), params));
-            }
-            json!({ "id": format!("key.{}", row.id), "label": row.name, "detail": row.caption,
-                "fields": [shortcut], "actions": actions })
-        }).collect();
-        section(group.id, group.title, rows)
-    }).collect();
-    json!({ "detail": model::keyboard::RECORD_HELP,
-        "actions": [action("keys.resetAll", "Reset all", view.reset_all)], "sections": sections })
 }
 
 fn keyboard(app: &YaacApp) -> Value {
@@ -1548,12 +1574,7 @@ fn about(app: &YaacApp) -> Value {
         .enumerate()
         .map(|(i, c)| component_row(c, &format!("component-{i}"), false, None))
         .collect();
-    let last_checked = if app.updater.refreshing {
-        Some("Checking for a release…".into())
-    } else { app.updater.last_checked.map(|when| {
-        let local = chrono::DateTime::<chrono::Local>::from(when);
-        format!("Last checked {}", local.format("%Y-%m-%d %H:%M"))
-    }) };
+    let last_checked = crate::settings::release_status(app);
     components.push(component_row(
         components::release(&app.updater.check, crate::BUILD),
         "release",
@@ -1716,6 +1737,7 @@ pub(super) fn command(
             return Ok(());
         }
         "ssh.add" => {
+            crate::settings::targets::cancel_import(app);
             app.ui.set.ssh = Some(SshPanel::new(app.now(), None));
             app.ui.set.revoke = None;
             if !app.ui.settings || app.ui.settings_page != Page::Targets {
@@ -1728,6 +1750,9 @@ pub(super) fn command(
         "target.updateDaemon" => Action::UpdateDaemon(target_id(app, values)?),
         "target.remove" => {
             let target = target_id(app, values)?;
+            if app.ui.platform != yaac_core::input::Platform::Android {
+                return targets::begin_confirmation(app, &target, model::targets_page::ActionId::Remove);
+            }
             if app
                 .client
                 .state
@@ -1754,6 +1779,16 @@ pub(super) fn command(
             return Ok(());
         }
         "wsl.enabled" if app.host_windows => Action::WslOn(checked(values)?),
+        "wsl.open" if app.host_windows && app.client.state.wsl_on => {
+            app.ui.set.wsl_add_open = true;
+            Action::LoadDistros
+        }
+        "wsl.close" => {
+            app.ui.set.wsl_add_open = false;
+            app.ui.set.wsl_distro.clear();
+            app.ui.set.wsl_user.clear();
+            return Ok(());
+        }
         "wsl.refresh" if app.host_windows && app.client.state.wsl_on => Action::LoadDistros,
         "wsl.choose" if app.host_windows && app.client.state.wsl_on => {
             let distro = string(values, "distro");
@@ -1784,6 +1819,10 @@ pub(super) fn command(
                 return Err("Choose a distribution to add.".into());
             }
             let user = string(values, "user").trim();
+            if user.contains('\0') {
+                return Err("Remove the null character from the user name.".into());
+            }
+            app.ui.set.wsl_add_open = false;
             let name = if user.is_empty() {
                 format!("wsl: {distro}")
             } else {
@@ -1817,6 +1856,14 @@ pub(super) fn command(
             app.ui.set.add_kind = Some(provider_kind(app, target, values)?);
             return Ok(());
         }
+        "provider.openAdd" => {
+            app.ui.set.providers_add_open = true;
+            return Ok(());
+        }
+        "provider.closeAdd" => {
+            app.ui.set.providers_add_open = false;
+            return Ok(());
+        }
         "provider.add" => {
             let target = connected_target(app, values)?;
             let kind = provider_kind(app, &target, values)?;
@@ -1828,6 +1875,7 @@ pub(super) fn command(
             if name.is_empty() && socket.is_empty() && home.is_empty() {
                 return Err("Supply a name, socket or harness home for the instance.".into());
             }
+            app.ui.set.providers_add_open = false;
             Action::AddInstance(target, kind, name.to_owned(), socket.to_owned(), home.to_owned())
         }
         "provider.cancel" => {
@@ -2061,6 +2109,22 @@ pub(super) fn command(
             }
             return Ok(());
         }
+        "hubs.openAdd" => {
+            app.ui.set.hub_add_open = true;
+            return Ok(());
+        }
+        "hubs.closeAdd" => {
+            app.ui.set.hub_add_open = false;
+            return Ok(());
+        }
+        "hubs.saveRename" => {
+            let (key, _) = app.ui.hub_rename.take().ok_or("The rename form has closed.")?;
+            Action::RenameHub(key, string(values, "label").to_owned())
+        }
+        "hubs.cancelRename" => {
+            app.ui.hub_rename = None;
+            return Ok(());
+        }
         "hubs.retry" => Action::RetryHub,
         "hubs.reclaim" => Action::ReclaimHub,
         "hubs.add" => Action::AddHub(string(values, "address").to_owned(), string(values, "label").to_owned()),
@@ -2252,6 +2316,7 @@ pub(super) fn keyboard_command(app: &mut YaacApp, id: &str, values: &Value) -> R
         }
         "keys.resetAll" => {
             app.ui.bindings.reset_all();
+            app.ui.bindings.in_terminal.clear();
             app.ui.set.keys = crate::keyboard::KeysUi::default();
         }
         "keys.cancel" => app.ui.set.keys.conflict = None,
@@ -2277,7 +2342,12 @@ pub(super) fn keyboard_command(app: &mut YaacApp, id: &str, values: &Value) -> R
 
 fn ssh_command(app: &mut YaacApp, id: &str, values: &Value) -> Result<(), String> {
     match id {
-        "ssh.import" => app.ui.set.ssh_config_hosts = Some(ssh_config_hosts()),
+        "ssh.import" => {
+            app.ui.set.ssh = None;
+            app.ui.set.revoke = None;
+            app.ui.set.ssh_config_hosts = None;
+            crate::settings::targets::start_import(app);
+        }
         id if id.starts_with("ssh.importHost.") => {
             let host = string(values, "host");
             if !app
@@ -2398,6 +2468,7 @@ fn ssh_command(app: &mut YaacApp, id: &str, values: &Value) -> Result<(), String
             s.setup.try_again();
         }
         "ssh.close" => {
+            crate::settings::targets::cancel_import(app);
             if app
                 .ui
                 .set
@@ -2410,6 +2481,9 @@ fn ssh_command(app: &mut YaacApp, id: &str, values: &Value) -> Result<(), String
         }
         "ssh.revoke" => {
             let target = target_id(app, values)?;
+            if app.ui.platform != yaac_core::input::Platform::Android {
+                return targets::begin_confirmation(app, &target, model::targets_page::ActionId::Revoke);
+            }
             let record = app
                 .client
                 .state
@@ -2435,6 +2509,9 @@ fn ssh_command(app: &mut YaacApp, id: &str, values: &Value) -> Result<(), String
             start_revoke(app, target, conn, key);
         }
         "ssh.revokeReady" => {
+            if app.ui.platform != yaac_core::input::Platform::Android {
+                return targets::confirm_ready_revoke(app);
+            }
             let s = app
                 .ui
                 .set
@@ -2509,31 +2586,6 @@ fn start_revoke(
     app.ui.set.revoke = Some(RevokePanel { target, revoke });
     app.ui.set.ssh = None;
     app.ui.set.remove_confirm = None;
-}
-
-fn ssh_config_hosts() -> Vec<String> {
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
-    let Some(config) = home.and_then(|h| {
-        std::fs::read_to_string(std::path::Path::new(&h).join(".ssh").join("config")).ok()
-    }) else {
-        return Vec::new();
-    };
-    let mut result = Vec::new();
-    for line in config.lines() {
-        let line = line.split('#').next().unwrap_or_default();
-        let mut parts = line.split_whitespace();
-        if parts
-            .next()
-            .is_some_and(|key| key.eq_ignore_ascii_case("host"))
-        {
-            for alias in parts {
-                if !alias.contains(['*', '?', '!']) && !result.iter().any(|seen| seen == alias) {
-                    result.push(alias.to_owned());
-                }
-            }
-        }
-    }
-    result
 }
 
 #[cfg(test)]
@@ -2766,26 +2818,31 @@ mod tests {
         let page = view(&app, None);
         assert_eq!(page["page"], "hubs");
         let rows = &page["sections"][0]["rows"];
-        assert_eq!(rows[0]["label"], "✓ This PC");
+        assert_eq!(rows[0]["label"], "This PC");
+        assert_eq!(rows[0]["selected"], true);
         let remove = rows[0]["actions"].as_array().unwrap().iter().find(|a| a["id"] == "hubs.removeLocal").unwrap();
         assert_eq!(remove["enabled"], true, "This PC can be removed: its hub is retired (P435)");
         assert!(remove.get("confirm").is_none(), "its confirmation is a panel of its own");
         let select = &rows[1]["actions"][0];
         assert_eq!((select["id"].as_str(), select["values"]["index"].as_u64()), (Some("hubs.select"), Some(1)));
+        command(&mut app, &mut None, "settings.action", &json!({ "id": "hubs.openAdd" })).unwrap();
         command(&mut app, &mut None, "settings.action", &json!({ "id": "hubs.add", "values": { "address": "", "label": "" } })).unwrap();
-        assert!(view(&app, None)["sections"][1]["rows"][0]["status"].as_str().unwrap().contains("Tailscale name"));
+        let add_page = view(&app, None);
+        let add = add_page["sections"].as_array().unwrap().iter().find(|section| section["id"] == "addHub").unwrap();
+        assert!(add["rows"][0]["status"].as_str().unwrap().contains("Tailscale name"));
 
-        // Rename…: a dialog with the label; the label wins over the hub's own name, empty goes back.
+        // Rename…: the inline form starts with the label, and leaving it empty returns to the hub's own name.
         let rename = rows[1]["actions"].as_array().unwrap().iter().find(|a| a["id"] == "hubs.rename").unwrap();
         command(&mut app, &mut None, "settings.action", &json!({ "id": "hubs.rename", "values": rename["values"] })).unwrap();
-        let dialog = crate::wpf::dialogs::view(&app);
-        assert_eq!((dialog["id"].as_str(), dialog["fields"][0]["value"].as_str()), (Some("hubRename"), Some("Lab")));
-        crate::wpf::dialogs::command(&mut app, "dialog.submit", &json!({ "id": "hubRename", "values": { "label": " Home " } })).unwrap();
+        let rename_page = view(&app, None);
+        let form = rename_page["sections"].as_array().unwrap().iter().find(|section| section["id"] == "renameHub").unwrap();
+        assert_eq!(form["rows"][0]["fields"][0]["value"], "Lab");
+        command(&mut app, &mut None, "settings.action", &json!({ "id": "hubs.saveRename", "values": { "label": " Home " } })).unwrap();
         assert!(app.ui.hub_rename.is_none());
         assert_eq!(crate::wpf::hubs_view(&app)["list"][1]["name"], "Home");
         assert_eq!(crate::wpf::hubs_view(&app)["badge"], "T");
         command(&mut app, &mut None, "settings.action", &json!({ "id": "hubs.rename", "values": rename["values"] })).unwrap();
-        crate::wpf::dialogs::command(&mut app, "dialog.submit", &json!({ "id": "hubRename", "values": { "label": "" } })).unwrap();
+        command(&mut app, &mut None, "settings.action", &json!({ "id": "hubs.saveRename", "values": { "label": "" } })).unwrap();
         assert_eq!(crate::wpf::hubs_view(&app)["list"][1]["name"], "lab");
 
         // Transfer hub to…: ineligible targets greyed with why; Transfer only once one is picked.
@@ -2797,7 +2854,7 @@ mod tests {
         ]));
         let transfer = |app: &YaacApp| {
             let v = view(app, None);
-            let hub = v["sections"].as_array().unwrap().iter().find(|s| s["id"] == "hub").unwrap().clone();
+            let hub = v["sections"].as_array().unwrap().iter().find(|s| s["id"] == "transfer").unwrap().clone();
             hub["rows"].as_array().unwrap().clone()
         };
         let rows = transfer(&app);
@@ -2891,7 +2948,9 @@ mod tests {
         let local = TargetId::new("local");
         let remote = TargetId::new("devbox");
         let toggle = |app: &YaacApp, target: &TargetId| {
-            providers(app, Some(target))["sections"][1]["rows"][0]["actions"][0].clone()
+            let page = providers(app, Some(target));
+            page["sections"][0]["rows"].as_array().unwrap().iter().find(|row| row["id"] == "automatic")
+                .unwrap()["actions"][0].clone()
         };
         assert_eq!(toggle(&app, &local)["id"], "providers.sessionDiscovery");
         assert_eq!(toggle(&app, &local)["checked"], true);
@@ -2985,7 +3044,7 @@ mod tests {
         target.providers.clear();
 
         let view = providers(&app, Some(&local));
-        let refresh = &view["sections"][0]["rows"][0]["actions"][0];
+        let refresh = &view["sections"][0]["actions"][0];
         assert_eq!(refresh["id"], "providers.refresh");
         assert_eq!(refresh["enabled"], true);
         assert_eq!(refresh["values"], json!({ "target": local }));

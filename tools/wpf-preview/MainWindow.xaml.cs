@@ -174,6 +174,7 @@ public partial class MainWindow : Window
     internal async Task CaptureDemoAsync(Func<Controller> connect, string file)
     {
         captureFile = file;
+        BrowserPane.Capturing = true;
         await StartAsync(connect);
         if (!closed && !captureQueued)
             FailCapture("The controller closed before returning a demo frame.");
@@ -185,9 +186,11 @@ public partial class MainWindow : Window
     private string captureSettingsChoice = "";
     private string captureSectionMenu = "";
     private bool captureBrowserTools;
+    private bool capturePaneAdd;
+    private bool? captureDocumentMenu;
     private bool capturedShell, capturedTranscript, capturedBrowser;
 
-    private void SaveDemoCapture()
+    private async void SaveDemoCapture()
     {
         try
         {
@@ -203,11 +206,18 @@ public partial class MainWindow : Window
             if (captureSidebarDrawer && NarrowWorkspace) OpenNarrowSidebar();
             else UpdatePaneLayout();
             root.UpdateLayout();
+            // Document decoding and terminal painting run independently of the first browser view.
+            // Let their dispatcher work finish before recording the fixture.
+            for (int attempt = 0; attempt < 24 &&
+                (!BrowserPane.PaneCaptureReady || panelTabs is { PaneCaptureReady: false }); attempt++)
+                await Task.Delay(50);
             ApplyCommanderCapturePose();
             if (captureSettingsPages && settingsOpen) SettingsPane.ShowCapturePageMenu();
             if (settingsOpen && captureSettingsChoice.Length > 0) SettingsPane.ShowCaptureChoice(captureSettingsChoice);
             if (captureCalendarOpen) captureCalendar?.Invoke();
             if (captureBrowserTools) BrowserPane.ShowCaptureToolMenu();
+            if (capturePaneAdd) BrowserPane.ShowCaptureAddMenu();
+            if (captureDocumentMenu is bool selected) BrowserPane.ShowCaptureDocumentMenu(selected);
             if (captureSectionMenu.Length > 0 && IsIncludedInCapture(SidebarPane, root))
                 SidebarPane.ShowCaptureHeaderMenu(captureSectionMenu);
             root.UpdateLayout();
@@ -301,7 +311,7 @@ public partial class MainWindow : Window
     {
         if (closed) return;
         if (frame.TryGetProperty("terminalPasteConfirm", out var pastePrompt)) ConfirmTerminalPaste(pastePrompt);
-        if (frame.TryGetProperty("terminalFocus", out var focus))
+        if (TopModal is null && frame.TryGetProperty("terminalFocus", out var focus))
         {
             if (focus.Flag("composer")) ComposerPane.Editor.Focus();
             else
@@ -353,6 +363,9 @@ public partial class MainWindow : Window
             captureSettingsChoice = Text(frame, "captureSettingsChoice");
             captureSectionMenu = Text(frame, "captureSectionMenu");
             captureBrowserTools = Flag(frame, "captureBrowserTools");
+            capturePaneAdd = Flag(frame, "capturePaneAdd");
+            captureDocumentMenu = frame.Value("captureDocumentMenu").ValueKind is JsonValueKind.True or JsonValueKind.False
+                ? Flag(frame, "captureDocumentMenu") : null;
             if (frame.Value("captureCommanderScroll") is { ValueKind: JsonValueKind.Number } scroll)
                 captureCommanderScroll = scroll.GetDouble();
         }

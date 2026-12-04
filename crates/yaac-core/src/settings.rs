@@ -637,6 +637,19 @@ impl HomeConfirm {
     }
 }
 
+pub const PROVIDER_CONNECTION: &str = "Connection";
+pub const ADD_PROVIDER_INSTANCE: &str = "Add instance";
+pub const PROVIDER_OFFLINE_CAPTION: &str = "Not connected · showing what was last read.";
+pub const NO_PROVIDER_KIND: &str = "This target has not reported a harness kind.";
+pub const PROVIDER_DISCOVERY: &str = "Automatic session discovery";
+pub const PROVIDER_DISCOVERY_CAPTION: &str = "Look for sessions started directly in the target’s harnesses.";
+pub const PROVIDER_DISCOVERY_PENDING: &str = "Wait for the current change to finish.";
+pub const PROVIDER_DISCOVERY_LOADING: &str = "Reading session discovery…";
+pub const PROVIDER_DISCOVERY_UNAVAILABLE: &str = "Session discovery settings require an updated target daemon.";
+
+pub const PROVIDER_INSTANCE_CONTROLS: [(&str, &str); 3] =
+    [("refresh", "Refresh"), ("edit", "Edit"), ("remove", "Remove")];
+
 /// The Providers page for one target.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProvidersView {

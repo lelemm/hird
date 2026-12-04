@@ -17,6 +17,9 @@ public partial class SettingsView
 {
     private sealed class Field
     {
+        private string showLabel = "Show";
+        private string hideLabel = "Hide";
+        private Button? browseButton;
         private readonly SettingsView owner;
         private readonly Action changed;
         private readonly TextBlock label = Heading(12);
@@ -28,8 +31,6 @@ public partial class SettingsView
         private string remote = "";
         private string fontSample = "";
         private bool codeFont;
-        private string shortcutLabel = "";
-        private string captureLabel = "";
         private readonly string radioGroup = Guid.NewGuid().ToString();
         private bool initialized;
         private bool applying;
@@ -38,16 +39,17 @@ public partial class SettingsView
         private bool clearOnSubmit;
         private bool enabled;
         private bool revealed;
-        private bool recording;
         private string validation = "";
         private string? selection;
+        private string selectorScope = "";
+        private string selectorPlaceholder = "";
+        private Button? selector;
         private TextBox? text;
         private PasswordBox? secret;
         private TextBox? reveal;
         private Button? revealButton;
         private ComboBox? combo;
         private WrapPanel? radios;
-        private Button? shortcut;
         private ProgressBar? progress;
 
         public StackPanel Root { get; } = new()
@@ -56,7 +58,6 @@ public partial class SettingsView
         };
         public string Id { get; }
         public string ActionId { get; private set; } = "";
-        public bool IsShortcut => type == "shortcut";
 
         public void CopyText()
         {
@@ -69,14 +70,14 @@ public partial class SettingsView
                 text.SelectAll();
             }
         }
-        public bool IncludeInSubmit => enabled && Id.Length > 0 && type is not ("shortcut" or "progress");
+        public bool IncludeInSubmit => enabled && Id.Length > 0 && type != "progress";
         public bool NeedsAny => IncludeInSubmit && validation == "any";
 
         // The caller reads a password only when dispatching an explicit submit.
         public string Value => type switch
         {
             "password" => revealed ? reveal?.Text ?? "" : secret?.Password ?? "",
-            "choice" or "radio" => selection ?? "",
+            "choice" or "radio" or "selector" => selection ?? "",
             _ => text?.Text ?? ""
         };
 
@@ -93,8 +94,12 @@ public partial class SettingsView
         }
 
         public bool IsValid => !IncludeInSubmit ||
-            ((!required || HasValue) && (validation != "port" ||
-                (type is "text" or "file" && ushort.TryParse(Value.Trim(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var port) && port > 0)));
+            ((!required || HasValue) && validation switch
+            {
+                "port" => ushort.TryParse(Value.Trim(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var port) && port > 0,
+                "noNull" => !Value.Contains('\0'),
+                _ => true,
+            });
 
         public Field(SettingsView owner, Action changed, string id)
         {
@@ -134,10 +139,11 @@ public partial class SettingsView
                 owner.SayDetail(detail, description);
                 Say(placeholder, hint);
                 Describe(body, description);
-                var input = (Control?)secret ?? (Control?)text ?? combo ?? (Control?)shortcut ?? progress;
+                var input = (Control?)secret ?? (Control?)text ?? (Control?)combo ?? (Control?)selector ?? progress;
                 if (input is not null)
                 {
-                    AutomationProperties.SetName(input, name.Length == 0 ? hint : name);
+                    AutomationProperties.SetName(input, Str(field, "accessName", name.Length == 0 ? hint : name));
+                    AutomationProperties.SetAutomationId(input, Str(field, "anchor"));
                     AutomationProperties.SetLabeledBy(input, label);
                     Describe(input, description);
                 }
@@ -152,6 +158,15 @@ public partial class SettingsView
                         ? Math.Max(0, length) : 0;
                 }
 
+                selectorScope = Str(field, "menu");
+                selectorPlaceholder = hint;
+                if (browseButton is not null)
+                    browseButton.Content = Str(field, "browseLabel", "Browse…");
+                showLabel = Str(field, "showLabel", "Show");
+                hideLabel = Str(field, "hideLabel", "Hide");
+                if (revealButton is not null)
+                    revealButton.Content = revealed ? hideLabel : showLabel;
+
                 fontSample = Str(field, "sample");
                 codeFont = Flag(field, "codeFont");
                 required = Flag(field, "required");
@@ -160,8 +175,6 @@ public partial class SettingsView
                 validation = Str(field, "validation");
                 ActionId = Str(field, "action");
                 body.IsEnabled = enabled;
-                if (recording && (!enabled || ActionId.Length == 0))
-                    owner.StopCapture();
 
                 if (reset)
                     dirty = false;
@@ -184,7 +197,7 @@ public partial class SettingsView
                     var sync = reset || (!dirty && previous != remote) || (dirty && Value == remote);
                     if (sync)
                         dirty = false;
-                    if (combo is not null || radios is not null)
+                    if (combo is not null || radios is not null || selector is not null)
                     {
                         var selectedByController = SyncOptions(Items(field, "options"));
                         if (sync || (selection is not null && !options.ContainsKey(selection)))
@@ -198,16 +211,6 @@ public partial class SettingsView
                     }
                     if (text is not null && sync && text.Text != remote)
                         text.Text = remote;
-                    if (shortcut is not null)
-                    {
-                        shortcutLabel = remote.Length == 0 ? Str(field, "placeholder", "Add a key") : remote;
-                        captureLabel = Str(field, "captureLabel", "Press a key…  Esc cancels");
-                        AutomationProperties.SetAutomationId(shortcut, Str(field, "anchor"));
-                        var accessible = Str(field, "accessibleName", name);
-                        AutomationProperties.SetName(shortcut, accessible.Length == 0 ? shortcutLabel : accessible + ": " + shortcutLabel);
-                        shortcut.IsEnabled = ActionId.Length > 0;
-                        SetRecording(recording);
-                    }
                     if (progress is not null)
                     {
                         var numeric = double.TryParse(remote, NumberStyles.Float, CultureInfo.InvariantCulture, out var percent)
@@ -233,12 +236,13 @@ public partial class SettingsView
             selection = null;
             options.Clear();
             text = null;
+            browseButton = null;
             secret = null;
             reveal = null;
             revealButton = null;
             combo = null;
+            selector = null;
             radios = null;
-            shortcut = null;
             progress = null;
             body.Content = null;
             body.Content = subtype switch
@@ -246,8 +250,8 @@ public partial class SettingsView
                 "password" => CreateSecret(),
                 "file" => CreatePath(),
                 "choice" => CreateChoice(),
+                "selector" => selector = CreateSelector(),
                 "radio" => radios = new WrapPanel { MaxWidth = 540 },
-                "shortcut" => shortcut = CreateShortcut(),
                 "textarea" => CreateArea(),
                 "progress" => progress = new ProgressBar { Minimum = 0, Maximum = 100, Height = 6, Width = 176 },
                 _ => CreateText()
@@ -304,7 +308,7 @@ public partial class SettingsView
             };
             text.TextChanged += (_, _) => Edited();
             text.SetResourceReference(Control.FontFamilyProperty, YaacFonts.CodeResource);
-            var browse = new Button
+            var browse = browseButton = new Button
             {
                 Content = "Browse…",
                 Margin = new Thickness(6, 0, 0, 0),
@@ -379,7 +383,7 @@ public partial class SettingsView
                 revealed = show;
                 reveal.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
                 secret.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
-                revealButton.Content = show ? "Hide" : "Show";
+                revealButton.Content = show ? hideLabel : showLabel;
                 if (focus)
                 {
                     if (show)
@@ -412,21 +416,32 @@ public partial class SettingsView
             return WithPlaceholder(combo, 222);
         }
 
-        private Button CreateShortcut()
+        private Button CreateSelector()
         {
-            var button = new Button
-            {
-                Padding = new Thickness(9, 4, 9, 4),
-                MinWidth = 80,
-                MinHeight = 27
-            };
-            button.Click += (_, _) => owner.StartCapture(this);
-            button.LostKeyboardFocus += (_, _) =>
-            {
-                if (owner.capturing == this)
-                    owner.StopCapture();
-            };
+            var button = new Button { Style = (Style)owner.FindResource("YaacQuietButton"),
+                HorizontalContentAlignment = HorizontalAlignment.Right };
+            button.SetResourceReference(HeightProperty, "Design.control.height");
+            button.SetResourceReference(MaxWidthProperty, "Design.settings.choiceMax");
+            button.Click += (_, _) => OpenSelector();
             return button;
+        }
+
+        private void OpenSelector()
+        {
+            if (selector is not { IsEnabled: true } button || !button.IsVisible || selectorScope.Length == 0) return;
+            var choices = options.Select(pair => (pair.Key, (string)pair.Value.Content, pair.Key == selection,
+                pair.Value.IsEnabled ? null : (string?)pair.Value.ToolTip ?? "Unavailable")).ToArray();
+            var trailing = options.Where(pair => pair.Value.IsEnabled && pair.Value.ToolTip is string)
+                .ToDictionary(pair => pair.Key, pair => (string)pair.Value.ToolTip);
+            owner.OpenSettingsMenu(button, choices, Choose, selectorScope, trailing: trailing);
+        }
+
+        public bool ShowCaptureChoice(string scope)
+        {
+            if (selector is not { IsEnabled: true, IsVisible: true } || selectorScope != scope)
+                return false;
+            OpenSelector();
+            return true;
         }
 
         private string? SyncOptions(IEnumerable<JsonElement> items)
@@ -444,6 +459,10 @@ public partial class SettingsView
                     if (combo is not null)
                     {
                         option = new ComboBoxItem { Tag = id };
+                    }
+                    else if (selector is not null)
+                    {
+                        option = new ContentControl();
                     }
                     else
                     {
@@ -520,6 +539,18 @@ public partial class SettingsView
                 if (combo.SelectedItem != item)
                     combo.SelectedItem = item;
             }
+            else if (selector is not null)
+            {
+                var label = selection is not null && options.TryGetValue(selection, out var option) ? (string)option.Content : selectorPlaceholder;
+                if (selector.Content is TextBlock text)
+                    text.Text = label;
+                else
+                {
+                    text = PreferenceText(label, "ui");
+                    text.Name = "SettingName";
+                    selector.Content = text;
+                }
+            }
             else if (radios is not null)
             {
                 foreach (var (id, option) in options)
@@ -534,6 +565,7 @@ public partial class SettingsView
                 return;
 
             selection = value;
+            if (selector is not null) SyncSelection();
             Edited();
             if (ActionId.Length > 0 && enabled && Id.Length > 0)
             {
@@ -566,18 +598,6 @@ public partial class SettingsView
             placeholder.Visibility = empty && placeholder.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
 
-        public void SetRecording(bool active)
-        {
-            recording = active;
-            if (shortcut is null)
-                return;
-
-            var title = active ? captureLabel : shortcutLabel;
-            if (!Equals(shortcut.Content, title))
-                shortcut.Content = title;
-            AutomationProperties.SetHelpText(shortcut, active ? "Press a key. Escape cancels." : detail.Text);
-        }
-
         public void ClearSecret()
         {
             if (secret is null)
@@ -595,7 +615,7 @@ public partial class SettingsView
             if (!clearOnSubmit)
                 return;
             text?.Clear();
-            if (combo is not null || radios is not null)
+            if (combo is not null || radios is not null || selector is not null)
             {
                 applying = true;
                 selection = null;
@@ -609,8 +629,6 @@ public partial class SettingsView
 
         public void Detach()
         {
-            if (owner.capturing == this)
-                owner.StopCapture();
             ClearSecret();
             if (placeholder.Parent is Panel panel)
                 panel.Children.Remove(placeholder);

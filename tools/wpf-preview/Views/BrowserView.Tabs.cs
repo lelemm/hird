@@ -182,7 +182,6 @@ public partial class BrowserView
             };
             if (id is ulong terminalId && Text(tab, "kind") == "terminal")
             {
-                var menu = new ContextMenu();
                 var slot = new Grid();
                 pick.Margin = new Thickness();
                 slot.Margin = new Thickness(0, 0, closeSpace, 0);
@@ -196,27 +195,37 @@ public partial class BrowserView
                     e.Handled = true;
                     BeginRename(terminalTitle);
                 };
-                var renameItem = new MenuItem { Header = "Rename", InputGestureText = "F2" };
-                renameItem.Click += (_, _) => Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
-                {
-                    if (renameTabs.TryGetValue(terminalId, out var current)) BeginRename(current);
-                });
-                menu.Items.Add(renameItem);
-                row.ContextMenu = menu;
             }
             else body.Children.Add(pick);
-            if (IsTerminalPanel && terminalShells.ValueKind == JsonValueKind.Array && row.ContextMenu is { } panelMenu)
+            if (id is ulong openedId)
             {
-                var choices = new MenuItem { Header = "New terminal with shell…" };
-                foreach (var shell in terminalShells.EnumerateArray())
+                var menu = tab.Value("tabMenu");
+                var scope = thread;
+                if (menu.ValueKind == JsonValueKind.Array)
                 {
-                    var shellPath = Text(shell, "path");
-                    var choice = new MenuItem { Header = Text(shell, "name") };
-                    choice.Click += (_, _) => Command?.Invoke("terminal.panelNew", new { thread, shell = shellPath });
-                    choices.Items.Add(choice);
+                    bool OpenMenu(Point? at)
+                    {
+                        if (Window.GetWindow(this) is not MainWindow owner || owner.Content is not FrameworkElement root)
+                            return false;
+                        owner.OpenDialogMenu(pick, "terminal.tab", menu, choice =>
+                        {
+                            if (scope != thread || !renameTabs.TryGetValue(openedId, out var current)) return;
+                            if (choice == "terminal.tab.rename") BeginRename(current);
+                            else if (choice == "terminal.tab.close") SendFor(openedId, "close");
+                            else if (menu.Elements().FirstOrDefault(item => Text(item, "id") == choice)
+                                .Value("shell").OptionalText() is { } shell)
+                                Command?.Invoke("terminal.panelNew", new { thread, shell });
+                        }, at is Point position ? row.TranslatePoint(position, root) : null, leadingCheck: false);
+                        return true;
+                    }
+                    row.PreviewMouseRightButtonUp += (_, e) => e.Handled = OpenMenu(e.GetPosition(row));
+                    pick.PreviewKeyDown += (_, e) =>
+                    {
+                        if ((e.Key == Key.Apps && Keyboard.Modifiers == ModifierKeys.None) ||
+                            (e.Key == Key.F10 && Keyboard.Modifiers == ModifierKeys.Shift))
+                            e.Handled = OpenMenu(null);
+                    };
                 }
-                choices.IsEnabled = choices.Items.Count > 0;
-                panelMenu.Items.Add(choices);
             }
             TabStrip.Children.Insert(position++, row);
             if (selected)

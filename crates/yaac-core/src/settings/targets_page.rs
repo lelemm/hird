@@ -44,6 +44,12 @@ pub enum ActionId {
 }
 
 impl ActionId {
+    pub const ROW_SLOTS: [Self; 4] = [Self::Retry, Self::Revoke, Self::UpdateDaemon, Self::Remove];
+
+    pub fn row_slot(self) -> Self {
+        if self == Self::SetUp { Self::Revoke } else { self }
+    }
+
     /// Whether dispatch removes a key or configuration, independent of the control's style.
     pub fn destructive(self) -> bool {
         match self {
@@ -227,6 +233,9 @@ impl ActionView {
         self
     }
 }
+
+pub const SHOW_CREDENTIAL: &str = "Show";
+pub const HIDE_CREDENTIAL: &str = "Hide";
 
 pub const SSH_BUSY: &str = "Wait for the current SSH operation to finish.";
 
@@ -937,9 +946,9 @@ pub fn setup_flow(setup: &SshSetup, input: SetupInput<'_>) -> Flow {
                     flow.actions.push(ActionView::new(
                         A::Reveal,
                         if input.credential_revealed {
-                            "Hide"
+                            HIDE_CREDENTIAL
                         } else {
-                            "Show"
+                            SHOW_CREDENTIAL
                         },
                     ));
                 }
@@ -959,9 +968,9 @@ pub fn setup_flow(setup: &SshSetup, input: SetupInput<'_>) -> Flow {
                     flow.actions.push(ActionView::new(
                         A::Reveal,
                         if input.credential_revealed {
-                            "Hide"
+                            HIDE_CREDENTIAL
                         } else {
-                            "Show"
+                            SHOW_CREDENTIAL
                         },
                     ));
                 }

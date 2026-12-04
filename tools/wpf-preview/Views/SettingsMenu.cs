@@ -22,6 +22,14 @@ public partial class SettingsView
         bool compact = settings && width > 0 && width < DesignResources.Number("shell.splitFrom");
         bool wide = settings && !compact;
         Navigation.Visibility = wide ? Visibility.Visible : Visibility.Collapsed;
+        if (wide)
+        {
+            var inset = Metric("settings.navContentEdge") - Metric("row.padX");
+            var backTop = (Metric("shell.titlebar") - Metric("control.height")) / 2;
+            WideSettingsContent.Margin = new Thickness(inset, backTop, inset - Navigation.BorderThickness.Right, inset);
+            WideSettingsBack.Margin = new Thickness(0, 0, 0, backTop + Metric("space.s"));
+            WideBackGlyph.FontFamily = YaacFonts.Icons;
+        }
         if (!compact && CompactSettingsHeader.Visibility == Visibility.Visible)
             DismissSettingsMenu();
         CompactSettingsHeader.Visibility = compact ? Visibility.Visible : Visibility.Collapsed;
@@ -40,6 +48,7 @@ public partial class SettingsView
     {
         var pad = DesignResources.Number("space.xl");
         surface.Root.Width = Math.Clamp(available - pad * 2, 0, DesignResources.Number("shell.columnMax"));
+        surface.ResizeKeyboard();
     }
 
     private double LayoutCompactPageStrip(double width)
@@ -96,7 +105,7 @@ public partial class SettingsView
     }
 
     private void OpenSettingsMenu(Button opener, IEnumerable<(string Id, string Label, bool Checked, string? Reason)> entries,
-        Action<string> choose, string scope, bool pageMenu = false)
+        Action<string> choose, string scope, bool pageMenu = false, IReadOnlyDictionary<string, string>? trailing = null)
     {
         if (settingsMenuOpener == opener)
         {
@@ -126,7 +135,14 @@ public partial class SettingsView
         ScrollViewer.SetVerticalScrollBarVisibility(menu, ScrollBarVisibility.Auto);
         foreach (var entry in entries)
         {
-            var content = new StackPanel { Orientation = Orientation.Horizontal };
+            var content = new DockPanel();
+            if (trailing?.GetValueOrDefault(entry.Id) is { Length: > 0 } after)
+            {
+                var value = PreferenceText(after, "caption");
+                value.Margin = new Thickness(Metric("space.s"), 0, 0, 0);
+                DockPanel.SetDock(value, Dock.Right);
+                content.Children.Add(value);
+            }
             var check = new TextBlock { FontFamily = YaacFonts.Icons };
             check.SetResourceReference(WidthProperty, "Design.row.slot");
             check.SetResourceReference(MarginProperty, "Design.row.gap.right");

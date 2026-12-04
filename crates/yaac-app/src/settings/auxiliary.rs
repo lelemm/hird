@@ -24,16 +24,12 @@ pub(super) fn advanced(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>
     let p = app.p;
     title(ui, &p, "Advanced");
     header(ui, &p, "compose", "Composer", None);
-    let detail = match app.ui.send_key {
-        SendKey::Enter => "Shift+Enter starts a new line.",
-        SendKey::CtrlEnter => "Enter starts a new line.",
-    };
     if let Some(picked) = choice_row(
         ui,
         app,
         SettingId::SendKey,
-        "Send key",
-        Some(detail),
+        model::SEND_KEY,
+        Some(view.send_key_caption),
         &view.send_key,
     ) {
         app.ui.send_key = if picked == "enter" {
@@ -112,8 +108,8 @@ pub(super) fn advanced(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>
         ui,
         &p,
         "clearCache",
-        "Thread and transcript cache",
-        Some("YAAC reads thread lists and transcripts again. Drafts are kept."),
+        model::CACHE_NAME,
+        Some(model::CACHE_CAPTION),
         Some((model::CLEAR_CACHE, None, false)),
     )
     .0
@@ -140,7 +136,7 @@ pub(super) fn advanced(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>
             ui,
             app,
             SettingId::DiagnosticTarget,
-            "Diagnostic target",
+            model::DIAGNOSTIC_TARGET,
             None,
             choice,
         ) {
@@ -223,49 +219,22 @@ fn update_window(ui: &mut Ui, app: &mut YaacApp) {
 
 pub(super) fn about(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
     let p = app.p;
-    let release_status = if app.updater.refreshing {
-        Some("Checking for a release…".into())
-    } else {
-        app.updater.last_checked.map(|at| {
-            let local = chrono::DateTime::<chrono::Local>::from(at);
-            format!("Last checked {}", local.format("%Y-%m-%d %H:%M"))
-        })
-    };
     let view = model::about(
         &app.client.state,
         app.client.build(),
         &app.updater.check,
-        release_status,
+        super::release_status(app),
     );
     title(ui, &p, "About");
     header(ui, &p, "version", "YAAC", None);
-    facts(
-        ui,
-        &p,
-        &[
-            Fact {
-                id: "applicationVersion".into(),
-                name: "Version".into(),
-                value: view.version,
-                detail: None,
-                needs_attention: false,
-            },
-            Fact {
-                id: "applicationBuild".into(),
-                name: "Build".into(),
-                value: view.build,
-                detail: None,
-                needs_attention: false,
-            },
-        ],
-    );
+    facts(ui, &p, &view.application);
     for (id, name, url) in [
         (
             "projectReleases",
-            "Releases",
+            model::RELEASES,
             format!("{REPOSITORY}/releases"),
         ),
-        ("projectSource", "Source repository", REPOSITORY.into()),
+        ("projectSource", model::SOURCE_REPOSITORY, REPOSITORY.into()),
     ] {
         if action_row(
             ui,
@@ -273,7 +242,7 @@ pub(super) fn about(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
             id,
             name,
             None,
-            Some(("Open in browser", None, false)),
+            Some((model::OPEN_IN_BROWSER, None, false)),
         )
         .0
         {
@@ -474,15 +443,8 @@ pub(super) fn android(ui: &mut Ui, app: &mut YaacApp) {
     if toggle_row(ui, &p, "tailscaleAttach", &view.tailscale) {
         app.client.set_tailscale_attach(!view.tailscale.on);
     }
-    if let Some(value) = &view.status {
-        let state = Fact {
-            id: "tailscaleStatus".into(),
-            name: "Hub status".into(),
-            value: value.clone(),
-            detail: None,
-            needs_attention: false,
-        };
-        facts(ui, &p, &[state]);
+    if let Some(status) = &view.status {
+        facts(ui, &p, std::slice::from_ref(status));
     }
 }
 

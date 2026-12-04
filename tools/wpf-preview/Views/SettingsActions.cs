@@ -13,6 +13,7 @@ public partial class SettingsView
 {
     private sealed class ActionControl
     {
+        private bool explicitActivation;
         private readonly SettingsView owner;
         private readonly Action<ActionControl, bool?, Dictionary<string, object?>> invoke;
         private readonly Dictionary<string, MenuEntry> children = new(StringComparer.Ordinal);
@@ -33,6 +34,8 @@ public partial class SettingsView
         };
 
         public string Id { get; private set; } = "";
+        public string Slot { get; private set; } = "";
+        public string VisibleLabel { get; private set; } = "";
         public bool Default { get; private set; }
         public bool Cancel { get; private set; }
         public bool Submit { get; private set; }
@@ -48,6 +51,8 @@ public partial class SettingsView
         public void Apply(JsonElement action)
         {
             Id = Str(action, "id");
+            explicitActivation = Flag(action, "explicit");
+            Slot = Str(action, "slot");
             Default = Flag(action, "default");
             Cancel = Flag(action, "cancel");
             Submit = Flag(action, "submit");
@@ -68,10 +73,41 @@ public partial class SettingsView
 
             if (control is ToggleButton toggle && toggle.IsChecked != checkedValue)
                 toggle.IsChecked = checkedValue;
+            var hint = Str(action, "keyHint");
             var text = kind == "menu" ? label + "  ▾" : label;
-            if (!Equals(control.Content, text))
-                control.Content = text;
+            if (hint.Length > 0) text += "  " + hint;
+            VisibleLabel = text;
+            var anchor = Str(action, "anchor");
+            object? content = Flag(action, "iconOnly") ? null : text;
+            if (anchor.Length > 0 && control is Button && content is string value)
+            {
+                var caption = control.Content as TextBlock ?? new TextBlock { Name = "SettingName" };
+                caption.Text = value;
+                caption.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.ui.size");
+                content = caption;
+            }
+            if (!Equals(control.Content, content))
+                control.Content = content;
 
+            AutomationProperties.SetAutomationId(control, anchor);
+            if (anchor.Length > 0)
+            {
+                var switchOnly = kind == "toggle" && content is null;
+                var inset = 2 * Metric("space.xs");
+                control.Height = switchOnly ? Metric("control.toggleH") + inset : Metric("control.height");
+                control.MinHeight = control.Height;
+                if (switchOnly)
+                {
+                    control.Width = Metric("control.toggleW") + inset;
+                    Root.Margin = new Thickness(0, 0, -Metric("space.xs"), 0);
+                }
+                else
+                {
+                    Root.Margin = new Thickness();
+                    control.Padding = new Thickness(Metric("control.padX"), 0, Metric("control.padX"), 0);
+                    control.FontSize = Metric("type.ui.size");
+                }
+            }
             AutomationProperties.SetName(control, label);
             Describe(control, detail);
             if (control.ContextMenu is { } menu)
@@ -98,6 +134,11 @@ public partial class SettingsView
                 var button = new Button { Padding = new Thickness(10, 4, 10, 4), MinHeight = 28 };
                 if (kind == "primary")
                     button.Style = (Style)owner.FindResource("YaacPrimaryButton");
+                else if (kind is "quiet" or "danger")
+                {
+                    button.Style = (Style)owner.FindResource("YaacQuietButton");
+                    if (kind == "danger") button.SetResourceReference(Control.ForegroundProperty, "YaacFailure");
+                }
                 else if (kind == "link")
                     button.Style = (Style)owner.FindResource("YaacLinkButton");
                 else if (kind == "menu")
@@ -108,6 +149,12 @@ public partial class SettingsView
                 control = button;
             }
 
+            control.PreviewKeyDown += (_, args) =>
+            {
+                var key = args.Key == System.Windows.Input.Key.System ? args.SystemKey : args.Key;
+                if (explicitActivation && key == System.Windows.Input.Key.Enter)
+                    args.Handled = true;
+            };
             control.Click += (_, _) => Activate();
             Root.Content = control;
         }

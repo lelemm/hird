@@ -20,6 +20,7 @@ pub(super) struct TerminalPipe {
     copied: Option<String>,
     paste_token: u64,
     paste_prompt: Option<serde_json::Value>,
+    prompted_for: Option<u64>,
     read_clipboard: bool,
     serial: u64,
     outstanding: Option<u64>,
@@ -60,6 +61,27 @@ impl TerminalPipe {
             self.pointer = None;
             self.highlights.clear();
         }
+    }
+
+    pub(super) fn sync_paste_prompt(
+        &mut self,
+        pending: Option<(&yaac_core::ThreadKey, u64, &str)>,
+    ) {
+        let Some((key, tab, text)) = pending else {
+            self.prompted_for = None;
+            return;
+        };
+        if self.prompted_for == Some(tab) {
+            return;
+        }
+        self.prompted_for = Some(tab);
+        self.paste_token += 1;
+        let lines = yaac_term::paste_line_count(text);
+        self.paste_prompt = Some(serde_json::json!({
+            "thread": key.address(), "tab": tab, "panel": self.panel,
+            "token": self.paste_token, "lines": lines,
+            "presentation": yaac_core::dialog_view::paste_confirm(lines, false),
+        }));
     }
 
     pub(super) fn update(
@@ -248,8 +270,10 @@ impl TerminalPipe {
         };
         self.serial += 1;
         #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
         struct Message<'a> {
             search: Option<&'a str>,
+            search_status: Option<String>,
             matches: usize,
             found: bool,
             panel: bool,
@@ -285,6 +309,12 @@ impl TerminalPipe {
             matches: frame.search.as_ref().map_or(0, |s| s.matches.len()),
             found: frame.search.as_ref().is_some_and(|s| s.found),
             search: frame.search.as_ref().map(|s| s.query.as_str()),
+            search_status: frame.search.as_ref().and_then(|search| {
+                use yaac_core::pane_view::{NO_TERMINAL_RESULTS, terminal_match_count};
+                if search.query.is_empty() { None }
+                else if !search.found { Some(NO_TERMINAL_RESULTS.into()) }
+                else { (!search.matches.is_empty()).then(|| terminal_match_count(search.matches.len())) }
+            }),
             tab,
             frame: self.serial,
             height: frame.rows,

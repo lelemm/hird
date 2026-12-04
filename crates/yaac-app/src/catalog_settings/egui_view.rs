@@ -77,22 +77,18 @@ pub(crate) fn show(ui: &mut Ui, app: &mut YaacApp) {
 
 fn header(ui: &mut Ui, app: &mut YaacApp, disabled: Option<&str>) {
     let p = app.p;
-    let entries = [
-        ("new", "New skill"),
-        ("import", "Import folder…"),
-        ("refresh", "Refresh"),
-    ];
+    let entries = model::HEADER_CONTROLS;
     let widths = entries.map(|(_, label)| button_width(ui, label));
     let cluster = widths.iter().sum::<f32>() + space::S * 2.0;
     let width = ui.available_width();
-    let title_width = ux_side::width(ui, "Skill catalog", ux::font(text::SECTION));
+    let title_width = ux_side::width(ui, model::CATALOG, ux::font(text::SECTION));
     let stacked = title_width + cluster + space::L > width;
     let (head, _) = ui.allocate_exact_size(
         vec2(width, if stacked { row::ONE * 2.0 } else { row::ONE }),
         Sense::hover(),
     );
     let title = head.with_max_y(head.top() + row::ONE);
-    let ink = single_line(ui, title, "Skill catalog", text::SECTION, p.text, false);
+    let ink = single_line(ui, title, model::CATALOG, text::SECTION, p.text, false);
     ux_side::record_visible(
         ui,
         "settings.section.catalog",
@@ -147,7 +143,7 @@ fn button_width(ui: &Ui, label: &str) -> f32 {
 fn skill_row(ui: &mut Ui, p: &Palette, row: &model::Row<'_>) -> Option<Id> {
     let anchor = format!("settings.row.skill.{}", row.id);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), row::TWO), Sense::hover());
-    let action_w = button_width(ui, "Edit");
+    let action_w = button_width(ui, model::OPEN_SKILL);
     let edit = Rect::from_center_size(
         pos2(rect.right() - action_w / 2.0, rect.center().y),
         vec2(action_w, control::HEIGHT),
@@ -221,7 +217,7 @@ fn skill_row(ui: &mut Ui, p: &Palette, row: &model::Row<'_>) -> Option<Id> {
         },
     );
     let edit_id = format!("{anchor}.action.edit");
-    if quiet_setting_action(ui, p, edit, &edit_id, "Edit", "Edit skill", row.unavailable) {
+    if quiet_setting_action(ui, p, edit, &edit_id, model::OPEN_SKILL, model::EDIT_SKILL, row.unavailable) {
         Some(Id::unique(edit_id))
     } else {
         response.clicked().then_some(response.id)
@@ -254,7 +250,7 @@ fn editor(ui: &mut Ui, app: &mut YaacApp, disabled: Option<&str>) {
         ui,
         &p,
         EDITOR,
-        if existing { "Edit skill" } else { "New skill" },
+        if existing { model::EDIT_SKILL } else { model::NEW_SKILL },
         |ui, p| {
             {
                 let draft = app.catalog_settings.draft.as_mut().unwrap();
@@ -291,8 +287,8 @@ fn editor(ui: &mut Ui, app: &mut YaacApp, disabled: Option<&str>) {
                 },
                 label: model::mode(automatic).into(),
                 options: vec![
-                    ChoiceOption::new("manual", "Manual"),
-                    ChoiceOption::new("auto", "Auto when relevant"),
+                    ChoiceOption::new("manual", model::mode(false)),
+                    ChoiceOption::new("auto", model::mode(true)),
                 ],
             };
             let (rect, _) =
@@ -300,7 +296,7 @@ fn editor(ui: &mut Ui, app: &mut YaacApp, disabled: Option<&str>) {
             single_line(
                 ui,
                 rect.with_max_x(rect.center().x),
-                "Activation",
+                model::ACTIVATION,
                 text::CAPTION,
                 p.text2,
                 false,
@@ -310,7 +306,7 @@ fn editor(ui: &mut Ui, app: &mut YaacApp, disabled: Option<&str>) {
                     ui,
                     app,
                     SettingId::SkillActivation,
-                    "Activation",
+                    model::ACTIVATION,
                     &activation,
                     rect.right(),
                     rect.center().y,
@@ -345,7 +341,7 @@ fn editor(ui: &mut Ui, app: &mut YaacApp, disabled: Option<&str>) {
             ui.horizontal(|ui| {
                 let save = ux::ButtonText {
                     variant: ButtonVariant::Primary,
-                    label: "Save skill",
+                    label: model::SAVE_SKILL,
                     hint: None,
                 };
                 let (rect, _) = ui.allocate_exact_size(ux::button_size(ui, &save), Sense::hover());
@@ -360,7 +356,7 @@ fn editor(ui: &mut Ui, app: &mut YaacApp, disabled: Option<&str>) {
                     },
                 );
                 response.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::Button, disabled.is_none(), "Save skill")
+                    egui::WidgetInfo::labeled(egui::Role::Button, disabled.is_none(), model::SAVE_SKILL)
                 });
                 let mut state = ux_side::state(&response, &id);
                 state.disabled |= disabled.is_some();
@@ -368,7 +364,7 @@ fn editor(ui: &mut Ui, app: &mut YaacApp, disabled: Option<&str>) {
                 if response.clicked() {
                     app.catalog_settings.save(&mut app.client);
                 }
-                for (key, label) in [("close", "Close editor"), ("remove", "Remove…")] {
+                for (key, label) in [("close", model::CLOSE_EDITOR), ("remove", model::REMOVE_SKILL)] {
                     if key == "remove" && !removable {
                         continue;
                     }
