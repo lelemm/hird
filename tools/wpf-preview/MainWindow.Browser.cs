@@ -68,10 +68,18 @@ public partial class MainWindow
         BrowserDividerColumn.Width = new GridLength(active && !full ? 5 : 0);
         if (browserDragThread is null)
         {
-            var ratio = state.Value("ratio").ValueKind == JsonValueKind.Number
-                ? state.GetProperty("ratio").GetDouble() : .5;
-            BrowserChatColumn.Width = new GridLength(full ? 0 : active ? ratio : 1, GridUnitType.Star);
-            BrowserColumn.Width = new GridLength(full ? 1 : active ? 1 - ratio : 0, GridUnitType.Star);
+            if (active && !full && state.Value("splitChatWidth") is { ValueKind: JsonValueKind.Number } chatWidth)
+            {
+                BrowserChatColumn.Width = new GridLength(Math.Max(0, chatWidth.GetDouble() - BrowserDividerColumn.Width.Value));
+                BrowserColumn.Width = new GridLength(1, GridUnitType.Star);
+            }
+            else
+            {
+                var ratio = state.Value("ratio").ValueKind == JsonValueKind.Number
+                    ? state.GetProperty("ratio").GetDouble() : .5;
+                BrowserChatColumn.Width = new GridLength(full ? 0 : active ? ratio : 1, GridUnitType.Star);
+                BrowserColumn.Width = new GridLength(full ? 1 : active ? 1 - ratio : 0, GridUnitType.Star);
+            }
         }
         ThreadLocation.Visibility = showChatTab ? Visibility.Collapsed : Visibility.Visible;
         UpdateDockLayout();
@@ -141,8 +149,9 @@ public partial class MainWindow
 
     private void PersistBrowserRatio()
     {
-        var width = BrowserChatColumn.ActualWidth + BrowserColumn.ActualWidth;
+        var chat = BrowserChatColumn.ActualWidth + BrowserDividerColumn.ActualWidth;
+        var width = chat + BrowserColumn.ActualWidth;
         if (width > 0)
-            Send("browser.ratio", new { thread = browserThread, ratio = BrowserChatColumn.ActualWidth / width });
+            Send("browser.ratio", new { thread = browserThread, ratio = chat / width });
     }
 }
