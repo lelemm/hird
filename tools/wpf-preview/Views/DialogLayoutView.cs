@@ -269,7 +269,7 @@ internal sealed class DialogLayoutView : StackPanel
                 if (!double.TryParse(node.Value("max").Scalar(), NumberStyles.Float, CultureInfo.InvariantCulture, out var max)) max = min;
                 var start = Text(id, node.Value("default").Scalar() ?? min.ToString(CultureInfo.InvariantCulture));
                 double.TryParse(start, NumberStyles.Float, CultureInfo.InvariantCulture, out var value);
-                var slider = new Slider { Minimum = min, Maximum = Math.Max(min, max), Value = value, Width = 260, IsEnabled = On(node), HorizontalAlignment = HorizontalAlignment.Left };
+                var slider = new Slider { Minimum = min, Maximum = Math.Max(min, max), Value = value, Width = hosted ? 360 : 260, Height = hosted ? 26 : double.NaN, IsEnabled = On(node), HorizontalAlignment = HorizontalAlignment.Left };
                 if (double.TryParse(node.Value("step").Scalar(), NumberStyles.Float, CultureInfo.InvariantCulture, out var step) && step > 0)
                 {
                     slider.TickFrequency = step;
