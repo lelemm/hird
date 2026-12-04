@@ -90,8 +90,16 @@ public partial class MainWindow
                 Math.Max(0, editorBounds.Width - editor.Padding.Left), editorBounds.Height);
             var text = editor.Text.Length == 0 ? SidebarPane.SearchPlaceholder.Text : editor.Text;
             Record("sidebar.search", bounds, true, MeasureCaptureText(editor, text, field));
-            Surface("sidebar.search.order", SidebarPane.OrderButton, true);
-            Surface("sidebar.search.group", SidebarPane.GroupButton, true);
+            void SearchOption(string id, Button button)
+            {
+                if (!IsIncludedInCapture(button, root)) return;
+                var buttonBounds = Rect.Intersect(BoundsIn(button, root), new Rect(size));
+                var textBounds = MeasureCaptureText(button, button.Content?.ToString() ?? "", buttonBounds);
+                textBounds.X += (buttonBounds.Width - textBounds.Width) / 2;
+                Record(id, buttonBounds, true, textBounds);
+            }
+            SearchOption("sidebar.search.order", SidebarPane.OrderButton);
+            SearchOption("sidebar.search.group", SidebarPane.GroupButton);
             Surface("sidebar.search.clear", SidebarPane.ClearSearch, true);
         }
         Surface("sidebar.footer.settings", useRailControls ? RailSettings : SidebarPane.SettingsButton, true,
