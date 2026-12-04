@@ -310,11 +310,11 @@
         </Border>
         <WrapPanel x:Name="ControlActions" Visibility="Collapsed" Margin="{DynamicResource Design.space.xs.top}"
                    MinHeight="{DynamicResource Design.control.height}">
-          <StackPanel x:Name="ContextMeter" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0,4,3"
+          <StackPanel x:Name="ContextMeter" Orientation="Horizontal" VerticalAlignment="Center" Margin="17,0,4,5"
                       ToolTip="How full the context window is" Visibility="Collapsed">
             <ProgressBar x:Name="ContextProgress" Width="64" Foreground="{DynamicResource YaacMuted}" Height="4" Maximum="100"
                          AutomationProperties.Name="Context used" />
-            <TextBlock x:Name="ContextLabel" Style="{StaticResource ComposerQuietText}" Margin="5,0,0,0" />
+            <TextBlock x:Name="ContextLabel" Style="{StaticResource ComposerQuietText}" Margin="8,0,0,0" />
           </StackPanel>
           <TextBlock x:Name="ControlNote" Style="{StaticResource ComposerQuietText}" VerticalAlignment="Center"
                      Margin="4,0,0,3" Visibility="Collapsed" />
