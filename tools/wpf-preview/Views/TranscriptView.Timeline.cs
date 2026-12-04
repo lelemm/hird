@@ -1,11 +1,23 @@
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 
 namespace Yaac.WpfPreview.Views;
+
+public sealed class TimelineRail : Canvas
+{
+    protected override AutomationPeer OnCreateAutomationPeer() => new RailPeer(this);
+
+    private sealed class RailPeer(TimelineRail owner) : FrameworkElementAutomationPeer(owner)
+    {
+        protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.List;
+        protected override string GetClassNameCore() => nameof(TimelineRail);
+    }
+}
 
 public partial class TranscriptView
 {
@@ -66,14 +78,17 @@ public partial class TranscriptView
         Timeline.Children.Clear();
         railCells = [];
         railDashes = [];
-        Timeline.Focusable = false;
         var bounds = view.Value("bounds").Elements().ToArray();
         projectedRailViewport = bounds.Length == 2 ? new Size(bounds[0].GetSingle(), bounds[1].GetSingle()) : null;
         railEntries = view.Value("entries").Elements().Select(marker => new Prompt(marker.Value("id").Text(),
             marker.Value("title").Text(), marker.Value("stamp").OptionalText(), marker.Value("boundary").Flag())).ToArray();
-        if (railEntries.Length == 0) return;
+        if (railEntries.Length == 0 || projectedRailViewport is not { } size)
+        {
+            Timeline.Focusable = false;
+            MeasureTimelineViewport();
+            return;
+        }
         MeasureTimelineViewport();
-        if (projectedRailViewport is not { } size) return;
 
         captureRailCursor = OptionalRailIndex(view.Value("cursor"));
         captureRailGroup = OptionalRailIndex(view.Value("group"));
@@ -201,13 +216,14 @@ public partial class TranscriptView
         var choices = cell.Group.Elements().Skip(1).Select((entry, index) =>
             (entry.Value("id").Text(), Index: cell.First + index)).ToDictionary(choice => choice.Item1, choice => choice.Index);
         var origin = cell.Hit.TranslatePoint(new Point(cell.Hit.Width, -cell.Hit.Height), root);
+        var anchor = new Rect(origin, new Size(cell.Hit.Width, cell.Hit.Height));
         railGroupOpen = true;
         window.OpenDialogMenu(Timeline, "timeline.group", cell.Group, id =>
         {
             if (!choices.TryGetValue(id, out var index)) return;
             SetTimelineCursor(index);
             ScrollToPrompt(railEntries[index]);
-        }, pointer: origin, leadingCheck: false, onClose: () => railGroupOpen = false, fixedWidth: true);
+        }, leadingCheck: false, onClose: () => railGroupOpen = false, fixedWidth: true, anchor: anchor);
     }
 
     private void UpdateTimeline()
@@ -278,6 +294,7 @@ public partial class TranscriptView
 
     private void ClearTimelineHover()
     {
+        if (hotDash is null) return;
         hotDash = null;
         TimelineCards.Children.Clear();
         PaintTimeline();

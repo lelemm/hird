@@ -72,7 +72,7 @@
       <ColumnDefinition Width="*" />
     </Grid.ColumnDefinitions>
     <Canvas x:Name="TimelineHost" Panel.ZIndex="1">
-      <Canvas x:Name="Timeline" ClipToBounds="True" PreviewKeyDown="TimelineKey"
+      <local:TimelineRail x:Name="Timeline" ClipToBounds="True" PreviewKeyDown="TimelineKey"
               MouseLeave="TimelineMouseLeave" GotKeyboardFocus="TimelineFocusChanged"
               LostKeyboardFocus="TimelineFocusChanged" AutomationProperties.AutomationId="timeline" />
     </Canvas>

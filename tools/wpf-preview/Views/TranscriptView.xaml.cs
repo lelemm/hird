@@ -84,7 +84,11 @@ public partial class TranscriptView : UserControl
                 EndScrollbarScroll();
         };
         Unloaded += (_, _) => reportTimer.Stop();
-        SizeChanged += (_, _) => UpdateLatest();
+        SizeChanged += (_, _) =>
+        {
+            UpdateLatest();
+            MeasureTimelineViewport();
+        };
         Loaded += (_, _) =>
         {
             AttachViewport();

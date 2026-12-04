@@ -37,7 +37,7 @@ public partial class MainWindow
     }
 
     internal void OpenDialogMenu(FrameworkElement opener, string scope, JsonElement entries, Action<string> choose,
-        Point? pointer = null, bool leadingCheck = true, Action? onClose = null, bool fixedWidth = false)
+        Point? pointer = null, bool leadingCheck = true, Action? onClose = null, bool fixedWidth = false, Rect? anchor = null)
     {
         DismissDialogMenu();
         var pad = DesignResources.Number("menu.pad");
@@ -135,7 +135,7 @@ public partial class MainWindow
             Activate(item);
             args.Handled = true;
         };
-        if (!ShowDialogMenu(opener, menu, pointer, fixedWidth))
+        if (!ShowDialogMenu(opener, menu, pointer, fixedWidth, anchor))
         {
             onClose?.Invoke();
             return;
@@ -193,11 +193,11 @@ public partial class MainWindow
             calendar.Focus();
     }
 
-    private bool ShowDialogMenu(FrameworkElement opener, FrameworkElement menu, Point? pointer = null, bool fixedWidth = false)
+    private bool ShowDialogMenu(FrameworkElement opener, FrameworkElement menu, Point? pointer = null, bool fixedWidth = false, Rect? anchor = null)
     {
         var root = (FrameworkElement)Content;
-        var bounds = pointer is { } at ? new Rect(at, new Size())
-            : opener.TransformToAncestor(root).TransformBounds(new Rect(opener.RenderSize));
+        var bounds = anchor ?? (pointer is { } at ? new Rect(at, new Size())
+            : opener.TransformToAncestor(root).TransformBounds(new Rect(opener.RenderSize)));
         var inset = DesignResources.Number("space.s");
         var width = Math.Min(root.ActualWidth - 2 * inset, DesignResources.Number("menu.width"));
         var height = root.ActualHeight - 2 * inset;

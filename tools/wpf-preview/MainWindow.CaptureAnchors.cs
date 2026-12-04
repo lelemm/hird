@@ -185,16 +185,6 @@ public partial class MainWindow
             Record("transcript.jump", BoundsIn(TranscriptPane.Latest, root), true, text);
         }
         if (TranscriptPane.Timeline.Children.Count > 0) Surface("timeline", TranscriptPane.Timeline);
-        if (dialogMenu is ListBox timelineGroup && AutomationProperties.GetAutomationId(timelineGroup) == "menu.surface.timeline.group")
-        {
-            Surface("menu.surface.timeline.group", timelineGroup.Parent is FrameworkElement plate ? plate : timelineGroup);
-            foreach (var item in timelineGroup.Items.OfType<ListBoxItem>())
-            {
-                var id = AutomationProperties.GetAutomationId(item);
-                if (id.StartsWith("menu.item.timeline.prompt.", StringComparison.Ordinal))
-                    Surface(id, item, true, CaptureDescendant<TextBlock>(item, "DialogMenuLabel"));
-            }
-        }
         foreach (var element in CaptureControls(TranscriptPane))
         {
             if (element is Views.TranscriptRowView { RequestCardForCapture: { } request }
@@ -204,7 +194,13 @@ public partial class MainWindow
                 Record("transcript.card." + request.Id, Rect.Intersect(BoundsIn(request.Plate, root), viewport));
             }
             var id = AutomationProperties.GetAutomationId(element);
-            if (id.StartsWith("timeline.", StringComparison.Ordinal) || id.StartsWith("transcript.compaction.", StringComparison.Ordinal))
+            if (id == "timeline.tooltip" && element is FloatingPlate { Child: StackPanel body } && IsIncludedInCapture(element, root))
+            {
+                var text = Rect.Empty;
+                foreach (var line in body.Children.OfType<TextBlock>()) text.Union(TextBounds(line, root));
+                Record(id, BoundsIn(element, root), text: text);
+            }
+            else if (id.StartsWith("timeline.", StringComparison.Ordinal) || id.StartsWith("transcript.compaction.", StringComparison.Ordinal))
                 Surface(id, element, element is Button, (element as Views.TranscriptRowView)?.CompactionCaptionForCapture);
             if (id.StartsWith("transcript.card.", StringComparison.Ordinal) && IsIncludedInCapture(element, root))
             {
@@ -480,10 +476,16 @@ public partial class MainWindow
         }
         if (sidebarUsagePlate is null && dialogMenu is { } menu)
         {
-            Surface(AutomationProperties.GetAutomationId(menu), menu);
+            var id = AutomationProperties.GetAutomationId(menu);
+            Surface(id, menu);
             foreach (var item in CaptureControls(menu).OfType<ListBoxItem>())
-                Surface(AutomationProperties.GetAutomationId(item), item, item.IsEnabled,
-                    CaptureDescendant<TextBlock>(item, "DialogMenuLabel"));
+            {
+                var itemId = AutomationProperties.GetAutomationId(item);
+                var label = CaptureDescendant<TextBlock>(item, "DialogMenuLabel");
+                if (id == "menu.surface.timeline.group" && !item.IsEnabled && item.Content is TextBlock section)
+                    Surface("menu.header.timeline.group.prompts", item, false, section);
+                else Surface(itemId, item, item.IsEnabled, label);
+            }
         }
         if (TopModal is { } dialog)
         {
