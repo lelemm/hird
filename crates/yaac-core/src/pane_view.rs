@@ -266,8 +266,18 @@ impl DocumentAction {
     }
 }
 
-pub const DIFF_UNIFIED: &str = "Unified";
-pub const DIFF_SIDE_BY_SIDE: &str = "Side by side";
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffMode {
+    pub label: &'static str,
+    pub anchor: &'static str,
+    pub side_by_side: bool,
+}
+
+pub const DIFF_MODES: [DiffMode; 2] = [
+    DiffMode { label: "Unified", anchor: "pane.diff.layout.unified", side_by_side: false },
+    DiffMode { label: "Side by side", anchor: "pane.diff.layout.side-by-side", side_by_side: true },
+];
 pub const SEARCH_TERMINAL: &str = "Search";
 pub const NO_TERMINAL_RESULTS: &str = "No results";
 pub const TERMINAL_ENDED: &str = "This terminal has ended.";

@@ -36,6 +36,8 @@ internal sealed class FilesPane : DockPanel
         toolbar.SetResourceReference(BackgroundProperty, "YaacCanvas");
         tools.SetResourceReference(MarginProperty, "Design.space.s.horizontal");
         SetDock(toolbar, Dock.Top);
+        counter.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
+        counter.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.caption.size");
         status.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
         SetDock(status, Dock.Top);
         Children.Add(toolbar);
@@ -188,21 +190,34 @@ internal sealed class FilesPane : DockPanel
             prev.SetResourceReference(MarginProperty, "Design.space.xs.right");
             prev.IsEnabled = canNavigate;
             var modes = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            foreach (var (mode, index) in layoutModes.Elements().Select((item, index) => (item, index)))
+            foreach (var mode in layoutModes.Elements())
             {
-                var paired = index != 0;
-                var label = mode.String();
-                var segment = new Button { Content = label, ToolTip = label, Padding = new Thickness(7,3,7,3) };
-                segment.SetResourceReference(StyleProperty, "YaacQuietButton");
-                if (sideBySide == paired) segment.SetResourceReference(BackgroundProperty, "YaacSelected");
-                segment.Click += (_, _) => Command?.Invoke("mode", new { sideBySide = paired });
+                var paired = mode.Value("sideBySide").Flag();
+                var label = mode.Value("label").String();
+                var caption = new TextBlock { Text = label };
+                caption.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.caption.size");
+                var selected = sideBySide == paired;
+                var segment = new RadioButton { Content = caption, IsChecked = selected };
+                segment.SetResourceReference(StyleProperty, "YaacButtonBase");
+                segment.SetResourceReference(HeightProperty, "Design.row.one");
+                segment.SetResourceReference(Control.PaddingProperty, "Design.space.s.horizontal");
+                if (modes.Children.Count > 0)
+                    segment.Margin = new Thickness(DesignResources.Number("space.xs"), 0, 0, 0);
+                if (selected) segment.SetResourceReference(BackgroundProperty, "YaacSelected");
+                else segment.SetResourceReference(Control.ForegroundProperty, "YaacMuted");
+                segment.MouseEnter += (_, _) => segment.SetResourceReference(Control.ForegroundProperty, "YaacText");
+                segment.MouseLeave += (_, _) => segment.SetResourceReference(Control.ForegroundProperty, selected ? "YaacText" : "YaacMuted");
+                AutomationProperties.SetName(segment, label);
+                AutomationProperties.SetAutomationId(segment, mode.Value("anchor").String());
+                segment.Click += (_, _) =>
+                {
+                    if (!selected) Command?.Invoke("mode", new { sideBySide = paired });
+                };
                 modes.Children.Add(segment);
             }
-            var group = new Border { Child = modes, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(5),
-                BorderBrush = Palette.Brush("YaacRule"), VerticalAlignment = VerticalAlignment.Center };
-            SetDock(group, Dock.Right);
-            group.SetResourceReference(MarginProperty, "Design.space.xs.right");
-            tools.Children.Add(group);
+            SetDock(modes, Dock.Right);
+            modes.SetResourceReference(MarginProperty, "Design.space.xs.right");
+            tools.Children.Add(modes);
         }
         var text = new TextBlock { Text = path, FlowDirection = FlowDirection.LeftToRight,
             Foreground = Palette.Brush("YaacMuted"), VerticalAlignment = VerticalAlignment.Center };
