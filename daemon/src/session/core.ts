@@ -1378,11 +1378,12 @@ export class Core {
         await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
         if (fresh) await fs.promises.rm(path.join(dir, "journal"), { recursive: true, force: true });
       });
-      const [record, name, journal] = await Promise.allSettled([
-        rt.saveRecord(), this.opts.persistence.syncDirectory(this.threadsDir),
+      // Recovery must never find a journal with no durable native binding.
+      await rt.saveRecord();
+      const [name, journal] = await Promise.allSettled([
+        this.opts.persistence.syncDirectory(this.threadsDir),
         Journal.createIfAbsent(path.join(dir, "journal"), this.opts.journal, fresh, this.opts.persistence),
       ]);
-      if (record.status === "rejected") throw record.reason;
       if (name.status === "rejected") throw name.reason;
       if (journal.status === "rejected") throw journal.reason;
       rt.journal = journal.value ?? rt.openJournal(this.opts.journal, fresh);

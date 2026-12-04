@@ -10,6 +10,7 @@ import { ClaudeProvider } from "../src/providers/claude/index.js";
 import { CodexProvider } from "../src/providers/codex/index.js";
 import { readLoadReport } from "../src/session/daemon.js";
 import { Core } from "../src/session/core.js";
+import { Journal } from "../src/session/journal.js";
 import { listenExclusive, SealBusy, socketPathFor, WriterBusy } from "../src/session/server.js";
 import { threadDirName } from "../src/session/thread.js";
 import { UploadStore } from "../src/session/uploads.js";
@@ -530,6 +531,8 @@ test("a new thread keeps provider observations in order while its directory is b
   const c = await client(d);
   const named = gate();
   const release = gate();
+  const binding = gate();
+  const releaseBinding = gate();
   const openingSnapshot = gate();
   const releaseOpening = gate();
   const nativeEnded = gate();
@@ -549,18 +552,32 @@ test("a new thread keeps provider observations in order while its directory is b
     await sync.call(this, dir);
   });
   const replace = Persistence.prototype.replace;
-  const runtimeFault = t.mock.method(Persistence.prototype, "replace", async function (this: Persistence, ...args: Parameters<Persistence["replace"]>) {
+  const snapshotFault = t.mock.method(Persistence.prototype, "replace", async function (this: Persistence, ...args: Parameters<Persistence["replace"]>) {
+    if (args[1] === "thread.json") {
+      binding.resolve();
+      await releaseBinding.promise;
+    }
     if (args[1] === "thread/runtime.json" && JSON.parse(args[2]).activeTurn) {
       openingSnapshot.resolve();
       await releaseOpening.promise;
     }
     await replace.apply(this, args);
   });
+  let journalOpened = false;
+  const createJournal = Journal.createIfAbsent.bind(Journal);
+  const openingProbe = t.mock.method(Journal, "createIfAbsent", (...args: Parameters<typeof createJournal>) => {
+    journalOpened = true;
+    return createJournal(...args);
+  });
   try {
     let replied = false;
     const opening = startThread(c, "/fake say while publishing").then(result => { replied = true; return result; });
     void opening.catch(() => {});
-    await Promise.all([named.promise, nativeEnded.promise]);
+    await Promise.all([binding.promise, nativeEnded.promise]);
+    await c.request("ping");
+    assert.equal(journalOpened, false, "a crash at the binding barrier cannot leave an orphaned journal");
+    releaseBinding.resolve();
+    await named.promise;
     const sync = await c.request("thread/sync", {});
     assert.ok(!(sync.changed ?? []).some((row: { nativeId: string }) => row.nativeId === nativeId));
     assert.equal(replied, false);
@@ -579,10 +596,12 @@ test("a new thread keeps provider observations in order while its directory is b
     await until(() => thread.activeTurn === null, "the opened turn to finish");
   } finally {
     release.resolve();
+    releaseBinding.resolve();
     releaseOpening.resolve();
     off();
     fault.mock.restore();
-    runtimeFault.mock.restore();
+    openingProbe.mock.restore();
+    snapshotFault.mock.restore();
     await c.close();
     await d.stop("test");
   }
