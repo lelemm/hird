@@ -8,6 +8,7 @@
 //! was and no pin or mute (it is only ever under *Archived*, D93). Whether an entry can be used
 //! comes from capabilities, never from the provider's kind.
 
+use crate::dialog_view::{Action, Block, DialogView, DialogWidth};
 use yaac_protocol::{Capability, Control, ThreadState, has_capability};
 
 use crate::key::ThreadKey;
@@ -253,7 +254,7 @@ impl DeleteDialog {
             let name = state.provider_of(key).map_or_else(|| "the harness".to_owned(), |p| p.display_name.clone());
             format!("Also delete the session from {name}")
         });
-        let title = if s.title.trim().is_empty() { "this thread".to_owned() } else { s.title.clone() };
+        let title = if s.title.trim().is_empty() { "this thread".to_owned() } else { crate::dialog_view::quoted(&s.title) };
         Some(Self { key: key.clone(), title: format!("Delete {title}?"), also_in_harness: harness_label.is_some(), harness_label })
     }
 
@@ -272,6 +273,19 @@ impl DeleteDialog {
     pub fn also_in_harness(&self) -> bool {
         self.harness_label.is_some() && self.also_in_harness
     }
+
+    /// The dialog (screen 42): the harness checkbox (`harness`) when there is one, what
+    /// happens (a warning: it cannot be undone), the filled danger `delete` and Cancel. It
+    /// opens on Cancel; Enter never deletes.
+    pub fn view(&self) -> DialogView {
+        let mut v = DialogView::new("delete", self.title.clone(), DialogWidth::Confirm);
+        if let Some(label) = &self.harness_label {
+            v.body.push(Block::Check { name: "harness".into(), label: label.clone(), checked: self.also_in_harness, tip: None });
+        }
+        v.body.push(Block::warning(self.body()));
+        v.actions = vec![Action::danger("delete", "Delete"), Action::cancel()];
+        v
+    }
 }
 
 /// The Archive confirmation (D111).
@@ -286,12 +300,20 @@ pub struct ArchiveDialog {
 }
 
 impl ArchiveDialog {
+    /// The dialog (screen 43): what archiving does, `archive` (Enter) and Cancel.
+    pub fn view(&self) -> DialogView {
+        let mut v = DialogView::new("archive", self.title.clone(), DialogWidth::Confirm);
+        v.body.push(Block::prose(self.body));
+        v.actions = vec![Action::primary("archive", "Archive"), Action::cancel()];
+        v
+    }
+
     /// The dialog for a thread, or `None` if it is not known.
     pub fn new(state: &AppState, key: &ThreadKey) -> Option<Self> {
         let s = state.summary(key)?;
         Some(Self {
             key: key.clone(),
-            title: format!("Archive {}?", s.title),
+            title: format!("Archive {}?", crate::dialog_view::quoted(&s.title)),
             body: "It moves to Archived, and loses its pin and its mute. Unarchive brings it back.",
         })
     }

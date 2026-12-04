@@ -80,7 +80,7 @@ fn the_delete_dialog_offers_the_harness_only_when_it_can_delete() {
     let (mut c, _) = boot();
     let k = threads::billing();
     let d = DeleteDialog::new(&c.state, &k).unwrap();
-    assert_eq!(d.title, "Delete billing-service?");
+    assert_eq!(d.title, "Delete “billing-service”?");
     let name = c.state.provider_of(&k).unwrap().display_name.clone();
     assert_eq!(d.harness_label.as_deref(), Some(format!("Also delete the session from {name}").as_str()));
     assert!(d.also_in_harness, "checked by default");
@@ -109,7 +109,7 @@ fn the_delete_dialog_offers_the_harness_only_when_it_can_delete() {
 fn archive_asks_first() {
     let (c, _) = boot();
     let d = ArchiveDialog::new(&c.state, &threads::billing()).unwrap();
-    assert_eq!(d.title, "Archive billing-service?");
+    assert_eq!(d.title, "Archive “billing-service”?");
     assert!(d.body.contains("Unarchive"));
 }
 

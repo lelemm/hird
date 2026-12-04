@@ -16,6 +16,12 @@ use crate::transcript::Transcript;
 
 /// About this many output lines show before "Show all N lines".
 pub const FOLD_LINES: usize = 12;
+pub const LEAVE: &str = "Back to a message (Backspace at the start)";
+pub const RUNNING: &str = "Running";
+pub const STOP: &str = "Stop";
+pub const STOP_HINT: &str = "Stop the command and its turn";
+pub const HIDE: &str = "Hide";
+pub const TRUNCATED: &str = "Output truncated";
 
 /// The context labels Claude Code's history gives a `!command`'s result.
 pub const OUTPUT_LABEL: &str = "Shell output";

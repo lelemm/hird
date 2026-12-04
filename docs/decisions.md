@@ -400,7 +400,7 @@ the proposals in the P300–P443 review that had been implemented and released.
 | P311 | **Skills: what a pick inserts.** `/name ` for a provider without `inlineSkills`, `$name ` with it (also when picked from `/`); a `skill` input part per `$name` that is a listed skill is added when the message is sent, resolved on the window from the list it loaded — never guessed on the target. | Confirmed by the owner, 2026-11-30 (D172) |
 | P312 | **Skills: not listed yet.** Claude Code plugin and marketplace skills, Codex plugin skills outside `skills/list`, and a skill's argument hint for Codex. They can still be typed. | Confirmed by the owner, 2026-11-30 (D172) |
 | P313 | **Skills: what counts as "Read skill instructions" for Codex.** Only a successful command whose parsed `read` action names exactly a `SKILL.md` that the instance's last `skills/list` returned (path compared with either slash, relative paths resolved against the command's cwd). The provider primes discovery when starting a turn. A read with an unknown path stays an ordinary command. | Confirmed by the owner, 2026-11-30 (D172) |
-| P314 | **Chat sizing.** Start the shared transcript and composer column at 860 points, with a 360-point minimum when space permits and a 95% viewport cap. | Confirmed by the owner, 2026-11-30 (D174) |
+| P314 | **Chat sizing.** In egui the shared transcript and composer column starts at 800 points, with a 320-point minimum when space allows. The grips can widen it to fill the conversation region, leaving the gutters and timeline clear. Double-click either grip to toggle full width and the default reading width. The choice is per window and survives viewport resizes. WPF starts at 860 points, with a 360-point minimum when space allows and a 95% viewport cap. | Confirmed by the owner in preview feedback F1, 2026-12-03 (D174) |
 | P315 | **Nerd Font family.** Use Ubuntu Sans Nerd Font Propo for proportional interface text and chat, and CaskaydiaCove Nerd Font Mono for code and command output. | Confirmed by the owner, 2026-11-30 (D176) |
 | P316 | **Timeline and history reads.** Index prompt IDs, titles and timestamps as the target builds its transcript projection. Fetch that compact index separately from row data in the initial page. Seek directly by item ID and prefetch near either edge of the bounded row window. | Confirmed by the owner, 2026-11-30 (D178) |
 | P317 | **Composer Markdown while typing (WPF) (Confirmed by the owner, 2026-11-30).** The window shows the controller's spans only for the exact text they were computed for. While the editor is ahead of them, a line keeps its style only when the styler would give it the same one: every whole line before the first changed line, whole unchanged lines after it when neither version of the changed lines holds a fence marker and both texts are within the styling budget, and changed lines that were wholly fenced code under the same conditions. Everything else is drawn plain until its own spans arrive, so a keystroke never restyles text it did not touch. | Spans for an older text applied by position would misstyle; dropping them repainted the whole composer in the plain font on every keystroke, so text above the caret jumped. The styler stays in Rust only. | [07](07-ui.md#composer) |
@@ -625,3 +625,41 @@ only learns a thread's id after its first turn starts.
 **Not adopted:** requiring Node.js on targets (superseded by D17); starting a private Codex
 app-server instead of the shared daemon (superseded by D20); replacing an older daemon with
 an exact-match protocol check (superseded by D32).
+
+### Preview F4 — running indicator in the Related agents pill
+
+**Proposed form (2026-12-03).** A running worker has a turning arc on its provider icon's
+unseen-outline radius. The arc uses the unseen ink when both conditions apply. Hidden running
+workers are counted in the overflow item's activity line. The owner confirmed the need for an
+indicator on the icon.
+
+
+### Egui dialog and disclosure review (2026-12-03)
+
+- **Confirmed — pause notice.** When the input bound skips stale input, the window shows and
+  announces **Some input was skipped during the pause** once without changing focus.
+- **Confirmed — dialog exit on a double-click.** The first click acts. The next press within
+  the toolkit's double-click interval and the former dialog rectangle is swallowed. This
+  applies to every dialog closed by the pointer.
+- **Confirmed — explicit actions and colour.** The danger fill is reserved for irreversible
+  actions. Explicit actions open on Cancel and require a pointer click or Space on the action.
+  Replace shortcut, Clear cache, Reclaim, Transfer and the remote-PC update keep the regular
+  primary fill. The integrator inbox uses the shared dialog host with Dismiss and Later.
+- **Confirmed — discovered projects.** Temporary folders appear under **Discovered projects**.
+  A counted eye reveals discovered sessions in a section. Opening one reveals it temporarily.
+  Pinning it or moving it to a project gives it lasting placement.
+- **Proposed — dialog ownership.** The visible dialog owns keys and assistive actions. Its
+  menu or calendar takes focus while open and returns it to its trigger. Closing the dialog
+  restores focus to its opener. The dialog exposes its title, content and unavailable reasons.
+  Actions wrap and keep Cancel, Close, Dismiss and Later within reach.
+- **Proposed — ordered input.** Activation uses the opening painted in the last frame
+  returned for display. The first activation finishes the dialog, and later input addressed
+  to a closed opening expires. A press and release must reach the same control. Edits and
+  clipboard replies keep their original destination. The queue settles layout after ownership
+  changes and bounds catch-up as specified in [Input order](07-ui.md#input-order).
+- **Proposed — discovery state.** Save both disclosures per hub view, keep protected sessions
+  visible, and use the project menu or Commander to reveal indexed sessions. **Show older**
+  uses a separate page and cursor. Exact lookup can surface its result until that lookup ends.
+- **Proposed — floating controls.** The agents pill hands focus to the card with Enter or
+  Down and restores it on Esc. Menus take focus from their trigger while open and return it
+  on Esc.

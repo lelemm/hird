@@ -34,6 +34,8 @@ A UI may have **several saved hubs**, on different builds. Every attach route is
 2. **The hub updated, then its `yaacd`s.** Once a hub runs a new build, each target's `yaacd`
    updates **as soon as that target is idle**. It never interrupts a running turn. A busy target
    shows "yaacd on &lt;target&gt; will update when idle", with **Update now** behind a confirmation.
+   In egui the confirmation names the interrupted turns and starts on **Cancel**. Update now
+   takes a click or Space on the focused button.
 3. **A hub is newer than the UI.** On attach, the UI offers to update **itself** to that hub's
    exact build:
    - **Windows:** the installer (Setup).

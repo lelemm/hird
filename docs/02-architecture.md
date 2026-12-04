@@ -863,6 +863,22 @@ object on Windows, a distro shutdown on WSL. Each is specified and tested on its
   Removing a target from settings deletes that target's cached data, and "clear cache" removes
   all of it. Diagnostic logs never contain message content.
 
+## Window input and frames
+
+The egui host tags each platform input batch with its capture time, currently focused widget
+and the dialog opening painted on top in the last frame returned for display. The ordered
+queue cuts before and after ownership changes such as pointer presses and releases, focus,
+assistive actions and activation keys. Pointer movement, wheel, zoom and edits remain in
+order between them. A change that affects ownership gets a settling update before the next
+activation reaches the toolkit. Queue delivery compares the original opening with the live
+opening, so an activation captured against a dialog that has already closed expires.
+
+Events in one platform batch share its capture time. Gesture timing uses that time at
+delivery. A batch's reported size applies after its input. Past 100 ms of queue age, later
+passes in one frame can catch up within an 8 ms budget. The queue applies its bound at 500 ms,
+when hidden, or above 256 queued events. See [Input order](07-ui.md#input-order) for what the
+user sees. WPF uses its native dispatcher for ordered event delivery and hit testing.
+
 ## Footprint budget
 
 Targets to hold ourselves to, measured from the first milestone onward. These are goals, not

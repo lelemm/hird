@@ -57,20 +57,14 @@ pub(crate) enum Menu {
     Speed,
     Mode,
     Agents,
-    ForkDest,
-    SettingsTarget,
     /// The WSL distro dropdown of Settings → Targets.
     WslDistro,
-    InstanceKind,
-    /// The renderer dropdown (D128).
-    Renderer,
+    /// A selector on a Settings preference row.
+    Preference(yaac_core::settings::preferences::SettingId),
+    SettingsPages,
     Demo,
     /// A row's PR badge menu (D119): Create a new PR, Copy link.
     PrBadge(ThreadKey),
-    /// The Move dialog's Project dropdown (D144).
-    MoveProject,
-    /// The Move dialog's Worktree dropdown (D144).
-    MoveWorktree,
 }
 
 /// Sidebar rows being dragged to another group (D144).
@@ -112,10 +106,11 @@ pub(crate) struct UiState {
     pub visible_requests: Vec<yaac_protocol::attach::RequestLocation>,
     pub grouping: Grouping,
     pub collapsed_groups: BTreeSet<String>,
+    pub sidebar_discovery: yaac_core::sidebar_discovery::Prefs,
     pub search: String,
     pub muted_open: bool,
     pub commands_collapsed: BTreeSet<ThreadKey>,
-    pub chat_width: f32,
+    pub chat_width: yaac_core::shell_layout::ChatWidth,
     pub pill_position: f32,
     pub pill_drag: Option<f32>,
     pub pill_wait_for_exit: bool,
@@ -127,6 +122,8 @@ pub(crate) struct UiState {
     pub mute: Option<yaac_core::mute::MuteDialog>,
     /// Scroll the thread list to its end on the next frame (screenshots).
     pub sidebar_to_end: bool,
+    /// Reveal the older results after asking for them from a project header.
+    pub sidebar_older_reveal: Option<yaac_core::sidebar_discovery::OlderScope>,
     /// The sidebar's width, or the strip (D94).
     pub sidebar: yaac_core::strip::SidebarSize,
     /// The docked agents panel's width (D105), and its width when a drag of its edge began.
@@ -145,6 +142,19 @@ pub(crate) struct UiState {
     /// What the floating pill drew last frame: its icons and its "more" item (D168).
     pub pill_icons: usize,
     pub pill_more: Option<egui::Rect>,
+    /// The keyboard is on the pill: the index of its icon that had the focus. The card it
+    /// opened stays open, Enter or Down moves the focus to the card's first control (Dock),
+    /// Esc gives it back to this icon and closes the card.
+    pub pill_keys: Option<usize>,
+    /// The card was entered from the pill by keyboard (that icon's index): Esc goes back.
+    pub card_keys: Option<usize>,
+    /// Focus this pill icon when the pill is next drawn.
+    pub pill_focus: Option<usize>,
+    /// Focus the card's Dock when it is next drawn.
+    pub card_focus_dock: bool,
+    /// Esc gave the focus back to this pill icon: its focus does not open the card again until
+    /// Enter or Down (or the focus moves on).
+    pub pill_quiet: Option<usize>,
     /// The card opens scrolled to the agents the pill hides (the pointer came from "more").
     pub card_to_hidden: bool,
     /// The docked panel's "N finished" folds that are open, by relation (D168).
@@ -164,6 +174,21 @@ pub(crate) struct UiState {
     pub needs_cycle: yaac_core::sidebar::NeedsCycle,
     /// The Delete confirmation (D110).
     pub delete: Option<yaac_core::thread_menu::DeleteDialog>,
+    /// The mode confirmation's worker list is shown (30a).
+    pub mode_workers_open: bool,
+    /// "Open in browser…": the thread, the address typed, and why it could not open.
+    pub open_address: Option<(ThreadKey, String, Option<String>)>,
+    /// Screenshots only: a production dialog view shown on the host as it is (one whose real
+    /// trigger needs what the demo has not: a browser engine, an Ultrafast offer).
+    pub scene_dialog: Option<yaac_core::dialog_view::DialogView>,
+    /// The commands the window's shortcuts matched this pass, run at its end
+    /// ([`YaacApp::run_shortcuts`]): each with whether it may put the caret in a composer, and
+    /// the request card that had the focus.
+    pub pending_commands: Vec<(yaac_core::commands::Cmd, bool, Option<ItemId>)>,
+    /// The destinations of the clipboard reads handed to the OS (egui's RequestPaste), in order.
+    pub os_pastes: std::collections::VecDeque<Option<crate::files::PasteTarget>>,
+    /// The paste chord was pressed this pass: the clipboard is read when the shortcuts act.
+    pub paste_pending: bool,
     /// The Archive confirmation (D111).
     pub archive: Option<yaac_core::thread_menu::ArchiveDialog>,
     /// **Update now**'s confirmation, while turns would be interrupted.
@@ -212,7 +237,7 @@ pub(crate) struct UiState {
     /// The open thread's transcript ended its last pass scrolled to the very end: which
     /// thread, and the height of its view. The next pass starts at the end of its own layout
     /// (D152) instead of where egui's stick-to-bottom left it one pass ago.
-    pub at_end: Option<(ThreadKey, f32)>,
+    pub at_end: Option<ThreadKey>,
     /// The open thread's transcript ended its last pass scrolled up: which thread, the block
     /// at the top of its view (by identity) and the view's top relative to that block's. The
     /// next pass keeps that block where it was on screen, whatever was measured above it
@@ -236,16 +261,16 @@ pub(crate) struct UiState {
     /// Settings → Hubs… → Add a hub, as typed (egui).
     pub hub_add: (String, String),
     /// egui's confirmations: Transfer, Remove this hub, Start the hub here again.
-    pub transfer_confirm: bool,
-    pub hub_remove_confirm: Option<usize>,
+    pub transfer_confirm: Option<TargetId>,
+    pub hub_remove_confirm: Option<String>,
     /// Settings → Hubs → Remove This PC, open (P435).
     #[cfg(feature = "hub")]
     pub remove_local: Option<local_choice::RemoveLocal>,
     /// Settings → Hubs… → Rename…: the hub's key and the label as typed (egui inline, WPF dialog).
     pub hub_rename: Option<(String, String)>,
-    pub reclaim_confirm: bool,
+    pub reclaim_confirm: Option<String>,
     /// Settings → Advanced → Hub → Update YAAC on <pc>…, confirming (P453).
-    pub pc_update_confirm: bool,
+    pub pc_update_confirm: Option<String>,
     pub theme: ThemeChoice,
     pub themes: std::sync::Arc<yaac_core::themes::Catalog>,
     pub font_size: f32,
@@ -264,6 +289,9 @@ pub(crate) struct UiState {
     pub budgets: HashMap<(ThreadKey, RequestId), BudgetFields>,
     pub dismissed: BTreeSet<TargetId>,
     pub focus_search: bool,
+    pub sidebar_drawer: Option<crate::sidebar::Drawer>,
+    /// The preceding shell pass presented the inline sidebar.
+    pub sidebar_was_inline: bool,
     pub focus_composer: bool,
     pub rename: Option<(ThreadKey, String)>,
     pub create_project: Option<CreateProject>,
@@ -276,16 +304,20 @@ pub(crate) struct UiState {
     pub shot_pointer: Option<egui::Pos2>,
     /// Screenshots only: lay the shell out in this size instead of the window's.
     pub layout_size: Option<egui::Vec2>,
+    /// Screenshots only: draw this state sheet (`yaac_core::design::sheet`) instead of the shell.
+    pub ux_sheet: Option<String>,
+    /// Screenshots only: interaction states forced on painters, by anchor id.
+    pub forced: std::collections::HashMap<String, yaac_core::design::Interaction>,
     /// With a side pane open, the docked Related agents panel sits inside the chat column
     /// (docs/12-files.md#where-the-pane-sits): its width, set by the shell before the thread
     /// is drawn, and the rectangles the thread view left for it and for the floating pill.
-    pub chat_dock_width: Option<f32>,
     pub chat_dock: Option<egui::Rect>,
     pub chat_column: Option<egui::Rect>,
     /// The thread has Related agents to show beside the side pane (pill or docked panel).
-    pub chat_agents: bool,
     /// Reserve the floating pill’s gutter beside the transcript, composer or maximised terminal.
     pub chat_gutter: bool,
+    pub compact_agents_open: Option<ThreadKey>,
+    pub floating_agents_open: bool,
     /// The top of the terminal panel under the composer this frame, when it is open and not
     /// maximised: the floating pill stays above it.
     pub terminal_top: Option<f32>,
@@ -299,6 +331,9 @@ pub(crate) struct UiState {
     /// Tests only: the transcript's geometry, one entry per pass.
     #[cfg(test)]
     pub geom: Vec<crate::thread::Geom>,
+    /// Tests only: every action applied, in order (what a control dispatched).
+    #[cfg(test)]
+    pub applied: Vec<Action>,
     /// Tests only: guess every unmeasured message block at a flat 60 points, as before D163.
     #[cfg(test)]
     pub flat_guesses: bool,
@@ -348,10 +383,11 @@ impl UiState {
             visible_requests: Vec::new(),
             grouping: Grouping::default(),
             collapsed_groups: BTreeSet::new(),
+            sidebar_discovery: Default::default(),
             search: String::new(),
             muted_open: false,
             commands_collapsed: BTreeSet::new(),
-            chat_width: 860.0,
+            chat_width: Default::default(),
             pill_position: 0.5,
             pill_drag: None,
             pill_wait_for_exit: false,
@@ -360,6 +396,7 @@ impl UiState {
             archived_open: false,
             mute: None,
             sidebar_to_end: false,
+            sidebar_older_reveal: None,
             sidebar: yaac_core::strip::SidebarSize::default(),
             agents_width: yaac_core::prefs::AGENTS_DEFAULT_WIDTH,
             agents_drag: None,
@@ -372,6 +409,11 @@ impl UiState {
             dock_preview: crate::agents_ui::DockPreview::default(),
             pill_icons: 0,
             pill_more: None,
+            pill_keys: None,
+            card_keys: None,
+            pill_focus: None,
+            card_focus_dock: false,
+            pill_quiet: None,
             card_to_hidden: false,
             dock_folds_open: [false; 3],
             dock_to_fold: false,
@@ -382,6 +424,12 @@ impl UiState {
             list_rect: None,
             needs_cycle: yaac_core::sidebar::NeedsCycle::default(),
             delete: None,
+            mode_workers_open: false,
+            open_address: None,
+            scene_dialog: None,
+            pending_commands: Vec::new(),
+            os_pastes: std::collections::VecDeque::new(),
+            paste_pending: false,
             archive: None,
             update_now: None,
             bulk_archive: None,
@@ -415,13 +463,13 @@ impl UiState {
             transfer_asked: false,
             hubs_menu: false,
             hub_add: (String::new(), String::new()),
-            transfer_confirm: false,
+            transfer_confirm: None,
             hub_remove_confirm: None,
             #[cfg(feature = "hub")]
             remove_local: None,
             hub_rename: None,
-            reclaim_confirm: false,
-            pc_update_confirm: false,
+            reclaim_confirm: None,
+            pc_update_confirm: None,
             theme,
             themes: Default::default(),
             font_size: theme::size::UI,
@@ -435,6 +483,8 @@ impl UiState {
             budgets: HashMap::new(),
             dismissed: BTreeSet::new(),
             focus_search: false,
+            sidebar_drawer: None,
+            sidebar_was_inline: false,
             focus_composer: false,
             rename: None,
             create_project: None,
@@ -443,17 +493,21 @@ impl UiState {
             drop_preview: false,
             shot_pointer: None,
             layout_size: None,
-            chat_dock_width: None,
+            ux_sheet: None,
+            forced: std::collections::HashMap::new(),
             chat_dock: None,
             chat_gutter: false,
+            compact_agents_open: None,
+            floating_agents_open: false,
             terminal_top: None,
             chat_column: None,
-            chat_agents: false,
             set: crate::settings::SettingsUi::default(),
             heights: HashMap::new(),
             guesses: HashMap::new(),
             #[cfg(test)]
             geom: Vec::new(),
+            #[cfg(test)]
+            applied: Vec::new(),
             #[cfg(test)]
             flat_guesses: false,
             textsel: crate::seltext::TextSel::default(),
@@ -493,6 +547,7 @@ impl UiState {
             diff_side_by_side: false, // Side pane preferences are collected in persist_prefs.
             grouping: self.grouping,
             collapsed_groups: self.collapsed_groups.clone(),
+            sidebar_discovery: self.sidebar_discovery.clone(),
             ordering: self.ordering,
             docked: self.panel == PanelMode::Docked,
             theme: self.theme,
@@ -520,6 +575,7 @@ impl UiState {
     fn load_prefs(&mut self, p: &UiPrefs) {
         self.grouping = p.grouping;
         self.collapsed_groups = p.collapsed_groups.clone();
+        self.sidebar_discovery = p.sidebar_discovery.clone();
         self.ordering = p.ordering;
         self.panel = if p.docked { PanelMode::Docked } else { PanelMode::Pill };
         self.theme = p.theme;
@@ -584,6 +640,8 @@ pub(crate) enum Action {
     NewerHistory(ThreadKey),
     FocusHistory(ThreadKey, ItemId),
     LatestHistory(ThreadKey),
+    /// Scroll to the newest item already loaded for this transcript.
+    JumpToEnd(ThreadKey),
     Open(ThreadKey),
     /// After the Commander or a key opened a thread: the caret goes to its composer when the
     /// user can type there (D149).
@@ -800,6 +858,8 @@ pub(crate) enum Action {
     RetryAttachment(DraftRef, u64),
     /// A long pasted text: attach it as a file (`true`) or paste it as text.
     LargePaste(bool),
+    /// The long-paste prompt's Cancel (or Esc): the paste is dropped, the draft left alone.
+    LargePasteCancel,
     /// The composer's text changed: store the draft soon.
     DraftEdited(DraftRef),
     /// Open a URL in the host's default browser (a pull request, D119).
@@ -936,7 +996,6 @@ impl DeskHubs {
     }
 
     /// Saved hubs on a local hub that is never attached (renderer tests).
-    #[cfg(test)]
     pub(crate) fn for_test(saved: hubs::SavedHubs) -> Self {
         let paths = yaac_hub::HubPaths { config_dir: "c".into(), data_dir: "d".into(), runtime_dir: "r".into() };
         let local = AttachConfig { paths, exe: std::path::PathBuf::new(), autostart: None, start_timeout: std::time::Duration::from_secs(1), remote: None, bridge: None, expected_hub_id: None };
@@ -1286,6 +1345,181 @@ pub(crate) fn window_run() -> String {
     String::from_utf8(s).unwrap_or_default()
 }
 
+/// Every dialog the window paints on the dialog host, named by the state that opens it. The
+/// keyboard gate asks [`YaacApp::dialog_requested`] — over all of them — so a dialog owns the
+/// input from the pass its opening takes effect, before it is first painted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Modal {
+    UltrafastConsent,
+    ModeConfirm,
+    Fork,
+    Delete,
+    Archive,
+    BulkArchive,
+    FamilyArchive,
+    Move,
+    Mute,
+    Rename,
+    CreateProject,
+    CreatePr,
+    UpdateNow,
+    UpdateNotice,
+    Quit,
+    OpenAddress,
+    Inbox,
+    TargetConfirmation,
+    TerminalPaste,
+    PageDialog,
+    Scene,
+}
+
+impl YaacApp {
+    /// The window's shortcuts (the Commander's dispatcher, the tab switcher, the paste chord)
+    /// act on what they took this pass, each resolving its target as it is now (the input
+    /// queue gives a pass at most one ownership change, so a click has already taken effect).
+    pub(crate) fn run_shortcuts(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+        let owned = !self.requested_dialogs().is_empty() || crate::ux_dialog::shown_this_pass(ctx);
+        // The recorder, off screen, takes nothing (capture ends).
+        if !crate::keyboard::recorder_on_screen(self, ctx) {
+            self.ui.set.keys.recording = None;
+        }
+        // A paste reads the clipboard for whatever takes it now — a dialog's field included.
+        if std::mem::take(&mut self.ui.paste_pending) {
+            self.paste(ctx);
+        }
+        crate::preview_ui::switch_apply(self, ctx, owned);
+        crate::commander::run_pending(self, ctx, owned, actions);
+    }
+}
+
+impl Modal {
+    pub(crate) const ALL: [Self; 21] = [
+        Self::UltrafastConsent,
+        Self::ModeConfirm,
+        Self::Fork,
+        Self::Delete,
+        Self::Archive,
+        Self::BulkArchive,
+        Self::FamilyArchive,
+        Self::Move,
+        Self::Mute,
+        Self::Rename,
+        Self::CreateProject,
+        Self::CreatePr,
+        Self::UpdateNow,
+        Self::UpdateNotice,
+        Self::Quit,
+        Self::OpenAddress,
+        Self::Inbox,
+        Self::TargetConfirmation,
+        Self::TerminalPaste,
+        Self::PageDialog,
+        Self::Scene,
+    ];
+}
+
+/// What the window shows under its title strip this pass — the one rule `ui` draws by, asked
+/// again by the keyboard gate ([`Modal`]): the shell's dialogs paint only with the shell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Surface {
+    ChooseHub,
+    Outdated,
+    Settings,
+    Shell,
+}
+
+impl YaacApp {
+    pub(crate) fn surface(&self) -> Surface {
+        #[cfg(feature = "hub")]
+        if self.choosing_hub() && !self.ui.settings {
+            return Surface::ChooseHub;
+        }
+        if matches!(self.client.state.hub.outcome, HelloOutcome::WindowOutdated { .. } | HelloOutcome::HubOutdated { .. }) && !self.ui.settings {
+            Surface::Outdated
+        } else if self.ui.settings {
+            Surface::Settings
+        } else {
+            Surface::Shell
+        }
+    }
+
+    /// Whether dialog `m` paints this pass: the state that opens it is set **and** the
+    /// condition its painter draws by holds now (the same function the painter asks) — most
+    /// dialogs paint wherever the window is; the shell's with the shell; a terminal's paste
+    /// question and a page's own dialog only while their pane is on screen.
+    pub(crate) fn modal_requested(&self, m: Modal) -> bool {
+        let ui = &self.ui;
+        let state = &self.client.state;
+        let shell = self.surface() == Surface::Shell;
+        match m {
+            Modal::UltrafastConsent => ui.ultrafast_confirm.is_some(),
+            Modal::ModeConfirm => state.mode_confirm.as_ref().is_some_and(|p| yaac_core::mode_confirm::still_relevant(state, p)),
+            Modal::Fork => shell && ui.fork.as_ref().is_some_and(|d| yaac_core::fork::view(state, &d.key, &d.choice).is_some()),
+            Modal::Delete => shell && ui.delete.is_some(),
+            Modal::Archive => shell && ui.archive.is_some(),
+            Modal::BulkArchive => shell && ui.bulk_archive.is_some(),
+            Modal::FamilyArchive => self.client.family_archive_review.is_some() || self.client.family_archive_report.is_some(),
+            Modal::Move => shell && ui.move_dialog.is_some(),
+            Modal::Mute => ui.mute.is_some(),
+            Modal::Rename => shell && ui.rename.is_some(),
+            Modal::CreateProject => shell && ui.create_project.is_some(),
+            Modal::CreatePr => state.create_pr.is_some(),
+            Modal::UpdateNow => ui.update_now.is_some(),
+            Modal::UpdateNotice => self.updater.notice.is_some(),
+            Modal::Quit => ui.quit_confirm,
+            Modal::OpenAddress => ui.open_address.is_some(),
+            Modal::Inbox => shell && ui.inbox_dialog.as_ref().is_some_and(|(t, r)| state.inbox.request(t, r).is_some_and(|q| yaac_core::dialogs::of(&q).is_some())),
+            Modal::TargetConfirmation => self.surface() == Surface::Settings && ui.settings_page == Page::Targets && ui.set.confirming(),
+            Modal::TerminalPaste => {
+                let on = crate::preview_ui::on_screen(self);
+                on.panel.into_iter().chain(on.tab.and_then(|(_, t)| t)).any(|sid| self.browsers.terms.asks_paste(sid))
+            }
+            Modal::PageDialog => crate::preview_ui::on_screen(self).tab.is_some_and(|(id, terminal)| terminal.is_none() && self.preview_ui.page_dialog(id)),
+            Modal::Scene => ui.scene_dialog.is_some(),
+        }
+    }
+
+    /// The dialog host's id for `m` (its `DialogView::id`): what the gate's debug check matches
+    /// a painted dialog against.
+    pub(crate) fn modal_id(&self, m: Modal) -> String {
+        match m {
+            Modal::UltrafastConsent => "ultrafast",
+            Modal::ModeConfirm => "mode",
+            Modal::Fork => "fork",
+            Modal::Delete => "delete",
+            Modal::Archive => "archive",
+            Modal::BulkArchive => "bulk-archive",
+            Modal::FamilyArchive => if self.client.family_archive_review.is_some() {
+                crate::dialogs::FAMILY_ARCHIVE_REVIEW
+            } else {
+                crate::dialogs::FAMILY_ARCHIVE_REPORT
+            },
+            Modal::Move => "move",
+            Modal::Mute => "mute",
+            Modal::Rename => "rename",
+            Modal::CreateProject => "create-project",
+            Modal::CreatePr => "create-pr",
+            Modal::UpdateNow => "update-now",
+            Modal::UpdateNotice => "update-notice",
+            Modal::Quit => "quit",
+            Modal::OpenAddress => "open-address",
+            Modal::Inbox => "inbox",
+            Modal::TargetConfirmation => "settingsTarget",
+            Modal::TerminalPaste => "paste",
+            Modal::PageDialog => "page",
+            Modal::Scene => return self.ui.scene_dialog.as_ref().map(|v| v.id.clone()).unwrap_or_default(),
+        }
+        .to_owned()
+    }
+
+    /// The dialogs that paint this pass ([`Modal`]), by their host ids: the keyboard gate's
+    /// question.
+    pub(crate) fn requested_dialogs(&self) -> Vec<String> {
+        Modal::ALL.iter().filter(|m| self.modal_requested(**m)).map(|m| self.modal_id(*m))
+            .chain(crate::settings::requested_dialogs(self)).collect()
+    }
+}
+
 impl YaacApp {
     /// The computer of a hub this client reaches over Tailscale (the phone's PC), for people.
     pub(crate) fn remote_pc(&self) -> Option<String> {
@@ -1305,6 +1539,11 @@ impl YaacApp {
     /// The window on an egui context (the real one, or a headless one in tests).
     pub(crate) fn from_ctx(egui_ctx: &egui::Context, launch: crate::Launch) -> Self {
         let cc = Cc { egui_ctx: egui_ctx.clone() };
+        // The window's input queue and the plugin that delivers it (`input_queue`).
+        crate::input_queue::on(egui_ctx);
+        // The settle bound, before the first frame (egui reads it as a frame starts): a click's
+        // pass, the keys after it, a new dialog's sizing and its opening focus.
+        cc.egui_ctx.options_mut(|o| o.max_passes = std::num::NonZeroUsize::new(4).expect("four"));
         theme::install_fonts(&cc.egui_ctx);
         theme::apply(&cc.egui_ctx, &Palette::DARK);
         theme::apply(&cc.egui_ctx, &Palette::LIGHT);
@@ -1783,6 +2022,8 @@ impl YaacApp {
         if matches!(self.updater.phase, crate::updater::Phase::Installing(_)) {
             return;
         }
+        #[cfg(test)]
+        self.ui.applied.extend(actions.iter().cloned());
         for a in actions {
             match a {
                 Action::Artifact(key, card, crate::artifacts::Command::Dismiss) => {
@@ -1799,6 +2040,11 @@ impl YaacApp {
                     self.ui.scroll_anchor = None;
                     self.ui.scroll_to = None;
                     self.ui.restore = None;
+                }
+                Action::JumpToEnd(k) => {
+                    if self.client.state.selected_thread() == Some(&k) {
+                        self.ui.scroll_end = true;
+                    }
                 }
                 Action::Open(k) => {
                     self.client.browser_interaction(Some(&k));
@@ -1821,6 +2067,7 @@ impl YaacApp {
                     } else {
                         self.client.browser_interaction(Some(&k));
                         self.open(&k, None);
+                        self.browsers.select_chat(&k);
                         self.pending_card(&k)
                     };
                     self.ui.scroll_to = item.clone();
@@ -2125,6 +2372,9 @@ impl YaacApp {
                     }
                 }
                 Action::Settings(open) => {
+                    if !open {
+                        self.ui.set.clear_cache_confirm = false;
+                    }
                     self.ui.settings = open;
                     self.ui.threads_overlay = false;
                     if open {
@@ -2140,6 +2390,9 @@ impl YaacApp {
                     }
                 }
                 Action::SettingsPage(p) => {
+                    if p != self.ui.settings_page {
+                        self.ui.set.clear_cache_confirm = false;
+                    }
                     self.ui.settings = true;
                     self.ui.settings_page = p;
                     self.ui.menu = None;
@@ -2223,6 +2476,11 @@ impl YaacApp {
                         match d.saved.add(&address, &label, first_hub) {
                             Ok(_) => {
                                 d.add_error = None;
+                                if std::mem::take(&mut self.ui.set.hub_add_open) {
+                                    self.ctx.memory_mut(|memory| {
+                                        memory.request_focus(egui::Id::unique("settings.section.savedHubs.action.add"));
+                                    });
+                                }
                                 if first_hub {
                                     self.attach_selected_hub();
                                 }
@@ -2335,12 +2593,19 @@ impl YaacApp {
                     if let Some(lp) = self.files.large_paste.take() {
                         if as_file {
                             self.files.text_as_file(lp.draft, lp.text);
+                        } else if lp.target.is_some() {
+                            // An explicit choice: the text goes once into the draft that asked,
+                            // over the selection its composer holds — not through the focus.
+                            let selection = lp.target.as_ref().and_then(|t| t.selection);
+                            self.insert_into_draft(&lp.draft, &lp.text, selection);
                         } else {
-                            self.files.paste_events.push(egui::Event::Paste(lp.text));
+                            // The WPF shell inserts it into the box that asked itself.
+                            self.files.paste_events.push((None, egui::Event::Paste(lp.text)));
                             self.ctx.request_repaint();
                         }
                     }
                 }
+                Action::LargePasteCancel => self.files.large_paste = None,
                 Action::DraftEdited(d) => self.client.draft_changed(&d),
                 Action::OpenUrl(url) => {
                     // In the demo and while taking screenshots nothing leaves the window.
@@ -2447,6 +2712,8 @@ impl YaacApp {
             self.close_thread_views();
             let (conn, client, backend) = connect_hub(config, &self.ctx);
             self.client = client;
+            self.ui.sidebar_discovery = Default::default();
+            self.saved_prefs.sidebar_discovery = Default::default();
             (conn, backend)
         };
         self.hub = Some(conn);
@@ -2456,9 +2723,24 @@ impl YaacApp {
         self.browser_agent = Default::default();
         self.ui.composer_history_loading = None;
         self.ui.transfer_asked = false;
-        self.ui.pc_update_confirm = false;
+        self.ui.pc_update_confirm = None;
         self.ui.transfer_target = None;
         self.ui.hubs_menu = false;
+    }
+
+    #[cfg(feature = "hub")]
+    pub(crate) fn hub_change_unavailable(&self) -> Option<&'static str> {
+        self.local_hub_busy().or_else(|| {
+            if self.desk_hubs.as_ref().is_some_and(|desk| desk.reclaiming.is_some()) {
+                Some("Wait for the hub to finish moving back to this computer.")
+            } else if matches!(self.updater.phase, crate::updater::Phase::StoppingHub { .. })
+                || self.desk_hubs.as_ref().and_then(|desk| desk.wsl_update.as_ref()).is_some_and(|update| !update.failed())
+            {
+                Some("Wait for the hub to finish updating.")
+            } else {
+                None
+            }
+        })
     }
 
     /// **Start the hub here again** is offered: the selected hub moved away from this PC and
@@ -2886,10 +3168,62 @@ impl YaacApp {
     /// text is pasted.
     pub(crate) fn paste(&mut self, ctx: &egui::Context) {
         let focused = ctx.memory(|m| m.focused());
-        let into = self.open_composer().filter(|d| focused.is_none() || focused == Some(crate::composer::composer_id(d)));
+        // Under a dialog nothing is attached to the composer: text goes to the focused field.
+        let into = self.open_composer().filter(|d| !crate::ux_dialog::any_open(ctx) && self.requested_dialogs().is_empty() && (focused.is_none() || focused == Some(crate::composer::composer_id(d))));
+        let target = self.paste_owner(ctx);
+        self.paste_into(into, Some(target));
+    }
+
+    /// Inserts `text` into draft `d` over the selection its composer holds (the caret if
+    /// none; the end if the composer was never drawn), and puts the caret after it.
+    pub(crate) fn insert_into_draft(&mut self, d: &DraftRef, text: &str, selection: Option<(usize, usize)>) {
+        let id = crate::composer::composer_id(d);
+        let mut state = egui::TextEdit::load_state(&self.ctx, id).unwrap_or_default();
+        let before = self.client.draft(d).map(|x| x.text.clone()).unwrap_or_default();
+        let len = before.chars().count();
+        // The selection when the paste was asked for (a later click may have collapsed the
+        // composer's), else the composer's own, else the end.
+        let current = state.cursor.char_range().map(|r| {
+            let (a, b): (usize, usize) = (r.primary.index.into(), r.secondary.index.into());
+            (a.min(b), a.max(b))
+        });
+        let (start, end) = selection.or(current).map_or((len, len), |(a, b)| (a.min(len), b.min(len)));
+        if let Some(caret) = self.client.replace_in_draft(d, start, end, text) {
+            // One undoable edit: Undo returns exactly the draft and selection before it.
+            let was = if start == end {
+                egui::text::CCursorRange::one(egui::text::CCursor::new(start))
+            } else {
+                egui::text::CCursorRange::two(egui::text::CCursor::new(start), egui::text::CCursor::new(end))
+            };
+            let mut undoer = state.undoer();
+            undoer.add_undo(&(was, before));
+            state.set_undoer(undoer);
+            state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(caret))));
+            state.store(&self.ctx, id);
+            self.client.draft_changed(d);
+            self.ctx.request_repaint();
+        }
+    }
+
+    /// Who holds the keyboard now, as a paste destination: the focused widget and the dialog
+    /// that owns the window.
+    pub(crate) fn paste_owner(&self, ctx: &egui::Context) -> crate::files::PasteTarget {
+        let focus = ctx.memory(|m| m.focused());
+        // The composer's selection, if the composer holds the keyboard.
+        let selection = self.open_composer().filter(|d| focus == Some(crate::composer::composer_id(d))).and_then(|d| {
+            egui::TextEdit::load_state(ctx, crate::composer::composer_id(&d)).and_then(|s| s.cursor.char_range()).map(|r| {
+                let (a, b): (usize, usize) = (r.primary.index.into(), r.secondary.index.into());
+                (a.min(b), a.max(b))
+            })
+        });
+        crate::files::PasteTarget { focus, dialog: crate::ux_dialog::top_open(ctx), selection }
+    }
+
+    /// Request a clipboard read for a known draft, independent of widget focus.
+    pub(crate) fn paste_into(&mut self, into: Option<DraftRef>, target: Option<crate::files::PasteTarget>) {
         use chrono::{Datelike as _, Timelike as _};
         let now = chrono::Local::now();
-        self.files.paste(into, (now.year(), now.month(), now.day(), now.hour(), now.minute()));
+        self.files.paste(into, target, (now.year(), now.month(), now.day(), now.hour(), now.minute()));
     }
 
     /// Apply what the file workers finished. Returns whether anything arrived.
@@ -2906,18 +3240,21 @@ impl YaacApp {
                         self.attach_paths(&d, paths);
                     }
                 }
-                Outcome::Pasted(into, clip) => match (into, clip) {
+                Outcome::Pasted(into, target, clip) => match (into, clip) {
                     (Some(d), Clip::Files(paths)) => self.attach_paths(&d, paths),
                     (Some(_), Clip::Image(enc)) => self.attach_encoded(enc),
                     (Some(d), Clip::Text(text)) if yaac_core::attachments::is_large_paste(&text) => {
-                        self.files.large_paste = Some(crate::files::LargePaste { draft: d, text });
+                        self.files.large_paste = Some(crate::files::LargePaste { draft: d, text, target });
                     }
-                    (_, Clip::Text(text)) => self.files.paste_events.push(egui::Event::Paste(text)),
+                    (_, Clip::Text(text)) => self.files.paste_events.push((target, egui::Event::Paste(text))),
                     (_, Clip::Refused(why)) => self.files.notice = Some(why),
                     // The worker could not read the clipboard (a Wayland compositor without
                     // the data-control protocol and no XWayland): egui's own paste, which
                     // reads text through the window's connection, still works.
-                    (_, Clip::Nothing) => self.ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste),
+                    (_, Clip::Nothing) => {
+                        self.ui.os_pastes.push_back(target);
+                        self.ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                    }
                     // Files and bitmaps are read only for a composer.
                     (None, Clip::Files(_) | Clip::Image(_)) => {}
                 },
@@ -2966,10 +3303,14 @@ impl YaacApp {
     }
 
     /// The keyboard: one dispatcher, through the command table (D131).
-    pub(crate) fn keyboard(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+    /// The window's shortcuts take their keys (they act at the pass's end: `run_shortcuts`).
+    pub(crate) fn keyboard(&mut self, ctx: &egui::Context) {
+        if !crate::ux_dialog::any_open(ctx) && crate::sidebar::drawer_keys(self, ctx) {
+            return;
+        }
         crate::preview_ui::switch_keys(self, ctx);
         if !self.preview_ui.page_focus.is_some_and(|id| ctx.memory(|m| m.has_focus(id))) {
-            crate::commander::dispatch(self, ctx, actions);
+            crate::commander::dispatch(self, ctx);
         }
     }
 }
@@ -3022,7 +3363,7 @@ impl YaacApp {
                 name: Some(saved.name()),
                 build: if i == d.saved.selected { hub.build.clone().or_else(|| saved.build.clone()) } else { saved.build.clone() },
             });
-            return coordinate(crate::BUILD, hubs, latest.as_deref());
+            return coordinate(self.client.build(), hubs, latest.as_deref());
         }
         let tracked = self.hub_address().is_some() || hub.build.is_some();
         let hubs = tracked.then(|| HubBuild {
@@ -3030,7 +3371,7 @@ impl YaacApp {
             name: hub.host_name.clone(),
             build: hub.build.clone(),
         });
-        coordinate(crate::BUILD, hubs, latest.as_deref())
+        coordinate(self.client.build(), hubs, latest.as_deref())
     }
 
     pub(crate) fn upkeep(&mut self, ctx: &egui::Context) {
@@ -3164,13 +3505,38 @@ impl eframe::App for YaacApp {
                 }
             }
         }
-        raw.events.append(&mut self.files.paste_events);
+        // The OS's answers to the RequestPastes the window sent, each paired with the destination
+        // queued then (validated where it is delivered: `input_queue`).
+        let os = &mut self.ui.os_pastes;
+        let mut tagged: Vec<(egui::Event, Option<crate::files::PasteTarget>)> =
+            std::mem::take(&mut raw.events).into_iter().map(|e| {
+                let target = if matches!(e, egui::Event::Paste(_)) { os.pop_front().flatten() } else { None };
+                (e, target)
+            }).collect();
+        // The workers' replies go first — before any click of this frame moves the focus —
+        // each with the destination that asked.
+        let mut replies: Vec<(egui::Event, Option<crate::files::PasteTarget>)> = std::mem::take(&mut self.files.paste_events).into_iter().map(|(t, e)| (e, t)).collect();
+        replies.append(&mut tagged);
         if let Some(at) = self.ui.shot_pointer.filter(|_| self.shots.is_some()) {
-            raw.events.push(egui::Event::PointerMoved(at));
+            replies.push((egui::Event::PointerMoved(at), None));
         }
+        // Into the window's queue, in order, stamped with when they were captured; the queue's
+        // plugin hands egui one segment a pass (`input_queue`).
+        let focus = _ctx.memory(|m| m.focused());
+        // What the user saw when making this batch: the opening the frame last returned for
+        // display painted on top — not the app's state, which may already have closed it in a
+        // pass whose result was never shown.
+        let queue = crate::input_queue::on(_ctx);
+        let mut queue = queue.lock().expect("the input queue");
+        let opening = queue.presented();
+        queue.push(replies, raw.time, focus, raw.screen_rect, opening.as_ref());
+        raw.events.clear();
     }
 
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if self.shots.is_none() {
+            crate::window_host::fit(ctx, frame);
+        }
         self.upkeep(ctx);
         if self.shell.hidden || !ctx.input(|i| i.focused) || ctx.input(|i| i.viewport().minimized == Some(true)) {
             self.client.set_visible_requests(Vec::new());
@@ -3249,43 +3615,53 @@ impl YaacApp {
                 self.shots = Some(shots);
             }
         }
+        // Screenshot collection above reads the completed frame. The painters below
+        // publish this frame's anchors afresh, including when a panel has scrolled away.
+        crate::anchors::clear(&ctx);
+        if let Some(page) = self.ui.ux_sheet.as_deref().and_then(yaac_core::design::sheet::page) {
+            crate::ux_sheet::show(ui, &p, ui.max_rect().min, &page);
+            return;
+        }
+        let window = match self.ui.layout_size {
+            Some(sz) => egui::Rect::from_min_size(ui.max_rect().min, sz),
+            None => ui.max_rect(),
+        };
+        if self.surface() == Surface::Shell {
+            crate::sidebar::fit_drawer(self, &ctx, window.width());
+        }
+        crate::preview_ui::fit_window(&ctx, self, window.width());
+        // The keyboard gate: while a dialog is open, nothing but the dialog gets the keyboard.
+        crate::ux_dialog::hold_keys(&ctx, &self.requested_dialogs());
+        crate::ux_side::note_input(&ctx);
         let mut actions = Vec::new();
-        let family_dialog = self.client.family_archive_review.is_some() || self.client.family_archive_report.is_some();
-        if !family_dialog && self.ui.ultrafast_confirm.is_some() {
-            let escape = ctx.input_mut(|i| {
-                i.consume_key(egui::Modifiers::NONE, Key::Enter);
-                i.consume_key(egui::Modifiers::CTRL, Key::Enter);
-                i.consume_key(egui::Modifiers::NONE, Key::Escape)
-            });
-            if escape {
-                self.ui.ultrafast_confirm = None;
-            }
-        } else if !family_dialog && !self.images.is_open() {
-            self.keyboard(&ctx, &mut actions);
+        // The Ultrafast consent is on the dialog host, which owns its keys.
+        if !self.images.is_open() {
+            self.keyboard(&ctx);
+            self.run_shortcuts(&ctx, &mut actions);
+            crate::preview_ui::fit_window(&ctx, self, window.width());
+            // A shortcut may have brought a dialog on screen (a terminal panel whose paste is
+            // pending): from here the rest of the input is that dialog's.
+            crate::ux_dialog::hold_keys(&ctx, &self.requested_dialogs());
         }
         let map = AttentionMap::compute(&self.client.state);
         let now = self.now();
         // The window's own title strip (D104): the strip's empty part drags the window; the
         // content's widgets in it come later and win; the buttons are drawn last, on top.
-        let window = match self.ui.layout_size {
-            Some(sz) => egui::Rect::from_min_size(ui.max_rect().min, sz),
-            None => ui.max_rect(),
-        };
-        crate::titlebar::drag_area(ui, window);
-        #[cfg(feature = "hub")]
-        let choosing_hub = self.choosing_hub() && !self.ui.settings;
-        #[cfg(not(feature = "hub"))]
-        let choosing_hub = false;
-        let rest = egui::Rect::from_min_max(egui::pos2(window.left(), window.top() + crate::titlebar::HEIGHT), window.max);
+
+        #[cfg(all(target_os = "linux", feature = "desktop", feature = "hub"))]
+        self.poll_local_update();
+        let update_caption = self.updater.caption();
+        let caption = crate::titlebar::layout(window, self, update_caption.is_some());
+        crate::titlebar::drag_area(ui, window, &caption);
+        let surface = self.surface();
+        let rest = egui::Rect::from_min_max(egui::pos2(window.left(), (window.top() + caption.height).min(window.bottom())), window.max);
         let mut card_update = None;
-        let previewing = if choosing_hub {
+        let previewing = if surface == Surface::ChooseHub {
             ui.painter().rect_filled(window, 0.0, p.bg);
             #[cfg(feature = "hub")]
             ui.scope_builder(egui::UiBuilder::new().max_rect(rest), |ui| crate::first_run::choose_hub(ui, self, &mut actions));
             false
-        } else if matches!(self.client.state.hub.outcome, HelloOutcome::WindowOutdated { .. } | HelloOutcome::HubOutdated { .. })
-            && !self.ui.settings
-        {
+        } else if surface == Surface::Outdated {
             ui.painter().rect_filled(window, 0.0, p.bg);
             let message = match &self.client.state.hub.outcome {
                 HelloOutcome::WindowOutdated { message } => message.clone(),
@@ -3296,7 +3672,7 @@ impl YaacApp {
                 card_update = crate::first_run::update_needed(ui, self, &message, caption.as_ref(), &mut actions);
             });
             false
-        } else if self.ui.settings {
+        } else if surface == Surface::Settings {
             if ctx.input(|i| i.focused && i.events.iter().any(|event| {
                 crate::shell::browser_keyboard_input(event) || matches!(
                     event, egui::Event::PointerButton { pressed: true, .. } | egui::Event::MouseWheel { .. }
@@ -3304,17 +3680,31 @@ impl YaacApp {
             })) {
                 self.client.browser_interaction(None);
             }
-            crate::settings::show(ui, self, &mut actions);
+            crate::settings::show(ui, window, rest.top(), window.left() + caption.title_right, self, &mut actions);
             false
         } else {
-            crate::shell::show(ui, self, &map, now, &mut actions)
+            let drawer_open = self.ui.sidebar_drawer.is_some();
+            let previewing = if drawer_open {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(window), |ui| {
+                    ui.disable();
+                    ui.set_opacity(1.0);
+                    crate::shell::show(ui, self, window, &caption, &map, now, &mut actions)
+                }).inner
+            } else {
+                crate::shell::show(ui, self, window, &caption, &map, now, &mut actions)
+            };
+            if drawer_open {
+                crate::sidebar::show_drawer(ui, self, rest, &map, now, &mut actions);
+            }
+            previewing
         };
-        crate::shell::window_error_notice(&ctx, self, window.width(), &mut actions);
-        crate::titlebar::panes(ui, window, self);
-        crate::titlebar::buttons(ui, window, &p);
-        #[cfg(all(target_os = "linux", feature = "desktop", feature = "hub"))]
-        self.poll_local_update();
-        match crate::titlebar::update(ui, window, &p, &self.updater).or(card_update) {
+        if surface != Surface::Shell {
+            crate::shell::window_error_notice(&ctx, self, window, &mut actions);
+        }
+        crate::input_queue::notice(&ctx, &p);
+        crate::titlebar::panes(ui, window, &caption, self);
+        crate::titlebar::buttons(ui, window, &caption, &p);
+        match update_caption.and_then(|item| crate::titlebar::update(ui, window, &caption, &p, item)).or(card_update) {
             Some(crate::updater::CaptionAction::Download) => self.updater.download(),
             // The installer closes the window and the hub itself (`yaac quit`), so quitting
             // here only saves it the wait; it starts YAAC again when done (`/RELAUNCH`).
@@ -3332,8 +3722,19 @@ impl YaacApp {
         crate::dialogs::mute(ui.ctx(), self, &mut actions);
         crate::pr_ui::create_dialog(ui.ctx(), self, &mut actions);
         crate::dialogs::quit(ui.ctx(), self);
+        crate::dialogs::open_address(ui.ctx(), self);
+        if let Some(v) = &self.ui.scene_dialog {
+            let _ = crate::ux_dialog::show(ui.ctx(), &self.p, v);
+        }
+        if self.modal_requested(Modal::FamilyArchive) {
+            actions.clear();
+            crate::dialogs::family_archive(&ctx, self, &mut actions);
+        }
+        // A dialog that closed this pass gives the focus back to what opened it.
+        crate::ux_dialog::end_pass(ui.ctx());
         crate::commander::show(ui.ctx(), self, &mut actions);
         self.images.show(ui.ctx());
+        crate::anchors::audit_foreground(&ctx, ui.layer_id());
         if previewing {
             ctx.set_cursor_icon(egui::CursorIcon::ZoomIn);
         }
@@ -3347,11 +3748,8 @@ impl YaacApp {
         if self.client.poll_create_pr() {
             ctx.request_repaint();
         }
-        if family_dialog {
-            actions.clear();
-            crate::dialogs::family_archive(&ctx, self, &mut actions);
-        }
         self.apply(actions);
+        crate::input_queue::note_dialogs(&ctx, self.requested_dialogs());
         self.persist_prefs();
     }
 }
@@ -3372,6 +3770,9 @@ pub(crate) fn refused_client(message: String, hub_build: Option<String>, remote:
 
 #[cfg(test)]
 pub(crate) mod tests {
+    mod perf_probe;
+    mod input_traces;
+
     use yaac_core::demo::threads;
     use yaac_core::history::{Anchor, Place};
 
@@ -3782,16 +4183,2675 @@ pub(crate) mod tests {
         app
     }
 
+    fn requests(app: &YaacApp, method: &str) -> usize {
+        app.demo.as_ref().unwrap().requests().iter().filter(|(_, m, _)| m == method).count()
+    }
+
+    fn dialog_focus(ctx: &egui::Context, dialog: &str, part: &str) -> bool {
+        ctx.memory(|m| m.focused()) == Some(egui::Id::unique(("ux-dialog", dialog)).with(part))
+    }
+
+    /// Review 2, item 2: while a dialog is open the window's own keys do nothing under it.
     #[test]
-    fn worker_mode_dialog_enter_applies_only_to_this_thread() {
+    fn a_dialog_owns_the_keyboard() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        app.apply(vec![Action::Open(threads::fix())]);
+        keys(&ctx, &mut app, vec![]);
+        // Without a dialog Ctrl+B does toggle the sidebar.
+        let before = app.ui.sidebar.collapsed;
+        keys(&ctx, &mut app, vec![press(Key::B, CTRL)]);
+        assert_ne!(app.ui.sidebar.collapsed, before);
+        let collapsed = app.ui.sidebar.collapsed;
+        app.apply(vec![Action::OpenDelete(threads::billing())]);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![press(Key::B, CTRL)]);
+        keys(&ctx, &mut app, vec![press(Key::Space, CTRL)]);
+        assert_eq!(app.ui.sidebar.collapsed, collapsed, "Ctrl+B under the dialog does nothing");
+        assert!(app.ui.commander.is_none(), "Ctrl+Space under the dialog does nothing");
+        assert!(app.ui.delete.is_some());
+    }
+
+    /// Review 2, item 2: one terminal action per dialog: Esc and Space on the focused Delete in
+    /// one batch cancel; Enter and a click on Archive in one batch archive once.
+    #[test]
+    fn a_dialog_ends_with_one_action_and_cancel_wins() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        app.apply(vec![Action::Open(threads::fix()), Action::OpenDelete(threads::billing())]);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![press(Key::Tab, Modifiers::SHIFT)]);
+        assert!(dialog_focus(&ctx, "delete", "action.delete"));
+        keys(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE), press(Key::Space, Modifiers::NONE)]);
+        assert!(app.ui.delete.is_none());
+        assert_eq!(requests(&app, "thread/delete"), 0, "cancel wins the batch");
+
+        app.apply(vec![Action::OpenArchive(threads::billing())]);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![]);
+        let at = crate::ux_dialog::part_rect(&ctx, "archive", "action.archive").expect("drawn").center();
+        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        window_frame(&ctx, &mut app, egui::RawInput { screen_rect: screen(), events: vec![egui::Event::PointerMoved(at), button(true)], ..Default::default() });
+        keys(&ctx, &mut app, vec![egui::Event::PointerMoved(at), button(false), press(Key::Enter, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![]);
+        assert_eq!(requests(&app, "thread/archive"), 1, "archived once");
+    }
+
+    /// Review 2, item 3: on a focused explicit or keyless button no Enter, with or without
+    /// modifiers, presses it; Space does.
+    #[test]
+    fn explicit_buttons_take_no_enter_in_any_combination() {
+        let enters = [Modifiers::NONE, CTRL, Modifiers::SHIFT];
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        app.apply(vec![Action::Open(threads::fix()), Action::OpenDelete(threads::billing())]);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![press(Key::Tab, Modifiers::SHIFT)]);
+        for m in enters {
+            keys(&ctx, &mut app, vec![press(Key::Enter, m)]);
+        }
+        assert_eq!(requests(&app, "thread/delete"), 0);
+        keys(&ctx, &mut app, vec![press(Key::Space, Modifiers::NONE)]);
+        assert_eq!(requests(&app, "thread/delete"), 1);
+
+        // A handoff fork: Send and fork focused.
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let fix = threads::fix();
+        app.apply(vec![Action::Open(fix.clone())]);
+        let dest = yaac_core::fork::ForkChoice { instance: "claude".into(), model: None };
+        app.client.fork_preview(&fix, &dest.instance);
+        app.pump_demo();
+        app.ui.fork = Some(ForkDialog { key: fix, choice: dest, preview_open: true, keep_children: false, message: "Add the regression test.".into() });
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![]);
+        for _ in 0..12 {
+            if dialog_focus(&ctx, "fork", "action.fork") {
+                break;
+            }
+            keys(&ctx, &mut app, vec![press(Key::Tab, Modifiers::NONE)]);
+        }
+        assert!(dialog_focus(&ctx, "fork", "action.fork"));
+        for m in enters {
+            keys(&ctx, &mut app, vec![press(Key::Enter, m)]);
+        }
+        assert!(app.ui.fork.is_some(), "no Enter sends a handoff");
+        keys(&ctx, &mut app, vec![press(Key::Space, Modifiers::NONE)]);
+        assert!(app.ui.fork.is_none(), "Space on its button does");
+
+        // Bypass for one thread: its button focused.
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        app.apply(vec![Action::Open(threads::fix())]);
+        app.client.choose_mode(yaac_core::mode_confirm::ModeTarget::Thread(threads::fix()), "bypass".into());
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![press(Key::Tab, Modifiers::SHIFT)]);
+        assert!(dialog_focus(&ctx, "mode", "action.confirm"));
+        for m in enters {
+            keys(&ctx, &mut app, vec![press(Key::Enter, m)]);
+        }
+        assert_eq!(requests(&app, "thread/setMode"), 0);
+        assert!(app.client.state.mode_confirm.is_some());
+    }
+
+    /// Review 2, item 5: what is confirmed is in the accessibility tree — the dialog's name and
+    /// description, and a field labelled by its group.
+    #[test]
+    fn a_dialog_names_and_describes_itself_to_assistive_technology() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = demo_app(&ctx);
+        app.apply(vec![Action::Open(threads::fix()), Action::OpenDelete(threads::billing())]);
+        keys(&ctx, &mut app, vec![]);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: screen(), ..Default::default() }, |ui| eframe::App::ui(&mut app, ui, &mut frame));
+        out.textures_delta.clear();
+        let update = out.platform_output.accesskit_update.expect("a tree");
+        let dialog = update.nodes.iter().map(|(_, n)| n).find(|n| n.role() == egui::accesskit::Role::Dialog).expect("a dialog node");
+        assert_eq!(dialog.label(), Some("Delete “billing-service”?"));
+        assert!(dialog.is_modal());
+        assert!(dialog.description().is_some_and(|d| d.contains("cannot be undone")), "{:?}", dialog.description());
+    }
+
+    /// The accessibility tree a frame publishes, and a node's ancestors in it.
+    fn accesskit_frame(ctx: &egui::Context, app: &mut YaacApp) -> egui::accesskit::TreeUpdate {
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: screen(), ..Default::default() }, |ui| eframe::App::ui(app, ui, &mut frame));
+        out.textures_delta.clear();
+        out.platform_output.accesskit_update.expect("a tree")
+    }
+
+    /// Whether the node labelled `label` is under the modal dialog node in `tree`.
+    fn under_the_dialog(tree: &egui::accesskit::TreeUpdate, label: &str) -> bool {
+        use egui::accesskit::{NodeId, Role};
+        let parent: std::collections::HashMap<NodeId, NodeId> = tree.nodes.iter().flat_map(|(id, n)| n.children().iter().map(move |c| (*c, *id))).collect();
+        let Some(dialog) = tree.nodes.iter().find(|(_, n)| n.role() == Role::Dialog && n.is_modal()).map(|(id, _)| *id) else { return false };
+        let Some(mut at) = tree.nodes.iter().find(|(_, n)| n.label() == Some(label)).map(|(id, _)| *id) else { return false };
+        while let Some(up) = parent.get(&at) {
+            if *up == dialog {
+                return true;
+            }
+            at = *up;
+        }
+        false
+    }
+
+    /// Review 2, round 2, item 3: the modal dialog node owns the controls, and each field is
+    /// named — Mute's two Until fields apart, the handoff's message — read back from the tree.
+    #[test]
+    fn the_dialog_owns_its_named_fields_in_the_accessibility_tree() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = demo_app(&ctx);
+        app.apply(vec![Action::Open(threads::fix()), Action::OpenMute(threads::billing(), false)]);
+        if let Some(d) = app.ui.mute.as_mut() {
+            d.choose("kind", yaac_core::mute::KIND_UNTIL);
+        }
+        keys(&ctx, &mut app, vec![]);
+        let tree = accesskit_frame(&ctx, &mut app);
+        for label in ["Until date", "Until time", "Mute", "Cancel"] {
+            assert!(under_the_dialog(&tree, label), "{label} under the modal dialog");
+        }
+        app.ui.mute = None;
+        keys(&ctx, &mut app, vec![]);
+        let fix = threads::fix();
+        let dest = yaac_core::fork::ForkChoice { instance: "claude".into(), model: None };
+        app.client.fork_preview(&fix, &dest.instance);
+        app.pump_demo();
+        app.ui.fork = Some(ForkDialog { key: fix, choice: dest, preview_open: true, keep_children: false, message: String::new() });
+        keys(&ctx, &mut app, vec![]);
+        let tree = accesskit_frame(&ctx, &mut app);
+        assert!(under_the_dialog(&tree, "First message to the new agent"), "the handoff's message field is named, under the dialog");
+    }
+
+    /// Review 2, item 5: a dialog opened from a row's menu gives the focus back to the row (the
+    /// menu's row is gone).
+    #[test]
+    fn closing_a_dialog_opened_from_a_row_menu_focuses_the_row() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        app.apply(vec![Action::Open(threads::fix())]);
+        let parser = threads::parser();
+        let section = yaac_core::sidebar::section_of(&app.client.state, app.ui.grouping, &parser).unwrap();
+        app.ui.sidebar_discovery.projects_open = true;
+        app.ui.sidebar_discovery.revealed_sections.insert(section);
+        keys(&ctx, &mut app, vec![]);
+        let section = crate::commander::sidebar_sections(&app).into_iter().find(|s| s.rows.iter().any(|r| r.key == parser)).expect("listed").id;
+        let row = egui::Id::unique(("row", section.as_str(), parser.to_string()));
+        ctx.memory_mut(|m| m.request_focus(row));
+        keys(&ctx, &mut app, vec![]);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(row));
+        // Shift+F10 opens its menu; End goes to its last row (Delete…), Enter chooses it.
+        keys(&ctx, &mut app, vec![press(Key::F10, Modifiers::SHIFT)]);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![press(Key::End, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![]);
+        assert!(app.ui.delete.is_some(), "Delete… opened its confirmation");
+        keys(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![]);
+        assert!(app.ui.delete.is_none());
+        assert_eq!(ctx.memory(|m| m.focused()), Some(row), "the focus is back on the row");
+    }
+
+    /// Review 2, round 2, item 1, the reviewer's batch through the full window: with Mute's
+    /// amount focused at "2", End, Backspace and Enter in one frame mute nothing (the amount is
+    /// empty) and leave the form open; Backspace, "5", Enter mute once, for five hours.
+    #[test]
+    fn a_submit_sees_the_edits_of_its_own_batch() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        app.apply(vec![Action::Open(threads::fix()), Action::OpenMute(threads::billing(), false)]);
+        if let Some(d) = app.ui.mute.as_mut() {
+            d.choose("kind", yaac_core::mute::KIND_FOR);
+        }
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![]);
+        assert!(dialog_focus(&ctx, "mute", "field.amount"));
+        keys(&ctx, &mut app, vec![press(Key::End, Modifiers::NONE), press(Key::Backspace, Modifiers::NONE), press(Key::Enter, Modifiers::NONE)]);
+        assert_eq!(app.ui.mute.as_ref().map(|d| d.amount.as_str()), Some(""), "open, with the edit");
+        assert_eq!(requests(&app, "thread/setView"), 0);
+        let before = app.client.state.view.get(&threads::billing()).and_then(|v| v.muted_until);
+        keys(&ctx, &mut app, vec![egui::Event::Text("5".into()), press(Key::Enter, Modifiers::NONE)]);
+        assert!(app.ui.mute.is_none(), "muted");
+        let until = app.client.state.view.get(&threads::billing()).and_then(|v| v.muted_until);
+        assert_ne!(until, before);
+        let now = app.now();
+        assert!(until.is_some_and(|u| (u - now - 5 * 3600).abs() < 120), "for five hours: {until:?}");
+    }
+
+    /// An integrator's Deploy dialog in the inbox (Environment required, a one-line Note, a
+    /// checkbox, Deploy), open on the host.
+    fn open_deploy(app: &mut YaacApp) -> yaac_protocol::TargetId {
+        open_inbox(app, "Deploy", &serde_json::json!({ "type": "column", "children": [
+            { "type": "text", "text": "Ship the build?" },
+            { "type": "select", "id": "env", "label": "Environment", "required": true,
+              "options": [{ "value": "prod", "label": "Production" }, { "value": "stage", "label": "Staging" }] },
+            { "type": "textInput", "id": "note", "label": "Note" },
+            { "type": "checkbox", "id": "notify", "label": "Notify" },
+            { "type": "button", "id": "go", "label": "Deploy", "kind": "primary" } ] }))
+    }
+
+    /// An integrator's dialog `title` with `layout`, request d1 in the inbox, open on the host.
+    fn open_inbox(app: &mut YaacApp, title: &str, layout: &serde_json::Value) -> yaac_protocol::TargetId {
+        app.apply(vec![Action::Open(threads::fix())]);
+        let target = app.client.state.targets[0].entry.id.clone();
+        let request = serde_json::json!({ "requestId": "d1", "state": "pending", "requestKind": "dialog", "title": title,
+            "source": { "channelId": "c1", "name": "deployer" }, "channelOpen": true, "layout": layout });
+        app.client.state.inbox.replace(serde_json::from_value(serde_json::json!({ "target": target, "requests": [request], "channels": [{ "channelId": "c1", "name": "deployer", "connected": true }] })).unwrap());
+        app.ui.inbox_dialog = Some((target.clone(), "d1".into()));
+        target
+    }
+
+    /// The summary of the answer sent to the Deploy request, if one was.
+    fn deploy_answer(app: &YaacApp, target: &yaac_protocol::TargetId) -> Option<String> {
+        app.client.state.inbox.answers.get(&(target.clone(), yaac_protocol::RequestId::new("d1"))).map(|a| a.summary.clone())
+    }
+
+    /// Review 2, round 3, item 1: the host applies its rules to the integrator's controls. The
+    /// dialog opens on the first input (Environment), not on Deploy; Deploy is disabled while
+    /// the required Environment is empty — reachable by Tab, its reason `Choose an environment`
+    /// read from it — and neither Enter nor Space on it sends anything; Dismiss and Later stay
+    /// usable. The controls are named in the tree (the select by its label, its value apart)
+    /// and anchored.
+    #[test]
+    fn an_integrators_required_input_disables_its_submit_with_the_reason() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::anchors::enable(true);
+        let mut app = demo_app(&ctx);
+        let target = open_deploy(&mut app);
+        for _ in 0..3 {
+            keys(&ctx, &mut app, vec![]);
+        }
+        let env = egui::Id::unique(("ux-dialog", "inbox"));
+        let focused = ctx.memory(|m| m.focused());
+        assert!(focused.is_some() && focused != Some(env.with("action.b:go")), "not on Deploy");
+        let tree = accesskit_frame(&ctx, &mut app);
+        let node = |label: &str| tree.nodes.iter().find(|(_, n)| n.label() == Some(label) && n.role() != egui::accesskit::Role::Dialog).map(|(id, n)| (*id, n.clone()));
+        let (env_id, env_node) = node("Environment").expect("the select is named by its label");
+        assert_eq!(env_node.role(), egui::accesskit::Role::ComboBox);
+        assert_eq!(env_node.value(), Some("Choose…"), "its value apart from its name");
+        assert_eq!(focused.map(|f| f.accesskit_id()), Some(env_id), "it opens on the first input, Environment");
+        assert!(under_the_dialog(&tree, "Note"), "the note field is named by its label, under the dialog");
+        let (_, deploy) = node("Deploy").expect("Deploy");
+        assert!(deploy.is_disabled() && deploy.placeholder() == Some("Choose an environment"), "disabled, with its reason: {deploy:?}");
+        for usable in ["Dismiss", "Later"] {
+            assert!(node(usable).is_some_and(|(_, n)| !n.is_disabled()), "{usable} stays usable");
+        }
+        let anchors = crate::anchors::snapshot(&ctx);
+        for a in ["dialog.inbox.field.env", "dialog.inbox.field.note", "dialog.inbox.field.notify", "dialog.inbox.action.b:go", "dialog.inbox.reason"] {
+            assert!(anchors.contains_key(a), "{a} anchored");
+        }
+        // Tab: Note, Notify, Deploy — reachable while disabled; Enter and Space send nothing.
+        for _ in 0..3 {
+            keys(&ctx, &mut app, vec![press(Key::Tab, Modifiers::NONE)]);
+        }
+        assert!(dialog_focus(&ctx, "inbox", "action.b:go"), "Deploy is reachable by keyboard");
+        keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![press(Key::Space, Modifiers::NONE)]);
+        assert_eq!(deploy_answer(&app, &target), None, "nothing is sent");
+        assert!(app.ui.inbox_dialog.is_some());
+    }
+
+    /// Review 2, round 3, item 1: Environment chosen, typing in the one-line Note and Enter in
+    /// the same batch submit once, with the note as typed; Enter in a multi-line field is a new
+    /// line (the native rule, tested on the host's own fields).
+    #[test]
+    fn an_embedded_edit_and_enter_in_one_batch_submit_once_with_the_edit() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let target = open_deploy(&mut app);
+        for _ in 0..3 {
+            keys(&ctx, &mut app, vec![]);
+        }
+        // Enter opens the select on its first row; Enter chooses Production.
+        keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![]);
+        assert_eq!(deploy_answer(&app, &target), None, "choosing sends nothing");
+        let key = (target.clone(), yaac_protocol::ThreadId::new(yaac_protocol::attach::INBOX_THREAD), yaac_protocol::RequestId::new("d1"));
+        assert_eq!(app.ui.dialog_drafts.get(&key).and_then(|d| d.choice("env")), Some("prod"), "Production chosen");
+        keys(&ctx, &mut app, vec![press(Key::Tab, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![egui::Event::Text("after the freeze".into()), press(Key::Enter, Modifiers::NONE)]);
+        let sent = deploy_answer(&app, &target).expect("sent");
+        assert!(sent.starts_with("Deploy · Environment: Production") && sent.contains("Note: after the freeze"), "{sent}");
+        assert_eq!(requests(&app, "inbox/respond"), 1, "sent once");
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+        assert_eq!(requests(&app, "inbox/respond"), 1, "and only once");
+    }
+
+    /// Review 2, round 4, item 3: an optional part this build cannot read, required by one
+    /// button's own `requires` (and that button not submitting): neither Enter nor Space on it
+    /// sends anything; it says why; Dismiss still answers.
+    #[test]
+    fn a_button_requiring_an_unknown_part_sends_nothing() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = demo_app(&ctx);
+        open_inbox(&mut app, "Pick a cluster", &serde_json::json!({ "type": "column", "children": [
+            { "type": "clusterPicker", "id": "cluster", "label": "Cluster" },
+            { "type": "button", "id": "pick", "label": "Use this cluster", "kind": "primary", "submit": false, "requires": ["cluster"] } ] }));
+        for _ in 0..3 {
+            keys(&ctx, &mut app, vec![]);
+        }
+        // Its primary is disabled: a disabled control never takes the opening focus (round 14).
+        assert!(dialog_focus(&ctx, "inbox", "action.dismiss"), "it opens on its first enabled action");
+        keys(&ctx, &mut app, vec![press(Key::Tab, Modifiers::SHIFT)]);
+        assert!(dialog_focus(&ctx, "inbox", "action.b:pick"), "the disabled primary is still a Tab stop");
+        keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![press(Key::Space, Modifiers::NONE)]);
+        assert_eq!(requests(&app, "inbox/respond"), 0, "nothing the daemon would refuse leaves the app");
+        let tree = accesskit_frame(&ctx, &mut app);
+        let pick = tree.nodes.iter().find(|(_, n)| n.label() == Some("Use this cluster")).map(|(_, n)| n.clone()).expect("the button");
+        assert!(pick.is_disabled() && pick.placeholder() == Some(format!("{} to be answered", yaac_core::dialogs::NEWER_YAAC).as_str()), "{pick:?}");
+        // Use this cluster → Dismiss.
+        keys(&ctx, &mut app, vec![press(Key::Tab, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![press(Key::Space, Modifiers::NONE)]);
+        assert_eq!(requests(&app, "inbox/respond"), 1, "Dismiss still answers (a cancellation)");
+    }
+
+    /// Review 2, round 4, item 4: a disabled input before the first editable one takes neither
+    /// the opening focus nor a Tab stop: the dialog opens on Note, typing and Enter send once.
+    #[test]
+    fn the_opening_focus_skips_a_disabled_input() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let target = open_inbox(&mut app, "Hand over", &serde_json::json!({ "type": "column", "children": [
+            { "type": "textInput", "id": "owner", "label": "Owner", "default": "ops", "disabled": true },
+            { "type": "textInput", "id": "note", "label": "Note", "required": true },
+            { "type": "button", "id": "go", "label": "Hand over", "kind": "primary" } ] }));
+        for _ in 0..3 {
+            keys(&ctx, &mut app, vec![]);
+        }
+        // Tab from Note goes to Hand over, Dismiss, Later, and back to Note — never Owner.
+        let first = ctx.memory(|m| m.focused());
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            keys(&ctx, &mut app, vec![press(Key::Tab, Modifiers::NONE)]);
+            seen.push(ctx.memory(|m| m.focused()));
+        }
+        assert_eq!(seen[3], first, "four stops: Note, Hand over, Dismiss, Later: {seen:?}");
+        keys(&ctx, &mut app, vec![egui::Event::Text("on call until Friday".into()), press(Key::Enter, Modifiers::NONE)]);
+        assert_eq!(requests(&app, "inbox/respond"), 1, "the opening focus was Note");
+        let sent = deploy_answer(&app, &target).expect("sent");
+        assert!(sent.contains("Note: on call until Friday"), "{sent}");
+    }
+
+    /// Review 2, round 4, item 1: what the keyboard gate held belongs to its pass. Esc closes
+    /// Delete; an Esc and an Enter in the next frames (no dialog drawn) and empty frames after
+    /// them; then Rename opens on empty input — it stays open, its title unsent: nothing held
+    /// earlier is replayed into it.
+    #[test]
+    fn a_key_held_for_a_closed_dialog_never_reaches_a_later_one() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let parser = threads::parser();
+        app.apply(vec![Action::Open(threads::fix()), Action::OpenDelete(parser.clone())]);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+        assert!(app.ui.delete.is_none(), "Esc closed Delete");
+        keys(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![]);
+        let renames = requests(&app, "thread/rename");
+        app.ui.rename = Some((parser, "Parser, renamed".into()));
+        for _ in 0..4 {
+            keys(&ctx, &mut app, vec![]);
+        }
+        assert!(app.ui.rename.is_some(), "Rename stays open");
+        assert_eq!(requests(&app, "thread/rename"), renames, "and sends nothing");
+    }
+
+    /// Review 2, round 4, item 1: every paste is gated — an image paste, a middle-click
+    /// (PRIMARY) paste over the composer and a text paste under a dialog attach nothing to the
+    /// composer and put nothing in it; the dialog stays open; modifier changes are held too.
+    #[test]
+    fn pastes_under_a_dialog_reach_nothing_under_it() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let billing = threads::billing();
+        app.apply(vec![Action::Open(billing.clone())]);
+        for _ in 0..2 {
+            keys(&ctx, &mut app, vec![]);
+        }
+        let d = DraftRef::Thread(billing);
+        let composer = crate::composer::composer_id(&d);
+        ctx.memory_mut(|m| m.request_focus(composer));
+        keys(&ctx, &mut app, vec![]);
+        let at = ctx.read_response(composer).map(|r| r.rect.center()).expect("the composer is drawn");
+        let before = app.client.draft(&d).cloned();
+        app.apply(vec![Action::OpenDelete(threads::parser())]);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![]);
+        let image = std::sync::Arc::new(egui::ColorImage::filled([4, 4], egui::Color32::RED));
+        keys(&ctx, &mut app, vec![
+            egui::Event::ModifiersChanged(Modifiers::SHIFT),
+            egui::Event::PointerMoved(at),
+            egui::Event::PasteImage(image),
+            egui::Event::MiddleClickPaste { pos: at, text: "from the primary selection".into() },
+            egui::Event::Paste("pasted text".into()),
+        ]);
+        keys(&ctx, &mut app, vec![]);
+        assert!(app.ui.delete.is_some(), "the dialog is still open");
+        let after = app.client.draft(&d).cloned();
+        assert_eq!(after.as_ref().map(|x| (&x.text, x.attachments.len())), before.as_ref().map(|x| (&x.text, x.attachments.len())), "the composer is untouched");
+        assert!(after.is_none_or(|x| !x.text.contains("primary") && !x.text.contains("pasted")));
+    }
+
+    /// The many-actions fixtures: 28 integrator buttons, or one whose label is wider than any
+    /// card (about 800 at the UI size).
+    fn many_actions(long: bool) -> serde_json::Value {
+        let mut children = vec![serde_json::json!({ "type": "text", "text": "The release candidate passed staging. What next?" })];
+        if long {
+            children.push(serde_json::json!({ "type": "button", "id": "ship", "kind": "primary",
+                "label": "Ship to production now, then announce it in every release channel and page the on-call owner for each affected service" }));
+            children.push(serde_json::json!({ "type": "button", "id": "hold", "label": "Hold" }));
+        } else {
+            for n in 0..28 {
+                children.push(serde_json::json!({ "type": "button", "id": format!("a{n}"), "label": format!("Option {n} for this release"), "kind": if n == 0 { "primary" } else { "normal" } }));
+            }
+        }
+        serde_json::json!({ "type": "column", "children": children })
+    }
+
+    /// Review 2, round 4, item 2: the footer is bounded in both axes. 28 integrator actions at
+    /// 1400×900 and 960×600: the card stays in the window, the action area at most three rows
+    /// (the rest scrolls), Dismiss and Later on its last row in sight; Tab reaches every action
+    /// and each comes into view inside the card as it takes the focus.
+    #[test]
+    fn twenty_eight_actions_scroll_in_a_bounded_footer() {
+        for size in [egui::vec2(1400.0, 900.0), egui::Vec2::from(crate::DESKTOP_SPLIT_FIXTURE_SIZE)] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            open_inbox(&mut app, "Release 2.14", &many_actions(false));
+            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            let frame = |app: &mut YaacApp, events: Vec<egui::Event>| window_frame(&ctx, app, egui::RawInput { screen_rect: Some(window), events, ..Default::default() });
+            for _ in 0..3 {
+                frame(&mut app, vec![]);
+            }
+            let part = |p: &str| crate::ux_dialog::part_rect(&ctx, "inbox", p);
+            let card = part("card").expect("the card");
+            assert!(window.contains_rect(card), "the card in the window at {size:?}: {card:?}");
+            let (dismiss, later) = (part("action.dismiss").unwrap(), part("action.later").unwrap());
+            assert!(card.contains_rect(dismiss) && card.contains_rect(later), "Dismiss and Later in sight at {size:?}");
+            assert!((dismiss.top() - later.top()).abs() < 0.5, "on one row");
+            let first = part("action.b:a0").unwrap();
+            assert!(later.bottom() - first.top() <= 32.0 * 3.0 + 16.0 + 0.5, "the action area at most three rows at {size:?}: {first:?} … {later:?}");
+            // Tab reaches every action in order, each brought into view in the card.
+            let tab = egui::Event::Key { key: Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+            assert!(dialog_focus(&ctx, "inbox", "action.b:a0"), "it opens on its primary, the first action");
+            let mut reached = vec![0];
+            for _ in 0..40 {
+                frame(&mut app, vec![tab.clone()]);
+                frame(&mut app, vec![]);
+                frame(&mut app, vec![]);
+                let focused = ctx.memory(|m| m.focused());
+                if let Some(n) = (0..28).find(|n| focused == Some(egui::Id::unique(("ux-dialog", "inbox")).with(format!("action.b:a{n}").as_str()))) {
+                    let r = part(&format!("action.b:a{n}")).unwrap();
+                    assert!(card.contains_rect(r) && r.bottom() <= dismiss.top() - 7.5, "a{n} in view above the pinned row at {size:?}: {r:?}");
+                    if reached.last() != Some(&n) {
+                        reached.push(n);
+                    }
+                }
+                if focused == Some(egui::Id::unique(("ux-dialog", "inbox")).with("action.later")) {
+                    break;
+                }
+            }
+            assert_eq!(reached, (0..28).collect::<Vec<_>>(), "every action, in order, at {size:?}");
+            assert_eq!(part("action.later"), Some(later), "Later never moved");
+        }
+    }
+
+    /// Review 2, round 4, item 2: a label wider than the row wraps inside its button — at
+    /// least 32 high, as wide as the row at most — and never leaves the card.
+    #[test]
+    fn a_label_wider_than_the_row_wraps_inside_its_button() {
+        for size in [egui::vec2(1400.0, 900.0), egui::Vec2::from(crate::DESKTOP_SPLIT_FIXTURE_SIZE)] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            open_inbox(&mut app, "Release 2.14", &many_actions(true));
+            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            for _ in 0..3 {
+                window_frame(&ctx, &mut app, egui::RawInput { screen_rect: Some(window), ..Default::default() });
+            }
+            let part = |p: &str| crate::ux_dialog::part_rect(&ctx, "inbox", p);
+            let card = part("card").expect("the card");
+            let ship = part("action.b:ship").expect("the long button");
+            assert!(window.contains_rect(card), "the card in the window at {size:?}");
+            assert!(card.contains_rect(ship), "inside the card at {size:?}: {ship:?} in {card:?}");
+            assert!(ship.height() >= 52.0 - 0.5 && ship.width() <= card.width() - 48.0 + 0.5, "wrapped inside its button at {size:?}: {ship:?}");
+            for p in ["action.b:hold", "action.dismiss", "action.later"] {
+                assert!(card.contains_rect(part(p).unwrap()), "{p} in the card");
+            }
+        }
+    }
+
+    /// An assistive-technology action on the widget `id`.
+    fn assistive(id: egui::Id, action: egui::accesskit::Action, value: Option<&str>) -> egui::Event {
+        egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+            action,
+            target_tree: egui::accesskit::TreeId::ROOT,
+            target_node: id.accesskit_id(),
+            data: value.map(|v| egui::accesskit::ActionData::Value(v.into())),
+        })
+    }
+
+    fn reveal_dialog_rows(app: &mut YaacApp) {
+        app.ui.sidebar_discovery.projects_open = true;
+        for key in [threads::parser(), threads::handshake()] {
+            let state = &app.client.state;
+            let section = state.project_of(&key).map(|project| format!("g|p:{}", project.id))
+                .or_else(|| yaac_core::sidebar::section_of(state, app.ui.grouping, &key))
+                .expect("dialog test row has a section");
+            app.ui.sidebar_discovery.revealed_sections.insert(section);
+        }
+    }
+
+    /// Review 2, round 5: assistive actions are scoped to the open dialog, as the pointer is.
+    /// Under Delete, a Click on a sidebar row and a SetValue on the sidebar search change
+    /// nothing (the thread stays, the search stays empty, the dialog stays open), and those
+    /// widgets are hidden from the tree; a Click on the dialog's Cancel closes it.
+    #[test]
+    fn assistive_actions_under_a_dialog_reach_nothing_under_it() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = demo_app(&ctx);
+        reveal_dialog_rows(&mut app);
+        app.apply(vec![Action::Open(threads::fix())]);
+        keys(&ctx, &mut app, vec![]);
+        let parser = threads::parser();
+        let section = crate::commander::sidebar_sections(&app).into_iter().find(|s| s.rows.iter().any(|r| r.key == parser)).expect("listed").id;
+        let row = egui::Id::unique(("row", section.as_str(), parser.to_string()));
+        let search = crate::sidebar::search_field_id();
+        // Without a dialog the same actions reach them (the test addresses the right nodes).
+        keys(&ctx, &mut app, vec![assistive(search, egui::accesskit::Action::SetValue, Some("bill"))]);
+        assert_eq!(app.ui.search, "bill", "SetValue reaches the search without a dialog");
+        app.ui.search.clear();
+        keys(&ctx, &mut app, vec![]);
+        // No warm-up: the first input after the opening already belongs to the dialog.
+        let selected = app.client.state.selected_thread().cloned();
+        app.apply(vec![Action::OpenDelete(threads::users())]);
+        keys(&ctx, &mut app, vec![assistive(row, egui::accesskit::Action::Click, None)]);
+        keys(&ctx, &mut app, vec![assistive(search, egui::accesskit::Action::SetValue, Some("parser"))]);
+        keys(&ctx, &mut app, vec![]);
+        assert_eq!(app.client.state.selected_thread().cloned(), selected, "the thread is unchanged");
+        assert!(app.ui.search.is_empty(), "the search is empty");
+        assert!(app.ui.delete.is_some(), "Delete is still open");
+        let tree = accesskit_frame(&ctx, &mut app);
+        let node = |id: egui::Id| tree.nodes.iter().find(|(n, _)| *n == id.accesskit_id()).map(|(_, n)| n.clone());
+        assert!(node(row).is_some_and(|n| n.is_hidden()), "the row is not offered under the dialog");
+        let cancel = egui::Id::unique(("ux-dialog", "delete")).with("action.cancel");
+        assert!(node(cancel).is_some_and(|n| !n.is_hidden()), "the dialog's own controls are");
+        keys(&ctx, &mut app, vec![assistive(cancel, egui::accesskit::Action::Click, None)]);
+        keys(&ctx, &mut app, vec![]);
+        assert!(app.ui.delete.is_none(), "Click on Cancel closes it");
+    }
+
+    /// Review 2, round 6: a dialog owns the input from the pass its opening takes effect, not
+    /// from its first paint. Delete opened from its row menu (Shift+F10, End, Enter); the very
+    /// next input carries a Click on another row, a SetValue on the composer and F2: the
+    /// thread, the draft and the dialog are unchanged.
+    #[test]
+    fn the_input_after_the_opening_is_the_dialogs() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = demo_app(&ctx);
+        reveal_dialog_rows(&mut app);
+        let fix = threads::fix();
+        app.apply(vec![Action::Open(fix.clone())]);
+        keys(&ctx, &mut app, vec![]);
+        let d = DraftRef::Thread(fix.clone());
+        let composer = crate::composer::composer_id(&d);
+        ctx.memory_mut(|m| m.request_focus(composer));
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![egui::Event::Text("Original unsent draft".into())]);
+        let draft = app.client.draft(&d).map(|x| x.text.clone());
+        assert_eq!(draft.as_deref(), Some("Original unsent draft"));
+        let parser = threads::parser();
+        let section = crate::commander::sidebar_sections(&app).into_iter().find(|s| s.rows.iter().any(|r| r.key == parser)).expect("listed").id;
+        let row = egui::Id::unique(("row", section.as_str(), parser.to_string()));
+        ctx.memory_mut(|m| m.request_focus(row));
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![press(Key::F10, Modifiers::SHIFT)]);
+        keys(&ctx, &mut app, vec![press(Key::End, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+        assert!(app.ui.delete.is_some(), "Delete is open (not yet painted)");
+        let handshake = threads::handshake();
+        let other = crate::commander::sidebar_sections(&app).into_iter().find(|s| s.rows.iter().any(|r| r.key == handshake)).expect("listed").id;
+        let other_row = egui::Id::unique(("row", other.as_str(), handshake.to_string()));
+        keys(&ctx, &mut app, vec![
+            assistive(other_row, egui::accesskit::Action::Click, None),
+            assistive(composer, egui::accesskit::Action::SetValue, Some("Late value")),
+            press(Key::F2, Modifiers::NONE),
+        ]);
+        keys(&ctx, &mut app, vec![]);
+        assert_eq!(app.client.state.selected_thread(), Some(&fix), "the thread is unchanged");
+        assert_eq!(app.client.draft(&d).map(|x| x.text.clone()), draft, "the draft is unchanged");
+        assert!(app.ui.delete.is_some() && app.ui.rename.is_none(), "Delete open, nothing else");
+    }
+
+    /// A terminal session on `key` with a multi-line paste waiting for its question.
+    fn pending_paste(app: &mut YaacApp, key: &ThreadKey) -> u64 {
+        let sid = app.browsers.terms.insert(key, None, "/work".into());
+        app.browsers.terms.detach_demo(sid);
+        app.browsers.terms.get_mut(sid).unwrap().paste_confirm = Some("ls\nrm -rf build\n".into());
+        sid
+    }
+
+    /// Review 2, round 7: a pending dialog off screen does not weaken another's opening pass.
+    /// A terminal tab on the parser thread waits on its paste question while fix is selected;
+    /// Delete opens from its row menu, and the very next input carries a Click on another
+    /// row, a SetValue on the composer and F2: nothing changes, and the paste stays pending.
+    #[test]
+    fn a_hidden_pending_dialog_does_not_weaken_an_opening() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = demo_app(&ctx);
+        reveal_dialog_rows(&mut app);
+        let fix = threads::fix();
+        let parser = threads::parser();
+        let sid = pending_paste(&mut app, &parser);
+        let tab = app.browsers.insert(&parser);
+        app.browsers.tab_mut(&parser, tab).unwrap().kind = crate::file_pane::TabKind::Terminal(sid);
+        app.apply(vec![Action::Open(fix.clone())]);
+        keys(&ctx, &mut app, vec![]);
+        let d = DraftRef::Thread(fix.clone());
+        let composer = crate::composer::composer_id(&d);
+        ctx.memory_mut(|m| m.request_focus(composer));
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![egui::Event::Text("Original unsent draft".into())]);
+        let draft = app.client.draft(&d).map(|x| x.text.clone());
+        assert_eq!(draft.as_deref(), Some("Original unsent draft"), "the hidden question leaves the keyboard to the window");
+        let section = crate::commander::sidebar_sections(&app).into_iter().find(|s| s.rows.iter().any(|r| r.key == parser)).expect("listed").id;
+        let row = egui::Id::unique(("row", section.as_str(), parser.to_string()));
+        ctx.memory_mut(|m| m.request_focus(row));
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![press(Key::F10, Modifiers::SHIFT)]);
+        keys(&ctx, &mut app, vec![press(Key::End, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+        assert!(app.ui.delete.is_some(), "Delete is open (not yet painted)");
+        let handshake = threads::handshake();
+        let other = crate::commander::sidebar_sections(&app).into_iter().find(|s| s.rows.iter().any(|r| r.key == handshake)).expect("listed").id;
+        let other_row = egui::Id::unique(("row", other.as_str(), handshake.to_string()));
+        keys(&ctx, &mut app, vec![
+            assistive(other_row, egui::accesskit::Action::Click, None),
+            assistive(composer, egui::accesskit::Action::SetValue, Some("Late value")),
+            press(Key::F2, Modifiers::NONE),
+        ]);
+        keys(&ctx, &mut app, vec![]);
+        assert_eq!(app.client.state.selected_thread(), Some(&fix), "the thread is unchanged");
+        assert_eq!(app.client.draft(&d).map(|x| x.text.clone()), draft, "the draft is unchanged");
+        assert!(app.ui.delete.is_some() && app.ui.rename.is_none(), "Delete open, nothing else");
+        assert!(app.browsers.terms.asks_paste(sid), "the hidden paste is still pending");
+    }
+
+    /// Review 2, round 7: a pending dialog off screen leaves the window its keyboard. The
+    /// parser thread's terminal tab waits on its paste question while fix is selected: typing
+    /// reaches the composer, Ctrl+Space opens the Commander, and an assistive SetValue reaches
+    /// the sidebar search.
+    #[test]
+    fn a_hidden_pending_dialog_leaves_the_keyboard_to_the_window() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = demo_app(&ctx);
+        let fix = threads::fix();
+        let parser = threads::parser();
+        let sid = pending_paste(&mut app, &parser);
+        let tab = app.browsers.insert(&parser);
+        app.browsers.tab_mut(&parser, tab).unwrap().kind = crate::file_pane::TabKind::Terminal(sid);
+        app.apply(vec![Action::Open(fix.clone())]);
+        keys(&ctx, &mut app, vec![]);
+        let d = DraftRef::Thread(fix);
+        ctx.memory_mut(|m| m.request_focus(crate::composer::composer_id(&d)));
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![egui::Event::Text("typed".into())]);
+        assert_eq!(app.client.draft(&d).map(|x| x.text.clone()).as_deref(), Some("typed"), "the composer has the keys");
+        keys(&ctx, &mut app, vec![assistive(crate::sidebar::search_field_id(), egui::accesskit::Action::SetValue, Some("bill"))]);
+        assert_eq!(app.ui.search, "bill", "assistive actions reach the window");
+        keys(&ctx, &mut app, vec![press(Key::Space, CTRL)]);
+        assert!(app.ui.commander.is_some(), "and its shortcuts");
+        assert!(app.browsers.terms.asks_paste(sid), "the paste still waits, off screen");
+    }
+
+    /// Review 2, round 7: a pending dialog that comes on screen owns the input from the pass
+    /// its pane appears in. Fix's terminal panel is closed with a paste waiting; one batch
+    /// opens the panel (Ctrl+`) and types "x": the shell gets nothing, the composer nothing,
+    /// and the paste question is shown.
+    #[test]
+    fn a_pending_dialog_owns_the_input_from_the_pass_its_pane_appears() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let fix = threads::fix();
+        let sid = pending_paste(&mut app, &fix);
+        with_terminals(&mut app, &fix);
+        app.browsers.terms.panels.insert(fix.clone(), crate::terminal::Panel { tabs: vec![sid], active: sid, open: false, maximised: false });
+        app.apply(vec![Action::Open(fix.clone())]);
+        keys(&ctx, &mut app, vec![]);
+        let d = DraftRef::Thread(fix.clone());
+        let composer = crate::composer::composer_id(&d);
+        ctx.memory_mut(|m| m.request_focus(composer));
+        keys(&ctx, &mut app, vec![]);
+        // Hidden, it leaves the keyboard to the window.
+        keys(&ctx, &mut app, vec![egui::Event::Text("ok".into())]);
+        assert_eq!(app.client.draft(&d).map(|x| x.text.clone()).as_deref(), Some("ok"));
+        let typed_before = app.browsers.terms.get(sid).unwrap().last_key;
+        keys(&ctx, &mut app, vec![press(Key::Backtick, CTRL), egui::Event::Text("x".into())]);
+        keys(&ctx, &mut app, vec![]);
+        assert!(app.browsers.terms.panel_open(&fix), "the panel is open");
+        assert_eq!(app.browsers.terms.get(sid).unwrap().last_key, typed_before, "the shell got no key");
+        assert_eq!(app.client.draft(&d).map(|x| x.text.clone()).as_deref(), Some("ok"), "nor the composer");
+        assert!(app.browsers.terms.asks_paste(sid), "the paste still waits on its question");
+        assert!(crate::ux_dialog::part_rect(&ctx, "paste", "title").is_some(), "the question is shown");
+        assert!(ctx.memory(|m| m.focused()).is_some_and(|f| f == egui::Id::unique(("ux-dialog", "paste")).with("action.cancel")), "and has the focus");
+    }
+
+    /// The machine of `key` offers terminals (the terminal toggle's own condition).
+    fn with_terminals(app: &mut YaacApp, key: &ThreadKey) {
+        for t in app.client.state.targets.iter_mut().filter(|t| t.entry.id == key.target) {
+            t.entry.state.daemon = Some(yaac_protocol::attach::DaemonSummary {
+                build: "test".into(),
+                older: false,
+                schema_hash_matches: true,
+                can_update: false,
+                port_forward: false,
+                file_view: false,
+                terminal: true,
+                budget_time_limit: false,
+                terminal_unavailable_reason: None,
+            });
+        }
+    }
+
+    /// One frame of raw `events` through the window (and its input hook).
+    fn raw(ctx: &egui::Context, app: &mut YaacApp, events: Vec<egui::Event>) {
+        window_frame(ctx, app, egui::RawInput { screen_rect: screen(), events, ..Default::default() });
+    }
+
+    fn button(at: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE }
+    }
+
+    /// Fix selected with its terminal panel closed and a paste waiting on its question; the
+    /// composer holds "ok". Returns the session and where the composer's terminal button is.
+    fn hidden_paste_on_fix(ctx: &egui::Context, app: &mut YaacApp) -> (u64, egui::Pos2) {
+        crate::anchors::enable(true);
+        let fix = threads::fix();
+        with_terminals(app, &fix);
+        let sid = pending_paste(app, &fix);
+        app.browsers.terms.panels.insert(fix.clone(), crate::terminal::Panel { tabs: vec![sid], active: sid, open: false, maximised: false });
+        app.apply(vec![Action::Open(fix.clone())]);
+        keys(ctx, app, vec![]);
+        let d = DraftRef::Thread(fix);
+        ctx.memory_mut(|m| m.request_focus(crate::composer::composer_id(&d)));
+        keys(ctx, app, vec![]);
+        keys(ctx, app, vec![egui::Event::Text("ok".into())]);
+        keys(ctx, app, vec![]);
+        let at = crate::anchors::snapshot(ctx).get("composer.controls.terminal").map(|a| a.visual.center()).expect("the terminal button is drawn");
+        (sid, at)
+    }
+
+    fn paste_cancel_focused(ctx: &egui::Context) -> bool {
+        ctx.memory(|m| m.focused()) == Some(egui::Id::unique(("ux-dialog", "paste")).with("action.cancel"))
+    }
+
+    /// Review 2, round 8: a click takes effect before the input after it in the same batch.
+    /// With a paste pending on fix's closed panel, the composer's terminal button is pressed;
+    /// its release comes with Ctrl+Down (then, separately, with Ctrl+Space) in one batch. The
+    /// panel opens on fix, the thread stays, no Commander opens, and the question has Cancel.
+    #[test]
+    fn a_shortcut_after_a_revealing_click_is_the_dialogs() {
+        for chord in [press(Key::ArrowDown, CTRL), press(Key::Space, CTRL)] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            let (sid, at) = hidden_paste_on_fix(&ctx, &mut app);
+            let fix = threads::fix();
+            raw(&ctx, &mut app, vec![egui::Event::PointerMoved(at), button(at, true)]);
+            raw(&ctx, &mut app, vec![button(at, false), chord.clone()]);
+            raw(&ctx, &mut app, vec![]);
+            assert!(app.browsers.terms.panel_open(&fix), "the panel opened on fix");
+            assert_eq!(app.client.state.selected_thread(), Some(&fix), "the thread stays ({chord:?})");
+            assert!(app.ui.commander.is_none(), "no Commander ({chord:?})");
+            assert!(app.browsers.terms.asks_paste(sid) && paste_cancel_focused(&ctx), "the question has Cancel ({chord:?})");
+        }
+    }
+
+    /// Review 2, round 8: the release with a plain "x" in one batch: neither the composer nor
+    /// the shell gets it, and the question's first paint already has Cancel focused.
+    #[test]
+    fn a_key_after_a_revealing_click_reaches_neither_composer_nor_shell() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let (sid, at) = hidden_paste_on_fix(&ctx, &mut app);
+        let fix = threads::fix();
+        let d = DraftRef::Thread(fix.clone());
+        let typed_before = app.browsers.terms.get(sid).unwrap().last_key;
+        raw(&ctx, &mut app, vec![egui::Event::PointerMoved(at), button(at, true)]);
+        raw(&ctx, &mut app, vec![button(at, false), egui::Event::Text("x".into())]);
+        assert!(app.browsers.terms.panel_open(&fix), "the click opened the panel");
+        // The click's own frame: its later pass already paints the question.
+        assert!(crate::ux_dialog::part_rect(&ctx, "paste", "title").is_some(), "painted in the click's frame");
+        assert!(paste_cancel_focused(&ctx), "with Cancel focused on its first paint");
+        assert_eq!(app.client.draft(&d).map(|x| x.text.clone()).as_deref(), Some("ok"), "the composer got nothing");
+        assert_eq!(app.browsers.terms.get(sid).unwrap().last_key, typed_before, "nor the shell");
+    }
+
+    /// Review 2, round 8: a dialog opened by a pointer (the row menu's Delete…, clicked) owns
+    /// the key that came with the click's release: Ctrl+Down does not switch the thread.
+    #[test]
+    fn a_key_after_a_click_that_opens_a_dialog_is_the_dialogs() {
+        let ctx = egui::Context::default();
+        crate::anchors::enable(true);
+        let mut app = demo_app(&ctx);
+        reveal_dialog_rows(&mut app);
+        let fix = threads::fix();
+        app.apply(vec![Action::Open(fix.clone())]);
+        keys(&ctx, &mut app, vec![]);
+        let parser = threads::parser();
+        click_row(&ctx, &mut app, &parser, egui::PointerButton::Secondary, Modifiers::NONE);
+        raw(&ctx, &mut app, vec![]);
+        let at = crate::anchors::snapshot(&ctx).get("menu.item.delete").map(|a| a.visual.center()).expect("the row menu's Delete…");
+        raw(&ctx, &mut app, vec![egui::Event::PointerMoved(at), button(at, true)]);
+        raw(&ctx, &mut app, vec![button(at, false), press(Key::ArrowDown, CTRL), press(Key::F2, Modifiers::NONE)]);
+        raw(&ctx, &mut app, vec![]);
+        assert!(app.ui.delete.is_some(), "Delete… opened its confirmation");
+        assert_eq!(app.client.state.selected_thread(), Some(&fix), "the thread stays");
+        assert!(app.ui.rename.is_none(), "F2 did nothing under it");
+        assert!(dialog_focus(&ctx, "delete", "action.cancel"), "Delete has Cancel");
+    }
+
+    /// Review 2, rounds 8 and 10: ordinary typing after a click in the same batch reaches its
+    /// field in that frame, in order (input is never reordered).
+    #[test]
+    fn typing_after_a_click_in_one_batch_reaches_its_field_in_order() {
+        let ctx = egui::Context::default();
+        crate::anchors::enable(true);
+        let mut app = demo_app(&ctx);
+        let fix = threads::fix();
+        app.apply(vec![Action::Open(fix.clone())]);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![]);
+        let d = DraftRef::Thread(fix);
+        let at = ctx.read_response(crate::composer::composer_id(&d)).map(|r| r.rect.center()).expect("the composer");
+        raw(&ctx, &mut app, vec![egui::Event::PointerMoved(at), button(at, true)]);
+        raw(&ctx, &mut app, vec![button(at, false), egui::Event::Text("a".into()), egui::Event::Text("b".into()), egui::Event::Text("c".into())]);
+        assert_eq!(app.client.draft(&d).map(|x| x.text.clone()).as_deref(), Some("abc"), "in the same frame, in order");
+        raw(&ctx, &mut app, vec![egui::Event::Text("d".into())]);
+        assert_eq!(app.client.draft(&d).map(|x| x.text.clone()).as_deref(), Some("abcd"));
+    }
+
+    /// Fix open with its composer and the sidebar search drawn: their centres.
+    fn composer_and_search(ctx: &egui::Context, app: &mut YaacApp) -> (DraftRef, egui::Pos2, egui::Pos2) {
+        let fix = threads::fix();
+        app.apply(vec![Action::Open(fix.clone())]);
+        keys(ctx, app, vec![]);
+        keys(ctx, app, vec![]);
+        let d = DraftRef::Thread(fix);
+        let composer = ctx.read_response(crate::composer::composer_id(&d)).map(|r| r.rect.center()).expect("the composer");
+        let search = ctx.read_response(crate::sidebar::search_field_id()).map(|r| r.rect.center()).expect("the search");
+        (d, composer, search)
+    }
+
+    /// Review 2, round 9: deferred input is delivered before a later click can move the focus.
+    /// Press the composer; its release with "a"; the next frame a press on Search; its release
+    /// with "b": the composer has "a", Search has "b".
+    #[test]
+    fn deferred_typing_lands_before_the_next_click_moves_the_focus() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let (d, composer, search) = composer_and_search(&ctx, &mut app);
+        raw(&ctx, &mut app, vec![egui::Event::PointerMoved(composer), button(composer, true)]);
+        raw(&ctx, &mut app, vec![button(composer, false), egui::Event::Text("a".into())]);
+        raw(&ctx, &mut app, vec![egui::Event::PointerMoved(search), button(search, true)]);
+        raw(&ctx, &mut app, vec![button(search, false), egui::Event::Text("b".into())]);
+        for _ in 0..3 {
+            raw(&ctx, &mut app, vec![]);
+        }
+        assert_eq!(app.client.draft(&d).map(|x| x.text.clone()).as_deref(), Some("a"), "the composer has its letter");
+        assert_eq!(app.ui.search, "b", "Search has its letter");
+    }
+
+    /// Review 2, rounds 11 and 13: the original three batches, each a whole click and a letter
+    /// in one frame (move, press, release, text), alternating composer, Search, composer. On
+    /// `main` (plain egui order) and on 91016cc both fields end empty: egui does not give a
+    /// letter to a field a click focused in the same pass. Here the input queue delivers the
+    /// letter after the click has taken effect (`input_queue`): composer "ac", Search "b".
+    #[test]
+    fn a_whole_click_and_a_letter_in_one_frame_reach_the_clicked_field() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let (d, composer, search) = composer_and_search(&ctx, &mut app);
+        for (at, t) in [(composer, "a"), (search, "b"), (composer, "c")] {
+            raw(&ctx, &mut app, vec![egui::Event::PointerMoved(at), button(at, true), button(at, false), egui::Event::Text(t.into())]);
+        }
+        for _ in 0..6 {
+            raw(&ctx, &mut app, vec![]);
+        }
+        assert_eq!(app.client.draft(&d).map(|x| x.text.clone()).as_deref(), Some("ac"), "better than main (\"\")");
+        assert_eq!(app.ui.search, "b", "better than main (\"\")");
+    }
+
+    /// Review 2, round 9: three click-and-type pairs in consecutive frames, alternating fields
+    /// (a press, then its release with a letter): every letter reaches the field clicked
+    /// before it.
+    #[test]
+    fn alternating_clicks_and_typing_in_consecutive_frames_keep_every_letter() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let (d, composer, search) = composer_and_search(&ctx, &mut app);
+        // Each pair is a press, then its release with the letter, in the next frame.
+        for (at, t) in [(composer, "a"), (search, "b"), (composer, "c")] {
+            raw(&ctx, &mut app, vec![egui::Event::PointerMoved(at), button(at, true)]);
+            raw(&ctx, &mut app, vec![button(at, false), egui::Event::Text(t.into())]);
+        }
+        for _ in 0..6 {
+            raw(&ctx, &mut app, vec![]);
+        }
+        assert_eq!(app.client.draft(&d).map(|x| x.text.clone()).as_deref(), Some("ac"), "the composer's letters, in order");
+        assert_eq!(app.ui.search, "b");
+    }
+
+    /// Review 2, round 9: typing with no click is never deferred — it lands in the frame it
+    /// arrives in (counted in frames, not time), keys with modifiers and releases included.
+    #[test]
+    fn typing_without_a_click_is_never_deferred() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let (d, composer, _) = composer_and_search(&ctx, &mut app);
+        raw(&ctx, &mut app, vec![egui::Event::PointerMoved(composer), button(composer, true)]);
+        raw(&ctx, &mut app, vec![button(composer, false)]);
+        for (n, t) in ["a", "b", "c"].iter().enumerate() {
+            raw(&ctx, &mut app, vec![
+                egui::Event::ModifiersChanged(Modifiers::SHIFT),
+                egui::Event::Text((*t).into()),
+                egui::Event::Key { key: Key::A, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::SHIFT },
+                egui::Event::ModifiersChanged(Modifiers::NONE),
+            ]);
+            assert_eq!(app.client.draft(&d).map(|x| x.text.chars().count()), Some(n + 1), "frame {n}: the letter landed in its own frame");
+        }
+    }
+
+
+    /// Review 2, round 10: the reviewer's ten frames at 20 fps. Right repeats in frames 0, 2,
+    /// 4, 6, 8; composer clicks pressed/released in 0/1 and 3/5; the terminal button pressed in
+    /// 7 and released in 9, with Right's release and Ctrl+Down after it. The panel opens on
+    /// fix, fix stays selected, and the question is on screen with Cancel.
+    #[test]
+    fn a_shortcut_after_a_revealing_click_at_a_human_pace_is_the_dialogs() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let (sid, terminal) = hidden_paste_on_fix(&ctx, &mut app);
+        let fix = threads::fix();
+        let composer = ctx.read_response(crate::composer::composer_id(&DraftRef::Thread(fix.clone()))).map(|r| r.rect.center()).expect("the composer");
+        let right = |repeat: bool| egui::Event::Key { key: Key::ArrowRight, physical_key: None, pressed: true, repeat, modifiers: Modifiers::NONE };
+        let frames: Vec<Vec<egui::Event>> = vec![
+            vec![egui::Event::PointerMoved(composer), button(composer, true), right(false)],
+            vec![button(composer, false)],
+            vec![right(true)],
+            vec![button(composer, true)],
+            vec![right(true)],
+            vec![button(composer, false)],
+            vec![right(true)],
+            vec![egui::Event::PointerMoved(terminal), button(terminal, true)],
+            vec![right(true)],
+            vec![
+                egui::Event::Key { key: Key::ArrowRight, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE },
+                button(terminal, false),
+                press(Key::ArrowDown, CTRL),
+            ],
+        ];
+        for events in frames {
+            raw(&ctx, &mut app, events);
+        }
+        raw(&ctx, &mut app, vec![]);
+        raw(&ctx, &mut app, vec![]);
+        assert!(app.browsers.terms.panel_open(&fix), "the panel opened on fix");
+        assert_eq!(app.client.state.selected_thread(), Some(&fix), "fix stays selected");
+        assert!(crate::ux_dialog::part_rect(&ctx, "paste", "title").is_some() && paste_cancel_focused(&ctx), "the question is on screen, with Cancel");
+        assert!(app.browsers.terms.asks_paste(sid));
+    }
+
+    /// Review 2, round 10: a click is handled with its own modifiers. Shift held through the
+    /// parser row's press and release, then Shift-up and a letter in the release's batch: the
+    /// range from fix to parser is selected (four rows) and fix stays open.
+    #[test]
+    fn a_shift_click_keeps_its_shift_when_shift_is_released_in_the_same_batch() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        reveal_dialog_rows(&mut app);
+        let fix = threads::fix();
+        app.apply(vec![Action::Open(fix.clone())]);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![]);
+        let parser = threads::parser();
+        let at = app.ui.list_rows.iter().find(|(k, _)| *k == parser).map(|(_, r)| r.center()).expect("the parser row");
+        let shift_button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::SHIFT };
+        raw(&ctx, &mut app, vec![egui::Event::ModifiersChanged(Modifiers::SHIFT), egui::Event::PointerMoved(at)]);
+        raw(&ctx, &mut app, vec![shift_button(true)]);
+        raw(&ctx, &mut app, vec![shift_button(false), egui::Event::ModifiersChanged(Modifiers::NONE), egui::Event::Text("x".into())]);
+        raw(&ctx, &mut app, vec![]);
+        assert_eq!(app.client.state.selected_thread(), Some(&fix), "fix stays open");
+        assert_eq!(app.ui.list_sel.len(), 4, "the range fix…parser is selected");
+    }
+
+    /// Review 2, round 11: a shortcut acting after a click acts on the click's target. Fix
+    /// and parser each have two full-screen tabs (fix on its first, parser on its first);
+    /// a click on the parser row with Ctrl+Tab in its release batch selects parser and cycles
+    /// parser's tabs — not fix's — exactly as Ctrl+Tab one frame later does.
+    #[test]
+    fn a_shortcut_after_a_click_acts_on_the_clicks_target() {
+        for same_batch in [true, false] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            reveal_dialog_rows(&mut app);
+            let (fix, parser) = (threads::fix(), threads::parser());
+            let mut tabs = Vec::new();
+            for key in [&fix, &parser] {
+                let first = app.browsers.insert(key);
+                let second = app.browsers.insert(key);
+                app.browsers.select(key, first);
+                app.browsers.set_full_screen(key, true);
+                tabs.push((first, second));
+            }
+            app.apply(vec![Action::Open(fix.clone())]);
+            keys(&ctx, &mut app, vec![]);
+            keys(&ctx, &mut app, vec![]);
+            let at = app.ui.list_rows.iter().find(|(k, _)| *k == parser).map(|(_, r)| r.center()).expect("the parser row");
+            let tab = egui::Event::Key { key: Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: CTRL };
+            raw(&ctx, &mut app, vec![egui::Event::PointerMoved(at), button(at, true)]);
+            if same_batch {
+                raw(&ctx, &mut app, vec![button(at, false), tab]);
+            } else {
+                raw(&ctx, &mut app, vec![button(at, false)]);
+                raw(&ctx, &mut app, vec![tab]);
+            }
+            raw(&ctx, &mut app, vec![]);
+            assert_eq!(app.client.state.selected_thread(), Some(&parser), "parser is selected");
+            let active = |k: &ThreadKey| app.browsers.areas[k].active;
+            assert_eq!((active(&fix), active(&parser)), (tabs[0].0, tabs[1].1), "fix keeps its tab, parser's cycles (same batch: {same_batch})");
+        }
+    }
+
+    /// Review 2, round 11 (the audit): a command that acts after a click resolves its thread
+    /// when it acts. A click on the parser row with F2 (Rename) in its release batch renames
+    /// parser — the thread the click selected — not fix.
+    #[test]
+    fn a_command_after_a_click_resolves_its_thread_when_it_acts() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        reveal_dialog_rows(&mut app);
+        let (fix, parser) = (threads::fix(), threads::parser());
+        app.apply(vec![Action::Open(fix)]);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![]);
+        let at = app.ui.list_rows.iter().find(|(k, _)| *k == parser).map(|(_, r)| r.center()).expect("the parser row");
+        raw(&ctx, &mut app, vec![egui::Event::PointerMoved(at), button(at, true)]);
+        raw(&ctx, &mut app, vec![button(at, false), press(Key::F2, Modifiers::NONE)]);
+        raw(&ctx, &mut app, vec![]);
+        assert_eq!(app.client.state.selected_thread(), Some(&parser));
+        assert_eq!(app.ui.rename.as_ref().map(|(k, _)| k), Some(&parser), "Rename is for parser");
+    }
+
+    /// Fix open, its composer and Search drawn, clipboard reads held until the test answers.
+    fn held_paste_fixture(ctx: &egui::Context, app: &mut YaacApp) -> (DraftRef, egui::Pos2, egui::Pos2) {
+        app.files.held_pastes = Some(std::collections::VecDeque::new());
+        composer_and_search(ctx, app)
+    }
+
+    fn click(ctx: &egui::Context, app: &mut YaacApp, at: egui::Pos2) {
+        raw(ctx, app, vec![egui::Event::PointerMoved(at), button(at, true)]);
+        raw(ctx, app, vec![button(at, false)]);
+    }
+
+    fn answer_paste(ctx: &egui::Context, app: &mut YaacApp, text: &str) {
+        app.files.complete_held_paste(crate::files::Clip::Text(text.into()));
+        // What `logic` does before a frame: the worker's answer arrives.
+        app.pump_files();
+        for _ in 0..3 {
+            raw(ctx, app, vec![]);
+        }
+    }
+
+    /// Rename open on fix with its field focused.
+    fn rename_open(ctx: &egui::Context, app: &mut YaacApp) {
+        app.ui.rename = Some((threads::fix(), "Fix frame decoder".into()));
+        for _ in 0..2 {
+            raw(ctx, app, vec![]);
+        }
+        assert!(dialog_focus(ctx, "rename", "field.title"), "Rename opens on its field");
+    }
+
+    /// Review 2, round 12: a clipboard reply goes only to the destination that asked. Ctrl+V in
+    /// Rename's field, Esc, a click in the composer (then, separately, in Search) before the
+    /// reply: the reply is dropped — the draft and Search stay empty.
+    #[test]
+    fn a_paste_reply_after_its_dialog_closed_is_dropped() {
+        for into_search in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            let (d, composer, search) = held_paste_fixture(&ctx, &mut app);
+            rename_open(&ctx, &mut app);
+            raw(&ctx, &mut app, vec![press(Key::V, CTRL)]);
+            raw(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+            raw(&ctx, &mut app, vec![]);
+            assert!(app.ui.rename.is_none(), "Esc closed Rename");
+            click(&ctx, &mut app, if into_search { search } else { composer });
+            answer_paste(&ctx, &mut app, "clipboard-probe");
+            assert!(app.client.draft(&d).is_none_or(|x| x.text.is_empty()), "the draft stays empty (search: {into_search})");
+            assert!(app.ui.search.is_empty(), "Search stays empty (search: {into_search})");
+        }
+    }
+
+    /// Review 2, round 13: a reply belongs to one opening of a dialog. Ctrl+V in fix's Rename,
+    /// Esc, parser selected and Rename opened again (same kind, same field) before the reply:
+    /// parser's title is untouched — the reply was for the closed opening.
+    #[test]
+    fn a_paste_reply_for_a_closed_dialog_opening_skips_the_next_one() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        held_paste_fixture(&ctx, &mut app);
+        rename_open(&ctx, &mut app);
+        raw(&ctx, &mut app, vec![press(Key::V, CTRL)]);
+        raw(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+        raw(&ctx, &mut app, vec![]);
+        assert!(app.ui.rename.is_none(), "Esc closed fix's Rename");
+        let parser = threads::parser();
+        app.apply(vec![Action::Open(parser.clone())]);
+        raw(&ctx, &mut app, vec![]);
+        app.ui.rename = Some((parser, "Try the new parser".into()));
+        for _ in 0..2 {
+            raw(&ctx, &mut app, vec![]);
+        }
+        assert!(dialog_focus(&ctx, "rename", "field.title"), "the second Rename has the same field focused");
+        answer_paste(&ctx, &mut app, "first-reply");
+        assert_eq!(app.ui.rename.as_ref().map(|(_, t)| t.as_str()), Some("Try the new parser"), "the second opening is untouched");
+    }
+
+    /// Review 2, round 12: with Rename still open, the reply lands in its field, once.
+    #[test]
+    fn a_paste_reply_lands_once_in_the_dialog_that_asked() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let (d, _, _) = held_paste_fixture(&ctx, &mut app);
+        rename_open(&ctx, &mut app);
+        raw(&ctx, &mut app, vec![press(Key::V, CTRL)]);
+        answer_paste(&ctx, &mut app, "-probe");
+        let title = app.ui.rename.as_ref().map(|(_, t)| t.clone()).expect("Rename still open");
+        assert_eq!(title.matches("-probe").count(), 1, "once: {title:?}");
+        assert!(app.client.draft(&d).is_none_or(|x| x.text.is_empty()), "nothing in the draft");
+    }
+
+    /// Review 2, round 12: a reply for the composer of a thread no longer shown is dropped.
+    #[test]
+    fn a_paste_reply_after_the_thread_switched_is_dropped() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let (d, composer, _) = held_paste_fixture(&ctx, &mut app);
+        click(&ctx, &mut app, composer);
+        raw(&ctx, &mut app, vec![press(Key::V, CTRL)]);
+        app.apply(vec![Action::Open(threads::parser())]);
+        for _ in 0..2 {
+            raw(&ctx, &mut app, vec![]);
+        }
+        let other = DraftRef::Thread(threads::parser());
+        ctx.memory_mut(|m| m.request_focus(crate::composer::composer_id(&other)));
+        raw(&ctx, &mut app, vec![]);
+        answer_paste(&ctx, &mut app, "clipboard-probe");
+        assert!(app.client.draft(&d).is_none_or(|x| x.text.is_empty()), "not into fix's draft");
+        assert!(app.client.draft(&other).is_none_or(|x| x.text.is_empty()), "nor parser's");
+    }
+
+    /// Review 2, round 12: a file reply goes to the thread and composer that asked — after a
+    /// switch to parser, the file still becomes a chip in fix's draft, none in parser's.
+    #[test]
+    fn a_file_paste_reply_goes_to_the_draft_that_asked() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let (d, composer, _) = held_paste_fixture(&ctx, &mut app);
+        click(&ctx, &mut app, composer);
+        raw(&ctx, &mut app, vec![press(Key::V, CTRL)]);
+        app.apply(vec![Action::Open(threads::parser())]);
+        raw(&ctx, &mut app, vec![]);
+        let trace = std::env::temp_dir().join("yaac-paste-trace.log");
+        app.files.complete_held_paste(crate::files::Clip::Files(vec![trace.to_string_lossy().into_owned()]));
+        app.pump_files();
+        raw(&ctx, &mut app, vec![]);
+        assert_eq!(app.client.draft(&d).map(|x| x.attachments.len()), Some(1), "one chip in fix's draft");
+        assert!(app.client.draft(&DraftRef::Thread(threads::parser())).is_none_or(|x| x.attachments.is_empty()), "none in parser's");
+    }
+
+    /// The centre of the anchored part `id` as last drawn.
+    fn anchored_at(ctx: &egui::Context, id: &str) -> egui::Pos2 {
+        crate::anchors::snapshot(ctx).get(id).map(|a| a.visual.center()).unwrap_or_else(|| panic!("{id} is drawn"))
+    }
+
+    /// Fix's composer holding "abcd" with the caret after "ab", a long paste asked for and
+    /// answered: its prompt is up. Returns the draft and the pasted text.
+    fn long_paste_prompt(ctx: &egui::Context, app: &mut YaacApp) -> (DraftRef, String) {
+        crate::anchors::enable(true);
+        let (d, composer, _) = held_paste_fixture(ctx, app);
+        click(ctx, app, composer);
+        raw(ctx, app, vec![egui::Event::Text("abcd".into())]);
+        let mut state = egui::TextEdit::load_state(ctx, crate::composer::composer_id(&d)).unwrap_or_default();
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(2))));
+        state.store(ctx, crate::composer::composer_id(&d));
+        raw(ctx, app, vec![press(Key::V, CTRL)]);
+        let long = "x".repeat(65_552);
+        assert!(yaac_core::attachments::is_large_paste(&long));
+        answer_paste(ctx, app, &long);
+        assert!(app.files.large_paste.is_some(), "the long-paste prompt is up");
+        raw(ctx, app, vec![]);
+        (d, long)
+    }
+
+    /// Review 2, round 13: the long-paste prompt's Paste as text inserts the text once, in the
+    /// draft that asked, at its caret — clicked on the painted button.
+    #[test]
+    fn paste_as_text_inserts_once_at_the_caret_that_asked() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let (d, long) = long_paste_prompt(&ctx, &mut app);
+        let at = anchored_at(&ctx, "composer.paste.large.text");
+        click(&ctx, &mut app, at);
+        raw(&ctx, &mut app, vec![]);
+        let want = format!("ab{long}cd");
+        assert!(app.files.large_paste.is_none(), "the prompt is gone");
+        assert_eq!(app.client.draft(&d).map(|x| x.text.len()), Some(want.len()), "once");
+        assert_eq!(app.client.draft(&d).map(|x| x.text == want), Some(true), "at the caret");
+        raw(&ctx, &mut app, vec![]);
+        assert_eq!(app.client.draft(&d).map(|x| x.text.len()), Some(want.len()), "and nothing a frame later");
+    }
+
+    /// Review 2, round 13: the long-paste prompt's Cancel, or Esc, drops the paste and leaves
+    /// the draft alone.
+    #[test]
+    fn the_long_paste_prompt_cancels_with_its_button_or_esc() {
+        for by_esc in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            let (d, _) = long_paste_prompt(&ctx, &mut app);
+            if by_esc {
+                raw(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+            } else {
+                let at = anchored_at(&ctx, "composer.paste.large.cancel");
+                click(&ctx, &mut app, at);
+            }
+            raw(&ctx, &mut app, vec![]);
+            assert!(app.files.large_paste.is_none(), "the prompt is gone (Esc: {by_esc})");
+            assert_eq!(app.client.draft(&d).map(|x| x.text.clone()).as_deref(), Some("abcd"), "the draft is left alone (Esc: {by_esc})");
+        }
+    }
+
+    /// Review 2, round 12: two Ctrl+V before the first reply: each reply lands once, in order.
+    #[test]
+    fn two_pastes_before_the_first_reply_each_land_once() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let (d, composer, _) = held_paste_fixture(&ctx, &mut app);
+        click(&ctx, &mut app, composer);
+        raw(&ctx, &mut app, vec![press(Key::V, CTRL)]);
+        raw(&ctx, &mut app, vec![press(Key::V, CTRL)]);
+        answer_paste(&ctx, &mut app, "one");
+        answer_paste(&ctx, &mut app, "two");
+        assert_eq!(app.client.draft(&d).map(|x| x.text.clone()).as_deref(), Some("onetwo"));
+    }
+
+    /// Settings → Keyboard recording the Commander's key, fix behind it. Returns the Back to
+    /// threads button's centre.
+    fn recording_commander(ctx: &egui::Context, app: &mut YaacApp) -> egui::Pos2 {
+        crate::anchors::enable(true);
+        app.apply(vec![Action::Open(threads::fix())]);
+        app.ui.settings = true;
+        app.ui.settings_page = yaac_core::settings::Page::Keyboard;
+        app.ui.set.keys.recording = Some(yaac_core::commands::Cmd::Commander);
+        for _ in 0..2 {
+            raw(ctx, app, vec![]);
+        }
+        crate::anchors::snapshot(ctx).get("settings.back").map(|a| a.visual.center()).expect("Back to threads")
+    }
+
+    /// Review 2, round 12: the recorder never takes a key unseen. Recording the Commander's
+    /// key, Back to threads closes Settings — capture ends; then parser's row menu → Delete…
+    /// clicked with Backspace on the release: Delete opens and the Commander keeps its key.
+    #[test]
+    fn the_recorder_ends_when_its_page_leaves() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        reveal_dialog_rows(&mut app);
+        let back = recording_commander(&ctx, &mut app);
+        let before = app.ui.bindings.label(yaac_core::commands::Cmd::Commander);
+        click(&ctx, &mut app, back);
+        raw(&ctx, &mut app, vec![]);
+        assert!(!app.ui.settings, "Back to threads closed Settings");
+        assert!(app.ui.set.keys.recording.is_none(), "capture ended with its page");
+        let parser = threads::parser();
+        click_row(&ctx, &mut app, &parser, egui::PointerButton::Secondary, Modifiers::NONE);
+        raw(&ctx, &mut app, vec![]);
+        let at = crate::anchors::snapshot(&ctx).get("menu.item.delete").map(|a| a.visual.center()).expect("the row menu's Delete…");
+        raw(&ctx, &mut app, vec![egui::Event::PointerMoved(at), button(at, true)]);
+        raw(&ctx, &mut app, vec![button(at, false), press(Key::Backspace, Modifiers::NONE)]);
+        raw(&ctx, &mut app, vec![]);
+        assert!(app.ui.delete.is_some(), "Delete opened");
+        assert_eq!(app.ui.bindings.label(yaac_core::commands::Cmd::Commander), before, "the Commander keeps its key");
+    }
+
+    /// Review 2, round 13: a control you cannot see is not listening. Recording the
+    /// Commander's key, the Keyboard page scrolled 3,000 points so the armed chip leaves the
+    /// view: capture ends; Ctrl+K then records nothing (no hidden conflict).
+    #[test]
+    fn the_recorder_ends_when_its_chip_scrolls_out_of_view() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        recording_commander(&ctx, &mut app);
+        let before = app.ui.bindings.label(yaac_core::commands::Cmd::Commander);
+        assert!(app.ui.set.keys.recording.is_some(), "armed, its chip in view");
+        crate::ux_side::request_scroll(&ctx, "settings.scroll", 3000.0);
+        for _ in 0..3 {
+            raw(&ctx, &mut app, vec![]);
+        }
+        assert!(app.ui.set.keys.recording.is_none(), "capture ended with the chip out of view");
+        raw(&ctx, &mut app, vec![press(Key::K, CTRL)]);
+        raw(&ctx, &mut app, vec![]);
+        assert_eq!(app.ui.bindings.label(yaac_core::commands::Cmd::Commander), before, "nothing recorded");
+        assert!(app.ui.set.keys.conflict.is_none(), "no hidden conflict");
+    }
+
+    /// Review 2, round 12: a chord in the batch of the click that leaves the recorder is not
+    /// recorded; it goes, once, to what holds the keys after the click. Recording the
+    /// Commander's key, Back to threads released with Ctrl+K: Settings closes, nothing is
+    /// recorded (no conflict), and Ctrl+K ends exactly as when it comes a frame after the click.
+    #[test]
+    fn a_chord_with_the_click_that_leaves_the_recorder_is_not_recorded() {
+        let mut outcome = Vec::new();
+        for same_batch in [true, false] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            let back = recording_commander(&ctx, &mut app);
+            let before = app.ui.bindings.label(yaac_core::commands::Cmd::Commander);
+            raw(&ctx, &mut app, vec![egui::Event::PointerMoved(back), button(back, true)]);
+            if same_batch {
+                raw(&ctx, &mut app, vec![button(back, false), press(Key::K, CTRL)]);
+            } else {
+                raw(&ctx, &mut app, vec![button(back, false)]);
+                raw(&ctx, &mut app, vec![press(Key::K, CTRL)]);
+            }
+            for _ in 0..3 {
+                raw(&ctx, &mut app, vec![]);
+            }
+            assert!(!app.ui.settings && app.ui.set.keys.recording.is_none());
+            assert_eq!(app.ui.bindings.label(yaac_core::commands::Cmd::Commander), before, "nothing recorded (same batch: {same_batch})");
+            assert!(app.ui.set.keys.conflict.is_none(), "no hidden conflict (same batch: {same_batch})");
+            outcome.push((ctx.memory(|m| m.focused()), app.ui.focus_search, app.client.state.selected_thread().cloned()));
+        }
+        assert_eq!(outcome[0], outcome[1], "Ctrl+K in the click's batch ends as when it comes a frame later");
+    }
+
+    /// Review 2, round 17 (measured on main: a Deny click becomes an Allow). Fix's approval
+    /// card: one batch [move A, press A, release A, move B] answers A, whatever B is; a click
+    /// on Deny never allows. Every pair of the card's buttons, both ways.
+    #[test]
+    fn an_approval_click_answers_where_it_was_made() {
+        crate::anchors::enable(true);
+        let ids = {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            app.apply(vec![Action::Open(threads::fix())]);
+            for _ in 0..3 {
+                raw(&ctx, &mut app, vec![]);
+            }
+            let mut ids: Vec<String> = crate::anchors::snapshot(&ctx).keys().filter(|k| k.starts_with("transcript.card.r-fix.approval:")).cloned().collect();
+            ids.sort();
+            ids
+        };
+        assert!(ids.len() >= 2 && ids.iter().any(|i| i.ends_with(":deny")) && ids.iter().any(|i| i.ends_with(":allow")), "{ids:?}");
+        let answers = |app: &YaacApp| -> Vec<String> {
+            app.demo.as_ref().unwrap().requests().iter().filter(|(_, m, _)| m == "request/respond").map(|(_, _, v)| v.to_string()).collect()
+        };
+        for a in &ids {
+            for b in ids.iter().filter(|b| *b != a).map(Some).chain([None]) {
+                let ctx = egui::Context::default();
+                let mut app = demo_app(&ctx);
+                app.apply(vec![Action::Open(threads::fix())]);
+                for _ in 0..3 {
+                    raw(&ctx, &mut app, vec![]);
+                }
+                let at = anchored_at(&ctx, a);
+                let mut batch = vec![egui::Event::PointerMoved(at), button(at, true), button(at, false)];
+                if let Some(b) = b {
+                    batch.push(egui::Event::PointerMoved(anchored_at(&ctx, b)));
+                }
+                raw(&ctx, &mut app, batch);
+                for _ in 0..2 {
+                    raw(&ctx, &mut app, vec![]);
+                }
+                let sent = answers(&app);
+                let decision = a.rsplit(':').next().unwrap();
+                assert_eq!(sent.len(), 1, "a click on {a} then a move onto {b:?}: one answer ({sent:?})");
+                assert!(sent[0].contains(&format!("\"decision\":\"{decision}\"")), "a click on {a} then a move onto {b:?} answers {decision}: {sent:?}");
+            }
+        }
+    }
+
+    /// Fix with its terminal panel open on a session; Search focused. Returns the session and
+    /// the grid's centre.
+    fn terminal_open_on_fix(ctx: &egui::Context, app: &mut YaacApp) -> (u64, egui::Pos2) {
+        let fix = threads::fix();
+        with_terminals(app, &fix);
+        let sid = app.browsers.terms.insert(&fix, None, "/work".into());
+        app.browsers.terms.detach_demo(sid);
+        app.browsers.terms.panels.insert(fix.clone(), crate::terminal::Panel { tabs: vec![sid], active: sid, open: true, maximised: false });
+        app.apply(vec![Action::Open(fix)]);
+        for _ in 0..3 {
+            raw(ctx, app, vec![]);
+        }
+        let search = ctx.read_response(crate::sidebar::search_field_id()).map(|r| r.rect.center()).expect("Search");
+        click(ctx, app, search);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(crate::sidebar::search_field_id()));
+        let grid = ctx.read_response(crate::terminal_ui::widget_id(sid)).map(|r| r.rect.center()).expect("the grid");
+        (sid, grid)
+    }
+
+    /// Review 2, round 12: a key taken against the old focus reaches the new one, once.
+    /// Search focused; a press in the terminal grid, released with Ctrl+Down: the grid has the
+    /// focus and the shell gets `ESC [ 1 ; 5 B` exactly once (as when Ctrl+Down follows a frame
+    /// later); the thread stays fix.
+    #[test]
+    fn a_key_with_the_click_that_focuses_the_terminal_reaches_the_terminal_once() {
+        for same_batch in [true, false] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            let (sid, grid) = terminal_open_on_fix(&ctx, &mut app);
+            raw(&ctx, &mut app, vec![egui::Event::PointerMoved(grid), button(grid, true)]);
+            if same_batch {
+                raw(&ctx, &mut app, vec![button(grid, false), press(Key::ArrowDown, CTRL)]);
+            } else {
+                raw(&ctx, &mut app, vec![button(grid, false)]);
+                raw(&ctx, &mut app, vec![press(Key::ArrowDown, CTRL)]);
+            }
+            for _ in 0..2 {
+                raw(&ctx, &mut app, vec![]);
+            }
+            assert!(crate::terminal_ui::focused(&ctx), "the grid has the focus");
+            assert_eq!(app.browsers.terms.get(sid).unwrap().typed_log, b"\x1b[1;5B".to_vec(), "exactly once (same batch: {same_batch})");
+            assert_eq!(app.client.state.selected_thread(), Some(&threads::fix()), "the thread stays (same batch: {same_batch})");
+        }
+    }
+
+    /// Review 2, round 13: no key crosses a frame, and a batch's keys keep their order. Search
+    /// focused; a press in the terminal grid released with Ctrl+Down (its key-up and the Ctrl
+    /// release), then `b` and an IME commit of 日: the shell gets the escape sequence first,
+    /// then `b日`, all in the release frame; a click in Search the next frame changes nothing.
+    #[test]
+    fn a_mixed_batch_reaches_the_terminal_in_order_in_its_frame() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let (sid, grid) = terminal_open_on_fix(&ctx, &mut app);
+        let ctrl_down_up = egui::Event::Key { key: Key::ArrowDown, physical_key: None, pressed: false, repeat: false, modifiers: CTRL };
+        raw(&ctx, &mut app, vec![egui::Event::PointerMoved(grid), button(grid, true)]);
+        raw(&ctx, &mut app, vec![
+            egui::Event::ModifiersChanged(CTRL),
+            button(grid, false),
+            press(Key::ArrowDown, CTRL),
+            ctrl_down_up,
+            egui::Event::ModifiersChanged(Modifiers::NONE),
+            press(Key::B, Modifiers::NONE),
+            egui::Event::Text("b".into()),
+            egui::Event::Ime(egui::ImeEvent::Commit("日".into())),
+        ]);
+        let mut want = b"\x1b[1;5B".to_vec();
+        want.extend_from_slice("b日".as_bytes());
+        assert_eq!(app.browsers.terms.get(sid).unwrap().typed_log, want, "in order, in the release frame");
+        let search = ctx.read_response(crate::sidebar::search_field_id()).map(|r| r.rect.center()).expect("Search");
+        click(&ctx, &mut app, search);
+        raw(&ctx, &mut app, vec![]);
+        assert_eq!(app.browsers.terms.get(sid).unwrap().typed_log, want, "a click the next frame changes nothing");
+        assert_eq!(app.client.state.selected_thread(), Some(&threads::fix()));
+    }
+
+    /// Review 2, round 13: a held key's repeat in the release batch is sent once more, its
+    /// key-up sends nothing — in that frame.
+    #[test]
+    fn a_repeat_and_a_key_up_with_the_focusing_click_reach_the_terminal_once_each() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let (sid, grid) = terminal_open_on_fix(&ctx, &mut app);
+        raw(&ctx, &mut app, vec![egui::Event::PointerMoved(grid), button(grid, true)]);
+        raw(&ctx, &mut app, vec![
+            button(grid, false),
+            press(Key::ArrowDown, CTRL),
+            egui::Event::Key { key: Key::ArrowDown, physical_key: None, pressed: true, repeat: true, modifiers: CTRL },
+            egui::Event::Key { key: Key::ArrowDown, physical_key: None, pressed: false, repeat: false, modifiers: CTRL },
+        ]);
+        assert_eq!(app.browsers.terms.get(sid).unwrap().typed_log, b"\x1b[1;5B\x1b[1;5B".to_vec(), "the press and its repeat, once each");
+        raw(&ctx, &mut app, vec![]);
+        assert_eq!(app.browsers.terms.get(sid).unwrap().typed_log.len(), 12, "nothing more a frame later");
+    }
+
+    /// Review 2, round 13: with the Commander open, nine frames running, each with a pointer
+    /// button, and one Down in the first: Down moves the highlight once, in its own frame, and
+    /// no input waits past any frame.
+    #[test]
+    fn nine_frames_with_clicks_carry_no_key_over() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        app.apply(vec![Action::Open(threads::fix())]);
+        raw(&ctx, &mut app, vec![]);
+        raw(&ctx, &mut app, vec![press(Key::Space, CTRL)]);
+        raw(&ctx, &mut app, vec![]);
+        let query = ctx.read_response(crate::commander::CommanderUi::query_widget()).map(|r| r.rect.center()).expect("the Commander's query");
+        let before = app.ui.commander.as_ref().and_then(crate::commander::CommanderUi::cursor);
+        let mut moved = Vec::new();
+        for n in 0..9 {
+            let mut events = vec![egui::Event::PointerMoved(query), button(query, n % 2 == 0)];
+            if n == 0 {
+                events.push(press(Key::ArrowDown, Modifiers::NONE));
+            }
+            raw(&ctx, &mut app, events);
+            assert!(app.ui.commander.is_some(), "frame {n}: the Commander stays open");
+            moved.push(app.ui.commander.as_ref().and_then(crate::commander::CommanderUi::cursor));
+        }
+        assert_ne!(moved[0], before, "Down moved the highlight in its own frame");
+        assert!(moved.iter().all(|c| *c == moved[0]), "once, and never again: {moved:?}");
+    }
+
+    /// Review 2, round 12: the same with a text field as the winner: Search focused, a click
+    /// in the composer released with F2 and a letter: the letter lands once, F2 renames
+    /// nothing (a plain key is the field's), as when they follow a frame later.
+    #[test]
+    fn a_key_with_the_click_that_focuses_a_field_reaches_the_field_once() {
+        for same_batch in [true, false] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            let (d, composer, search) = composer_and_search(&ctx, &mut app);
+            click(&ctx, &mut app, search);
+            raw(&ctx, &mut app, vec![egui::Event::PointerMoved(composer), button(composer, true)]);
+            let keys_ = vec![press(Key::F2, Modifiers::NONE), egui::Event::Text("q".into())];
+            if same_batch {
+                let mut e = vec![button(composer, false)];
+                e.extend(keys_);
+                raw(&ctx, &mut app, e);
+            } else {
+                raw(&ctx, &mut app, vec![button(composer, false)]);
+                raw(&ctx, &mut app, keys_);
+            }
+            for _ in 0..2 {
+                raw(&ctx, &mut app, vec![]);
+            }
+            assert_eq!(app.client.draft(&d).map(|x| x.text.clone()).as_deref(), Some("q"), "once (same batch: {same_batch})");
+            assert!(app.ui.rename.is_none(), "F2 renamed nothing (same batch: {same_batch})");
+        }
+    }
+
+    /// Review 2, round 12: modal ownership keeps priority over the new focus. A paste waiting
+    /// on fix's closed panel; the composer's terminal button released with Ctrl+Down: the
+    /// question owns the batch — the shell gets nothing, the thread stays.
+    #[test]
+    fn a_key_with_a_click_that_reveals_a_dialog_is_the_dialogs_not_the_terminals() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let (sid, at) = hidden_paste_on_fix(&ctx, &mut app);
+        raw(&ctx, &mut app, vec![egui::Event::PointerMoved(at), button(at, true)]);
+        raw(&ctx, &mut app, vec![button(at, false), press(Key::ArrowDown, CTRL)]);
+        for _ in 0..2 {
+            raw(&ctx, &mut app, vec![]);
+        }
+        assert!(paste_cancel_focused(&ctx), "the question has the keys");
+        assert!(app.browsers.terms.get(sid).unwrap().typed_log.is_empty(), "the shell got nothing");
+        assert_eq!(app.client.state.selected_thread(), Some(&threads::fix()));
+    }
+
+    /// Review 2, rounds 12 and 13 — the general statement: **a key event has exactly one
+    /// receiver, decided after the batch's pointer effects — the dialog that owns the window,
+    /// else the widget that holds the focus then (for the keys it takes), else the shortcut
+    /// dispatcher — and an asynchronous reply is delivered only to the destination that
+    /// requested it.** Every source (a key in the release batch of the click that settles the
+    /// receiver, a key the next frame, a clipboard reply) against every receiver (a dialog, a
+    /// text field, the terminal, the chord recorder, nothing focused). Each cell starts where
+    /// its effect is false, asserts it happened, and asserts nothing more happens a frame later.
+    #[test]
+    fn every_key_and_reply_has_exactly_one_receiver() {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Source { ReleaseBatch, NextFrame, Reply }
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Winner { Dialog, Field, Terminal, Recorder, Nothing }
+        use yaac_core::commands::Cmd;
+        // Everything a receiver could show, to see that nothing changes a frame later (the
+        // focus is not one: a command's own follow-through may move it, e.g. into the next
+        // thread's composer).
+        let observe = |app: &YaacApp, sid: Option<u64>| {
+            let d = DraftRef::Thread(threads::fix());
+            (
+                app.ui.rename.as_ref().map(|(_, t)| t.clone()),
+                app.client.draft(&d).map(|x| x.text.clone()),
+                app.ui.search.clone(),
+                sid.and_then(|s| app.browsers.terms.get(s).map(|t| t.typed_log.clone())),
+                app.ui.bindings.label(Cmd::Commander),
+                app.ui.set.keys.conflict.is_some(),
+                app.client.state.selected_thread().cloned(),
+            )
+        };
+        for winner in [Winner::Dialog, Winner::Field, Winner::Terminal, Winner::Recorder, Winner::Nothing] {
+            for source in [Source::ReleaseBatch, Source::NextFrame, Source::Reply] {
+                let cell = format!("{winner:?} × {source:?}");
+                let ctx = egui::Context::default();
+                let mut app = demo_app(&ctx);
+                app.files.held_pastes = Some(std::collections::VecDeque::new());
+                let fix = threads::fix();
+                // Settle the receiver with a click (its release carries the key in the
+                // release-batch source), then send the key or ask for the paste.
+                let send = |ctx: &egui::Context, app: &mut YaacApp, at: egui::Pos2, key: Vec<egui::Event>| {
+                    raw(ctx, app, vec![egui::Event::PointerMoved(at), button(at, true)]);
+                    match source {
+                        Source::ReleaseBatch => {
+                            let mut e = vec![button(at, false)];
+                            e.extend(key);
+                            raw(ctx, app, e);
+                        }
+                        Source::NextFrame | Source::Reply => {
+                            raw(ctx, app, vec![button(at, false)]);
+                            raw(ctx, app, key);
+                        }
+                    }
+                };
+                let ctrl_down = || vec![press(Key::ArrowDown, CTRL)];
+                let ctrl_v = || vec![press(Key::V, CTRL)];
+                let backspace = || press(Key::Backspace, Modifiers::NONE);
+                let mut sid = None;
+                match winner {
+                    Winner::Dialog => {
+                        composer_and_search(&ctx, &mut app);
+                        rename_open(&ctx, &mut app);
+                        let field = crate::ux_dialog::part_rect(&ctx, "rename", "field.title").expect("Rename's field").center();
+                        let before = app.ui.rename.as_ref().map(|(_, t)| t.chars().count()).unwrap_or_default();
+                        if source == Source::Reply {
+                            send(&ctx, &mut app, field, ctrl_v());
+                            answer_paste(&ctx, &mut app, "-P");
+                            let t = app.ui.rename.as_ref().map(|(_, t)| t.clone()).unwrap_or_default();
+                            assert_eq!(t.matches("-P").count(), 1, "{cell}: the reply lands once in the dialog: {t:?}");
+                        } else {
+                            // Backspace in its field: one character, once; Ctrl+Down: nothing.
+                            let mut keys_ = vec![backspace()];
+                            keys_.extend(ctrl_down());
+                            send(&ctx, &mut app, field, keys_);
+                            let after = app.ui.rename.as_ref().map(|(_, t)| t.chars().count()).unwrap_or_default();
+                            assert_eq!(after + 1, before, "{cell}: the dialog's field took Backspace, once");
+                        }
+                        assert_eq!(app.client.state.selected_thread(), Some(&fix), "{cell}: the window did not act");
+                    }
+                    Winner::Field => {
+                        let (d, composer, search) = composer_and_search(&ctx, &mut app);
+                        if source == Source::Reply {
+                            click(&ctx, &mut app, search);
+                            send(&ctx, &mut app, composer, ctrl_v());
+                            answer_paste(&ctx, &mut app, "P");
+                            assert_eq!(app.client.draft(&d).map(|x| x.text.clone()).as_deref(), Some("P"), "{cell}: once, in the composer");
+                            assert!(app.ui.search.is_empty(), "{cell}: not in Search");
+                        } else {
+                            click(&ctx, &mut app, composer);
+                            raw(&ctx, &mut app, vec![egui::Event::Text("ab".into())]);
+                            click(&ctx, &mut app, search);
+                            // F2 (a plain key: the field's) and Backspace: one character, once.
+                            send(&ctx, &mut app, composer, vec![press(Key::F2, Modifiers::NONE), backspace()]);
+                            assert_eq!(app.client.draft(&d).map(|x| x.text.clone()).as_deref(), Some("a"), "{cell}: the field took Backspace, once");
+                            assert!(app.ui.rename.is_none(), "{cell}: F2 was the field's, not Rename");
+                        }
+                        assert_eq!(app.client.state.selected_thread(), Some(&fix));
+                    }
+                    Winner::Terminal => {
+                        let (s, grid) = terminal_open_on_fix(&ctx, &mut app);
+                        sid = Some(s);
+                        assert!(app.browsers.terms.get(s).unwrap().typed_log.is_empty());
+                        if source == Source::Reply {
+                            send(&ctx, &mut app, grid, vec![]);
+                            crate::terminal_ui::complete_paste(&ctx, s, "P");
+                            raw(&ctx, &mut app, vec![]);
+                            assert_eq!(app.browsers.terms.get(s).unwrap().typed_log, b"P".to_vec(), "{cell}: the reply, once, in the terminal that asked");
+                        } else {
+                            send(&ctx, &mut app, grid, ctrl_down());
+                            assert_eq!(app.browsers.terms.get(s).unwrap().typed_log, b"\x1b[1;5B".to_vec(), "{cell}: the shell gets the key once");
+                        }
+                        assert_eq!(app.client.state.selected_thread(), Some(&fix), "{cell}: the window did not act");
+                    }
+                    Winner::Recorder => {
+                        recording_commander(&ctx, &mut app);
+                        assert_eq!(app.ui.bindings.label(Cmd::Commander), "Ctrl+Space");
+                        let blank = egui::pos2(1380.0, 880.0);
+                        let chord = if source == Source::Reply { ctrl_v() } else { vec![press(Key::J, Modifiers { alt: true, ..CTRL })] };
+                        send(&ctx, &mut app, blank, chord);
+                        if source == Source::Reply {
+                            // Ctrl+V is Paste's: the recorder takes it and flags the conflict.
+                            let flagged = app.ui.set.keys.conflict.as_ref().map(|(cmd, chord, _)| (*cmd, crate::commander::chord_of(Key::V, CTRL) == *chord));
+                            assert_eq!(flagged, Some((Cmd::Commander, true)), "{cell}: the recorder took Ctrl+V, once");
+                        } else {
+                            assert_eq!(app.ui.bindings.label(Cmd::Commander), "Ctrl+Alt+J", "{cell}: recorded once");
+                        }
+                        assert!(app.ui.set.keys.recording.is_none(), "{cell}: the recorder took one key");
+                        assert!(app.files.held_pastes.as_ref().is_some_and(std::collections::VecDeque::is_empty), "{cell}: no clipboard read");
+                    }
+                    Winner::Nothing => {
+                        let (d, _, _) = composer_and_search(&ctx, &mut app);
+                        let row = app.ui.list_rows.iter().find(|(k, _)| *k == fix).map(|(_, r)| r.center()).expect("fix's row");
+                        let order = crate::commander::sidebar_order(&app);
+                        let next = order.iter().position(|k| *k == fix).and_then(|i| order.get(i + 1)).cloned();
+                        if source == Source::Reply {
+                            send(&ctx, &mut app, row, ctrl_v());
+                            answer_paste(&ctx, &mut app, "P");
+                            assert!(app.client.draft(&d).is_none_or(|x| x.text.is_empty()) && app.ui.search.is_empty(), "{cell}: no field asked; nothing receives it");
+                            assert_eq!(app.client.state.selected_thread(), Some(&fix));
+                        } else {
+                            send(&ctx, &mut app, row, ctrl_down());
+                            assert_ne!(next.as_ref(), Some(&fix));
+                            assert_eq!(app.client.state.selected_thread(), next.as_ref(), "{cell}: the dispatcher moved one thread, once");
+                        }
+                    }
+                }
+                // Exactly once: nothing more a frame — and another — later.
+                let settled = observe(&app, sid);
+                raw(&ctx, &mut app, vec![]);
+                raw(&ctx, &mut app, vec![]);
+                assert_eq!(observe(&app, sid), settled, "{cell}: no second effect a frame later");
+                assert!(crate::input_queue::on(&ctx).lock().expect("the input queue").is_empty(), "{cell}: nothing carried over");
+            }
+        }
+    }
+
+    /// Review 2, round 12: in a batch with a click, the keys the open Commander would take go to
+    /// the receiver after the click. Opened from the composer holding "ab"; a backdrop click
+    /// released with Down and Enter: the Commander closes and runs nothing, and the batch ends
+    /// exactly as when those keys come a frame after the click.
+    #[test]
+    fn keys_with_the_click_that_closes_the_commander_reach_the_next_receiver() {
+        let mut outcome = Vec::new();
+        for same_batch in [true, false] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            let (d, composer, _) = composer_and_search(&ctx, &mut app);
+            click(&ctx, &mut app, composer);
+            raw(&ctx, &mut app, vec![egui::Event::Text("ab".into())]);
+            let running = app.ui.ordering.running_only;
+            raw(&ctx, &mut app, vec![press(Key::Space, CTRL)]);
+            raw(&ctx, &mut app, vec![]);
+            assert!(app.ui.commander.is_some(), "the Commander is open");
+            let backdrop = egui::pos2(1390.0, 890.0);
+            let keys_ = vec![press(Key::ArrowDown, Modifiers::NONE), press(Key::Enter, Modifiers::NONE)];
+            raw(&ctx, &mut app, vec![egui::Event::PointerMoved(backdrop), button(backdrop, true)]);
+            if same_batch {
+                let mut e = vec![button(backdrop, false)];
+                e.extend(keys_);
+                raw(&ctx, &mut app, e);
+            } else {
+                raw(&ctx, &mut app, vec![button(backdrop, false)]);
+                raw(&ctx, &mut app, keys_);
+            }
+            for _ in 0..2 {
+                raw(&ctx, &mut app, vec![]);
+            }
+            assert!(app.ui.commander.is_none(), "the backdrop click closed it (same batch: {same_batch})");
+            assert_eq!(app.ui.ordering.running_only, running, "no Commander item ran (same batch: {same_batch})");
+            outcome.push((ctx.memory(|m| m.focused()), app.client.draft(&d).map(|x| x.text.clone()), app.client.state.selected_thread().cloned(), app.ui.rename.is_some()));
+        }
+        assert_eq!(outcome[0], outcome[1], "the same batch ends as when the keys come a frame later");
+    }
+
+    /// Review 2, round 12: Esc with a click that closes a row menu goes to what holds the keys
+    /// after the click. Search holds "in" (CI stays listed); CI's menu open; a click in Search released with
+    /// Esc: the menu closes and Esc clears Search — exactly as when Esc comes a frame later.
+    #[test]
+    fn esc_with_the_click_that_closes_a_menu_reaches_the_next_receiver() {
+        for same_batch in [true, false] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            let (_, _, search) = composer_and_search(&ctx, &mut app);
+            click(&ctx, &mut app, search);
+            raw(&ctx, &mut app, vec![egui::Event::Text("in".into())]);
+            assert_eq!(app.ui.search, "in");
+            click_row(&ctx, &mut app, &threads::ci(), egui::PointerButton::Secondary, Modifiers::NONE);
+            raw(&ctx, &mut app, vec![]);
+            assert!(app.ui.menu.is_some(), "CI's menu is open");
+            raw(&ctx, &mut app, vec![egui::Event::PointerMoved(search), button(search, true)]);
+            if same_batch {
+                raw(&ctx, &mut app, vec![button(search, false), press(Key::Escape, Modifiers::NONE)]);
+            } else {
+                raw(&ctx, &mut app, vec![button(search, false)]);
+                raw(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+            }
+            for _ in 0..2 {
+                raw(&ctx, &mut app, vec![]);
+            }
+            assert!(app.ui.menu.is_none(), "the menu closed (same batch: {same_batch})");
+            assert_eq!(app.ui.search, "", "Esc reached Search and cleared it (same batch: {same_batch})");
+        }
+    }
+
+    /// One window frame of `events`, returning its accessibility tree.
+    fn frame_tree(ctx: &egui::Context, app: &mut YaacApp, events: Vec<egui::Event>) -> egui::accesskit::TreeUpdate {
+        let mut input = egui::RawInput { screen_rect: screen(), events, ..Default::default() };
+        eframe::App::raw_input_hook(app, ctx, &mut input);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut out = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame));
+        out.textures_delta.clear();
+        out.platform_output.accesskit_update.expect("a tree")
+    }
+
+    /// Review 2, after round 18 (chronology): activations commit in the order they were made.
+    /// Delete's own button pressed, then its release and Esc in one frame: the release came
+    /// first — one `thread/delete`; Esc then the release: Esc closed Delete first — nothing is
+    /// sent. The same for Rename.
+    #[test]
+    fn activations_commit_in_the_order_they_were_made() {
+        for esc_first in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            app.apply(vec![Action::Open(threads::fix()), Action::OpenDelete(threads::parser())]);
+            for _ in 0..2 {
+                raw(&ctx, &mut app, vec![]);
+            }
+            let at = crate::ux_dialog::part_rect(&ctx, "delete", "action.delete").expect("Delete's button").center();
+            raw(&ctx, &mut app, vec![egui::Event::PointerMoved(at), button(at, true)]);
+            let esc = press(Key::Escape, Modifiers::NONE);
+            raw(&ctx, &mut app, if esc_first { vec![esc, button(at, false)] } else { vec![button(at, false), esc] });
+            raw(&ctx, &mut app, vec![]);
+            assert_eq!(requests(&app, "thread/delete"), usize::from(!esc_first), "Esc first: {esc_first}");
+            assert!(app.ui.delete.is_none(), "Delete closed (Esc first: {esc_first})");
+        }
+        for esc_first in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            app.apply(vec![Action::Open(threads::fix())]);
+            raw(&ctx, &mut app, vec![]);
+            app.ui.rename = Some((threads::fix(), "A new title".into()));
+            for _ in 0..2 {
+                raw(&ctx, &mut app, vec![]);
+            }
+            let at = crate::ux_dialog::part_rect(&ctx, "rename", "action.rename").expect("Rename's button").center();
+            raw(&ctx, &mut app, vec![egui::Event::PointerMoved(at), button(at, true)]);
+            let esc = press(Key::Escape, Modifiers::NONE);
+            raw(&ctx, &mut app, if esc_first { vec![esc, button(at, false)] } else { vec![button(at, false), esc] });
+            raw(&ctx, &mut app, vec![]);
+            assert_eq!(requests(&app, "thread/rename"), usize::from(!esc_first), "Esc first: {esc_first}");
+            assert!(app.ui.rename.is_none(), "Rename closed (Esc first: {esc_first})");
+        }
+    }
+
+    /// Review 2, round 14, finding 2: the OS clipboard's answer is checked where it is
+    /// delivered. A composer paste fell back to the OS; the next frame holds a whole click in
+    /// Search and then the OS's reply: Search stays empty (and the composer: its owner is gone).
+    #[test]
+    fn an_os_paste_reply_after_a_click_is_checked_after_the_click() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let (d, composer, search) = held_paste_fixture(&ctx, &mut app);
+        click(&ctx, &mut app, composer);
+        raw(&ctx, &mut app, vec![press(Key::V, CTRL)]);
+        app.files.complete_held_paste(crate::files::Clip::Nothing);
+        app.pump_files();
+        assert_eq!(app.ui.os_pastes.len(), 1, "the OS read is outstanding");
+        raw(&ctx, &mut app, vec![egui::Event::PointerMoved(search), button(search, true), button(search, false), egui::Event::Paste("old-reply".into())]);
+        raw(&ctx, &mut app, vec![]);
+        assert!(app.ui.search.is_empty(), "not into Search");
+        assert!(app.client.draft(&d).is_none_or(|x| x.text.is_empty()), "nor the composer it left");
+        assert!(app.ui.os_pastes.is_empty(), "the reply was consumed");
+    }
+
+    /// Review 2, round 14, finding 3: Paste as text replaces the selection the paste was asked
+    /// over, as one undoable edit: one Ctrl+Z restores exactly "abcd".
+    #[test]
+    fn paste_as_text_replaces_the_selection_as_one_undoable_edit() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        crate::anchors::enable(true);
+        let (d, composer, _) = held_paste_fixture(&ctx, &mut app);
+        click(&ctx, &mut app, composer);
+        raw(&ctx, &mut app, vec![egui::Event::Text("abcd".into())]);
+        let id = crate::composer::composer_id(&d);
+        let mut state = egui::TextEdit::load_state(&ctx, id).unwrap_or_default();
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(2), egui::text::CCursor::new(3))));
+        state.store(&ctx, id);
+        raw(&ctx, &mut app, vec![press(Key::V, CTRL)]);
+        let long = "x".repeat(65_552);
+        answer_paste(&ctx, &mut app, &long);
+        raw(&ctx, &mut app, vec![]);
+        let at = anchored_at(&ctx, "composer.paste.large.text");
+        click(&ctx, &mut app, at);
+        raw(&ctx, &mut app, vec![]);
+        let want = format!("ab{long}d");
+        assert_eq!(app.client.draft(&d).map(|x| x.text.len()), Some(want.len()), "the selected c was replaced");
+        assert_eq!(app.client.draft(&d).map(|x| x.text == want), Some(true));
+        // Past the double-click window: a click inside the prompt's former card right after
+        // it closed would be its exit guard's (owner, 2026-12-03).
+        for _ in 0..30 {
+            raw(&ctx, &mut app, vec![]);
+        }
+        // Into the composer again (near its start: the long text now fills it).
+        let start = ctx.read_response(crate::composer::composer_id(&d)).map(|r| r.rect.left_top() + egui::vec2(40.0, 10.0)).unwrap_or(composer);
+        click(&ctx, &mut app, start);
+        raw(&ctx, &mut app, vec![press(Key::Z, CTRL)]);
+        raw(&ctx, &mut app, vec![]);
+        assert_eq!(app.client.draft(&d).map(|x| x.text.clone()).as_deref(), Some("abcd"), "one Undo restores the draft");
+    }
+
+    /// Review 2, round 14, finding 4: the frame a dialog first appears in has its opening
+    /// focus — never a disabled control. The integrator form (Environment required, so Deploy
+    /// is disabled) opened in a cold window, its first frame carrying a pointer event and a
+    /// key-up: that very frame's tree has the focus on Environment.
+    #[test]
+    fn the_first_frame_of_a_dialog_has_its_focus_on_an_enabled_control() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = demo_app(&ctx);
+        open_deploy(&mut app);
+        let p = egui::pos2(700.0, 200.0);
+        let tree = frame_tree(&ctx, &mut app, vec![
+            egui::Event::PointerMoved(p),
+            button(p, true),
+            egui::Event::Key { key: Key::A, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE },
+        ]);
+        let focus = tree.nodes.iter().find(|(id, _)| *id == tree.focus).map(|(_, n)| n.clone()).expect("a focused node");
+        assert_eq!(focus.label(), Some("Environment"), "the first frame focuses Environment: {focus:?}");
+        assert!(!focus.is_disabled());
+    }
+
+    /// Review 2, round 14, finding 5, and after round 18: with one pass a frame, the input after
+    /// a click waits for frames of its own and reaches what the click left — parser's menu →
+    /// Delete… released with Ctrl+Down and F2: Delete opens and owns them; fix stays selected,
+    /// Rename stays closed.
+    #[test]
+    fn with_one_pass_a_frame_the_input_after_a_click_reaches_what_it_opened() {
+        let ctx = egui::Context::default();
+        crate::anchors::enable(true);
+        let mut app = demo_app(&ctx);
+        reveal_dialog_rows(&mut app);
+        let fix = threads::fix();
+        app.apply(vec![Action::Open(fix.clone())]);
+        keys(&ctx, &mut app, vec![]);
+        click_row(&ctx, &mut app, &threads::parser(), egui::PointerButton::Secondary, Modifiers::NONE);
+        raw(&ctx, &mut app, vec![]);
+        let at = crate::anchors::snapshot(&ctx).get("menu.item.delete").map(|a| a.visual.center()).expect("the row menu's Delete…");
+        raw(&ctx, &mut app, vec![egui::Event::PointerMoved(at), button(at, true)]);
+        ctx.options_mut(|o| o.max_passes = std::num::NonZeroUsize::new(1).expect("one"));
+        raw(&ctx, &mut app, vec![button(at, false), press(Key::ArrowDown, CTRL), press(Key::F2, Modifiers::NONE)]);
+        raw(&ctx, &mut app, vec![]);
+        assert!(app.ui.delete.is_some(), "Delete opened");
+        assert_eq!(app.client.state.selected_thread(), Some(&fix), "Ctrl+Down did not act");
+        assert!(app.ui.rename.is_none(), "F2 did not act");
+    }
+
+    /// The surfaces the generator and the named regressions open, ready for one frame.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Surface { Delete, DeleteOpening, Rename, QuitOverRename, MuteCalendar, PasteQuestion, None }
+
+    /// The parts a batch acts on: the top dialog's primary and cancel (its field, for Rename;
+    /// Mute's calendar), and what is under it.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Part { Primary, Cancel, Field, Composer, Search, Row, Scrim }
+
+    /// Opens `surface` in a fresh window (fix selected, the composer focused); returns the
+    /// dialog's host id (the top one) and the terminal session, for the paste question.
+    fn open_surface(ctx: &egui::Context, app: &mut YaacApp, surface: Surface) -> (&'static str, Option<u64>) {
+        let (_, composer, _) = composer_and_search(ctx, app);
+        click(ctx, app, composer);
+        let mut sid = None;
+        let id = match surface {
+            Surface::Delete | Surface::DeleteOpening => {
+                app.apply(vec![Action::OpenDelete(threads::parser())]);
+                "delete"
+            }
+            Surface::Rename => {
+                app.ui.rename = Some((threads::fix(), "A new title".into()));
+                "rename"
+            }
+            Surface::QuitOverRename => {
+                app.ui.rename = Some((threads::fix(), "A new title".into()));
+                for _ in 0..2 {
+                    raw(ctx, app, vec![]);
+                }
+                app.ui.quit_confirm = true;
+                "quit"
+            }
+            Surface::MuteCalendar => {
+                app.apply(vec![Action::OpenMute(threads::billing(), false)]);
+                if let Some(d) = app.ui.mute.as_mut() {
+                    d.choose("kind", yaac_core::mute::KIND_UNTIL);
+                    d.toggle_calendar();
+                }
+                "mute"
+            }
+            Surface::PasteQuestion => {
+                let (s, _) = terminal_open_on_fix(ctx, app);
+                app.browsers.terms.get_mut(s).unwrap().paste_confirm = Some("ls\nrm -rf build\n".into());
+                sid = Some(s);
+                "paste"
+            }
+            Surface::None => "",
+        };
+        if surface != Surface::DeleteOpening {
+            for _ in 0..3 {
+                raw(ctx, app, vec![]);
+            }
+        }
+        (id, sid)
+    }
+
+    /// Where `part` is for the top dialog `id` (measured on the open surface).
+    fn part_at(ctx: &egui::Context, id: &str, part: Part) -> egui::Pos2 {
+        let action = |a: &str| crate::ux_dialog::part_rect(ctx, id, &format!("action.{a}")).map(|r| r.center());
+        let p = match (id, part) {
+            (_, Part::Cancel) => action("cancel"),
+            ("delete", Part::Primary) => action("delete"),
+            ("rename", Part::Primary) => action("rename"),
+            ("quit", Part::Primary) => action("quit"),
+            ("mute", Part::Primary) => action("mute"),
+            ("paste", Part::Primary) => action("paste"),
+            ("rename", Part::Field) => crate::ux_dialog::part_rect(ctx, "rename", "field.title").map(|r| r.center()),
+            ("mute", Part::Field) => crate::anchors::snapshot(ctx).get("dialog.mute.calendar").map(|a| a.visual.center()),
+            (_, Part::Scrim) => Some(egui::pos2(1390.0, 890.0)),
+            _ => None,
+        };
+        p.unwrap_or(egui::pos2(1390.0, 890.0))
+    }
+
+    /// The assistive node of the top dialog's `part` (its primary or cancel).
+    fn part_node(id: &str, part: Part) -> egui::Id {
+        let a = match (id, part) {
+            (_, Part::Cancel) => "cancel",
+            ("delete", _) => "delete",
+            ("rename", _) => "rename",
+            ("quit", _) => "quit",
+            ("mute", _) => "mute",
+            _ => "paste",
+        };
+        egui::Id::unique(("ux-dialog", id)).with(format!("action.{a}").as_str())
+    }
+
+    /// Review 2, after round 18 (chronology): Delete's release and an assistive Click on Cancel
+    /// in one frame act in their order — the release first deletes once; the Click first
+    /// cancels and the release then reaches nothing.
+    #[test]
+    fn a_release_and_an_assistive_cancel_act_in_their_order() {
+        for cancel_first in [false, true] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut app = demo_app(&ctx);
+            let (id, _) = open_surface(&ctx, &mut app, Surface::Delete);
+            let at = part_at(&ctx, id, Part::Primary);
+            raw(&ctx, &mut app, vec![egui::Event::PointerMoved(at), button(at, true)]);
+            let cancel = assistive(part_node(id, Part::Cancel), egui::accesskit::Action::Click, None);
+            raw(&ctx, &mut app, if cancel_first { vec![cancel, button(at, false)] } else { vec![button(at, false), cancel] });
+            raw(&ctx, &mut app, vec![]);
+            assert_eq!(requests(&app, "thread/delete"), usize::from(!cancel_first), "Cancel first: {cancel_first}");
+            assert!(app.ui.delete.is_none(), "Delete closed (Cancel first: {cancel_first})");
+        }
+    }
+
+    /// Review 2, round 15, finding 2: a release over Cancel whose press was elsewhere is not a
+    /// click on Cancel. Rename's field pressed, dragged onto Cancel and released: Rename stays
+    /// open with its edit. The paste question's Paste dragged onto Cancel: still pending, no
+    /// bytes typed.
+    #[test]
+    fn a_drag_onto_cancel_cancels_nothing() {
+        let ctx = egui::Context::default();
+        crate::anchors::enable(true);
+        let mut app = demo_app(&ctx);
+        let (id, _) = open_surface(&ctx, &mut app, Surface::Rename);
+        let (from, to) = (part_at(&ctx, id, Part::Field), part_at(&ctx, id, Part::Cancel));
+        raw(&ctx, &mut app, vec![egui::Event::PointerMoved(from), button(from, true)]);
+        raw(&ctx, &mut app, vec![egui::Event::PointerMoved(to), button(to, false)]);
+        raw(&ctx, &mut app, vec![]);
+        assert_eq!(app.ui.rename.as_ref().map(|(_, t)| t.as_str()), Some("A new title"), "Rename open, its edit kept");
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let (id, sid) = open_surface(&ctx, &mut app, Surface::PasteQuestion);
+        let sid = sid.expect("a session");
+        let (from, to) = (part_at(&ctx, id, Part::Primary), part_at(&ctx, id, Part::Cancel));
+        raw(&ctx, &mut app, vec![egui::Event::PointerMoved(from), button(from, true)]);
+        raw(&ctx, &mut app, vec![egui::Event::PointerMoved(to), button(to, false)]);
+        raw(&ctx, &mut app, vec![]);
+        let t = app.browsers.terms.get(sid).unwrap();
+        assert!(t.paste_confirm.is_some() && t.typed_log.is_empty(), "the question is still pending, nothing typed");
+    }
+
+    /// Review 2, round 15, finding 3: an Esc goes to the top-most receiving surface. With
+    /// Mute's calendar open, wheel then Esc in one frame closes only the calendar.
+    #[test]
+    fn wheel_and_esc_close_only_the_calendar() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        open_surface(&ctx, &mut app, Surface::MuteCalendar);
+        assert!(app.ui.mute.as_ref().is_some_and(|d| d.calendar_open));
+        let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -40.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: Modifiers::NONE };
+        raw(&ctx, &mut app, vec![egui::Event::PointerMoved(egui::pos2(700.0, 450.0)), wheel, press(Key::Escape, Modifiers::NONE)]);
+        raw(&ctx, &mut app, vec![]);
+        assert!(app.ui.mute.as_ref().is_some_and(|d| !d.calendar_open), "the calendar closed; Mute stays open");
+    }
+
+    /// Review 2, round 15, finding 3: a click settles only the surface that receives it. Quit
+    /// over an edited Rename: a click on Quit's Cancel closes Quit; Rename stays, its edit kept.
+    #[test]
+    fn a_click_on_quit_settles_only_quit_over_rename() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let (id, _) = open_surface(&ctx, &mut app, Surface::QuitOverRename);
+        let at = part_at(&ctx, id, Part::Cancel);
+        click(&ctx, &mut app, at);
+        raw(&ctx, &mut app, vec![]);
+        assert!(!app.ui.quit_confirm && !app.shell.quitting(), "Quit cancelled");
+        assert_eq!(app.ui.rename.as_ref().map(|(_, t)| t.as_str()), Some("A new title"), "Rename open, its edit kept");
+        // And an Esc goes to Quit only.
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        open_surface(&ctx, &mut app, Surface::QuitOverRename);
+        raw(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+        raw(&ctx, &mut app, vec![]);
+        assert!(!app.ui.quit_confirm, "Esc closed Quit");
+        assert_eq!(app.ui.rename.as_ref().map(|(_, t)| t.as_str()), Some("A new title"), "and only Quit");
+    }
+
+    /// Review 2, after round 18 (chronology, the exit guard): two whole clicks on Delete's
+    /// buttons in one frame act in order — Delete first deletes once, Cancel first cancels —
+    /// and the second press, inside the closed card within the double-click window, is
+    /// swallowed: nothing behind the dialog is clicked (fix stays selected).
+    #[test]
+    fn two_clicks_on_deletes_buttons_in_one_frame_act_in_order() {
+        for delete_first in [true, false] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            let (id, _) = open_surface(&ctx, &mut app, Surface::Delete);
+            let (cancel, del) = (part_at(&ctx, id, Part::Cancel), part_at(&ctx, id, Part::Primary));
+            let (a, b) = if delete_first { (del, cancel) } else { (cancel, del) };
+            raw(&ctx, &mut app, vec![egui::Event::PointerMoved(a), button(a, true), button(a, false), egui::Event::PointerMoved(b), button(b, true), button(b, false)]);
+            raw(&ctx, &mut app, vec![]);
+            assert_eq!(requests(&app, "thread/delete"), usize::from(delete_first), "Delete first: {delete_first}");
+            assert!(app.ui.delete.is_none(), "the first click closed Delete (Delete first: {delete_first})");
+            assert_eq!(app.client.state.selected_thread(), Some(&threads::fix()), "the second press reached nothing behind (Delete first: {delete_first})");
+        }
+    }
+
+    /// Review 2, round 17: a pointer click is taken only where it was made — press and release
+    /// on that control — wherever the pointer goes after (egui hit-tests a frame's click at the
+    /// pointer's final position). A click on Cancel, then a move onto Delete in the same batch:
+    /// Delete cancels, nothing sent. A click on the scrim then a move onto Delete: nothing.
+    #[test]
+    fn a_click_then_a_move_onto_delete_never_deletes() {
+        for from in [Part::Cancel, Part::Scrim] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            let (id, _) = open_surface(&ctx, &mut app, Surface::Delete);
+            let (a, del) = (part_at(&ctx, id, from), part_at(&ctx, id, Part::Primary));
+            raw(&ctx, &mut app, vec![egui::Event::PointerMoved(a), button(a, true), button(a, false), egui::Event::PointerMoved(del)]);
+            raw(&ctx, &mut app, vec![]);
+            assert_eq!(requests(&app, "thread/delete"), 0, "from {from:?}: nothing deleted");
+            assert_eq!(app.ui.delete.is_none(), from == Part::Cancel, "a click on Cancel cancels; one on the scrim does nothing (from {from:?})");
+        }
+    }
+
+    /// Review 2, round 17: a click on Delete — with no movement, or with the pointer moving on
+    /// to Cancel after the release — deletes, once (press and release were on Delete).
+    #[test]
+    fn a_click_on_delete_deletes_once_wherever_the_pointer_goes_after() {
+        for move_after in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            let (id, _) = open_surface(&ctx, &mut app, Surface::Delete);
+            let (del, cancel) = (part_at(&ctx, id, Part::Primary), part_at(&ctx, id, Part::Cancel));
+            let mut events = vec![egui::Event::PointerMoved(del), button(del, true), button(del, false)];
+            if move_after {
+                events.push(egui::Event::PointerMoved(cancel));
+            }
+            raw(&ctx, &mut app, events);
+            raw(&ctx, &mut app, vec![]);
+            assert_eq!(requests(&app, "thread/delete"), 1, "once (moving after: {move_after})");
+        }
+    }
+
+    /// Review 2, round 17: a double-click on Cancel cancels, once; and an assistive Cancel with
+    /// a pointer double-click on Cancel cancels in either order.
+    #[test]
+    fn a_double_click_on_cancel_cancels_with_or_without_an_assistive_cancel() {
+        for assist in [None, Some(true), Some(false)] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut app = demo_app(&ctx);
+            let (id, _) = open_surface(&ctx, &mut app, Surface::Delete);
+            let cancel = part_at(&ctx, id, Part::Cancel);
+            let double = [egui::Event::PointerMoved(cancel), button(cancel, true), button(cancel, false), button(cancel, true), button(cancel, false)];
+            let ak = assistive(part_node(id, Part::Cancel), egui::accesskit::Action::Click, None);
+            let events = match assist {
+                None => double.to_vec(),
+                Some(true) => std::iter::once(ak).chain(double).collect(),
+                Some(false) => double.into_iter().chain(std::iter::once(ak)).collect(),
+            };
+            raw(&ctx, &mut app, events);
+            raw(&ctx, &mut app, vec![]);
+            assert_eq!(requests(&app, "thread/delete"), 0, "nothing deleted (assistive first: {assist:?})");
+            assert!(app.ui.delete.is_none(), "cancelled (assistive first: {assist:?})");
+        }
+    }
+
+    /// Review 2, after round 18 (chronology): Delete's release, then a press on the scrim and
+    /// Esc in one frame: the release came first and deletes, once; what follows reaches a
+    /// closed dialog.
+    #[test]
+    fn a_delete_release_before_a_scrim_press_and_esc_deletes_once() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let (id, _) = open_surface(&ctx, &mut app, Surface::Delete);
+        let (del, scrim) = (part_at(&ctx, id, Part::Primary), part_at(&ctx, id, Part::Scrim));
+        raw(&ctx, &mut app, vec![egui::Event::PointerMoved(del), button(del, true)]);
+        raw(&ctx, &mut app, vec![button(del, false), egui::Event::PointerMoved(scrim), button(scrim, true), press(Key::Escape, Modifiers::NONE)]);
+        raw(&ctx, &mut app, vec![button(scrim, false)]);
+        assert_eq!(requests(&app, "thread/delete"), 1, "deleted once");
+        assert!(app.ui.delete.is_none(), "Delete closed");
+    }
+
+    /// Review 2, after round 18 (owner, 2026-12-03): a double-click on a dialog's primary acts
+    /// once — its first click — and the second press is swallowed by the closed dialog's exit
+    /// guard, so nothing behind it is clicked. Delete and Rename alike.
+    #[test]
+    fn a_double_click_on_a_primary_acts_once_and_its_second_press_is_swallowed() {
+        for surface in [Surface::Delete, Surface::Rename] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            let (id, _) = open_surface(&ctx, &mut app, surface);
+            let at = part_at(&ctx, id, Part::Primary);
+            raw(&ctx, &mut app, vec![egui::Event::PointerMoved(at), button(at, true), button(at, false), button(at, true), button(at, false)]);
+            raw(&ctx, &mut app, vec![]);
+            let (method, open) = if surface == Surface::Delete { ("thread/delete", app.ui.delete.is_some()) } else { ("thread/rename", app.ui.rename.is_some()) };
+            assert_eq!(requests(&app, method), 1, "{surface:?}: once");
+            assert!(!open, "{surface:?}: closed");
+            assert_eq!(app.client.state.selected_thread(), Some(&threads::fix()), "{surface:?}: nothing behind was clicked");
+        }
+    }
+
+    /// Review 2, round 16, finding 2, and after round 18: "alpha beta" in Search, a double- or
+    /// triple-click inside "alpha" grouped into any frames, then X — each grouping ends as the
+    /// same clicks one per frame do: a double-click replaces the word ("X beta"), a
+    /// triple-click the line ("X").
+    #[test]
+    fn double_and_triple_clicks_in_a_field_end_as_one_click_a_frame() {
+        let run = |groups: Vec<Vec<usize>>| {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            let (_, _, search) = composer_and_search(&ctx, &mut app);
+            let r = ctx.read_response(crate::sidebar::search_field_id()).expect("Search").rect;
+            let at = egui::pos2(r.left() + 12.0, search.y);
+            click(&ctx, &mut app, at);
+            raw(&ctx, &mut app, vec![egui::Event::Text("alpha beta".into())]);
+            for _ in 0..40 {
+                raw(&ctx, &mut app, vec![]);
+            }
+            let seq = [button(at, true), button(at, false), button(at, true), button(at, false), button(at, true), button(at, false)];
+            for g in groups {
+                raw(&ctx, &mut app, g.iter().map(|i| seq[*i].clone()).collect());
+            }
+            raw(&ctx, &mut app, vec![egui::Event::Text("X".into())]);
+            app.ui.search.clone()
+        };
+        let double = run((0..4).map(|i| vec![i]).collect());
+        let triple = run((0..6).map(|i| vec![i]).collect());
+        assert_eq!(double, "X beta", "a double-click replaces the word");
+        assert_eq!(triple, "X", "a triple-click replaces the line");
+        for (name, groups, want) in [
+            ("double/1", vec![vec![0usize, 1, 2, 3]], &double),
+            ("double/2", vec![vec![0, 1], vec![2, 3]], &double),
+            ("double/3", vec![vec![0], vec![1, 2], vec![3]], &double),
+            ("triple/1", vec![vec![0, 1, 2, 3, 4, 5]], &triple),
+            ("triple/2", vec![vec![0, 1, 2], vec![3, 4, 5]], &triple),
+        ] {
+            assert_eq!(&run(groups), want, "{name}");
+        }
+    }
+
+    /// Review 2, round 16, finding 2: the terminal panel's tab enters inline rename on a
+    /// double-click, its two clicks in one frame or in separate frames.
+    #[test]
+    fn a_terminal_tab_double_click_renames_in_one_frame_or_two() {
+        for one_frame in [true, false] {
+            let ctx = egui::Context::default();
+            crate::anchors::enable(true);
+            let mut app = demo_app(&ctx);
+            let (sid, _) = terminal_open_on_fix(&ctx, &mut app);
+            // Simulated time passes 1/60 s a frame: the setup's own clicks must be more than
+            // egui's double-click delay (0.3 s) behind, or this pair counts as a triple-click.
+            for _ in 0..40 {
+                raw(&ctx, &mut app, vec![]);
+            }
+            let at = crate::anchors::snapshot(&ctx).get(&format!("terminal.panel.tab.{sid}")).map(|a| a.visual.center()).expect("the terminal tab");
+            raw(&ctx, &mut app, vec![egui::Event::PointerMoved(at)]);
+            if one_frame {
+                raw(&ctx, &mut app, vec![button(at, true), button(at, false), button(at, true), button(at, false)]);
+            } else {
+                raw(&ctx, &mut app, vec![button(at, true), button(at, false)]);
+                raw(&ctx, &mut app, vec![button(at, true), button(at, false)]);
+            }
+            raw(&ctx, &mut app, vec![]);
+            assert!(app.browsers.terms.renaming.as_ref().is_some_and(|r| r.session == sid), "rename is open (one frame: {one_frame})");
+        }
+    }
+
+    /// Review 2, round 16, finding 3 — as on main (a598cae: "signed-reply"): an outstanding OS
+    /// paste for the composer, then two clicks in that same composer and the reply in one
+    /// frame: the reply lands once.
+    #[test]
+    fn a_paste_reply_after_two_clicks_in_its_own_composer_lands_once() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let (d, composer, _) = held_paste_fixture(&ctx, &mut app);
+        click(&ctx, &mut app, composer);
+        raw(&ctx, &mut app, vec![press(Key::V, CTRL)]);
+        app.files.complete_held_paste(crate::files::Clip::Nothing);
+        app.pump_files();
+        for _ in 0..40 {
+            raw(&ctx, &mut app, vec![]);
+        }
+        raw(&ctx, &mut app, vec![button(composer, true), button(composer, false), button(composer, true), button(composer, false), egui::Event::Paste("signed-reply".into())]);
+        raw(&ctx, &mut app, vec![]);
+        assert_eq!(app.client.draft(&d).map(|x| x.text.clone()).as_deref(), Some("signed-reply"));
+        assert!(app.ui.os_pastes.is_empty());
+    }
+
+    /// Review 2, round 15: a dialog whose Esc is not a cancel is unaffected. A pending
+    /// integrator request (Esc never dismisses it): a click on its own button with Esc in the
+    /// same frame sends that answer, once. (P33's keyless Send and fork keeps its own tests.)
+    #[test]
+    fn a_dialog_whose_esc_is_not_a_cancel_is_unaffected() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        open_inbox(&mut app, "Ship it?", &serde_json::json!({ "type": "column", "children": [
+            { "type": "text", "text": "Ship the build?" },
+            { "type": "button", "id": "go", "label": "Ship", "kind": "primary" } ] }));
+        for _ in 0..3 {
+            raw(&ctx, &mut app, vec![]);
+        }
+        let at = crate::ux_dialog::part_rect(&ctx, "inbox", "action.b:go").expect("Ship").center();
+        raw(&ctx, &mut app, vec![egui::Event::PointerMoved(at), button(at, true)]);
+        raw(&ctx, &mut app, vec![button(at, false), press(Key::Escape, Modifiers::NONE)]);
+        raw(&ctx, &mut app, vec![]);
+        assert_eq!(requests(&app, "inbox/respond"), 1, "Ship answered, once");
+        let answer = app.client.state.inbox.answers.get(&(app.client.state.targets[0].entry.id.clone(), yaac_protocol::RequestId::new("d1"))).map(|a| a.summary.clone());
+        assert!(answer.is_some_and(|s| s.starts_with("Ship")), "the answer is Ship, not a cancellation");
+    }
+
+    /// Review 2, round 19: input captured over a dialog never acts on what its closing reveals.
+    /// One batch with Esc (it closes Delete), an assistive Click on a row under it, Ctrl+Space
+    /// and F2: only Esc acts — fix stays selected, no Commander, no Rename. The same events one
+    /// frame apart, each captured with the revealed window on screen, act: parser is selected.
+    #[test]
+    fn input_captured_over_a_dialog_never_acts_on_what_its_closing_reveals() {
+        for one_batch in [true, false] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut app = demo_app(&ctx);
+            reveal_dialog_rows(&mut app);
+            app.apply(vec![Action::Open(threads::fix()), Action::OpenDelete(threads::users())]);
+            keys(&ctx, &mut app, vec![]);
+            keys(&ctx, &mut app, vec![]);
+            let parser = threads::parser();
+            let section = crate::commander::sidebar_sections(&app).into_iter().find(|s| s.rows.iter().any(|r| r.key == parser)).expect("listed").id;
+            let row = egui::Id::unique(("row", section.as_str(), parser.to_string()));
+            let events = vec![press(Key::Escape, Modifiers::NONE), assistive(row, egui::accesskit::Action::Click, None), press(Key::Space, CTRL), press(Key::F2, Modifiers::NONE)];
+            if one_batch {
+                keys(&ctx, &mut app, events);
+            } else {
+                keys(&ctx, &mut app, vec![events[0].clone()]);
+                keys(&ctx, &mut app, vec![events[1].clone()]);
+            }
+            keys(&ctx, &mut app, vec![]);
+            assert!(app.ui.delete.is_none(), "Esc closed Delete (one batch: {one_batch})");
+            if one_batch {
+                assert_eq!(app.client.state.selected_thread(), Some(&threads::fix()), "the row was not clicked");
+                assert!(app.ui.commander.is_none() && app.ui.rename.is_none(), "no shortcut acted");
+            } else {
+                assert_eq!(app.client.state.selected_thread(), Some(&parser), "a fresh Click acts");
+            }
+        }
+    }
+
+    /// Review 2, round 5: with Mute's calendar open, an assistive action under the dialog is
+    /// dropped (the calendar stays open); one on a dialog control outside the calendar does
+    /// what a click there does — it acts on the control and closes the calendar.
+    #[test]
+    fn assistive_actions_with_the_calendar_open_follow_the_pointer() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = demo_app(&ctx);
+        reveal_dialog_rows(&mut app);
+        app.apply(vec![Action::Open(threads::fix()), Action::OpenMute(threads::billing(), false)]);
+        if let Some(d) = app.ui.mute.as_mut() {
+            d.choose("kind", yaac_core::mute::KIND_UNTIL);
+            d.toggle_calendar();
+        }
+        for _ in 0..3 {
+            keys(&ctx, &mut app, vec![]);
+        }
+        assert!(app.ui.mute.as_ref().is_some_and(|d| d.calendar_open));
+        let parser = threads::parser();
+        let section = crate::commander::sidebar_sections(&app).into_iter().find(|s| s.rows.iter().any(|r| r.key == parser)).expect("listed").id;
+        let row = egui::Id::unique(("row", section.as_str(), parser.to_string()));
+        let selected = app.client.state.selected_thread().cloned();
+        keys(&ctx, &mut app, vec![assistive(row, egui::accesskit::Action::Click, None)]);
+        keys(&ctx, &mut app, vec![]);
+        assert_eq!(app.client.state.selected_thread().cloned(), selected, "under the dialog: dropped");
+        assert!(app.ui.mute.as_ref().is_some_and(|d| d.calendar_open), "the calendar stays open");
+        // The time field, outside the calendar: it takes the value, the calendar closes.
+        let time = egui::Id::unique(("ux-dialog", "mute")).with("field.time");
+        keys(&ctx, &mut app, vec![assistive(time, egui::accesskit::Action::SetValue, Some("09:15"))]);
+        keys(&ctx, &mut app, vec![]);
+        let d = app.ui.mute.as_ref().expect("the dialog stays open");
+        assert!(!d.calendar_open, "the calendar closed");
+        assert_eq!(d.time, "09:15", "the field took the value");
+    }
+
+    /// Review 2, round 3, item 2: an integrator dialog with five buttons of its own wraps its
+    /// footer — rows 8 apart, in order (primary first, Dismiss and Later last), every button
+    /// whole inside the card and as wide as its text — in the usual window and at the smallest.
+    #[test]
+    fn a_five_action_footer_wraps_and_keeps_every_button() {
+        for size in [egui::vec2(1400.0, 900.0), egui::Vec2::from(crate::DESKTOP_SPLIT_FIXTURE_SIZE)] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            app.apply(vec![Action::Open(threads::fix())]);
+            let target = app.client.state.targets[0].entry.id.clone();
+            let request = serde_json::json!({ "requestId": "d1", "state": "pending", "requestKind": "dialog", "title": "Release 2.14",
+                "source": { "channelId": "c1", "name": "deployer" }, "channelOpen": true,
+                "layout": { "type": "column", "children": [
+                    { "type": "text", "text": "The release candidate passed staging. What next?" },
+                    { "type": "button", "id": "ship", "label": "Ship to production now", "kind": "primary" },
+                    { "type": "button", "id": "canary", "label": "Start a 10% canary" },
+                    { "type": "button", "id": "hold", "label": "Hold until tomorrow morning" },
+                    { "type": "button", "id": "notes", "label": "Write the release notes first" },
+                    { "type": "button", "id": "abort", "label": "Abort the release", "kind": "danger" } ] } });
+            app.client.state.inbox.replace(serde_json::from_value(serde_json::json!({ "target": target, "requests": [request], "channels": [{ "channelId": "c1", "name": "deployer", "connected": true }] })).unwrap());
+            app.ui.inbox_dialog = Some((target, "d1".into()));
+            for _ in 0..3 {
+                window_frame(&ctx, &mut app, egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), ..Default::default() });
+            }
+            let part = |p: &str| crate::ux_dialog::part_rect(&ctx, "inbox", p);
+            let card = part("card").expect("the card");
+            let order = ["b:ship", "b:canary", "b:hold", "b:notes", "b:abort", "dismiss", "later"];
+            let rects: Vec<egui::Rect> = order.iter().map(|n| part(&format!("action.{n}")).unwrap_or_else(|| panic!("{n} at {size:?}"))).collect();
+            for (n, r) in order.iter().zip(&rects) {
+                assert!(card.contains_rect(*r), "{n} whole inside the card at {size:?}: {r:?} in {card:?}");
+            }
+            for (i, w) in rects.windows(2).enumerate() {
+                let (a, b) = (w[0], w[1]);
+                let same_row = (a.top() - b.top()).abs() < 0.5;
+                assert!(if same_row { b.left() >= a.right() + 7.5 } else { (b.top() - a.bottom() - 8.0).abs() < 0.5 && b.left() <= a.left() },
+                    "{} then {} in reading order at {size:?}: {a:?} {b:?}", order[i], order[i + 1]);
+            }
+            let last = rects.iter().map(|r| r.top()).fold(f32::MIN, f32::max);
+            assert!(last > rects[0].top() + 0.5, "it wraps at {size:?}: {rects:?}");
+            assert!((rects[5].top() - last).abs() < 0.5 && (rects[6].top() - last).abs() < 0.5, "Dismiss and Later on the last row");
+            let font = egui::FontId::proportional(yaac_core::design::text::UI.size);
+            let painter_w = |t: &str| ctx.fonts_mut(|f| f.layout_no_wrap(t.to_owned(), font.clone(), egui::Color32::WHITE).size().x);
+            for (r, t) in rects.iter().zip(["Ship to production now", "Start a 10% canary", "Hold until tomorrow morning", "Write the release notes first", "Abort the release", "Dismiss", "Later"]) {
+                assert!(r.width() > painter_w(t), "{t} is not narrower than its text at {size:?}");
+            }
+        }
+    }
+
+    /// Review 2, round 2, item 2: the full-screen tab switcher stands down under a dialog
+    /// (Ctrl+Tab switches without one).
+    #[test]
+    fn the_tab_switcher_stands_down_under_a_dialog() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let fix = threads::fix();
+        app.apply(vec![Action::Open(fix.clone())]);
+        let first = app.browsers.insert(&fix);
+        app.browsers.insert(&fix);
+        app.browsers.select(&fix, first);
+        app.browsers.set_full_screen(&fix, true);
+        let shown = |app: &YaacApp| (app.browsers.areas[&fix].active, app.browsers.areas[&fix].chat);
+        keys(&ctx, &mut app, vec![]);
+        let before = shown(&app);
+        // (Pressed and released in one frame: the switch completes at once.)
+        keys(&ctx, &mut app, vec![press(Key::Tab, CTRL)]);
+        assert_ne!(shown(&app), before, "without a dialog Ctrl+Tab switches");
+        app.apply(vec![Action::OpenDelete(threads::parser())]);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![]);
+        let before = shown(&app);
+        keys(&ctx, &mut app, vec![press(Key::Tab, CTRL)]);
+        assert_eq!(shown(&app), before, "under a dialog it does nothing");
+        assert!(app.browsers.switch_tab_index(&fix).is_none());
+        assert!(app.ui.delete.is_some());
+    }
+
+    /// Review 2, after round 18 (chronology): Esc then Enter in one batch with the calendar
+    /// open end exactly as in separate frames: Esc closes the calendar without choosing its
+    /// cursor (the date is unchanged), then Enter acts on the dialog.
+    #[test]
+    fn esc_then_enter_in_the_calendar_ends_as_in_separate_frames() {
+        let mut outcomes = Vec::new();
+        for one_batch in [true, false] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            app.apply(vec![Action::Open(threads::fix()), Action::OpenMute(threads::billing(), false)]);
+            if let Some(d) = app.ui.mute.as_mut() {
+                d.choose("kind", yaac_core::mute::KIND_UNTIL);
+                d.toggle_calendar();
+            }
+            keys(&ctx, &mut app, vec![]);
+            keys(&ctx, &mut app, vec![]);
+            let date = app.ui.mute.as_ref().map(|d| d.date);
+            for _ in 0..8 {
+                keys(&ctx, &mut app, vec![press(Key::ArrowRight, Modifiers::NONE)]);
+            }
+            if one_batch {
+                keys(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE), press(Key::Enter, Modifiers::NONE)]);
+            } else {
+                keys(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+                keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+            }
+            if let Some(d) = app.ui.mute.as_ref() {
+                assert!(!d.calendar_open);
+                assert_eq!(Some(d.date), date, "the calendar's cursor was not chosen");
+            }
+            let muted = app.demo.as_ref().unwrap().requests().into_iter().filter(|(_, m, _)| m.contains("mute")).map(|(_, m, v)| format!("{m} {v}")).collect::<Vec<_>>();
+            outcomes.push((app.ui.mute.as_ref().map(|d| (d.date, d.calendar_open)), muted));
+        }
+        assert_eq!(outcomes[0], outcomes[1], "one batch ends as separate frames do");
+    }
+
+    /// Review 2, round 3, item 3: a transcript selection under a dialog neither hears Esc nor
+    /// copies on Copy (the keyboard gate holds every key for the dialog): Esc closes the dialog
+    /// and the selection is still there; Copy in a dialog's field never exports the transcript.
+    #[test]
+    fn a_transcript_selection_under_a_dialog_hears_no_keys() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        if let Some(h) = &app.demo {
+            h.play(yaac_core::demo::Scene::HarnessMarkup);
+            h.drain();
+        }
+        app.pump_demo();
+        let key = threads::users();
+        app.apply(vec![Action::Open(key.clone())]);
+        let frame = |app: &mut YaacApp, events: Vec<egui::Event>| -> Vec<String> {
+            let mut f = eframe::Frame::_new_kittest();
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: screen(), events, ..Default::default() }, |ui| eframe::App::ui(app, ui, &mut f));
+            out.textures_delta.clear();
+            out.platform_output.commands.iter().filter_map(|c| match c {
+                egui::OutputCommand::CopyText(s) => Some(s.clone()),
+                _ => None,
+            }).collect()
+        };
+        for _ in 0..3 {
+            frame(&mut app, vec![]);
+        }
+        // Select part of a message by dragging over it.
+        let t = &app.client.state.transcripts[&key];
+        let index = t.items().iter().position(|i| i.id.as_str() == "um1").expect("um1");
+        let unit = yaac_core::selection::Unit::new(index, 0);
+        let r = app.ui.textsel.drawn(unit).expect("um1 is drawn");
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        let (a, b) = (egui::pos2(r.left() + 1.0, r.top() + 6.0), egui::pos2(r.left() + 80.0, r.top() + 6.0));
+        frame(&mut app, vec![egui::Event::PointerMoved(a), button(a, true)]);
+        frame(&mut app, vec![egui::Event::PointerMoved(b)]);
+        frame(&mut app, vec![button(b, false)]);
+        let selected = app.ui.textsel.selection().expect("a selection");
+        // A dialog over it: Esc with a Copy in one batch.
+        app.apply(vec![Action::OpenDelete(threads::parser())]);
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![]);
+        let copied = frame(&mut app, vec![press(Key::Escape, Modifiers::NONE), egui::Event::Copy]);
+        assert!(copied.is_empty(), "the transcript was not copied: {copied:?}");
+        assert!(app.ui.delete.is_none(), "Esc closed the dialog");
+        assert_eq!(app.ui.textsel.selection(), Some(selected), "the selection is kept");
+        // Copy in a dialog's field: never the transcript's text.
+        let text = app.ui.textsel.copy(|_| Vec::new());
+        app.ui.rename = Some((threads::parser(), "Try the new parser".into()));
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![]);
+        let copied = frame(&mut app, vec![egui::Event::Copy]);
+        assert!(!copied.contains(&text), "Copy in the field did not export the transcript: {copied:?}");
+        assert_eq!(app.ui.textsel.selection(), Some(selected));
+    }
+
+    /// Granting a never-ask mode is explicit in both scopes (review 2, item 1): the dialog opens
+    /// on Cancel, Enter there cancels; on "Only this thread" and on "Apply to all" no Enter (with
+    /// or without Ctrl) applies anything; Space on "Only this thread" applies it to this thread.
+    #[test]
+    fn worker_mode_dialog_for_bypass_takes_no_enter_in_either_scope() {
+        let set_mode = |app: &YaacApp| app.demo.as_ref().unwrap().requests().iter().filter(|(_, method, _)| method == "thread/setMode").count();
         let ctx = egui::Context::default();
         let mut app = worker_mode_dialog(&ctx);
         keys(&ctx, &mut app, vec![]);
         keys(&ctx, &mut app, vec![]);
         keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+        assert!(app.client.state.mode_confirm.is_none(), "Enter on Cancel cancels");
+        assert_eq!(set_mode(&app), 0);
+
+        let ctx = egui::Context::default();
+        let mut app = worker_mode_dialog(&ctx);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![]);
+        // Cancel → Apply to all.
+        keys(&ctx, &mut app, vec![press(Key::Tab, Modifiers::SHIFT)]);
+        for m in [Modifiers::NONE, CTRL, Modifiers::SHIFT] {
+            keys(&ctx, &mut app, vec![press(Key::Enter, m)]);
+        }
+        assert!(app.client.state.mode_confirm.is_some(), "no Enter applies to all");
+        // → Only this thread.
+        keys(&ctx, &mut app, vec![press(Key::Tab, Modifiers::SHIFT)]);
+        for m in [Modifiers::NONE, CTRL, Modifiers::SHIFT] {
+            keys(&ctx, &mut app, vec![press(Key::Enter, m)]);
+        }
+        assert!(app.client.state.mode_confirm.is_some(), "no Enter applies it to this thread");
+        assert_eq!(set_mode(&app), 0);
+        keys(&ctx, &mut app, vec![press(Key::Space, Modifiers::NONE)]);
         assert!(app.client.state.mode_confirm.is_none());
-        let calls = app.demo.as_ref().unwrap().requests();
-        assert_eq!(calls.iter().filter(|(_, method, _)| method == "thread/setMode").count(), 1);
+        assert_eq!(set_mode(&app), 1, "Space applies it, once");
     }
 
     #[test]
@@ -3843,7 +6903,10 @@ pub(crate) mod tests {
         ] {
             let input = egui::RawInput { events, ..Default::default() };
             let mut actions = Vec::new();
-            let mut out = ctx.run_ui(input, |ui| app.keyboard(ui.ctx(), &mut actions));
+            let mut out = ctx.run_ui(input, |ui| {
+                app.keyboard(ui.ctx());
+                app.run_shortcuts(ui.ctx(), &mut actions);
+            });
             out.textures_delta.clear();
             app.apply(actions);
             assert_eq!(app.client.state.selected_thread(), Some(want));
@@ -3862,11 +6925,1335 @@ pub(crate) mod tests {
         }
     }
 
-    /// One frame of the whole window (`App::ui`), headless.
-    pub(crate) fn window_frame(ctx: &egui::Context, app: &mut YaacApp, input: egui::RawInput) {
+    /// One frame of the whole window (`App::ui`), headless — then as many more as the input
+    /// queue needs to deliver it all (the window repaints while input waits), so a test's
+    /// batch has been handled when this returns.
+    pub(crate) fn window_frame(ctx: &egui::Context, app: &mut YaacApp, mut input: egui::RawInput) {
+        // As the window does: the input passes the app's hook first (into the queue).
+        eframe::App::raw_input_hook(app, ctx, &mut input);
         let mut frame = eframe::Frame::_new_kittest();
+        let screen = input.screen_rect;
         let mut out = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame));
         out.textures_delta.clear();
+        for _ in 0..64 {
+            if crate::input_queue::on(ctx).lock().expect("the input queue").is_empty() {
+                return;
+            }
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: screen, ..Default::default() }, |ui| eframe::App::ui(app, ui, &mut frame));
+            out.textures_delta.clear();
+        }
+        panic!("the input queue did not drain in 64 frames");
+    }
+
+    #[test]
+    fn shell_approval_helper_wraps_and_opens_explanation_settings_without_answering() {
+        use egui::{Event, PointerButton};
+        use yaac_core::design::{control, space};
+
+        for (size, scene) in [([1280., 800.], "02"), (crate::DESKTOP_SPLIT_FIXTURE_SIZE, "02@e-pane")] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            crate::screenshot::setup(&mut app, scene);
+            crate::anchors::enable(true);
+            let frame = |app: &mut YaacApp, events| {
+                full_pass(&ctx, app, egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size.into())),
+                    events, ..Default::default()
+                });
+            };
+            for _ in 0..8 {
+                app.pump_demo();
+                frame(&mut app, vec![]);
+            }
+            let anchors = crate::anchors::snapshot(&ctx);
+            let allow = anchors.get("transcript.card.r-index.approval:allow")
+                .unwrap_or_else(|| panic!("{scene}: missing approval; anchors {:?}", anchors.keys())).hit.unwrap();
+            let deny = anchors["transcript.card.r-index.approval:deny"].hit.unwrap();
+            let helper = anchors["transcript.card.r-index.chooseExplanation"].hit.unwrap();
+            assert_eq!(allow.height(), control::HEIGHT);
+            assert_eq!(deny.left() - allow.right(), space::XS);
+            assert_eq!(allow.top(), deny.top());
+            assert!(!helper.intersects(allow) && !helper.intersects(deny));
+            if scene.ends_with("@e-pane") {
+                assert_eq!(helper.left(), allow.left());
+                assert_eq!(helper.top() - allow.bottom(), space::S);
+            } else {
+                assert_eq!(helper.center().y, allow.center().y);
+            }
+            let header = anchors["thread.subtitle"].visual;
+            assert_eq!(anchors["thread.transcript"].visual.top() - header.bottom(), space::L);
+            let pending = |app: &YaacApp| app.client.state.transcripts[&threads::index()].items().iter().any(|item| {
+                matches!(&item.body, yaac_protocol::ItemBody::Request(r)
+                    if r.request_id.as_str() == "r-index" && r.state == yaac_protocol::RequestState::Pending)
+            });
+            assert!(pending(&app));
+            assert!(!app.ui.settings);
+            let pos = helper.center();
+            frame(&mut app, vec![Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                frame(&mut app, vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+            }
+            assert!(app.ui.settings);
+            assert_eq!(app.ui.settings_page, yaac_core::settings::Page::Approvals);
+            assert!(pending(&app), "opening explanation settings does not submit a decision");
+        }
+    }
+
+    #[test]
+    fn shell_question_choices_submit_the_exact_answers_only_after_required_fields() {
+        use egui::{Event, Key, PointerButton};
+        use yaac_protocol::{QuestionId, RequestId};
+
+        for by_keys in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            crate::screenshot::setup(&mut app, "05@pending");
+            crate::anchors::enable(true);
+            let frame = |app: &mut YaacApp, events| {
+                window_frame(&ctx, app, egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280., 900.))),
+                    events, ..Default::default()
+                });
+            };
+            let click = |app: &mut YaacApp, part: &str| {
+                let id = format!("transcript.card.r-q1.question.{part}");
+                let anchor = crate::anchors::snapshot(&ctx)[&id];
+                let pos = anchor.visual.center();
+                frame(app, vec![Event::PointerMoved(pos)]);
+                for pressed in [true, false] {
+                    frame(app, vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+                }
+            };
+            let press_key = |app: &mut YaacApp, key, modifiers| {
+                frame(app, vec![Event::ModifiersChanged(modifiers), Event::Key {
+                    key, physical_key: None, pressed: true, repeat: false, modifiers,
+                }]);
+                frame(app, vec![Event::Key {
+                    key, physical_key: None, pressed: false, repeat: false, modifiers,
+                }, Event::ModifiersChanged(Modifiers::NONE)]);
+            };
+            let key = |app: &mut YaacApp, key| press_key(app, key, Modifiers::NONE);
+            let tab_to = |app: &mut YaacApp, part: &str, reverse: bool| {
+                let id = format!("transcript.card.r-q1.question.{part}");
+                for _ in 0..16 {
+                    if let Some(anchor) = crate::anchors::snapshot(&ctx).get(&id)
+                        && ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id))
+                            .is_some_and(|focused| focused.rect.center().distance(anchor.visual.center()) < 1.0)
+                    {
+                        return;
+                    }
+                    press_key(app, Key::Tab, if reverse { Modifiers::SHIFT } else { Modifiers::NONE });
+                }
+                panic!("Tab never reached {part}");
+            };
+            let sent = |app: &YaacApp| {
+                app.demo.as_ref().unwrap().requests().into_iter().filter(|(_, method, params)| {
+                    method == "request/respond" && params["requestId"] == "r-q1"
+                }).collect::<Vec<_>>()
+            };
+            let draft_key = (threads::fix(), RequestId::new("r-q1"));
+            app.ui.focus_card = Some("q1".into());
+            for _ in 0..8 {
+                app.pump_demo();
+                frame(&mut app, vec![]);
+            }
+            let submit = || crate::anchors::snapshot(&ctx)["transcript.card.r-q1.question.submit"].hit;
+            assert!(submit().is_none());
+            assert!(sent(&app).is_empty());
+            if by_keys {
+                key(&mut app, Key::ArrowDown);
+                assert!(app.ui.questions[&draft_key].selected[&QuestionId::new("approach")].is_empty());
+                key(&mut app, Key::Enter);
+            } else {
+                click(&mut app, "submit");
+                assert!(sent(&app).is_empty());
+                click(&mut app, "approach.option.1");
+            }
+            assert_eq!(app.ui.questions[&draft_key].selected[&QuestionId::new("approach")], ["Rewrite the reader".to_owned()].into_iter().collect());
+            assert!(submit().is_none(), "Scope still needs an answer");
+            assert!(sent(&app).is_empty());
+            for part in ["scope.option.2", "scope.option.0"] {
+                if by_keys {
+                    tab_to(&mut app, part, part == "scope.option.0");
+                    key(&mut app, Key::Space);
+                } else {
+                    click(&mut app, part);
+                }
+            }
+            assert!(submit().is_some());
+            assert!(sent(&app).is_empty(), "editing selections does not submit");
+            if by_keys {
+                tab_to(&mut app, "ownWords", false);
+                key(&mut app, Key::Enter);
+            } else {
+                click(&mut app, "ownWords");
+            }
+            frame(&mut app, vec![Event::Text("Keep the length check".into())]);
+            if by_keys {
+                tab_to(&mut app, "submit", false);
+                key(&mut app, Key::Enter);
+            } else {
+                click(&mut app, "submit");
+            }
+            let calls = sent(&app);
+            assert_eq!(calls.len(), 1);
+            let answers = &calls[0].2["response"]["answers"];
+            assert_eq!(answers["approach"]["selected"], serde_json::json!(["Rewrite the reader"]));
+            assert_eq!(answers["approach"]["other"], "Keep the length check");
+            assert_eq!(answers["scope"]["selected"], serde_json::json!(["yaac-protocol","yaac-core"]));
+        }
+    }
+
+    #[test]
+    fn shell_approval_actions_send_the_provider_decision_once() {
+        use egui::{Key, PointerButton};
+        for decision in ["allow", "allow-thread", "deny"] {
+            for keyboard in [false, true] {
+                let ctx = egui::Context::default();
+                let mut app = demo_app(&ctx);
+                crate::screenshot::setup(&mut app, "01");
+                crate::anchors::enable(true);
+                let calls = |app: &YaacApp| app.demo.as_ref().unwrap().requests().into_iter().filter(|(_, method, params)| {
+                    method == "request/respond" && params["requestId"] == "r-fix"
+                }).map(|(_, _, params)| params).collect::<Vec<_>>();
+                let frame = |app: &mut YaacApp, events| window_frame(&ctx, app, egui::RawInput { screen_rect: screen(), events, ..Default::default() });
+                if keyboard {
+                    app.ui.focus_card = Some("f5".into());
+                }
+                for _ in 0..6 {
+                    app.pump_demo();
+                    frame(&mut app, vec![]);
+                }
+                assert!(calls(&app).is_empty());
+                if keyboard {
+                    if decision == "allow-thread" {
+                        frame(&mut app, vec![press(Key::Tab, Modifiers::NONE)]);
+                    }
+                    let key = if decision == "deny" { Key::Escape } else { Key::Enter };
+                    frame(&mut app, vec![press(key, Modifiers::NONE)]);
+                } else {
+                    let anchor = format!("transcript.card.r-fix.approval:{decision}");
+                    let at = crate::anchors::snapshot(&ctx)[&anchor].hit.unwrap().center();
+                    click_at(&ctx, &mut app, at, PointerButton::Primary, Modifiers::NONE);
+                }
+                let sent = calls(&app);
+                assert_eq!(sent.len(), 1, "{decision}, keyboard {keyboard}: {sent:?}");
+                assert_eq!(sent[0]["threadId"], threads::fix().thread.as_str());
+                assert_eq!(sent[0]["response"]["decision"], decision);
+            }
+        }
+    }
+
+    #[test]
+    fn narrow_strip_drawer_restores_each_opener_and_preserves_the_saved_sidebar() {
+        crate::anchors::enable(true);
+        for (width, trigger) in [(720.0, "expand"), (720.0, "search"), (959.0, "expand"), (999.0, "search")] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            app.ui.layout_size = Some(egui::vec2(width, 600.0));
+            app.ui.sidebar.width = 345.0;
+            app.ui.sidebar.collapsed = trigger == "search";
+            let saved = app.ui.sidebar;
+            shell_draw_fixture(&mut app, &ctx);
+            assert!(app.ui.sidebar_drawer.is_none());
+            assert!(!crate::anchors::snapshot(&ctx).contains_key("sidebar.search"));
+            shell_press_anchor(&mut app, &ctx, &format!("sidebar.bar.{trigger}"));
+            let anchors = crate::anchors::snapshot(&ctx);
+            let drawer = anchors["sidebar.drawer"].visual;
+            let search = anchors["sidebar.search"].hit.unwrap();
+            assert_eq!(drawer, egui::Rect::from_min_max(egui::pos2(0.0, 40.0), egui::pos2(280.0, 600.0)));
+            assert!(drawer.contains_rect(search));
+            let regions = crate::anchors::regions(&ctx);
+            assert_eq!(regions["sidebar"].width(), yaac_core::strip::STRIP_WIDTH);
+            assert_eq!(regions["sidebar-drawer"], drawer);
+            assert_eq!(crate::anchors::owner("sidebar.search", &regions), Some("sidebar-drawer"));
+            assert_eq!(crate::anchors::foreground(&ctx).surfaces["sidebar.drawer"].policy, crate::anchors::OverlayPolicy::Transient);
+            assert!(ctx.memory(|m| m.has_focus(crate::sidebar::search_field_id())));
+            keys(&ctx, &mut app, vec![egui::Event::Text("billing".into())]);
+            assert_eq!(app.ui.search, "billing");
+            keys(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+            shell_draw_fixture(&mut app, &ctx);
+            assert!(app.ui.sidebar_drawer.is_none());
+            assert!(ctx.memory(|m| m.has_focus(egui::Id::unique(("strip", trigger)))));
+            assert_eq!(app.ui.sidebar.width, saved.width);
+            assert_eq!(app.ui.sidebar.collapsed, saved.collapsed);
+        }
+    }
+
+    #[test]
+    fn narrow_search_binding_focuses_the_drawer_and_returns_to_the_composer() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        app.ui.layout_size = Some(egui::vec2(999.0, 600.0));
+        app.ui.focus_composer = true;
+        shell_draw_fixture(&mut app, &ctx);
+        let opener = ctx.memory(|m| m.focused()).expect("focused composer");
+        assert!(ctx.text_edit_focused());
+        assert_ne!(opener, crate::sidebar::search_field_id());
+        keys(&ctx, &mut app, vec![press(Key::K, CTRL)]);
+        shell_draw_fixture(&mut app, &ctx);
+        assert!(app.ui.sidebar_drawer.is_some());
+        assert!(ctx.memory(|m| m.has_focus(crate::sidebar::search_field_id())));
+        keys(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+        shell_draw_fixture(&mut app, &ctx);
+        assert!(app.ui.sidebar_drawer.is_none());
+        assert!(ctx.memory(|m| m.has_focus(opener)));
+    }
+
+    #[test]
+    fn narrow_drawer_filter_opens_the_exact_matching_thread() {
+        crate::anchors::enable(true);
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        app.ui.layout_size = Some(egui::vec2(999.0, 600.0));
+        let fix = threads::fix();
+        assert_ne!(app.client.state.selected_thread(), Some(&fix));
+        shell_draw_fixture(&mut app, &ctx);
+        shell_press_anchor(&mut app, &ctx, "sidebar.bar.search");
+        keys(&ctx, &mut app, vec![egui::Event::Text("Fix frame decoder".into())]);
+        shell_draw_fixture(&mut app, &ctx);
+        let anchors = crate::anchors::snapshot(&ctx);
+        assert!(!anchors.contains_key(&format!("sidebar.row.{}", threads::orchestrator())));
+        assert!(anchors.contains_key(&format!("sidebar.row.{fix}")));
+        shell_press_anchor(&mut app, &ctx, &format!("sidebar.row.{fix}"));
+        assert_eq!(app.client.state.selected_thread(), Some(&fix));
+        assert!(app.ui.sidebar_drawer.is_none());
+    }
+
+    #[test]
+    fn narrow_caption_hits_emit_the_native_window_commands() {
+        crate::anchors::enable(true);
+        for (maximized, id, expected) in [
+            (false, "minimize", egui::ViewportCommand::Minimized(true)),
+            (false, "maximize", egui::ViewportCommand::Maximized(true)),
+            (true, "maximize", egui::ViewportCommand::Maximized(false)),
+            (false, "close", egui::ViewportCommand::Close),
+        ] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            crate::screenshot::setup(&mut app, "narrow-360-update");
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 600.0));
+            let input = |events| {
+                let mut input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+                input.viewports.entry(egui::ViewportId::ROOT).or_default().maximized = Some(maximized);
+                input
+            };
+            assert!(!full_pass(&ctx, &mut app, input(vec![])).contains(&expected));
+            let at = crate::anchors::snapshot(&ctx)[&format!("titlebar.{id}")].hit.unwrap().center();
+            let point = |pressed| egui::Event::PointerButton {
+                pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
+            };
+            full_pass(&ctx, &mut app, input(vec![egui::Event::PointerMoved(at)]));
+            assert!(!full_pass(&ctx, &mut app, input(vec![point(true)])).contains(&expected));
+            assert_eq!(full_pass(&ctx, &mut app, input(vec![point(false)]))
+                .iter().filter(|cmd| **cmd == expected).count(), 1, "{id}");
+        }
+    }
+
+    #[test]
+    fn narrow_caption_actions_keep_their_hits_across_update_states_and_widths() {
+        crate::anchors::enable(true);
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        for size in [360.0, 540.0, 720.0, 959.0, 960.0, 999.0, 1000.0, 1280.0] {
+            let mut slot = None;
+            for state in ["update", "progress", "ready"] {
+                crate::screenshot::setup(&mut app, &format!("narrow-960-{state}"));
+                app.ui.layout_size = Some(egui::vec2(size, 600.0));
+                shell_draw_fixture(&mut app, &ctx);
+                let anchors = crate::anchors::snapshot(&ctx);
+                for (name, i) in [("close", 0.0), ("maximize", 1.0), ("minimize", 2.0), ("update", 3.0)] {
+                    let a = anchors[&format!("titlebar.{name}")];
+                    assert_eq!(a.visual, egui::Rect::from_min_size(egui::pos2(size - 8.0 - (i + 1.0) * 32.0, 4.0), egui::Vec2::splat(32.0)));
+                    assert_eq!(a.hit, (state != "progress" || name != "update").then_some(a.visual));
+                }
+                let update = anchors["titlebar.update"].visual;
+                assert_eq!(*slot.get_or_insert(update), update);
+            }
+        }
+    }
+
+    fn shell_draw_fixture(app: &mut YaacApp, ctx: &egui::Context) {
+        for _ in 0..3 {
+            window_frame(ctx, app, egui::RawInput { screen_rect: screen(), ..Default::default() });
+        }
+    }
+
+    fn shell_press_anchor(app: &mut YaacApp, ctx: &egui::Context, id: &str) {
+        let anchors = crate::anchors::snapshot(ctx);
+        let at = anchors.get(id).and_then(|a| a.hit).unwrap_or_else(|| panic!("missing hit for {id}")).center();
+        click_at(ctx, app, at, egui::PointerButton::Primary, Modifiers::NONE);
+        shell_draw_fixture(app, ctx);
+    }
+
+    #[test]
+    fn shell_create_pr_applies_the_selected_base_and_draft_to_the_request() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let key = threads::fix();
+        app.open(&key, None);
+        app.client.open_create_pr(&key);
+        for _ in 0..6 { app.pump_demo(); }
+        let dialog = app.client.state.create_pr.as_mut().unwrap();
+        let yaac_core::pr::Prepare::Ready(ready) = &mut dialog.prepare else { panic!("demo forge was not ready") };
+        ready.branches = vec!["main".into(), "release-fixture".into()];
+        dialog.base = "main".into();
+        dialog.edited = true;
+        assert!(!dialog.draft);
+        crate::anchors::enable(true);
+        shell_draw_fixture(&mut app, &ctx);
+        shell_press_anchor(&mut app, &ctx, "dialog.create-pr.field.base");
+        shell_press_anchor(&mut app, &ctx, "menu.item.pr.base.release-fixture");
+        assert_eq!(app.client.state.create_pr.as_ref().unwrap().base, "release-fixture");
+        assert!(!app.client.state.create_pr.as_ref().unwrap().draft);
+        shell_press_anchor(&mut app, &ctx, "dialog.create-pr.field.draft");
+        assert!(app.client.state.create_pr.as_ref().unwrap().draft);
+        let created = |app: &YaacApp| app.demo.as_ref().unwrap().requests().into_iter().filter(|(_, method, _)| method == "forge/pr/create").collect::<Vec<_>>();
+        assert!(created(&app).is_empty());
+        shell_press_anchor(&mut app, &ctx, "dialog.create-pr.action.create");
+        let requests = created(&app);
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].2["threadId"], key.thread.as_str());
+        assert_eq!(requests[0].2["base"], "release-fixture");
+        assert_eq!(requests[0].2["draft"], true);
+    }
+
+    #[test]
+    fn shell_checkout_selectors_apply_the_chosen_project_and_worktree() {
+        use yaac_core::moving::Destination;
+        use yaac_core::projects::{Project, RepoLocation};
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let key = threads::fix();
+        let other = threads::billing();
+        let initial = "/home/dev/move-fixture";
+        let alternate = "/home/dev/move-fixture-checkout";
+        let target_folder = "/home/dev/move-fixture/services";
+        let expected_folder = "/home/dev/move-fixture-checkout/services";
+        let repo = format!("{initial}/.git");
+        let name = "move-fixture";
+        app.new_thread();
+        for _ in 0..6 { app.pump_demo(); }
+        let draft = app.client.state.new_threads[0].id;
+        let project = Project {
+            id: format!("{}/{name}", key.target), wire_id: name.into(), name: "Move fixture".into(),
+            target: key.target.clone(), folder: target_folder.into(), discovery: None,
+            repo: Some(RepoLocation { repo: repo.clone(), relative: "services".into(), checkout: Some("main".into()), root: initial.into() }),
+        };
+        app.client.state.projects.push(project.clone());
+        app.client.state.threads.get_mut(&other).unwrap().summary.repo = Some(yaac_protocol::RepoLocation {
+            repo: repo.into(), relative: ".".into(), root: alternate.into(), worktree_name: Some("feature-fixture".into()),
+        });
+        app.client.set_draft_project(draft, &project.id);
+        assert_eq!(app.client.state.new_threads[0].cwd.as_ref().unwrap().as_str(), target_folder);
+        crate::anchors::enable(true);
+        shell_draw_fixture(&mut app, &ctx);
+        shell_press_anchor(&mut app, &ctx, "thread.subtitle.worktree");
+        shell_press_anchor(&mut app, &ctx, &format!("menu.item.worktree:{alternate}"));
+        assert_eq!(app.client.state.new_threads[0].cwd.as_ref().unwrap().as_str(), expected_folder);
+
+        app.apply(vec![Action::OpenMove(vec![key], None)]);
+        let d = app.ui.move_dialog.as_mut().unwrap();
+        d.project = None;
+        assert!(d.destination().is_none());
+        shell_draw_fixture(&mut app, &ctx);
+        shell_press_anchor(&mut app, &ctx, "dialog.move.field.project");
+        shell_press_anchor(&mut app, &ctx, "menu.item.move.project.move-fixture");
+        let d = app.ui.move_dialog.as_ref().unwrap();
+        assert_eq!(d.destination(), Some(Destination { project: name.into(), worktree: None }));
+        assert_eq!(d.folder(&app.client.state).as_deref(), Some(target_folder));
+        shell_press_anchor(&mut app, &ctx, "dialog.move.field.worktree");
+        shell_press_anchor(&mut app, &ctx, &format!("menu.item.move.worktree.{alternate}"));
+        let d = app.ui.move_dialog.as_ref().unwrap();
+        assert_eq!(d.destination(), Some(Destination { project: name.into(), worktree: Some(alternate.into()) }));
+        assert_eq!(d.folder(&app.client.state).as_deref(), Some(expected_folder));
+    }
+
+    #[test]
+    fn shell_plan_and_command_groups_open_and_close_their_activity_details() {
+        use serde_json::json;
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let key = threads::fix();
+        app.open(&key, None);
+        for _ in 0..6 { app.pump_demo(); }
+        let mut items = vec![serde_json::from_value(json!({
+            "id":"plan-fixture", "turnId":"f-t1", "status":"completed", "kind":"plan",
+            "steps":[{"text":"Read results", "state":"completed"}]
+        })).unwrap(),serde_json::from_value(json!({
+            "id":"prompt-fixture", "turnId":"f-t1", "status":"completed", "kind":"userMessage", "parts":[{"type":"text", "text":"Check the changes"}]
+        })).unwrap()];
+        for i in 0..7 {
+            items.push(serde_json::from_value(json!({
+                "id":format!("command-{i}"), "turnId":"f-t1", "status":"completed", "kind":"toolCall",
+                "tool":"command", "title":format!("Check {i}"), "output":"Successful"
+            })).unwrap());
+        }
+        app.client.state.transcripts.get_mut(&key).unwrap().replace_all(items, 10_000_000);
+        crate::anchors::enable(true);
+        shell_draw_fixture(&mut app, &ctx);
+        let plan = (key.clone(), "plan-fixture".into());
+        assert!(!app.ui.expansion.lines.contains(&plan));
+        shell_press_anchor(&mut app, &ctx, "transcript.row.plan-fixture");
+        assert!(app.ui.expansion.lines.contains(&plan));
+        shell_press_anchor(&mut app, &ctx, "transcript.row.plan-fixture");
+        assert!(!app.ui.expansion.lines.contains(&plan));
+
+        let group = (key, "command-0".into());
+        assert!(!app.ui.expansion.runs.contains(&group));
+        assert!(!crate::anchors::snapshot(&ctx).contains_key("transcript.row.command-6"));
+        shell_press_anchor(&mut app, &ctx, "transcript.row.~folded:command-0");
+        assert!(app.ui.expansion.runs.contains(&group));
+        assert!(crate::anchors::snapshot(&ctx).contains_key("transcript.row.command-6"));
+        shell_press_anchor(&mut app, &ctx, "transcript.row.~folded:command-0");
+        assert!(!app.ui.expansion.runs.contains(&group));
+        assert!(!crate::anchors::snapshot(&ctx).contains_key("transcript.row.command-6"));
+    }
+
+    #[test]
+    fn shell_long_diff_reveals_the_rest_for_only_that_file() {
+        use serde_json::json;
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let key = threads::fix();
+        app.open(&key, None);
+        for _ in 0..6 { app.pump_demo(); }
+        let diff = format!("diff --git a/fixture.rs b/fixture.rs\n--- a/fixture.rs\n+++ b/fixture.rs\n@@ -1,22 +1,22 @@\n{}@@ -40,22 +40,22 @@\n{}", " unchanged\n".repeat(22), " trailing\n".repeat(22));
+        let item = serde_json::from_value(json!({
+            "id":"diff-fixture", "turnId":"f-t1", "status":"completed", "kind":"toolCall",
+            "tool":"fileChange", "title":"Edit fixture.rs", "output":diff
+        })).unwrap();
+        app.client.state.transcripts.get_mut(&key).unwrap().replace_all(vec![item], 10_000_000);
+        crate::anchors::enable(true);
+        shell_draw_fixture(&mut app, &ctx);
+        let file = (key, "diff-fixture".into(), 0);
+        assert!(app.ui.expansion.rest.is_empty());
+        shell_press_anchor(&mut app, &ctx, "transcript.row.diff-fixture#0");
+        assert!(app.ui.expansion.files.contains(&file));
+        assert!(app.ui.expansion.rest.is_empty());
+        shell_press_anchor(&mut app, &ctx, "transcript.row.diff-fixture#0.more");
+        assert_eq!(app.ui.expansion.rest.iter().collect::<Vec<_>>(), [&file]);
+        assert!(!crate::anchors::snapshot(&ctx).contains_key("transcript.row.diff-fixture#0.more"));
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn shell_attachment_picker_routes_the_native_reply_to_the_open_draft() {
+        use egui::PointerButton;
+        use yaac_core::attachments::Source;
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let key = threads::fix();
+        app.open(&key, None);
+        let path = "/home/dev/yaac/notes.txt";
+        app.files.test_pick_paths = Some(vec![path.into()]);
+        crate::anchors::enable(true);
+        for _ in 0..6 {
+            app.pump_demo();
+            window_frame(&ctx, &mut app, egui::RawInput { screen_rect: screen(), ..Default::default() });
+        }
+        assert!(app.client.state.drafts.get(&key).is_none_or(|d| d.attachments.is_empty()));
+        let at = crate::anchors::snapshot(&ctx)["composer.attach.pick"].hit.unwrap().center();
+        click_at(&ctx, &mut app, at, PointerButton::Primary, Modifiers::NONE);
+        assert!(app.files.test_pick_paths.is_none());
+        assert!(app.hub_reads_paths());
+        app.pump_files();
+        let attachments = &app.client.state.drafts[&key].attachments;
+        assert_eq!(attachments.len(), 1);
+        assert_eq!(attachments[0].name, "notes.txt");
+        assert!(matches!(&attachments[0].source, Some(Source::Path { path: source }) if source == path));
+    }
+
+    #[test]
+    fn shell_notices_dismiss_only_the_window_or_thread_error_clicked() {
+        use egui::PointerButton;
+        use yaac_core::client::ClientError;
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let key = threads::fix();
+        app.open(&key, None);
+        app.client.errors.extend([
+            ClientError { id: 71, key: None, text: "Could not refresh components.".into() },
+            ClientError { id: 72, key: Some(key.clone()), text: "Could not upload the document.".into() },
+        ]);
+        crate::anchors::enable(true);
+        let draw = |app: &mut YaacApp| window_frame(&ctx, app, egui::RawInput { screen_rect: screen(), ..Default::default() });
+        for _ in 0..6 { app.pump_demo(); draw(&mut app); }
+        let ids = |app: &YaacApp| app.client.errors.iter().map(|e| e.id).collect::<Vec<_>>();
+        assert_eq!(ids(&app), [71, 72]);
+        let at = crate::anchors::snapshot(&ctx)["window.notice.71.dismiss"].hit.unwrap().center();
+        click_at(&ctx, &mut app, at, PointerButton::Primary, Modifiers::NONE);
+        assert_eq!(ids(&app), [72]);
+        draw(&mut app);
+        let at = crate::anchors::snapshot(&ctx)["thread.notice.72.dismiss"].hit.unwrap().center();
+        click_at(&ctx, &mut app, at, PointerButton::Primary, Modifiers::NONE);
+        assert!(ids(&app).is_empty());
+    }
+
+    #[test]
+    fn shell_fork_source_link_opens_the_original_thread() {
+        use egui::PointerButton;
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let source = threads::fix();
+        let fork = threads::billing();
+        assert_eq!(source.target, fork.target);
+        app.open(&fork, None);
+        crate::anchors::enable(true);
+        for _ in 0..5 { app.pump_demo(); }
+        let summary = &mut app.client.state.threads.get_mut(&fork).unwrap().summary;
+        summary.spawned_by = None;
+        summary.forked_from = Some(source.thread.clone());
+        for _ in 0..3 {
+            window_frame(&ctx, &mut app, egui::RawInput { screen_rect: screen(), ..Default::default() });
+        }
+        assert_eq!(app.client.state.selected_thread(), Some(&fork));
+        let at = crate::anchors::snapshot(&ctx)["thread.fork.source"].hit.unwrap().center();
+        click_at(&ctx, &mut app, at, PointerButton::Primary, Modifiers::NONE);
+        assert_eq!(app.client.state.selected_thread(), Some(&source));
+    }
+
+    #[test]
+    fn shell_connection_actions_request_the_named_stopped_or_outdated_target() {
+        use egui::PointerButton;
+        use serde_json::json;
+        use yaac_protocol::attach::{ConnectionStatus, TargetTransport};
+        for start in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            let key = threads::fix();
+            app.open(&key, None);
+            for _ in 0..6 { app.pump_demo(); }
+            for (k, thread) in &mut app.client.state.threads {
+                if k.target == key.target { thread.summary.state = yaac_protocol::ThreadState::Idle; }
+            }
+            let target = app.client.state.targets.iter_mut().find(|t| t.entry.id == key.target).unwrap();
+            let (anchor, name) = if start {
+                target.entry.state.status = ConnectionStatus::Stopped;
+                target.entry.transport = serde_json::from_value::<TargetTransport>(json!({"kind":"wsl","distro":"Ubuntu"})).unwrap();
+                ("thread.connection.start", "hub/targets/start")
+            } else {
+                target.entry.state.daemon = Some(serde_json::from_value(json!({
+                    "build":"older-test-fixture", "older":true, "schemaHashMatches":true, "canUpdate":true
+                })).unwrap());
+                ("thread.banner.olderDaemon.update", "hub/targets/updateDaemon")
+            };
+            crate::anchors::enable(true);
+            for _ in 0..3 {
+                window_frame(&ctx, &mut app, egui::RawInput { screen_rect: screen(), ..Default::default() });
+            }
+            let calls = |app: &YaacApp| app.demo.as_ref().unwrap().requests().into_iter().filter(|(_, method, _)| method == name).collect::<Vec<_>>();
+            assert!(calls(&app).is_empty());
+            assert!(app.ui.update_now.is_none());
+            if start {
+                assert!(!crate::anchors::snapshot(&ctx).contains_key("wsl.notice.devbox.start"), "the current thread already shows Start it");
+            }
+            let at = crate::anchors::snapshot(&ctx)[anchor].hit.unwrap().center();
+            click_at(&ctx, &mut app, at, PointerButton::Primary, Modifiers::NONE);
+            let requests = calls(&app);
+            assert_eq!(requests.len(), 1);
+            assert_eq!(requests[0].2, json!({"id":"devbox"}));
+        }
+    }
+
+    #[test]
+    fn shell_docked_dividers_reach_the_caption_and_leave_its_controls_active() {
+        crate::anchors::enable(true);
+        for (scene, size, divider) in [
+            ("feedback-1920-dock", egui::vec2(1920.0, 900.0), Some("agents")),
+            ("feedback-1920-pane", egui::vec2(1920.0, 900.0), Some("pane")),
+            ("feedback-960-pane", egui::vec2(960.0, 600.0), Some("pane")),
+            ("feedback-960-dock", egui::vec2(960.0, 600.0), None),
+        ] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            crate::screenshot::setup(&mut app, scene);
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            let input = |events| egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+            for _ in 0..4 {
+                window_frame(&ctx, &mut app, input(vec![]));
+            }
+            let anchors = crate::anchors::snapshot(&ctx);
+            if let Some(name) = divider {
+                let divider = anchors[&format!("shell.divider.{name}")];
+                assert_eq!((divider.visual.top(), divider.visual.bottom()), (0.0, size.y));
+                assert!(divider.hit.is_none());
+                assert!(anchors["thread.title"].visual.right() < divider.visual.left());
+                assert!(anchors["titlebar.add-pane"].hit.unwrap().left() > divider.visual.right());
+            } else {
+                assert!(!anchors.contains_key("shell.divider.agents"));
+                assert!(anchors.contains_key("agents.floating.pill"));
+            }
+            let point = |pos, pressed| egui::Event::PointerButton {
+                pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
+            };
+            let close = anchors["titlebar.close"].hit.unwrap().center();
+            assert!(!full_pass(&ctx, &mut app, input(vec![egui::Event::PointerMoved(close)])).contains(&egui::ViewportCommand::Close));
+            assert!(!full_pass(&ctx, &mut app, input(vec![point(close, true)])).contains(&egui::ViewportCommand::Close));
+            assert!(full_pass(&ctx, &mut app, input(vec![point(close, false)])).contains(&egui::ViewportCommand::Close));
+            let plus = anchors["titlebar.add-pane"].hit.unwrap().center();
+            assert!(!egui::Popup::is_any_open(&ctx));
+            window_frame(&ctx, &mut app, input(vec![egui::Event::PointerMoved(plus)]));
+            window_frame(&ctx, &mut app, input(vec![point(plus, true)]));
+            window_frame(&ctx, &mut app, input(vec![point(plus, false)]));
+            assert!(egui::Popup::is_any_open(&ctx));
+        }
+    }
+
+    #[test]
+    fn shell_dock_divider_drag_changes_the_saved_agents_width() {
+        use egui::{Event, PointerButton};
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        crate::screenshot::setup(&mut app, "02");
+        app.ui.agents_width = 320.0;
+        crate::anchors::enable(true);
+        let frame = |app: &mut YaacApp, events| window_frame(&ctx, app, egui::RawInput { screen_rect: screen(), events, ..Default::default() });
+        for _ in 0..6 { app.pump_demo(); frame(&mut app, vec![]); }
+        let start = crate::anchors::snapshot(&ctx)["agents.dock.resize"].hit.unwrap().center();
+        let end = start - egui::vec2(40.0, 0.0);
+        frame(&mut app, vec![Event::PointerMoved(start)]);
+        assert_eq!(app.ui.agents_width, 320.0);
+        let button = |pos, pressed| Event::PointerButton { pos, pressed, modifiers: Modifiers::NONE, button: PointerButton::Primary };
+        frame(&mut app, vec![button(start, true)]);
+        frame(&mut app, vec![Event::PointerMoved(end)]);
+        frame(&mut app, vec![button(end, false)]);
+        assert_eq!(app.ui.agents_width, 360.0);
+        assert!(app.ui.agents_drag.is_none());
+    }
+
+    #[test]
+    fn shell_running_command_controls_target_the_owning_process() {
+        use egui::PointerButton;
+        use serde_json::json;
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let key = threads::fix();
+        app.open(&key, None);
+        for _ in 0..6 { app.pump_demo(); }
+        app.client.state.targets.iter_mut().find(|t| t.entry.id == key.target).unwrap().commands_current = true;
+        app.client.state.threads.get_mut(&key).unwrap().summary.running_commands = Some(
+            serde_json::from_value(json!([{
+                "id": "fixtures", "command": "cargo test -p decoder", "canStop": true,
+                "observedAt": "2026-11-23T12:00:00Z"
+            }])).unwrap(),
+        );
+        crate::anchors::enable(true);
+        let frame = |app: &mut YaacApp| window_frame(&ctx, app, egui::RawInput { screen_rect: screen(), ..Default::default() });
+        for _ in 0..3 { frame(&mut app); }
+        let activate = |app: &mut YaacApp, action: &str| {
+            let id = format!("composer.commands.{action}");
+            let at = crate::anchors::snapshot(&ctx)[&id].hit.unwrap().center();
+            click_at(&ctx, app, at, PointerButton::Primary, Modifiers::NONE);
+            for _ in 0..4 { frame(app); }
+        };
+        let calls = |app: &YaacApp, method: &str| app.demo.as_ref().unwrap().requests().into_iter()
+            .filter(|(_, name, _)| name == method).collect::<Vec<_>>();
+
+        assert!(!app.ui.commands_collapsed.contains(&key));
+        activate(&mut app, "toggle");
+        assert!(app.ui.commands_collapsed.contains(&key));
+        assert!(!crate::anchors::snapshot(&ctx).contains_key("composer.commands.fixtures.logs"));
+        activate(&mut app, "toggle");
+        assert!(!app.ui.commands_collapsed.contains(&key));
+
+        assert!(app.client.command_log.is_none());
+        assert!(calls(&app, "command/logs").is_empty());
+        activate(&mut app, "fixtures.logs");
+        let log = app.client.command_log.as_ref().unwrap();
+        assert_eq!(log.view, key);
+        assert_eq!(log.command.owner, key);
+        assert_eq!(log.command.id, "fixtures");
+        assert_eq!(log.title, "cargo test -p decoder");
+        let requests = calls(&app, "command/logs");
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].2, json!({"threadId": key.thread, "commandId": "fixtures"}));
+        activate(&mut app, "logs.close");
+        assert!(app.client.command_log.is_none());
+
+        assert!(calls(&app, "command/stop").is_empty());
+        activate(&mut app, "fixtures.stop");
+        let requests = calls(&app, "command/stop");
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].2["threadId"], key.thread.as_str());
+        assert_eq!(requests[0].2["commandId"], "fixtures");
+    }
+
+    #[test]
+    fn shell_remove_excerpt_edits_only_that_selection_in_the_draft() {
+        use egui::PointerButton;
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let key = threads::fix();
+        app.open(&key, None);
+        for _ in 0..6 { app.pump_demo(); }
+        let draft = app.client.state.drafts.entry(key.clone()).or_default();
+        draft.text = "Check ".into();
+        draft.insert_excerpt(6, "reader.rs:1".into(), "first excerpt".into());
+        let end = draft.text.chars().count();
+        draft.insert_excerpt(end, "frame.rs:9".into(), "second excerpt".into());
+        assert_eq!(draft.message_text(), "Check first excerptsecond excerpt");
+        crate::anchors::enable(true);
+        for _ in 0..3 {
+            window_frame(&ctx, &mut app, egui::RawInput { screen_rect: screen(), ..Default::default() });
+        }
+        let at = crate::anchors::snapshot(&ctx)["composer.excerpt.0.remove"].hit.unwrap().center();
+        click_at(&ctx, &mut app, at, PointerButton::Primary, Modifiers::NONE);
+        let draft = &app.client.state.drafts[&key];
+        assert_eq!(draft.text, "Check ⟦frame.rs:9⟧");
+        assert_eq!(draft.message_text(), "Check second excerpt");
+        assert_eq!(draft.excerpts.len(), 1);
+        assert_eq!(draft.excerpts[0].label, "frame.rs:9");
+    }
+
+    #[test]
+    fn shell_inspection_and_budget_review_open_without_answering_or_resuming() {
+        use egui::PointerButton;
+        for review in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            crate::screenshot::setup(&mut app, if review { "20" } else { "01" });
+            app.ui.panel = yaac_core::agents::PanelMode::Pill;
+            crate::anchors::enable(true);
+            for _ in 0..6 {
+                app.pump_demo();
+                window_frame(&ctx, &mut app, egui::RawInput { screen_rect: screen(), ..Default::default() });
+            }
+            let anchors = crate::anchors::snapshot(&ctx);
+            let (anchor, expected) = if review {
+                let anchor = anchors.keys().find(|s| s.starts_with("transcript.budget.") && s.ends_with(".review")).unwrap();
+                (anchor.as_str(), "mesh/budget")
+            } else {
+                ("transcript.card.f5.command.fold", "request/respond")
+            };
+            let before = app.demo.as_ref().unwrap().requests().len();
+            let toggle = egui::Id::unique(("approval-command", "f5"));
+            assert!(!ctx.data(|d| d.get_temp::<bool>(toggle)).unwrap_or(false));
+            assert_eq!(app.ui.panel, yaac_core::agents::PanelMode::Pill);
+            click_at(&ctx, &mut app, anchors[anchor].hit.unwrap().center(), PointerButton::Primary, Modifiers::NONE);
+            if review {
+                assert_eq!(app.ui.panel, yaac_core::agents::PanelMode::Docked);
+                assert!(app.client.state.budgets[&threads::orchestrator().address()].exhausted);
+            } else {
+                assert!(ctx.data(|d| d.get_temp::<bool>(toggle)).unwrap_or(false));
+            }
+            assert!(app.demo.as_ref().unwrap().requests().iter().skip(before).all(|(_, method, params)| {
+                method != expected || (review && params["action"] == "get")
+            }));
+        }
+    }
+
+    #[test]
+    fn shell_workflow_stop_asks_and_cancels_before_a_confirmed_stop_sends_one_request() {
+        use egui::PointerButton;
+        use yaac_protocol::{Capability, Item, ItemId};
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let key = threads::fix();
+        app.open(&key, None);
+        for _ in 0..4 { app.pump_demo(); }
+        let t = app.client.state.transcripts.get_mut(&key).unwrap();
+        t.effective.as_mut().unwrap().capabilities.push(Capability::WorkflowCards);
+        let id = ItemId::new("workflow-fixture");
+        let item: Item = serde_json::from_value(serde_json::json!({
+            "id": id, "turnId": "f-t1", "status": "completed", "kind": "toolCall",
+            "tool": "other", "title": "Run fixture checks",
+            "workflow": {"name": "Run fixture checks", "state": "running", "canStop": true, "phases": []}
+        })).unwrap();
+        t.upsert(item, 10_000_000);
+        app.ui.scroll_to = Some(id.clone());
+        app.ui.scroll_end = false;
+        crate::anchors::enable(true);
+        for _ in 0..6 { window_frame(&ctx, &mut app, egui::RawInput { screen_rect: screen(), ..Default::default() }); }
+        let activate = |app: &mut YaacApp, step: &str| {
+            let anchor = format!("transcript.workflow.workflow-fixture.{step}");
+            let at = crate::anchors::snapshot(&ctx)[&anchor].hit.unwrap().center();
+            click_at(&ctx, app, at, PointerButton::Primary, Modifiers::NONE);
+            window_frame(&ctx, app, egui::RawInput { screen_rect: screen(), ..Default::default() });
+        };
+        let calls = |app: &YaacApp| app.demo.as_ref().unwrap().requests().into_iter().filter(|(_, method, _)| method == "workflow/stop").collect::<Vec<_>>();
+        assert!(app.ui.workflow_stop_confirm.is_none());
+        assert!(calls(&app).is_empty());
+        activate(&mut app, "stop");
+        assert_eq!(app.ui.workflow_stop_confirm, Some((key.clone(), id.clone())));
+        assert!(calls(&app).is_empty());
+        activate(&mut app, "cancel");
+        assert!(app.ui.workflow_stop_confirm.is_none());
+        assert!(calls(&app).is_empty());
+        activate(&mut app, "stop");
+        activate(&mut app, "confirm");
+        let sent = calls(&app);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].2["threadId"], key.thread.as_str());
+        assert_eq!(sent[0].2["itemId"], "workflow-fixture");
+    }
+
+    #[test]
+    fn shell_permission_decisions_submit_the_edited_budget_and_only_always_changes_policy() {
+        use egui::{Event, Key, PointerButton};
+        for command in ["allow", "deny", "always"] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            crate::screenshot::setup(&mut app, "25@budget");
+            crate::anchors::enable(true);
+            let root = threads::orchestrator();
+            let answers = |app: &YaacApp| app.demo.as_ref().unwrap().requests().into_iter().filter(|(_, method, params)| {
+                method == "request/respond" && params["requestId"] == "r-perm"
+            }).map(|(_, _, params)| params).collect::<Vec<_>>();
+            let frame = |app: &mut YaacApp, events| window_frame(&ctx, app, egui::RawInput { screen_rect: screen(), events, ..Default::default() });
+            for _ in 0..6 {
+                app.pump_demo();
+                frame(&mut app, vec![]);
+            }
+            let click = |app: &mut YaacApp, part: &str| {
+                let id = format!("transcript.card.r-perm.{part}");
+                let at = crate::anchors::snapshot(&ctx)[&id].hit.unwrap().center();
+                click_at(&ctx, app, at, PointerButton::Primary, Modifiers::NONE);
+            };
+            let key = (root.clone(), yaac_protocol::RequestId::new("r-perm"));
+            assert_eq!(app.ui.budgets[&key].agent_turns, 100);
+            assert!(answers(&app).is_empty());
+            click(&mut app, "budget.turns");
+            frame(&mut app, vec![press(Key::A, Modifiers::COMMAND), Event::Text("137".into()), press(Key::Enter, Modifiers::NONE)]);
+            assert!(answers(&app).is_empty());
+            assert_eq!(app.ui.budgets[&key].agent_turns, 137);
+            let hub = app.demo.clone().unwrap();
+            let before = hub.requests().len();
+            click(&mut app, &format!("permission:{command}"));
+            let calls = answers(&app);
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0]["threadId"], root.thread.as_str());
+            let result = &calls[0]["response"];
+            if command == "deny" {
+                assert_eq!(result["decision"], "deny");
+                assert!(result.get("budget").is_none());
+            } else {
+                assert_eq!(result["decision"], "allow");
+                assert_eq!(result["budget"]["agentTurns"], 137);
+                assert_eq!(result["budget"]["wallClockSecs"], 43_200);
+            }
+            assert_eq!(result["alwaysAllow"], command == "always");
+            let changes = hub.requests().into_iter().skip(before).filter(|(_, method, p)| method == "thread/update" && p["threadId"] == root.thread.as_str() && p["agents"] == "allow").count();
+            assert_eq!(changes, usize::from(command == "always"));
+        }
+    }
+
+    #[test]
+    fn shell_attachment_route_and_removal_change_only_the_selected_chip() {
+        use yaac_core::state::SendAs;
+
+        for (path, choice) in [(0, SendAs::Image), (1, SendAs::File)] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            crate::screenshot::setup(&mut app, "39");
+            crate::anchors::enable(true);
+            for _ in 0..4 {
+                app.pump_demo();
+                window_frame(&ctx, &mut app, egui::RawInput { screen_rect: screen(), ..Default::default() });
+            }
+            let draft = threads::billing();
+            let chips = |app: &YaacApp| app.client.state.drafts[&draft].attachments.iter().map(|a| (a.id, a.choice)).collect::<Vec<_>>();
+            assert_eq!(chips(&app), vec![(4, None), (5, None)]);
+            let anchor = format!("composer.attachment.4.route.{path}");
+            let pos = crate::anchors::snapshot(&ctx)[&anchor].hit.unwrap().center();
+            click_at(&ctx, &mut app, pos, egui::PointerButton::Primary, Modifiers::NONE);
+            assert_eq!(chips(&app), vec![(4, Some(choice)), (5, None)]);
+            window_frame(&ctx, &mut app, egui::RawInput { screen_rect: screen(), ..Default::default() });
+            let remove = || crate::anchors::snapshot(&ctx)["composer.attachment.4.remove"].hit.unwrap();
+            let frame = |app: &mut YaacApp, events| window_frame(&ctx, app, egui::RawInput { screen_rect: screen(), events, ..Default::default() });
+            let at = remove().center();
+            frame(&mut app, vec![egui::Event::PointerMoved(at)]);
+            let pos = remove().center();
+            for pressed in [true, false] {
+                frame(&mut app, vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+            }
+            assert_eq!(chips(&app), vec![(5, None)]);
+        }
+    }
+
+    #[test]
+    fn shell_large_paste_routes_text_or_file_to_the_draft_and_can_be_cancelled() {
+        use egui::{Key, PointerButton};
+        use yaac_core::attachments::DraftRef;
+
+        for act in ["text", "file", "cancel", "esc"] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            let key = threads::billing();
+            let draft = DraftRef::Thread(key.clone());
+            app.open(&key, None);
+            for _ in 0..6 { app.pump_demo(); }
+            let body = "The decoded input belongs in the billing draft.\n".repeat(500);
+            let target = crate::files::PasteTarget { focus: Some(crate::composer::composer_id(&draft)), dialog: None, selection: None };
+            app.files.large_paste = Some(crate::files::LargePaste { draft: draft.clone(), text: body.clone(), target: Some(target) });
+            app.client.state.drafts.entry(key.clone()).or_default().text.clear();
+            let frame = |app: &mut YaacApp, events| {
+                window_frame(&ctx, app, egui::RawInput { screen_rect: screen(), events, ..Default::default() });
+            };
+            crate::anchors::enable(true);
+            for _ in 0..4 { frame(&mut app, vec![]); }
+            assert!(app.client.state.drafts[&key].text.is_empty());
+            assert!(app.client.state.drafts[&key].attachments.is_empty());
+            if act == "esc" {
+                ctx.memory_mut(|m| m.request_focus(crate::composer::composer_id(&draft)));
+                frame(&mut app, vec![]);
+                frame(&mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+            } else {
+                let id = format!("composer.paste.large.{act}");
+                let at = crate::anchors::snapshot(&ctx)[&id].hit.unwrap().center();
+                click_at(&ctx, &mut app, at, PointerButton::Primary, Modifiers::NONE);
+            }
+            assert!(app.files.large_paste.is_none());
+            frame(&mut app, vec![]);
+            if act == "file" {
+                let start = std::time::Instant::now();
+                while app.client.state.drafts[&key].attachments.is_empty() && start.elapsed().as_secs() < 2 {
+                    app.pump_files();
+                    std::thread::yield_now();
+                }
+                let chips = &app.client.state.drafts[&key].attachments;
+                assert_eq!(chips.len(), 1);
+                assert_eq!(chips[0].name, "pasted-text.txt");
+                assert_eq!(chips[0].size, Some(body.len() as u64));
+                assert!(app.client.state.drafts[&key].text.is_empty());
+            } else {
+                assert!(app.client.state.drafts[&key].attachments.is_empty());
+                assert_eq!(app.client.state.drafts[&key].text, if act == "text" { body.as_str() } else { "" });
+            }
+        }
+    }
+
+    #[test]
+    fn shell_attachment_preview_and_retry_keep_the_exact_source() {
+        use egui::{Key, PointerButton};
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        crate::screenshot::setup(&mut app, "38");
+        crate::anchors::enable(true);
+        let frame = |app: &mut YaacApp, events| window_frame(&ctx, app, egui::RawInput { screen_rect: screen(), events, ..Default::default() });
+        for _ in 0..4 { frame(&mut app, vec![]); }
+        assert!(!app.images.is_open());
+        let preview = crate::anchors::snapshot(&ctx)["composer.attachment.2.preview"].hit.unwrap();
+        click_at(&ctx, &mut app, preview.center(), PointerButton::Primary, Modifiers::NONE);
+        assert!(app.images.is_open());
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+        assert!(!app.images.is_open());
+
+        let hub = app.demo.clone().unwrap();
+        let before = hub.requests().len();
+        frame(&mut app, vec![]);
+        let retry = crate::anchors::snapshot(&ctx)["composer.attachment.3.retry"].hit.unwrap();
+        click_at(&ctx, &mut app, retry.center(), PointerButton::Primary, Modifiers::NONE);
+        let sent: Vec<_> = hub.requests().into_iter().skip(before).filter(|(_, method, _)| method == "hub/upload/start").collect();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].2["path"], "/home/dev/Pictures/build-cache.tar");
+        assert_eq!(sent[0].2["target"], "devbox");
+    }
+
+    #[test]
+    fn shell_copy_uses_the_full_command_output_even_when_folded() {
+        use egui::{Event, OutputCommand, PointerButton};
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        crate::screenshot::setup(&mut app, "144");
+        crate::anchors::enable(true);
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique(crate::markdown::FORCE_COPY_BUTTONS), true));
+        let output = &app.client.state.transcripts[&threads::users()].item(&"bang-c".into()).unwrap().body;
+        let yaac_protocol::ItemBody::ToolCall(call) = output else { panic!("the fixture has a shell tool call"); };
+        let expect = call.output.trim_end_matches('\n').to_owned();
+        let frame = |app: &mut YaacApp, events| {
+            let mut eframe = eframe::Frame::_new_kittest();
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: screen(), events, ..Default::default() }, |ui| {
+                eframe::App::ui(app, ui, &mut eframe);
+            });
+            out.textures_delta.clear();
+            out.platform_output.commands
+        };
+        for _ in 0..6 { frame(&mut app, vec![]); }
+        assert!(!app.ui.expansion.lines.contains(&(threads::users(), "bang-u".into())));
+        assert!(expect.contains("test result: FAILED. 37 passed"));
+        let pos = crate::anchors::snapshot(&ctx)["transcript.command.bang-u.copy"].hit.unwrap().center();
+        let click = |pressed| Event::PointerButton { pos, pressed, button: PointerButton::Primary, modifiers: Modifiers::NONE };
+        frame(&mut app, vec![Event::PointerMoved(pos)]);
+        let before = frame(&mut app, vec![click(true)]);
+        assert!(!before.iter().any(|o| matches!(o, OutputCommand::CopyText(_))));
+        let after = frame(&mut app, vec![click(false)]);
+        let copied: Vec<_> = after.into_iter().filter_map(|o| match o { OutputCommand::CopyText(text) => Some(text), _ => None }).collect();
+        assert_eq!(copied, [expect]);
+    }
+
+    #[test]
+    fn shell_command_block_expands_and_stops_the_live_turn() {
+        use yaac_protocol::ItemId;
+
+        for (scene, control) in [("144", "fold"), ("143", "stop")] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            crate::screenshot::setup(&mut app, scene);
+            crate::anchors::enable(true);
+            for _ in 0..8 {
+                app.pump_demo();
+                window_frame(&ctx, &mut app, egui::RawInput { screen_rect: screen(), ..Default::default() });
+            }
+            let key = threads::users();
+            let interrupts = |app: &YaacApp| app.demo.as_ref().unwrap().requests().into_iter()
+                .filter(|(_, name, _)| name == "turn/interrupt").map(|(_, _, params)| params).collect::<Vec<_>>();
+            let expanded = |app: &YaacApp| app.ui.expansion.lines.contains(&(key.clone(), ItemId::new("bang-u")));
+            assert!(!expanded(&app));
+            assert!(interrupts(&app).is_empty());
+            let id = format!("transcript.command.bang-u.{control}");
+            let rect = crate::anchors::snapshot(&ctx)[&id].hit.unwrap();
+            click_at(&ctx, &mut app, rect.center(), egui::PointerButton::Primary, Modifiers::NONE);
+            if scene == "144" {
+                assert!(expanded(&app));
+                assert!(interrupts(&app).is_empty());
+            } else {
+                let calls = interrupts(&app);
+                assert_eq!(calls.len(), 1);
+                assert_eq!(calls[0]["threadId"], key.thread.as_str());
+                assert_eq!(calls[0]["turnId"], "bang-t");
+            }
+        }
+    }
+
+    #[test]
+    fn shell_first_run_keyboard_starts_a_draft_on_the_ready_local_target() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        crate::screenshot::setup(&mut app, "07");
+        crate::anchors::enable(true);
+        let frame = |app: &mut YaacApp, events| window_frame(&ctx, app, egui::RawInput { screen_rect: screen(), events, ..Default::default() });
+        for _ in 0..3 {
+            app.pump_demo();
+            frame(&mut app, vec![]);
+        }
+        assert!(app.client.state.new_threads.is_empty());
+        assert!(crate::anchors::snapshot(&ctx)["firstRun.start"].hit.is_some());
+        ctx.memory_mut(|m| m.request_focus(egui::Id::unique(("firstRun", "start"))));
+        frame(&mut app, vec![press(egui::Key::Enter, Modifiers::NONE)]);
+        assert_eq!(app.client.state.new_threads.len(), 1);
+        assert_eq!(app.client.state.new_threads[0].target.as_ref().map(|id| id.as_str()), Some("local"));
+        assert!(matches!(app.client.state.selection, yaac_core::state::Selection::NewThread(_)));
+    }
+
+    #[test]
+    fn shell_draft_project_picker_changes_the_target_and_retains_the_draft_through_cancel() {
+        use egui::{Key, PointerButton};
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        app.new_thread();
+        crate::anchors::enable(true);
+        let frame = |app: &mut YaacApp, events| window_frame(&ctx, app, egui::RawInput { screen_rect: screen(), events, ..Default::default() });
+        let click = |app: &mut YaacApp, anchor: &str| {
+            let rect = crate::anchors::snapshot(&ctx)[anchor].hit.unwrap();
+            click_at(&ctx, app, rect.center(), PointerButton::Primary, Modifiers::NONE);
+        };
+        for _ in 0..4 {
+            app.pump_demo();
+            frame(&mut app, vec![]);
+        }
+        let id = app.client.state.new_threads[0].id;
+        assert!(app.client.state.new_threads[0].project.is_none());
+        assert!(app.client.state.new_threads[0].target.is_none());
+        let expected = app.client.state.projects.iter().find(|p| p.target.as_str() == "devbox" && p.name == "yaac").unwrap().id.clone();
+        click(&mut app, "thread.subtitle.project");
+        frame(&mut app, vec![]);
+        click(&mut app, &format!("menu.item.project:{expected}"));
+        let draft = &app.client.state.new_threads[0];
+        assert_eq!(draft.project.as_deref(), Some(expected.as_str()));
+        assert_eq!(draft.target.as_ref().map(|t| t.as_str()), Some("devbox"));
+        assert_eq!(draft.cwd.as_ref().map(|p| p.as_str()), Some("/home/dev/yaac"));
+        assert!(app.ui.create_project.is_none());
+        frame(&mut app, vec![]);
+        click(&mut app, "thread.subtitle.project");
+        frame(&mut app, vec![]);
+        click(&mut app, "menu.item.new-project:devbox");
+        let modal = app.ui.create_project.as_ref().unwrap();
+        assert_eq!(modal.for_draft, Some(id));
+        assert_eq!(modal.target.as_str(), "devbox");
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+        assert!(app.ui.create_project.is_none());
+        assert_eq!(app.client.state.new_threads[0].project.as_deref(), Some(expected.as_str()));
+    }
+
+    #[test]
+    fn shell_welcome_refresh_and_connection_actions_open_the_expected_target_flow() {
+        use egui::PointerButton;
+        for (anchor, platform_windows) in [("refresh", false), ("addServer", false), ("enableWsl", true)] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            crate::screenshot::setup(&mut app, "07");
+            app.host_windows = platform_windows;
+            app.client.state.wsl_on = false;
+            crate::anchors::enable(true);
+            for _ in 0..3 {
+                app.pump_demo();
+                window_frame(&ctx, &mut app, egui::RawInput { screen_rect: screen(), ..Default::default() });
+            }
+            assert!(!app.ui.settings);
+            assert!(app.ui.set.ssh.is_none());
+            assert!(!app.client.state.wsl_on);
+            let hub = app.demo.clone().unwrap();
+            let before = hub.requests().len();
+            let id = format!("firstRun.{anchor}");
+            let hit = crate::anchors::snapshot(&ctx)[&id].hit.unwrap();
+            click_at(&ctx, &mut app, hit.center(), PointerButton::Primary, Modifiers::NONE);
+            match anchor {
+                "refresh" => {
+                    let refreshed: Vec<_> = hub.requests().into_iter().skip(before)
+                        .filter(|(_, method, _)| method == "provider/refresh").collect();
+                    assert_eq!(refreshed.len(), 1);
+                    assert_eq!(refreshed[0].0.as_ref().map(|target| target.as_str()), Some("local"));
+                }
+                "addServer" => {
+                    assert!(app.ui.settings && app.ui.settings_page == yaac_core::settings::Page::Targets);
+                    assert!(app.ui.set.ssh.is_some());
+                }
+                _ => {
+                    assert!(app.ui.settings && app.ui.settings_page == yaac_core::settings::Page::Targets);
+                    assert!(app.client.state.wsl_on);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shell_markup_disclosures_open_only_the_requested_parts() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        crate::screenshot::setup(&mut app, "76");
+        crate::anchors::enable(true);
+        let frame = |app: &mut YaacApp| window_frame(&ctx, app, egui::RawInput { screen_rect: screen(), ..Default::default() });
+        for _ in 0..8 {
+            app.pump_demo();
+            frame(&mut app);
+        }
+        let key = threads::users();
+        let item = yaac_protocol::ItemId::new("um1");
+        let paste = (key.clone(), item.clone(), 1);
+        let context = (key, item);
+        assert!(!app.ui.expansion.pasted.contains(&paste));
+        assert!(!app.ui.expansion.context.contains(&context));
+        let anchor = crate::anchors::snapshot(&ctx)["transcript.markup.um1.paste.1"].hit.unwrap();
+        click_at(&ctx, &mut app, anchor.center(), egui::PointerButton::Primary, Modifiers::NONE);
+        assert!(app.ui.expansion.pasted.contains(&paste));
+        assert!(!app.ui.expansion.context.contains(&context));
+        frame(&mut app);
+        let anchor = crate::anchors::snapshot(&ctx)["transcript.markup.um1.context"].hit.unwrap();
+        click_at(&ctx, &mut app, anchor.center(), egui::PointerButton::Primary, Modifiers::NONE);
+        assert!(app.ui.expansion.pasted.contains(&paste));
+        assert!(app.ui.expansion.context.contains(&context));
+    }
+
+    #[test]
+    fn shell_split_keeps_title_and_content_aligned_and_returns_from_compact_agents() {
+        use egui::{Event, Key};
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        crate::screenshot::setup(&mut app, "02@e-pane");
+        crate::anchors::enable(true);
+        app.ui.pill_position = 0.73;
+        let thread = threads::orchestrator();
+        let ratio = app.browsers.areas[&thread].ratio;
+        let frame = |app: &mut YaacApp, width, events| window_frame(&ctx, app, egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 600.0))),
+            events, ..Default::default()
+        });
+        let snap = || crate::anchors::snapshot(&ctx);
+        for _ in 0..4 {
+            frame(&mut app, 960.0, vec![]);
+        }
+        assert_eq!(app.ui.chat_column.unwrap().width(), 448.0);
+        assert!(!snap().contains_key("agents.compact"));
+        assert_eq!(snap()["thread.title"].visual.left(), snap()["thread.subtitle"].visual.left());
+        assert_eq!(snap()["thread.title"].visual.left(), snap()["composer"].visual.left());
+        frame(&mut app, 1000.0, vec![]);
+        assert_eq!(app.ui.chat_column.unwrap().width(), 368.0);
+        assert_eq!(snap()["thread.title"].visual.left(), snap()["composer"].visual.left());
+        assert_eq!(snap()["agents.compact"].hit.unwrap().size(), egui::Vec2::splat(32.0));
+        assert!(app.ui.compact_agents_open.is_none());
+        let trigger = egui::Id::unique(("agents-compact", &thread));
+        let keys = |key| [true, false].into_iter().map(|pressed| Event::Key {
+            key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE,
+        }).collect();
+        for _ in 0..64 {
+            if ctx.memory(|m| m.has_focus(trigger)) { break; }
+            frame(&mut app, 1000.0, keys(Key::Tab));
+        }
+        assert!(ctx.memory(|m| m.has_focus(trigger)), "the compact trigger is reachable by Tab");
+        frame(&mut app, 1000.0, keys(Key::Enter));
+        frame(&mut app, 1000.0, vec![]);
+        assert_eq!(app.ui.compact_agents_open, Some(thread.clone()));
+        assert!(snap().contains_key("agents.compact.card"));
+        frame(&mut app, 1000.0, keys(Key::Escape));
+        frame(&mut app, 1000.0, vec![]);
+        assert!(app.ui.compact_agents_open.is_none());
+        assert!(!snap().contains_key("agents.compact.card"));
+        assert!(ctx.memory(|m| m.has_focus(trigger)));
+        frame(&mut app, 1000.0, keys(Key::Enter));
+        assert!(app.ui.compact_agents_open.is_some());
+        frame(&mut app, 1280.0, vec![]);
+        assert!(app.ui.compact_agents_open.is_none());
+        assert!(app.ui.floating_agents_open);
+        let focused = || ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id)).expect("a widget has focus").rect;
+        assert_eq!(focused(), snap()["agents.dock-button"].hit.unwrap());
+        frame(&mut app, 1280.0, keys(Key::Escape));
+        frame(&mut app, 1280.0, vec![]);
+        assert!(!app.ui.floating_agents_open);
+        assert_eq!(focused(), snap()["agents.pill.row.0"].hit.unwrap(), "Esc focuses the visible pill");
+        app.ui.sidebar.width = 380.0;
+        frame(&mut app, 1000.0, vec![]);
+        assert!(app.browsers.areas[&thread].fitted_tabs);
+        assert!(app.browsers.chat_visible(&thread), "the split falls back to the conversation tab");
+        assert!(!app.browsers.areas[&thread].full_screen);
+        frame(&mut app, 1280.0, vec![]);
+        assert!(!app.browsers.areas[&thread].fitted_tabs);
+        assert_eq!(app.browsers.areas[&thread].ratio, ratio);
+        assert_eq!(app.ui.pill_position, 0.73);
+        assert_eq!(app.ui.chat_column.unwrap().width(), 448.0);
+    }
+
+    #[test]
+    fn shell_sidebar_strip_keeps_undo_and_dismiss_reachable_without_stealing_focus() {
+        use egui::Key;
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        crate::screenshot::setup(&mut app, "82");
+        crate::anchors::enable(true);
+        let frame = |app: &mut YaacApp, width, events| window_frame(&ctx, app, egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 600.0))),
+            events, ..Default::default()
+        });
+        frame(&mut app, 1280.0, vec![]);
+        let text = app.client.move_notice.as_ref().unwrap().text.clone();
+        assert!(!crate::anchors::snapshot(&ctx).contains_key("sidebar.notice"));
+        for _ in 0..8 {
+            frame(&mut app, 960.0, vec![]);
+        }
+        let anchors = crate::anchors::snapshot(&ctx);
+        assert_eq!(anchors["sidebar.notice"].visual.left() - anchors["shell.sidebar"].visual.right(), 8.0);
+        assert_eq!(anchors["sidebar.move.undo"].hit.unwrap().height(), 32.0);
+        assert_eq!(app.client.move_notice.as_ref().unwrap().text, text);
+        let undo = egui::Id::unique("move-notice-undo");
+        assert!(!ctx.memory(|m| m.has_focus(undo)));
+        ctx.memory_mut(|m| m.request_focus(undo));
+        frame(&mut app, 960.0, vec![]);
+        assert!(ctx.memory(|m| m.has_focus(undo)), "Undo has keyboard focus");
+        frame(&mut app, 960.0, vec![press(Key::Tab, Modifiers::NONE)]);
+        let close = egui::Id::unique("selection-bar-close");
+        assert!(ctx.memory(|m| m.has_focus(close)), "Tab moves from Undo to Dismiss");
+        frame(&mut app, 960.0, vec![press(Key::Tab, Modifiers::NONE)]);
+        let settings = egui::Id::unique(("strip", "settings"));
+        assert!(ctx.memory(|m| m.has_focus(settings)), "Settings follows the notice");
+        frame(&mut app, 960.0, vec![egui::Event::ModifiersChanged(Modifiers::SHIFT), press(Key::Tab, Modifiers::SHIFT)]);
+        frame(&mut app, 960.0, vec![]);
+        assert!(ctx.memory(|m| m.has_focus(close)), "Shift+Tab returns to Dismiss, was {:?}", ctx.memory(|m| m.focused()));
+        let before = app.demo.as_ref().unwrap().requests().into_iter().filter(|(_, name, _)| name == "thread/move").count();
+        frame(&mut app, 960.0, vec![press(Key::Escape, Modifiers::NONE)]);
+        assert!(app.client.move_notice.is_none());
+        assert_eq!(app.demo.as_ref().unwrap().requests().into_iter().filter(|(_, name, _)| name == "thread/move").count(), before);
     }
 
     /// D140: the banner's **Take over** sends `thread/takeOver` with an operation id, once;
@@ -4017,7 +8404,7 @@ pub(crate) mod tests {
         let clock = std::cell::Cell::new(0.0_f64);
         let screen = || {
             clock.set(clock.get() + 0.1);
-            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 300.0))), time: Some(clock.get()), ..Default::default() }
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 500.0))), time: Some(clock.get()), ..Default::default() }
         };
         // Settle the layout at the bottom.
         for _ in 0..4 {
@@ -4084,14 +8471,15 @@ pub(crate) mod tests {
 
     /// Wheel notches up the long conversation from its bottom, then down from its top: what
     /// went wrong, and each block's guessed height against the one drawn.
-    fn wheel_notches(flat_guesses: bool) -> (Vec<String>, Vec<(f32, f32)>) {
+    fn wheel_notches(flat_guesses: bool, height: f32, zoom: f32) -> (Vec<String>, Vec<(f32, f32)>) {
         let ctx = egui::Context::default();
+        ctx.set_zoom_factor(zoom);
         let (mut app, _key) = long_varied_app(&ctx);
         app.ui.flat_guesses = flat_guesses;
         let clock = std::cell::Cell::new(0.0_f64);
         let screen = || {
             clock.set(clock.get() + 1.0 / 60.0);
-            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 800.0))), time: Some(clock.get()), ..Default::default() }
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, height))), time: Some(clock.get()), ..Default::default() }
         };
         let frame = |app: &mut YaacApp, input: egui::RawInput| {
             app.ui.geom.clear();
@@ -4173,10 +8561,16 @@ pub(crate) mod tests {
     /// other way. Guesses from the content are near the drawn heights.
     #[test]
     fn identical_wheel_notches_move_the_transcript_by_the_same_amount() {
-        let (problems, _) = wheel_notches(true);
+        let (problems, _) = wheel_notches(true, 1000.0, 1.0);
         assert!(problems.is_empty(), "flat guesses: {} problems:\n{}", problems.len(), problems.join("\n"));
-        let (problems, guessed) = wheel_notches(false);
+        let (problems, guessed) = wheel_notches(false, 1000.0, 1.0);
         assert!(problems.is_empty(), "guesses from the content: {} problems:\n{}", problems.len(), problems.join("\n"));
+        // The same at other heights and at 125 %: a measured height replacing a guess never
+        // steps the content against the wheel, whatever the content's phase on the pixel grid.
+        for (height, zoom) in [(1004.0, 1.0), (873.0, 1.0), (1000.0, 1.25), (950.0, 1.25)] {
+            let (problems, _) = wheel_notches(false, height, zoom);
+            assert!(problems.is_empty(), "{height} high at {zoom}: {} problems:\n{}", problems.len(), problems.join("\n"));
+        }
         let off: f32 = guessed.iter().map(|(g, d)| (g - d).abs()).sum();
         let drawn: f32 = guessed.iter().map(|(_, d)| d).sum();
         assert!(guessed.len() > 30 && off < drawn * 0.1, "guesses {off} off over {drawn} drawn");
@@ -4347,6 +8741,62 @@ pub(crate) mod tests {
         keys(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
         assert!(app.ui.commander.is_none());
         assert!(app.ui.ordering.running_only);
+    }
+
+    #[test]
+    fn commander_keyboard_moves_between_results_and_activates_the_cursor() {
+        use yaac_core::commands::{Cmd, def_of};
+        use yaac_core::commander::Row;
+
+        for movement in [Key::ArrowUp, Key::ArrowDown, Key::Home, Key::End] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            app.apply(vec![Action::Open(threads::orchestrator())]);
+            keys(&ctx, &mut app, vec![]);
+            keys(&ctx, &mut app, vec![press(Key::Space, CTRL)]);
+            keys(&ctx, &mut app, vec![egui::Event::Text("zoom".into())]);
+            let palette = app.ui.commander.as_ref().unwrap();
+            let results: Vec<Cmd> = crate::commander::rows(&app, palette).into_iter().filter_map(|row| match row {
+                Row::Cmd(row) if row.avail.enabled() => Some(row.cmd),
+                _ => None,
+            }).collect();
+            assert!(results.len() >= 3, "query has at least three enabled results");
+            let expected = match movement {
+                Key::ArrowUp | Key::End => *results.last().unwrap(),
+                Key::ArrowDown => results[1],
+                Key::Home => results[0],
+                _ => unreachable!(),
+            };
+            if movement == Key::Home {
+                keys(&ctx, &mut app, vec![press(Key::End, Modifiers::NONE)]);
+            }
+            keys(&ctx, &mut app, vec![press(movement, Modifiers::NONE)]);
+            assert!(ctx.text_edit_focused(), "navigation keeps the query focused");
+            keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+            assert!(app.ui.commander.is_none(), "{movement:?}");
+            assert_eq!(app.ui.recent.first().map(String::as_str), Some(def_of(expected).id), "{movement:?}");
+        }
+    }
+
+    #[test]
+    fn commander_escape_returns_to_the_previous_level_then_to_the_opener() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        app.apply(vec![Action::Open(threads::orchestrator())]);
+        app.ui.focus_search = true;
+        keys(&ctx, &mut app, vec![]);
+        let opener = ctx.memory(|m| m.focused()).expect("sidebar search is focused");
+        keys(&ctx, &mut app, vec![press(Key::Space, CTRL)]);
+        keys(&ctx, &mut app, vec![egui::Event::Text("change model".into())]);
+        keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+        assert!(app.ui.commander.as_ref().unwrap().step.is_some());
+        keys(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+        let palette = app.ui.commander.as_ref().expect("Esc only removes the step");
+        assert!(palette.step.is_none());
+        assert_eq!(palette.query, "change model");
+        keys(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+        assert!(app.ui.commander.is_none());
+        assert_eq!(ctx.memory(|m| m.focused()), Some(opener));
     }
 
     /// Ctrl+Space → "Find a thread…" → the thread whose title is `title`.
@@ -4535,8 +8985,9 @@ pub(crate) mod tests {
         // Right-click one of them: the selection's menu.
         click_row(&ctx, &mut app, &billing, egui::PointerButton::Secondary, Modifiers::NONE);
         assert_eq!(app.ui.menu, Some(Menu::Selection(billing.clone())));
-        // Its first entry, "Archive selected (2)…", opens one confirmation for both.
-        let item = app.ui.list_rows.iter().find(|(k, _)| *k == billing).map(|(_, r)| egui::pos2(r.right() + 60.0, r.top() + 16.0)).unwrap();
+        // Its first entry, "Archive selected (2)…", opens one confirmation for both. The menu
+        // opened at the click point (the row's centre), its first row under it.
+        let item = app.ui.list_rows.iter().find(|(k, _)| *k == billing).map(|(_, r)| r.center() + egui::vec2(60.0, yaac_core::design::menu::PAD + yaac_core::design::row::ONE / 2.0)).unwrap();
         click_at(&ctx, &mut app, item, egui::PointerButton::Primary, Modifiers::NONE);
         let review = app.client.family_archive_review.as_ref().unwrap().dialog(|_| String::new());
         assert_eq!(review.title, "Cannot archive the selected families yet");
@@ -4601,19 +9052,26 @@ pub(crate) mod tests {
         let applies = || hub.requests().into_iter().filter(|(_, method, _)| {
             method == yaac_protocol::attach::names::THREAD_FAMILY_APPLY
         }).map(|(_, _, params)| params).collect::<Vec<_>>();
-        crate::screenshot::family_archive_demo(&mut app, false);
-        let review = app.client.family_archive_review.as_mut().unwrap();
-        review.selection.action = yaac_protocol::ThreadFamilyAction::Delete;
-        review.result.as_mut().unwrap().as_mut().unwrap().selection.action = yaac_protocol::ThreadFamilyAction::Delete;
-        let dialog = review.dialog(|_| "Fixture target".into());
+        let fixture = |app: &mut YaacApp| {
+            crate::screenshot::family_archive_demo(app, false);
+            let review = app.client.family_archive_review.as_mut().unwrap();
+            review.selection.action = yaac_protocol::ThreadFamilyAction::Delete;
+            review.result.as_mut().unwrap().as_mut().unwrap().selection.action = yaac_protocol::ThreadFamilyAction::Delete;
+            review.dialog(|_| "Fixture target".into())
+        };
+        let dialog = fixture(&mut app);
         assert_eq!(dialog.title, "Delete “Migration coordinator” and its 2 workers?");
         assert!(dialog.body().contains("cannot always detect sessions opened outside YAAC"));
         assert!(applies().is_empty());
+        let modal = egui::Id::unique(("ux-dialog", crate::dialogs::FAMILY_ARCHIVE_REVIEW));
         keys(&ctx, &mut app, vec![]);
+        assert!(ctx.memory(|memory| memory.has_focus(modal.with("action.cancel"))));
         keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
         assert!(applies().is_empty());
-        assert!(app.client.family_archive_review.is_some());
+        fixture(&mut app);
+        keys(&ctx, &mut app, vec![]);
         keys(&ctx, &mut app, vec![press(Key::Tab, Modifiers::NONE)]);
+        assert!(ctx.memory(|memory| memory.has_focus(modal.with("action.confirm"))));
         keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
         assert!(applies().is_empty());
         keys(&ctx, &mut app, vec![press(Key::Space, Modifiers::NONE)]);
@@ -4635,6 +9093,7 @@ pub(crate) mod tests {
         let hub = app.demo.clone().unwrap();
         let users = threads::users();
         let billing = threads::billing();
+        crate::anchors::enable(true);
         keys(&ctx, &mut app, vec![]);
         assert!(app.ui.list_rows.iter().any(|(key, _)| *key == threads::ci()));
         assert!(app.client.family_archive_review.is_none());
@@ -4645,9 +9104,8 @@ pub(crate) mod tests {
         click_row(&ctx, &mut app, &billing, egui::PointerButton::Primary, CTRL);
         click_row(&ctx, &mut app, &billing, egui::PointerButton::Secondary, Modifiers::NONE);
         assert_eq!(app.ui.menu, Some(Menu::Selection(billing.clone())));
-        let rect = app.ui.list_rows.iter().find(|(key, _)| *key == billing).unwrap().1;
-        click_at(&ctx, &mut app, egui::pos2(rect.right() + 60.0, rect.top() + 16.0),
-            egui::PointerButton::Primary, Modifiers::NONE);
+        keys(&ctx, &mut app, vec![]);
+        shell_press_anchor(&mut app, &ctx, "menu.item.bulk.delete");
 
         let requests = hub.requests();
         let forecasts: Vec<_> = requests.iter().filter(|(_, method, _)|
@@ -4680,6 +9138,506 @@ pub(crate) mod tests {
 
     fn row_of(app: &YaacApp, key: &ThreadKey) -> egui::Pos2 {
         app.ui.list_rows.iter().find(|(k, _)| k == key).map(|(_, r)| r.center()).unwrap_or_else(|| panic!("{key:?} is drawn"))
+    }
+
+    fn discovery_scene(ctx: &egui::Context) -> YaacApp {
+        let mut app = demo_app(ctx);
+        crate::screenshot::setup(&mut app, "discovery");
+        crate::anchors::enable(true);
+        keys(ctx, &mut app, vec![]);
+        app
+    }
+
+    fn discovery_hit(ctx: &egui::Context, id: &str) -> egui::Rect {
+        crate::anchors::snapshot(ctx).get(id)
+            .and_then(|anchor| anchor.hit).unwrap_or_else(|| panic!("{id} has no hit"))
+    }
+
+    fn discovery_click(ctx: &egui::Context, app: &mut YaacApp, id: &str, button: egui::PointerButton) {
+        click_at(ctx, app, discovery_hit(ctx, id).center(), button, Modifiers::NONE);
+        keys(ctx, app, vec![]);
+    }
+
+    #[test]
+    fn discovery_more_stays_live_crossing_the_eye_and_its_menu_reveals_the_project() {
+        use egui::{Event, PointerButton};
+        let ctx = egui::Context::default();
+        let mut app = discovery_scene(&ctx);
+        let group = "sidebar.group.g|p:devbox/portal-api|m:devbox";
+        let eye = format!("{group}.discovered");
+        let more = format!("{group}.more");
+        let hidden = ThreadKey::new("devbox", "portal-external-0");
+        assert!(!app.ui.list_order.contains(&hidden));
+        assert!(app.ui.menu.is_none());
+        keys(&ctx, &mut app, vec![Event::PointerMoved(discovery_hit(&ctx, group).center())]);
+        let trailing_position = discovery_hit(&ctx, &more).center();
+        keys(&ctx, &mut app, vec![Event::PointerMoved(discovery_hit(&ctx, &eye).center())]);
+        assert_eq!(discovery_hit(&ctx, &more).center(), trailing_position);
+        keys(&ctx, &mut app, vec![Event::PointerMoved(trailing_position)]);
+        assert_eq!(discovery_hit(&ctx, &more).center(), trailing_position);
+        click_at(&ctx, &mut app, trailing_position, PointerButton::Primary, Modifiers::NONE);
+        keys(&ctx, &mut app, vec![]);
+        assert_eq!(app.ui.menu, Some(Menu::Header("g|p:devbox/portal-api|m:devbox".into())));
+        assert!(!app.ui.list_order.contains(&hidden));
+        discovery_click(&ctx, &mut app, "menu.item.section.discovered", PointerButton::Primary);
+        assert!(app.ui.list_order.contains(&hidden));
+        assert!(app.ui.menu.is_none());
+    }
+
+    #[test]
+    fn discovery_strip_project_menu_reveals_a_previously_hidden_session() {
+        use egui::PointerButton;
+        let ctx = egui::Context::default();
+        let mut app = discovery_scene(&ctx);
+        app.ui.sidebar.collapsed = true;
+        keys(&ctx, &mut app, vec![]);
+        let hidden = ThreadKey::new("devbox", "portal-external-0");
+        let row = "sidebar.row.devbox/portal-external-0";
+        assert!(!crate::commander::sidebar_order(&app).contains(&hidden));
+        assert!(!crate::anchors::snapshot(&ctx).contains_key(row));
+        discovery_click(&ctx, &mut app, "sidebar.group.g|p:devbox/portal-api|m:devbox", PointerButton::Secondary);
+        assert_eq!(app.ui.menu, Some(Menu::Header("strip:g|p:devbox/portal-api|m:devbox".into())));
+        discovery_click(&ctx, &mut app, "menu.item.section.discovered", PointerButton::Primary);
+        assert!(crate::commander::sidebar_order(&app).contains(&hidden));
+        assert!(crate::anchors::snapshot(&ctx).contains_key(row));
+    }
+
+    #[test]
+    fn discovery_machine_only_headers_align_their_eyes_and_offer_hidden_session_actions() {
+        let ctx = egui::Context::default();
+        let mut app = discovery_scene(&ctx);
+        app.ui.grouping.project = false;
+        keys(&ctx, &mut app, vec![]);
+        let gpu = "sidebar.group.g|m:gpu-box";
+        let hidden = ThreadKey::new("gpu-box", "sdk-external-0");
+        assert!(!app.ui.list_order.contains(&hidden));
+        assert_eq!(discovery_hit(&ctx, "sidebar.group.g|m:devbox.discovered").right(),
+            discovery_hit(&ctx, "sidebar.group.g|m:gpu-box.discovered").right());
+
+        discovery_click(&ctx, &mut app, gpu, egui::PointerButton::Secondary);
+        assert_eq!(app.ui.menu, Some(Menu::Header("g|m:gpu-box".into())));
+        assert!(crate::anchors::snapshot(&ctx).contains_key("menu.item.section.discovered"));
+        keys(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![]);
+        assert!(app.ui.menu.is_none());
+        ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique(("header-disclosure", "g|m:gpu-box"))));
+        keys(&ctx, &mut app, vec![press(Key::F10, Modifiers::SHIFT)]);
+        keys(&ctx, &mut app, vec![]);
+        assert_eq!(app.ui.menu, Some(Menu::Header("g|m:gpu-box".into())));
+        assert!(!app.ui.list_order.contains(&hidden));
+        discovery_click(&ctx, &mut app, "menu.item.section.discovered", egui::PointerButton::Primary);
+        assert!(app.ui.list_order.contains(&hidden));
+    }
+
+    #[test]
+    fn discovery_registered_project_reveal_survives_machine_grouping_and_hub_preference_reload() {
+        use egui::PointerButton::Primary;
+        use yaac_core::prefs::keys::SIDEBAR_DISCOVERY;
+        let ctx = egui::Context::default();
+        let mut app = discovery_scene(&ctx);
+        let row = ThreadKey::new("devbox", "portal-external-0");
+        let eye = "sidebar.group.g|p:devbox/portal-api|m:devbox.discovered";
+        assert!(app.ui.grouping.machine && app.ui.grouping.project);
+        assert!(!app.ui.list_order.contains(&row));
+        discovery_click(&ctx, &mut app, eye, Primary);
+        assert!(app.ui.list_order.contains(&row));
+        for expected in [false, true] {
+            discovery_click(&ctx, &mut app, "sidebar.search.group", Primary);
+            discovery_click(&ctx, &mut app, "menu.item.group.machine", Primary);
+            assert_eq!(app.ui.grouping.machine, expected);
+            assert!(app.ui.grouping.project);
+            keys(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+            assert!(app.ui.list_order.contains(&row));
+        }
+        let stored = app.ui.prefs().value(SIDEBAR_DISCOVERY);
+        assert_eq!(stored, serde_json::json!({"projectsOpen":false,"revealedSections":["g|p:devbox/portal-api"]}));
+        let other_ctx = egui::Context::default();
+        let mut reloaded = discovery_scene(&other_ctx);
+        reloaded.ui.grouping.machine = false;
+        keys(&other_ctx, &mut reloaded, vec![]);
+        assert!(!reloaded.ui.list_order.contains(&row));
+        reloaded.apply_stored_prefs(&[(SIDEBAR_DISCOVERY.into(), stored)]);
+        keys(&other_ctx, &mut reloaded, vec![]);
+        assert!(reloaded.ui.list_order.contains(&row));
+    }
+
+    #[test]
+    fn discovery_unsupported_older_is_not_retried_until_the_target_reconnects() {
+        use egui::PointerButton::{Primary, Secondary};
+        use yaac_core::sidebar_discovery::OlderScope;
+        use yaac_protocol::attach::{ConnectionStatus, TargetStateParams};
+        use yaac_protocol::rpc::{ErrorCode, ErrorObject};
+        let ctx = egui::Context::default();
+        let mut app = discovery_scene(&ctx);
+        let hub = app.demo.clone().unwrap();
+        let target = TargetId::new("devbox");
+        let warehouse = OlderScope { target: target.clone(), folder: "/work/data/warehouse".into() };
+        let api = OlderScope { target: target.clone(), folder: "/work/portal/api".into() };
+        let calls = || hub.requests().iter().filter(|(_, method, _)| method == "thread/older").count();
+        let group = "sidebar.group.g|p:devbox/warehouse|m:devbox";
+        let fetch = format!("{group}.older.fetch");
+        let status = format!("{group}.older.status");
+        hub.queue_older_page(Err(ErrorObject::new(ErrorCode::MethodNotFound, "thread/older")));
+        assert_eq!(calls(), 0);
+        discovery_click(&ctx, &mut app, &fetch, Primary);
+        app.pump_demo();
+        keys(&ctx, &mut app, vec![]);
+        assert_eq!(calls(), 1);
+        assert!(crate::anchors::snapshot(&ctx).contains_key(&status));
+        assert!(!crate::anchors::snapshot(&ctx).contains_key(&fetch));
+        assert!(!crate::anchors::snapshot(&ctx).contains_key(
+            "sidebar.group.g|p:devbox/portal-api|m:devbox.older.status"));
+        app.client.fetch_sidebar_older(warehouse);
+        app.client.fetch_sidebar_older(api);
+        assert_eq!(calls(), 1, "no folder on that target can send a second request");
+        for strip in [false, true] {
+            app.ui.sidebar.collapsed = strip;
+            keys(&ctx, &mut app, vec![]);
+            let section = "g|p:devbox/portal-api|m:devbox";
+            discovery_click(&ctx, &mut app, &format!("sidebar.group.{section}"), Secondary);
+            let prefix = if strip { "strip:" } else { "" };
+            assert_eq!(app.ui.menu, Some(Menu::Header(format!("{prefix}{section}"))));
+            let menu = crate::anchors::snapshot(&ctx);
+            assert!(menu.contains_key("menu.item.section.olderUnsupported"));
+            assert!(!menu.contains_key("menu.item.section.showOlder"));
+            keys(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+            keys(&ctx, &mut app, vec![]);
+        }
+        let online = app.client.state.target(&target).unwrap().entry.state.clone();
+        let mut offline = online.clone();
+        offline.status = ConnectionStatus::Offline;
+        app.client.state.apply_target_state(TargetStateParams { id: target.clone(), state: offline, enabled: true });
+        app.client.state.apply_target_state(TargetStateParams { id: target, state: online, enabled: true });
+        app.ui.sidebar.collapsed = false;
+        keys(&ctx, &mut app, vec![]);
+        assert_eq!(calls(), 1, "reconnect does not automatically resend");
+        discovery_click(&ctx, &mut app, &fetch, Primary);
+        assert_eq!(calls(), 2, "the next connection can be asked explicitly");
+    }
+
+    #[test]
+    fn discovery_eye_and_aggregate_toggle_independently_with_pointer_and_keyboard() {
+        let ctx = egui::Context::default();
+        let mut app = discovery_scene(&ctx);
+        let section = "g|p:devbox/portal-api|m:devbox";
+        let eye = format!("sidebar.group.{section}.discovered");
+        let external = ThreadKey::new("devbox", "portal-external-0");
+        let urgent = ThreadKey::new("devbox", "scratch-active-0");
+        let dormant = ThreadKey::new("devbox", "scratch-idle-0");
+
+        assert!(!app.ui.list_order.contains(&external));
+        assert!(!app.ui.list_order.contains(&dormant));
+        assert!(app.ui.list_order.contains(&urgent));
+        assert!(!app.ui.sidebar_discovery.projects_open);
+        let hit = discovery_hit(&ctx, &eye);
+        let header = discovery_hit(&ctx, &format!("sidebar.group.{section}"));
+        assert!(header.right() < hit.left());
+        click_at(&ctx, &mut app, hit.center(), egui::PointerButton::Primary, Modifiers::NONE);
+        keys(&ctx, &mut app, vec![]);
+        assert!(app.ui.list_order.contains(&external));
+        assert!(app.ui.sidebar_discovery.revealed_sections.contains("g|p:devbox/portal-api"));
+        assert!(!app.ui.sidebar_discovery.projects_open);
+        let caption = crate::anchors::snapshot(&ctx)[&format!("{eye}.header")];
+        assert_eq!(caption.visual.height(), 24.0);
+        assert_eq!(caption.text.unwrap().left(), 44.0);
+
+        let header = discovery_hit(&ctx, &format!("sidebar.group.{section}"));
+        click_at(&ctx, &mut app, header.center(), egui::PointerButton::Primary, Modifiers::NONE);
+        keys(&ctx, &mut app, vec![]);
+        assert!(app.ui.collapsed_groups.contains(section));
+        assert!(app.ui.sidebar_discovery.revealed_sections.contains("g|p:devbox/portal-api"));
+        assert!(!app.ui.list_order.contains(&external));
+
+        let eye_hit = discovery_hit(&ctx, &eye);
+        click_at(&ctx, &mut app, eye_hit.center(), egui::PointerButton::Primary, Modifiers::NONE);
+        keys(&ctx, &mut app, vec![]);
+        assert!(!app.ui.collapsed_groups.contains(section));
+        assert!(app.ui.list_order.contains(&external));
+
+        ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique(&eye)));
+        keys(&ctx, &mut app, vec![press(Key::Space, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![]);
+        assert!(!app.ui.list_order.contains(&external));
+        assert!(!app.ui.sidebar_discovery.revealed_sections.contains("g|p:devbox/portal-api"));
+        assert!(app.ui.list_order.contains(&urgent));
+
+        let hit = discovery_hit(&ctx, "sidebar.group.discovered-projects");
+        click_at(&ctx, &mut app, hit.center(), egui::PointerButton::Primary, Modifiers::NONE);
+        keys(&ctx, &mut app, vec![]);
+        assert!(app.ui.sidebar_discovery.projects_open);
+        assert!(app.ui.list_order.contains(&dormant));
+        assert!(app.ui.list_order.contains(&urgent));
+        assert!(!app.ui.list_order.contains(&external));
+    }
+
+    #[test]
+    fn discovery_commander_defaults_to_the_open_project_and_changes_its_eye_only() {
+        let ctx = egui::Context::default();
+        let mut app = discovery_scene(&ctx);
+        let external = ThreadKey::new("devbox", "portal-external-0");
+        assert!(!app.ui.list_order.contains(&external));
+        keys(&ctx, &mut app, vec![press(Key::Space, CTRL)]);
+        keys(&ctx, &mut app, vec![egui::Event::Text("show or hide discovered sessions".into())]);
+        keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+        assert_eq!(app.ui.commander.as_ref().and_then(|c| c.step), Some((yaac_core::commands::Cmd::DiscoveredSessions, yaac_core::commands::StepKind::DiscoveredSessions)));
+        keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![]);
+        assert!(app.ui.commander.is_none());
+        assert!(app.ui.list_order.contains(&external));
+        assert_eq!(app.ui.sidebar_discovery.revealed_sections.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["g|p:devbox/portal-api"]);
+    }
+
+    #[test]
+    fn discovery_show_older_requests_the_paused_folder_pages_and_pins_through_the_hub() {
+        use yaac_core::sidebar_discovery::OlderScope;
+        use yaac_protocol::methods::names::THREAD_OLDER;
+        use yaac_protocol::rpc::{ErrorCode, ErrorObject};
+
+        let ctx = egui::Context::default();
+        let mut app = discovery_scene(&ctx);
+        let hub = app.demo.clone().unwrap();
+        let key = ThreadKey::new("devbox", "warehouse-older-fixture");
+        let folder = "/work/data/warehouse";
+        let scope = OlderScope { target: TargetId::new("devbox"), folder: folder.into() };
+        let mut summary = app.client.state.summary(&threads::fix()).unwrap().clone();
+        summary.id = key.thread.clone();
+        summary.title = "Validate quarterly import".into();
+        summary.cwd = folder.into();
+        summary.project = None;
+        summary.origin_kind = yaac_protocol::OriginKind::Interactive;
+        hub.queue_older_page(Err(ErrorObject::new(ErrorCode::InternalError, "The session index is temporarily busy.")));
+        hub.queue_older_page(Ok(yaac_protocol::ThreadOlderResult {
+            threads: vec![summary.clone()], cursor: Some("old-next".into()),
+        }));
+        hub.queue_older_page(Ok(yaac_protocol::ThreadOlderResult { threads: vec![summary], cursor: None }));
+        let path = "sidebar.group.g|p:devbox/warehouse|m:devbox.older";
+        let fetch = format!("{path}.fetch");
+        let rpc = || hub.requests().into_iter().filter(|(_, method, _)| method == THREAD_OLDER)
+            .map(|(target, _, params)| (target.unwrap().to_string(), params)).collect::<Vec<_>>();
+
+        assert!(rpc().is_empty());
+        assert!(!app.client.state.sidebar_older.contains_key(&scope));
+        assert!(app.client.state.summary(&key).is_none());
+        let click = |app: &mut YaacApp, id: &str| {
+            click_at(&ctx, app, discovery_hit(&ctx, id).center(), egui::PointerButton::Primary, Modifiers::NONE);
+            app.pump_demo();
+            keys(&ctx, app, vec![]);
+        };
+        click(&mut app, &fetch);
+        assert_eq!(rpc(), vec![("devbox".into(), serde_json::json!({"folder":"/work/data/warehouse"}))]);
+        assert_eq!(app.client.state.sidebar_older[&scope].error.as_ref().map(|error| error.reason.as_str()), Some("The session index is temporarily busy."));
+        assert!(crate::anchors::snapshot(&ctx).contains_key(&format!("{path}.status")));
+        assert!(app.client.state.sidebar_older[&scope].rows.is_empty());
+
+        click(&mut app, &fetch);
+        assert_eq!(app.client.state.sidebar_older[&scope].rows[0].id.as_str(), "warehouse-older-fixture");
+        assert!(app.client.state.sidebar_older[&scope].error.is_none());
+        assert!(app.client.state.summary(&key).is_none(), "results do not enter the index");
+        assert!(app.client.state.find.is_none());
+        click(&mut app, &fetch);
+        assert_eq!(rpc(), vec![
+            ("devbox".into(), serde_json::json!({"folder":"/work/data/warehouse"})),
+            ("devbox".into(), serde_json::json!({"folder":"/work/data/warehouse"})),
+            ("devbox".into(), serde_json::json!({"folder":"/work/data/warehouse","cursor":"old-next"})),
+        ]);
+        assert_eq!(app.client.state.sidebar_older[&scope].rows.len(), 1, "a repeated cursor result is deduplicated");
+        assert!(app.client.state.sidebar_older[&scope].cursor.is_none());
+
+        assert!(!app.client.state.is_pinned(&key));
+        click(&mut app, &format!("{path}.result.{key}.pin"));
+        assert!(app.client.state.is_pinned(&key));
+        assert!(app.ui.list_order.contains(&key));
+        let pins = hub.requests().into_iter().filter(|(_, method, p)| {
+            method == "hub/view/set" && p.get("pinned").is_some()
+        }).map(|(_, _, p)| p).collect::<Vec<_>>();
+        assert_eq!(pins, [serde_json::json!({"target":"devbox","threadId":"warehouse-older-fixture","pinned":true})]);
+    }
+
+    #[test]
+    fn discovery_aggregate_is_keyboard_operable_in_the_minimum_strip() {
+        let ctx = egui::Context::default();
+        let mut app = discovery_scene(&ctx);
+        let frame = |app: &mut YaacApp, events| {
+            full_pass(&ctx, app, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, crate::DESKTOP_SPLIT_FIXTURE_SIZE.into())),
+                events, ..Default::default()
+            });
+        };
+        frame(&mut app, vec![]);
+        crate::ux_side::request_scroll(&ctx, "strip.scroll", 560.0);
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![]);
+        let anchor = "sidebar.group.discovered-projects";
+        let hit = discovery_hit(&ctx, anchor);
+        assert_eq!(hit.width(), 32.0);
+        assert!(hit.height() > 32.0);
+        assert_eq!(hit.left(), 8.0);
+        let hidden = ThreadKey::new("devbox", "scratch-idle-0");
+        assert!(!app.ui.sidebar_discovery.projects_open);
+        assert!(!crate::commander::sidebar_order(&app).contains(&hidden));
+        ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique(anchor)));
+        frame(&mut app, vec![press(Key::Space, Modifiers::NONE)]);
+        frame(&mut app, vec![]);
+        assert!(app.ui.sidebar_discovery.projects_open);
+        assert!(crate::commander::sidebar_order(&app).contains(&hidden));
+    }
+
+    #[test]
+    fn discovery_strip_project_menu_opens_an_older_result_at_the_window_minimum() {
+        use egui::{Event, PointerButton};
+        let ctx = egui::Context::default();
+        let mut app = discovery_scene(&ctx);
+        let hub = app.demo.clone().unwrap();
+        let key = ThreadKey::new("devbox", "older-strip-result");
+        let mut summary = app.client.state.summary(&threads::fix()).unwrap().clone();
+        summary.id = key.thread.clone();
+        summary.title = "Older import checklist".into();
+        summary.cwd = "/work/portal/api".into();
+        summary.origin_kind = yaac_protocol::OriginKind::Interactive;
+        hub.queue_older_page(Ok(yaac_protocol::ThreadOlderResult { threads: vec![summary], cursor: None }));
+
+        let frame = |app: &mut YaacApp, events| {
+            full_pass(&ctx, app, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, crate::DESKTOP_SPLIT_FIXTURE_SIZE.into())),
+                events, ..Default::default()
+            });
+        };
+        let click = |app: &mut YaacApp, id: &str, button| {
+            let pos = discovery_hit(&ctx, id).center();
+            frame(app, vec![Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                frame(app, vec![Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE }]);
+            }
+            frame(app, vec![]);
+        };
+        frame(&mut app, vec![]);
+        let section = "sidebar.group.g|p:devbox/portal-api|m:devbox";
+        assert_eq!(discovery_hit(&ctx, section).width(), 32.0);
+        assert_ne!(app.client.state.selected_thread(), Some(&key));
+        assert!(!hub.requests().iter().any(|(_, method, _)| method == "thread/older"));
+        click(&mut app, section, PointerButton::Secondary);
+        click(&mut app, "menu.item.section.showOlder", PointerButton::Primary);
+        assert!(app.client.state.summary(&key).is_none());
+        let requests = hub.requests();
+        let older: Vec<_> = requests.iter().filter(|(_, m, _)| m == "thread/older").collect();
+        assert_eq!(older.len(), 1);
+        assert_eq!(older[0].0.as_ref().unwrap().as_str(), "devbox");
+        assert_eq!(older[0].2, serde_json::json!({"folder":"/work/portal/api"}));
+
+        click(&mut app, "menu.item.section.older.devbox/older-strip-result", PointerButton::Primary);
+        assert_eq!(app.client.state.selected_thread(), Some(&key));
+        assert!(hub.requests().iter().any(|(target, method, params)| {
+            target.as_ref().is_some_and(|target| target.as_str() == "devbox")
+                && method == "thread/subscribe" && params["threadId"] == "older-strip-result"
+        }));
+    }
+
+    #[test]
+    fn discovery_dismiss_all_uses_the_hidden_siblings_of_the_displayed_folder() {
+        let ctx = egui::Context::default();
+        let mut app = discovery_scene(&ctx);
+        let hub = app.demo.clone().unwrap();
+        let urgent = ThreadKey::new("devbox", "scratch-active-0");
+        let sibling = ThreadKey::new("devbox", "scratch-active-1");
+        assert!(app.ui.list_order.contains(&urgent));
+        assert!(!app.ui.list_order.contains(&sibling));
+        assert!(!app.client.state.is_dismissed(&sibling));
+        assert!(!hub.requests().iter().any(|(_, method, p)| method == "hub/view/set" && p["dismissed"] == true));
+
+        let header = discovery_hit(&ctx, "sidebar.group.g|t:devbox:/work/integration/experiments|m:devbox");
+        click_at(&ctx, &mut app, header.center(), egui::PointerButton::Secondary, Modifiers::NONE);
+        keys(&ctx, &mut app, vec![]);
+        let dismiss = discovery_hit(&ctx, "menu.item.section.dismissAll");
+        click_at(&ctx, &mut app, dismiss.center(), egui::PointerButton::Primary, Modifiers::NONE);
+        keys(&ctx, &mut app, vec![]);
+
+        let requests = hub.requests();
+        let mut dismissed: Vec<_> = requests.iter()
+            .filter(|(_, method, p)| method == "hub/view/set" && p["dismissed"] == true)
+            .map(|(_, _, p)| (p["target"].as_str().unwrap(), p["threadId"].as_str().unwrap())).collect();
+        dismissed.sort_unstable();
+        assert_eq!(dismissed, [
+            ("devbox", "scratch-active-0"), ("devbox", "scratch-active-1"),
+            ("devbox", "scratch-active-2"), ("devbox", "scratch-active-3"),
+            ("devbox", "scratch-active-4"),
+        ]);
+        assert!(app.client.state.is_dismissed(&sibling));
+        assert!(app.ui.list_order.contains(&urgent), "dismissal does not conceal a thread that still needs the user");
+    }
+
+    #[test]
+    fn discovery_create_project_adopts_one_displayed_folder_after_cancel_sends_nothing() {
+        let ctx = egui::Context::default();
+        let mut app = discovery_scene(&ctx);
+        let hub = app.demo.clone().unwrap();
+        let folder = "/work/integration/experiments";
+        let header = "sidebar.group.g|t:devbox:/work/integration/experiments|m:devbox";
+        let requests = || hub.requests().into_iter().filter(|(_, method, _)| method == "project/create").collect::<Vec<_>>();
+        let open = |app: &mut YaacApp| {
+            click_at(&ctx, app, discovery_hit(&ctx, header).center(), egui::PointerButton::Secondary, Modifiers::NONE);
+            keys(&ctx, app, vec![]);
+            let create = discovery_hit(&ctx, "menu.item.section.createProject");
+            click_at(&ctx, app, create.center(), egui::PointerButton::Primary, Modifiers::NONE);
+            keys(&ctx, app, vec![]);
+            let draft = app.ui.create_project.as_ref().unwrap();
+            assert_eq!(draft.target.as_str(), "devbox");
+            assert_eq!(draft.folder.trim_end_matches('/'), "/work/integration/experiments");
+        };
+        assert!(requests().is_empty());
+        assert!(!app.client.state.projects.iter().any(|project| project.folder == folder));
+        open(&mut app);
+        keys(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![]);
+        assert!(app.ui.create_project.is_none());
+        assert!(requests().is_empty());
+        assert!(!app.client.state.projects.iter().any(|project| project.folder == folder));
+
+        open(&mut app);
+        let submit = discovery_hit(&ctx, "dialog.create-project.action.create");
+        click_at(&ctx, &mut app, submit.center(), egui::PointerButton::Primary, Modifiers::NONE);
+        app.pump_demo();
+        keys(&ctx, &mut app, vec![]);
+        let created = requests();
+        assert_eq!(created.len(), 1);
+        assert_eq!(created[0].0.as_ref().unwrap().as_str(), "devbox");
+        assert_eq!(created[0].2["folder"].as_str().unwrap().trim_end_matches('/'), "/work/integration/experiments");
+        assert_eq!(created[0].2["name"], "experiments");
+        assert!(created[0].2["opId"].as_str().is_some_and(|id| !id.is_empty()));
+        assert_eq!(app.client.state.projects.iter().filter(|project| project.folder == folder).count(), 1);
+        assert!(app.ui.create_project.is_none());
+    }
+
+    #[test]
+    fn discovery_project_menu_toggles_p428_for_the_displayed_registration() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        app.open(&threads::fix(), None);
+        crate::anchors::enable(true);
+        keys(&ctx, &mut app, vec![]);
+        let hub = app.demo.clone().unwrap();
+        let requests = || hub.requests().into_iter()
+            .filter(|(_, method, _)| method == "project/setDiscovery").collect::<Vec<_>>();
+        let project = "devbox/p1";
+        let group = "sidebar.group.g|p:devbox/p1|m:devbox";
+        assert_eq!(app.client.state.project(project).unwrap().discovery, Some(true));
+        assert!(requests().is_empty());
+        for (index, enabled) in [false, true].into_iter().enumerate() {
+            assert_eq!(app.client.state.project(project).unwrap().discovery, Some(!enabled));
+            click_at(&ctx, &mut app, discovery_hit(&ctx, group).center(), egui::PointerButton::Secondary, Modifiers::NONE);
+            keys(&ctx, &mut app, vec![]);
+            let action = discovery_hit(&ctx, "menu.item.section.discovery");
+            click_at(&ctx, &mut app, action.center(), egui::PointerButton::Primary, Modifiers::NONE);
+            app.pump_demo();
+            keys(&ctx, &mut app, vec![]);
+            assert_eq!(app.client.state.project(project).unwrap().discovery, Some(enabled));
+            let sent = requests();
+            assert_eq!(sent.len(), index + 1);
+            assert_eq!(sent[index].0.as_ref().unwrap().as_str(), "devbox");
+            assert_eq!(sent[index].2["projectId"], "p1");
+            assert_eq!(sent[index].2["enabled"], enabled);
+            assert!(sent[index].2["opId"].as_str().is_some_and(|id| !id.is_empty()));
+        }
     }
 
     #[test]
@@ -4789,7 +9747,11 @@ pub(crate) mod tests {
         let notice = app.client.move_notice.clone().expect("the bar's notice");
         assert_eq!(notice.text, "Moved “billing-service” to yaac");
         // Undo puts it back: the placement is forgotten (it had none).
-        app.apply(vec![Action::UndoMove]);
+        crate::anchors::enable(true);
+        keys(&ctx, &mut app, vec![]);
+        let undo = crate::anchors::snapshot(&ctx)["sidebar.move.undo"].hit.unwrap();
+        assert_eq!(undo.height(), yaac_core::design::control::HEIGHT);
+        click_at(&ctx, &mut app, undo.center(), egui::PointerButton::Primary, Modifiers::NONE);
         let undo: Vec<_> = hub.requests().into_iter().filter(|(_, m, _)| m == "thread/move").collect();
         assert_eq!(undo.len(), 2);
         assert!(undo[1].2.get("project").is_none(), "{:?}", undo[1].2);
@@ -4841,6 +9803,120 @@ pub(crate) mod tests {
         click_row(&ctx, &mut app, &threads::users(), egui::PointerButton::Primary, Modifiers::NONE);
         assert!(app.ui.list_sel.is_empty());
         assert_eq!(app.client.state.selected_thread(), Some(&threads::users()));
+    }
+
+    /// A sidebar row's menu, opened by a right-click at the click point, is driven by the keys
+    /// (the shared menu keyboard): it opens on its first row, Down is Rename, Enter opens it; Esc on a
+    /// menu closes it without acting.
+    #[test]
+    fn a_row_menu_opened_by_right_click_runs_rename_from_the_keyboard() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        app.apply(vec![Action::Open(threads::fix())]);
+        for _ in 0..3 {
+            keys(&ctx, &mut app, vec![]);
+        }
+        let ci = threads::ci();
+        click_row(&ctx, &mut app, &ci, egui::PointerButton::Secondary, Modifiers::NONE);
+        assert_eq!(app.ui.menu, Some(Menu::Context(ci.clone())));
+        keys(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![]);
+        assert_eq!(app.ui.menu, None, "Esc closes the menu");
+        assert!(app.ui.rename.is_none());
+        click_row(&ctx, &mut app, &ci, egui::PointerButton::Secondary, Modifiers::NONE);
+        // It opens with the cursor on its first row (Copy thread ID): Down is Rename.
+        keys(&ctx, &mut app, vec![press(Key::ArrowDown, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+        assert_eq!(app.ui.rename.as_ref().map(|(k, _)| k), Some(&ci), "Rename for CI integration");
+    }
+
+    #[test]
+    fn shell_sidebar_thread_menu_dispatches_each_original_action_for_the_clicked_row() {
+        use egui::PointerButton::Secondary;
+        crate::anchors::enable(true);
+        for item in ["takeOver", "createPr", "move", "pin", "unpin", "mute", "changeMute", "unmute", "archive", "unarchive"] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            let target = match item {
+                "takeOver" => threads::handshake(),
+                "createPr" => threads::fix(),
+                _ => threads::billing(),
+            };
+            app.client.state.threads.get_mut(&target).unwrap().summary.spawned_by = None;
+            app.open(&target, None);
+            if item == "createPr" {
+                app.client.forge_visible(std::slice::from_ref(&target), app.now());
+                app.pump_demo();
+            }
+            let now = app.now();
+            let pref = app.client.state.view.entry(target.clone()).or_default();
+            pref.pinned = item == "unpin";
+            if item == "unarchive" {
+                app.client.state.threads.get_mut(&target).unwrap().summary.archived = true;
+                app.ui.archived_open = true;
+            }
+            if matches!(item, "changeMute" | "unmute") {
+                app.client.set_muted(&target, true);
+                app.ui.muted_open = true;
+                app.pump_demo();
+            }
+            shell_draw_fixture(&mut app, &ctx);
+            assert!(app.ui.menu.is_none());
+            for dialog in [app.ui.archive.is_some(), app.ui.move_dialog.is_some(), app.client.state.create_pr.is_some()] {
+                assert!(!dialog);
+            }
+            if !app.ui.list_rows.iter().any(|(key, _)| key == &target) {
+                app.ui.sidebar_to_end = true;
+                shell_draw_fixture(&mut app, &ctx);
+            }
+            assert!(app.ui.list_rows.iter().any(|(key, _)| key == &target), "{item} fixture: {target}");
+            click_row(&ctx, &mut app, &target, Secondary, Modifiers::NONE);
+            assert_eq!(app.ui.menu, Some(Menu::Context(target.clone())), "{item}");
+            shell_draw_fixture(&mut app, &ctx);
+            let before = app.ui.applied.len();
+            shell_press_anchor(&mut app, &ctx, &format!("menu.item.{item}"));
+            let actions = &app.ui.applied[before..];
+            let got = actions.iter().filter(|a| match (item, a) {
+                ("takeOver", Action::TakeOver(k)) | ("createPr", Action::OpenCreatePr(k))
+                | ("archive", Action::OpenArchive(k)) => k == &target,
+                ("move", Action::OpenMove(keys, None)) => keys == std::slice::from_ref(&target),
+                ("pin", Action::SetPinned(k, true)) | ("unpin", Action::SetPinned(k, false))
+                | ("mute", Action::OpenMute(k, false)) | ("changeMute", Action::OpenMute(k, true))
+                | ("unmute", Action::SetMuted(k, false)) | ("unarchive", Action::Unarchive(k)) => k == &target,
+                _ => false,
+            }).count();
+            assert_eq!(got, 1, "{item} on {target}: {actions:?}");
+            if matches!(item, "pin" | "unpin") {
+                assert_eq!(app.client.state.view[&target].pinned, item == "pin");
+            }
+            if item == "unmute" {
+                assert!(!app.client.state.is_muted(&target, now));
+            }
+        }
+    }
+
+    #[test]
+    fn shell_selection_menu_move_opens_with_both_selected_threads() {
+        use egui::PointerButton::{Primary, Secondary};
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let (a, b) = (threads::ci(), threads::billing());
+        app.client.state.threads.get_mut(&b).unwrap().summary.spawned_by = None;
+        crate::anchors::enable(true);
+        shell_draw_fixture(&mut app, &ctx);
+        click_row(&ctx, &mut app, &a, Primary, CTRL);
+        click_row(&ctx, &mut app, &b, Primary, CTRL);
+        assert!(app.ui.move_dialog.is_none());
+        click_row(&ctx, &mut app, &b, Secondary, Modifiers::NONE);
+        assert_eq!(app.ui.menu, Some(Menu::Selection(b.clone())));
+        shell_draw_fixture(&mut app, &ctx);
+        let before = app.ui.applied.len();
+        shell_press_anchor(&mut app, &ctx, "menu.item.bulk.move");
+        assert!(app.ui.applied[before..].iter().any(|action| match action {
+            Action::OpenMove(keys, None) => keys.len() == 2 && keys.contains(&a) && keys.contains(&b),
+            _ => false,
+        }));
+        assert!(app.ui.move_dialog.is_some());
     }
 
     #[test]

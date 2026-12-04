@@ -362,7 +362,7 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
                     write_frame(&mut stdout, &json!({ "copy": text }))?;
                 }
             }
-            for event in app.files.paste_events.drain(..) {
+            for (_, event) in app.files.paste_events.drain(..) {
                 if let egui::Event::Paste(text) = event
                     && let Some(key) = paste_for.take()
                 {

@@ -42,8 +42,9 @@ pub struct Chord {
     pub key: ChordKey,
 }
 
-/// Canonical name and display symbol of keys whose symbol reads better than their name.
+/// Canonical name and display label for keys with shorter or more readable labels.
 const SYMBOLS: &[(&str, &str)] = &[
+    ("Escape", "Esc"),
     ("Up", "↑"),
     ("Down", "↓"),
     ("Left", "←"),
@@ -241,13 +242,14 @@ mod tests {
 
     #[test]
     fn chords_parse_and_format_round_trip() {
-        for t in ["Ctrl+Space", "Ctrl+Shift+N", "Alt+←", "Alt+→", "Ctrl+↑", "Ctrl+=", "Ctrl+-", "Ctrl+0", "Ctrl+,", "F2", "Ctrl+Delete", "Mouse back", "Mouse forward", "Ctrl++", "Ctrl+Alt+Shift+F12"] {
+        for t in ["Ctrl+Space", "Ctrl+Shift+N", "Alt+←", "Alt+→", "Ctrl+↑", "Ctrl+=", "Ctrl+-", "Ctrl+0", "Ctrl+,", "F2", "Ctrl+Delete", "Mouse back", "Mouse forward", "Ctrl++", "Ctrl+Alt+Shift+F12", "Esc", "Ctrl+Tab"] {
             let c = Chord::parse(t).unwrap_or_else(|| panic!("{t} parses"));
             assert_eq!(c.to_string(), t);
             assert_eq!(Chord::parse(&c.to_string()), Some(c));
         }
         assert_eq!(Chord::parse("ctrl+shift+n"), Chord::parse("Ctrl+Shift+N"));
         assert_eq!(Chord::parse("Alt+ArrowLeft"), Chord::parse("Alt+Left"));
+        assert_eq!(Chord::parse("Escape"), Chord::parse("Esc"));
         assert_eq!(Chord::parse("Cmd+K"), Chord::parse("Ctrl+K"));
         assert_eq!(Chord::parse("Ctrl+Equals").map(|c| c.to_string()).as_deref(), Some("Ctrl+="));
         assert_eq!(Chord::parse("Hyper+K"), None);

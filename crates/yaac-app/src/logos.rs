@@ -99,6 +99,21 @@ pub(crate) fn draw(painter: &Painter, c: Pos2, d: f32, logo: Logo, color: Color3
     painter.image(tex.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), color);
 }
 
+/// As [`draw`], crisp at any scale: the mask is rasterised at the drawn size in whole pixels
+/// and placed on the pixel grid, so no resampling blurs it.
+pub(crate) fn draw_crisp(painter: &Painter, c: Pos2, d: f32, logo: Logo, color: Color32) {
+    let painter = &crate::icons::soft(painter);
+    let ppp = painter.ctx().pixels_per_point();
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "an icon's size in pixels")]
+    let px = ((d * ppp).round() as u32).clamp(8, 256);
+    let tex = texture(painter.ctx(), logo, px);
+    let size = px as f32 / ppp;
+    let min = c - vec2(size, size) / 2.0;
+    let min = pos2((min.x * ppp).round() / ppp, (min.y * ppp).round() / ppp);
+    let rect = Rect::from_min_size(min, vec2(size, size));
+    painter.image(tex.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), color);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

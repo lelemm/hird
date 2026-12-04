@@ -86,3 +86,7 @@ in `terminals.ts` `pump()` racing late output. Not seen without artificial load.
    YAAC retains its pending question, but refuses to forward the answer even
    when the harness can still accept it. Recheck the bound session's identity
    and availability before clearing the report.
+2. A fresh window has no operation ID for a saved mesh answer after a
+   transient session lookup failure. Submit in the original window checks
+   that operation. The fresh window needs a way to check the same saved
+   answer without creating a second operation.

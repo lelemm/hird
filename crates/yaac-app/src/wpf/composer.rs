@@ -864,8 +864,10 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
             "paste" => {
                 use chrono::{Datelike as _, Timelike as _};
                 let t = chrono::Local::now();
+                // The WPF shell routes the reply to the composer that asked itself.
                 app.files.paste(
                     Some(draft),
+                    None,
                     (t.year(), t.month(), t.day(), t.hour(), t.minute()),
                 );
                 None

@@ -14,9 +14,9 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use yaac_core::client::{HubFont, ImportOutcome};
 use yaac_core::prefs::FontPrefs;
 
-pub(crate) const SAMPLE: &str = "Aa Bb · Rotação · 0123";
-pub(crate) const CODE_SAMPLE: &str = "let count = 42;  0 O  1 l";
-pub(crate) const NERD_SAMPLE: &str = "\u{f09b}  \u{e0a0}  \u{f07b}  \u{f120}";
+pub(crate) use yaac_core::settings::appearance::{
+    CODE_SAMPLE, NORMAL_SAMPLE as SAMPLE, SYMBOL_SAMPLE as NERD_SAMPLE,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Role {
@@ -129,6 +129,33 @@ fn listed_choices(fonts: &[HubFont]) -> Vec<Choice> {
         .collect()
 }
 
+#[cfg(test)]
+pub(crate) struct SettingsFontWorker {
+    commands: mpsc::Receiver<Request>,
+    replies: mpsc::Sender<Reply>,
+}
+
+#[cfg(test)]
+impl SettingsFontWorker {
+    pub(crate) fn take_import(&self) -> Option<Role> {
+        self.commands.try_iter().find_map(|request| match request {
+            Request::Import(role, _) => Some(role),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn take_preview(&self) -> Option<(Role, String)> {
+        self.commands.try_iter().find_map(|request| match request {
+            Request::Apply(_, preview) => preview,
+            _ => None,
+        })
+    }
+
+    pub(crate) fn reply_imported(&self, role: Role, key: &str) {
+        self.replies.send(Reply::Imported(role, key.to_owned())).unwrap();
+    }
+}
+
 impl Fonts {
     /// Whether the embedder draws text with the chosen fonts (`shell.customFonts`, P445).
     /// Without, the hub's fonts are listed and never copied here.
@@ -160,6 +187,14 @@ impl Fonts {
             })
         });
         self.worker = Some((send, recv));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn settings_test_worker(&mut self) -> SettingsFontWorker {
+        let (send, commands) = mpsc::channel();
+        let (replies, recv) = mpsc::channel();
+        self.worker = Some((send, recv));
+        SettingsFontWorker { commands, replies }
     }
 
     /// **Import font…**: through the hub when attached to one (`hub`), so every client gets

@@ -111,6 +111,11 @@ impl Session {
     }
 }
 
+/// Why a desktop call cannot start here, when it cannot.
+pub(crate) fn reason(app: &YaacApp, key: &ThreadKey) -> Option<String> {
+    view(app, key).and_then(|v| v["desktop"]["reason"].as_str().map(str::to_owned))
+}
+
 pub(crate) fn busy(app: &YaacApp) -> bool {
     app.desktop_call.session.is_some() || app.client.voice_call().is_some()
 }
@@ -332,10 +337,9 @@ pub(crate) fn bar(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey) {
         });
         return;
     }
-    if let Some(error) = desktop["error"]
-        .as_str()
-        .or_else(|| desktop["reason"].as_str())
-    {
+    // Why a call cannot start is the voice control's reason (its tooltip, reachable by
+    // keyboard), not a line above the composer (spec-shell §5); an error stays here.
+    if let Some(error) = desktop["error"].as_str() {
         ui.label(secondary(error, &p));
     }
     let status = desktop["status"].as_str().unwrap_or_default();

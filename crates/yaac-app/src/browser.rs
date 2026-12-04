@@ -14,6 +14,11 @@ pub(crate) fn open(url: &str) {
     if !openable(url) {
         return;
     }
+    #[cfg(test)]
+    if let Some(hooks) = crate::platform::test_hooks() {
+        let _ = hooks.open_url(url);
+        return;
+    }
     let url = url.to_owned();
     let spawned = std::thread::Builder::new().name("open-url".into()).spawn(move || {
         if let Err(e) = open_now(&url) {

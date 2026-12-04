@@ -44,7 +44,7 @@ pub fn components(state: &AppState, window_build: &str) -> Vec<Component> {
         HelloOutcome::HubOutdated { hub_build } => Component {
             name: "Hub".into(),
             build: Some(hub_build.clone()),
-            status: ComponentStatus::Outdated("older than this window; it is replaced by this build's hub".into()),
+            status: ComponentStatus::Outdated("Older than this window. The hub needs an update to connect.".into()),
         },
         HelloOutcome::WindowOutdated { message } => {
             // The hub is the newer one: it is this window that is out of date.
@@ -125,6 +125,18 @@ pub struct UpdateNowDialog {
     pub title: String,
     /// What it interrupts.
     pub body: String,
+}
+
+impl UpdateNowDialog {
+    /// The confirmation on the dialog host: it interrupts running turns, so Update now is
+    /// explicit (no key; it opens on Cancel) in the regular primary's look — nothing is lost.
+    pub fn view(&self) -> crate::dialog_view::DialogView {
+        use crate::dialog_view::{Action, Block, DialogView, DialogWidth};
+        let mut v = DialogView::new("update-now", self.title.clone(), DialogWidth::Confirm);
+        v.body.push(Block::warning(self.body.clone()));
+        v.actions = vec![Action::primary("update", "Update now").explicit(true), Action::cancel()];
+        v
+    }
 }
 
 /// The confirmation for **Update now** on `target`, or `None` when nothing is in progress

@@ -347,6 +347,21 @@ impl BulkArchiveDialog {
     pub fn can_archive(&self) -> bool {
         !self.plan.eligible.is_empty()
     }
+
+    /// The dialog (screen 71) on the dialog host: what archiving does, which are left out and
+    /// why, Archive (Enter) and Cancel — or only Close when none can be archived.
+    pub fn view(&self) -> crate::dialog_view::DialogView {
+        use crate::dialog_view::{Action, Block, DialogView, DialogWidth};
+        let mut v = DialogView::new("bulk-archive", self.title.clone(), DialogWidth::Confirm);
+        if self.can_archive() {
+            v.body.push(Block::prose(self.body));
+        }
+        if let Some(why) = &self.skipped {
+            v.body.push(Block::info(format!("{why}.")));
+        }
+        v.actions = if self.can_archive() { vec![Action::primary("archive", "Archive"), Action::cancel()] } else { vec![Action::close()] };
+        v
+    }
 }
 
 /// How one thread's `thread/archive` ended.

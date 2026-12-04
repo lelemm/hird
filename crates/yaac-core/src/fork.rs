@@ -274,3 +274,109 @@ pub fn view(state: &AppState, key: &ThreadKey, choice: &ForkChoice) -> Option<Fo
         confirm_waits: !native && preview.is_none(),
     })
 }
+
+/// What the fork dialog holds besides the choice: whether the preview is open, the Keep
+/// children box (None when the thread has none to keep), a handoff's first message.
+#[derive(Clone, Copy, Debug)]
+pub struct DialogDraft<'a> {
+    pub preview_open: bool,
+    pub keep_children: Option<bool>,
+    pub message: &'a str,
+}
+
+/// The id of the destination menu's item for `instance` and `model`.
+pub fn dest_item(instance: &InstanceId, model: &ModelId) -> String {
+    format!("fork.dest.{instance}.{model}")
+}
+
+/// The choice a destination menu item stands for.
+pub fn choice_of(v: &ForkView, item: &str) -> Option<ForkChoice> {
+    v.destinations.iter().filter(|d| d.reason.is_none()).find_map(|d| {
+        d.models.iter().find(|(id, ..)| dest_item(&d.instance, id) == item).map(|(id, ..)| ForkChoice { instance: d.instance.clone(), model: Some(id.clone()) })
+    })
+}
+
+/// The fork dialog (screens 11, 11n) on the dialog host: where it starts (`From`), one
+/// grouped picker for instance and model (`dest`), what happens (native or handoff, and why),
+/// what is carried over and what is not, Keep children (`keep_children`), a handoff's notice,
+/// the transcript preview behind a disclosure (`preview`), and a handoff's first message
+/// (`message`). `fork` is the primary — Enter only for a native fork; a handoff is sent with
+/// the button — and Cancel.
+pub fn dialog(v: &ForkView, choice: &ForkChoice, d: DialogDraft<'_>) -> crate::dialog_view::DialogView {
+    use crate::dialog_view::{Action, Block, Control, DialogWidth, MenuEntry, Selector, Value};
+    let mut out = crate::dialog_view::DialogView::new("fork", "Fork this thread", DialogWidth::Form);
+    out.body.push(Block::fact("From", v.from.clone()).with_caption(Some(v.at.clone())));
+    let mut menu = Vec::new();
+    for dest in &v.destinations {
+        let kind = if dest.native { "native" } else { "handoff" };
+        menu.push(MenuEntry::Header { label: format!("{} · {kind}", dest.name) });
+        if let Some(reason) = &dest.reason {
+            menu.push(MenuEntry::Item { id: format!("fork.dest.{}", dest.instance), label: dest.name.clone(), checked: false, trailing: None, detail: Some(reason.clone()), disabled: Some(reason.clone()) });
+            continue;
+        }
+        for (id, name, default) in &dest.models {
+            let checked = choice.instance == dest.instance && choice.model.as_ref().map_or(*default, |m| m == id);
+            menu.push(MenuEntry::Item { id: dest_item(&dest.instance, id), label: name.clone(), checked, trailing: default.then(|| "default".to_owned()), detail: None, disabled: None });
+        }
+    }
+    let (inst, model) = v.chosen.clone().unwrap_or_default();
+    let value = [inst, model].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+    out.body.push(Block::Selector(Selector { name: "dest".into(), label: "Continue with".into(), value, reason: None, menu, caption: v.instance_line.clone() }));
+    // What the user decides before what they only read: the result, the fields, Keep
+    // children, the notice, what is carried over, and the preview last.
+    let result = format!("{} {}", v.result_word, v.result_text);
+    out.body.push(Block::fact("Result", result).with_caption(v.reason.clone()));
+    if let Some(u) = &v.unavailable {
+        out.body.push(Block::warning(u.clone()));
+    }
+    let asks_message = v.handoff && v.unavailable.is_none();
+    if asks_message {
+        out.body.push(Block::Group {
+            label: "First message to the new agent".into(),
+            value: Value::Controls { controls: vec![Control::Field { name: "message".into(), value: d.message.to_owned(), placeholder: "What should it do next?".into(), lines: 3, width: None, error: None }] },
+            caption: None,
+        });
+    }
+    if let Some(keep) = d.keep_children {
+        out.body.push(Block::Check {
+            name: "keep_children".into(),
+            label: "Keep children".into(),
+            checked: keep,
+            tip: Some("Show the source thread's existing children on this fork too.".into()),
+        });
+    }
+    if let Some(n) = &v.notice {
+        out.body.push(Block::info(n.clone()));
+    }
+    out.body.push(Block::fact("Carried over", v.carried.clone()).with_caption(v.size.clone()));
+    if let Some(n) = &v.not_carried {
+        out.body.push(Block::fact("Not carried over", n.clone()));
+    }
+    if v.preview.is_some() || v.preview_loading {
+        out.body.push(Block::Disclosure {
+            name: "preview".into(),
+            closed: "Show transcript preview".into(),
+            open: "Hide preview".into(),
+            is_open: d.preview_open,
+            body: v.preview.clone(),
+            waiting: "Reading the transcript…".into(),
+        });
+    }
+    let why = if v.unavailable.is_some() {
+        // Said in the body already.
+        Some(String::new())
+    } else if v.confirm_waits {
+        Some("Reading the transcript…".to_owned())
+    } else if asks_message && d.message.trim().is_empty() {
+        Some("Write the first message".to_owned())
+    } else {
+        None
+    };
+    let mut fork = Action::primary("fork", v.confirm.clone()).disabled(why);
+    if v.handoff {
+        // A handoff is sent only with the button.
+        fork = fork.keyless();
+    }
+    out.actions = vec![fork, Action::cancel()];
+    out
+}

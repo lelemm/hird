@@ -193,7 +193,7 @@ egui's built-in paste event delivers text only. Files and images need direct cli
 | --- | --- |
 | A list of files (copied in a file manager) | One chip per file. |
 | Bitmap data (a screenshot) | One image chip, encoded to PNG, named by timestamp. |
-| Text | Inserted into the composer as text. Very large pastes are offered as a file attachment instead. |
+| Text | Inserted into the composer. A long paste offers **Attach as a file**, **Paste as text** and **Cancel paste**. The choice applies to the original draft. |
 
 Hashing a large file and encoding a screenshot happen on worker threads, never on the UI or I/O
 thread.

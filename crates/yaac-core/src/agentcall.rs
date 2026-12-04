@@ -36,7 +36,60 @@ pub struct Pill {
     pub key: Option<ThreadKey>,
     /// The item to land on in that thread (the message's other end), when known.
     pub at: Option<ItemId>,
+    /// A mesh worker whose instance is still unknown while the spawn runs.
+    pub starting: bool,
 }
+
+/// The identity and live state shown beside a named agent in the transcript.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct InlineAgent {
+    pub kind: Option<String>,
+    pub provider: Option<String>,
+    pub finished: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub starting: bool,
+}
+
+impl InlineAgent {
+    pub fn thread(state: &AppState, map: &AttentionMap, key: &ThreadKey) -> Self {
+        let provider = state.provider_of(key);
+        Self {
+            kind: provider.map(|p| p.kind.to_string()),
+            provider: provider.map(|p| p.display_name.clone()),
+            finished: display(state, map, key).mark == Mark::Done,
+            starting: false,
+        }
+    }
+
+    pub fn peer(state: &AppState, map: &AttentionMap, peer: &yaac_protocol::MeshPeer) -> Self {
+        let mut identity = state.key_of(&peer.address).as_ref().map_or_else(Self::default, |key| Self::thread(state, map, key));
+        if identity.provider.is_none() {
+            identity.provider.clone_from(&peer.provider);
+        }
+        identity
+    }
+
+    pub fn pill(state: &AppState, map: &AttentionMap, pill: &Pill) -> Self {
+        let mut identity = pill.key.as_ref().map_or_else(Self::default, |key| Self::thread(state, map, key));
+        if identity.kind.is_none() {
+            identity.kind.clone_from(&pill.kind);
+        }
+        identity.starting = pill.starting;
+        identity
+    }
+}
+
+/// A named span in a row. An unresolved peer still has an icon and a label.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InlineName {
+    pub range: std::ops::Range<usize>,
+    pub agent: InlineAgent,
+    pub key: Option<ThreadKey>,
+    pub at: Option<ItemId>,
+}
+
+/// An agent's name inside a line (a byte range) and its thread, when YAAC knows it: a link.
+pub type NameLink = (std::ops::Range<usize>, Option<ThreadKey>);
 
 /// What an agent-call line shows, in reading order:
 /// `[mark] lead [pill] [pill] after  "preview"  meta · status`.
@@ -58,6 +111,61 @@ pub struct CallLine {
 }
 
 impl CallLine {
+    /// The row as every renderer shows it (spec-shell §4, one row grammar for "an agent did
+    /// something"): one quiet line — `[lead ]name[ and N more][ after] · status` — and the
+    /// first agent's name inside it as a byte range with its thread (the link). The machine,
+    /// the model and effort, and the message itself belong to the open body ([`Self::body`]).
+    pub fn one_line(&self) -> (String, Option<NameLink>) {
+        let (text, names) = self.one_line_names();
+        let first = names.into_iter().next().map(|(range, pill)| (range, pill.key.clone()));
+        (text, first)
+    }
+
+    /// The flat line and every visible agent's range, in reading order.
+    pub fn one_line_names(&self) -> (String, Vec<(std::ops::Range<usize>, &Pill)>) {
+        let mut text = self.lead.trim_start().to_owned();
+        let mut names = Vec::new();
+        if let Some(first) = self.pills.first() {
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            let start = text.len();
+            text.push_str(&first.label);
+            names.push((start..text.len(), first));
+            match self.pills.as_slice() {
+                [_] => {}
+                [_, second] => {
+                    text.push_str(" and ");
+                    let start = text.len();
+                    text.push_str(&second.label);
+                    names.push((start..text.len(), second));
+                }
+                pills => text.push_str(&format!(" and {} more", pills.len() - 1)),
+            }
+        }
+        if !self.after.is_empty() {
+            if !self.after.starts_with('…') {
+                text.push(' ');
+            }
+            text.push_str(&self.after);
+        }
+        // A failure's reason is the open body's (one error summary); the line says "failed".
+        if let Some(s) = self.status.as_ref().filter(|s| !s.is_empty()) {
+            text.push_str(" · ");
+            text.push_str(if s.starts_with("failed") { "failed" } else { s });
+        }
+        (text.trim_end().to_owned(), names)
+    }
+
+    /// What the open row shows under it beside the call's own detail: every agent with its
+    /// machine, the model and effort, and the message, one per line.
+    pub fn body(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.pills.iter().map(Pill::plain).collect();
+        out.extend(self.meta.clone());
+        out.extend(self.preview.as_ref().map(|p| format!("\u{201c}{p}\u{201d}")));
+        out
+    }
+
     /// The line as plain text (copy, fold summaries, tests).
     pub fn plain(&self) -> String {
         let mut parts: Vec<String> = Vec::new();
@@ -160,6 +268,7 @@ pub fn pill(state: &AppState, caller: &ThreadKey, r: &AgentRef) -> Pill {
             machine: (k.target != caller.target).then(|| state.target_name(&k.target)),
             key,
             at: None,
+            starting: false,
         },
         None => {
             let label = if r.parent {
@@ -171,7 +280,7 @@ pub fn pill(state: &AppState, caller: &ThreadKey, r: &AgentRef) -> Pill {
             // no harness YAAC can name.
             let kind = harness_own.then(|| state.provider_of(caller).map(|p| p.kind.to_string())).flatten();
             let machine = r.address.as_ref().and_then(|a| a.target()).filter(|t| *t != caller.target).map(|t| state.target_name(&t));
-            Pill { label, kind, machine, key: None, at: None }
+            Pill { label, kind, machine, key: None, at: None, starting: false }
         }
     }
 }
@@ -246,6 +355,43 @@ fn outcome_word(o: &AgentCallOutcome, detail: Option<&str>) -> String {
     }
 }
 
+/// Both adapters keep the mesh MCP arguments in ToolCallItem.input. A native subagent has
+/// no mesh tool signature, even though it can share the same structured spawn kind.
+fn mesh_spawn_args(item: &Item) -> Option<&serde_json::Value> {
+    let (tool, _) = of(item)?;
+    let input = tool.input.as_ref()?;
+    let mesh = input.get("name").and_then(serde_json::Value::as_str) == Some("mcp__yaac__spawn_thread")
+        || (input.get("server").and_then(serde_json::Value::as_str) == Some("yaac")
+            && input.get("tool").and_then(serde_json::Value::as_str) == Some("spawn_thread"));
+    mesh.then(|| input.get("arguments").filter(|args| args.is_object()).unwrap_or(input))
+}
+
+fn spawn_target<'a>(state: &'a AppState, caller: &ThreadKey, target: Option<&str>) -> Option<&'a crate::state::TargetRecord> {
+    let Some(name) = target.map(str::trim).filter(|name| !name.is_empty() && *name != "local") else {
+        return state.target(&caller.target);
+    };
+    state.target(&yaac_protocol::TargetId::new(name)).or_else(|| {
+        state.targets.iter().find(|target| target.entry.name.as_str().eq_ignore_ascii_case(name))
+    })
+}
+
+fn spawn_provider<'a>(target: &'a crate::state::TargetRecord, instance: &str) -> Option<&'a yaac_protocol::ProviderDescriptor> {
+    let name = instance.trim();
+    if name.is_empty() {
+        return None;
+    }
+    target.provider(&yaac_protocol::InstanceId::new(name)).or_else(|| {
+        // The daemon also accepts a unique display-name match or a kind alias supplied by
+        // the caller. Read those aliases from this target's descriptors.
+        let name = name.to_lowercase();
+        let mut matches = target.providers.iter().filter(|p| {
+            p.kind.as_str().eq_ignore_ascii_case(&name) || p.display_name.to_lowercase().contains(&name)
+        });
+        let first = matches.next()?;
+        matches.next().is_none().then_some(first)
+    })
+}
+
 /// The line an agent call becomes, in thread `caller`.
 pub fn line(state: &AppState, map: &AttentionMap, caller: &ThreadKey, t: Option<&Transcript>, item: &Item, call: &AgentCall) -> CallLine {
     let in_progress = item.status == ItemStatus::InProgress;
@@ -293,18 +439,32 @@ pub fn line(state: &AppState, map: &AttentionMap, caller: &ThreadKey, t: Option<
             }
         }
         AgentCallKind::Spawn => {
-            let harness_own = call.peers.iter().all(|r| r.address.is_none());
+            let mesh = mesh_spawn_args(item);
+            let harness_own = mesh.is_none() && call.peers.iter().all(|r| r.address.is_none())
+                && of(item).is_some_and(|(tool, _)| tool.tool == yaac_protocol::ToolKind::Subagent);
+            let target = mesh.and_then(|args| spawn_target(state, caller,
+                args.get("target").and_then(serde_json::Value::as_str).or(call.target.as_deref())));
+            let instance = mesh.and_then(|args| args.get("instance")).and_then(serde_json::Value::as_str);
+            let requested = target.zip(instance).and_then(|(target, instance)| spawn_provider(target, instance));
             l.lead = if harness_own { "Subagent".to_owned() } else if in_progress { "Starting".to_owned() } else { "Started".to_owned() };
             if pills.is_empty() || (harness_own && pills.iter().all(|p| p.key.is_none())) {
-                // A harness's sub-agent that is not a thread: the pill is the work's name.
+                // A pending spawn uses its requested instance until the worker has an indexed
+                // thread. Only a native subagent belongs to the calling harness by definition.
                 let label = call.title.clone().or_else(|| pills.first().map(|p| p.label.clone())).unwrap_or_else(|| "an agent".to_owned());
-                let kind = state.provider_of(caller).map(|p| p.kind.to_string());
-                pills = vec![Pill { label, kind, machine: None, key: None, at: None }];
-            } else if let Some(title) = &call.title
-                && pills.len() == 1
-                && pills[0].key.is_none()
-            {
-                pills[0].label = title.clone();
+                let provider = if harness_own { state.provider_of(caller) } else { requested };
+                let kind = provider.map(|p| p.kind.to_string());
+                let machine = target.filter(|t| t.entry.id != caller.target).map(|t| t.entry.name.to_string());
+                pills = vec![Pill { label, kind, machine, key: None, at: None, starting: false }];
+            } else if let [pill] = pills.as_mut_slice() {
+                if pill.key.is_none() && let Some(title) = &call.title {
+                    pill.label.clone_from(title);
+                }
+                if pill.kind.is_none() || (!harness_own && pill.key.is_none()) {
+                    pill.kind = requested.map(|p| p.kind.to_string());
+                }
+            }
+            for pill in &mut pills {
+                pill.starting = in_progress && !harness_own && pill.kind.is_none();
             }
             let model = match pills.first().and_then(|p| p.key.as_ref()) {
                 Some(k) => crate::agents::model_label(state, k).or_else(|| call.model.clone()),
@@ -464,5 +624,36 @@ impl Echoes {
             ItemBody::MeshWait(_) => self.waits.contains(&item.turn_id),
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod one_line_tests {
+    use super::{CallLine, Pill};
+
+    fn pill(label: &str) -> Pill {
+        Pill { label: label.into(), kind: None, machine: Some("devbox".into()), key: None, at: None, starting: false }
+    }
+
+    #[test]
+    fn a_call_reads_as_one_line_with_its_agent_as_the_link() {
+        let l = CallLine { lead: "Started".into(), pills: vec![pill("users-service")], after: String::new(), preview: None, meta: Some("opus-5.5".into()), status: Some("running".into()) };
+        let (text, link) = l.one_line();
+        assert_eq!(text, "Started users-service · running");
+        assert_eq!(&text[link.expect("link").0], "users-service");
+        let l = CallLine {
+            lead: String::new(),
+            pills: vec![pill("billing-service"), pill("search-service"), pill("index")],
+            after: String::new(),
+            preview: Some("billing is merged".into()),
+            meta: None,
+            status: Some("delivered".into()),
+        };
+        assert_eq!(l.one_line().0, "billing-service and 2 more · delivered");
+        assert_eq!(l.body(), ["billing-service · devbox", "search-service · devbox", "index · devbox", "\u{201c}billing is merged\u{201d}"]);
+        let l = CallLine { lead: "Waiting for".into(), pills: vec![pill("search-service")], after: "…".into(), preview: None, meta: None, status: None };
+        assert_eq!(l.one_line().0, "Waiting for search-service…");
+        let l = CallLine { lead: String::new(), pills: vec![pill("billing-service")], after: String::new(), preview: None, meta: None, status: Some("failed · thread not found".into()) };
+        assert_eq!(l.one_line().0, "billing-service · failed");
     }
 }

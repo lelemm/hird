@@ -20,6 +20,7 @@ use crate::attachments::DraftRef;
 use crate::key::ThreadKey;
 use crate::link::HubLink;
 use crate::mode_confirm::{ModePick, ModeTarget};
+use crate::sidebar_discovery::{OlderError, OlderScope, older_unavailable};
 use crate::state::{AppState, Draft, ForkPreviewState, FsListingState, HelloOutcome, HostUpdate, HostUpdatePhase, HubTransferPhase, NewThreadDraft, Selection};
 
 /// Hub-side attach methods this client uses beyond `yaac_protocol::attach` (the hub's own
@@ -186,6 +187,7 @@ enum Call {
     Projects(TargetId),
     ProjectCreate { target: TargetId, for_draft: Option<u64> },
     Find { query: String },
+    SidebarOlder(OlderScope),
     Shutdown,
     /// `hub/update/request` (frozen): update the hub's computer to this build.
     HostUpdate,
@@ -509,6 +511,11 @@ impl Client {
         self.expected_hub_id = id.filter(|id| !id.is_empty());
     }
 
+    /// The pinned or last identified hub, for confirmations that must stay on one hub.
+    pub fn expected_hub_id(&self) -> Option<&str> {
+        self.expected_hub_id.as_deref()
+    }
+
     /// Show a dismissible window-wide notice.
     pub fn notice(&mut self, text: impl Into<String>) {
         self.error(None, text);
@@ -531,6 +538,9 @@ impl Client {
 
     /// Fail the old link's unanswered calls as uncertain while keeping the window's state.
     pub fn connection_lost(&mut self) {
+        for target in &mut self.state.targets {
+            target.older_sessions_unsupported = false;
+        }
         self.link = Box::new(crate::link::DetachedLink);
         self.state.hub.attached = false;
         self.browser_input = None;
@@ -1402,6 +1412,12 @@ impl Client {
                 }
             }
             Call::Find { query } => self.on_find(&query, &result),
+            Call::SidebarOlder(scope) => {
+                if let Some(page) = self.state.sidebar_older.get_mut(&scope) {
+                    page.finish(serde_json::from_value(result)
+                        .map_err(|_| OlderError { reason: "The machine's older sessions could not be read.".into(), retryable: false }));
+                }
+            }
             Call::Shutdown => self.state.hub.shutdown_answered = true,
             Call::HostUpdate => {
                 if let Some(u) = self.state.hub.host_update.as_mut().filter(|u| u.requested_here && u.phase == HostUpdatePhase::Requesting) {
@@ -2179,6 +2195,19 @@ impl Client {
             Call::BudgetStatus(root) if error.code == ErrorCode::ThreadNotFound => {
                 self.state.budgets.remove(&root);
                 self.state.missing_budget_roots.insert(root);
+            }
+            Call::SidebarOlder(scope) => {
+                if error.code == ErrorCode::MethodNotFound {
+                    if let Some(target) = self.state.target_mut(&scope.target) {
+                        target.older_sessions_unsupported = target.connected();
+                    }
+                    if let Some(page) = self.state.sidebar_older.get_mut(&scope) {
+                        page.loading = false;
+                        page.error = None;
+                    }
+                } else if let Some(page) = self.state.sidebar_older.get_mut(&scope) {
+                    page.finish(Err(OlderError::from(error)));
+                }
             }
             Call::Find { query } => {
                 if let Some(f) = self.state.find.as_mut().filter(|f| f.query == query) {
@@ -3518,6 +3547,49 @@ impl Client {
         self.routed(&p.target, m::PROJECT_DELETE, json!({ "opId": op, "projectId": p.wire_id }), Call::Ignore);
     }
 
+    /// Fetch a first or next older page. This is an idempotent read, without an operation id.
+    /// Any retry is explicit and uses the last cursor that was successfully applied.
+    pub fn fetch_sidebar_older(&mut self, scope: OlderScope) {
+        if crate::sidebar_discovery::older_unsupported(&self.state, &scope) {
+            return;
+        }
+        let unavailable = older_unavailable(&self.state, &scope);
+        let page = self.state.sidebar_older.entry(scope.clone()).or_default();
+        if !page.can_fetch() {
+            return;
+        }
+        if let Some(reason) = unavailable {
+            page.error = Some(OlderError { reason: reason.into(), retryable: true });
+            return;
+        }
+        page.error = None;
+        page.loading = true;
+        let params = yaac_protocol::ThreadOlderParams {
+            folder: Some(scope.folder.clone().into()),
+            cursor: page.cursor.clone(),
+            ..Default::default()
+        };
+        let target = scope.target.clone();
+        self.routed(&target, m::THREAD_OLDER, json!(params), Call::SidebarOlder(scope));
+    }
+
+    /// Bring a result into the normal open/pin lifecycle only when the user takes it.
+    pub fn admit_sidebar_older(&mut self, scope: &OlderScope, key: &ThreadKey) -> bool {
+        if key.target != scope.target {
+            return false;
+        }
+        if self.state.summary(key).is_some() {
+            return true;
+        }
+        let Some(summary) = self.state.sidebar_older.get(scope)
+            .and_then(|page| page.rows.iter().find(|row| row.id == key.thread)).cloned()
+        else {
+            return false;
+        };
+        self.state.upsert_summary(&scope.target, summary);
+        true
+    }
+
     /// Search threads through the hub (`hub/threads/find`: by id or fuzzy title, paged), when
     /// attached to a real hub. An empty query clears the results.
     pub fn find(&mut self, query: &str) {
@@ -3760,6 +3832,11 @@ impl Client {
     /// `hub/hello` that found another build.
     pub fn shutdown_hub(&mut self) {
         self.request(attach::names::SHUTDOWN, json!({}), Call::Shutdown);
+    }
+
+    /// The build displayed by the window that owns this client.
+    pub fn build(&self) -> &str {
+        &self.build
     }
 
     /// Asks the hub to install this client's build on its computer (`hub/update/request`,
