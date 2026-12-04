@@ -259,6 +259,12 @@ A durable coverage marker precedes subscription or Claude query stdout. Apply ob
 in source order and retain the destination's ingress identity until its applied cursor
 is durable. A control reply remains local to the current provider connection.
 
+**P559. Proposed.** Publish each verified format-1 rollback copy in its own directory under
+`mesh-format1-backup/`. Record each input's byte count and SHA-256 checksum, or its verified
+absence, in a manifest. Only a complete, durably named copy is eligible for rollback.
+Leave the legacy files intact and reclaim an unpublished backup directory on the next
+migration attempt under the home claim.
+
 **Proposed.** Use the kernel's local address reservation to hold one writer claim per target
 state directory. Hold it across transport shutdown and keep the numeric PID for older builds.
 Report a busy writer through the connection bridge's standard error. Hubs that recognize

@@ -3,7 +3,7 @@
 // uncertain earlier prefix or accidentally repeat an external operation.
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { recordCount, recordTime } from "./load.js";
 import { recoverFileLines } from "./recovery.js";
 import { fsio, syncDirectory, writeAtomic } from "./fsx.js";
@@ -63,6 +63,8 @@ const fileIo: AppendIo = { append, sync: fsync };
 interface Task {
   run: () => Promise<void>;
 }
+
+type Replacement = string | Iterable<string> | ((chunkBytes: number) => AsyncIterable<Buffer>);
 
 interface AppendOptions {
   /** An existing replayable prefix may still be in the previous process's page cache. */
@@ -314,6 +316,22 @@ export class Persistence {
     return this.submitReplacement(file, kind, parts, true, false, true).then(() => {});
   }
 
+  /** Publishes a bounded byte copy, then verifies the named file it wrote. */
+  async copyVerified(source: string, file: string, kind: string, expectedBytes: bigint): Promise<string> {
+    const from = createHash("sha256");
+    await this.submitReplacement(file, kind, async function* (chunkBytes) {
+      for await (const bytes of verifiedFileChunks(source, expectedBytes, chunkBytes)) {
+        from.update(bytes);
+        yield bytes;
+      }
+    }, true, false);
+    const expected = from.digest("hex");
+    const copied = createHash("sha256");
+    for await (const bytes of verifiedFileChunks(file, expectedBytes, MAX_SNAPSHOT_CHUNK_BYTES)) copied.update(bytes);
+    if (copied.digest("hex") !== expected) throw new Error(`${kind}: copy of ${source} failed SHA-256 verification`);
+    return expected;
+  }
+
   /** Publication for call sites that still run synchronously, guarded by this owner's lifetime. */
   replaceSync(file: string, kind: string, data: string | Buffer, durable = true, ancestorDirectories: readonly string[] = [],
     bestEffort = false): void {
@@ -342,7 +360,7 @@ export class Persistence {
     return this.submitReplacement(file, kind, data, true, true);
   }
 
-  private submitReplacement(file: string, kind: string, data: string | Iterable<string>, durable: boolean, maintenance: boolean,
+  private submitReplacement(file: string, kind: string, data: Replacement, durable: boolean, maintenance: boolean,
     recoverable = false): Promise<boolean> {
     file = path.resolve(file);
     if (this.stopping) return this.queueFull(kind);
@@ -374,8 +392,10 @@ export class Persistence {
       try {
         const handle = await fs.promises.open(temp, "wx", 0o600);
         try {
-          const chunks = typeof data === "string" ? [Buffer.from(data)] : encodeChunks(data, bytes);
-          for (const chunk of chunks) await completeWrite(chunk, (remaining) => handle.write(remaining).then(({ bytesWritten }) => bytesWritten), file);
+          const chunks = typeof data === "string" ? [Buffer.from(data)] : typeof data === "function" ? data(bytes) : encodeChunks(data, bytes);
+          for await (const chunk of chunks) {
+            await completeWrite(chunk, remaining => handle.write(remaining).then(({ bytesWritten }) => bytesWritten), file);
+          }
           if (durable) await measuredSync(kind, () => handle.sync());
         } finally {
           await handle.close();
@@ -425,6 +445,28 @@ export class Persistence {
       this.generation.end();
       return sealed.every(Boolean) && this.failures.size === 0 && this.unpublishedReplacements.size === 0;
     })();
+  }
+}
+
+async function* verifiedFileChunks(file: string, expectedBytes: bigint, chunkBytes: number): AsyncGenerator<Buffer> {
+  const before = await fs.promises.lstat(file, { bigint: true });
+  const sameFile = (found: fs.BigIntStats) => found.isFile() && found.size === expectedBytes
+    && found.dev === before.dev && found.ino === before.ino && found.mtimeNs === before.mtimeNs && found.ctimeNs === before.ctimeNs;
+  if (!sameFile(before)) throw new Error(`cannot copy ${file}: size or type changed`);
+  const handle = await fs.promises.open(file, "r");
+  try {
+    if (!sameFile(await handle.stat({ bigint: true }))) throw new Error(`cannot copy ${file}: opened a different file`);
+    const buffer = Buffer.allocUnsafe(chunkBytes);
+    for (let remaining = expectedBytes; remaining > 0n;) {
+      const count = remaining < BigInt(chunkBytes) ? Number(remaining) : chunkBytes;
+      const { bytesRead } = await handle.read(buffer, 0, count, null);
+      if (bytesRead !== count) throw new Error(`cannot copy ${file}: short read`);
+      remaining -= BigInt(bytesRead);
+      yield buffer.subarray(0, bytesRead);
+    }
+    if (!sameFile(await fs.promises.lstat(file, { bigint: true }))) throw new Error(`cannot copy ${file}: file changed during read`);
+  } finally {
+    await handle.close();
   }
 }
 
