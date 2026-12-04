@@ -2573,7 +2573,7 @@ impl Client {
                 if stale_epoch {
                     // A new journal: rebuild from a snapshot.
                     if let Some(t) = self.state.transcripts.get_mut(&key) {
-                        t.position = None;
+                        t.invalidate_position();
                     }
                     self.subscribe(&key);
                 }
@@ -4631,6 +4631,70 @@ mod history_tests {
     use super::*;
     use crate::transcript::Transcript;
     use yaac_protocol::{Epoch, JournalPosition, Seq};
+
+    fn history_message(id: &str, text: &str) -> Value {
+        json!({ "id": id, "turnId": "turn", "status": "completed", "kind": "agentMessage", "text": text })
+    }
+
+    fn history_event(client: &mut Client, key: &ThreadKey, epoch: u64, seq: u64, kind: &str, item: Value) {
+        client.on_routed(RoutedNotification { target: key.target.clone(), method: m::THREAD_EVENT.to_owned(),
+            params: json!({ "threadId": key.thread, "epoch": epoch, "seq": seq, "event": { "type": kind, "item": item } }),
+        });
+    }
+
+    #[test]
+    fn an_epoch_change_fences_updates_before_the_subscription_reply() {
+        let mut client = Client::new(Box::new(crate::link::DetachedLink), "test", ClientId::new("window"));
+        let key = ThreadKey::new("local", "thread");
+        let mut transcript = Transcript::new();
+        transcript.position = Some(JournalPosition { epoch: Epoch(3), seq: Seq(10) });
+        transcript.older_cursor = Some("history:visible".into());
+        client.state.transcripts.insert(key.clone(), transcript);
+        history_event(&mut client, &key, 3, 11, "itemUpdated", history_message("shared", "old journal"));
+        history_event(&mut client, &key, 4, 1, "itemCompleted", history_message("signal", "new journal"));
+        history_event(&mut client, &key, 4, 2, "itemStarted", history_message("shared", "new journal row"));
+
+        let transcript = &client.state.transcripts[&key];
+        assert_eq!(transcript.position, Some(JournalPosition { epoch: Epoch(4), seq: Seq(2) }));
+        assert!(matches!(&transcript.items()[0].body, ItemBody::AgentMessage(m) if m.text == "new journal row"));
+    }
+
+    #[test]
+    fn seeking_and_paging_newer_keep_updates_after_the_snapshot_position() {
+        let mut client = Client::new(Box::new(crate::link::DetachedLink), "test", ClientId::new("window"));
+        client.pending.clear();
+        let key = ThreadKey::new("local", "thread");
+        let mut transcript = Transcript::new();
+        transcript.replace_all(vec![serde_json::from_value(history_message("anchor", "latest")).unwrap()], 1);
+        transcript.position = Some(JournalPosition { epoch: Epoch(3), seq: Seq(2) });
+        transcript.older_cursor = Some("history:anchor".into());
+        transcript.prompts = Some(vec![]);
+        client.state.transcripts.insert(key.clone(), transcript);
+        history_event(&mut client, &key, 3, 5, "itemUpdated", history_message("older", "held at five"));
+        history_event(&mut client, &key, 3, 6, "itemUpdated", history_message("newer", "held at six"));
+
+        client.focus_history_item(&key, "older".into());
+        let seek = client.pending.drain().next().unwrap().1;
+        assert!(matches!(seek, Call::ReadAround(..)));
+        client.on_result(seek, json!({
+            "items": [history_message("older", "old page")], "position": { "epoch": 3, "seq": 3 },
+            "newerCursor": "history-newer:older",
+        }));
+        // A replay crossing the older snapshot cannot roll back either of the retained updates.
+        history_event(&mut client, &key, 3, 4, "itemUpdated", history_message("newer", "stale replay"));
+        history_event(&mut client, &key, 3, 5, "itemUpdated", history_message("older", "held at five"));
+        client.newer_history(&key);
+        let newer = client.pending.drain().next().unwrap().1;
+        assert!(matches!(newer, Call::ReadNewer(..)));
+        client.on_result(newer, json!({
+            "items": [history_message("newer", "stale newer page")], "position": { "epoch": 3, "seq": 4 },
+        }));
+
+        let items = client.state.transcripts[&key].items();
+        assert_eq!(items.len(), 2);
+        assert!(matches!(&items[0].body, ItemBody::AgentMessage(m) if m.text == "held at five"));
+        assert!(matches!(&items[1].body, ItemBody::AgentMessage(m) if m.text == "held at six"));
+    }
 
     #[test]
     fn a_saved_mesh_answer_reuses_the_operation_until_target_resolution() {

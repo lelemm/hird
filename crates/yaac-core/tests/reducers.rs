@@ -100,6 +100,32 @@ fn restarting_a_worker_updates_its_spawn_row_without_bringing_it_to_the_live_end
 }
 
 #[test]
+fn an_out_of_turn_notice_can_leave_the_spawn_outside_its_loaded_turn() {
+    let spawn: Item = serde_json::from_value(serde_json::json!({
+        "id": "spawn", "turnId": "turn", "status": "completed", "kind": "meshSpawn",
+        "threads": [{ "peer": { "address": "local/worker", "title": "Worker" }, "state": "done" }],
+    })).unwrap();
+    let notice: Item = serde_json::from_value(serde_json::json!({
+        "id": "notice", "turnId": "", "status": "completed", "kind": "notice",
+        "noticeKind": "info", "text": "An independently journaled notice",
+    })).unwrap();
+    let reply = agent("reply", "The rest of the same turn", ItemStatus::Completed);
+    let mut t = Transcript::new();
+    t.replace_all(vec![reply.clone()], 1);
+    t.active_turn = Some(reply.turn_id.clone());
+    t.older_cursor = Some("history:reply".into());
+
+    let mut updated = spawn.clone();
+    let ItemBody::MeshSpawn(card) = &mut updated.body else { unreachable!() };
+    card.threads[0].state = yaac_protocol::ThreadState::Running;
+    t.apply(&ev(2, ThreadEvent::ItemUpdated(ItemUpdatedEvent { item: updated.clone(), through_seq: None })), 2);
+    assert_eq!(t.items(), std::slice::from_ref(&reply));
+
+    t.prepend_history(vec![notice.clone(), spawn], Seq(1), 3);
+    assert_eq!(t.items(), &[updated, notice, reply]);
+}
+
+#[test]
 fn old_tool_updates_keep_their_place_and_merge_into_an_older_page() {
     let tool: Item = serde_json::from_value(serde_json::json!({
         "id": "old-command", "turnId": "old-turn", "kind": "toolCall",
@@ -157,7 +183,7 @@ fn an_update_that_arrives_before_a_live_item_started_survives_the_start() {
     t.apply(&event, 2);
     known_turn.apply(&event, 2);
     assert!(t.item(&start.id).is_none());
-    assert_eq!(text(&known_turn, "live"), "partial");
+    assert!(known_turn.item(&start.id).is_none(), "even an active turn does not establish an item's position");
     for transcript in [&mut t, &mut known_turn] {
         transcript.apply(&ev(3, ThreadEvent::ItemStarted(ItemEvent { item: start.clone() })), 3);
         assert_eq!(text(transcript, "live"), "partial");

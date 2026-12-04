@@ -7,6 +7,9 @@ use yaac_protocol::{
     RequestState, Seq, ThreadEffective, ThreadEvent, ThreadEventParams, TurnId, TurnOrigin, UploadId,
 };
 
+/// The target's next history read can supply updates evicted from this buffer.
+const MAX_HELD_UPDATES: usize = 128;
+
 /// Hover help for a transcript link outside the external browser's supported schemes.
 pub const LINK_SCHEME_REASON: &str = "Only HTTP and HTTPS links can open in the browser.";
 
@@ -145,6 +148,7 @@ impl Transcript {
     /// Insert or replace an item. A sent message's own item takes the place of its echo
     /// (D165).
     pub fn upsert(&mut self, item: Item, rev: u64) {
+        self.unplaced_updates.remove(&item.id);
         let echo = if self.index.contains_key(&item.id) { None } else { self.pending.iter().position(|p| p.matches(&item)) };
         if let Some(n) = echo {
             let p = self.pending.remove(n);
@@ -246,6 +250,14 @@ impl Transcript {
         Some(p)
     }
 
+    /// A new journal invalidates both the old position and snapshots derived from it.
+    pub(crate) fn invalidate_position(&mut self) {
+        self.position = None;
+        self.unplaced_updates.clear();
+        self.covered_items.clear();
+        self.covered_through = Seq(0);
+    }
+
     /// Whether an event at this position is new for this transcript.
     pub fn admits(&self, event: &ThreadEventParams) -> bool {
         match self.position {
@@ -302,52 +314,27 @@ impl Transcript {
                     self.active_turn = None;
                 }
             }
-            ThreadEvent::ItemStarted(e) => {
-                let update = self.unplaced_updates.remove(&e.item.id);
-                if let Some((item, seq)) = update {
-                    if !self.index.contains_key(&item.id) {
-                        self.apply_item(&item, rev);
-                        if !self.index.contains_key(&item.id) {
-                            self.unplaced_updates.insert(item.id.clone(), (item, seq));
-                        }
-                    }
-                } else {
-                    self.apply_item(&e.item, rev);
-                }
-            }
-            ThreadEvent::ItemCompleted(e) => {
-                let was_unplaced = self.unplaced_updates.remove(&e.item.id).is_some();
-                self.apply_item(&e.item, rev);
-                if was_unplaced && !self.index.contains_key(&e.item.id) {
-                    self.unplaced_updates.insert(e.item.id.clone(), (e.item.clone(), seq));
-                }
-            }
+            ThreadEvent::ItemStarted(e) => self.place_item(&e.item, seq, rev, false),
+            ThreadEvent::ItemCompleted(e) => self.place_item(&e.item, seq, rev, true),
             ThreadEvent::ItemUpdated(e) => {
                 let item = &e.item;
-                if self.index.contains_key(&item.id) {
-                    self.apply_item(item, rev);
-                    return;
-                }
-                let before_window = self.older_cursor.is_some()
-                    && (item.turn_id.as_str().is_empty()
-                        || (self.active_turn.as_ref() != Some(&item.turn_id)
-                            && !self.items.iter().any(|loaded| loaded.turn_id == item.turn_id)));
                 let actionable = matches!(&item.body, ItemBody::Request(r)
                     if matches!(r.state, RequestState::Pending | RequestState::Submitted));
-                // An update cannot locate an unloaded historical row. Keep its contents for
-                // history paging, or for itemStarted if this was a live update arriving early.
-                self.unplaced_updates.insert(item.id.clone(), (item.clone(), seq));
-                if actionable || (!self.history_away && !before_window)
-                    || self.pending.iter().any(|p| p.matches(item))
-                {
+                if self.index.contains_key(&item.id) || actionable || self.pending.iter().any(|p| p.matches(item)) {
                     self.apply_item(item, rev);
+                } else {
+                    // Even a loaded turn may have earlier rows beyond the history edge.
+                    // Only history or the item's own start/completion can place this ID.
+                    self.hold_update(item.clone(), seq);
                 }
             }
             ThreadEvent::ItemDelta(e) => {
                 if let Some(&i) = self.index.get(&e.item_id) {
                     append_delta(&mut self.items[i].body, &e.field, &e.delta);
                     self.revs[i] = rev;
-                } else if let Some((item, updated_at)) = self.unplaced_updates.get_mut(&e.item_id) {
+                } else if let Some((item, updated_at)) = self.unplaced_updates.get_mut(&e.item_id)
+                    && seq > *updated_at
+                {
                     append_delta(&mut item.body, &e.field, &e.delta);
                     *updated_at = seq;
                 }
@@ -385,7 +372,30 @@ impl Transcript {
         }
     }
 
-    fn apply_item(&mut self, item: &Item, rev: u64) {
+    fn hold_update(&mut self, item: Item, seq: Seq) {
+        if self.unplaced_updates.get(&item.id).is_some_and(|(_, held_seq)| *held_seq >= seq) {
+            return;
+        }
+        self.unplaced_updates.insert(item.id.clone(), (item, seq));
+        if self.unplaced_updates.len() > MAX_HELD_UPDATES
+            && let Some(id) = self.unplaced_updates.iter().min_by_key(|(_, (_, seq))| *seq).map(|(id, _)| id.clone())
+        {
+            self.unplaced_updates.remove(&id);
+        }
+    }
+
+    fn place_item(&mut self, item: &Item, seq: Seq, rev: u64, completed: bool) {
+        let Some((held, held_seq)) = self.unplaced_updates.remove(&item.id) else {
+            self.apply_item(item, rev);
+            return;
+        };
+        let (item, seq) = if completed && seq >= held_seq { (item, seq) } else { (&held, held_seq) };
+        if !self.apply_item(item, rev) {
+            self.hold_update(item.clone(), seq);
+        }
+    }
+
+    fn apply_item(&mut self, item: &Item, rev: u64) -> bool {
         if let Some(prompts) = &mut self.prompts
             && let Some(prompt) = yaac_protocol::TimelinePrompt::of(item, false)
         {
@@ -400,9 +410,10 @@ impl Transcript {
             && !matches!(&item.body, ItemBody::Request(_))
             && !self.pending.iter().any(|p| p.matches(item))
         {
-            return;
+            return false;
         }
         self.upsert(item.clone(), rev);
+        true
     }
 
     /// The queue as the subscription reported it (absent: empty).
@@ -533,12 +544,8 @@ impl Transcript {
         items.retain(|item| !self.index.contains_key(&item.id));
         let current = self.position.map_or(Seq(0), |p| p.seq);
         for item in &mut items {
-            let covered = self.covered_items.get(&item.id).copied().unwrap_or_default().max(snapshot_seq);
-            if let Some((update, seq)) = self.unplaced_updates.remove(&item.id)
-                && seq > covered
-            {
-                *item = update;
-            }
+            let snapshot_seq = self.covered_items.get(&item.id).copied().unwrap_or_default().max(snapshot_seq);
+            let covered = merge_held_item(&mut self.unplaced_updates, item, snapshot_seq);
             if covered > current {
                 self.covered_through = self.covered_through.max(covered);
                 self.covered_items.insert(item.id.clone(), covered);
@@ -586,15 +593,36 @@ impl Transcript {
         let mut items = load.pages;
         items.reverse();
         items.extend(load.required);
+        let mut held = std::mem::take(&mut self.unplaced_updates);
+        held.retain(|_, (_, seq)| self.position.is_some_and(|p| p.epoch == position.epoch) && *seq > position.seq);
+        let mut covered_items = load.covered_items;
+        for item in &mut items {
+            let snapshot_seq = covered_items.get(&item.id).copied().unwrap_or(position.seq);
+            let covered = merge_held_item(&mut held, item, snapshot_seq);
+            if covered > position.seq {
+                covered_items.insert(item.id.clone(), covered);
+            }
+        }
         self.replace_all(items, rev);
+        self.unplaced_updates = held;
         self.missing_uploads = load.missing;
         self.position = Some(position);
-        self.covered_items = load.covered_items;
+        self.covered_items = covered_items;
         self.covered_through = self.covered_items.values().copied().max().unwrap_or_default();
         for event in load.buffered {
             self.apply(&event, rev);
         }
     }
+}
+
+fn merge_held_item(held: &mut HashMap<ItemId, (Item, Seq)>, item: &mut Item, snapshot_seq: Seq) -> Seq {
+    if let Some((update, seq)) = held.remove(&item.id)
+        && seq > snapshot_seq
+    {
+        *item = update;
+        return seq;
+    }
+    snapshot_seq
 }
 
 fn append_delta(body: &mut ItemBody, field: &DeltaField, delta: &str) {
@@ -603,5 +631,54 @@ fn append_delta(body: &mut ItemBody, field: &DeltaField, delta: &str) {
         (ItemBody::Reasoning(r), DeltaField::Reasoning) => r.reasoning.push_str(delta),
         (ItemBody::ToolCall(t), DeltaField::Output) => t.output.push_str(delta),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod held_update_tests {
+    use super::*;
+    use yaac_protocol::{AgentMessageItem, Epoch, ItemEvent, ItemStatus, ItemUpdatedEvent, ThreadId};
+
+    fn item(n: usize) -> Item {
+        Item {
+            id: format!("row-{n}").into(),
+            turn_id: format!("turn-{n}").into(),
+            status: ItemStatus::Completed,
+            body: ItemBody::AgentMessage(AgentMessageItem { text: String::new() }),
+            started_at: None,
+            completed_at: None,
+        }
+    }
+
+    fn event(seq: u64, event: ThreadEvent) -> ThreadEventParams {
+        ThreadEventParams { thread_id: ThreadId::new("t"), epoch: Epoch(1), seq: Seq(seq), event }
+    }
+
+    #[test]
+    fn only_unloaded_updates_use_the_bounded_buffer() {
+        let mut t = Transcript::new();
+        t.replace_all(vec![item(0)], 1);
+        let updated = |n, seq| event(seq, ThreadEvent::ItemUpdated(ItemUpdatedEvent { item: item(n), through_seq: None }));
+        t.apply(&updated(0, 1), 1);
+        assert!(t.unplaced_updates.is_empty());
+
+        for n in 1..=MAX_HELD_UPDATES + 1 {
+            t.apply(&updated(n, n as u64 + 1), n as u64 + 1);
+        }
+        assert_eq!(t.unplaced_updates.len(), MAX_HELD_UPDATES);
+        assert!(!t.unplaced_updates.contains_key(&item(1).id));
+        assert!(t.unplaced_updates.contains_key(&item(MAX_HELD_UPDATES + 1).id));
+        assert_eq!(t.items().len(), 1);
+
+        let recovered = item(MAX_HELD_UPDATES + 1);
+        t.prepend_history(vec![recovered.clone()], Seq(1), 200);
+        assert!(!t.unplaced_updates.contains_key(&recovered.id));
+        assert_eq!(t.items().first(), Some(&recovered));
+        for n in 300..660 {
+            t.apply(&event(n as u64, ThreadEvent::ItemCompleted(ItemEvent { item: item(n) })), n as u64);
+        }
+        assert!(t.item(&recovered.id).is_none());
+        assert!(!t.unplaced_updates.contains_key(&recovered.id));
+        assert_eq!(t.unplaced_updates.len(), MAX_HELD_UPDATES - 1);
     }
 }
