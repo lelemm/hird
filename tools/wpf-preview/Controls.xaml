@@ -216,6 +216,23 @@
     </Setter>
   </Style>
 
+  <Style x:Key="YaacSettingsMenuList" TargetType="ListBox" BasedOn="{StaticResource YaacVerticalList}">
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="ListBox">
+          <ScrollViewer x:Name="ScrollViewer" Focusable="False" Tag="{TemplateBinding Tag}"
+                        Margin="{TemplateBinding Padding}" Background="{TemplateBinding Background}"
+                        CanContentScroll="{TemplateBinding ScrollViewer.CanContentScroll}"
+                        VerticalScrollBarVisibility="{TemplateBinding ScrollViewer.VerticalScrollBarVisibility}"
+                        HorizontalScrollBarVisibility="{TemplateBinding ScrollViewer.HorizontalScrollBarVisibility}"
+                        Template="{StaticResource YaacVerticalViewport}">
+            <ItemsPresenter />
+          </ScrollViewer>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
   <ControlTemplate x:Key="YaacButtonTemplate" TargetType="ButtonBase">
     <Grid SnapsToDevicePixels="True">
       <Border x:Name="ButtonSurface" CornerRadius="5"

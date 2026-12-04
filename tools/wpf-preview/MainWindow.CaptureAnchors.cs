@@ -374,6 +374,17 @@ public partial class MainWindow
                 var clip = new Rect(size);
                 if (viewport is not null && viewport.IsAncestorOf(control))
                     clip = Rect.Intersect(clip, BoundsIn(viewport, root));
+                if (id.StartsWith("menu.item.settings.", StringComparison.Ordinal) &&
+                    Views.TranscriptView.FindAncestor<ListBox>(control) is { } owner &&
+                    CaptureDescendant<ScrollViewer>(owner, "ScrollViewer") is { } menuScroll &&
+                    menuScroll.Template.FindName("PART_ScrollContentPresenter", menuScroll) is FrameworkElement menuViewport)
+                    clip.Intersect(BoundsIn(menuViewport, root));
+                if (id.StartsWith("menu.surface.settings.", StringComparison.Ordinal) && control is ListBox choiceMenu &&
+                    CaptureDescendant<ScrollViewer>(choiceMenu, "ScrollViewer") is { ScrollableHeight: > 0 } choiceScroll &&
+                    choiceScroll.Template.FindName("PART_VerticalScrollBar", choiceScroll) is ScrollBar { Visibility: Visibility.Visible } choiceBar &&
+                    choiceBar.Template.FindName("PART_Track", choiceBar) is Track choiceTrack &&
+                    CaptureDescendant<Border>(choiceTrack.Thumb, "Grip") is { } choiceGrip)
+                    Record("menu.scroll", BoundsIn(choiceGrip, root), true, hitBounds: BoundsIn(choiceBar, root));
                 var controlBounds = BoundsIn(control, root);
                 if (control.Tag is string tag && tag == "settings-label-column" && label?.Parent is FrameworkElement column)
                 {

@@ -128,7 +128,7 @@ public partial class SettingsView
         var menu = new ListBox
         {
             Padding = new Thickness(DesignResources.Number("menu.pad")),
-            Style = (Style)FindResource("YaacVerticalList"),
+            Style = (Style)FindResource("YaacSettingsMenuList"),
             ItemContainerStyle = (Style)FindResource("YaacSettingsMenuItem"),
             BorderThickness = new Thickness(0),
             Background = Brushes.Transparent,
