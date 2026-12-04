@@ -16,6 +16,7 @@ pub const CACHE_NAME: &str = "Thread and transcript cache";
 pub const CACHE_CAPTION: &str = "YAAC reads thread lists and transcripts again. Drafts are kept.";
 pub const SEND_KEY: &str = "Send key";
 pub const DIAGNOSTIC_TARGET: &str = "Diagnostic target";
+pub const DIAGNOSTIC_FACT_GAP: f32 = crate::design::space::S;
 pub const RELEASES: &str = "Releases";
 pub const SOURCE_REPOSITORY: &str = "Source repository";
 pub const OPEN_IN_BROWSER: &str = "Open in browser";

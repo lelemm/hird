@@ -78,8 +78,8 @@ pub(super) fn advanced(app: &YaacApp) -> Value {
         Some(shared::CACHE_CAPTION), "advanced.clearCache", shared::CLEAR_CACHE)]));
 
     let details = if let Some(target) = source.diagnostic_target {
-        let mut rows = vec![selector_row("diagnosticTarget", shared::DIAGNOSTIC_TARGET, None,
-            "target", "diag.target", target)];
+        let mut rows = vec![with(selector_row("diagnosticTarget", shared::DIAGNOSTIC_TARGET, None,
+            "target", "diag.target", target), json!({ "gapAfter": shared::DIAGNOSTIC_FACT_GAP }))];
         rows.extend(source.diagnostics.into_iter().map(fact_row));
         rows
     } else {

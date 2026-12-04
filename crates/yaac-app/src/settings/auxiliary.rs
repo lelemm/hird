@@ -142,7 +142,7 @@ pub(super) fn advanced(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>
         ) {
             app.ui.set.diag_target = Some(yaac_protocol::TargetId::new(picked));
         }
-        ui.add_space(space::S);
+        ui.add_space(model::DIAGNOSTIC_FACT_GAP);
         facts(ui, &p, &view.diagnostics);
     } else {
         paragraph(ui, &p, "No targets.", text::CAPTION);

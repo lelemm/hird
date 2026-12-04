@@ -386,7 +386,7 @@ public partial class SettingsView
             }
             header.Apply(section, true);
             if (sharedHeader)
-                header.PositionSectionActions(!labelHeader);
+                header.PositionSectionActions(!labelHeader && !auxiliaryHeader);
             if (titleOwnsAnchor)
             {
                 header.Root.Margin = new Thickness(0, 0, labelHeader ? 0 : -Metric("control.padX"), 0);
@@ -761,7 +761,8 @@ public partial class SettingsView
                 AutomationProperties.SetName(nameButton, Str(row, "label"));
                 Describe(nameButton, Str(nameAction, "detail"));
             }
-            Root.Margin = new Thickness();
+            Root.Margin = new Thickness(0, 0, 0,
+                row.Value("gapAfter") is { ValueKind: JsonValueKind.Number } gap ? gap.GetDouble() : 0);
             Root.MinHeight = Metric(withCaption ? "row.two" : "row.one");
             lines.VerticalAlignment = VerticalAlignment.Center;
             var check = row.Value("selected");
