@@ -7,7 +7,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { FAKE, TestClient, client, fakeOf, opId, readAll, sleep, startDaemon, startThread, text, tmpHome, until, waitTurnDone, RpcFailure } from "./helpers.js";
+import { FAKE, TestClient, emitLateDeletedQuestion, client, fakeOf, opId, readAll, sleep, startDaemon, startThread, text, tmpHome, until, waitTurnDone, RpcFailure } from "./helpers.js";
 import { AlreadyServing } from "../src/session/server.js";
 import { normaliseRemote } from "../src/session/fsinfo.js";
 
@@ -195,6 +195,38 @@ test("delete (D110): YAAC's record always; the harness's session only when asked
   assert.equal(found.threads.length, 1);
   await c.close();
   await daemon.stop("test");
+});
+
+test("native singleton Delete retains its provisional visibility gate after restart", async (t) => {
+  const home = tmpHome();
+  let daemon = await startDaemon(home);
+  let host = await client(daemon);
+  t.after(async () => {
+    await host.close();
+    await daemon.stop("test");
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const { threadId, turnId } = await startThread(host, "/fake say done");
+  await host.request("thread/subscribe", { threadId, epoch: 1, afterSeq: 0 });
+  await waitTurnDone(host, threadId, turnId);
+  const runtime = daemon.core.thread(threadId)!;
+  const native = runtime.record.native;
+  await host.request("thread/delete", { threadId, opId: opId(), alsoInHarness: true });
+  assert.equal(fs.existsSync(runtime.dir), false);
+  emitLateDeletedQuestion(daemon, native, "standalone-late-question");
+  const provisional = await until(() => {
+    const row = daemon.core.threadByNative(FAKE, native);
+    return row?.requests.has("standalone-late-question") ? row : undefined;
+  });
+  const visible = async () => (await host.request<{ changed: { nativeId: string }[] }>("thread/sync", {})).changed.some(row => row.nativeId === native);
+  assert.equal(await visible(), false);
+  await assert.rejects(host.request("thread/read", { threadId: provisional.id }), { code: "thread_not_found" });
+  await host.close();
+  await daemon.stop("test offline singleton visibility");
+  daemon = await startDaemon(home, { env: { YAAC_FAKE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0" } });
+  host = await client(daemon);
+  assert.equal(await visible(), false);
+  await assert.rejects(host.request("thread/read", { threadId: provisional.id }), { code: "thread_not_found" });
 });
 
 test("input validation: models from the live list, images only where the model can see them", async () => {

@@ -8,7 +8,7 @@ import { canonical } from "../src/protocol/json.js";
 import { MeshStore } from "../src/mesh/store.js";
 import { RetentionJournal } from "../src/session/retention.js";
 import { archiveReserveFloor, assertArchiveSpace, guestVolumePath, sampleCodexArchiveSpace } from "../src/session/retention-space.js";
-import { client, fakeOf, FAKE, opId, startDaemon, startThread, TestClient, tmpHome, until, waitTurnDone, readAll } from "./helpers.js";
+import { client, emitLateDeletedQuestion, fakeOf, FAKE, opId, startDaemon, startThread, TestClient, tmpHome, until, waitTurnDone, readAll } from "./helpers.js";
 
 test("WSL retention samples only guest volumes and uses the larger reserve with an explicit notice", () => {
   const mounts = [
@@ -446,6 +446,21 @@ for (const outcome of ["complete", "late question", "interrupted local commit"] 
     assert.equal(stored?.inbox, false);
     assert.ok((await readAll(host, sender.id)).flatMap((page) => page.items)
       .some((item) => item.kind === "meshSent" && item.message.id === messageId && item.receipt.reason === "threadDeleted"));
+    const native = leaf.record.native;
+    emitLateDeletedQuestion(daemon, native, "family-late-question");
+    const provisional = await until(() => {
+      const row = daemon.core.threadByNative(FAKE, native);
+      return row?.requests.has("family-late-question") ? row : undefined;
+    }, "the original provisional request staging");
+    assert.equal(provisional.record.metadataPending, true);
+    assert.ok(!(await sync()).changed?.some(row => row.nativeId === native));
+    await assert.rejects(host.request("thread/read", { threadId: provisional.id }), { code: "thread_not_found" });
+    await host.close();
+    await daemon.stop("test offline Delete visibility");
+    daemon = await startDaemon(home, { env: { YAAC_FAKE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0" } });
+    host = await attach();
+    assert.ok(!(await sync()).changed?.some(row => row.nativeId === native));
+    await assert.rejects(host.request("thread/read", { threadId: provisional.id }), { code: "thread_not_found" });
   });
 }
 
