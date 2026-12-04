@@ -58,3 +58,4 @@ opt-level = 1
 [patch.crates-io]
 glutin = { path = "vendor/glutin" }
 eframe = { path = "vendor/eframe" }
+wgpu-hal = { path = "vendor/wgpu-hal" }

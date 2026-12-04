@@ -14,5 +14,11 @@ passes the selected driver to glutin, verifies llvmpipe and makes a hidden
 test present before constructing the app. The native event loop caps frames
 per window when that option is active.
 
+[wgpu-hal 30.0.2](https://github.com/gfx-rs/wgpu/tree/v30.0.2/wgpu-hal)
+is vendored from the published Cargo crate. Its Windows GLES/WGL backend still
+uses System32 OpenGL and now resolves the five WGL entry points from the
+library it already loads. This removes the remaining PE imports while
+preserving the D132 hardware renderer and explicit OpenGL (wgpu) choice.
+
 The application supplies the timing policy from `yaac_core::display::software_gl`.
-The workspace patches both dependency versions in `Cargo.toml`.
+The workspace patches these dependency versions in `Cargo.toml`.
