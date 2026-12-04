@@ -33,9 +33,25 @@ pub(super) fn hidden_repaint_deadline(requested: Instant, now: Instant, interval
     requested.max(now + interval)
 }
 
+// Mesa can report success while an inherited driver override controls the interval.
+#[cfg(any(all(windows, feature = "glow"), test))]
+pub(super) fn report_mesa_swap_override(interval: i32, warn: impl FnOnce(i32)) {
+    if interval != 0 {
+        warn(interval);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn effective_swap_interval_override_warns_without_aborting_startup() {
+        report_mesa_swap_override(0, |_| panic!("interval zero needs no warning"));
+        let mut reported = None;
+        report_mesa_swap_override(1, |interval| reported = Some(interval));
+        assert_eq!(reported, Some(1));
+    }
 
     #[test]
     fn hidden_repaint_uses_a_deadline_and_preserves_later_updates() {

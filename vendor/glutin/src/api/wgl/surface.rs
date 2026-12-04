@@ -128,6 +128,18 @@ pub struct Surface<T: SurfaceTypeTrait> {
 unsafe impl<T: SurfaceTypeTrait> Send for Surface<T> {}
 
 impl<T: SurfaceTypeTrait> Surface<T> {
+    /// Read the swap interval reported by WGL for the current drawable.
+    ///
+    /// # Safety
+    ///
+    /// The surface and its context must be current on this thread.
+    pub unsafe fn current_swap_interval(&self) -> Result<i32> {
+        let extra = self.display.inner.wgl_extra.as_ref()
+            .filter(|extra| extra.GetSwapIntervalEXT.is_loaded())
+            .ok_or(ErrorKind::NotSupported("swap interval readback is not supported"))?;
+        Ok(unsafe { extra.GetSwapIntervalEXT() })
+    }
+
     fn raw_attribute(&self, attr: GLenum) -> Option<c_int> {
         match self.raw {
             WglSurface::Window(..) => None,

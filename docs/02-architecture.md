@@ -1270,7 +1270,9 @@ swap clears the startup marker. If the first swap fails or startup crashes, the 
 starts on WARP and posts a one-time footer notice. Settings retains the fallback reason.
 
 Mesa uses swap interval zero so an immediate input frame can be submitted without waiting
-for the monitor's refresh interval. Its event loop schedules follow-up frames at most
+for the monitor's refresh interval. YAAC reads back the effective WGL interval and logs a
+nonzero value. An inherited `WGL_SWAP_INTERVAL` can override the request, in which case
+swaps can wait for refresh while frame pacing still applies. The event loop schedules follow-up frames at most
 30 times a second per window. The
 first key, IME, pointer button or wheel event following 66 ms of input quiet can render
 immediately and consumes a frame slot so the next follow-up waits for the next slot.

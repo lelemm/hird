@@ -522,6 +522,21 @@ mod tests {
         assert_eq!(timer_delay(&ctx, slow), slow);
     }
 
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn migrating_wpf_keeps_an_unfinished_mesa_start() {
+        let built = Built { glow: true, wgpu: true, wpf: false };
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("display.json");
+        std::fs::write(&path, r#"{"renderer":"windows-wpf","starting":"mesa","crashed":"windows-wpf"}"#).unwrap();
+        let (file, choice, _, mesa_recovery) =
+            prepare_start(&Store::at(Some(path)), None, Host::Windows, built, true);
+        assert_eq!(choice, Renderer::Auto);
+        assert_eq!(file.crashed, Some(Renderer::Mesa));
+        assert!(mesa_recovery);
+    }
+
+    #[cfg(feature = "desktop")]
     #[test]
     fn saved_windows_wpf_preference_starts_with_egui() {
         let built = Built { glow: true, wgpu: true, wpf: false };
