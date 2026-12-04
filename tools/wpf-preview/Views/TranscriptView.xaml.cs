@@ -711,11 +711,15 @@ public partial class TranscriptView : UserControl
     {
         if (Timeline is null)
             return;
+        var restore = Timeline.IsKeyboardFocusWithin && Keyboard.FocusedElement is Button focused
+            ? AutomationProperties.GetAutomationId(focused) : "";
         Timeline.Children.Clear();
         timelineDirty = false;
         var rail = markers.Length > 0 ? markers : prompts;
+        Timeline.Focusable = false;
         if (rail.Length == 0 || rail.Length < DesignResources.Number("timeline.minEntries") || Timeline.ActualHeight < 6)
             return;
+        Timeline.Focusable = true;
         var slots = Math.Min(rail.Length, Math.Max(1, (int)(Timeline.ActualHeight / DesignResources.Number("timeline.minPitch"))));
         var step = Math.Min(DesignResources.Number("timeline.pitch"), Timeline.ActualHeight / slots);
         var top = (Timeline.ActualHeight - step * slots) / 2;
@@ -734,10 +738,39 @@ public partial class TranscriptView : UserControl
                 Tag = (first, end),
             };
             button.Click += (_, _) => PickPrompt(button, rail, first, end);
+            AutomationProperties.SetAutomationId(button, "timeline.cell." + rail[first].Id);
+            if (end - first == 1 && rail[first].Boundary && button.Content is Border boundary)
+                AutomationProperties.SetAutomationId(boundary, "timeline.compaction." + rail[first].Id);
             Timeline.Children.Add(button);
             Canvas.SetTop(button, top + i * step);
         }
         UpdateTimeline(labels: true);
+        if (restore.Length > 0 && Timeline.Children.OfType<Button>().FirstOrDefault(
+            button => AutomationProperties.GetAutomationId(button) == restore) is { } previous) previous.Focus();
+    }
+
+    private void TimelineFocused(object sender, KeyboardFocusChangedEventArgs args)
+    {
+        if (args.OriginalSource == Timeline && Timeline.Children.OfType<Button>().FirstOrDefault() is { } first)
+            first.Focus();
+    }
+
+    private void TimelineKey(object sender, KeyEventArgs args)
+    {
+        if (Keyboard.Modifiers != ModifierKeys.None ||
+            args.Key is not (Key.Up or Key.Down or Key.Home or Key.End)) return;
+        if (Keyboard.FocusedElement is not Button focused) return;
+        int index = Timeline.Children.IndexOf(focused);
+        if (index < 0) return;
+        var next = args.Key switch
+        {
+            Key.Home => 0,
+            Key.End => Timeline.Children.Count - 1,
+            Key.Up => Math.Max(0, index - 1),
+            _ => Math.Min(Timeline.Children.Count - 1, index + 1),
+        };
+        ((Button)Timeline.Children[next]).Focus();
+        args.Handled = true;
     }
 
     private void PickPrompt(Button button, Prompt[] rail, int first, int end)

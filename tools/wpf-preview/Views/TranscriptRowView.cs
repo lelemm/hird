@@ -196,6 +196,7 @@ public sealed class TranscriptRowView : UserControl
     {
         if (row is null)
             return;
+        if (boundKind == "compaction") ClearValue(AutomationProperties.AutomationIdProperty);
         if (plate.ContextMenu is { } menu)
             menu.IsOpen = false;
         CloseMenus(actions);

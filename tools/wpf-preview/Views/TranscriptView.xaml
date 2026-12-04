@@ -59,7 +59,8 @@
       <ColumnDefinition Width="*" />
     </Grid.ColumnDefinitions>
     <Canvas x:Name="Timeline" Grid.RowSpan="2" Margin="0,4" ClipToBounds="True" Background="Transparent" Panel.ZIndex="1"
-            SizeChanged="TimelineSizeChanged" AutomationProperties.Name="Message timeline" />
+            SizeChanged="TimelineSizeChanged" GotKeyboardFocus="TimelineFocused" PreviewKeyDown="TimelineKey"
+            AutomationProperties.Name="Message timeline" />
     <ListBox x:Name="Rows" Grid.Column="1" IsTabStop="False" FocusVisualStyle="{x:Null}"
              Style="{StaticResource YaacVerticalList}"
              Background="Transparent" BorderThickness="0" Padding="0,0,28,16"

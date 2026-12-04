@@ -68,6 +68,14 @@ public partial class MainWindow
         Surface("thread.title", ThreadTitle, label: ThreadTitle);
         Surface("thread.subtitle", ThreadSubtitle, label: ThreadLocation);
         Surface("thread.transcript", TranscriptPane);
+        Surface("transcript.jump", TranscriptPane.Latest, true);
+        if (TranscriptPane.Timeline.Children.Count > 0) Surface("timeline", TranscriptPane.Timeline);
+        foreach (var element in CaptureControls(TranscriptPane))
+        {
+            var id = AutomationProperties.GetAutomationId(element);
+            if (id.StartsWith("timeline.", StringComparison.Ordinal) || id.StartsWith("transcript.compaction.", StringComparison.Ordinal))
+                Surface(id, element, element is Button);
+        }
         Surface("composer", ComposerColumn);
         Surface("composer.editor", ComposerPane.Editor, true);
         Surface("composer.actions", ComposerPane.EditorActions);
