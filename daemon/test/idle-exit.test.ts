@@ -18,6 +18,7 @@ import { FakeCodex } from "./fixtures/codex/fake-codex.js";
 import { readLoadReport } from "../src/session/daemon.js";
 import { encodeMessageFrame } from "../src/protocol/frame.js";
 import { encodeMessage } from "../src/protocol/rpc.js";
+import type { UploadBeginResult } from "../src/protocol/generated/types.js";
 import { FAKE, TestClient, client, fakeOf, opId, readAll, sleep, startDaemon, startThread, text, tmpHome, until } from "./helpers.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -38,7 +39,7 @@ class Served {
   ) {
     this.socket = path.join(home, "d.sock");
     child.on("exit", (code, signal) => {
-      this.exitedAt = Date.now();
+      this.exitedAt = performance.now();
       this.exitCode = code;
       this.exitSignal = signal;
     });
@@ -89,7 +90,11 @@ class Served {
 
   /** Waits for the exit; returns how long after `since` it came. */
   async exited(since: number, within: number, what: string): Promise<number> {
-    await until(() => !this.alive, what, within);
+    try {
+      await until(() => !this.alive, what, within);
+    } catch (error) {
+      throw new Error(`timed out waiting for ${what} (daemon ${this.child.pid}):\n${this.log()}`, { cause: error });
+    }
     assert.equal(this.exitCode, 0, `a clean exit (signal ${this.exitSignal})`);
     return this.exitedAt! - since;
   }
@@ -147,7 +152,7 @@ async function withServed(fn: (s: Served) => Promise<void>, idleMs = IDLE_MS, en
 describe("Native daemon idle exit", { concurrency: 3 }, () => {
   test("with no host ever attached, the daemon exits after the idle period, cleanly", async () => {
     await withServed(async (s) => {
-      const t0 = Date.now();
+      const t0 = performance.now();
       const took = await s.exited(t0, IDLE_MS + SLACK_MS, "the idle exit");
       assert.ok(took >= IDLE_MS - 50, `not before the idle period (${took} ms)`);
       assert.ok(s.stateClean(), "state.json records a clean stop");
@@ -160,7 +165,7 @@ describe("Native daemon idle exit", { concurrency: 3 }, () => {
     await withServed(async (s) => {
       const c = await s.connect();
       c.socket.destroy();
-      const t0 = Date.now();
+      const t0 = performance.now();
       // Probes every 100 ms, as a test harness checking whether the daemon is still up.
       let probing = true;
       const loop = (async () => {
@@ -188,7 +193,7 @@ describe("Native daemon idle exit", { concurrency: 3 }, () => {
       });
       silent.on("error", () => {});
       silent.write(encodeMessageFrame(encodeMessage({ type: "request", id: 1, method: "initialize", params: {} })).subarray(0, 6));
-      const t0 = Date.now();
+      const t0 = performance.now();
       try {
         // The idle period, plus the grace a connection gets to finish its handshake.
         await s.exited(t0, IDLE_MS + 10_000 + SLACK_MS, "the idle exit despite a silent connection");
@@ -212,7 +217,7 @@ describe("Native daemon idle exit", { concurrency: 3 }, () => {
       await c.waitEvent((e) => e.event.type === "turnCompleted", "the turn");
       await sleep(IDLE_MS * 2);
       assert.ok(s.alive, "an attached host keeps the daemon after its turn completes");
-      const t0 = Date.now();
+      const t0 = performance.now();
       c.socket.destroy();
       await s.exited(t0, IDLE_MS + SLACK_MS, "the idle exit after the host left");
     });
@@ -229,7 +234,7 @@ describe("Native daemon idle exit", { concurrency: 3 }, () => {
       // 60 words at 50 ms: about 3 s of turn, longer than the idle period.
       await sleep(IDLE_MS + 500);
       assert.ok(s.alive, "a running turn keeps the daemon");
-      await s.exited(Date.now(), 3000 + IDLE_MS + SLACK_MS, "the idle exit after the turn");
+      await s.exited(performance.now(), 3000 + IDLE_MS + SLACK_MS, "the idle exit after the turn");
       // Nothing was lost: a fresh daemon serves the whole turn from its journal.
       const s2 = await Served.start(s.home, 0);
       try {
@@ -264,7 +269,7 @@ describe("Native daemon idle exit", { concurrency: 3 }, () => {
       assert.equal((replayed.event as any).item.state, "pending");
       await c2.request("request/respond", { opId: opId(), threadId: t.threadId, requestId, response: { requestKind: "approval", decision: "allow" } });
       await c2.waitEvent((e) => e.event.type === "turnCompleted", "the turn to finish");
-      const t0 = Date.now();
+      const t0 = performance.now();
       c2.socket.destroy();
       await s.exited(t0, IDLE_MS + SLACK_MS, "the idle exit once answered");
     });
@@ -274,10 +279,13 @@ describe("Native daemon idle exit", { concurrency: 3 }, () => {
     await withServed(async (s) => {
       const c = await s.connect();
       const size = 4 * 1024 * 1024;
-      const begin: any = await c.request("upload/begin", { name: "big.bin", size, sha256: "0".repeat(64) });
-      c.sendData(begin.stream, Buffer.alloc(Math.min(begin.credit, 64 * 1024), 1));
-      await sleep(50);
-      const t0 = Date.now();
+      const begin = await c.request<UploadBeginResult>("upload/begin", { name: "big.bin", size, sha256: "0".repeat(64) });
+      assert.ok(begin.stream != null && begin.credit && begin.credit < size);
+      // Consuming half the window earns more credit once the daemon has written the bytes.
+      c.sendData(begin.stream, Buffer.alloc(Math.ceil(begin.credit / 2), 1));
+      await until(() => c.notifications.some(({ method, params }) =>
+        method === "stream/credit" && params.stream === begin.stream), "the partial upload to be written");
+      const t0 = performance.now();
       c.socket.destroy();
       await s.exited(t0, IDLE_MS + SLACK_MS, "the idle exit after a dropped upload");
       const partials = fs.readdirSync(path.join(s.home, "tmp"), { recursive: true, encoding: "utf8" }).filter((f) => path.basename(path.dirname(f)) === "partial");
@@ -293,7 +301,7 @@ describe("Native daemon idle exit", { concurrency: 3 }, () => {
       await c.request("thread/subscribe", { threadId: t.threadId, epoch: 1, afterSeq: 0 });
       // The hub (this client) never answers the relay; the message stays in the outbox.
       await c.waitEvent((e) => e.event.type === "turnCompleted", "the turn");
-      const t0 = Date.now();
+      const t0 = performance.now();
       c.socket.destroy();
       await s.exited(t0, IDLE_MS + SLACK_MS, "the idle exit with mail in the outbox");
       const store = fs.readFileSync(path.join(s.home, ".yaac", "mesh", "transactions-v2", "changes-1.jsonl"), "utf8");
@@ -329,7 +337,7 @@ test("idle exit: a provider that never finishes disposing releases the home with
     const item = (id: string) => ({ type: "itemCompleted", thread: thread.record.native, item: {
       id, turnId, kind: "agentMessage", status: "completed", text: id,
     } } as const);
-    const t0 = Date.now();
+    const t0 = performance.now();
     await c.close();
     await disposing;
     fake.events.emit(item("before-detach"));
@@ -337,7 +345,7 @@ test("idle exit: a provider that never finishes disposing releases the home with
     await until(() => thread.journal!.entries().some(entry => "item" in entry.event && entry.event.item.id === "before-detach"));
     await until(() => exited, "the idle stop to finish", 300 + 5000 + SLACK_MS);
     assert.equal(exited, "idle");
-    if (!process.env.CI) assert.ok(Date.now() - t0 >= 300);
+    if (!process.env.CI) assert.ok(performance.now() - t0 >= 300);
     const marker = JSON.parse(fs.readFileSync(path.join(home, "state.json"), "utf8"));
     assert.equal(marker.clean, false);
     assert.equal(marker.journalSeal, undefined);
@@ -379,10 +387,10 @@ test("idle exit: with a Codex daemon connection open, yaacd exits and leaves the
     const added: any = await c.request("providerInstance/add", { opId: opId(), kind: "codex", endpoint: { socket: fake.socket } });
     const list: any = await c.request("provider/list", {});
     assert.equal(list.providers.find((p: any) => p.instance === added.instance.id).status, "ready");
-    const t0 = Date.now();
+    const t0 = performance.now();
     c.socket.destroy();
     await until(() => exited, "the idle stop with Codex connected", 500 + SLACK_MS);
-    assert.ok(Date.now() - t0 >= 450);
+    assert.ok(performance.now() - t0 >= 450);
     assert.equal(exited, "idle");
     assert.ok(await canConnect(fake.socket), "the Codex daemon is never stopped by yaacd");
   } finally {

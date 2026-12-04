@@ -427,7 +427,7 @@ test("P342: in a never-ask thread, an approval the user's own ask rule forced an
 test("P356 applies an idle mode once, refuses an unconfirmed interruption and resumes with a YAAC notice", async () => {
   const { d, c, done } = await setup();
   try {
-    const { threadId, turnId } = await startThread(c, "/fake sleep 3000", { mode: "f-ask" });
+    const { threadId, turnId } = await startThread(c, "/fake stall", { mode: "f-ask" });
     const params = { opId: opId(), threadId, sourceTarget: "another", sourceInstance: "different", sourceTitle: "Coordinator",
       mode: MODES[1], allowInterrupt: false };
     await assert.rejects(c.request("thread/setMode", params), /interrupt/i);
