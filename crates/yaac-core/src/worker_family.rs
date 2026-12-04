@@ -20,6 +20,16 @@ pub fn is_worker(summary: &ThreadSummary) -> bool {
     summary.spawned_by.is_some() || summary.subagent.is_some()
 }
 
+/// Whether the user kept this worker in the ordinary thread list.
+pub fn kept(state: &AppState, key: &ThreadKey) -> bool {
+    state.view.get(key).is_some_and(|view| view.kept_as_thread)
+}
+
+/// A worker whose original parent is currently unavailable, regardless of Keep.
+pub fn is_orphan(state: &AppState, key: &ThreadKey) -> bool {
+    state.summary(key).is_some_and(|summary| parent(state, summary) == Some(Parent::Unavailable))
+}
+
 /// The cached parent relationship used for display.
 pub fn parent(state: &AppState, summary: &ThreadSummary) -> Option<Parent> {
     match &summary.spawned_by {
@@ -96,6 +106,12 @@ impl<'a> Ancestors<'a> {
                 break cached;
             }
             let (parent, summary) = indexed_parent(state, address);
+            if parent == Parent::Active && !state.view.is_empty()
+                && ThreadKey::from_address(address).is_some_and(|key| kept(state, &key))
+            {
+                self.0.insert(address, (parent, Ancestry::Linked));
+                break (parent, Ancestry::Linked);
+            }
             if parent != Parent::Archived
                 && let Some(next) = summary.and_then(|s| s.spawned_by.as_ref())
                 && visited.insert(address)

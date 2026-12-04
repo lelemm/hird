@@ -455,6 +455,13 @@ approval response or journal side effects.
 
 ### Questions
 
+For a YAAC mesh question, `request/respond` can return `question_pending` once the
+answer is durably saved and waiting for its tool connection or a verified follow-up
+turn. The card stays pending. Checking the same operation ID reads or reconciles the
+saved answer. It does not submit a new one. If the original tool may already
+have received the result and its receipt is missing, the operation reports that
+uncertainty and creates no follow-up turn.
+
 "Which of these approaches do you want?" Both harnesses support structured questions, with
 different shapes:
 

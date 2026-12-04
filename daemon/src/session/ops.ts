@@ -108,7 +108,8 @@ export class OpLog {
     const rec = this.records.get(opId);
     if (rec) {
       if (rec.method !== method) throw new RpcError("invalid_params", `opId ${opId} was used for ${rec.method}`);
-      if (!rec.outcome || (!rec.outcome.ok && rec.outcome.error.code === "outcome_unknown")) {
+      const errorCode = rec.outcome?.ok === false ? String(rec.outcome.error.code) : undefined;
+      if (!rec.outcome || errorCode === "outcome_unknown" || (method === "request/respond" && errorCode === "question_pending")) {
         const previous = rec.outcome;
         const reconciled = await this.reconcile(method, opId, previous?.ok === false ? previous.error : undefined);
         rec.outcome = reconciled ?? previous ?? {

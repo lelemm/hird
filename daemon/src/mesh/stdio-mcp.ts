@@ -38,10 +38,12 @@ export function serveStdioMcp(o: StdioMcpOptions): void {
   const names = new Set(o.tools.map((t) => t.name));
   const inflight = new Map<Id, AbortController>();
   let buf = "";
-  const send = (m: unknown) => {
-    o.output.write(`${JSON.stringify(m)}\n`);
+  const reply = (id: Id, result: unknown, acknowledge?: () => void) => {
+    o.output.write(`${JSON.stringify({ jsonrpc: "2.0", id, result })}\n`, error => {
+      if (!error) acknowledge?.();
+    });
   };
-  const reply = (id: Id, result: unknown) => send({ jsonrpc: "2.0", id, result });
+  const send = (message: unknown) => o.output.write(`${JSON.stringify(message)}\n`);
   const fail = (id: Id | null, code: number, message: string) => send({ jsonrpc: "2.0", id, error: { code, message } });
 
   const handle = (m: Rpc) => {
@@ -89,7 +91,8 @@ export function serveStdioMcp(o: StdioMcpOptions): void {
             inflight.delete(id);
             // A cancelled request gets no response (MCP: the receiver should not answer it).
             if (abort.signal.aborted) return;
-            reply(id, { content: r.image ? [r.image] : [{ type: "text", text: r.text }], ...(r.isError ? { isError: true } : {}) });
+            reply(id, { content: r.image ? [r.image] : [{ type: "text", text: r.text }], ...(r.isError ? { isError: true } : {}) },
+              r.questionHandoff?.acknowledge);
           });
         return;
       }

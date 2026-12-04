@@ -165,7 +165,7 @@ public partial class MainWindow
             var actions = descriptor.Value("actions").Elements().ToArray();
             var primaryAction = actions.FirstOrDefault(action => Text(action, "kind") is "primary" or "danger");
             var secondary = actions.FirstOrDefault(action => Text(action, "kind") == "cancel");
-            dialogExplicit = Flag(primaryAction, "explicit") || descriptor.ValueKind != JsonValueKind.Object
+            dialogExplicit = Flag(data, "explicit") || Flag(primaryAction, "explicit") || descriptor.ValueKind != JsonValueKind.Object
                 && id is "mode" or "ultrafast" or "delete" or "update";
             dialogKeyless = dialogExplicit || Flag(primaryAction, "keyless");
             dialogCtrlEnter = Flag(data, "ctrlEnter");
@@ -182,7 +182,7 @@ public partial class MainWindow
             Grid.SetRow(buttons, 1);
             dialogSubmit = DialogAction(Text(data, "submit"), Text(primaryAction, "kind"));
             if (Text(primaryAction, "kind").Length == 0)
-                dialogSubmit = DialogAction(Text(data, "submit"), id is "mode" or "delete" ? "danger" : "primary");
+                dialogSubmit = DialogAction(Text(data, "submit"), id is "mode" or "delete" or "familyDelete" ? "danger" : "primary");
             AutomationProperties.SetAutomationId(dialogSubmit, scope + ".action." + Text(primaryAction, "name"));
             dialogSubmit.IsDefault = !dialogKeyless && !dialogCtrlEnter;
             dialogSubmit.Click += (_, _) =>

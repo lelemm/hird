@@ -254,8 +254,8 @@ fn label(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, width: f32, actions:
         ui.ctx().request_repaint();
     }
     if aggregate { return; }
-    let discovery = crate::sidebar::strip_has_discovery_actions(app, s, h);
-    if !discovery && h.project.is_none() && crate::sidebar::new_thread_in_section(app, s).is_none() {
+    let section_actions = crate::sidebar::strip_has_section_actions(app, s, h);
+    if !section_actions && h.project.is_none() && crate::sidebar::new_thread_in_section(app, s).is_none() {
         return;
     }
     let menu = Menu::Header(format!("strip:{}", s.id));

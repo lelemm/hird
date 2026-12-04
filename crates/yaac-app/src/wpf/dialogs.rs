@@ -105,11 +105,18 @@ pub(super) fn view(app: &YaacApp) -> Value {
     } else if let Some(review) = &app.client.family_archive_review {
         let view = review.dialog(|target| app.client.state.target_name(target).into());
         let body = view.body();
-        if let Some(label) = view.confirm { form("familyArchive", &view.title, &body, label, vec![]) }
+        if let Some(label) = view.confirm {
+            let mut dialog = form("familyArchive", &view.title, &body, label, vec![]);
+            if label == "Delete" {
+                dialog["id"] = json!("familyDelete");
+                dialog["explicit"] = json!(true);
+            }
+            dialog
+        }
         else { form("familyArchiveBlocked", &view.title, &body, "Close", vec![]) }
     } else if let Some(report) = &app.client.family_archive_report {
-        if report.can_check_status() { form("familyArchiveStatus", "Family archive and restore", &report.body(), "Check status", vec![]) }
-        else { form("familyArchiveReport", "Family archive and restore", &report.body(), "Close", vec![]) }
+        if report.can_check_status() { form("familyArchiveStatus", report.title(), &report.body(), "Check status", vec![]) }
+        else { form("familyArchiveReport", report.title(), &report.body(), "Close", vec![]) }
     } else if let Some(d) = &u.archive {
         described("archive", d.view())
     } else if let Some(d) = &u.delete {
@@ -523,7 +530,7 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
             "rename" => u.rename = None,
             "hubRename" => u.hub_rename = None,
             "archive" => u.archive = None,
-            "familyArchive" | "familyArchiveBlocked" => app.client.family_archive_review = None,
+            "familyArchive" | "familyDelete" | "familyArchiveBlocked" => app.client.family_archive_review = None,
             "familyArchiveReport" | "familyArchiveStatus" => app.client.close_family_archive_report(),
             "delete" => u.delete = None,
             "bulkArchive" => u.bulk_archive = None,
@@ -701,7 +708,7 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
             .archive
             .as_ref()
             .map(|d| Action::Archive(d.key.clone())),
-        "familyArchive" => Some(Action::ConfirmFamilyArchive),
+        "familyArchive" | "familyDelete" => Some(Action::ConfirmFamilyArchive),
         "familyArchiveBlocked" => {
             app.client.family_archive_review = None;
             None

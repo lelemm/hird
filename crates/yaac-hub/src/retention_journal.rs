@@ -63,6 +63,11 @@ pub(crate) struct ArchiveOperation {
     pub(crate) request: HubThreadFamilyApplyParams,
     pub(crate) branches: Vec<ThreadFamilyForecastResult>,
     pub(crate) guard_headroom: bool,
+    /// Targets that can still accept source outbox work for this Delete.
+    #[serde(default)]
+    pub(crate) gateways: Vec<TargetId>,
+    #[serde(default)]
+    pub(crate) orphan_selection: bool,
     #[serde(default)]
     pub(crate) windows_host_disk_unmeasured: Option<bool>,
 }
@@ -310,10 +315,22 @@ impl RetentionJournal {
             .get("opId")
             .and_then(Value::as_str)
             .ok_or(Error::Conflict)?;
-        self.db.execute(
-            "INSERT INTO family_commands(op_id, cleanup_id, target, method, input) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![op_id, id, target.as_str(), method, serde_json::to_string(input)?],
+        let encoded = serde_json::to_string(input)?;
+        let changed = self.db.execute(
+            "INSERT INTO family_commands(op_id, cleanup_id, target, method, input) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(op_id) DO NOTHING",
+            params![op_id, id, target.as_str(), method, encoded],
         )?;
+        if changed == 0 && (method != yaac_protocol::methods::names::THREAD_FAMILY_COMMIT_DELETE
+            || !self.db.query_row(
+                "SELECT EXISTS (SELECT 1 FROM family_commands
+                 WHERE op_id = ?1 AND cleanup_id = ?2 AND target = ?3 AND method = ?4 AND input = ?5)",
+                params![op_id, id, target.as_str(), method, encoded],
+                |row| row.get::<_, bool>(0),
+            )?)
+        {
+            return Err(Error::Conflict);
+        }
         Ok(())
     }
 

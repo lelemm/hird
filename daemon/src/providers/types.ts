@@ -1,3 +1,4 @@
+import type { QuestionReceipt } from "../mesh/question-receipt.js";
 // The provider contract inside yaacd (docs/04-providers.md#the-contract).
 //
 // A provider translates one harness into the YAAC item model. It never sees the wire
@@ -107,6 +108,17 @@ export interface NativeArchiveMember {
   scopeRoot: NativeId;
   /** A fresh observation, never a native writer reservation. */
   openReason: string | null;
+}
+
+/** Native Delete scope and the independent observations it must reconcile. */
+export interface NativeDeleteMember extends NativeArchiveMember {
+  /** Null only for adapters whose authoritative store has no separate file footprint. */
+  footprint: import("./delete-footprint.js").DeleteFootprint | null;
+}
+
+export interface NativeDeleteObservation {
+  disposition: "removed" | "unchanged" | "partial";
+  detail?: string;
 }
 
 export interface ThreadPage {
@@ -257,12 +269,20 @@ export interface MeshToolCall {
   signal?: AbortSignal;
   /** A bridge-generated identity. Reattaching uses the same identity but never creates a request. */
   question?: { id: string; resume: boolean };
+  /** The link will acknowledge the delivery instead of the in-process consumer. */
+  deferQuestionHandoff?: boolean;
 }
 
 export interface MeshToolResult {
   image?: { type: "image"; mimeType: "image/png"; data: string };
   text: string;
   isError: boolean;
+  /** Internal transport callbacks, never serialized as part of the tool result. */
+  questionHandoff?: {
+    begin?: () => boolean;
+    acknowledge: () => void;
+    receipt?: QuestionReceipt;
+  };
 }
 
 /**
@@ -478,6 +498,9 @@ export interface HarnessProvider {
   /** Hands an answer to the harness. Confirm with `requestResolved { by: "client" }`. */
   respond(thread: NativeId, requestId: RequestId, response: RequestResponse): Promise<void>;
 
+  /** Whether a previously admitted request has a live answer channel on this connection. */
+  hasPendingRequest?(thread: NativeId, requestId: RequestId): boolean;
+
   /** Capabilities and settings for one conversation, given its model and current state. */
   effective(thread: NativeId): Promise<ThreadEffective>;
   /** Whether another client or program is currently driving (or has open) this conversation. */
@@ -494,8 +517,6 @@ export interface HarnessProvider {
    * when the provider has confirmed no turn is running. Reject when the state is unknown.
    */
   runningTurn?(thread: NativeId): Promise<TurnId | null>;
-  /** Positive evidence of interruption for a turn that ended during daemon downtime. */
-  wasTurnInterrupted?(thread: NativeId, turn: TurnId): Promise<boolean>;
 
   // Optional — presence must match the declared capabilities.
   forkThread?(thread: NativeId, opts: ForkOptions): Promise<NativeId>;
@@ -505,6 +526,12 @@ export interface HarnessProvider {
   /** Inspect the native scope of archive and unarchive without publishing it. An
    * incomplete or unverifiable provider response rejects instead of truncating. */
   inspectArchiveScope?(root: NativeId, archive: boolean): Promise<NativeArchiveMember[]>;
+  /** Complete native deletion membership, including immutable preflight file evidence. */
+  inspectDeleteScope?(root: NativeId): Promise<NativeDeleteMember[]>;
+  /** Independent native identity and artifact read-back. Failures throw and stay unknown. */
+  observeDelete?(member: NativeDeleteMember): Promise<NativeDeleteObservation>;
+  /** Sample the measured Delete layout, including volumes of already settled steps. */
+  deleteSpace?(members: readonly NativeId[]): Promise<import("../session/retention-space.js").ArchiveSpaceSample[]>;
   /** Sample space on the exact volume(s) the native archive can write. */
   archiveSpace?(members: readonly NativeId[]): Promise<import("../session/retention-space.js").ArchiveSpaceSample[]>;
   /** Release only YAAC's own idle native views once the family is reserved. */

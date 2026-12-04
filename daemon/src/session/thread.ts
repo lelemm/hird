@@ -1,5 +1,6 @@
 // Per-thread runtime state and its on-disk record.
 
+import { fsyncSync } from "node:fs";
 import * as path from "node:path";
 import type {
   GeneratedArtifact,
@@ -24,11 +25,11 @@ import type {
   TurnOrigin,
   WorktreeRef,
 } from "../protocol/generated/types.js";
-import type { ExternalControl, MeshInputMessage, NativeId, TurnOverrides } from "../providers/types.js";
+import type { ExternalControl, MeshInputMessage, NativeDeleteMember, NativeId, TurnOverrides } from "../providers/types.js";
 import { Journal, type JournalOptions } from "./journal.js";
 import type { Projection } from "./items.js";
 import { PendingLedger } from "./pending-ledger.js";
-import { readJson, sha256Hex, writeJsonAtomic } from "../util/fsx.js";
+import { fsio, readJson, sha256Hex, writeJsonAtomic } from "../util/fsx.js";
 
 /** The immutable binding plus what YAAC itself knows about a thread (`thread.json`). */
 export interface ThreadRecord {
@@ -96,8 +97,16 @@ export interface ThreadRecord {
   userArchived?: boolean;
   /** Archive was observed natively, but a late blocker kept the thread visible in YAAC. */
   protectedArchive?: boolean;
-  /** Keep this journal after native Delete encountered late work. */
-  nativeDeleteInterrupted?: "removed" | "unverified";
+  /** Preserve the journal when native removal was observed but YAAC did not commit Delete. */
+  nativeDeleteInterrupted?: "removed" | "unverified" | "reported";
+  /** Durable pre-dispatch evidence for the standalone singleton RPC. */
+  standaloneDeleteIntent?: {
+    opId: string;
+    instance: string;
+    storeKey: string;
+    threadCreatedAt: string;
+    observation: NativeDeleteMember;
+  };
   /** Outside the discovery caps at the last scan: not listed unless something keeps it. */
   capped?: boolean;
   /** Brought in by a lookup by id or an older-threads page; dropped again at a scan once nothing keeps it. */
@@ -196,13 +205,29 @@ export interface RequestRecord {
     body: QuestionRequest;
     openedAt: string;
     detached?: boolean;
-    /** The user answered after the tool could no longer receive a result. */
+    /** Older daemons recorded the follow-up after already resolving the card. */
     followupOp?: string;
+    /** Explicit answer awaiting a tool attachment or admission to the user queue. */
+    answerIntent?: {
+      opId: string;
+      resolution: RequestResolution;
+      /** A transport may have sent the original result. Only that call may retrieve it again. */
+      liveOffered?: true;
+    };
+    /** Receipt for checking the original window operation after handoff. */
+    answerOp?: string;
+  };
+  /** A native question that was still pending when yaacd restarted. */
+  recoveredQuestion?: {
+    detached?: true;
+    body?: QuestionRequest;
+    /** Retain the responding operation until the durable queue owns delivery. */
+    followup?: { opId: string; queued?: true };
   };
   /** Repairs a crash between durable provider admission and transcript publication. */
   openingItem?: Extract<Item, { kind: "request" }>;
-  /** A segment survived a restart with the request still unsettled. Only
-   * explicit harness events can settle it. */
+  /** An unsettled request was staged or admitted during Delete. An idle
+   * startup probe cannot settle it. */
   recoveredPending?: true;
   submittedBy?: Driver | null;
   /** Set while yaacd answers it itself (P342): the never-ask mode that made it automatic. */
@@ -343,8 +368,13 @@ export class ThreadRuntime {
     return this.journal;
   }
 
-  saveRecord(): void {
-    if (!this.deleted) writeJsonAtomic(path.join(this.dir, "thread.json"), this.record);
+  saveRecord(durable = false): void {
+    if (this.deleted) return;
+    writeJsonAtomic(path.join(this.dir, "thread.json"), this.record);
+    if (durable && process.platform !== "win32") {
+      const dir = fsio.openSync(this.dir, "r");
+      try { fsyncSync(dir); } finally { fsio.closeSync(dir); }
+    }
   }
 
   saveRuntime(): void {
@@ -374,19 +404,24 @@ export class ThreadRuntime {
   }
 
   retryRequestLedger(): void {
-    this.mergeRequests(this.requestLedger.retryRecovery());
+    this.mergeRequests(this.requestLedger.retryRecovery(), true);
   }
 
-  private mergeRequests(records: RequestRecord[]): void {
+  private mergeRequests(records: RequestRecord[], recovering = false): void {
     for (const record of records) {
       this.requestLedgerRevision = Math.max(this.requestLedgerRevision, record.ledgerRevision ?? 0);
       // Keep live objects used by the original request's waiter.
-      if (!this.requests.has(record.requestId)) this.requests.set(record.requestId, record);
+      if (this.requests.has(record.requestId)) continue;
+      if (recovering && record.state === "pending" && record.requestKind === "question") {
+        if (record.meshQuestion) record.recoveredPending = true;
+        else record.recoveredQuestion ??= {};
+      }
+      this.requests.set(record.requestId, record);
     }
   }
 
   loadRequests(): void {
-    this.mergeRequests(this.requestLedger.load(retainPendingRequest));
+    this.mergeRequests(this.requestLedger.load(retainPendingRequest), true);
   }
 
   saveQueue(prospective = this.userQueue, changes = prospective): void {

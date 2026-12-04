@@ -145,6 +145,11 @@ impl RelayQueue {
     /// source is answered. `dest` is `None` when the address names no known target: the
     /// message is then recorded as failed (so a duplicate gets the same answer).
     pub fn accept(&mut self, source: &TargetId, dest: Option<&TargetId>, message: &MeshMessage, dest_online: bool) -> Result<Accepted, RelayError> {
+        self.accept_with_failure(source, dest, message, dest_online, None)
+    }
+
+    pub fn accept_with_failure(&mut self, source: &TargetId, dest: Option<&TargetId>, message: &MeshMessage, dest_online: bool,
+        failure: Option<Receipt>) -> Result<Accepted, RelayError> {
         let tx = self.conn.transaction()?;
         let existing: Option<(String, Option<String>)> = tx
             .query_row("SELECT state, receipt FROM messages WHERE message_id = ?1", params![message.id.as_str()], |r| {
@@ -160,9 +165,10 @@ impl RelayQueue {
             return Ok(Accepted { receipt, fresh: false });
         }
         let now = now_ms();
-        let (state, receipt) = match dest {
-            Some(_) => ("queued", queued(dest_online)),
-            None => (
+        let (state, receipt) = match (failure, dest) {
+            (Some(receipt), _) => ("failed", receipt),
+            (None, Some(_)) => ("queued", queued(dest_online)),
+            (None, None) => (
                 "failed",
                 receipt(ReceiptStatus::Failed, Some(ReceiptReason::UnknownAddress), Some("no such target".into())),
             ),

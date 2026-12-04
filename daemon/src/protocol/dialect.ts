@@ -43,6 +43,7 @@ type Json = Record<string, unknown>;
 export class Dialect {
   private workflowCards = false;
   private threadFamilyRetention = false;
+  private threadFamilyDelete = false;
 
   constructor(private readonly hash: string) {}
 
@@ -50,8 +51,9 @@ export class Dialect {
     this.workflowCards = supported;
   }
 
-  setThreadFamilyRetention(supported: boolean): void {
+  setThreadFamilyRetention(supported: boolean, deleteSupported: boolean): void {
     this.threadFamilyRetention = supported;
+    this.threadFamilyDelete = deleteSupported;
   }
 
   /** Hash of this version's frozen baseline schema (the `schemaHash` of `initialize`). */
@@ -64,6 +66,7 @@ export class Dialect {
     const withheld: Capability[] = [];
     if (!this.workflowCards) withheld.push("workflowCards");
     if (!this.threadFamilyRetention) withheld.push("threadFamilyRetention");
+    if (!this.threadFamilyDelete) withheld.push("threadFamilyDelete");
     return withheld.length ? new FeatureSet(withheld) : FeatureSet.FULL;
   }
 

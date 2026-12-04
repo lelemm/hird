@@ -257,9 +257,9 @@ when the mark arrives. A thread gone from its target loses it. It is not *Needs 
 
 ### Archive and delete follow the family
 
-P498 is **Confirmed (owner, 2026-12-03)**. Archive and Restore review and apply
-the family when the hub and all its targets support the operation. Coordinated
-Delete is a later cut. The rule covers the parent and all verified descendants,
+P498 is **Confirmed (owner, 2026-12-03)**. Archive, Restore and Delete review
+and apply the family when the hub and participating targets support the action.
+The rule covers the parent and all verified descendants,
 including harness subagents. The confirmation names the worker count. A running or
 waiting member, or a question or approval that needs the user, blocks the family.
 A reference in a fork is not an ownership edge. Restoring the parent restores the
@@ -363,12 +363,22 @@ for delivery only after durable admission. If its admission is uncertain,
 checking the original operation ID can reconcile it. Recovery never
 re-sends a message whose delivery is uncertain.
 
-P548 applies the same observable protections before each native Delete, with
-durable admission closure and one member at a time where the harness allows it.
-The confirmation explains that a session opened outside YAAC cannot always be
-detected. Check and read back every member of an unavoidable native cascade as
-one scope. Stop the whole operation on any changed or uncertain observation and
-retain the per-member result. This Delete flow remains pending implementation.
+P548 applies the same observable protections before each native Delete.
+The hub and source and destination daemons close admission before the first
+native call. A message accepted before a close blocks the operation while it
+is still unsettled. A message refused after closure retains its stamped ID
+and terminal receipt, including on a repeated send. A fully removed family
+keeps an independent tombstone for later mail.
+
+Delete handles one member at a time, leaves first, where the harness allows it.
+An unavoidable native cascade is one step with an explicitly reviewed
+membership and artifact footprint. The confirmation explains that sessions
+opened outside YAAC cannot always be detected. YAAC stops the whole operation
+on any changed or uncertain observation. A late question or approval stays
+visible and receives no automatic answer. The review and report distinguish
+native removals, remaining artifacts and unresolved observations. The target
+can only commit YAAC removals after all participants have verified the native
+outcomes. Reporting or checking status never invokes native Delete again.
 
 ### Workers whose parent is unavailable
 
@@ -395,31 +405,59 @@ ancestor still follow that archive (P512). Pending work stays in the separate
 **Workers with pending work** section when ancestry is missing or archived, and in
 the *Needs you* cycle when a request needs the user.
 
-P517 is **Confirmed (owner, 2026-12-03)**. In the later review, the user can select
-several workers whose parents were not found, or select all, and confirm one Delete
-operation. Verify each selected worker before touching it. Exclude workers that are
-running, waiting or need the user, and show which workers were excluded and why.
-**Keep as threads** and its undo (P513) also apply to workers whose parents were
-not found. The selection, Delete flow, Keep and undo are pending implementation.
-**Parent deleted** is reserved for verified evidence from the coordinated Delete
-operation’s journal.
+P517 is **Confirmed (owner, 2026-12-03)**. Select individual workers or use the
+unavailable-parent section’s **Delete all…** action to review one operation.
+The review names skipped workers and their protections. A native subagent
+whose adapter requires its parent for Delete stays unavailable for a separate
+native operation. A parent that cannot be checked is described as unavailable.
+Only the coordinated Delete journal can verify a removal.
+
+**Keep as threads** (P513) adds an idle, verified worker to the ordinary thread
+list while keeping its mute, archive and historical attribution. **Return to
+orphan review** undoes that choice while the worker still qualifies. Keep and
+undo change hub view preferences. They do not change the native session, its
+permissions or a live ownership edge.
 
 ### Delete
 
 **Decided (D110).** **Delete…** in the thread menu asks first. The existing single-thread
 `thread/delete` carries an operation id and `alsoInHarness`, offered under the
 `threadDelete` capability. Without it, YAAC removes its record and leaves the native
-conversation out of discovery until an explicit lookup. With it, YAAC asks the harness
-to delete its session before removing the YAAC record. A native failure can leave only
-part of the native session footprint. The window shows a lost answer as an unknown
+conversation out of discovery until an explicit lookup. With it, the current daemon
+verifies the singleton and its native footprint before Delete. It removes the YAAC
+record only after independent read-back confirms full removal and pending work is
+still settled. A native call can leave only part of the footprint. The window shows a lost answer as an unknown
 outcome and never re-sends it. `thread/removed` drops the thread from the list and
 history and drops its pin, mute and unseen mark.
 
-The planned family Delete requires a verified reservation and independent read-back
-before removing any YAAC records. A later “not found” alone cannot confirm deletion.
-For a partial or unresolved result, preserve the family’s YAAC records, journals,
-relationships, requests and mail. Report verified removals, remaining parts and
-unknowns separately. A locally-only forget leaves the native conversation intact.
+A standalone native Delete saves its operation ID and verified native scope
+before calling the harness. After a crash the daemon reads that scope again and
+preserves the history and any pending requests. If the session is still present,
+its verified pending requests can be answered. If the native result is
+unavailable or uncertain, YAAC keeps the requests and explains why it cannot
+forward their answers.
+
+Before committing YAAC removals, the hub rechecks every participant's native
+identity, descendants and reviewed footprint. Each target repeats its check just
+before publishing its local removals. A restart keeps outstanding commits protected
+while the hub gathers fresh evidence. A later “not found” alone cannot confirm deletion.
+For a partial or unresolved result, YAAC keeps the records, journals, relationships,
+requests and mail. The thread can be opened for history while new work and destructive
+actions remain fenced. That reader is exempt only for the operation that admitted
+the read. If the thread survives, the view protects it against later operations
+and follows P555 on disconnect. **Check status** reads the original native command
+again. A recovered ledger or cleared residual can update the report, while a
+measured write-budget overrun remains recorded. Checking never invokes native
+Delete again.
+
+A native deletion notification changes the thread's availability. YAAC keeps
+the history and pending requests, including when the notification arrives after a
+stopped Delete or after reconnect. On a current target that belongs to a hub,
+native singleton Delete uses the hub's review so every possible source outbox
+can be checked. The legacy request can delete in the harness only on a standalone
+current target. The older-target P554 exception remains available through a
+current hub while its known sources are reachable. Explicit local-only removal
+still leaves the native conversation intact.
 
 ## In use elsewhere
 
@@ -485,6 +523,31 @@ turn; a pid whose start time differs was reused and is ignored). Then:
 A process that was idle when `yaacd` died ends by itself (its input is closed); a send waits a
 few seconds for that. Its own MCP tools (the mesh) died with the old `yaacd`, so an orphan that
 calls one gets an error — it cannot be re-attached.
+
+### Questions after a daemon crash
+
+Under P584, a pending question stays in **Needs you** after a daemon restart, even if
+the original turn ended while the daemon was down. An answer goes to the original native
+request if its answer channel is available. Once the turn is known to have ended, the
+user's explicit answer is saved and queued as a user message in a new turn on the same
+thread. The message is labelled **Answer to the question from the previous turn** and
+includes the original question. The same operation cannot deliver the answer twice.
+An uncertain handoff is reported and is never repeated automatically.
+
+If the harness has not exposed the surviving request again, the question stays pending
+and YAAC explains that it cannot deliver the answer yet. If the native session was
+removed or the thread cannot start a turn, YAAC keeps the question and its history and
+explains the limitation. Secret answers need the original answer channel because a new
+turn would write the answer into the transcript.
+
+For a YAAC mesh question, an explicit answer submitted while its tool connection is
+away is saved under the original operation ID. The card remains pending with a reason.
+The saved answer goes to the reattached call or, after a verified turn ending, to the
+user queue once YAAC verifies that the same session is present and writable. The card
+resolves after one of those handoffs is durable. A draft that was never released can
+still reach either route after restart. If the original reply was released and YAAC
+has no receipt, only the original call can recover that result. A missing session
+leaves the saved answer pending and queues no message.
 
 ### A turn whose harness is gone (P425)
 

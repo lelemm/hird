@@ -806,18 +806,24 @@ fn selection_bar(ui: &mut egui::Ui, app: &mut YaacApp, rect: Rect, actions: &mut
     let label = ux_side::galley(ui, &format!("{n} selected"), ux::font(text::CAPTION), p.text2);
     let mut x = ux_side::put(ui.painter(), label, x0, cy - text::CAPTION.line / 2.0, text::CAPTION.line, p.text2).right() + row::GAP * 2.0;
     let keys = app.ui.list_sel.in_order(&app.ui.list_order);
-    for (word, id, archive) in [("Archive", "selection-bar-archive", true), ("Mute", "selection-bar-mute", false)] {
+    let entries = if can_manage_orphans(app, &keys) {
+        [
+            ("Delete…", "selection-bar-delete", Action::OpenBulkDelete(keys.clone()), "Review Delete for the selected workers".into()),
+            ("Keep", "selection-bar-keep", Action::KeepOrphans(keys, true), "Keep the selected workers in the thread list".into()),
+        ]
+    } else {
+        [
+            ("Archive", "selection-bar-archive", Action::OpenBulkArchive(keys.clone()), crate::commander::tip(app, "Archive the selected threads", Cmd::ArchiveSelected)),
+            ("Mute", "selection-bar-mute", Action::OpenBulkMute(keys), crate::commander::tip(app, "Mute the selected threads", Cmd::MuteSelected)),
+        ]
+    };
+    for (word, id, action, tip) in entries {
         if x + ux_side::small_size(ui, word).x > close_r.left() {
             break;
         }
         let (resp, right) = small(ui, x, word, id);
-        let tip = if archive {
-            crate::commander::tip(app, "Archive the selected threads", Cmd::ArchiveSelected)
-        } else {
-            crate::commander::tip(app, "Mute the selected threads", Cmd::MuteSelected)
-        };
         if resp.on_hover_text(tip).clicked() {
-            actions.push(if archive { Action::OpenBulkArchive(keys.clone()) } else { Action::OpenBulkMute(keys.clone()) });
+            actions.push(action);
         }
         x = right + row::GAP;
     }
@@ -1251,6 +1257,16 @@ fn search_field(ui: &mut egui::Ui, app: &mut YaacApp, rect: Rect, enabled: bool)
 
 /// A section header (G1, 32): the whole header toggles (an empty group does not); right-click,
 /// Shift+F10 or its `⋯` opens its menu (D138).
+fn orphan_section_actions(app: &YaacApp, section: &Section) -> bool {
+    section.kind == SectionKind::UnplacedWorkers && section.count > 0 && app.client.state.hub.thread_family_delete
+}
+
+fn can_manage_orphans(app: &YaacApp, keys: &[ThreadKey]) -> bool {
+    let state = &app.client.state;
+    !keys.is_empty() && state.hub.thread_family_delete && keys.iter().all(|key|
+        yaac_core::worker_family::is_orphan(state, key) && !yaac_core::worker_family::kept(state, key))
+}
+
 fn header(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, rect: Rect, actions: &mut Vec<Action>) {
     let p = app.p;
     let Some(h) = &s.header else { return };
@@ -1259,7 +1275,7 @@ fn header(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, rect: Rect, actions
     let menu = Menu::Header(s.id.clone());
     let discovery = app.client.state.header_discovery(h);
     let has_disclosure = s.discovery.as_ref().is_some_and(|d| d.count > 0);
-    let has_menu = h.temporary || h.project.is_some() || discovery.is_some()
+    let has_menu = h.temporary || h.project.is_some() || discovery.is_some() || orphan_section_actions(app, s)
         || (matches!(s.kind, SectionKind::Group | SectionKind::Pinned)
             && (has_rows || has_disclosure || !s.action_keys().is_empty()));
     let anchor = format!("sidebar.group.{}", s.id);
@@ -1378,13 +1394,13 @@ fn header(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, rect: Rect, actions
 /// A section header's menu (D138): Archive all (N)…, Mute all… over the rows listed in the
 /// section now (filters and "Show only running" apply), with the same confirmation and
 /// skipping as a selection; a temporary project's starts with Create project… and Dismiss all.
-pub(crate) fn strip_has_discovery_actions(app: &YaacApp, s: &Section, h: &yaac_core::sidebar::Header) -> bool {
-    h.temporary || s.discovery.as_ref().is_some_and(|d| d.count > 0)
+pub(crate) fn strip_has_section_actions(app: &YaacApp, s: &Section, h: &yaac_core::sidebar::Header) -> bool {
+    orphan_section_actions(app, s) || h.temporary || s.discovery.as_ref().is_some_and(|d| d.count > 0)
         || app.client.state.header_discovery(h).is_some_and(|(_, enable, _)| enable)
 }
 
 pub(crate) fn header_menu(app: &mut YaacApp, s: &Section, h: &yaac_core::sidebar::Header, resp: &egui::Response, strip: bool, actions: &mut Vec<Action>) {
-    let compact = strip && !strip_has_discovery_actions(app, s, h);
+    let compact = strip && !strip_has_section_actions(app, s, h);
     let menu = Menu::Header(if strip { format!("strip:{}", s.id) } else { s.id.clone() });
     let mut open = app.ui.menu == Some(menu.clone());
     if !open || app.ui.header_menu_drawn {
@@ -1402,6 +1418,8 @@ pub(crate) fn header_menu(app: &mut YaacApp, s: &Section, h: &yaac_core::sidebar
         Dismiss,
         Archive,
         Mute,
+        Delete,
+        Keep,
         Discovery,
         DiscoveredSessions,
         Older,
@@ -1425,7 +1443,11 @@ pub(crate) fn header_menu(app: &mut YaacApp, s: &Section, h: &yaac_core::sidebar
                 push(Entry::Gap, None);
             }
         }
-        if !keys.is_empty() {
+        if !keys.is_empty() && orphan_section_actions(app, s) {
+            let delete = MenuRow { danger: true, ..MenuRow::new(format!("Delete all ({})…", keys.len())).id("section.deleteAll") };
+            push(Entry::Item(delete), Some(Do::Delete));
+            push(Entry::Item(MenuRow::new("Keep all as threads").id("section.keepAll")), Some(Do::Keep));
+        } else if !keys.is_empty() {
             push(Entry::Item(MenuRow::new(format!("Archive all ({})…", keys.len())).id("section.archiveAll")), Some(Do::Archive));
             push(Entry::Item(MenuRow::new("Mute all…").id("section.muteAll")), Some(Do::Mute));
         }
@@ -1507,6 +1529,8 @@ pub(crate) fn header_menu(app: &mut YaacApp, s: &Section, h: &yaac_core::sidebar
         Some(Do::Dismiss) => actions.extend(keys.iter().map(|k| Action::Dismiss(k.clone(), true))),
         Some(Do::Archive) => actions.push(Action::OpenBulkArchive(keys.clone())),
         Some(Do::Mute) => actions.push(Action::OpenBulkMute(keys.clone())),
+        Some(Do::Delete) => actions.push(Action::OpenBulkDelete(keys.clone())),
+        Some(Do::Keep) => actions.push(Action::KeepOrphans(keys.clone(), true)),
         Some(Do::DiscoveredSessions) => toggle_discovered_sessions(app, s),
         Some(Do::Older) => {
             if let Some(scope) = older {
@@ -1711,6 +1735,9 @@ pub(crate) fn run_menu_action(app: &mut YaacApp, ctx: &egui::Context, key: &yaac
         MenuAction::Archive => actions.push(Action::OpenArchive(k)),
         MenuAction::Unarchive => actions.push(Action::Unarchive(k)),
         MenuAction::Delete => actions.push(Action::OpenDelete(k)),
+        MenuAction::Forget => actions.push(Action::ForgetThread(k)),
+        MenuAction::KeepOrphan => actions.push(Action::KeepOrphans(vec![k], true)),
+        MenuAction::UndoKeepOrphan => actions.push(Action::KeepOrphans(vec![k], false)),
         MenuAction::CreatePr => actions.push(Action::OpenCreatePr(k)),
     }
 }
@@ -1839,11 +1866,19 @@ fn selection_menu(ui: &egui::Ui, app: &mut YaacApp, key: &yaac_core::ThreadKey, 
     let keys = app.ui.list_sel.in_order(&app.ui.list_order);
     let n = keys.len();
     let any_muted = keys.iter().any(|k| app.client.state.is_muted(k, now));
-    let mut entries = vec![Entry::Item(MenuRow::new(format!("Archive selected ({n})…")).id("bulk.archive")), Entry::Item(MenuRow::new(format!("Mute selected ({n})…")).id("bulk.mute"))];
-    if any_muted {
-        entries.push(Entry::Item(MenuRow::new("Unmute selected").id("bulk.unmute")));
+    let mut items = Vec::new();
+    if can_manage_orphans(app, &keys) {
+        let delete = MenuRow { danger: true, ..MenuRow::new(format!("Delete selected ({n})…")).id("bulk.delete") };
+        items.push((delete, Action::OpenBulkDelete(keys.clone())));
+        items.push((MenuRow::new("Keep as threads").id("bulk.keep"), Action::KeepOrphans(keys.clone(), true)));
     }
-    entries.push(Entry::Item(MenuRow::new(format!("Move selected ({n})…")).id("bulk.move")));
+    items.push((MenuRow::new(format!("Archive selected ({n})…")).id("bulk.archive"), Action::OpenBulkArchive(keys.clone())));
+    items.push((MenuRow::new(format!("Mute selected ({n})…")).id("bulk.mute"), Action::OpenBulkMute(keys.clone())));
+    if any_muted {
+        items.push((MenuRow::new("Unmute selected").id("bulk.unmute"), Action::UnmuteMany(keys.clone())));
+    }
+    items.push((MenuRow::new(format!("Move selected ({n})…")).id("bulk.move"), Action::OpenMove(keys, None)));
+    let mut entries: Vec<_> = items.iter().map(|(item, _)| Entry::Item(item.clone())).collect();
     entries.push(Entry::Gap);
     entries.push(Entry::Item(MenuRow::new("Clear selection").trailing("Esc").id("clearSelection")));
     entries.push(Entry::Scope("sidebar.bulk".into()));
@@ -1855,14 +1890,12 @@ fn selection_menu(ui: &egui::Ui, app: &mut YaacApp, key: &yaac_core::ThreadKey, 
         .show_surface("sidebar", |ui| {
             picked = ux_side::menu_body(ui, &p, egui::Id::unique(("selection-menu", key.to_string())), &entries, 200.0, resp.id);
         });
-    let unmute = usize::from(any_muted);
-    match picked {
-        Some(0) => actions.push(Action::OpenBulkArchive(keys)),
-        Some(1) => actions.push(Action::OpenBulkMute(keys)),
-        Some(2) if any_muted => actions.push(Action::UnmuteMany(keys)),
-        Some(i) if i == 2 + unmute => actions.push(Action::OpenMove(keys, None)),
-        Some(i) if i == 4 + unmute => actions.push(Action::ClearSelection),
-        _ => {}
+    if let Some(index) = picked {
+        if index == items.len() + 1 {
+            actions.push(Action::ClearSelection);
+        } else if let Some((_, action)) = items.into_iter().nth(index) {
+            actions.push(action);
+        }
     }
     if !open && app.ui.menu == Some(Menu::Selection(key.clone())) {
         app.ui.menu = None;

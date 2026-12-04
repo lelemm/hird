@@ -99,6 +99,7 @@ fn legacy_archive_and_delete_preserve_all_four_work_blockers() {
     // This switch is used only when running the same fixture in the unpatched
     // 1083 hub export against its own disposable 1083 daemon.
     let protected = std::env::var_os("YAAC_RETENTION_RELEASE_BASELINE").is_none();
+    let legacy_target = !protected || std::env::var_os("YAAC_RETENTION_TARGET_LEGACY").is_some();
 
     for (name, prompt, state, code) in [
         ("running", "/fake stall", "running", "turn_in_progress"),
@@ -175,9 +176,18 @@ fn legacy_archive_and_delete_preserve_all_four_work_blockers() {
                 && read["items"].to_string().contains("agentMessage")
         });
         assert_eq!(index(&window, &target, thread).unwrap()["archived"], false);
-        window.routed(&target, method, json!({
+        let result = window.routed(&target, method, json!({
             "opId": format!("legacy-eligible-{method}"), "threadId": thread, "alsoInHarness": method == "thread/delete",
-        })).unwrap();
+        }));
+        if method == "thread/delete" && !legacy_target {
+            assert_eq!(result.unwrap_err().code.as_str(), "admission_unavailable");
+            assert_eq!(index(&window, &target, thread).unwrap()["archived"], false);
+            window.routed(&target, method, json!({
+                "opId": "legacy-local-only", "threadId": thread, "alsoInHarness": false,
+            })).unwrap();
+        } else {
+            result.unwrap();
+        }
         if method == "thread/archive" {
             assert_eq!(index(&window, &target, thread).unwrap()["archived"], true);
         } else {

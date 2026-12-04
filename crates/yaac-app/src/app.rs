@@ -725,6 +725,9 @@ pub(crate) enum Action {
     Archive(ThreadKey),
     /// Ask once before archiving several threads (D138); they are in display order.
     OpenBulkArchive(Vec<ThreadKey>),
+    OpenBulkDelete(Vec<ThreadKey>),
+    KeepOrphans(Vec<ThreadKey>, bool),
+    ForgetThread(ThreadKey),
     /// Archive these (the confirmation's eligible threads).
     BulkArchive(Vec<ThreadKey>),
     /// Open the Mute dialog once for several threads (D138).
@@ -2202,7 +2205,30 @@ impl YaacApp {
                     if bulk && self.client.family_archive_review.is_none() { self.ui.list_sel.clear(); }
                 }
                 Action::OpenDelete(k) => {
-                    self.ui.delete = yaac_core::thread_menu::DeleteDialog::new(&self.client.state, &k);
+                    if !yaac_core::thread_menu::can(&self.client.state, &k, &yaac_protocol::Capability::ThreadDelete)
+                        || !self.client.review_family_archive(&k, yaac_protocol::ThreadFamilyAction::Delete)
+                    {
+                        self.ui.delete = yaac_core::thread_menu::DeleteDialog::new(&self.client.state, &k);
+                    }
+                    self.ui.menu = None;
+                }
+                Action::ForgetThread(k) => {
+                    self.ui.delete = yaac_core::thread_menu::DeleteDialog::new(&self.client.state, &k).map(|mut dialog| {
+                        if let Some(summary) = self.client.state.summary(&k) {
+                            dialog.title = format!("Remove “{}” from YAAC?", summary.title);
+                        }
+                        dialog.harness_label = None;
+                        dialog.also_in_harness = false;
+                        dialog
+                    });
+                    self.ui.menu = None;
+                }
+                Action::OpenBulkDelete(keys) => {
+                    self.client.review_bulk_family(&keys, yaac_protocol::ThreadFamilyAction::Delete);
+                    self.ui.menu = None;
+                }
+                Action::KeepOrphans(keys, keep) => {
+                    self.client.keep_orphans(&keys, keep);
                     self.ui.menu = None;
                 }
                 Action::Delete(k, also) => {
@@ -9016,6 +9042,80 @@ pub(crate) mod tests {
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0]["planDigest"], "demo");
         assert!(sent[0]["opId"].is_string() && sent[0]["cleanupId"].is_string());
+    }
+
+    #[test]
+    fn a_family_delete_requires_deliberate_activation_after_review() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let hub = app.demo.clone().unwrap();
+        let applies = || hub.requests().into_iter().filter(|(_, method, _)| {
+            method == yaac_protocol::attach::names::THREAD_FAMILY_APPLY
+        }).map(|(_, _, params)| params).collect::<Vec<_>>();
+        let fixture = |app: &mut YaacApp| {
+            crate::screenshot::family_archive_demo(app, false);
+            let review = app.client.family_archive_review.as_mut().unwrap();
+            review.selection.action = yaac_protocol::ThreadFamilyAction::Delete;
+            review.result.as_mut().unwrap().as_mut().unwrap().selection.action = yaac_protocol::ThreadFamilyAction::Delete;
+            review.dialog(|_| "Fixture target".into())
+        };
+        let dialog = fixture(&mut app);
+        assert_eq!(dialog.title, "Delete “Migration coordinator” and its 2 workers?");
+        assert!(dialog.body().contains("cannot always detect sessions opened outside YAAC"));
+        assert!(applies().is_empty());
+        let modal = egui::Id::unique(("ux-dialog", crate::dialogs::FAMILY_ARCHIVE_REVIEW));
+        keys(&ctx, &mut app, vec![]);
+        assert!(ctx.memory(|memory| memory.has_focus(modal.with("action.cancel"))));
+        keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+        assert!(applies().is_empty());
+        fixture(&mut app);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![press(Key::Tab, Modifiers::NONE)]);
+        assert!(ctx.memory(|memory| memory.has_focus(modal.with("action.confirm"))));
+        keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+        assert!(applies().is_empty());
+        keys(&ctx, &mut app, vec![press(Key::Space, Modifiers::NONE)]);
+        let sent = applies();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["planDigest"], "demo");
+        assert_ne!(sent[0]["cleanupId"], sent[0]["opId"]);
+    }
+
+    #[test]
+    fn selected_orphan_rows_request_one_delete_review_for_exactly_those_workers() {
+        use yaac_protocol::attach::names::{THREAD_FAMILY_APPLY, THREAD_FAMILY_BULK_FORECAST};
+
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        crate::screenshot::worker_cascade_demo(&mut app, "unfolded");
+        app.client.state.hub.thread_family_retention = true;
+        app.client.state.hub.thread_family_delete = true;
+        let hub = app.demo.clone().unwrap();
+        let users = threads::users();
+        let billing = threads::billing();
+        crate::anchors::enable(true);
+        keys(&ctx, &mut app, vec![]);
+        assert!(app.ui.list_rows.iter().any(|(key, _)| *key == threads::ci()));
+        assert!(app.client.family_archive_review.is_none());
+        assert!(hub.requests().iter().all(|(_, method, _)|
+            method != THREAD_FAMILY_BULK_FORECAST && method != THREAD_FAMILY_APPLY));
+
+        click_row(&ctx, &mut app, &users, egui::PointerButton::Primary, CTRL);
+        click_row(&ctx, &mut app, &billing, egui::PointerButton::Primary, CTRL);
+        click_row(&ctx, &mut app, &billing, egui::PointerButton::Secondary, Modifiers::NONE);
+        assert_eq!(app.ui.menu, Some(Menu::Selection(billing.clone())));
+        keys(&ctx, &mut app, vec![]);
+        shell_press_anchor(&mut app, &ctx, "menu.item.bulk.delete");
+
+        let requests = hub.requests();
+        let forecasts: Vec<_> = requests.iter().filter(|(_, method, _)|
+            method == THREAD_FAMILY_BULK_FORECAST).map(|(_, _, params)| params).collect();
+        assert_eq!(forecasts.len(), 1);
+        assert_eq!(*forecasts[0], serde_json::json!({
+            "action": "delete",
+            "roots": ["devbox/t-billing", "local/t-users"]
+        }));
+        assert!(requests.iter().all(|(_, method, _)| method != THREAD_FAMILY_APPLY));
     }
 
     /// Press on `from`, move in steps to `to`, release there: one frame per event.
