@@ -485,11 +485,13 @@ pub struct Flow {
 pub struct SshFlowActionsLayout {
     pub gap_before: f32,
     pub spacing: f32,
+    pub note_gap: f32,
 }
 
 pub const SSH_FLOW_ACTIONS_LAYOUT: SshFlowActionsLayout = SshFlowActionsLayout {
     gap_before: crate::design::depth::DIALOG_ACTIONS_GAP,
     spacing: crate::design::space::S,
+    note_gap: crate::design::depth::DIALOG_GROUP_GAP,
 };
 
 pub struct SshSignInLayout {

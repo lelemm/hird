@@ -979,7 +979,7 @@ fn inline_flow(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>, flow: 
             }
         }
         if let Some(note) = &flow.note {
-            ui.add_space(depth::DIALOG_GROUP_GAP);
+            ui.add_space(yaac_core::settings::targets_page::SSH_FLOW_ACTIONS_LAYOUT.note_gap);
             paragraph(ui, p, note, text::CAPTION);
         }
         if flow

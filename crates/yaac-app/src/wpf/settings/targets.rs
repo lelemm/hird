@@ -212,7 +212,7 @@ fn ssh_flow(app: &YaacApp, flow: &shared::Flow) -> Value {
     let layout = shared::SSH_FLOW_ACTIONS_LAYOUT;
     rows.push(json!({
         "id": "input", "layout": "form", "detail": flow.note, "fields": fields, "actions": actions,
-        "formActions": { "gapBefore": layout.gap_before, "spacing": layout.spacing },
+        "formActions": { "gapBefore": layout.gap_before, "spacing": layout.spacing, "noteGap": layout.note_gap },
         "sshSignIn": (flow.step == Step::SignIn).then(|| {
             let layout = shared::SSH_SIGN_IN_LAYOUT;
             json!({ "columnGap": layout.column_gap, "groupGap": layout.field_group_gap,

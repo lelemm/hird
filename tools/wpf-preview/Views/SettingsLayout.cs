@@ -688,6 +688,10 @@ public partial class SettingsView
                 if (row.Value("formActions") is { ValueKind: JsonValueKind.Object } formActions)
                 {
                     var spacing = formActions.GetProperty("spacing").GetDouble();
+                    Root.Margin = new Thickness();
+                    Grid.SetRow(lines, 2);
+                    Grid.SetRow(actionHost, 3);
+                    detail.Margin = new Thickness(0, formActions.GetProperty("noteGap").GetDouble(), 0, 0);
                     actionHost.Margin = new Thickness(0, actions.Count == 0 ? 0 : formActions.GetProperty("gapBefore").GetDouble(), 0, 0);
                     foreach (var action in actions.Values) action.SetFormButtonGeometry(spacing);
                 }

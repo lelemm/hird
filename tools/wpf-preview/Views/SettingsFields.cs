@@ -737,6 +737,7 @@ public partial class SettingsView
             Root.Margin = new Thickness(0, groupGap, 0, 0);
             if (radios is not null)
             {
+                radios.HorizontalAlignment = HorizontalAlignment.Left;
                 foreach (var option in options.Values.OfType<RadioButton>())
                 {
                     option.Style = (Style)owner.FindResource("YaacSettingsSignInMethod");
