@@ -487,6 +487,7 @@ public partial class MainWindow : Window
         var id = status.Value("id");
         statusId = id.ValueKind == JsonValueKind.Number ? id.GetUInt64() : null;
         controllerStatus = Text(status, "text");
+        controllerStatusTone = Text(status, "tone");
         RenderStatusNotice();
         if (shell.TryGetProperty("stoppedWsl", out var stoppedWsl)) RenderWslNotifications(stoppedWsl);
         Palette.SetTheme(Text(shell, "theme"), shell.Value("customPalette"));
@@ -520,6 +521,7 @@ public partial class MainWindow : Window
 
     private ulong? statusId;
     private string? controllerStatus;
+    private string? controllerStatusTone;
     private string? localStatus;
 
     private void SetLocalStatus(string? text)
@@ -531,6 +533,12 @@ public partial class MainWindow : Window
     private void RenderStatusNotice()
     {
         Status.Text = localStatus ?? controllerStatus ?? "";
+        Status.SetResourceReference(TextBlock.ForegroundProperty, localStatus is not null ? "YaacFailure" : controllerStatusTone switch
+        {
+            "warning" => "YaacWarning",
+            "info" => "YaacText",
+            _ => "YaacFailure",
+        });
         StatusNotice.Visibility = Status.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 

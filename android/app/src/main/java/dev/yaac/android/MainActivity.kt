@@ -463,7 +463,11 @@ private fun ShellNotices(shell: kotlinx.serialization.json.JsonElement?, send: (
         status?.get("text").text?.let { text ->
             androidx.compose.foundation.layout.Row(Modifier.fillMaxWidth().padding(top = 6.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(8.dp)).background(c.input).padding(start = 14.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                T(text, type.ui, c.failure, modifier = Modifier.weight(1f))
+                T(text, type.ui, when (status["tone"].text) {
+                    "warning" -> c.warning
+                    "info" -> c.text
+                    else -> c.failure
+                }, modifier = Modifier.weight(1f))
                 dev.yaac.android.ui.TextAction("Dismiss") { status["id"]?.let { send("shell.dismissStatus", mapOf("id" to (it as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull())) } }
             }
         }

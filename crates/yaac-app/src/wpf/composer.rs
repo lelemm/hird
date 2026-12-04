@@ -297,9 +297,9 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, insert: Option<&Value>) ->
     let mut editor_text = text;
     let mut notices = vec![];
     if let Some(a) = state.arrivals.last() {
-        let title = state.summary(&a.key).map_or("Thread", |s| s.title.as_str());
+        let title = state.summary(&a.key).map(|s| s.title.as_str());
         notices.push(
-            json!({ "id": "arrival", "text": format!("{title} needs {}", a.kind.word()),
+            json!({ "id": "arrival", "text": header::request_arrival_notice(title, a.kind.word()),
             "actions": [action(&format!("openRequest:{}", a.key.address()), "Open", true)] }),
         );
     }
@@ -355,7 +355,7 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, insert: Option<&Value>) ->
             notices.extend(
                 app.client.errors.iter().filter(|e| e.key.as_ref() == Some(&key)).map(|e| {
                     let id = format!("error:{}", e.id);
-                    json!({ "id": id, "text": e.text, "error": true, "actions": [action(&id, "Dismiss", true)] })
+                    json!({ "id": id, "text": e.text, "tone": e.tone.as_str(), "error": e.tone == yaac_core::client::NoticeTone::Error, "actions": [action(&id, "Dismiss", true)] })
                 }),
             );
             if let Some(notice) = header::composer_connection_notice(state, &key.target) {
@@ -363,7 +363,7 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, insert: Option<&Value>) ->
                 v["showEditor"] = json!(false);
                 notices.push(json!({
                     "id": "targetConnection", "text": notice,
-                    "actions": stopped.then(|| action("startWsl", "Start it", true)).into_iter().collect::<Vec<_>>()
+                    "actions": stopped.then(|| action("startWsl", "Start it", !app.client.start_target_pending(&key.target))).into_iter().collect::<Vec<_>>()
                 }));
                 v["notices"] = json!(notices);
                 app.ui.wpf_text.borrow_mut().fields(&mut v, &draft, text, Instant::now());
@@ -715,7 +715,6 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
             return Ok(());
         }
         if id == "startWsl" && app.client.state.stopped_distro(&key.target).is_some() {
-            app.ui.dismissed.insert(key.target.clone());
             app.apply(vec![Action::StartTarget(key.target.clone())]);
             return Ok(());
         }
@@ -1025,8 +1024,8 @@ mod tests {
         });
         target.entry.state.status = ConnectionStatus::Offline;
         app.client.errors.extend([
-            ClientError { id: 1, key: None, text: "Window error".into() },
-            ClientError { id: 2, key: Some(key.clone()), text: "History error".into() },
+            ClientError::result(1, None, "Window error".into()),
+            ClientError::result(2, Some(key.clone()), "History error".into()),
         ]);
         let draft = DraftRef::Thread(key).store_key();
         let map = AttentionMap::compute(&app.client.state);

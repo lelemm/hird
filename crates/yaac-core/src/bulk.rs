@@ -405,7 +405,8 @@ pub fn report(verb: &str, outcomes: &[(String, Outcome)]) -> Option<BulkReport> 
     }
     if !uncertain.is_empty() {
         let names: Vec<&str> = uncertain.iter().map(|t| t.as_str()).collect();
-        parts.push(format!("uncertain: {}", names.join(", ")));
+        let label = if parts.is_empty() { "Uncertain" } else { "uncertain" };
+        parts.push(format!("{label}: {}", names.join(", ")));
     }
     let mut detail = Vec::new();
     for (t, o) in outcomes {

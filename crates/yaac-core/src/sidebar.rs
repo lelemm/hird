@@ -954,7 +954,7 @@ mod moved_off_tests {
         assert_eq!(ssh.line, format!("Off · {WHY}"));
 
         // The composer, starting a thread there.
-        assert_eq!(crate::header::composer_connection_notice(&s, &id("win")).as_deref(), Some(format!("LAPTOP-LEANDRO: {WHY}").as_str()));
+        assert_eq!(crate::header::composer_connection_notice(&s, &id("win")).as_deref(), Some(format!("Target LAPTOP-LEANDRO: {WHY}").as_str()));
         assert_eq!(crate::header::composer_connection_notice(&s, &id("deb")), None, "turned off by the user: the composer says nothing new");
     }
 }

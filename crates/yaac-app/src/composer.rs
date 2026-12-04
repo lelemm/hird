@@ -744,11 +744,12 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
     }
     // An arriving request does not take focus: it is announced here.
     if let Some(a) = app.client.state.arrivals.last() {
-        let title = app.client.state.summary(&a.key).map_or_else(String::new, |s| s.title.clone());
+        let title = app.client.state.summary(&a.key).map(|s| s.title.as_str());
+        let notice = yaac_core::header::request_arrival_notice(title, a.kind.word());
         let k = a.key.clone();
         ui.horizontal(|ui| {
             widgets::icon(ui, 14.0, |pa, c, d| icons::warning(pa, c, d, p.needs, p.bg));
-            let r = ui.add(egui::Label::new(widgets::secondary(format!("{title} needs {} {} · {} to go there", article(a.kind.word()), a.kind.word(), app.ui.bindings.label(yaac_core::commands::Cmd::NeedsNext)), &p)).sense(egui::Sense::click()));
+            let r = ui.add(egui::Label::new(widgets::secondary(format!("{notice} · {} to go there", app.ui.bindings.label(yaac_core::commands::Cmd::NeedsNext)), &p)).sense(egui::Sense::click()));
             crate::ux_side::record_visible(ui, "composer.request.open", crate::ux::Painted::same(r.rect));
             if r.clicked() {
                 actions.push(Action::OpenRequest(k));
@@ -1487,10 +1488,6 @@ fn queue_strip(ui: &mut egui::Ui, app: &YaacApp, key: &ThreadKey, send_now: Opti
             });
         }
     });
-}
-
-fn article(word: &str) -> &'static str {
-    if word.starts_with(['a', 'e', 'i', 'o', 'u']) { "an" } else { "a" }
 }
 
 #[derive(Clone)]

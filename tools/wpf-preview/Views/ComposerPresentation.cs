@@ -440,7 +440,9 @@ public partial class ComposerView
             var title = Field(model, kind == RowKind.Notice ? "text" : "label").String();
             if (kind == RowKind.Notice)
             {
-                if (Field(model, "error").ComposerFlag())
+                if (Field(model, "tone").String() == "warning")
+                    label.SetResourceReference(TextBlock.ForegroundProperty, "YaacWarning");
+                else if (Field(model, "error").ComposerFlag())
                     label.SetResourceReference(TextBlock.ForegroundProperty, "YaacFailure");
                 else
                     label.ClearValue(TextBlock.ForegroundProperty);

@@ -289,7 +289,6 @@ pub(crate) struct UiState {
     /// The last WPF draft edit acknowledged for a hosted request.
     pub inbox_edit_revision: Option<(TargetId, RequestId, u64)>,
     pub budgets: HashMap<(ThreadKey, RequestId), BudgetFields>,
-    pub dismissed: BTreeSet<TargetId>,
     pub focus_search: bool,
     pub sidebar_drawer: Option<crate::sidebar::Drawer>,
     /// The preceding shell pass presented the inline sidebar.
@@ -484,7 +483,6 @@ impl UiState {
             inbox_dialog: None,
             inbox_edit_revision: None,
             budgets: HashMap::new(),
-            dismissed: BTreeSet::new(),
             focus_search: false,
             sidebar_drawer: None,
             sidebar_was_inline: false,
@@ -991,7 +989,7 @@ impl DeskHubs {
             let old = saved.current().name();
             if saved.moved(&t.hub_id, &t.address, &t.host_name, t.via.as_ref()) {
                 let destination = saved.current().own_name();
-                startup_move = Some(format!("{old} moved to {destination}; switched"));
+                startup_move = Some(format!("Switched to {destination} after {old} moved."));
             }
         }
         Self { saved, build_probes: None, next_build_probe: None, local, moved_here, startup_move, add_error: None, reclaiming: None, wsl_update: None, wsl_ops: None, wsl_build: crate::BUILD, wsl_checked: false, wsl_tried: false, wsl_note: None,
@@ -1929,7 +1927,6 @@ impl YaacApp {
                 if !self.client.request_host_update_to(label.clone()) {
                     return Err("The hub on this computer is already being updated.".into());
                 }
-                self.client.notice(format!("Updating the hub on this computer to YAAC {label} first; this window restarts once it runs it."));
                 if let Some(d) = self.desk_hubs.as_mut() {
                     d.local_update = Some(label);
                 }
@@ -2894,7 +2891,7 @@ impl YaacApp {
                         d.moved_here = Some(written.unwrap_or(yaac_hub::paths::MovedTombstone { hub_id: m.hub_id, address: m.address, host_name: m.host_name, at_ms, wsl_distro: None, via: m.via }));
                     }
                     self.attach_hub(true);
-                    self.client.notice(format!("{old} moved to {destination}; switched"));
+                    self.client.notice(format!("Switched to {destination} after {old} moved."));
                     return;
                 }
             }
@@ -2907,7 +2904,7 @@ impl YaacApp {
                         {
                             let destination = d.saved.current().own_name();
                             self.attach_hub(true);
-                            self.client.notice(format!("{old} moved to {destination}; switched"));
+                            self.client.notice(format!("Switched to {destination} after {old} moved."));
                             return;
                         }
                         Ok(_) => continue,
@@ -3250,7 +3247,7 @@ impl YaacApp {
                         self.files.large_paste = Some(crate::files::LargePaste { draft: d, text, target });
                     }
                     (_, Clip::Text(text)) => self.files.paste_events.push((target, egui::Event::Paste(text))),
-                    (_, Clip::Refused(why)) => self.files.notice = Some(why),
+                    (_, Clip::Refused(why)) => self.files.notice = Some(yaac_core::client::notice_sentence(&why)),
                     // The worker could not read the clipboard (a Wayland compositor without
                     // the data-control protocol and no XWayland): egui's own paste, which
                     // reads text through the window's connection, still works.
@@ -3263,7 +3260,7 @@ impl YaacApp {
                 },
                 Outcome::Encoded(enc) => self.attach_encoded(enc),
                 Outcome::Thumb(k, img) => self.files.set_thumb(k, img),
-                Outcome::Notice(n) => self.files.notice = Some(n),
+                Outcome::Notice(n) => self.files.notice = Some(yaac_core::client::notice_sentence(&n)),
             }
         }
         any
@@ -7476,8 +7473,8 @@ pub(crate) mod tests {
         let key = threads::fix();
         app.open(&key, None);
         app.client.errors.extend([
-            ClientError { id: 71, key: None, text: "Could not refresh components.".into() },
-            ClientError { id: 72, key: Some(key.clone()), text: "Could not upload the document.".into() },
+            ClientError::result(71, None, "Could not refresh components.".into()),
+            ClientError::result(72, Some(key.clone()), "Could not upload the document.".into()),
         ]);
         crate::anchors::enable(true);
         let draw = |app: &mut YaacApp| window_frame(&ctx, app, egui::RawInput { screen_rect: screen(), ..Default::default() });

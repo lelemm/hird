@@ -115,7 +115,11 @@ fun ThreadScreen(
         shell["status"].obj()?.let { st ->
             st["text"].text?.let { text ->
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).clip(RoundedCornerShape(6.dp)).background(c.input).padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    T(text, type.ui, c.failure, modifier = Modifier.weight(1f))
+                    T(text, type.ui, when (st["tone"].text) {
+                        "warning" -> c.warning
+                        "info" -> c.text
+                        else -> c.failure
+                    }, modifier = Modifier.weight(1f))
                     TextAction("Dismiss") { send("shell.dismissStatus", mapOf("id" to (st["id"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull())) }
                 }
             }
