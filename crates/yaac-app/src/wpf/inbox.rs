@@ -78,7 +78,23 @@ pub(super) fn view(app: &YaacApp) -> Value {
     let Some(d) = dialogs::of(&request) else { return Value::Null };
     let key = (target.clone(), ThreadId::new(INBOX_THREAD), request_id.clone());
     let pending = request.state == RequestState::Pending;
-    let mut v = frame(d, &state.target_name(target), app.ui.dialog_drafts.get(&key), pending);
+    let target_name = state.target_name(target);
+    let draft = app.ui.dialog_drafts.get(&key);
+    let mut v = frame(d, &target_name, draft, pending);
+    let defaults;
+    let draft = match draft {
+        Some(draft) => draft,
+        None => { defaults = DialogDraft::new(&d.layout); &defaults }
+    };
+    let presentation = yaac_core::dialog_view::inbox(d, draft, &request.state,
+        &dialogs::source_line(d, &target_name), state.inbox.local_summary(target, request_id), &target_name);
+    let action_hints: serde_json::Map<String, Value> = presentation.actions.iter()
+        .filter_map(|action| presentation.hint(action).map(|hint| (action.name.clone(), json!(hint))))
+        .collect();
+    v["initialFocus"] = json!(presentation.initial_focus());
+    v["explicit"] = json!(presentation.explicit());
+    v["presentation"] = json!(presentation);
+    v["actionHints"] = json!(action_hints);
     let (status, tone) = match &request.state {
         RequestState::Pending => (None, "warning"),
         RequestState::Submitted => (

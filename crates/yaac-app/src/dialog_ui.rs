@@ -8,13 +8,13 @@
 //! the shared flat menu, the checkbox and toggle from the sheet, a choice list with the check in
 //! the leading slot (no radios), tables by the table rule, status text whose glyph carries the
 //! tone (never tinted), no borders outside the border policy, no chevrons. In the inbox dialog
-//! the tree is the body of a [`DialogView`] on the dialog host ([`inbox_modal`]): the host owns
+//! the tree is the body of a [`yaac_core::dialog_view::DialogView`] on the dialog host ([`inbox_modal`]): the host owns
 //! the frame, the keys and the focus, and the tree's buttons are its action row.
 
 use crate::anchors::PopupSurface as _;
 use egui::{Rect, Sense, Ui, pos2, vec2};
 use yaac_core::design::{Interaction, depth, icon, line, menu, row, space, text};
-use yaac_core::dialog_view::{Action as DAction, Block, DialogView, DialogWidth};
+use yaac_core::dialog_view::{INBOX_ACTION_PREFIX, INBOX_ID, inbox as inbox_view};
 use yaac_core::dialogs::{self, ButtonStyle, DialogDraft, DraftValue, NEWER_YAAC};
 use yaac_protocol::attach::RequestLocation;
 use yaac_protocol::dialog_tree;
@@ -73,7 +73,7 @@ pub(crate) fn layout(ui: &mut Ui, p: &Palette, d: &DialogRequest, draft: &mut Di
 /// pressed and the controls drawn, in order.
 fn layout_in(ui: &mut Ui, p: &Palette, d: &DialogRequest, draft: &mut DialogDraft, salt: &str, hosted: bool) -> (Option<String>, Vec<EmbeddedControl>) {
     let live = dialogs::value_problems(&d.layout, draft);
-    let anchor = hosted.then(|| format!("dialog.{INBOX}"));
+    let anchor = hosted.then(|| format!("dialog.{INBOX_ID}"));
     let mut w = Walk { p, enabled: dialogs::answerable(d), hosted, pressed: None, focus: Vec::new(), live, anchor };
     ui.spacing_mut().item_spacing = vec2(space::S, depth::DIALOG_GROUP_GAP);
     if let Some(problem) = draft.problems.get("").cloned() {
@@ -606,66 +606,6 @@ pub(crate) fn press(d: &DialogRequest, draft: &mut DialogDraft, button: &str) ->
     }
 }
 
-/// The inbox dialog's id on the host.
-const INBOX: &str = "inbox";
-/// The name of the region the integrator's layout is drawn in.
-const LAYOUT: &str = "integrator-layout";
-/// An integrator button's action name in the host (`b:<id>`), apart from the host's own.
-const BUTTON: &str = "b:";
-
-/// The inbox dialog's view: who asks (and whether it is still there), the integrator's layout
-/// as an embedded region, its buttons as the action row (a danger one explicit), then Dismiss
-/// (the integrator is told it was cancelled) and Later (it only hides; it stays in Needs you).
-/// A pending request is never dismissed by Esc. Once answered: what was chosen, or that the
-/// outcome is unknown, and Close.
-///
-/// Each of the integrator's buttons is available by its own rules against `draft`
-/// ([`dialogs::blocked`]): one that cannot answer yet is disabled with the reason, naming the
-/// input in its way (`Choose an environment`); Dismiss and Later always can be pressed.
-pub(crate) fn inbox_view(d: &DialogRequest, draft: &DialogDraft, state: &RequestState, source_line: &str, summary: Option<&str>, target_name: &str) -> DialogView {
-    let mut v = DialogView::new(INBOX, d.title.clone(), DialogWidth::Form);
-    v.body.push(Block::Prose { spans: vec![yaac_core::dialog_view::Span { text: source_line.to_owned(), bold: false }] });
-    if let Some(gone) = dialogs::gone_line(d) {
-        v.body.push(Block::warning(gone));
-    }
-    match state {
-        RequestState::Pending => {
-            v.body.push(Block::Embedded { name: LAYOUT.into() });
-            let mut actions: Vec<DAction> = dialogs::buttons(&d.layout)
-                .into_iter()
-                .map(|b| {
-                    let name = format!("{BUTTON}{}", b.id);
-                    let a = match dialogs::button_style(b) {
-                        ButtonStyle::Primary => DAction::primary(&name, b.label.clone()),
-                        ButtonStyle::Danger => DAction::danger(&name, b.label.clone()),
-                        ButtonStyle::Normal => DAction::quiet(&name, b.label.clone()),
-                    };
-                    a.disabled(dialogs::blocked(&d.layout, draft, &b.id))
-                })
-                .collect();
-            actions.push(DAction::quiet("dismiss", "Dismiss").pinned());
-            actions.push(DAction::quiet("later", "Later").pinned());
-            v.actions = actions;
-            v.keeps_on_esc = true;
-        }
-        RequestState::Submitted => {
-            v.body.push(Block::prose(format!("You chose: {}", summary.unwrap_or("your answer"))));
-            v.body.push(Block::info(format!("Sent · waiting for {target_name} to confirm")));
-            v.actions = vec![DAction::close()];
-        }
-        RequestState::Unknown => {
-            v.body.push(Block::warning("Outcome unknown: YAAC lost contact while sending your answer. It may or may not have arrived."));
-            v.body.push(Block::Button { name: "check".into(), label: "Check latest status".into(), caption: Some("Your answer will not be sent again.".into()) });
-            v.actions = vec![DAction::close()];
-        }
-        other => {
-            v.body.push(Block::prose(other.as_str()));
-            v.actions = vec![DAction::close()];
-        }
-    }
-    v
-}
-
 /// The dialog of a target's inbox, opened from Needs you or a notification, on the dialog host
 /// ([`inbox_view`]): the integrator's layout restyled to the dialog tokens in its body, its
 /// buttons in the action row. **Dismiss** tells the integrator it was cancelled; **Later** only
@@ -700,7 +640,7 @@ pub(crate) fn inbox_modal(ctx: &egui::Context, app: &mut YaacApp, actions: &mut 
     let pending = request.state == RequestState::Pending;
     for e in events {
         match e {
-            Event::Action(a) => match a.strip_prefix(BUTTON) {
+            Event::Action(a) => match a.strip_prefix(INBOX_ACTION_PREFIX) {
                 // Checked against the draft with this batch's edits (they come first): Enter
                 // in a field submits the value it just took, once.
                 Some(button) if ux_dialog::allowed(&inbox_view(&d, &draft, &request.state, &source_line, summary.as_deref(), &target_name), &a) => {
