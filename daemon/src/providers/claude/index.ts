@@ -22,6 +22,7 @@ import type {
   PermissionMode,
   PermissionResult,
   SDKMessage,
+  SDKHookResponseMessage,
   SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import type {
@@ -42,6 +43,8 @@ import type {
   TranscriptionOffer,
 } from "../../protocol/generated/types.js";
 import { RpcError } from "../../protocol/rpc.js";
+import { hookGroupId } from "../hook-notices.js";
+import { utf8Head } from "../../session/items.js";
 import { ClaudeCommands, claudeCommandLogs } from "./commands.js";
 import { Emitter } from "../../util/emitter.js";
 import { sha256Hex } from "../../util/fsx.js";
@@ -201,6 +204,8 @@ interface TurnState {
   turnId: TurnId;
   origin: TurnOrigin;
   interrupting: boolean;
+  promptBlock?: string;
+  promptHookNotice?: boolean;
   compact?: { confirmed: boolean; error: string | null; connectionLost: boolean };
   /**
    * A `!command` (P344): yaacd runs it (`running`), then hands Claude Code the record with
@@ -1225,6 +1230,7 @@ export class ClaudeProvider implements HarnessProvider {
       pathToClaudeCodeExecutable: exe,
       env: this.options.env,
       includePartialMessages: true,
+      includeHookEvents: true,
       // Match the CLI's acknowledgement to the submitted UUID, including on older CLIs.
       extraArgs: { "replay-user-messages": null },
       // Subagents' own text and thinking too, so that each one's transcript streams (D151).
@@ -1436,7 +1442,18 @@ export class ClaudeProvider implements HarnessProvider {
       if (state === "completed") live.peerCommands.delete(id);
       return;
     }
-    if (m.type === "system") live.workflows.task(m as unknown as Record<string, unknown>);
+    if (m.type === "system") {
+      if (m.subtype === "hook_response") return this.onHookResponse(live, m);
+      if (m.subtype === "informational") {
+        const outcome = (m as { prompt_submit_outcome?: { kind?: unknown; reason?: unknown } }).prompt_submit_outcome;
+        if (m.prevent_continuation && (outcome?.kind === "blocked_by_hook" || outcome?.kind === "stopped_by_hook")) {
+          const reason = typeof outcome.reason === "string" ? outcome.reason.trim() : "";
+          this.recordPromptBlock(live, reason);
+          return;
+        }
+      }
+      live.workflows.task(m as unknown as Record<string, unknown>);
+    }
     if (live.commands.message(m)) this.publishCommands(live);
     if (m.type === "rate_limit_event") return this.limits.applyEvent(m.rate_limit_info);
     const msg = m as SDKMessage & { parent_tool_use_id?: string | null; uuid?: string };
@@ -1475,11 +1492,18 @@ export class ClaudeProvider implements HarnessProvider {
         return;
       }
       case "result": {
+        // Some stream clients only get the zero-model-turn result carrying the hook's reason.
+        if (m.num_turns === 0 && m.subtype === "success" && !live.turn?.promptBlock
+          && m.result.startsWith("UserPromptSubmit operation blocked by hook:\n")) {
+          const reason = m.result.split(/\n{2,}Original prompt:/, 1)[0]!
+            .slice("UserPromptSubmit operation blocked by hook:\n".length).trim();
+          this.recordPromptBlock(live, reason);
+        }
         const turn = live.turn;
         if (!turn) return;
-        // A `!command`'s turn ends with the result of the answer it asked for. A result with
-        // no model turn (`num_turns: 0`: a context-only append) is not that one (P344).
-        if (turn.shell && (turn.shell.phase === "running" || (m as { num_turns?: number }).num_turns === 0)) return;
+        // During the model answer, a zero-turn result can be either a context-only append
+        // or an explicit refusal to answer the shell prompt.
+        if (turn.shell && (turn.shell.phase === "running" || (m.num_turns === 0 && !turn.promptBlock))) return;
         const usage = usageOf(m.usage);
         // Asked for fast mode, and Claude Code says the turn did not get it (D125): said in
         // the transcript, with Claude Code's reason, never hidden.
@@ -1494,7 +1518,9 @@ export class ClaudeProvider implements HarnessProvider {
           // query's setting off through `applyFlagSettings`.)
           if (fms.fast_mode_state !== "cooldown") this.emit({ type: "fastRefused", thread: live.native });
         }
-        if (m.subtype === "success" && !m.is_error && turn.compact && !turn.compact.confirmed) {
+        if (turn.promptBlock && m.num_turns === 0 && !turn.interrupting) {
+          this.finishTurn(live, "failed", utf8Head(turn.promptBlock, 4096), usage);
+        } else if (m.subtype === "success" && !m.is_error && turn.compact && !turn.compact.confirmed) {
           this.finishTurn(live, "failed", turn.compact.error ?? "Claude Code did not confirm compaction", usage);
         } else if (m.subtype === "success" && !m.is_error) this.finishTurn(live, "completed", null, usage);
         else if (turn.interrupting) this.finishTurn(live, "interrupted", null, usage);
@@ -1728,6 +1754,60 @@ export class ClaudeProvider implements HarnessProvider {
     } catch {
       throw new RpcError("outcome_unknown", "Claude Code did not confirm whether the workflow stopped.");
     }
+  }
+
+  private onHookResponse(live: Live, message: SDKHookResponseMessage): void {
+    const label = message.hook_name || message.hook_event;
+    if (!label) return;
+    const promptHook = message.hook_event === "UserPromptSubmit";
+    if (message.outcome === "error") {
+      const blocked = message.exit_code === 2 && (promptHook || message.hook_event === "PreToolUse");
+      const text = promptHook && blocked ? `${label} hook blocked the prompt` : `${label} hook ${blocked ? "blocked" : "failed"}`;
+      const body = message.stderr?.trim() || message.output?.trim() || message.stdout?.trim()
+        || (typeof message.exit_code === "number" ? `Hook exited with code ${message.exit_code}` : "");
+      this.hookNotice(live, message.uuid, label, text, body, promptHook && blocked ? "error" : "warning");
+      if (promptHook && blocked && live.turn) live.turn.promptHookNotice = true;
+      return;
+    }
+    if (message.outcome !== "success" || promptHook || !message.stdout?.trimStart().startsWith("{")) return;
+    // Exit zero can also return a blocking decision. UserPromptSubmit has a separate,
+    // authoritative admission outcome. PreToolUse can deny in its event-specific output.
+    let decision: { decision?: unknown; reason?: unknown; continue?: unknown; stopReason?: unknown;
+      hookSpecificOutput?: { hookEventName?: unknown; permissionDecision?: unknown; permissionDecisionReason?: unknown } } | null;
+    try { decision = JSON.parse(message.stdout); } catch { return; }
+    if (!decision) return;
+    const tool = decision.hookSpecificOutput;
+    const deniedTool = message.hook_event === "PreToolUse" && tool?.hookEventName === "PreToolUse" && tool.permissionDecision === "deny";
+    if (decision.continue !== false && decision.decision !== "block" && !deniedTool) return;
+    const requestedStop = decision.continue === false;
+    const reason = deniedTool ? tool?.permissionDecisionReason : requestedStop ? decision.stopReason : decision.reason;
+    const body = typeof reason === "string" ? reason.trim() : "";
+    if (message.hook_event === "SessionStart" || (requestedStop && !deniedTool && decision.decision !== "block")) {
+      // A success frame describes the request in the hook's output. SessionStart can
+      // return continue:false and the harness still runs the prompt.
+      this.hookNotice(live, message.uuid, label, `${label} hook requested a stop`, body, "info");
+      return;
+    }
+    this.hookNotice(live, message.uuid, label, `${label} hook blocked`, body, "warning", message.hook_event === "Stop");
+  }
+
+  private recordPromptBlock(live: Live, reason: string): void {
+    // A prompt rejected before its user echo still belongs to this submitted turn.
+    if (!live.turn && live.prompt?.taken) this.confirmPrompt(live, live.prompt.id);
+    const turn = live.turn;
+    const text = "UserPromptSubmit hook blocked the prompt";
+    if (turn) turn.promptBlock = reason || text;
+    if (!turn?.promptHookNotice) this.hookNotice(live, undefined, "UserPromptSubmit", text, reason, "error");
+  }
+
+  private hookNotice(live: Live, uuid: string | undefined, hookEvent: string, text: string, body: string,
+    noticeKind: "warning" | "error" | "info", repeat = false): void {
+    const turnId = live.turn?.turnId ?? "";
+    const grouped = repeat && !!turnId;
+    const id = grouped ? hookGroupId(turnId, hookEvent, body) : `notice:hook:${uuid ?? randomUUID()}`;
+    const item: Item = { id, turnId, status: "completed", kind: "notice", noticeKind, text, ...(body ? { body } : {}),
+      details: { hookEvent, ...(grouped ? { hookCount: 1 } : {}) } };
+    this.emit({ type: "itemCompleted", thread: live.native, item });
   }
 
   /** A notice item in the thread's transcript, in its running turn if there is one. */

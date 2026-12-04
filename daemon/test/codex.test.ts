@@ -15,7 +15,7 @@ import { mapItem } from "../src/providers/codex/mapping.js";
 import type { Exec } from "../src/providers/codex/backend.js";
 import { CodexConnection, ConnectError } from "../src/providers/codex/rpc.js";
 import { InputOutcomeUnknown, type ProviderEvent, type ProviderInput } from "../src/providers/types.js";
-import { FakeCodex, fixture, rpcError, type Step } from "./fixtures/codex/fake-codex.js";
+import { FakeCodex, fixture, rpcError, type Msg, type Step } from "./fixtures/codex/fake-codex.js";
 
 function tmp(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "yaac-cx-"));
@@ -241,6 +241,89 @@ test("codex peer output keeps a busy turn, wakes an idle thread, and distinguish
     await r.done();
   }
 });
+
+for (const { name, status, stream } of fixture<{ cases: Array<{ name: string; status: string; stream: Msg[] }> }>("hooks-0.174.0.json").cases) {
+  test(`Codex app-server 0.174.0: ${name} ${status}`, async () => {
+    const r = await rig();
+    try {
+      const threadId = stream[0]!.params.threadId;
+      const turnId = stream.find((entry) => entry.method === "turn/started")!.params.turn.id;
+      idleThread(r.fake, threadId);
+      r.fake.handlers.set("turn/start", () => ({ turn: { id: turnId } }));
+      r.fake.handlers.set("turn/interrupt", () => ({}));
+      const started = await r.provider.startThread({ cwd: r.dir }, input("Hook probe"));
+
+      const end = stream.find((message) => message.method === "turn/completed")!;
+      for (const row of stream) if (row !== end) r.fake.push(row);
+      await until(() => r.events.some((e) => e.type === "itemCompleted" && e.item.kind === "notice" && e.item.text.startsWith(name)));
+      assert.equal(r.events.some((e) => e.type === "turnCompleted"), false, "a hook outcome alone does not end the turn");
+      if (status === "interrupted") {
+        await r.provider.interrupt(started.thread, turnId);
+        assert.equal(r.fake.requests("turn/interrupt").length, 1);
+      }
+
+      r.fake.push(end);
+      await until(() => r.events.some((e) => e.type === "turnCompleted"));
+      const terminal = r.events.find((e) => e.type === "turnCompleted")!;
+      assert.equal(terminal.status, status);
+      const hookEvents = r.events.flatMap((e) => e.type === "itemCompleted" && e.item.kind === "notice" && e.item.text.startsWith(name) ? [e.item] : []);
+      const expectedCount = name === "Stop hook blocked" ? stream.filter((row) => row.method === "hook/completed" && row.params.run.status === "blocked").length : 1;
+      assert.equal(hookEvents.length, expectedCount);
+      assert.ok(hookEvents.every((item) => item.turnId === turnId && item.text.startsWith(name)));
+      assert.ok(hookEvents.every((item) => /missing\.py|hook exited with code|fixture-stopped/.test(item.body ?? "")));
+      assert.equal(hookEvents.at(-1)!.text, name, "the journal formats the durable count");
+      assert.equal(new Set(hookEvents.map((item) => item.id)).size, 1, "repetitions update the same item");
+    } finally {
+      await r.done();
+    }
+  });
+}
+
+for (const activity of ["model output", "both blocked"] as const) {
+  test(`a Codex steer acknowledgement with no user item echo: ${activity}`, async () => {
+    const { cases } = fixture<{ cases: Array<{ name: string; status: string; stream: Msg[] }> }>("hooks-0.174.0.json");
+    const { stream } = activity === "both blocked"
+      ? fixture<{ stream: Msg[] }>("hook-steer-before-admission-0.174.0.json")
+      : cases.find(({ name, status }) => name.startsWith("UserPromptSubmit hook blocked") && status === "completed")!;
+    const block = stream.find(({ method, params }) => method === "hook/completed" && params.run.status === "blocked")!;
+    const firstHook = stream.find(({ method }) => method === "hook/started")!;
+    const end = stream.find(({ method }) => method === "turn/completed")!;
+    const { threadId, turnId } = block.params;
+    const r = await rig();
+    try {
+      idleThread(r.fake, threadId);
+      r.fake.handlers.set("turn/start", () => ({ turn: { id: turnId } }));
+      r.fake.handlers.set("turn/steer", () => {
+        if (activity === "model output") r.fake.push(block);
+        return stream.find(({ id }) => id === 6)?.result ?? { turnId };
+      });
+      await r.provider.startThread({ cwd: r.dir }, input("Hook probe"));
+      if (activity === "both blocked") r.fake.push(firstHook);
+      await r.provider.steer(threadId, turnId, input("OnlyBlock"));
+      if (activity === "both blocked") {
+        // The first hook was still running when Codex acknowledged the steering RPC.
+        // Neither prompt is admitted, and Codex finishes with its usual completed frame.
+        for (const row of stream.slice(stream.findIndex(({ id }) => id === 6) + 1)) {
+          if (row !== end) r.fake.push(row);
+        }
+      } else {
+        r.fake.push({ method: "item/completed", params: { threadId, turnId, item: {
+          id: "native-model-output", type: "agentMessage", text: "The first prompt reached the model.",
+        } } });
+      }
+      r.fake.push(end);
+      await until(() => r.events.some((event) => event.type === "turnCompleted"));
+      const terminal = r.events.find((event) => event.type === "turnCompleted")!;
+      assert.equal(terminal.status, activity === "both blocked" ? "failed" : "completed");
+      if (activity === "both blocked") assert.match(terminal.error ?? "", /missing\.py/);
+      const notice = r.events.find((event) => event.type === "itemCompleted" && event.item.kind === "notice");
+      assert.ok(notice?.type === "itemCompleted" && notice.item.kind === "notice");
+      assert.equal(notice.item.noticeKind, "warning", "a steer RPC labels the diagnostic, not turn admission");
+    } finally {
+      await r.done();
+    }
+  });
+}
 
 test("Codex retains the native wake marker in both history readers", async () => {
   const r = await rig();
