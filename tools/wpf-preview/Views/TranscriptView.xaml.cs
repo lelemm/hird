@@ -88,16 +88,30 @@ public partial class TranscriptView : UserControl
         SizeChanged += (_, _) => UpdateLatest();
         Loaded += (_, _) =>
         {
-            Rows.ApplyTemplate();
-            scroll = FindVisual<ScrollViewer>(Rows);
-            scroll?.ApplyTemplate();
-            ApplyChatPadding();
-            viewport = scroll is null ? null : FindVisual<ScrollContentPresenter>(scroll);
-            panel = viewport is null ? null : FindVisual<TranscriptPanel>(viewport);
-            PinPanel();
-            RebuildTimeline();
+            AttachViewport();
             QueuePin();
         };
+    }
+
+    private void AttachViewport()
+    {
+        Rows.ApplyTemplate();
+        scroll = FindVisual<ScrollViewer>(Rows);
+        scroll?.ApplyTemplate();
+        ApplyChatPadding();
+        viewport = scroll is null ? null : FindVisual<ScrollContentPresenter>(scroll);
+        panel = viewport is null ? null : FindVisual<TranscriptPanel>(viewport);
+        PinPanel();
+        RebuildTimeline();
+    }
+
+    internal void PrepareCapture()
+    {
+        if (!IsVisible) return;
+        AttachViewport();
+        UpdateLayout();
+        ApplyPin();
+        PositionLatest();
     }
 
     internal void ObserveVisibleRequests(Action changed)
@@ -706,7 +720,7 @@ public partial class TranscriptView : UserControl
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(PositionLatest));
     }
 
-    internal void PositionLatest()
+    private void PositionLatest()
     {
         latestQueued = false;
         if (latestCopy.ValueKind != JsonValueKind.Object)
