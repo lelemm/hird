@@ -273,7 +273,7 @@ What is Windows-only, and what each piece would need:
 | **Hub notifications** (a thread needs you, no window open) | `crates/yaac-hub/src/notify.rs` | Done (`notify-send`); Windows toasts are not implemented yet either | Not implemented (`osascript` or `UserNotifications`) | small |
 | **Single instance and quit signal** | `crates/yaac-winsys` (Windows named event) and `tray.rs` | A lock or socket next to the hub's | Same as Linux | small |
 | **Embedded browser (CEF)** | `crates/yaac-preview`, `scripts/build-preview-runtime.sh` / `stage-cef-runtime.sh` (`linux64` and `windows64` only) | Works for development. Needs the ~333 MB runtime packaged with the app | CEF on macOS requires a framework bundle and separate helper `.app`s, signed and notarised; the host would need a new launch path | Linux medium · macOS large |
-| **WPF front end** | `tools/wpf-preview`, `crates/yaac-app/src/wpf.rs` | Not applicable; egui is the front end | Not applicable | — |
+| **WPF development preview** | `tools/wpf-preview`, `crates/yaac-app/src/view_controller.rs` | Not applicable; egui is the front end | Not applicable | — |
 | **WSL targets** | `crates/yaac-transport/src/wsl.rs` (`wsl.exe`) | Not applicable | Not applicable | — |
 | **Console attach, pipe ownership checks** | `crates/yaac-winsys` | Not needed (Unix sockets and file modes) | Not needed | — |
 

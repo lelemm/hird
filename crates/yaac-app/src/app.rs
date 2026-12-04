@@ -250,7 +250,7 @@ pub(crate) struct UiState {
     pub(crate) skills: crate::skills_ui::Picker,
     /// The same picker over the WPF composer.
     pub(crate) wpf_skills: crate::skills_ui::WpfSkills,
-    pub(crate) wpf_text: std::cell::RefCell<crate::wpf::TextUpdates>,
+    pub(crate) wpf_text: std::cell::RefCell<crate::view_controller::TextUpdates>,
     pub settings: bool,
     pub settings_page: Page,
     /// Settings → Advanced → Hub → Transfer hub to…: the destination picked, and whether the

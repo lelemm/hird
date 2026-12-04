@@ -119,7 +119,7 @@ pub(crate) const DESKTOP_SPLIT_FIXTURE_SIZE: [f32; 2] = [
 mod anchors;
 #[cfg(feature = "wgpu")]
 mod offscreen;
-mod wpf;
+mod view_controller;
 mod external_host;
 mod tunnel_proxy;
 pub mod view_protocol;
@@ -201,7 +201,7 @@ pub fn run(args: &[String]) -> ExitCode {
 fn run_window(args: &[String]) -> ExitCode {
     #[cfg(all(windows, feature = "wpf-preview"))]
     if args.first().is_some_and(|a| a == "--wpf-controller") {
-        return wpf::controller_main(args.get(1).map(String::as_str), args.get(2).map(String::as_str), args.get(3).map(String::as_str));
+        return view_controller::wpf_controller_main(args.get(1).map(String::as_str), args.get(2).map(String::as_str), args.get(3).map(String::as_str));
     }
     let mut demo = None;
     let mut theme = theme::ThemeChoice::System;

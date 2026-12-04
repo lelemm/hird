@@ -173,7 +173,7 @@ pub(crate) fn capture_cli(
         };
         #[cfg(all(windows, feature = "wpf-preview"))]
         if renderer == Some("windows-wpf") {
-            return crate::wpf::capture(input, output).map_err(display_error);
+            return crate::view_controller::capture_wpf(input, output).map_err(display_error);
         }
         #[cfg(feature = "wgpu")]
         {

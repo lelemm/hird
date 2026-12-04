@@ -1,8 +1,8 @@
-//! The view protocol over channels: the window controller that drives the WPF window, for an
-//! embedder in this process (the Android library, `crates/yaac-android`).
+//! The view protocol over channels for the Android library (`crates/yaac-android`)
+//! and other in-process embedders of the window controller.
 //!
-//! The controller is the same loop the WPF window runs (`wpf::serve`): UI commands go in as
-//! JSON objects (`{"command": "sidebar.open", "payload": {…}}`, exactly what WPF sends), and
+//! The controller runs `view_controller::serve`, the same loop as the WPF preview. UI commands
+//! go in as JSON objects (`{"command": "sidebar.open", "payload": {…}}`), and
 //! view frames come out as JSON objects (`{"views": {…}}` with only the views that changed,
 //! the transcript as a diff, and the one-off frames such as `{"copy": …}` or `{"error": …}`).
 //! Only the transport differs: [`ViewController`] runs the loop on its own thread and hands
@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use yaac_core::demo::Scenario;
 
 use crate::theme::ThemeChoice;
-use crate::wpf::{Connection, Input};
+use crate::view_controller::{Connection, Input};
 
 /// What the controller is attached to.
 #[derive(Clone, Debug)]
@@ -93,7 +93,7 @@ fn theme(id: &str) -> ThemeChoice {
 fn launch(options: Options) -> crate::Launch {
     let theme = theme(&options.theme);
     match options.mode {
-        Mode::Demo(scenario) => crate::wpf::demo_launch(scenario, theme),
+        Mode::Demo(scenario) => crate::view_controller::demo_launch(scenario, theme),
         #[cfg(feature = "hub")]
         Mode::Hub { address, data_dir, expected_hub_id, client_hostname } => {
             let paths = yaac_hub::HubPaths {
@@ -157,7 +157,7 @@ impl ViewController {
         let (sink, frames) = FrameSink::new();
         let thread = std::thread::Builder::new().name("yaac-view-controller".into()).spawn(move || {
             let mut sink = sink;
-            let ended = crate::wpf::serve(launch(options), connection, &mut sink, None);
+            let ended = crate::view_controller::serve(launch(options), connection, &mut sink, None);
             let error = match ended {
                 Err(e) if e.kind() != io::ErrorKind::BrokenPipe => Some(e.to_string()),
                 _ => None,
@@ -201,8 +201,8 @@ impl ViewController {
 
 }
 
-/// The controller's output as a [`Write`]: `wpf::serve` writes each frame as one line and
-/// flushes it; each complete line becomes one frame on the channel.
+/// The controller's output as a [`Write`]. Each line flushed by `view_controller::serve`
+/// becomes one frame on the channel.
 pub(crate) struct FrameSink {
     line: Vec<u8>,
     frames: mpsc::Sender<String>,
@@ -246,11 +246,11 @@ mod tests {
     }
 
     fn first_frame_through_pipe() -> Value {
-        let launch = crate::wpf::demo_launch(Scenario::Fleet, ThemeChoice::Dark);
+        let launch = crate::view_controller::demo_launch(Scenario::Fleet, ThemeChoice::Dark);
         // An input that ends at once: the loop writes its first frame, then sees the close.
         let commands = Connection::new(io::BufReader::new(io::empty()));
         let mut out = Vec::new();
-        crate::wpf::serve(launch, commands, &mut out, None).unwrap();
+        crate::view_controller::serve(launch, commands, &mut out, None).unwrap();
         let first = out.split(|&b| b == b'\n').next().unwrap();
         serde_json::from_slice(first).unwrap()
     }

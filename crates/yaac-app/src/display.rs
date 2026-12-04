@@ -30,7 +30,7 @@ pub(crate) fn built() -> Built {
         glow: cfg!(feature = "glow"),
         wgpu: cfg!(feature = "wgpu"),
         #[cfg(all(windows, feature = "wpf-preview"))]
-        wpf: crate::wpf::available(),
+        wpf: crate::view_controller::wpf_available(),
         #[cfg(not(all(windows, feature = "wpf-preview")))]
         wpf: false,
     }
@@ -277,7 +277,7 @@ pub(crate) fn run_window(base: &dyn Fn() -> eframe::NativeOptions, plan: &Plan, 
             let frontend = if fail {
                 Err(std::io::Error::other("YAAC_RENDERER_FAIL is set"))
             } else {
-                crate::wpf::Frontend::start(launch.borrow().as_ref().expect("the WPF window has not started"))
+                crate::view_controller::WpfFrontend::start(launch.borrow().as_ref().expect("the WPF window has not started"))
             };
             match frontend {
                 Ok(frontend) => {

@@ -11,7 +11,7 @@ import org.junit.Test
 class TabModelTest {
     private fun tab(json: String) = Tabs.info(FrameJson.parseToJsonElement(json) as JsonObject)
 
-    // wpf/terminal/tabs.rs `describe`.
+    // view_controller/terminal/tabs.rs `describe`.
     @Test
     fun terminalTabsShowTitleFolderAndMarks() {
         val t = tab("""{"kind":"terminal","id":4,"title":"cargo test","shell":"bash","cwd":"/home/u/api/","failed":false,"unread":true,"bell":0,"exitCode":null,"error":null}""")

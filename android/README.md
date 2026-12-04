@@ -3,7 +3,7 @@
 The Android client ([docs/14-android.md](../docs/14-android.md), plan in
 [docs/plan/android.md](../docs/plan/android.md), work package A3). It is a thin view over the
 YAAC window controller, the same one the Windows WPF renderer drives
-(`crates/yaac-app/src/wpf.rs`). The controller sends JSON view frames and receives JSON commands
+(`crates/yaac-app/src/view_controller.rs`). The controller sends JSON view frames and receives JSON commands
 (`{"command": "...", "payload": {...}}`). This app draws the frames with Jetpack Compose and
 sends the commands WPF sends. The reference for every view is its counterpart in
 `tools/wpf-preview`.

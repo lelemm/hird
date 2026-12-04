@@ -2797,10 +2797,10 @@ mod tests {
         use yaac_protocol::attach::HubTransferCandidate;
         let ctx = egui::Context::default();
         let mut app = crate::app::tests::demo_app(&ctx);
-        assert!(crate::wpf::hubs_view(&app).is_null(), "no saved hubs: nothing for the shell");
+        assert!(crate::view_controller::hubs_view(&app).is_null(), "no saved hubs: nothing for the shell");
         let remote = SavedHub { address: Some("lab:47380".into()), label: Some("Lab".into()), ..Default::default() };
         app.desk_hubs = Some(crate::app::DeskHubs::for_test(SavedHubs::in_memory(vec![SavedHub::default(), remote], 0)));
-        let shell = crate::wpf::hubs_view(&app);
+        let shell = crate::view_controller::hubs_view(&app);
         assert_eq!(shell["badge"], "T");
         assert_eq!(shell["list"][1]["name"], "Lab");
         assert_eq!(shell["list"][1]["status"], "Not attached");
@@ -2830,11 +2830,11 @@ mod tests {
         assert_eq!(form["rows"][0]["fields"][0]["value"], "Lab");
         command(&mut app, &mut None, "settings.action", &json!({ "id": "hubs.saveRename", "values": { "label": " Home " } })).unwrap();
         assert!(app.ui.hub_rename.is_none());
-        assert_eq!(crate::wpf::hubs_view(&app)["list"][1]["name"], "Home");
-        assert_eq!(crate::wpf::hubs_view(&app)["badge"], "T");
+        assert_eq!(crate::view_controller::hubs_view(&app)["list"][1]["name"], "Home");
+        assert_eq!(crate::view_controller::hubs_view(&app)["badge"], "T");
         command(&mut app, &mut None, "settings.action", &json!({ "id": "hubs.rename", "values": rename["values"] })).unwrap();
         command(&mut app, &mut None, "settings.action", &json!({ "id": "hubs.saveRename", "values": { "label": "" } })).unwrap();
-        assert_eq!(crate::wpf::hubs_view(&app)["list"][1]["name"], "lab");
+        assert_eq!(crate::view_controller::hubs_view(&app)["list"][1]["name"], "lab");
 
         // Transfer hub to…: ineligible targets greyed with why; Transfer only once one is picked.
         app.ui.settings_page = Page::Advanced;
@@ -2859,12 +2859,12 @@ mod tests {
         assert_eq!(start["enabled"], true);
         command(&mut app, &mut None, "settings.action", &json!({ "id": "hub.reviewTransfer", "values": {} })).unwrap();
         assert!(app.client.state.hub.transfer.is_none());
-        assert_eq!(crate::wpf::dialogs::view(&app)["submit"], "Transfer");
-        crate::wpf::dialogs::command(&mut app, "dialog.cancel", &json!({ "id": "hubTransfer" })).unwrap();
+        assert_eq!(crate::view_controller::dialogs::view(&app)["submit"], "Transfer");
+        crate::view_controller::dialogs::command(&mut app, "dialog.cancel", &json!({ "id": "hubTransfer" })).unwrap();
         assert!(app.client.state.hub.transfer.is_none());
         assert!(app.ui.transfer_confirm.is_none());
         command(&mut app, &mut None, "settings.action", &json!({ "id": "hub.reviewTransfer", "values": {} })).unwrap();
-        crate::wpf::dialogs::command(&mut app, "dialog.submit", &json!({ "id": "hubTransfer" })).unwrap();
+        crate::view_controller::dialogs::command(&mut app, "dialog.submit", &json!({ "id": "hubTransfer" })).unwrap();
         assert_eq!(app.client.state.hub.transfer.as_ref().unwrap().phase, HubTransferPhase::Requesting);
         app.client.state.hub.transfer = Some(HubTransfer { op_id: None, target_id: TargetId::new("box"), phase: HubTransferPhase::Copying, done: Some(1), total: Some(4), message: None });
         let rows = transfer(&app);
