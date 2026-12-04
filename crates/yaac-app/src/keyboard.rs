@@ -209,7 +209,7 @@ pub(crate) fn page(ui: &mut Ui, app: &mut YaacApp) {
     settings_ui::paragraph(
         ui,
         &p,
-        "Choose a shortcut to record it. Esc cancels and Backspace clears it.",
+        model::RECORD_HELP,
         text::CAPTION,
     );
 

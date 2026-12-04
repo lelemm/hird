@@ -199,6 +199,7 @@ pub(super) fn view(app: &YaacApp, target: Option<&TargetId>) -> Value {
         Page::Window => window(app),
         Page::Android => android(app),
         Page::Terminal => terminal_settings(app),
+        Page::Keyboard if app.ui.platform != yaac_core::input::Platform::Android => keyboard_native(app),
         Page::Keyboard => keyboard(app),
         Page::Approvals => {
             let choices = model::explanation_choices(&app.client.state);
@@ -1139,12 +1140,18 @@ fn voice_language_row(app: &YaacApp) -> Value {
 /// setting is the hub's; in the Android app the page says so, naming the hub's computer.
 fn android(app: &YaacApp) -> Value {
     let hub = &app.client.state.hub;
-    let detail = if app.ui.platform == yaac_core::input::Platform::Android {
-        let pc = app.hub_machine().unwrap_or_else(|| "the PC".into());
-        format!("This setting belongs to the hub on {pc}. With it on, the hub accepts this phone over Tailscale, only from devices signed in to the same Tailscale account. Nothing is paired or stored. Turning it off ends this phone's connection.")
-    } else {
-        "The phone attaches to this computer's hub over Tailscale, only from devices signed in to the same Tailscale account. Nothing is paired or stored.".into()
-    };
+    if app.ui.platform != yaac_core::input::Platform::Android {
+        let view = model::auxiliary::android(&app.client.state);
+        let control = view.tailscale;
+        return json!({ "sections": [section("tailscale", "Tailscale", vec![
+            json!({ "id": "tailscale", "label": control.name, "detail": control.caption,
+                "actions": [with(toggle("android.tailscale", control.name, control.on, control.disabled.is_none()),
+                    json!({ "detail": control.disabled }))] }),
+            json!({ "id": "tailscaleStatus", "status": view.status }),
+        ])] });
+    }
+    let pc = app.hub_machine().unwrap_or_else(|| "the PC".into());
+    let detail = format!("This setting belongs to the hub on {pc}. With it on, the hub accepts this phone over Tailscale, only from devices signed in to the same Tailscale account. Nothing is paired or stored. Turning it off ends this phone's connection.");
     json!({
         "sections": [section("tailscale", "Tailscale", vec![
             json!({ "id": "tailscale", "layout": "form", "detail": detail,
@@ -1184,6 +1191,34 @@ fn terminal_settings(app: &YaacApp) -> Value {
         "id": id, "actions": [toggle(&format!("terminal.{id}"),label,enabled,true)]
     })).collect();
     json!({ "sections": [section("clipboard","Clipboard and selection",rows)] })
+}
+
+fn keyboard_native(app: &YaacApp) -> Value {
+    let view = model::keyboard::view(&app.ui.bindings, app.ui.set.keys.recording);
+    let sections: Vec<_> = view.sections.into_iter().map(|group| {
+        let rows = group.rows.into_iter().map(|row| {
+            let mut shortcut = json!({ "id": "shortcut", "type": "shortcut", "value": row.shortcut,
+                "anchor": format!("settings.row.key.{}.shortcut", row.id), "accessibleName": row.name,
+                "captureLabel": model::keyboard::RECORD_LABEL });
+            let mut actions = Vec::new();
+            let params = json!({ "command": row.id });
+            if row.fixed.is_none() {
+                shortcut["action"] = json!(format!("keys.record/{}", row.id));
+                actions.extend([
+                    args(action("keys.clear", "Clear", row.clear), params.clone()),
+                    args(action("keys.reset", "Reset", row.reset), params.clone())
+                ]);
+            }
+            if let Some(on) = row.in_terminal {
+                actions.push(args(toggle("keys.inTerminal", "Works in the terminal", on, true), params));
+            }
+            json!({ "id": format!("key.{}", row.id), "label": row.name, "detail": row.caption,
+                "fields": [shortcut], "actions": actions })
+        }).collect();
+        section(group.id, group.title, rows)
+    }).collect();
+    json!({ "detail": model::keyboard::RECORD_HELP,
+        "actions": [action("keys.resetAll", "Reset all", view.reset_all)], "sections": sections })
 }
 
 fn keyboard(app: &YaacApp) -> Value {
@@ -2028,6 +2063,10 @@ pub(super) fn command(
         "hub.transferStart" => Action::TransferStart,
         "hub.transferAcceptRoutes" => Action::TransferConfirmRoutes(true),
         "hub.transferCancelRoutes" => Action::TransferConfirmRoutes(false),
+        "advanced.clearCache" if app.ui.platform != yaac_core::input::Platform::Android => {
+            app.ui.set.clear_cache_confirm = true;
+            return Ok(());
+        }
         "advanced.clearCache" => Action::ClearCache,
         "about.releases" => Action::OpenUrl(format!("{REPOSITORY}/releases")),
         "about.source" => Action::OpenUrl(REPOSITORY.to_owned()),
@@ -2158,7 +2197,7 @@ fn provider_command(app: &mut YaacApp, id: &str, values: &Value) -> Result<Actio
     }
 }
 
-fn keyboard_command(app: &mut YaacApp, id: &str, values: &Value) -> Result<(), String> {
+pub(super) fn keyboard_command(app: &mut YaacApp, id: &str, values: &Value) -> Result<(), String> {
     if let Some(id) = id.strip_prefix("keys.record/") {
         let def = keys::by_id(id)
             .filter(|d| d.scope == Scope::Global)

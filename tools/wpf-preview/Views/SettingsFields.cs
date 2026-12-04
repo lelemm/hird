@@ -29,6 +29,7 @@ public partial class SettingsView
         private string fontSample = "";
         private bool codeFont;
         private string shortcutLabel = "";
+        private string captureLabel = "";
         private readonly string radioGroup = Guid.NewGuid().ToString();
         private bool initialized;
         private bool applying;
@@ -200,6 +201,10 @@ public partial class SettingsView
                     if (shortcut is not null)
                     {
                         shortcutLabel = remote.Length == 0 ? Str(field, "placeholder", "Add a key") : remote;
+                        captureLabel = Str(field, "captureLabel", "Press a key…  Esc cancels");
+                        AutomationProperties.SetAutomationId(shortcut, Str(field, "anchor"));
+                        var accessible = Str(field, "accessibleName", name);
+                        AutomationProperties.SetName(shortcut, accessible.Length == 0 ? shortcutLabel : accessible + ": " + shortcutLabel);
                         shortcut.IsEnabled = ActionId.Length > 0;
                         SetRecording(recording);
                     }
@@ -567,7 +572,7 @@ public partial class SettingsView
             if (shortcut is null)
                 return;
 
-            var title = active ? "Press a key…  Esc cancels" : shortcutLabel;
+            var title = active ? captureLabel : shortcutLabel;
             if (!Equals(shortcut.Content, title))
                 shortcut.Content = title;
             AutomationProperties.SetHelpText(shortcut, active ? "Press a key. Escape cancels." : detail.Text);

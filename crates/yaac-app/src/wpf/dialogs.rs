@@ -43,7 +43,16 @@ pub(super) fn upkeep(app: &mut YaacApp) {
 pub(super) fn view(app: &YaacApp) -> Value {
     let u = &app.ui;
     let state = &app.client.state;
-    if let Some(scene) = &u.scene_dialog {
+    if u.platform != yaac_core::input::Platform::Android && u.settings
+        && u.settings_page == yaac_core::settings::Page::Keyboard
+        && let Some((command, chord, other)) = &u.set.keys.conflict
+    {
+        described("keyboardConflict", yaac_core::settings::keyboard::conflict(*command, chord, *other))
+    } else if u.platform != yaac_core::input::Platform::Android && u.settings
+        && u.settings_page == yaac_core::settings::Page::Advanced && u.set.clear_cache_confirm
+    {
+        described("clearCache", yaac_core::settings::auxiliary::clear_cache_confirmation())
+    } else if let Some(scene) = &u.scene_dialog {
         described("scene", scene.clone())
     } else if let Some(notice) = &app.updater.notice {
         described("updateNotice", dialog_view::update_failed(notice))
@@ -485,6 +494,8 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
             "ultrafast" => u.ultrafast_confirm = None,
             "quit" => u.quit_confirm = false,
             "updateNotice" => app.updater.notice = None,
+            "keyboardConflict" => u.set.keys.conflict = None,
+            "clearCache" => u.set.clear_cache_confirm = false,
             _ => {}
         }
         return Ok(());
@@ -591,6 +602,16 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
     }
     let now = app.now();
     let action = match id {
+        "keyboardConflict" => {
+            if current["submit"].is_string() {
+                super::settings::keyboard_command(app, "keys.replace", &Value::Null)?;
+            }
+            None
+        }
+        "clearCache" => {
+            app.ui.set.clear_cache_confirm = false;
+            Some(Action::ClearCache)
+        }
         "rename" => {
             let value = string(v, "title").trim();
             if value.is_empty() {

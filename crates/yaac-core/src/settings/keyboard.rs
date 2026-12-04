@@ -6,6 +6,9 @@ use crate::commands::{self, Bindings, COMMANDS, Cmd, Group, Scope};
 use crate::dialog_view::{Action, Block, DialogView, DialogWidth, Span};
 use crate::keys::Chord;
 
+pub const RECORD_HELP: &str = "Choose a shortcut to record it. Esc cancels and Backspace clears it.";
+pub const RECORD_LABEL: &str = "Press a shortcut…";
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Row {
@@ -60,7 +63,7 @@ pub fn view(bindings: &Bindings, recording: Option<Cmd>) -> KeyboardView {
                     let unbound = chords.is_empty();
                     let recording = recording == Some(command);
                     let shortcut = if recording {
-                        "Press a shortcut…".to_owned()
+                        RECORD_LABEL.to_owned()
                     } else if unbound {
                         "Add a key".to_owned()
                     } else {
