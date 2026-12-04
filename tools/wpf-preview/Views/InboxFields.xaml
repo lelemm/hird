@@ -1,6 +1,5 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-                    xmlns:local="clr-namespace:Yaac.WpfPreview">
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
   <ControlTemplate x:Key="InboxEditor" TargetType="Control">
     <Grid>
       <Border x:Name="Plate" Background="{DynamicResource YaacInput}" CornerRadius="{DynamicResource Design.radius.control.corners}" />
@@ -27,52 +26,33 @@
     </ControlTemplate.Triggers>
   </ControlTemplate>
 
-  <Style x:Key="InboxSelect" TargetType="ComboBox">
+  <Style x:Key="InboxSelect" TargetType="Button">
+    <Setter Property="Cursor" Value="Hand" />
     <Setter Property="FocusVisualStyle" Value="{x:Null}" />
-    <Setter Property="Foreground" Value="{DynamicResource YaacText}" />
-    <Setter Property="FontSize" Value="{DynamicResource Design.type.ui.size}" />
     <Setter Property="Height" Value="{DynamicResource Design.control.height}" />
-    <Setter Property="MaxDropDownHeight" Value="260" />
+    <Setter Property="Padding" Value="{DynamicResource Design.space.s.horizontal}" />
     <Setter Property="Template">
       <Setter.Value>
-        <ControlTemplate TargetType="ComboBox">
+        <ControlTemplate TargetType="Button">
           <Grid>
             <Border x:Name="Plate" Background="Transparent" CornerRadius="{DynamicResource Design.radius.control.corners}" />
-            <TextBlock x:Name="InboxLabel" Text="{TemplateBinding Tag}" TextTrimming="CharacterEllipsis"
-                       VerticalAlignment="Center" Margin="{DynamicResource Design.space.s.horizontal}" />
-            <ToggleButton Focusable="False" ClickMode="Press" Cursor="Hand"
-                          IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
-              <ToggleButton.Template>
-                <ControlTemplate TargetType="ToggleButton"><Border Background="Transparent" /></ControlTemplate>
-              </ToggleButton.Template>
-            </ToggleButton>
+            <ContentPresenter Margin="{TemplateBinding Padding}" VerticalAlignment="Center" />
             <Border x:Name="Edge" IsHitTestVisible="False" CornerRadius="{DynamicResource Design.radius.control.corners}"
                     BorderThickness="{DynamicResource Design.line.focus.thickness}" />
-            <Popup x:Name="PART_Popup" AllowsTransparency="True" Focusable="False" Placement="Custom"
-                   PlacementTarget="{Binding RelativeSource={RelativeSource TemplatedParent}}"
-                   IsOpen="{TemplateBinding IsDropDownOpen}"
-                   CustomPopupPlacementCallback="{x:Static local:DropdownPlacement.Below}">
-              <Border Style="{DynamicResource YaacDropdownSurface}" MinWidth="{DynamicResource Design.menu.width}"
-                      MaxHeight="{TemplateBinding MaxDropDownHeight}">
-                <ScrollViewer Style="{DynamicResource YaacDropdownScroll}">
-                  <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained" />
-                </ScrollViewer>
-              </Border>
-            </Popup>
           </Grid>
           <ControlTemplate.Triggers>
-            <Trigger Property="IsKeyboardFocusWithin" Value="True">
+            <Trigger Property="IsKeyboardFocused" Value="True">
               <Setter TargetName="Plate" Property="Background" Value="{DynamicResource YaacInput}" />
               <Setter TargetName="Edge" Property="BorderBrush" Value="{DynamicResource YaacFocus}" />
             </Trigger>
             <Trigger Property="IsMouseOver" Value="True">
               <Setter TargetName="Plate" Property="Background" Value="{DynamicResource YaacHover}" />
             </Trigger>
-            <Trigger Property="IsDropDownOpen" Value="True">
+            <Trigger Property="Tag" Value="open">
               <Setter TargetName="Plate" Property="Background" Value="{DynamicResource YaacSelected}" />
             </Trigger>
             <Trigger Property="IsEnabled" Value="False">
-              <Setter Property="Foreground" Value="{DynamicResource YaacUnavailable}" />
+              <Setter Property="Cursor" Value="Arrow" />
             </Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>

@@ -19,7 +19,8 @@ namespace Yaac.WpfPreview.Views;
 internal sealed partial class DialogLayoutView : StackPanel
 {
     private readonly Dictionary<string, object?> values;
-    private readonly bool hosted;
+    private readonly MainWindow? owner;
+    private bool hosted => owner is not null;
     private JsonElement shown;
     private string? hostedSignature;
     private readonly List<(TextBlock Label, string Id)> hostedProblems = [];
@@ -28,10 +29,10 @@ internal sealed partial class DialogLayoutView : StackPanel
     private JsonElement problems;
     private string newerYaac = "This part of the dialog needs a newer YAAC";
 
-    public DialogLayoutView(Dictionary<string, object?> values, bool hosted = false)
+    public DialogLayoutView(Dictionary<string, object?> values, MainWindow? owner = null)
     {
         this.values = values;
-        this.hosted = hosted;
+        this.owner = owner;
         if (hosted)
             Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("Views/InboxFields.xaml", UriKind.Relative) });
         else Margin = new Thickness(0, 4, 0, 4);

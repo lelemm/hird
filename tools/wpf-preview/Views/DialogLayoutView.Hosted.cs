@@ -116,49 +116,56 @@ internal sealed partial class DialogLayoutView
         HostInput(control, id);
     }
 
-    private ComboBox HostedSelect(JsonElement node, string id, string current)
+    private Button HostedSelect(JsonElement node, string id, string current)
     {
-        var hint = Field(node).Value("hint").Text();
-        var combo = new ComboBox
+        var field = Field(node);
+        var hint = field.Value("hint").Text();
+        var options = field.Value("menu").Elements().Select(entry => new
+        {
+            Id = entry.Value("id").Text(),
+            Value = entry.Value("value").Text(),
+            Label = entry.Value("label").Text(),
+            Detail = entry.Value("detail").OptionalText(),
+        }).ToArray();
+        var label = HostedLabel(options.FirstOrDefault(option => option.Value == current)?.Label ?? hint);
+        label.Name = "InboxLabel";
+        label.TextTrimming = TextTrimming.CharacterEllipsis;
+        label.TextWrapping = TextWrapping.NoWrap;
+        var button = new Button
         {
             Style = (Style)FindResource("InboxSelect"), IsEnabled = On(node),
             HorizontalAlignment = HorizontalAlignment.Left,
             Margin = new Thickness(-Metric("space.s"), 0, 0, 0),
-            MaxWidth = Metric("inbox.fieldMax"),
-            Tag = hint,
+            MaxWidth = Metric("inbox.fieldMax"), Content = label,
         };
-        foreach (var option in node.Value("options").Elements())
+        FieldName(button, node, id);
+        AutomationProperties.SetItemStatus(button, label.Text);
+
+        void Open()
         {
-            var value = option.Value("value").Text();
-            var label = option.Value("label").Text();
-            var content = new StackPanel();
-            content.Children.Add(HostedLabel(label));
-            if (option.Value("detail").OptionalText() is { } detail)
-                content.Children.Add(HostedLabel(detail, "caption", "YaacMuted"));
-            var item = new ComboBoxItem { Content = content, Tag = value };
-            AutomationProperties.SetName(item, label);
-            combo.Items.Add(item);
-            if (value == current)
+            if (owner is null || !button.IsEnabled || options.Length == 0) return;
+            var entries = JsonSerializer.SerializeToElement(options.Select(option => new
             {
-                combo.SelectedItem = item;
-                combo.Tag = label;
-            }
+                id = option.Id, label = option.Label, detail = option.Detail, @checked = option.Value == current,
+            }));
+            button.Tag = "open";
+            owner.OpenDialogMenu(button, AnchorPrefix + "field." + id, entries, selected =>
+            {
+                var option = options.FirstOrDefault(option => option.Id == selected);
+                if (option is null) return;
+                values[id] = current = option.Value;
+                label.Text = option.Label;
+                AutomationProperties.SetItemStatus(button, label.Text);
+            }, onClose: () => button.Tag = null);
         }
-        combo.SelectionChanged += (_, _) =>
+        button.Click += (_, _) => Open();
+        button.PreviewKeyDown += (_, e) =>
         {
-            var item = combo.SelectedItem as ComboBoxItem;
-            values[id] = item?.Tag as string;
-            combo.Tag = item is null ? hint : AutomationProperties.GetName(item);
-            AutomationProperties.SetItemStatus(combo, (string)combo.Tag);
+            if (e.Key != Key.Enter || Keyboard.Modifiers != ModifierKeys.None) return;
+            if (!e.IsRepeat) Open();
+            e.Handled = true;
         };
-        combo.DropDownClosed += (_, _) =>
-        {
-            if (combo.IsKeyboardFocusWithin || Keyboard.FocusedElement is null)
-                combo.Focus();
-        };
-        FieldName(combo, node, id);
-        AutomationProperties.SetItemStatus(combo, (string)combo.Tag);
-        return combo;
+        return button;
     }
 
     private CheckBox HostedFlag(string label, bool on, bool toggle, bool active)

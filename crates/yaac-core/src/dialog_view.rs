@@ -712,6 +712,24 @@ pub mod inbox_layout {
         }
     }
 
+    /// The choice's stable menu anchor and the exact value sent in the draft.
+    #[derive(serde::Serialize)]
+    pub struct SelectOption<'a> {
+        pub id: String,
+        pub value: &'a str,
+        pub label: &'a str,
+        pub detail: Option<&'a str>,
+    }
+
+    pub fn select_options(select: &yaac_protocol::DialogSelect) -> impl Iterator<Item = SelectOption<'_>> {
+        select.options.iter().map(|option| SelectOption {
+            id: format!("dialog.select.{}.{}", select.input.id, option.value),
+            value: &option.value,
+            label: &option.label,
+            detail: option.detail.as_deref(),
+        })
+    }
+
     pub fn field_lines(node: &DialogNode) -> u32 {
         if matches!(node, DialogNode::TextInput(t) if t.multiline == Some(true)) { 3 } else { 1 }
     }

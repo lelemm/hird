@@ -118,12 +118,16 @@ pub(super) fn view(app: &YaacApp) -> Value {
         .into_iter()
         .filter_map(|node| yaac_protocol::dialog_tree::input(node).map(|input| {
             let lines = inbox_layout::field_lines(node);
-            (input.id.clone(), json!({
+            let mut view = json!({
                 "caption": inbox_layout::caption(node),
                 "hint": inbox_layout::hint(node),
                 "lines": lines,
                 "height": inbox_layout::field_height(lines),
-            }))
+            });
+            if let DialogNode::Select(select) = node {
+                view["menu"] = json!(inbox_layout::select_options(select).collect::<Vec<_>>());
+            }
+            (input.id.clone(), view)
         }))
         .collect();
     v["fields"] = json!(fields);
@@ -248,6 +252,8 @@ mod tests {
         assert_eq!(v["enabled"], true);
         assert_eq!(v["fields"]["env"]["caption"], "Environment *");
         assert_eq!(v["fields"]["env"]["hint"], "Choose…");
+        assert_eq!(v["fields"]["env"]["menu"][0]["id"], "dialog.select.env.prod");
+        assert_eq!(v["fields"]["env"]["menu"][0]["value"], "prod");
         assert_eq!(v["fields"]["token"]["height"], yaac_core::design::control::HEIGHT);
         assert!(v["fields"]["future"].is_null());
         assert_eq!(v["requestLocation"]["threadId"], yaac_protocol::attach::INBOX_THREAD);
