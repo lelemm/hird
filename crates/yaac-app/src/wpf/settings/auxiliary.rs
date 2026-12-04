@@ -138,16 +138,49 @@ pub(super) fn about(app: &YaacApp) -> Value {
     let diagnose = crate::troubleshoot::choice(&app.client.state).is_some();
     sections.push(with(auxiliary_section("troubleshoot", "Troubleshoot", vec![]), json!({
         "inlineActions": true,
-        "actions": [header_action("troubleshoot", "show", "about.troubleshoot",
+        "actions": [with(header_action("troubleshoot", "show", "about.troubleshoot",
             if app.troubleshoot.open { "Hide" } else { "Show" },
-            (!diagnose && !app.troubleshoot.open).then_some(crate::troubleshoot::UNAVAILABLE))],
+            (!diagnose && !app.troubleshoot.open).then_some(crate::troubleshoot::UNAVAILABLE)),
+            json!({ "cancel": app.troubleshoot.open }))],
     })));
     if app.troubleshoot.open {
-        sections.extend(super::about(app)["sections"].as_array().into_iter().flatten()
-            .filter(|section| section["id"] == "troubleshoot").map(|section| with(section.clone(), json!({
-                "id": "troubleshootForm", "anchor": "settings.flow.troubleshoot",
-                "kind": "panel", "title": "Describe the problem", "focus": true,
-            }))));
+        sections.push(troubleshoot_form(app));
     }
     json!({ "sections": sections })
+}
+
+fn troubleshoot_form(app: &YaacApp) -> Value {
+    use crate::troubleshoot::{MAX_SYMPTOM, UNAVAILABLE, choice};
+    let panel = &app.troubleshoot;
+    let target = choice(&app.client.state);
+    let pending = panel.pending_label();
+    let status = pending.map(|label| format!("Diagnosing with {label}…"))
+        .or_else(|| panel.error.clone())
+        .unwrap_or_else(|| target.as_ref().map_or(UNAVAILABLE, |choice| &choice.label).to_owned());
+    let field = |descriptor: &shared::TroubleshootField, value: &str| json!({
+        "id": descriptor.id, "anchor": descriptor.anchor, "accessName": descriptor.name,
+        "placeholder": descriptor.placeholder, "value": value, "panelField": true,
+        "type": "textarea", "height": yaac_core::design::control::field_height(descriptor.lines),
+    });
+    let mut rows = vec![json!({
+        "id": "diagnose", "label": shared::TROUBLESHOOT_NAME,
+        "layout": "form", "controlsFirst": true, "labelAnchor": "settings.row.diagnose",
+        "status": status, "tone": if panel.error.is_some() { "error" } else { "" },
+        "fields": [with(field(&shared::TROUBLESHOOT_SYMPTOM, &panel.symptom), json!({
+            "enabled": pending.is_none(), "maxLength": MAX_SYMPTOM, "required": true,
+        }))],
+        "actions": [with(action("about.diagnose", shared::TROUBLESHOOT_ACTION, target.is_some() && pending.is_none()),
+            json!({ "kind": "quiet", "anchor": "settings.row.diagnose.action.activate", "submit": true }))],
+    })];
+    if !panel.report.is_empty() {
+        rows.push(json!({
+            "id": "diagnostic-report", "label": shared::TROUBLESHOOT_HANDOFF, "layout": "form", "resetKey": panel.report_version.to_string(),
+            "fields": [field(&shared::TROUBLESHOOT_REPORT, &panel.report)],
+            "actions": [with(action("about.copyReport", shared::TROUBLESHOOT_COPY, true), json!({
+                "copyField": shared::TROUBLESHOOT_REPORT.id, "anchor": "settings.flow.troubleshoot.action.copy", "kind": "quiet",
+            }))],
+        }));
+    }
+    json!({ "id": "troubleshootForm", "anchor": "settings.flow.troubleshoot", "kind": "panel",
+        "title": shared::TROUBLESHOOT_TITLE, "detail": shared::TROUBLESHOOT_GUIDANCE, "focus": true, "rows": rows })
 }

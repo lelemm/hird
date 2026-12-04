@@ -170,6 +170,12 @@ public partial class SettingsView
                         text.Height = Math.Clamp(pixels, 64, 500);
                     text.MaxLength = field.TryGetProperty("maxLength", out var limit) && limit.TryGetInt32(out var length)
                         ? Math.Max(0, length) : 0;
+                    if (Flag(field, "panelField"))
+                    {
+                        Root.MaxWidth = double.PositiveInfinity;
+                        Root.Margin = new Thickness();
+                        text.SetResourceReference(BackgroundProperty, "YaacPanelInput");
+                    }
                 }
 
                 selectorScope = Str(field, "menu");

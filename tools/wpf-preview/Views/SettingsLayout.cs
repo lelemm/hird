@@ -640,6 +640,19 @@ public partial class SettingsView
                         item => new Field(owner, DraftChanged, Str(item, "id"), PreviewAppearanceFont), (field, item) => field.Apply(item, reset),
                         field => field.Root, field => field.Detach());
                     PositionActions(layout);
+                    if (Flag(row, "controlsFirst"))
+                    {
+                        Grid.SetRow(lines, 2);
+                        Grid.SetColumnSpan(lines, 2);
+                        Grid.SetRow(fieldHost, 0);
+                        Grid.SetColumnSpan(actionHost, 1);
+                        Grid.SetColumn(actionHost, 2);
+                        actionHost.HorizontalAlignment = HorizontalAlignment.Right;
+                        actionHost.VerticalAlignment = VerticalAlignment.Bottom;
+                        lines.Children.Remove(label);
+                        lines.Children.Add(label);
+                        AutomationProperties.SetAutomationId(label, Str(row, "labelAnchor"));
+                    }
                     if (Flag(row, "reservedChoice"))
                         ReserveChoiceColumn();
                     else if (Flag(row, "measuredChoice"))

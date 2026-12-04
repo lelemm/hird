@@ -297,7 +297,7 @@ pub(super) fn about(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
         app.troubleshoot.open = !app.troubleshoot.open;
         if app.troubleshoot.open {
             ui.memory_mut(|m| {
-                m.request_focus(Id::unique("settings.flow.troubleshoot.field.symptom"))
+                m.request_focus(Id::unique(model::TROUBLESHOOT_SYMPTOM.anchor))
             });
         }
     }
@@ -317,7 +317,7 @@ fn troubleshoot(ui: &mut Ui, app: &mut YaacApp) {
         ui,
         &p,
         "settings.flow.troubleshoot",
-        "Describe the problem",
+        model::TROUBLESHOOT_TITLE,
         |ui, p| {
             ui.add_space(space::L);
             paragraph(ui, p, GUIDANCE, text::CAPTION);
@@ -326,11 +326,11 @@ fn troubleshoot(ui: &mut Ui, app: &mut YaacApp) {
                 multiline(
                     ui,
                     p,
-                    "settings.flow.troubleshoot.field.symptom",
-                    "Symptom",
+                    model::TROUBLESHOOT_SYMPTOM.anchor,
+                    model::TROUBLESHOOT_SYMPTOM.name,
                     &mut panel.symptom,
-                    "What is happening?",
-                    4,
+                    model::TROUBLESHOOT_SYMPTOM.placeholder,
+                    model::TROUBLESHOOT_SYMPTOM.lines,
                 );
             });
             if let Some((at, _)) = panel.symptom.char_indices().nth(MAX_SYMPTOM) {
@@ -365,9 +365,9 @@ fn troubleshoot(ui: &mut Ui, app: &mut YaacApp) {
                 ui,
                 p,
                 "diagnose",
-                "Support diagnosis",
+                model::TROUBLESHOOT_NAME,
                 None,
-                Some(("Diagnose", reason, false)),
+                Some((model::TROUBLESHOOT_ACTION, reason, false)),
             )
             .0
             {
@@ -379,10 +379,10 @@ fn troubleshoot(ui: &mut Ui, app: &mut YaacApp) {
                     ui,
                     p,
                     "developerHandoff",
-                    "Developer handoff",
+                    model::TROUBLESHOOT_HANDOFF,
                     Some((
                         "settings.flow.troubleshoot.action.copy",
-                        "Copy report",
+                        model::TROUBLESHOOT_COPY,
                         None,
                     )),
                 ) {
@@ -391,11 +391,11 @@ fn troubleshoot(ui: &mut Ui, app: &mut YaacApp) {
                 multiline(
                     ui,
                     p,
-                    "settings.flow.troubleshoot.field.report",
-                    "Report",
+                    model::TROUBLESHOOT_REPORT.anchor,
+                    model::TROUBLESHOOT_REPORT.name,
                     &mut panel.report,
-                    "",
-                    8,
+                    model::TROUBLESHOOT_REPORT.placeholder,
+                    model::TROUBLESHOOT_REPORT.lines,
                 );
             }
         },

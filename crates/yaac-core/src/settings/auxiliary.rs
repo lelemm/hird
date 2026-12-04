@@ -21,6 +21,29 @@ pub const RELEASES: &str = "Releases";
 pub const SOURCE_REPOSITORY: &str = "Source repository";
 pub const OPEN_IN_BROWSER: &str = "Open in browser";
 
+pub const TROUBLESHOOT_GUIDANCE: &str = "Describe the problem and how to reproduce it. YAAC sends the filtered symptom and public source excerpts to the selected harness. Review the report before sharing.";
+pub const TROUBLESHOOT_TITLE: &str = "Describe the problem";
+pub const TROUBLESHOOT_NAME: &str = "Support diagnosis";
+pub const TROUBLESHOOT_ACTION: &str = "Diagnose";
+pub const TROUBLESHOOT_HANDOFF: &str = "Developer handoff";
+pub const TROUBLESHOOT_COPY: &str = "Copy report";
+
+#[derive(Debug)]
+pub struct TroubleshootField {
+    pub id: &'static str,
+    pub anchor: &'static str,
+    pub name: &'static str,
+    pub placeholder: &'static str,
+    pub lines: u32,
+}
+
+pub const TROUBLESHOOT_SYMPTOM: TroubleshootField = TroubleshootField {
+    id: "symptom", anchor: "settings.flow.troubleshoot.field.symptom", name: "Symptom", placeholder: "What is happening?", lines: 4,
+};
+pub const TROUBLESHOOT_REPORT: TroubleshootField = TroubleshootField {
+    id: "report", anchor: "settings.flow.troubleshoot.field.report", name: "Report", placeholder: "", lines: 8,
+};
+
 pub fn clear_cache_confirmation() -> DialogView {
     let mut dialog = DialogView::new("clearCache", "Clear the cache?", DialogWidth::Confirm);
     dialog.body.push(Block::prose(
