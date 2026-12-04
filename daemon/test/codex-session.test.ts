@@ -112,7 +112,7 @@ test("Codex Stop hook repetitions survive a turn with no attached client and an 
   }
 });
 
-for (const scenario of ["steer after history recovery", "Stop grouping after restart"] as const) {
+for (const scenario of ["steer after history recovery", "steer while history is pending", "Stop grouping after restart"] as const) {
   test(`Codex hooks: ${scenario}`, async (t) => {
     const home = tmpHome("yaac-hook-reconnect-");
     t.after(() => fs.rmSync(home, { recursive: true, force: true }));
@@ -120,6 +120,10 @@ for (const scenario of ["steer after history recovery", "Stop grouping after res
     t.after(() => fake.close());
     const { cases } = fixture<{ cases: Array<{ name: string; status: string; stream: Msg[] }> }>("hooks-0.174.0.json");
     const stop = scenario === "Stop grouping after restart";
+    const held = scenario === "steer while history is pending";
+    let releaseHistory!: () => void;
+    const historyGate = new Promise<void>((resolve) => { releaseHistory = resolve; });
+    let historyWaiting = false;
     const { stream } = cases.find(({ name, status }) => status === "completed" &&
       name === (stop ? "Stop hook blocked" : "UserPromptSubmit hook blocked the prompt"))!;
     const end = stream.find(({ method }) => method === "turn/completed")!;
@@ -140,10 +144,15 @@ for (const scenario of ["steer after history recovery", "Stop grouping after res
     fake.handlers.set("thread/start", () => ({ thread: nativeThread() }));
     fake.handlers.set("thread/resume", () => ({ thread: nativeThread() }));
     fake.handlers.set("thread/items/list", () => ({ data: [], nextCursor: null }));
-    fake.handlers.set("thread/turns/list", () => ({ data: [{
-      ...turn, status: active ? "inProgress" : "completed",
-      items: [...nativeItems, { id: recoveryMarker, type: "agentMessage", text: "From native history" }],
-    }], nextCursor: null }));
+    fake.handlers.set("thread/turns/list", async () => {
+      if (held) {
+        historyWaiting = true;
+        await historyGate;
+      }
+      return { data: [{ ...turn, status: active ? "inProgress" : "completed",
+        items: [...nativeItems, { id: recoveryMarker, type: "agentMessage", text: "From native history" }],
+      }], nextCursor: null };
+    });
     fake.handlers.set("turn/start", () => {
       active = true;
       return { turn };
@@ -173,6 +182,21 @@ for (const scenario of ["steer after history recovery", "Stop grouping after res
       }
       const connections = fake.connections;
       fake.dropConnections();
+      if (held) {
+        await until(() => fake.connections > connections && historyWaiting, "native history request in flight");
+        fake.push(blocks[0]!);
+        await until(async () => (await notices()).length > 0, "the blocked steer journaled during recovery");
+        active = false;
+        fake.push(end);
+        // The terminal path may reconnect again while preserving the native ending.
+        // Let a subsequent history request respond only after the provisional end.
+        await until(() => fake.connections > connections + 1, "terminal retained behind history");
+        releaseHistory();
+        await until(() => journalItem(recoveryMarker), "admitted prompt recovered after the terminal frame");
+        await until(() => !daemon.core.thread(threadId)?.activeTurn, "terminal state");
+        assert.equal(daemon.core.thread(threadId)?.lastStatus, "completed");
+        return;
+      }
       await until(() => fake.connections > connections && journalItem(recoveryMarker), "active native history recovered");
       if (stop) {
         assert.deepEqual((await notices()).map((item) => item.text), ["Stop hook blocked"]);
@@ -195,6 +219,7 @@ for (const scenario of ["steer after history recovery", "Stop grouping after res
       await until(() => daemon.core.thread(threadId)?.lastStatus === "completed", "native terminal state");
       if (stop) assert.deepEqual((await notices()).map((item) => item.text), ["Stop hook blocked · ×2"]);
     } finally {
+      releaseHistory();
       await host.close();
       await daemon.stop("test");
     }

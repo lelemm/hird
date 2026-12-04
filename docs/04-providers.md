@@ -232,12 +232,13 @@ The label names the hook and the body holds the reported message. These are ordi
 notices with `details.hookEvent` identifying the hook. Older peers can
 read them as ordinary notices. Hook completion does not consume an approval or question.
 
-- Codex supplies `hook/completed` on its app-server connection. Only a blocked or stopped
-  initial `UserPromptSubmit` without a native user message changes a nominally completed
-  turn to failed. Native history can confirm admission after reconnection. A block during
-  `turn/steer` records a warning and leaves the original turn outcome to Codex. Model-facing
-  Stop feedback is covered by a matching journaled notice. Feedback with no matching
-  notice remains visible.
+- Codex supplies `hook/completed` on its app-server connection. A nominally completed
+  turn with blocked or stopped prompts is marked failed if none was admitted. A native
+  user item or model activity confirms admission. A `turn/steer` acknowledgement confirms
+  queuing, even if the original prompt's hook is still running. When native history
+  recovery is pending, YAAC classifies the terminal event when it is ready to commit.
+  Model-facing Stop feedback is covered by a matching journaled notice. Feedback with
+  no matching notice remains visible.
 - Claude's live SDK query requests `includeHookEvents` and reads `system/hook_response`.
   An initial prompt refusal is also reported by `system/informational` and a terminal
   result with zero model turns. That terminal result fails the submitted turn, including

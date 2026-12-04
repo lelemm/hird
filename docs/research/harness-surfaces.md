@@ -1259,6 +1259,11 @@ successive invocations in the same turn. A started run has `status: "running"`.
 | SessionStart | Exit 2 produces `failed` with an `error` entry, `hook exited with code 2`. The app-server frame does not carry the stderr text in this case. | The first turn still admits the prompt and completes. |
 | Stop | Default exit 2 produces `blocked` with stderr as `feedback`, then a native `hookPrompt` item with the same text and a `hookRunId`. Exit 1 produces `failed` with the exit-code message. | Exit 2 starts a follow-on in the same turn. An always-failing hook kept asking the model throughout a 12-second probe. A hook that failed twice and then succeeded took three model requests and completed normally. The ordinary `turn/interrupt` after two blocks was acknowledged and produced `turn/completed` with `interrupted`. Exit 1 allowed the native turn to finish after one model request. |
 
+A second WebSocket run used a slow missing-script hook with the original prompt and a
+steer submitted after `hook/started`. Codex acknowledged the steer before the original
+hook completed, reported two blocked runs, made zero model requests, and ended the turn
+as `completed`. See the [early steer recording](../../daemon/test/fixtures/codex/hook-steer-before-admission-0.174.0.json).
+
 For a repeat, generate the managed executable's TypeScript surface with
 `app-server generate-ts --experimental --out DIR`. Create a fresh `CODEX_HOME`
 and use a loopback Responses model configured with `wire_api = "responses"`. In

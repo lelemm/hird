@@ -314,6 +314,7 @@ interface LiveRequest {
 }
 
 type TerminalInput = Extract<ProviderEvent, { type: "turnCompleted" | "requestResolved" | "requestExpired" }>;
+type TerminalRefinement = (event: TerminalInput) => TerminalInput;
 
 interface PersistedState {
   /** Running turns yaacd started, by thread: lets `runningTurn` adopt a turn after a restart. */
@@ -445,7 +446,7 @@ export class CodexProvider implements HarnessProvider {
   private ingressSource?: IngressSource;
   private readonly ingressClosings = new Set<Promise<void>>();
   private readonly inputStop = new AbortController();
-  private readonly terminalInput: Array<{ event: TerminalInput; bytes: number }> = [];
+  private readonly terminalInput: Array<{ event: TerminalInput; bytes: number; refine?: TerminalRefinement }> = [];
   private readonly terminalWrites = new Set<Promise<boolean>>();
   private terminalDrain?: Promise<void>;
 
@@ -480,7 +481,7 @@ export class CodexProvider implements HarnessProvider {
     this.conn?.close();
   }
 
-  private emitTerminal(event: TerminalInput, committed: () => void, recover: () => void): Promise<boolean> {
+  private emitTerminal(event: TerminalInput, committed: () => void, recover: () => void, refine?: TerminalRefinement): Promise<boolean> {
     let resolve!: (confirmed: boolean) => void;
     const barrier = new Promise<boolean>((finish) => { resolve = finish; });
     this.terminalWrites.add(barrier);
@@ -496,10 +497,10 @@ export class CodexProvider implements HarnessProvider {
       }
     };
     const input = { ...this.shellAlias(event), persisted } as TerminalInput;
-    if (this.terminalInput.length === 0 && !this.waitsOnHistory(input) && this.sendTerminal(input)) return barrier;
+    if (this.terminalInput.length === 0 && !this.waitsOnHistory(input) && this.sendTerminal(refine?.(input) ?? input)) return barrier;
     if (input.type === "turnCompleted") this.state(input.thread).historyPending = true;
-    const bytes = incomingBytes(input);
-    if (this.persistence.reserveReadAhead(bytes, true)) this.terminalInput.push({ event: input, bytes });
+    const bytes = Math.max(incomingBytes(input), refine ? incomingBytes(refine(input)) : 0);
+    if (this.persistence.reserveReadAhead(bytes, true)) this.terminalInput.push({ event: input, bytes, ...(refine ? { refine } : {}) });
     else {
       this.terminalWrites.delete(barrier);
       recover();
@@ -525,8 +526,8 @@ export class CodexProvider implements HarnessProvider {
       while (this.terminalInput.length) {
         const next = this.terminalInput.findIndex(({ event }) => !this.waitsOnHistory(event));
         if (next < 0) break;
-        const { event, bytes } = this.terminalInput[next]!;
-        if (!this.sendTerminal(event)) await this.persistence.waitForCapacity();
+        const { event, bytes, refine } = this.terminalInput[next]!;
+        if (!this.sendTerminal(refine?.(event) ?? event)) await this.persistence.waitForCapacity();
         else {
           this.terminalInput.splice(next, 1);
           this.persistence.releaseReadAhead(bytes, true);
@@ -788,11 +789,9 @@ export class CodexProvider implements HarnessProvider {
     }
     const ended = turn.status !== "inProgress";
     for (const raw of turn.items ?? []) {
-      if (raw.type === "userMessage") {
-        this.admitPrompt(st, turnId);
-        if (!this.externalHistoryInput(st, raw, turnId)) continue;
-      }
       if (isYaacPeerOutput(raw)) continue;
+      if (admitsPrompt(raw)) this.admitPrompt(st, turnId);
+      if (raw.type === "userMessage" && !this.externalHistoryInput(st, raw, turnId)) continue;
       verify();
       let resolve!: (ok: boolean) => void;
       const journaled = new Promise<boolean>((done) => { resolve = done; });
@@ -804,6 +803,7 @@ export class CodexProvider implements HarnessProvider {
       if (!this.emit(event) || (this.ctx.persistence && !await journaled)) return false;
     }
     verify();
+    if (!ended && st.nativeEnded === turnId) return false;
     st.historyPending = false;
     if (ended) {
       if (st.recoveredWhileActive === turnId) delete st.recoveredWhileActive;
@@ -2586,10 +2586,8 @@ export class CodexProvider implements HarnessProvider {
         const item = p.item as ThreadItem | undefined;
         if (!item?.id || isYaacPeerOutput(item)) return;
         const turnId = this.turnOf(st, p);
-        if (item.type === "userMessage") {
-          this.admitPrompt(st, turnId);
-          if (this.isOwnInput(st, item, turnId, method === "item/completed")) return;
-        }
+        if (admitsPrompt(item)) this.admitPrompt(st, turnId);
+        if (item.type === "userMessage" && this.isOwnInput(st, item, turnId, method === "item/completed")) return;
         if (item.type === "commandExecution") {
           const output = typeof item.aggregatedOutput === "string" ? item.aggregatedOutput : undefined;
           this.commands.item(native, item.id, turnId, method === "item/started", output);
@@ -2627,9 +2625,11 @@ export class CodexProvider implements HarnessProvider {
         return;
       }
       case "item/agentMessage/delta":
+        if (typeof p.delta === "string" && p.delta) this.admitPrompt(st, this.turnOf(st, p));
         return this.delta(st, p, "text");
       case "item/reasoning/textDelta":
       case "item/reasoning/summaryTextDelta":
+        if (typeof p.delta === "string" && p.delta) this.admitPrompt(st, this.turnOf(st, p));
         return this.delta(st, p, "reasoning");
       case "item/reasoning/summaryPartAdded":
         if (typeof p.summaryIndex === "number" && p.summaryIndex > 0 && typeof p.itemId === "string") {
@@ -2655,6 +2655,8 @@ export class CodexProvider implements HarnessProvider {
       case "thread/tokenUsage/updated": {
         const usage = p.tokenUsage as ThreadTokenUsage | undefined;
         if (!usage) return;
+        const turnId = typeof p.turnId === "string" ? p.turnId : "";
+        if (turnId && (usage.last?.totalTokens ?? 0) > 0) this.admitPrompt(st, turnId);
         st.lastUsage = usage;
         this.emit({
           type: "usageUpdated",
@@ -2769,8 +2771,11 @@ export class CodexProvider implements HarnessProvider {
     const reason = diagnostics.map(({ text }) => text).join("\n") || run.statusMessage?.trim() || "";
     const steering = st.steerAdmission;
     const steered = steering?.turnId === turnId && (steering.accepted || steering.pending > 0);
-    const initialPromptBlocked = promptBlocked && !!turnId && st.promptAccepted !== turnId && !steered;
-    if (initialPromptBlocked) st.promptBlock = { turnId, reason: reason || title };
+    const unadmittedBlock = promptBlocked && !!turnId && st.promptAccepted !== turnId;
+    // A steer reply acknowledges queuing only. It can label a diagnostic as a steer,
+    // but all submitted prompts can still be blocked before the model sees any input.
+    if (unadmittedBlock) st.promptBlock = { turnId, reason: reason || title };
+    const initialPromptBlocked = unadmittedBlock && !steered && !st.historyPending;
     const body = reason && (!blocked && typeof run.sourcePath === "string")
       ? `${reason}\n\nHook configuration: ${run.sourcePath}`
       : reason;
@@ -2792,6 +2797,9 @@ export class CodexProvider implements HarnessProvider {
     if (st.finishing.has(turnId)) return;
     st.nativeEnded = turnId;
     if (st.recoveredWhileActive === turnId) st.historyPending = true;
+    if (turn.items?.some(admitsPrompt)) this.admitPrompt(st, turnId);
+    const block = st.promptBlock?.turnId === turnId ? st.promptBlock : undefined;
+    const nativeStatus = turnStatus(turn.status);
     if (st.plan?.turnId === turnId) {
       if (this.emit({ type: "itemCompleted", thread: native, item: { ...st.plan, status: "completed" } as Item })) st.plan = null;
     }
@@ -2799,21 +2807,20 @@ export class CodexProvider implements HarnessProvider {
       if (live.finishing || live.mapped.threadId !== native || (live.mapped.turnId && live.mapped.turnId !== turnId)) continue;
       this.finishRequest(live, live.answered ? "resolved" : "expired");
     }
-    const block = st.promptBlock?.turnId === turnId ? st.promptBlock : undefined;
-    const nativeStatus = turnStatus(turn.status);
-    const status = block && nativeStatus === "completed" ? "failed" : nativeStatus;
-    const reason = turn.error?.message ?? (status === "failed" ? block?.reason ?? null : null);
-    if (block) delete st.promptBlock;
-    if (st.promptAccepted === turnId) delete st.promptAccepted;
-    if (st.steerAdmission?.turnId === turnId) delete st.steerAdmission;
-    const preview = reason && utf8Head(reason.slice(0, 4096).replace(/[\uD800-\uDBFF]$/u, ""), 4096);
-    const error = preview !== reason ? `${preview}\n[Codex error truncated]` : reason;
+    const reason = turn.error?.message ?? (nativeStatus === "failed" ? block?.reason ?? null : null);
+    const error = codexErrorPreview(reason);
+    const blockedError = block ? codexErrorPreview(turn.error?.message ?? block.reason) : null;
+    // A queued ending is published only after native history recovery. Classify at that
+    // barrier so a recovered user item or model output can establish admission first.
+    const refine: TerminalRefinement | undefined = block && nativeStatus === "completed" ? (event) =>
+      event.type === "turnCompleted" && st.promptAccepted !== turnId
+        ? { ...event, status: "failed", error: blockedError } : event : undefined;
     const usage = usageDelta(st.lastUsage, st.usageAtStart);
     if (whose === "own" && st.compact) {
       const raw = turn.items?.find((item) => item.type === "contextCompaction");
       const item = st.compact.item ?? (raw ? mapItem(raw, turnId, "completed") : null)
         ?? (st.compact.legacy === turnId ? this.legacyCompactionNotice(turnId) : null);
-      if (status === "completed" && item) {
+      if (nativeStatus === "completed" && item) {
         this.emit({ type: "itemCompleted", thread: native, item });
         st.compact.finish(null);
       } else {
@@ -2821,7 +2828,10 @@ export class CodexProvider implements HarnessProvider {
       }
     }
     let recoverFromNative = false;
-    const completion = this.emitTerminal({ type: "turnCompleted", thread: native, turnId, status, error, usage, at: new Date().toISOString() }, () => {
+    const completion = this.emitTerminal({ type: "turnCompleted", thread: native, turnId, status: nativeStatus, error, usage, at: new Date().toISOString() }, () => {
+      if (st.promptBlock?.turnId === turnId) delete st.promptBlock;
+      if (st.promptAccepted === turnId) delete st.promptAccepted;
+      if (st.steerAdmission?.turnId === turnId) delete st.steerAdmission;
       if (st.nativeEnded === turnId) delete st.nativeEnded;
       st.finishing.delete(turnId);
       if (whose === "own" && st.ownTurn === turnId) {
@@ -2842,12 +2852,33 @@ export class CodexProvider implements HarnessProvider {
       }
       if (st.shell && (st.shell.turn === turnId || st.shell.answer === turnId)) delete st.shell;
       this.publishControl(st);
-    }, () => { recoverFromNative = true; });
+    }, () => { recoverFromNative = true; }, refine);
     if (!recoverFromNative && (whose === "own" ? st.ownTurn : st.foreignTurn) === turnId) st.finishing.set(turnId, completion);
   }
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────────────────────────
+
+function codexErrorPreview(reason: string | null): string | null {
+  const preview = reason && utf8Head(reason.slice(0, 4096).replace(/[\uD800-\uDBFF]$/u, ""), 4096);
+  return preview !== reason ? `${preview}\n[Codex error truncated]` : reason;
+}
+
+/** The native prompt item and model-produced work both establish prompt admission. */
+function admitsPrompt(item: ThreadItem): boolean {
+  switch (item.type) {
+    case "userMessage":
+    case "agentMessage":
+    case "reasoning":
+    case "mcpToolCall":
+    case "dynamicToolCall":
+      return true;
+    case "commandExecution":
+      return item.source !== "userShell";
+    default:
+      return false;
+  }
+}
 
 /** The server's own version, from its user agent (`<client>/<version> (…)`). */
 export function serverVersion(userAgent: string | undefined): string | null {

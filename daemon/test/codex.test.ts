@@ -273,32 +273,51 @@ for (const { name, status, stream } of fixture<{ cases: Array<{ name: string; st
   });
 }
 
-test("a Codex steer hook is a warning even before its RPC reply and without a user item echo", async () => {
-  const { cases } = fixture<{ cases: Array<{ name: string; status: string; stream: Msg[] }> }>("hooks-0.174.0.json");
-  const { stream } = cases.find(({ name, status }) => name.startsWith("UserPromptSubmit hook blocked") && status === "completed")!;
-  const block = stream.find(({ method, params }) => method === "hook/completed" && params.run.status === "blocked")!;
-  const end = stream.find(({ method }) => method === "turn/completed")!;
-  const { threadId, turnId } = block.params;
-  const r = await rig();
-  try {
-    idleThread(r.fake, threadId);
-    r.fake.handlers.set("turn/start", () => ({ turn: { id: turnId } }));
-    r.fake.handlers.set("turn/steer", () => {
-      r.fake.push(block);
-      return { turnId };
-    });
-    await r.provider.startThread({ cwd: r.dir }, input("Hook probe"));
-    await r.provider.steer(threadId, turnId, input("OnlyBlock"));
-    r.fake.push(end);
-    await until(() => r.events.some((event) => event.type === "turnCompleted"));
-    assert.equal(r.events.find((event) => event.type === "turnCompleted")?.status, "completed");
-    const notice = r.events.find((event) => event.type === "itemCompleted" && event.item.kind === "notice");
-    assert.ok(notice?.type === "itemCompleted" && notice.item.kind === "notice");
-    assert.equal(notice.item.noticeKind, "warning");
-  } finally {
-    await r.done();
-  }
-});
+for (const activity of ["model output", "both blocked"] as const) {
+  test(`a Codex steer acknowledgement with no user item echo: ${activity}`, async () => {
+    const { cases } = fixture<{ cases: Array<{ name: string; status: string; stream: Msg[] }> }>("hooks-0.174.0.json");
+    const { stream } = activity === "both blocked"
+      ? fixture<{ stream: Msg[] }>("hook-steer-before-admission-0.174.0.json")
+      : cases.find(({ name, status }) => name.startsWith("UserPromptSubmit hook blocked") && status === "completed")!;
+    const block = stream.find(({ method, params }) => method === "hook/completed" && params.run.status === "blocked")!;
+    const firstHook = stream.find(({ method }) => method === "hook/started")!;
+    const end = stream.find(({ method }) => method === "turn/completed")!;
+    const { threadId, turnId } = block.params;
+    const r = await rig();
+    try {
+      idleThread(r.fake, threadId);
+      r.fake.handlers.set("turn/start", () => ({ turn: { id: turnId } }));
+      r.fake.handlers.set("turn/steer", () => {
+        if (activity === "model output") r.fake.push(block);
+        return stream.find(({ id }) => id === 6)?.result ?? { turnId };
+      });
+      await r.provider.startThread({ cwd: r.dir }, input("Hook probe"));
+      if (activity === "both blocked") r.fake.push(firstHook);
+      await r.provider.steer(threadId, turnId, input("OnlyBlock"));
+      if (activity === "both blocked") {
+        // The first hook was still running when Codex acknowledged the steering RPC.
+        // Neither prompt is admitted, and Codex finishes with its usual completed frame.
+        for (const row of stream.slice(stream.findIndex(({ id }) => id === 6) + 1)) {
+          if (row !== end) r.fake.push(row);
+        }
+      } else {
+        r.fake.push({ method: "item/completed", params: { threadId, turnId, item: {
+          id: "native-model-output", type: "agentMessage", text: "The first prompt reached the model.",
+        } } });
+      }
+      r.fake.push(end);
+      await until(() => r.events.some((event) => event.type === "turnCompleted"));
+      const terminal = r.events.find((event) => event.type === "turnCompleted")!;
+      assert.equal(terminal.status, activity === "both blocked" ? "failed" : "completed");
+      if (activity === "both blocked") assert.match(terminal.error ?? "", /missing\.py/);
+      const notice = r.events.find((event) => event.type === "itemCompleted" && event.item.kind === "notice");
+      assert.ok(notice?.type === "itemCompleted" && notice.item.kind === "notice");
+      assert.equal(notice.item.noticeKind, "warning", "a steer RPC labels the diagnostic, not turn admission");
+    } finally {
+      await r.done();
+    }
+  });
+}
 
 test("codex: a recorded turn — reasoning, a command behind an approval, input from another client, usage", async () => {
   const r = await rig();
