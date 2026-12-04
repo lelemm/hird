@@ -40,7 +40,7 @@
     </Setter>
   </Style>
 
-  <ControlTemplate x:Key="YaacCommanderThumb" TargetType="Thumb">
+  <ControlTemplate x:Key="YaacSharedScrollThumb" TargetType="Thumb">
           <Border Background="Transparent">
             <Border x:Name="Grip" HorizontalAlignment="Center"
                     Width="{DynamicResource Design.scroll.thumbRest}"
@@ -83,7 +83,7 @@
               <Track.Style>
                 <Style TargetType="Track">
                   <Style.Triggers>
-                    <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType=ScrollBar}}" Value="commander">
+                    <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType=ScrollBar}}" Value="design">
                       <Setter Property="UseLayoutRounding" Value="False" />
                     </DataTrigger>
                   </Style.Triggers>
@@ -97,8 +97,8 @@
                   <Thumb.Style>
                     <Style TargetType="Thumb" BasedOn="{StaticResource YaacScrollThumb}">
                       <Style.Triggers>
-                        <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType=ScrollBar}}" Value="commander">
-                          <Setter Property="Template" Value="{StaticResource YaacCommanderThumb}" />
+                        <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType=ScrollBar}}" Value="design">
+                          <Setter Property="Template" Value="{StaticResource YaacSharedScrollThumb}" />
                           <Setter Property="MinHeight" Value="{DynamicResource Design.scroll.thumbMin}" />
                         </DataTrigger>
                       </Style.Triggers>
@@ -115,6 +115,13 @@
       </ScrollBar>
     </Grid>
     <ControlTemplate.Triggers>
+      <Trigger Property="Tag" Value="sidebar">
+        <Setter TargetName="PART_VerticalScrollBar" Property="Grid.Column" Value="0" />
+        <Setter TargetName="PART_VerticalScrollBar" Property="HorizontalAlignment" Value="Right" />
+        <Setter TargetName="PART_VerticalScrollBar" Property="Tag" Value="design" />
+        <Setter TargetName="PART_VerticalScrollBar" Property="MinWidth" Value="0" />
+        <Setter TargetName="PART_VerticalScrollBar" Property="Width" Value="{DynamicResource Design.scroll.gutter}" />
+      </Trigger>
       <Trigger Property="Tag" Value="settings">
         <Setter TargetName="ScrollColumn" Property="Width" Value="{DynamicResource Design.scroll.gutter.grid}" />
         <Setter TargetName="PART_VerticalScrollBar" Property="MinWidth" Value="0" />
@@ -122,7 +129,7 @@
       </Trigger>
       <Trigger Property="Tag" Value="commander">
         <Setter TargetName="ScrollColumn" Property="Width" Value="{DynamicResource Design.scroll.gutter.grid}" />
-        <Setter TargetName="PART_VerticalScrollBar" Property="Tag" Value="commander" />
+        <Setter TargetName="PART_VerticalScrollBar" Property="Tag" Value="design" />
         <Setter TargetName="PART_VerticalScrollBar" Property="MinWidth" Value="0" />
         <Setter TargetName="PART_VerticalScrollBar" Property="Width" Value="{DynamicResource Design.scroll.gutter}" />
       </Trigger>
@@ -133,7 +140,7 @@
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="ListBox">
-          <ScrollViewer x:Name="ScrollViewer" Focusable="False"
+          <ScrollViewer x:Name="ScrollViewer" Focusable="False" Tag="{TemplateBinding Tag}"
                         Background="{TemplateBinding Background}"
                         CanContentScroll="{TemplateBinding ScrollViewer.CanContentScroll}"
                         VerticalScrollBarVisibility="{TemplateBinding ScrollViewer.VerticalScrollBarVisibility}"

@@ -57,6 +57,8 @@ internal static class DesignResources
             resources[key + ".left"] = new Thickness(value, 0, 0, 0);
             resources[key + ".right"] = new Thickness(0, 0, value, 0);
             resources[key + ".bottom"] = new Thickness(0, 0, 0, value);
+            if (key == "Design.row.inset")
+                resources["SidebarListGutter"] = new Thickness(0, 0, -value, 0);
         }
     }
 }

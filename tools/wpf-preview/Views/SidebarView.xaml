@@ -490,14 +490,15 @@
     <StackPanel x:Name="InboxRows" Grid.Row="2" Visibility="Collapsed" Margin="0,0,0,6" />
 
     <Grid x:Name="ListHost" Grid.Row="3" ClipToBounds="True" Background="Transparent"
+          Margin="{DynamicResource SidebarListGutter}"
           AllowDrop="True" PreviewDragOver="OnDragOver" PreviewDrop="OnDrop" DragLeave="OnDragLeave"
           MouseLeave="OnListLeave" PreviewMouseLeftButtonDown="OnListDown"
           PreviewMouseLeftButtonUp="OnListUp" PreviewMouseMove="OnListMove"
           PreviewMouseRightButtonDown="OnListMenuDown" PreviewMouseRightButtonUp="OnListMenu"
           PreviewKeyDown="OnListKeyDown">
-      <ListBox x:Name="Threads" AutomationProperties.Name="Threads"
-               Style="{StaticResource YaacVerticalList}"
-               Background="Transparent" BorderThickness="0" Padding="0" SelectionMode="Multiple"
+      <ListBox x:Name="Threads" AutomationProperties.Name="Threads" Tag="sidebar"
+               Style="{StaticResource YaacVerticalList}" Padding="{DynamicResource Design.row.inset.right}"
+               Background="Transparent" BorderThickness="0" SelectionMode="Multiple"
                ScrollViewer.CanContentScroll="True" ScrollViewer.VerticalScrollBarVisibility="Auto"
                ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.ScrollChanged="OnScrolled"
                VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"

@@ -84,6 +84,17 @@ public partial class MainWindow
         if (IsIncludedInCapture(SidebarPane, root))
         {
             var clip = BoundsIn(SidebarPane.ListHost, root);
+            if (CaptureDescendant<ScrollViewer>(SidebarPane.Threads, "ScrollViewer") is { } sidebarScroll
+                && sidebarScroll.Template.FindName("PART_VerticalScrollBar", sidebarScroll) is ScrollBar { Visibility: Visibility.Visible } bar
+                && bar.Template.FindName("PART_Track", bar) is Track track
+                && CaptureDescendant<Border>(track.Thumb, "Grip") is { } grip)
+            {
+                anchors["sidebar.scroll"] = new
+                {
+                    visual = RectValues(BoundsIn(grip, root)),
+                    hit = RectValues(BoundsIn(bar, root)),
+                };
+            }
             foreach (var element in CaptureControls(SidebarPane.ListHost))
             {
                 var id = AutomationProperties.GetAutomationId(element);
