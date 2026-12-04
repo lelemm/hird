@@ -31,6 +31,9 @@
               Stretch="Uniform" Width="20" Height="20" Visibility="Collapsed" />
         <Border CornerRadius="14" BorderBrush="{DynamicResource YaacUnread}"
                 BorderThickness="1.5" Visibility="{Binding Unseen, Converter={StaticResource AgentsVisible}}" />
+        <preview:RunningSpinner x:Name="PillActivity" Width="27" Height="27"
+                                Visibility="{Binding Running, Converter={StaticResource AgentsVisible}}"
+                                Foreground="{DynamicResource YaacMuted}" />
         <Border HorizontalAlignment="Right" VerticalAlignment="Bottom"
                 Width="12" Height="12" CornerRadius="6" Background="{DynamicResource YaacRaised}"
                 Visibility="{Binding Waiting, Converter={StaticResource AgentsVisible}}">
@@ -48,6 +51,9 @@
         <DataTrigger Binding="{Binding HasLogo}" Value="True">
           <Setter TargetName="Logo" Property="Visibility" Value="Visible" />
           <Setter TargetName="Initial" Property="Visibility" Value="Collapsed" />
+        </DataTrigger>
+        <DataTrigger Binding="{Binding Unseen}" Value="True">
+          <Setter TargetName="PillActivity" Property="Foreground" Value="{DynamicResource YaacUnread}" />
         </DataTrigger>
         <DataTrigger Binding="{Binding Finished}" Value="True">
           <Setter TargetName="Logo" Property="Opacity" Value="0.53" />
