@@ -431,74 +431,26 @@ pub(crate) fn show_inline(ui: &mut egui::Ui, sc: &mut SelCx<'_>, text: &str, fon
     inline(ui, sc, job_for(&spans, font, color, ui.available_width()), &spans, 0, (color, prose));
 }
 
-const KEYWORDS: &[&str] = &[
-    "let", "mut", "fn", "if", "else", "return", "while", "for", "in", "match", "struct", "enum", "impl", "pub", "use",
-    "as", "const", "async", "await", "def", "class", "import", "from", "function", "var", "true", "false", "None",
-    "Some", "Ok", "Err", "self", "Self", "loop", "break", "continue", "type", "interface", "export",
-    "then", "elif", "fi", "do", "done", "case", "esac", "local",
-];
-
-/// Languages recognized by the lightweight transcript highlighter and their line comments.
-fn fence_syntax(lang: &str) -> Option<&'static [&'static str]> {
-    let tag = lang.split_whitespace().next()?.to_ascii_lowercase();
-    match tag.as_str() {
-        "rust" | "rs" | "ts" | "typescript" | "tsx" | "js" | "javascript" | "jsx"
-        | "c" | "cpp" | "c++" | "cs" | "csharp" | "java" | "go" | "swift" | "kotlin" => Some(&["//"]),
-        "bash" | "sh" | "shell" | "zsh" | "fish" | "python" | "py" | "ruby" | "rb"
-        | "powershell" | "ps1" | "toml" | "yaml" | "yml" => Some(&["#"]),
-        "sql" | "lua" => Some(&["--"]),
-        "json" | "css" | "html" | "xml" => Some(&[]),
-        _ => None,
-    }
-}
-
-fn quoted_end(text: &str, quote: char) -> usize {
-    let mut escaped = false;
-    for (i, ch) in text.char_indices().skip(1) {
-        if !escaped && ch == quote {
-            return i + ch.len_utf8();
-        }
-        escaped = !escaped && ch == '\\';
-    }
-    text.len()
-}
-
 /// Highlight a recognized fence with the regular code face and the active palette.
 fn code_job(lang: &str, text: &str, p: &Palette) -> LayoutJob {
     let mono = yaac_core::design::text::MONO;
     let fmt = |color| egui::TextFormat { font_id: theme::mono(mono.size), color, line_height: Some(mono.line), ..Default::default() };
-    let Some(comments) = fence_syntax(lang) else {
+    use yaac_core::code_fence::{self, Role};
+    let Some(comments) = code_fence::syntax(lang) else {
         return LayoutJob::single_section(text.to_owned(), fmt(p.text));
     };
     let mut job = LayoutJob::default();
     for line in text.split_inclusive('\n') {
-        let mut rest = line;
-        while let Some(ch) = rest.chars().next() {
-            let (len, color) = if comments.iter().any(|prefix| rest.starts_with(*prefix)) {
-                (rest.len(), p.code_comment)
-            } else if matches!(ch, '"' | '\'') {
-                (quoted_end(rest, ch), p.code_string)
-            } else if ch.is_ascii_digit() {
-                let end = rest.find(|ch| !unicode_ident::is_xid_continue(ch) && ch != '.').unwrap_or(rest.len());
-                (end, p.code_number)
-            } else if unicode_ident::is_xid_start(ch) || ch == '_' || ch == '$' {
-                let end = rest.char_indices().skip(1)
-                    .find(|(_, ch)| !unicode_ident::is_xid_continue(*ch) && *ch != '$')
-                    .map_or(rest.len(), |(i, _)| i);
-                let word = &rest[..end];
-                let ink = if KEYWORDS.contains(&word) {
-                    p.code_keyword
-                } else if ch.is_uppercase() || ["u32", "usize", "i32", "u8", "str", "String"].contains(&word) {
-                    p.code_type
-                } else {
-                    p.text
-                };
-                (end, ink)
-            } else {
-                (ch.len_utf8(), p.text)
+        for (token, role) in code_fence::tokens(comments, line) {
+            let color = match role {
+                Role::Text => p.text,
+                Role::Comment => p.code_comment,
+                Role::String => p.code_string,
+                Role::Number => p.code_number,
+                Role::Keyword => p.code_keyword,
+                Role::Type => p.code_type,
             };
-            job.append(&rest[..len], 0.0, fmt(color));
-            rest = &rest[len..];
+            job.append(token, 0.0, fmt(color));
         }
     }
     job

@@ -518,6 +518,7 @@ internal sealed class TranscriptText : ContentControl
         {
             Margin = new Thickness(0),
             FontSize = 13,
+            FontWeight = FontWeights.Normal,
             LineHeight = 20,
             LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
             Tag = copyText,
@@ -549,7 +550,7 @@ internal sealed class TranscriptText : ContentControl
             paragraph.Inlines.Add(new Run(piece.Text) { Foreground = TranscriptColors.Text });
         else
         {
-            TranscriptSyntax.Append(paragraph, piece.Text,
+            TranscriptSyntax.Append(paragraph, piece.Text, piece.Data.Value("syntax"),
                 piece.Data.Value("kind").Text() == "code" ? CodePadding : null);
         }
 
