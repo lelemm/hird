@@ -833,6 +833,18 @@ Codex's MCP deadline ended the call, the user can still answer. The answer is qu
 as a marked user message with the same delivery and uncertain-outcome handling as other
 queued user input.
 
+After a completed family or singleton native Delete, a late request from the
+removed worker appears as “From a deleted worker” in the target's Needs you inbox
+(P587). The daemon records each request before publishing it. If the primary write
+fails, it tries the separate recovery directory. When both writes fail, the daemon
+keeps the observation and retries local storage without asking the harness to emit
+it again. A blocked primary store can recover in the background. Requests already
+staged in recovery keep their handoff fence and answer there. Late approvals require a deliberate decision from the user, using the
+choices the harness supplied. The daemon sends an explicit answer only to a
+verified pending request, after durably recording the handoff. When delivery is
+uncertain, the inbox retains the request and offers Dismiss. Verified native
+deletions also filter stale metadata in lookups, older results and family forecasts.
+
 Codex's question server uses `tool_timeout_sec = 9007199254740991`, which accepted a tool
 call on the installed binary. The `yaac` server retains its 60-second tool deadline.
 The question bridge holds its MCP call open across a daemon restart. It reattaches to the

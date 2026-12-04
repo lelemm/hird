@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { HousekeepingStatusResult, ThreadFamilyApplyResult, ThreadFamilyForecastResult, ThreadOlderResult, ThreadSyncResult } from "../src/protocol/generated/types.js";
+import type { InboxListResult, HousekeepingStatusResult, ThreadFamilyApplyResult, ThreadFamilyForecastResult, ThreadOlderResult, ThreadSyncResult } from "../src/protocol/generated/types.js";
 import { fsio, sha256Hex } from "../src/util/fsx.js";
 import { canonical } from "../src/protocol/json.js";
 import { MeshStore } from "../src/mesh/store.js";
@@ -338,7 +338,8 @@ for (const outcome of ["complete", "late question", "interrupted local commit"] 
     assert.deepEqual(branch.members.flatMap((m) => m.blockers), []);
     const common = { cleanupId: "remove-fixture", family, action: "delete", coordinatorEpoch: 1, planDigest: "b".repeat(64) };
     assert.ok(await fake.lookupThread(parent.record.native));
-    assert.ok(await fake.lookupThread(leaf.record.native));
+    const staleLeaf = (await fake.lookupThread(leaf.record.native))!;
+    assert.ok(staleLeaf);
     await host.request("housekeeping/reserve", { ...common, opId: opId(),
       branches: [branch], memberCount: 2, guardHeadroom: true, deleteAddresses: [family, worker] });
     const delivered = { id: "delete-refusal", from: "other-target/sender", to: worker,
@@ -447,20 +448,49 @@ for (const outcome of ["complete", "late question", "interrupted local commit"] 
     assert.ok((await readAll(host, sender.id)).flatMap((page) => page.items)
       .some((item) => item.kind === "meshSent" && item.message.id === messageId && item.receipt.reason === "threadDeleted"));
     const native = leaf.record.native;
+    const checkStaleDiscovery = async () => {
+      const provider = fakeOf(daemon);
+      const lookup = provider.lookupThread.bind(provider);
+      const scan = provider.scanThreads.bind(provider);
+      provider.lookupThread = async id => id === native ? staleLeaf : lookup(id);
+      provider.scanThreads = async params => {
+        const page = await scan(params);
+        return { ...page, threads: [...page.threads, staleLeaf] };
+      };
+      assert.deepEqual((await host.request<ThreadOlderResult>("thread/older", { query: native })).threads, []);
+      assert.deepEqual((await host.request<ThreadFamilyForecastResult>("thread/familyForecast", { root: worker, action: "delete" })).members, []);
+      assert.deepEqual((await host.request<{ threads: unknown[] }>("thread/lookup", { id: native })).threads, []);
+      await daemon.core.scanAll();
+      provider.events.emit({ type: "threadChanged", info: staleLeaf });
+      assert.ok(!(await sync()).changed?.some(row => row.nativeId === native));
+    };
+    await checkStaleDiscovery();
     emitLateDeletedQuestion(daemon, native, "family-late-question");
-    const provisional = await until(() => {
-      const row = daemon.core.threadByNative(FAKE, native);
-      return row?.requests.has("family-late-question") ? row : undefined;
-    }, "the original provisional request staging");
-    assert.equal(provisional.record.metadataPending, true);
+    const inbox = () => host.request<InboxListResult>("inbox/list", {});
+    const [late] = (await inbox()).requests;
+    assert.equal(late?.requestKind, "dialog");
+    assert.equal(late.title, "From a deleted worker");
+    assert.match(JSON.stringify(late.layout), /Where should I continue/);
+    assert.equal(daemon.core.threadByNative(FAKE, native), undefined);
     assert.ok(!(await sync()).changed?.some(row => row.nativeId === native));
-    await assert.rejects(host.request("thread/read", { threadId: provisional.id }), { code: "thread_not_found" });
+    await assert.rejects(host.request("thread/read", { threadId: child.id }), { code: "thread_not_found" });
     await host.close();
     await daemon.stop("test offline Delete visibility");
     daemon = await startDaemon(home, { env: { YAAC_FAKE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0" } });
     host = await attach();
     assert.ok(!(await sync()).changed?.some(row => row.nativeId === native));
-    await assert.rejects(host.request("thread/read", { threadId: provisional.id }), { code: "thread_not_found" });
+    assert.equal((await inbox()).requests[0]?.requestId, late.requestId);
+    await assert.rejects(host.request("inbox/respond", { opId: opId(), requestId: late.requestId,
+      response: { requestKind: "dialog", action: "answer", values: { q0: "The report" } } }), { code: "provider_unavailable" });
+    assert.equal((await inbox()).requests[0]?.state, "pending");
+    await host.request("inbox/respond", { opId: opId(), requestId: late.requestId, response: { requestKind: "dialog", cancelled: true } });
+    assert.deepEqual((await inbox()).requests, []);
+    assert.equal(fs.existsSync(leaf.dir), false);
+    await host.close();
+    await daemon.stop("restore native discovery");
+    daemon = await startDaemon(home);
+    host = await attach();
+    await checkStaleDiscovery();
   });
 }
 
