@@ -104,16 +104,12 @@ public partial class MainWindow
     {
         if (narrowSidebarOpen)
         {
-            bool focused = SidebarPane.IsKeyboardFocusWithin;
             CloseNarrowSidebar();
-            if (focused) RailExpand.Focus();
+            return;
         }
-        else
-        {
-            bool focused = RailExpand.IsKeyboardFocused;
-            OpenNarrowSidebar();
-            if (focused) SidebarPane.CollapseButton.Focus();
-        }
+        bool focused = RailExpand.IsKeyboardFocused;
+        OpenNarrowSidebar();
+        if (focused) SidebarPane.CollapseButton.Focus();
     }
 
     private void SidebarClicked(object sender, RoutedEventArgs args)

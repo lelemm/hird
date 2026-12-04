@@ -864,7 +864,6 @@ public partial class MainWindow : Window
             narrowSidebarOpen && !SidebarPane.SearchHasText)
         {
             CloseNarrowSidebar();
-            RailExpand.Focus();
             args.Handled = true;
             return;
         }
