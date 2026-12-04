@@ -132,11 +132,9 @@ public partial class MainWindow
         // The shared split measurement includes the divider, which WPF lays out in its own column.
         var divider = split ? BrowserDividerColumn.ActualWidth : 0;
         var paneTop = split ? Math.Max(0, BrowserPane.TranslatePoint(new Point(), ChatWork).Y) : 0;
-        // The shared conversation span ends at the terminal panel. WPF allocates the grip
-        // as a separate row before the panel, so include that measured row in the span.
-        var terminalGrip = TerminalDividerRow.ActualHeight;
+        // The terminal grip overlays the panel boundary. ChatWork already spans the conversation.
         var floatingHeight = ChatRegion.Visibility == Visibility.Visible
-            ? Math.Max(0, ChatWork.ActualHeight + terminalGrip - paneTop) : ThreadColumns.ActualHeight;
+            ? Math.Max(0, ChatWork.ActualHeight - paneTop) : ThreadColumns.ActualHeight;
         AgentsPane.SetFloatingViewport(floatingHeight);
         AgentsPane.SetDockFolded(NarrowWorkspace || ChatRegion.Visibility != Visibility.Visible
             || split && available < minimumChat + DockMinWidth);
@@ -168,7 +166,7 @@ public partial class MainWindow
         AgentsPane.HorizontalAlignment = docked ? HorizontalAlignment.Stretch : HorizontalAlignment.Right;
         AgentsPane.VerticalAlignment = docked ? VerticalAlignment.Stretch : VerticalAlignment.Center;
         AgentsPane.Margin = floating && paneSizingReady
-            ? new Thickness(0, paneTop + terminalGrip, DesignResources.Number("agentsPill.right") - divider, 0)
+            ? new Thickness(0, paneTop, DesignResources.Number("agentsPill.right") - divider, 0)
             : new Thickness();
         PaneCaptionRule.Visibility = split ? Visibility.Visible : Visibility.Collapsed;
         if (split && CaptureDescendant<Border>(BrowserDivider, "DividerRule") is { } dividerRule)
