@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::time::Instant;
 use yaac_core::{ThreadKey, attachments::DraftRef, client::Client, pane_view::{self, TerminalStatus}};
 
-pub(in crate::wpf) fn active(b: &Browsers, key: &ThreadKey, panel: bool) -> Option<(u64, u64)> {
+pub(in crate::view_controller) fn active(b: &Browsers, key: &ThreadKey, panel: bool) -> Option<(u64, u64)> {
     if panel {
         if b.one_view || !b.chat_visible(key) {
             return None;
@@ -71,7 +71,7 @@ fn describe(id: u64, s: &Session, shells: Option<&[yaac_protocol::TerminalShell]
     })
 }
 
-pub(in crate::wpf) fn decorate(
+pub(in crate::view_controller) fn decorate(
     state: &mut Value,
     b: &Browsers,
     client: &Client,
@@ -121,7 +121,7 @@ pub(in crate::wpf) fn decorate(
     }
 }
 
-pub(in crate::wpf) fn command(
+pub(in crate::view_controller) fn command(
     pipe: &mut TerminalPipe,
     app: &mut YaacApp,
     key: &ThreadKey,
@@ -272,7 +272,7 @@ pub(in crate::wpf) fn command(
                     let caret = client
                         .draft(&DraftRef::Thread(key.clone()))
                         .map_or(0, |draft| {
-                            crate::wpf::files::scalar_caret(&draft.text, caret)
+                            crate::view_controller::files::scalar_caret(&draft.text, caret)
                         });
                     if !crate::file_pane::insert_excerpt(
                         client,

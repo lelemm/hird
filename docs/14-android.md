@@ -66,7 +66,7 @@ resolved once, and a late tap on an old card cannot answer a newer request.
 
 ## How it is built (P376)
 
-The app runs **the same Rust window controller as the Windows WPF renderer**, compiled into the
+The app runs **the same Rust window controller as the WPF development preview**, compiled into the
 app as a native library (`crates/yaac-android`). Jetpack Compose draws the view frames that the
 controller produces, and sends back the same commands WPF sends. All the features therefore live
 in one place, and parity comes by construction. The controller attaches to the hub over

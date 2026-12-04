@@ -378,7 +378,7 @@ pub static COMMANDS: &[CommandDef] = &[
     // ── Window
     def(Cmd::HideToTray, "hide-to-tray", "Hide to the tray", "Hide the window; the tray icon brings it back.", &["minimize", "minimise", "close"], G::Window, &["Ctrl+W"]),
     def(Cmd::Quit, "quit", "Quit YAAC", "Close the window (the hub keeps running).", &["exit", "close"], G::Window, &["Ctrl+Q"]),
-    def(Cmd::Renderer, "renderer", "Renderer…", "Choose the renderer in Settings → Window.", &["gpu", "graphics", "display", "software"], G::Window, &[]),
+    def(Cmd::Renderer, "renderer", "Graphics…", "See the graphics backend in Settings → Window.", &["renderer", "gpu", "display", "software"], G::Window, &[]),
 ];
 
 /// The row of a command.

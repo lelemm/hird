@@ -1,5 +1,5 @@
-//! The WPF preview hosts the same window controller as the standard display. The
-//! private pipe carries view state and UI input. It is independent of the hub protocol.
+//! Shared window controller for Android and the opt-in WPF preview.
+//! Its view protocol carries view state and UI input independently of the hub protocol.
 //!
 //! The controller loop ([`serve`]) does not know its transport: commands arrive on a
 //! [`Connection`] (fed by a pipe reader thread, or directly through a channel) and view frames
@@ -8,7 +8,7 @@
 
 use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "wpf-preview"))]
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -47,24 +47,19 @@ mod shell_tests;
 #[cfg(test)]
 mod background_tests;
 
-#[cfg(windows)]
-fn executable() -> Option<std::path::PathBuf> {
+#[cfg(all(windows, feature = "wpf-preview"))]
+fn wpf_executable() -> Option<std::path::PathBuf> {
     let executable = std::env::current_exe().ok()?;
     let base = executable.parent()?;
     [base.join("wpf").join("Yaac.WpfPreview.exe"), base.join("Yaac.WpfPreview.exe")]
         .into_iter().find(|path| path.is_file())
 }
 
-pub(super) fn available() -> bool {
-    #[cfg(windows)]
-    {
-        static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        return *AVAILABLE.get_or_init(|| executable().is_some());
-    }
-    #[cfg(not(windows))]
-    false
+#[cfg(all(windows, feature = "wpf-preview"))]
+pub(super) fn wpf_available() -> bool {
+    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AVAILABLE.get_or_init(|| wpf_executable().is_some())
 }
-
 
 fn scenario_name(scenario: Scenario) -> &'static str {
     match scenario {
@@ -73,22 +68,22 @@ fn scenario_name(scenario: Scenario) -> &'static str {
     }
 }
 
-#[cfg(windows)]
-pub(super) struct Frontend {
+#[cfg(all(windows, feature = "wpf-preview"))]
+pub(super) struct WpfFrontend {
     child: Child,
     commands: Connection,
     views: ChildStdin,
     tray: bool,
 }
 
-#[cfg(windows)]
-impl Frontend {
+#[cfg(all(windows, feature = "wpf-preview"))]
+impl WpfFrontend {
     pub(super) fn start(launch: &crate::Launch) -> io::Result<Self> {
         Self::start_with_capture(launch, None)
     }
 
     fn start_with_capture(launch: &crate::Launch, capture: Option<&std::path::Path>) -> io::Result<Self> {
-        let path = executable().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "the WPF window is missing"))?;
+        let path = wpf_executable().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "the WPF window is missing"))?;
         let mut command = Command::new(path);
         command.args(["--pipe", "--theme", launch.theme.id()])
             .stdin(Stdio::piped()).stdout(Stdio::piped());
@@ -131,12 +126,13 @@ impl Frontend {
     }
 }
 
-pub(super) fn controller_main(scenario: Option<&str>, theme: Option<&str>, scene: Option<&str>) -> ExitCode {
+/// Serve a demo controller over standard input and output.
+pub(super) fn stdio_main(scenario: Option<&str>, theme: Option<&str>, scene: Option<&str>) -> ExitCode {
     let scenario = match scenario {
         Some("fleet") => Scenario::Fleet,
         Some("fresh") => Scenario::Fresh,
         _ => {
-            eprintln!("YAAC: expected a WPF demo scenario (fleet or fresh)");
+            eprintln!("YAAC: expected a demo scenario (fleet or fresh)");
             return ExitCode::FAILURE;
         }
     };
@@ -151,13 +147,13 @@ pub(super) fn controller_main(scenario: Option<&str>, theme: Option<&str>, scene
         Ok(()) => ExitCode::SUCCESS,
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("YAAC WPF controller: {error}");
+            eprintln!("YAAC view controller: {error}");
             ExitCode::FAILURE
         }
     }
 }
 
-/// The window controller on a scripted demo hub, as `--wpf-controller` starts it.
+/// Build a window controller launch on a scripted demo hub.
 pub(crate) fn demo_launch(scenario: Scenario, theme: ThemeChoice) -> crate::Launch {
     crate::Launch {
         demo: Some(scenario),
@@ -220,10 +216,10 @@ impl Connection {
     }
 }
 
-#[cfg(windows)]
-pub(super) fn capture(theme: crate::theme_capture::ThemeInput, output: &std::path::Path) -> io::Result<()> {
+#[cfg(all(windows, feature = "wpf-preview"))]
+pub(super) fn capture_wpf(theme: crate::theme_capture::ThemeInput, output: &std::path::Path) -> io::Result<()> {
     let launch = demo_launch(Scenario::Fleet, ThemeChoice::Dark);
-    Frontend::start_with_capture(&launch, Some(output))?.run_with_theme(launch, Some(theme))
+    WpfFrontend::start_with_capture(&launch, Some(output))?.run_with_theme(launch, Some(theme))
 }
 
 /// Runs the window controller until the input closes or the window quits. Each view frame is

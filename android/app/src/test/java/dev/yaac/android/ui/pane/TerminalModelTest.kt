@@ -11,7 +11,7 @@ import org.junit.Test
 class TerminalModelTest {
     private fun frame(json: String) = TerminalWire.decode(FrameJson.parseToJsonElement(json) as JsonObject)!!
 
-    // The shape crates/yaac-app/src/wpf/terminal.rs writes (`Message`), with wire.rs runs.
+    // The shape crates/yaac-app/src/view_controller/terminal.rs writes (`Message`), with wire.rs runs.
     private val first = """{"search":null,"matches":0,"found":false,"panel":false,"tab":7,"frame":1,"height":3,
         "rows":[[0,[[0,1,13421772,-1,1,"first"]]],[1,[]],[2,[[0,2,42,-1,0,"界表"],[4,2,42,-1,16,"日́"],[6,1,42,3355443,4,"x"]]]],
         "cursor":[5,0,"block",16777215,false,true],"glyph":null,"mouse":false,"selection":false}"""

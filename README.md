@@ -13,8 +13,8 @@ You see every message they exchange, in both transcripts.
 <sub>Every screenshot shows the dark theme on the left and the light theme on the right. All data is
 the built-in demo (`yaac --demo`).</sub>
 
-- **Native and small.** A Rust window drawn with egui (GPU, or software when there is no GPU), plus a
-  native WPF front end on Windows. It uses no CPU while idle and reads from a local cache on start.
+- **Native and small.** A Rust window drawn with egui, with software rendering available on machines
+  without a GPU. It uses no CPU while idle and reads from a local cache on start.
 - **One connection per target.** Each machine gets one SSH session or one `wsl.exe`, and nothing
   else. Every thread, upload, terminal and browser tab is multiplexed over it.
 - **Nothing is lost while you are away.** Turns keep running when the window closes. The daemon on
@@ -23,8 +23,7 @@ the built-in demo (`yaac --demo`).</sub>
 - **Nothing about models is hardcoded.** Models, effort levels and what each model can do come from
   the target at runtime.
 
-**Contents:** [Feature tour](#feature-tour) · [Native Windows front end](#the-native-windows-front-end-wpf) ·
-[Install](#install) · [Where the UI runs](#where-the-ui-runs) ·
+**Contents:** [Feature tour](#feature-tour) · [Install](#install) · [Where the UI runs](#where-the-ui-runs) ·
 [Extending to Linux and macOS](#extending-to-linux-and-macos) · [Building](#building-from-source) ·
 [Status and docs](#project-status-and-documentation)
 
@@ -188,24 +187,10 @@ needs you.
 
 ### Themes, renderers and updates
 
-Dark, light, or follow the system, and a font size. **Settings → Window** chooses the renderer
-(OpenGL, Direct3D 12, Vulkan, software, or Windows WPF) and says what is actually in use, including
-any fallback. On Windows, YAAC checks GitHub Releases at start and every ten minutes, verifies the
+Dark, light, or follow the system, and a font size. **Settings → Window** shows which
+egui graphics backend is in use and reports any fallback. On Windows, YAAC checks GitHub Releases at start and every ten minutes, verifies the
 installer against the release manifest, and installs when you say so. The hub then updates each
 target's `yaacd` once it is idle.
-
-## The native Windows front end (WPF)
-
-On Windows, YAAC can also draw itself with **WPF**: the same Rust controller, the same hub
-connection, the same features, drawn with native Fluent controls in software. It suits machines
-where GPU rendering is a problem, such as VMs and remote desktops. Choose **Windows WPF** in
-**Settings → Window → Renderer**, or start once with `yaac.exe --renderer windows-wpf`. The
-installer includes its .NET runtime. Try it with demo data: `yaac.exe --demo fleet --renderer
-windows-wpf`.
-
-![The WPF front end with the Related agents card open over the orchestrator thread](docs/images/readme/wpf-related-agents.png)
-
-![The WPF front end with the terminal panel open under the composer](docs/images/readme/wpf-terminal-panel.png)
 
 ## Install
 
@@ -224,7 +209,7 @@ YAAC installs `yaacd` on its own.
 
 | Host | Front ends | Status |
 | --- | --- | --- |
-| **Windows 10/11** | egui on OpenGL (glow), or wgpu on Direct3D 12, Vulkan or OpenGL. Software fallback on WARP. Native **WPF** front end. | The released, packaged platform: installer, tray, single-instance window, hub at login, in-app updater, embedded browser. Targets: local Windows, SSH, WSL. |
+| **Windows 10/11** | egui on OpenGL (glow), or wgpu on Direct3D 12, Vulkan or OpenGL. Software fallback on WARP. | The released, packaged platform: installer, tray, single-instance window, hub at login, in-app updater, embedded browser. Targets: local Windows, SSH, WSL. |
 | **Linux** | egui (glow or wgpu; software through lavapipe/llvmpipe), on X11 or Wayland. | Developed and tested under **WSLg** (Weston), not on a native desktop. The hub, Unix-socket attach, XDG autostart and `notify-send` notifications are implemented and covered by the Linux test suite. No tray and no updater, and **no package**: build from source. The embedded browser needs a CEF runtime you stage yourself ([crate guide](crates/yaac-preview/README.md)). Targets: local Linux and SSH. |
 | **macOS** | egui (glow or wgpu, through eframe). | Not packaged or tested. The code keeps macOS in mind in a few places (paths under `~/Library/Application Support`, `open` for URLs, Node.js runtimes for Darwin targets), but nobody runs it. |
 
@@ -287,7 +272,7 @@ What is Windows-only, and what each piece would need:
 | **Hub notifications** (a thread needs you, no window open) | `crates/yaac-hub/src/notify.rs` | Done (`notify-send`); Windows toasts are not implemented yet either | Not implemented (`osascript` or `UserNotifications`) | small |
 | **Single instance and quit signal** | `crates/yaac-winsys` (Windows named event) and `tray.rs` | A lock or socket next to the hub's | Same as Linux | small |
 | **Embedded browser (CEF)** | `crates/yaac-preview`, `scripts/build-preview-runtime.sh` / `stage-cef-runtime.sh` (`linux64` and `windows64` only) | Works for development. Needs the ~333 MB runtime packaged with the app | CEF on macOS requires a framework bundle and separate helper `.app`s, signed and notarised; the host would need a new launch path | Linux medium · macOS large |
-| **WPF front end** | `tools/wpf-preview`, `crates/yaac-app/src/wpf.rs` | Not applicable; egui is the front end | Not applicable | — |
+| **WPF development preview** | `tools/wpf-preview`, `crates/yaac-app/src/view_controller.rs` | Not applicable; egui is the front end | Not applicable | — |
 | **WSL targets** | `crates/yaac-transport/src/wsl.rs` (`wsl.exe`) | Not applicable | Not applicable | — |
 | **Console attach, pipe ownership checks** | `crates/yaac-winsys` | Not needed (Unix sockets and file modes) | Not needed | — |
 

@@ -1,10 +1,10 @@
 # YAAC Windows WPF renderer
 
-Choose **Windows WPF** under **Settings → Window → Renderer** and restart YAAC.
-To choose WPF for a single start, run `yaac.exe --renderer windows-wpf`. The Windows
-installer includes its self-contained .NET runtime. The WPF window uses the same Rust
-controller and hub connection as the standard window. The renderer and controller exchange
-messages over anonymous pipes.
+WPF is an opt-in development preview (P594). Build the preview and a YAAC executable
+with the `wpf-preview` feature using the commands below. Choose **Windows WPF** under
+**Settings → Window → Renderer** and restart YAAC, or launch with `--renderer windows-wpf`.
+The WPF window shares the Rust controller with Android and exchanges messages with it over
+anonymous pipes.
 
 Windows tray behavior follows **Keep running in the tray when closed**. The tray icon opens
 YAAC, shows when a thread needs attention, and offers **Quit** in its menu.
@@ -28,10 +28,11 @@ attachment thumbnail, and open a finished turn to reveal its tool activity and f
 From the repository root in Windows PowerShell with Rust and the .NET 10 SDK:
 
 ```powershell
-cargo build --locked --release -p yaac-app --bin yaac
+cargo build --locked --release -p yaac-app --bin yaac --features wpf-preview
 dotnet publish tools/wpf-preview/Yaac.WpfPreview.csproj -c Release -r win-x64 --self-contained -o dist/wpf-preview/wpf
 Copy-Item target/release/yaac.exe dist/wpf-preview/yaac.exe
 ```
 
-Keep the entire output folder together. To test a native local provider, use an installer build
-or include the Windows YAAC daemon and its Node runtime as described in the install guide.
+Run the demo commands from `dist/wpf-preview` and keep its contents together. To test a
+native local provider, stage the Windows YAAC daemon and its Node.js runtime alongside the
+preview build as described in the [install guide](../../docs/install.md#windows-installer).

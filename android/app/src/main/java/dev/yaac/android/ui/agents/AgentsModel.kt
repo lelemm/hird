@@ -11,7 +11,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
 /*
- * The agents view (`crates/yaac-app/src/wpf/agents.rs`) read into plain values, with no Compose in
+ * The agents view (`crates/yaac-app/src/view_controller/agents.rs`) read into plain values, with no Compose in
  * sight, so the ordering, folding, overflow and time-limit rules are unit-tested on the JVM. The
  * rules are those of `tools/wpf-preview/Views/AgentsView.xaml.cs` (BuildPill, ReadGroups,
  * OpenBudgetTimeMenu) and `AgentsItems.cs` (AgentsData).

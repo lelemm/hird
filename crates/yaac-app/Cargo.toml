@@ -27,6 +27,9 @@ desktop = ["dep:eframe", "dep:rfd", "dep:arboard", "dep:ureq", "dep:cpal", "dep:
 # (a window-only build for UI work).
 hub = ["dep:yaac-hub", "dep:ureq"]
 preview = ["desktop", "dep:yaac-preview"]
+# Development only: launch the WPF frontend beside yaac.exe. The controller it shares
+# with Android is available independently of this feature.
+wpf-preview = ["desktop"]
 # Both renderers are built in and chosen at start (D128, docs/02-architecture.md#the-renderer):
 # OpenGL through glow, the default (smaller and lighter);
 glow = ["desktop", "eframe/glow"]

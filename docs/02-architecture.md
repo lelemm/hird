@@ -1162,10 +1162,9 @@ Design choices that serve the budget:
 - **Reactive repaint.** egui repaints on input or on an explicit request from the I/O thread.
 - **Bounded memory by construction.** Only open threads hold transcripts in memory; everything
   else is rows in SQLite. See [07 UI](07-ui.md#rendering-and-memory).
-- **Renderer chosen by measurement, and by the user.** egui offers an OpenGL backend (`glow`)
-  and a `wgpu` backend; both are GPU-accelerated. Both are built in, and the user picks one
-  ([the renderer](#the-renderer)). *Automatic* is OpenGL through wgpu on Windows (D132) and
-  glow on Linux, with wgpu Vulkan and software available as fallbacks (P434).
+- **egui on desktop.** *Automatic* starts with OpenGL through wgpu on Windows (D132) and glow
+  on Linux, with wgpu Vulkan and software available as fallbacks (P434). Use `--renderer <id>`
+  to select an egui graphics backend for one launch. [The renderer](#the-renderer)
 
 **Web preview.** The optional `preview` feature loads Chromium in a dedicated browser host on
 the first tab. The Rust controller releases that process after the last tab closes. The hub
@@ -1190,7 +1189,7 @@ The browser runtime is loaded only during a call or an open Browser tab.
 
 ### The renderer
 
-D128. The window can draw with OpenGL through `glow`, or with `wgpu` on Direct3D 12, Vulkan or
+D128. The egui window can draw with OpenGL through `glow`, or with `wgpu` on Direct3D 12, Vulkan or
 OpenGL; and in software — on Windows Direct3D 12 on **WARP**, Microsoft's software rasteriser
 that every Windows has, so YAAC runs in VMs without a GPU such as Windows 365; elsewhere
 wgpu's CPU adapter (lavapipe for Vulkan, llvmpipe for OpenGL).
@@ -1204,7 +1203,6 @@ needed before the attach): the user's choice, and a start marker. Then:
 | reached its first frame, or first start | the choice | software |
 | the choice never reached a first frame (crashed or killed) | software | the choice |
 | the choice is software | software | *Automatic* |
-| the choice is Windows WPF | WPF window | *Automatic* |
 
 On Linux, a glow start that fails to initialise tries wgpu Vulkan, then wgpu software.
 If glow failed to reach its first frame on the preceding start, the next start begins with
@@ -1214,14 +1212,14 @@ wgpu Vulkan.
 — and the retry happens in the same process (eframe keeps its event loop for a second
 window). The marker "starting with X" is written before X is initialised and cleared after the
 first frame, so a driver that takes the whole process down is caught at the next start; that
-renderer is then skipped until the user picks a renderer again (P72), so a crash cannot become
+renderer is then skipped until the user selects **Try it again** (P72), so a crash cannot become
 a loop. On wgpu the adapter is picked by YAAC: hardware first (discrete, integrated, virtual),
 the CPU adapter only for software — or when it is all there is, and then Settings says
 "software". What runs is recorded and shown in Settings → Window ([07](07-ui.md#display)).
 
 `YAAC_RENDERER=<id>` or `--renderer <id>` (`auto`, `dx12`, `vulkan`, `wgpu-gl`, `glow`,
-`software`, `windows-wpf`) overrides the choice for one start; `YAAC_RENDERER_FAIL=1` makes the first attempt
-fail, to exercise the fallback.
+`software`) overrides the choice for one start. `YAAC_RENDERER_FAIL=1` makes the first attempt
+fail to exercise the fallback.
 
 Building `wgpu` in costs **3.3 MB** of executable: the Windows release `yaac.exe` is 14.6 MB with
 `glow` only and 17.9 MB with both (still under the 20 MB budget). The tray adds four small
@@ -1252,15 +1250,15 @@ D132. A window hidden in the tray used 0 ms of CPU over 15 s while the demo flee
 
 ### Windows compatibility
 
-The Windows compatibility renderer uses WPF and runs through the same Rust controller and hub
-connection. The controller launches the Windows presentation and exchanges view updates and
-input over anonymous pipes. WPF owns the visible window and notification-area icon. The
-controller retains subscriptions, drafts, preferences, and the single-instance and quit
-signals. The installer ships the self-contained WPF runtime.
+Windows releases use egui (P594). A saved `windows-wpf` or `windows-compat` preference
+becomes **Automatic**, which starts with egui's Windows backend selection. Obsolete WPF
+start and crash markers are discarded.
 
-Choose **Windows WPF** under **Settings → Window → Display**. Existing `windows-compat`
-preferences use WPF. The demo command is `yaac.exe --demo fleet --renderer windows-wpf`.
-Renderer selection applies on restart.
+The [WPF development preview](../tools/wpf-preview/README.md) is built separately and
+requires the opt-in `wpf-preview` feature to launch from YAAC. It exchanges view updates
+and input with the Rust window controller over anonymous pipes. WPF owns the visible window
+and notification-area icon. The controller retains subscriptions, drafts, preferences, and
+the single-instance and quit signals.
 
 The controller loop does not know its transport. It reads JSON commands from a queue and
 writes one JSON view frame per line to any writer; WPF feeds it from its pipes. The Android app

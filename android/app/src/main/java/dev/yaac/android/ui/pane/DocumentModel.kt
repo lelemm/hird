@@ -9,7 +9,7 @@ import kotlinx.serialization.json.longOrNull
 
 /*
  * File and diff tabs' pure logic (A23): the assembled `filesDocument`
- * (crates/yaac-app/src/wpf/files.rs `WireDocument`) laid out as WPF's FileDocument.Layout does,
+ * (crates/yaac-app/src/view_controller/files.rs `WireDocument`) laid out as WPF's FileDocument.Layout does,
  * with unfolded regions, the selection → `files.add` data (`excerpt`/`diff_selection`), and
  * change navigation (`files.change` / `filesChange`).
  */

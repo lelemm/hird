@@ -180,8 +180,8 @@ Inno Setup 6 must be installed on the Windows side
 there, or takes `$ISCC`. Published releases are built by CI instead ([Releases](#releases)).
 
 The window and the hub are the same `yaac.exe` (`yaac` and `yaac hub`,
-[02](02-architecture.md#processes)). The installer includes the runtime and `yaacd` bundle
-for native Windows provider discovery under **Local**. The hub also embeds the bundle it
+[02](02-architecture.md#processes)). The window uses egui (P594). The installer includes
+the Node.js runtime and `yaacd` bundle for native Windows provider discovery under **Local**. The hub also embeds the bundle it
 installs inside WSL after the distro is added in **Settings → Targets → WSL**.
 
 ## What goes where
@@ -355,7 +355,7 @@ with a numeric build id checks for updates. Development builds leave the updater
    The hub, command-line commands, and demo never make these checks. The hub fetches one
    release only when a newer phone asks for it ([below](#updating-from-the-phone)).
 2. **A newer build** (`build` above this one's) puts an **update icon** in the title row
-   beside Minimize in both WPF and egui: *"YAAC <version>+<id> is available · Download"*.
+   beside Minimize: *"YAAC <version>+<id> is available · Download"*.
 3. **Download** (a click): on a worker, into `%LOCALAPPDATA%\yaac\updates\` (YAAC's own
    data folder; earlier downloads there are deleted first). The icon becomes a **mini progress
    bar**, repainted only when it moves a visible step and at most ten times a second. The

@@ -216,7 +216,7 @@ mod budget_tests {
         let header = super::super::header::fields(&app, &AttentionMap::compute(&app.client.state));
         assert_eq!(header["budgetReason"], "Paused: 12 h without you");
         let root = threads::orchestrator().address().to_string();
-        crate::wpf::dispatch(&mut app, &ctx, &mut None, "agents.continue", &json!({ "id": root })).unwrap();
+        crate::view_controller::dispatch(&mut app, &ctx, &mut None, "agents.continue", &json!({ "id": root })).unwrap();
         app.pump_demo();
         let header = super::super::header::fields(&app, &AttentionMap::compute(&app.client.state));
         assert!(header["budgetReason"].is_null(), "nothing ran out any more");
@@ -228,23 +228,23 @@ mod budget_tests {
         let mut app = app(&ctx, Scene::BudgetOutOfTime);
         let root = threads::orchestrator().address().to_string();
         // +4 h from the 14 h already passed frees it.
-        crate::wpf::dispatch(&mut app, &ctx, &mut None, "agents.timeLimit", &json!({ "id": root, "choice": 1 })).unwrap();
+        crate::view_controller::dispatch(&mut app, &ctx, &mut None, "agents.timeLimit", &json!({ "id": root, "choice": 1 })).unwrap();
         app.pump_demo();
         let b = budget(&app);
         assert_eq!(b["time"], "14 h since you acted (limit 18 h)");
         assert_eq!(b["exhausted"], false);
         // Any number of hours.
-        crate::wpf::dispatch(&mut app, &ctx, &mut None, "agents.timeLimit", &json!({ "id": root, "hours": 7 })).unwrap();
+        crate::view_controller::dispatch(&mut app, &ctx, &mut None, "agents.timeLimit", &json!({ "id": root, "hours": 7 })).unwrap();
         app.pump_demo();
         assert_eq!(budget(&app)["time"], "14 h since you acted (limit 25 h)");
         // Nonsense is ignored: another root, no hours, too many.
         for payload in [json!({ "id": "local/other", "choice": 0 }), json!({ "id": root, "hours": 0 }), json!({ "id": root, "hours": 1_000_000 }), json!({ "id": root })] {
-            crate::wpf::dispatch(&mut app, &ctx, &mut None, "agents.timeLimit", &payload).unwrap();
+            crate::view_controller::dispatch(&mut app, &ctx, &mut None, "agents.timeLimit", &payload).unwrap();
             app.pump_demo();
             assert_eq!(budget(&app)["time"], "14 h since you acted (limit 25 h)", "{payload}");
         }
         // Remove (the last choice).
-        crate::wpf::dispatch(&mut app, &ctx, &mut None, "agents.timeLimit", &json!({ "id": root, "choice": 4 })).unwrap();
+        crate::view_controller::dispatch(&mut app, &ctx, &mut None, "agents.timeLimit", &json!({ "id": root, "choice": 4 })).unwrap();
         app.pump_demo();
         assert_eq!(budget(&app)["time"], "14 h since you acted · no time limit");
     }

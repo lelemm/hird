@@ -1112,11 +1112,13 @@ mod tests {
     }
 
     #[test]
-    fn window_selects_a_renderer_and_retries_the_stored_choice() {
+    fn window_shows_renderer_info_and_retries_the_stored_choice() {
         let mut screen = Screen::open(Page::Window);
         let renderer = Id::unique("settings.row.renderer.choice");
-        let options = yaac_core::display::offered(Host::current(), crate::display::built());
-        if let Some(&next) = options.get(1) {
+        let built = crate::display::built();
+        let host = Host::current();
+        if Renderer::WindowsWpf.offered(host, built) {
+            let next = yaac_core::display::offered(host, built)[1];
             assert_eq!(screen.app.display.file.renderer, Renderer::Auto);
             assert!(!screen.app.display.restart_needed());
             screen.click(renderer);
@@ -1125,6 +1127,8 @@ mod tests {
             screen.key(Key::Enter);
             assert_eq!(screen.app.display.file.renderer, next);
             assert!(screen.app.display.restart_needed());
+        } else {
+            assert!(screen.ctx.read_response(renderer).is_none());
         }
         let stored = screen.app.display.file.renderer;
         screen.app.display.file.crashed = Some(stored);

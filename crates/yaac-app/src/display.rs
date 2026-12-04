@@ -26,7 +26,14 @@ use yaac_core::display::{Host, Plan};
 
 /// The renderers compiled into this build.
 pub(crate) fn built() -> Built {
-    Built { glow: cfg!(feature = "glow"), wgpu: cfg!(feature = "wgpu"), wpf: crate::wpf::available() }
+    Built {
+        glow: cfg!(feature = "glow"),
+        wgpu: cfg!(feature = "wgpu"),
+        #[cfg(all(windows, feature = "wpf-preview"))]
+        wpf: crate::view_controller::wpf_available(),
+        #[cfg(not(all(windows, feature = "wpf-preview")))]
+        wpf: false,
+    }
 }
 
 /// Where the display file is kept; `None` keeps nothing (the demo, tests).
@@ -220,10 +227,36 @@ fn describe(cc: &eframe::CreationContext<'_>, r: Renderer) -> InUse {
     u
 }
 
-/// The renderer choice for this start: the override, else the file's.
-pub(crate) fn choice(file: &DisplayFile, arg: Option<&str>) -> Renderer {
+/// An explicit renderer for this start, if any.
+#[cfg(feature = "desktop")]
+pub(crate) fn renderer_override(arg: Option<&str>) -> Option<Renderer> {
     let over = arg.map(str::to_owned).or_else(|| std::env::var("YAAC_RENDERER").ok());
-    over.as_deref().and_then(Renderer::from_id).unwrap_or(file.renderer)
+    over.as_deref().and_then(Renderer::from_id)
+}
+
+/// Load the saved choice and plan a start before the window exists.
+#[cfg(feature = "desktop")]
+pub(crate) fn prepare_start(
+    store: &Store, override_renderer: Option<Renderer>, host: Host, built: Built, allow_wpf: bool,
+) -> (DisplayFile, Renderer, Plan) {
+    let mut file = store.load();
+    let wpf = Renderer::WindowsWpf;
+    let wpf_available = wpf.offered(host, built);
+    if !wpf_available {
+        // Old installations can have a WPF choice or crash marker. Preserve any egui markers.
+        if file.renderer == wpf {
+            file.renderer = Renderer::Auto;
+        }
+        file.starting = file.starting.filter(|&renderer| renderer != wpf);
+        file.crashed = file.crashed.filter(|&renderer| renderer != wpf);
+    }
+    file.note_unfinished_start();
+    let mut choice = override_renderer.unwrap_or(file.renderer);
+    if choice == wpf && (!allow_wpf || !wpf_available) {
+        choice = Renderer::Auto;
+    }
+    let plan = yaac_core::display::plan(choice, host, built, file.crashed);
+    (file, choice, plan)
 }
 
 /// Runs the window to its end on the planned renderer, falling back once. `base` builds the
@@ -239,12 +272,12 @@ pub(crate) fn run_window(base: &dyn Fn() -> eframe::NativeOptions, plan: &Plan, 
         let fail = fail_first && i == 0;
         file.starting = Some(r);
         store.save(&file);
-        #[cfg(windows)]
+        #[cfg(all(windows, feature = "wpf-preview"))]
         if r == Renderer::WindowsWpf {
             let frontend = if fail {
                 Err(std::io::Error::other("YAAC_RENDERER_FAIL is set"))
             } else {
-                crate::wpf::Frontend::start(launch.borrow().as_ref().expect("the WPF window has not started"))
+                crate::view_controller::WpfFrontend::start(launch.borrow().as_ref().expect("the WPF window has not started"))
             };
             match frontend {
                 Ok(frontend) => {
@@ -301,4 +334,28 @@ pub(crate) fn run_window(base: &dyn Fn() -> eframe::NativeOptions, plan: &Plan, 
     store.save(&file);
     eprintln!("yaac: no renderer could start");
     ExitCode::FAILURE
+}
+
+#[cfg(all(test, feature = "desktop"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_windows_wpf_preference_starts_with_egui() {
+        let built = Built { glow: true, wgpu: true, wpf: false };
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("display.json");
+        let store = Store::at(Some(path.clone()));
+
+        for id in ["windows-wpf", "windows-compat"] {
+            std::fs::write(&path, format!(r#"{{"renderer":"{id}","starting":"{id}","crashed":"{id}"}}"#)).unwrap();
+            let (file, choice, plan) = prepare_start(&store, None, Host::Windows, built, true);
+
+            assert_eq!(file, DisplayFile::default());
+            assert_eq!(choice, Renderer::Auto);
+            assert_eq!(plan.first, Renderer::WgpuGl);
+            assert_eq!(plan.fallback, Some(Renderer::Software));
+            assert_eq!(plan.skipped, None);
+        }
+    }
 }

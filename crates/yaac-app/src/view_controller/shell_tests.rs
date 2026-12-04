@@ -1,6 +1,6 @@
 //! `!command` in the WPF composer and transcript (P344, P346): what the controller sends.
 //!
-//! `YAAC_WPF_SHELL_FRAMES=<dir> cargo test -p yaac-app wpf::shell_tests::frames -- --ignored`
+//! `YAAC_WPF_SHELL_FRAMES=<dir> cargo test -p yaac-app view_controller::shell_tests::frames -- --ignored`
 //! writes the view frames the screenshots of this feature are taken from.
 
 use super::*;

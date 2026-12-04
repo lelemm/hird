@@ -324,29 +324,32 @@ pub fn window(input: WindowInput<'_>) -> PreferencesPage {
     )
     .with_caption(voice_caption);
 
-    let current = input.display.renderer;
-    let choices = display::offered(input.host, input.built);
-    let renderer_caption = if !choices.contains(&current) {
-        "This renderer is no longer offered on this device."
-    } else if current != input.started_with {
-        "Applies when YAAC starts again."
-    } else {
-        "Applies on restart. YAAC falls back to software rendering if the renderer cannot start."
-    };
-    let renderer = Row::choice(
-        SettingId::Renderer,
-        "Renderer",
-        Choice::new(
-            current.id(),
-            current.label(input.host),
-            choices
-                .into_iter()
-                .map(|option| ChoiceOption::new(option.id(), option.label(input.host)))
-                .collect(),
-        ),
-    )
-    .with_caption(renderer_caption);
-    let in_use = Row {
+    let mut display = Vec::new();
+    if Renderer::WindowsWpf.offered(input.host, input.built) {
+        let choices = display::offered(input.host, input.built);
+        let current = input.display.renderer;
+        let renderer_caption = if !choices.contains(&current) {
+            "This renderer is no longer offered on this device."
+        } else if current != input.started_with {
+            "Applies when YAAC starts again."
+        } else {
+            "Applies on restart. YAAC falls back to software rendering if the renderer cannot start."
+        };
+        display.push(Row::choice(
+            SettingId::Renderer,
+            "Renderer",
+            Choice::new(
+                current.id(),
+                current.label(input.host),
+                choices
+                    .into_iter()
+                    .map(|option| ChoiceOption::new(option.id(), option.label(input.host)))
+                    .collect(),
+            ),
+        )
+        .with_caption(renderer_caption));
+    }
+    display.push(Row {
         id: SettingId::RendererInUse,
         name: "Renderer in use",
         caption: display::in_use_detail(input.in_use, input.host),
@@ -354,8 +357,7 @@ pub fn window(input: WindowInput<'_>) -> PreferencesPage {
         control: Control::ReadOnly {
             value: display::in_use_name(input.in_use, input.host),
         },
-    };
-    let mut display = vec![renderer, in_use];
+    });
     if let Some(crashed) = input.display.crashed {
         display.push(Row {
             id: SettingId::RetryRenderer,
@@ -508,7 +510,7 @@ mod tests {
     #[test]
     fn window_choices_keep_unoffered_values_and_expose_retry_and_tray_reason() {
         let display = DisplayFile {
-            renderer: Renderer::WindowsWpf,
+            renderer: Renderer::Vulkan,
             crashed: Some(Renderer::Glow),
             ..Default::default()
         };
@@ -518,11 +520,11 @@ mod tests {
             ..Default::default()
         };
         let page = window(WindowInput {
-            host: Host::Unix,
+            host: Host::Windows,
             built: Built {
                 glow: true,
-                wgpu: true,
-                wpf: false,
+                wgpu: false,
+                wpf: true,
             },
             tray_supported: false,
             tray_on_close: true,
@@ -570,12 +572,12 @@ mod tests {
         let Control::Choice(renderer) = &rows[0].control else {
             panic!("renderer choice")
         };
-        assert_eq!(renderer.label, "Windows WPF");
+        assert_eq!(renderer.label, "Vulkan");
         assert!(
             !renderer
                 .options
                 .iter()
-                .any(|option| option.id == "windows-wpf")
+                .any(|option| option.id == "vulkan")
         );
         assert!(
             rows[0]
