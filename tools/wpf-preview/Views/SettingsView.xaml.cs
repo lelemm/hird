@@ -139,7 +139,15 @@ public partial class SettingsView : UserControl
         }));
     }
 
-    internal void PrepareCaptureScroll() => current?.RevealInitialSection();
+    internal void PrepareCaptureScroll(double? offset)
+    {
+        if (offset is double requested)
+        {
+            navigationVersion++;
+            Scroller.ScrollToVerticalOffset(requested);
+        }
+        else current?.RevealInitialSection();
+    }
 
     private void RevealSection(FrameworkElement section, double? bottomInset = null)
     {

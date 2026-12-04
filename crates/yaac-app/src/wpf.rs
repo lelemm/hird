@@ -458,6 +458,7 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
                         frame["captureSize"] = json!(crate::screenshot::scene_size(scene).unwrap_or([1280.0, 800.0]));
                         frame["captureDrawer"] = json!(app.ui.sidebar_drawer.is_some());
                         frame["captureSettingsPages"] = json!(app.ui.menu == Some(crate::app::Menu::SettingsPages));
+                        frame["captureSettingsScroll"] = json!(crate::ux_side::take_scroll(&ctx, "settings.scroll"));
                         frame["captureSettingsChoice"] = json!(match &app.ui.menu {
                             Some(crate::app::Menu::Preference(id)) => Some(id.as_str()),
                             Some(crate::app::Menu::WslDistro) => Some("wsl"),
