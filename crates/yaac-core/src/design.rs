@@ -165,6 +165,7 @@ pub mod pane {
     pub const LINE_NUMBER_PAD: f32 = super::space::S;
     pub const LINE_NUMBER_END_INSET: f32 = super::space::XS;
     pub const DIFF_SIGN_WIDTH: f32 = super::space::L;
+    pub const FILE_BODY_INSET: f32 = 2.0;
 }
 
 /// A shadow: offset down, blur, and black's opacity in dark and in light.
@@ -442,6 +443,7 @@ pub fn metrics() -> Value {
             "terminalDividerHit": pane::TERMINAL_DIVIDER_HIT, "terminalDividerInset": -pane::TERMINAL_DIVIDER_HIT / 2.0,
             "terminalDividerRule": pane::TERMINAL_DIVIDER_RULE, "terminalDividerRuleTop": pane::TERMINAL_DIVIDER_HIT / 2.0 - pane::TERMINAL_DIVIDER_RULE,
             "lineNumberPad": pane::LINE_NUMBER_PAD, "lineNumberEndInset": pane::LINE_NUMBER_END_INSET, "diffSignWidth": pane::DIFF_SIGN_WIDTH,
+            "fileBodyInset": pane::FILE_BODY_INSET,
             "browserToolsMinWidth": crate::pane_view::BROWSER_TOOLS_MIN_WIDTH },
         "commander": {
             "width": commander::WIDTH, "top": commander::TOP, "query": commander::QUERY,

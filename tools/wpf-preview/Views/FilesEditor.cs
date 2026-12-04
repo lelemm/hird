@@ -116,6 +116,7 @@ internal sealed class FilesEditor : Grid
         gutter.SetResourceReference(TextElement.FontFamilyProperty, YaacFonts.UiResource);
         gutter.SetResourceReference(TextElement.FontSizeProperty, "Design.type.caption.size");
         editor.Tag = gutter;
+        editor.TextArea.TextView.ElementGenerators.Add(new DiffLineHeight(() => View(second)));
         editor.TextArea.TextView.LineTransformers.Add(new SyntaxColorizer(() => View(second)));
         editor.TextArea.TextView.BackgroundRenderers.Add(new DiffBackground(() => View(second)));
         var accessibleName = second ? "Working copy" : "File or diff contents";
@@ -339,6 +340,30 @@ internal sealed class FilesEditor : Grid
                 if (0 <= start && start < end && end <= line.Length)
                     ChangeLinePart(line.Offset + start, line.Offset + end, apply);
             }
+        }
+    }
+
+    private sealed class DiffLineHeight(Func<EditorDocument?> state) : VisualLineElementGenerator
+    {
+        public override int GetFirstInterestedOffset(int startOffset)
+        {
+            var line = CurrentContext.VisualLine.FirstDocumentLine;
+            if (startOffset > line.EndOffset || state()?.Rows is not { } rows || line.LineNumber > rows.Count)
+                return -1;
+            return line.EndOffset;
+        }
+
+        public override VisualLineElement? ConstructElement(int offset)
+        {
+            var row = state()!.Rows![CurrentContext.VisualLine.FirstDocumentLine.LineNumber - 1];
+            var height = DesignResources.Number(row.FoldCount > 0 ? "row.activity" : "type.mono.line");
+            var view = CurrentContext.TextView;
+            var extra = height - view.DefaultLineHeight;
+            if (extra <= 0) return null;
+            // A zero-width run extends the native line box without adding selectable document text.
+            var spacer = new Border { Width = 0, Height = height, IsHitTestVisible = false };
+            TextBlock.SetBaselineOffset(spacer, view.DefaultBaseline + extra / 2);
+            return new InlineObjectElement(0, spacer);
         }
     }
 

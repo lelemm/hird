@@ -131,7 +131,7 @@ pub(crate) fn draw(ui: &mut Ui, app: &mut YaacApp, key: &ThreadKey, id: u64) {
         ui.ctx().request_repaint();
         return;
     }
-    ui.scope_builder(egui::UiBuilder::new().max_rect(rest.shrink2(egui::vec2(0., 2.))), |ui| {
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rest.shrink2(egui::vec2(0., yaac_core::design::pane::FILE_BODY_INSET))), |ui| {
         body(ui, app, key, &kind, doc, error.as_deref(), tree_root, &mut state, jump);
     });
     ui.data_mut(|d| d.insert_temp(state_id, state));
