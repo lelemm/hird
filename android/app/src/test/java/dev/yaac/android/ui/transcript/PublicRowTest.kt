@@ -26,10 +26,10 @@ class PublicRowTest {
         val row = PublicRow.read(json("""{
           "kind":"futureRequest","id":"evt-2","pending":true,
           "fallback":{"summary":"Approve the target?","state":"Waiting for you"},
-          "actions":[{"id":"future-confirm-42","label":"Confirm","enabled":true}]
+          "actions":[{"id":"public-response:78:confirm-42","label":"Confirm","enabled":true}]
         }"""))
         val action = row.actions.single()
-        assertEquals("future-confirm-42", action.id)
+        assertEquals("public-response:78:confirm-42", action.id)
         assertEquals("Confirm", action.label)
         assertTrue(action.enabled)
     }

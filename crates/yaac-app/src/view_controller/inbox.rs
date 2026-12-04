@@ -113,7 +113,7 @@ fn unsupported_view(target: &TargetId, request: &RequestItem) -> Value {
     if let RequestBody::Unknown(variant) = &request.body
         && matches!(request.state, RequestState::Pending | RequestState::Unknown)
     {
-        actions.extend(public_extension::actions(variant, false).iter().map(public_extension::Action::descriptor));
+        actions.extend(public_extension::actions(variant, None).iter().map(public_extension::Action::descriptor));
     }
     actions.push(sidebar_view::action("later", "Later", true));
     let mut presentation = yaac_core::dialog_view::DialogView::new("unsupported-inbox", title, yaac_core::dialog_view::DialogWidth::Confirm);
@@ -256,6 +256,9 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
             let act = string(p, "action");
             match act {
                 "later" => {
+                    if app.ui.inbox_dialog.as_ref() != Some(&(target, request_id)) {
+                        return Err("This inbox request is no longer open.".into());
+                    }
                     app.ui.inbox_edit_revision = None;
                     app.ui.inbox_dialog = None;
                     return Ok(());
@@ -267,15 +270,15 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
                 _ => {}
             }
             let Some(request) = app.client.state.inbox.request(&target, &request_id) else {
-                return if act.starts_with("public:") { Err("This request is no longer available.".into()) } else { Ok(()) };
+                return if public_extension::is_action(act) { Err("This request is no longer available.".into()) } else { Ok(()) };
             };
-            if let Some(public_id) = act.strip_prefix("public:") {
+            if public_extension::is_action(act) {
                 let RequestBody::Unknown(variant) = &request.body else { return Err("This action is unavailable.".into()); };
                 if !matches!(request.state, RequestState::Pending | RequestState::Unknown) {
                     return Err("This request action is no longer available.".into());
                 }
-                let actions = public_extension::actions(variant, false);
-                let action = actions.iter().find(|a| a.id == public_id);
+                let actions = public_extension::actions(variant, None);
+                let action = actions.iter().find(|a| a.id == act);
                 if action.is_some_and(|a| matches!(a.operation, Some(public_extension::Operation::Refresh))) {
                     app.apply(vec![Action::CheckInbox(target)]);
                     return Ok(());
@@ -347,6 +350,10 @@ mod tests {
         assert!(command(&mut app, "inbox.action", &json!({
             "target": target, "requestId": "future", "action": "public:forged",
         })).is_err());
+        assert!(command(&mut app, "inbox.action", &json!({
+            "target": target, "requestId": "old-request", "action": "later",
+        })).is_err());
+        assert_eq!(view(&app)["requestId"], "future");
     }
 
     #[test]

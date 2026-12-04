@@ -801,7 +801,7 @@ fn view(
             "id": format!("status:{}", notice.id),
             "fallback": { "summary": notice.text, "state": "" },
             "tone": notice.tone.as_str(),
-            "actions": [sidebar_view::action("dismissStatus", yaac_core::shell_layout::DISMISS_NOTICE, true)],
+            "actions": [sidebar_view::action(&public_notice_action(notice), yaac_core::shell_layout::DISMISS_NOTICE, true)],
         })).collect::<Vec<_>>());
     }
     // Only for a client that asked for it (`shell.requestFeed`, the Android client): the
@@ -934,6 +934,32 @@ fn a_wpf_pill_move_updates_the_window_preference_and_agents_view() {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn a_generic_dismiss_button_cannot_dismiss_an_updated_notice() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::demo_app(&ctx);
+    app.ui.platform = yaac_core::input::Platform::Android;
+    app.client.notice("Update is in progress.");
+    let frame = |app: &YaacApp| {
+        let mut md = markdown_view::MarkdownView::default();
+        let mut preview = markdown_view::MarkdownView::default();
+        view(app, None, None, 0, &mut md, &mut preview, None)["shell"]["publicNotices"][0].clone()
+    };
+    let click = |app: &mut YaacApp, notice: &Value| dispatch(app, &ctx, &mut None, "shell.noticeAction", &json!({
+        "id": notice["id"], "action": notice["actions"][0]["id"],
+    }));
+    let earlier = frame(&app);
+    app.client.errors.last_mut().unwrap().text = "Update failed.".into();
+    let current = frame(&app);
+    assert_eq!(earlier["id"], current["id"]);
+    assert_ne!(earlier["actions"][0]["id"], current["actions"][0]["id"]);
+    assert!(click(&mut app, &earlier).is_err());
+    assert_eq!(app.client.window_notice().unwrap().text, "Update failed.");
+    click(&mut app, &current).unwrap();
+    assert_ne!(frame(&app)["id"], current["id"]);
+}
+
 /// The owner's bug (docs/17-updates.md rule 3): a phone older than its hub was refused, kept a
 /// detached client without the hub's build, and its shell said only "a different build" with
 /// no way to update. The refused client keeps the build, so the phone's card offers it.
@@ -1062,6 +1088,13 @@ fn hubs_view(app: &YaacApp) -> Value {
     Value::Null
 }
 
+fn public_notice_action(notice: &yaac_core::client::ClientError) -> String {
+    use sha2::{Digest, Sha256};
+    let content = Sha256::new().chain_update(notice.tone.as_str()).chain_update(b"\0")
+        .chain_update(&notice.text).finalize();
+    format!("dismissStatus:{content:x}")
+}
+
 fn dispatch(
     app: &mut YaacApp,
     ctx: &egui::Context,
@@ -1089,8 +1122,8 @@ fn dispatch(
         "shell.noticeAction" => {
             let notice = app.client.window_notice().filter(|notice|
                 string(payload, "id") == format!("status:{}", notice.id)
-                    && string(payload, "action") == "dismissStatus")
-                .ok_or("This notice action is no longer available.")?;
+                    && string(payload, "action") == public_notice_action(notice))
+                .ok_or("This notice changed. Review it before dismissing.")?;
             Some(Action::DismissError(notice.id, None))
         }
         "shell.dismissStatus" => payload["id"].as_u64().map(|id| Action::DismissError(id, None)),

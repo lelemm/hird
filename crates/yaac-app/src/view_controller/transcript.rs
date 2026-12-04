@@ -306,7 +306,8 @@ fn card(app: &YaacApp, viewing: &ThreadKey, key: &ThreadKey, transcript: &Transc
         RequestBody::Unknown(unknown) => {
             let summary = public_extension::summary(unknown).unwrap_or("This request type needs a newer YAAC.");
             if is_pending && app.ui.platform == yaac_core::input::Platform::Android {
-                for action in public_extension::actions(unknown, pending) {
+                let response_revision = transcript.index_of(&item.id).filter(|_| pending).map(|index| transcript.item_rev(index));
+                for action in public_extension::actions(unknown, response_revision) {
                     generic_answer |= matches!(action.operation, Some(public_extension::Operation::Respond(_)));
                     actions.push(action.descriptor());
                 }
@@ -506,7 +507,7 @@ fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
         ItemBody::Unknown(unknown) if app.ui.platform == yaac_core::input::Platform::Android => {
             let kind = unknown.tag("kind");
             let summary = public_extension::summary(unknown).map_or_else(|| format!("{kind} needs a newer YAAC."), str::to_owned);
-            let actions: Vec<_> = public_extension::actions(unknown, false).iter().map(public_extension::Action::descriptor).collect();
+            let actions: Vec<_> = public_extension::actions(unknown, None).iter().map(public_extension::Action::descriptor).collect();
             json!({ "kind": "unknownItem", "fallback": { "summary": summary, "state": item.status.as_str() }, "actions": actions })
         }
         ItemBody::Handoff(h) => {
@@ -1254,15 +1255,26 @@ fn answer(r: &RequestItem, id: &str, p: &Value) -> Option<RequestResponse> {
     }
 }
 
+const STALE_PUBLIC_RESPONSE: &str = "This request changed. Review it again before answering.";
+
 pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), String> {
-    let unavailable = || if p["fallback"] == true { Err("This action is no longer available.".into()) } else { Ok(()) };
+    let unavailable = |app: &mut YaacApp| {
+        if name == "transcript.action" && public_extension::is_response(string(p, "action")) {
+            app.client.notice(STALE_PUBLIC_RESPONSE);
+            Err(STALE_PUBLIC_RESPONSE.into())
+        } else if p["fallback"] == true || public_extension::is_action(string(p, "action")) {
+            Err("This action is no longer available.".into())
+        } else {
+            Ok(())
+        }
+    };
     let Some(k) = selected_thread(app).cloned() else {
-        return unavailable();
+        return unavailable(app);
     };
     if let Some(thread) = p["threadId"].as_str()
         && k.address().as_str() != thread
     {
-        return unavailable();
+        return unavailable(app);
     }
     if name == "transcript.timelineViewport" {
         if let (Some(width), Some(height)) = (p["width"].as_f64(), p["height"].as_f64())
@@ -1376,7 +1388,7 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
                 return Ok(());
             }
         }
-        return unavailable();
+        return unavailable(app);
     }
     let viewing = k.clone();
     let (k, item) = if let Some(copy) = yaac_core::copies::find(&app.client.state, &k, &id) {
@@ -1384,27 +1396,28 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
             app.apply(vec![Action::OpenAt(copy.worker, Some(copy.item))]);
             return Ok(());
         }
-        if !matches!(act, "checkLatest" | "answerQuestions" | "dialogDismiss") && !act.starts_with("approval:") && !act.starts_with("permission:") && !act.starts_with("dialog:") && !act.starts_with("public:") {
-            return unavailable();
+        if !matches!(act, "checkLatest" | "answerQuestions" | "dialogDismiss") && !act.starts_with("approval:") && !act.starts_with("permission:") && !act.starts_with("dialog:") && !public_extension::is_action(act) {
+            return unavailable(app);
         }
         (copy.worker, copy.item)
     } else if let Some(item) = selected_item(app, id.as_str()) {
         (k, item)
-    } else { return unavailable() };
-    if let Some(public_id) = act.strip_prefix("public:") {
+    } else { return unavailable(app) };
+    if public_extension::is_action(act) {
         let state = &app.client.state;
-        let body = state.transcripts.get(&k).and_then(|t| t.item(&item)).map(|item| &item.body);
-        let (variant, pending) = match body {
-            Some(ItemBody::Unknown(variant)) => (variant, None),
-            Some(ItemBody::Request(r)) => match &r.body {
+        let Some(transcript) = state.transcripts.get(&k) else { return unavailable(app) };
+        let Some(index) = transcript.index_of(&item) else { return unavailable(app) };
+        let (variant, pending) = match &transcript.items()[index].body {
+            ItemBody::Unknown(variant) => (variant, None),
+            ItemBody::Request(r) => match &r.body {
                 RequestBody::Unknown(variant) if r.state == RequestState::Pending => (variant, Some(r)),
-                _ => return Err("This request action is no longer available.".into()),
+                _ => return unavailable(app),
             },
-            _ => return Err("This action is no longer available.".into()),
+            _ => return unavailable(app),
         };
-        let offered = public_extension::actions(variant, pending.is_some() && state.may_answer(&k));
-        let chosen = offered.into_iter().find(|action| action.id == public_id)
-            .ok_or("This action is no longer available.")?;
+        let response_revision = (pending.is_some() && state.may_answer(&k)).then(|| transcript.item_rev(index));
+        let offered = public_extension::actions(variant, response_revision);
+        let Some(chosen) = offered.into_iter().find(|action| action.id == act) else { return unavailable(app) };
         let action = match chosen.operation.ok_or_else(|| chosen.reason.unwrap_or("This action is unavailable."))? {
             public_extension::Operation::Refresh => Action::CheckLatest(k),
             public_extension::Operation::Respond(response) => Action::Respond {
@@ -1583,7 +1596,7 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
         id => {
             let state = &app.client.state;
             if !state.may_answer(&k) {
-                return unavailable();
+                return unavailable(app);
             }
             let Some(ItemBody::Request(r)) = state
                 .transcripts
@@ -1591,10 +1604,10 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
                 .and_then(|t| t.item(&item))
                 .map(|i| &i.body)
             else {
-                return unavailable();
+                return unavailable(app);
             };
             if r.state != RequestState::Pending {
-                return unavailable();
+                return unavailable(app);
             }
             if let RequestBody::Dialog(d) = &r.body {
                 let (d, request) = (d.clone(), r.request_id.clone());
@@ -1771,7 +1784,8 @@ mod tests {
         let frame = view(&app, &map, &mut md);
         let row = frame["rows"].as_array().unwrap().iter().find(|row| row["id"] == "future-request-item").unwrap();
         assert_eq!(row["fallback"]["summary"], "Confirm rollout");
-        assert_eq!(row["actions"][0]["id"], "public:go-42");
+        let id = string(&row["actions"][0], "id");
+        assert!(public_extension::is_response(id));
         assert_eq!(row["actions"][0]["enabled"], true);
         assert_eq!(row["actions"][1]["enabled"], false);
         assert!(!row.to_string().contains("opaque-answer-data") && !row.to_string().contains("hide-me"));
@@ -1780,9 +1794,60 @@ mod tests {
             "response": {"requestKind":"different-answer-from-renderer"},
         });
         assert!(command(&mut app, "transcript.action", &action("public:wrong-kind")).is_err());
-        command(&mut app, "transcript.action", &action("public:go-42")).unwrap();
-        assert_eq!(app.client.state.transcripts[&key].local_answers[&yaac_protocol::RequestId::from("future-request")].summary, "Confirm");
         assert!(command(&mut app, "transcript.action", &action("public:go-42")).is_err());
+        command(&mut app, "transcript.action", &action(id)).unwrap();
+        assert_eq!(app.client.state.transcripts[&key].local_answers[&yaac_protocol::RequestId::from("future-request")].summary, "Confirm");
+        assert!(command(&mut app, "transcript.action", &action(id)).is_err());
+    }
+
+    #[test]
+    fn a_click_on_a_superseded_public_response_requires_reviewing_the_new_request() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        crate::screenshot::setup(&mut app, "wake-ended");
+        app.ui.platform = yaac_core::input::Platform::Android;
+        let key = selected_thread(&app).unwrap().clone();
+        let request_id = yaac_protocol::RequestId::from("fixed-response");
+        let item_id = ItemId::from("response-item");
+        let offer = |app: &mut YaacApp, label: &str, answer: &str| {
+            let revision = app.client.state.next_stamp();
+            app.client.state.transcripts.get_mut(&key).unwrap().upsert(serde_json::from_value(json!({
+                "id": item_id, "turnId": "wake-request", "status": "inProgress", "kind": "request",
+                "requestId": request_id, "state": "pending", "requestKind": "futureDecision",
+                "publicSummary": "Review rollout",
+                "publicActions": [
+                    {"id":"accept","label":label,"kind":"respond","enabled":true,
+                        "response":{"requestKind":"futureDecision","decision":answer}},
+                    {"id":"refresh","label":"Refresh","kind":"refresh","enabled":true},
+                ],
+            })).unwrap(), revision);
+        };
+        let actions = |app: &YaacApp| {
+            let map = AttentionMap::compute(&app.client.state);
+            let mut md = super::super::markdown_view::MarkdownView::default();
+            let frame = view(app, &map, &mut md);
+            frame["rows"].as_array().unwrap().iter()
+                .find(|row| row["id"] == item_id.as_str()).unwrap()["actions"].clone()
+        };
+        let click = |app: &mut YaacApp, id: &Value| command(app, "transcript.action", &json!({
+            "id": item_id, "action": id, "threadId": key.address(), "fallback": true,
+        }));
+        offer(&mut app, "Approve rollout", "approve");
+        let mut shown = actions(&app);
+        for (new_label, new_answer) in [("Confirm rollout", "approve"), ("Confirm rollout", "hold")] {
+            offer(&mut app, new_label, new_answer);
+            let current = actions(&app);
+            assert_ne!(shown[0]["id"], current[0]["id"]);
+            assert_eq!(shown[1]["id"], current[1]["id"]);
+            assert_eq!(click(&mut app, &shown[0]["id"]).unwrap_err(), STALE_PUBLIC_RESPONSE);
+            assert_eq!(app.client.window_notice().unwrap().text, STALE_PUBLIC_RESPONSE);
+            let transcript = &app.client.state.transcripts[&key];
+            assert!(!transcript.local_answers.contains_key(&request_id));
+            assert!(matches!(&transcript.item(&item_id).unwrap().body, ItemBody::Request(request) if request.state == RequestState::Pending));
+            shown = current;
+        }
+        click(&mut app, &shown[0]["id"]).unwrap();
+        assert_eq!(app.client.state.transcripts[&key].local_answers[&request_id].summary, "Confirm rollout");
     }
 
     #[test]
