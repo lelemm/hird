@@ -259,11 +259,26 @@ public partial class MainWindow
     private void SelectCommand(ListBoxItem? row, bool keyed, bool reveal = true)
     {
         if (CommanderRows.SelectedItem is ListBoxItem previous)
-            previous.SetValue(CommanderKeyboardCursorProperty, false);
+            SetCommanderKeyboardCursor(previous, false);
         CommanderRows.SelectedItem = row;
         if (row is null) return;
-        row.SetValue(CommanderKeyboardCursorProperty, keyed);
+        SetCommanderKeyboardCursor(row, keyed);
         if (reveal) CommanderRows.ScrollIntoView(row);
+    }
+
+    private static void SetCommanderKeyboardCursor(ListBoxItem row, bool keyed)
+    {
+        row.SetValue(CommanderKeyboardCursorProperty, keyed);
+        if (keyed)
+        {
+            row.SetResourceReference(Control.BorderThicknessProperty, "Design.line.focus.thickness");
+            row.SetResourceReference(Control.BorderBrushProperty, "CommanderFocus");
+        }
+        else
+        {
+            row.ClearValue(Control.BorderThicknessProperty);
+            row.ClearValue(Control.BorderBrushProperty);
+        }
     }
 
     private void CommanderQueryChanged(object sender, TextChangedEventArgs args)
