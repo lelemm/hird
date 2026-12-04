@@ -146,27 +146,23 @@
 
     <DataTemplate x:Key="AgentsFullRow">
       <Border x:Name="Row" Height="{DynamicResource Design.row.three}"
-              Padding="{DynamicResource Design.line.hairline.thickness}" CornerRadius="{DynamicResource Design.radius.control.corners}"
+              CornerRadius="{DynamicResource Design.radius.control.corners}"
               Background="Transparent" BorderBrush="Transparent" BorderThickness="1"
               PreviewMouseRightButtonUp="OnRowRightClick" PreviewKeyDown="OnRowKeyDown">
         <Grid>
-          <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="*" />
-            <ColumnDefinition Width="Auto" />
-            <ColumnDefinition Width="Auto" />
-          </Grid.ColumnDefinitions>
           <Button x:Name="OpenRow" Style="{StaticResource AgentsLink}" Click="OpenAgent" Padding="{DynamicResource Design.row.padX.horizontal}"
-                  VerticalContentAlignment="Center" HorizontalContentAlignment="Stretch" IsEnabled="{Binding Data.CanOpen}"
+                  VerticalContentAlignment="Top" HorizontalContentAlignment="Stretch" IsEnabled="{Binding Data.CanOpen}"
                   ToolTip="{Binding Data.Tooltip}" ToolTipService.ShowOnDisabled="True"
                   AutomationProperties.Name="{Binding Data.Tooltip}" AutomationProperties.AutomationId="{Binding AutomationId}">
-            <Grid>
+            <Grid Margin="{DynamicResource Design.row.padY.top}">
               <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
               </Grid.ColumnDefinitions>
               <ContentControl x:Name="CardLogo" Content="{Binding Data}" Margin="0,0,4,0"
                               ContentTemplate="{StaticResource AgentsHarness}" Focusable="False" IsTabStop="False" />
-              <Grid x:Name="DockMark" Width="18" Height="18" Visibility="Collapsed" Margin="0,0,3,0" VerticalAlignment="Top">
+              <Grid x:Name="DockMark" Width="{DynamicResource Design.row.slot}" Height="{DynamicResource Design.type.rowTitle.line}"
+                    Visibility="Collapsed" Margin="{DynamicResource Design.row.gap.right}" VerticalAlignment="Top">
                 <TextBlock Text="{Binding Data.Mark}" Foreground="{Binding Data.MarkColor}" TextAlignment="Center"
                            FontFamily="{DynamicResource YaacIconFont}" FontSize="{DynamicResource Design.row.icon}" />
                 <preview:RunningSpinner Width="14" Height="14" Foreground="{Binding Data.MarkColor}"
@@ -174,7 +170,7 @@
                                         Visibility="{Binding Data.Running, Converter={StaticResource AgentsVisible}}" />
               </Grid>
               <StackPanel Grid.Column="1">
-                <DockPanel>
+                <DockPanel Height="{DynamicResource Design.type.rowTitle.line}">
                   <TextBlock x:Name="RowAge" DockPanel.Dock="Right" Text="{Binding Data.Age}" Style="{StaticResource AgentsMeta}"
                              Margin="6,0,0,0" VerticalAlignment="Center" ToolTip="Last activity"
                              Visibility="{Binding Data.HasAge, Converter={StaticResource AgentsVisible}}" />
@@ -187,15 +183,15 @@
                         VerticalAlignment="Center" Margin="3,0,0,0"
                         Visibility="{Binding Data.HasSpeed, Converter={StaticResource AgentsVisible}}" />
                   <TextBlock x:Name="MarkWord" DockPanel.Dock="Right" Text="{Binding Data.MarkLabel}"
-                             FontSize="11" Foreground="{Binding Data.MarkColor}" Margin="4,0,0,0"
+                             FontSize="{DynamicResource Design.type.caption.size}" Foreground="{Binding Data.MarkColor}" Margin="4,0,0,0"
                              Visibility="Collapsed" VerticalAlignment="Center" />
                   <Grid HorizontalAlignment="Left">
                     <Grid.ColumnDefinitions>
                       <ColumnDefinition Width="*" />
                       <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <TextBlock x:Name="Title" Text="{Binding Data.Title}" FontWeight="Bold" FontSize="{DynamicResource Design.type.rowTitle.size}"
-                               Style="{StaticResource AgentsText}" />
+                    <TextBlock x:Name="Title" Text="{Binding Data.Title}" FontSize="{DynamicResource Design.type.rowTitle.size}"
+                               VerticalAlignment="Center" Style="{StaticResource AgentsText}" />
                     <Border Grid.Column="1" Margin="5,0,0,0" Padding="4,0" CornerRadius="4"
                             Background="{DynamicResource YaacRaised}" VerticalAlignment="Center"
                             Visibility="{Binding Data.IsSelf, Converter={StaticResource AgentsVisible}}">
@@ -204,34 +200,37 @@
                   </Grid>
                 </DockPanel>
                 <TextBlock x:Name="LastAction" Text="{Binding Data.LastAction}" Style="{StaticResource AgentsMeta}"
+                           Height="{DynamicResource Design.type.ui.line}" FontSize="{DynamicResource Design.type.ui.size}"
                            Visibility="{Binding Data.HasLastAction, Converter={StaticResource AgentsVisible}}" />
-                <StackPanel x:Name="DockDetails" Visibility="Collapsed">
-                  <DockPanel Visibility="{Binding Data.HasGit, Converter={StaticResource AgentsVisible}}">
-                    <TextBlock DockPanel.Dock="Right" Text="{Binding Data.Behind}" Foreground="{DynamicResource YaacMuted}" FontSize="11" />
-                    <TextBlock DockPanel.Dock="Right" Text="{Binding Data.Ahead}" Foreground="{DynamicResource YaacSuccess}" FontSize="11" />
-                    <TextBlock DockPanel.Dock="Right" Text="{Binding Data.Changes}" Foreground="{DynamicResource YaacWarning}" FontSize="11" />
-                    <Viewbox DockPanel.Dock="Left" Width="15" Height="15" Margin="0,0,3,0">
-                      <ContentControl Content="{Binding Data}" ContentTemplate="{StaticResource AgentsHarness}"
-                                      Focusable="False" IsTabStop="False" />
-                    </Viewbox>
-                    <TextBlock Text="{Binding Data.Branch}" Style="{StaticResource AgentsMeta}" />
-                  </DockPanel>
-                  <TextBlock Text="{Binding Data.Metadata}" Style="{StaticResource AgentsMeta}"
-                             Visibility="{Binding Data.HasMetadata, Converter={StaticResource AgentsVisible}}" />
-                  <TextBlock Text="{Binding Data.Activity}" Style="{StaticResource AgentsMeta}"
-                             Visibility="{Binding Data.HasActivity, Converter={StaticResource AgentsVisible}}" />
-                </StackPanel>
               </StackPanel>
             </Grid>
           </Button>
-          <local:PullRequestBadge Grid.Column="1" Badge="{Binding Data.Badge}" ThreadId="{Binding CommandId}"
-                                  Invoked="OnPrAction" FlyoutChanged="OnPrFlyoutChanged"
-                                  VerticalAlignment="Top" Margin="0,3,0,0" />
-          <Button x:Name="OptionsButton" Grid.Column="2" Content="⋯" Click="OnOptions"
-                  Style="{StaticResource AgentsLink}" Padding="4,0" Margin="1,1"
-                  VerticalAlignment="Top" FontSize="14" Foreground="{DynamicResource YaacMuted}"
-                  ToolTip="Agent actions" AutomationProperties.Name="Agent actions"
-                  Visibility="{Binding Data.HasActions, Converter={StaticResource AgentsVisible}}" />
+          <Grid VerticalAlignment="Bottom" Margin="{DynamicResource Design.row.padY.bottom}">
+            <DockPanel Margin="{DynamicResource Design.row.titleOffset.left}"
+                       Height="{DynamicResource Design.type.caption.line}">
+              <local:PullRequestBadge DockPanel.Dock="Right" Badge="{Binding Data.Badge}" ThreadId="{Binding CommandId}"
+                                      Invoked="OnPrAction" FlyoutChanged="OnPrFlyoutChanged"
+                                      Margin="{DynamicResource Design.row.padX.right}" />
+              <TextBlock DockPanel.Dock="Right" Text="{Binding Data.Behind}" Foreground="{DynamicResource YaacMuted}"
+                         Margin="{DynamicResource Design.space.xs.right}" FontSize="{DynamicResource Design.type.caption.size}" IsHitTestVisible="False" />
+              <TextBlock DockPanel.Dock="Right" Text="{Binding Data.Ahead}" Foreground="{DynamicResource YaacSuccess}"
+                         Margin="{DynamicResource Design.space.xs.right}" FontSize="{DynamicResource Design.type.caption.size}" IsHitTestVisible="False" />
+              <TextBlock DockPanel.Dock="Right" Text="{Binding Data.Changes}" Foreground="{DynamicResource YaacWarning}"
+                         Margin="{DynamicResource Design.space.xs.right}" FontSize="{DynamicResource Design.type.caption.size}" IsHitTestVisible="False" />
+              <Viewbox DockPanel.Dock="Left" Width="{DynamicResource Design.type.caption.size}"
+                       Height="{DynamicResource Design.type.caption.size}" Margin="{DynamicResource Design.space.xs.right}" IsHitTestVisible="False">
+                <ContentControl Content="{Binding Data}" ContentTemplate="{StaticResource AgentsHarness}"
+                                Focusable="False" IsTabStop="False" />
+              </Viewbox>
+              <TextBlock Text="{Binding Data.Footer}" Style="{StaticResource AgentsMeta}" IsHitTestVisible="False" />
+            </DockPanel>
+          </Grid>
+          <Button x:Name="OptionsButton" Content="{DynamicResource Design.icons.more}" Click="OnOptions"
+                  Style="{StaticResource AgentsLink}" FontFamily="{DynamicResource YaacIconFont}" Padding="0"
+                  Height="{DynamicResource Design.type.rowTitle.line}" Width="{DynamicResource Design.type.rowTitle.line}"
+                  VerticalAlignment="Top" HorizontalAlignment="Right" IsTabStop="False"
+                  Foreground="{DynamicResource YaacMuted}" Background="{DynamicResource YaacRaised}"
+                  ToolTip="Agent actions" AutomationProperties.Name="Agent actions" Visibility="Collapsed" />
         </Grid>
       </Border>
       <DataTemplate.Triggers>
@@ -241,9 +240,14 @@
           <Setter TargetName="CardLogo" Property="Visibility" Value="Collapsed" />
           <Setter TargetName="DockMark" Property="Visibility" Value="Visible" />
           <Setter TargetName="MarkWord" Property="Visibility" Value="Visible" />
-          <Setter TargetName="DockDetails" Property="Visibility" Value="Visible" />
-          <Setter TargetName="LastAction" Property="Visibility" Value="Collapsed" />
         </DataTrigger>
+        <MultiDataTrigger>
+          <MultiDataTrigger.Conditions>
+            <Condition Binding="{Binding Data.HasActions}" Value="True" />
+            <Condition Binding="{Binding IsMouseOver, ElementName=Row}" Value="True" />
+          </MultiDataTrigger.Conditions>
+          <Setter TargetName="OptionsButton" Property="Visibility" Value="Visible" />
+        </MultiDataTrigger>
         <DataTrigger Binding="{Binding Data.Unseen}" Value="True">
           <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource YaacUnread}" />
         </DataTrigger>

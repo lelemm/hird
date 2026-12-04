@@ -132,7 +132,7 @@ internal sealed record AgentsData
     public bool HasMetadata => Metadata.Length > 0;
     public bool HasAge => Age.Length > 0;
     public bool HasActivity => Activity.Length > 0;
-    public bool HasGit => Branch.Length + Changes.Length + Ahead.Length + Behind.Length > 0;
+    public string Footer => Branch.Length > 0 && Metadata.Length > 0 ? $"{Branch} · {Metadata}" : Branch + Metadata;
 }
 
 internal sealed record AgentsGroup(string Id, string Label, string Glyph, int? Count,
