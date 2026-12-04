@@ -170,10 +170,12 @@ fn ssh_flow(app: &YaacApp, flow: &shared::Flow) -> Value {
                     input["show"] = json!(reveal.is_some());
                     input["showLabel"] = json!(shared::SHOW_CREDENTIAL);
                     input["hideLabel"] = json!(shared::HIDE_CREDENTIAL);
+                    input["actionAnchor"] = json!(reveal.map(|action| format!("{base}.action.{}", action.id.as_str())));
                 }
                 FieldId::KeyPath if browse.is_some() => {
                     input["type"] = json!("file");
                     input["browseLabel"] = json!(browse.map(|item| &item.label));
+                    input["actionAnchor"] = json!(browse.map(|action| format!("{base}.action.{}", action.id.as_str())));
                 }
                 _ => {}
             }
@@ -207,8 +209,15 @@ fn ssh_flow(app: &YaacApp, flow: &shared::Flow) -> Value {
             _ => button,
         })
     }).collect();
+    let layout = shared::SSH_FLOW_ACTIONS_LAYOUT;
     rows.push(json!({
         "id": "input", "layout": "form", "detail": flow.note, "fields": fields, "actions": actions,
+        "formActions": { "gapBefore": layout.gap_before, "spacing": layout.spacing },
+        "sshSignIn": (flow.step == Step::SignIn).then(|| {
+            let layout = shared::SSH_SIGN_IN_LAYOUT;
+            json!({ "columnGap": layout.column_gap, "groupGap": layout.field_group_gap,
+                "fieldWidthAtLeast": layout.field_width_at_least })
+        }),
     }));
     with(section(flow.step.as_str(), &flow.title, rows), json!({
         "kind": "panel", "anchor": base, "focus": true,

@@ -482,6 +482,28 @@ pub struct Flow {
     pub actions: Vec<ActionView>,
 }
 
+pub struct SshFlowActionsLayout {
+    pub gap_before: f32,
+    pub spacing: f32,
+}
+
+pub const SSH_FLOW_ACTIONS_LAYOUT: SshFlowActionsLayout = SshFlowActionsLayout {
+    gap_before: crate::design::depth::DIALOG_ACTIONS_GAP,
+    spacing: crate::design::space::S,
+};
+
+pub struct SshSignInLayout {
+    pub column_gap: f32,
+    pub field_group_gap: f32,
+    pub field_width_at_least: f32,
+}
+
+pub const SSH_SIGN_IN_LAYOUT: SshSignInLayout = SshSignInLayout {
+    column_gap: crate::design::space::S,
+    field_group_gap: crate::design::depth::DIALOG_GROUP_GAP,
+    field_width_at_least: crate::design::space::XXL * 9.0,
+};
+
 impl Flow {
     fn new(step: Step, title: &str) -> Self {
         Self {

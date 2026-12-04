@@ -467,9 +467,11 @@ public partial class SettingsView
             }
             foreach (var row in rows.Values)
             {
+                var contentWidth = Math.Max(0, width - Root.Padding.Left - Root.Padding.Right);
                 row.ResizeSavedHub(width);
                 row.ResizeAppearance(width);
-                row.ResizeDistro(Math.Max(0, width - Root.Padding.Left - Root.Padding.Right));
+                row.ResizeDistro(contentWidth);
+                row.ResizeSshSignIn(contentWidth);
             }
             if (targetSlots.Length == 0) return;
             var targets = rows.Values.Where(row => row.IsTarget).ToArray();
@@ -531,6 +533,7 @@ public partial class SettingsView
         private Button? nameButton;
         private string nameActionId = "";
         private JsonElement nameActionValues;
+        private (double ColumnGap, double GroupGap, double FieldWidthAtLeast)? sshSignIn;
         private readonly WrapPanel fieldHost = new();
         private readonly WrapPanel actionHost = new();
         private readonly Grid targetHost = new();
@@ -647,6 +650,10 @@ public partial class SettingsView
                     Arrange(fieldHost, fields, Items(row, "fields"), item => Str(item, "id"),
                         item => new Field(owner, DraftChanged, Str(item, "id"), PreviewAppearanceFont), (field, item) => field.Apply(item, reset),
                         field => field.Root, field => field.Detach());
+                    sshSignIn = row.Value("sshSignIn") is { ValueKind: JsonValueKind.Object } signIn
+                        ? (signIn.GetProperty("columnGap").GetDouble(), signIn.GetProperty("groupGap").GetDouble(),
+                            signIn.GetProperty("fieldWidthAtLeast").GetDouble())
+                        : null;
                     PositionActions(layout);
                     if (Flag(row, "controlsFirst"))
                         PositionStatusForm(row);
@@ -678,6 +685,12 @@ public partial class SettingsView
                     action => action.Root);
                 if (row.Value("formHeader") is { ValueKind: JsonValueKind.Object } formHeader)
                     PositionFormHeader(formHeader);
+                if (row.Value("formActions") is { ValueKind: JsonValueKind.Object } formActions)
+                {
+                    var spacing = formActions.GetProperty("spacing").GetDouble();
+                    actionHost.Margin = new Thickness(0, actions.Count == 0 ? 0 : formActions.GetProperty("gapBefore").GetDouble(), 0, 0);
+                    foreach (var action in actions.Values) action.SetFormButtonGeometry(spacing);
+                }
                 if (!actionsOnly) ApplyAppearance(row);
                 if (Flag(row, "distroLayout")) ApplyDistro(row);
                 if (Flag(row, "providerForm")) ApplyProviderForm();
@@ -697,6 +710,14 @@ public partial class SettingsView
         {
             SayRich(status, state);
             status.Foreground = owner.Tone(tone.Length == 0 ? "accent" : tone);
+        }
+
+        public void ResizeSshSignIn(double room)
+        {
+            if (sshSignIn is not { } layout || room <= 0) return;
+            var width = Math.Max((room - layout.ColumnGap) / 2, Math.Min(room, layout.FieldWidthAtLeast));
+            foreach (var field in fields.Values)
+                field.SizeSshSignIn(room, width, layout.ColumnGap, layout.GroupGap);
         }
 
         private void PositionFormHeader(JsonElement header)

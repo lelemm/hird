@@ -141,15 +141,6 @@ public partial class SettingsView
                 var name = Str(field, "label");
                 var hint = Str(field, "placeholder");
                 var description = Str(field, "detail");
-                if (Str(field, "anchor") == "settings.flow.signIn.field.keyPath" && type == "file")
-                {
-                    Root.MaxWidth = double.PositiveInfinity;
-                    if (text?.Parent is Grid pathGrid) pathGrid.Width = 380;
-                    Root.SetBinding(FrameworkElement.WidthProperty, new Binding(nameof(FrameworkElement.ActualWidth))
-                    {
-                        RelativeSource = new RelativeSource(RelativeSourceMode.FindAncestor, typeof(WrapPanel), 1)
-                    });
-                }
                 Say(label, name);
                 owner.SayDetail(detail, description);
                 Say(placeholder, hint);
@@ -163,7 +154,10 @@ public partial class SettingsView
                     Describe(input, description);
                 }
                 if (reveal is not null)
+                {
                     AutomationProperties.SetName(reveal, name);
+                    AutomationProperties.SetAutomationId(reveal, Str(field, "anchor"));
+                }
 
                 panelField = Flag(field, "panelField");
                 if (type == "textarea" && text is not null)
@@ -191,11 +185,17 @@ public partial class SettingsView
                 selectorScope = Str(field, "menu");
                 selectorPlaceholder = hint;
                 if (browseButton is not null)
+                {
                     browseButton.Content = Str(field, "browseLabel", "Browse…");
+                    AutomationProperties.SetAutomationId(browseButton, Str(field, "actionAnchor"));
+                }
                 showLabel = Str(field, "showLabel", "Show");
                 hideLabel = Str(field, "hideLabel", "Hide");
                 if (revealButton is not null)
+                {
                     revealButton.Content = revealed ? hideLabel : showLabel;
+                    AutomationProperties.SetAutomationId(revealButton, Str(field, "actionAnchor"));
+                }
 
                 fontSample = Str(field, "sample");
                 codeFont = Flag(field, "codeFont");
@@ -728,6 +728,58 @@ public partial class SettingsView
                 inner.Height = Metric("control.height");
             }
             if (text is not null) text.Height = Metric("control.height");
+        }
+
+        public void SizeSshSignIn(double room, double width, double columnGap, double groupGap)
+        {
+            Root.MaxWidth = double.PositiveInfinity;
+            Root.Width = room;
+            Root.Margin = new Thickness(0, groupGap, 0, 0);
+            if (radios is not null)
+            {
+                foreach (var option in options.Values.OfType<RadioButton>())
+                {
+                    option.Style = (Style)owner.FindResource("YaacSettingsSignInMethod");
+                    var caption = AutomationProperties.GetName(option);
+                    option.Content = PreferenceText(caption, "ui");
+                    ((TextBlock)option.Content).Name = "SettingName";
+                    option.Width = Math.Ceiling(owner.SettingsTextWidth(caption, "ui") + 2 * Metric("control.padX"));
+                    option.Margin = new Thickness(0, 0, columnGap, 0);
+                }
+                return;
+            }
+
+            if ((revealButton ?? browseButton) is Button button)
+            {
+                button.Style = (Style)owner.FindResource("YaacQuietButton");
+                button.Padding = new Thickness(Metric("control.padX"), 0, Metric("control.padX"), 0);
+                button.Margin = new Thickness(columnGap, 0, 0, 0);
+                button.Height = Metric("control.height");
+                button.MinHeight = button.Height;
+                var caption = button.Content as TextBlock ?? PreferenceText(button.Content as string ?? "", "ui");
+                caption.Name = "SettingName";
+                button.Content = caption;
+                var actionWidth = Math.Ceiling(owner.SettingsTextWidth(caption.Text, "ui") + 2 * Metric("control.padX"));
+                width = Math.Min(width, Math.Max(1, room - actionWidth - columnGap));
+            }
+            label.FontWeight = FontWeights.Normal;
+            label.Width = detail.Width = width;
+            label.HorizontalAlignment = detail.HorizontalAlignment = HorizontalAlignment.Left;
+            label.LineHeight = Metric("type.caption.line");
+            label.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+            label.Margin = new Thickness(0, 0, 0, Metric("space.labelGap"));
+            label.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
+            detail.Margin = new Thickness(0, Metric("space.labelGap"), 0, 0);
+            var input = (FrameworkElement?)secret ?? text;
+            if (input?.Parent is Grid grid) grid.Width = width;
+            foreach (var box in new Control?[] { secret, reveal, text })
+            {
+                if (box is null) continue;
+                box.Height = Metric("control.height");
+                box.VerticalContentAlignment = VerticalAlignment.Center;
+                box.Padding = new Thickness(Metric("control.inputPadX"), 0, Metric("control.inputPadX"), 0);
+                box.SetResourceReference(Control.FontSizeProperty, "Design.type.ui.size");
+            }
         }
 
         private void SyncSelection()

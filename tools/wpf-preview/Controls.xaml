@@ -432,6 +432,33 @@
     <Setter Property="MinHeight" Value="22" />
     <Setter Property="Padding" Value="6,2" />
   </Style>
+  <Style x:Key="YaacSettingsSignInMethod" TargetType="RadioButton" BasedOn="{StaticResource {x:Type RadioButton}}">
+    <Setter Property="Height" Value="{DynamicResource Design.control.height}" />
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="Foreground" Value="{DynamicResource YaacText}" />
+    <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="RadioButton">
+          <Border x:Name="Plate" Background="{TemplateBinding Background}" BorderBrush="Transparent"
+                  CornerRadius="{DynamicResource Design.radius.control.corners}" BorderThickness="{DynamicResource Design.line.focus.thickness}">
+            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+              <Setter TargetName="Plate" Property="Background" Value="{DynamicResource YaacRaised}" />
+            </Trigger>
+            <Trigger Property="IsChecked" Value="True">
+              <Setter TargetName="Plate" Property="Background" Value="{DynamicResource YaacSelected}" />
+            </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+              <Setter TargetName="Plate" Property="BorderBrush" Value="{DynamicResource YaacFocus}" />
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
   <Style x:Key="YaacTranscriptChevron" TargetType="Button" BasedOn="{StaticResource YaacQuietButton}">
     <Setter Property="Template">
       <Setter.Value>

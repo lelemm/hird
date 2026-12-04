@@ -987,8 +987,10 @@ fn inline_flow(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>, flow: 
             .iter()
             .any(|action| !matches!(action.id, ActionId::Reveal | ActionId::Browse))
         {
-            ui.add_space(depth::DIALOG_ACTIONS_GAP);
+            let layout = yaac_core::settings::targets_page::SSH_FLOW_ACTIONS_LAYOUT;
+            ui.add_space(layout.gap_before);
             ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = layout.spacing;
                 for action in flow
                     .actions
                     .iter()
@@ -1042,8 +1044,9 @@ fn flow_fields<'a>(
     focus: &mut bool,
     activated: &mut Option<(&'a ActionView, Id)>,
 ) -> bool {
+    let layout = yaac_core::settings::targets_page::SSH_SIGN_IN_LAYOUT;
     let mut enter = false;
-    let width = (ui.available_width() - space::S) / 2.0;
+    let width = (ui.available_width() - layout.column_gap) / 2.0;
     let mut field = |ui: &mut Ui, f: &Field, width: f32| {
         let response = match f.id {
             FieldId::Name => edit_field(ui, p, prefix, f, width, &mut panel.name),
@@ -1082,7 +1085,7 @@ fn flow_fields<'a>(
     if flow.step == Step::Form && width >= space::XXL * 4.0 {
         for (index, pair) in flow.fields.chunks(2).enumerate() {
             if index > 0 {
-                ui.add_space(depth::DIALOG_GROUP_GAP);
+                ui.add_space(layout.field_group_gap);
             }
             ui.horizontal_top(|ui| {
                 for f in pair {
@@ -1093,10 +1096,10 @@ fn flow_fields<'a>(
     } else {
         for (index, f) in flow.fields.iter().enumerate() {
             if index > 0 {
-                ui.add_space(depth::DIALOG_GROUP_GAP);
+                ui.add_space(layout.field_group_gap);
             }
             let room = ui.available_width();
-            let width = width.max(room.min(space::XXL * 9.0));
+            let width = width.max(room.min(layout.field_width_at_least));
             if let Some(action) = flow.actions.iter().find(|a| {
                 matches!(
                     (f.id, a.id),
@@ -1105,7 +1108,7 @@ fn flow_fields<'a>(
                 )
             }) {
                 let action_width = ux::button_size(ui, &button_text(action)).x;
-                let field_width = width.min((room - action_width - space::S).max(1.0));
+                let field_width = width.min((room - action_width - layout.column_gap).max(1.0));
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| field(ui, f, field_width));
                     ui.vertical(|ui| {
