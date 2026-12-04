@@ -79,3 +79,14 @@ all data before its exit event, also under load, and a paused PTY holds its exit
 check: whether the hub tears down the relay on `terminal/exited` while data frames for that
 stream are still in flight (daemon → hub, or hub → window), and the daemon's attachment removal
 in `terminals.ts` `pump()` racing late output. Not seen without artificial load.
+
+## Delete review follow-ups
+
+1. A stale native deletion notice can leave a verified live session read-only.
+   YAAC retains its pending question, but refuses to forward the answer even
+   when the harness can still accept it. Recheck the bound session's identity
+   and availability before clearing the report.
+2. A fresh window has no operation ID for a saved mesh answer after a
+   transient session lookup failure. Submit in the original window checks
+   that operation. The fresh window needs a way to check the same saved
+   answer without creating a second operation.

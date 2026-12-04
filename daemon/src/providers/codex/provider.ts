@@ -40,6 +40,7 @@ import { incomingBytes, Persistence, StorageBackpressure } from "../../util/pers
 import type { IngressSource } from "../ingress.js";
 import { recoveryJson, recoveryObject, RecoveryError } from "../../util/recovery.js";
 import { sampleArchiveSpace, sampleCodexArchiveSpace } from "../../session/retention-space.js";
+import { captureDeleteFootprint, classifyDelete } from "../delete-footprint.js";
 import { QUESTION_INSTRUCTIONS, QUESTION_SERVER_NAME, QUESTION_TIMEOUT_SECS } from "../../mesh/user-questions.js";
 import type {
   ExternalControl,
@@ -50,6 +51,8 @@ import type {
   ItemPage,
   MeshHooks,
   NativeArchiveMember,
+  NativeDeleteMember,
+  NativeDeleteObservation,
   NativeId,
   PageRequest,
   ScanRequest,
@@ -1829,6 +1832,11 @@ export class CodexProvider implements HarnessProvider {
     }
   }
 
+  hasPendingRequest(thread: NativeId, requestId: string): boolean {
+    const live = this.requests.get(requestId);
+    return live?.mapped.threadId === thread && live.gen === this.gen;
+  }
+
   async respond(thread: NativeId, requestId: string, response: RequestResponse): Promise<void> {
     const live = this.requests.get(requestId);
     if (!live || live.finishing || live.mapped.threadId !== thread) throw new Error(`request ${requestId} is not pending in this Codex thread`);
@@ -2006,26 +2014,28 @@ export class CodexProvider implements HarnessProvider {
     await conn.request("thread/archive", { threadId: thread });
   }
 
+  private async listRetentionThreads(conn: CodexConnection, archived: boolean, filter: Record<string, unknown>): Promise<Thread[]> {
+    const threads: Thread[] = [];
+    const cursors = new Set<string>();
+    let cursor: string | null = null;
+    do {
+      const result: Paged<Thread> = await conn.request("thread/list", {
+        archived, cursor, limit: 100, sourceKinds: THREAD_SOURCE_KINDS, ...filter,
+      }) as Paged<Thread>;
+      if (!Array.isArray(result.data)) throw new Error("Codex returned an incomplete archive inventory.");
+      threads.push(...result.data);
+      cursor = result.nextCursor ?? null;
+      if (threads.length > 10_000 || cursors.size >= 100 || (cursor && cursors.has(cursor))) {
+        throw new Error("Codex's archive inventory exceeds the supported review size.");
+      }
+      if (cursor) cursors.add(cursor);
+    } while (cursor);
+    return threads;
+  }
+
   async inspectArchiveScope(root: NativeId, archive: boolean): Promise<NativeArchiveMember[]> {
     const conn = await this.ensure();
-    const listed = async (archived: boolean, filter: Record<string, unknown>): Promise<Thread[]> => {
-      const threads: Thread[] = [];
-      const cursors = new Set<string>();
-      let cursor: string | null = null;
-      do {
-        const result: Paged<Thread> = await conn.request("thread/list", {
-          archived, cursor, limit: 100, sourceKinds: THREAD_SOURCE_KINDS, ...filter,
-        }) as Paged<Thread>;
-        if (!Array.isArray(result.data)) throw new Error("Codex returned an incomplete archive inventory.");
-        threads.push(...result.data);
-        cursor = result.nextCursor ?? null;
-        if (threads.length > 10_000 || cursors.size >= 100 || (cursor && cursors.has(cursor))) {
-          throw new Error("Codex's archive inventory exceeds the supported review size.");
-        }
-        if (cursor) cursors.add(cursor);
-      } while (cursor);
-      return threads;
-    };
+    const listed = (archived: boolean, filter: Record<string, unknown>) => this.listRetentionThreads(conn, archived, filter);
     const roots = await Promise.all([listed(false, { includedThreadIds: [root] }), listed(true, { includedThreadIds: [root] })]);
     if (roots.flat().length !== 1 || roots.flat()[0]?.id !== root) {
       throw new Error("Codex could not verify the requested native archive root.");
@@ -2104,6 +2114,67 @@ export class CodexProvider implements HarnessProvider {
     }));
   }
 
+  async inspectDeleteScope(root: NativeId): Promise<NativeDeleteMember[]> {
+    const conn = await this.ensure();
+    if (!this.init?.codexHome) throw new Error("Codex did not identify the native Delete store.");
+    const home = fs.realpathSync(this.init.codexHome);
+    const members = await this.inspectArchiveScope(root, true);
+    const result: NativeDeleteMember[] = [];
+    for (const member of members) {
+      const native = member.info.native;
+      const { thread } = await conn.request("thread/read", { threadId: native, includeTurns: false }) as {
+        thread: Thread & { path?: string | null };
+      };
+      if (thread?.id !== native || !thread.path || thread.parentThreadId !== member.info.parent
+        && (thread.parentThreadId || member.info.parent)) {
+        throw new Error("Codex could not bind a Delete rollout to the reviewed native identity.");
+      }
+      const relative = path.relative(home, thread.path);
+      if (!/^(?:sessions|archived_sessions)[\\/]/.test(relative)) {
+        throw new Error("The Codex rollout is outside the verified native store.");
+      }
+      const footprint = captureDeleteFootprint(home, [thread.path], path.join(home, relative.split(path.sep)[0]!));
+      if (footprint.entries.length !== 1 || footprint.entries[0]?.identity?.kind !== "file") {
+        throw new Error("Codex did not supply a verified native rollout file.");
+      }
+      // The Codex command can delete descendants with the root. The
+      // coordinator must remove reviewed leaves first.
+      result.push({ ...member, scopeRoot: native, footprint });
+    }
+    return result;
+  }
+
+  async observeDelete(member: NativeDeleteMember): Promise<NativeDeleteObservation> {
+    const conn = await this.ensure();
+    if (!member.footprint || !this.init?.codexHome || fs.realpathSync(this.init.codexHome) !== member.footprint.store) {
+      throw new Error("The reviewed Codex store changed before read-back.");
+    }
+    const native = member.info.native;
+    const filter = { includedThreadIds: [native],
+      ...(member.info.parent ? { parentThreadId: member.info.parent } : {}) };
+    const matches = (await Promise.all([false, true].map((archived) =>
+      this.listRetentionThreads(conn, archived, filter)))).flat();
+    if (matches.length > 1 || matches.some((thread) => thread.id !== native)) {
+      throw new Error("Codex did not positively account for the deleted session in its index.");
+    }
+    if (matches[0] && (threadInfo(matches[0], false).createdAt !== member.info.createdAt
+      || (matches[0].parentThreadId ?? null) !== (member.info.parent ?? null))) {
+      throw new Error("A different Codex session or ancestry appeared during Delete read-back.");
+    }
+    if (!matches.length) {
+      const descendants = (await Promise.all([false, true].map((archived) =>
+        this.listRetentionThreads(conn, archived, { ancestorThreadId: native })))).flat();
+      if (descendants.length) return { disposition: "partial", detail: "Codex still lists a native descendant." };
+      try {
+        await conn.request("thread/read", { threadId: native, includeTurns: false });
+        throw new Error("Codex can still read the session despite its absence from the native listing.");
+      } catch (error) {
+        if (!(error instanceof CodexRpcError) || error.code !== -32600 || error.message !== `thread not loaded: ${native}`) throw error;
+      }
+    }
+    return classifyDelete(member.footprint, matches.length === 1);
+  }
+
   async releaseArchiveViews(members: readonly NativeId[]): Promise<void> {
     const connection = await this.ensure();
     const requests = new Set([...this.requests.values()].map((request) => request.mapped.threadId));
@@ -2121,7 +2192,11 @@ export class CodexProvider implements HarnessProvider {
     }
   }
 
-  async archiveSpace(members: readonly NativeId[]) {
+  deleteSpace(members: readonly NativeId[]) {
+    return this.archiveSpace(members, true);
+  }
+
+  async archiveSpace(members: readonly NativeId[], deleting = false) {
     const connection = await this.ensure();
     const home = this.init?.codexHome;
     if (!home) throw new Error("Codex did not identify the archive store.");
@@ -2131,7 +2206,7 @@ export class CodexProvider implements HarnessProvider {
       throw new Error("Codex did not identify the native database volume.");
     }
     const sqliteHome = typeof configured === "string" ? configured : home;
-    const database = sampleCodexArchiveSpace(sqliteHome);
+    const database = sampleCodexArchiveSpace(sqliteHome, deleting);
     const rollouts = sampleArchiveSpace(home, 0);
     const volumes = database.device === rollouts.device ? [database] : [database, rollouts];
     for (const folder of ["sessions", "archived_sessions"]) {

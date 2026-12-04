@@ -686,7 +686,7 @@ export interface BrowserTypeParams {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type Capability = "channels" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "fileView" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "threadFamilyRetention" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
+export type Capability = "channels" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "fileView" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "threadFamilyRetention" | "threadFamilyDelete" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
 
 /**
  * Complete bundle staged on a target on demand.
@@ -2446,6 +2446,10 @@ export interface HousekeepingReserveParams {
    * Coordinator epoch, incremented if custody moves.
    */
   coordinatorEpoch: number;
+  /**
+   * Global Delete addresses whose local inbox or source outbox must close.
+   */
+  deleteAddresses?: Address[] | null;
   /**
    * Root of the complete reviewed family.
    */
@@ -5170,7 +5174,7 @@ export interface Receipt {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type ReceiptReason = "targetOffline" | "hubUnavailable" | "recipientBusy" | "awaitingUser" | "inUseElsewhere" | "budgetExhausted" | "unknownAddress" | "threadDeleted" | "limitExceeded" | "policyDenied" | "remoteDisallowed" | "stopped" | "notBeneathSender";
+export type ReceiptReason = "targetOffline" | "hubUnavailable" | "recipientBusy" | "awaitingUser" | "inUseElsewhere" | "budgetExhausted" | "unknownAddress" | "threadDeleted" | "recipient_deleting" | "limitExceeded" | "policyDenied" | "remoteDisallowed" | "stopped" | "notBeneathSender";
 
 /**
  * How far a message got.
@@ -6359,7 +6363,7 @@ export interface ThreadEventParams {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type ThreadFamilyAction = "archive" | "restore";
+export type ThreadFamilyAction = "archive" | "restore" | "delete";
 
 /**
  * Verify and apply one native scope already covered by the participant's lease.
@@ -6436,7 +6440,7 @@ export interface ThreadFamilyBlocker {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type ThreadFamilyDisposition = "done" | "already" | "blocked" | "failed" | "unresolved";
+export type ThreadFamilyDisposition = "done" | "already" | "blocked" | "failed" | "deleted" | "partial" | "unresolved";
 
 /**
  * Verified parent-to-worker edge for a family forecast.

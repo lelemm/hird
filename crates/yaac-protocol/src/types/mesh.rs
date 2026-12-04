@@ -113,6 +113,8 @@ open_enum! {
         UnknownAddress = "unknownAddress",
         /// The recipient was deleted.
         ThreadDeleted = "threadDeleted",
+        /// Delete closed admission before this message could be accepted.
+        RecipientDeleting = "recipient_deleting",
         /// A mesh limit was exceeded.
         LimitExceeded = "limitExceeded",
         /// The mesh policy refused it.

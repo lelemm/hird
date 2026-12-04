@@ -53,8 +53,10 @@ export function createMeshServer(call: ToolCaller, version = "1"): McpServer {
 /** Serves one bridge connection: `handle` runs each call as the ticket's thread. */
 export function serveBridge(socket: Socket, handle: (ticket: string, call: MeshToolCall) => Promise<MeshToolResult>, log: (l: string) => void): void {
   let ticket: string | null = null;
+  let questionReceipts = false;
   let buf = "";
   const inflight = new Map<number, AbortController>();
+  const questionAcks = new Map<number, () => void>();
   const write = (o: unknown) => {
     if (!socket.destroyed) socket.write(`${JSON.stringify(o)}\n`);
   };
@@ -71,7 +73,10 @@ export function serveBridge(socket: Socket, handle: (ticket: string, call: MeshT
       const line = buf.slice(0, nl);
       buf = buf.slice(nl + 1);
       if (!line.trim()) continue;
-      let msg: { t?: string; id?: number; ticket?: string; tool?: string; args?: Record<string, unknown>; meta?: Record<string, unknown> | null; question?: MeshToolCall["question"] };
+      let msg: {
+        t?: string; id?: number; ticket?: string; tool?: string; args?: Record<string, unknown>;
+        meta?: Record<string, unknown> | null; question?: MeshToolCall["question"]; questionReceipts?: boolean;
+      };
       try {
         msg = JSON.parse(line);
       } catch {
@@ -80,6 +85,13 @@ export function serveBridge(socket: Socket, handle: (ticket: string, call: MeshT
       }
       if (msg.t === "hello" && typeof msg.ticket === "string") {
         ticket = msg.ticket;
+        questionReceipts = msg.questionReceipts === true;
+        continue;
+      }
+      if (msg.t === "questionAck" && typeof msg.id === "number") {
+        const acknowledge = questionAcks.get(msg.id);
+        questionAcks.delete(msg.id);
+        acknowledge?.();
         continue;
       }
       if (msg.t === "cancel" && typeof msg.id === "number") {
@@ -94,18 +106,43 @@ export function serveBridge(socket: Socket, handle: (ticket: string, call: MeshT
         }
         const abort = new AbortController();
         inflight.set(id, abort);
-        void handle(ticket, { tool: msg.tool, args: msg.args ?? {}, meta: msg.meta ?? null, signal: abort.signal, question: msg.question })
+        void handle(ticket, {
+          tool: msg.tool, args: msg.args ?? {}, meta: msg.meta ?? null, signal: abort.signal,
+          question: msg.question, deferQuestionHandoff: true,
+        })
           .catch((e): MeshToolResult => ({ text: readable(e), isError: true }))
-          .then((r) => {
-            inflight.delete(id);
-            write({ t: "result", id, ...r });
-          });
+          .then(async (r) => {
+            if (socket.destroyed || abort.signal.aborted) return;
+            const { questionHandoff, ...result } = r;
+            if (!questionHandoff) {
+              write({ t: "result", id, ...result });
+              return;
+            }
+            const begun = await questionHandoff.begin?.();
+            if (socket.destroyed || abort.signal.aborted) return;
+            if (!begun) {
+              write({ t: "result", id, text: "The answer is saved in YAAC. Its delivery is still pending.", isError: true });
+              return;
+            }
+            if (questionReceipts) {
+              questionAcks.set(id, questionHandoff.acknowledge);
+              write({ t: "result", id, ...result, questionReceipt: questionHandoff.receipt });
+            } else {
+              // Older bridges can receive the answer but cannot confirm it.
+              // A socket write is not an acknowledgement from the waiter.
+              write({ t: "result", id, ...result });
+            }
+          }).catch((error) => {
+            log(`mcp bridge: could not publish tool result: ${readable(error)}`);
+            if (!abort.signal.aborted) write({ t: "result", id, text: readable(error), isError: true });
+          }).finally(() => inflight.delete(id));
       }
     }
   });
   socket.on("close", () => {
     for (const a of inflight.values()) a.abort(BRIDGE_DISCONNECTED);
     inflight.clear();
+    questionAcks.clear();
   });
   socket.on("error", () => {});
 }

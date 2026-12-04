@@ -1,9 +1,12 @@
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
+import { execFile } from "node:child_process";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { ASK_USER_QUESTIONS } from "../src/mesh/user-questions.js";
-import type { RequestResponse } from "../src/protocol/generated/types.js";
+import type { RequestResponse, ThreadSyncResult } from "../src/protocol/generated/types.js";
 import type { Daemon } from "../src/session/daemon.js";
 import { client, FAKE, fakeOf, opId, RpcFailure, startDaemon, startThread, tmpHome, until } from "./helpers.js";
 import { kinds, untilIdle } from "./mesh-helpers.js";
@@ -112,6 +115,8 @@ test("after cancellation of the MCP call, the question stays open and its answer
     const params = { opId: opId(), threadId, requestId: item.requestId, response };
     await c.request("request/respond", params);
     await c.request("request/respond", params);
+    await until(async () => (await kinds(c, threadId, "userMessage")).some(m => m.opId === params.opId),
+      "the durable follow-up to reach the next turn");
     await untilIdle(d, threadId);
     const messages = await kinds(c, threadId, "userMessage");
     const late = messages.filter(m => m.opId === params.opId);
@@ -122,4 +127,200 @@ test("after cancellation of the MCP call, the question stays open and its answer
     await d.stop("test");
     fs.rmSync(home, { recursive: true, force: true });
   }
+});
+
+const crashFixture = fileURLToPath(new URL("./fixtures/mesh-question-crash.js", import.meta.url));
+
+async function meshCrash(t: TestContext, surviving: boolean, cut = "question", exitCode = 90) {
+  const home = tmpHome("yaac-mesh-crash-");
+  let close = async () => {};
+  t.after(async () => {
+    await close();
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  await assert.rejects(promisify(execFile)(process.execPath, [crashFixture, home, cut]), { code: exitCode });
+  const { threadId, turnId, native, requestId, storeDir, recordDir } = JSON.parse(
+    fs.readFileSync(path.join(home, "mesh-crash.json"), "utf8"),
+  ) as { threadId: string; turnId: string; native: string; requestId: string; storeDir: string; recordDir: string };
+  if (surviving) fs.writeFileSync(path.join(storeDir, "survivors.json"), JSON.stringify([{ native, turnId }]));
+  return {
+    home, threadId, turnId, native, requestId, recordDir,
+    params: { threadId, requestId, opId: "mesh-answer-crash", response: { requestKind: "question", answers: { q1: { selected: ["No"] } } } },
+    async open() {
+      await close();
+      const d = await startDaemon(home);
+      const c = await client(d, "c_test", "fixture");
+      close = async () => {
+        await c.close();
+        await d.stop("test");
+      };
+      return { d, c, rt: d.core.thread(threadId)!, fake: fakeOf(d) };
+    },
+  };
+}
+
+for (const route of ["completed turn", "reattached tool"] as const) {
+  test(`an answer saved without a mesh connection survives another daemon restart and reaches the ${route} once`, async (t) => {
+    const { params, open, threadId, turnId, native, requestId, recordDir } = await meshCrash(t, true);
+    let { d, c, rt, fake } = await open();
+    assert.equal(rt.activeTurn, turnId);
+    await assert.rejects(c.request("request/respond", params), {
+      code: "question_pending", message: /Your answer is saved.*Waiting for the original question/,
+    });
+    assert.equal((await kinds(c, threadId, "request"))[0]?.state, "pending");
+    assert.equal(rt.userQueue.length, 0);
+    assert.equal(fake.received.length, 0);
+    const [draft] = JSON.parse(fs.readFileSync(path.join(recordDir, "requests.json"), "utf8"));
+    assert.equal(draft.state, "pending");
+    assert.equal(draft.meshQuestion.answerIntent.opId, params.opId);
+    assert.deepEqual(draft.meshQuestion.answerIntent.resolution.answer, { requestKind: "question", answers: { q1: { selected: ["No"] } } });
+
+    ({ d, c, rt, fake } = await open());
+    assert.equal(rt.activeTurn, turnId);
+    await assert.rejects(c.request("request/respond", params), { code: "question_pending" });
+    await assert.rejects(c.request("request/respond", {
+      ...params, opId: opId(), response: { requestKind: "question", answers: { q1: { selected: ["Yes"] } } },
+    }), { code: "question_pending", message: /already saved/ });
+    const sync = await c.request<ThreadSyncResult>("thread/sync", {});
+    assert.equal(sync.changed?.find(row => row.id === threadId)?.state, "needsAttention");
+    const waiting = (await kinds(c, threadId, "notice")).filter(item => item.id === `notice:mesh-answer-pending:${requestId}`);
+    assert.equal(waiting.length, 1);
+    assert.match(waiting[0].text, /Your answer is saved.*Waiting for the original question/);
+    assert.equal(fake.received.length, 0);
+
+    if (route === "reattached tool") {
+      const result = await d.mesh.callTool(rt, {
+        tool: ASK_USER_QUESTIONS, args: {}, question: { id: requestId, resume: true }, meta: { threadId: native },
+      });
+      assert.deepEqual(result, { text: JSON.stringify({ answers: { "Ship it?": "No" } }), isError: false });
+    }
+    fake.finishSurvivor(native, "Original turn completed.");
+    await until(() => rt.requests.get(requestId)?.state === "resolved", "a durable mesh answer");
+    if (route === "completed turn") await until(() => fake.received.length === 1, "one follow-up without another submit");
+    await untilIdle(d, threadId);
+    await c.request("request/respond", params);
+    await c.request("request/respond", params);
+    const replayedTool = await d.mesh.callTool(rt, {
+      tool: ASK_USER_QUESTIONS, args: {}, question: { id: requestId, resume: true }, meta: { threadId: native },
+    });
+    if (route === "completed turn") {
+      assert.equal(replayedTool.isError, true);
+      assert.match(replayedTool.text, /answer is sent as their next message/);
+    } else {
+      assert.deepEqual(replayedTool, { text: JSON.stringify({ answers: { "Ship it?": "No" } }), isError: false });
+    }
+    assert.deepEqual(fake.received.map(({ thread, input }) => [thread, input.origin, input.text]), route === "completed turn"
+      ? [[native, "user", "Answers to your questions:\n\nShip it?\nNo"]] : []);
+    const [card] = await kinds(c, threadId, "request");
+    assert.equal(card?.state, "resolved");
+    assert.equal(card?.resolution.by, "client");
+    assert.equal(card?.resolution.clientId, "c_test");
+    assert.equal(rt.userQueue.length, 0);
+  });
+}
+
+test("an ended mesh question keeps its saved answer pending when native lookup finds no session", async (t) => {
+  const { params, open, threadId, native, requestId, recordDir } = await meshCrash(t, false);
+  let { c, rt, fake } = await open();
+  assert.equal(rt.activeTurn, null);
+  assert.ok(await fake.lookupThread(native));
+  // The store has changed, with no deletion notification for the daemon to trust.
+  await fake.remove(native);
+  assert.equal(await fake.lookupThread(native), null);
+  await assert.rejects(c.request("request/respond", params), {
+    code: "question_pending", message: /Your answer is saved.*could not verify the original harness session/,
+  });
+  assert.equal((await kinds(c, threadId, "request"))[0]?.state, "pending");
+  assert.equal(rt.requests.get(requestId)?.resolution, undefined);
+  assert.equal(rt.userQueue.length, 0);
+  assert.equal(fake.received.length, 0);
+
+  fake.events.emit({ type: "threadRemoved", thread: native });
+  ({ c, rt, fake } = await open());
+  await assert.rejects(c.request("request/respond", params), { code: "question_pending", message: /reported this session deleted/ });
+  const sync = await c.request<ThreadSyncResult>("thread/sync", {});
+  assert.equal(sync.changed?.find(row => row.id === threadId)?.state, "needsAttention");
+  assert.equal(rt.requests.get(requestId)?.state, "pending");
+  assert.equal(rt.userQueue.length, 0);
+  assert.equal(fake.received.length, 0);
+  const [draft] = JSON.parse(fs.readFileSync(path.join(recordDir, "requests.json"), "utf8"));
+  assert.equal(draft.meshQuestion.answerIntent.opId, params.opId);
+  assert.deepEqual(draft.meshQuestion.answerIntent.resolution.answer, params.response);
+});
+
+test("after a crash between queue admission and mesh settlement, the saved answer starts one new turn", async (t) => {
+  const { home, params, open, threadId, native, requestId } = await meshCrash(t, false);
+  await assert.rejects(promisify(execFile)(process.execPath, [crashFixture, home, "handoff"]), { code: 91 });
+  const { d, c, rt, fake } = await open();
+  await until(() => fake.received.length === 1, "the original queue entry to start");
+  await untilIdle(d, threadId);
+  await c.request("request/respond", params);
+  assert.equal(rt.requests.get(requestId)?.state, "resolved");
+  assert.equal(rt.userQueue.length, 0);
+  assert.deepEqual(fake.received.map(({ thread, input }) => [thread, input.origin, input.text]),
+    [[native, "user", "Answers to your questions:\n\nShip it?\nNo"]]);
+  const messages = await kinds(c, threadId, "userMessage");
+  assert.equal(messages.filter(message => message.opId === params.opId).length, 1);
+});
+
+for (const [cut, exitCode] of [["before-release", 92], ["after-release", 93], ["after-receipt", 94], ["after-live-commit", 95]] as const) {
+  test(`live mesh answer crash at ${cut} reconciles without blind delivery`, async (t) => {
+    const { params, open, threadId, turnId, requestId, native, recordDir } = await meshCrash(t, false, cut, exitCode);
+    const stored = () => JSON.parse(fs.readFileSync(path.join(recordDir, "requests.json"), "utf8"))[0];
+    assert.equal(stored().state, cut === "after-live-commit" ? "resolved" : "pending");
+    const { d, c, rt, fake } = await open();
+    assert.notEqual(rt.activeTurn, turnId);
+    assert.ok(await fake.lookupThread(native));
+    if (cut === "after-release") {
+      await assert.rejects(c.request("request/respond", params), {
+        code: "question_pending", message: /may have received the answer.*will not send/,
+      });
+      const cards = await kinds(c, threadId, "request");
+      assert.equal(cards[0]?.state, "pending");
+      assert.equal(rt.userQueue.length, 0);
+      assert.equal(fake.received.length, 0);
+      assert.equal(stored().meshQuestion.answerIntent.liveOffered, true);
+    } else {
+      await c.request("request/respond", params);
+      if (cut === "before-release") await until(() => fake.received.length === 1, "the undelivered answer's follow-up");
+      await untilIdle(d, threadId);
+      await c.request("request/respond", params);
+      assert.equal(rt.requests.get(requestId)?.state, "resolved");
+      assert.deepEqual(fake.received.map(({ input }) => [input.origin, input.text]), cut === "before-release"
+        ? [["user", "Answers to your questions:\n\nShip it?\nNo"]] : []);
+      assert.equal(stored().meshQuestion.answerOp, params.opId);
+      assert.equal(rt.userQueue.length, 0);
+    }
+  });
+}
+
+test("an unacknowledged live answer can be recovered by the same tool call", async (t) => {
+  const { params, open, threadId, native, requestId } = await meshCrash(t, true, "after-release", 93);
+  const { d, c, rt, fake } = await open();
+  await assert.rejects(c.request("request/respond", params), { code: "question_pending" });
+  const result = await d.mesh.callTool(rt, {
+    tool: ASK_USER_QUESTIONS, args: {}, question: { id: requestId, resume: true }, meta: { threadId: native },
+  });
+  assert.deepEqual(result, { text: '{"answers":{"Ship it?":"No"}}', isError: false });
+  await until(() => rt.requests.get(requestId)?.state === "resolved");
+  await c.request("request/respond", params);
+  assert.equal(rt.userQueue.length, 0);
+  assert.equal(fake.received.length, 0);
+  assert.equal((await kinds(c, threadId, "request"))[0]?.state, "resolved");
+});
+
+test("a crash before saving the live answer leaves the user free to submit explicitly", async (t) => {
+  const { params, open, threadId, requestId } = await meshCrash(t, false, "before-draft", 96);
+  const { d, c, rt, fake } = await open();
+  await assert.rejects(c.request("request/respond", params), { code: "outcome_unknown" });
+  assert.equal(rt.requests.get(requestId)?.state, "pending");
+  assert.equal(rt.requests.get(requestId)?.meshQuestion?.answerIntent, undefined);
+  assert.equal(rt.userQueue.length, 0);
+  assert.equal(fake.received.length, 0);
+
+  await c.request("request/respond", { ...params, opId: "explicit-after-draft-loss" });
+  await until(() => fake.received.length === 1, "the explicitly submitted answer");
+  await untilIdle(d, threadId);
+  assert.equal(fake.received.length, 1);
+  assert.equal(rt.requests.get(requestId)?.state, "resolved");
 });

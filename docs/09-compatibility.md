@@ -408,6 +408,28 @@ counts puts. It omits changes to older deliveries, receipts, policy, tickets and
    marker with a pending epoch fence. For a backup with an absent original marker,
    it produces that format-1 marker itself. A verification, space or write failure
    leaves format 2 selected.
+   The restore also refuses while a P584 question or its saved answer still needs
+   delivery through the newer request ledger. Keep using the newer daemon until
+   the answer is settled so the older build cannot discard it on startup. If request
+   recovery files are still present, recover the ledger with the newer build first.
 4. Start and stop **29e50191** with providers disabled and the hub still disconnected.
    Run its `yaacd load` and check that the fence was applied and that it verifies the
    legacy checkpoint. Connect the legacy daemon after both lines appear.
+
+### Native family Delete
+
+The target and hub negotiate `threadFamilyDelete` in `initialize` alongside
+`threadFamilyRetention`. The Delete action uses the verified family forecast,
+reservation, renew, apply and status methods. `thread/familyCommitDelete`
+commits the local YAAC removals after the coordinator has settled every native
+member. A target status query with the original native command ID rechecks an
+outstanding Delete result without changing its original receipt. With only the
+cleanup ID, the target checks its complete reservation before local commit.
+After a restart, the coordinator rechecks the participants before finishing an
+outstanding local commit. A hub announces the feature to its windows with `threadFamilyDelete`
+in `hub/hello`. Earlier peers continue to use the negotiated archive and
+restore methods. A current hub keeps the P554 fallback for older targets,
+and refuses a legacy native Delete when a known source is unreachable. A
+current target that belongs to a hub requires the coordinated Delete path.
+Neither restriction changes confirmed local-only removal. A bulk Delete never
+falls back to a series of older writes.

@@ -13,7 +13,7 @@ use yaac_protocol::rpc::{ErrorCode, ErrorObject, RpcId};
 use yaac_protocol::{
     Address, Capability, HousekeepingCommandRef, HousekeepingReserveParams,
     HousekeepingStatusParams, HousekeepingStatusResult, OpId, Sha256Hex, TargetId,
-    ThreadFamilyApplyParams, ThreadFamilyApplyResult, ThreadFamilyBlocker, ThreadFamilyDisposition,
+    ThreadFamilyAction, ThreadFamilyApplyParams, ThreadFamilyApplyResult, ThreadFamilyBlocker, ThreadFamilyDisposition,
     ThreadFamilyForecastParams, ThreadFamilyForecastResult, ThreadFamilyMember,
     ThreadFamilyMemberResult, ThreadFamilyStatus, methods,
 };
@@ -66,6 +66,7 @@ pub(super) struct Retention {
     bulk: BTreeMap<u64, BulkForecast>,
     reviews: BTreeMap<(ClientKey, Sha256Hex), Review>,
     fenced: BTreeMap<Key, String>,
+    deleting: BTreeSet<Key>,
     suspended_views: BTreeMap<Key, ClientKey>,
     disconnected_viewers: BTreeMap<Key, Vec<StoredViewer>>,
     releasing_views: BTreeMap<Key, usize>,
@@ -103,6 +104,7 @@ struct BulkForecast {
     client: ClientKey,
     reply: RpcId,
     queued: VecDeque<Address>,
+    action: ThreadFamilyAction,
     reviews: Vec<Review>,
 }
 
@@ -151,6 +153,9 @@ impl Retention {
         }
         for op in operations {
             for key in family_keys(&op) {
+                if op.branches.first().is_some_and(|branch| branch.action == ThreadFamilyAction::Delete) {
+                    retention.deleting.insert(key.clone());
+                }
                 retention.fenced.insert(key, op.request.cleanup_id.clone());
             }
             if let Some(latest) = retention
@@ -183,6 +188,10 @@ impl Retention {
                 || operation.status(ThreadFamilyStatus::NeedsReconciliation),
                 |latest| latest.result.clone(),
             )
+    }
+
+    pub(super) fn deleting(&self, key: &Key) -> bool {
+        self.deleting.contains(key)
     }
 
     pub(super) fn contains(&self, key: &Key) -> bool {
@@ -330,6 +339,39 @@ impl Core {
         }.into())
     }
 
+    fn delete_gateways(&self) -> Result<Vec<TargetId>, ErrorObject> {
+        self.targets.iter().map(|(target, entry)| {
+            if entry.def.enabled
+                && entry.conn.as_ref().filter(|conn| conn.ready).and_then(|conn| conn.session.features())
+                    .is_some_and(|features| features.allows(&Capability::ThreadFamilyDelete))
+            {
+                Ok(target.clone())
+            } else {
+                Err(super::hub_err("admission_unavailable", format!(
+                    "{} cannot close its mesh outbox for Delete.", self.family_target_name(target)
+                )))
+            }
+        }).collect()
+    }
+
+    pub(super) fn check_native_singleton_route(&self, target: &TargetId) -> Result<(), ErrorObject> {
+        let features = self.targets.get(target).and_then(|entry| entry.conn.as_ref())
+            .filter(|conn| conn.ready).and_then(|conn| conn.session.features());
+        if features.is_some_and(|features| features.allows(&Capability::ThreadFamilyDelete)) {
+            // The legacy wire carries no reservation. Let a current target
+            // report any local blocker, but never forward past a known
+            // missing gateway. A ready gateway list is not an admission cut.
+            self.delete_gateways()?;
+        } else if let Some((source, _)) = self.targets.iter().find(|(source, entry)| {
+            *source != target && (!entry.def.enabled || !entry.conn.as_ref().is_some_and(|conn| conn.ready))
+        }) {
+            return Err(super::hub_err("admission_unavailable", format!(
+                "{} is unreachable. Its mesh outbox could not be checked for Delete.", self.family_target_name(source)
+            )));
+        }
+        Ok(())
+    }
+
     pub(super) fn check_legacy_retention(
         &self,
         client: ClientKey,
@@ -450,7 +492,16 @@ impl Core {
             });
             return None;
         };
+        let deleting = review.view.selection.action == ThreadFamilyAction::Delete;
+        let gateways = if deleting {
+            match self.delete_gateways() {
+                Ok(gateways) => gateways,
+                Err(error) => return Some(Err(error)),
+            }
+        } else { Vec::new() };
         let operation = ArchiveOperation {
+            gateways,
+            orphan_selection: deleting && review.bulk,
             guard_headroom: review.bulk || review.view.members.len() != 1,
             windows_host_disk_unmeasured: review.view.windows_host_disk_unmeasured,
             request,
@@ -541,6 +592,9 @@ impl Core {
         } = start;
         match result {
             Ok(Acceptance::Started) => {
+                if operation.branches.first().is_some_and(|branch| branch.action == ThreadFamilyAction::Delete) {
+                    self.retention.deleting.extend(family_keys(&operation));
+                }
                 self.reply(
                     client,
                     reply,
@@ -573,19 +627,21 @@ impl Core {
                     status.status,
                     ThreadFamilyStatus::Complete | ThreadFamilyStatus::Stopped
                 ) {
-                    self.family_finished(&operation.request.cleanup_id);
+                    let deleted = status.status == ThreadFamilyStatus::Complete
+                        && operation.branches.first().is_some_and(|branch| branch.action == ThreadFamilyAction::Delete);
+                    self.family_finished(&operation.request.cleanup_id, deleted);
                 }
                 self.reply(client, reply, Ok(to_value(&status)));
             }
             Err(error) => {
                 self.retention.running.remove(&operation.request.cleanup_id);
-                self.family_finished(&operation.request.cleanup_id);
+                self.family_finished(&operation.request.cleanup_id, false);
                 self.reply(client, reply, Err(error));
             }
         }
     }
 
-    pub(super) fn family_finished(&mut self, cleanup: &str) {
+    pub(super) fn family_finished(&mut self, cleanup: &str, deleted: bool) {
         let keys: Vec<_> = self
             .retention
             .fenced
@@ -597,8 +653,9 @@ impl Core {
             .retain(|_, operation| operation != cleanup);
         let mut targets = BTreeSet::new();
         for key in keys {
+            self.retention.deleting.remove(&key);
             let pending = self.retention.suspended_views.remove(&key);
-            if let Some(client) = pending.filter(|id| self.clients.contains_key(id)) {
+            if let Some(client) = pending.filter(|id| !deleted && self.clients.contains_key(id)) {
                 self.hold(client, &key);
                 self.start_open(&key.0, &key.1, false);
             }
@@ -677,6 +734,7 @@ impl Core {
                 .branches
                 .iter()
                 .filter_map(|branch| branch.root.target())
+                .chain(op.gateways.iter().cloned())
                 .find(|id| {
                     !self
                         .targets
@@ -729,7 +787,8 @@ impl Core {
                         "The hub could not read its retention journal.",
                     )),
                 };
-                let released = outcome.is_ok();
+                let released = outcome.as_ref().is_ok_and(Option::is_some);
+                let deleted = matches!(outcome, Ok(Some(true)));
                 if let Err(error) = outcome {
                     pending.stop_reason = Some(error.message);
                     let _ = update(
@@ -744,6 +803,7 @@ impl Core {
                 let _ = tx.send(CoreEvent::FamilyFinished {
                     cleanup: op.request.cleanup_id.clone(),
                     release: released,
+                    deleted,
                 });
             });
         }
@@ -751,6 +811,10 @@ impl Core {
 
     pub(super) fn poll_family_read_back(&mut self, now: Instant) {
         if !self.retention.interrupted.is_empty()
+            // A known residual needs user review. Check status and target
+            // reconnect still re-read it under the original command id.
+            && !self.retention.latest.as_ref().is_some_and(|notice|
+                notice.result.members.iter().any(|member| member.disposition == ThreadFamilyDisposition::Partial))
             && self
                 .retention
                 .last_read_back
@@ -763,6 +827,9 @@ impl Core {
 
     pub(super) fn retention_update(&self, update: JournalUpdate, reply: TargetReply) {
         let file = self.cfg.paths.retention_file();
+        let online: BTreeSet<_> = self.targets.iter().filter(|(_, target)| target.conn.as_ref().is_some_and(|conn| conn.ready))
+            .map(|(target, _)| target.clone()).collect();
+        let gateways = self.delete_gateways();
         self.worker.submit(move |stores| {
             let notification = match &update {
                 JournalUpdate::Status { cleanup, status } => {
@@ -779,7 +846,7 @@ impl Core {
             } = &update
                 && matches!(
                     *method,
-                    methods::names::HOUSEKEEPING_RESERVE | methods::names::THREAD_FAMILY_APPLY
+                    methods::names::HOUSEKEEPING_RESERVE | methods::names::THREAD_FAMILY_APPLY | methods::names::THREAD_FAMILY_COMMIT_DELETE
                 )
             {
                 let work = (|| {
@@ -804,6 +871,43 @@ impl Core {
                         .iter()
                         .flat_map(|b| b.members.iter().map(|member| &member.address))
                         .collect();
+                    if operation.orphan_selection && *method == methods::names::HOUSEKEEPING_RESERVE {
+                        let covered: BTreeSet<_> = operation.branches.iter().flat_map(|branch| branch.members.iter())
+                            .map(|member| &member.address).collect();
+                        for root in operation.branches.iter().filter_map(|branch|
+                            branch.members.iter().find(|member| member.address == branch.root))
+                        {
+                            if root.parent.as_ref().is_some_and(|parent| covered.contains(parent)) { continue; }
+                            let target = root.address.target().ok_or_else(|| err(ErrorCode::InvalidParams, "Unroutable orphan."))?;
+                            let thread = root.address.thread().ok_or_else(|| err(ErrorCode::InvalidParams, "Unroutable orphan."))?;
+                            let row = stores.cache.thread_summary(&target, &thread)
+                                .map_err(|e| err(ErrorCode::InternalError, e.to_string()))?
+                                .ok_or_else(|| super::hub_err("family_changed", "A selected orphan is no longer in its verified index."))?;
+                            if let Some((target, thread)) = row.spawned_by.as_ref().and_then(|parent| parent.target().zip(parent.thread())) {
+                                let found = stores.cache.thread_summary(&target, &thread)
+                                    .map_err(|e| err(ErrorCode::InternalError, e.to_string()))?;
+                                if found.is_some_and(|parent| parent.archived || online.contains(&target)) {
+                                    return Err(super::hub_err("family_changed", format!("{} has a listed parent.", row.title)));
+                                }
+                            } else if row.subagent.is_none() {
+                                return Err(super::hub_err("family_changed", format!("{} is not an orphan.", row.title)));
+                            }
+                        }
+                    }
+                    if operation.branches.first().is_some_and(|branch| branch.action == ThreadFamilyAction::Delete) {
+                        if operation.gateways != *gateways.as_ref().map_err(Clone::clone)? {
+                            return Err(super::hub_err("admission_unavailable", "The Delete gateways changed or went offline."));
+                        }
+                        for address in &keys {
+                            if let Some((target, thread)) = address.target().zip(address.thread())
+                                && stores.drafts.view(&target, &thread)
+                                    .map_err(|e| super::hub_err("retention_journal_unavailable", e.to_string()))?
+                                    .pinned
+                            {
+                                return Err(super::hub_err("pinned_thread", format!("{} is pinned.", address)));
+                            }
+                        }
+                    }
                     for target in targets {
                         let queued = stores.relay.queued_for(&target).map_err(|e| {
                             super::hub_err("retention_journal_unavailable", e.to_string())
@@ -912,7 +1016,9 @@ impl Core {
         if !conn
             .session
             .features()
-            .is_some_and(|cap| cap.allows(&Capability::ThreadFamilyRetention))
+            .is_some_and(|cap| cap.allows(&Capability::ThreadFamilyRetention)
+                && (input.get("action").and_then(Value::as_str) != Some("delete")
+                    || cap.allows(&Capability::ThreadFamilyDelete)))
         {
             let _ = reply.send(Err(err(
                 ErrorCode::CapabilityMissing,
@@ -1050,7 +1156,7 @@ async fn observed_status(
     tx: &mpsc::UnboundedSender<CoreEvent>,
     target: &TargetId,
     cleanup: &str,
-    op_id: &str,
+    op_id: Option<&str>,
 ) -> Result<HousekeepingStatusResult, ErrorObject> {
     let (send, receive) = oneshot::channel();
     tx.send(CoreEvent::RetentionTarget {
@@ -1058,7 +1164,7 @@ async fn observed_status(
         method: methods::names::HOUSEKEEPING_STATUS,
         input: to_value(&HousekeepingStatusParams {
             cleanup_id: cleanup.into(),
-            op_id: Some(OpId::new(op_id)),
+            op_id: op_id.map(OpId::new),
         }),
         reply: send,
     })
@@ -1075,16 +1181,42 @@ async fn observed_status(
     }
 }
 
+async fn verify_delete_participants<'a>(
+    tx: &mpsc::UnboundedSender<CoreEvent>,
+    cleanup: &str,
+    targets: impl IntoIterator<Item = &'a TargetId>,
+) -> Result<(), ErrorObject> {
+    let mut checks = tokio::task::JoinSet::new();
+    for target in targets {
+        let (tx, cleanup, target) = (tx.clone(), cleanup.to_owned(), target.clone());
+        checks.spawn(async move {
+            let state = observed_status(&tx, &target, &cleanup, None).await?;
+            if state.status != ThreadFamilyStatus::Complete {
+                return Err(err(ErrorCode::OutcomeUnknown, format!("{}: {}", target,
+                    state.stop_reason.as_deref().unwrap_or("Native Delete read-back is incomplete."))));
+            }
+            Ok(())
+        });
+    }
+    while let Some(checked) = checks.join_next().await {
+        checked.map_err(|error| err(ErrorCode::OutcomeUnknown, error.to_string()))??;
+    }
+    Ok(())
+}
+
 /// Read only the native commands that actually crossed a durable intent point.
 /// The remaining scopes stay untouched after an interruption.
 async fn reconcile_family(
     tx: &mpsc::UnboundedSender<CoreEvent>,
     op: &ArchiveOperation,
     commands: Vec<RecordedCommand>,
-) -> Result<(), ErrorObject> {
+) -> Result<Option<bool>, ErrorObject> {
     let cleanup = &op.request.cleanup_id;
     let mut report = op.status(ThreadFamilyStatus::Stopped);
     let mut reservations = BTreeMap::new();
+    let mut committed = BTreeSet::new();
+    let mut outstanding_commits = BTreeMap::new();
+    let deleting = op.branches.first().is_some_and(|branch| branch.action == ThreadFamilyAction::Delete);
     let mut observed_members = BTreeSet::new();
     for command in commands {
         match command.method.as_str() {
@@ -1102,6 +1234,23 @@ async fn reconcile_family(
                     .is_some_and(|v| v.get("result").is_some())
                 {
                     reservations.remove(&command.target);
+                }
+            }
+            methods::names::THREAD_FAMILY_COMMIT_DELETE => {
+                if command.outcome.as_ref().is_some_and(|value| value.get("result").is_some()) {
+                    committed.insert(command.target);
+                } else {
+                    let state = observed_status(tx, &command.target, cleanup, Some(&command.op_id)).await?;
+                    match state.status {
+                        ThreadFamilyStatus::Complete => { committed.insert(command.target); }
+                        ThreadFamilyStatus::NotStarted => {}
+                        ThreadFamilyStatus::NeedsReconciliation => {
+                            let reference = serde_json::from_value::<HousekeepingCommandRef>(command.input)
+                                .map_err(|error| err(ErrorCode::OutcomeUnknown, error.to_string()))?;
+                            outstanding_commits.insert(command.target, reference);
+                        }
+                        _ => return Err(err(ErrorCode::OutcomeUnknown, "A target's local Delete commit still needs read-back.")),
+                    }
                 }
             }
             methods::names::HOUSEKEEPING_RENEW => {
@@ -1134,7 +1283,7 @@ async fn reconcile_family(
                     .cloned()
                     .and_then(|v| serde_json::from_value::<ThreadFamilyApplyResult>(v).ok());
                 let settled = if let Some(stored) = stored.filter(|result| {
-                    result
+                    !deleting && result
                         .members
                         .iter()
                         .all(|m| m.disposition != ThreadFamilyDisposition::Unresolved)
@@ -1145,7 +1294,7 @@ async fn reconcile_family(
                     stored.members
                 } else {
                     let state =
-                        observed_status(tx, &command.target, cleanup, &command.op_id).await?;
+                        observed_status(tx, &command.target, cleanup, Some(&command.op_id)).await?;
                     if state.status == ThreadFamilyStatus::NotStarted {
                         report.stop_reason.get_or_insert_with(|| "The participant sealed the interrupted command before a native action started. Review the family again to continue.".into());
                         continue;
@@ -1153,6 +1302,8 @@ async fn reconcile_family(
                     if !matches!(
                         state.status,
                         ThreadFamilyStatus::Complete | ThreadFamilyStatus::Stopped
+                    ) && !(deleting && state.status == ThreadFamilyStatus::NeedsReconciliation
+                        && !state.members.is_empty()
                     ) {
                         return Err(err(
                             ErrorCode::OutcomeUnknown,
@@ -1188,6 +1339,32 @@ async fn reconcile_family(
             _ => {}
         }
     }
+    let mut delete_complete = false;
+    if deleting && report.members.iter().any(|m| matches!(m.disposition,
+        ThreadFamilyDisposition::Deleted | ThreadFamilyDisposition::Partial | ThreadFamilyDisposition::Unresolved))
+    {
+        let total: usize = op.branches.iter().map(|branch| branch.members.len()).sum();
+        if report.members.len() != total || report.stop_reason.is_some()
+            || report.members.iter().any(|m| m.disposition != ThreadFamilyDisposition::Deleted)
+        {
+            report.status = ThreadFamilyStatus::NeedsReconciliation;
+            report.stop_reason.get_or_insert_with(|| "Delete stopped after changing native data. YAAC kept the reviewed histories.".into());
+            update(tx, JournalUpdate::Status { cleanup: cleanup.clone(), status: report }).await?;
+            return Ok(None);
+        }
+        for (target, reserve) in &reservations {
+            if committed.contains(target) { continue; }
+            verify_delete_participants(tx, cleanup, reservations.keys()).await?;
+            // A started local-only commit may finish its original intent
+            // after the fresh proof. Native Apply is never called again.
+            let command = outstanding_commits.remove(target).unwrap_or_else(|| HousekeepingCommandRef {
+                op_id: OpId::new(new_id("family")),
+                ..reserve.clone()
+            });
+            call(tx, cleanup, target, methods::names::THREAD_FAMILY_COMMIT_DELETE, to_value(&command)).await?;
+        }
+        delete_complete = true;
+    }
     for (target, mut command) in reservations {
         command.op_id = OpId::new(new_id("family"));
         let release = call(
@@ -1219,12 +1396,9 @@ async fn reconcile_family(
             reason: Some("The coordinator stopped before this member was invoked.".into()),
         });
     }
-    if report.members.iter().all(|m| {
-        matches!(
-            m.disposition,
-            ThreadFamilyDisposition::Already | ThreadFamilyDisposition::Done
-        )
-    }) && report.stop_reason.is_none()
+    if delete_complete || (report.members.iter().all(|m| {
+        matches!(m.disposition, ThreadFamilyDisposition::Already | ThreadFamilyDisposition::Done)
+    }) && report.stop_reason.is_none())
     {
         report.status = ThreadFamilyStatus::Complete;
     }
@@ -1235,7 +1409,7 @@ async fn reconcile_family(
             status: report,
         },
     )
-    .await
+    .await.map(|()| Some(delete_complete))
 }
 
 fn hub_in_wsl() -> bool {
@@ -1426,6 +1600,25 @@ async fn run_family(tx: mpsc::UnboundedSender<CoreEvent>, data: PathBuf, op: Arc
     for member in &members {
         scopes.insert(member.native_scope.clone());
     }
+    let deleting = selection.action == ThreadFamilyAction::Delete;
+    let mut scopes: Vec<_> = scopes.into_iter().collect();
+    let delete_addresses: Vec<_> = if deleting {
+        scopes.sort_by_cached_key(|scope| {
+            let mut depth = 0;
+            let mut current = Some(scope);
+            for _ in 0..members.len() {
+                current = current.and_then(|address| members.iter()
+                    .find(|member| &member.address == address).and_then(|member| member.parent.as_ref()));
+                if current.is_none() { break; }
+                depth += 1;
+            }
+            (std::cmp::Reverse(depth), scope.clone())
+        });
+        for target in &op.gateways { by_target.entry(target.clone()).or_default(); }
+        members.iter().map(|member| member.address.clone()).collect()
+    } else {
+        Vec::new()
+    };
     let member_count = u32::try_from(members.len()).unwrap_or(u32::MAX);
     for branch in &op.branches {
         if let Some(target) = branch.root.target() {
@@ -1448,6 +1641,7 @@ async fn run_family(tx: mpsc::UnboundedSender<CoreEvent>, data: PathBuf, op: Arc
                 branches,
                 member_count,
                 guard_headroom: op.guard_headroom,
+                delete_addresses: deleting.then(|| delete_addresses.clone()),
             };
             call(
                 &tx,
@@ -1513,7 +1707,7 @@ async fn run_family(tx: mpsc::UnboundedSender<CoreEvent>, data: PathBuf, op: Arc
             let blocked = report.members.iter().any(|m| {
                 !matches!(
                     m.disposition,
-                    ThreadFamilyDisposition::Done | ThreadFamilyDisposition::Already
+                    ThreadFamilyDisposition::Done | ThreadFamilyDisposition::Already | ThreadFamilyDisposition::Deleted
                 )
             });
             status.store_growth_bytes = status.store_growth_bytes.max(report.store_growth_bytes);
@@ -1555,13 +1749,20 @@ async fn run_family(tx: mpsc::UnboundedSender<CoreEvent>, data: PathBuf, op: Arc
         }
         // Also re-read the other targets after the final effect. A request
         // could have arrived on a remote worker during that native call.
-        verify_participants(&tx, cleanup, &reserved, command).await?;
+        if deleting {
+            for target in &reserved {
+                verify_delete_participants(&tx, cleanup, &reserved).await?;
+                call(&tx, cleanup, target, methods::names::THREAD_FAMILY_COMMIT_DELETE, to_value(&command())).await?;
+            }
+        } else {
+            verify_participants(&tx, cleanup, &reserved, command).await?;
+        }
         Ok::<(), ErrorObject>(())
     }
     .await;
-    let unknown = apply_outcome
-        .as_ref()
-        .is_err_and(|error| error.code == ErrorCode::OutcomeUnknown);
+    let unknown = apply_outcome.as_ref().is_err_and(|error| error.code == ErrorCode::OutcomeUnknown)
+        || deleting && apply_outcome.is_err() && status.members.iter().any(|member|
+            matches!(member.disposition, ThreadFamilyDisposition::Deleted | ThreadFamilyDisposition::Partial));
     if let Err(error) = apply_outcome {
         status.stop_reason = Some(error.message.clone());
         let existing: BTreeSet<_> = status.members.iter().map(|m| m.address.clone()).collect();
@@ -1610,6 +1811,7 @@ async fn run_family(tx: mpsc::UnboundedSender<CoreEvent>, data: PathBuf, op: Arc
         }
     }
     let release = status.status != ThreadFamilyStatus::NeedsReconciliation;
+    let deleted = deleting && status.status == ThreadFamilyStatus::Complete;
     let durable = update(
         &tx,
         JournalUpdate::Status {
@@ -1622,6 +1824,7 @@ async fn run_family(tx: mpsc::UnboundedSender<CoreEvent>, data: PathBuf, op: Arc
     let _ = tx.send(CoreEvent::FamilyFinished {
         cleanup: cleanup.clone(),
         release: durable && release,
+        deleted,
     });
 }
 
@@ -1829,7 +2032,7 @@ impl Core {
         {
             return Some(Err(err(
                 ErrorCode::InvalidParams,
-                "a qualified root and an archive or restore action are required",
+                "a qualified root and a supported retention action are required",
             )));
         }
         if let Some(target) = selection.root.target()
@@ -1838,9 +2041,15 @@ impl Core {
                 .targets
                 .get(&target)
                 .and_then(|target| target.conn.as_ref())
-                .is_some_and(|conn| conn.ready && conn.legacy_retention.is_some())
+                .is_some_and(|conn| conn.ready && conn.legacy_retention.is_some()
+                    && !conn.session.features().is_some_and(|features| features.allows(
+                        if selection.action == ThreadFamilyAction::Delete { &Capability::ThreadFamilyDelete }
+                        else { &Capability::ThreadFamilyRetention },
+                    )))
         {
-            let check = self.check_legacy_retention(client, &target, &thread);
+            let check = if selection.action == ThreadFamilyAction::Delete {
+                self.check_native_singleton_route(&target)
+            } else { Ok(()) }.and_then(|()| self.check_legacy_retention(client, &target, &thread));
             let legacy_write = check.is_ok().then_some(true);
             let blockers = check
                 .err()
@@ -1884,8 +2093,10 @@ impl Core {
         if let Err(error) = self.retention.verify_admission() {
             return Some(Err(error));
         }
+        let action = params.action.unwrap_or(ThreadFamilyAction::Archive);
         let roots: BTreeSet<_> = params.roots.into_iter().collect();
-        if roots.is_empty()
+        if !matches!(action, ThreadFamilyAction::Archive | ThreadFamilyAction::Delete)
+            || roots.is_empty()
             || roots.len() > MAX_BRANCHES
             || roots
                 .iter()
@@ -1893,7 +2104,7 @@ impl Core {
         {
             return Some(Err(err(
                 ErrorCode::InvalidParams,
-                "The archive selection must name existing thread addresses.",
+                "The selection must name existing thread addresses and a supported action.",
             )));
         }
         if self.retention.bulk.len() >= 4 {
@@ -1910,6 +2121,7 @@ impl Core {
                 client,
                 reply: reply.clone(),
                 queued: roots.into_iter().collect(),
+                action,
                 reviews: vec![],
             },
         );
@@ -1928,7 +2140,7 @@ impl Core {
         if let Some(root) = bulk.queued.pop_front() {
             let selection = ThreadFamilyForecastParams {
                 root,
-                action: yaac_protocol::ThreadFamilyAction::Archive,
+                action: bulk.action.clone(),
             };
             let mut forecast =
                 Forecast::new(bulk.client, bulk.reply.clone(), selection, Instant::now());
@@ -1965,7 +2177,9 @@ impl Core {
             if !conn
                 .session
                 .features()
-                .is_some_and(|features| features.allows(&Capability::ThreadFamilyRetention))
+                .is_some_and(|features| features.allows(&Capability::ThreadFamilyRetention)
+                    && (forecast.selection.action != ThreadFamilyAction::Delete
+                        || features.allows(&Capability::ThreadFamilyDelete)))
             {
                 forecast.block(
                     root.clone(),
@@ -2030,6 +2244,16 @@ impl Core {
     fn remember_family_review(&mut self, client: ClientKey, reply: RpcId, mut review: Review) {
         if hub_in_wsl() {
             review.view.windows_host_disk_unmeasured = Some(true);
+        }
+        if review.view.selection.action == ThreadFamilyAction::Delete && review.view.digest.is_some()
+            && let Err(error) = self.delete_gateways()
+        {
+            review.view.blockers.push(ThreadFamilyBlocker {
+                address: review.view.selection.root.clone(),
+                code: "admission_unavailable".into(),
+                detail: error.message,
+            });
+            review.view.digest = None;
         }
         let result = to_value(&review.view);
         if let Some(digest) = &review.view.digest {
@@ -2138,11 +2362,8 @@ fn merge_bulk_reviews(reviews: Vec<Review>, now: Instant) -> Review {
         if descendants.contains(root) {
             continue;
         }
-        if review
-            .view
-            .members
-            .iter()
-            .any(|m| &m.address == root && m.parent.is_some())
+        if selection.action == ThreadFamilyAction::Archive
+            && review.view.members.iter().any(|m| &m.address == root && m.parent.is_some())
         {
             blockers.push(ThreadFamilyBlocker {
                 address: root.clone(),

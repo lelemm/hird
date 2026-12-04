@@ -109,6 +109,16 @@ impl Core {
         result: Result<Value, ErrorObject>,
     ) {
         let moving = self.transfer_quiesced() || self.shutdown_pending;
+        // History viewers have a normal durable claim. Only the target
+        // ignores the subscription for the Delete that admitted the read.
+        let result = if self.retention.deleting(key) {
+            result.map(|mut value| {
+                value["control"] = serde_json::json!("external");
+                value["controlHolder"] = serde_json::json!("Family Delete review");
+                value["takeOverBlocked"] = serde_json::json!("This history is read-only while Delete is under review.");
+                value
+            })
+        } else { result };
         let Some(c) = self.clients.get_mut(&client) else {
             return;
         };
@@ -203,7 +213,7 @@ impl Core {
         let suspended = self.retention.take_suspended_views(client);
         let disconnected_at_ms = now_ms();
         let mut has_claim = false;
-        for key in c.subs.iter().chain(&suspended) {
+        for key in c.subs.iter().chain(suspended.iter().filter(|key| !c.subs.contains(*key))) {
             if c.pending_views.get(key).is_some_and(|p| !p.committing) {
                 continue;
             }

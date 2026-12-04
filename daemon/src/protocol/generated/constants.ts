@@ -257,6 +257,7 @@ export const METHODS = {
   HOUSEKEEPING_RENEW: "housekeeping/renew",
   HOUSEKEEPING_RELEASE: "housekeeping/release",
   THREAD_FAMILY_APPLY: "thread/familyApply",
+  THREAD_FAMILY_COMMIT_DELETE: "thread/familyCommitDelete",
   HOUSEKEEPING_STATUS: "housekeeping/status",
   THREAD_DELETE: "thread/delete",
   THREAD_TAKE_OVER: "thread/takeOver",
@@ -490,6 +491,8 @@ export interface RequestMap {
   "housekeeping/release": { params: HousekeepingCommandRef; result: Empty };
   /** Apply one native scope of the reserved family. */
   "thread/familyApply": { params: ThreadFamilyApplyParams; result: ThreadFamilyApplyResult };
+  /** Commit local YAAC removal after native read-back of the entire Delete operation. */
+  "thread/familyCommitDelete": { params: HousekeepingCommandRef; result: Empty };
   /** Read the outcome of an existing retention operation or command. */
   "housekeeping/status": { params: HousekeepingStatusParams; result: HousekeepingStatusResult };
   /** Delete a thread (under `threadDelete`). */
@@ -762,6 +765,7 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "housekeeping/renew": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "housekeeping/release": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "thread/familyApply": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "bulk" },
+  "thread/familyCommitDelete": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "housekeeping/status": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
   "thread/delete": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "thread/takeOver": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },

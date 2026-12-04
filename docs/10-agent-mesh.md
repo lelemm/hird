@@ -741,6 +741,15 @@ any other. Each provider adapter has a test proving the model can tell an agent'
 
 ### Receipts
 
+A family Delete closes the reviewed addresses at the hub and the participating
+source outboxes and destinations (P548). A known source that is disabled or
+unreachable still blocks the review because its outbox cannot be verified. A gateway returns a terminal
+`failed` receipt with reason `recipient_deleting` for a newly refused message.
+It keeps the stamped message ID and the refusal independently of the deleted
+thread journal. An already accepted message keeps its original receipt and
+blocks Delete while it is still unsettled. New local and routed messages to a
+committed tombstone receive the same stamped deleted-thread receipt.
+
 `send_message` returns as soon as the message is safely stored, with how far it got:
 
 | Receipt | Meaning |
@@ -863,15 +872,30 @@ value.
 
 YAAC writes the request durably before notifying the host and uses the existing question
 card, needs-attention state and notification path. The user answers with an operation ID.
-Interrupting the turn closes the pending question as cancelled. If Codex's MCP deadline
-ends the call, the question stays open. Its answer is queued as the user's next message,
-with the same delivery and uncertain-outcome handling as other queued user input.
+Interrupting a live turn closes its question as cancelled. A daemon crash keeps a
+pending question open under P584. If the question's turn ended during the crash, or
+Codex's MCP deadline ended the call, the user can still answer. The answer is queued
+as a marked user message with the same delivery and uncertain-outcome handling as other
+queued user input.
 
 Codex's question server uses `tool_timeout_sec = 9007199254740991`, which accepted a tool
 call on the installed binary. The `yaac` server retains its 60-second tool deadline.
 The question bridge holds its MCP call open across a daemon restart. It reattaches to the
 same recorded request or retrieves its recorded answer, using the bridge call identity.
-If it cannot find the request, the tool reports the unconfirmed outcome.
+An answer submitted during the disconnect remains saved under its window operation ID.
+The card stays pending until the call reattaches or a verified turn ending allows a
+durable follow-up in the same writable session. Before releasing a live reply, the
+daemon records that it may leave the process. The stdio bridge records a receipt in
+the thread's local directory after its write to the harness, then acknowledges on the
+existing socket. The receipt contains no answer text. Restart recovery can settle the
+card from that receipt even if the acknowledgement on the socket was lost. Older
+bridges can accept the answer, but their delivery stays unconfirmed without a receipt.
+
+The original call can retrieve a live reply again or learn that the answer went to the
+next turn. Without a receipt for a reply that may already have left the daemon, YAAC
+shows uncertainty and holds the answer for the same call. Rechecking the window
+operation cannot send another answer. If the bridge cannot find the request, the tool
+reports the unconfirmed outcome.
 
 ### Reconnecting the MCP bridge (P443, Confirmed)
 

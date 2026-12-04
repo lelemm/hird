@@ -346,7 +346,7 @@ pub(crate) fn family_archive(ctx: &egui::Context, app: &mut YaacApp, actions: &m
         }
     } else if let Some(report) = app.client.family_archive_report.as_ref() {
         let check = report.can_check_status().then_some("Check status");
-        match family_archive_window(ctx, &app.p, FAMILY_ARCHIVE_REPORT, "Family archive and restore", &[vec![report.body()]], check, "Close") {
+        match family_archive_window(ctx, &app.p, FAMILY_ARCHIVE_REPORT, report.title(), &[vec![report.body()]], check, "Close") {
             Some(true) => app.client.check_family_archive(report.cleanup_id.clone()),
             Some(false) => app.client.close_family_archive_report(),
             None => {}
@@ -388,7 +388,11 @@ fn family_archive_window(
     let mut view = DialogView::new(id, title, DialogWidth::Confirm);
     view.body.extend(groups.iter().map(|group| Block::prose(group.join("\n"))));
     if let Some(label) = confirm {
-        view.actions.push(Action::primary("confirm", label).explicit(true));
+        view.actions.push(if label == "Delete" {
+            Action::danger("confirm", label)
+        } else {
+            Action::primary("confirm", label).explicit(true)
+        });
     }
     view.actions.push(if close_label == "Cancel" { Action::cancel() } else { Action::close() });
     ux_dialog::show(ctx, palette, &view).into_iter().find_map(|event| match event {

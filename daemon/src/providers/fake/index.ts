@@ -36,6 +36,8 @@ import type {
   NativeId,
   NativeThreadInfo,
   NativeArchiveMember,
+  NativeDeleteMember,
+  NativeDeleteObservation,
   PageRequest,
   ScanRequest,
   ProbeResult,
@@ -1049,6 +1051,23 @@ export class FakeProvider implements HarnessProvider {
       pending.push(...known.filter(({ info: child }) => child.parent === info.native));
     }
     return scope;
+  }
+
+  async inspectDeleteScope(root: NativeId): Promise<NativeDeleteMember[]> {
+    return (await this.inspectArchiveScope(root)).map((member) => ({ ...member, footprint: null }));
+  }
+
+  async observeDelete(member: NativeDeleteMember): Promise<NativeDeleteObservation> {
+    const current = this.store.threads[member.info.native]?.info;
+    if (!current) return { disposition: "removed" };
+    if (current.createdAt !== member.info.createdAt || current.parent !== member.info.parent) {
+      throw new Error("The fixture native identity changed during Delete read-back.");
+    }
+    return { disposition: "unchanged" };
+  }
+
+  deleteSpace() {
+    return this.archiveSpace();
   }
 
   async archiveSpace() {

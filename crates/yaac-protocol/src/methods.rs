@@ -352,6 +352,9 @@ catalogue! {
         /// Apply one native scope of the reserved family.
         ThreadFamilyApply = "thread/familyApply" as THREAD_FAMILY_APPLY:
             t::ThreadFamilyApplyParams => t::ThreadFamilyApplyResult, HostToDaemon, request Control, response Bulk, op;
+        /// Commit local YAAC removal after native read-back of the entire Delete operation.
+        ThreadFamilyCommitDelete = "thread/familyCommitDelete" as THREAD_FAMILY_COMMIT_DELETE:
+            t::ThreadFamilyCommitDeleteParams => t::Empty, HostToDaemon, request Control, response Control, op;
         /// Read the outcome of an existing retention operation or command.
         HousekeepingStatus = "housekeeping/status" as HOUSEKEEPING_STATUS:
             t::HousekeepingStatusParams => t::HousekeepingStatusResult, HostToDaemon, request Control, response Bulk;

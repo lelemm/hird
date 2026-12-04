@@ -215,12 +215,13 @@ public partial class MainWindow
             var content = new DockPanel();
             var surface = new Border { Padding = new Thickness(16), Child = content };
             surface.SetResourceReference(LayoutTransformProperty, "YaacUiScale");
+            var explicitSubmit = Flag(data, "explicit");
             var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
             DockPanel.SetDock(buttons, Dock.Bottom);
             dialogSubmit = new Button
             {
                 Style = (Style)FindResource("YaacPrimaryButton"),
-                IsDefault = id is not ("mode" or "ultrafast"), MinWidth = 90, Margin = new Thickness(0, 10, 8, 0),
+                IsDefault = !explicitSubmit && id is not ("mode" or "ultrafast"), MinWidth = 90, Margin = new Thickness(0, 10, 8, 0),
             };
             dialogSubmit.Click += (_, _) => Send("dialog.submit", new
             {
@@ -230,7 +231,7 @@ public partial class MainWindow
                     ? new Dictionary<string, object?> { ["draft"] = pullRequest.Draft }
                     : fieldValues.ToDictionary(field => field.Key, field => field.Value()),
             });
-            var cancel = new Button { Content = id is "mode" or "ultrafast" or "pullRequest" or "project" or "mute" or "fork" or "quit" ? "Cancel" : "Close",
+            var cancel = new Button { Content = explicitSubmit || id is "mode" or "ultrafast" or "pullRequest" or "project" or "mute" or "fork" or "quit" ? "Cancel" : "Close",
                 IsCancel = id != "updateNotice", Visibility = id == "updateNotice" ? Visibility.Collapsed : Visibility.Visible,
                 MinWidth = 80, Margin = new Thickness(0, 10, 0, 0) };
             dialogCancel = cancel;
@@ -285,8 +286,15 @@ public partial class MainWindow
                         Send("dialog.cancel", new { id, instance });
                 }
             };
+            if (explicitSubmit)
+                window.PreviewKeyDown += (_, e) =>
+                {
+                    if (e.Key == Key.Enter && dialogSubmit.IsKeyboardFocusWithin)
+                        e.Handled = true;
+                };
             dialog.Show();
-            if (modeTree) dialogSubmit.Focus();
+            if (explicitSubmit) cancel.Focus();
+            else if (modeTree) dialogSubmit.Focus();
             else if (id is "mode" or "ultrafast") cancel.Focus();
         }
         dialogBody!.Text = Text(data, "body");

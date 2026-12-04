@@ -87,8 +87,11 @@ export function sampleArchiveSpace(location: string, perMember: number): Archive
 const CODEX_DATABASES = ["goals_1.sqlite", "logs_2.sqlite", "memories_1.sqlite", "queue_1.sqlite", "state_5.sqlite", "thread_history_1.sqlite"];
 const CODEX_DATABASE_CEILING = 3_145_728 + 12_349_440 + 196_608;
 
-export function sampleCodexArchiveSpace(directory: string): ArchiveSpaceSample {
-  const sample = sampleArchiveSpace(directory, MIB);
+// The serial 320-session app-server Delete run had a higher WAL peak.
+const CODEX_DELETE_DATABASE_CEILING = 2_961_408 + 13_135_872 + 196_608;
+
+export function sampleCodexArchiveSpace(directory: string, deleting = false): ArchiveSpaceSample {
+  const sample = sampleArchiveSpace(directory, deleting ? 2 * MIB : MIB);
   const expected = new Set(CODEX_DATABASES);
   const files = fs.readdirSync(sample.directory).filter((name) => /\.sqlite(?:-(?:wal|shm|journal))?$/.test(name));
   for (const name of files) {
@@ -109,7 +112,7 @@ export function sampleCodexArchiveSpace(directory: string): ArchiveSpaceSample {
     if (name === database) expected.delete(database);
     sample.allocated += allocatedBytes(metadata);
   }
-  if (expected.size || sample.allocated > CODEX_DATABASE_CEILING) {
+  if (expected.size || sample.allocated > (deleting ? CODEX_DELETE_DATABASE_CEILING : CODEX_DATABASE_CEILING)) {
     throw new RpcError("archive_store_uncalibrated", "The Codex store is outside the measured archive envelope.");
   }
   sample.checkpointBudget = 9 * MIB;

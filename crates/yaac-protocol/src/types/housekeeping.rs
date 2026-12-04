@@ -15,6 +15,8 @@ open_enum! {
         Archive = "archive",
         /// Unarchive the complete reviewed family, including separately archived members.
         Restore = "restore",
+        /// Delete the verified native family, retaining YAAC data until positive read-back.
+        Delete = "delete",
     }
 }
 
@@ -133,6 +135,9 @@ pub struct HousekeepingReserveParams {
     pub member_count: u32,
     /// False only for the direct manual action on one verified singleton.
     pub guard_headroom: bool,
+    /// Global Delete addresses whose local inbox or source outbox must close.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delete_addresses: Option<Vec<Address>>,
 }
 
 /// Renew the same fenced lease. Does not authorize another write.
@@ -151,6 +156,9 @@ pub struct ThreadFamilyApplyParams {
     /// The native scope anchor shown in the review.
     pub scope: Address,
 }
+
+/// Commit local YAAC removal after all native participant outcomes are durable.
+pub type ThreadFamilyCommitDeleteParams = HousekeepingCommandRef;
 
 /// Read durable status after a lost response. This never restarts native work.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -174,6 +182,10 @@ open_enum! {
         Blocked = "blocked",
         /// Native read-back verified the transition failed.
         Failed = "failed",
+        /// Native identity and its reviewed footprint were removed.
+        Deleted = "deleted",
+        /// Some native data was removed, with verified residuals or inaccessible parts.
+        Partial = "partial",
         /// Native read-back could not establish a result.
         Unresolved = "unresolved",
     }

@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { FakeProvider } from "../src/providers/fake/index.js";
 import { fsio } from "../src/util/fsx.js";
 import { PendingLedger } from "../src/session/pending-ledger.js";
 import { ThreadRuntime, type RequestRecord, type ThreadRecord } from "../src/session/thread.js";
@@ -642,6 +646,125 @@ for (const uncertain of [false, true]) {
   });
 }
 
+for (const cut of ["before", "after"] as const) {
+  test(`a process exit ${cut} native Delete takes effect keeps the pending question`, async (t) => {
+    const home = tmpHome("yaac-standalone-delete-crash-");
+    let close = async () => {};
+    t.after(async () => {
+      await close();
+      fs.rmSync(home, { recursive: true, force: true });
+    });
+    const script = fileURLToPath(new URL("./fixtures/pending-question-crash.js", import.meta.url));
+    await assert.rejects(promisify(execFile)(process.execPath, [script, home, cut]), { code: 86 });
+    const fixture = JSON.parse(fs.readFileSync(path.join(home, "delete-crash.json"), "utf8")) as {
+      threadId: string; opId: string; requestId: string; native: string; turnId: string; storeDir: string; recordDir: string;
+    };
+    const { threadId, opId: deleteOp, requestId, native, turnId, storeDir, recordDir } = fixture;
+    const survivors = path.join(storeDir, "survivors.json");
+    if (cut === "before") fs.writeFileSync(survivors, JSON.stringify([{ native, turnId }]));
+
+    const observe = FakeProvider.prototype.observeDelete;
+    let daemon: Awaited<ReturnType<typeof startDaemon>>;
+    try {
+      if (cut === "before") {
+        FakeProvider.prototype.observeDelete = async function (member) {
+          const result = await observe.call(this, member);
+          return member.info.native === native && result.disposition === "unchanged"
+            ? { disposition: "partial", detail: "The late question grew the reviewed rollout." } : result;
+        };
+      }
+      daemon = await startDaemon(home);
+    } finally {
+      FakeProvider.prototype.observeDelete = observe;
+    }
+    let host = await client(daemon);
+    close = async () => {
+      await host.close();
+      await daemon.stop("test");
+    };
+    const verify = async () => {
+      assert.equal(daemon.core.thread(threadId)?.requests.get(requestId)?.state, "pending");
+      assert.equal(daemon.core.thread(threadId)?.pendingRequestCount(), 1);
+      assert.equal((await fakeOf(daemon).lookupThread(native)) !== null, cut === "before");
+      const row = (await host.request<ThreadSyncResult>("thread/sync", { token: "" })).changed?.find((item) => item.id === threadId);
+      assert.equal(row?.state, "needsAttention");
+      assert.ok((await readAll(host, threadId)).flatMap((page) => page.items)
+        .some((item) => item.kind === "request" && item.requestId === requestId && item.state === "pending"));
+      assert.ok(fs.existsSync(recordDir));
+    };
+    if (cut === "before") {
+      assert.ok(fakeOf(daemon).lookedUp.includes(native), "the same native session was verified despite the changed rollout");
+      assert.equal(daemon.core.thread(threadId)?.record.nativeDeleteInterrupted, undefined);
+    }
+    await verify();
+    await host.close();
+    await daemon.stop("test");
+    // The request remains pending across another restart, including when
+    // the native session itself is already gone.
+    daemon = await startDaemon(home);
+    host = await client(daemon);
+    await verify();
+
+    const fake = fakeOf(daemon);
+    const repeats: string[] = [];
+    fake.remove = async (id) => { repeats.push(id); throw new Error("Native Delete must not replay."); };
+    await assert.rejects(host.request("thread/delete", { threadId, opId: deleteOp, alsoInHarness: true }), { code: "outcome_unknown" });
+    for (const alsoInHarness of [true, false]) {
+      await assert.rejects(host.request("thread/delete", { threadId, opId: opId(), alsoInHarness }), { code: "awaiting_user" });
+    }
+    assert.equal(repeats.length, 0);
+    const response: RequestResponse = { requestKind: "question", answers: { q1: { selected: ["A"] } } };
+    const answer = () => host.request("request/respond", { threadId, opId: opId(), requestId, response });
+    if (cut === "before") {
+      // The fake's in-memory request handler exits with yaacd. Model the
+      // independent harness still holding the request under the same id.
+      const forwarded: unknown[] = [];
+      fake.respond = async (thread, id, supplied) => {
+        forwarded.push([thread, id, supplied]);
+        fake.events.emit({ type: "requestResolved", thread, requestId: id, by: "client", answer: supplied });
+      };
+      await answer();
+      assert.deepEqual(forwarded, [[native, requestId, response]]);
+      assert.equal(daemon.core.thread(threadId)?.requests.get(requestId)?.state, "resolved");
+    } else {
+      await assert.rejects(answer(), { code: "provider_unavailable", message: /request is preserved/ });
+      await verify();
+      assert.equal(daemon.core.thread(threadId)?.record.nativeDeleteInterrupted, "removed");
+    }
+  });
+}
+
+test("a native deletion notice preserves a pending question without any YAAC Delete", async (t) => {
+  const home = tmpHome("yaac-harness-delete-notice-");
+  let daemon = await startDaemon(home);
+  let host = await client(daemon);
+  t.after(async () => {
+    await host.close();
+    await daemon.stop("test");
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const { threadId } = await startThread(host, "/fake ask Keep this question? | Yes | No");
+  const runtime = daemon.core.thread(threadId)!;
+  await until(() => runtime.pendingRequestCount() === 1);
+  const requestId = [...runtime.requests.keys()][0]!;
+  assert.equal(runtime.record.nativeDeleteInterrupted, undefined);
+  const fake = fakeOf(daemon);
+  await fake.remove(runtime.record.native);
+  fake.events.emit({ type: "threadRemoved", thread: runtime.record.native });
+  assert.ok(fs.existsSync(runtime.dir));
+  await host.close();
+  await daemon.stop("test");
+  daemon = await startDaemon(home);
+  host = await client(daemon);
+  const page = await host.request<ThreadSyncResult>("thread/sync", { token: "" });
+  const item = page.changed?.find((row) => row.id === threadId);
+  assert.equal(item?.state, "needsAttention");
+  assert.match(item?.unavailable ?? "", /reported this session deleted/);
+  assert.equal((await host.request("thread/subscribe", { threadId })).control, "external");
+  assert.ok((await readAll(host, threadId)).flatMap((p) => p.items)
+    .some((entry) => entry.kind === "request" && entry.requestId === requestId && entry.state === "pending"));
+});
+
 for (const result of ["present", "removed", "removed before the native error", "removed after a late request settles"] as const) {
   const nativeGone = result !== "present";
   const externallyAnswered = result === "removed after a late request settles";
@@ -703,11 +826,18 @@ for (const result of ["present", "removed", "removed before the native error", "
       await until(() => runtime.requests.get(pending)?.state === "resolved", "the actual native answer");
     } else {
       await assert.rejects(host.request("request/respond", answer), { code: "provider_unavailable", message: /request is preserved/ });
+      provider.events.emit({ type: "threadRemoved", thread: native });
+      assert.equal(daemon.core.thread(threadId), runtime, "the delayed native notification cannot commit YAAC Delete");
+      assert.ok(fs.existsSync(runtime.dir));
       await host.close();
       await daemon.stop("test");
       daemon = await startDaemon(home);
       host = await client(daemon);
+      fakeOf(daemon).events.emit({ type: "threadRemoved", thread: native });
       assert.equal(daemon.core.thread(threadId)?.requests.get(pending)?.state, "pending");
+      const stillListed = (await host.request<ThreadSyncResult>("thread/sync", { token: "" })).changed?.find((row) => row.id === threadId);
+      assert.equal(stillListed?.state, "needsAttention");
+      assert.match(stillListed?.unavailable ?? "", /deleted in the harness/);
       assert.ok((await history()).some((p) => p.items.some((item) => item.kind === "request" && item.requestId === pending)));
     }
   });

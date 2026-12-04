@@ -327,11 +327,12 @@ pub struct FeatureSet {
     missing_hub_host: bool,
     missing_channels: bool,
     missing_thread_family_retention: bool,
+    missing_thread_family_delete: bool,
 }
 
 impl FeatureSet {
     /// Every feature present.
-    pub const FULL: FeatureSet = FeatureSet { withheld: &[], missing_port_forward: false, missing_file_view: false, missing_terminal: false, missing_budget_time_limit: false, missing_transcription: false, missing_voice_call: false, missing_voice_call_language: false, missing_hub_host: false, missing_channels: false, missing_thread_family_retention: false };
+    pub const FULL: FeatureSet = FeatureSet { withheld: &[], missing_port_forward: false, missing_file_view: false, missing_terminal: false, missing_budget_time_limit: false, missing_transcription: false, missing_voice_call: false, missing_voice_call_language: false, missing_hub_host: false, missing_channels: false, missing_thread_family_retention: false, missing_thread_family_delete: false };
 
     /// A version that lacks the wire support for `withheld`.
     pub const fn withholding(withheld: &'static [Capability]) -> Self {
@@ -349,6 +350,7 @@ impl FeatureSet {
         self.missing_hub_host = !features.contains(&Capability::HubHost);
         self.missing_channels = !features.contains(&Capability::Channels);
         self.missing_thread_family_retention = !features.contains(&Capability::ThreadFamilyRetention);
+        self.missing_thread_family_delete = !features.contains(&Capability::ThreadFamilyDelete);
         self
     }
 
@@ -363,6 +365,9 @@ impl FeatureSet {
         if method.starts_with("inbox/") { self.missing_channels = true; }
         if method == crate::methods::names::THREAD_FAMILY_FORECAST {
             self.missing_thread_family_retention = true;
+        }
+        if method == crate::methods::names::THREAD_FAMILY_COMMIT_DELETE {
+            self.missing_thread_family_delete = true;
         }
         if method.starts_with("voiceCall/") {
             self.missing_voice_call = true;
@@ -390,6 +395,7 @@ impl FeatureSet {
             || self.missing_hub_host && *capability == Capability::HubHost
             || self.missing_channels && *capability == Capability::Channels
             || self.missing_thread_family_retention && *capability == Capability::ThreadFamilyRetention
+            || self.missing_thread_family_delete && *capability == Capability::ThreadFamilyDelete
             || (self.missing_voice_call || self.missing_voice_call_language) && *capability == Capability::VoiceCallLanguage)
     }
 }

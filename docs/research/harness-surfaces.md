@@ -1200,8 +1200,26 @@ In the Claude native local layout, the archive marker was a 60-byte
 `<session>/archived.json` file with one 4 KiB allocation. The 16 KiB allowance
 covers this layout, with space checked again after the call.
 
-The larger Codex sample exercised archive and restore only. It did not measure
-hundreds of native Deletes and supplies no bulk Delete allowance.
+A separate disposable run on Codex 0.173.0 deleted 320 roots serially through
+the app-server. It archived half the roots before the run. A fork still
+referencing its source made Delete of that source fail, so the probe deleted
+the independent forks before their source. After each call, the original
+rollout path was absent. A final ID-filtered read of both listing partitions
+found none of the sessions. Sampled missing sessions also returned
+`-32600, thread not loaded: <id>` from `thread/read`. No mutation was repeated
+to obtain that finding.
+
+| Allocation | Before Delete | High-water | After all calls | Largest positive change between calls |
+| --- | ---: | ---: | ---: | ---: |
+| SQLite databases | 2,818,048 | 2,961,408 | 2,961,408 | 135,168 |
+| WAL | 12,087,296 | 13,135,872 | 13,135,872 | 32,768 |
+| SHM | 196,608 | 196,608 | 196,608 | 0 |
+
+The database grew and the WAL allocation persisted after the final call.
+The Delete guard keeps the 2 MiB per-member allowance from the larger
+single-call sample, the observed SQLite layout and Delete envelope, and the
+separate checkpoint allowance. The volume floor and measured growth checks are
+still required because the sample does not bound larger or different stores.
 
 The production adapter smoke checks reopened those local formats in separate
 disposable stores. The Codex adapter passed inventory, space checks, archive

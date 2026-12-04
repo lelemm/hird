@@ -132,6 +132,7 @@ enum Call {
     ModeChanged { key: ThreadKey, root: ThreadKey, batch: OpId },
     Hello,
     View,
+    KeepOrphans,
     Targets,
     Providers(TargetId),
     Sync { target: TargetId, connected: bool, live: BTreeSet<ThreadId> },
@@ -144,7 +145,7 @@ enum Call {
     HistoryTail { read: Box<Call>, page: Box<ThreadReadResult> },
     Budget,
     BudgetStatus(Address),
-    Respond { key: ThreadKey, request_id: RequestId },
+    Respond { key: ThreadKey, request_id: RequestId, op: OpId },
     /// `turn/start` or `turn/steer` of the composer's message; `op` is its echo (D165).
     TurnStart { key: ThreadKey, draft: Draft, op: OpId },
     ThreadStart { draft: NewThreadDraft },
@@ -1370,6 +1371,7 @@ impl Client {
                 let resumed = std::mem::take(&mut self.state.hub.reconnecting);
                 self.state.hub.attached = true;
                 self.state.hub.thread_family_retention = hello.thread_family_retention == Some(true);
+                self.state.hub.thread_family_delete = hello.thread_family_delete == Some(true);
                 if self.family_archive_report.is_none()
                     && let Some(pending) = hello.latest_family_retention
                     && self.dismissed_family_archive.as_ref() != Some(&pending.cleanup_id) {
@@ -1487,7 +1489,7 @@ impl Client {
                 self.state.skills.insert(key, state);
             }
             Call::Explain(key, item, request) => self.finish_explanation(key, item, request, result.get("text").and_then(Value::as_str)),
-            Call::View => {
+            Call::View | Call::KeepOrphans => {
                 self.state.apply_view(&result);
                 self.clear_shown_unseen();
             }
@@ -1633,7 +1635,12 @@ impl Client {
                 let offline = result.get("pending").and_then(Value::as_bool) == Some(true);
                 self.mode_reply(batch, root, &key, offline, false);
             }
-            Call::Respond { .. } | Call::Ignore | Call::UpdateDaemon(_) | Call::StartTarget(_) => {}
+            Call::Respond { key, request_id, .. } => {
+                if let Some(answer) = self.state.transcripts.get_mut(&key).and_then(|t| t.local_answers.get_mut(&request_id)) {
+                    answer.saved_op = None;
+                }
+            }
+            Call::Ignore | Call::UpdateDaemon(_) | Call::StartTarget(_) => {}
             // `project/updated` brings the new state to every window.
             Call::ProjectDiscovery { .. } => {}
             Call::CatalogList => {
@@ -1944,6 +1951,7 @@ impl Client {
             self.state.hub.index_pending.remove(target);
         }
         match call {
+            Call::KeepOrphans => self.error(None, error.message.clone()),
             Call::FamilyArchiveReview(request_id) => {
                 if let Some(review) = self.family_archive_review.as_mut().filter(|r| r.request_id == request_id) {
                     review.result = Some(Err(error.message.clone()));
@@ -2000,16 +2008,31 @@ impl Client {
                 self.error(Some(root.clone()), message);
                 self.mode_reply(batch, root, &key, false, true);
             }
-            Call::Respond { key, request_id } => {
+            Call::Respond { key, request_id, op } => {
                 let rev = self.state.next_stamp();
                 if let Some(t) = self.state.transcripts.get_mut(&key) {
-                    match error.code {
+                    match &error.code {
                         // Never re-sent: the card says so and offers "Check latest status".
                         ErrorCode::OutcomeUnknown => {
                             t.set_request_state(&request_id, RequestState::Unknown, rev);
                         }
                         // Someone else answered, or it expired: the harness's events will say.
                         ErrorCode::RequestNotPending => {}
+                        code if code.as_str() == "question_pending" => {
+                            let still_pending = t.items().iter().any(|item| matches!(&item.body,
+                                ItemBody::Request(request) if request.request_id == request_id
+                                    && matches!(request.state, RequestState::Pending | RequestState::Submitted)
+                            ));
+                            if still_pending {
+                                t.set_request_state(&request_id, RequestState::Pending, rev);
+                                if error.data.as_ref().and_then(|data| data["opId"].as_str()) == Some(op.as_str())
+                                    && let Some(answer) = t.local_answers.get_mut(&request_id)
+                                {
+                                    answer.saved_op = Some(op);
+                                }
+                                self.error(Some(key), error.message.clone());
+                            }
+                        }
                         _ => {
                             t.set_request_state(&request_id, RequestState::Pending, rev);
                             t.local_answers.remove(&request_id);
@@ -2949,17 +2972,21 @@ impl Client {
             return;
         }
         self.state.copies.answered_in.insert((key.clone(), request_id.clone()), view.clone());
+        let saved_op = self.state.transcripts.get(key)
+            .and_then(|t| t.local_answers.get(request_id)?.saved_op.clone());
         let rev = self.state.next_stamp();
         if let Some(t) = self.state.transcripts.get_mut(key) {
             t.set_request_state(request_id, RequestState::Submitted, rev);
-            t.local_answers.insert(request_id.clone(), crate::transcript::LocalAnswer { summary, verb: None });
+            if saved_op.is_none() {
+                t.local_answers.insert(request_id.clone(), crate::transcript::LocalAnswer { summary, verb: None, saved_op: None });
+            }
         }
-        let op = self.op_id();
+        let op = saved_op.unwrap_or_else(|| self.op_id());
         let params = json!({ "opId": op, "threadId": key.thread, "requestId": request_id, "response": response });
         if matches!(response, RequestResponse::Approval(_)) && !self.state.hub.reconnecting {
             self.load.approval.pending = Some((key.clone(), request_id.clone(), Instant::now()));
         }
-        self.routed(&key.target, m::REQUEST_RESPOND, params, Call::Respond { key: key.clone(), request_id: request_id.clone() });
+        self.routed(&key.target, m::REQUEST_RESPOND, params, Call::Respond { key: key.clone(), request_id: request_id.clone(), op });
     }
 
     /// Stop the running turn (by turn id, so a late Stop never hits the next turn).
@@ -3333,9 +3360,19 @@ impl Client {
         self.set_view(key, crate::state::ViewPatch { muted: Some(true), muted_until: Some(until), ..Default::default() });
     }
 
+    /// Keep the selected orphans in the ordinary list, or return them to review.
+    /// Wait for the committed view update before changing their placement.
+    pub fn keep_orphans(&mut self, keys: &[ThreadKey], keep: bool) {
+        if !self.state.hub.thread_family_delete || keys.is_empty() { return; }
+        let entries: Vec<_> = keys.iter().map(|key|
+            json!({ "target": key.target, "threadId": key.thread, "keptAsThread": keep })).collect();
+        self.request(hub_names::VIEW_SET_MANY, json!({ "entries": entries }), Call::KeepOrphans);
+    }
+
     /// Request a read-only family review from the current coordinating hub.
     pub fn review_family_archive(&mut self, key: &ThreadKey, action: yaac_protocol::ThreadFamilyAction) -> bool {
-        if !self.state.hub.thread_family_retention { return false }
+        if !self.state.hub.thread_family_retention
+            || action == yaac_protocol::ThreadFamilyAction::Delete && !self.state.hub.thread_family_delete { return false }
         let Some(summary) = self.state.summary(key) else { return false };
         let selection = yaac_protocol::ThreadFamilyForecastParams { root: key.address(), action };
         let request_id = self.next_id;
@@ -3349,17 +3386,24 @@ impl Client {
 
     /// Review a bulk archive as one guarded operation.
     pub fn review_bulk_family_archive(&mut self, keys: &[ThreadKey]) {
+        self.review_bulk_family(keys, yaac_protocol::ThreadFamilyAction::Archive);
+    }
+
+    pub fn review_bulk_family(&mut self, keys: &[ThreadKey], action: yaac_protocol::ThreadFamilyAction) {
         let roots: BTreeSet<_> = keys.iter().map(ThreadKey::address).collect();
         let Some(root) = roots.first().cloned() else { return };
-        let selection = yaac_protocol::ThreadFamilyForecastParams { root, action: yaac_protocol::ThreadFamilyAction::Archive };
+        let selection = yaac_protocol::ThreadFamilyForecastParams { root, action: action.clone() };
+        let available = self.state.hub.thread_family_retention
+            && (action != yaac_protocol::ThreadFamilyAction::Delete || self.state.hub.thread_family_delete);
         let request_id = self.next_id;
         self.family_archive_review = Some(crate::family_archive::FamilyArchiveReview {
             request_id, selection, root_title: String::new(), bulk: true,
-            result: (!self.state.hub.thread_family_retention)
-                .then(|| Err("Update the hub to review and archive multiple conversations together.".into())),
+            result: (!available).then(|| Err("Update the hub to review multiple conversations together.".into())),
         });
-        if !self.state.hub.thread_family_retention { return; }
-        self.request(attach::names::THREAD_FAMILY_BULK_FORECAST, json!({ "roots": roots }), Call::FamilyArchiveReview(request_id));
+        if !available { return; }
+        let params = if action == yaac_protocol::ThreadFamilyAction::Archive { json!({ "roots": roots }) }
+            else { json!({ "roots": roots, "action": action }) };
+        self.request(attach::names::THREAD_FAMILY_BULK_FORECAST, params, Call::FamilyArchiveReview(request_id));
     }
 
     /// Accept only the plan whose exact scope was displayed and approved.
@@ -3369,10 +3413,14 @@ impl Client {
         if !review.bulk && forecast.legacy_write == Some(true) && forecast.blockers.is_empty() {
             let Some(target) = review.selection.root.target() else { return };
             let Some(thread) = review.selection.root.thread() else { return };
-            let archived = review.selection.action == yaac_protocol::ThreadFamilyAction::Archive;
+            let action = review.selection.action.clone();
             self.family_archive_review = None;
             let key = ThreadKey::new(target, thread);
-            if archived { self.archive(&key); } else { self.unarchive(&key); }
+            match action {
+                yaac_protocol::ThreadFamilyAction::Delete => self.delete(&key, true),
+                yaac_protocol::ThreadFamilyAction::Archive => self.archive(&key),
+                _ => self.unarchive(&key),
+            }
             return;
         }
         let Some(digest) = forecast.digest.clone() else { return };
@@ -4469,6 +4517,52 @@ mod history_tests {
     use super::*;
     use crate::transcript::Transcript;
     use yaac_protocol::{Epoch, JournalPosition, Seq};
+
+    #[test]
+    fn a_saved_mesh_answer_reuses_the_operation_until_target_resolution() {
+        let mut client = Client::new(Box::new(crate::link::DetachedLink), "test", ClientId::new("window"));
+        client.state.set_targets(serde_json::from_value(json!([
+            {"id":"local", "name":"Local", "enabled":true, "transport":{"kind":"local"}, "state":{"status":"connected"}}
+        ])).unwrap());
+        let key = ThreadKey::new("local", "chat");
+        let request_id = RequestId::new("mesh-question");
+        let item: yaac_protocol::Item = serde_json::from_value(json!({
+            "id": "question", "turnId": "turn", "kind": "request", "status": "inProgress",
+            "requestId": request_id, "requestKind": "question", "questions": [],
+            "state": "pending", "blocking": true
+        })).unwrap();
+        let mut transcript = Transcript::new();
+        transcript.control = Some(Control::Free);
+        transcript.replace_all(vec![item], 1);
+        client.state.transcripts.insert(key.clone(), transcript);
+        let state = |client: &Client| match &client.state.transcripts[&key].items()[0].body {
+            ItemBody::Request(request) => request.state.clone(),
+            _ => panic!("expected the mesh question"),
+        };
+        let response = serde_json::from_value(json!({"requestKind":"question", "answers":{"q1":{"selected":["No"]}}})).unwrap();
+        client.pending.clear();
+        client.respond(&key, &request_id, &response, "No".into());
+        let call = client.pending.drain().find_map(|(_, call)| matches!(call, Call::Respond { .. }).then_some(call)).unwrap();
+        let Call::Respond { op, .. } = &call else { unreachable!() };
+        let first_op = op.clone();
+        let pending = ErrorObject::new(ErrorCode::Unknown("question_pending".into()), "Your answer is saved. Waiting for the original question.")
+            .with_data(json!({"opId": first_op}));
+        client.on_error(call, &pending);
+        assert_eq!(state(&client), RequestState::Pending);
+        assert_eq!(client.errors[0].text, pending.message);
+
+        client.respond(&key, &request_id, &response, "retry".into());
+        let retry = client.pending.drain().find_map(|(_, call)| matches!(call, Call::Respond { .. }).then_some(call)).unwrap();
+        assert!(matches!(&retry, Call::Respond { op, .. } if op == &first_op));
+        assert_eq!(client.state.transcripts[&key].local_answers[&request_id].summary, "No");
+
+        let rev = client.state.next_stamp();
+        client.state.transcripts.get_mut(&key).unwrap().set_request_state(&request_id, RequestState::Resolved, rev);
+        client.errors.clear();
+        client.on_error(retry, &pending);
+        assert_eq!(state(&client), RequestState::Resolved);
+        assert!(client.errors.is_empty());
+    }
 
     #[test]
     fn workflow_stop_requires_a_capable_writable_thread_and_one_running_call() {

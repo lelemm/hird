@@ -15,6 +15,7 @@ import { spawn } from "node:child_process";
 import type { MeshToolCall, MeshToolResult } from "../providers/types.js";
 import { connectDaemonSocket } from "../session/server.js";
 import { BRIDGE_MAGIC } from "./link.js";
+import { recordQuestionReceipt, type QuestionReceipt } from "./question-receipt.js";
 import { serveStdioMcp } from "./stdio-mcp.js";
 import { SERVER_INSTRUCTIONS, SERVER_NAME, TOOLS, TOOL_TIMEOUT_SECS } from "./tools.js";
 import { ASK_USER_QUESTIONS, QUESTION_INSTRUCTIONS, QUESTION_SERVER_NAME, QUESTION_TOOL } from "./user-questions.js";
@@ -42,6 +43,7 @@ class DaemonLink {
     private readonly socketPath: string,
     private readonly ticket: string,
     private readonly startDaemon: (() => void) | null,
+    private readonly home: string | undefined,
   ) {}
 
   private async open(): Promise<net.Socket> {
@@ -57,7 +59,7 @@ class DaemonLink {
     if (!s) throw new Error("yaacd is not running on this machine, so the yaac tools are unavailable right now");
     s.setEncoding("utf8");
     s.write(BRIDGE_MAGIC);
-    s.write(`${JSON.stringify({ t: "hello", ticket: this.ticket })}\n`);
+    s.write(`${JSON.stringify({ t: "hello", ticket: this.ticket, questionReceipts: true })}\n`);
     let buf = "";
     s.on("data", (chunk: string) => {
       buf += chunk;
@@ -84,10 +86,25 @@ class DaemonLink {
 
   private onLine(s: net.Socket, line: string): void {
     try {
-      const m = JSON.parse(line) as { t?: string; id?: number; text?: string; isError?: boolean; image?: MeshToolResult["image"] };
+      const m = JSON.parse(line) as {
+        t?: string; id?: number; text?: string; isError?: boolean; image?: MeshToolResult["image"]; questionReceipt?: QuestionReceipt;
+      };
       if (m.t === "result" && typeof m.id === "number") {
         const p = this.pending.get(m.id);
-        if (p?.socket === s) p.finish({ text: String(m.text ?? ""), isError: !!m.isError, image: m.image });
+        if (p?.socket === s) {
+          const id = m.id;
+          const receipt = m.questionReceipt;
+          const questionHandoff = receipt ? { acknowledge: () => {
+            // The daemon can recover this receipt even if the link closes
+            // after the bridge writes the reply to the harness.
+            if (this.home) {
+              try { recordQuestionReceipt(this.home, receipt); }
+              catch (error) { process.stderr.write(`yaacd mcp: could not save question receipt: ${(error as Error).message}\n`); }
+            }
+            if (!s.destroyed) s.write(`${JSON.stringify({ t: "questionAck", id })}\n`);
+          } } : undefined;
+          p.finish({ text: String(m.text ?? ""), isError: !!m.isError, image: m.image, questionHandoff });
+        }
       }
     } catch {
       s.destroy();
@@ -211,7 +228,7 @@ export async function runBridge(env: NodeJS.ProcessEnv, selfArgs: string[]): Pro
     child.on("error", (error) => process.stderr.write(`yaacd mcp: ${error.message}\n`));
     child.unref();
   };
-  const link = new DaemonLink(socketPath, ticket, startDaemon);
+  const link = new DaemonLink(socketPath, ticket, startDaemon, env.YAAC_HOME);
   const questions = env.YAAC_MCP_QUESTIONS === "1";
   serveStdioMcp({
     input: process.stdin,

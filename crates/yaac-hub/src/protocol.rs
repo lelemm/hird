@@ -609,17 +609,20 @@ pub struct ThreadView {
     /// window that opens it.
     #[serde(default)]
     pub unseen: bool,
+    /// Keep an idle orphan in the ordinary thread list with its attribution intact.
+    #[serde(default)]
+    pub kept_as_thread: bool,
 }
 
 impl ThreadView {
     /// Whether the entry says anything (an empty one is removed).
     pub fn is_empty(&self) -> bool {
-        !self.pinned && !self.muted && !self.dismissed && !self.unseen && self.muted_until.is_none()
+        !self.pinned && !self.muted && !self.dismissed && !self.unseen && !self.kept_as_thread && self.muted_until.is_none()
     }
 
     /// Kept by the user: the target's discovery caps must not cut it (`thread/keep`).
     pub fn keeps(&self) -> bool {
-        self.pinned || self.muted
+        self.pinned || self.muted || self.kept_as_thread
     }
 }
 
@@ -654,6 +657,9 @@ pub struct ViewSetParams {
     /// Mark or clear "finished while nobody looked" (D114).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unseen: Option<bool>,
+    /// Change an idle orphan's visibility without altering its historical attribution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_as_thread: Option<bool>,
 }
 
 /// `hub/view/set` result.

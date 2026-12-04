@@ -637,10 +637,18 @@ export class Mesh implements CoreMeshHooks {
           const id = call.question?.id ?? `mq-${randomUUID()}`;
           if (!/^mq-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)) throw new ToolError("Invalid question call identity.");
           const body = resume ? null : parseQuestions(a.questions);
-          const answer = await this.core.askMeshQuestion(rt, id, body, call.signal);
-          if (!answer) return { text: "cancelled", isError: true };
+          const result = await this.core.askMeshQuestion(rt, id, body, call.signal);
+          if (!result || call.signal?.aborted) return { text: "cancelled", isError: true };
           const recorded = rt.requests.get(id)!.meshQuestion!.body;
-          return { text: JSON.stringify({ answers: answersByQuestion(recorded, answer) }), isError: false };
+          const reply = { text: JSON.stringify({ answers: answersByQuestion(recorded, result.answer) }), isError: false };
+          if (!result.handoff) return reply;
+          if (call.deferQuestionHandoff) return { ...reply, questionHandoff: result.handoff };
+          if (!await result.handoff.begin?.() || call.signal?.aborted) {
+            return { text: "The answer is saved in YAAC. Its delivery is still pending.", isError: true };
+          }
+          // The in-process consumer gets the result before we acknowledge it.
+          setImmediate(result.handoff.acknowledge);
+          return reply;
         }
         case "list_skills": {
           const skills = await this.catalog.list();
@@ -1875,18 +1883,20 @@ export class Mesh implements CoreMeshHooks {
     // seen (live) to guess it before reading the schema.
     const text = typeof a.text === "string" ? a.text : typeof a.message === "string" ? a.message : "";
     if (!text.trim()) throw new ToolError("send_message needs text: the message to send (the parameter is called `text`).");
-    const r = this.resolve(a.to, "recipient");
-    if (r.address === this.addressOf(rt.id)) throw new ToolError("That is your own address; a message to yourself is not delivered.");
+    const candidate = typeof a.to === "string" && this.split(a.to.trim()) ? this.normalise(a.to.trim()) : null;
+    const retired = candidate !== null && this.isLocalAddress(candidate) && this.core.deletedRecipient(candidate);
+    const address = retired ? candidate : this.resolve(a.to, "recipient").address;
+    if (address === this.addressOf(rt.id)) throw new ToolError("That is your own address; a message to yourself is not delivered.");
     if (a.delivery !== undefined && a.delivery !== null && a.delivery !== "queue" && a.delivery !== "now") throw new ToolError("delivery must be \"queue\" (the default) or \"now\".");
     const now = a.delivery === "now";
-    if (!this.isReply(rt, r.address)) {
-      await this.ensurePermission(rt, { action: "message", summary: `Message ${this.labelOf(r.address)}`, recipients: [this.peerFor(r.address)] });
+    if (!retired && !this.isReply(rt, address)) {
+      await this.ensurePermission(rt, { action: "message", summary: `Message ${this.labelOf(address)}`, recipients: [this.peerFor(address)] });
     }
     const mode = await this.parentModeOf(rt).catch(() => null);
-    const sent = await this.send({ from: this.addressOf(rt.id), fromRt: rt, senderSkipsApprovals: mode?.info ? neverAsks(mode.info) : undefined, to: r.address, kind: "message", text, inReplyTo: typeof a.inReplyTo === "string" ? a.inReplyTo : null, root: this.rootOf(rt), sentItem: true, sentTurn, now, reportReminder: a.reportReminder === true }, () => this.checkPairRate(rt, r.address));
+    const sent = await this.send({ from: this.addressOf(rt.id), fromRt: rt, senderSkipsApprovals: mode?.info ? neverAsks(mode.info) : undefined, to: address, kind: "message", text, inReplyTo: typeof a.inReplyTo === "string" ? a.inReplyTo : null, root: this.rootOf(rt), sentItem: true, sentTurn, now, reportReminder: a.reportReminder === true }, () => this.checkPairRate(rt, address));
     // A `now` message is acted on at once: report what was done with it.
-    if (now) {
-      const recipient = this.localOf(r.address);
+    if (now && sent.receipt.status !== "failed") {
+      const recipient = this.localOf(address);
       try {
         if (recipient) await this.tryNow(recipient);
         else await this.untilRelayed(sent.id);
@@ -1896,7 +1906,7 @@ export class Mesh implements CoreMeshHooks {
       const rec = this.store.get(sent.id);
       if (rec?.receipt) sent.receipt = rec.receipt;
     }
-    return `${this.receiptText(sent.receipt, this.labelOf(r.address))}\nMessage id: ${sent.id}\nThis is not a reply: call wait to receive one.`;
+    return `${this.receiptText(sent.receipt, this.labelOf(address))}\nMessage id: ${sent.id}\nThis is not a reply: call wait to receive one.`;
   }
 
   private receiptText(receipt: Receipt, label: string): string {
@@ -1950,7 +1960,11 @@ export class Mesh implements CoreMeshHooks {
           ...(p.reportReminder ? { reportReminder: true } : {}) };
         const recipient = this.localOf(to);
         let record: MessageRecord;
-        if (recipient) {
+        const refusal = this.deleteRefusal(to);
+        if (refusal) {
+          record = { message, inbox: false, outbox: !!p.fromRt, outState: "done", receipt: refusal,
+            ...(p.fromRt ? { sender: p.fromRt.id } : {}), storedAt: at };
+        } else if (recipient) {
           record = { message, inbox: true, outbox: !!p.fromRt, inState: "pending", outState: "local", receipt: this.receiptFor(recipient, message),
             recipient: recipient.id, ...(p.fromRt ? { sender: p.fromRt.id } : {}), storedAt: at };
         } else if (this.isLocalAddress(to)) {
@@ -1969,9 +1983,9 @@ export class Mesh implements CoreMeshHooks {
         if (p.fromRt && p.sentItem) record.sentTurn = p.sentTurn ?? p.fromRt.activeTurn ?? "";
         if (p.fallbackNotice) record.fallbackNotice = p.fallbackNotice;
         draft.put(record);
-        if (p.kind === "message") this.relate(draft, from, to);
+        if (p.kind === "message" && record.receipt?.status !== "failed") this.relate(draft, from, to);
         p.storeRelated?.(draft);
-        return { record, recipient };
+        return { record, recipient: refusal ? undefined : recipient };
       }, result => {
         if (result.duplicate) return;
         if (p.fromRt && p.sentItem && !p.fromRt.deleted) transcript = this.core.reserveMeshSent(p.fromRt, this.sentItem(result.record));
@@ -3062,6 +3076,29 @@ export class Mesh implements CoreMeshHooks {
     return null;
   }
 
+  standaloneDeleteBlocker(): string | null {
+    // A detached target still belongs to its last roster. Reachability there
+    // is not a cut of another daemon's durable outbox.
+    const offline = this.store.state.roster.find((target) => !this.isSelfTarget(target.id) && !target.reachable);
+    if (offline) return `${offline.name} is unreachable. Its mesh outbox could not be checked for Delete.`;
+    if (this.hub || this.store.state.self || this.store.state.roster.length) {
+      return "Use the hub's Delete review to verify every mesh outbox before deleting in the harness.";
+    }
+    return null;
+  }
+
+  deleteAdmissionBlocker(addresses: readonly string[]): string | null {
+    const reserved = new Set(addresses.map((address) => this.normalise(address)));
+    for (const row of this.store.all()) {
+      if (!reserved.has(this.normalise(row.message.to)) && !reserved.has(this.normalise(row.message.from))) continue;
+      if (row.outState === "relayPending" || row.outState === "relayed"
+        || (row.inbox && ["pending", "dispatching", "offered", "outcomeUnknown"].includes(row.inState ?? ""))) {
+        return `${row.message.to} has mesh work accepted before the Delete admission cut.`;
+      }
+    }
+    return null;
+  }
+
   retentionUnsettledSenders(): ReadonlySet<string> {
     return new Set(this.store.all().flatMap((row) => row.sender && (row.outState === "relayPending" || row.outState === "relayed")
       ? [row.sender] : []));
@@ -3178,6 +3215,12 @@ export class Mesh implements CoreMeshHooks {
     return {};
   }
 
+  private deleteRefusal(address: string): Receipt | null {
+    if (this.core.deletedRecipient(address)) return { status: "failed", reason: "threadDeleted", detail: "that thread was deleted" };
+    if (this.core.deleteAdmissionClosed(address)) return { status: "failed", reason: "recipient_deleting", detail: "the recipient is reserved for Delete" };
+    return null;
+  }
+
   private async onDeliver(client: ClientSession, p: Record<string, unknown>): Promise<unknown> {
     if (this.hub !== client && this.hub === null) this.hub = client;
     const message = p.message as MeshMessage | undefined;
@@ -3185,10 +3228,11 @@ export class Mesh implements CoreMeshHooks {
     const stored = await this.store.edit(draft => {
       const known = draft.get(message.id);
       if (known) return { record: known };
+      const refusal = this.deleteRefusal(this.normalise(message.to));
       const rt = this.localOf(message.to);
-      if (!rt) {
+      if (refusal || !rt) {
         const record: MessageRecord = { message, inbox: false, outbox: false, outState: "done",
-          receipt: { status: "failed", reason: this.isLocalAddress(message.to) ? "threadDeleted" : "unknownAddress", detail: "no such thread on that machine" },
+          receipt: refusal ?? { status: "failed", reason: this.isLocalAddress(message.to) ? "threadDeleted" : "unknownAddress", detail: "no such thread on that machine" },
           storedAt: Date.now() };
         draft.put(record);
         return { record };

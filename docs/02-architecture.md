@@ -999,6 +999,10 @@ An unreadable primary or segment fences family retention and keeps verified reco
 available. If the ledger paths fail, an already observed request can use the separate
 journal recovery directory. While all paths are unavailable, its input charge stays held
 until a durable copy exists or shutdown leaves ingress application pending.
+For a recovered question, the ledger keeps both the original request identity and its
+saved answer. A live mesh tool receives the answer after the offer is durable. The
+daemon verifies its receipt before resolving the question. A detached question uses a
+stable queue entry and a durable handoff marker before a follow-up turn can start.
 Codex notifications that become transcript notices get a unique item ID at observation.
 Ingress records keep that ID through replay, so a later notice in the same turn or idle
 thread appears as a separate item after restart.

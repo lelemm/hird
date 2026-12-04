@@ -157,7 +157,8 @@ export class OpLog {
     const write = (line: Line): Promise<void> => writer.append(`${JSON.stringify(line)}\n`);
     const recorded = record.outcome;
     let outcome = recorded;
-    if (previous && (!recorded || (!recorded.ok && recorded.error.code === "outcome_unknown"))) {
+    if (previous && (!recorded || (!recorded.ok && (recorded.error.code === "outcome_unknown"
+      || (method === "request/respond" && String(recorded.error.code) === "question_pending"))))) {
       outcome = await this.reconcile(method, opId, recorded?.ok === false ? recorded.error : undefined)
         ?? recorded ?? { ok: false, error: this.unknown(method, opId).toObject() };
     }

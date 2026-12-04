@@ -289,6 +289,7 @@ impl DemoHub {
             moved_from: Vec::new(),
             hub_kind: None,
             thread_family_retention: None,
+            thread_family_delete: None,
             latest_family_retention: None,
         });
     }

@@ -7,6 +7,7 @@ import { FORMAT_ONE_BACKUPS } from "../src/mesh/backup.js";
 import { readFormatOne, type MessageRecord } from "../src/mesh/store.js";
 import { meshTransactionsDir } from "../src/mesh/transactions.js";
 import { fenceRestoredHome, readLoadReport, restoreFormatOne } from "../src/session/daemon.js";
+import type { RequestRecord } from "../src/session/thread.js";
 import { fsio, sha256Hex } from "../src/util/fsx.js";
 import { client, fakeOf, startDaemon, startThread, tmpHome, until } from "./helpers.js";
 
@@ -351,6 +352,49 @@ test("rollback preserves incoming deduplication and outstanding terminal receipt
   fs.writeFileSync(receiptFile, JSON.stringify(receipt));
   assert.match(readLoadReport(home), /mesh downgrade: restore the preserved format-2 home/);
   await assert.rejects(restoreFormatOne(home, saved), /protect cross-target deliveries/);
+});
+
+test("rollback keeps format 2 selected while a P584 answer needs delivery", async (t) => {
+  const home = tmpHome("yrb-question-");
+  const saved = tmpHome("yrb-preserved-");
+  t.after(() => {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(saved, { recursive: true, force: true });
+  });
+  const daemon = await startDaemon(home);
+  const c = await client(daemon);
+  let ledger!: string;
+  try {
+    const started = await startThread(c, "/fake say ready");
+    const rt = daemon.core.thread(started.threadId)!;
+    await until(() => !rt.activeTurn);
+    const at = new Date().toISOString();
+    const request: RequestRecord = {
+      requestId: "mq-pending-rollback", itemId: "request:mq-pending-rollback", turnId: started.turnId,
+      requestKind: "question", state: "pending", secretQuestions: [], meshQuestion: {
+        body: { questions: [{ id: "q1", text: "Continue?", options: [] }] }, openedAt: at, detached: true,
+        answerIntent: { opId: "saved-before-rollback", resolution: { by: "client", at,
+          answer: { requestKind: "question", answers: { q1: { selected: ["Yes"] } } } } },
+      },
+    };
+    await rt.saveRequests(request);
+    ledger = path.join(rt.dir, "requests.json");
+  } finally {
+    await c.close();
+    await daemon.stop("test");
+  }
+  fs.cpSync(home, saved, { recursive: true });
+  const priorRoot = fs.readFileSync(path.join(home, "state.json"));
+  const priorLedger = fs.readFileSync(ledger);
+  await assert.rejects(restoreFormatOne(home, saved), /legacy rollback cannot preserve pending question mq-pending-rollback/);
+  assert.deepEqual(fs.readFileSync(path.join(home, "state.json")), priorRoot);
+  assert.deepEqual(fs.readFileSync(ledger), priorLedger);
+
+  const staged = path.join(path.dirname(ledger), "journal", "requests.json.pending-recovery.0000000000000001-staged.initial.json");
+  fs.renameSync(ledger, staged);
+  await assert.rejects(restoreFormatOne(home, saved), /legacy rollback cannot preserve staged requests/);
+  assert.deepEqual(fs.readFileSync(path.join(home, "state.json")), priorRoot);
+  assert.deepEqual(fs.readFileSync(staged), priorLedger);
 });
 
 test("rollback refuses a mismatched preserved copy and unreadable tool output without selecting format 1", async (t) => {

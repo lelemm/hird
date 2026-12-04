@@ -778,3 +778,36 @@ fn pending_descendant_is_reachable_even_when_its_live_parent_is_in_the_unresolve
                 && s.visible_rows().iter().any(|r| r.key == worker))
     );
 }
+
+
+#[test]
+fn keep_as_a_thread_changes_placement_only_after_acknowledgement_and_can_be_undone() {
+    let (mut c, _) = common::boot();
+    let worker = threads::users();
+    let parent = threads::orchestrator();
+    c.state.threads.remove(&parent);
+    c.state.hints.remove(&worker);
+    let original = c.state.summary(&worker).unwrap().spawned_by.clone();
+    assert_eq!(original, Some(parent.address()));
+    let section = |c: &yaac_core::client::Client| list(c).into_iter()
+        .find(|section| section.rows.iter().any(|row| row.key == worker)).unwrap().kind;
+    assert_eq!(section(&c), SectionKind::UnplacedWorkers);
+    c.state.hub.thread_family_delete = true;
+    c.keep_orphans(&[worker.clone()], true);
+    assert_eq!(section(&c), SectionKind::UnplacedWorkers);
+    let view = |kept| serde_json::json!({ "views": [{
+        "target": worker.target, "threadId": worker.thread, "keptAsThread": kept,
+    }] });
+    c.state.apply_view(&view(true));
+    assert_eq!(section(&c), SectionKind::Group);
+    assert_eq!(c.state.summary(&worker).unwrap().spawned_by, original);
+    let before_state = c.state.summary(&worker).unwrap().state.clone();
+    c.state.threads.get_mut(&worker).unwrap().summary.state = yaac_protocol::ThreadState::Waiting;
+    assert_eq!(section(&c), SectionKind::ProtectedWorkers);
+    c.state.threads.get_mut(&worker).unwrap().summary.state = before_state;
+    c.keep_orphans(&[worker.clone()], false);
+    assert_eq!(section(&c), SectionKind::Group);
+    c.state.apply_view(&view(false));
+    assert_eq!(section(&c), SectionKind::UnplacedWorkers);
+    assert_eq!(c.state.summary(&worker).unwrap().spawned_by, original);
+}

@@ -12,9 +12,9 @@ import type {
 } from "../protocol/generated/types.js";
 import { canonical } from "../protocol/json.js";
 import { RpcError } from "../protocol/rpc.js";
-import type { HarnessProvider } from "../providers/types.js";
+import type { HarnessProvider, NativeDeleteMember } from "../providers/types.js";
 import { allocatedBytes, assertArchiveSpace, sampleArchiveSpace, verifyArchiveGrowth, type ArchiveSpaceSample } from "./retention-space.js";
-import type { RetentionJournal } from "./retention.js";
+import type { DeleteEvidence, RetentionJournal } from "./retention.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -22,22 +22,31 @@ import * as path from "node:path";
  * publishes results or opens native conversations. */
 export interface FamilyArchiveHooks {
   home: string;
-  forecast(params: ThreadFamilyForecastParams): Promise<ThreadFamilyForecastResult>;
+  forecast(params: ThreadFamilyForecastParams, deleted?: ReadonlySet<string>,
+    evidence?: Map<string, NativeDeleteMember>): Promise<ThreadFamilyForecastResult>;
+  deleteWork(address: string): string;
+  checkDeleteAdmission(addresses: readonly string[]): void;
   provider(instance: string, storeKey: string): HarnessProvider | null | undefined;
   isOpen(address: string): boolean;
   publish(member: ThreadFamilyMember, protect: boolean): void;
 }
 
-async function readScopes(hooks: FamilyArchiveHooks, plan: HousekeepingReserveParams): Promise<ThreadFamilyMember[]> {
+async function readScopes(hooks: FamilyArchiveHooks, plan: HousekeepingReserveParams,
+  deleted = new Set<string>(), evidence?: Map<string, NativeDeleteMember>): Promise<ThreadFamilyMember[]> {
   const members: ThreadFamilyMember[] = [];
   for (const branch of plan.branches) {
     if (branch.action !== plan.action) throw new RpcError("invalid_params", "The scope was reviewed for a different action.");
-    const observation = await hooks.forecast({ root: branch.root, action: plan.action });
-    if (observation.members.length !== branch.members.length || observation.blockers.length
+    const remaining = branch.members.filter((member) => !deleted.has(member.address));
+    if (deleted.has(branch.root)) {
+      if (remaining.length) throw new RpcError("family_changed", "The deleted branch still has reviewed members.");
+      continue;
+    }
+    const observation = await hooks.forecast({ root: branch.root, action: plan.action }, deleted, evidence);
+    if (observation.members.length !== remaining.length || observation.blockers.length
       || canonical(observation.remoteBranches) !== canonical(branch.remoteBranches)) {
       throw new RpcError("family_changed", observation.blockers[0]?.detail ?? "The reviewed family membership changed.");
     }
-    const expected = new Map(branch.members.map((member) => [member.address, member]));
+    const expected = new Map(remaining.map((member) => [member.address, member]));
     for (const current of observation.members) {
       const prior = expected.get(current.address);
       if (!prior || prior.storeKey !== current.storeKey || prior.instance !== current.instance
@@ -109,15 +118,15 @@ async function releaseNativeViews(hooks: FamilyArchiveHooks, members: Iterable<T
   for (const [provider, natives] of nativeViews) await provider.releaseArchiveViews!(natives);
 }
 
-async function archiveStorage(hooks: FamilyArchiveHooks, plan: HousekeepingReserveParams): Promise<ArchiveSpaceSample[]> {
-  try { return await sampleArchives(hooks, plan); }
+async function archiveStorage(hooks: FamilyArchiveHooks, plan: HousekeepingReserveParams, deleted = new Set<string>()): Promise<ArchiveSpaceSample[]> {
+  try { return await sampleArchives(hooks, plan, deleted); }
   catch (error) {
     if (error instanceof RpcError) throw error;
     throw new RpcError("volume_unavailable", `Could not verify archive storage: ${(error as Error).message}`);
   }
 }
 
-async function sampleArchives(hooks: FamilyArchiveHooks, plan: HousekeepingReserveParams): Promise<ArchiveSpaceSample[]> {
+async function sampleArchives(hooks: FamilyArchiveHooks, plan: HousekeepingReserveParams, deleted: ReadonlySet<string>): Promise<ArchiveSpaceSample[]> {
   if (!plan.guardHeadroom) return [];
   const members = plan.branches.flatMap((branch) => branch.members);
   const perInstance = new Map<string, ThreadFamilyMember[]>();
@@ -127,7 +136,7 @@ async function sampleArchives(hooks: FamilyArchiveHooks, plan: HousekeepingReser
     perInstance.set(member.instance, storeMembers);
   }
   const journal = sampleArchiveSpace(hooks.home, 64 * 1024);
-  journal.members = members.map((member) => member.address);
+  journal.members = plan.deleteAddresses ?? members.map((member) => member.address);
   const journalFile = path.join(hooks.home, "housekeeping", "ops", "thread-family.jsonl");
   try {
     const file = fs.lstatSync(journalFile);
@@ -141,9 +150,11 @@ async function sampleArchives(hooks: FamilyArchiveHooks, plan: HousekeepingReser
   const samples = [journal];
   for (const [key, storeMembers] of perInstance) {
     const provider = hooks.provider(key, storeMembers[0]!.storeKey);
-    if (!provider?.archiveSpace) throw new RpcError("volume_unavailable", "The harness cannot verify its archive volume.");
+    const sampleStore = plan.action === "delete" ? provider?.deleteSpace : provider?.archiveSpace;
+    if (!sampleStore) throw new RpcError("volume_unavailable", "The harness cannot verify its native write volume.");
     const addresses = storeMembers.map((member) => member.address);
-    for (const sample of await provider.archiveSpace(storeMembers.map((member) => member.nativeId))) {
+    const existing = storeMembers.filter((member) => !deleted.has(member.address)).map((member) => member.nativeId);
+    for (const sample of await sampleStore.call(provider, existing)) {
       samples.push({ ...sample, members: addresses });
     }
   }
@@ -215,7 +226,7 @@ function checkArchiveStorage(
 
 export async function reserveFamilyArchive(journal: RetentionJournal, hooks: FamilyArchiveHooks, plan: HousekeepingReserveParams): Promise<void> {
   if (journal.isAcceptedReserve(plan)) return;
-  if (!Array.isArray(plan.branches) || !plan.branches.length || !Number.isSafeInteger(plan.memberCount)
+  if (!Array.isArray(plan.branches) || (!plan.branches.length && plan.action !== "delete") || !Number.isSafeInteger(plan.memberCount)
     || plan.memberCount < 1 || (plan.memberCount !== 1 && !plan.guardHeadroom)) {
     throw new RpcError("invalid_params", "The complete reviewed target scopes are required.");
   }
@@ -227,7 +238,147 @@ export async function reserveFamilyArchive(journal: RetentionJournal, hooks: Fam
     assertIdle(hooks, member);
     assertReviewed(expected.get(member.address)!, member, undefined);
   }
+  if (plan.action === "delete") hooks.checkDeleteAdmission(plan.deleteAddresses ?? []);
   journal.reserve(plan, space);
+}
+
+async function deleteReadBack(hooks: FamilyArchiveHooks, selected: DeleteEvidence[],
+  nativeError?: string, commitStarted = false): Promise<ThreadFamilyApplyResult> {
+  const members: ThreadFamilyMemberResult[] = [];
+  let stopReason: string | undefined;
+  for (const proof of selected) {
+    const member: ThreadFamilyMemberResult = {
+      address: proof.address, wasArchived: proof.observation.info.archived, disposition: "unresolved",
+    };
+    try {
+      const provider = hooks.provider(proof.instance, proof.storeKey);
+      if (!provider?.observeDelete) throw new Error("The reviewed harness store is no longer available.");
+      const observed = await provider.observeDelete(proof.observation);
+      if (hooks.provider(proof.instance, proof.storeKey) !== provider) {
+        throw new Error("The reviewed harness store changed during Delete read-back.");
+      }
+      member.disposition = observed.disposition === "removed" ? "deleted" : observed.disposition === "unchanged" ? "failed" : "partial";
+      member.reason = observed.detail ?? (member.disposition === "failed" ? nativeError ?? "The harness left the session unchanged." : undefined);
+      try {
+        const work = hooks.deleteWork(proof.address);
+        if (work !== proof.work && !(commitStarted && work === "no local record")) {
+          throw new Error("Work arrived while the harness was deleting this member.");
+        }
+      } catch (error) {
+        member.reason = [member.reason, (error as Error).message, "YAAC kept the reviewed thread histories."].filter(Boolean).join(" ");
+        stopReason ??= member.reason;
+      }
+    } catch (error) {
+      member.reason = (error as Error).message;
+    }
+    if (member.disposition !== "deleted") stopReason ??= member.reason ?? "The native Delete was not fully verified.";
+    members.push(member);
+  }
+  return { members, ...(stopReason ? { stopReason } : {}) };
+}
+
+function verifyDeleteCommit(hooks: FamilyArchiveHooks) {
+  return async (plan: HousekeepingReserveParams, evidence: DeleteEvidence[],
+    baseline: readonly ArchiveSpaceSample[], commitStarted: boolean): Promise<void> => {
+    const deleted = new Set(evidence.map((member) => member.address));
+    const space = await archiveStorage(hooks, plan, deleted);
+    checkArchiveStorage(baseline, space, deleted);
+    const current = await deleteReadBack(hooks, evidence, undefined, commitStarted);
+    if (current.stopReason) throw new RpcError("outcome_unknown", current.stopReason);
+    hooks.checkDeleteAdmission(plan.deleteAddresses ?? []);
+  };
+}
+
+export function commitFamilyDelete(journal: RetentionJournal, hooks: FamilyArchiveHooks, command: HousekeepingCommandRef,
+  publish: (evidence: DeleteEvidence[]) => Promise<void>): Promise<void> {
+  return journal.commitDelete(command, verifyDeleteCommit(hooks), publish);
+}
+
+async function verifyDeletedMembers(journal: RetentionJournal, hooks: FamilyArchiveHooks, plan: HousekeepingReserveParams): Promise<Set<string>> {
+  if (plan.action !== "delete") return new Set();
+  const evidence = journal.verifiedDeletes(plan.cleanupId);
+  const observed = await deleteReadBack(hooks, evidence);
+  if (observed.stopReason) throw new RpcError("outcome_unknown", observed.stopReason);
+  return new Set(evidence.map((proof) => proof.address));
+}
+
+async function prepareDelete(
+  journal: RetentionJournal, hooks: FamilyArchiveHooks, plan: HousekeepingReserveParams, scope: string,
+  baseline: readonly ArchiveSpaceSample[], recordSpace: (samples: ArchiveSpaceSample[]) => void,
+  bindDeletion: (evidence: DeleteEvidence[]) => void,
+  recordPermanentStop: (reason: string) => void,
+): Promise<() => Promise<ThreadFamilyApplyResult>> {
+  const deleted = await verifyDeletedMembers(journal, hooks, plan);
+  const before = await archiveStorage(hooks, plan, deleted);
+  checkArchiveStorage(baseline, before, deleted);
+  const expected = new Map(plan.branches.flatMap((branch) => branch.members).map((member) => [member.address, member]));
+  const remaining = [...expected.values()].filter((member) => !deleted.has(member.address));
+  await releaseNativeViews(hooks, remaining);
+  const evidence = new Map<string, NativeDeleteMember>();
+  const current = await readScopes(hooks, plan, deleted, evidence);
+  const selected: DeleteEvidence[] = [];
+  const currentWork = new Map<string, string>();
+  for (const member of current) {
+    assertReviewed(expected.get(member.address)!, member, undefined);
+    assertIdle(hooks, member);
+    const work = hooks.deleteWork(member.address);
+    currentWork.set(member.address, work);
+    if (member.nativeScope !== scope) continue;
+    const observation = evidence.get(member.address);
+    if (!observation) throw new RpcError("family_changed", "The native Delete proof was not available.");
+    selected.push({ address: member.address, instance: member.instance, storeKey: member.storeKey, observation, work });
+  }
+  const root = selected.find((member) => member.address === scope);
+  const provider = root && hooks.provider(root.instance, root.storeKey);
+  if (!root || !provider?.remove || !provider.observeDelete) {
+    throw new RpcError("capability_missing", "The harness cannot verify and delete the reviewed scope.");
+  }
+  const affected = new Set(selected.map((member) => member.address));
+  // Where the adapter can delete a leaf on its own, reaching an ancestor
+  // before a descendant would authorize a larger native cascade than planned.
+  for (const member of remaining) {
+    if (affected.has(member.address)) continue;
+    for (let parent = member.parent; parent; parent = expected.get(parent)?.parent) {
+      if (affected.has(parent)) throw new RpcError("family_changed", "A reviewed descendant must settle before its parent.");
+    }
+  }
+  bindDeletion(selected);
+  return async () => {
+    let nativeError: string | undefined;
+    try {
+      for (const [address, work] of currentWork) {
+        if (hooks.deleteWork(address) !== work) throw new RpcError("family_changed", "Work arrived before native Delete.");
+      }
+      hooks.checkDeleteAdmission(plan.deleteAddresses ?? []);
+    } catch (error) {
+      const reason = (error as Error).message;
+      return { stopReason: reason, members: selected.map((proof) => ({ address: proof.address,
+        wasArchived: proof.observation.info.archived, disposition: "blocked", reason })) };
+    }
+    try { await provider.remove!(root.observation.info.native); }
+    catch (error) { nativeError = (error as Error).message; }
+    const result = await deleteReadBack(hooks, selected, nativeError);
+    try {
+      for (const [address, work] of currentWork) {
+        if (!affected.has(address) && hooks.deleteWork(address) !== work) {
+          throw new RpcError("retention_stopped", "Work arrived in another member during native Delete.");
+        }
+      }
+      const settled = new Set([...deleted, ...result.members.filter((m) => m.disposition === "deleted").map((m) => m.address)]);
+      const after = await archiveStorage(hooks, plan, settled);
+      recordSpace(after);
+      result.storeGrowthBytes = checkArchiveStorage(baseline, after, settled, { before, members: affected });
+    } catch (error) {
+      result.stopReason ??= (error as Error).message;
+      // A recovered ledger or free-space report can be checked again.
+      // A measured overrun or changed work observed inside the call stands.
+      if (error instanceof RpcError && (error.code === "retention_stopped"
+        || (error.code === "retention_headroom" && error.data && typeof error.data === "object" && "growthBytes" in error.data))) {
+        recordPermanentStop(error.message);
+      }
+    }
+    return result;
+  };
 }
 
 /** Refresh every participant's observation before the hub selects the next
@@ -235,16 +386,19 @@ export async function reserveFamilyArchive(journal: RetentionJournal, hooks: Fam
 export function renewFamilyArchive(journal: RetentionJournal, hooks: FamilyArchiveHooks, command: HousekeepingCommandRef): Promise<void> {
   return journal.renew(command, async (plan, completed) => {
     const expected = new Map(plan.branches.flatMap((branch) => branch.members).map((member) => [member.address, member]));
-    await releaseNativeViews(hooks, expected.values());
-    for (const member of await readScopes(hooks, plan)) {
+    const deleted = await verifyDeletedMembers(journal, hooks, plan);
+    await releaseNativeViews(hooks, [...expected.values()].filter((member) => !deleted.has(member.address)));
+    for (const member of await readScopes(hooks, plan, deleted)) {
       assertIdle(hooks, member);
       assertReviewed(expected.get(member.address)!, member, completed.get(member.address));
     }
+    if (plan.action === "delete") hooks.checkDeleteAdmission(plan.deleteAddresses ?? []);
   });
 }
 
 export function applyFamilyArchive(journal: RetentionJournal, hooks: FamilyArchiveHooks, params: ThreadFamilyApplyParams): Promise<ThreadFamilyApplyResult> {
-  return journal.apply(params, async (plan, scope, settled, baseline, recordSpace) => {
+  return journal.apply(params, async (plan, scope, settled, baseline, recordSpace, bindDeletion, recordPermanentStop) => {
+    if (plan.action === "delete") return prepareDelete(journal, hooks, plan, scope, baseline, recordSpace, bindDeletion, recordPermanentStop);
     const expected = new Map(plan.branches.flatMap((branch) => branch.members).map((member) => [member.address, member]));
     const completed = new Map(settled.map((member) => [member.address, member]));
     const selected = [...expected.values()].filter((member) => member.nativeScope === scope);
@@ -308,7 +462,14 @@ export function applyFamilyArchive(journal: RetentionJournal, hooks: FamilyArchi
 export function familyArchiveStatus(
   journal: RetentionJournal, hooks: FamilyArchiveHooks, params: HousekeepingStatusParams,
 ): Promise<HousekeepingStatusResult> {
-  return journal.reconcile(params, async (plan, scope) => {
+  if (!params.opId) return journal.verifyDeleteStatus(params, verifyDeleteCommit(hooks));
+  return journal.reconcile(params, async (plan, scope, deletion, commitStarted) => {
+    if (plan.action === "delete") {
+      const result = await deleteReadBack(hooks, deletion ?? [], undefined, commitStarted);
+      try { hooks.checkDeleteAdmission(plan.deleteAddresses ?? []); }
+      catch (error) { result.stopReason ??= (error as Error).message; }
+      return result;
+    }
     const expected = plan.branches.flatMap((branch) => branch.members).filter((member) => member.nativeScope === scope);
     try {
       const observed = await readScopes(hooks, plan);

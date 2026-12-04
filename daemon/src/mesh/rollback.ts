@@ -79,6 +79,37 @@ function toolBody(value: unknown): value is ToolBody {
 
 type Output = ToolBody | { inline: string; truncated: boolean; bytes?: number };
 
+function verifyLegacyQuestions(dir: string): void {
+  const file = path.join(dir, "requests.json");
+  // Staged changes can supersede the primary, including when it is absent.
+  // An older daemon cannot recover this ledger and its publication state.
+  for (const directory of [dir, path.join(dir, "journal")]) {
+    let names: string[];
+    try { names = fs.readdirSync(directory); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw new RecoveryError(directory, "could not verify request recovery files", error);
+    }
+    if (names.some(name => name === "requests.json.pending-recovery" || name.startsWith("requests.json.pending-recovery."))) {
+      throw new RecoveryError(directory, "legacy rollback cannot preserve staged requests; recover the ledger with this build first");
+    }
+  }
+  const requests = recoveryJson<unknown>(file);
+  if (requests === undefined) return;
+  if (!Array.isArray(requests)) throw new RecoveryError(file, "invalid request ledger");
+  for (const request of requests) {
+    if (!recoveryObject(request) || typeof request.requestId !== "string" || typeof request.requestKind !== "string"
+      || typeof request.state !== "string") throw new RecoveryError(file, "invalid request record");
+    if (request.requestKind !== "question") continue;
+    const question = recoveryObject(request.meshQuestion) ? request.meshQuestion : undefined;
+    const recovered = recoveryObject(request.recoveredQuestion) ? request.recoveredQuestion : undefined;
+    const followup = recoveryObject(recovered?.followup) ? recovered.followup : undefined;
+    if (request.state === "pending" || question?.answerIntent || (followup && followup.queued !== true)) {
+      throw new RecoveryError(file, `legacy rollback cannot preserve pending question ${request.requestId}; keep using this build until its answer is settled`);
+    }
+  }
+}
+
 /** Walk the same committed replay order as Journal, including references kept by trim. */
 function toolOutputs(journal: string): Map<string, Output> {
   const metaFile = path.join(journal, "meta.json");
@@ -134,6 +165,7 @@ async function collectToolExports(home: string): Promise<ExportedTool[]> {
   for (const entry of fs.readdirSync(threads, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
     const directory = path.join(threads, entry.name);
+    verifyLegacyQuestions(directory);
     for (const [id, output] of toolOutputs(path.join(directory, "journal"))) {
       const base = path.join(directory, "outputs", sha256Hex(id).slice(0, 32));
       const destination = base + ".out";

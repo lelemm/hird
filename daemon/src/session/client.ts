@@ -46,6 +46,7 @@ interface Subscription {
   epoch: number;
   mode: "replay" | "reset";
   snapshotSeen: boolean;
+  historyFor?: string;
   blocked?: boolean;
 }
 
@@ -107,7 +108,12 @@ export class ClientSession implements SessionHandler, ClientLink {
     const threadId = typeof p.threadId === "string" ? p.threadId : typeof p.source === "string" ? p.source : null;
     const info = METHOD_INFO[method as keyof typeof METHOD_INFO];
     const opensWork = method === METHODS.THREAD_SUBSCRIBE || info?.stateChanging;
-    if (threadId && opensWork) return this.core.admitRetentionWork(threadId, () => this.dispatch(method, p), method === METHODS.THREAD_SUBSCRIBE);
+    const deleteReservation = threadId ? this.core.deleteReservationFor(threadId) : undefined;
+    const settlingDeleteRequest = method === METHODS.REQUEST_RESPOND && deleteReservation !== undefined;
+    const historyOnly = method === METHODS.THREAD_SUBSCRIBE && deleteReservation !== undefined;
+    if (threadId && opensWork && !settlingDeleteRequest && !historyOnly) {
+      return this.core.admitRetentionWork(threadId, () => this.dispatch(method, p), method === METHODS.THREAD_SUBSCRIBE);
+    }
     return this.dispatch(method, p);
   }
 
@@ -200,12 +206,14 @@ export class ClientSession implements SessionHandler, ClientLink {
         });
       case METHODS.THREAD_SUBSCRIBE: {
         const threadId = str(p, "threadId");
+        const historyFor = core.deleteReservationFor(threadId);
         const result = await core.subscribe(
           this,
           { threadId, epoch: p.epoch as number | null, afterSeq: p.afterSeq as number | null },
           (cursor, mode) => {
-            this.subs.set(threadId, { cursor, epoch: core.position(threadId).epoch, mode, snapshotSeen: false });
+            this.subs.set(threadId, { cursor, epoch: core.position(threadId).epoch, mode, snapshotSeen: false, historyFor });
           },
+          historyFor !== undefined,
         );
         // Replayed events follow the response (they are queued behind it).
         setImmediate(() => this.wake(threadId));
@@ -252,14 +260,26 @@ export class ClientSession implements SessionHandler, ClientLink {
         await core.threadArchive(p as never);
         return {};
       case METHODS.THREAD_FAMILY_FORECAST:
+        if (p.action === "delete" && !this.view.features.allows("threadFamilyDelete")) {
+          throw new RpcError("capability_missing", "The hub did not negotiate family Delete.");
+        }
         return core.familyForecast(p as never);
       case METHODS.HOUSEKEEPING_RESERVE:
       case METHODS.HOUSEKEEPING_RENEW:
       case METHODS.HOUSEKEEPING_RELEASE:
       case METHODS.THREAD_FAMILY_APPLY:
+      case METHODS.THREAD_FAMILY_COMMIT_DELETE:
       case METHODS.HOUSEKEEPING_STATUS:
         if (!this.view.features.allows("threadFamilyRetention")) {
           throw new RpcError("capability_missing", "The hub did not negotiate family retention.");
+        }
+        if ((p.action === "delete" || method === METHODS.THREAD_FAMILY_COMMIT_DELETE)
+          && !this.view.features.allows("threadFamilyDelete")) {
+          throw new RpcError("capability_missing", "The hub did not negotiate family Delete.");
+        }
+        if (method === METHODS.THREAD_FAMILY_COMMIT_DELETE) {
+          await core.commitFamilyDelete(p as never);
+          return {};
         }
         if (method === METHODS.THREAD_FAMILY_APPLY) return core.applyFamily(p as never);
         if (method === METHODS.HOUSEKEEPING_STATUS) return core.familyStatus(p as never);
@@ -436,7 +456,8 @@ export class ClientSession implements SessionHandler, ClientLink {
   }
 
   isSubscribed(threadId: string): boolean {
-    return this.subs.has(threadId);
+    const sub = this.subs.get(threadId);
+    return !!sub && (sub.historyFor === undefined || sub.historyFor !== this.core.deleteReservationFor(threadId));
   }
 
   // ── Live events ────────────────────────────────────────────────────────────────────────

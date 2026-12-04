@@ -285,6 +285,11 @@ impl FakeDaemon {
         );
     }
 
+    pub fn add_worker(&self, id: &str, parent: yaac_protocol::Address) {
+        self.add_thread(id);
+        self.lock().threads.get_mut(&ThreadId::new(id)).unwrap().summary.spawned_by = Some(parent);
+    }
+
     /// Appends one event to the thread's journal and sends it to subscribed connections.
     /// Returns its seq.
     pub fn emit(&self, thread: &str, event: ThreadEvent) -> u64 {
@@ -844,6 +849,7 @@ impl FakeDaemon {
             names::HOUSEKEEPING_RESERVE
             | names::HOUSEKEEPING_RENEW
             | names::THREAD_FAMILY_APPLY
+            | names::THREAD_FAMILY_COMMIT_DELETE
             | names::HOUSEKEEPING_RELEASE
             | names::HOUSEKEEPING_STATUS => {
                 s.family_calls.push((method.into(), params));
