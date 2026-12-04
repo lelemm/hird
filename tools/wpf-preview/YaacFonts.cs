@@ -26,6 +26,7 @@ public static class YaacFonts
         Application.Current.Resources[UiResource] = DefaultUi;
         Application.Current.Resources[CodeResource] = DefaultCode;
         Application.Current.Resources[TerminalResource] = DefaultTerminal;
+        Application.Current.Resources["YaacIconFont"] = DefaultIcons;
         applied = null;
     }
 

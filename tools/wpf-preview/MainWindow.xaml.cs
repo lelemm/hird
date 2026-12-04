@@ -688,7 +688,8 @@ public partial class MainWindow : Window
         var downloading = action.Length == 0;
         CaptionUpdate.ToolTip = tooltip;
         CaptionUpdateButton.Tag = action;
-        CaptionUpdateButton.Content = action == "install" ? "\uEB37" : "\uEA78";
+        CaptionUpdateButton.SetResourceReference(ContentControl.ContentProperty,
+            action == "install" ? "Design.icons.refresh" : "Design.icons.download");
         CaptionUpdateButton.Visibility = downloading ? Visibility.Collapsed : Visibility.Visible;
         System.Windows.Automation.AutomationProperties.SetName(CaptionUpdateButton, tooltip);
         CaptionUpdateProgress.Visibility = downloading ? Visibility.Visible : Visibility.Collapsed;
@@ -706,7 +707,8 @@ public partial class MainWindow : Window
     private void UpdateCaption()
     {
         var restore = WindowState == WindowState.Maximized;
-        MaximizeButton.Content = restore ? "\uEABB" : "\uEAB9";
+        MaximizeButton.SetResourceReference(ContentControl.ContentProperty,
+            restore ? "Design.icons.restore" : "Design.icons.maximize");
         MaximizeButton.ToolTip = restore ? "Restore" : "Maximize";
         System.Windows.Automation.AutomationProperties.SetName(MaximizeButton, (string)MaximizeButton.ToolTip);
     }

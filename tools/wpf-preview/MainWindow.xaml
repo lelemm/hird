@@ -29,7 +29,8 @@
       <Setter Property="Width" Value="{DynamicResource Design.row.iconHit}" />
       <Setter Property="Height" Value="{DynamicResource Design.row.iconHit}" />
       <Setter Property="Padding" Value="0" />
-      <Setter Property="FontSize" Value="12" />
+      <Setter Property="FontSize" Value="{DynamicResource Design.row.icon}" />
+      <Setter Property="FontFamily" Value="{DynamicResource YaacIconFont}" />
       <Setter Property="Foreground" Value="{DynamicResource YaacMuted}" />
       <Setter Property="shell:WindowChrome.IsHitTestVisibleInChrome" Value="True" />
     </Style>
@@ -306,13 +307,13 @@
                      VerticalAlignment="Center" HorizontalAlignment="Center" Visibility="Collapsed"
                      Foreground="{DynamicResource YaacMuted}" Background="{DynamicResource YaacRule}" />
       </Grid>
-      <Button x:Name="CaptionAddPane" Style="{StaticResource CaptionButton}" Content="+"
+      <Button x:Name="CaptionAddPane" Style="{StaticResource CaptionButton}" Content="{DynamicResource Design.icons.add}"
               Click="CaptionAddClicked" AutomationProperties.Name="Add pane" ToolTip="Add pane" />
-      <Button x:Name="MinimizeButton" Style="{StaticResource CaptionButton}" Content="&#xEABA;" Click="MinimizeClicked"
+      <Button x:Name="MinimizeButton" Style="{StaticResource CaptionButton}" Content="{DynamicResource Design.icons.minimize}" Click="MinimizeClicked"
               AutomationProperties.Name="Minimize" ToolTip="Minimize" />
-      <Button x:Name="MaximizeButton" Style="{StaticResource CaptionButton}" Content="&#xEAB9;" Click="MaximizeClicked"
+      <Button x:Name="MaximizeButton" Style="{StaticResource CaptionButton}" Content="{DynamicResource Design.icons.maximize}" Click="MaximizeClicked"
               AutomationProperties.Name="Maximize" ToolTip="Maximize" />
-      <Button x:Name="CloseButton" Style="{StaticResource CaptionButton}" Content="&#xEAB8;" Click="CloseClicked"
+      <Button x:Name="CloseButton" Style="{StaticResource CaptionButton}" Content="{DynamicResource Design.icons.close}" Click="CloseClicked"
               AutomationProperties.Name="Close" ToolTip="Close" />
     </Canvas>
     <DockPanel x:Name="StatusNotice" Panel.ZIndex="4" VerticalAlignment="Bottom" HorizontalAlignment="Center"
