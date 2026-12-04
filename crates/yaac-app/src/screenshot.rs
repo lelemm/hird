@@ -21,6 +21,14 @@ use crate::theme::ThemeChoice;
 
 mod discovery;
 
+/// Opt-in footer comparisons.
+const NOTICE_SCREENS: &[(&str, &str)] = &[
+    ("notice-legacy-stop", "footer-legacy-stop"),
+    ("notice-offline", "footer-target-offline"),
+    ("notice-recovered", "footer-target-recovered"),
+    ("notice-result", "footer-capitalized-result"),
+];
+
 /// The screens, by brief number and file name.
 pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("narrow-720x1280-chat", "conversation-tall"),
@@ -722,7 +730,8 @@ impl std::fmt::Debug for Shots {
 impl Shots {
     pub(crate) fn new(dir: PathBuf, only: Option<&[String]>) -> Self {
         let mut jobs = Vec::new();
-        for (id, name) in SCREENS {
+        let notice_screens = if only.is_some() { NOTICE_SCREENS } else { &[] };
+        for (id, name) in SCREENS.iter().chain(notice_screens) {
             if only.as_ref().is_some_and(|o| !o.iter().any(|x| x == id)) {
                 continue;
             }
@@ -1699,6 +1708,32 @@ fn setup_scene(app: &mut YaacApp, id: &str) {
     }
     let docked = matches!(id, "02" | "02h" | "03" | "04" | "20" | "21" | "23" | "24" | "44" | "48" | "50" | "60" | "61" | "62" | "95");
     app.ui.panel = if docked { PanelMode::Docked } else { PanelMode::Pill };
+    if let Some(scene) = id.strip_prefix("notice-") {
+        use yaac_core::client::ClientError;
+        use yaac_protocol::attach::ConnectionStatus;
+        app.open(&threads::users(), None);
+        if let Some(hub) = &hub {
+            hub.set_target_connection("staging", ConnectionStatus::Connected);
+            app.pump_demo();
+            hub.set_target_connection("staging", ConnectionStatus::Offline);
+            app.pump_demo();
+            if scene != "offline" {
+                hub.set_target_connection("staging", ConnectionStatus::Connected);
+                app.pump_demo();
+            }
+        }
+        match scene {
+            "legacy-stop" => {
+                let mut notice = ClientError::result(500, None, "no active turn to interrupt".into());
+                // Reproduce the notice emitted by the previous client before normalization.
+                notice.text = "no active turn to interrupt".into();
+                app.client.errors.push(notice);
+            }
+            "result" => app.client.errors.push(ClientError::result(500, None, "permission denied for /srv/Builds/YAAC.log".into())),
+            _ => {}
+        }
+        return;
+    }
     if let Some(scene) = id.strip_prefix("pane-") {
         pane(app, scene);
         return;

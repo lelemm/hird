@@ -249,10 +249,17 @@ enum Call {
     /// `project/setDiscovery` (P428): a failure is said, never sent again.
     ProjectDiscovery { name: String, enabled: bool },
     Ignore,
+    TargetAction(TargetId),
+    /// Bookkeeping with no command outcome for the user.
+    Advisory,
+    Interrupt(ThreadKey),
 }
 
 mod forge;
 mod imports;
+mod notices;
+pub use notices::{ClientError, NoticeTone, notice_sentence};
+use notices::NoticeCondition;
 pub use imports::{HubFont, ImportFailure, ImportOutcome};
 mod inbox;
 mod limits;
@@ -278,16 +285,6 @@ pub enum DraftStart {
 /// The composer's line for [`DraftStart::Unknown`].
 pub const START_UNKNOWN: &str = "YAAC lost contact while starting this thread. It may already have started; Send again checks, and opens it instead of starting another.";
 
-/// A problem to show the user (as a notice, never a dialog).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ClientError {
-    /// Stable for this notice's lifetime, even when other notices are dismissed.
-    pub id: u64,
-    /// What it concerns.
-    pub key: Option<ThreadKey>,
-    /// Text.
-    pub text: String,
-}
 
 /// Replies can arrive out of order, including replies from different targets.
 #[derive(Default)]
@@ -320,6 +317,9 @@ pub struct Client {
     warm: Vec<ThreadKey>,
     /// Errors that have not been dismissed.
     pub errors: Vec<ClientError>,
+    dismissed_conditions: HashSet<NoticeCondition>,
+    starting_stopped_targets: HashSet<TargetId>,
+    seen_connected_targets: HashSet<TargetId>,
     pub family_archive_review: Option<crate::family_archive::FamilyArchiveReview>,
     pub family_archive_report: Option<crate::family_archive::FamilyArchiveReport>,
     dismissed_family_archive: Option<String>,
@@ -450,6 +450,9 @@ impl Client {
             expected_hub_id: None,
             warm: Vec::new(),
             errors: Vec::new(),
+            dismissed_conditions: HashSet::new(),
+            starting_stopped_targets: HashSet::new(),
+            seen_connected_targets: HashSet::new(),
             next_error: 0,
             mode_results: HashMap::new(),
             composer_files: None,
@@ -518,7 +521,7 @@ impl Client {
 
     /// Show a dismissible window-wide notice.
     pub fn notice(&mut self, text: impl Into<String>) {
-        self.error(None, text);
+        self.result_notice(None, text.into(), NoticeTone::Info);
     }
 
     fn record_hub_move(&mut self, value: Value) {
@@ -554,16 +557,21 @@ impl Client {
         }
         self.state.hub.request_feed = None;
         self.state.hub.last_error = Some("connection lost".into());
-        if let Some(u) = self.state.hub.host_update.as_mut().filter(|u| u.requested_here) {
+        self.condition_notice(NoticeCondition::HubLink, None, "Connection to the hub lost. Reconnecting…".into(), NoticeTone::Warning);
+        if let Some(u) = self.state.hub.host_update.as_mut() {
             match u.phase {
                 // The installer stops the hub: the PC is updating, attach again.
                 HostUpdatePhase::Installing => u.phase = HostUpdatePhase::Restarting,
+                HostUpdatePhase::Requesting if !u.requested_here => {
+                    u.phase = HostUpdatePhase::Failed("The connection to the PC was lost while checking for the update.".into());
+                }
                 HostUpdatePhase::Downloading { .. } | HostUpdatePhase::Other(_) => {
                     u.phase = HostUpdatePhase::Failed("The connection to the PC was lost during the update: whether it went in is not known.".into());
                 }
                 _ => {}
             }
         }
+        self.refresh_host_update_notice();
         let error = ErrorObject::new(ErrorCode::OutcomeUnknown, "connection lost");
         for (_, call) in std::mem::take(&mut self.pending) {
             self.on_error(call, &error);
@@ -1022,6 +1030,7 @@ impl Client {
     }
 
     fn routed(&mut self, target: &TargetId, method: &str, params: Value, call: Call) {
+        let call = if matches!(call, Call::Ignore) { Call::TargetAction(target.clone()) } else { call };
         let env = RoutedRequest { target: target.clone(), method: method.to_owned(), params };
         let value = serde_json::to_value(env).unwrap_or(Value::Null);
         self.request(attach::names::REQUEST, value, call);
@@ -1150,20 +1159,6 @@ impl Client {
         self.run = run.into();
     }
 
-    fn error(&mut self, key: Option<ThreadKey>, text: impl Into<String>) {
-        let text = text.into();
-        if self.errors.iter().any(|error| error.key == key && error.text == text) {
-            return;
-        }
-        self.next_error += 1;
-        self.errors.push(ClientError { id: self.next_error, key, text });
-    }
-
-    /// Dismiss one local notice. Stale clicks cannot remove another notice.
-    pub fn dismiss_error(&mut self, id: u64, key: Option<&ThreadKey>) {
-        self.errors.retain(|error| error.id != id || error.key.as_ref() != key);
-    }
-
     // ── incoming ────────────────────────────────────────────────────────────────────────
 
     fn handle(&mut self, msg: Message) {
@@ -1238,6 +1233,7 @@ impl Client {
                     return;
                 }
                 self.expected_hub_id = hello.hub_id.clone().filter(|id| !id.is_empty());
+                self.clear_condition(&NoticeCondition::HubLink);
                 self.state.hub.hub_kind = hello.hub_kind;
                 self.host_update_after_hello(&hello.build);
                 if hello.build != self.build {
@@ -1301,6 +1297,7 @@ impl Client {
                 let ids: Vec<(TargetId, bool)> =
                     hello.targets.iter().map(|t| (t.id.clone(), t.state.status == attach::ConnectionStatus::Connected)).collect();
                 self.state.set_targets(hello.targets);
+                self.sync_target_notices();
                 self.state.hub.index_pending = ids.iter().map(|(id, _)| id.clone()).collect();
                 for (id, _connected) in ids {
                     // Cached index and providers are served by the hub even while offline.
@@ -1324,6 +1321,7 @@ impl Client {
             Call::Targets => {
                 if let Ok(r) = serde_json::from_value::<attach::TargetsListResult>(result) {
                     self.state.set_targets(r.targets);
+                    self.sync_target_notices();
                 }
             }
             Call::Providers(t) => {
@@ -1473,6 +1471,7 @@ impl Client {
                 // The user may have left the ancestor before the worker subscription replied.
                 if self.state.copies.detached.contains(&key) { return; }
                 let Ok(r) = serde_json::from_value::<ThreadSubscribeResult>(result) else { return };
+                self.clear_condition(&NoticeCondition::LiveView(key.clone()));
                 let Some(t) = self.state.transcripts.get_mut(&key) else { return };
                 t.control = Some(r.control);
                 t.control_holder = r.control_holder;
@@ -1519,7 +1518,7 @@ impl Client {
                     answer.saved_op = None;
                 }
             }
-            Call::Ignore | Call::UpdateDaemon(_) | Call::StartTarget(_) => {}
+            Call::Ignore | Call::TargetAction(_) | Call::Advisory | Call::Interrupt(_) | Call::UpdateDaemon(_) | Call::StartTarget(_) => {}
             // `project/updated` brings the new state to every window.
             Call::ProjectDiscovery { .. } => {}
             Call::CatalogList => {
@@ -1830,6 +1829,24 @@ impl Client {
             self.state.hub.index_pending.remove(target);
         }
         match call {
+            Call::Advisory => {}
+            Call::Interrupt(key) => {
+                if error.code == ErrorCode::TurnMismatch
+                    || error.message.trim().trim_end_matches('.').eq_ignore_ascii_case("no active turn to interrupt")
+                {
+                    return;
+                }
+                self.error(Some(key), format!("Could not stop the turn: {}", error.message));
+            }
+            Call::Providers(target) | Call::Sync { target, .. } if error.code == ErrorCode::TargetOffline => {
+                self.target_offline_notice(&target);
+            }
+            Call::Providers(_) | Call::Sync { .. } | Call::Targets | Call::View | Call::RateLimits
+                | Call::BudgetStatus(_) | Call::InstanceList(_) if self.state.hub.reconnecting => {}
+            Call::TargetAction(target) if error.code == ErrorCode::TargetOffline
+                && error.data.as_ref().and_then(|data| data.get("turnedOff")) != Some(&Value::Bool(true)) => {
+                self.target_offline_notice(&target);
+            }
             Call::KeepOrphans => self.error(None, error.message.clone()),
             Call::FamilyArchiveReview(request_id) => {
                 if let Some(review) = self.family_archive_review.as_mut().filter(|r| r.request_id == request_id) {
@@ -1868,8 +1885,17 @@ impl Client {
                 }
             }
             Call::StartTarget(target) => {
+                self.starting_stopped_targets.remove(&target);
+                if error.code != ErrorCode::OutcomeUnknown && self.state.target(&target).is_some_and(|t| t.connected()) {
+                    return;
+                }
                 let name = self.state.target_name(&target);
-                self.error(None, format!("{name} did not start: {}", error.message));
+                let text = if error.code == ErrorCode::OutcomeUnknown {
+                    format!("Could not confirm whether {name} started: {}", error.message)
+                } else {
+                    format!("Could not start {name}: {}", error.message)
+                };
+                self.error(None, text);
             }
             Call::UpdateDaemon(target) => {
                 let name = self.state.target_name(&target);
@@ -1877,7 +1903,7 @@ impl Client {
                 let text = if error.code == ErrorCode::OutcomeUnknown {
                     format!("YAAC lost contact with {name} while asking yaacd to update. It may be updating; YAAC does not ask again.")
                 } else {
-                    format!("yaacd on {name} was not updated: {}", error.message)
+                    format!("The YAAC daemon on {name} was not updated: {}", error.message)
                 };
                 self.error(None, text);
             }
@@ -2057,6 +2083,8 @@ impl Client {
                     // The cursor belongs to the previous view of the history. Refresh it once
                     // from the live end, without asking for the same page again.
                     self.latest_history(&key);
+                } else if error.code == ErrorCode::TargetOffline || self.state.hub.reconnecting {
+                    self.target_offline_notice(&key.target);
                 } else {
                     self.error(Some(key), format!("Could not load this page of messages: {}", error.message));
                 }
@@ -2066,7 +2094,8 @@ impl Client {
                 if let Some(t) = self.state.transcripts.get_mut(&key) {
                     t.begin_reset();
                 }
-                self.error(Some(key.clone()), format!("Live view unavailable: {}", error.message));
+                self.condition_notice(NoticeCondition::LiveView(key.clone()), Some(key.clone()),
+                    format!("Live view unavailable: {}", error.message), NoticeTone::Warning);
                 self.read_page(&key, None);
             }
             Call::Subscribe(key) | Call::Read(key) | Call::ReadAround(key, _) => {
@@ -2074,13 +2103,18 @@ impl Client {
                 if let Some(t) = self.state.transcripts.get_mut(&key) {
                     t.cancel_reset(rev);
                 }
-                self.error(Some(key), format!("Could not load the thread: {}", error.message));
+                if error.code == ErrorCode::TargetOffline || self.state.hub.reconnecting {
+                    self.target_offline_notice(&key.target);
+                } else {
+                    self.error(Some(key), format!("Could not load the thread: {}", error.message));
+                }
             }
             Call::Hello => {
                 self.state.hub.outcome = match error.code.as_str() {
                     hub_names::WINDOW_OUTDATED => {
                         // The refusal names the hub's build; a phone uses it to offer the
                         // matching app (docs/14-android.md, Updates).
+                        self.clear_condition(&NoticeCondition::HubLink);
                         self.state.hub.build = crate::update::refused_by_build(&error.message);
                         HelloOutcome::WindowOutdated { message: error.message.clone() }
                     }
@@ -2105,6 +2139,7 @@ impl Client {
                         error.message.clone()
                     });
                 }
+                self.refresh_host_update_notice();
             }
             Call::TransferCandidates => self.state.hub.transfer_candidates = Some(Err(error.message.clone())),
             Call::TransferStart(op) => {
@@ -2281,6 +2316,7 @@ impl Client {
                 let id = p.id.clone();
                 let now_connected = p.state.status == attach::ConnectionStatus::Connected;
                 self.state.apply_target_state(p);
+                self.sync_target_notices();
                 if now_connected && was == Some(false) {
                     // A page requested before this reconnect cannot mark its replacement
                     // connection’s index current. The new connection takes its own snapshot.
@@ -2300,6 +2336,7 @@ impl Client {
             hub_names::TARGETS_CHANGED => {
                 if let Ok(r) = serde_json::from_value::<attach::TargetsListResult>(params) {
                     self.state.set_targets(r.targets);
+                    self.sync_target_notices();
                 }
             }
             hub_names::PROJECTS_CHANGED => {
@@ -2589,7 +2626,7 @@ impl Client {
             }
         }
         if self.visible_requests.as_ref() != Some(&cards) {
-            self.request(attach::names::NOTIFICATIONS_VISIBLE, json!(cards), Call::Ignore);
+            self.request(attach::names::NOTIFICATIONS_VISIBLE, json!(cards), Call::Advisory);
             self.visible_requests = Some(cards);
         }
     }
@@ -2618,7 +2655,7 @@ impl Client {
             return;
         }
         let threads: Vec<Value> = keys.iter().map(|k| json!({ "target": k.target, "threadId": k.thread })).collect();
-        self.request(hub_names::VIEW_SHOWING, json!({ "threads": threads }), Call::Ignore);
+        self.request(hub_names::VIEW_SHOWING, json!({ "threads": threads }), Call::Advisory);
         self.showing = Some(keys);
         self.follow_copies();
         self.clear_shown_unseen();
@@ -2633,7 +2670,7 @@ impl Client {
         let added: Vec<_> = self.state.copies.sources.difference(&previous).cloned().collect();
         for worker in previous.difference(&self.state.copies.sources).cloned().collect::<Vec<_>>() {
             if self.state.copies.following.remove(&worker) {
-                self.routed(&worker.target, m::THREAD_UNSUBSCRIBE, json!({"threadId": worker.thread}), Call::Ignore);
+                self.routed(&worker.target, m::THREAD_UNSUBSCRIBE, json!({"threadId": worker.thread}), Call::Advisory);
                 if self.state.transcripts.contains_key(&worker) {
                     self.state.copies.detached.insert(worker);
                 }
@@ -2735,7 +2772,7 @@ impl Client {
         }
         for old in self.state.touch(key) {
             if !self.state.hub.reconnecting {
-                self.routed(&old.target, m::THREAD_UNSUBSCRIBE, json!({ "threadId": old.thread }), Call::Ignore);
+                self.routed(&old.target, m::THREAD_UNSUBSCRIBE, json!({ "threadId": old.thread }), Call::Advisory);
             }
         }
         if fresh || detached || self.stalled(key) {
@@ -2807,6 +2844,9 @@ impl Client {
     /// **Start it** on a stopped WSL distro: the hub boots the distro and connects
     /// (`hub/targets/start`, D96). A reconnect alone never starts a stopped distro.
     pub fn start_target(&mut self, target: &TargetId) {
+        if self.state.stopped_distro(target).is_some() && !self.starting_stopped_targets.insert(target.clone()) {
+            return;
+        }
         self.request(hub_names::TARGETS_START, json!({ "id": target }), Call::StartTarget(target.clone()));
     }
 
@@ -2860,7 +2900,7 @@ impl Client {
     pub fn interrupt(&mut self, key: &ThreadKey) {
         let Some(turn) = self.state.transcripts.get(key).and_then(|t| t.active_turn.clone()) else { return };
         let params = json!({ "threadId": key.thread, "turnId": turn });
-        self.routed(&key.target, m::TURN_INTERRUPT, params, Call::Ignore);
+        self.routed(&key.target, m::TURN_INTERRUPT, params, Call::Interrupt(key.clone()));
     }
 
     // ── The echo of a sent message (D165) ────────────────────────────────────────────────
@@ -3857,6 +3897,7 @@ impl Client {
         let op = self.op_id();
         self.host_update_op = Some(op.clone());
         self.state.hub.host_update = Some(HostUpdate { build: build.clone(), phase: HostUpdatePhase::Requesting, requested_here: true });
+        self.refresh_host_update_notice();
         self.request(attach::names::UPDATE_REQUEST, json!({ "build": build, "opId": op }), Call::HostUpdate);
         true
     }
@@ -3910,6 +3951,10 @@ impl Client {
             }
             return;
         }
+        let new_op = self.host_update_op.as_ref() != Some(&p.op_id);
+        if new_op {
+            self.clear_condition(&NoticeCondition::HostUpdate);
+        }
         self.host_update_op = Some(p.op_id);
         let next = match p.phase.as_str() {
             phase::CHECKING => HostUpdatePhase::Requesting,
@@ -3921,23 +3966,17 @@ impl Client {
         };
         let requested_here = self.state.hub.host_update.as_ref().is_some_and(|u| u.requested_here && u.build == p.build);
         let changed = self.state.hub.host_update.as_ref().is_none_or(|u| std::mem::discriminant(&u.phase) != std::mem::discriminant(&next));
-        if !requested_here && changed {
-            // A window on the PC, or another client: say what is about to happen before the
-            // installer closes it or the hub restarts. A phone or a window on another computer asked.
+        if !requested_here && (changed || new_op) && let HostUpdatePhase::Failed(why) = &next {
             let number = crate::update::build_number(&p.build).map_or(p.build.clone(), |n| n.to_string());
-            match &next {
-                HostUpdatePhase::Installing => self.error(None, format!("Updating YAAC to build {number}, requested from another device. YAAC closes and starts again in a moment.")),
-                HostUpdatePhase::Failed(why) => self.error(None, format!("The update to YAAC build {number}, requested from another device, failed: {why}")),
-                HostUpdatePhase::Succeeded(_) => {},
-                _ => self.error(None, format!("Updating YAAC to build {number}, requested from another device.")),
-            }
+            self.error(None, format!("The update to YAAC build {number}, requested from another device, failed: {why}"));
         }
         self.state.hub.host_update = Some(HostUpdate { build: p.build, phase: next, requested_here });
+        self.refresh_host_update_notice();
     }
 
-    /// After the PC came back from an update this client asked for.
+    /// Reconcile the update with the build reported when the hub comes back.
     fn host_update_after_hello(&mut self, hub: &str) {
-        let Some(u) = self.state.hub.host_update.as_mut().filter(|u| u.requested_here && u.phase == HostUpdatePhase::Restarting) else { return };
+        let Some(u) = self.state.hub.host_update.as_mut().filter(|u| u.phase == HostUpdatePhase::Restarting) else { return };
         if hub == u.build {
             self.state.hub.host_update = None;
         } else {
@@ -3945,6 +3984,7 @@ impl Client {
                 "The PC came back on YAAC {hub}: the update did not go in. On Windows, the installer's log is install.log in YAAC's updates folder on the PC."
             ));
         }
+        self.refresh_host_update_notice();
     }
 
     pub fn set_explanations(&mut self, models: yaac_protocol::ExplanationModels) {
@@ -4010,7 +4050,7 @@ impl Client {
     pub fn push_composer_history(&mut self, text: &str) {
         if self.state.hub.attached {
             let op = self.op_id();
-            self.request(attach::names::COMPOSER_HISTORY_PUSH, json!({ "opId": op, "text": text }), Call::Ignore);
+            self.request(attach::names::COMPOSER_HISTORY_PUSH, json!({ "opId": op, "text": text }), Call::Advisory);
         }
     }
 
@@ -4049,7 +4089,7 @@ impl Client {
     /// Store a window-side choice in the hub's `ui_state` (only when attached to a real hub).
     pub fn set_ui_state(&mut self, key: &str, value: &Value) {
         if self.state.hub.attached {
-            self.request(hub_names::UI_STATE_SET, json!({ "key": key, "value": value }), Call::Ignore);
+            self.request(hub_names::UI_STATE_SET, json!({ "key": key, "value": value }), Call::Advisory);
         }
     }
 

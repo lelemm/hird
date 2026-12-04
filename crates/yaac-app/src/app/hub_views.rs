@@ -761,7 +761,7 @@ pub(crate) mod tests {
             let mut app = window(config.clone());
             wait(&mut app, "the window did not follow the matching hub", |a|
                 a.client.state.hub.attached && attached_to(a).as_deref() == Some(new_address.as_str()));
-            assert!(app.client.errors.iter().any(|e| e.text == "oldbox moved to newbox; switched"));
+            assert!(app.client.errors.iter().any(|e| e.text == "Switched to newbox after oldbox moved."));
             let saved = super::super::hubs::SavedHubs::load(&config.paths.config_dir);
             assert_eq!(saved.current().address.as_deref(), Some(new_address.as_str()));
             assert_eq!(saved.current().hub_id.as_deref(), Some("h-kept"));

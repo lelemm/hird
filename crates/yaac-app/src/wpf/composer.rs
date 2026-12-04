@@ -355,7 +355,7 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, insert: Option<&Value>) ->
             notices.extend(
                 app.client.errors.iter().filter(|e| e.key.as_ref() == Some(&key)).map(|e| {
                     let id = format!("error:{}", e.id);
-                    json!({ "id": id, "text": e.text, "error": true, "actions": [action(&id, "Dismiss", true)] })
+                    json!({ "id": id, "text": e.text, "tone": e.tone.as_str(), "error": e.tone == yaac_core::client::NoticeTone::Error, "actions": [action(&id, "Dismiss", true)] })
                 }),
             );
             if let Some(notice) = header::composer_connection_notice(state, &key.target) {
@@ -714,7 +714,6 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
             return Ok(());
         }
         if id == "startWsl" && app.client.state.stopped_distro(&key.target).is_some() {
-            app.ui.dismissed.insert(key.target.clone());
             app.apply(vec![Action::StartTarget(key.target.clone())]);
             return Ok(());
         }
@@ -1024,8 +1023,8 @@ mod tests {
         });
         target.entry.state.status = ConnectionStatus::Offline;
         app.client.errors.extend([
-            ClientError { id: 1, key: None, text: "Window error".into() },
-            ClientError { id: 2, key: Some(key.clone()), text: "History error".into() },
+            ClientError::result(1, None, "Window error".into()),
+            ClientError::result(2, Some(key.clone()), "History error".into()),
         ]);
         let draft = DraftRef::Thread(key).store_key();
         let map = AttentionMap::compute(&app.client.state);

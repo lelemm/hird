@@ -310,6 +310,11 @@ impl DemoHub {
         self.inner.borrow_mut().play(scene);
     }
 
+    /// Change just one demo target for recovery screenshots.
+    pub fn set_target_connection(&self, id: &str, status: ConnectionStatus) {
+        self.inner.borrow_mut().target_state(id, status, None, None, None);
+    }
+
     /// Release the next scheduled message (streaming). Returns whether one was released.
     pub fn tick(&self) -> bool {
         self.inner.borrow_mut().tick()
