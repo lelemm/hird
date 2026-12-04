@@ -214,10 +214,10 @@ impl FilesPipe {
                     }
                     _ => &[],
                 };
-                use yaac_core::pane_view::{DIFF_SIDE_BY_SIDE, DIFF_UNIFIED, Tool};
+                use yaac_core::pane_view::{DIFF_MODES, Tool};
                 json!({
                     "tools": tools(&[Tool::ReloadDocument, Tool::PreviousChange, Tool::NextChange]),
-                    "modes": [DIFF_UNIFIED, DIFF_SIDE_BY_SIDE], "menu": document_menu(),
+                    "modes": DIFF_MODES, "menu": document_menu(),
                     "status": status, "sideBySide": side_by_side, "changes": !indices.is_empty(),
                     "changeCount": indices.len(), "firstChange": indices.first(),
                     "document": current.filter(|value| !value.failed).map(|value| value.id),

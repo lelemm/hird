@@ -251,7 +251,7 @@ public partial class MainWindow
                     else if (id.StartsWith("pane.files.", StringComparison.Ordinal) ||
                         id.StartsWith("pane.diff.", StringComparison.Ordinal) ||
                         id == "pane.document.reload")
-                        Surface(id, element, element.IsEnabled, (element as Button)?.Content as TextBlock);
+                        Surface(id, element, element.IsEnabled, (element as ButtonBase)?.Content as TextBlock);
                 }
             }
             foreach (var element in CaptureControls(pane))

@@ -150,17 +150,14 @@ fn segment_width(ui: &Ui, label: &str) -> f32 {
 }
 
 fn segmented_width(ui: &Ui) -> f32 {
-    segment_width(ui, pane_view::DIFF_UNIFIED) + space::XS + segment_width(ui, pane_view::DIFF_SIDE_BY_SIDE)
+    pane_view::DIFF_MODES.iter().map(|mode| segment_width(ui, mode.label)).sum::<f32>() + space::XS
 }
 
 fn segmented(ui: &mut Ui, p: &Palette, side: bool) -> Option<bool> {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(segmented_width(ui), row::ONE), egui::Sense::hover());
     let mut x = rect.left();
     let mut change = None;
-    for (label, anchor, right) in [
-        (pane_view::DIFF_UNIFIED, "pane.diff.layout.unified", false),
-        (pane_view::DIFF_SIDE_BY_SIDE, "pane.diff.layout.side-by-side", true),
-    ] {
+    for pane_view::DiffMode { label, anchor, side_by_side: right } in pane_view::DIFF_MODES {
         let hit = egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(segment_width(ui, label), row::ONE));
         x = hit.right() + space::XS;
         let resp = crate::ux::interact(ui, hit, ui.scope_id().with(anchor), egui::Sense::click());
