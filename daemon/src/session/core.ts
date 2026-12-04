@@ -227,6 +227,8 @@ export interface CoreMeshHooks {
    * answer to one of its requests — before it is acted on (D164).
    */
   humanInput?(rt: ThreadRuntime): void | Promise<void>;
+  /** A committed composer queue change may unblock a waiting turn. */
+  userMessageQueued?(rt: ThreadRuntime): void;
   /** Store any automatic reports before closing the turn in the journal. */
   turnFinishing(rt: ThreadRuntime, turnId: TurnId, status: string, error: string | null): Promise<void>;
   /** A turn ended (journaled already), before queued work is dispatched. */
@@ -3620,7 +3622,10 @@ export class Core {
         }
         throw rpc("queue_not_saved", `Could not save this queued message: ${(error as Error).message}`);
       }
-      try { await this.queueEvent(rt, "added", entry); }
+      try {
+        await this.queueEvent(rt, "added", entry);
+        this.mesh?.userMessageQueued?.(rt);
+      }
       catch {
         throw rpc("outcome_unknown", "The message was saved, but YAAC could not confirm its delivery. Check the original operation before sending again.", { opId, threadId: rt.id, queueAdmission: true });
       }
@@ -3668,6 +3673,7 @@ export class Core {
         await rt.saveQueue(rt.userQueue.map(q => q === entry ? e : q));
         await this.queueEvent(rt, "updated", e);
         rt.queuePaused = false;
+        this.mesh?.userMessageQueued?.(rt);
       });
       this.pump(rt);
       return {};
@@ -3721,6 +3727,7 @@ export class Core {
         const e = this.queuedEntry(rt, p.queueId);
         await this.removeQueueEntry(rt, e, "removed");
         rt.queuePaused = false;
+        this.mesh?.userMessageQueued?.(rt);
       });
       this.pump(rt);
       return {};

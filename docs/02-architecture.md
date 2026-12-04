@@ -908,6 +908,8 @@ Queued user input has one edit lane per thread. It streams each new ledger snaps
 through the ordered persistence service. A durable dispatch marker precedes the
 harness call, including when a user promotes a queued message. Recovery keeps a
 handoff without a confirmed outcome visible as uncertain and withholds another send.
+The queue hooks wake an existing mesh wait after the ledger and queue event are
+durable. Reopening a paused queue can wake the wait if an entry remains.
 The operation ledger streams its retained snapshot during startup or an idle maintenance
 window. Calls admitted during rotation wait for the selected writer. Diagnostics report
 the retained count and whether maintenance is waiting, rotating or stalled.

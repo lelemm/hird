@@ -364,6 +364,101 @@ test("a message to a thread inside wait is returned by that wait, with no new tu
   }
 });
 
+test("a queued user message wakes the current wait and prevents a chained wait from blocking", async () => {
+  const { d, c, done } = await setup({ mesh: { ...MESH_OPTS, waitMaxMs: 45_000 } });
+  try {
+    const { threadId, turnId } = await startAllowed(c, "/fake mesh-wait\n/fake mesh-wait");
+    await until(() => stateOf(d, threadId) === "waiting", "first wait");
+    const params = { opId: opId(), threadId, delivery: "queue", input: text("/fake say user follow-up") };
+    const queued = await c.request("turn/start", params);
+    assert.equal(queued.outcome, "queued");
+    const waits = await untilTool(c, threadId, "wait", 2);
+    for (const wait of waits) {
+      assert.match(wait.output, /A user message is queued.*End this turn/);
+      assert.doesNotMatch(wait.output, /user follow-up|cursor:/);
+    }
+    await until(async () => (await kinds(c, threadId, "userMessage")).some(message => message.opId === params.opId),
+      "the queued message in the committed transcript");
+    await untilIdle(d, threadId);
+    assert.deepEqual(await c.request("turn/start", params), queued, "the same operation does not resend");
+    const messages = await kinds(c, threadId, "userMessage");
+    assert.equal(messages.length, 2);
+    assert.notEqual(messages[1]!.turnId, turnId);
+    assert.deepEqual(messages[1]!.parts, params.input);
+    assert.equal(messages[1]!.opId, params.opId);
+    assert.deepEqual(d.core.queuedOf(d.core.thread(threadId)!), []);
+    assert.deepEqual(await kinds(c, threadId, "meshReceived"), []);
+  } finally {
+    await done();
+  }
+});
+
+test("a mesh wait stays parked until the user queue write is durable", async () => {
+  const { d, c, done } = await setup({ mesh: { ...MESH_OPTS, waitMaxMs: 45_000 } });
+  const open = fs.promises.open;
+  let release!: () => void;
+  const proceed = new Promise<void>(resolve => { release = resolve; });
+  try {
+    const { threadId } = await startAllowed(c, "/fake mesh-wait");
+    const rt = d.core.thread(threadId)!;
+    await until(() => stateOf(d, threadId) === "waiting", "mesh wait");
+    let reached!: () => void;
+    const held = new Promise<void>(resolve => { reached = resolve; });
+    let parked = false;
+    fs.promises.open = async (...args) => {
+      const handle = await open(...args);
+      if (!parked && String(args[0]).startsWith(path.join(rt.dir, "queue.json.tmp-"))) {
+        parked = true;
+        const sync = handle.sync.bind(handle);
+        handle.sync = async () => { reached(); await proceed; await sync(); };
+      }
+      return handle;
+    };
+    const queued = c.request("turn/start", {
+      opId: opId(), threadId, delivery: "queue", input: text("/fake say after the barrier"),
+    });
+    void queued.catch(() => {});
+    await held;
+    assert.equal(stateOf(d, threadId), "waiting");
+    assert.deepEqual(d.core.queuedOf(rt), []);
+    assert.deepEqual(await toolOutputs(c, threadId, "wait"), []);
+    release();
+    assert.equal((await queued).outcome, "queued");
+    const [wait] = await untilTool(c, threadId, "wait", 1);
+    assert.match(wait!.output, /A user message is queued.*End this turn/);
+    await untilIdle(d, threadId);
+  } finally {
+    release();
+    fs.promises.open = open;
+    await done();
+  }
+});
+
+test("editing or cancelling in a paused queue wakes the current wait", async () => {
+  for (const action of ["edit", "cancel"] as const) {
+    const { d, c, done } = await setup({ mesh: { ...MESH_OPTS, waitMaxMs: 45_000 } });
+    try {
+      const { threadId } = await startAllowed(c, "/fake mesh-wait\n/fake mesh-wait");
+      const rt = d.core.thread(threadId)!;
+      // A refused head pauses the queue: queuing behind it does not wake the wait.
+      rt.queuePaused = true;
+      const first = await c.request("turn/start", { opId: opId(), threadId, delivery: "queue", input: text("/fake say refused head") });
+      await c.request("turn/start", { opId: opId(), threadId, delivery: "queue", input: text("/fake say still queued") });
+      await until(() => stateOf(d, threadId) === "waiting", "wait running");
+      assert.equal((await toolOutputs(c, threadId, "wait")).length, 0, "a paused queue does not wake the wait");
+      if (action === "edit") {
+        await c.request("turn/queueEdit", { opId: opId(), threadId, queueId: first.queueId, input: text("/fake say corrected") });
+      } else {
+        await c.request("turn/queueCancel", { opId: opId(), threadId, queueId: first.queueId });
+      }
+      const waits = await untilTool(c, threadId, "wait", 1);
+      assert.match(waits[0]!.output, /A user message is queued.*End this turn/, action);
+    } finally {
+      await done();
+    }
+  }
+});
+
 test("a wait that times out consumes nothing", async () => {
   const { d, c, done } = await setup();
   try {

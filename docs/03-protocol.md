@@ -128,6 +128,8 @@ provider ingress before serving replay.
 After `providerInstance/update` changes a store, observations already accepted by the
 daemon still belong to their original store. A request from the old store cannot be
 answered through the replacement store.
+A durable composer queue entry can wake a mesh wait in the active turn. The queue
+still delivers the input through the ordinary turn path.
 
 ### Hub transfer
 

@@ -198,6 +198,16 @@ separate `yaac_questions` MCP entry so it can wait with its own tool-call deadli
 
 | `pr_list` · `pr_get` · `pr_create` · `pr_checks` · `pr_rerun_checks` · `pr_comments` · `pr_reply` | Pull requests of the caller's branch — see [pull requests](#pull-requests). |
 
+#### User messages during `wait`
+
+A message saved in the thread's composer queue wakes its current `wait`, including one
+watching only worker states. The tool tells the agent to end its turn. Any further
+`wait` returns the same instruction while a user message is queued. The text stays in
+the durable composer queue and arrives as the user's next turn. A queue that is paused
+(its head was refused) or not yet reconciled after a restart does not wake the wait;
+editing or cancelling an entry reopens it, and that wakes the wait if a message is
+still queued.
+
 How the owner's four examples map onto them:
 
 | The user says, to a thread | The agent does |
