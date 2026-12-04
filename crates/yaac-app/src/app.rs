@@ -1617,6 +1617,10 @@ impl YaacApp {
                 }
             }
         };
+        let mut client = client;
+        if egui_ctx.data_mut(|data| data.remove_temp::<bool>(egui::Id::unique("mesa_fell_back"))).unwrap_or(false) {
+            client.notice(crate::display::MESA_FALLBACK_NOTICE);
+        }
         let ui = UiState::new(launch.theme);
         let saved_prefs = ui.prefs();
         let mut shell = launch.shell;
@@ -3555,7 +3559,7 @@ impl YaacApp {
         // comes back on time without repainting meanwhile.
         let now = self.now();
         if let Some(at) = self.client.state.next_unmute(now) {
-            ctx.request_repaint_after(std::time::Duration::from_secs(u64::try_from(at - now).unwrap_or(0)));
+            ctx.request_repaint_after(crate::display::timer_delay(ctx, std::time::Duration::from_secs(u64::try_from(at - now).unwrap_or(0))));
         }
         if let Some(h) = &self.demo
             && h.busy()
@@ -3563,7 +3567,11 @@ impl YaacApp {
         {
             if t - self.last_tick >= 0.035 {
                 self.last_tick = t;
-                h.tick();
+                let _ticked = h.tick();
+                #[cfg(all(windows, feature = "renderer-benchmark"))]
+                if _ticked {
+                    crate::renderer_benchmark::tick();
+                }
             }
             ctx.request_repaint_after(std::time::Duration::from_millis(35));
         }
@@ -3582,10 +3590,20 @@ impl YaacApp {
 
 #[cfg(feature = "desktop")]
 impl eframe::App for YaacApp {
+    fn on_root_present(&mut self) {
+        if self.display.in_use.renderer == yaac_core::display::Renderer::Mesa {
+            #[cfg(all(windows, feature = "renderer-benchmark"))]
+            crate::renderer_benchmark::root_present();
+            self.display.first_frame();
+        }
+    }
+
     /// Ctrl+C and Ctrl+X become egui's copy and cut again (the clipboard shortcuts are off so
     /// that Ctrl+V reaches the window as a key), and text read from the clipboard by a worker
     /// is pasted into the focused field.
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        #[cfg(all(windows, feature = "renderer-benchmark"))]
+        crate::renderer_benchmark::input(self, _ctx, raw);
         for e in &mut raw.events {
             if let egui::Event::Key { key, pressed: true, modifiers, .. } = e {
                 let copy = (modifiers.command_only() && *key == Key::C) || *key == Key::Copy || (cfg!(windows) && modifiers.ctrl && *key == Key::Insert);
@@ -3711,7 +3729,9 @@ impl YaacApp {
         }
         self.p = p;
         // The renderer reached a frame: it did not crash the start (D128).
-        self.display.first_frame();
+        if self.display.in_use.renderer != yaac_core::display::Renderer::Mesa {
+            self.display.first_frame();
+        }
         // A few frames in, once the window and its clipboard are up.
         if ctx.cumulative_frame_nr() > 5
             && let Some(text) = self.debug_copy.take()
@@ -3865,6 +3885,8 @@ impl YaacApp {
         self.apply(actions);
         crate::input_queue::note_dialogs(&ctx, self.requested_dialogs());
         self.persist_prefs();
+        #[cfg(all(windows, feature = "renderer-benchmark"))]
+        crate::renderer_benchmark::frame(self, &ctx);
     }
 }
 
@@ -3922,6 +3944,44 @@ pub(crate) mod tests {
         });
         output.textures_delta.clear();
         assert!(app.client.state.transcripts[&key].loading_older);
+    }
+
+    #[test]
+    fn mesa_recovery_notice_is_consumed_only_after_its_footer_is_drawn() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        app.display.file.mesa_notice_pending = true;
+        app.client.errors.clear();
+        let room = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960., 600.));
+        let draw_footer = |app: &mut YaacApp| {
+            let input = egui::RawInput { screen_rect: Some(room), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                crate::shell::window_error_notice(ui.ctx(), app, room, &mut Vec::new());
+            });
+            out.textures_delta.clear();
+        };
+
+        draw_footer(&mut app);
+        assert!(app.display.file.mesa_notice_pending);
+        app.client.notice(crate::display::MESA_FALLBACK_NOTICE);
+        for _ in 0..4 {
+            draw_footer(&mut app);
+        }
+        assert!(!app.display.file.mesa_notice_pending);
+    }
+
+    #[test]
+    fn mesa_startup_marker_survives_ui_until_a_successful_present() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let mesa = yaac_core::display::Renderer::Mesa;
+        app.display.in_use.renderer = mesa;
+        app.display.file.starting = Some(mesa);
+        window_frame(&ctx, &mut app, egui::RawInput::default());
+        assert_eq!(app.display.file.starting, Some(mesa));
+
+        eframe::App::on_root_present(&mut app);
+        assert_eq!(app.display.file.starting, None);
     }
 
     pub(crate) fn demo_app(ctx: &egui::Context) -> YaacApp {

@@ -320,6 +320,22 @@ impl DemoHub {
         self.inner.borrow_mut().target_state(id, status, None, None, None);
     }
 
+    /// Stream fixed text deltas in the offline Windows renderer benchmark.
+    #[cfg(all(windows, feature = "renderer-benchmark"))]
+    pub fn benchmark_stream(&self, key: &ThreadKey) {
+        let mut hub = self.inner.borrow_mut();
+        let turn_id = TurnId::new("gpu-spike-turn");
+        let active = item("gpu-spike-answer", turn_id.as_str(), ItemStatus::InProgress, agent(""));
+        hub.emit_now(key, ThreadEvent::TurnStarted(TurnStartedEvent { turn_id, origin: TurnOrigin::User, at: None }));
+        hub.set_state_now(key, ThreadState::Running);
+        hub.emit_now(key, ThreadEvent::ItemStarted(ItemEvent { item: active }));
+        for _ in 0..200 {
+            hub.schedule(1, Pending::Event(key.clone(), ThreadEvent::ItemDelta(yaac_protocol::ItemDeltaEvent {
+                item_id: "gpu-spike-answer".into(), field: yaac_protocol::DeltaField::Text, delta: "A fixture token. ".into(),
+            })));
+        }
+    }
+
     /// Release the next scheduled message (streaming). Returns whether one was released.
     pub fn tick(&self) -> bool {
         self.inner.borrow_mut().tick()

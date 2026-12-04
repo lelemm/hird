@@ -184,12 +184,21 @@ The window and the hub are the same `yaac.exe` (`yaac` and `yaac hub`,
 the Node.js runtime and `yaacd` bundle for native Windows provider discovery under **Local**. The hub also embeds the bundle it
 installs inside WSL after the distro is added in **Settings → Targets → WSL**.
 
+Windows Setup includes the x64 Mesa llvmpipe software OpenGL driver. It adds about **56 MiB**
+to the installed files before installer compression. **Automatic** uses it on software-only
+Windows sessions and falls back to Direct3D 12 (WARP) if Mesa cannot start. The Windows build
+stages the pinned DLL with its Mesa, LLVM and zlib licence notices. A local installer build
+uses `bsdtar` from `libarchive-tools` on Debian or Ubuntu WSL to extract the verified download.
+The driver and provenance are under `renderers\mesa-26.3.1` within the installation folder.
+See [Windows software OpenGL](02-architecture.md#windows-software-opengl-p595).
+
 ## What goes where
 
 | What | Where |
 | --- | --- |
 | `yaac.exe` | `%LOCALAPPDATA%\Programs\YAAC\` — no directory page; `/DIR=<folder>` picks another |
 | `yaacd.mjs`, `runtime\node.exe` and Node.js license | Beside `yaac.exe` and in its `runtime` subdirectory |
+| Mesa llvmpipe WGL DLL and licence notices | `renderers\mesa-26.3.1` under the installation folder |
 | Native daemon state, runtime and daemon builds | `%USERPROFILE%\.yaac\` (or `YAAC_HOME`) |
 | Start menu shortcut **YAAC** | the user's Start menu programs folder |
 | Desktop shortcut (optional, unticked by default) | the user's desktop |

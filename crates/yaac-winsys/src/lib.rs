@@ -31,3 +31,25 @@ pub use toast::{RequestToast, ToastSound, request_toast};
 mod window;
 #[cfg(windows)]
 pub use window::{WindowGeometry, WindowRect};
+
+#[cfg(windows)]
+mod graphics;
+#[cfg(windows)]
+pub use graphics::{hardware_d3d_available, remote_graphics_session};
+
+/// Process user and kernel CPU time in milliseconds for the offline benchmark.
+#[cfg(all(windows, feature = "renderer-benchmark"))]
+pub fn benchmark_process_cpu_ms() -> std::io::Result<f64> {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+    let mut creation = FILETIME::default();
+    let mut exit = FILETIME::default();
+    let mut kernel = FILETIME::default();
+    let mut user = FILETIME::default();
+    // SAFETY: the current process pseudohandle is valid and the output slots are live.
+    if unsafe { GetProcessTimes(GetCurrentProcess(), &mut creation, &mut exit, &mut kernel, &mut user) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let units = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+    Ok((units(kernel) + units(user)) as f64 / 10_000.)
+}

@@ -7,6 +7,16 @@ use crate::app::{Action, YaacApp};
 use crate::theme::{self, size};
 use crate::widgets;
 
+fn hub_spinner(ui: &mut egui::Ui) {
+    let size = 14.0;
+    if crate::display::software_gl_active(ui.ctx()) {
+        let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(size), egui::Sense::hover());
+        crate::icons::spinner(ui.painter(), rect.center(), size, ui.visuals().strong_text_color());
+    } else {
+        ui.add(egui::Spinner::new().size(size));
+    }
+}
+
 /// The centre of a fresh install: what YAAC is, this computer's providers, and the one next
 /// step.
 pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
@@ -172,7 +182,7 @@ pub(crate) fn choose_hub(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec
             ui.add_space(12.0);
             if let Some(line) = busy {
                 ui.horizontal(|ui| {
-                    ui.add(egui::Spinner::new().size(14.0));
+                    hub_spinner(ui);
                     ui.label(widgets::secondary(line, &p));
                 });
             } else if widgets::primary(ui, &p, copy::HERE_BUTTON, None).clicked() {
@@ -199,7 +209,7 @@ pub(crate) fn choose_hub(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec
             ui.add_space(6.0);
             if let Some(line) = &trying {
                 ui.horizontal(|ui| {
-                    ui.add(egui::Spinner::new().size(14.0));
+                    hub_spinner(ui);
                     ui.label(widgets::secondary(line.as_str(), &p));
                 });
             } else if (widgets::plain(ui, &p, copy::ELSEWHERE_BUTTON, None).clicked() || enter)
