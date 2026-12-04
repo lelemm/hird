@@ -29,13 +29,12 @@ public partial class MainWindow
     private IInputElement? commanderPreviousFocus;
     private bool renderingCommander;
     private string? commanderStep;
-    private string? commanderRootCursor;
     private string commanderRenderedQuery = "";
     private string? commanderPendingQuery;
     private string? commanderSignature;
     private ListBoxItem? commanderPressedRow;
     private ulong commanderSerial;
-    private (ulong Serial, string Id, string Thread, IInputElement? Opener)? commanderPick;
+    private (ulong Serial, string? Id, string Query, string Thread, IInputElement? Opener)? commanderPick;
     private string commanderSourceThread = "";
 
     private void OpenCommander(bool keyed)
@@ -51,7 +50,7 @@ public partial class MainWindow
         Send("commander.open", new { card = approval?.ActionId, threadId = approval?.ThreadId, keyed });
     }
 
-    private void RenderCommander(JsonElement data)
+    private void RenderCommander(JsonElement data, JsonElement reply)
     {
         if (data.ValueKind != JsonValueKind.Object || data.Value("view").ValueKind != JsonValueKind.Object)
         {
@@ -86,7 +85,6 @@ public partial class MainWindow
             if (opening)
             {
                 commanderPreviousFocus ??= Keyboard.FocusedElement;
-                commanderRootCursor = null;
                 commanderLastPointer = null;
                 AgentsPane.DismissFloatingCard();
                 CommanderOverlay.Visibility = Visibility.Visible;
@@ -114,7 +112,9 @@ public partial class MainWindow
                 else CommanderBack.ClearValue(Control.BackgroundProperty);
                 CommanderBack.Visibility = chip.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             }
-            if (pageChanged || commanderPick is not null || commanderPendingQuery == query)
+            var pickedPendingQuery = commanderPick is { } pick && pick.Query == commanderPendingQuery
+                && IsCommanderReply(reply, pick.Serial);
+            if (pageChanged || pickedPendingQuery || commanderPendingQuery == query)
                 commanderPendingQuery = null;
             if (commanderPendingQuery is null && CommanderQuery.Text != query)
             {
@@ -130,8 +130,7 @@ public partial class MainWindow
             commanderSignature = signature;
             var selected = CommanderRows.SelectedItem as ListBoxItem;
             var keyed = selected is not null && GetCommanderKeyboardCursor(selected);
-            var previous = step.Length == 0 && pageChanged ? commanderRootCursor
-                : !pageChanged && !queryChanged ? selected?.Tag as string : null;
+            var previous = !pageChanged && !queryChanged ? selected?.Tag as string : null;
             CommanderRows.Items.Clear();
             var leading = Flag(view, "leadingCheck");
             foreach (var row in view.GetProperty("entries").EnumerateArray())
@@ -154,7 +153,7 @@ public partial class MainWindow
             if (cursor is null && step.Length > 0 && query.Length == 0)
                 cursor = choices.Find(row => AutomationProperties.GetItemStatus(row) == "Current");
             SelectCommand(cursor ?? choices.FirstOrDefault(),
-                Flag(data, "keyed") || !opening && (keyed || queryChanged && !pageChanged));
+                pageChanged ? Flag(data, "keyed") : keyed || queryChanged);
         }
         finally
         {
@@ -406,20 +405,33 @@ public partial class MainWindow
 
     private void PickCommand(bool keyed)
     {
-        if (commanderPick is not null || CommanderQuery.Text != commanderRenderedQuery
-            || CommanderRows.SelectedItem is not ListBoxItem { IsEnabled: true, Tag: string id }) return;
-        if (string.IsNullOrEmpty(commanderStep)) commanderRootCursor = id;
-        commanderPick = (++commanderSerial, id, commanderSourceThread, commanderPreviousFocus);
-        Send("commander.pick", new { id, request = commanderSerial, query = commanderRenderedQuery, threadId = commanderSourceThread, keyed });
+        if (commanderPick is not null) return;
+        var query = CommanderQuery.Text;
+        string? id = null;
+        if (query == commanderRenderedQuery)
+        {
+            if (CommanderRows.SelectedItem is not ListBoxItem { IsEnabled: true, Tag: string selected }) return;
+            id = selected;
+        }
+        else if (!keyed) return;
+        // TextChanged already sent the query on this pipe. With fresh text the controller
+        // chooses from the new results, so an old selected row cannot be activated.
+        commanderPick = (++commanderSerial, id, query, commanderSourceThread, commanderPreviousFocus);
+        Send("commander.pick", new { id, request = commanderSerial, query, threadId = commanderSourceThread, keyed });
     }
+
+    private static bool IsCommanderReply(JsonElement reply, ulong serial) =>
+        reply.Value("request") is { ValueKind: JsonValueKind.Number } request
+        && request.TryGetUInt64(out var reported) && reported == serial;
 
     private void ApplyCommanderReply(JsonElement reply)
     {
-        if (commanderPick is not { } pending || !reply.GetProperty("request").TryGetUInt64(out var serial)
-            || serial != pending.Serial) return;
+        if (commanderPick is not { } pending || !IsCommanderReply(reply, pending.Serial)) return;
         commanderPick = null;
-        if (CommanderOverlay.Visibility == Visibility.Visible || headerKey != pending.Thread || Text(reply, "action") != pending.Id) return;
-        switch (pending.Id)
+        var action = Text(reply, "action");
+        if (CommanderOverlay.Visibility == Visibility.Visible || headerKey != pending.Thread
+            || (pending.Id is not null && action != pending.Id)) return;
+        switch (action)
         {
             case "prev-message":
                 TranscriptPane.NavigatePrompt(-1);

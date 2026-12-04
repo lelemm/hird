@@ -52,14 +52,17 @@ pub(super) fn command(
             }
         }
         "commander.pick" => {
-            let Some(ui) = app.ui.commander.take() else {
+            let Some(mut ui) = app.ui.commander.take() else {
                 return Ok(None);
             };
             let id = string(payload, "id");
+            let keyed = payload["keyed"] == true;
+            let choose_first = keyed && payload.get("id").is_some_and(Value::is_null);
             let rows = commander::rows(app, &ui);
             let view = yaac_core::commander::view(ui.step.map(|(cmd, _)| cmd), &rows, &app.ui.bindings, false);
             let choice = view.entries.iter().find_map(|entry| match entry {
-                yaac_core::commander::Entry::Item { id: key, index, reason: None, .. } if key == id => Some(*index),
+                yaac_core::commander::Entry::Item { id: key, index, reason: None, .. }
+                    if choose_first || key == id => Some(*index),
                 _ => None,
             });
             let mut actions = Vec::new();
@@ -77,7 +80,8 @@ pub(super) fn command(
                     commands::note_recent(&mut app.ui.recent, id);
                     return Ok(Some(id));
                 }
-                crate::ux_side::set_last_input_keys(ctx, payload["keyed"] == true);
+                crate::ux_side::set_last_input_keys(ctx, keyed);
+                ui.set_cursor_mode(keyed);
                 commander::activate(app, ctx, ui, &row, &mut actions);
                 app.apply(actions);
             } else {
@@ -181,6 +185,38 @@ mod tests {
         assert_eq!(view["query"], "");
         assert_eq!(view["keyed"], true);
         assert!(view["step"].is_null());
+    }
+
+    #[test]
+    fn native_commander_enters_on_the_latest_query_without_a_rendered_row() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        command(&mut app, &ctx, "commander.open", &json!({ "keyed": true })).unwrap();
+        command(&mut app, &ctx, "commander.query", &json!({ "text": "Commander" })).unwrap();
+        command(&mut app, &ctx, "commander.pick", &json!({
+            "id": null, "query": "previous query", "keyed": true,
+        })).unwrap();
+        assert_eq!(command_view(&app)["query"], "Commander");
+        command(&mut app, &ctx, "commander.pick", &json!({
+            "id": null, "query": "Commander", "keyed": true,
+        })).unwrap();
+        let view = command_view(&app);
+        assert_eq!(view["query"], "");
+        assert_eq!(view["keyed"], true);
+    }
+
+    #[test]
+    fn native_commander_restores_pointer_cursor_after_back() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        app.apply(vec![Action::Open(threads::orchestrator())]);
+        command(&mut app, &ctx, "commander.open", &json!({ "keyed": true })).unwrap();
+        command(&mut app, &ctx, "commander.pick", &json!({ "id": "model", "keyed": false })).unwrap();
+        assert_eq!(command_view(&app)["step"], "model");
+        command(&mut app, &ctx, "commander.back", &Value::Null).unwrap();
+        let view = command_view(&app);
+        assert_eq!(view["cursor"], "model");
+        assert_eq!(view["keyed"], false);
     }
 
     #[test]

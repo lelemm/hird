@@ -413,7 +413,8 @@ public partial class MainWindow : Window
         if (!frame.TryGetProperty("views", out var views)) return;
         if (views.TryGetProperty("paneSizing", out var panes)) RenderPaneSizing(panes);
         bool hasShell = views.TryGetProperty("shell", out var shell);
-        if (hasShell) RenderShell(shell);
+        var commanderReply = frame.Value("commanderReply");
+        if (hasShell) RenderShell(shell, commanderReply);
         if (views.TryGetProperty("browser", out var browser)) RenderBrowser(browser);
         if (views.TryGetProperty("captionUpdate", out var update)) RenderCaptionUpdate(update);
         if (views.TryGetProperty("captionLayout", out var layout)) RenderCaptionLayout(layout);
@@ -459,7 +460,7 @@ public partial class MainWindow : Window
             }
             Send("shell.focusSearchDone");
         }
-        if (frame.TryGetProperty("commanderReply", out var reply)) ApplyCommanderReply(reply);
+        if (commanderReply.ValueKind == JsonValueKind.Object) ApplyCommanderReply(commanderReply);
         if (captureFile is not null && !captureQueued)
         {
             capturedShell |= hasShell;
@@ -476,7 +477,7 @@ public partial class MainWindow : Window
             QueueVisiblePrRows();
     }
 
-    private void RenderShell(JsonElement shell)
+    private void RenderShell(JsonElement shell, JsonElement commanderReply)
     {
         YaacFonts.Apply(shell.Value("fonts"));
         ApplyFontScale(shell);
@@ -511,7 +512,7 @@ public partial class MainWindow : Window
         RenderStatusNotice();
         if (shell.TryGetProperty("stoppedWsl", out var stoppedWsl)) RenderWslNotifications(stoppedWsl);
         Palette.SetTheme(Text(shell, "theme"), shell.Value("customPalette"));
-        if (shell.TryGetProperty("commander", out var commands)) RenderCommander(commands);
+        if (shell.TryGetProperty("commander", out var commands)) RenderCommander(commands, commanderReply);
         RenderHistory(SidebarPane.BackButton, shell, "back");
         RenderHistory(SidebarPane.ForwardButton, shell, "forward");
         RenderHistory(RailBack, shell, "back");
