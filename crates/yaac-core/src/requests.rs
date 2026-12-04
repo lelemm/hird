@@ -11,6 +11,54 @@ use crate::transcript::Transcript;
 /// The mask shown for a secret answer, everywhere.
 pub const SECRET_MASK: &str = "••••••••";
 
+pub const OPEN_WORKER: &str = "Open";
+pub const OPEN_WORKER_TOOLTIP: &str = "Open worker thread";
+pub const WORKER_FROM: &str = "From";
+pub const EXPLAINING: &str = "Explaining…";
+pub const WAITING_ELSEWHERE: &str = "Waiting for an answer in the other program.";
+pub const COMMAND_COPY: &str = "Copy";
+pub const COMMAND_COPIED: &str = "Copied";
+pub const COMMAND_COPIED_SECONDS: f64 = 1.5;
+
+pub fn approval_actor(has_folder: bool) -> &'static str {
+    if has_folder { "· Started by an agent, not by you" } else { "Started by an agent, not by you" }
+}
+
+/// Collapsed approval command text and the two toggle captions, if needed.
+pub fn approval_command_fold(command: &str) -> Option<(String, String, &'static str)> {
+    const LINES: usize = 3;
+    let count = command.lines().count();
+    (count > LINES).then(|| (
+        command.lines().take(LINES).collect::<Vec<_>>().join("\n"),
+        format!("Show all {count} lines"),
+        "Show fewer lines",
+    ))
+}
+
+/// The approval details between the command surface and the decision controls.
+pub enum ApprovalLine {
+    Explaining,
+    Change(String),
+    Note(String),
+    Metadata { folder: Option<String>, actor: Option<&'static str> },
+}
+
+pub fn approval_lines(
+    approval: &yaac_protocol::ApprovalRequest, explaining: bool, by_agent: bool,
+) -> Vec<ApprovalLine> {
+    let mut lines = Vec::new();
+    if explaining { lines.push(ApprovalLine::Explaining); }
+    lines.extend(approval.changes.iter().map(|change| ApprovalLine::Change(format!("{} {}", change.change, change.path))));
+    lines.extend(approval_reason(approval).into_iter().chain(approval.scope.clone()).map(ApprovalLine::Note));
+    if approval.cwd.is_some() || by_agent {
+        lines.push(ApprovalLine::Metadata {
+            folder: approval.cwd.as_ref().map(|cwd| cwd.as_str().to_owned()),
+            actor: by_agent.then(|| approval_actor(approval.cwd.is_some())),
+        });
+    }
+    lines
+}
+
 pub const QUESTION_TITLE: &str = "Question";
 pub const QUESTION_SUBMIT: &str = "Send answers";
 pub const QUESTION_OTHER: &str = "Answer in my own words";

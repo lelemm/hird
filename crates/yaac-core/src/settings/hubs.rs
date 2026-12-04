@@ -4,6 +4,8 @@ use yaac_protocol::TargetId;
 
 use crate::dialog_view::{Action, Block, DialogView, DialogWidth, MenuEntry, Selector, Span};
 
+use super::preferences::{Choice, ChoiceOption};
+
 /// One saved hub in the drop-down and on Settings → Hubs.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -32,6 +34,67 @@ pub struct HubRow {
     pub reclaim: bool,
 }
 
+pub const SAVED_HUBS: &str = "Saved hubs";
+pub const SAVED_HUBS_NOTE: &str =
+    "This window is attached to one hub at a time. Turns on other hubs keep running when you switch.";
+pub const NOT_REACHABLE: &str = "Not reachable";
+pub const ADD_HUB: &str = "Add a hub";
+pub const ADD_HUB_ADDRESS: &str = "Tailscale name or address";
+pub const ADD_HUB_LABEL: &str = "Label (optional)";
+pub const ADD_HUB_NOTE: &str = "On the hub, allow clients over Tailscale in Android settings.";
+pub const ADD_HUB_MISSING_ADDRESS: &str = "Enter the hub’s Tailscale name or address.";
+pub const ADD_HUB_SUBMIT: &str = "Add hub";
+
+pub struct HubFormLayout {
+    pub field_gap: f32,
+    pub note_gap: f32,
+    pub actions_gap: f32,
+    pub actions_spacing: f32,
+    pub rename_after: f32,
+}
+
+pub const HUB_FORM_LAYOUT: HubFormLayout = HubFormLayout {
+    field_gap: crate::design::space::L,
+    note_gap: crate::design::space::L,
+    actions_gap: crate::design::space::XL,
+    actions_spacing: crate::design::space::ITEM_GAP_X,
+    rename_after: crate::design::space::L,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SavedHubAction {
+    Switch,
+    Retry,
+    Rename,
+    Remove,
+}
+
+#[derive(Debug)]
+pub struct SavedHubControl<'a> {
+    pub action: SavedHubAction,
+    pub id: &'static str,
+    pub label: &'static str,
+    pub visible: bool,
+    pub reason: Option<&'a str>,
+    pub explicit: bool,
+}
+
+impl HubRow {
+    pub fn controls<'a>(&self, busy: Option<&'a str>) -> [SavedHubControl<'a>; 4] {
+        let control = |action, id, label, visible, reason, explicit| SavedHubControl {
+            action, id, label, visible, reason, explicit,
+        };
+        [
+            control(SavedHubAction::Switch, "switch", "Switch to this hub", !self.selected, busy, LifecycleAction::SwitchHub.explicit()),
+            control(SavedHubAction::Retry, "retry", "Retry", self.retry, busy, LifecycleAction::RetryHub.explicit()),
+            control(SavedHubAction::Rename, "rename", "Rename…", true, None, false),
+            control(SavedHubAction::Remove, "remove", "Remove", true,
+                (!self.removable).then_some("Switch to another hub first.")
+                    .or(if self.local { None } else { busy }), false),
+        ]
+    }
+}
+
 /// One destination in **Transfer hub to…**.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -57,6 +120,49 @@ pub struct TransferView {
     pub progress: Option<TransferProgress>,
     /// The confirmation: title, text, button.
     pub confirm: Option<(String, String)>,
+}
+
+pub const TRANSFER_TITLE: &str = "Transfer hub";
+pub const TRANSFER_REFRESH: &str = "Refresh";
+pub const TRANSFER_DESCRIPTION: &str = "Move the hub, with its threads, drafts and messages, to one of your targets. This window follows it there. Phones reach it over Tailscale.";
+pub const TRANSFER_DESTINATION: &str = "Destination";
+pub const TRANSFER_START_LABEL: &str = "Move to the selected destination";
+pub const TRANSFER_START: &str = "Transfer hub…";
+
+impl TransferView {
+    pub fn destination(&self) -> Result<Choice, &str> {
+        let choices = self.choices.as_ref().map_err(String::as_str)?;
+        let selected = self.picked.as_ref().and_then(|target| choices.iter().find(|c| &c.target == target));
+        Ok(Choice {
+            selected: selected.map_or_else(String::new, |c| c.target.to_string()),
+            label: selected.map_or_else(|| "Choose a machine".into(), |c| c.label.clone()),
+            options: choices.iter().map(|c| {
+                let mut option = ChoiceOption::new(c.target.to_string(), &c.label);
+                if !c.eligible {
+                    option.disabled = Some(c.reason.clone().unwrap_or_else(|| "This target cannot receive the hub.".into()));
+                }
+                option
+            }).collect(),
+        })
+    }
+
+    pub fn start_reason(&self) -> Option<&'static str> {
+        if self.progress.as_ref().is_some_and(|p| p.running) {
+            Some("A transfer is already running.")
+        } else if !self.can_start {
+            Some("Choose an eligible destination.")
+        } else {
+            None
+        }
+    }
+
+    pub fn confirmation(&self, open: Option<&TargetId>) -> Option<DialogView> {
+        if !self.can_start || open.is_none() || open != self.picked.as_ref() {
+            return None;
+        }
+        let (title, body) = self.confirm.as_ref()?;
+        Some(Confirmation::Transfer.dialog(title, body))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -226,6 +332,8 @@ pub enum Confirmation {
     Transfer,
     UpdatePc,
 }
+
+pub const SAVED_HUB_REMOVAL: &str = "Forgets this saved hub on this device. The hub and its data are kept.";
 
 impl Confirmation {
     pub fn dialog(self, title: impl Into<String>, body: impl Into<String>) -> DialogView {

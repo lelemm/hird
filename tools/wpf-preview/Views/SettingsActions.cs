@@ -6,6 +6,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Data;
 
 namespace Yaac.WpfPreview.Views;
 
@@ -13,6 +14,7 @@ public partial class SettingsView
 {
     private sealed class ActionControl
     {
+        private bool explicitActivation;
         private readonly SettingsView owner;
         private readonly Action<ActionControl, bool?, Dictionary<string, object?>> invoke;
         private readonly Dictionary<string, MenuEntry> children = new(StringComparer.Ordinal);
@@ -24,6 +26,8 @@ public partial class SettingsView
         private bool checkedValue;
         private string detail = "";
         private string copyText = "";
+        private string plainLabel = "";
+        private string keyHint = "";
 
         public ContentControl Root { get; } = new()
         {
@@ -33,6 +37,8 @@ public partial class SettingsView
         };
 
         public string Id { get; private set; } = "";
+        public string Slot { get; private set; } = "";
+        public string VisibleLabel { get; private set; } = "";
         public bool Default { get; private set; }
         public bool Cancel { get; private set; }
         public bool Submit { get; private set; }
@@ -48,6 +54,8 @@ public partial class SettingsView
         public void Apply(JsonElement action)
         {
             Id = Str(action, "id");
+            explicitActivation = Flag(action, "explicit");
+            Slot = Str(action, "slot");
             Default = Flag(action, "default");
             Cancel = Flag(action, "cancel");
             Submit = Flag(action, "submit");
@@ -58,6 +66,7 @@ public partial class SettingsView
             copyText = Str(action, "text");
             CopyField = Str(action, "copyField");
             var label = Str(action, "label", Id);
+            plainLabel = label;
             detail = Str(action, "detail");
             var newKind = Str(action, "kind");
             if (Items(action, "children").Any())
@@ -68,16 +77,128 @@ public partial class SettingsView
 
             if (control is ToggleButton toggle && toggle.IsChecked != checkedValue)
                 toggle.IsChecked = checkedValue;
+            var hint = Str(action, "keyHint");
+            keyHint = hint;
             var text = kind == "menu" ? label + "  ▾" : label;
-            if (!Equals(control.Content, text))
-                control.Content = text;
+            if (hint.Length > 0) text += "  " + hint;
+            VisibleLabel = text;
+            var anchor = Str(action, "anchor");
+            object? content = Flag(action, "iconOnly") ? null : text;
+            if (anchor.Length > 0 && control is Button && content is string value)
+            {
+                var caption = control.Content as TextBlock ?? new TextBlock { Name = "SettingName" };
+                caption.Text = value;
+                caption.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.ui.size");
+                content = caption;
+            }
+            if (!Equals(control.Content, content))
+                control.Content = content;
 
-            AutomationProperties.SetName(control, label);
+            AutomationProperties.SetAutomationId(control, anchor);
+            if (anchor.Length > 0)
+            {
+                var switchOnly = kind == "toggle" && content is null;
+                var inset = 2 * Metric("space.xs");
+                control.Height = switchOnly ? Metric("control.toggleH") + inset : Metric("control.height");
+                control.MinHeight = control.Height;
+                if (switchOnly)
+                {
+                    control.Width = Metric("control.toggleW") + inset;
+                    Root.Margin = new Thickness(0, 0, -Metric("space.xs"), 0);
+                }
+                else
+                {
+                    Root.Margin = new Thickness();
+                    control.Padding = new Thickness(Metric("control.padX"), 0, Metric("control.padX"), 0);
+                    control.FontSize = Metric("type.ui.size");
+                }
+            }
+            if (kind == "disclosure")
+            {
+                var body = new DockPanel();
+                var verb = PreferenceText(label, "ui");
+                DockPanel.SetDock(verb, Dock.Right);
+                body.Children.Add(verb);
+                var caption = PreferenceText(Str(action, "disclosureLabel"), "ui");
+                caption.Name = "SettingName";
+                body.Children.Add(caption);
+                control.Content = body;
+                control.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+                control.Padding = new Thickness(Metric("space.s"), 0, Metric("space.s"), 0);
+                Root.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+                Root.SetBinding(FrameworkElement.WidthProperty, new Binding(nameof(FrameworkElement.ActualWidth))
+                {
+                    RelativeSource = new RelativeSource(RelativeSourceMode.FindAncestor, typeof(WrapPanel), 1),
+                });
+            }
+            AutomationProperties.SetName(control, Str(action, "accessName", label));
             Describe(control, detail);
             if (control.ContextMenu is { } menu)
                 SyncMenu(menu.Items, children, Items(action, "children"), owner.SendAction);
 
             Validate(applicable);
+        }
+
+        public UIElement FormFocusTarget => control;
+
+        public void UseSettingsPanelPrimary()
+        {
+            if (kind != "primary") return;
+            ((Button)control).Style = (Style)owner.FindResource("YaacSettingsPanelPrimary");
+            if (control.Content is TextBlock caption)
+                caption.ClearValue(TextBlock.ForegroundProperty);
+        }
+
+        public void AlignProviderFormButton()
+        {
+            var label = PreferenceText(plainLabel, "ui");
+            label.Name = "SettingName";
+            label.FontWeight = kind == "primary" ? FontWeights.Bold : FontWeights.Normal;
+            control.Content = label;
+            UseSettingsPanelPrimary();
+            var inset = Metric("settings.providerForm.actionPadX");
+            control.Padding = new Thickness(inset, 0, inset, 0);
+            Root.Margin = new Thickness(0, 0, Metric("settings.providerForm.actionSpacing"), 0);
+        }
+
+        public void SetFormButtonGeometry(double trailingGap, bool panel = false)
+        {
+            var bold = kind == "primary";
+            var label = PreferenceText(plainLabel, "ui");
+            label.Name = "SettingName";
+            label.FontWeight = bold ? FontWeights.Bold : FontWeights.Normal;
+            if (panel && bold)
+            {
+                UseSettingsPanelPrimary();
+                label.ClearValue(TextBlock.ForegroundProperty);
+            }
+            var width = owner.SettingsTextWidth(plainLabel, "ui", bold) + 2 * Metric("control.padX");
+            if (keyHint.Length == 0)
+                control.Content = label;
+            else
+            {
+                var hint = PreferenceText(keyHint, "caption");
+                if (panel && bold) hint.ClearValue(TextBlock.ForegroundProperty);
+                var hintWidth = owner.SettingsTextWidth(keyHint, "caption");
+                if (keyHint == "Enter")
+                {
+                    hint.FontFamily = YaacFonts.Icons;
+                    hint.SetResourceReference(TextBlock.TextProperty, "Design.icons.return");
+                    hintWidth = Metric("type.caption.size");
+                    hint.Width = hintWidth;
+                }
+                hint.Margin = new Thickness(Metric("row.gap"), 0, 0, 0);
+                hint.VerticalAlignment = label.VerticalAlignment = VerticalAlignment.Center;
+                hint.FontWeight = FontWeights.Normal;
+                var text = new StackPanel { Orientation = Orientation.Horizontal };
+                text.Children.Add(label);
+                text.Children.Add(hint);
+                control.Content = text;
+                width += Metric("row.gap") + hintWidth;
+                AutomationProperties.SetAcceleratorKey(control, keyHint);
+            }
+            Root.Width = Math.Ceiling(width);
+            Root.Margin = new Thickness(0, 0, trailingGap, 0);
         }
 
         private void Create(string newKind)
@@ -98,6 +219,11 @@ public partial class SettingsView
                 var button = new Button { Padding = new Thickness(10, 4, 10, 4), MinHeight = 28 };
                 if (kind == "primary")
                     button.Style = (Style)owner.FindResource("YaacPrimaryButton");
+                else if (kind is "quiet" or "danger" or "disclosure")
+                {
+                    button.Style = (Style)owner.FindResource("YaacQuietButton");
+                    if (kind == "danger") button.SetResourceReference(Control.ForegroundProperty, "YaacFailure");
+                }
                 else if (kind == "link")
                     button.Style = (Style)owner.FindResource("YaacLinkButton");
                 else if (kind == "menu")
@@ -108,6 +234,12 @@ public partial class SettingsView
                 control = button;
             }
 
+            control.PreviewKeyDown += (_, args) =>
+            {
+                var key = args.Key == System.Windows.Input.Key.System ? args.SystemKey : args.Key;
+                if (explicitActivation && key == System.Windows.Input.Key.Enter)
+                    args.Handled = true;
+            };
             control.Click += (_, _) => Activate();
             Root.Content = control;
         }

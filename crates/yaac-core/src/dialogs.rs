@@ -117,20 +117,37 @@ impl DialogDraft {
         for node in dialog_tree::nodes(layout) {
             let Some(i) = input(node) else { continue };
             let Some(v) = map.get(&i.id) else { continue };
-            let value = match (node, v) {
-                (DialogNode::TextInput(_) | DialogNode::Date(_), Value::String(s)) => DraftValue::Text(s.clone()),
-                (DialogNode::Number(_) | DialogNode::Slider(_), Value::Number(n)) => DraftValue::Text(n.to_string()),
-                (DialogNode::Number(_) | DialogNode::Slider(_), Value::String(s)) => DraftValue::Text(s.clone()),
-                (DialogNode::Checkbox(_) | DialogNode::Toggle(_), Value::Bool(b)) => DraftValue::Bool(*b),
-                (DialogNode::Select(_) | DialogNode::Radio(_), Value::String(s)) => DraftValue::Choice(Some(s.clone())),
-                (DialogNode::Select(_) | DialogNode::Radio(_), Value::Null) => DraftValue::Choice(None),
-                (DialogNode::MultiSelect(_), Value::Array(a)) => DraftValue::Many(a.iter().filter_map(Value::as_str).map(str::to_owned).collect()),
-                _ => continue,
-            };
-            draft.values.insert(i.id.clone(), value);
+            if let Some(value) = draft_value_from_wire(node, v) {
+                draft.values.insert(i.id.clone(), value);
+            }
         }
         draft
     }
+
+    /// Applies one local editor update. An unknown, disabled or ill-typed field is ignored.
+    pub fn edit_from_wire(&mut self, layout: &DialogNode, id: &str, wire: &Value) -> bool {
+        let Some(node) = dialog_tree::nodes(layout).into_iter()
+            .find(|node| input(node).is_some_and(|input| input.id == id && input.disabled != Some(true)))
+        else { return false };
+        let Some(value) = draft_value_from_wire(node, wire) else { return false };
+        if self.values.get(id) != Some(&value) {
+            self.set(id, value);
+        }
+        true
+    }
+}
+
+fn draft_value_from_wire(node: &DialogNode, v: &Value) -> Option<DraftValue> {
+    Some(match (node, v) {
+        (DialogNode::TextInput(_) | DialogNode::Date(_), Value::String(s)) => DraftValue::Text(s.clone()),
+        (DialogNode::Number(_) | DialogNode::Slider(_), Value::Number(n)) => DraftValue::Text(n.to_string()),
+        (DialogNode::Number(_) | DialogNode::Slider(_), Value::String(s)) => DraftValue::Text(s.clone()),
+        (DialogNode::Checkbox(_) | DialogNode::Toggle(_), Value::Bool(b)) => DraftValue::Bool(*b),
+        (DialogNode::Select(_) | DialogNode::Radio(_), Value::String(s)) => DraftValue::Choice(Some(s.clone())),
+        (DialogNode::Select(_) | DialogNode::Radio(_), Value::Null) => DraftValue::Choice(None),
+        (DialogNode::MultiSelect(_), Value::Array(a)) => DraftValue::Many(a.iter().filter_map(Value::as_str).map(str::to_owned).collect()),
+        _ => return None,
+    })
 }
 
 /// Every button of the layout, in document order.

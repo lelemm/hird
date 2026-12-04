@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
@@ -13,14 +14,13 @@ namespace Yaac.WpfPreview.Views;
 public partial class SidebarView : UserControl
 {
     private const string DragFormat = "Yaac.WpfPreview.SidebarThreads";
-    private const double HeaderHeight = 26;
+    private static double HeaderHeight => DesignResources.Number("row.one");
     private readonly ObservableCollection<SidebarItem> items = [];
     private readonly Dictionary<(SidebarItemKind, string), SidebarItem> models = [];
     private readonly HashSet<SidebarItem> selected = [];
     private readonly SidebarActions grouping = new();
     private readonly SidebarActions ordering = new();
     private readonly SidebarActions bulk = new();
-    private readonly SidebarActions footer = new();
     private readonly SidebarActions notice = new();
     private readonly SidebarItem searchError = new(SidebarItemKind.Status, "searchError");
     private readonly SidebarItem searchStatus = new(SidebarItemKind.Status, "searchStatus");
@@ -82,9 +82,65 @@ public partial class SidebarView : UserControl
     internal bool SearchEnabled => SearchBox.IsEnabled;
     internal bool SearchHasText => SearchBox.Text.Length > 0;
 
+    private JsonElement headerNavigation;
+    private int needsCount;
+    private double needsWidth;
+
+    internal void RenderNavigation(JsonElement entries, int needs)
+    {
+        if (entries.ValueKind != JsonValueKind.Array) return;
+        if (headerNavigation.ValueKind != JsonValueKind.Array || !JsonElement.DeepEquals(headerNavigation, entries))
+            headerNavigation = entries.Clone();
+        if (needsCount != needs)
+        {
+            needsCount = needs;
+            NeedsNumber.Text = needs.ToString();
+            NeedsButton.Visibility = VisibilityOf(needs > 0);
+            if (needs > 0)
+            {
+                var label = headerNavigation.Items().LastOrDefault().Text("label");
+                AutomationProperties.SetName(NeedsButton, label);
+                NeedsButton.ToolTip = label;
+                NeedsNumber.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                needsWidth = Math.Ceiling(DesignResources.Number("row.iconHit")
+                    + DesignResources.Number("space.xs") + NeedsNumber.DesiredSize.Width);
+                NeedsButton.Width = needsWidth;
+            }
+        }
+        LayoutHeaderNavigation();
+    }
+
+    private void OnNavigationSizeChanged(object sender, SizeChangedEventArgs e) => LayoutHeaderNavigation();
+
+    private void LayoutHeaderNavigation()
+    {
+        if (headerNavigation.ValueKind != JsonValueKind.Array) return;
+        var icon = DesignResources.Number("row.iconHit");
+        var required = icon * 2 + (needsCount > 0 ? needsWidth : 0) + DesignResources.Number("space.s");
+        var overflow = NavigationRoom.ActualWidth < required;
+        NavigationButtons.Visibility = VisibilityOf(!overflow);
+        NavigationOverflow.Visibility = VisibilityOf(overflow);
+    }
+
+    private void OnNavigationOverflow(object sender, RoutedEventArgs e)
+    {
+        if (Window.GetWindow(this) is not MainWindow window || headerNavigation.ValueKind != JsonValueKind.Array) return;
+        window.OpenDialogMenu(NavigationOverflow, "sidebar.overflow", headerNavigation, action =>
+        {
+            string? command = action switch
+            {
+                "nav.back" => "shell.back",
+                "nav.forward" => "shell.forward",
+                "nav.needsNext" => "shell.needs",
+                _ => null,
+            };
+            if (command is not null) Command?.Invoke(command, null);
+        }, leadingCheck: false);
+    }
+
     private JsonElement hubs;
 
-    /// <summary>The desktop's saved hubs (shell.hubs, P412): the badge left of the mark, only
+    /// <summary>The desktop's saved hubs (shell.hubs, P412): the badge beside the mark, only
     /// with more than one hub saved, and its drop-down.</summary>
     internal void RenderHubs(JsonElement view)
     {
@@ -145,18 +201,8 @@ public partial class SidebarView : UserControl
         SetButton(NewButton, newThread);
         grouping.Update(view.Get("grouping"));
         ordering.Update(view.Get("ordering"));
-        GroupButton.Visibility = VisibilityOf(SearchBox.IsEnabled && grouping.Items.Count > 0);
-        OrderButton.Visibility = VisibilityOf(SearchBox.IsEnabled && ordering.Items.Count > 0);
-
-        var footerData = view.Get("footer");
-        var footerLabel = footerData.Text("label");
-        bool footerChanged = footer.Update(footerData.Get("actions"));
-        if (footerChanged)
-            FooterActions.ItemsSource = Buttons(footer.Items);
-        FooterLabel.Text = footerLabel;
-        FooterLabel.ToolTip = footerData.Text("detail").Tip();
-        Usage.Render(view.Get("usage"));
-        SidebarFooter.Visibility = VisibilityOf(footerLabel.Length > 0 || footer.Items.Count > 0);
+        GroupButton.IsEnabled = SearchBox.IsEnabled && grouping.Items.Count > 0;
+        OrderButton.IsEnabled = SearchBox.IsEnabled && ordering.Items.Count > 0;
 
         var noticeData = view.Get("notice");
         noticeLabel = noticeData.Text("label");
@@ -223,8 +269,22 @@ public partial class SidebarView : UserControl
                 item.Update(header, sectionId, collapsed, next.Count > 0);
                 next.Add(item);
             }
-            if (!collapsed)
-                AddRows(section.Get("rows"), sectionId);
+            var sessions = section.Get("sessions");
+            var rows = section.Get("rows");
+            var caption = sessions.Get("captionAt");
+            var captionAt = caption.ValueKind == JsonValueKind.Number ? caption.GetInt32() : -1;
+            AddRows(rows, sectionId, captionAt, sessions.Text("caption"));
+            foreach (var older in section.Get("older").Items())
+            {
+                var id = older.Text("id");
+                if (id == "status")
+                {
+                    var olderStatus = GetItem(SidebarItemKind.Status, sectionId + ".older.status");
+                    olderStatus.Update(older, sectionId);
+                    next.Add(olderStatus);
+                }
+                else AddDiscovery(older, sectionId, id);
+            }
         }
         desired = next;
         dropActions = nextDrops;
@@ -232,10 +292,25 @@ public partial class SidebarView : UserControl
         UpdateBar();
         refreshActiveMenu?.Invoke();
 
-        void AddRows(JsonElement rows, string sectionId)
+        void AddDiscovery(JsonElement data, string sectionId, string id)
         {
+            if (data.ValueKind != JsonValueKind.Object) return;
+            var item = GetItem(SidebarItemKind.More, sectionId + ".discovery." + id);
+            item.Update(data, sectionId);
+            next.Add(item);
+        }
+
+        void AddRows(JsonElement rows, string sectionId, int captionAt = -1, string caption = "")
+        {
+            var index = 0;
             foreach (var data in rows.Items())
             {
+                if (index++ == captionAt)
+                {
+                    var discovered = GetItem(SidebarItemKind.Caption, sectionId + ".discovered.header");
+                    discovered.Update(JsonSerializer.SerializeToElement(new { title = caption }), sectionId);
+                    next.Add(discovered);
+                }
                 string id = data.Text("id");
                 if (id.Length == 0 || !seen.Add((SidebarItemKind.Row, id)))
                     continue;
@@ -459,7 +534,7 @@ public partial class SidebarView : UserControl
         double next = header + 1 < headerIndices.Length ? HeaderTop(header + 1) : double.PositiveInfinity;
         StickyHeader.Content = items[headerIndices[header]];
         StickyHeader.Width = Math.Max(0, scrollContent.ActualWidth - Threads.Padding.Right);
-        StickyOffset.Y = Math.Min(0, next - offset - HeaderHeight);
+        StickyOffset.Y = Math.Min(0, next - offset - DesignResources.Number("space.s") - HeaderHeight);
         StickyHeader.Visibility = Visibility.Visible;
     }
 
@@ -677,6 +752,7 @@ public partial class SidebarView : UserControl
     {
         var source = e.OriginalSource as DependencyObject;
         var modifiers = Keyboard.Modifiers;
+        var key = e.Key == Key.System ? e.SystemKey : e.Key;
         var row = ItemAt(source);
         if (e.Key == Key.A && modifiers == ModifierKeys.Control && !searchResults)
         {
@@ -697,12 +773,12 @@ public partial class SidebarView : UserControl
         {
             ActivateRow(row, modifiers);
         }
-        else if (e.Key == Key.Apps || (e.Key == Key.F10 && modifiers == ModifierKeys.Shift))
+        else if (key == Key.Apps || (key == Key.F10 && modifiers == ModifierKeys.Shift))
         {
             if (row is null || Ancestor<PullRequestBadge>(source) is not null)
                 return;
             var target = (FrameworkElement?)ContainerAt(source) ?? StickyHeader;
-            OpenItemMenu(row, target, PlacementMode.Bottom);
+            OpenItemMenu(row, target, PlacementMode.Bottom, keyboard: true);
         }
         else
         {
@@ -732,8 +808,11 @@ public partial class SidebarView : UserControl
         e.Handled = true;
     }
 
-    private void OpenItemMenu(SidebarItem row, FrameworkElement anchor, PlacementMode placement)
+    private void OpenItemMenu(SidebarItem row, FrameworkElement anchor, PlacementMode placement, bool keyboard = false)
     {
+        if (row.Kind == SidebarItemKind.Header && OpenSectionMenu(row, anchor, placement,
+            keyboard ? Keyboard.FocusedElement : null))
+            return;
         bool forBulk = row.Kind == SidebarItemKind.Row && selected.Count >= 2 && selected.Contains(row);
         ShowMenu(anchor,
             () => !items.Contains(row) ? [] : forBulk ? SelectionMenu() : row.State.Actions,
@@ -745,7 +824,50 @@ public partial class SidebarView : UserControl
                     InvokeAction(action, [], row.SectionId);
                 else
                     InvokeRowAction(row, action);
-            }, placement, row);
+            }, placement, row, keyboard: keyboard);
+    }
+
+    private bool OpenSectionMenu(SidebarItem row, FrameworkElement anchor, PlacementMode placement,
+        IInputElement? keyboardOpener = null)
+    {
+        var actions = row.State.Actions;
+        if (actions.Count == 0 || actions.Any(action => action.Children.Count > 0) ||
+            (Window.GetWindow(this) ?? Application.Current.MainWindow) is not MainWindow window
+            || window.Content is not FrameworkElement root || !anchor.IsDescendantOf(root))
+            return false;
+        activeMenu?.SetCurrentValue(ContextMenu.IsOpenProperty, false);
+        var entries = JsonSerializer.SerializeToElement(actions.Select(action => new
+        {
+            id = action.Id, label = action.Label, type = action.IsSeparator ? "gap" : "item",
+            @checked = action.Checked, danger = action.Danger,
+            disabled = action.Enabled ? null : action.Detail,
+        }));
+        window.DismissDialogMenu();
+        menuHoldsLayout = true;
+        row.SetMenuOpen(true);
+        var pointer = placement == PlacementMode.MousePoint ? (Point?)Mouse.GetPosition(root) : null;
+        window.OpenDialogMenu(anchor, "sidebar.group-context", entries, picked =>
+        {
+            if (items.Contains(row) && row.State.Actions.FirstOrDefault(action => action.Id == picked && action.Enabled) is { } current)
+                InvokeAction(current, [], row.SectionId);
+        }, pointer, leadingCheck: actions.Any(action => action.Checked.HasValue), onClose: () =>
+        {
+            row.SetMenuOpen(false);
+            menuHoldsLayout = false;
+            if (!HoldLayout) ApplyLayout(false);
+            if (keyboardOpener is UIElement { IsVisible: true, IsEnabled: true } opener) Keyboard.Focus(opener);
+        });
+        return true;
+    }
+
+    internal void ShowCaptureHeaderMenu(string section)
+    {
+        if (items.FirstOrDefault(row => row.Kind == SidebarItemKind.Header && row.SectionId == section) is not { } header)
+            return;
+        Threads.ScrollIntoView(header);
+        Threads.UpdateLayout();
+        if (Threads.ItemContainerGenerator.ContainerFromItem(header) is FrameworkElement anchor)
+            OpenSectionMenu(header, anchor, PlacementMode.Bottom);
     }
 
     private IReadOnlyList<SidebarAction> SelectionMenu() =>
@@ -753,7 +875,7 @@ public partial class SidebarView : UserControl
 
     private void ShowMenu(FrameworkElement anchor, Func<IReadOnlyList<SidebarAction>> getActions,
         Action<SidebarAction> invoke, PlacementMode placement = PlacementMode.Bottom,
-        SidebarItem? highlight = null, bool keepChecksOpen = false)
+        SidebarItem? highlight = null, bool keepChecksOpen = false, bool keyboard = false)
     {
         var actions = getActions();
         if (actions.Count == 0)
@@ -763,6 +885,15 @@ public partial class SidebarView : UserControl
         var menu = new ContextMenu { PlacementTarget = anchor, Placement = placement };
         var refresh = new List<Action>();
         AddEntries(menu, actions, getActions, invoke, keepChecksOpen, refresh);
+        if (keyboard)
+        {
+            menu.Opened += (_, _) =>
+            {
+                var active = menu.Items.OfType<MenuItem>().FirstOrDefault(item => item.IsEnabled);
+                if (active is not null) active.Focus();
+                else menu.Focus();
+            };
+        }
         menuHoldsLayout = highlight is not null;
         highlight?.SetMenuOpen(true);
         menu.Closed += (_, _) =>
@@ -801,6 +932,7 @@ public partial class SidebarView : UserControl
                 continue;
             }
             var item = new MenuItem();
+            AutomationProperties.SetAutomationId(item, "menu.item." + action.Id);
             ToolTipService.SetShowOnDisabled(item, true);
             SidebarAction? Latest() => getLatest().FirstOrDefault(a => a.Id == action.Id);
             void Apply(SidebarAction? choice)
@@ -914,11 +1046,9 @@ public partial class SidebarView : UserControl
 
     private void OnBarAction(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button { DataContext: SidebarAction action } button)
+        if (sender is not Button { DataContext: SidebarAction action })
             return;
-        if (Ancestor<ItemsControl>(VisualTreeHelper.GetParent(button)) == FooterActions)
-            InvokeAction(action, []);
-        else if (selected.Count > 0)
+        if (selected.Count > 0)
             InvokeBulk(action);
         else
             InvokeAction(action, []);
@@ -964,6 +1094,12 @@ public partial class SidebarView : UserControl
             InvokeAction(item.State.Primary, [], item.SectionId);
     }
 
+    private void OnHeaderSessions(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: SidebarItem item })
+            InvokeAction(item.State.SessionAction, [], item.SectionId);
+    }
+
     private void OnPrAction(object? sender, PullRequestBadgeEventArgs e)
     {
         if (sender is PullRequestBadge badge)
@@ -978,8 +1114,19 @@ public partial class SidebarView : UserControl
 
     private void OnSearchMore(object sender, RoutedEventArgs e)
     {
+        if (sender is FrameworkElement { DataContext: SidebarItem item } && item != searchMore)
+        {
+            InvokeAction(item.State.Primary, [], item.SectionId);
+            return;
+        }
         if (pendingSearch is null && searchMore.State.Primary?.Enabled == true)
             Command?.Invoke("sidebar.searchMore", new { query = SearchBox.Text });
+    }
+
+    private void OnDiscoverySecondary(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: SidebarItem item })
+            InvokeAction(item.State.Secondary, [], item.SectionId);
     }
 
     private void OnSearchChanged(object sender, TextChangedEventArgs e)

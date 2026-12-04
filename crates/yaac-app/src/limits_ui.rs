@@ -53,7 +53,7 @@ pub(crate) fn usage(panel: &Panel) -> Vec<crate::ux_side::Usage<'_>> {
         .groups
         .iter()
         .filter_map(|g| {
-            let b = g.bars.iter().max_by_key(|b| b.percent)?;
+            let b = g.tightest_bar()?;
             Some(crate::ux_side::Usage { kind: g.kind.as_str(), percent: b.percent, segments: b.segments, text: &b.text, stale: g.stale })
         })
         .collect()

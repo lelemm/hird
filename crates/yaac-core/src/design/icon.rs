@@ -116,6 +116,24 @@ pub fn get(name: &str) -> Option<char> {
     TABLE.iter().find(|(n, _, _)| *n == name).map(|(_, c, _)| *c)
 }
 
+/// Symbols in UI captions that use the bundled icon face instead of system fallback.
+pub const CAPTION_SYMBOLS: &[(char, char)] = &[
+    ('←', BACK), ('→', FORWARD), ('↑', AHEAD), ('↓', BEHIND), ('⇄', MESH_BOTH), ('⋯', MORE),
+];
+
+pub fn caption_symbol(symbol: char) -> Option<char> {
+    CAPTION_SYMBOLS.iter().find(|(text, _)| *text == symbol).map(|(_, glyph)| *glyph)
+}
+
+/// Menu shortcuts use directional arrows for the Up and Down keys.
+pub fn menu_caption_symbol(symbol: char) -> Option<char> {
+    match symbol {
+        '↑' => Some(UP),
+        '↓' => Some(DOWN),
+        _ => caption_symbol(symbol),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,5 +151,18 @@ mod tests {
         }
         assert_eq!(get("more"), Some(MORE));
         assert_eq!(get("nope"), None);
+    }
+}
+
+pub fn mark_glyph(m: crate::attention::Mark) -> Option<char> {
+    use crate::attention::Mark as M;
+    match m {
+        M::NeedsYou => Some(NEEDS_YOU),
+        M::Paused => Some(PAUSED),
+        M::Waiting => Some(WAITING),
+        M::Background => Some(BACKGROUND),
+        M::Done => Some(DONE),
+        M::Failed => Some(FAILED),
+        M::Running | M::Idle | M::Offline | M::Off => None,
     }
 }

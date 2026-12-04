@@ -4,10 +4,24 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use yaac_core::{ThreadKey, client::Client};
+use yaac_core::shell_layout::{self, ChatSplit};
 
 use super::{selected_thread, string, write_frame};
 use super::files::{self, FilesPipe};
 use crate::{app::YaacApp, preview_controller};
+
+pub(super) fn tools() -> Value {
+    use yaac_core::pane_view::{self, Tool};
+    let mut tools = pane_view::BROWSER_LEADING_TOOLS.into_iter()
+        .chain(pane_view::BROWSER_TRAILING_TOOLS)
+        .chain([Tool::StopPage, Tool::BrowserMore])
+        .map(|tool| {
+            let (id, label, glyph) = tool.view();
+            (id.to_owned(), json!({ "id": id, "label": label, "glyph": glyph, "shortcut": tool.shortcut() }))
+        }).collect::<serde_json::Map<_, _>>();
+    tools.insert("focusOrder".into(), json!(pane_view::browser_toolbar_focus_order().collect::<Vec<_>>()));
+    tools.into()
+}
 
 #[cfg(feature = "preview")]
 mod native;
@@ -34,6 +48,10 @@ impl BrowserPipe {
         let thread = (!app.ui.settings)
             .then(|| selected_thread(app).cloned())
             .flatten();
+        let split_chat_width = match (thread.as_ref(), app.ui.layout_size) {
+            (Some(key), Some(viewport)) => fit_split(app, key, viewport.x),
+            _ => None,
+        };
         let visible = thread.as_ref().filter(|_| shown);
         app.browsers.retain_tab_switch(visible);
         if let Some(key) = visible.filter(|key| crate::terminal::unavailable(&app.client,key).is_none()) {
@@ -71,7 +89,11 @@ impl BrowserPipe {
             app.browsers.side_by_side,
             wake.clone(),
         )?;
-        let current = self.view(&app.browsers, &app.client, thread.as_ref(), &app.ui.terminal);
+        let mut current = self.view(&app.browsers, &app.client, thread.as_ref(), &app.ui.terminal);
+        current["splitChatWidth"] = json!(split_chat_width);
+        if app.preview_ui.demo_page {
+            current["demoPage"] = json!(yaac_core::pane_view::BROWSER_DEMO_PAGE);
+        }
         if current != self.previous {
             write_frame(stdout, &json!({ "views": { "browser": current } }))?;
             self.previous = current;
@@ -88,6 +110,9 @@ impl BrowserPipe {
             let request_focus = active.is_some_and(|(_, id)| app.browsers.terms.focus == Some(id));
             let session = active.and_then(|(tab,id)| Some((tab,app.browsers.terms.get_mut(id)?)));
             pipe.surface(panel);
+            pipe.sync_paste_prompt(visible.zip(session.as_ref()).and_then(|(key, (tab, session))| {
+                Some((key, *tab, session.paste_confirm.as_deref()?))
+            }));
             if let Some(wait) = pipe.update(session, terminal_theme, stdout)? {
                 next = Some(next.map_or(wait, |existing| existing.min(wait)));
             }
@@ -128,7 +153,7 @@ impl BrowserPipe {
         let reason = browsers.reason(client, thread);
         let area = thread.and_then(|thread| browsers.areas.get(thread));
         let attention = thread
-            .filter(|_| area.is_some_and(|area| area.full_screen && !area.chat))
+            .filter(|_| area.is_some_and(|area| area.tabs_full_screen() && !area.chat))
             .map(|key| {
                 let map = yaac_core::attention::AttentionMap::compute(&client.state);
                 let mark = yaac_core::attention::display(&client.state, &map, key).mark;
@@ -137,6 +162,20 @@ impl BrowserPipe {
         let chat_logo = thread
             .and_then(|key| client.state.provider_of(key))
             .and_then(|provider| crate::logos::for_kind(provider.kind.as_str()));
+        let server_list = thread.zip(area).map(|(key, area)| {
+            use yaac_core::pane_view;
+            let machine = client.state.target_name(&key.target);
+            let folder = client.state.project_of(key).map(|project| project.folder.as_str())
+                .or_else(|| client.state.summary(key).map(|summary| summary.cwd.as_str()));
+            let ports = area.ports.iter().map(|port| {
+                let server = pane_view::ServerView::new(port, folder);
+                json!({ "title": server.title, "detail": server.detail, "url": server.url,
+                    "anchor": server.anchor(), "accessibleName": server.accessible_label() })
+            }).collect::<Vec<_>>();
+            json!({ "heading": pane_view::servers_title(&machine), "addressHint": pane_view::ADDRESS_PROMPT,
+                "empty": pane_view::no_servers(&machine), "start": pane_view::START_SERVER,
+                "discovering": !area.ports_discovered, "error": area.ports_error, "ports": ports })
+        });
         let mut state = json!({
             "thread": thread.map(ThreadKey::address),
             "chat": area.is_some_and(|a| a.chat),
@@ -145,9 +184,7 @@ impl BrowserPipe {
             "chatTitle": thread.and_then(|key| client.state.summary(key)).map(|s| &s.title),
             "chatLogo": chat_logo.map(|(logo, _)| crate::logos::source(logo).0),
             "chatLogoColor": chat_logo.and_then(|(_, color)| color).map(|c| format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b())),
-            "machine": thread.map(|key| client.state.target_name(&key.target)),
-            "project": thread.and_then(|key| client.state.project_of(key)).map(|p| &p.folder),
-            "discovering": area.is_some_and(|a| !a.ports_discovered),
+            "serverList": server_list,
             "reason": reason,
             "host": thread.and_then(|key| client.browser_host(key)),
             "filesReason": files::reason(client, thread),
@@ -155,7 +192,10 @@ impl BrowserPipe {
             "external": reason.is_some() && thread.is_some_and(|k| preview_controller::supported(client, k)),
             "active": area.map(|area| area.active),
             "ratio": area.map(|area| area.ratio),
-            "fullScreen": area.is_some_and(|area| area.full_screen),
+            "fullScreen": area.is_some_and(|area| area.tabs_full_screen()),
+            "oneView": browsers.one_view,
+            "conversation": yaac_core::pane_view::CONVERSATION,
+            "splitReason": yaac_core::pane_view::SPLIT_NEEDS_ROOM,
             "tabSwitcher": thread.and_then(|thread| browsers.switch_tab_index(thread)).zip(area).map(|(index, area)| json!({
                 "index": index,
                 "tabs": std::iter::once("Chat").chain(area.tabs.iter().map(|tab| {
@@ -176,13 +216,40 @@ impl BrowserPipe {
                 "agentLogoColor": tab.agent.as_deref().and_then(crate::logos::for_kind).and_then(|(_, color)| color)
                     .map(|c| format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b())),
             })).collect::<Vec<_>>()).unwrap_or_default(),
-            "ports": area.map(|area| area.ports.iter().map(|port| json!({
-                "port": port.port, "command": port.command, "cwd": port.cwd,
-                "url": preview_controller::listener_url(port),
-            })).collect::<Vec<_>>()).unwrap_or_default(),
-            "portsError": area.and_then(|area| area.ports_error.as_deref()),
         });
         super::terminal::tabs::decorate(&mut state,browsers,client,thread,prefs);
+        use yaac_core::pane_view::{self, AddPaneRow, PaneChoice};
+        let host = thread.and_then(|key| client.browser_host(key));
+        let browser = state["reason"].as_str().map(str::to_owned).or_else(|| {
+            host.filter(|host| !host.here).map(|_| pane_view::SWITCH_BROWSER_PC.into())
+        });
+        let shells = thread.and_then(|key| browsers.terms.shells.get(&key.target)).and_then(|shells| {
+            match shells {
+                crate::terminal::Shells::Ready(shells) => Some(shells.as_slice()),
+                _ => None,
+            }
+        }).unwrap_or_default();
+        let rows = pane_view::add_pane_rows(browser, state["filesReason"].as_str().map(str::to_owned),
+            state["terminalReason"].as_str().map(str::to_owned), host, shells);
+        state["addMenu"] = json!(rows.into_iter().map(|row| match row {
+            AddPaneRow::Heading { id, label } => json!({ "id": id, "label": label, "type": "header" }),
+            AddPaneRow::Item { id, label, choice, reason } => {
+                let mut item = json!({ "id": id, "label": label, "disabled": reason });
+                match choice {
+                    PaneChoice::Browser => item["choice"] = json!("browser"),
+                    PaneChoice::Files => item["choice"] = json!("files"),
+                    PaneChoice::Terminal(shell) => {
+                        item["choice"] = json!("terminal");
+                        item["shell"] = json!(shell.map(|shell| shell.path));
+                    }
+                    PaneChoice::Host(device) => {
+                        item["choice"] = json!("host");
+                        item["device"] = json!(device);
+                    }
+                }
+                item
+            }
+        }).collect::<Vec<_>>());
         state
     }
 
@@ -257,7 +324,7 @@ impl BrowserPipe {
         if command.starts_with("files.") {
             return self.files.command(app, &thread, id, command, data, payload);
         }
-        if matches!(command, "browser.new" | "browser.openExternal" | "browser.chat"
+        if matches!(command, "browser.new" | "browser.openExternal" | "browser.openExternalPrompt" | "browser.chat"
             | "browser.select" | "browser.navigate" | "browser.history" | "browser.close"
             | "browser.inspect" | "browser.external" | "browser.fullScreen")
         {
@@ -271,6 +338,9 @@ impl BrowserPipe {
             }
             "browser.new" => {
                 browsers.new_tab(&app.client, &thread)?;
+            }
+            "browser.openExternalPrompt" => {
+                app.ui.open_address = Some((thread.clone(), app.preview_ui.external_address.clone(), None));
             }
             "browser.openExternal" => {
                 browsers.external_address(&mut app.client, &thread, string(payload, "url"))?;
@@ -350,6 +420,23 @@ impl BrowserPipe {
             }
         }
         Ok(true)
+    }
+}
+
+fn fit_split(app: &mut YaacApp, thread: &ThreadKey, width: f32) -> Option<f32> {
+    let area = app.browsers.areas.get_mut(thread)?;
+    if area.one_view {
+        return None;
+    }
+    let sidebar = app.ui.sidebar.shown(width < yaac_core::design::shell::SIDEBAR_INLINE_FROM);
+    let map = yaac_core::attention::AttentionMap::compute(&app.client.state);
+    let related = yaac_core::agents::agents_panel(&app.client.state, &map, thread)
+        .is_some_and(|panel| panel.all().next().is_some());
+    let split = shell_layout::chat_split(width - sidebar, area.ratio, related);
+    area.fit_tabs(split == ChatSplit::Tabs);
+    match split {
+        ChatSplit::Split { chat, .. } => Some(chat),
+        ChatSplit::Tabs => None,
     }
 }
 

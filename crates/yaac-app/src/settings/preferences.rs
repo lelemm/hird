@@ -44,7 +44,7 @@ pub(super) fn window(ui: &mut Ui, app: &mut YaacApp) {
 }
 
 fn window_for_host(ui: &mut Ui, app: &mut YaacApp, tray_supported: bool) {
-    let device = crate::voice_language::device();
+    let device = crate::voice_language::settings_device_language(app);
     let view = model::window(model::WindowInput {
         host: Host::current(),
         built: crate::display::built(),
@@ -380,7 +380,7 @@ pub(crate) fn selector(
     );
     let hit = Rect::from_center_size(
         value_box.center(),
-        vec2(width + 2.0 * space::S, control::HEIGHT),
+        vec2(width + 2.0 * settings::CHOICE_HIT_PAD, control::HEIGHT),
     );
     let response = ui.interact(hit, Id::unique(&id), Sense::click());
     response.widget_info(|| {
@@ -443,14 +443,9 @@ pub(crate) fn selector(
                 .id(format!("{scope}.{}", option.id))
         })
     }));
-    let picked = ux_side::selector_menu(
-        ui,
-        &p,
-        &response,
-        &entries,
-        ux_side::AnchorEdge::Right,
-        &mut open,
-    )
+    let layout = yaac_core::design::menu::SETTINGS_SELECTOR;
+    let edge = if layout.right_aligned { ux_side::AnchorEdge::Right } else { ux_side::AnchorEdge::Left };
+    let picked = ux_side::selector_menu(ui, &p, &response, &entries, edge, &mut open)
     .and_then(|index| index.checked_sub(1));
     if picked.is_some() {
         response.request_focus();

@@ -4,7 +4,7 @@ use egui::{Id, Key, Modifiers, Rect, Sense, Ui, pos2, vec2};
 use yaac_core::design::sheet::ButtonVariant;
 use yaac_core::design::{control, icon, row, settings, space, text};
 use yaac_core::dialog_view::Tone;
-use yaac_core::settings::hubs::{Confirmation, HubRow, LifecycleAction};
+use yaac_core::settings::hubs::{self as model, Confirmation, HubRow, LifecycleAction, SavedHubAction};
 
 use super::{heading, inline_plate, paragraph, quiet_setting_action, single_line};
 use crate::anchors::Anchor;
@@ -33,8 +33,8 @@ pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
         ui,
         &p,
         "savedHubs",
-        "Saved hubs",
-        Some((add_id, "Add a hub", None)),
+        model::SAVED_HUBS,
+        Some((add_id, model::ADD_HUB, None)),
     ) {
         app.ui.set.hub_add_open = true;
         focus(ui, "settings.flow.addHub.field.address");
@@ -42,7 +42,7 @@ pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
     paragraph(
         ui,
         &p,
-        "This window is attached to one hub at a time. Turns on other hubs keep running when you switch.",
+        model::SAVED_HUBS_NOTE,
         text::CAPTION,
     );
     ui.add_space(space::S);
@@ -62,7 +62,7 @@ pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
                 &p,
                 Confirmation::RemoveSaved,
                 title,
-                "Forgets this saved hub on this device. The hub and its data are kept.",
+                yaac_core::settings::hubs::SAVED_HUB_REMOVAL,
             ) {
                 app.ui.hub_remove_confirm = None;
                 if confirm {
@@ -108,10 +108,9 @@ pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
 fn hub_row(ui: &mut Ui, app: &mut YaacApp, hub: &HubRow, actions: &mut Vec<Action>) {
     let p = app.p;
     let base = format!("settings.row.hub.{}", hub.key);
-    let busy = app.hub_change_unavailable();
-    let labels = ["Switch to this hub", "Retry", "Rename…", "Remove"];
-    let widths = labels.map(|label| button_size(ui, label).x);
-    let status_width = ux_side::width(ui, "Not reachable", ux::font(text::UI));
+    let controls = hub.controls(app.hub_change_unavailable());
+    let widths = std::array::from_fn::<_, 4, _>(|index| button_size(ui, controls[index].label).x);
+    let status_width = ux_side::width(ui, model::NOT_REACHABLE, ux::font(text::UI));
     let cluster = widths.iter().sum::<f32>();
     let stacked =
         ui.available_width() - cluster - status_width - space::L * 2.0 < settings::NAME_COLUMN_MIN;
@@ -161,34 +160,16 @@ fn hub_row(ui: &mut Ui, app: &mut YaacApp, hub: &HubRow, actions: &mut Vec<Actio
         name.center().y
     };
     let mut x = full.right() - cluster;
-    for ((id, visible, reason), (label, width)) in [
-        ("switch", !hub.selected, busy),
-        ("retry", hub.retry, busy),
-        ("rename", true, None),
-        (
-            "remove",
-            true,
-            (!hub.removable)
-                .then_some("Switch to another hub first.")
-                .or(if hub.local { None } else { busy }),
-        ),
-    ]
-    .into_iter()
-    .zip(labels.into_iter().zip(widths))
-    {
+    for (item, width) in controls.into_iter().zip(widths) {
+        let label = item.label;
         let rect = Rect::from_min_size(
             pos2(x, actions_y - control::HEIGHT / 2.0),
             vec2(width, control::HEIGHT),
         );
         x += width;
-        let widget = format!("{base}.action.{id}");
-        let explicit = match id {
-            "switch" => LifecycleAction::SwitchHub.explicit(),
-            "retry" => LifecycleAction::RetryHub.explicit(),
-            _ => false,
-        };
-        guard_explicit(ui, &widget, explicit);
-        if !visible
+        let widget = format!("{base}.action.{}", item.id);
+        guard_explicit(ui, &widget, item.explicit);
+        if !item.visible
             || !quiet_setting_action(
                 ui,
                 &p,
@@ -196,28 +177,27 @@ fn hub_row(ui: &mut Ui, app: &mut YaacApp, hub: &HubRow, actions: &mut Vec<Actio
                 &widget,
                 label,
                 &format!("{label} · {}", hub.name),
-                reason,
+                item.reason,
             )
         {
             continue;
         }
-        match id {
-            "switch" => actions.push(Action::SelectHub(hub.index)),
-            "retry" => actions.push(Action::RetryHub),
-            "rename" => {
+        match item.action {
+            SavedHubAction::Switch => actions.push(Action::SelectHub(hub.index)),
+            SavedHubAction::Retry => actions.push(Action::RetryHub),
+            SavedHubAction::Rename => {
                 app.ui.hub_rename = Some((hub.key.clone(), hub.label.clone()));
                 focus(ui, "settings.flow.renameHub.field.label");
             }
-            "remove" if hub.local => {
+            SavedHubAction::Remove if hub.local => {
                 focus(ui, &widget);
                 actions.push(Action::RemoveLocalOpen);
             }
-            "remove" => {
+            SavedHubAction::Remove => {
                 focus(ui, &widget);
                 app.ui.hub_remove_confirm = Some(hub.key.clone());
                 ui.ctx().request_repaint();
             }
-            _ => unreachable!(),
         }
     }
     if app
@@ -240,7 +220,7 @@ fn hub_row(ui: &mut Ui, app: &mut YaacApp, hub: &HubRow, actions: &mut Vec<Actio
                 value,
                 &format!("Default: {}", hub.own_name),
             );
-            ui.add_space(space::XL);
+            ui.add_space(model::HUB_FORM_LAYOUT.actions_gap);
             (save, cancel) = form_actions(ui, p, "renameHub", "Save", None);
             save |= enter(ui, &response);
         });
@@ -254,7 +234,7 @@ fn hub_row(ui: &mut Ui, app: &mut YaacApp, hub: &HubRow, actions: &mut Vec<Actio
             }
             focus(ui, &format!("{base}.action.rename"));
         }
-        ui.add_space(space::L);
+        ui.add_space(model::HUB_FORM_LAYOUT.rename_after);
     }
 }
 
@@ -265,13 +245,13 @@ fn add(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>, opener: &str) 
     let mut save = false;
     let mut cancel = false;
     let error = app.hub_add_error().map(str::to_owned);
-    let plate = inline_plate(ui, &p, "settings.flow.addHub", "Add a hub", |ui, p| {
+    let plate = inline_plate(ui, &p, "settings.flow.addHub", model::ADD_HUB, |ui, p| {
         let (address, label) = &mut app.ui.hub_add;
         let address_field = field(
             ui,
             p,
             "settings.flow.addHub.field.address",
-            "Tailscale name or address",
+            model::ADD_HUB_ADDRESS,
             address,
             "",
         );
@@ -279,26 +259,26 @@ fn add(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>, opener: &str) 
             ui,
             p,
             "settings.flow.addHub.field.label",
-            "Label (optional)",
+            model::ADD_HUB_LABEL,
             label,
             "",
         );
-        ui.add_space(space::L);
+        ui.add_space(model::HUB_FORM_LAYOUT.note_gap);
         paragraph(
             ui,
             p,
-            "On the hub, allow clients over Tailscale in Android settings.",
+            model::ADD_HUB_NOTE,
             text::CAPTION,
         );
         if let Some(error) = &error {
             status(ui, p, error, true);
         }
-        ui.add_space(space::XL);
+        ui.add_space(model::HUB_FORM_LAYOUT.actions_gap);
         let reason = address
             .trim()
             .is_empty()
-            .then_some("Enter the hub’s Tailscale name or address.");
-        (save, cancel) = form_actions(ui, p, "addHub", "Add hub", reason);
+            .then_some(model::ADD_HUB_MISSING_ADDRESS);
+        (save, cancel) = form_actions(ui, p, "addHub", model::ADD_HUB_SUBMIT, reason);
         save |= reason.is_none() && (enter(ui, &address_field) || enter(ui, &label_field));
     });
     cancel |= escape(ui, plate.response.rect);
@@ -346,7 +326,15 @@ pub(super) fn confirm(
     title: impl Into<String>,
     body: impl Into<String>,
 ) -> Option<bool> {
-    ux_dialog::show(ui.ctx(), p, &kind.dialog(title, body))
+    show_confirmation(ui, p, &kind.dialog(title, body))
+}
+
+pub(super) fn show_confirmation(
+    ui: &Ui,
+    p: &Palette,
+    dialog: &yaac_core::dialog_view::DialogView,
+) -> Option<bool> {
+    ux_dialog::show(ui.ctx(), p, dialog)
         .into_iter()
         .find_map(|event| match event {
             ux_dialog::Event::Action(id) => Some(id == "confirm"),
@@ -389,7 +377,7 @@ pub(super) fn header(
     };
     let bounds = bounds(ui, row::ONE);
     let width = button_size(ui, value).x;
-    let hit = bounds.with_min_x(bounds.right() - width + control::PAD_X);
+    let hit = bounds.with_min_x(bounds.right() - width + settings::SECTION_ACTION_OUTSET);
     let hit = Rect::from_min_size(hit.min, vec2(width, control::HEIGHT));
     let title_box = bounds.with_max_x(hit.left() - space::L);
     let ink = single_line(ui, title_box, title, text::SECTION, p.text, false);
@@ -522,7 +510,7 @@ pub(super) fn field(
     value: &mut String,
     placeholder: &str,
 ) -> egui::Response {
-    ui.add_space(space::L);
+    ui.add_space(model::HUB_FORM_LAYOUT.field_gap);
     paragraph(ui, p, label, text::CAPTION);
     ui.add_space(space::LABEL_GAP);
     let rect = bounds(ui, control::HEIGHT);
@@ -554,6 +542,7 @@ pub(super) fn form_actions(
     reason: Option<&str>,
 ) -> (bool, bool) {
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = model::HUB_FORM_LAYOUT.actions_spacing;
         let button = ux::ButtonText {
             variant: ButtonVariant::Primary,
             label: primary,

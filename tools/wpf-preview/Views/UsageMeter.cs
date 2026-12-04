@@ -7,122 +7,238 @@ using System.Windows.Shapes;
 
 namespace Yaac.WpfPreview.Views;
 
-public sealed class UsageMeter : WrapPanel
+public sealed class UsageMeter : Button
 {
     private JsonElement previous;
     public bool Compact { get; set; }
 
-    public void Render(JsonElement data)
+    public UsageMeter()
     {
-        if (TranscriptJson.Same(previous, data)) return;
-        previous = data.Snapshot();
-        Children.Clear();
-        foreach (var account in data.Elements())
-            Children.Add(Account(account));
-        Visibility = Children.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        Padding = new Thickness(0);
+        AutomationProperties.SetAutomationId(this, "sidebar.footer.status");
     }
 
-    protected override Size ArrangeOverride(Size finalSize)
+    internal void Render(JsonElement footer)
     {
-        var children = InternalChildren;
-        double top = 0, rowWidth = 0, rowHeight = 0;
-        int rowStart = 0;
-
-        void ArrangeRow(int end)
+        if (TranscriptJson.Same(previous, footer)) return;
+        previous = footer.Snapshot();
+        AutomationProperties.SetName(this, footer.Text("label"));
+        ToolTip = footer.Text(Compact ? "railHelp" : "label");
+        var accounts = footer.Get("accounts").Elements().ToArray();
+        if (Compact)
         {
-            double left = Math.Max(0, (finalSize.Width - rowWidth) / 2);
-            for (int i = rowStart; i < end; i++)
+            var cells = new StackPanel();
+            foreach (var account in accounts)
             {
-                var child = children[i];
-                double width = child.DesiredSize.Width;
-                child.Arrange(new Rect(left, top, width, rowHeight));
-                left += width;
+                var cell = new DockPanel { LastChildFill = false };
+                cell.Height = Metric("usage.railAccount");
+                var glyph = Provider(account, Metric("type.caption.size"));
+                glyph.HorizontalAlignment = HorizontalAlignment.Center;
+                glyph.Margin = new Thickness(0, Metric("space.xs"), 0, 0);
+                DockPanel.SetDock(glyph, Dock.Top);
+                cell.Children.Add(glyph);
+                var bar = Bar(account, account.Get("tightest"), footer.Text("pressedColor"));
+                bar.HorizontalAlignment = HorizontalAlignment.Center;
+                bar.Margin = new Thickness(0, 0, 0, Metric("space.xs"));
+                DockPanel.SetDock(bar, Dock.Bottom);
+                cell.Children.Add(bar);
+                cells.Children.Add(cell);
             }
-            top += rowHeight;
-            rowStart = end;
-            rowWidth = rowHeight = 0;
+            var hub = new Grid { Height = Metric("row.iconHit") };
+            hub.Children.Add(Hub(footer, Metric("row.icon")));
+            cells.Children.Add(hub);
+            Content = cells;
         }
-
-        for (int i = 0; i < children.Count; i++)
-        {
-            var size = children[i].DesiredSize;
-            if (i > rowStart && rowWidth + size.Width > finalSize.Width)
-                ArrangeRow(i);
-            rowWidth += size.Width;
-            rowHeight = Math.Max(rowHeight, size.Height);
-        }
-        ArrangeRow(children.Count);
-        return finalSize;
+        else Content = new Cluster(footer, accounts);
     }
 
-    private FrameworkElement Account(JsonElement account)
+    private sealed class Cluster : Panel
     {
-        var tooltip = account.Value("tooltip").Text();
-        var bars = account.Value("bars").Elements().ToArray();
+        private readonly (FrameworkElement Mark, FrameworkElement Value)[] accounts;
+        private readonly FrameworkElement hub;
+        private readonly StackPanel counts = new() { Orientation = Orientation.Horizontal };
+        private readonly (string Kind, int Index)[] priority;
+        private readonly List<FrameworkElement> visible = new();
 
-        var meter = new StackPanel
+        public Cluster(JsonElement model, JsonElement[] usage)
         {
-            Orientation = Compact ? Orientation.Vertical : Orientation.Horizontal,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = Compact ? new Thickness(4, 4, 4, 3) : new Thickness(4, 3, 4, 3),
-            Opacity = account.Value("stale").Flag() ? .55 : 1,
-            ToolTip = tooltip,
-        };
-        var label = account.Value("label").Text();
-        if (AgentsRow.ReadLogo(account.Value("logo").Text()) is { } geometry)
-        {
-            meter.Children.Add(new Path
+            ClipToBounds = true;
+            priority = model.Get("priority").Elements().Select(part => (
+                part.Text("kind"), part.Get("index").ValueKind == JsonValueKind.Number ? part.Get("index").GetInt32() : -1
+            )).ToArray();
+            accounts = usage.Select(account =>
             {
-                Data = geometry, Fill = BrushFrom(account.Value("logoColor").Text()), Stretch = Stretch.Uniform,
-                Width = 14, Height = 14, VerticalAlignment = VerticalAlignment.Center,
-                HorizontalAlignment = Compact ? HorizontalAlignment.Center : HorizontalAlignment.Stretch,
-                Margin = Compact ? new Thickness(0, 0, 0, 3) : new Thickness(0, 0, 4, 0),
-            });
+                var mark = new StackPanel { Orientation = Orientation.Horizontal };
+                var glyph = Provider(account, Metric("usage.glyph"));
+                glyph.Margin = new Thickness(0, 0, Metric("usage.glyphGap"), 0);
+                mark.Children.Add(glyph);
+                mark.Children.Add(Bar(account, account.Get("tightest"), model.Text("pressedColor")));
+                var value = Label(account.Get("tightest").Text("text"), caption: true, "YaacFailure");
+                value.Margin = new Thickness(Metric("usage.textGap"), 0, 0, 0);
+                Children.Add(mark);
+                Children.Add(value);
+                return ((FrameworkElement)mark, (FrameworkElement)value);
+            }).ToArray();
+            hub = Hub(model, Metric("usage.glyph"));
+            Children.Add(hub);
+            foreach (var count in model.Get("compactCounts").Elements())
+            {
+                var label = Counts(count.Text());
+                label.Margin = new Thickness(Metric("usage.glyphGap"), 0, 0, 0);
+                counts.Children.Add(label);
+            }
+            Children.Add(counts);
+        }
+
+        protected override Size MeasureOverride(Size available)
+        {
+            foreach (UIElement child in Children)
+                child.Measure(new Size(double.PositiveInfinity, available.Height));
+            var shown = new bool[accounts.Length];
+            int text = -1;
+            bool showCounts = false;
+            double width = Metric("usage.pad") * 2 + hub.DesiredSize.Width;
+            foreach (var (kind, index) in priority)
+            {
+                if (kind == "syncCounts")
+                {
+                    if (width + counts.DesiredSize.Width <= available.Width)
+                    {
+                        showCounts = true;
+                        width += counts.DesiredSize.Width;
+                    }
+                    break;
+                }
+                bool isText = kind == "accountText";
+                double extra = isText ? accounts[index].Value.DesiredSize.Width
+                    : accounts[index].Mark.DesiredSize.Width + Metric("usage.itemGap");
+                if (width + extra > available.Width) break;
+                width += extra;
+                if (isText) text = index;
+                else shown[index] = true;
+            }
+            visible.Clear();
+            for (int i = 0; i < accounts.Length; i++)
+            {
+                if (!shown[i]) continue;
+                visible.Add(accounts[i].Mark);
+                if (text == i) visible.Add(accounts[i].Value);
+            }
+            visible.Add(hub);
+            if (showCounts) visible.Add(counts);
+            return new Size(Math.Ceiling(width), Metric("row.one"));
+        }
+
+        protected override Size ArrangeOverride(Size finalSize)
+        {
+            var left = Metric("usage.pad");
+            foreach (var child in visible)
+            {
+                var size = child.DesiredSize;
+                child.Arrange(new Rect(left, 0, size.Width, finalSize.Height));
+                left += size.Width;
+                if (accounts.Any(account => account.Mark == child && !visible.Contains(account.Value) || account.Value == child))
+                    left += Metric("usage.itemGap");
+            }
+            foreach (UIElement child in Children)
+                if (!visible.Contains(child))
+                    child.Arrange(new Rect(-child.DesiredSize.Width, 0, child.DesiredSize.Width, 0));
+            return finalSize;
+        }
+    }
+
+    internal static double Metric(string key) => DesignResources.Number(key);
+
+    internal static TextBlock Label(string text, bool caption = false, string? color = null)
+    {
+        var label = new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center };
+        label.SetResourceReference(FontFamilyProperty, "YaacUiFont");
+        label.SetResourceReference(FontSizeProperty, caption ? "Design.type.caption.size" : "Design.type.ui.size");
+        label.SetResourceReference(ForegroundProperty, color ?? (caption ? "YaacMuted" : "YaacText"));
+        return label;
+    }
+
+    internal static FrameworkElement Counts(string text)
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal };
+        int start = 0;
+        for (int i = 0; i < text.Length; i++)
+        {
+            if (Application.Current.TryFindResource("Design.symbols." + text[i]) is not string glyph) continue;
+            if (start < i) row.Children.Add(Label(text[start..i], caption: true));
+            var icon = Label(glyph, caption: true);
+            icon.FontFamily = YaacFonts.Icons;
+            icon.Width = Metric("type.caption.size");
+            icon.TextAlignment = TextAlignment.Center;
+            if (i + 1 < text.Length && text[i + 1] != ' ')
+                icon.Margin = new Thickness(0, 0, Metric("space.hair"), 0);
+            row.Children.Add(icon);
+            start = i + 1;
+        }
+        if (start < text.Length) row.Children.Add(Label(text[start..], caption: true));
+        return row;
+    }
+
+    internal static FrameworkElement Hub(JsonElement footer, double size)
+    {
+        bool reachable = footer.Get("reachable").Flag();
+        var label = Label("", color: reachable ? "YaacMuted" : "YaacFailure");
+        label.SetResourceReference(FontFamilyProperty, "YaacIconFont");
+        label.SetResourceReference(TextBlock.TextProperty, reachable ? "Design.icons.connected" : "Design.icons.disconnected");
+        label.FontSize = label.Width = size;
+        label.TextAlignment = TextAlignment.Center;
+        label.HorizontalAlignment = HorizontalAlignment.Center;
+        return label;
+    }
+
+    internal static FrameworkElement Provider(JsonElement account, double size)
+    {
+        var geometry = AgentsRow.ReadLogo(account.Text("logo"));
+        FrameworkElement mark;
+        if (geometry is not null)
+        {
+            var logo = new Path { Data = geometry, Stretch = Stretch.Uniform, Height = size };
+            if (ColorOf(account.Text("logoColor")) is Color ink) logo.Fill = new SolidColorBrush(ink);
+            else logo.SetResourceReference(Shape.FillProperty, "YaacText");
+            mark = logo;
         }
         else
-            meter.Children.Add(new TextBlock { Text = Compact ? label[..Math.Min(1, label.Length)] : label,
-                Foreground = TranscriptColors.Muted, FontSize = 10,
-                VerticalAlignment = VerticalAlignment.Center,
-                HorizontalAlignment = Compact ? HorizontalAlignment.Center : HorizontalAlignment.Stretch,
-                Margin = Compact ? new Thickness() : new Thickness(0, 0, 4, 0) });
-
-        var windows = new StackPanel
         {
-            HorizontalAlignment = Compact ? HorizontalAlignment.Center : HorizontalAlignment.Stretch,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        foreach (var bar in bars)
-        {
-            var brand = BrushFrom(account.Value("color").Text());
-            var textColor = bar.Value("near").Flag() ? TranscriptColors.Error : brand;
-            var row = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Margin = Compact ? new Thickness(1.5, windows.Children.Count == 0 ? 0 : 2, 0, 0) : new Thickness(),
-            };
-            foreach (var segment in bar.Value("segments").Elements())
-            {
-                var fill = segment.GetDouble();
-                row.Children.Add(new Border
-                {
-                    Width = Compact ? 4 : 5, Height = Compact ? 3 : 4,
-                    CornerRadius = new CornerRadius(1), Margin = new Thickness(0, 0, 1.5, 0),
-                    VerticalAlignment = VerticalAlignment.Center, Background = fill == 0
-                        ? TranscriptColors.Muted : Compact ? textColor : brand,
-                    Opacity = fill == 0 ? .22 : fill,
-                });
-            }
-            if (!Compact)
-                row.Children.Add(new TextBlock { Text = bar.Value("text").Text(), Foreground = textColor,
-                    FontSize = 12, Margin = new Thickness(3, 0, 0, 0) });
-            windows.Children.Add(row);
+            var name = account.Text("label");
+            var fallback = Label(name.Length == 0 ? "" : name[..1], caption: true);
+            fallback.FontSize = size;
+            fallback.TextAlignment = TextAlignment.Center;
+            mark = fallback;
         }
-        meter.Children.Add(windows);
-        AutomationProperties.SetName(meter, $"{label} usage · {string.Join(" · ", bars.Select(bar => bar.Value("text").Text()))}");
-        return meter;
+        mark.Width = size;
+        mark.VerticalAlignment = VerticalAlignment.Center;
+        return mark;
     }
 
-    private static Brush BrushFrom(string color) => color.Length == 7
-        ? (Brush)new BrushConverter().ConvertFromString(color)!
-        : TranscriptColors.Muted;
+    internal static FrameworkElement Bar(JsonElement account, JsonElement bar, string emptyColor = "")
+    {
+        var track = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var ink = ColorOf(account.Text("color"));
+        var opacity = account.Get("opacity");
+        var size = Metric("usage.segment");
+        foreach (var segment in bar.Get("segments").Elements())
+        {
+            var fill = segment.GetDouble();
+            var block = new Border { Width = size, Height = size, CornerRadius = new CornerRadius(Metric("usage.segmentRadius")) };
+            if (track.Children.Count > 0)
+                block.Margin = new Thickness(Metric("usage.segmentGap"), 0, 0, 0);
+            if (fill == 0 && ColorOf(emptyColor) is Color empty) block.Background = new SolidColorBrush(empty);
+            else if (fill == 0) block.SetResourceReference(BackgroundProperty, "YaacSelected");
+            else
+            {
+                if (ink is Color color) block.Background = new SolidColorBrush(color);
+                else block.SetResourceReference(BackgroundProperty, "YaacMuted");
+                block.Opacity = fill * (opacity.ValueKind == JsonValueKind.Number ? opacity.GetDouble() : 1);
+            }
+            track.Children.Add(block);
+        }
+        return track;
+    }
+
+    internal static Color? ColorOf(string value) => value.Length == 7 ? (Color)ColorConverter.ConvertFromString(value) : null;
 }

@@ -267,8 +267,10 @@ identical in egui and WPF:
 **Copy**
 - **Ctrl+C** copies when there is a selection (and clears it); with no selection it goes to the
   shell (interrupt). **Ctrl+Shift+C** always copies.
-- **Right-click** with a selection opens a menu: Copy, Add to composer, Search for this; with no
-  selection: Paste (and the tab's other actions).
+- **Right-click** opens the terminal menu. With a selection it starts with Copy, Add to composer
+  and Search for this. Without a selection it starts with Paste. Both menus offer **Select all**
+  (including scrollback), Search and Clear, with Restart when the shell has exited. In WPF the
+  Menu key and **Shift+F10** also open this menu from the focused grid.
 - **Copy on select**: off by default; a setting (Settings → Terminal) turns it on.
 - What is copied is clean: rows the terminal soft-wrapped are joined without a false newline,
   trailing spaces at line ends are trimmed, wide characters (CJK, emoji) are not doubled.

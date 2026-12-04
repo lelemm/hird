@@ -131,7 +131,7 @@ impl Frontend {
     }
 }
 
-pub(super) fn controller_main(scenario: Option<&str>, theme: Option<&str>) -> ExitCode {
+pub(super) fn controller_main(scenario: Option<&str>, theme: Option<&str>, scene: Option<&str>) -> ExitCode {
     let scenario = match scenario {
         Some("fleet") => Scenario::Fleet,
         Some("fresh") => Scenario::Fresh,
@@ -147,7 +147,7 @@ pub(super) fn controller_main(scenario: Option<&str>, theme: Option<&str>) -> Ex
     };
     let launch = demo_launch(scenario, theme);
     let commands = Connection::new(io::BufReader::new(io::stdin()));
-    match serve(launch, commands, io::stdout().lock(), None) {
+    match serve_scene(launch, commands, io::stdout().lock(), None, scene) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(error) => {
@@ -228,7 +228,11 @@ pub(super) fn capture(theme: crate::theme_capture::ThemeInput, output: &std::pat
 
 /// Runs the window controller until the input closes or the window quits. Each view frame is
 /// written to `stdout` as one line of JSON and flushed.
-pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: impl Write, capture_theme: Option<crate::theme_capture::ThemeInput>) -> io::Result<()> {
+pub(crate) fn serve(launch: crate::Launch, commands: Connection, stdout: impl Write, capture_theme: Option<crate::theme_capture::ThemeInput>) -> io::Result<()> {
+    serve_scene(launch, commands, stdout, capture_theme, None)
+}
+
+fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Write, capture_theme: Option<crate::theme_capture::ThemeInput>, scene: Option<&str>) -> io::Result<()> {
     let Connection { sender, receiver } = commands;
     let browser_dirty = Arc::new(AtomicBool::new(false));
     let wake_browser = {
@@ -262,9 +266,17 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
     if let Some(theme) = capture_theme {
         theme.apply(&mut app);
     }
+    if let Some(scene) = scene {
+        crate::anchors::enable(true);
+        crate::screenshot::setup(&mut app, scene);
+        app.ui.theme = crate::screenshot::scene_theme(scene, app.ui.theme);
+        app.ui.layout_size = Some(crate::screenshot::scene_size(scene).unwrap_or([1280.0, 800.0]).into());
+    }
+    let mut pane_focus = std::collections::HashMap::new();
     app.display.first_frame();
     app.images.use_wpf();
     let mut previous = Map::new();
+    let mut commander_reply = None;
     let mut composer_history: Option<Arc<[String]>> = None;
     let mut composer_history_loading = false;
     let mut selected_settings_target = None;
@@ -297,9 +309,9 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
                 *next = None;
             }
             drop(next);
-            // Drive the existing async workers and timers without creating any egui widgets.
+            // An offscreen fixture still shows its conversation in the captured frame.
             app.client.set_showing(
-                (window_shown && !app.ui.settings)
+                ((window_shown || scene.is_some()) && !app.ui.settings)
                     .then(|| selected_thread(&app).filter(|key| app.browsers.chat_visible(key)).cloned())
                     .flatten()
                     .into_iter()
@@ -396,6 +408,20 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
                 composer::upkeep(&mut app);
             }
             crate::agents_ui::poll_dock_hover(&mut app, &ctx);
+            if let Some(size) = app.ui.layout_size {
+                let one_view = yaac_core::shell_layout::one_view(size.x);
+                app.browsers.one_view = one_view;
+                if let Some(thread) = selected_thread(&app).cloned() {
+                    let mut focused = pane_focus.get(&thread).copied().unwrap_or_default();
+                    if let Some(scene) = scene {
+                        if scene.starts_with("narrow-") && (scene.ends_with("-files") || scene.ends_with("-browser") ||
+                            scene.ends_with("-browser-update") || scene.ends_with("-many-tabs")) {
+                            focused = crate::preview_controller::ViewFocus::Pane;
+                        }
+                    }
+                    app.browsers.fit_window(&thread, one_view, focused);
+                }
+            }
             let current = view(
                 &app,
                 selected_settings_target.as_ref(),
@@ -429,8 +455,42 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
             {
                 transcript::diff(old, view);
             }
-            if !changes.is_empty() {
-                write_frame(&mut stdout, &json!({ "views": changes }))?;
+            if !changes.is_empty() || commander_reply.is_some() {
+                let mut frame = json!({ "views": changes });
+                if previous.is_empty() {
+                    frame["designMetrics"] = yaac_core::design::metrics();
+                    frame["designPalettes"] = json!([crate::theme::Palette::DARK.wpf_colors(), crate::theme::Palette::LIGHT.wpf_colors()]);
+                    frame["browserTools"] = browser::tools();
+                    if let Some(scene) = scene {
+                        frame["captureSize"] = json!(crate::screenshot::scene_size(scene).unwrap_or([1280.0, 800.0]));
+                        frame["captureDrawer"] = json!(app.ui.sidebar_drawer.is_some());
+                        frame["captureSettingsPages"] = json!(app.ui.menu == Some(crate::app::Menu::SettingsPages));
+                        frame["captureSettingsScroll"] = json!(crate::ux_side::take_scroll(&ctx, "settings.scroll"));
+                        frame["captureSettingsChoice"] = json!(match &app.ui.menu {
+                            Some(crate::app::Menu::Preference(id)) => Some(id.as_str()),
+                            Some(crate::app::Menu::WslDistro) => Some("wsl"),
+                            _ => None,
+                        });
+                        let document_menu = crate::ux_side::forced(yaac_core::pane_view::DOCUMENT_MENU);
+                        if document_menu.open {
+                            frame["captureDocumentMenu"] = json!(document_menu.selected);
+                        }
+                        frame["capturePaneAdd"] = json!(crate::ux_side::forced("pane.add").open);
+                        let tabs_scroll = crate::ux_side::forced(&yaac_core::pane_view::TabScope::Pane.scroll_anchor());
+                        frame["capturePaneTabScroll"] = json!(if tabs_scroll.hovered { "hover" }
+                            else if tabs_scroll.selected { "rest" } else { "" });
+                        frame["captureBrowserTools"] = json!(crate::ux_side::forced(yaac_core::pane_view::Tool::BrowserMore.view().0).open);
+                        frame["captureSectionMenu"] = json!(match &app.ui.menu {
+                            Some(crate::app::Menu::Header(section)) => Some(section),
+                            _ => None,
+                        });
+                        frame["captureCommanderScroll"] = json!(crate::ux_side::take_scroll(&ctx, crate::commander::SCROLL_ID));
+                    }
+                }
+                if let Some(reply) = commander_reply.take() {
+                    frame["commanderReply"] = reply;
+                }
+                write_frame(&mut stdout, &frame)?;
                 previous = current;
             }
         }
@@ -440,7 +500,7 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
             || browser_deadline.is_some_and(|at| at <= Instant::now())
         {
             browser_deadline = browser
-                .update(&mut app, window_shown, wake_browser.clone(), &mut stdout)?
+                .update(&mut app, window_shown || scene.is_some(), wake_browser.clone(), &mut stdout)?
                 .and_then(|delay| Instant::now().checked_add(delay));
         }
         // A demo hub answers in place and has no waker: when the browser's requests (a folder,
@@ -464,6 +524,49 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
             Ok(Input::Command(frame)) => {
                 let command = string(&frame, "command");
                 let payload = &frame["payload"];
+                if command == "commander.pick" && let Some(request) = payload["request"].as_u64() {
+                    let action = navigation::command(&mut app, &ctx, command, payload).map_err(io::Error::other)?;
+                    commander_reply = Some(json!({ "request": request, "action": action }));
+                    once = true;
+                    continue;
+                }
+                if command == "shell.windowGeometry" {
+                    if let Some(geometry) = fit_windows_frame(payload) {
+                        write_frame(&mut stdout, &json!({ "windowGeometry": geometry }))?;
+                    }
+                    continue;
+                }
+                if command == "sidebar.usageLayout" {
+                    if let Some(request) = payload["request"].as_u64() {
+                        write_frame(&mut stdout, &json!({ "sidebarUsageLayout": {
+                            "request": request, "bounds": sidebar_view::usage_surface(payload),
+                        } }))?;
+                    }
+                    continue;
+                }
+                if command == "shell.viewport" {
+                    if let (Some(width), Some(height)) = (payload["width"].as_f64(), payload["height"].as_f64())
+                        && (0.0..100_000.0).contains(&width) && (0.0..100_000.0).contains(&height)
+                    {
+                        app.ui.layout_size = Some(egui::vec2(width as f32, height as f32));
+                        once = true;
+                    }
+                    continue;
+                }
+                if command == "shell.paneFocus" {
+                    use crate::preview_controller::ViewFocus;
+                    if !app.browsers.one_view && let Some(thread) = selected_thread(&app).cloned() {
+                        let focus = match string(payload, "surface") {
+                            "pane" => Some(ViewFocus::Pane),
+                            "conversation" => Some(ViewFocus::Conversation),
+                            "terminal" => app.browsers.terms.panel(&thread).filter(|panel| panel.open)
+                                .map(|panel| ViewFocus::TerminalPanel(panel.active)),
+                            _ => None,
+                        };
+                        if let Some(focus) = focus { pane_focus.insert(thread, focus); }
+                    }
+                    continue;
+                }
                 if command == "shell.browserInteraction" {
                     let id = optional_string(payload, "threadId");
                     let key = id.and_then(|id| key(&app, id));
@@ -478,7 +581,7 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
                     continue;
                 }
                 if command.starts_with("browser.") || command.starts_with("files.") || command.starts_with("terminal.") {
-                    match browser.command(&mut app, window_shown, command, payload) {
+                    match browser.command(&mut app, window_shown || scene.is_some(), command, payload) {
                         Ok(changed) => {
                             refresh_browser |= changed;
                             once |= changed && matches!(command, "files.add" | "files.mode" | "terminal.add" | "terminal.pasteDecision" | "terminal.panelHeight");
@@ -580,6 +683,25 @@ fn voice_insert(app: &mut YaacApp, insert: &mut Option<(String, Value)>) {
     }
 }
 
+fn fit_windows_frame(payload: &Value) -> Option<Value> {
+    use yaac_core::window_geometry::{Rect, fit};
+    let rect = |value: &Value| -> Option<Rect> {
+        let finite = |name: &str| value[name].as_f64().filter(|n| n.is_finite());
+        Some(Rect { left: finite("left")?, top: finite("top")?, width: finite("width")?, height: finite("height")? })
+    };
+    let work = rect(&payload["work"])?;
+    let frame = rect(&payload["frame"])?;
+    let scale = payload["dpi"].as_f64().filter(|scale| (0.25..=10.0).contains(scale))?;
+    let insets = [payload["insetWidth"].as_f64()?.max(0.0), payload["insetHeight"].as_f64()?.max(0.0)];
+    let placement = fit(work, frame, insets, scale);
+    let rect = placement.visible_frame;
+    Some(json!({
+        "request": payload["request"].as_u64()?,
+        "minimumClient": placement.minimum_client,
+        "frame": { "left": rect.left, "top": rect.top, "width": rect.width, "height": rect.height },
+    }))
+}
+
 fn write_frame(stdout: &mut impl Write, frame: &Value) -> io::Result<()> {
     serde_json::to_writer(&mut *stdout, frame)?;
     writeln!(stdout)?;
@@ -608,6 +730,12 @@ fn view(
     let back = navigation::places(app, false);
     let forward = navigation::places(app, true);
     let needs = sidebar::needs_you(state, &attention, app.now()).len();
+    let sidebar_navigation: Vec<_> = yaac_core::sidebar::navigation_entries(!back.is_empty(), !forward.is_empty(), needs)
+        .into_iter().map(|entry| json!({
+            "id": entry.id, "label": entry.label,
+            "disabled": (!entry.enabled).then_some(""),
+            "trailing": app.ui.bindings.label(entry.command),
+        })).collect();
     let offers = app.update_offers();
     let daemons = yaac_core::update::daemon_offers(state);
     let mut shell = json!({
@@ -646,12 +774,16 @@ fn view(
         "inbox": inbox::rows(app),
         "inboxDialog": inbox::view(app),
         "canBack": !back.is_empty(), "canForward": !forward.is_empty(),
-        "back": back, "forward": forward,
+        "back": back, "forward": forward, "sidebarNavigation": sidebar_navigation,
         "needs": needs, "trayTooltip": yaac_core::display::tray_tooltip(needs),
+        "dismissStatusLabel": yaac_core::shell_layout::DISMISS_NOTICE,
         "status": app.client.window_notice().map(|e| json!({ "id": e.id, "text": e.text, "tone": e.tone.as_str() })),
         "stoppedWsl": if app.ui.settings { vec![] } else {
-            app.client.stopped_wsl_notices()
-                .map(|(target, notice)| json!({ "id": target, "label": notice })).collect::<Vec<_>>()
+            let composer_target = selected_thread(app).filter(|key| app.browsers.chat_visible(key)).map(|key| &key.target);
+            app.client.floating_stopped_wsl_notices(composer_target)
+                .map(|(target, notice)| json!({
+                    "id": target, "label": notice, "start": yaac_core::header::START_STOPPED_TARGET,
+                })).collect::<Vec<_>>()
         },
         "theme": app.ui.theme.id(),
         "customPalette": (app.ui.theme == ThemeChoice::Custom).then(|| app.ui.themes.current()).flatten()
@@ -676,8 +808,15 @@ fn view(
             "sidebarCollapsed": app.ui.sidebar.collapsed,
             "sidebarWidth": app.ui.sidebar.width,
             "dockWidth": app.ui.agents_width,
+            "chatWidth": match app.ui.chat_width {
+                yaac_core::shell_layout::ChatWidth::Points(width) => Some(width),
+                yaac_core::shell_layout::ChatWidth::Full => None,
+            },
         })),
         ("captionUpdate".into(), caption_update(app.updater.caption())),
+        ("captionLayout".into(), json!(app.ui.layout_size.map(|size| yaac_core::shell_layout::caption(
+            size.x, true, app.updater.caption().is_some(), !app.ui.settings && selected_thread(app).is_some(),
+        )))),
         (
             "sidebar".into(),
             sidebar_view::view(app, &attention, selection_epoch),
@@ -820,6 +959,37 @@ fn shell_descriptor_withdraws_the_recovered_target_notice() {
     assert_ne!(status(&app)["id"], offline["id"]);
 }
 
+#[cfg(test)]
+#[test]
+fn stopped_wsl_composer_owns_the_start_action_until_the_distro_recovers() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::demo_app(&ctx);
+    crate::screenshot::setup(&mut app, "34");
+    let target = selected_thread(&app).unwrap().target.clone();
+    let views = |app: &YaacApp| {
+        let mut md = markdown_view::MarkdownView::default();
+        let mut preview = markdown_view::MarkdownView::default();
+        view(app, None, None, 0, &mut md, &mut preview, None)
+    };
+    let connection = |frame: &Map<String, Value>| frame["composer"]["notices"].as_array()
+        .and_then(|notices| notices.iter().find(|notice| notice["id"] == "targetConnection")).cloned();
+
+    let stopped = views(&app);
+    assert_eq!(stopped["shell"]["stoppedWsl"], json!([]));
+    assert_eq!(connection(&stopped).unwrap()["actions"][0]["enabled"], true);
+
+    app.client.start_target(&target);
+    let pending = views(&app);
+    assert_eq!(pending["shell"]["stoppedWsl"], json!([]));
+    assert_eq!(connection(&pending).unwrap()["actions"][0]["enabled"], false);
+
+    app.pump_demo();
+    let recovered = views(&app);
+    assert!(connection(&recovered).is_none());
+    assert_eq!(recovered["shell"]["stoppedWsl"], json!([]));
+    assert!(recovered["shell"]["status"].is_null());
+}
+
 /// Rule 2 end to end (docs/17-updates.md): a `yaacd` waiting for idle is in
 /// `shell.updates.daemons`, and the phone's confirmed **Update now** (`updates.daemonNow`)
 /// asks the hub to update that target's daemon at once.
@@ -920,7 +1090,7 @@ fn dispatch(
             app.ui.focus_search = true;
             None
         }
-        cmd if cmd.starts_with("commander.") => return navigation::command(app, ctx, cmd, payload),
+        cmd if cmd.starts_with("commander.") => return navigation::command(app, ctx, cmd, payload).map(|_| ()),
         "shell.needs" => Some(Action::NeedsNext),
         "shell.stream" => Some(Action::StreamReply),
         "updates.daemonNow" => {
@@ -1012,6 +1182,19 @@ fn dispatch(
         }
         "shell.sidebar" => {
             app.ui.sidebar.toggle();
+            None
+        }
+        "shell.resizeChat" => {
+            use yaac_core::shell_layout::ChatWidth;
+            if let (Some(width), Some(viewport)) = (payload["width"].as_f64(), payload["viewport"].as_f64())
+                && (0.0..100_000.0).contains(&width) && (0.0..100_000.0).contains(&viewport)
+            {
+                app.ui.chat_width = ChatWidth::drag_to(width as f32, viewport as f32, yaac_core::design::space::CHAT_GUTTER);
+            }
+            None
+        }
+        "shell.toggleChatWidth" => {
+            app.ui.chat_width = app.ui.chat_width.toggle();
             None
         }
         "shell.resizeSidebar" => {

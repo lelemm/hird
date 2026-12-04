@@ -17,6 +17,16 @@ pub enum Flow {
     Receiving,
 }
 
+impl Flow {
+    pub fn glyph(self) -> char {
+        use crate::design::icon;
+        match self {
+            Self::Sending => icon::MESH_OUT,
+            Self::Receiving => icon::MESH_IN,
+        }
+    }
+}
+
 /// Where an agent sits relative to the open thread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
@@ -69,6 +79,79 @@ impl PanelMode {
     pub fn takes_column(self) -> bool {
         self == PanelMode::Docked
     }
+}
+
+/// Width of the floating pill and the glyph it shows for each agent.
+pub const PILL_WIDTH: f32 = 44.0;
+pub const PILL_ICON: f32 = 22.0;
+
+pub const BUDGET_PILL_TIP: &str = "Agent budget reached · Continue in this card";
+pub const BUDGET_H: f32 = 18.0;
+pub const PILL_ROW: f32 = 32.0;
+pub const GLYPH_H: f32 = 16.0;
+pub const SEP_H: f32 = 9.0;
+pub const MORE_H: f32 = 36.0;
+pub const MORE_LINE: f32 = 12.0;
+pub const PILL_VERTICAL_PADDING: f32 = 12.0;
+pub const PILL_RIGHT: f32 = 12.0;
+pub const PILL_EDGE: f32 = 4.0;
+pub const PILL_DRAG_GRIP: f32 = 20.0;
+pub const CARD_W: f32 = 300.0;
+pub const CARD_MARGIN: f32 = 12.0;
+const PILL_HEIGHT_SHARE: f32 = 0.6;
+const PILL_FIXED_HEIGHT: f32 = 3.0 * GLYPH_H + 3.0 * SEP_H + MORE_H + MORE_LINE + PILL_VERTICAL_PADDING;
+
+pub const MORE_TITLE: &str = "more";
+
+pub fn more_count(more: &Overflow) -> String {
+    format!("({})", more.hidden)
+}
+
+pub fn pill_cap_for(height: f32) -> usize {
+    pill_cap(height * PILL_HEIGHT_SHARE, PILL_ROW, PILL_FIXED_HEIGHT)
+}
+
+/// Minimum viewport height for a layout variant, before testing the pill's actual fit.
+pub fn pill_min_viewport(cap: usize) -> f32 {
+    if cap <= PILL_MIN { 0.0 } else { (cap as f32 * PILL_ROW + PILL_FIXED_HEIGHT) / PILL_HEIGHT_SHARE }
+}
+
+pub fn pill_fits(height: f32, panel: &AgentsPanel) -> bool {
+    let layout = pill(panel, pill_cap_for(height));
+    height >= pill_height(&layout) + budget_extra(panel).0 + crate::design::space::S
+}
+
+pub fn pill_travel(viewport: f32, height: f32) -> f32 {
+    (viewport - height - 2.0 * PILL_EDGE).max(0.0)
+}
+
+pub fn pill_offset(viewport: f32, height: f32, fraction: f32) -> f32 {
+    (fraction - 0.5) * pill_travel(viewport, height)
+}
+
+pub fn card_offset(viewport: f32, height: f32, pill_offset: f32) -> f32 {
+    let travel = (viewport - height - 2.0 * CARD_MARGIN).max(0.0) / 2.0;
+    pill_offset.clamp(-travel, travel)
+}
+
+/// The pill's height: icons, a glyph per cluster, a hairline between clusters, and the
+/// "more" item under its own hairline (D168).
+pub fn pill_height(pl: &PillLayout<'_>) -> f32 {
+    let n = pl.clusters.len();
+    let more = if pl.more.hidden > 0 { more_height(&pl.more) + if n > 0 { SEP_H } else { 0.0 } } else { 0.0 };
+    pl.icons() as f32 * PILL_ROW + n as f32 * GLYPH_H + n.saturating_sub(1) as f32 * SEP_H + more + PILL_VERTICAL_PADDING
+}
+
+/// The "more" item: "more" over "(23)", and "4 alive" under them when alive agents are hidden.
+pub fn more_height(m: &Overflow) -> f32 {
+    if m.alive > 0 { MORE_H + MORE_LINE } else { MORE_H }
+}
+
+/// The room the budget takes in the pill (its ❚❚ when spent) and in the card (its two lines,
+/// and what ran out with Continue, P352).
+pub fn budget_extra(panel: &AgentsPanel) -> (f32, f32) {
+    let Some(b) = &panel.budget else { return (0.0, 0.0) };
+    if b.exhausted { (BUDGET_H, BUDGET_H + crate::design::row::ONE * 2.0 + crate::design::space::XS) } else { (0.0, BUDGET_H * 2.0 + crate::design::space::XS) }
 }
 
 /// The pill shows at most this many agent icons (D168); a short window shows fewer
@@ -231,6 +314,19 @@ pub fn more_activity(more: &Overflow) -> Option<String> {
     }
 }
 
+/// The shared corner glyph and whether it uses the attention colour.
+pub fn pill_corner(row: &AgentRow) -> Option<(char, bool)> {
+    use crate::design::icon;
+    if row.display.attention.is_some() {
+        return Some((icon::NEEDS_YOU, true));
+    }
+    match row.display.mark {
+        Mark::Background => Some((icon::BACKGROUND, false)),
+        Mark::Waiting => Some((icon::WAITING, false)),
+        _ => None,
+    }
+}
+
 /// A running pill icon combines its running outline with the stored unread state. Other
 /// surfaces keep their existing precedence for the unread mark.
 pub fn pill_unseen(state: &AppState, row: &AgentRow) -> bool {
@@ -251,6 +347,16 @@ pub enum Relation {
 }
 
 impl Relation {
+    pub fn glyph(self) -> char {
+        use crate::design::icon;
+        match self {
+            Self::SpawnedBy => icon::UP,
+            Self::Workers => icon::BRANCH,
+            Self::InContact => icon::MESH_BOTH,
+        }
+    }
+
+
     /// The heading in the card and the docked panel.
     pub fn heading(self) -> &'static str {
         match self {
@@ -614,6 +720,22 @@ impl BudgetLine {
 pub struct Rail {
     /// Relationships.
     pub count: usize,
+}
+
+pub const DOCK: &str = "Dock";
+pub const UNDOCK: &str = "Undock";
+pub const UNDOCK_TIP: &str = "Back to the pill";
+pub const MOVE: &str = "Move Related agents";
+pub const MARK_READ: &str = "Mark all as read";
+pub const SIBLINGS: &str = "Siblings";
+pub const SHOW_FEWER: &str = "Show fewer";
+
+pub fn section_heading(relation: Relation, count: usize) -> String {
+    format!("{} {count}", relation.heading())
+}
+
+pub fn fold_label(count: usize, word: &str) -> String {
+    format!("Show {count} {word} agents")
 }
 
 pub const RELATED_AGENTS: &str = "Related agents";

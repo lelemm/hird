@@ -10,6 +10,11 @@ pub(crate) fn device() -> Option<String> {
     DEVICE.get_or_init(read_device).clone()
 }
 
+/// Demo Settings present the same example on every fixture host.
+pub(crate) fn settings_device_language(app: &YaacApp) -> Option<String> {
+    if app.demo.is_some() { None } else { device() }
+}
+
 #[cfg(windows)]
 fn read_device() -> Option<String> {
     yaac_winsys::user_ui_language().and_then(|n| yaac_core::voice_language::normalize(&n))

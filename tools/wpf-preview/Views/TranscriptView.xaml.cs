@@ -28,7 +28,7 @@ public partial class TranscriptView : UserControl
     private readonly Dictionary<string, ThreadViewState> threads = new();
     private readonly DispatcherTimer reportTimer;
     private readonly TranscriptSelection selection;
-    private sealed record Prompt(string Id, string Title, string? Stamp);
+    private sealed record Prompt(string Id, string Title, string? Stamp, bool Boundary = false);
     private Prompt[] prompts = [];
     private Prompt[]? promptIndex;
     private readonly Dictionary<string, TranscriptRow> promptRows = new(StringComparer.Ordinal);
@@ -39,7 +39,8 @@ public partial class TranscriptView : UserControl
     private bool jumpingLatest;
     private ThreadViewState? thread;
     private ScrollViewer? scroll;
-    private double chatGutter = 28;
+    private double leadingGutter = 28;
+    private double trailingGutter = 28;
     private ScrollContentPresenter? viewport;
     private TranscriptPanel? panel;
     private ScrollPin? pendingPin;
@@ -60,6 +61,8 @@ public partial class TranscriptView : UserControl
     private JsonElement page;
     private bool historyAway;
     private string latestShortcut = "";
+    private JsonElement latestCopy;
+    private bool latestQueued;
 
     public event Action<string, object?>? Command;
 
@@ -81,19 +84,40 @@ public partial class TranscriptView : UserControl
                 EndScrollbarScroll();
         };
         Unloaded += (_, _) => reportTimer.Stop();
+        SizeChanged += (_, _) =>
+        {
+            UpdateLatest();
+            MeasureTimelineViewport();
+        };
         Loaded += (_, _) =>
         {
-            Rows.ApplyTemplate();
-            scroll = FindVisual<ScrollViewer>(Rows);
-            scroll?.ApplyTemplate();
-            ApplyChatPadding();
-            viewport = scroll is null ? null : FindVisual<ScrollContentPresenter>(scroll);
-            panel = viewport is null ? null : FindVisual<TranscriptPanel>(viewport);
-            PinPanel();
-            RebuildTimeline();
+            AttachViewport();
             QueuePin();
         };
     }
+
+    private void AttachViewport()
+    {
+        Rows.ApplyTemplate();
+        scroll = FindVisual<ScrollViewer>(Rows);
+        scroll?.ApplyTemplate();
+        ApplyChatPadding();
+        AttachTimelineViewport(scroll is null ? null : FindVisual<ScrollContentPresenter>(scroll));
+        panel = viewport is null ? null : FindVisual<TranscriptPanel>(viewport);
+        PinPanel();
+        MeasureTimelineViewport();
+    }
+
+    internal void PrepareCapture()
+    {
+        AttachViewport();
+        UpdateLayout();
+        ApplyPin();
+        PositionLatest();
+    }
+
+    internal FrameworkElement? CaptureViewport => viewport;
+    internal FrameworkElement? CaptureScrollbar => scroll?.Template?.FindName("PART_VerticalScrollBar", scroll) as ScrollBar;
 
     internal void ObserveVisibleRequests(Action changed)
     {
@@ -116,23 +140,24 @@ public partial class TranscriptView : UserControl
         ? FindAncestor<TranscriptRowView>(Keyboard.FocusedElement as DependencyObject)?.FocusedApproval
         : null;
 
-    public void SetChatGutter(double width)
+    public void SetChatGutters(double leading, double trailing)
     {
-        chatGutter = width;
-        TimelineColumn.Width = new GridLength(width);
+        leadingGutter = leading;
+        trailingGutter = trailing;
+        TimelineColumn.Width = new GridLength(leading);
         ApplyChatPadding();
     }
 
     private void ApplyChatPadding()
     {
-        var rightPadding = chatGutter;
+        var rightPadding = trailingGutter;
         if (scroll?.Template.FindName("PART_VerticalScrollBar", scroll) is ScrollBar scrollbar)
         {
-            scrollbar.MaxWidth = chatGutter;
+            scrollbar.MaxWidth = trailingGutter;
             if (scroll.ComputedVerticalScrollBarVisibility == Visibility.Visible)
-                rightPadding -= Math.Min(scrollbar.Width, chatGutter);
+                rightPadding -= Math.Min(scrollbar.Width, trailingGutter);
         }
-        Rows.Padding = new Thickness(0, 10, rightPadding, 16);
+        Rows.Padding = new Thickness(0, 0, rightPadding, 16);
     }
 
     public void Render(JsonElement view)
@@ -172,6 +197,7 @@ public partial class TranscriptView : UserControl
 
         historyAway = view.Value("historyAway").Flag();
         latestShortcut = view.Value("latestShortcut").Text();
+        latestCopy = view.Value("latestCopy").Snapshot();
         System.Windows.Automation.AutomationProperties.SetAcceleratorKey(Latest, latestShortcut);
         var pageData = view.Value("page");
         var pageChanged = !TranscriptJson.Same(page, pageData);
@@ -240,6 +266,10 @@ public partial class TranscriptView : UserControl
             structureChanged = true;
         }
 
+        if (view.TryGetProperty("timeline", out var changedTimeline))
+            RenderTimeline(changedTimeline, switched);
+        else if (switched)
+            RenderTimeline(default, true);
         var empty = items.Count == 0
             ? view.Value("loading").Flag() ? "Loading…" : view.Value("emptyText").OptionalText() ?? ""
             : "";
@@ -267,10 +297,7 @@ public partial class TranscriptView : UserControl
             }
             loadedPrompts = loaded.ToArray();
             messages = items.Count(row => row.Kind is "user" or "agent");
-            if (timelineChanged)
-                RebuildTimeline();
-            else
-                UpdateTimeline();
+            UpdateTimeline();
         }
 
         var requestedFocus = view.Value("focusId").OptionalText();
@@ -312,7 +339,7 @@ public partial class TranscriptView : UserControl
             seen = messages;
             var fromTimeline = requestedFocusRow.ActionId == timelineTarget;
             timelineTarget = null;
-            SetPin(new ScrollPin(requestedFocusRow.Id, fromTimeline ? 10 : 60, 0, false, Focus: !fromTimeline), report: true);
+            SetPin(new ScrollPin(requestedFocusRow.Id, fromTimeline ? DesignResources.Number("timeline.scrollMargin") : 60, 0, false, Focus: !fromTimeline), report: true);
         }
         else if (requestedPin is { } toRestore && FindRow(toRestore.Id) is { } anchorRow)
         {
@@ -423,9 +450,9 @@ public partial class TranscriptView : UserControl
     {
         jumpingLatest = false;
         pageDirection = null;
-        if (promptRows.TryGetValue(prompt.Id, out var row))
+        if ((prompt.Boundary ? byId : promptRows).TryGetValue(prompt.Id, out var row))
         {
-            SetPin(new ScrollPin(row.Id, 10, 0, false), report: true);
+            SetPin(new ScrollPin(row.Id, DesignResources.Number("timeline.scrollMargin"), 0, false), report: true);
             return;
         }
 
@@ -682,113 +709,101 @@ public partial class TranscriptView : UserControl
 
     private void UpdateLatest()
     {
+        if (latestQueued) return;
+        latestQueued = true;
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(PositionLatest));
+    }
+
+    private void PositionLatest()
+    {
+        latestQueued = false;
+        if (latestCopy.ValueKind != JsonValueKind.Object)
+        {
+            Latest.Visibility = Visibility.Collapsed;
+            return;
+        }
+        var band = DesignResources.Number("timeline.jumpBand");
+        var hasRoom = Rows.ActualHeight >= band + DesignResources.Number("control.height");
+        if (!hasRoom || !historyAway && (follow || items.Count == 0 || AtBottom()))
+        {
+            Latest.Visibility = Visibility.Collapsed;
+            return;
+        }
         var fresh = Math.Max(0, messages - seen);
-        var label = historyAway ? "Latest messages" : fresh switch { 0 => "Jump to bottom", 1 => "1 new message", _ => $"{fresh} new messages" };
-        Latest.Content = latestShortcut.Length == 0 ? label : $"{label} ({latestShortcut})";
-        Latest.Visibility = historyAway || !follow && items.Count > 0 && !AtBottom() ? Visibility.Visible : Visibility.Collapsed;
-    }
-
-    private void TimelineSizeChanged(object sender, SizeChangedEventArgs e) => RebuildTimeline();
-
-    private void RebuildTimeline()
-    {
-        if (Timeline is null)
-            return;
-        Timeline.Children.Clear();
-        if (prompts.Length < 2 || Timeline.ActualHeight < 6)
-            return;
-        var slots = Math.Min(prompts.Length, Math.Max(1, (int)(Timeline.ActualHeight / 5)));
-        var step = Math.Min(10, Timeline.ActualHeight / slots);
-        var top = (Timeline.ActualHeight - step * slots) / 2;
-        for (var i = 0; i < slots; i++)
+        LatestLabel.Text = historyAway ? latestCopy.Value("latest").Text() : fresh switch
         {
-            var first = i * prompts.Length / slots;
-            var end = (i + 1) * prompts.Length / slots;
-            var button = new Button
-            {
-                Style = (Style)FindResource("TimelineButton"),
-                Width = Math.Min(28, Timeline.ActualWidth),
-                Height = step,
-                Cursor = Cursors.Hand,
-                IsTabStop = false,
-                Content = new Border { Width = 7, Height = 2, CornerRadius = new CornerRadius(1), Background = TranscriptColors.Muted },
-                Tag = (first, end),
-            };
-            button.Click += (_, _) => PickPrompt(button, first, end);
-            Timeline.Children.Add(button);
-            Canvas.SetTop(button, top + i * step);
-        }
-        UpdateTimeline(labels: true);
-    }
-
-    private void PickPrompt(Button button, int first, int end)
-    {
-        if (end - first == 1)
-        {
-            ScrollToPrompt(prompts[first]);
-            return;
-        }
-        var menu = new ContextMenu
-        {
-            PlacementTarget = button, Placement = PlacementMode.Right, MaxHeight = 320,
+            0 => latestCopy.Value("bottom").Text(),
+            1 => latestCopy.Value("one").Text(),
+            _ => fresh + latestCopy.Value("suffix").Text(),
         };
-        for (var i = first; i < end; i++)
+        AutomationProperties.SetName(Latest, LatestLabel.Text);
+        LatestHint.Text = latestShortcut;
+        LatestHint.Visibility = latestShortcut.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        var left = leadingGutter;
+        var right = ActualWidth - trailingGutter;
+        var width = Math.Max(0, right - left);
+        Latest.Visibility = Visibility.Visible;
+        Latest.Measure(new Size(width, double.PositiveInfinity));
+        if (LatestHint.Visibility == Visibility.Visible && Latest.DesiredSize.Width >= width)
         {
-            var prompt = prompts[i];
-            var item = new MenuItem { Header = prompt.Title, ToolTip = prompt.Stamp };
-            item.Click += (_, _) => ScrollToPrompt(prompt);
-            menu.Items.Add(item);
+            LatestHint.Visibility = Visibility.Collapsed;
+            Latest.Measure(new Size(width, double.PositiveInfinity));
         }
-        menu.IsOpen = true;
+        var size = Latest.DesiredSize;
+        if (size.Width <= 0 || size.Width > width)
+        {
+            Latest.Visibility = Visibility.Collapsed;
+            return;
+        }
+        var bottom = Rows.TranslatePoint(new Point(0, Rows.ActualHeight), JumpOverlay).Y;
+        var desired = new Rect((left + right - size.Width) / 2,
+            bottom - DesignResources.Number("timeline.jumpInset") - size.Height, size.Width, size.Height);
+        var hits = JumpHits(new Rect(left, desired.Y, width, desired.Height)).ToArray();
+        var gap = DesignResources.Number("space.xs");
+        var x = new[] { desired.X }.Concat(hits.SelectMany(hit => new[] { hit.Left - size.Width - gap, hit.Right + gap }))
+            .Select(candidate => Math.Clamp(candidate, left, right - size.Width))
+            .Where(candidate => hits.All(hit => candidate >= hit.Right || candidate + size.Width <= hit.Left))
+            .OrderBy(candidate => Math.Abs(candidate - desired.X))
+            .Select(candidate => (double?)candidate).FirstOrDefault();
+        if (x is null)
+        {
+            Latest.Visibility = Visibility.Collapsed;
+            return;
+        }
+        Canvas.SetLeft(Latest, x.Value);
+        Canvas.SetTop(Latest, desired.Y);
     }
 
-    private void UpdateTimeline(bool labels = false)
+    private IEnumerable<Rect> JumpHits(Rect band)
     {
-        if (Timeline is null || Timeline.Children.Count == 0)
-            return;
-        var firstVisible = -1;
-        var lastVisible = -1;
-        foreach (var (row, top, bottom) in RealizedRows())
+        foreach (var (_, container) in RealizedContainers())
         {
-            if (bottom <= 0 || top >= (panel?.ViewportHeight ?? 0))
-                continue;
-            var index = row.Index;
-            if (firstVisible < 0)
-                firstVisible = index;
-            lastVisible = index;
+            var box = new Rect(container.TranslatePoint(new Point(), JumpOverlay), container.RenderSize);
+            if (!band.IntersectsWith(box)) continue;
+            foreach (var hit in JumpControls(container, band))
+                yield return hit;
         }
-        var firstPrompt = -1;
-        var lastPrompt = -1;
-        foreach (var (number, row) in loadedPrompts)
-        {
-            if (row <= firstVisible || firstPrompt < 0 && row <= lastVisible)
-                firstPrompt = number;
-            if (row <= lastVisible)
-                lastPrompt = number;
-        }
-        foreach (Button button in Timeline.Children)
-        {
-            var (first, end) = ((int, int))button.Tag;
-            var prompt = prompts[first];
-            if (labels)
-            {
-                var stamp = prompt.Stamp;
-                var line = prompt.Title;
-                var label = (stamp is null ? line : $"{line}\n{stamp}") + (end - first > 1 ? $"\nand {end - first - 1} more" : "");
-                button.ToolTip = new ToolTip
-                {
-                    Placement = PlacementMode.Right,
-                    Content = new TextBlock { Text = label, MaxWidth = 360, TextWrapping = TextWrapping.Wrap },
-                };
-                ToolTipService.SetInitialShowDelay(button, 250);
-                AutomationProperties.SetName(button, label);
-            }
+    }
 
-            var lit = firstPrompt >= 0 && first <= lastPrompt && end > firstPrompt;
-            var dash = (Border)button.Content;
-            dash.Width = Math.Min(lit ? 12 : 7, Math.Max(0, Timeline.ActualWidth - 2));
-            dash.Background = lit ? TranscriptColors.Text : TranscriptColors.Muted;
+    private IEnumerable<Rect> JumpControls(DependencyObject element, Rect band)
+    {
+        if (element is UIElement ui && (ui.Visibility != Visibility.Visible || !ui.IsHitTestVisible)) yield break;
+        if (element is FrameworkElement control && (control is ButtonBase or Selector or Thumb ||
+            control is TextBoxBase { IsReadOnly: false }))
+        {
+            var bounds = new Rect(control.TranslatePoint(new Point(), JumpOverlay), control.RenderSize);
+            if (band.IntersectsWith(bounds)) yield return bounds;
+            yield break;
         }
+        if (element is TranscriptText text)
+        {
+            foreach (var link in text.LinkBounds(JumpOverlay))
+                if (band.IntersectsWith(link)) yield return link;
+            yield break;
+        }
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(element); i++)
+            foreach (var hit in JumpControls(VisualTreeHelper.GetChild(element, i), band))
+                yield return hit;
     }
 
     internal static T? FindVisual<T>(DependencyObject parent) where T : DependencyObject

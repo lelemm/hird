@@ -12,6 +12,18 @@ pub const FONT_SIZE_STEP: f32 = 0.5;
 pub const FONT_SIZE_DEFAULT: f32 = 13.5;
 pub const FONT_DEFAULT_ID: &str = "default";
 
+pub const THEME_NAME: &str = "Theme";
+pub const FONT_SIZE_NAME: &str = "Font size";
+pub const FONT_SIZE_CAPTION: &str = "Scales the whole window.";
+pub const IMPORT_THEME: &str = "Import JSON…";
+pub const THEME_IMPORT_BUSY: &str = "A theme import is already in progress.";
+pub const IMPORT_FONT: &str = "Import font…";
+pub const FONT_IMPORT_BUSY: &str = "A font import is already in progress.";
+pub const FONTS_LOADING: &str = "Loading installed fonts…";
+pub const RESET_SIZE: &str = "Reset";
+pub const SMALLER_SIZE: &str = "−";
+pub const LARGER_SIZE: &str = "+";
+
 pub const NORMAL_SAMPLE: &str = "Aa Bb · Rotação · 0123";
 pub const CODE_SAMPLE: &str = "let count = 42;  0 O  1 l";
 pub const SYMBOL_SAMPLE: &str = "\u{f09b}  \u{e0a0}  \u{f07b}  \u{f120}";
@@ -34,6 +46,10 @@ pub struct SizeStepper {
 }
 
 impl SizeStepper {
+    pub fn new(value: f32) -> Self {
+        Self { value, minimum: FONT_SIZE_MIN, maximum: FONT_SIZE_MAX, step: FONT_SIZE_STEP, default: FONT_SIZE_DEFAULT }
+    }
+
     pub fn apply(&self, action: SizeAction) -> f32 {
         match action {
             SizeAction::Smaller => (self.value - self.step).max(self.minimum),
@@ -142,13 +158,7 @@ pub fn appearance(
     };
     AppearanceView {
         mode,
-        size: SizeStepper {
-            value: font_size,
-            minimum: FONT_SIZE_MIN,
-            maximum: FONT_SIZE_MAX,
-            step: FONT_SIZE_STEP,
-            default: FONT_SIZE_DEFAULT,
-        },
+        size: SizeStepper::new(font_size),
         normal: font("Normal font", &fonts.normal, NORMAL_SAMPLE),
         code: font("Code font", &fonts.code, CODE_SAMPLE),
         themes: catalog

@@ -10,6 +10,11 @@ pub const STOP: &str = "Stop";
 pub const STOPPING: &str = "Stopping…";
 pub const LOGS: &str = "Logs";
 pub const CLOSE_LOGS: &str = "Close logs";
+/// The visible command list and log viewports.
+pub const LIST_HEIGHT: f32 = 112.0;
+pub const LOG_HEIGHT: f32 = 145.0;
+/// One command and its origin, on two lines beside the action buttons.
+pub const ROW_HEIGHT: f32 = 38.0;
 
 pub fn heading(count: usize, expanded: bool) -> String {
     let verb = if expanded { "Hide" } else { "Show" };

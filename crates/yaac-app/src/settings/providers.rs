@@ -3,7 +3,7 @@ use yaac_core::attention::Mark;
 use yaac_core::design::sheet::ButtonVariant;
 use yaac_core::design::{control, row, space, text};
 use yaac_core::settings::preferences::{Choice, ChoiceOption, SettingId};
-use yaac_core::settings::{HomeField, InstanceRow, kind_label, providers_view};
+use yaac_core::settings::{self as shared, HomeField, InstanceRow, kind_label, providers_view};
 use yaac_protocol::{ProviderKind, TargetId};
 
 use super::{
@@ -74,7 +74,7 @@ pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
         ui,
         &p,
         "providerTarget",
-        "Connection",
+        shared::PROVIDER_CONNECTION,
         "Refresh",
         disabled,
         || {
@@ -83,7 +83,7 @@ pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
     );
     let detail = view
         .offline
-        .then_some("Not connected · showing what was last read.");
+        .then_some(shared::PROVIDER_OFFLINE_CAPTION);
     let selected = name_slot(ui, &p, "providerTarget", "Target", detail);
     if let Some(id) = setting_selector(
         ui,
@@ -100,13 +100,13 @@ pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
     if let Some(record) = app.client.state.target(&target) {
         let waiting = app.client.session_discovery_pending(&target);
         if let Some(on) = record.session_discovery {
-            let reason = disabled.or(waiting.then_some("Wait for the current change to finish."));
+            let reason = disabled.or(waiting.then_some(shared::PROVIDER_DISCOVERY_PENDING));
             if toggle_row(
                 ui,
                 &p,
                 "providerDiscovery",
-                "Automatic session discovery",
-                "Look for sessions started directly in the target’s harnesses.",
+                shared::PROVIDER_DISCOVERY,
+                shared::PROVIDER_DISCOVERY_CAPTION,
                 on,
                 reason,
             ) {
@@ -117,9 +117,9 @@ pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
                 ui,
                 &p,
                 if waiting {
-                    "Reading session discovery…"
+                    shared::PROVIDER_DISCOVERY_LOADING
                 } else {
-                    "Session discovery settings require an updated target daemon."
+                    shared::PROVIDER_DISCOVERY_UNAVAILABLE
                 },
                 text::CAPTION,
             );
@@ -134,11 +134,11 @@ pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
         &p,
         "providerInstances",
         &target_heading,
-        "Add instance",
+        shared::ADD_PROVIDER_INSTANCE,
         disabled.or(view
             .kinds
             .is_empty()
-            .then_some("This target has not reported a harness kind.")),
+            .then_some(shared::NO_PROVIDER_KIND)),
         || {
             app.ui.set.providers_add_open = true;
             request_focus(&ctx, "settings.row.providerKind.choice");
@@ -180,7 +180,7 @@ pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
         heading(
             ui,
             &p,
-            &format!("{} · needs attention", other_view.target_name),
+            &shared::provider_attention_title(&other_view.target_name),
             text::SECTION,
             &format!("settings.section.providerAttention.{}", other.entry.id),
         );
@@ -338,7 +338,7 @@ fn label(ui: &Ui, p: &Palette, rect: Rect, id: &str, name: &str, detail: Option<
 fn name_slot(ui: &mut Ui, p: &Palette, id: &str, name: &str, detail: Option<&str>) -> Rect {
     let rect = row_rect(ui, if detail.is_some() { row::TWO } else { row::ONE });
     let name_rect =
-        rect.with_max_x(rect.right() - yaac_core::design::settings::CHOICE_MAX - space::L);
+        rect.with_max_x(rect.right() - yaac_core::design::settings::PROVIDER_FORM.choice_name_reserve);
     label(ui, p, name_rect, id, name, detail, false);
     rect
 }
@@ -399,11 +399,7 @@ fn instance(
 ) {
     let p = app.p;
     let id = format!("provider.{}.{}", target, item.instance);
-    let buttons = [
-        ("refresh", "Refresh"),
-        ("edit", "Edit"),
-        ("remove", "Remove"),
-    ];
+    let buttons = shared::PROVIDER_INSTANCE_CONTROLS;
     let widths = buttons.map(|(_, label)| button_width(ui, label));
     let status_width = ux_side::width(ui, "Not signed in", ux::font(text::UI));
     let cluster_w = widths.iter().sum::<f32>() + control::TOGGLE_W + status_width + space::L * 3.0;
@@ -553,8 +549,8 @@ fn instance(
             ui,
             &p,
             &format!("{id}.tools"),
-            "Offer YAAC tools outside YAAC",
-            "Edits this harness’s own configuration.",
+            shared::PROVIDER_TOOLS,
+            shared::PROVIDER_TOOLS_CAPTION,
             item.outside_tools,
             disabled,
         ) {
@@ -569,8 +565,8 @@ fn instance(
                 ui,
                 &p,
                 &format!("{id}.trust"),
-                "Trust folders YAAC works in",
-                "Trust project folders when YAAC starts a thread there.",
+                shared::PROVIDER_TRUST,
+                shared::PROVIDER_TRUST_CAPTION,
                 trusted,
                 disabled,
             )
@@ -603,17 +599,13 @@ fn harness_home(
         pos2(rect.right() - width / 2.0, rect.center().y),
         vec2(width, control::HEIGHT),
     );
-    let path = home
-        .set
-        .as_deref()
-        .or(home.effective.as_deref())
-        .unwrap_or("Harness default");
+    let path = home.display_path();
     label(
         ui,
         &p,
         rect.with_max_x(button.left() - space::L),
         &format!("{id}.home"),
-        "Harness home",
+        shared::PROVIDER_HOME,
         Some(path),
         false,
     );
@@ -678,11 +670,7 @@ fn model_guidance(
     let response = ui.interact(rect, Id::unique(&anchor), Sense::click());
     let state = ux_side::state(&response, &anchor);
     ux::row_back(ui.painter(), &p, rect, state);
-    let count = item.model_guidance.len();
-    let disclosure = format!(
-        "Model guidance · {count} {}",
-        if count == 1 { "model" } else { "models" }
-    );
+    let disclosure = shared::provider_guidance_label(item.model_guidance.len());
     let verb = if expanded { "Hide" } else { "Show" };
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{verb} {disclosure}"))
@@ -865,7 +853,7 @@ fn add_instance(
     {
         app.ui.set.add_kind = kinds.first().cloned();
     }
-    let done = form(ui, &p, "addInstance", "Add instance", |ui, p| {
+    let done = form(ui, &p, "addInstance", shared::ADD_PROVIDER_INSTANCE, |ui, p| {
         let options: Vec<_> = kinds
             .iter()
             .map(|kind| ChoiceOption::new(kind.to_string(), kind_label(&app.client.state, kind)))
@@ -880,14 +868,14 @@ fn add_instance(
         let label = options
             .iter()
             .find(|row| row.id == selected)
-            .map_or("Choose a kind", |row| &row.label)
+            .map_or(shared::PROVIDER_KIND_FIELD.placeholder, |row| &row.label)
             .to_owned();
-        let rect = name_slot(ui, p, "providerKind", "Kind", None);
+        let rect = name_slot(ui, p, "providerKind", shared::PROVIDER_KIND_FIELD.label, None);
         if let Some(picked) = setting_selector(
             ui,
             app,
             SettingId::ProviderKind,
-            "Kind",
+            shared::PROVIDER_KIND_FIELD.label,
             &Choice {
                 selected,
                 label,
@@ -900,48 +888,24 @@ fn add_instance(
             app.ui.set.add_kind = kinds.iter().find(|kind| kind.as_str() == picked).cloned();
         }
         let s = &mut app.ui.set;
-        field(
-            ui,
-            p,
-            "addInstance",
-            "name",
-            "Name",
-            &mut s.add_name,
-            "Optional",
-        );
-        field(
-            ui,
-            p,
-            "addInstance",
-            "socket",
-            "Socket",
-            &mut s.add_socket,
-            "/path/to/control.sock",
-        );
-        let show_home = s
-            .add_kind
-            .as_ref()
-            .is_some_and(|kind| home_kinds.contains(kind));
-        if show_home {
-            field(
-                ui,
-                p,
-                "addInstance",
-                "home",
-                "Harness home",
-                &mut s.add_home,
-                "Optional",
-            );
+        let show_home = s.add_kind.as_ref().is_some_and(|kind| home_kinds.contains(kind));
+        for descriptor in shared::provider_add_text_fields(show_home) {
+            let value = match descriptor.id {
+                shared::ProviderFieldId::Name => &mut s.add_name,
+                shared::ProviderFieldId::Socket => &mut s.add_socket,
+                shared::ProviderFieldId::Home => &mut s.add_home,
+                shared::ProviderFieldId::Kind => unreachable!("kind is a choice"),
+            };
+            field(ui, p, "addInstance", descriptor.id.as_str(), descriptor.label, value, descriptor.placeholder);
         }
         let home = if show_home {
             s.add_home.trim().to_owned()
         } else {
             String::new()
         };
-        let reason = (s.add_kind.is_none()
-            || (s.add_name.trim().is_empty() && s.add_socket.trim().is_empty() && home.is_empty()))
-        .then_some("Choose a kind and enter a name, socket, or harness home.");
-        let picked = form_actions(ui, p, "addInstance", "Add", disabled.or(reason), false);
+        let ready = shared::provider_add_ready(s.add_kind.is_some(), [&s.add_name, &s.add_socket, &home]);
+        let reason = (!ready).then_some(shared::PROVIDER_ADD_REQUIREMENT);
+        let picked = form_actions(ui, p, "addInstance", shared::PROVIDER_ADD_LABEL, disabled.or(reason), false);
         if picked == Some("submit")
             && let Some(kind) = s.add_kind.clone()
         {
@@ -971,7 +935,7 @@ fn form(
     name: &str,
     body: impl FnOnce(&mut Ui, &Palette) -> bool,
 ) -> bool {
-    ui.add_space(space::L);
+    ui.add_space(yaac_core::design::settings::PROVIDER_FORM.open_gap);
     let plate = inline_plate(ui, p, &format!("settings.flow.{id}"), name, body);
     plate.inner
         || (!egui::Popup::is_any_open(ui.ctx()) && super::hubs::escape(ui, plate.response.rect))
@@ -1001,10 +965,11 @@ fn field(
     value: &mut String,
     placeholder: &str,
 ) {
-    ui.add_space(space::L);
+    let layout = yaac_core::design::settings::PROVIDER_FORM;
+    ui.add_space(layout.field_gap);
     paragraph(ui, p, name, text::CAPTION);
-    ui.add_space(space::LABEL_GAP);
-    let rect = row_rect(ui, control::HEIGHT);
+    ui.add_space(layout.label_gap);
+    let rect = row_rect(ui, layout.field_height);
     let name_id = field_id(form, id);
     let widget = Id::unique(&name_id);
     let hover = ui.interact(rect, widget.with("plate"), Sense::hover());
@@ -1034,8 +999,10 @@ fn form_actions(
     reason: Option<&str>,
     default: bool,
 ) -> Option<&'static str> {
-    ui.add_space(space::XL);
+    let layout = yaac_core::design::settings::PROVIDER_FORM;
+    ui.add_space(layout.actions_gap);
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = layout.action_spacing;
         let mut action = None;
         let button = ux::ButtonText {
             variant: ButtonVariant::Primary,
@@ -1067,7 +1034,7 @@ fn form_actions(
         if response.clicked() {
             action = Some("submit");
         }
-        for (key, label) in [("default", "Use default"), ("cancel", "Cancel")] {
+        for (key, label) in [("default", "Use default"), ("cancel", shared::PROVIDER_CANCEL_LABEL)] {
             if key == "default" && !default {
                 continue;
             }

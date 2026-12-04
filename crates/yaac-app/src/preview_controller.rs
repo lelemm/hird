@@ -218,8 +218,6 @@ fn target_local(url: &Url) -> bool {
     }
 }
 
-pub(crate) use yaac_core::pane_view::listener_url;
-
 fn chat_fingerprint(t: &yaac_core::transcript::Transcript) -> (usize, u64) {
     let n = t.items().len();
     (n, n.checked_sub(1).map_or(0, |i| t.item_rev(i)))

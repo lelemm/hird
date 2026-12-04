@@ -44,6 +44,12 @@ pub enum ActionId {
 }
 
 impl ActionId {
+    pub const ROW_SLOTS: [Self; 4] = [Self::Retry, Self::Revoke, Self::UpdateDaemon, Self::Remove];
+
+    pub fn row_slot(self) -> Self {
+        if self == Self::SetUp { Self::Revoke } else { self }
+    }
+
     /// Whether dispatch removes a key or configuration, independent of the control's style.
     pub fn destructive(self) -> bool {
         match self {
@@ -228,6 +234,9 @@ impl ActionView {
     }
 }
 
+pub const SHOW_CREDENTIAL: &str = "Show";
+pub const HIDE_CREDENTIAL: &str = "Hide";
+
 pub const SSH_BUSY: &str = "Wait for the current SSH operation to finish.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -249,12 +258,43 @@ pub struct Status {
     pub detail: Option<String>,
 }
 
+pub enum FlowStatusMark {
+    Connected,
+    Running,
+    Information,
+    Error,
+    Warning,
+}
+
+impl FlowStatusMark {
+    pub fn glyph(&self) -> Option<char> {
+        use crate::design::icon;
+        match self {
+            Self::Connected => Some(icon::DONE),
+            Self::Running => None,
+            Self::Information => Some(icon::INFO),
+            Self::Error => Some(icon::ERROR),
+            Self::Warning => Some(icon::WARNING),
+        }
+    }
+}
+
 impl Status {
     fn new(text: impl Into<String>, tone: Tone) -> Self {
         Self {
             text: text.into(),
             tone,
             detail: None,
+        }
+    }
+
+    pub fn flow_mark(&self) -> FlowStatusMark {
+        match self.tone {
+            Tone::Connected => FlowStatusMark::Connected,
+            Tone::Working => FlowStatusMark::Running,
+            Tone::Neutral | Tone::Muted => FlowStatusMark::Information,
+            Tone::Failed => FlowStatusMark::Error,
+            Tone::Warning => FlowStatusMark::Warning,
         }
     }
 }
@@ -332,6 +372,26 @@ pub struct Section {
     pub rows: Vec<Row>,
     pub actions: Vec<ActionView>,
     pub note: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetHeaderLayout {
+    pub minimum_title_width: f32,
+    pub action_gap: f32,
+    pub stacked_first_outset: f32,
+}
+
+pub const TARGET_HEADER: TargetHeaderLayout = TargetHeaderLayout {
+    minimum_title_width: 2.0 * crate::design::space::XXL,
+    action_gap: crate::design::space::S,
+    stacked_first_outset: crate::design::control::PAD_X,
+};
+
+impl Section {
+    pub fn note_gap(&self) -> f32 {
+        if self.rows.is_empty() { 0.0 } else { crate::design::space::S }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -416,6 +476,13 @@ pub struct AddDistro {
     pub note: String,
 }
 
+pub const DISTRO_MENU: crate::design::menu::CheckedMenuLayout = crate::design::menu::CheckedMenuLayout {
+    min_outer_width: crate::design::menu::WIDTH + 2.0 * crate::design::menu::PAD,
+    max_outer_width: None,
+    right_aligned: false,
+    ..crate::design::menu::SETTINGS_SELECTOR
+};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Step {
@@ -472,6 +539,30 @@ pub struct Flow {
     pub note: Option<String>,
     pub actions: Vec<ActionView>,
 }
+
+pub struct SshFlowActionsLayout {
+    pub gap_before: f32,
+    pub spacing: f32,
+    pub note_gap: f32,
+}
+
+pub const SSH_FLOW_ACTIONS_LAYOUT: SshFlowActionsLayout = SshFlowActionsLayout {
+    gap_before: crate::design::depth::DIALOG_ACTIONS_GAP,
+    spacing: crate::design::space::S,
+    note_gap: crate::design::depth::DIALOG_GROUP_GAP,
+};
+
+pub struct SshSignInLayout {
+    pub column_gap: f32,
+    pub field_group_gap: f32,
+    pub field_width_at_least: f32,
+}
+
+pub const SSH_SIGN_IN_LAYOUT: SshSignInLayout = SshSignInLayout {
+    column_gap: crate::design::space::S,
+    field_group_gap: crate::design::depth::DIALOG_GROUP_GAP,
+    field_width_at_least: crate::design::space::XXL * 9.0,
+};
 
 impl Flow {
     fn new(step: Step, title: &str) -> Self {
@@ -937,9 +1028,9 @@ pub fn setup_flow(setup: &SshSetup, input: SetupInput<'_>) -> Flow {
                     flow.actions.push(ActionView::new(
                         A::Reveal,
                         if input.credential_revealed {
-                            "Hide"
+                            HIDE_CREDENTIAL
                         } else {
-                            "Show"
+                            SHOW_CREDENTIAL
                         },
                     ));
                 }
@@ -959,9 +1050,9 @@ pub fn setup_flow(setup: &SshSetup, input: SetupInput<'_>) -> Flow {
                     flow.actions.push(ActionView::new(
                         A::Reveal,
                         if input.credential_revealed {
-                            "Hide"
+                            HIDE_CREDENTIAL
                         } else {
-                            "Show"
+                            SHOW_CREDENTIAL
                         },
                     ));
                 }

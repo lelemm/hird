@@ -120,15 +120,7 @@ pub(crate) fn put_right(painter: &Painter, g: Arc<Galley>, right: f32, top: f32,
 /// Symbols the bundled UI face (Ubuntu Sans) lacks, drawn from the icon table instead: an
 /// OS fallback font would draw them differently on every platform.
 fn symbol_glyph(c: char) -> Option<char> {
-    match c {
-        '←' => Some(icon::BACK),
-        '→' => Some(icon::FORWARD),
-        '↑' => Some(icon::AHEAD),
-        '↓' => Some(icon::BEHIND),
-        '⇄' => Some(icon::MESH_BOTH),
-        '⋯' => Some(icon::MORE),
-        _ => None,
-    }
+    icon::caption_symbol(c)
 }
 
 /// Splits `s` into runs of text and symbols ([`symbol_glyph`]).
@@ -264,7 +256,7 @@ pub(crate) fn wordmark(ui: &Ui, p: &Palette, x: f32, cy: f32) -> Rect {
 /// The needs-you count: the `!` mark and the number (caption bold, failed colour), in a
 /// control as wide as an icon action plus the number.
 pub(crate) fn needs_width(ui: &Ui, n: usize) -> f32 {
-    ((row::ICON_HIT - row::ICON) / 2.0 + row::ICON + space::XS + width(ui, &n.to_string(), font(BOLD_CAPTION)) + (row::ICON_HIT - row::ICON) / 2.0).ceil()
+    (row::ICON_INSET + row::ICON + space::XS + width(ui, &n.to_string(), font(BOLD_CAPTION)) + row::ICON_INSET).ceil()
 }
 
 pub(crate) fn needs_count(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, n: usize) -> Painted {
@@ -274,7 +266,7 @@ pub(crate) fn needs_count(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, n: 
     } else if st.hovered {
         painter.rect_filled(rect, radius::CONTROL, p.hover);
     }
-    let gx = rect.left() + (row::ICON_HIT - row::ICON) / 2.0;
+    let gx = rect.left() + row::ICON_INSET;
     let g = ux::glyph(painter, pos2(gx + row::ICON / 2.0, rect.center().y), row::ICON, icon::NEEDS_YOU, p.failed);
     let t = put(painter, galley(ui, &n.to_string(), font(BOLD_CAPTION), p.failed), gx + row::ICON + space::XS, rect.center().y - text::CAPTION.line / 2.0, text::CAPTION.line, p.failed);
     if st.focused {
@@ -855,10 +847,10 @@ pub(crate) fn menu_size(ui: &Ui, entries: &[Entry], min_w: f32) -> Vec2 {
             Entry::Header(t) | Entry::Section { label: t, .. } => row::PAD_X * 2.0 + width(ui, t, font(text::CAPTION)),
             Entry::Gap | Entry::Scope(_) | Entry::Width(_) => 0.0,
             Entry::Item(r) => {
-                let lead = if checks { row::SLOT + row::GAP } else { 0.0 };
-                let t = r.trailing.as_ref().map_or(0.0, |t| row::GAP * 2.0 + symbols_width(ui, t, &font(text::CAPTION)));
+                let lead = if checks { menu::CHECK_LEAD } else { 0.0 };
+                let t = r.trailing.as_ref().map_or(0.0, |t| menu::TRAILING_GAP + symbols_width(ui, t, &font(text::CAPTION)));
                 let d = r.detail.as_ref().map_or(0.0, |d| width(ui, d, font(text::CAPTION)));
-                row::PAD_X * 2.0 + lead + symbols_width(ui, &r.label, &font(text::UI)).max(d) + t
+                menu::ITEM_HORIZONTAL_PADDING + lead + symbols_width(ui, &r.label, &font(text::UI)).max(d) + t
             }
         })
         .fold(min_w, f32::max);
@@ -1004,7 +996,7 @@ fn menu_type_ahead(ui: &Ui, id: egui::Id, entries: &[Entry], keys: &mut MenuKeys
         return;
     }
     let (mut query, _) = ui.data(|data| data.get_temp::<(String, f64)>(prefix))
-        .filter(|(_, last)| now - last < 0.75).unwrap_or_default();
+        .filter(|(_, last)| now - last < f64::from(menu::TYPE_AHEAD_MS) / 1000.0).unwrap_or_default();
     query.push_str(&typed.to_lowercase());
     let find = |needle: &str| entries.iter().position(|entry| {
         matches!(entry, Entry::Item(row) if !row.disabled
@@ -1225,7 +1217,7 @@ pub(crate) fn note_input(ctx: &egui::Context) {
     }
 }
 
-/// Screenshots: whether a menu opened now counts as opened from the keyboard.
+/// Records the input mode supplied by a native renderer or a screenshot fixture.
 pub(crate) fn set_last_input_keys(ctx: &egui::Context, keys: bool) {
     ctx.data_mut(|d| d.insert_temp(last_input_id(), keys));
 }
@@ -1298,12 +1290,7 @@ pub(crate) fn menu_text(ui: &Ui, label: &str, font: egui::FontId, color: Color32
     job.wrap = egui::text::TextWrapping { max_width: max_width.max(0.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
     let mut start = 0;
     for (at, ch) in label.char_indices() {
-        let glyph = match ch {
-            '↑' => Some(icon::UP),
-            '↓' => Some(icon::DOWN),
-            _ => symbol_glyph(ch),
-        };
-        let Some(glyph) = glyph else { continue };
+        let Some(glyph) = icon::menu_caption_symbol(ch) else { continue };
         if start < at {
             job.append(&label[start..at], 0.0, egui::TextFormat::simple(font.clone(), color));
         }
@@ -1376,19 +1363,14 @@ pub(crate) enum AnchorEdge {
 
 /// The same policy with a choice of the aligned edge and the surface's allowed bounds.
 pub(crate) fn place_on_edge(win: Rect, anchor: Rect, size: Vec2, edge: AnchorEdge) -> Pos2 {
-    let gap = if anchor.width() == 0.0 && anchor.height() == 0.0 { 0.0 } else { space::XS };
-    let mut y = anchor.bottom() + gap;
-    if y + size.y > win.bottom() - space::S {
-        y = anchor.top() - gap - size.y;
-    }
-    let x = match edge {
-        AnchorEdge::Left => anchor.left(),
-        AnchorEdge::Right => anchor.right() - size.x,
-    };
-    pos2(
-        x.min(win.right() - space::S - size.x).max(win.left() + space::S),
-        y.min(win.bottom() - space::S - size.y).max(win.top() + space::S),
-    )
+    let [x, y] = yaac_core::sidebar::anchored_surface(
+        surface_rect(win), surface_rect(anchor), [size.x, size.y], matches!(edge, AnchorEdge::Right),
+    );
+    pos2(x, y)
+}
+
+pub(crate) fn surface_rect(rect: Rect) -> yaac_core::sidebar::SurfaceRect {
+    yaac_core::sidebar::SurfaceRect { left: rect.left(), top: rect.top(), width: rect.width(), height: rect.height() }
 }
 
 /// A selector menu measured before opening, with its full width capped and kept below the caption.
@@ -1402,7 +1384,8 @@ pub(crate) fn selector_menu(
     if size.y > max_h {
         size.x += scroll::GUTTER;
     }
-    size.x = size.x.clamp(menu::SELECTOR_MIN, menu::WIDTH);
+    let layout = menu::SETTINGS_SELECTOR;
+    size.x = size.x.clamp(layout.min_outer_width, layout.max_outer_width.unwrap_or(f32::INFINITY));
     let pos = place_on_edge(bounds, response.rect, vec2(size.x, size.y.min(max_h)), edge);
     popup(egui::Popup::from_response(response))
         .at_position(pos).align(egui::RectAlign::BOTTOM_START).align_alternatives(&[]).gap(0.0)
@@ -1414,9 +1397,13 @@ pub(crate) fn selector_menu(
 
 /// `popup` placed for `anchor` by [`place`], from its size last frame.
 pub(crate) fn placed<'a>(popup: egui::Popup<'a>, anchor: Rect) -> egui::Popup<'a> {
+    placed_on_edge(popup, anchor, AnchorEdge::Left)
+}
+
+pub(crate) fn placed_on_edge<'a>(popup: egui::Popup<'a>, anchor: Rect, edge: AnchorEdge) -> egui::Popup<'a> {
     let size = popup.get_expected_size().unwrap_or_default();
     let win = popup.ctx().content_rect();
-    popup.at_position(place(win, anchor, size)).align(egui::RectAlign::BOTTOM_START).align_alternatives(&[]).gap(0.0)
+    popup.at_position(place_on_edge(win, anchor, size, edge)).align(egui::RectAlign::BOTTOM_START).align_alternatives(&[]).gap(0.0)
 }
 
 /// What the next menu opened by `app.ui.menu` is anchored to: the click point after a
@@ -1478,17 +1465,11 @@ const SEG_GAP: f32 = usage::SEGMENT_GAP;
 const BAR_W: f32 = usage::BAR_W;
 const BAR_H: f32 = usage::SEGMENT;
 
-/// The hub's part of the cluster.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Hub {
-    pub reachable: bool,
-    pub up: usize,
-    pub down: usize,
-}
+pub(crate) use yaac_core::sidebar::HubFooter as Hub;
 
 fn usage_tone(kind: &str, p: &Palette, stale: bool) -> Color32 {
     let c = crate::limits_ui::colour(kind, p);
-    if stale { c.gamma_multiply(0.55) } else { c }
+    if stale { c.gamma_multiply(usage::STALE) } else { c }
 }
 
 /// The segments of one bar, from `left`, centred on `cy`.
@@ -1499,10 +1480,10 @@ pub(crate) fn usage_bar(painter: &Painter, p: &Palette, left: f32, cy: f32, u: &
         let r = Rect::from_min_size(pos2(left + i as f32 * (SEG_W + SEG_GAP), cy - BAR_H / 2.0), vec2(SEG_W, BAR_H));
         let fill = match s {
             Segment::Full => tone,
-            Segment::Partial => tone.gamma_multiply(0.45),
+            Segment::Partial => tone.gamma_multiply(usage::PARTIAL),
             Segment::Empty => p.pressed,
         };
-        painter.rect_filled(r, 1.0, fill);
+        painter.rect_filled(r, usage::SEGMENT_RADIUS, fill);
     }
     Rect::from_min_size(pos2(left, cy - BAR_H / 2.0), vec2(BAR_W, BAR_H))
 }
@@ -1524,14 +1505,6 @@ pub(crate) struct Plan {
     pub width: f32,
 }
 
-fn sync_text(hub: Hub) -> Vec<String> {
-    let mut out = vec![format!("↑{}", hub.up)];
-    if hub.down > 0 {
-        out.push(format!("↓{}", hub.down));
-    }
-    out
-}
-
 /// The plan for a cluster at most `room` wide.
 pub(crate) fn plan(ui: &Ui, usage: &[Usage<'_>], hub: Hub, room: f32) -> Plan {
     // A button: its width in whole units.
@@ -1541,45 +1514,29 @@ pub(crate) fn plan(ui: &Ui, usage: &[Usage<'_>], hub: Hub, room: f32) -> Plan {
 }
 
 fn plan_items(ui: &Ui, usage: &[Usage<'_>], hub: Hub, room: f32) -> Plan {
+    use yaac_core::limits::FooterPart;
+
     let cap = font(text::CAPTION);
     let unit = usage::GLYPH + usage::GLYPH_GAP + BAR_W + usage::ITEM_GAP;
     // Its content starts and ends `usage::PAD` inside the plate.
     let mut p = Plan { shown: vec![false; usage.len()], text: None, sync: false, width: usage::PAD * 2.0 + usage::GLYPH };
-    let tight = usage.iter().enumerate().max_by_key(|(_, u)| u.percent).map(|(i, _)| i);
-    let mut order: Vec<usize> = Vec::new();
-    if let Some(t) = tight {
-        order.push(t);
-    }
-    let try_add = |p: &mut Plan, w: f32| -> bool {
-        if p.width + w <= room {
-            p.width += w;
-            true
-        } else {
-            false
+    let shares: Vec<_> = usage.iter().map(|account| account.percent).collect();
+    for part in yaac_core::limits::footer_parts(&shares) {
+        let part_width = match part {
+            FooterPart::Account(_) => unit,
+            FooterPart::AccountText(i) => usage::TEXT_GAP + width(ui, usage[i].text, cap.clone()),
+            FooterPart::SyncCounts => hub.compact_counts().map(|s| usage::GLYPH_GAP + symbols_width(ui, &s, &cap)).sum(),
+        };
+        if p.width + part_width > room {
+            break;
         }
-    };
-    if let Some(t) = tight {
-        if !try_add(&mut p, unit) {
-            return p;
-        }
-        p.shown[t] = true;
-        if let Some(text) = usage_text(&usage[t]) {
-            if try_add(&mut p, usage::TEXT_GAP + width(ui, text, cap.clone())) {
-                p.text = Some(t);
-            } else {
-                return p;
-            }
+        p.width += part_width;
+        match part {
+            FooterPart::Account(i) => p.shown[i] = true,
+            FooterPart::AccountText(i) => p.text = Some(i),
+            FooterPart::SyncCounts => p.sync = true,
         }
     }
-    order.extend((0..usage.len()).filter(|i| Some(*i) != tight));
-    for i in order.into_iter().skip(1) {
-        if !try_add(&mut p, unit) {
-            return p;
-        }
-        p.shown[i] = true;
-    }
-    let sync_w: f32 = sync_text(hub).iter().map(|s| usage::GLYPH_GAP + symbols_width(ui, s, &cap)).sum();
-    p.sync = try_add(&mut p, sync_w);
     p
 }
 
@@ -1616,7 +1573,7 @@ pub(crate) fn usage_cluster(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, u
     ux::glyph(painter, pos2(x + usage::GLYPH / 2.0, cy), usage::GLYPH, if hub.reachable { icon::CONNECTED } else { icon::DISCONNECTED }, hub_c);
     x += usage::GLYPH;
     if plan.sync {
-        for s in sync_text(hub) {
+        for s in hub.compact_counts() {
             put_symbols(ui, &s, &cap, p.text2, x + usage::GLYPH_GAP, cy - lh / 2.0, lh);
             x += usage::GLYPH_GAP + symbols_width(ui, &s, &cap);
         }

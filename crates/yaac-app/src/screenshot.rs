@@ -21,12 +21,17 @@ use crate::theme::ThemeChoice;
 
 mod discovery;
 
-/// Opt-in footer comparisons.
-const NOTICE_SCREENS: &[(&str, &str)] = &[
+/// Opt-in footer comparisons and native interaction proofs.
+const OPT_IN_SCREENS: &[(&str, &str)] = &[
     ("notice-legacy-stop", "footer-legacy-stop"),
     ("notice-offline", "footer-target-offline"),
     ("notice-recovered", "footer-target-recovered"),
     ("notice-result", "footer-capitalized-result"),
+    ("commander-open-proof", "commander-open-proof"),
+    ("commander-reopen-proof", "commander-reopen-proof"),
+    ("commander-type-enter-proof", "commander-type-enter-proof"),
+    ("commander-pointer-back-proof", "commander-pointer-back-proof"),
+    ("d-inbox-edit-proof", "integrator-edit-proof"),
 ];
 
 /// The screens, by brief number and file name.
@@ -52,6 +57,8 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("narrow-720x600-takeover", "read-only"),
     ("narrow-720x600-providers", "settings-providers"),
     ("narrow-720x600-usage", "usage-popover"),
+    ("narrow-720x600-usage-empty", "usage-empty"),
+    ("narrow-720x600-usage-one", "usage-one"),
     ("narrow-720x600-commander", "commander"),
     ("narrow-540x600-large-paste", "attachment-paste"),
     ("narrow-360x600-budget", "budget-header"),
@@ -97,6 +104,7 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("feedback-2560-markup", "chat-width"),
     ("feedback-1920-jump", "chat-width"),
     ("feedback-2560-jump", "chat-width"),
+    ("feedback-720-request", "chat-width"),
     ("feedback-960-request", "chat-width"),
     ("feedback-720-jump-reading", "jump-over-transcript"),
     ("feedback-960-jump-reading", "jump-over-transcript"),
@@ -106,6 +114,7 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("feedback-1280-jump-running", "jump-with-running-commands"),
     ("feedback-960-dock", "dock-divider"),
     ("feedback-1920-dock", "dock-divider"),
+    ("feedback-720-pane", "pane-divider"),
     ("feedback-960-pane", "pane-divider"),
     ("feedback-1920-pane", "pane-divider"),
     ("05@elsewhere", "answered-elsewhere"),
@@ -236,6 +245,7 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("34s", "settings-wsl-off"),
     ("35", "sidebar-strip"),
     ("36", "sidebar-wide"),
+    ("36@usage-actions", "expanded-usage-actions"),
     ("discovery-baseline", "sidebar"),
     ("discovery-baseline@folders", "sidebar"),
     ("discovery-baseline@temp-actions", "sidebar"),
@@ -474,6 +484,7 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("110", "rate-limits"),
     ("111", "rate-limits-tooltip"),
     ("112", "rate-limits-strip"),
+    ("112@usage-actions", "compact-usage-actions"),
     ("120", "running-queue"),
     ("120@e-min", "running-queue"),
     ("120@e-pane", "running-queue"),
@@ -661,7 +672,7 @@ fn shell_e_min(id: &str) -> bool {
     id.ends_with("@e-min") || id.ends_with("@e-pane")
 }
 
-fn scene_size(id: &str) -> Option<[f32; 2]> {
+pub(crate) fn scene_size(id: &str) -> Option<[f32; 2]> {
     if let Some(size) = id.strip_prefix("narrow-").and_then(|rest| rest.split('-').next()) {
         if let Some((width, height)) = size.split_once('x') {
             return Some([width.parse().ok()?, height.parse().ok()?]);
@@ -732,8 +743,8 @@ impl std::fmt::Debug for Shots {
 impl Shots {
     pub(crate) fn new(dir: PathBuf, only: Option<&[String]>) -> Self {
         let mut jobs = Vec::new();
-        let notice_screens = if only.is_some() { NOTICE_SCREENS } else { &[] };
-        for (id, name) in SCREENS.iter().chain(notice_screens) {
+        let opt_in = if only.is_some() { OPT_IN_SCREENS } else { &[] };
+        for (id, name) in SCREENS.iter().chain(opt_in) {
             if only.as_ref().is_some_and(|o| !o.iter().any(|x| x == id)) {
                 continue;
             }
@@ -866,13 +877,11 @@ impl Shots {
             // This display cannot resize the window reliably, so screen 21 lays the shell out in
             // 960 × 720 points and the picture is cropped to it.
             app.ui.layout_size = scene_size(id).filter(|_| !matches!(id, "64@min" | "49@min-language" | "d-inbox-many@min" | "d-inbox-many28@min" | "d-inbox-long@min") && !shell_e_min(id) && !discovery::at_min(id)).map(egui::Vec2::from);
-            app.ui.theme = if dark { ThemeChoice::Dark } else { ThemeChoice::Light };
+            app.ui.theme = scene_theme(id, if dark { ThemeChoice::Dark } else { ThemeChoice::Light });
             if let Some(theme) = &self.theme {
                 let themes = Arc::make_mut(&mut app.ui.themes);
                 themes.selected = theme.name.clone();
                 themes.entries.insert(theme.name.clone(), theme.clone());
-                app.ui.theme = ThemeChoice::Custom;
-            } else if id == "settings-appearance@custom" {
                 app.ui.theme = ThemeChoice::Custom;
             }
             app.applied = None;
@@ -1059,7 +1068,30 @@ fn spawn_fixture(app: &mut YaacApp, id: &str) {
     app.ui.layout_size = scene_size(id).map(Into::into);
 }
 
+pub(crate) fn scene_theme(id: &str, default: ThemeChoice) -> ThemeChoice {
+    if id == "settings-appearance@custom" { ThemeChoice::Custom } else { default }
+}
+
 pub(crate) fn setup(app: &mut YaacApp, id: &str) {
+    if matches!(id, "36@usage-actions" | "112@usage-actions") {
+        let (base, _) = id.split_once('@').expect("footer action fixture");
+        setup(app, base);
+        if let Some(target) = app.client.state.targets.iter_mut().find(|target| target.entry.enabled && target.connected()) {
+            target.entry.state.daemon = Some(yaac_protocol::attach::DaemonSummary {
+                build: "0.1.0+1".into(),
+                older: true,
+                schema_hash_matches: true,
+                can_update: false,
+                port_forward: false,
+                file_view: false,
+                terminal: false,
+                budget_time_limit: false,
+                terminal_unavailable_reason: None,
+            });
+        }
+        app.ui.limits_tip_force = Some("usage".into());
+        return;
+    }
     if id.starts_with("feedback-1280-spawn-") {
         spawn_fixture(app, id);
         return;
@@ -1073,7 +1105,7 @@ pub(crate) fn setup(app: &mut YaacApp, id: &str) {
             "approval" => "01",
             "takeover" => "74",
             "providers" => "17",
-            "usage" => "111@e-min",
+            "usage" | "usage-empty" | "usage-one" => "111@e-min",
             "commander" => "64",
             "budget" | "details" => "20",
             "command" => "144",
@@ -1089,6 +1121,12 @@ pub(crate) fn setup(app: &mut YaacApp, id: &str) {
             _ => "02",
         };
         setup(app, base);
+        // Keep the same compact rail and hub, varying only its usage entries.
+        match variant {
+            "usage-empty" => app.client.state.rate_limits.accounts.clear(),
+            "usage-one" => app.client.state.rate_limits.accounts.truncate(1),
+            _ => {}
+        }
         app.ui.layout_size = scene_size(id).map(Into::into);
         if variant == "settings-pages" {
             app.ui.menu = Some(Menu::SettingsPages);
@@ -1378,7 +1416,7 @@ pub(crate) fn setup(app: &mut YaacApp, id: &str) {
             let id = b.insert(&key);
             if let Some(tab) = b.tab_mut(&key, id) {
                 tab.url = "http://localhost:5173/".into();
-                tab.title = "Project documentation".into();
+                tab.title = yaac_core::pane_view::BROWSER_DEMO_TITLE.into();
             }
             b.areas.get_mut(&key).expect("pane just inserted").ratio = 0.32;
             b.hold_requests(&app.client, &key);
@@ -2689,7 +2727,7 @@ git diff --check
             app.open(&threads::fix(), None);
             app.ui.open_address = Some((threads::fix(), "5173".into(), None));
         }
-        "d-inbox-table" | "d-inbox-inputs" | "d-inbox-image" | "d-inbox-nested" | "d-inbox-many" | "d-inbox-many@min" | "d-inbox-many28" | "d-inbox-many28@min" | "d-inbox-long" | "d-inbox-long@min" => {
+        "d-inbox-edit-proof" | "d-inbox-table" | "d-inbox-inputs" | "d-inbox-image" | "d-inbox-nested" | "d-inbox-many" | "d-inbox-many@min" | "d-inbox-many28" | "d-inbox-many28@min" | "d-inbox-long" | "d-inbox-long@min" => {
             app.open(&threads::fix(), None);
             let layout = match id {
                 "d-inbox-table" => serde_json::json!({ "type": "column", "children": [
@@ -2701,6 +2739,13 @@ git diff --check
                     { "type": "text", "text": "The backfill locks tokens while it runs.", "tone": "warning" },
                     { "type": "button", "id": "run", "label": "Run all three", "kind": "primary" },
                     { "type": "button", "id": "first", "label": "Run the first two" } ] }),
+                "d-inbox-edit-proof" => serde_json::json!({ "type": "column", "children": [
+                    { "type": "textInput", "id": "repo", "label": "Repository", "default": "example/source" },
+                    { "type": "textInput", "id": "notes", "label": "Notes", "multiline": true },
+                    { "type": "select", "id": "disabled", "label": "Unavailable selector", "disabled": true,
+                      "default": "fixed", "options": [{ "value": "fixed", "label": "Fixed" }] },
+                    { "type": "textInput", "id": "token", "label": "Token", "secret": true }
+                ] }),
                 "d-inbox-inputs" => serde_json::json!({ "type": "column", "children": [
                     { "type": "select", "id": "env", "label": "Environment", "required": true,
                       "options": [{ "value": "staging", "label": "Staging" }, { "value": "prod", "label": "Production" }] },
@@ -2750,12 +2795,13 @@ git diff --check
                     { "type": "button", "id": "mirror", "label": "Set up the mirror", "kind": "primary" } ] }),
             };
             let target = app.client.state.targets[0].entry.id.clone();
-            let title = match id { "d-inbox-table" => "Run the staging migrations?", "d-inbox-inputs" => "Deploy billing-service", "d-inbox-image" => "Review a visual change", "d-inbox-many" | "d-inbox-many@min" | "d-inbox-many28" | "d-inbox-many28@min" | "d-inbox-long" | "d-inbox-long@min" => "Release 2.14", _ => "Mirror a repository" };
-            let request = serde_json::json!({ "requestId": "d1", "state": "pending", "requestKind": "dialog", "title": title,
+            let title = match id { "d-inbox-edit-proof" => "Inbox edit proof", "d-inbox-table" => "Run the staging migrations?", "d-inbox-inputs" => "Deploy billing-service", "d-inbox-image" => "Review a visual change", "d-inbox-many" | "d-inbox-many@min" | "d-inbox-many28" | "d-inbox-many28@min" | "d-inbox-long" | "d-inbox-long@min" => "Release 2.14", _ => "Mirror a repository" };
+            let request_id = if id == "d-inbox-edit-proof" { "inbox-edit-proof" } else { "d1" };
+            let request = serde_json::json!({ "requestId": request_id, "state": "pending", "requestKind": "dialog", "title": title,
                 "source": { "channelId": "c1", "name": "deployer" }, "channelOpen": true, "layout": layout });
             if let Ok(inbox) = serde_json::from_value(serde_json::json!({ "target": target, "requests": [request], "channels": [{ "channelId": "c1", "name": "deployer", "connected": true }] })) {
                 app.client.state.inbox.replace(inbox);
-                app.ui.inbox_dialog = Some((target, "d1".into()));
+                app.ui.inbox_dialog = Some((target, request_id.into()));
             }
         }
         "d-quit" => {
@@ -3115,6 +3161,26 @@ The target is offline. The hub retains its last provider list until the target r
                 _ => {}
             }
         }
+        "commander-open-proof" => {
+            app.open(&threads::orchestrator(), None);
+            app.ui.focus_composer = true;
+        }
+        "commander-reopen-proof" => {
+            use yaac_core::commands::Cmd;
+            app.open(&threads::orchestrator(), None);
+            let mut commander = crate::commander::CommanderUi::at(None, None);
+            commander.query = "Commander".into();
+            commander.scene_cursor(Cmd::Commander, true);
+            app.ui.commander = Some(commander);
+        }
+        "commander-type-enter-proof" | "commander-pointer-back-proof" => {
+            use yaac_core::commands::Cmd;
+            app.open(&threads::orchestrator(), None);
+            let mut commander = crate::commander::CommanderUi::at(None, None);
+            let cursor = if id == "commander-pointer-back-proof" { Cmd::Model } else { Cmd::Fork };
+            commander.scene_cursor(cursor, true);
+            app.ui.commander = Some(commander);
+        }
         "64" | "64@min" | "64@keyboard" | "64@hover" | "64@scrolled" | "65" | "65@empty" | "66" | "66@back-hover" | "66@disabled" => {
             // The Commander (D130): over the orchestrator, every group (64); typed "agent" (65);
             // Change model… continuing inside it as the model list (66).
@@ -3349,7 +3415,7 @@ pub(crate) fn pane(app: &mut YaacApp, scene: &str) {
         tab.loading = true;
         let tab = b.tab_mut(&key, page).unwrap();
         tab.url = "http://localhost:5173/".into();
-        tab.title = "Project documentation".into();
+        tab.title = yaac_core::pane_view::BROWSER_DEMO_TITLE.into();
         tab.back = true;
     }
     let mut active = match name {
@@ -3515,7 +3581,7 @@ pub(crate) fn terminal(app: &mut YaacApp, scene: &str) {
             let tab = b.insert(&key);
             if let Some(t) = b.tab_mut(&key, tab) {
                 t.url = "http://localhost:5173/".into();
-                t.title = "Project documentation".into();
+                t.title = yaac_core::pane_view::BROWSER_DEMO_TITLE.into();
             }
             b.set_full_screen(&key, true);
             b.select_chat(&key);

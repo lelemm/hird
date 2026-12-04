@@ -15,16 +15,18 @@ namespace Yaac.WpfPreview.Views;
 
 public partial class SettingsView : UserControl
 {
+    internal bool CatalogueLoading { get; private set; }
     public event Action<string, object?>? Command;
 
     public bool IsRecordingShortcut => capturing is not null;
 
-    private static readonly string[] PageIds =
-        ["targets", "providers", "skills", "approvals", "appearance", "window", "android", "keyboard", "terminal", "notifications", "hubs", "advanced", "about"];
+    private (string Id, string Label)[] pages = [];
+    private string modeShown = "hidden";
+    private string activePage = "";
 
     private readonly Dictionary<string, Surface> surfaces = new(StringComparer.Ordinal);
     private Surface? current;
-    private Field? capturing;
+    private KeyboardRow? capturing;
     private bool closeAllowed = true;
     private bool settingPage;
     private int navigationVersion;
@@ -32,13 +34,13 @@ public partial class SettingsView : UserControl
     public SettingsView()
     {
         InitializeComponent();
-        foreach (var id in PageIds)
-            Pages.Items.Add(new ListBoxItem { Content = PageTitle(id), Tag = id });
-
         IsVisibleChanged += (_, _) =>
         {
             if (!IsVisible)
+            {
+                DismissSettingsMenu();
                 ClearSensitiveInputs();
+            }
             else if (current?.Mode == "firstRun")
                 FocusFirstRun();
         };
@@ -59,19 +61,38 @@ public partial class SettingsView : UserControl
             "updateNeeded" => "updateNeeded",
             _ => "settings"
         };
-        var page = Str(view, "page").ToLowerInvariant();
-        if (!PageIds.Contains(page))
-            page = "targets";
-
+        var page = Str(view, "page");
+        CatalogueLoading = Flag(view, "catalogLoading");
+        modeShown = mode;
         closeAllowed = Flag(view, "closeAllowed", true);
         settingPage = true;
-        Navigation.Visibility = mode == "settings" ? Visibility.Visible : Visibility.Collapsed;
-        Scroller.Margin = new Thickness(0, mode == "settings" ? 42 : 0, 0, 0);
-        Grid.SetColumn(Scroller, mode == "settings" ? 1 : 0);
-        Grid.SetColumnSpan(Scroller, mode == "settings" ? 1 : 2);
         if (mode == "settings")
-            Pages.SelectedIndex = Array.IndexOf(PageIds, page);
+        {
+            var descriptors = view.Value("pages").Elements().Select(row => (Str(row, "id"), Str(row, "label"))).ToArray();
+            if (!descriptors.SequenceEqual(pages))
+            {
+                pages = descriptors;
+                Pages.Items.Clear();
+                foreach (var entry in pages)
+                {
+                    var title = PreferenceText(entry.Label, "ui");
+                    title.Name = "SettingName";
+                    var row = new ListBoxItem { Content = title, Tag = entry.Id, Margin = new Thickness() };
+                    row.SetResourceReference(HeightProperty, "Design.row.one");
+                    row.Padding = new Thickness(Metric("row.padX") - Metric("line.hairline"), 0, 0, 0);
+                    AutomationProperties.SetAutomationId(row, "settings.nav." + entry.Id);
+                    AutomationProperties.SetName(row, entry.Label);
+                    Pages.Items.Add(row);
+                }
+            }
+            if (activePage != page) DismissSettingsMenu();
+            activePage = page;
+            Pages.SelectedIndex = Array.FindIndex(pages, entry => entry.Id == page);
+            CompactPageLabel.Text = Str(view, "pageSelector");
+            CompactPageValue.Text = Str(view, "title");
+        }
         settingPage = false;
+        UpdateSettingsNavigation(ActualWidth);
 
         var key = mode == "settings" ? page : mode;
         if (!surfaces.TryGetValue(key, out var next))
@@ -80,9 +101,11 @@ public partial class SettingsView : UserControl
             surfaces.Add(key, next);
         }
 
-        next.Apply(view, mode == "settings" ? PageTitle(page) : mode == "firstRun" ? "YAAC" : "Update YAAC");
+        if (mode == "settings") SetSettingsWidth(next, ActualWidth - NavigationColumn.Width.Value);
+        next.Apply(view, mode == "settings" ? Str(view, "title") : mode == "firstRun" ? "YAAC" : "Update YAAC");
         if (current == next)
             return;
+        if (view.Value("preferences").ValueKind != JsonValueKind.Object) preferenceRows.Clear();
 
         if (current is not null)
         {
@@ -116,7 +139,33 @@ public partial class SettingsView : UserControl
         }));
     }
 
+    internal void PrepareCaptureScroll(double? offset)
+    {
+        if (current?.RevealInitialSection() == true || offset is not double requested) return;
+        navigationVersion++;
+        Scroller.ScrollToVerticalOffset(requested);
+    }
+
+    private void RevealSection(FrameworkElement section, double? bottomInset = null)
+    {
+        var viewport = Scroller.ViewportHeight;
+        if (viewport <= 0 || section.ActualHeight <= 0 || !Scroller.IsAncestorOf(section)) return;
+        var inset = Metric("space.xl");
+        var top = section.TranslatePoint(new Point(), Scroller).Y - inset;
+        var bottom = top + section.ActualHeight + 2 * inset;
+        var delta = bottomInset is double padding ? bottom - inset + padding - viewport
+            : bottom - top > viewport || top < 0 ? top : Math.Max(0, bottom - viewport);
+        if (Math.Abs(delta) > 0.01)
+            Scroller.ScrollToVerticalOffset(Math.Clamp(Scroller.VerticalOffset + delta, 0, Scroller.ScrollableHeight));
+    }
+
     private void HandleScrollInput(object sender, MouseWheelEventArgs e) => navigationVersion++;
+
+    private void CancelHiddenCapture(object sender, ScrollChangedEventArgs e)
+    {
+        if (capturing is { } row && !row.IsRecorderVisible(Scroller))
+            StopCapture();
+    }
 
     private void ClearSensitiveInputs()
     {
@@ -149,6 +198,12 @@ public partial class SettingsView : UserControl
     {
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
         var modifiers = Keyboard.Modifiers;
+        if (key == Key.Escape && SettingsMenuLayer.Visibility == Visibility.Visible)
+        {
+            DismissSettingsMenu();
+            e.Handled = true;
+            return;
+        }
         if (capturing is not null)
         {
             e.Handled = true;
@@ -214,7 +269,7 @@ public partial class SettingsView : UserControl
         FinishCapture(e.ChangedButton == MouseButton.XButton1 ? "MouseBack" : "MouseForward", ModifierKeys.None);
     }
 
-    private void StartCapture(Field field)
+    private void StartCapture(KeyboardRow field)
     {
         if (capturing == field)
         {
@@ -240,7 +295,7 @@ public partial class SettingsView : UserControl
             return;
 
         StopCapture();
-        SendAction(field.ActionId, new Dictionary<string, object?>
+        SendAction("keys.record/" + field.Id, new Dictionary<string, object?>
         {
             ["key"] = key,
             ["ctrl"] = modifiers.HasFlag(ModifierKeys.Control),
@@ -314,7 +369,6 @@ public partial class SettingsView : UserControl
         return null;
     }
 
-    private static string PageTitle(string id) => char.ToUpperInvariant(id[0]) + id[1..];
 
     private static JsonElement Prop(JsonElement json, string property) =>
         json.ValueKind == JsonValueKind.Object && json.TryGetProperty(property, out var value) ? value : default;

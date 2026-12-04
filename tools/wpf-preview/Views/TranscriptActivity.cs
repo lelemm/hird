@@ -36,6 +36,7 @@ internal sealed class TranscriptActivity : StackPanel
     };
     private readonly bool call;
     private readonly Action showDetails;
+    private readonly Action<bool> showRaw;
     private JsonElement current;
     private bool canExpand;
     private JsonElement groupToggle;
@@ -43,12 +44,13 @@ internal sealed class TranscriptActivity : StackPanel
     private string mark = "";
 
     public TranscriptActivity(TranscriptRowState state, Func<string?> copy, Action<JsonElement> open,
-        FrameworkElement details, Action showDetails, bool call)
+        FrameworkElement details, Action showDetails, Action<bool> showRaw, bool call)
     {
         this.state = state;
         this.call = call;
         this.open = open;
         this.showDetails = showDetails;
+        this.showRaw = showRaw;
         Children.Add(line);
         Children.Add(groupError);
         Children.Add(expandedArea);
@@ -56,12 +58,26 @@ internal sealed class TranscriptActivity : StackPanel
         line.MouseEnter += (_, _) => UpdateMark();
         line.MouseLeave += (_, _) => UpdateMark();
         line.MouseLeftButtonUp += (_, _) => Toggle();
+        line.PreviewMouseRightButtonUp += (_, args) =>
+        {
+            if (!HasRaw) return;
+            showRaw(true);
+            args.Handled = true;
+        };
         disclosure = new Button
         {
             Style = (Style)FindResource("YaacTranscriptChevron"),
             Width = 22,
         };
         disclosure.Click += (_, _) => Toggle();
+        disclosure.PreviewKeyDown += (_, args) =>
+        {
+            var key = args.Key == Key.System ? args.SystemKey : args.Key;
+            if (!HasRaw || key is not (Key.F10 or Key.Apps)
+                || (key == Key.F10 ? Keyboard.Modifiers != ModifierKeys.Shift : Keyboard.Modifiers != ModifierKeys.None)) return;
+            showRaw(false);
+            args.Handled = true;
+        };
         disclosure.IsKeyboardFocusWithinChanged += (_, _) => UpdateMark();
         var rule = new Border
         {
@@ -115,10 +131,13 @@ internal sealed class TranscriptActivity : StackPanel
                 part.Value("kind").Text() == "image" || part.Value("text").OptionalText() is not null)
             || new[] { "detail", "message", "result", "receipt" }.Any(field => data.Value(field).OptionalText() is not null);
         disclosure.Foreground = markerTone;
-        if (!canExpand)
+        var anchor = "transcript.row." + data.Value("id").Text();
+        AutomationProperties.SetAutomationId(line, anchor);
+        AutomationProperties.SetAutomationId(disclosure, HasRaw ? anchor + ".raw-trigger" : "");
+        if (!canExpand && !HasRaw)
             staticMark.Content = Marker(mark, markerTone);
         line.Cursor = canExpand ? Cursors.Hand : null;
-        var marker = canExpand ? (UIElement)disclosure : staticMark;
+        var marker = canExpand || HasRaw ? (UIElement)disclosure : staticMark;
         if (line.Children.Count > 0 && line.Children[0] == marker)
         {
             if (line.Children.Count > 1)
@@ -140,7 +159,7 @@ internal sealed class TranscriptActivity : StackPanel
         }
         AddLabel(line, data.Value("lead").Text(), tone);
         foreach (var pill in pills.Take(3))
-            line.Children.Add(Pill(pill));
+            line.Children.Add(AgentPill(pill, open, anchor: pill.Value("anchor").OptionalText()));
         if (pills.Length > 3)
             AddLabel(line, $"+{pills.Length - 3}", tone);
         AddLabel(line, data.Value("after").Text(), tone);
@@ -179,7 +198,8 @@ internal sealed class TranscriptActivity : StackPanel
             AddLabel(peers, data.Value("heading").Text(), tone);
             foreach (var pill in pills)
             {
-                peers.Children.Add(Pill(pill));
+                peers.Children.Add(AgentPill(pill, open, anchor: pill.Value("detailAnchor").OptionalText()));
+                if (pill.Value("suffix").OptionalText() is { } suffix) AddLabel(peers, suffix, tone);
                 if (pill.Value("detail").OptionalText() is { } detail)
                     AddLabel(peers, detail, tone);
             }
@@ -202,10 +222,17 @@ internal sealed class TranscriptActivity : StackPanel
     public void DetachDetails(FrameworkElement details) => expanded.Children.Remove(details);
 
     public bool IsExpanded => expandedArea.Visibility == Visibility.Visible;
+    private bool HasRaw => current.Value("rawTool").ValueKind == JsonValueKind.Object;
+    internal Button RowControl => disclosure;
+    internal FrameworkElement RowPlate => line;
 
     private void Toggle()
     {
-        if (!canExpand) return;
+        if (!canExpand)
+        {
+            if (HasRaw) showRaw(false);
+            return;
+        }
         if (groupToggle.Value("enabled").Flag())
         {
             open(groupToggle);
@@ -237,7 +264,9 @@ internal sealed class TranscriptActivity : StackPanel
     {
         var verb = value ? "Collapse" : "Expand";
         var subject = current.Value("disclosureName").OptionalText() ?? (call ? "agent call" : "tool details");
-        var name = $"{verb} {subject}";
+        var name = !canExpand && HasRaw
+            ? current.Value("rawTool").Value("menu").Elements().FirstOrDefault().Value("label").Text()
+            : $"{verb} {subject}";
         AutomationProperties.SetName(disclosure, name);
         disclosure.ToolTip = name;
         UpdateMark();
@@ -251,7 +280,7 @@ internal sealed class TranscriptActivity : StackPanel
         var symbol = groupToggle.Value("enabled").Flag() && mark != "×"
             ? groupOpen ? "⌄" : "›"
             : !call && mark == "•" && active ? IsExpanded ? "⌄" : "›" : mark;
-        if (canExpand)
+        if (canExpand || HasRaw)
             disclosure.Content = Marker(symbol, disclosure.Foreground);
     }
 
@@ -297,44 +326,78 @@ internal sealed class TranscriptActivity : StackPanel
     private static readonly Geometry OpenChevron = IconPath("M 2.6,4.55 L 6,7.94 9.4,4.55");
     private static readonly Geometry FailedMark = IconPath("M 2.6,2.6 L 9.4,9.4 M 9.4,2.6 L 2.6,9.4");
 
-    private FrameworkElement Pill(JsonElement data) => AgentPill(data, open);
-
-    internal static FrameworkElement AgentPill(JsonElement data, Action<JsonElement> open)
+    internal static FrameworkElement AgentPill(JsonElement data, Action<JsonElement> open,
+        bool caption = false, string? anchor = null)
     {
-        var title = data.Value("label").Text();
+        var title = data.Value("inlineName").OptionalText() ?? data.Value("label").Text();
         var target = data.Value("machine").OptionalText();
         var clickable = data.Value("enabled").Flag();
-        var text = Label(target is null ? title : $"{title} · {target}",
-            clickable ? TranscriptColors.Text : TranscriptColors.Muted);
+        var text = Label(title, TranscriptColors.Text);
+        text.Name = "AgentLabel";
+        text.SetResourceReference(TextBlock.FontSizeProperty, caption ? "Design.type.caption.size" : "Design.type.ui.size");
         text.Margin = new Thickness(0);
-        text.MaxWidth = 185;
-        var face = new DockPanel();
-        if (AgentsRow.ReadLogo(data.Value("logo").Text()) is { } logo)
+        var face = new DockPanel { VerticalAlignment = VerticalAlignment.Center };
+        var size = DesignResources.Number("type.ui.size");
+        bool finished = data.Value("finished").Flag();
+        var identity = new Grid { Width = size, Height = size, VerticalAlignment = VerticalAlignment.Center,
+            Opacity = finished ? .45 : 1 };
+        identity.SetResourceReference(FrameworkElement.MarginProperty, "Design.space.xs.right");
+        if (anchor is not null)
+            AutomationProperties.SetAutomationId(identity, anchor + ".logo");
+        if (data.Value("starting").Flag())
         {
-            face.Children.Add(new System.Windows.Shapes.Path
+            var waiting = new TextBlock
             {
-                Data = logo, Fill = TranscriptColors.Muted, Stretch = Stretch.Uniform,
-                Width = 12, Height = 12, Margin = new Thickness(0, 0, 5, 0),
-                VerticalAlignment = VerticalAlignment.Center,
+                FontFamily = YaacFonts.Icons, FontSize = size, Foreground = TranscriptColors.Muted,
+                VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center,
+            };
+            waiting.SetResourceReference(TextBlock.TextProperty, "Design.icons.waiting");
+            identity.Children.Add(waiting);
+        }
+        else if (AgentsRow.ReadLogo(data.Value("logo").Text()) is { } logo)
+        {
+            var ink = data.Value("logoColor").OptionalText();
+            identity.Children.Add(new System.Windows.Shapes.Path
+            {
+                Data = logo, Fill = ink is null ? TranscriptColors.Text : new SolidColorBrush((Color)ColorConverter.ConvertFromString(ink)),
+                Stretch = Stretch.Uniform, Width = size * .9, Height = size * .9,
             });
         }
-        face.Children.Add(text);
-        var plate = new Border
+        else
         {
-            Child = face, Background = Palette.Brush("YaacInput"), CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(7, 1, 7, 1), VerticalAlignment = VerticalAlignment.Center,
-        };
+            var provider = data.Value("provider").OptionalText() ?? title;
+            var initial = provider.Length > 0 ? System.Globalization.StringInfo.GetNextTextElement(provider).ToUpperInvariant() : "?";
+            identity.Children.Add(new System.Windows.Shapes.Ellipse
+            {
+                Width = size * .84, Height = size * .84, Stroke = TranscriptColors.Text, StrokeThickness = 1.4,
+            });
+            identity.Children.Add(new TextBlock
+            {
+                Text = initial, Foreground = TranscriptColors.Text, FontSize = size * .5, FontWeight = FontWeights.Bold,
+                VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center,
+            });
+        }
+        face.Children.Add(identity);
+        face.Children.Add(text);
         if (!clickable)
         {
-            plate.Margin = new Thickness(0, 0, 5, 0);
-            return plate;
+            if (anchor is not null)
+                AutomationProperties.SetAutomationId(face, anchor);
+            return face;
         }
         var button = new Button
         {
-            Style = (Style)Application.Current.FindResource("YaacQuietButton"), Content = plate, Padding = new Thickness(0),
-            MinHeight = 0, Margin = new Thickness(0, 0, 5, 0), ToolTip = text.Text,
+            Style = (Style)Application.Current.FindResource("YaacQuietButton"), Content = face, Padding = new Thickness(0),
+            MinHeight = 0, ToolTip = target is null ? title : $"{title} · {target}", Cursor = Cursors.Hand,
         };
+        void Underline() => text.TextDecorations = button.IsMouseOver || button.IsKeyboardFocused
+            ? TextDecorations.Underline : null;
+        button.MouseEnter += (_, _) => Underline();
+        button.MouseLeave += (_, _) => Underline();
+        button.IsKeyboardFocusedChanged += (_, _) => Underline();
         AutomationProperties.SetName(button, title);
+        if (anchor is not null)
+            AutomationProperties.SetAutomationId(button, anchor);
         button.Click += (_, _) => open(data);
         return button;
     }

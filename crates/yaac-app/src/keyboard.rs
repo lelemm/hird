@@ -146,14 +146,14 @@ impl Columns {
             .flat_map(|section| &section.rows)
             .map(|row| ux_side::symbols_width(ui, &row.shortcut, &font))
             .fold(
-                ux_side::width(ui, "Press a shortcut…", font.clone()),
+                ux_side::width(ui, model::RECORD_LABEL, font.clone()),
                 f32::max,
             )
             .min(settings::CHOICE_MAX);
-        let clear = ux::button_size(ui, &quiet("Clear")).x;
-        let reset = ux::button_size(ui, &quiet("Reset")).x;
+        let clear = ux::button_size(ui, &quiet(model::CLEAR_LABEL)).x;
+        let reset = ux::button_size(ui, &quiet(model::RESET_LABEL)).x;
         let terminal =
-            ux_side::width(ui, "In terminal", ux::font(text::CAPTION)).max(control::TOGGLE_W);
+            ux_side::width(ui, model::TERMINAL_LABEL, ux::font(text::CAPTION)).max(control::TOGGLE_W);
         let available = ui.available_width();
         Self {
             shortcut,
@@ -181,7 +181,7 @@ pub(crate) fn page(ui: &mut Ui, app: &mut YaacApp) {
     let p = app.p;
     let view = model::view(&app.ui.bindings, app.ui.set.keys.recording);
     let title = band(ui, row::ONE);
-    let reset = quiet("Reset all");
+    let reset = quiet(model::RESET_ALL_LABEL);
     let reset_rect = button_rect(title, ux::button_size(ui, &reset).x, title.right());
     let title_rect = title.with_max_x(reset_rect.left() - space::L);
     anchored_label(
@@ -197,9 +197,9 @@ pub(crate) fn page(ui: &mut Ui, app: &mut YaacApp) {
         &p,
         reset_rect,
         "settings.action.resetAllShortcuts",
-        "Reset all",
+        model::RESET_ALL_LABEL,
         (!view.reset_all)
-            .then_some("All shortcuts and terminal routing are already at their defaults."),
+            .then_some(model::RESET_ALL_DISABLED),
     ) {
         app.ui.bindings.reset_all();
         app.ui.bindings.in_terminal.clear();
@@ -209,7 +209,7 @@ pub(crate) fn page(ui: &mut Ui, app: &mut YaacApp) {
     settings_ui::paragraph(
         ui,
         &p,
-        "Choose a shortcut to record it. Esc cancels and Backspace clears it.",
+        model::RECORD_HELP,
         text::CAPTION,
     );
 
@@ -231,8 +231,8 @@ pub(crate) fn page(ui: &mut Ui, app: &mut YaacApp) {
             .with_max_x(shortcut_right)
             .with_min_x(shortcut_right - columns.shortcut);
         for (name, label, rect) in [
-            ("shortcut", "Shortcut", shortcut),
-            ("inTerminal", "In terminal", terminal),
+            ("shortcut", model::SHORTCUT_LABEL, shortcut),
+            ("inTerminal", model::TERMINAL_LABEL, terminal),
         ] {
             if columns.stack_actions && name == "inTerminal" {
                 continue;
@@ -429,8 +429,8 @@ fn paint_row(ui: &mut Ui, app: &mut YaacApp, row: &Row, columns: &Columns) {
             &p,
             clear,
             &format!("{base}.action.clear"),
-            "Clear",
-            (!row.clear).then_some("This command has no shortcut."),
+            model::CLEAR_LABEL,
+            (!row.clear).then_some(model::CLEAR_DISABLED),
         ) {
             app.ui.bindings.clear(row.command);
         }
@@ -439,8 +439,8 @@ fn paint_row(ui: &mut Ui, app: &mut YaacApp, row: &Row, columns: &Columns) {
             &p,
             reset,
             &format!("{base}.action.reset"),
-            "Reset",
-            (!row.reset).then_some("This command already uses its default shortcut."),
+            model::RESET_LABEL,
+            (!row.reset).then_some(model::RESET_DISABLED),
         ) {
             app.ui.bindings.reset(row.command);
         }
@@ -450,7 +450,7 @@ fn paint_row(ui: &mut Ui, app: &mut YaacApp, row: &Row, columns: &Columns) {
             let label = actions
                 .with_min_x(terminal_space + space::L)
                 .with_max_x(full.right() - control::TOGGLE_W - space::S);
-            settings_ui::single_line(ui, label, "In terminal", text::CAPTION, p.text2, true);
+            settings_ui::single_line(ui, label, model::TERMINAL_LABEL, text::CAPTION, p.text2, true);
         }
         let name = format!("{} in the terminal", row.name);
         if settings_ui::preference_toggle(

@@ -131,7 +131,7 @@ pub(crate) fn draw(ui: &mut Ui, app: &mut YaacApp, key: &ThreadKey, id: u64) {
         ui.ctx().request_repaint();
         return;
     }
-    ui.scope_builder(egui::UiBuilder::new().max_rect(rest.shrink2(egui::vec2(0., 2.))), |ui| {
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rest.shrink2(egui::vec2(0., yaac_core::design::pane::FILE_BODY_INSET))), |ui| {
         body(ui, app, key, &kind, doc, error.as_deref(), tree_root, &mut state, jump);
     });
     ui.data_mut(|d| d.insert_temp(state_id, state));
@@ -150,17 +150,14 @@ fn segment_width(ui: &Ui, label: &str) -> f32 {
 }
 
 fn segmented_width(ui: &Ui) -> f32 {
-    segment_width(ui, pane_view::DIFF_UNIFIED) + space::XS + segment_width(ui, pane_view::DIFF_SIDE_BY_SIDE)
+    pane_view::DIFF_MODES.iter().map(|mode| segment_width(ui, mode.label)).sum::<f32>() + space::XS
 }
 
 fn segmented(ui: &mut Ui, p: &Palette, side: bool) -> Option<bool> {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(segmented_width(ui), row::ONE), egui::Sense::hover());
     let mut x = rect.left();
     let mut change = None;
-    for (label, anchor, right) in [
-        (pane_view::DIFF_UNIFIED, "pane.diff.layout.unified", false),
-        (pane_view::DIFF_SIDE_BY_SIDE, "pane.diff.layout.side-by-side", true),
-    ] {
+    for pane_view::DiffMode { label, anchor, side_by_side: right } in pane_view::DIFF_MODES {
         let hit = egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(segment_width(ui, label), row::ONE));
         x = hit.right() + space::XS;
         let resp = crate::ux::interact(ui, hit, ui.scope_id().with(anchor), egui::Sense::click());
@@ -624,13 +621,14 @@ impl<'a> Layout<'a> {
 }
 
 fn tint(p: &Palette, c: ScopeClass) -> Color32 {
-    match c {
-        ScopeClass::Comment | ScopeClass::Punctuation => p.text2,
-        ScopeClass::String | ScopeClass::Attribute => p.git_added,
-        ScopeClass::Function | ScopeClass::Link | ScopeClass::Tag => p.unseen,
-        ScopeClass::Keyword | ScopeClass::Heading | ScopeClass::Type => p.git_modified,
-        ScopeClass::Constant | ScopeClass::Number => p.git_deleted,
-        _ => p.text,
+    use pane_view::DocumentInk;
+    match pane_view::document_ink(c.as_str()) {
+        DocumentInk::Muted => p.text2,
+        DocumentInk::Added => p.git_added,
+        DocumentInk::Link => p.unseen,
+        DocumentInk::Modified => p.git_modified,
+        DocumentInk::Deleted => p.git_deleted,
+        DocumentInk::Text => p.text,
     }
 }
 
@@ -750,7 +748,8 @@ fn viewer(
                         horizontal = horizontal.horizontal_scroll_offset(offset);
                     }
                     let font = ux::font(text::CAPTION);
-                    let line_no_width = layout.max_line().max(1).to_string().len() as f32 * ux_side::width(ui, "0", font.clone()) + space::S;
+                    let line_no_width = pane_view::line_number_digits(layout.max_line()) as f32 * ux_side::width(ui, "0", font.clone())
+                        + yaac_core::design::pane::LINE_NUMBER_PAD;
                     let mono = theme::mono(text::MONO.size);
                     let column = horizontal.show(ui, |ui| {
                         for row in first..last {
@@ -787,7 +786,7 @@ fn viewer(
                                     let (rect, _) = ui.allocate_exact_size(egui::vec2(line_no_width, text::MONO.line), egui::Sense::hover());
                                     let label = line.map(|line| {
                                         let g = ux_side::galley(ui, &(line + 1).to_string(), font.clone(), p.text2);
-                                        ux_side::put_right(ui.painter(), g, rect.right() - space::XS, rect.top(), text::MONO.line, p.text2)
+                                        ux_side::put_right(ui.painter(), g, rect.right() - yaac_core::design::pane::LINE_NUMBER_END_INSET, rect.top(), text::MONO.line, p.text2)
                                     });
                                     if let Some(anchor) = &anchor {
                                         ux_side::record_visible(ui, format!("{anchor}.number.{part}"), crate::anchors::Anchor { visual: rect, hit: None, text: label });
@@ -799,7 +798,7 @@ fn viewer(
                                 }
 
                                 if layout.diff().is_some() {
-                                    let (r, _) = ui.allocate_exact_size(egui::vec2(space::L, text::MONO.line), egui::Sense::hover());
+                                    let (r, _) = ui.allocate_exact_size(egui::vec2(yaac_core::design::pane::DIFF_SIGN_WIDTH, text::MONO.line), egui::Sense::hover());
                                     let sign = cell.as_ref().and_then(|c| match c.view.kind {
                                         Kind::Added => Some(("+", p.git_added)),
                                         Kind::Removed => Some(("−", p.git_deleted)),
@@ -840,7 +839,7 @@ fn viewer(
                     });
                 };
                 if layout.side {
-                    ui.spacing_mut().item_spacing.x = space::S;
+                    ui.spacing_mut().item_spacing.x = yaac_core::design::pane::DIFF_COLUMN_GAP;
                     ui.columns(2, |ui| {
                         column(&mut ui[0], false);
                         column(&mut ui[1], true);

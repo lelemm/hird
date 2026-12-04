@@ -5543,7 +5543,6 @@ dependencies = [
  "tar",
  "tempfile",
  "tray-icon",
- "unicode-ident",
  "ureq",
  "url",
  "yaac-code",
@@ -5572,6 +5571,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "unicode-ident",
  "yaac-protocol",
  "zeroize",
 ]

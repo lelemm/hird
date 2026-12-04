@@ -136,7 +136,7 @@ impl YaacApp {
                 match &status {
                     _ if attached => ("Connected".to_owned(), false),
                     Some(LinkStatus::Connecting) | Some(LinkStatus::Connected) => ("Connecting…".to_owned(), false),
-                    _ => ("Not reachable".to_owned(), true),
+                    _ => (yaac_core::settings::hubs::NOT_REACHABLE.to_owned(), true),
                 }
             };
             HubRow {

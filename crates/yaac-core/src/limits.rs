@@ -71,6 +71,34 @@ pub struct Group {
     pub stale: bool,
 }
 
+impl Group {
+    pub fn tightest_bar(&self) -> Option<&Bar> {
+        self.bars.iter().max_by_key(|bar| bar.percent)
+    }
+}
+
+/// The optional parts of the sidebar footer, tried in order until the next part does not fit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "kind", content = "index", rename_all = "camelCase")]
+pub enum FooterPart {
+    Account(usize),
+    AccountText(usize),
+    SyncCounts,
+}
+
+pub fn footer_parts(percent: &[u32]) -> Vec<FooterPart> {
+    let mut parts = Vec::new();
+    if let Some((index, share)) = percent.iter().enumerate().max_by_key(|(_, share)| *share) {
+        parts.push(FooterPart::Account(index));
+        if *share >= crate::design::usage::TEXT_FROM {
+            parts.push(FooterPart::AccountText(index));
+        }
+        parts.extend((0..percent.len()).filter(|i| *i != index).map(FooterPart::Account));
+    }
+    parts.push(FooterPart::SyncCounts);
+    parts
+}
+
 /// The panel. Empty: hidden.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Panel {

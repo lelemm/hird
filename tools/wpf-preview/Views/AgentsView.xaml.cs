@@ -14,7 +14,6 @@ public partial class AgentsView : UserControl
     private readonly ObservableCollection<AgentsEntry> _pill = new();
     private readonly ObservableCollection<AgentsEntry> _card = new();
     private readonly ObservableCollection<AgentsEntry> _dock = new();
-    private readonly ObservableCollection<AgentsEntry> _dockParent = new();
     private readonly Dictionary<string, AgentsEntry> _entries = new(StringComparer.Ordinal);
     private readonly Dictionary<string, AgentsRow> _rows = new(StringComparer.Ordinal);
     private readonly Dictionary<string, bool> _folds = new(StringComparer.Ordinal);
@@ -27,16 +26,36 @@ public partial class AgentsView : UserControl
     internal event Action? HoverPreviewEnded;
     private string _mode = "pill";
     private bool _dockFolded;
+    private bool _canDock;
+    private string _siblingsLabel = "";
+    private string _showFewerLabel = "";
     private string _firstHidden = "";
     private string _budgetId = "";
     private AgentsAction? _continueBudget;
     private JsonElement _timeMenu;
     private ContextMenu? _menu;
-    private bool _suppressPillFocus;
+    private bool _agentMenuOpen;
+    private bool MenuOpen => _agentMenuOpen || _menu is not null;
     private bool _focusCard;
     private bool _scrollHidden;
     private bool _keyboardCard;
-    private double? _heightLimit;
+    private JsonElement _pills;
+    private JsonElement _budgetPill;
+    private List<AgentsGroup> _groups = [];
+    private int _pillVariant = -1;
+    private bool _openAtOverflow;
+    private double _pillHeight;
+    private Button? _compactTrigger;
+    private Canvas? _cardOverlay;
+    private bool CardOpen => Card.Visibility == Visibility.Visible;
+    private event Action? CardVisibilityChanged;
+    internal bool CompactCard => _compactTrigger is not null;
+    private FrameworkElement? _returnFocus;
+    private string? _focusAfterModeChange;
+    internal double PillFitHeight { get; private set; }
+    internal string CompactLabel { get; private set; } = "";
+    internal int CompactCount { get; private set; }
+    internal bool CompactAttention { get; private set; }
     private double _pillFraction = .5;
     private bool _draggingPill;
     private bool _waitForExit;
@@ -49,7 +68,6 @@ public partial class AgentsView : UserControl
         PillItems.ItemsSource = _pill;
         CardRows.ItemsSource = _card;
         DockRows.ItemsSource = _dock;
-        DockParent.ItemsSource = _dockParent;
         Docked.IsVisibleChanged += (_, _) =>
         {
             if (!Docked.IsVisible)
@@ -57,12 +75,7 @@ public partial class AgentsView : UserControl
         };
         foreach (var rows in new[] { CardRows, DockRows })
             rows.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, _) => TrackHover()));
-        Floating.Closed += (_, _) => CancelHoverPreview();
         Pill.RenderTransform = _pillPosition;
-        Floating.CustomPopupPlacementCallback = (size, target, _) =>
-        [
-            new(new Point(target.Width - size.Width, (target.Height - size.Height) / 2 + CardOffset(size.Height)), PopupPrimaryAxis.Vertical)
-        ];
         FloatingAnchor.MouseMove += (_, _) => { if (_draggingPill) UpdatePillDrag(); };
         FloatingAnchor.MouseLeftButtonUp += (_, _) =>
         {
@@ -84,8 +97,8 @@ public partial class AgentsView : UserControl
         _closeTimer.Tick += (_, _) =>
         {
             _closeTimer.Stop();
-            if (!Pill.IsMouseOver && !Card.IsMouseOver && !FloatingGrip.IsDragging && !_keyboardCard &&
-                _menu is null && FindChild<PullRequestBadge>(Card, badge => badge.IsFlyoutOpen) is null)
+            if (_compactTrigger is null && !Pill.IsMouseOver && !Card.IsMouseOver && !FloatingGrip.IsDragging && !_keyboardCard &&
+                !MenuOpen && FindChild<PullRequestBadge>(Card, badge => badge.IsFlyoutOpen) is null)
                 CloseCard();
         };
         Loaded += (_, _) => ApplyMode();
@@ -103,10 +116,8 @@ public partial class AgentsView : UserControl
     internal void ObservePrRows(Action changed)
     {
         VisibleListRows.Observe(DockRows, changed);
-        VisibleListRows.Observe(DockParent, changed);
         VisibleListRows.Observe(CardRows, changed);
-        Floating.Opened += (_, _) => changed();
-        Floating.Closed += (_, _) => changed();
+        CardVisibilityChanged += changed;
     }
 
     internal IEnumerable<string> VisiblePrRows()
@@ -114,14 +125,14 @@ public partial class AgentsView : UserControl
         if (!AreRowsVisible)
             return [];
         var visible = IsDocked
-            ? VisibleListRows.Read(DockRows).Concat(VisibleListRows.Read(DockParent))
+            ? VisibleListRows.Read(DockRows)
             : VisibleListRows.Read(CardRows);
         return visible.OfType<AgentsEntry>()
             .Where(entry => entry.Kind is "dockRow" or "cardRow" && entry.Data.CanOpen)
             .Select(entry => entry.CommandId);
     }
 
-    internal bool AreRowsVisible => IsVisible && (IsDocked || Floating.IsOpen);
+    internal bool AreRowsVisible => IsVisible && IsDocked || CardOpen;
 
     internal bool IsDocked => _mode == "docked" && !_dockFolded;
 
@@ -137,35 +148,125 @@ public partial class AgentsView : UserControl
     internal void SetFloatingViewport(double height)
     {
         _floatingViewport = height;
-        if (Floating.IsOpen)
+        UpdatePill();
+        if (CardOpen)
             UpdateFloatingHeight();
         PositionFloating();
     }
 
-    private void UpdateFloatingHeight()
+    internal void AttachCard(Canvas overlay)
     {
-        var height = _floatingViewport > 0 ? _floatingViewport : 600;
-        Card.MaxHeight = Math.Min(_heightLimit ?? double.PositiveInfinity, Math.Max(1, height - 24));
+        _cardOverlay = overlay;
+        CardSource.Children.Remove(Card);
+        overlay.Children.Add(Card);
+        overlay.SizeChanged += (_, _) =>
+        {
+            if (CardOpen) UpdateFloatingHeight();
+            PositionCard();
+        };
     }
 
-    private double FloatingTravel => Math.Max(0, (_floatingViewport - Pill.ActualHeight) / 2 - 4);
+    internal void DismissCardOutside(DependencyObject? source)
+    {
+        if (!CardOpen || MenuOpen || source is null || source == Card || Card.IsAncestorOf(source))
+            return;
+        if (_compactTrigger is { } trigger && (source == trigger || trigger.IsAncestorOf(source)))
+            return;
+        CloseCard(force: true);
+    }
+
+    private void UpdateFloatingHeight()
+    {
+        var margin = DesignResources.Number("agentsPill.cardMargin");
+        var inset = DesignResources.Number("space.s");
+        var width = DesignResources.Number("agentsPill.cardWidth");
+        if (_cardOverlay is { ActualWidth: > 0 } overlay)
+            width = Math.Min(width, Math.Max(1, overlay.ActualWidth - 2 * inset));
+        Card.Width = width;
+        Card.MaxHeight = Math.Max(1, _floatingViewport - 2 * margin);
+    }
+
+    internal void PrepareCapture()
+    {
+        if (_mode == "card") OpenCard(hidden: _openAtOverflow, capturing: true);
+    }
+
+    private void PositionCard()
+    {
+        if (!CardOpen || _cardOverlay is not { ActualWidth: > 0 } overlay) return;
+        var inset = DesignResources.Number("space.s");
+        var origin = _floatingViewport > 0 && FloatingAnchor.ActualHeight > 0
+            ? FloatingAnchor.TranslatePoint(new Point(), overlay) : new Point();
+        var width = Card.Width;
+        var height = Card.ActualHeight;
+        if (_compactTrigger is { Visibility: Visibility.Visible } trigger)
+        {
+            var button = trigger.TranslatePoint(new Point(trigger.ActualWidth, trigger.ActualHeight), overlay);
+            var left = Math.Clamp(button.X - width, inset, Math.Max(inset, overlay.ActualWidth - inset - width));
+            var top = Math.Max(origin.Y, button.Y) + inset;
+            Canvas.SetLeft(Card, left);
+            Canvas.SetTop(Card, top);
+        }
+        else
+        {
+            Canvas.SetLeft(Card, Math.Max(inset, origin.X + FloatingAnchor.ActualWidth - width));
+            Canvas.SetTop(Card, origin.Y + (FloatingAnchor.ActualHeight - height) / 2 + CardOffset(height));
+        }
+    }
+
+    private double FloatingTravel => Math.Max(0, (_floatingViewport - _pillHeight) / 2
+        - DesignResources.Number("agentsPill.edge"));
 
     private double CardOffset(double height)
     {
-        double travel = Math.Max(0, (_floatingViewport - height) / 2 - 12);
+        double travel = Math.Max(0, (_floatingViewport - height) / 2
+            - DesignResources.Number("agentsPill.cardMargin"));
         return Math.Clamp(_pillPosition.Y, -travel, travel);
+    }
+
+    internal void SetCompactTrigger(Button? trigger)
+    {
+        if (_compactTrigger == trigger) return;
+        bool restoreFocus = _compactTrigger?.IsKeyboardFocused == true || Pill.IsKeyboardFocusWithin;
+        _compactTrigger = trigger;
+        FloatingGrip.Visibility = Show(trigger is null);
+        if (CardOpen) UpdateFloatingHeight();
+        PositionCard();
+        ApplyMode();
+        if (restoreFocus)
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(FocusTrigger));
+    }
+
+    internal void OpenCompact(Button trigger)
+    {
+        if (CardOpen) CloseCard(force: true, focusPill: true);
+        else
+        {
+            _returnFocus = trigger;
+            OpenCard(focus: true);
+        }
+    }
+
+    private void FocusTrigger()
+    {
+        if (_compactTrigger is { IsVisible: true } trigger) trigger.Focus();
+        else if (_returnFocus is { IsVisible: true, Focusable: true } previous) previous.Focus();
+        else if (Pill.IsVisible)
+            (FindChild<Button>(Pill, button => button.IsEnabled && button.Focusable) as FrameworkElement ?? Pill).Focus();
     }
 
     private void PositionFloating()
     {
+        if (_pills.ValueKind != JsonValueKind.Array) return;
         var travel = FloatingTravel;
         var offset = (2 * _pillFraction - 1) * travel;
         _pillPosition.Y = offset;
-        Floating.VerticalOffset = offset;
+        PositionCard();
     }
 
     private void OnFloatingDrag(object sender, DragDeltaEventArgs e)
     {
+        if (_compactTrigger is not null) return;
         _draggingPill = true;
         CloseCard(force: true);
         if (FloatingAnchor.CaptureMouse())
@@ -178,8 +279,8 @@ public partial class AgentsView : UserControl
     {
         double travel = FloatingTravel;
         if (travel <= 0) return;
-        double top = Mouse.GetPosition(FloatingAnchor).Y - FloatingAnchor.ActualHeight / 2 - 20;
-        _pillFraction = Math.Clamp(.5 + (top + Pill.ActualHeight / 2) / (2 * travel), 0, 1);
+        double top = Mouse.GetPosition(FloatingAnchor).Y - FloatingAnchor.ActualHeight / 2 - DesignResources.Number("agentsPill.dragGrip");
+        _pillFraction = Math.Clamp(.5 + (top + _pillHeight / 2) / (2 * travel), 0, 1);
         PositionFloating();
     }
 
@@ -202,6 +303,8 @@ public partial class AgentsView : UserControl
             CancelHoverPreview();
             if (threadId != _floatingDestination)
             {
+                _returnFocus = null;
+                _focusAfterModeChange = null;
                 CloseCard(force: true);
                 ScrollToTop(CardRows);
             }
@@ -209,12 +312,31 @@ public partial class AgentsView : UserControl
             ScrollToTop(DockRows);
         }
 
+        _openAtOverflow = view.BoolField("openAtOverflow");
         _mode = view.StringField("mode");
         if (_mode == "")
             _mode = "pill";
 
-        int maxHeight = view.Number("maxHeight");
-        _heightLimit = maxHeight > 0 ? maxHeight : null;
+        _pills = view.Field("pills").Snapshot();
+        _budgetPill = view.Field("budgetPill").Snapshot();
+        _pillVariant = -1;
+        var compact = view.Field("compact");
+        CompactCount = compact.Number("count");
+        CompactLabel = compact.StringField("label");
+        CompactAttention = compact.BoolField("attention");
+        var title = view.StringField("title");
+        CardTitle.Text = DockTitle.Text = title;
+        Pill.ToolTip = title;
+        var labels = view.Field("labels");
+        DockButton.Content = labels.StringField("dock");
+        UndockButton.Content = labels.StringField("undock");
+        UndockButton.ToolTip = labels.StringField("undockTip");
+        FloatingGrip.ToolTip = labels.StringField("move");
+        System.Windows.Automation.AutomationProperties.SetName(FloatingGrip, labels.StringField("move"));
+        MarkCard.Content = MarkDock.Content = labels.StringField("markRead");
+        _siblingsLabel = labels.StringField("siblings");
+        _showFewerLabel = labels.StringField("showFewer");
+        System.Windows.Automation.AutomationProperties.SetName(Pill, title);
 
         JsonElement budget = view.Field("budget");
         _budgetId = budget.StringField("id");
@@ -222,7 +344,7 @@ public partial class AgentsView : UserControl
         _timeMenu = budget.Field("timeMenu").Snapshot();
         bool exhausted = budget.BoolField("exhausted");
 
-        List<AgentsGroup> groups = ReadGroups(view);
+        List<AgentsGroup> groups = _groups = ReadGroups(view);
         Dictionary<string, AgentsRow> rows = groups.SelectMany(group => group.Rows)
             .ToDictionary(row => row.Id, StringComparer.Ordinal);
         foreach (JsonElement sibling in view.Array("siblings"))
@@ -234,7 +356,7 @@ public partial class AgentsView : UserControl
         foreach (string id in _rows.Keys.Except(rows.Keys).ToArray())
             _rows.Remove(id);
 
-        DockButton.IsEnabled = view.BoolField("canDock", true);
+        _canDock = view.BoolField("canDock", true);
         UndockButton.IsEnabled = view.BoolField("canUndock", true);
         bool canMark = view.BoolField("canMarkRead");
         MarkCard.Visibility = Show(view.BoolField("canMarkReadCard", canMark));
@@ -265,19 +387,17 @@ public partial class AgentsView : UserControl
         }
 
         HashSet<string> used = new(StringComparer.Ordinal);
-        var pill = BuildPill(view.Field("pill"), groups, exhausted, hasBudget, used);
         var card = BuildCard(view.Field("cardGroups"), groups, rows, used);
-        var dock = BuildDock(view.Array("siblings").Select(s => s.StringField("id")), groups, rows, used);
-        var dockParent = BuildDockParent(view.Field("root"), groups, used);
-        Synchronize(_pill, pill);
+        var dock = BuildDock(view.Field("spawnedBy"), view.Array("siblings").Select(s => s.StringField("id")), groups, rows, used);
+        UpdatePill();
         Synchronize(_card, card, CardRows);
         Synchronize(_dock, dock, DockRows);
-        Synchronize(_dockParent, dockParent, DockParent);
-        foreach (string id in _entries.Keys.Except(used).ToArray())
+        foreach (string id in _entries.Keys.Where(id => !id.StartsWith("pill/", StringComparison.Ordinal)).Except(used).ToArray())
             _entries.Remove(id);
 
         Visibility = Show(view.BoolField("visible", rows.Count > 0));
         ApplyMode();
+        if (_openAtOverflow && CardOpen) OpenCard(hidden: true);
         TrackHover();
     }
 
@@ -327,52 +447,60 @@ public partial class AgentsView : UserControl
         return row;
     }
 
-    private List<AgentsEntry> BuildPill(JsonElement view, List<AgentsGroup> groups, bool exhausted,
-        bool hasBudget, HashSet<string> used)
+    private void UpdatePill()
     {
-        List<AgentsEntry> result = new();
-        if (exhausted)
-            result.Add(Entry("pill", "pillLabel", "budget", new() { Title = "Ⅱ", Tooltip = "Agent budget reached · Continue in this card", MarkColor = Palette.Brush("YaacFailure") }, used));
+        if (_pills.ValueKind != JsonValueKind.Array || _pills.GetArrayLength() == 0) return;
+        int index = 0;
+        while (index + 1 < _pills.GetArrayLength()
+            && _pills[index + 1].GetProperty("fromHeight").GetDouble() <= _floatingViewport)
+            index++;
+        if (index == _pillVariant) return;
+        _pillVariant = index;
+        var layout = _pills[index];
+        _pillHeight = layout.GetProperty("height").GetDouble();
+        Pill.Height = _pillHeight;
+        PillFitHeight = layout.GetProperty("fitHeight").GetDouble();
+        _firstHidden = layout.StringField("firstHiddenId");
 
-        var all = groups.SelectMany(group => group.Rows).ToArray();
-        var displayed = (view.Field("rowIds").ValueKind == JsonValueKind.Array
-            ? view.Ids("rowIds") : all.Take(7).Select(row => row.Id))
-            .Distinct(StringComparer.Ordinal)
-            .Select((id, index) => (id, index))
+        HashSet<string> used = new(StringComparer.Ordinal);
+        List<AgentsEntry> result = [];
+        if (_budgetPill.ValueKind == JsonValueKind.Object)
+            result.Add(Entry("pill", "pillLabel", "budget", new() {
+                Title = _budgetPill.StringField("glyph"), Tooltip = _budgetPill.StringField("tip"),
+                Height = DesignResources.Number("agentsPill.budget"), MarkColor = Palette.Brush("YaacFailure"),
+            }, used));
+
+        var displayed = layout.Ids("rowIds").Select((id, index) => (id, index))
             .ToDictionary(row => row.id, row => row.index, StringComparer.Ordinal);
         bool hasGroup = false;
-        foreach (AgentsGroup group in groups)
+        foreach (AgentsGroup group in _groups)
         {
             var visible = group.Rows.Where(row => displayed.ContainsKey(row.Id)).OrderBy(row => displayed[row.Id]).ToArray();
-            if (visible.Length == 0)
-                continue;
-            if (hasGroup)
-                result.Add(Entry("pill", "rule", group.Id, new(), used));
+            if (visible.Length == 0) continue;
+            if (hasGroup) result.Add(Entry("pill", "rule", group.Id, new(), used));
             hasGroup = true;
-            if (group.Glyph != "")
-                result.Add(Entry("pill", "pillLabel", group.Id, new() { Title = group.Glyph, Tooltip = group.Label }, used));
+            result.Add(Entry("pill", "pillLabel", group.Id, new() {
+                Title = group.Glyph, Tooltip = group.Label, Height = DesignResources.Number("agentsPill.label"),
+            }, used));
             foreach (AgentsRow row in visible)
                 result.Add(RowEntry("pill", "pillRow", row, used));
         }
 
-        int hidden = view.Number("hidden", all.Count(row => !displayed.ContainsKey(row.Id)));
-        int alive = view.Number("alive");
-        _firstHidden = view.StringField("firstHiddenId", all.FirstOrDefault(row => !displayed.ContainsKey(row.Id))?.Id ?? "");
-        if (hidden > 0)
+        if (layout.Field("more") is { ValueKind: JsonValueKind.Object } more)
         {
-            if (hasGroup)
-                result.Add(Entry("pill", "rule", "more", new(), used));
-            var data = new AgentsData
-            {
-                Title = alive > 0 ? $"more\n({hidden})\n{alive} alive" : $"more\n({hidden})",
-                Tooltip = alive > 0 ? $"more ({hidden} · {alive} alive)" : $"more ({hidden})",
-                Attention = view.Number("needsYou") > 0
-            };
-            result.Add(Entry("pill", "more", "", data, used));
+            if (hasGroup) result.Add(Entry("pill", "rule", "more", new(), used));
+            var entry = Entry("pill", "more", "", new() {
+                Title = more.StringField("title"), Count = more.StringField("count"),
+                Activity = more.StringField("activity"), Tooltip = more.StringField("label"),
+                Attention = more.BoolField("attention"), Height = more.GetProperty("height").GetDouble(),
+            }, used);
+            entry.AutomationId = "agents.more";
+            result.Add(entry);
         }
-        if (result.Count == 0 && hasBudget)
-            result.Add(Entry("pill", "pillLabel", "budget", new() { Title = "⇄", Tooltip = "Related agents" }, used));
-        return result;
+        Synchronize(_pill, result);
+        foreach (string id in _entries.Keys.Where(id => id.StartsWith("pill/", StringComparison.Ordinal)).Except(used).ToArray())
+            _entries.Remove(id);
+        PositionFloating();
     }
 
     private List<AgentsEntry> BuildCard(JsonElement view, List<AgentsGroup> groups,
@@ -405,14 +533,26 @@ public partial class AgentsView : UserControl
         }
     }
 
-    private List<AgentsEntry> BuildDock(IEnumerable<string> siblingIds, List<AgentsGroup> groups, Dictionary<string, AgentsRow> rows,
+    private static Thickness SectionGap => new(0, DesignResources.Number("space.s"), 0, 0);
+
+    private List<AgentsEntry> BuildDock(JsonElement spawnedBy, IEnumerable<string> siblingIds, List<AgentsGroup> groups, Dictionary<string, AgentsRow> rows,
         HashSet<string> used)
     {
-        List<AgentsEntry> result = new();
+        List<AgentsEntry> result = [];
+        if (spawnedBy.ValueKind == JsonValueKind.Object)
+        {
+            var id = spawnedBy.StringField("id");
+            var data = new AgentsData { Title = spawnedBy.StringField("text"), Detail = spawnedBy.StringField("link"), CanOpen = id != "" };
+            var entry = Entry("dock", "spawnedBy", "", data, used);
+            entry.CommandId = id;
+            result.Add(entry);
+            if (spawnedBy.StringField("root") is { Length: > 0 } root)
+                result.Add(Entry("dock", "info", "root", new() { Title = root }, used));
+        }
         var siblings = siblingIds.Where(rows.ContainsKey).Select(id => rows[id]).ToArray();
         if (siblings.Length > 0)
         {
-            result.Add(Entry("dock", "heading", "siblings", new() { Title = "Siblings" }, used));
+            result.Add(Entry("dock", "heading", "siblings", new() { Title = _siblingsLabel, Anchor = "agents.section.siblings", SectionMargin = SectionGap }, used));
             foreach (var sibling in siblings)
                 result.Add(RowEntry("dock", "dockRow", sibling, used));
         }
@@ -422,10 +562,8 @@ public partial class AgentsView : UserControl
                 && !group.Docked.Ids("rowIds").Any() && !group.Docked.Ids("foldIds").Any())
                 continue;
 
-            string heading = (group.Docked.OptionalNumber("count") ?? group.Count) is int count
-                ? $"{group.Label} ({count})"
-                : group.Label;
-            result.Add(Entry("dock", "heading", group.Id, new() { Title = heading }, used));
+            string heading = group.Docked.StringField("heading");
+            result.Add(Entry("dock", "heading", group.Id, new() { Title = heading, Anchor = "agents.section." + (group.Id == "contacts" ? "in-contact" : group.Id), SectionMargin = SectionGap }, used));
 
             var groupRows = group.Rows.Select(row => row.Id).ToHashSet(StringComparer.Ordinal);
             var foldedIds = group.Docked.Ids("foldIds").Where(groupRows.Contains).Distinct(StringComparer.Ordinal).ToArray();
@@ -441,44 +579,24 @@ public partial class AgentsView : UserControl
             if (folded.Count == 0)
                 continue;
             bool expanded = _folds.GetValueOrDefault(group.Id);
-            var fold = Entry("dock", "fold", group.Id, new() { Title = group.Docked.StringField("foldLabel", $"{folded.Count} inactive") }, used);
+            var fold = Entry("dock", "fold", group.Id, new() { Title = group.Docked.StringField("foldLabel") }, used);
             fold.GroupId = group.Id;
+            fold.ClosedLabel = fold.Data.Title;
+            if (expanded) fold.Data = fold.Data with { Title = _showFewerLabel };
             fold.FoldRows = folded;
             fold.Expanded = expanded;
-            result.Add(fold);
             if (expanded)
                 result.AddRange(folded);
+            result.Add(fold);
         }
         return result;
     }
 
-    private List<AgentsEntry> BuildDockParent(JsonElement root, List<AgentsGroup> groups, HashSet<string> used)
-    {
-        List<AgentsEntry> result = [Entry("dock", "heading", "spawnedBy", new() { Title = "Spawned by" }, used)];
-        AddRoot(result, root, used);
-        var parent = groups.FirstOrDefault(group => group.Id == "spawnedBy")?.Rows.FirstOrDefault();
-        result.Add(parent is null
-            ? Entry("dock", "info", "you", new() { Title = "started by you" }, used)
-            : RowEntry("dock", "dockRow", parent, used));
-        return result;
-    }
-
-    private void AddRoot(List<AgentsEntry> result, JsonElement root, HashSet<string> used)
-    {
-        string title = root.StringField("title");
-        if (title == "")
-            return;
-        string id = root.StringField("id");
-        bool canOpen = root.BoolField("canOpen") && id != "";
-        var data = new AgentsData { Title = $"root: {title}", CanOpen = canOpen };
-        var entry = Entry("dock", canOpen ? "root" : "info", "root", data, used);
-        entry.CommandId = id;
-        result.Add(entry);
-    }
-
     private AgentsEntry RowEntry(string surface, string kind, AgentsRow row, HashSet<string> used)
     {
-        var entry = Entry(surface, kind, row.Id, row.Data, used);
+        var data = kind == "pillRow" ? row.Data with { Unseen = row.Data.PillUnseen } : row.Data;
+        var entry = Entry(surface, kind, row.Id, data, used);
+        entry.AutomationId = $"agents.{surface}.row.{row.Id.Replace('/', ':')}";
         entry.CommandId = row.CommandId;
         entry.RowId = row.Id;
         entry.Actions = row.Actions;
@@ -542,17 +660,31 @@ public partial class AgentsView : UserControl
     private void ApplyMode()
     {
         bool docked = IsDocked;
-        Pill.Visibility = docked ? Visibility.Collapsed : Floating.IsOpen ? Visibility.Hidden : Visibility.Visible;
+        Pill.Visibility = docked || _compactTrigger is not null ? Visibility.Collapsed : CardOpen ? Visibility.Hidden : Visibility.Visible;
         Docked.Visibility = Show(docked);
-        if (!IsVisible || docked && Floating.IsOpen)
+        DockButton.Visibility = Show(_canDock);
+        DockButton.IsEnabled = DockButton.Visibility == Visibility.Visible;
+        if (Visibility != Visibility.Visible || docked && CardOpen)
             CloseCard(force: true);
         else if (_mode == "card" && IsLoaded)
             OpenCard();
+        if (_focusAfterModeChange == _mode)
+        {
+            _focusAfterModeChange = null;
+            if (!docked && CardOpen) CloseCard(force: true);
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+            {
+                if (IsDocked) UndockButton.Focus();
+                else FocusTrigger();
+            }));
+        }
     }
 
-    private void OpenCard(bool focus = false, bool hidden = false)
+    private void OpenCard(bool focus = false, bool hidden = false, bool capturing = false)
     {
-        if (!IsLoaded || !IsVisible || IsDocked || _draggingPill || _waitForExit)
+        if (Visibility != Visibility.Visible || IsDocked || _draggingPill || _waitForExit)
+            return;
+        if (!capturing && (!IsLoaded || _compactTrigger is null && !IsVisible))
             return;
 
         _closeTimer.Stop();
@@ -560,10 +692,14 @@ public partial class AgentsView : UserControl
         _scrollHidden |= hidden;
         _keyboardCard |= focus;
         UpdateFloatingHeight();
-        if (!Floating.IsOpen)
-            Floating.IsOpen = true;
-        else if (_focusCard || _scrollHidden)
-            ScheduleCardPosition();
+        if (!CardOpen)
+        {
+            Card.Visibility = Visibility.Visible;
+            if (_compactTrigger is null) Pill.Visibility = Visibility.Hidden;
+            PositionCard();
+            CardVisibilityChanged?.Invoke();
+        }
+        if (_focusCard || _scrollHidden) ScheduleCardPosition();
     }
 
     private void CloseCard(bool force = false, bool focusPill = false)
@@ -575,15 +711,19 @@ public partial class AgentsView : UserControl
         _focusCard = false;
         _scrollHidden = false;
         _keyboardCard = false;
+        if (_agentMenuOpen && Window.GetWindow(this) is MainWindow window) window.DismissDialogMenu();
         if (_menu is not null)
             _menu.IsOpen = false;
-        Floating.IsOpen = false;
-        Pill.Visibility = Show(!IsDocked);
-        if (focusPill && Pill.IsVisible)
+        if (CardOpen)
         {
-            _suppressPillFocus = true;
-            Pill.Focus();
-            _suppressPillFocus = false;
+            Card.Visibility = Visibility.Collapsed;
+            CancelHoverPreview();
+            CardVisibilityChanged?.Invoke();
+        }
+        Pill.Visibility = Show(!IsDocked && _compactTrigger is null);
+        if (focusPill)
+        {
+            FocusTrigger();
         }
     }
 
@@ -591,7 +731,7 @@ public partial class AgentsView : UserControl
     {
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
         {
-            if (!Floating.IsOpen)
+            if (!CardOpen)
                 return;
 
             bool focus = _focusCard;
@@ -600,7 +740,10 @@ public partial class AgentsView : UserControl
             if (hidden && _card.FirstOrDefault(item => item.RowId == _firstHidden && item.RowId != "") is { } row)
                 ScrollToRow(CardRows, row, focus && row.Data.CanOpen);
             else if (focus)
-                Card.MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
+            {
+                if (DockButton.IsEnabled) DockButton.Focus();
+                else Card.MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
+            }
         }));
     }
 
@@ -641,11 +784,6 @@ public partial class AgentsView : UserControl
     internal void DismissFloatingCard() => CloseCard(force: true);
 
     private void OnUnloaded(object sender, RoutedEventArgs e) => DismissFloatingCard();
-    private void OnFloatingOpened(object sender, EventArgs e)
-    {
-        Pill.Visibility = Visibility.Hidden;
-        ScheduleCardPosition();
-    }
     private void OnPillEnter(object sender, MouseEventArgs e) => OpenCard();
     private void OnCardEnter(object sender, MouseEventArgs e)
     {
@@ -664,17 +802,11 @@ public partial class AgentsView : UserControl
         _closeTimer.Start();
     }
 
-    private void OnPillFocus(object sender, KeyboardFocusChangedEventArgs e)
-    {
-        if (!_suppressPillFocus)
-            OpenCard(focus: true);
-    }
-
     private void OnPillFocusLost(object sender, KeyboardFocusChangedEventArgs e)
     {
         Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
         {
-            if (!Card.IsKeyboardFocusWithin && !Pill.IsKeyboardFocusWithin && _menu is null)
+            if (!Card.IsKeyboardFocusWithin && !Pill.IsKeyboardFocusWithin && !MenuOpen)
             {
                 _keyboardCard = false;
                 _closeTimer.Start();
@@ -683,25 +815,34 @@ public partial class AgentsView : UserControl
     }
 
     private void OnMoreEnter(object sender, MouseEventArgs e) => OpenCard(hidden: true);
-    private void OnMoreClick(object sender, RoutedEventArgs e) => OpenCard(hidden: true);
+    private void OnMoreClick(object sender, RoutedEventArgs e)
+    {
+        _returnFocus = sender as FrameworkElement;
+        OpenCard(focus: true, hidden: true);
+    }
 
     private void OnFloatingKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Escape && Floating.IsOpen)
+        if (e.Key == Key.Escape && CardOpen)
         {
             if (FindChild<PullRequestBadge>(Card, badge => badge.IsFlyoutFocused) is not null)
                 return;
             CloseCard(force: true, focusPill: true);
             e.Handled = true;
         }
-        else if (sender == Pill && e.Key is Key.Enter or Key.Space or Key.Left or Key.Down)
+        else if (sender == Pill && (e.Key is Key.Left or Key.Down || e.OriginalSource == Pill && e.Key is Key.Enter or Key.Space))
         {
-            OpenCard(focus: true, hidden: e.Key == Key.Down && _firstHidden != "");
+            _returnFocus = e.OriginalSource as FrameworkElement;
+            OpenCard(focus: true, hidden: e.OriginalSource is FrameworkElement { DataContext: AgentsEntry { Kind: "more" } });
             e.Handled = true;
         }
     }
 
-    private void OnDock(object sender, RoutedEventArgs e) => Command?.Invoke("agents.dock", null);
+    private void OnDock(object sender, RoutedEventArgs e)
+    {
+        _focusAfterModeChange = Card.IsKeyboardFocusWithin ? "docked" : null;
+        Command?.Invoke("agents.dock", null);
+    }
     private void OnAgentHover(object sender, MouseEventArgs e) => TrackHover();
     private void OnDockLeave(object sender, MouseEventArgs e) => CancelHoverPreview();
     internal void CancelHoverPreview() => SetHover(false, "");
@@ -712,15 +853,15 @@ public partial class AgentsView : UserControl
             return;
         ListBox list;
         if (Docked.IsVisible && Docked.IsMouseOver)
-            list = DockParent.IsMouseOver ? DockParent : DockRows;
-        else if (Floating.IsOpen && Card.IsMouseOver)
+            list = DockRows;
+        else if (CardOpen && Card.IsMouseOver)
             list = CardRows;
         else
             return;
         var source = list.IsMouseOver ? list.InputHitTest(Mouse.GetPosition(list)) as DependencyObject : null;
         while (source is not null && source != list)
         {
-            if (source is ListBoxItem { Content: AgentsEntry { Kind: "dockRow" or "cardRow", Data.CanOpen: true } row })
+            if (source is ListBoxItem { Content: AgentsEntry { Kind: "dockRow" or "cardRow" or "spawnedBy", Data.CanOpen: true } row })
             {
                 SetHover(true, row.CommandId);
                 return;
@@ -741,7 +882,11 @@ public partial class AgentsView : UserControl
         Command?.Invoke("agents.hover", new { owner = _threadId, inside, id });
     }
 
-    private void OnUndock(object sender, RoutedEventArgs e) => Command?.Invoke("agents.undock", null);
+    private void OnUndock(object sender, RoutedEventArgs e)
+    {
+        _focusAfterModeChange = Docked.IsKeyboardFocusWithin ? "pill" : null;
+        Command?.Invoke("agents.undock", null);
+    }
     private void OnMarkRead(object sender, RoutedEventArgs e) =>
         Command?.Invoke("agents.markRead", new { floating = ReferenceEquals(sender, MarkCard) });
     private void OnContinue(object sender, RoutedEventArgs e) => InvokeAction(_budgetId, _continueBudget);
@@ -833,7 +978,7 @@ public partial class AgentsView : UserControl
     {
         if (EntryOf(sender) is { Data.CanOpen: true, CommandId.Length: > 0 } entry)
         {
-            if (Floating.IsOpen && entry.Kind == "cardRow" && entry.CommandId != _threadId)
+            if (CardOpen && entry.Kind == "cardRow" && entry.CommandId != _threadId)
                 _floatingDestination = entry.CommandId;
             Command?.Invoke("agents.open", new { id = entry.CommandId });
         }
@@ -848,11 +993,12 @@ public partial class AgentsView : UserControl
             return;
 
         fold.Expanded = !fold.Expanded;
+        fold.Data = fold.Data with { Title = fold.Expanded ? _showFewerLabel : fold.ClosedLabel };
         _folds[fold.GroupId] = fold.Expanded;
         foreach (AgentsEntry row in fold.FoldRows)
         {
             if (fold.Expanded)
-                _dock.Insert(++index, row);
+                _dock.Insert(index++, row);
             else
                 _dock.Remove(row);
         }
@@ -876,11 +1022,12 @@ public partial class AgentsView : UserControl
 
     private void OnRowKeyDown(object sender, KeyEventArgs e)
     {
-        if ((e.Key == Key.Apps || e.Key == Key.F10 && Keyboard.Modifiers == ModifierKeys.Shift)
+        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        if ((key == Key.Apps || key == Key.F10 && Keyboard.Modifiers == ModifierKeys.Shift)
             && !PullRequestBadge.IsSource(e.OriginalSource)
             && sender is FrameworkElement row && EntryOf(row) is { Actions.Count: > 0 } entry)
         {
-            OpenMenu(row, entry, PlacementMode.Bottom);
+            OpenMenu(e.OriginalSource as FrameworkElement ?? row, entry, PlacementMode.Bottom);
             e.Handled = true;
         }
     }
@@ -893,7 +1040,7 @@ public partial class AgentsView : UserControl
 
     private void OnPrFlyoutChanged(object? sender, EventArgs e)
     {
-        if (Floating.IsOpen && sender is PullRequestBadge { IsFlyoutOpen: false })
+        if (CardOpen && sender is PullRequestBadge { IsFlyoutOpen: false })
             _closeTimer.Start();
     }
 
@@ -901,7 +1048,36 @@ public partial class AgentsView : UserControl
     {
         if (_menu is not null)
             _menu.IsOpen = false;
+        if (entry.Actions.All(action => action.Children.Count == 0) && Window.GetWindow(this) is MainWindow window)
+        {
+            window.DismissDialogMenu();
+            entry.MenuOpen = _agentMenuOpen = true;
+            var items = JsonSerializer.SerializeToElement(entry.Actions.Select(action => new
+            {
+                type = action.IsSeparator ? "gap" : "item",
+                id = action.Id,
+                label = action.Label,
+                @checked = action.Checked,
+                disabled = action.Enabled && action.Id != "" ? null : action.Detail,
+                danger = action.Danger,
+            }));
+            window.OpenDialogMenu(anchor, "agents", items,
+                id =>
+                {
+                    if (_rows.TryGetValue(entry.RowId, out var current))
+                        InvokeAction(current.CommandId, AgentsAction.Find(current.Actions, id));
+                },
+                placement == PlacementMode.MousePoint ? Mouse.GetPosition((IInputElement)window.Content) : null,
+                leadingCheck: entry.Actions.Any(action => action.Checked.HasValue),
+                onClose: () =>
+                {
+                    entry.MenuOpen = _agentMenuOpen = false;
+                    _closeTimer.Start();
+                });
+            return;
+        }
         var menu = new ContextMenu { PlacementTarget = anchor, Placement = placement };
+        System.Windows.Automation.AutomationProperties.SetAutomationId(menu, "agents.menu");
         foreach (AgentsAction action in entry.Actions)
             menu.Items.Add(action.IsSeparator ? new Separator() : MenuOption(entry, action));
         entry.MenuOpen = true;
@@ -910,6 +1086,8 @@ public partial class AgentsView : UserControl
             entry.MenuOpen = false;
             if (_menu == menu)
                 _menu = null;
+            if (placement == PlacementMode.Bottom && anchor.IsVisible && anchor.Focusable)
+                anchor.Focus();
             if (!Card.IsKeyboardFocusWithin && !Pill.IsKeyboardFocusWithin)
                 _keyboardCard = false;
             _closeTimer.Start();
@@ -929,6 +1107,7 @@ public partial class AgentsView : UserControl
             ToolTip = action.Detail != "" ? action.Detail : null
         };
         ToolTipService.SetShowOnDisabled(option, true);
+        System.Windows.Automation.AutomationProperties.SetAutomationId(option, $"agents.menu.{action.Id}");
         foreach (AgentsAction child in action.Children)
             option.Items.Add(child.IsSeparator ? new Separator() : MenuOption(entry, child));
         if (action.Children.Count == 0)

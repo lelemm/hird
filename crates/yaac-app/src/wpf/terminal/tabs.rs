@@ -5,11 +5,11 @@ use crate::preview_controller::Browsers;
 use crate::terminal::{Session, SessionState, Shells};
 use serde_json::{Value, json};
 use std::time::Instant;
-use yaac_core::{ThreadKey, attachments::DraftRef, client::Client};
+use yaac_core::{ThreadKey, attachments::DraftRef, client::Client, pane_view::{self, TerminalStatus}};
 
 pub(in crate::wpf) fn active(b: &Browsers, key: &ThreadKey, panel: bool) -> Option<(u64, u64)> {
     if panel {
-        if !b.chat_visible(key) {
+        if b.one_view || !b.chat_visible(key) {
             return None;
         }
         let p = b.terms.panel(key).filter(|p| p.open)?;
@@ -22,12 +22,53 @@ pub(in crate::wpf) fn active(b: &Browsers, key: &ThreadKey, panel: bool) -> Opti
     Some((a.active, session))
 }
 
-fn describe(id: u64, s: &Session) -> Value {
-    json!({ "kind":"terminal", "id":id, "title":s.title(), "shell":s.shell_name(), "cwd":s.cwd,
+fn describe(id: u64, s: &Session, shells: Option<&[yaac_protocol::TerminalShell]>) -> Value {
+    let status = match &s.state {
+        SessionState::Exited(code) => Some(TerminalStatus::Exited(*code)),
+        SessionState::Failed(error) => Some(TerminalStatus::Failed(error.clone())),
+        SessionState::Reconnecting => Some(TerminalStatus::Reconnecting),
+        _ => None,
+    };
+    let menu = |selected| {
+        pane_view::terminal_menu(selected, !s.live())
+            .into_iter()
+            .map(|action| {
+                let (id, label, shortcut) = action.menu();
+                json!({ "id": id, "label": label, "trailing": shortcut })
+            })
+            .collect::<Vec<_>>()
+    };
+    use pane_view::Tool;
+    let tools: serde_json::Map<_, _> = [Tool::TerminalSearch, Tool::TerminalClear, Tool::TerminalRestart,
+        Tool::TerminalSearchPrevious, Tool::TerminalSearchNext, Tool::TerminalSearchClose]
+        .into_iter().map(|tool| {
+            let (id, label, glyph) = tool.view();
+            (id.into(), json!({ "label": label, "glyph": glyph }))
+        }).collect();
+    let tab_menu = pane_view::terminal_tab_rows(shells).into_iter().map(|row| {
+        use pane_view::{TerminalTabChoice, TerminalTabRow};
+        match row {
+            TerminalTabRow::Heading { label } => json!({ "label": label, "type": "header" }),
+            TerminalTabRow::Choice { id, label, choice, detail } => {
+                let mut item = json!({ "id": id, "label": label, "trailing": detail });
+                if let TerminalTabChoice::New(shell) = choice {
+                    item["shell"] = json!(shell.path);
+                }
+                item
+            }
+        }
+    }).collect::<Vec<_>>();
+    let shell = s.shell_name();
+    json!({ "kind":"terminal", "id":id, "title":s.title(), "shell":shell, "cwd":s.cwd,
         "failed":matches!(s.state,SessionState::Failed(_)), "unread":s.unseen, "bell":u8::from(s.bell(Instant::now())),
         "exitCode":match s.state { SessionState::Exited(code)=>Some(code), _=>None },
         "error":match &s.state {SessionState::Failed(msg)=>Some(msg.as_str()),
-            SessionState::Reconnecting=>Some("Reconnecting…"), _=>None } })
+            SessionState::Reconnecting=>Some("Reconnecting…"), _=>None },
+        "location": pane_view::terminal_location(&shell, s.folder()),
+        "status": status.as_ref().map(TerminalStatus::label),
+        "menu": menu(false), "selectionMenu": menu(true), "tools": tools, "tabMenu": tab_menu,
+        "searchLabel": pane_view::SEARCH_TERMINAL,
+    })
 }
 
 pub(in crate::wpf) fn decorate(
@@ -42,10 +83,11 @@ pub(in crate::wpf) fn decorate(
         return;
     };
     let reason = crate::terminal::unavailable(client, key);
-    let shells = match b.terms.shells.get(&key.target) {
-        Some(Shells::Ready(shells)) => json!(shells),
-        _ => json!([]),
+    let shell_list = match b.terms.shells.get(&key.target) {
+        Some(Shells::Ready(shells)) => shells.as_slice(),
+        _ => &[],
     };
+    let shells = json!(shell_list);
     state["terminalReason"] = json!(reason);
     state["shells"] = shells.clone();
     if let Some(tabs) = state["tabs"].as_array_mut() {
@@ -56,19 +98,26 @@ pub(in crate::wpf) fn decorate(
             if let Some(TabKind::Terminal(sid)) = b.tab(key, id).map(|t| &t.kind)
                 && let Some(session) = b.terms.get(*sid)
             {
-                *tab = describe(id, session);
+                *tab = describe(id, session, None);
             }
         }
     }
     if let Some(p) = b.terms.panel(key) {
+        use yaac_core::pane_view::Tool;
+        let tool = |tool: Tool| {
+            let (id, label, glyph) = tool.view();
+            json!({ "id": id, "label": label, "glyph": glyph, "shortcut": tool.shortcut() })
+        };
         let tabs: Vec<_> = p
             .tabs
             .iter()
-            .filter_map(|&id| Some(describe(id, b.terms.get(id)?)))
+            .filter_map(|&id| Some(describe(id, b.terms.get(id)?, Some(shell_list))))
             .collect();
         state["terminalPanel"] = json!({ "thread":key.address(),"tabs":tabs, "active":p.active,
-            "open":p.open, "maximised":p.maximised, "share":prefs.panel_share,
-            "terminalReason":reason, "shells":shells });
+            "open":p.open && !b.one_view, "maximised":p.maximised && !b.one_view, "share":prefs.panel_share,
+            "terminalReason":reason, "shells":shells,
+            "maximiseTool":tool(if p.maximised { Tool::RestoreTerminalPanel } else { Tool::MaximiseTerminalPanel }),
+            "hideTool":tool(Tool::CloseTerminalPanel) });
     }
 }
 
@@ -255,17 +304,7 @@ pub(in crate::wpf) fn command(
                 "terminal.paste" => {
                     if let Some(text) = data["text"].as_str() {
                         terms.paste(client, id, text, !app.ui.terminal.confirm_multiline_paste);
-                        if terms
-                            .get(id)
-                            .is_some_and(|session| session.paste_confirm.is_some())
-                        {
-                            pipe.paste_token += 1;
-                            let lines = text.replace("\r\n", "\n").split(['\n', '\r']).count();
-                            pipe.paste_prompt = Some(
-                                json!({ "thread":key.address(), "tab":tab, "panel":pipe.panel,
-                                "token":pipe.paste_token, "lines":lines }),
-                            );
-                        }
+
                     }
                 }
                 _ => {

@@ -22,13 +22,13 @@ pub(crate) fn show(ui: &mut Ui, app: &mut YaacApp) {
     heading(ui, &p, "Skills", text::TITLE, "settings.title");
     ui.add_space(space::XL);
     header(ui, app, disabled);
-    ui.add_space(space::S);
+    ui.add_space(model::SKILL_ROW_LAYOUT.before_guidance);
     paragraph(ui, &p, GUIDANCE, text::CAPTION);
 
     let confirming_remove = app.catalog_settings.confirmation;
     let rows = model::rows(&app.client.state.catalog_skills, disabled);
     let mut opened = None;
-    ui.add_space(space::S);
+    ui.add_space(model::SKILL_ROW_LAYOUT.after_guidance);
     for skill in rows {
         if let Some(opener) = skill_row(ui, &p, &skill) {
             opened = Some((skill.id.to_owned(), opener));
@@ -48,7 +48,7 @@ pub(crate) fn show(ui: &mut Ui, app: &mut YaacApp) {
         status(ui, &p, "Working…", false);
     }
     if app.catalog_settings.draft.is_some() {
-        ui.add_space(space::L);
+        ui.add_space(model::EDITOR_LAYOUT.panel_gap);
         editor(ui, app, disabled);
     } else if let Some(opener) = app
         .catalog_settings
@@ -77,22 +77,18 @@ pub(crate) fn show(ui: &mut Ui, app: &mut YaacApp) {
 
 fn header(ui: &mut Ui, app: &mut YaacApp, disabled: Option<&str>) {
     let p = app.p;
-    let entries = [
-        ("new", "New skill"),
-        ("import", "Import folder…"),
-        ("refresh", "Refresh"),
-    ];
+    let entries = model::HEADER_CONTROLS;
     let widths = entries.map(|(_, label)| button_width(ui, label));
     let cluster = widths.iter().sum::<f32>() + space::S * 2.0;
     let width = ui.available_width();
-    let title_width = ux_side::width(ui, "Skill catalog", ux::font(text::SECTION));
+    let title_width = ux_side::width(ui, model::CATALOG, ux::font(text::SECTION));
     let stacked = title_width + cluster + space::L > width;
     let (head, _) = ui.allocate_exact_size(
         vec2(width, if stacked { row::ONE * 2.0 } else { row::ONE }),
         Sense::hover(),
     );
     let title = head.with_max_y(head.top() + row::ONE);
-    let ink = single_line(ui, title, "Skill catalog", text::SECTION, p.text, false);
+    let ink = single_line(ui, title, model::CATALOG, text::SECTION, p.text, false);
     ux_side::record_visible(
         ui,
         "settings.section.catalog",
@@ -146,20 +142,18 @@ fn button_width(ui: &Ui, label: &str) -> f32 {
 
 fn skill_row(ui: &mut Ui, p: &Palette, row: &model::Row<'_>) -> Option<Id> {
     let anchor = format!("settings.row.skill.{}", row.id);
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), row::TWO), Sense::hover());
-    let action_w = button_width(ui, "Edit");
+    let layout = model::SKILL_ROW_LAYOUT;
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), layout.height), Sense::hover());
+    let action_w = button_width(ui, model::OPEN_SKILL);
     let edit = Rect::from_center_size(
         pos2(rect.right() - action_w / 2.0, rect.center().y),
         vec2(action_w, control::HEIGHT),
     );
-    let status_w = ux_side::width(ui, model::mode(true), ux::font(text::UI));
-    let status_right = edit.left() - space::L;
+    let status_w = ux_side::width(ui, layout.status_sample, ux::font(text::UI));
+    let (name_right, status_right) = layout.column_right_edges(rect.right(), status_w, action_w);
     let name = Rect::from_min_max(
-        rect.left_top() + vec2(0.0, row::PAD_Y),
-        pos2(
-            status_right - status_w - space::L,
-            rect.top() + row::PAD_Y + text::UI.line,
-        ),
+        rect.left_top() + vec2(0.0, layout.pad_y),
+        pos2(name_right, rect.top() + layout.pad_y + layout.name_line_height),
     );
     let response = ui.interact(
         name,
@@ -221,7 +215,7 @@ fn skill_row(ui: &mut Ui, p: &Palette, row: &model::Row<'_>) -> Option<Id> {
         },
     );
     let edit_id = format!("{anchor}.action.edit");
-    if quiet_setting_action(ui, p, edit, &edit_id, "Edit", "Edit skill", row.unavailable) {
+    if quiet_setting_action(ui, p, edit, &edit_id, model::OPEN_SKILL, model::EDIT_SKILL, row.unavailable) {
         Some(Id::unique(edit_id))
     } else {
         response.clicked().then_some(response.id)
@@ -254,34 +248,28 @@ fn editor(ui: &mut Ui, app: &mut YaacApp, disabled: Option<&str>) {
         ui,
         &p,
         EDITOR,
-        if existing { "Edit skill" } else { "New skill" },
+        if existing { model::EDIT_SKILL } else { model::NEW_SKILL },
         |ui, p| {
             {
                 let draft = app.catalog_settings.draft.as_mut().unwrap();
                 field(
                     ui,
                     p,
-                    "skillId",
-                    "Skill ID",
+                    model::SKILL_ID,
                     &mut draft.id,
-                    "yaac.my-skill",
-                    1,
                     disabled.is_none() && !existing,
                     focus && !existing,
                 );
                 field(
                     ui,
                     p,
-                    "description",
-                    "Description",
+                    model::DESCRIPTION,
                     &mut draft.description,
-                    "",
-                    3,
                     disabled.is_none(),
                     focus && existing,
                 );
             }
-            ui.add_space(space::L);
+            ui.add_space(model::EDITOR_LAYOUT.field_gap);
             let automatic = app.catalog_settings.draft.as_ref().unwrap().automatic;
             let activation = Choice {
                 selected: if automatic {
@@ -291,16 +279,16 @@ fn editor(ui: &mut Ui, app: &mut YaacApp, disabled: Option<&str>) {
                 },
                 label: model::mode(automatic).into(),
                 options: vec![
-                    ChoiceOption::new("manual", "Manual"),
-                    ChoiceOption::new("auto", "Auto when relevant"),
+                    ChoiceOption::new("manual", model::mode(false)),
+                    ChoiceOption::new("auto", model::mode(true)),
                 ],
             };
             let (rect, _) =
-                ui.allocate_exact_size(vec2(ui.available_width(), row::ONE), Sense::hover());
+                ui.allocate_exact_size(vec2(ui.available_width(), model::EDITOR_LAYOUT.activation_height), Sense::hover());
             single_line(
                 ui,
                 rect.with_max_x(rect.center().x),
-                "Activation",
+                model::ACTIVATION,
                 text::CAPTION,
                 p.text2,
                 false,
@@ -310,7 +298,7 @@ fn editor(ui: &mut Ui, app: &mut YaacApp, disabled: Option<&str>) {
                     ui,
                     app,
                     SettingId::SkillActivation,
-                    "Activation",
+                    model::ACTIVATION,
                     &activation,
                     rect.right(),
                     rect.center().y,
@@ -323,29 +311,27 @@ fn editor(ui: &mut Ui, app: &mut YaacApp, disabled: Option<&str>) {
             field(
                 ui,
                 p,
-                "markdown",
-                "SKILL.md",
+                model::MARKDOWN,
                 &mut draft.markdown,
-                "",
-                5,
                 disabled.is_none(),
                 false,
             );
-            ui.add_space(space::XS);
+            ui.add_space(model::EDITOR_LAYOUT.summary_gap);
             paragraph(
                 ui,
                 p,
-                &format!("{} supporting files", draft.files.len()),
+                &model::file_summary(draft.files.len()),
                 text::CAPTION,
             );
             let disabled =
                 disabled.or(model::validate_catalog_description(draft.description.trim()).err());
             let removable = existing && !draft.bundled;
-            ui.add_space(space::XL);
+            ui.add_space(model::EDITOR_LAYOUT.actions_gap);
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = model::EDITOR_LAYOUT.action_spacing;
                 let save = ux::ButtonText {
                     variant: ButtonVariant::Primary,
-                    label: "Save skill",
+                    label: model::SAVE_SKILL,
                     hint: None,
                 };
                 let (rect, _) = ui.allocate_exact_size(ux::button_size(ui, &save), Sense::hover());
@@ -360,7 +346,7 @@ fn editor(ui: &mut Ui, app: &mut YaacApp, disabled: Option<&str>) {
                     },
                 );
                 response.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::Button, disabled.is_none(), "Save skill")
+                    egui::WidgetInfo::labeled(egui::Role::Button, disabled.is_none(), model::SAVE_SKILL)
                 });
                 let mut state = ux_side::state(&response, &id);
                 state.disabled |= disabled.is_some();
@@ -368,7 +354,7 @@ fn editor(ui: &mut Ui, app: &mut YaacApp, disabled: Option<&str>) {
                 if response.clicked() {
                     app.catalog_settings.save(&mut app.client);
                 }
-                for (key, label) in [("close", "Close editor"), ("remove", "Remove…")] {
+                for (key, label) in [("close", model::CLOSE_EDITOR), ("remove", model::REMOVE_SKILL)] {
                     if key == "remove" && !removable {
                         continue;
                     }
@@ -403,25 +389,21 @@ fn editor(ui: &mut Ui, app: &mut YaacApp, disabled: Option<&str>) {
 fn field(
     ui: &mut Ui,
     p: &Palette,
-    id: &str,
-    name: &str,
+    field: model::EditorField,
     value: &mut String,
-    placeholder: &str,
-    lines: u32,
     enabled: bool,
     focus: bool,
 ) {
-    ui.add_space(space::L);
-    paragraph(ui, p, name, text::CAPTION);
-    ui.add_space(space::LABEL_GAP);
-    let height = ux_dialog::field_h(lines);
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-    let anchor = format!("{EDITOR}.field.{id}");
+    ui.add_space(model::EDITOR_LAYOUT.field_gap);
+    paragraph(ui, p, field.label, text::CAPTION);
+    ui.add_space(model::EDITOR_LAYOUT.label_gap);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), field.height), Sense::hover());
+    let anchor = format!("{EDITOR}.field.{}", field.id);
     let widget = Id::unique(&anchor);
     let hover = ui.interact(rect, widget.with("plate"), Sense::hover());
     let mut state = ux_side::state(&hover, &anchor);
     state.focused |= ui.memory(|memory| memory.has_focus(widget));
-    let description = id == "description";
+    let description = field.wrap_single_line;
     let error = description
         .then(|| model::validate_catalog_description(value.trim()).err())
         .flatten();
@@ -431,11 +413,11 @@ fn field(
             if description {
                 ux_dialog::edit_wrapping_line(ui, p, rect, widget, value, state)
             } else {
-                ux_dialog::edit_text(ui, p, rect, widget, value, placeholder, lines, state)
+                ux_dialog::edit_text(ui, p, rect, widget, value, field.placeholder, field.lines, state)
             }
         })
         .inner;
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, enabled, name));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, enabled, field.label));
     if state.invalid
         && let Some(error) = error
     {

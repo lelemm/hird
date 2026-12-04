@@ -68,10 +68,18 @@ public partial class MainWindow
         BrowserDividerColumn.Width = new GridLength(active && !full ? 5 : 0);
         if (browserDragThread is null)
         {
-            var ratio = state.Value("ratio").ValueKind == JsonValueKind.Number
-                ? state.GetProperty("ratio").GetDouble() : .5;
-            BrowserChatColumn.Width = new GridLength(full ? 0 : active ? ratio : 1, GridUnitType.Star);
-            BrowserColumn.Width = new GridLength(full ? 1 : active ? 1 - ratio : 0, GridUnitType.Star);
+            if (active && !full && state.Value("splitChatWidth") is { ValueKind: JsonValueKind.Number } chatWidth)
+            {
+                BrowserChatColumn.Width = new GridLength(Math.Max(0, chatWidth.GetDouble() - BrowserDividerColumn.Width.Value));
+                BrowserColumn.Width = new GridLength(1, GridUnitType.Star);
+            }
+            else
+            {
+                var ratio = state.Value("ratio").ValueKind == JsonValueKind.Number
+                    ? state.GetProperty("ratio").GetDouble() : .5;
+                BrowserChatColumn.Width = new GridLength(full ? 0 : active ? ratio : 1, GridUnitType.Star);
+                BrowserColumn.Width = new GridLength(full ? 1 : active ? 1 - ratio : 0, GridUnitType.Star);
+            }
         }
         ThreadLocation.Visibility = showChatTab ? Visibility.Collapsed : Visibility.Visible;
         UpdateDockLayout();
@@ -82,7 +90,7 @@ public partial class MainWindow
     private bool CycleFullscreenTabs(string key, ModifierKeys modifiers, bool repeat)
     {
         if (!browserCanSwitchTabs || settingsOpen || SettingsPane.IsRecordingShortcut || CommanderOverlay.IsVisible
-            || (dialog?.IsVisible ?? false)) return false;
+            || TopModal is not null) return false;
         if (key == "Escape" && tabSwitchModifiers.HasValue)
         {
             FinishTabSwitch(false);
@@ -118,31 +126,8 @@ public partial class MainWindow
         if (TabSwitchRows.SelectedItem is { } selected) TabSwitchRows.ScrollIntoView(selected);
     }
 
-    private void BrowserExternalClicked(object sender, RoutedEventArgs e)
-    {
-        var thread = browserThread;
-        var dialog = Overlay("Open in browser", 350);
-        var panel = new StackPanel { Margin = new Thickness(16) };
-        panel.Children.Add(new TextBlock { Text = "Enter an address or port on this thread’s target." });
-        var address = new TextBox { Margin = new Thickness(0, 8, 0, 8) };
-        System.Windows.Automation.AutomationProperties.SetName(address, "Address or port");
-        panel.Children.Add(address);
-        var open = new Button { Content = "Open in browser", IsDefault = true, HorizontalAlignment = HorizontalAlignment.Right };
-        open.Click += (_, _) =>
-        {
-            if (address.Text.Trim().Length == 0) return;
-            Send("browser.openExternal", new { thread, url = address.Text });
-            dialog.Close();
-        };
-        panel.Children.Add(open);
-        dialog.Content = panel;
-        dialog.PreviewKeyDown += (_, args) =>
-        {
-            if (args.Key == Key.Escape) dialog.Close();
-        };
-        dialog.Show();
-        address.Focus();
-    }
+    private void BrowserExternalClicked(object sender, RoutedEventArgs e) =>
+        Send("browser.openExternalPrompt", new { thread = browserThread });
 
     private void BrowserChatSizeChanged(object sender, SizeChangedEventArgs e)
     {
@@ -164,8 +149,9 @@ public partial class MainWindow
 
     private void PersistBrowserRatio()
     {
-        var width = BrowserChatColumn.ActualWidth + BrowserColumn.ActualWidth;
+        var chat = BrowserChatColumn.ActualWidth + BrowserDividerColumn.ActualWidth;
+        var width = chat + BrowserColumn.ActualWidth;
         if (width > 0)
-            Send("browser.ratio", new { thread = browserThread, ratio = BrowserChatColumn.ActualWidth / width });
+            Send("browser.ratio", new { thread = browserThread, ratio = chat / width });
     }
 }

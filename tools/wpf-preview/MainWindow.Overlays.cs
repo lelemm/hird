@@ -5,19 +5,18 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Media;
+using Yaac.WpfPreview.Views;
 
 namespace Yaac.WpfPreview;
 
 public partial class MainWindow
 {
-    private UIElement? commanderPreviousFocus;
-    private bool renderingCommander;
-    private string? commanderStep;
-    private string commanderRenderedQuery = "";
     private TextBlock? dialogBody;
     private TextBlock? dialogHint;
     private Button? dialogSubmit;
     private Button? dialogCancel;
+    private Button? targetConfirmAlternate;
     private StackPanel? dialogFields;
     private StackPanel? dialogExtras;
     private PullRequestForm? pullRequestForm;
@@ -26,234 +25,223 @@ public partial class MainWindow
     private string? dialogExtrasSignature;
     private readonly Dictionary<string, Func<object?>> fieldValues = new();
 
-    private const double DialogWidth = 560;
+    private bool dialogDeciding;
+    private TextBlock? dialogError;
+    private bool dialogExplicit;
+    private bool dialogKeyless;
+    private bool dialogCtrlEnter;
+    private bool captureCalendarOpen;
+    private ulong sharedPullRequestEdit;
+    private ModalSurface? TopModal => ModalLayer.Children.Count > 1 ? ModalLayer.Children[^1] as ModalSurface : null;
 
-    private Window Overlay(string title, double maxHeight) => new()
-    {
-        Owner = this,
-        Title = title,
-        Width = DialogWidth * fontScale,
-        MaxHeight = maxHeight,
-        SizeToContent = SizeToContent.Height,
-        WindowStartupLocation = WindowStartupLocation.CenterOwner,
-        ShowInTaskbar = false,
-        FontFamily = FontFamily,
-        FontSize = FontSize,
-        Background = Palette.Brush("YaacCanvas"),
-        Foreground = Palette.Brush("YaacText"),
-    };
+    internal ModalSurface Overlay(string title, string width = "confirm") => new(this, title, width);
 
-    private void UpdateDialogWidth()
+    internal void AddModal(ModalSurface surface)
     {
-        if (dialog is not null)
-            dialog.Width = DialogWidth * fontScale;
+        DismissDialogMenu();
+        if (TopModal is { } previous) previous.Visibility = Visibility.Collapsed;
+        ComposerPane.DismissPickers();
+        AgentsPane.DismissFloatingCard();
+        CloseRailHover();
+        ModalLayer.Children.Add(surface);
+        ModalLayer.Visibility = Visibility.Visible;
     }
 
-    private void OpenCommander()
+    internal void RemoveModal(ModalSurface surface, IInputElement? opener)
     {
-        if (CommanderOverlay.IsVisible)
+        var wasTop = TopModal == surface;
+        if (wasTop) DismissDialogMenu();
+        ModalLayer.Children.Remove(surface);
+        if (!wasTop) return;
+        if (TopModal is { } next) next.Visibility = Visibility.Visible;
+        else
         {
-            Send("commander.close");
-            return;
+            ModalLayer.Visibility = Visibility.Collapsed;
+            ShowNextInboxDialog();
         }
-        var approval = TranscriptPane.FocusedApproval;
-        Send("commander.open", new { card = approval?.ActionId, threadId = approval?.ThreadId });
+        if (opener is UIElement { IsVisible: true, IsEnabled: true } element)
+            Keyboard.Focus(element);
+        else if (TopModal is { } modal) modal.Focus();
+        else if (!SettingsPane.IsVisible) TranscriptPane.FocusBackground();
     }
 
-    private void RenderCommander(JsonElement data)
+    private void ShowDialogError(string message)
     {
-        if (data.ValueKind != JsonValueKind.Object)
+        dialogDeciding = false;
+        if (dialogError is null) return;
+        dialogError.Text = message;
+        dialogError.Visibility = Visibility.Visible;
+    }
+
+    private Button DialogAction(string label, string kind)
+    {
+        var button = new Button { Content = label, Style = (Style)FindResource(kind is "primary" or "danger"
+            ? "YaacPrimaryButton" : "YaacQuietButton") };
+        button.SetResourceReference(MinHeightProperty, "Design.control.height");
+        button.SetResourceReference(PaddingProperty, "Design.control.padX.horizontal");
+        button.SetResourceReference(MarginProperty, "Design.space.s.right");
+        if (kind is "primary" or "danger") button.FontWeight = FontWeights.Bold;
+        if (kind == "danger")
         {
-            if (CommanderOverlay.IsVisible)
+            button.SetResourceReference(BackgroundProperty, "YaacFailure");
+            button.SetResourceReference(ForegroundProperty, "YaacCanvas");
+        }
+        return button;
+    }
+
+    private static void SetDialogActionText(Button button, string label, string hint, double? available = null)
+    {
+        if (button.Content is not StackPanel { Children: { Count: 2 } } text)
+        {
+            text = new StackPanel { Orientation = Orientation.Horizontal };
+            var main = DialogText(label);
+            main.Name = "ActionLabel";
+            text.Children.Add(main);
+            var key = DialogText(hint, caption: true);
+            key.SetResourceReference(MarginProperty, "Design.space.s.left");
+            text.Children.Add(key);
+            button.Content = text;
+        }
+        var mainLabel = (TextBlock)text.Children[0];
+        mainLabel.Text = label;
+        var shortcut = (TextBlock)text.Children[1];
+        if (!Equals(shortcut.Tag, hint))
+        {
+            shortcut.Tag = hint;
+            shortcut.Inlines.Clear();
+            const string enter = "Enter";
+            if (hint.EndsWith(enter, StringComparison.Ordinal) &&
+                Application.Current.TryFindResource("Design.icons.return") is string glyph)
             {
-                CommanderOverlay.Visibility = Visibility.Collapsed;
-                if (commanderPreviousFocus is { IsVisible: true, IsEnabled: true } previousFocus)
-                    previousFocus.Focus();
-                commanderPreviousFocus = null;
+                if (hint.Length > enter.Length)
+                    shortcut.Inlines.Add(new System.Windows.Documents.Run(hint[..^enter.Length]));
+                shortcut.Inlines.Add(new System.Windows.Documents.Run(glyph) { FontFamily = YaacFonts.Icons });
             }
-            return;
+            else shortcut.Text = hint;
+            shortcut.Visibility = hint.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            AutomationProperties.SetAcceleratorKey(button, hint);
         }
-        var query = Text(data, "query");
-        var step = Text(data, "step");
-        var opening = !CommanderOverlay.IsVisible;
-        renderingCommander = true;
-        try
+        if (available is { } width)
         {
-            if (opening)
-            {
-                commanderPreviousFocus = Keyboard.FocusedElement as UIElement;
-                AgentsPane.DismissFloatingCard();
-                CommanderOverlay.Visibility = Visibility.Visible;
-            }
-            if (opening || commanderStep != step)
-            {
-                commanderStep = step;
-                CommanderQuery.Text = query;
-                CommanderQuery.CaretIndex = query.Length;
-                CommanderQuery.Focus();
-            }
-            var previous = (CommanderRows.SelectedItem as ListBoxItem)?.Tag as string;
-            commanderRenderedQuery = query;
-            CommanderRows.Items.Clear();
-            if (data.TryGetProperty("rows", out var rows))
-            {
-                foreach (var row in rows.EnumerateArray())
-                {
-                    var label = (Flag(row, "checked") ? "✓ " : "") + Text(row, "label");
-                    var key = Text(row, "key");
-                    var detail = Text(row, "detail");
-                    var heading = Text(row, "heading");
-                    var title = string.IsNullOrEmpty(key) ? label : $"{label}  ·  {key}";
-                    if (!string.IsNullOrEmpty(heading))
-                        CommanderRows.Items.Add(new ListBoxItem { Content = heading, IsEnabled = false, Opacity = .68 });
-                    CommanderRows.Items.Add(new ListBoxItem
-                    {
-                        Content = title,
-                        ToolTip = detail,
-                        Tag = Text(row, "id"),
-                        IsEnabled = Flag(row, "enabled"),
-                    });
-                }
-            }
-            CommanderRows.SelectedItem = CommanderRows.Items.OfType<ListBoxItem>()
-                .FirstOrDefault(item => item.IsEnabled && Equals(item.Tag, previous))
-                ?? CommanderRows.Items.OfType<ListBoxItem>().FirstOrDefault(item => item.IsEnabled);
+            var inset = DesignResources.Number("control.padX");
+            var vertical = DesignResources.Number("control.inputPadY");
+            button.UseLayoutRounding = false;
+            button.Padding = new Thickness(inset, vertical, inset, vertical);
+            if (hint == "Enter")
+                shortcut.SetResourceReference(MinWidthProperty, "Design.type.caption.size");
+            shortcut.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            var hintWidth = shortcut.Visibility == Visibility.Visible ? shortcut.DesiredSize.Width : 0;
+            mainLabel.MaxWidth = Math.Max(0, width - 2 * inset - hintWidth);
         }
-        finally
-        {
-            renderingCommander = false;
-        }
-    }
-
-    private void CommanderQueryChanged(object sender, TextChangedEventArgs e)
-    {
-        if (!renderingCommander && CommanderOverlay.IsVisible)
-            Send("commander.query", new { text = CommanderQuery.Text });
-    }
-
-    private void CommanderOutsideClicked(object sender, MouseButtonEventArgs e)
-    {
-        Send("commander.close");
-        e.Handled = true;
-    }
-
-    private void CommanderKeyDown(object sender, KeyEventArgs e)
-    {
-        switch (e.Key)
-        {
-            case Key.Escape:
-                Send("commander.close");
-                break;
-            case Key.Enter:
-                PickCommand();
-                break;
-            case Key.Back when CommanderQuery.Text.Length == 0 && !string.IsNullOrEmpty(commanderStep):
-                Send("commander.back");
-                break;
-            case Key.Down:
-            case Key.Up:
-                MoveCommand(e.Key == Key.Down ? 1 : -1);
-                break;
-            default:
-                return;
-        }
-        e.Handled = true;
-    }
-
-    private void CommanderRowClicked(object sender, MouseButtonEventArgs e)
-    {
-        if (e.OriginalSource is not DependencyObject source || ItemsControl.ContainerFromElement(CommanderRows, source)
-            is not ListBoxItem { IsEnabled: true } item)
-            return;
-        CommanderRows.SelectedItem = item;
-        PickCommand();
-        e.Handled = true;
-    }
-
-    private void MoveCommand(int direction)
-    {
-        for (var index = CommanderRows.SelectedIndex + direction;
-             index >= 0 && index < CommanderRows.Items.Count; index += direction)
-        {
-            if (CommanderRows.Items[index] is ListBoxItem item && item.IsEnabled)
-            {
-                CommanderRows.SelectedItem = item;
-                CommanderRows.ScrollIntoView(item);
-                return;
-            }
-        }
-    }
-
-    private void PickCommand()
-    {
-        if (CommanderRows.SelectedItem is ListBoxItem { IsEnabled: true, Tag: string id }
-            && CommanderQuery.Text == commanderRenderedQuery)
-            Send("commander.pick", new { id, query = commanderRenderedQuery });
+        AutomationProperties.SetName(button, label);
     }
 
     private void RenderDialog(JsonElement data)
     {
         var id = Text(data, "id");
         var instance = Text(data, "instance");
-        var key = instance.Length == 0 ? id : instance;
+        var key = id + "/" + instance;
         if (activeDialog != key)
         {
             var previous = dialog;
             dialog = null;
             pullRequestForm = null;
+            sharedPullRequestEdit = 0;
             fieldValues.Clear();
             previous?.Close();
         }
         activeDialog = key;
+        captureCalendarOpen = captureFile is not null && Flag(data, "calendarOpen");
         if (id.Length == 0) return;
-        if (dialog == null)
+        var opening = dialog is null;
+        var descriptor = data.Value("presentation");
+        dialogDeciding = false;
+        if (opening)
         {
             fieldSignature = null;
             dialogFieldRevision = null;
             dialogExtrasSignature = null;
-            dialog = Overlay(Text(data, "title"), Math.Max(360, ActualHeight - 50));
-            var content = new DockPanel();
-            var surface = new Border { Padding = new Thickness(16), Child = content };
-            surface.SetResourceReference(LayoutTransformProperty, "YaacUiScale");
-            var explicitSubmit = Flag(data, "explicit");
-            var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-            DockPanel.SetDock(buttons, Dock.Bottom);
-            dialogSubmit = new Button
+            presentationBodySignature = null;
+            var actions = descriptor.Value("actions").Elements().ToArray();
+            var primaryAction = actions.FirstOrDefault(action => Text(action, "kind") is "primary" or "danger");
+            var secondary = actions.FirstOrDefault(action => Text(action, "kind") == "cancel");
+            dialogExplicit = Flag(data, "explicit") || Flag(primaryAction, "explicit") || descriptor.ValueKind != JsonValueKind.Object
+                && id is "mode" or "ultrafast" or "delete" or "update";
+            dialogKeyless = dialogExplicit || Flag(primaryAction, "keyless");
+            dialogCtrlEnter = Flag(data, "ctrlEnter");
+            var width = Text(descriptor, "width");
+            if (width.Length == 0) width = data.Value("fields").Elements().Any() || id == "pullRequest" ? "form" : "confirm";
+            dialog = Overlay(Text(data, "title"), width);
+            var scope = "dialog." + (Text(descriptor, "id") is { Length: > 0 } dialogId ? dialogId : id);
+            AutomationProperties.SetAutomationId(dialog, scope);
+            var content = new Grid();
+            content.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var buttons = new WrapPanel();
+            buttons.SetResourceReference(MarginProperty, "Design.depth.dialogActionsGap.top");
+            Grid.SetRow(buttons, 1);
+            dialogSubmit = DialogAction(Text(data, "submit"), Text(primaryAction, "kind"));
+            if (Text(primaryAction, "kind").Length == 0)
+                dialogSubmit = DialogAction(Text(data, "submit"), id is "mode" or "delete" or "familyDelete" ? "danger" : "primary");
+            AutomationProperties.SetAutomationId(dialogSubmit, scope + ".action." + Text(primaryAction, "name"));
+            dialogSubmit.IsDefault = !dialogKeyless && !dialogCtrlEnter;
+            dialogSubmit.Click += (_, _) =>
             {
-                Style = (Style)FindResource("YaacPrimaryButton"),
-                IsDefault = !explicitSubmit && id is not ("mode" or "ultrafast"), MinWidth = 90, Margin = new Thickness(0, 10, 8, 0),
+                if (dialogDeciding) return;
+                dialogDeciding = true;
+                Send("dialog.submit", new
+                {
+                    id, instance,
+                    values = pullRequestForm is { } pullRequest
+                        ? new Dictionary<string, object?> { ["draft"] = pullRequest.Draft }
+                        : fieldValues.ToDictionary(field => field.Key, field => field.Value()),
+                });
             };
-            dialogSubmit.Click += (_, _) => Send("dialog.submit", new
-            {
-                id,
-                instance,
-                values = pullRequestForm is { } pullRequest
-                    ? new Dictionary<string, object?> { ["draft"] = pullRequest.Draft }
-                    : fieldValues.ToDictionary(field => field.Key, field => field.Value()),
-            });
-            var cancel = new Button { Content = explicitSubmit || id is "mode" or "ultrafast" or "pullRequest" or "project" or "mute" or "fork" or "quit" ? "Cancel" : "Close",
-                IsCancel = id != "updateNotice", Visibility = id == "updateNotice" ? Visibility.Collapsed : Visibility.Visible,
-                MinWidth = 80, Margin = new Thickness(0, 10, 0, 0) };
+            var cancel = DialogAction("", "quiet");
+            AutomationProperties.SetAutomationId(cancel, scope + ".action." + Text(secondary, "name"));
+            cancel.Visibility = id == "updateNotice" ? Visibility.Collapsed : Visibility.Visible;
             dialogCancel = cancel;
-            cancel.Click += (_, _) => Send("dialog.cancel", new { id, instance });
-            bool modeTree = id == "mode" && data.TryGetProperty("workers", out _);
-            if (modeTree)
+            cancel.Click += (_, _) => dialog?.Close();
+            buttons.Children.Add(dialogSubmit);
+            if (id == "mode" && data.TryGetProperty("workers", out _))
             {
-                dialogSubmit.IsDefault = true;
-                var all = new Button { Content = "Apply to all", Margin = new Thickness(0, 10, 8, 0) };
-                all.Click += (_, _) => Send("dialog.action", new { id, instance, action = "all" });
+                var allRow = actions.FirstOrDefault(action => Text(action, "name") == "all");
+                var all = DialogAction(Text(allRow, "label"), Text(allRow, "kind"));
+                AutomationProperties.SetAutomationId(all, scope + ".action.all");
+                all.Click += (_, _) =>
+                {
+                    if (dialogDeciding) return;
+                    dialogDeciding = true;
+                    Send("dialog.action", new { id, instance, action = "all" });
+                };
                 buttons.Children.Add(all);
             }
-            buttons.Children.Add(dialogSubmit);
+            targetConfirmAlternate = null;
+            if (id == "settingsTarget" && actions.FirstOrDefault(action => Text(action, "kind") == "quiet") is
+                { ValueKind: JsonValueKind.Object } alternate)
+            {
+                var alternateName = Text(alternate, "name");
+                var button = DialogAction(Text(alternate, "label"), "quiet");
+                targetConfirmAlternate = button;
+                AutomationProperties.SetAutomationId(button, scope + ".action." + alternateName);
+                button.Click += (_, _) =>
+                {
+                    if (dialogDeciding) return;
+                    dialogDeciding = true;
+                    Send("dialog.action", new { id, instance, action = alternateName });
+                };
+                buttons.Children.Add(button);
+            }
             buttons.Children.Add(cancel);
-            content.Children.Add(buttons);
             dialogBody = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8) };
-            dialogHint = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0) };
+            dialogHint = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0), Visibility = Visibility.Collapsed };
             dialogFields = new StackPanel();
             dialogExtras = new StackPanel();
             var form = new StackPanel();
             form.Children.Add(dialogBody);
-            if (id == "pullRequest")
+            dialogError = new TextBlock { TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
+            dialogError.SetResourceReference(MarginProperty, "Design.space.l.top");
+            if (id == "pullRequest" && descriptor.ValueKind != JsonValueKind.Object)
             {
                 pullRequestForm = new PullRequestForm(this, instance);
                 form.Children.Add(pullRequestForm);
@@ -264,53 +252,105 @@ public partial class MainWindow
                 form.Children.Add(dialogExtras);
                 form.Children.Add(dialogHint);
             }
-            content.Children.Add(new ScrollViewer { Content = form, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
-            dialog.Content = surface;
-            var window = dialog;
-            window.PreviewKeyDown += (_, e) =>
+            form.Children.Add(dialogError);
+            content.Children.Add(new ScrollViewer { Content = form, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false,
+                Template = (ControlTemplate)FindResource("YaacVerticalViewport") });
+            content.Children.Add(buttons);
+            dialog.Content = content;
+            var surface = dialog;
+            if (descriptor.ValueKind == JsonValueKind.Object && width == "confirm")
             {
-                if (!modeTree && id is ("mode" or "ultrafast") && e.Key == Key.Enter)
-                    e.Handled = true;
-                if (id == "updateNotice" && e.Key == Key.Escape)
+                var actionOrder = actions.Select(action => scope + ".action." + Text(action, "name")).ToArray();
+                surface.MoveActionFocus = backward =>
                 {
-                    Send("dialog.cancel", new { id, instance });
-                    e.Handled = true;
-                }
-            };
-            window.Closing += (_, e) =>
-            {
-                if (ReferenceEquals(dialog, window) && !closed)
-                {
-                    e.Cancel = true;
-                    if (cancel.IsEnabled)
-                        Send("dialog.cancel", new { id, instance });
-                }
-            };
-            if (explicitSubmit)
-                window.PreviewKeyDown += (_, e) =>
-                {
-                    if (e.Key == Key.Enter && dialogSubmit.IsKeyboardFocusWithin)
-                        e.Handled = true;
+                    if (firstPresentedControl is not null) return false;
+                    var stops = actionOrder.Select(actionId => buttons.Children.OfType<Button>().FirstOrDefault(button =>
+                        AutomationProperties.GetAutomationId(button) == actionId && button.IsEnabled && button.IsVisible))
+                        .OfType<Button>().ToArray();
+                    if (stops.Length == 0) return false;
+                    int at = Array.FindIndex(stops, button => button.IsKeyboardFocusWithin);
+                    int next = at < 0 ? (backward ? stops.Length - 1 : 0)
+                        : (at + (backward ? -1 : 1) + stops.Length) % stops.Length;
+                    return Keyboard.Focus(stops[next]) == stops[next];
                 };
-            dialog.Show();
-            if (explicitSubmit) cancel.Focus();
-            else if (modeTree) dialogSubmit.Focus();
-            else if (id is "mode" or "ultrafast") cancel.Focus();
+            }
+            surface.PreviewKeyDown += (_, e) =>
+            {
+                var key = e.Key == Key.System ? e.SystemKey : e.Key;
+                if (key != Key.Enter) return;
+                if (dialogCtrlEnter && Keyboard.Modifiers == ModifierKeys.Control)
+                {
+                    if (!dialogKeyless && !e.IsRepeat && dialogSubmit is { IsEnabled: true, IsVisible: true } submitButton)
+                        submitButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, submitButton));
+                    e.Handled = true;
+                }
+                else if ((dialogKeyless || dialogCtrlEnter) && !cancel.IsKeyboardFocusWithin
+                    && Keyboard.FocusedElement is not TextBox { AcceptsReturn: true })
+                    e.Handled = true;
+            };
+            surface.Closing += (_, e) =>
+            {
+                if (!ReferenceEquals(dialog, surface) || closed) return;
+                e.Cancel = true;
+                if (!cancel.IsEnabled || dialogDeciding) return;
+                dialogDeciding = true;
+                Send("dialog.cancel", new { id, instance });
+            };
+            surface.Show();
+            if (dialogExplicit) FocusDialogWhenArranged(surface, cancel);
         }
+        if (id == "settingsTarget" && targetConfirmAlternate is { } alternateButton)
+        {
+            var item = descriptor.Value("actions").Elements().FirstOrDefault(action => Text(action, "kind") == "quiet");
+            alternateButton.ToolTip = item.Value("disabled").OptionalText();
+            alternateButton.IsEnabled = alternateButton.ToolTip is null;
+            ToolTipService.SetShowOnDisabled(alternateButton, true);
+        }
+        dialog!.Title = Text(data, "title");
         dialogBody!.Text = Text(data, "body");
+        dialogBody.Visibility = dialogBody.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         var submit = Text(data, "submit");
         var blocked = Text(data, "submitBlocked");
-        dialogSubmit!.Content = submit;
-        dialogSubmit.Visibility = submit.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-        dialogSubmit.IsEnabled = blocked.Length == 0;
+        var hints = data.Value("actionHints");
+        var describedActions = descriptor.Value("actions").Elements().ToArray();
+        var submitDescriptor = describedActions.FirstOrDefault(action => Text(action, "kind") is "primary" or "danger");
+        var cancelDescriptor = describedActions.FirstOrDefault(action => Text(action, "kind") == "cancel");
+        var cancelLabel = Text(cancelDescriptor, "label");
+        SetDialogActionText(dialogCancel!, cancelLabel.Length == 0 ? "Cancel" : cancelLabel,
+            descriptor.ValueKind == JsonValueKind.Object ? Text(hints, Text(cancelDescriptor, "name")) : "Esc");
+        SetDialogActionText(dialogSubmit!, submit, Text(hints, Text(submitDescriptor, "name")));
+        dialogSubmit!.Visibility = submit.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        dialogSubmit.IsEnabled = data.Value("submitBlocked").ValueKind != JsonValueKind.String;
         dialogSubmit.ToolTip = blocked.Length == 0 ? null : blocked;
         ToolTipService.SetShowOnDisabled(dialogSubmit, true);
+        if (descriptor.ValueKind == JsonValueKind.Object)
+        {
+            dialogKeyless = Flag(submitDescriptor, "explicit") || Flag(submitDescriptor, "keyless");
+            dialogCtrlEnter = Flag(data, "ctrlEnter");
+            dialogSubmit.IsDefault = !dialogKeyless && !dialogCtrlEnter;
+            dialogCancel!.IsEnabled = cancelDescriptor.Value("disabled").ValueKind != JsonValueKind.String;
+            dialog!.KeepOnEscape = Flag(descriptor, "keepsOnEsc");
+            var fieldRevision = data.Value("fieldRevision");
+            var editRevision = data.Value("editRevision");
+            bool editedSinceFrame = id == "pullRequest" && editRevision.ValueKind == JsonValueKind.Number
+                && editRevision.GetUInt64() < sharedPullRequestEdit;
+            RenderDialogPresentation(descriptor, id, instance, Text(data, "calendarStart"),
+                fieldRevision.ValueKind == JsonValueKind.Number ? fieldRevision.GetRawText() : "",
+                keepDraftsFromNewerEdits: editedSinceFrame, lockFields: Flag(data, "creating") || Flag(data, "writing"),
+                lockChecks: Flag(data, "creating"));
+            if (opening && !dialogExplicit)
+                FocusDialogWhenArranged(dialog!, firstPresentedControl ??
+                    (dialogSubmit.Visibility == Visibility.Visible ? dialogSubmit : dialogCancel!));
+            return;
+        }
         if (pullRequestForm is { } pr)
         {
             var canCancel = !Flag(data, "creating");
             dialogCancel!.IsEnabled = canCancel;
-            dialogCancel.IsCancel = canCancel;
+            dialog!.KeepOnEscape = !canCancel;
             pr.Render(data);
+            if (opening) dialog!.MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
             return;
         }
         var hint = Text(data, "hint");
@@ -384,6 +424,18 @@ public partial class MainWindow
                 dialogFields.Children.Add(type == "date" ? DialogDateField(box, Text(field, "minDate")) : box);
             }
         }
+        if (opening && dialog!.IsKeyboardFocused)
+            dialog.MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
+    }
+
+    private void FocusDialogWhenArranged(ModalSurface surface, FrameworkElement control)
+    {
+        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Input, () =>
+        {
+            if (TopModal != surface || !control.IsVisible || !control.IsEnabled) return;
+            if (Keyboard.FocusedElement == surface || !surface.IsKeyboardFocusWithin)
+                control.Focus();
+        });
     }
 
     private void RenderDialogExtras(JsonElement data, string id, string instance)

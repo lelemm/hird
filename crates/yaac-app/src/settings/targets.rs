@@ -1,7 +1,7 @@
 //! Targets layout and its bindings to the desktop controller.
 
 use crate::anchors::PopupSurface as _;
-use super::{heading, paragraph, single_line, tip};
+use super::{caption_paragraph, heading, paragraph, single_line, tip};
 
 use std::sync::mpsc;
 
@@ -9,7 +9,7 @@ use egui::{Id, Rect, Response, Sense, Ui, pos2, vec2};
 use yaac_core::attention::Mark;
 use yaac_core::design::sheet::{ButtonVariant, SelectorStyle};
 use yaac_core::design::{
-    control, depth, icon, line, menu, radius, row, settings as metrics, space, text,
+    control, depth, line, radius, row, settings as metrics, space, text,
 };
 use yaac_core::settings::targets_page::{
     self as model, ActionId, ActionStyle, ActionView, Confirmation, DistroControl, Field, FieldId,
@@ -56,10 +56,8 @@ pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
             target_row(ui, app, actions, row, &columns);
         }
         if let Some(note) = &section.note {
-            if !section.rows.is_empty() {
-                ui.add_space(space::S);
-            }
-            paragraph(ui, &p, note, text::CAPTION);
+            ui.add_space(section.note_gap());
+            caption_paragraph(ui, &p, note);
         }
         if section.id == SectionId::Ssh {
             if let Some(ref flow) = view.ssh_flow {
@@ -92,12 +90,13 @@ fn section_header(ui: &mut Ui, app: &mut YaacApp, section: &Section) {
         heading(ui, &p, &section.title, text::SECTION, id);
         return;
     }
+    let layout = model::TARGET_HEADER;
     let controls: f32 = section
         .actions
         .iter()
-        .map(|a| ux::button_size(ui, &button_text(a)).x + space::S)
+        .map(|a| ux::button_size(ui, &button_text(a)).x + layout.action_gap)
         .sum();
-    if ui.available_width() > controls + space::XXL * 2.0 {
+    if ui.available_width() > controls + layout.minimum_title_width {
         let (rect, _) =
             ui.allocate_exact_size(vec2(ui.available_width(), control::HEIGHT), Sense::hover());
         let painted = single_line(ui, rect, &section.title, text::SECTION, p.text, false);
@@ -110,7 +109,7 @@ fn section_header(ui: &mut Ui, app: &mut YaacApp, section: &Section) {
                 text: Some(painted),
             },
         );
-        let mut x = rect.right() - controls + space::S;
+        let mut x = rect.right() - controls + layout.action_gap;
         for action in &section.actions {
             let size = ux::button_size(ui, &button_text(action));
             let hit = Rect::from_min_size(pos2(x, rect.top()), size);
@@ -124,16 +123,17 @@ fn section_header(ui: &mut Ui, app: &mut YaacApp, section: &Section) {
             if response.clicked() && action.enabled {
                 open_header_action(ui, app, action.id, response.id);
             }
-            x += size.x + space::S;
+            x += size.x + layout.action_gap;
         }
     } else {
         heading(ui, &p, &section.title, text::SECTION, id);
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = layout.action_gap;
             for (index, action) in section.actions.iter().enumerate() {
                 let size = ux::button_size(ui, &button_text(action));
                 let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
                 let hit = if index == 0 {
-                    rect.translate(vec2(-control::PAD_X, 0.0))
+                    rect.translate(vec2(-layout.stacked_first_outset, 0.0))
                 } else {
                     rect
                 };
@@ -204,22 +204,16 @@ struct Columns {
 impl Columns {
     fn new(ui: &Ui, section: &Section) -> Self {
         let mut actions = Vec::new();
-        // Set up and Revoke share a slot, independently of the presence of Retry or Remove.
-        for ids in [
-            &[ActionId::Retry][..],
-            &[ActionId::Revoke, ActionId::SetUp],
-            &[ActionId::UpdateDaemon],
-            &[ActionId::Remove],
-        ] {
+        for slot in ActionId::ROW_SLOTS {
             let width = section
                 .rows
                 .iter()
                 .flat_map(|row| &row.actions)
-                .filter(|action| ids.contains(&action.id))
+                .filter(|action| action.id.row_slot() == slot)
                 .map(|action| ux::button_size(ui, &button_text(action)).x)
                 .fold(0.0, f32::max);
             if width > 0.0 {
-                actions.push((ids[0], width));
+                actions.push((slot, width));
             }
         }
         let status = section
@@ -373,7 +367,7 @@ fn target_row(
     let mut x = actions_left;
     for &(slot, width) in &columns.actions {
         if let Some(action) = row.actions.iter().find(|action| {
-            action.id == slot || (slot == ActionId::Revoke && action.id == ActionId::SetUp)
+            action.id.row_slot() == slot
         }) {
             let size = ux::button_size(ui, &button_text(action));
             let hit = Rect::from_min_size(pos2(x + width - size.x, control_y - size.y / 2.0), size);
@@ -530,7 +524,7 @@ fn distro_form(
     ui.add_space(depth::DIALOG_GROUP_GAP);
     let mut submitted = false;
     let mut field_enter = false;
-    let width = ((ui.available_width() - space::S) / 2.0).min(space::XXL * 7.0);
+    let width = ((ui.available_width() - space::S) / 2.0).min(metrics::DISTRO_FIELD_MAX);
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| match &view.picker {
             DistroControl::Typed { .. } => {
@@ -678,9 +672,12 @@ fn distro_choice(
         })
         .collect();
     let mut picked = None;
-    ux_side::placed(
+    let menu = model::DISTRO_MENU;
+    let edge = if menu.right_aligned { ux_side::AnchorEdge::Right } else { ux_side::AnchorEdge::Left };
+    ux_side::placed_on_edge(
         ux_side::popup(egui::Popup::from_response(&response)),
         response.rect,
+        edge,
     )
     .kind(egui::PopupKind::Menu)
     .open_bool(&mut open)
@@ -691,7 +688,7 @@ fn distro_choice(
             &p,
             egui::Id::unique("settings-distros"),
             &entries,
-            menu::WIDTH,
+            menu.min_outer_width - 2.0 * yaac_core::design::menu::PAD,
             response.id,
         );
     });
@@ -716,7 +713,7 @@ fn local_key_picker(app: &YaacApp) -> bool {
     }
 }
 
-fn flow_view(app: &YaacApp) -> Option<Flow> {
+pub(crate) fn flow_view(app: &YaacApp) -> Option<Flow> {
     if let Some(panel) = &app.ui.set.revoke {
         return Some(model::revoke_flow(
             &panel.revoke,
@@ -748,7 +745,7 @@ fn flow_view(app: &YaacApp) -> Option<Flow> {
         .map(model::import_flow)
 }
 
-fn poll_import(app: &mut YaacApp) {
+pub(crate) fn poll_import(app: &mut YaacApp) {
     if let Some(receiver) = &app.ui.set.ssh_import {
         match receiver.try_recv() {
             Ok(hosts) => {
@@ -814,17 +811,24 @@ fn open_ssh_flow(ui: &Ui, app: &mut YaacApp, action: ActionId, opener: Id) {
     reset_flow_focus(ui);
     match action {
         ActionId::AddSsh => app.ui.set.ssh = Some(SshPanel::new(app.now(), None)),
-        ActionId::Import => {
-            let (tx, rx) = mpsc::channel();
-            let ctx = ui.ctx().clone();
-            app.ui.set.ssh_import = Some(rx);
-            std::thread::spawn(move || {
-                let _ = tx.send(read_ssh_config_hosts());
-                ctx.request_repaint();
-            });
-        }
+        ActionId::Import => start_import(app),
         _ => {}
     }
+}
+
+pub(crate) fn start_import(app: &mut YaacApp) {
+    let (tx, rx) = mpsc::channel();
+    let ctx = app.ctx.clone();
+    app.ui.set.ssh_import = Some(rx);
+    std::thread::spawn(move || {
+        let _ = tx.send(read_ssh_config_hosts());
+        ctx.request_repaint();
+    });
+}
+
+pub(crate) fn cancel_import(app: &mut YaacApp) {
+    app.ui.set.ssh_import = None;
+    app.ui.set.ssh_config_hosts = None;
 }
 
 fn record_ready(app: &mut YaacApp, actions: &mut Vec<Action>) {
@@ -917,7 +921,7 @@ fn inline_flow(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>, flow: 
         }
         let mut focus = focus_new && app.ui.set.target_confirmation.is_none();
         if !flow.statuses.is_empty() {
-            ui.add_space(depth::DIALOG_GROUP_GAP);
+            ui.add_space(yaac_core::settings::targets_page::SSH_SIGN_IN_LAYOUT.field_group_gap);
             for status in &flow.statuses {
                 status_row(ui, p, status);
             }
@@ -978,7 +982,7 @@ fn inline_flow(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>, flow: 
             }
         }
         if let Some(note) = &flow.note {
-            ui.add_space(depth::DIALOG_GROUP_GAP);
+            ui.add_space(yaac_core::settings::targets_page::SSH_FLOW_ACTIONS_LAYOUT.note_gap);
             paragraph(ui, p, note, text::CAPTION);
         }
         if flow
@@ -986,8 +990,10 @@ fn inline_flow(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>, flow: 
             .iter()
             .any(|action| !matches!(action.id, ActionId::Reveal | ActionId::Browse))
         {
-            ui.add_space(depth::DIALOG_ACTIONS_GAP);
+            let layout = yaac_core::settings::targets_page::SSH_FLOW_ACTIONS_LAYOUT;
+            ui.add_space(layout.gap_before);
             ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = layout.spacing;
                 for action in flow
                     .actions
                     .iter()
@@ -1041,8 +1047,9 @@ fn flow_fields<'a>(
     focus: &mut bool,
     activated: &mut Option<(&'a ActionView, Id)>,
 ) -> bool {
+    let layout = yaac_core::settings::targets_page::SSH_SIGN_IN_LAYOUT;
     let mut enter = false;
-    let width = (ui.available_width() - space::S) / 2.0;
+    let width = (ui.available_width() - layout.column_gap) / 2.0;
     let mut field = |ui: &mut Ui, f: &Field, width: f32| {
         let response = match f.id {
             FieldId::Name => edit_field(ui, p, prefix, f, width, &mut panel.name),
@@ -1081,7 +1088,7 @@ fn flow_fields<'a>(
     if flow.step == Step::Form && width >= space::XXL * 4.0 {
         for (index, pair) in flow.fields.chunks(2).enumerate() {
             if index > 0 {
-                ui.add_space(depth::DIALOG_GROUP_GAP);
+                ui.add_space(layout.field_group_gap);
             }
             ui.horizontal_top(|ui| {
                 for f in pair {
@@ -1092,10 +1099,10 @@ fn flow_fields<'a>(
     } else {
         for (index, f) in flow.fields.iter().enumerate() {
             if index > 0 {
-                ui.add_space(depth::DIALOG_GROUP_GAP);
+                ui.add_space(layout.field_group_gap);
             }
             let room = ui.available_width();
-            let width = width.max(room.min(space::XXL * 9.0));
+            let width = width.max(room.min(layout.field_width_at_least));
             if let Some(action) = flow.actions.iter().find(|a| {
                 matches!(
                     (f.id, a.id),
@@ -1104,7 +1111,7 @@ fn flow_fields<'a>(
                 )
             }) {
                 let action_width = ux::button_size(ui, &button_text(action)).x;
-                let field_width = width.min((room - action_width - space::S).max(1.0));
+                let field_width = width.min((room - action_width - layout.column_gap).max(1.0));
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| field(ui, f, field_width));
                     ui.vertical(|ui| {
@@ -1257,6 +1264,7 @@ fn field_tail(
 }
 
 fn status_row(ui: &mut Ui, p: &Palette, status: &Status) {
+    use yaac_core::settings::targets_page::FlowStatusMark;
     let rect = Rect::from_min_size(
         ui.next_widget_position(),
         vec2(ui.available_width(), text::UI.line),
@@ -1267,17 +1275,20 @@ fn status_row(ui: &mut Ui, p: &Palette, status: &Status) {
         rect,
         &status.text,
         status.detail.as_deref(),
-        |center| match status.tone {
-            Tone::Connected => ux::paint_mark(ui.painter(), p, center, Mark::Done, None),
-            Tone::Working => ux::paint_mark(ui.painter(), p, center, Mark::Running, None),
-            Tone::Neutral | Tone::Muted => {
-                ux::glyph(ui.painter(), center, row::ICON, icon::INFO, p.text2);
-            }
-            Tone::Failed => {
-                ux::glyph(ui.painter(), center, row::ICON, icon::ERROR, p.failed);
-            }
-            Tone::Warning => {
-                ux::glyph(ui.painter(), center, row::ICON, icon::WARNING, p.needs);
+        |center| {
+            let mark = status.flow_mark();
+            let ink = match mark {
+                FlowStatusMark::Connected => p.mark(Mark::Done),
+                FlowStatusMark::Information => p.text2,
+                FlowStatusMark::Error => p.failed,
+                FlowStatusMark::Warning => p.needs,
+                FlowStatusMark::Running => {
+                    ux::paint_mark(ui.painter(), p, center, Mark::Running, None);
+                    return;
+                }
+            };
+            if let Some(glyph) = mark.glyph() {
+                ux::glyph(ui.painter(), center, row::ICON, glyph, ink);
             }
         },
     );
@@ -1473,6 +1484,34 @@ fn start_revoke(app: &mut YaacApp, target: Option<&TargetId>) {
         app.ui.set.ssh = None;
         app.ui.set.ssh_config_hosts = None;
         app.ui.set.ssh_import = None;
+    }
+}
+
+pub(crate) fn begin_confirmation(app: &mut YaacApp, view: Confirmation, target: Option<TargetId>) {
+    app.ui.set.target_confirmation = Some(PendingConfirmation {
+        view, target, opener: Id::NULL,
+    });
+}
+
+pub(crate) fn confirmation_view(app: &YaacApp) -> Option<yaac_core::dialog_view::DialogView> {
+    Some(app.ui.set.target_confirmation.as_ref()?.view.dialog(ssh_busy(app)))
+}
+
+pub(crate) fn resolve_confirmation(app: &mut YaacApp, name: &str) {
+    let Some(pending) = app.ui.set.target_confirmation.as_ref() else { return; };
+    let busy = ssh_busy(app);
+    if name != "cancel" && !pending.view.actions.iter().any(|action| {
+        action.id.as_str() == name && action.enabled && action.disabled_reason(busy).is_none()
+    }) {
+        return;
+    }
+    let pending = app.ui.set.target_confirmation.take().unwrap();
+    if name == ActionId::RemoveOnly.as_str() {
+        if let Some(target) = pending.target {
+            app.apply(vec![Action::RemoveTarget(target)]);
+        }
+    } else if pending.view.actions.iter().any(|action| action.id.as_str() == name && action.id.starts_revoke()) {
+        start_revoke(app, pending.target.as_ref());
     }
 }
 

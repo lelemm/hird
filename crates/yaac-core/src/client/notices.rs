@@ -150,6 +150,12 @@ impl Client {
         })
     }
 
+    /// Floating cards omit the stopped target already represented in the visible composer.
+    pub fn floating_stopped_wsl_notices(&self, composer_target: Option<&TargetId>) -> impl Iterator<Item = (TargetId, String)> + '_ {
+        let composer_target = composer_target.cloned();
+        self.stopped_wsl_notices().filter(move |(id, _)| composer_target.as_ref() != Some(id))
+    }
+
     pub(super) fn target_offline_notice(&mut self, id: &TargetId) {
         use attach::ConnectionStatus::{Connecting, Offline};
         if self.state.hub.reconnecting { return; }
@@ -301,6 +307,8 @@ mod notice_tests {
         target(&mut c, "guest", stopped());
         target(&mut c, "guest", stopped());
         assert_eq!(c.stopped_wsl_notices().count(), 1);
+        assert_eq!(c.floating_stopped_wsl_notices(None).count(), 1);
+        assert_eq!(c.floating_stopped_wsl_notices(Some(&guest)).count(), 0);
         c.start_target(&guest);
         let id = pending_id(&c, |call| matches!(call, Call::StartTarget(_)));
         target(&mut c, "guest", json!({ "status": "connecting" }));

@@ -154,6 +154,22 @@ pub struct Browse {
 /// The id of the browser row that goes up a folder.
 pub const BROWSE_PARENT: &str = "browse.parent";
 
+pub fn browse_view(state: &crate::state::AppState, target: &TargetId, path: &str) -> Browse {
+    use crate::state::FsListingState;
+    match state.fs_listings.get(&(target.clone(), path.to_owned())) {
+        Some(FsListingState::Ready(list)) => Browse {
+            path: list.path.to_string(),
+            parent: list.parent.as_ref().map(ToString::to_string),
+            folders: list.entries.iter().filter(|entry| entry.kind == yaac_protocol::FsEntryKind::Directory)
+                .map(|entry| (entry.path.to_string(), entry.name.clone())).collect(),
+            note: None,
+            truncated: list.truncated,
+        },
+        Some(FsListingState::Failed(error)) => Browse { path: path.to_owned(), note: Some(error.clone()), ..Default::default() },
+        _ => Browse { path: path.to_owned(), note: Some("Reading the folder…".into()), ..Default::default() },
+    }
+}
+
 /// Create project (screen 29) on the dialog host: the machine as a fact; the folder (`folder`)
 /// with Browse… (`browse`) and, when open, the folder browser (`folders`: its rows choose a
 /// subfolder, "Use this folder" (`use`) takes the one shown); "Use the repository root"

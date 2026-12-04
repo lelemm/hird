@@ -5,7 +5,8 @@ use crate::design::{row, shell, space};
 pub const DISMISS_NOTICE: &str = "Dismiss notice";
 
 /// Caption controls in right-to-left priority order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum CaptionControl {
     Close,
     Maximize,
@@ -15,14 +16,16 @@ pub enum CaptionControl {
 }
 
 /// One 32-point caption slot, relative to the window's top left.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CaptionSlot {
     pub control: CaptionControl,
     pub left: f32,
     pub top: f32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CaptionLayout {
     pub slots: Vec<CaptionSlot>,
     pub height: f32,
@@ -137,15 +140,28 @@ fn narrow_width_keeps_rails_and_recovers_full_width_when_space_returns() {
     assert_eq!(width.resolve(2512.0, shell::PILL_GUTTER), 2384.0);
 }
 
+/// The minimum width for two icon actions beside the transcript and its rails.
+pub const CHAT_REFLOW_WIDTH: f32 = {
+    use crate::design::{row, scroll, space};
+    2.0 * row::ICON_HIT + 2.0 * space::S + crate::timeline::COLUMN + scroll::GUTTER
+};
+
 /// Let chat controls use the rail space once the transcript cannot fit two icon actions beside it.
 pub fn reflow_chat(width: f32) -> bool {
-    use crate::design::{row, scroll, space};
-    width < 2.0 * row::ICON_HIT + 2.0 * space::S + crate::timeline::COLUMN + scroll::GUTTER
+    width < CHAT_REFLOW_WIDTH
 }
 
 /// Short views trade editor and attachment height for space to reach the transcript.
 pub fn short_view(height: f32) -> bool {
     height < shell::WINDOW_MIN_HEIGHT
+}
+
+pub const AGENTS_FLOATING_MIN: f32 = shell::COLUMN_MIN + 2.0 * shell::PILL_GUTTER;
+pub const AGENTS_COMPACT_RESERVATION: f32 = crate::design::row::ICON_HIT + crate::design::space::S;
+
+pub fn compact_agents_right(title_right: f32, center_left: f32, split_right: f32) -> Option<f32> {
+    (title_right >= center_left + AGENTS_COMPACT_RESERVATION)
+        .then(|| title_right.min(split_right) - crate::design::space::S)
 }
 
 /// The chat's share of the split and where the Related agents trigger fits.
@@ -194,6 +210,39 @@ pub fn action_rows(room: f32, widths: &[f32], decision_pair: Option<(usize, usiz
     ActionRows { rows: wrap_rows(room, widths, space::XS, order), helper_trailing }
 }
 
+/// Width thresholds at which the measured action layout can change.
+pub fn action_row_breakpoints(widths: &[f32], pair: Option<(usize, usize)>, helper: Option<f32>) -> Vec<(f32, ActionRows)> {
+    let order: Vec<_> = (0..widths.len()).collect();
+    let mut thresholds = vec![0.0];
+    let mut add = |order: &[usize]| {
+        for start in 0..order.len() {
+            let mut width = 0.0;
+            for (index, &button) in order[start..].iter().enumerate() {
+                width += if index == 0 { widths[button] } else { space::XS + widths[button] };
+                thresholds.push(width);
+            }
+        }
+    };
+    add(&order);
+    if let Some((allow, deny)) = pair {
+        let compact: Vec<_> = [allow, deny].into_iter().chain(order.into_iter().filter(|&i| i != allow && i != deny)).collect();
+        add(&compact);
+    }
+    if let Some(helper) = helper {
+        thresholds.push(widths.iter().sum::<f32>() + space::XS * widths.len().saturating_sub(1) as f32 + space::M + helper);
+    }
+    thresholds.sort_by(f32::total_cmp);
+    thresholds.dedup();
+    let mut plans = Vec::new();
+    for width in thresholds {
+        let plan = action_rows(width, widths, pair, helper);
+        if plans.last().is_none_or(|(_, previous)| *previous != plan) {
+            plans.push((width, plan));
+        }
+    }
+    plans
+}
+
 /// Wrap measured controls in the requested order with the surface's horizontal gap.
 pub fn wrap_rows(room: f32, widths: &[f32], gap: f32, order: impl IntoIterator<Item = usize>) -> Vec<Vec<usize>> {
     let mut rows = Vec::new();
@@ -224,6 +273,21 @@ fn measured_action_rows_move_the_helper_first_and_keep_the_decisions_together() 
     assert_eq!(action_rows(288., &[117., 140., 82.], Some((0, 2)), None).rows, vec![vec![0, 2], vec![1]]);
     assert_eq!(action_rows(440., &[117., 140., 82.], Some((0, 2)), None).rows, vec![vec![0, 1, 2]]);
     assert_eq!(action_rows(288., &[117., 400.], None, None).rows, vec![vec![0], vec![1]]);
+}
+
+
+#[cfg(test)]
+#[test]
+fn action_breakpoints_match_the_shared_layout_at_intermediate_widths() {
+    let widths = [117., 153., 82.];
+    let pair = Some((0, 2));
+    let helper = Some(220.);
+    let plans = action_row_breakpoints(&widths, pair, helper);
+    for room in 0..600 {
+        let room = room as f32;
+        let (_, plan) = plans.iter().rev().find(|(width, _)| *width <= room).unwrap();
+        assert_eq!(*plan, action_rows(room, &widths, pair, helper));
+    }
 }
 
 

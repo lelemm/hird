@@ -749,6 +749,15 @@ pub const SHOW_RAW: &str = "Show raw";
 pub const HIDE_RAW: &str = "Hide raw";
 pub const RAW_MENU: &str = "transcript.tool";
 pub const RAW_ACTION: &str = "transcript.tool.raw";
+pub const RAW_INPUT: &str = "Input";
+pub const RAW_OUTPUT: &str = "Output";
+
+pub fn raw_truncation(tool: &yaac_protocol::ToolCallItem) -> Option<String> {
+    tool.output_truncated.then(|| tool.output_bytes.map_or_else(
+        || "Output is longer. The rest is on the target.".to_owned(),
+        |bytes| format!("Output is longer ({bytes} bytes). The rest is on the target."),
+    ))
+}
 
 pub fn has_raw_tool_payload(tool: &yaac_protocol::ToolCallItem) -> bool {
     tool.input.is_some() || !tool.output.is_empty() || tool.output_truncated

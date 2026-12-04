@@ -190,9 +190,11 @@ impl FilesPipe {
                         }
                         _ => None,
                     });
-                let mut folders = BTreeMap::new();
-                visible_folders(tree, "", &mut folders);
-                json!({ "status": status, "showIgnored": tree.show_ignored, "canCollapse": !tree.expanded.is_empty(), "folders": folders, "errors": tree.errors })
+                use yaac_core::pane_view::Tool;
+                let ignored = if tree.show_ignored { Tool::HideIgnored } else { Tool::ShowIgnored };
+                json!({ "status": status, "showIgnored": tree.show_ignored, "canCollapse": !tree.expanded.is_empty(),
+                    "folders": visible_folders(tree), "errors": tree.errors,
+                    "tools": tools(&[ignored, Tool::RefreshTree, Tool::CollapseTree]) })
             }
             TabKind::File(_) | TabKind::Diff(_) => {
                 let current = self.current.as_ref().filter(|value| value.tab == tab.id);
@@ -212,7 +214,10 @@ impl FilesPipe {
                     }
                     _ => &[],
                 };
+                use yaac_core::pane_view::{DIFF_MODES, Tool};
                 json!({
+                    "tools": tools(&[Tool::ReloadDocument, Tool::PreviousChange, Tool::NextChange]),
+                    "modes": DIFF_MODES, "menu": document_menu(),
                     "status": status, "sideBySide": side_by_side, "changes": !indices.is_empty(),
                     "changeCount": indices.len(), "firstChange": indices.first(),
                     "document": current.filter(|value| !value.failed).map(|value| value.id),
@@ -352,30 +357,41 @@ fn visible_entry<'a>(tree: &'a FileTree, path: &str) -> Option<&'a yaac_protocol
         .find(|entry| entry.name == name && (tree.show_ignored || !entry.ignored))
 }
 
-fn visible_folders(tree: &FileTree, path: &str, folders: &mut BTreeMap<String, Vec<Value>>) {
-    let Some(folder) = tree.folders.get(path) else {
-        return;
-    };
-    let rows = folder
-        .entries
-        .iter()
-        .filter(|entry| tree.show_ignored || !entry.ignored)
-        .map(|entry| {
-            let directory = entry.kind == FsTreeEntryKind::Dir;
-            let full = if path.is_empty() {
-                entry.name.clone()
-            } else {
-                format!("{path}/{}", entry.name)
-            };
-            let expanded = directory && tree.expanded.contains(&full);
-            if expanded {
-                visible_folders(tree, &full, folders);
-            }
-            json!({ "name": entry.name, "directory": directory, "mark": entry.git,
-            "ignored": entry.ignored, "changed": entry.changed, "expanded": expanded })
-        })
-        .collect();
-    folders.insert(path.to_owned(), rows);
+fn visible_folders(tree: &FileTree) -> BTreeMap<String, Vec<Value>> {
+    let mut folders = BTreeMap::new();
+    if tree.folders.contains_key("") {
+        folders.insert(String::new(), Vec::new());
+    }
+    for row in yaac_core::pane_view::worktree_rows(&tree.folders, &tree.expanded, tree.show_ignored) {
+        let directory = row.is_folder();
+        let tooltip = row.git.as_ref().map(yaac_core::pane_view::git_mark_tooltip);
+        let glyph = if row.expanded { yaac_core::design::icon::FOLDER_OPEN }
+            else if directory { yaac_core::design::icon::FOLDER }
+            else { yaac_core::design::icon::FILE };
+        let view = json!({
+            "path": row.path, "name": row.name, "directory": directory, "mark": row.git,
+            "ignored": row.ignored, "changed": row.descendants_changed, "expanded": row.expanded,
+            "expandable": row.expandable, "markTooltip": tooltip, "glyph": glyph,
+        });
+        folders.entry(row.parent).or_insert_with(Vec::new).push(view);
+    }
+    folders
+}
+
+fn tools(actions: &[yaac_core::pane_view::Tool]) -> Value {
+    actions.iter().map(|action| {
+        let (id, label, glyph) = action.view();
+        (id.into(), json!({ "label": label, "glyph": glyph }))
+    }).collect::<serde_json::Map<_, _>>().into()
+}
+
+pub(super) fn document_menu() -> Value {
+    use yaac_core::pane_view::{DOCUMENT_SELECTION_REQUIRED, DocumentAction};
+    let choices = DocumentAction::MENU.into_iter().map(|action| {
+        let (id, label, shortcut) = action.view();
+        json!({ "id": id, "label": label, "trailing": shortcut })
+    }).collect::<Vec<_>>();
+    json!({ "choices": choices, "selectionRequired": DOCUMENT_SELECTION_REQUIRED })
 }
 
 fn next_change(display: &DiffView, row: Option<usize>, forward: bool) -> Option<usize> {
@@ -561,6 +577,16 @@ struct WireDocument {
     new: Option<CodeSource>,
     rows: Option<Vec<(Option<usize>, Option<usize>, usize)>>,
     side_by_side: bool,
+    line_number_digits: Option<u32>,
+    folds: BTreeMap<usize, WireDiffFold>,
+}
+
+#[derive(Serialize)]
+struct WireDiffFold {
+    anchor: String,
+    show: String,
+    hide: String,
+    expanded: bool,
 }
 
 #[derive(Serialize)]
@@ -580,6 +606,7 @@ struct CodeSpan {
     start: usize,
     end: usize,
     scope: &'static str,
+    ink: yaac_core::pane_view::DocumentInk,
 }
 
 fn encode(document: &Document, side_by_side: bool) -> io::Result<String> {
@@ -589,23 +616,37 @@ fn encode(document: &Document, side_by_side: bool) -> io::Result<String> {
         new: None,
         rows: None,
         side_by_side,
+        line_number_digits: None,
+        folds: BTreeMap::new(),
     };
     match document {
         Document::File(file) => data.file = Some(source(file, None)),
         Document::Diff(diff) => {
+            use yaac_core::pane_view::{DiffFold, DiffFoldId};
+            data.line_number_digits = Some(yaac_core::pane_view::line_number_digits(diff.old.lines.len().max(diff.new.lines.len())));
             data.old = Some(source(&diff.old, Some(&diff.old_inline)));
             data.new = Some(source(&diff.new, Some(&diff.new_inline)));
             data.rows = Some(
                 diff_rows(diff, side_by_side)
                     .rows
                     .iter()
-                    .map(|row| match *row {
+                    .enumerate()
+                    .map(|(index, row)| match *row {
                         DiffRow::Line { old, new } => (old, new, 0),
                         DiffRow::Fold {
                             old_start,
                             new_start,
                             count,
-                        } => (Some(old_start), Some(new_start), count),
+                        } => {
+                            let fold = DiffFold { id: DiffFoldId { old_start, new_start }, count, expanded: false };
+                            let anchor = fold.anchor();
+                            let expanded = crate::ux_side::forced(&anchor).open;
+                            data.folds.insert(index, WireDiffFold {
+                                anchor, expanded, show: fold.label(),
+                                hide: DiffFold { expanded: true, ..fold }.label(),
+                            });
+                            (Some(old_start), Some(new_start), count)
+                        }
                     })
                     .collect(),
             );
@@ -639,6 +680,7 @@ fn source(file: &Highlighted, inline: Option<&BTreeMap<usize, Vec<Range<usize>>>
                 start,
                 end,
                 scope: span.class.as_str(),
+                ink: yaac_core::pane_view::document_ink(span.class.as_str()),
             })
             .collect();
         let words = words.map(|words| utf16_ranges(raw, words.iter()).collect());

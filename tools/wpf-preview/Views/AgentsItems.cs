@@ -16,7 +16,7 @@ public sealed class AgentsTemplates : DataTemplateSelector
     public DataTemplate? More { get; set; }
     public DataTemplate? Heading { get; set; }
     public DataTemplate? Info { get; set; }
-    public DataTemplate? Root { get; set; }
+    public DataTemplate? SpawnedBy { get; set; }
     public DataTemplate? Fold { get; set; }
 
     public override DataTemplate? SelectTemplate(object item, DependencyObject container) => (item as AgentsEntry)?.Kind switch
@@ -28,7 +28,7 @@ public sealed class AgentsTemplates : DataTemplateSelector
         "more" => More,
         "heading" => Heading,
         "info" => Info,
-        "root" => Root,
+        "spawnedBy" => SpawnedBy,
         "fold" => Fold,
         _ => base.SelectTemplate(item, container)
     };
@@ -43,7 +43,9 @@ internal sealed class AgentsEntry(string kind) : INotifyPropertyChanged
     public string Kind { get; } = kind;
     public string CommandId { get; set; } = "";
     public string RowId { get; set; } = "";
+    public string AutomationId { get; set; } = "";
     public string GroupId { get; set; } = "";
+    public string ClosedLabel { get; set; } = "";
     public IReadOnlyList<AgentsEntry> FoldRows { get; set; } = [];
     public IReadOnlyList<AgentsAction> Actions { get; set; } = [];
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -88,6 +90,11 @@ internal sealed class AgentsEntry(string kind) : INotifyPropertyChanged
 internal sealed record AgentsData
 {
     public string Title { get; init; } = "";
+    public string Count { get; init; } = "";
+    public string Detail { get; init; } = "";
+    public string Anchor { get; init; } = "";
+    public Thickness SectionMargin { get; init; }
+    public double Height { get; init; }
     public string Tooltip { get; init; } = "";
     public string LastAction { get; init; } = "";
     public string Metadata { get; init; } = "";
@@ -110,9 +117,12 @@ internal sealed record AgentsData
     public string Behind { get; init; } = "";
     public PullRequestBadgeState? Badge { get; init; }
     public bool Attention { get; init; }
-    public bool Waiting { get; init; }
+    public string PillCorner { get; init; } = "";
+    public bool HasPillCorner => PillCorner.Length > 0;
+    public bool PillCornerAlert { get; init; }
     public bool IsSelf { get; init; }
     public bool Unseen { get; init; }
+    public bool PillUnseen { get; init; }
     public bool Running { get; init; }
     public bool Finished { get; init; }
     public bool HasActions { get; init; }
@@ -122,7 +132,7 @@ internal sealed record AgentsData
     public bool HasMetadata => Metadata.Length > 0;
     public bool HasAge => Age.Length > 0;
     public bool HasActivity => Activity.Length > 0;
-    public bool HasGit => Branch.Length + Changes.Length + Ahead.Length + Behind.Length > 0;
+    public string Footer => Branch.Length > 0 && Metadata.Length > 0 ? $"{Branch} · {Metadata}" : Branch + Metadata;
 }
 
 internal sealed record AgentsGroup(string Id, string Label, string Glyph, int? Count,
@@ -151,26 +161,16 @@ internal sealed record AgentsRow(string Id, string CommandId, string Raw, Agents
         bool ultrafast = row.BoolField("ultrafast");
         bool readOnly = row.BoolField("readOnly");
         bool isSelf = row.BoolField("self");
-        var (symbol, label, brush) = row.StringField("mark") switch
+        var brush = row.StringField("mark") switch
         {
-            "needsYou" => ("!", "needs you", Red),
-            "running" => ("", "running", RunningSpinner.Ink(fast, ultrafast)),
-            "paused" => ("Ⅱ", "paused", Yellow),
-            "waiting" => ("⌛", "waiting", Muted),
-            "background" => (">_", "background", Muted),
-            "done" => ("✓", "done", Green),
-            "failed" => ("×", "failed", Red),
-            "offline" => ("", "offline", Muted),
-            "off" => ("", "off", Muted),
-            _ => ("", "", Muted)
+            "needsYou" or "failed" => Red,
+            "running" => RunningSpinner.Ink(fast, ultrafast),
+            "paused" => Yellow,
+            "done" => Green,
+            _ => Muted,
         };
-        label = row.StringField("markLabel", label);
-        var (flow, transfer) = row.StringField("flow") switch
-        {
-            "sending" => ("↑", "sending"),
-            "receiving" => ("↓", "receiving"),
-            _ => ("", "")
-        };
+        var label = row.StringField("markLabel");
+        var transfer = row.StringField("flow");
 
         var actions = row.Array("actions").Select(AgentsAction.Read).OfType<AgentsAction>().ToArray();
         var git = row.Field("git");
@@ -189,22 +189,23 @@ internal sealed record AgentsRow(string Id, string CommandId, string Raw, Agents
             Activity = row.StringField("activity"),
             Age = row.StringField("age"),
             Running = row.StringField("mark") == "running",
-            // The corner badge: the hourglass, or the prompt of the background mark (P439).
-            Waiting = row.StringField("mark") is "waiting" or "background",
+            PillCorner = row.StringField("pillCorner"),
+            PillCornerAlert = row.BoolField("pillCornerAlert"),
             Finished = row.BoolField("finished"),
             Attention = row.BoolField("attention") || attention != "" || row.StringField("mark") == "needsYou",
             Unseen = unseen,
+            PillUnseen = row.BoolField("pillUnseen"),
             HasActions = actions.Length > 0,
             Initial = provider.Length > 0 ? StringInfo.GetNextTextElement(provider).ToUpperInvariant() : "?",
             Logo = ReadLogo(row.StringField("logo")),
             LogoColor = ReadColor(row.StringField("logoColor")),
-            Mark = symbol,
+            Mark = row.StringField("markGlyph"),
             MarkLabel = label,
             MarkColor = brush,
             Fast = fast,
             Ultrafast = ultrafast,
             ReadOnly = readOnly,
-            Flow = flow,
+            Flow = row.StringField("flowGlyph"),
             Branch = git.StringField("branch"),
             Changes = git.CountText("changes"),
             Ahead = WithArrow(git.CountText("ahead"), '↑'),
@@ -268,7 +269,7 @@ internal sealed record AgentsRow(string Id, string CommandId, string Raw, Agents
 }
 
 internal sealed record AgentsAction(string Id, string Label, bool Enabled, bool? Checked, string Detail,
-    IReadOnlyList<AgentsAction> Children)
+    IReadOnlyList<AgentsAction> Children, bool Danger = false)
 {
     public bool IsSeparator => Id == "" && Label == "" && Children.Count == 0;
 
@@ -278,7 +279,7 @@ internal sealed record AgentsAction(string Id, string Label, bool Enabled, bool?
             return null;
         string id = action.StringField("id");
         return new(id, action.StringField("label", id), action.BoolField("enabled"), action.OptionalFlag("checked"), action.StringField("detail"),
-            action.Array("children").Select(Read).OfType<AgentsAction>().ToArray());
+            action.Array("children").Select(Read).OfType<AgentsAction>().ToArray(), action.BoolField("danger"));
     }
 
     public static AgentsAction? Find(IReadOnlyList<AgentsAction> actions, string id)

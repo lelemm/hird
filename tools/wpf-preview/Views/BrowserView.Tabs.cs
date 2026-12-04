@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -11,6 +12,32 @@ namespace Yaac.WpfPreview.Views;
 public partial class BrowserView
 {
     private readonly Dictionary<ulong, long> terminalBells = new();
+    private readonly List<Button> tabFocus = [];
+    private readonly DispatcherTimer tabScrollLinger = new();
+    private bool updatingTabScrollbar;
+    private bool forceTabScrollbar;
+
+    private void TabStripKeyDown(object sender, KeyEventArgs args)
+    {
+        if (Keyboard.Modifiers != ModifierKeys.None || tabFocus.Count == 0 || IsRenamingTerminal) return;
+        var focused = Keyboard.FocusedElement is DependencyObject element
+            ? TranscriptView.FindAncestor<Border>(element) : null;
+        var at = tabFocus.FindIndex(button => button.IsKeyboardFocused ||
+            focused is not null && ReferenceEquals(TranscriptView.FindAncestor<Border>(button), focused));
+        var index = args.Key switch
+        {
+            Key.Left => at <= 0 ? tabFocus.Count - 1 : at - 1,
+            Key.Right => (at + 1) % tabFocus.Count,
+            Key.Home => 0,
+            Key.End => tabFocus.Count - 1,
+            _ => -1,
+        };
+        if (index < 0) return;
+        var tab = tabFocus[index];
+        tab.Focus();
+        tab.BringIntoView();
+        args.Handled = true;
+    }
 
     private void RenderTabs(JsonElement tabs, string reason)
     {
@@ -25,6 +52,7 @@ public partial class BrowserView
         if (rename is { } edit && (edit.Thread != thread || !ids.Contains(edit.Title.Tab)
             || edit.Title.Selected != (!chat && edit.Title.Tab == active))) EndRename(false, false);
         renameTabs.Clear();
+        tabFocus.Clear();
         // Keep the live TextBox parented. Recreating it would interrupt IME composition
         // and reset its selection whenever an OSC title or an unread marker changed.
         if (rename == null) TabStrip.Children.Clear();
@@ -54,21 +82,25 @@ public partial class BrowserView
                 existing.Label.Text = title;
                 existing.Pick.ToolTip = TerminalTitleTip(tab, title);
                 renameTabs[existing.Tab] = existing;
+                tabFocus.Add(existing.Pick);
                 if (selected) selectedTab = existing.Row;
                 position++;
                 return;
             }
-            var row = new Border { ClipToBounds = true, Height = 32, VerticalAlignment = VerticalAlignment.Bottom,
-                CornerRadius = new CornerRadius(5, 5, 0, 0), BorderThickness = new Thickness(1, 1, 1, 0),
-                BorderBrush = selected ? Palette.Brush("YaacRule") : Brushes.Transparent };
-            var body = new DockPanel();
+            var hit = DesignResources.Number("row.iconHit");
+            var row = new Border { ClipToBounds = true, Height = DesignResources.Number("row.one"),
+                VerticalAlignment = VerticalAlignment.Center };
+            var anchor = (IsTerminalPanel ? "terminal.panel" : "pane") + ".tab." + (id?.ToString() ?? "chat");
+            AutomationProperties.SetAutomationId(row, anchor);
+            row.SetResourceReference(Border.CornerRadiusProperty, "Design.radius.control.corners");
+            var body = new Grid();
             row.Child = body;
-            var close = new Button { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 2,0) };
+            var close = new Button { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
+            Panel.SetZIndex(close, 1);
             close.Tag = (id, true);
-            PaneIcon.Set(close, "Close");
-            close.Content = PaneIcon.Draw("Close", 12);
-            close.Width = close.Height = 20;
+            PaneIcon.Set(close, "Close", strip: true);
             AutomationProperties.SetName(close, $"Close {title}");
+            AutomationProperties.SetAutomationId(close, anchor + ".close");
             close.ToolTip = $"Close {title} (middle-click tab)";
             if (id is ulong value)
             {
@@ -79,11 +111,12 @@ public partial class BrowserView
                     SendFor(value, "close");
                     e.Handled = true;
                 };
-                DockPanel.SetDock(close, Dock.Right);
                 body.Children.Add(close);
             }
             var label = new DockPanel();
-            var icon = new Grid { Width = 16, Height = 16, Margin = new Thickness(0, 0, 6,0) };
+            var slotWidth = DesignResources.Number("row.slot");
+            var icon = new Grid { Width = slotWidth, Height = slotWidth,
+                Margin = new Thickness(0, 0, DesignResources.Number("row.gap"), 0) };
             FrameworkElement glyph = id is null && chatLogo.Length > 0 ? Logo(chatLogo, chatLogoColor) :
                 id is null ? PaneIcon.Draw("Chat") : Text(tab, "kind") switch
                 {
@@ -127,12 +160,21 @@ public partial class BrowserView
                     VerticalAlignment = VerticalAlignment.Bottom });
             }
             label.Children.Add(icon);
-            var caption = new TextBlock { Text = title, TextTrimming = TextTrimming.CharacterEllipsis,
-                Foreground = Palette.Brush(selected ? "YaacText" : "YaacMuted"), VerticalAlignment = VerticalAlignment.Center };
+            var caption = new TextBlock { Name = "PaneTabLabel", Text = title, TextTrimming = TextTrimming.CharacterEllipsis,
+                Foreground = Palette.Brush(selected ? "YaacText" : "YaacMuted"), VerticalAlignment = VerticalAlignment.Center,
+                FontWeight = selected ? FontWeights.Bold : FontWeights.Normal };
             label.Children.Add(caption);
-            var pick = QuietButton(label, id is null ? $"Chat · {title}" : title);
+            var pick = QuietButton(label, title);
+            pick.Name = "PaneTabPick";
+            var pad = DesignResources.Number("row.padX");
+            var tail = selected && id.HasValue ? DesignResources.Number("space.s") : pad;
+            pick.Padding = new Thickness(pad, 0, tail, 0);
             pick.Tag = (id, false);
             pick.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+            pick.SetResourceReference(FontSizeProperty, "Design.type.ui.size");
+            tabFocus.Add(pick);
+            var closeSpace = selected && id.HasValue ? hit : 0;
+            pick.Margin = new Thickness(0, 0, closeSpace, 0);
             if (Text(tab, "path") is { Length: > 0 } filePath) pick.ToolTip = filePath;
             if (Text(tab, "kind") == "terminal")
                 pick.ToolTip = TerminalTitleTip(tab, title);
@@ -148,8 +190,9 @@ public partial class BrowserView
             };
             if (id is ulong terminalId && Text(tab, "kind") == "terminal")
             {
-                var menu = new ContextMenu();
                 var slot = new Grid();
+                pick.Margin = new Thickness();
+                slot.Margin = new Thickness(0, 0, closeSpace, 0);
                 slot.Children.Add(pick);
                 body.Children.Add(slot);
                 var terminalTitle = new TerminalTitle(terminalId, selected, row, slot, pick, caption);
@@ -160,40 +203,53 @@ public partial class BrowserView
                     e.Handled = true;
                     BeginRename(terminalTitle);
                 };
-                var renameItem = new MenuItem { Header = "Rename", InputGestureText = "F2" };
-                renameItem.Click += (_, _) => Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
-                {
-                    if (renameTabs.TryGetValue(terminalId, out var current)) BeginRename(current);
-                });
-                menu.Items.Add(renameItem);
-                row.ContextMenu = menu;
             }
             else body.Children.Add(pick);
-            if (IsTerminalPanel && terminalShells.ValueKind == JsonValueKind.Array && row.ContextMenu is { } panelMenu)
+            if (id is ulong openedId)
             {
-                var choices = new MenuItem { Header = "New terminal with shell…" };
-                foreach (var shell in terminalShells.EnumerateArray())
+                var menu = tab.Value("tabMenu");
+                var scope = thread;
+                if (menu.ValueKind == JsonValueKind.Array)
                 {
-                    var shellPath = Text(shell, "path");
-                    var choice = new MenuItem { Header = Text(shell, "name") };
-                    choice.Click += (_, _) => Command?.Invoke("terminal.panelNew", new { thread, shell = shellPath });
-                    choices.Items.Add(choice);
+                    bool OpenMenu(Point? at)
+                    {
+                        if (Window.GetWindow(this) is not MainWindow owner || owner.Content is not FrameworkElement root)
+                            return false;
+                        owner.OpenDialogMenu(pick, "terminal.tab", menu, choice =>
+                        {
+                            if (scope != thread || !renameTabs.TryGetValue(openedId, out var current)) return;
+                            if (choice == "terminal.tab.rename") BeginRename(current);
+                            else if (choice == "terminal.tab.close") SendFor(openedId, "close");
+                            else if (menu.Elements().FirstOrDefault(item => Text(item, "id") == choice)
+                                .Value("shell").OptionalText() is { } shell)
+                                Command?.Invoke("terminal.panelNew", new { thread, shell });
+                        }, at is Point position ? row.TranslatePoint(position, root) : null, leadingCheck: false);
+                        return true;
+                    }
+                    row.PreviewMouseRightButtonUp += (_, e) => e.Handled = OpenMenu(e.GetPosition(row));
+                    pick.PreviewKeyDown += (_, e) =>
+                    {
+                        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+                        if ((key == Key.Apps && Keyboard.Modifiers == ModifierKeys.None) ||
+                            (key == Key.F10 && Keyboard.Modifiers == ModifierKeys.Shift))
+                            e.Handled = OpenMenu(null);
+                    };
                 }
-                choices.IsEnabled = choices.Items.Count > 0;
-                panelMenu.Items.Add(choices);
             }
             TabStrip.Children.Insert(position++, row);
             if (selected)
             {
                 selectedTab = row;
-                var measure = new TextBlock { Text = title, FontFamily = FontFamily, FontSize = FontSize };
+                var measure = new TextBlock { Text = title, FontFamily = FontFamily, FontSize = DesignResources.Number("type.ui.size"),
+                    FontWeight = FontWeights.Bold };
                 measure.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-                row.Tag = Math.Min(200, Math.Ceiling(measure.DesiredSize.Width) + (id.HasValue ? 60 : 36));
+                row.Tag = Math.Ceiling(measure.DesiredSize.Width) + closeSpace
+                    + slotWidth + DesignResources.Number("row.gap") + pad + tail;
             }
             void Update()
             {
-                close.Visibility = selected || row.IsMouseOver || row.IsKeyboardFocusWithin
-                    ? Visibility.Visible : Visibility.Collapsed;
+                close.Visibility = selected ? Visibility.Visible : Visibility.Collapsed;
+                close.Background = Palette.Brush(selected ? "YaacCanvas" : "YaacHover");
                 row.Background = selected ? Palette.Brush("YaacCanvas") : row.IsMouseOver ? Palette.Brush("YaacHover") : Brushes.Transparent;
             }
             row.MouseEnter += (_, _) => Update();
@@ -210,15 +266,45 @@ public partial class BrowserView
     {
         int count = TabStrip.Children.Count;
         if (count < 1) return;
-        double room = Math.Max(0, TabAvailable.ActualWidth - 32);
-        double width = Math.Clamp(room / count, 110, 200);
-        double selectedWidth = Math.Max(width, selectedTab?.Tag is double needed ? needed : 0);
-        if (count > 1) width = Math.Clamp((room - selectedWidth) / (count - 1), 110, 200);
-        double total = selectedWidth + (count - 1) * width;
-        TabGroup.Width = Math.Min(TabAvailable.ActualWidth, total + 32);
+        var add = DesignResources.Number("row.iconHit") + DesignResources.Number("space.xs");
+        var min = DesignResources.Number("pane.tabMin");
+        var max = DesignResources.Number("pane.tabMax");
+        var room = Math.Max(0, TabAvailable.ActualWidth - add);
+        var activeWidth = selectedTab?.Tag is double natural ? Math.Clamp(natural, min, max) : 0;
+        var rest = count - (selectedTab is null ? 0 : 1);
+        var shared = Math.Clamp((room - activeWidth) / Math.Max(1, rest), min, max);
+        TabGroup.Width = Math.Min(TabAvailable.ActualWidth, activeWidth + rest * shared + add);
         foreach (var row in TabStrip.Children.OfType<Border>())
-            row.Width = row == selectedTab ? selectedWidth : width;
-        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => (rename?.Title.Row ?? selectedTab)?.BringIntoView());
+            row.Width = row == selectedTab ? activeWidth : shared;
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(RevealSelectedTab));
+    }
+
+    internal void RevealSelectedTab() => (rename?.Title.Row ?? selectedTab)?.BringIntoView();
+
+    private void UpdateTabScrollbar()
+    {
+        updatingTabScrollbar = true;
+        TabScrollbar.Maximum = TabScroll.ScrollableWidth;
+        TabScrollbar.ViewportSize = TabScroll.ViewportWidth;
+        TabScrollbar.Value = TabScroll.HorizontalOffset;
+        updatingTabScrollbar = false;
+        bool shown = forceTabScrollbar || TabViewport.IsMouseOver || TabScrollbar.IsMouseCaptureWithin || tabScrollLinger.IsEnabled;
+        TabScrollbar.Visibility = shown && TabScroll.ScrollableWidth > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    internal void ShowCaptureTabScrollbar(string state)
+    {
+        forceTabScrollbar = state.Length > 0;
+        UpdateTabScrollbar();
+        if (state != "hover" || TabScrollbar.Visibility != Visibility.Visible) return;
+        TabScrollbar.ApplyTemplate();
+        if (TabScrollbar.Template.FindName("PART_Track", TabScrollbar) is not Track track) return;
+        track.Thumb.ApplyTemplate();
+        if (track.Thumb.Template.FindName("Grip", track.Thumb) is Border grip)
+        {
+            grip.SetResourceReference(HeightProperty, "Design.scroll.thumbHover");
+            grip.Opacity = 1;
+        }
     }
 
     private static FrameworkElement Logo(string data, string color) => new System.Windows.Shapes.Path

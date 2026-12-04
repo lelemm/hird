@@ -165,8 +165,9 @@ opposite each excess line. A file that is staged and changed again shows the wor
 
 ## Add to composer
 
-Selecting text in a File or Diff tab and right-clicking offers **Add to composer** (also
-Ctrl+Shift+A). It inserts a chip at the composer's caret: `app.rs:120–148` for a file, `app.rs
+A File or Diff tab opens its document menu on right-click or **Shift+F10**. Select text to
+enable **Copy** and **Add to composer**, or press **Ctrl+Shift+A** on the selection.
+**Add to composer** inserts a chip at the composer's caret: `app.rs:120–148` for a file, `app.rs
 diff 120–148` for a diff. When the message is sent, each chip becomes plain text the agent can
 use with any harness — the path relative to the worktree, the line range, and the selected
 lines in a fenced block (with the language for a file, `diff` for a diff, keeping the `+`/`-`

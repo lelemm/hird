@@ -404,11 +404,27 @@ fn action(id: &str, label: &str, enabled: bool) -> Value {
 }
 
 pub(crate) fn wpf_view(app: &YaacApp) -> Value {
+    use yaac_core::settings::skills as model;
     let settings = &app.catalog_settings;
-    let enabled = app.client.state.hub.attached && !settings.busy();
-    let mut rows: Vec<_> = app.client.state.catalog_skills.iter().map(|s| {
-        json!({ "id": s.id, "label": s.id, "detail": s.description, "status": yaac_core::settings::skills::mode(s.automatic),
-            "actions": [{ "id": "catalog.open", "label": "Edit", "enabled": enabled, "values": { "id": s.id } }] })
+    let native = app.ui.platform != yaac_core::input::Platform::Android;
+    let unavailable = model::unavailable(app.client.state.hub.attached, settings.busy());
+    let enabled = unavailable.is_none();
+    let mut rows: Vec<_> = model::rows(&app.client.state.catalog_skills, unavailable).into_iter().map(|skill| {
+        let base = format!("settings.row.skill.{}", skill.id);
+        let mut edit = action("catalog.open", model::OPEN_SKILL, enabled);
+        edit["values"] = json!({ "id": skill.id });
+        let mut row = json!({ "id": skill.id, "label": skill.id, "detail": skill.description, "status": skill.mode });
+        if native {
+            edit["detail"] = json!(skill.unavailable);
+            edit["anchor"] = json!(format!("{base}.action.edit"));
+            edit["kind"] = json!("quiet");
+            row["anchor"] = json!(base);
+            row["layout"] = json!("setting");
+            row["nameAction"] = edit.clone();
+            row["skillLayout"] = json!(model::SKILL_ROW_LAYOUT);
+        }
+        row["actions"] = json!([edit]);
+        row
     }).collect();
     if let Some(error) = &app.client.state.catalog_error {
         rows.push(json!({ "id": "error", "status": error, "tone": "error" }));
@@ -419,38 +435,90 @@ pub(crate) fn wpf_view(app: &YaacApp) -> Value {
     if settings.busy() {
         rows.push(json!({ "id": "busy", "status": "Working…" }));
     }
-    let mut sections = vec![json!({
-        "id": "catalog", "title": "Skill catalog", "detail": GUIDANCE, "rows": rows,
-        "actions": [action("catalog.new", "New skill", enabled), action("catalog.import", "Import folder…", enabled),
-            action("catalog.refresh", "Refresh", enabled)]
-    })];
+    let header = model::HEADER_CONTROLS.into_iter().map(|(id, label)| {
+        let mut control = action(&format!("catalog.{id}"), label, enabled);
+        if native {
+            control["kind"] = json!("quiet");
+            control["anchor"] = json!(format!("settings.section.catalog.action.{id}"));
+            control["detail"] = json!(unavailable);
+        }
+        control
+    }).collect::<Vec<_>>();
+    let mut catalog = json!({ "id": "catalog", "title": model::CATALOG, "detail": GUIDANCE, "rows": rows,
+        "actions": header });
+    if native {
+        catalog["kind"] = json!("setting");
+        catalog["inlineActions"] = json!(true);
+        catalog["anchor"] = json!("settings.section.catalog");
+        catalog["skillLayout"] = json!(model::SKILL_ROW_LAYOUT);
+    }
+    let mut sections = vec![catalog];
     if let Some(d) = &settings.draft {
         let mut actions = vec![
-            json!({ "id": "catalog.save", "label": "Save skill", "enabled": enabled, "kind": "primary", "submit": true }),
-            action("catalog.close", "Close editor", enabled),
+            json!({ "id": "catalog.save", "label": model::SAVE_SKILL, "enabled": enabled, "kind": "primary", "submit": true }),
+            action("catalog.close", model::CLOSE_EDITOR, enabled),
         ];
         if !d.bundled && d.revision.is_some() {
-            if settings.confirmation {
+            if settings.confirmation && !native {
                 actions.push(action("catalog.remove", "Confirm removal", enabled));
                 actions.push(action("catalog.keep", "Cancel", enabled));
             } else {
-                actions.push(action("catalog.confirm", "Remove…", enabled));
+                actions.push(action("catalog.confirm", model::REMOVE_SKILL, enabled));
             }
         }
-        sections.push(json!({ "id": "catalog-editor", "title": "Skill editor", "rows": [{
+        let mut fields = vec![
+            json!({ "id": model::SKILL_ID.id, "label": model::SKILL_ID.label, "value": d.id, "placeholder": model::SKILL_ID.placeholder,
+                "enabled": enabled && d.revision.is_none(), "required": true }),
+            json!({ "id": model::DESCRIPTION.id, "label": model::DESCRIPTION.label, "value": d.description, "enabled": enabled,
+                "required": true, "type": "textarea", "height": 64, "maxLength": 240 }),
+            json!({ "id": "activation", "label": model::ACTIVATION, "type": if native { "selector" } else { "radio" }, "menu": "skillActivation",
+                "enabled": enabled, "value": if d.automatic { "auto" } else { "manual" },
+                "options": [action("manual", model::mode(false), true), action("auto", model::mode(true), true)] }),
+            json!({ "id": model::MARKDOWN.id, "label": model::MARKDOWN.label, "type": "textarea", "value": d.markdown, "height": 300,
+                "enabled": enabled, "required": true, "maxLength": MAX_CATALOG_SKILL_BYTES }),
+        ];
+        let mut title = "Skill editor";
+        if native {
+            title = if d.revision.is_some() { model::EDIT_SKILL } else { model::NEW_SKILL };
+            for (index, field) in [(0, model::SKILL_ID), (1, model::DESCRIPTION), (3, model::MARKDOWN)] {
+                fields[index]["anchor"] = json!(format!("settings.flow.skillEditor.field.{}", field.id));
+                fields[index]["editorField"] = json!(field);
+            }
+            fields[2]["anchor"] = json!(model::ACTIVATION_ANCHOR);
+            for (control, id) in actions.iter_mut().zip(["save", "close", "remove"]) {
+                control["anchor"] = json!(format!("settings.flow.skillEditor.action.{id}"));
+                control["detail"] = json!(unavailable);
+                if id != "save" {
+                    control["kind"] = json!("quiet");
+                }
+            }
+            actions[1]["cancel"] = json!(true);
+        }
+        let mut editor = json!({ "id": "catalog-editor", "title": title, "rows": [{
             "id": "form", "layout": "form", "resetKey": settings.reset.to_string(),
-            "detail": format!("{} supporting files", d.files.len()),
-            "fields": [
-                { "id": "skillId", "label": "Skill ID", "value": d.id, "placeholder": "yaac.my-skill", "enabled": enabled && d.revision.is_none(), "required": true },
-                { "id": "description", "label": "Description", "value": d.description, "enabled": enabled, "required": true, "type": "textarea", "height": 64, "maxLength": 240 },
-                { "id": "activation", "label": "Activation", "type": "radio", "enabled": enabled,
-                    "value": if d.automatic { "auto" } else { "manual" }, "options": [action("manual", "Manual", true), action("auto", "Auto when relevant", true)] },
-                { "id": "markdown", "label": "SKILL.md", "type": "textarea", "value": d.markdown, "height": 300, "enabled": enabled, "required": true, "maxLength": MAX_CATALOG_SKILL_BYTES }
-            ],
-            "actions": actions
-        }] }));
+            "detail": model::file_summary(d.files.len()), "fields": fields, "actions": actions,
+        }] });
+        if native {
+            editor["kind"] = json!("panel");
+            editor["anchor"] = json!("settings.flow.skillEditor");
+            editor["focus"] = json!(true);
+            editor["editorLayout"] = json!(model::EDITOR_LAYOUT);
+            editor["rows"][0]["editorLayout"] = json!(model::EDITOR_LAYOUT);
+        }
+        sections.push(editor);
     }
     json!({ "sections": sections })
+}
+
+pub(crate) fn removal_dialog(app: &YaacApp) -> Option<yaac_core::dialog_view::DialogView> {
+    use yaac_core::settings::skills as model;
+    let settings = &app.catalog_settings;
+    let draft = settings.draft.as_ref().filter(|d| settings.confirmation && !d.bundled && d.revision.is_some())?;
+    Some(model::remove_dialog(&draft.id, model::unavailable(app.client.state.hub.attached, settings.busy())))
+}
+
+pub(crate) fn cancel_removal(app: &mut YaacApp) {
+    app.catalog_settings.confirmation = false;
 }
 
 pub(crate) fn wpf_command(app: &mut YaacApp, id: &str, values: &Value) -> Result<(), String> {

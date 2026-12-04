@@ -84,7 +84,7 @@ fn lines_h(g: &Galley, t: Type) -> f32 {
 }
 
 pub(crate) fn field_h(lines: u32) -> f32 {
-    if lines <= 1 { control::HEIGHT } else { lines as f32 * text::UI.line + space::M * 2.0 }
+    control::field_height(lines)
 }
 
 /// The height of a group's controls line, and whether a field under it shows an error.

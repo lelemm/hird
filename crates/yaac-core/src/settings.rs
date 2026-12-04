@@ -584,6 +584,10 @@ pub struct HomeField {
 }
 
 impl HomeField {
+    pub fn display_path(&self) -> &str {
+        self.set.as_deref().or(self.effective.as_deref()).unwrap_or("Harness default")
+    }
+
     /// The placeholder of an empty field: the folder in use, or the default in words.
     pub fn placeholder(&self) -> String {
         self.effective.as_ref().map_or_else(|| "Harness default".to_owned(), |e| format!("Default · {e}"))
@@ -636,6 +640,86 @@ impl HomeConfirm {
         dialog
     }
 }
+
+pub const PROVIDER_CONNECTION: &str = "Connection";
+pub const ADD_PROVIDER_INSTANCE: &str = "Add instance";
+pub const PROVIDER_OFFLINE_CAPTION: &str = "Not connected · showing what was last read.";
+pub const NO_PROVIDER_KIND: &str = "This target has not reported a harness kind.";
+pub const PROVIDER_DISCOVERY: &str = "Automatic session discovery";
+pub const PROVIDER_DISCOVERY_CAPTION: &str = "Look for sessions started directly in the target’s harnesses.";
+pub const PROVIDER_DISCOVERY_PENDING: &str = "Wait for the current change to finish.";
+pub const PROVIDER_DISCOVERY_LOADING: &str = "Reading session discovery…";
+pub const PROVIDER_DISCOVERY_UNAVAILABLE: &str = "Session discovery settings require an updated target daemon.";
+
+pub const PROVIDER_TOOLS: &str = "Offer YAAC tools outside YAAC";
+pub const PROVIDER_TOOLS_CAPTION: &str = "Edits this harness’s own configuration.";
+pub const PROVIDER_TRUST: &str = "Trust folders YAAC works in";
+pub const PROVIDER_TRUST_CAPTION: &str = "Trust project folders when YAAC starts a thread there.";
+pub const PROVIDER_HOME: &str = "Harness home";
+pub const PROVIDER_ADD_LABEL: &str = "Add";
+pub const PROVIDER_CANCEL_LABEL: &str = "Cancel";
+pub const PROVIDER_ADD_REQUIREMENT: &str = "Choose a kind and enter a name, socket, or harness home.";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ProviderFieldId {
+    Kind,
+    Name,
+    Socket,
+    Home,
+}
+
+impl ProviderFieldId {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Kind => "kind",
+            Self::Name => "name",
+            Self::Socket => "socket",
+            Self::Home => "home",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct ProviderField {
+    pub id: ProviderFieldId,
+    pub label: &'static str,
+    pub placeholder: &'static str,
+    pub compact_label: &'static str,
+    pub compact_placeholder: &'static str,
+}
+
+pub const PROVIDER_KIND_FIELD: ProviderField = ProviderField {
+    id: ProviderFieldId::Kind, label: "Kind", placeholder: "Choose a kind",
+    compact_label: "Kind", compact_placeholder: "",
+};
+
+const PROVIDER_ADD_TEXT_FIELDS: [ProviderField; 3] = [
+    ProviderField { id: ProviderFieldId::Name, label: "Name", placeholder: "Optional",
+        compact_label: "Name (optional)", compact_placeholder: "Name" },
+    ProviderField { id: ProviderFieldId::Socket, label: "Socket", placeholder: "/path/to/control.sock",
+        compact_label: "Socket (optional)", compact_placeholder: "/path/to/control.sock" },
+    ProviderField { id: ProviderFieldId::Home, label: PROVIDER_HOME, placeholder: "Optional",
+        compact_label: "Harness home (optional)", compact_placeholder: "Harness default" },
+];
+
+pub fn provider_add_text_fields(home_available: bool) -> impl Iterator<Item = ProviderField> {
+    PROVIDER_ADD_TEXT_FIELDS.into_iter().filter(move |field| field.id != ProviderFieldId::Home || home_available)
+}
+
+pub fn provider_add_ready(kind_selected: bool, values: [&str; 3]) -> bool {
+    kind_selected && values.iter().any(|value| !value.trim().is_empty())
+}
+
+pub fn provider_attention_title(target: &str) -> String {
+    format!("{target} · needs attention")
+}
+
+pub fn provider_guidance_label(count: usize) -> String {
+    format!("Model guidance · {count} {}", if count == 1 { "model" } else { "models" })
+}
+
+pub const PROVIDER_INSTANCE_CONTROLS: [(&str, &str); 3] =
+    [("refresh", "Refresh"), ("edit", "Edit"), ("remove", "Remove")];
 
 /// The Providers page for one target.
 #[derive(Clone, Debug, PartialEq, Eq)]

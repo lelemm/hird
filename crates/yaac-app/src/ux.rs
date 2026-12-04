@@ -256,22 +256,12 @@ pub(crate) fn anatomy(rect: Rect, lead: bool, depth: u32) -> Anatomy {
     let left = rect.left() + row::PAD_X + row::INDENT * depth as f32;
     let line_top = rect.top() + row::PAD_Y;
     let slot = Rect::from_min_size(pos2(left, line_top + (text::UI.line - row::SLOT) / 2.0), Vec2::splat(row::SLOT));
-    Anatomy { lead: slot, text_x: if lead { slot.right() + row::GAP } else { left }, right: rect.right() - row::PAD_X, line_top }
+    let text_x = if lead { rect.left() + row::TITLE_OFFSET + row::INDENT * depth as f32 } else { left };
+    Anatomy { lead: slot, text_x, right: rect.right() - row::PAD_X, line_top }
 }
 
 /// The glyph of a state mark; the running mark is the spinner, idle ones draw nothing.
-pub(crate) fn mark_glyph(m: yaac_core::attention::Mark) -> Option<char> {
-    use yaac_core::attention::Mark as M;
-    match m {
-        M::NeedsYou => Some(icon::NEEDS_YOU),
-        M::Paused => Some(icon::PAUSED),
-        M::Waiting => Some(icon::WAITING),
-        M::Background => Some(icon::BACKGROUND),
-        M::Done => Some(icon::DONE),
-        M::Failed => Some(icon::FAILED),
-        M::Running | M::Idle | M::Offline | M::Off => None,
-    }
-}
+pub(crate) use yaac_core::design::icon::mark_glyph;
 
 /// A state mark centred at `c`: a glyph of the icon table at 16, or the spinner at the row's
 /// mark size.
@@ -682,17 +672,19 @@ fn button_font(v: ButtonVariant) -> FontId {
 }
 
 pub(crate) fn button_size(ui: &Ui, b: &ButtonText<'_>) -> Vec2 {
-    let mut w = control::PAD_X * 2.0 + width(ui, b.label, button_font(b.variant));
+    vec2(button_width(b, |label, font| width(ui, label, font)), control::HEIGHT)
+}
+
+pub(crate) fn button_width(b: &ButtonText<'_>, mut measure: impl FnMut(&str, FontId) -> f32) -> f32 {
+    let mut w = control::PAD_X * 2.0 + measure(b.label, button_font(b.variant));
     if let Some(h) = b.hint {
         w += row::GAP
             + match h.strip_suffix(RETURN) {
-                // A chord ending in Enter draws the return glyph for it (`Ctrl+↵`).
-                Some(prefix) => width(ui, prefix, font(text::CAPTION)) + text::CAPTION.size,
-                None => width(ui, h, font(text::CAPTION)),
+                Some(prefix) => measure(prefix, font(text::CAPTION)) + text::CAPTION.size,
+                None => measure(h, font(text::CAPTION)),
             };
     }
-    // Whole units, as in every renderer.
-    vec2(w.ceil(), control::HEIGHT)
+    w.ceil()
 }
 
 /// A button's size in `room` wide, and the width its label wraps at when it is wider than the

@@ -1,7 +1,11 @@
 //! The shared Archive/Restore confirmation and its ordered member outcomes.
 
+use crate::dialog_view::{Action, Block, DialogView, DialogWidth};
 use yaac_protocol::attach::HubThreadFamilyForecastResult;
 use yaac_protocol::{HousekeepingStatusResult, ThreadFamilyAction, ThreadFamilyForecastParams};
+
+pub const REVIEW_DIALOG_ID: &str = "family-archive-review";
+pub const REPORT_DIALOG_ID: &str = "family-archive-report";
 
 #[derive(Clone, Debug)]
 pub struct FamilyArchiveReview {
@@ -32,6 +36,22 @@ impl ReviewDialog {
     /// Plain-text body for hosts that do not render rows separately yet.
     pub fn body(&self) -> String {
         self.groups.iter().map(|rows| rows.join("\n")).collect::<Vec<_>>().join("\n\n")
+    }
+
+    pub fn presentation(&self) -> DialogView {
+        let mut view = DialogView::new(REVIEW_DIALOG_ID, &self.title, DialogWidth::Confirm);
+        view.body.extend(self.groups.iter().map(|group| Block::prose(group.join("\n"))));
+        if let Some(label) = self.confirm {
+            view.actions.push(if label == "Delete" {
+                Action::danger("confirm", label)
+            } else {
+                Action::primary("confirm", label).explicit(true)
+            });
+            view.actions.push(Action::cancel());
+        } else {
+            view.actions.push(Action::close());
+        }
+        view
     }
 }
 
@@ -163,6 +183,16 @@ impl FamilyArchiveReview {
 }
 
 impl FamilyArchiveReport {
+    pub fn presentation(&self) -> DialogView {
+        let mut view = DialogView::new(REPORT_DIALOG_ID, self.title(), DialogWidth::Confirm);
+        view.body.push(Block::prose(self.body()));
+        if self.can_check_status() {
+            view.actions.push(Action::primary("confirm", "Check status").explicit(true));
+        }
+        view.actions.push(Action::close());
+        view
+    }
+
     pub fn title(&self) -> &'static str {
         if self.result.as_ref().is_some_and(|result| result.members.iter().any(|member| matches!(member.disposition,
             yaac_protocol::ThreadFamilyDisposition::Deleted | yaac_protocol::ThreadFamilyDisposition::Partial))) {

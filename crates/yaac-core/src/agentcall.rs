@@ -79,6 +79,18 @@ impl InlineAgent {
     }
 }
 
+/// "Codex · devbox" after a peer's name.
+pub fn peer_suffix(peer: &yaac_protocol::MeshPeer) -> String {
+    let mut parts = Vec::new();
+    if let Some(pr) = &peer.provider {
+        parts.push(pr.clone());
+    }
+    if let Some(t) = &peer.target_name {
+        parts.push(t.clone());
+    }
+    if parts.is_empty() { String::new() } else { format!("· {}", parts.join(" · ")) }
+}
+
 /// A named span in a row. An unresolved peer still has an icon and a label.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InlineName {
