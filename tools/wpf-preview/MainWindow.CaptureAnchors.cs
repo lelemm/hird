@@ -53,7 +53,7 @@ public partial class MainWindow
         if (IsIncludedInCapture(BrowserDivider, root))
         {
             var dividerBounds = BoundsIn(BrowserDivider, root);
-            Record("shell.divider.pane", Rect.Intersect(new Rect(dividerBounds.Left + (dividerBounds.Width - 1) / 2, workspaceBounds.Top, 1, workspaceBounds.Height), new Rect(size)));
+            Record("shell.divider.pane", Rect.Intersect(new Rect(dividerBounds.Right - 1.5, workspaceBounds.Top, 1, workspaceBounds.Height), new Rect(size)));
         }
         bool useRailControls = sidebarCollapsed && !narrowSidebarOpen;
         if (narrowSidebarOpen)
