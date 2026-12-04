@@ -52,10 +52,10 @@ test("take over: the thread becomes writable at once, a notice is journaled, and
   await daemon.stop("test");
 });
 
-test("take over: a different holder re-locks the thread; the same holder going away just ends the takeover", async (t) => {
+test("take over: a different holder re-locks the thread; the same holder going away just ends the takeover", async (fixture) => {
   const home = tmpHome();
   const { daemon, c, threadId, native } = await heldThread(home);
-  t.after(async () => {
+  fixture.after(async () => {
     await c.close();
     await daemon.stop("test");
   });
