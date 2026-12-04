@@ -3680,7 +3680,7 @@ impl eframe::App for YaacApp {
 }
 
 impl YaacApp {
-    fn finish_history_pass(&mut self, ctx: &egui::Context) {
+    pub(crate) fn finish_history_pass(&mut self, ctx: &egui::Context) {
         let viewport = self.ui.history_viewport_drawn.take();
         let page = self.ui.history_page_action.take();
         if ctx.will_discard() { return; }

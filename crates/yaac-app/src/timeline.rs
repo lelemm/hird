@@ -510,6 +510,7 @@ mod tests {
             crate::ux_side::note_input(ui.ctx());
             let map = AttentionMap::compute(&app.client.state);
             crate::thread::transcript(ui, app, &map, &key, NOW, &mut actions);
+            app.finish_history_pass(ui.ctx());
         });
         app.apply(actions);
         app.pump_demo();
