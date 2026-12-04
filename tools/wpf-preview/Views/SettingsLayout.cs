@@ -273,7 +273,8 @@ public partial class SettingsView
             IsPanel = Str(section, "kind") == "panel";
             var setting = Str(section, "kind") == "setting";
             var framed = card || IsPanel;
-            Root.Margin = card ? new Thickness(6, 0, 6, 12) : new Thickness(0, 15, 0, 4);
+            Root.Margin = card ? new Thickness(6, 0, 6, 12)
+                : Str(section, "kind") == "settingContinuation" ? new Thickness() : new Thickness(0, 15, 0, 4);
             Root.BorderThickness = framed ? new Thickness(1) : new Thickness();
             Root.BorderBrush = framed ? owner.BrushFor("YaacRule") : null;
             Root.Background = framed ? owner.BrushFor("YaacCard") : null;
@@ -409,6 +410,7 @@ public partial class SettingsView
         private readonly TextBlock status = Text(13);
         private readonly TextBlock detail = Text(12);
         private readonly StackPanel lines = new();
+        private readonly TextBlock selectionMark = PreferenceText("✓", "ui");
         private readonly WrapPanel fieldHost = new();
         private readonly WrapPanel actionHost = new();
         private readonly TextBlock fontSample = Text(14);
@@ -562,7 +564,19 @@ public partial class SettingsView
             Root.Margin = new Thickness();
             Root.MinHeight = Metric(withCaption ? "row.two" : "row.one");
             lines.VerticalAlignment = VerticalAlignment.Center;
-            lines.Margin = new Thickness(0, 0, Metric("space.l"), 0);
+            var check = row.Value("selected");
+            var hasMark = check.ValueKind is JsonValueKind.True or JsonValueKind.False;
+            if (hasMark && !Root.Children.Contains(selectionMark))
+            {
+                selectionMark.Width = Metric("control.height");
+                selectionMark.TextAlignment = TextAlignment.Center;
+                selectionMark.VerticalAlignment = VerticalAlignment.Top;
+                selectionMark.Margin = new Thickness(0, Metric("row.padY"), 0, 0);
+                selectionMark.HorizontalAlignment = HorizontalAlignment.Left;
+                Root.Children.Add(selectionMark);
+            }
+            selectionMark.Visibility = check.ValueKind == JsonValueKind.True ? Visibility.Visible : Visibility.Collapsed;
+            lines.Margin = new Thickness(hasMark ? Metric("control.height") : 0, 0, Metric("space.l"), 0);
             detail.Margin = new Thickness();
             label.FontWeight = FontWeights.Normal;
             foreach (var (block, role) in new[] { (label, "ui"), (detail, "caption"), (status, "caption") })

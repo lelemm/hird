@@ -32,6 +32,50 @@ pub struct HubRow {
     pub reclaim: bool,
 }
 
+pub const SAVED_HUBS: &str = "Saved hubs";
+pub const SAVED_HUBS_NOTE: &str =
+    "This window is attached to one hub at a time. Turns on other hubs keep running when you switch.";
+pub const ADD_HUB: &str = "Add a hub";
+pub const ADD_HUB_ADDRESS: &str = "Tailscale name or address";
+pub const ADD_HUB_LABEL: &str = "Label (optional)";
+pub const ADD_HUB_NOTE: &str = "On the hub, allow clients over Tailscale in Android settings.";
+pub const ADD_HUB_MISSING_ADDRESS: &str = "Enter the hub’s Tailscale name or address.";
+pub const ADD_HUB_SUBMIT: &str = "Add hub";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SavedHubAction {
+    Switch,
+    Retry,
+    Rename,
+    Remove,
+}
+
+#[derive(Debug)]
+pub struct SavedHubControl<'a> {
+    pub action: SavedHubAction,
+    pub id: &'static str,
+    pub label: &'static str,
+    pub visible: bool,
+    pub reason: Option<&'a str>,
+    pub explicit: bool,
+}
+
+impl HubRow {
+    pub fn controls<'a>(&self, busy: Option<&'a str>) -> [SavedHubControl<'a>; 4] {
+        let control = |action, id, label, visible, reason, explicit| SavedHubControl {
+            action, id, label, visible, reason, explicit,
+        };
+        [
+            control(SavedHubAction::Switch, "switch", "Switch to this hub", !self.selected, busy, LifecycleAction::SwitchHub.explicit()),
+            control(SavedHubAction::Retry, "retry", "Retry", self.retry, busy, LifecycleAction::RetryHub.explicit()),
+            control(SavedHubAction::Rename, "rename", "Rename…", true, None, false),
+            control(SavedHubAction::Remove, "remove", "Remove", true,
+                (!self.removable).then_some("Switch to another hub first.")
+                    .or(if self.local { None } else { busy }), false),
+        ]
+    }
+}
+
 /// One destination in **Transfer hub to…**.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]

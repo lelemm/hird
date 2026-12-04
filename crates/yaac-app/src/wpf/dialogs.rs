@@ -86,7 +86,10 @@ pub(super) fn view(app: &YaacApp) -> Value {
         pull_request_view(app, d)
     } else if let Some((_, title)) = &u.rename {
         described("rename", dialog_view::rename(title))
-    } else if let Some(row) = u.hub_rename.as_ref().and_then(|(key, _)| app.hub_rows().into_iter().find(|h| h.key == *key)) {
+    } else if !(u.settings && u.settings_page == yaac_core::settings::Page::Hubs &&
+        u.platform != yaac_core::input::Platform::Android)
+        && let Some(row) = u.hub_rename.as_ref().and_then(|(key, _)| app.hub_rows().into_iter().find(|h| h.key == *key))
+    {
         let label = u.hub_rename.as_ref().map_or("", |(_, l)| l.as_str());
         form(
             "hubRename",

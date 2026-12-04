@@ -13,6 +13,7 @@ public partial class SettingsView
 {
     private sealed class ActionControl
     {
+        private bool explicitActivation;
         private readonly SettingsView owner;
         private readonly Action<ActionControl, bool?, Dictionary<string, object?>> invoke;
         private readonly Dictionary<string, MenuEntry> children = new(StringComparer.Ordinal);
@@ -48,6 +49,7 @@ public partial class SettingsView
         public void Apply(JsonElement action)
         {
             Id = Str(action, "id");
+            explicitActivation = Flag(action, "explicit");
             Default = Flag(action, "default");
             Cancel = Flag(action, "cancel");
             Submit = Flag(action, "submit");
@@ -136,6 +138,12 @@ public partial class SettingsView
                 control = button;
             }
 
+            control.PreviewKeyDown += (_, args) =>
+            {
+                var key = args.Key == System.Windows.Input.Key.System ? args.SystemKey : args.Key;
+                if (explicitActivation && key == System.Windows.Input.Key.Enter)
+                    args.Handled = true;
+            };
             control.Click += (_, _) => Activate();
             Root.Content = control;
         }

@@ -19,6 +19,7 @@ use yaac_protocol::attach::{ConnectionStatus, SshTransport, TargetTransport, Wsl
 use yaac_protocol::{InstanceId, TargetId};
 
 mod auxiliary;
+mod hubs;
 mod targets;
 
 const REPOSITORY: &str = "https://github.com/lelemm/yaac";
@@ -252,6 +253,7 @@ pub(super) fn view(app: &YaacApp, target: Option<&TargetId>) -> Value {
             ]);
             json!({ "sections": [section("notifications", "Notifications", rows)] })
         }
+        Page::Hubs if app.ui.platform != yaac_core::input::Platform::Android => hubs::view(app),
         Page::Hubs => hubs_page(app),
         Page::Advanced if app.ui.platform != yaac_core::input::Platform::Android => auxiliary::advanced(app),
         Page::Advanced => advanced(app),
@@ -2050,6 +2052,22 @@ pub(super) fn command(
                 let row = app.hub_rows().into_iter().find(|h| h.key == key).ok_or("That hub is no longer saved.")?;
                 app.ui.hub_rename = Some((row.key, row.label));
             }
+            return Ok(());
+        }
+        "hubs.openAdd" => {
+            app.ui.set.hub_add_open = true;
+            return Ok(());
+        }
+        "hubs.closeAdd" => {
+            app.ui.set.hub_add_open = false;
+            return Ok(());
+        }
+        "hubs.saveRename" => {
+            let (key, _) = app.ui.hub_rename.take().ok_or("The rename form has closed.")?;
+            Action::RenameHub(key, string(values, "label").to_owned())
+        }
+        "hubs.cancelRename" => {
+            app.ui.hub_rename = None;
             return Ok(());
         }
         "hubs.retry" => Action::RetryHub,
