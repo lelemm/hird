@@ -36,12 +36,61 @@ pub enum TabScope {
 
 pub const SPLIT_NEEDS_ROOM: &str = "Widen the window to show both columns";
 
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserDemoPage {
+    pub background: [u8; 3],
+    pub header_fill: [u8; 3],
+    pub ink: [u8; 3],
+    pub rule_ink: [u8; 3],
+    pub header_height: f32,
+    pub rule_inset: f32,
+    pub rule_y: f32,
+    pub rule_width: f32,
+    pub text: [BrowserDemoText; 5],
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserDemoText {
+    pub label: &'static str,
+    pub left: f32,
+    pub center_y: f32,
+    pub size: f32,
+    pub bold: bool,
+}
+
+pub const BROWSER_DEMO_TITLE: &str = "Project documentation";
+
+/// Screenshot fixture for the browser's loaded page.
+pub const BROWSER_DEMO_PAGE: BrowserDemoPage = BrowserDemoPage {
+    background: [0xFC, 0xFC, 0xFD],
+    header_fill: [0xEE, 0xF1, 0xF5],
+    ink: [0x27, 0x33, 0x45],
+    rule_ink: [0xD5, 0xDA, 0xE0],
+    header_height: 38.0,
+    rule_inset: 22.0,
+    rule_y: 146.0,
+    rule_width: 1.0,
+    text: [
+        BrowserDemoText { label: BROWSER_DEMO_TITLE, left: 16.0, center_y: 19.0, size: 12.0, bold: false },
+        BrowserDemoText { label: "Authentication", left: 22.0, center_y: 86.0, size: 20.0, bold: true },
+        BrowserDemoText { label: "Development environment", left: 22.0, center_y: 117.0, size: 11.0, bold: false },
+        BrowserDemoText { label: "Getting started", left: 22.0, center_y: 180.0, size: 15.0, bold: false },
+        BrowserDemoText { label: "Run the project and open the local preview.", left: 22.0, center_y: 208.0, size: 11.0, bold: false },
+    ],
+};
+
 impl TabScope {
     pub const fn anchor(self) -> &'static str {
         match self {
             Self::Pane => "pane",
             Self::Terminal => "terminal.panel",
         }
+    }
+
+    pub fn scroll_anchor(self) -> String {
+        format!("{}.tabs.scroll", self.anchor())
     }
 }
 
@@ -236,7 +285,18 @@ pub const FILES_UNAVAILABLE: &str = "The target is offline or does not offer its
 pub const OPEN_THREAD_FIRST: &str = "Open a thread first";
 pub const INSPECT_BINDING: &str = "F12";
 pub const BROWSER_ADDRESS: &str = "Address";
+pub const BROWSER_ADDRESS_ANCHOR: &str = "pane.browser.address";
+pub const BROWSER_LEADING_TOOLS: [Tool; 3] = [Tool::Back, Tool::Forward, Tool::ReloadPage];
+pub const BROWSER_TRAILING_TOOLS: [Tool; 2] = [Tool::OpenExternal, Tool::Inspect];
+
+pub fn browser_toolbar_focus_order() -> impl Iterator<Item = &'static str> {
+    BROWSER_LEADING_TOOLS.into_iter().map(|tool| tool.view().0)
+        .chain(std::iter::once(BROWSER_ADDRESS_ANCHOR))
+        .chain(BROWSER_TRAILING_TOOLS.into_iter().map(|tool| tool.view().0))
+        .chain(std::iter::once(Tool::BrowserMore.view().0))
+}
 pub const ADDRESS_PROMPT: &str = "Enter a URL or a port";
+pub const BROWSER_TOOLS_MIN_WIDTH: f32 = 5.0 * (row::ICON_HIT + space::XS) + pane::ADDRESS_MIN;
 pub const START_SERVER: &str = "Start your dev server — it shows up here.";
 pub const LOADING: &str = "Loading…";
 pub const LOADING_FILES: &str = "Loading files…";
@@ -265,8 +325,18 @@ impl DocumentAction {
     }
 }
 
-pub const DIFF_UNIFIED: &str = "Unified";
-pub const DIFF_SIDE_BY_SIDE: &str = "Side by side";
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffMode {
+    pub label: &'static str,
+    pub anchor: &'static str,
+    pub side_by_side: bool,
+}
+
+pub const DIFF_MODES: [DiffMode; 2] = [
+    DiffMode { label: "Unified", anchor: "pane.diff.layout.unified", side_by_side: false },
+    DiffMode { label: "Side by side", anchor: "pane.diff.layout.side-by-side", side_by_side: true },
+];
 pub const SEARCH_TERMINAL: &str = "Search";
 pub const NO_TERMINAL_RESULTS: &str = "No results";
 pub const TERMINAL_ENDED: &str = "This terminal has ended.";
@@ -474,6 +544,32 @@ pub enum DiffRowView {
         new: Option<usize>,
     },
     Fold(DiffFold),
+}
+
+pub fn line_number_digits(lines: usize) -> u32 {
+    lines.max(1).ilog10() + 1
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DocumentInk {
+    Text,
+    Muted,
+    Added,
+    Modified,
+    Deleted,
+    Link,
+}
+
+pub fn document_ink(scope: &str) -> DocumentInk {
+    match scope {
+        "comment" | "punctuation" => DocumentInk::Muted,
+        "string" | "attribute" => DocumentInk::Added,
+        "keyword" | "heading" | "type" => DocumentInk::Modified,
+        "constant" | "number" => DocumentInk::Deleted,
+        "function" | "link" | "tag" => DocumentInk::Link,
+        _ => DocumentInk::Text,
+    }
 }
 
 pub fn diff_change_count(current: Option<usize>, total: usize) -> String {

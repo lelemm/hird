@@ -178,7 +178,7 @@ fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &Threa
                 let agent = yaac_core::agentcall::InlineAgent::thread(v.state, v.attention, worker);
                 let link = format!("transcript.card.{}.originLink", r.request_id);
                 let name = crate::agents_ui::inline_name(ui, &p, &agent, &origin.text[range.clone()], text::CAPTION, &link, true)
-                    .on_hover_text("Open worker thread");
+                    .on_hover_text(requests::OPEN_WORKER_TOOLTIP);
                 let after = ui.label(widgets::secondary(&origin.text[range.end..], &p));
                 // The shaped run's box (the caption font's row), not the 24 row.
                 let row_h = ui.fonts_mut(|f| f.row_height(&theme::ui(yaac_core::design::text::CAPTION.size)));
@@ -190,9 +190,9 @@ fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &Threa
                 }
                 ui.add_space(yaac_core::design::space::S);
                 // A small button (24 high, caption, 8 each side), like the card's other helper.
-                let open = crate::ux::small_button(ui, &p, "Open").on_hover_text("Open worker thread");
+                let open = crate::ux::small_button(ui, &p, requests::OPEN_WORKER).on_hover_text(requests::OPEN_WORKER_TOOLTIP);
                 let rect = open.rect;
-                crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.openWorker", r.request_id), crate::anchors::Anchor { visual: rect, hit: Some(rect), text: Some(small_text(ui, rect, "Open")) });
+                crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.openWorker", r.request_id), crate::anchors::Anchor { visual: rect, hit: Some(rect), text: Some(small_text(ui, rect, requests::OPEN_WORKER)) });
                 if open.clicked() {
                     actions.push(Action::OpenAt(key.clone(), Some(item.id.clone())));
                 }
@@ -255,7 +255,7 @@ fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &Threa
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         widgets::mark(ui, &p, Mark::NeedsYou, 14.0);
-                        ui.label(widgets::secondary("Waiting for an answer in the other program.", &p));
+                        ui.label(widgets::secondary(requests::WAITING_ELSEWHERE, &p));
                     });
                     return;
                 }
@@ -263,39 +263,32 @@ fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &Threa
                     (_, Some(pr)) => permission_body(ui, v, viewing, key, r, pr, item, actions),
                     (RequestBody::Approval(a), _) => {
                         command_details(ui, v, a, item.id.as_str(), v.state.project_of(key).map(|p| p.folder.as_str()));
-                        if a.command_explanation.is_none() && requests::explanation_input(a).is_some() && v.state.hub.explanations.main.is_some() && t.explanations.get(&r.request_id) != Some(&false) {
-                            ui.label(widgets::secondary("Explaining…", &p));
-                        }
-                        for ch in &a.changes {
-                            ui.label(egui::RichText::new(format!("{} {}", ch.change, ch.path)).font(theme::mono(yaac_core::design::text::MONO.size)).color(p.text2));
-                        }
-                        if let Some(reason) = requests::approval_reason(a) {
-                            ui.label(widgets::secondary(reason, &p));
-                        }
-                        if let Some(scope) = &a.scope {
-                            ui.label(widgets::secondary(scope, &p));
-                        }
-                        // One caption line: the folder and who started it.
-                        let agent = started_by_agent(t, &item.turn_id);
-                        if a.cwd.is_some() || agent {
-                            // 8 above it (the card's 4 between lines, and 4 more).
-                            ui.add_space(yaac_core::design::space::XS);
-                            // One 16 line: a wrapped row's height comes from interact_size.
-                            let interact = ui.spacing().interact_size.y;
-                            ui.spacing_mut().interact_size.y = yaac_core::design::text::CAPTION.line;
-                            ui.horizontal_wrapped(|ui| {
-                                use yaac_core::design::{icon, text};
-                                ui.spacing_mut().item_spacing.x = yaac_core::design::space::XS;
-                                if let Some(cwd) = &a.cwd {
-                                    let (slot, _) = ui.allocate_exact_size(egui::Vec2::splat(text::CAPTION.line), egui::Sense::hover());
-                                    crate::ux::glyph(ui.painter(), slot.center(), text::CAPTION.size, icon::FOLDER, p.text2);
-                                    ui.label(widgets::secondary(cwd.as_str(), &p));
+                        let explaining = a.command_explanation.is_none() && requests::explanation_input(a).is_some() && v.state.hub.explanations.main.is_some() && t.explanations.get(&r.request_id) != Some(&false);
+                        for line in requests::approval_lines(a, explaining, started_by_agent(t, &item.turn_id)) {
+                            match line {
+                                requests::ApprovalLine::Explaining => { ui.label(widgets::secondary(requests::EXPLAINING, &p)); }
+                                requests::ApprovalLine::Change(change) => {
+                                    ui.label(egui::RichText::new(change).font(theme::mono(yaac_core::design::text::MONO.size)).color(p.text2));
                                 }
-                                if agent {
-                                    ui.label(widgets::secondary(if a.cwd.is_some() { "· Started by an agent, not by you" } else { "Started by an agent, not by you" }, &p));
+                                requests::ApprovalLine::Note(note) => { ui.label(widgets::secondary(note, &p)); }
+                                requests::ApprovalLine::Metadata { folder, actor } => {
+                                    ui.add_space(space::XS);
+                                    let interact = ui.spacing().interact_size.y;
+                                    ui.spacing_mut().interact_size.y = text::CAPTION.line;
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing.x = space::XS;
+                                        if let Some(folder) = folder {
+                                            let (slot, _) = ui.allocate_exact_size(egui::Vec2::splat(text::CAPTION.line), egui::Sense::hover());
+                                            crate::ux::glyph(ui.painter(), slot.center(), text::CAPTION.size, yaac_core::design::icon::FOLDER, p.text2);
+                                            ui.label(widgets::secondary(folder, &p));
+                                        }
+                                        if let Some(actor) = actor {
+                                            ui.label(widgets::secondary(actor, &p));
+                                        }
+                                    });
+                                    ui.spacing_mut().interact_size.y = interact;
                                 }
-                            });
-                            ui.spacing_mut().interact_size.y = interact;
+                            }
                         }
                         ui.add_space(yaac_core::design::space::M - yaac_core::design::space::XS);
                         // The helper link at the actions' right end, when no model explains commands.
@@ -431,11 +424,10 @@ fn command_details(ui: &mut egui::Ui, v: &View<'_>, approval: &yaac_protocol::Ap
         }
         // 8 above the command surface (the card's 4 between lines, and 4 more).
         ui.add_space(space::XS);
-        let lines: Vec<&str> = command.lines().collect();
-        let long = lines.len() > 3;
+        let fold = requests::approval_command_fold(command);
         let toggle = egui::Id::unique(("approval-command", id));
         let open = ui.data(|d| d.get_temp::<bool>(toggle)).unwrap_or(false);
-        let shown = if long && !open { lines[..3].join("\n") } else { command.clone() };
+        let shown = fold.as_ref().filter(|_| !open).map_or(command, |(preview, _, _)| preview).clone();
         #[allow(clippy::cast_possible_truncation, reason = "tokens")]
         let margin = egui::Margin { left: space::M as i8, right: (space::M + crate::markdown::copy_width(ui) + space::S) as i8, top: space::S as i8, bottom: space::S as i8 };
         let fr = egui::Frame::NONE.fill(p.code_bg).corner_radius(radius::CONTROL).inner_margin(margin).show(ui, |ui| {
@@ -445,8 +437,8 @@ fn command_details(ui: &mut egui::Ui, v: &View<'_>, approval: &yaac_protocol::Ap
             // Show all sits right under the third line, inside the plate's 8.
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.add(egui::Label::new(job).wrap());
-            if long {
-                let label = if open { "Show fewer lines".to_owned() } else { format!("Show all {} lines", lines.len()) };
+            if let Some((_, all, fewer)) = &fold {
+                let label = if open { (*fewer).to_owned() } else { all.clone() };
                 let b = crate::ux::ButtonText { variant: yaac_core::design::sheet::ButtonVariant::Quiet, label: &label, hint: None };
                 let size = egui::vec2(crate::ux::button_size(ui, &b).x, control::HEIGHT_SMALL);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {

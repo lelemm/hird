@@ -6,6 +6,17 @@ use crate::commands::{self, Bindings, COMMANDS, Cmd, Group, Scope};
 use crate::dialog_view::{Action, Block, DialogView, DialogWidth, Span};
 use crate::keys::Chord;
 
+pub const RECORD_HELP: &str = "Choose a shortcut to record it. Esc cancels and Backspace clears it.";
+pub const RECORD_LABEL: &str = "Press a shortcut…";
+pub const SHORTCUT_LABEL: &str = "Shortcut";
+pub const TERMINAL_LABEL: &str = "In terminal";
+pub const CLEAR_LABEL: &str = "Clear";
+pub const RESET_LABEL: &str = "Reset";
+pub const RESET_ALL_LABEL: &str = "Reset all";
+pub const CLEAR_DISABLED: &str = "This command has no shortcut.";
+pub const RESET_DISABLED: &str = "This command already uses its default shortcut.";
+pub const RESET_ALL_DISABLED: &str = "All shortcuts and terminal routing are already at their defaults.";
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Row {
@@ -35,6 +46,16 @@ pub struct Section {
 pub struct KeyboardView {
     pub sections: Vec<Section>,
     pub reset_all: bool,
+    pub record_help: &'static str,
+    pub record_label: &'static str,
+    pub shortcut_label: &'static str,
+    pub terminal_label: &'static str,
+    pub clear_label: &'static str,
+    pub reset_label: &'static str,
+    pub reset_all_label: &'static str,
+    pub clear_disabled: &'static str,
+    pub reset_disabled: &'static str,
+    pub reset_all_disabled: &'static str,
 }
 
 fn scope_reason(command: Cmd) -> Option<&'static str> {
@@ -60,7 +81,7 @@ pub fn view(bindings: &Bindings, recording: Option<Cmd>) -> KeyboardView {
                     let unbound = chords.is_empty();
                     let recording = recording == Some(command);
                     let shortcut = if recording {
-                        "Press a shortcut…".to_owned()
+                        RECORD_LABEL.to_owned()
                     } else if unbound {
                         "Add a key".to_owned()
                     } else {
@@ -97,6 +118,16 @@ pub fn view(bindings: &Bindings, recording: Option<Cmd>) -> KeyboardView {
     KeyboardView {
         sections,
         reset_all: !bindings.overrides.0.is_empty() || !bindings.in_terminal.is_empty(),
+        record_help: RECORD_HELP,
+        record_label: RECORD_LABEL,
+        shortcut_label: SHORTCUT_LABEL,
+        terminal_label: TERMINAL_LABEL,
+        clear_label: CLEAR_LABEL,
+        reset_label: RESET_LABEL,
+        reset_all_label: RESET_ALL_LABEL,
+        clear_disabled: CLEAR_DISABLED,
+        reset_disabled: RESET_DISABLED,
+        reset_all_disabled: RESET_ALL_DISABLED,
     }
 }
 

@@ -332,21 +332,16 @@ pub(crate) fn delete(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<A
     }
 }
 
-pub(crate) const FAMILY_ARCHIVE_REVIEW: &str = "family-archive-review";
-pub(crate) const FAMILY_ARCHIVE_REPORT: &str = "family-archive-report";
-
 pub(crate) fn family_archive(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Action>) {
     if let Some(review) = app.client.family_archive_review.as_ref() {
-        let d = review.dialog(|target| app.client.state.target_name(target).into());
-        let close = if d.confirm.is_some() { "Cancel" } else { "Close" };
-        match family_archive_window(ctx, &app.p, FAMILY_ARCHIVE_REVIEW, &d.title, &d.groups, d.confirm, close) {
+        let view = review.dialog(|target| app.client.state.target_name(target).into()).presentation();
+        match family_archive_answer(ctx, &app.p, &view) {
             Some(true) => actions.push(Action::ConfirmFamilyArchive),
             Some(false) => app.client.family_archive_review = None,
             None => {}
         }
     } else if let Some(report) = app.client.family_archive_report.as_ref() {
-        let check = report.can_check_status().then_some("Check status");
-        match family_archive_window(ctx, &app.p, FAMILY_ARCHIVE_REPORT, report.title(), &[vec![report.body()]], check, "Close") {
+        match family_archive_answer(ctx, &app.p, &report.presentation()) {
             Some(true) => app.client.check_family_archive(report.cleanup_id.clone()),
             Some(false) => app.client.close_family_archive_report(),
             None => {}
@@ -374,28 +369,12 @@ pub(crate) fn archive(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<
     }
 }
 
-fn family_archive_window(
+fn family_archive_answer(
     ctx: &egui::Context,
     palette: &crate::theme::Palette,
-    id: &str,
-    title: &str,
-    groups: &[Vec<String>],
-    confirm: Option<&str>,
-    close_label: &str,
+    view: &yaac_core::dialog_view::DialogView,
 ) -> Option<bool> {
-    use yaac_core::dialog_view::{Action, Block, DialogView, DialogWidth};
-
-    let mut view = DialogView::new(id, title, DialogWidth::Confirm);
-    view.body.extend(groups.iter().map(|group| Block::prose(group.join("\n"))));
-    if let Some(label) = confirm {
-        view.actions.push(if label == "Delete" {
-            Action::danger("confirm", label)
-        } else {
-            Action::primary("confirm", label).explicit(true)
-        });
-    }
-    view.actions.push(if close_label == "Cancel" { Action::cancel() } else { Action::close() });
-    ux_dialog::show(ctx, palette, &view).into_iter().find_map(|event| match event {
+    ux_dialog::show(ctx, palette, view).into_iter().find_map(|event| match event {
         Event::Action(action) => Some(action == "confirm"),
         _ => None,
     })

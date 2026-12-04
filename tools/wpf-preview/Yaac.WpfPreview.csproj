@@ -16,6 +16,8 @@
     <Resource Include="Assets/zoom-in.cur" />
     <Resource Include="../../crates/yaac-app/assets/fonts/*NerdFont*.ttf"
               Link="Assets/Fonts/%(Filename)%(Extension)" />
+    <Resource Include="../../crates/yaac-app/assets/fonts/Noto*.ttf"
+              Link="Assets/Fonts/%(Filename)%(Extension)" />
     <Content Include="../../crates/yaac-app/assets/fonts/LICENSE-*.txt"
              Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Using Remove="System.Windows.Forms" />

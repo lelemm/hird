@@ -18,6 +18,11 @@ use yaac_core::state::HelloOutcome;
 use yaac_protocol::attach::{ConnectionStatus, SshTransport, TargetTransport, WslTransport};
 use yaac_protocol::{InstanceId, TargetId};
 
+mod appearance_surface;
+mod auxiliary;
+mod hubs;
+mod targets;
+
 const REPOSITORY: &str = "https://github.com/lelemm/yaac";
 
 fn action(id: &str, label: &str, enabled: bool) -> Value {
@@ -75,6 +80,12 @@ fn section(id: &str, title: &str, rows: Vec<Value>) -> Value {
     section
 }
 
+fn setting_section(id: &str, label: &str, rows: Vec<Value>) -> Value {
+    with(section(id, label, rows), json!({
+        "kind": "setting", "anchor": format!("settings.section.{id}"),
+    }))
+}
+
 fn tone(mark: Mark) -> &'static str {
     match mark {
         Mark::Done => "success",
@@ -87,7 +98,7 @@ fn tone(mark: Mark) -> &'static str {
 
 fn settings_target<'a>(app: &'a YaacApp, target: Option<&'a TargetId>) -> Option<&'a TargetId> {
     let state = &app.client.state;
-    target.filter(|t| state.target(t).is_some()).or_else(|| {
+    target.or(app.ui.set.providers_target.as_ref()).filter(|t| state.target(t).is_some()).or_else(|| {
         state
             .targets
             .iter()
@@ -98,6 +109,7 @@ fn settings_target<'a>(app: &'a YaacApp, target: Option<&'a TargetId>) -> Option
 }
 
 pub(super) fn upkeep(app: &mut YaacApp, target: Option<&TargetId>) {
+    crate::settings::targets::poll_import(app);
     let mut actions = Vec::new();
     if let Some(s) = &mut app.ui.set.ssh
         && let Phase::Ready(record) = &s.setup.phase
@@ -148,6 +160,23 @@ pub(super) fn upkeep(app: &mut YaacApp, target: Option<&TargetId>) {
     }
 }
 
+fn native_preferences(app: &YaacApp, page: Page) -> Option<model::preferences::PreferencesPage> {
+    use model::preferences as preferences;
+    if app.ui.platform == yaac_core::input::Platform::Android { return None }
+    Some(match page {
+        Page::Notifications => preferences::notifications(app.client.state.hub.notifications),
+        Page::Terminal => preferences::terminal(app.ui.terminal),
+        Page::Approvals => preferences::approvals(&app.client.state),
+        Page::Window => preferences::window(preferences::WindowInput {
+            host: host(app), built: crate::display::built(), tray_supported: app.shell.has_tray(),
+            tray_on_close: app.ui.tray_on_close, voice_language: &app.ui.voice_language,
+            device_language: crate::voice_language::settings_device_language(app).as_deref(),
+            display: &app.display.file, in_use: &app.display.in_use, started_with: app.display.started_with,
+        }),
+        _ => return None,
+    })
+}
+
 pub(super) fn view(app: &YaacApp, target: Option<&TargetId>) -> Value {
     if !app.ui.settings && matches!(app.client.state.hub.outcome, HelloOutcome::WindowOutdated { .. } | HelloOutcome::HubOutdated { .. }) {
         let message = match &app.client.state.hub.outcome {
@@ -174,13 +203,19 @@ pub(super) fn view(app: &YaacApp, target: Option<&TargetId>) -> Value {
     }
     let page = app.ui.settings_page;
     let content = match page {
+        Page::Targets if app.ui.platform != yaac_core::input::Platform::Android => targets::view(app),
         Page::Targets => targets(app),
         Page::Providers => providers(app, target),
         Page::Skills => crate::catalog_settings::wpf_view(app),
+        Page::Appearance if app.ui.platform != yaac_core::input::Platform::Android => appearance_surface::view(app),
         Page::Appearance => appearance(app),
         Page::Window => window(app),
+        Page::Android if app.ui.platform != yaac_core::input::Platform::Android => auxiliary::android(app),
         Page::Android => android(app),
         Page::Terminal => terminal_settings(app),
+        Page::Keyboard if app.ui.platform != yaac_core::input::Platform::Android => json!({
+            "keyboard": model::keyboard::view(&app.ui.bindings, app.ui.set.keys.recording),
+        }),
         Page::Keyboard => keyboard(app),
         Page::Approvals => {
             let choices = model::explanation_choices(&app.client.state);
@@ -219,13 +254,21 @@ pub(super) fn view(app: &YaacApp, target: Option<&TargetId>) -> Value {
             ]);
             json!({ "sections": [section("notifications", "Notifications", rows)] })
         }
+        Page::Hubs if app.ui.platform != yaac_core::input::Platform::Android => hubs::view(app),
         Page::Hubs => hubs_page(app),
+        Page::Advanced if app.ui.platform != yaac_core::input::Platform::Android => auxiliary::advanced(app),
         Page::Advanced => advanced(app),
+        Page::About if app.ui.platform != yaac_core::input::Platform::Android => auxiliary::about(app),
         Page::About => about(app),
     };
     with(
         content,
-        json!({ "mode": "settings", "page": page.label().to_ascii_lowercase(), "theme": app.ui.theme.id() }),
+        json!({
+            "mode": "settings", "page": page.label().to_ascii_lowercase(), "title": page.label(), "theme": app.ui.theme.id(),
+            "pageSelector": model::PAGE_SELECTOR_LABEL,
+            "pages": Page::ALL.map(|page| json!({ "id": page.label().to_ascii_lowercase(), "label": page.label() })),
+            "preferences": native_preferences(app, page),
+        }),
     )
 }
 
@@ -709,92 +752,111 @@ fn target_options(app: &YaacApp) -> Vec<Value> {
 
 fn providers(app: &YaacApp, target: Option<&TargetId>) -> Value {
     let state = &app.client.state;
+    let native = app.ui.platform != yaac_core::input::Platform::Android;
     let target = settings_target(app, target);
+    let view = target.and_then(|t| model::providers_view(state, t));
+    let offline = view.as_ref().and_then(|v| v.offline_reason());
     let refresh = target.and_then(|id| state.target(id)).map(|target| {
-        with(
-            args(
-                action("providers.refresh", "Refresh", target.connected()),
-                json!({ "target": target.entry.id }),
-            ),
-            json!({ "detail": "Re-check all providers and models on this target" }),
-        )
+        with(args(action("providers.refresh", "Refresh", target.connected()), json!({ "target": target.entry.id })),
+            json!({ "detail": offline.as_deref().unwrap_or("Re-check all providers and models on this target") }))
     });
-    let mut sections = vec![section(
-        "target",
-        "",
-        vec![json!({
-            "id": "selection", "layout": "inline",
-            "fields": [choice("target", "Target", target.map(TargetId::as_str), "providers.target", target_options(app))],
-            "actions": refresh.into_iter().collect::<Vec<_>>()
-        })],
-    )];
+    let mut target_selector = choice("target", "Target", target.map(TargetId::as_str), "providers.target", target_options(app));
+    let mut connection = Vec::new();
+    if native {
+        target_selector = with(target_selector, json!({ "type": "selector", "label": "", "accessName": "Target",
+            "anchor": "settings.row.providerTarget.choice", "menu": "providerTarget" }));
+        connection.push(json!({
+            "id": "selection", "label": "Target", "layout": "setting", "anchor": "settings.row.providerTarget",
+            "reservedChoice": true, "labelColumn": true,
+            "detail": offline.as_ref().map(|_| model::PROVIDER_OFFLINE_CAPTION), "fields": [target_selector],
+        }));
+    } else {
+        connection.push(json!({ "id": "selection", "layout": "inline", "fields": [target_selector],
+            "actions": refresh.iter().collect::<Vec<_>>() }));
+    }
     if let Some(record) = target.and_then(|id| state.target(id)) {
         let pending = app.client.session_discovery_pending(&record.entry.id);
         if let Some(on) = record.session_discovery {
-            let toggle = args(
-                toggle("providers.sessionDiscovery", "Automatic session discovery", on, record.connected() && !pending),
-                json!({ "target": record.entry.id }),
-            );
-            sections.push(section("session-discovery", "", vec![json!({
-                "id": "automatic", "layout": "form",
-                "detail": "Scan this target for sessions started in its harnesses.",
-                "actions": [toggle],
-            })]));
+            let reason = offline.as_deref().or(pending.then_some(model::PROVIDER_DISCOVERY_PENDING));
+            let mut control = args(toggle("providers.sessionDiscovery", model::PROVIDER_DISCOVERY,
+                on, record.connected() && !pending), json!({ "target": record.entry.id }));
+            if native {
+                control = with(control, json!({ "anchor": "settings.row.providerDiscovery.toggle", "iconOnly": true,
+                    "detail": reason }));
+            }
+            connection.push(json!({
+                "id": "automatic", "layout": if native { "setting" } else { "form" },
+                "label": native.then_some(model::PROVIDER_DISCOVERY), "labelColumn": native,
+                "anchor": "settings.row.providerDiscovery", "detail": model::PROVIDER_DISCOVERY_CAPTION,
+                "actions": [control],
+            }));
         } else if record.connected() {
-            sections.push(section("session-discovery", "", vec![json!({
-                "id": "unavailable",
-                "detail": if pending { "Reading session discovery…" } else { "Automatic session discovery settings require an updated target daemon." },
-            })]));
+            connection.push(json!({ "id": "unavailable",
+                "detail": if pending { model::PROVIDER_DISCOVERY_LOADING } else { model::PROVIDER_DISCOVERY_UNAVAILABLE },
+            }));
         }
     }
-    let Some(v) = target.and_then(|t| model::providers_view(state, t)) else {
+    let mut sections = if native {
+        let actions: Vec<_> = refresh.into_iter().map(|control| with(control, json!({
+            "anchor": "settings.section.providerTarget.action", "kind": "quiet"
+        }))).collect();
+        vec![with(setting_section("providerTarget", model::PROVIDER_CONNECTION, connection),
+            json!({ "actions": actions, "inlineActions": true, "labelHeader": true }))]
+    } else {
+        vec![section("target", "", connection)]
+    };
+    let Some(v) = view else {
         return json!({ "sections": sections, "detail": "No target is connected." });
     };
     let target = &v.target;
     let mut rows = Vec::new();
-    for row in &v.rows {
+    for (index, row) in v.rows.iter().enumerate() {
         let context = json!({ "target": target, "instance": row.instance });
-        let mut actions = vec![
-            args(
-                toggle("provider.enabled", "Enabled", row.enabled, !v.offline),
-                context.clone(),
-            ),
-            args(
-                action("providers.refresh", "Refresh", !v.offline),
-                context.clone(),
-            ),
-        ];
-        if row.editable {
-            actions.extend([
-                args(action("provider.edit", "Edit", !v.offline), context.clone()),
-                args(
-                    action("provider.remove", "Remove", !v.offline),
-                    context.clone(),
-                ),
-            ]);
+        let base = format!("settings.row.provider.{}.{}", target, row.instance);
+        let mut actions: Vec<_> = model::PROVIDER_INSTANCE_CONTROLS.into_iter()
+            .filter(|(id, _)| *id == "refresh" || row.editable)
+            .map(|(id, label)| {
+                let command = if id == "refresh" { "providers.refresh".into() } else { format!("provider.{id}") };
+                let mut control = args(action(&command, label, !v.offline), context.clone());
+                if native {
+                    control = with(control, json!({ "anchor": format!("{base}.action.{id}"),
+                        "kind": "quiet", "detail": offline, "slot": id, "explicit": id == "remove",
+                    }));
+                }
+                control
+            }).collect();
+        let mut on = args(toggle("provider.enabled", if native { &row.name } else { "Enabled" }, row.enabled, !v.offline), context.clone());
+        if native {
+            on = with(on, json!({ "anchor": format!("{base}.toggle"), "iconOnly": true, "detail": offline, "slot": "toggle" }));
         }
+        actions.insert(0, on);
         let mut facts = row.facts.clone();
         if let Some(socket) = &row.socket {
             facts.push(format!("`{socket}`"));
         }
-        rows.push(json!({ "id": format!("{}:{}", target, row.instance), "label": row.name, "status": row.status,
-            "detail": facts.join(" · "), "tone": tone(row.mark), "actions": actions }));
-        if let Some((edit_target, instance, name, socket)) = &app.ui.set.edit
-            && edit_target == target
-            && instance == &row.instance
-        {
-            rows.push(json!({ "id": format!("edit:{}:{}", target, row.instance), "layout": "inline",
-                "fields": [field("name", "Name (optional)", name, "Name"), field("socket", "Socket (optional)", socket, "/path/to/control.sock")],
-                "actions": [
-                    submit(args(action("provider.save", "Save", !v.offline), context.clone()), false),
-                    cancel("provider.cancel", "Cancel")
-                ]
+        let mut instance = json!({ "id": format!("{}:{}", target, row.instance), "label": row.name, "status": row.status,
+            "detail": facts.join(" · "), "tone": tone(row.mark), "actions": actions });
+        if native {
+            instance = with(instance, json!({ "anchor": base, "layout": "setting", "bold": true,
+                "providerInstance": true, "instanceGap": index > 0,
+                "detail": row.caption(), "status": row.status_phrase(), "tone": "muted",
+                "columnActions": model::PROVIDER_INSTANCE_CONTROLS.into_iter().map(|(id, label)| json!({ "id": id, "label": label })).collect::<Vec<_>>(),
+                "statusSample": "Not signed in", "columnToggle": true,
             }));
         }
+        rows.push(instance);
         // The harness home (P300): the folder in use, Change, the inline field, and the
         // confirmation when the new folder is another store.
         if let Some(home) = &row.home {
             let editing = app.ui.set.home_edit.as_ref().filter(|(t, i, _)| t == target && i == &row.instance);
+            if native {
+                let anchor = format!("{base}.home");
+                let change = with(args(action("provider.homeEdit", "Change", !v.offline), context.clone()),
+                    json!({ "anchor": format!("{anchor}.action.change"), "kind": "quiet", "detail": offline }));
+                rows.push(json!({ "id": format!("home:{}:{}", target, row.instance), "anchor": anchor,
+                    "label": model::PROVIDER_HOME, "detail": home.display_path(), "layout": "setting",
+                    "providerIndent": true, "labelColumn": true, "actions": [change] }));
+            }
             if let Some((_, _, text)) = editing {
                 let mut acts = vec![submit(args(action("provider.homeSave", "Save", !v.offline), context.clone()), false)];
                 if home.set.is_some() {
@@ -802,46 +864,70 @@ fn providers(app: &YaacApp, target: Option<&TargetId>) -> Value {
                 }
                 acts.push(cancel("provider.homeCancel", "Cancel"));
                 rows.push(json!({ "id": format!("home-edit:{}:{}", target, row.instance), "layout": "inline",
-                    "detail": "Empty: the harness default. Threads stay with the store they belong to.",
+                    "detail": "Empty: the harness default. Threads stay with the store they belong to.", "providerIndent": native,
                     "fields": [field("home", "Harness home", text, &home.placeholder())],
                     "actions": acts }));
-            } else {
-                rows.push(json!({ "id": format!("home:{}:{}", target, row.instance), "label": "Harness home",
+            } else if !native {
+                rows.push(json!({ "id": format!("home:{}:{}", target, row.instance), "label": model::PROVIDER_HOME,
                     "detail": home.line(),
                     "actions": [args(action("provider.homeEdit", "Change", !v.offline), context.clone())] }));
             }
-            if let Some(c) = state.home_confirm.as_ref().filter(|c| &c.target == target && c.instance == row.instance) {
+            if app.ui.platform == yaac_core::input::Platform::Android
+                && let Some(c) = state.home_confirm.as_ref().filter(|c| &c.target == target && c.instance == row.instance) {
                 rows.push(json!({ "id": format!("home-confirm:{}:{}", target, row.instance), "label": "Another store",
                     "status": c.text(), "tone": "warning",
                     "actions": [primary(action("provider.homeConfirm", "Change home", !v.offline)), action("provider.homeKeep", "Keep current", true)] }));
             }
         }
-        let mut prefs = vec![args(
-            toggle(
-                "provider.outside",
-                "Offer YAAC tools to sessions started outside YAAC",
-                row.outside_tools,
-                !v.offline,
-            ),
-            context.clone(),
-        )];
-        if let Some(on) = row.trust_folders {
-            prefs.push(args(
-                toggle(
-                    "provider.trust",
-                    "Trust folders YAAC works in",
-                    on,
-                    !v.offline,
-                ),
-                context.clone(),
-            ));
+        if let Some((edit_target, instance, name, socket)) = &app.ui.set.edit
+            && edit_target == target
+            && instance == &row.instance
+        {
+            rows.push(json!({ "id": format!("edit:{}:{}", target, row.instance), "layout": "inline", "providerIndent": native,
+                "fields": [field("name", "Name (optional)", name, "Name"), field("socket", "Socket (optional)", socket, "/path/to/control.sock")],
+                "actions": [
+                    submit(args(action("provider.save", "Save", !v.offline), context.clone()), false),
+                    cancel("provider.cancel", "Cancel")
+                ]
+            }));
         }
-        rows.push(json!({ "id": format!("prefs:{}:{}", target, row.instance), "layout": "form", "actions": prefs }));
+        let preferences = [
+            ("tools", "provider.outside", model::PROVIDER_TOOLS, model::PROVIDER_TOOLS_CAPTION, Some(row.outside_tools)),
+            ("trust", "provider.trust", model::PROVIDER_TRUST, model::PROVIDER_TRUST_CAPTION, row.trust_folders),
+        ];
+        let mut compact = Vec::new();
+        for (key, command, label, detail, on) in preferences {
+            let Some(on) = on else { continue };
+            let control_label = if !native && key == "tools" { "Offer YAAC tools to sessions started outside YAAC" } else { label };
+            let control = args(toggle(command, control_label, on, !v.offline), context.clone());
+            if native {
+                let anchor = format!("{base}.{key}");
+                rows.push(json!({ "id": anchor, "anchor": anchor, "label": label, "detail": detail,
+                    "layout": "setting", "providerIndent": true, "labelColumn": true, "actions": [
+                        with(control, json!({ "anchor": format!("{anchor}.toggle"), "iconOnly": true, "detail": offline }))
+                    ] }));
+            } else {
+                compact.push(control);
+            }
+        }
+        if !native {
+            rows.push(json!({ "id": format!("prefs:{}:{}", target, row.instance), "layout": "form", "actions": compact }));
+        }
         if !row.model_guidance.is_empty() {
             let context = json!({ "target": target, "instance": row.instance });
             let expanded = app.ui.set.model_guidance_panel.as_ref() == Some(&(target.clone(), row.instance.clone()));
-            rows.push(json!({ "id": format!("model-guidance:{target}:{}", row.instance), "label": "Model guidance",
-                "actions": [args(action("provider.bestUsePanel", if expanded { "Hide" } else { "Show" }, true), context)] }));
+            let verb = if expanded { "Hide" } else { "Show" };
+            let disclosure_action = args(action("provider.bestUsePanel", verb, true), context);
+            let summary = if native {
+                let label = model::provider_guidance_label(row.model_guidance.len());
+                json!({ "layout": "disclosure", "providerIndent": true, "actions": [with(disclosure_action, json!({
+                    "kind": "disclosure", "anchor": format!("{base}.modelGuidance"), "disclosureLabel": label,
+                    "accessName": format!("{verb} {label}"),
+                }))] })
+            } else {
+                json!({ "label": "Model guidance", "actions": [disclosure_action] })
+            };
+            rows.push(with(summary, json!({ "id": format!("model-guidance:{target}:{}", row.instance) })));
             if expanded {
                 for model in &row.model_guidance {
                     let context = json!({ "target": target, "instance": row.instance, "model": model.id,
@@ -849,14 +935,17 @@ fn providers(app: &YaacApp, target: Option<&TargetId>) -> Value {
                     let id = format!("best-use:{target}:{}:{}", row.instance, model.id);
                     let dimmed = model.enabled == Some(false);
                     let mut acts = Vec::new();
+                    let anchor = format!("{base}.model.{}", model.id);
                     if let Some(on) = model.enabled {
-                        acts.push(args(toggle("provider.modelEnabled", "Model enabled", on, !v.offline), context.clone()));
+                        let toggle = args(toggle("provider.modelEnabled", "Model enabled", on, !v.offline), context.clone());
+                        acts.push(if native { with(toggle, json!({ "anchor": format!("{anchor}.toggle"),
+                            "iconOnly": true, "detail": offline })) } else { toggle });
                     }
                     if let Some(edit) = app.ui.set.model_guidance_edit.as_ref().filter(|edit| edit.matches(target, &row.instance, model)) {
                         acts.push(submit(args(action("provider.bestUseSave", "Save", !v.offline), context), true));
                         acts.push(cancel("provider.bestUseCancel", "Cancel"));
                         rows.push(json!({ "id": format!("{id}:edit"), "label": model.name, "layout": "form", "dimmed": dimmed,
-                            "fields": [with(field("bestUse", "Best used as", &edit.text, "Best used as"), json!({ "required": true }))],
+                            "providerIndent": native, "fields": [with(field("bestUse", "Best used as", &edit.text, "Best used as"), json!({ "required": true }))],
                             "actions": acts }));
                     } else {
                         if model.guidance_editable {
@@ -865,14 +954,24 @@ fn providers(app: &YaacApp, target: Option<&TargetId>) -> Value {
                                 acts.push(args(action("provider.bestUseReset", "Reset to generated", !v.offline), context));
                             }
                         }
-                        rows.push(json!({ "id": id, "label": model.name, "status": model.provenance(), "dimmed": dimmed,
-                            "detail": model.guidance_editable.then(|| format!("Best used as: {}", model.summary())), "actions": acts }));
+                        rows.push(if native { json!({ "id": id, "anchor": anchor,
+                            "label": model.name, "detail": model.caption(), "layout": "setting", "bold": true,
+                            "providerIndent": true, "labelColumn": true, "dimmed": dimmed, "actions": acts }) }
+                        else { json!({ "id": id, "label": model.name, "status": model.provenance(), "dimmed": dimmed,
+                            "detail": model.guidance_editable.then(|| format!("Best used as: {}", model.summary())), "actions": acts }) });
                     }
                 }
             }
         }
     }
-    sections.push(section("instances", "Instances", rows));
+    if native {
+        let reason = offline.as_deref().or(v.kinds.is_empty().then_some(model::NO_PROVIDER_KIND));
+        sections.push(with(setting_section("providerInstances", &format!("Instances on {}", v.target_name), vec![]),
+            json!({ "inlineActions": true, "labelHeader": true, "actions": [with(action("provider.openAdd", model::ADD_PROVIDER_INSTANCE, reason.is_none()),
+                json!({ "kind": "quiet", "anchor": "settings.section.providerInstances.action", "detail": reason }))] })));
+    } else {
+        sections.push(section("instances", "Instances", std::mem::take(&mut rows)));
+    }
 
     let active_kind = app
         .ui
@@ -886,36 +985,66 @@ fn providers(app: &YaacApp, target: Option<&TargetId>) -> Value {
         .iter()
         .map(|kind| action(kind.as_str(), &model::kind_label(state, kind), true))
         .collect();
-    let mut add_fields = vec![
-        with(choice("kind", "Kind", active_kind.map(|kind| kind.as_str()), "provider.kind", choices), json!({ "required": true })),
-        with(field("name", "Name (optional)", "", "Name"), json!({ "validation": "any" })),
-        with(field("socket", "Socket (optional)", "", "/path/to/control.sock"), json!({ "validation": "any" })),
-    ];
-    // The harness home (P300), for a kind whose instances report `configurableHome`.
-    if active_kind.is_some_and(|k| v.home_kinds.contains(k)) {
-        add_fields.push(with(field("home", "Harness home (optional)", "", "Harness default"), json!({ "validation": "any" })));
+    let kind = &model::PROVIDER_KIND_FIELD;
+    let choice_id = kind.id.as_str();
+    let mut add_fields = vec![with(choice(choice_id, kind.label, active_kind.map(|kind| kind.as_str()), "provider.kind", choices), json!({
+        "required": true, "type": if native { "selector" } else { "choice" },
+        "anchor": "settings.row.providerKind.choice", "menu": "providerKind",
+        "placeholder": if native { kind.placeholder } else { kind.compact_placeholder },
+    }))];
+    let home_available = active_kind.is_some_and(|kind| v.home_kinds.contains(kind));
+    add_fields.extend(model::provider_add_text_fields(home_available).map(|descriptor| {
+        let id = descriptor.id.as_str();
+        let (label, placeholder) = if native { (descriptor.label, descriptor.placeholder) }
+                                   else { (descriptor.compact_label, descriptor.compact_placeholder) };
+        with(field(id, label, "", placeholder),
+            json!({ "validation": "any", "anchor": native.then(|| format!("settings.flow.addInstance.field.{id}")) }))
+    }));
+    if !native || app.ui.set.providers_add_open {
+        let mut controls = vec![submit(args(action("provider.add", model::PROVIDER_ADD_LABEL, !v.offline && active_kind.is_some()),
+            json!({ "target": target })), true)];
+        if native {
+            controls[0] = primary(with(controls[0].clone(), json!({ "anchor": "settings.flow.addInstance.action.submit",
+                "detail": offline.as_deref().unwrap_or(model::PROVIDER_ADD_REQUIREMENT) })));
+            controls.push(with(cancel("provider.closeAdd", model::PROVIDER_CANCEL_LABEL),
+                json!({ "anchor": "settings.flow.addInstance.action.cancel", "kind": "quiet" })));
+        }
+        let mut add = section("add", model::ADD_PROVIDER_INSTANCE, vec![json!({
+            "id": format!("add:{target}"),
+            "layout": if native { "form" } else { "inline" },
+            "providerForm": native,
+            "detail": (!native).then_some("A second instance of a kind needs a name, its own socket, or its own harness home."),
+            "fields": add_fields, "actions": controls,
+        })]);
+        if native {
+            add = with(add, json!({ "kind": "panel", "anchor": "settings.flow.addInstance", "focus": true, "tightTitle": true, "providerForm": true }));
+        }
+        sections.push(add);
     }
-    sections.push(section("add", "Add instance", vec![json!({
-        "id": format!("add:{}", target), "layout": "inline", "detail": "A second instance of a kind needs a name, its own socket, or its own harness home.",
-        "fields": add_fields,
-        "actions": [submit(args(action("provider.add", "Add", !v.offline && active_kind.is_some()), json!({ "target": target })), true)]
-    })]));
+    if native {
+        sections.push(with(section("instances", "", rows), json!({ "kind": "settingContinuation" })));
+    }
     for other in state.targets.iter().filter(|t| &t.entry.id != target) {
         if let Some(view) = model::providers_view(state, &other.entry.id) {
-            let needs: Vec<_> = view.rows.iter().filter(|r| r.mark != Mark::Done).map(|row| json!({
-                "id": row.instance, "label": row.name, "status": row.status, "tone": tone(row.mark)
-            })).collect();
+            let heading = model::provider_attention_title(&view.target_name);
+            let section_id = format!("providerAttention.{}", other.entry.id);
+            let needs: Vec<_> = view.rows.iter().filter(|row| row.mark != Mark::Done).map(|row| {
+                if native {
+                    json!({ "id": row.instance, "label": row.name, "detail": row.status, "layout": "setting",
+                        "anchor": format!("settings.row.{section_id}.{}", row.instance),
+                        "labelColumn": true, "reservedChoice": true })
+                } else {
+                    json!({ "id": row.instance, "label": row.name, "status": row.status, "tone": tone(row.mark) })
+                }
+            }).collect();
             if !needs.is_empty() {
-                sections.push(section(
-                    other.entry.id.as_str(),
-                    &format!("{} · needs attention", view.target_name),
-                    needs,
-                ));
+                sections.push(if native { setting_section(&section_id, &heading, needs) }
+                    else { section(other.entry.id.as_str(), &heading, needs) });
             }
         }
     }
     json!({
-        "detail": if v.offline { format!("{} is not connected · showing what was last read.", v.target_name) } else { String::new() },
+        "detail": if !native && v.offline { format!("{} is not connected · showing what was last read.", v.target_name) } else { String::new() },
         "sections": sections
     })
 }
@@ -1060,12 +1189,8 @@ fn voice_language_row(app: &YaacApp) -> Value {
 /// setting is the hub's; in the Android app the page says so, naming the hub's computer.
 fn android(app: &YaacApp) -> Value {
     let hub = &app.client.state.hub;
-    let detail = if app.ui.platform == yaac_core::input::Platform::Android {
-        let pc = app.hub_machine().unwrap_or_else(|| "the PC".into());
-        format!("This setting belongs to the hub on {pc}. With it on, the hub accepts this phone over Tailscale, only from devices signed in to the same Tailscale account. Nothing is paired or stored. Turning it off ends this phone's connection.")
-    } else {
-        "The phone attaches to this computer's hub over Tailscale, only from devices signed in to the same Tailscale account. Nothing is paired or stored.".into()
-    };
+    let pc = app.hub_machine().unwrap_or_else(|| "the PC".into());
+    let detail = format!("This setting belongs to the hub on {pc}. With it on, the hub accepts this phone over Tailscale, only from devices signed in to the same Tailscale account. Nothing is paired or stored. Turning it off ends this phone's connection.");
     json!({
         "sections": [section("tailscale", "Tailscale", vec![
             json!({ "id": "tailscale", "layout": "form", "detail": detail,
@@ -1298,27 +1423,29 @@ fn transfer_rows(app: &YaacApp) -> Vec<Value> {
             start["confirm"] = json!({ "title": title, "text": text, "ok": "Transfer" });
         }
         row["actions"] = json!([start, action("hub.transferRefresh", "Refresh", app.client.state.hub.attached)]);
-        let mut rows = vec![row];
-        if let Some(p) = &view.progress {
-            let mut progress = json!({ "id": "transferProgress", "label": p.label, "status": p.message,
-                "tone": if p.failed { "error" } else { "" } });
-            if p.confirm_routes {
-                progress["actions"] = json!([
-                    with(action("hub.transferAcceptRoutes", "Transfer and disable listed targets", true), json!({ "kind": "primary" })),
-                    action("hub.transferCancelRoutes", "Cancel transfer", true)
-                ]);
-            } else if p.running {
-                progress["fields"] = json!([{ "id": "progress", "type": "progress", "value": p.percent }]);
-            }
-            rows.push(progress);
-        }
-        rows
+        std::iter::once(row).chain(transfer_progress_row(view.progress)).collect()
     }
     #[cfg(not(feature = "hub"))]
     {
         let _ = app;
         Vec::new()
     }
+}
+
+#[cfg(feature = "hub")]
+fn transfer_progress_row(progress: Option<model::hubs::TransferProgress>) -> Option<Value> {
+    let p = progress?;
+    let mut progress = json!({ "id": "transferProgress", "label": p.label, "status": p.message,
+        "tone": if p.failed { "error" } else { "" } });
+    if p.confirm_routes {
+        progress["actions"] = json!([
+            with(action("hub.transferAcceptRoutes", "Transfer and disable listed targets", true), json!({ "kind": "primary" })),
+            action("hub.transferCancelRoutes", "Cancel transfer", true)
+        ]);
+    } else if p.running {
+        progress["fields"] = json!([{ "id": "progress", "type": "progress", "value": p.percent }]);
+    }
+    Some(progress)
 }
 
 /// Settings → Hubs (P412): the hubs this window can attach to, one at a time.
@@ -1345,10 +1472,14 @@ fn hubs_page(app: &YaacApp) -> Value {
                 // This PC: its hub is retired; the panel below says what that means (P435).
                 actions.push(action("hubs.removeLocal", "Remove", app.local_hub_busy().is_none()));
             } else {
-                actions.push(args(with(action("hubs.remove", "Remove", h.removable), json!({
+                let mut remove = with(action("hubs.remove", "Remove", h.removable), json!({
                     "detail": if h.selected { "Switch to another hub first." } else { "" },
-                    "confirm": { "title": format!("Remove {}?", h.name), "text": "This window forgets the hub. The hub itself, its threads and its targets are not touched.", "ok": "Remove" }
-                })), json!({ "index": h.index })));
+                }));
+                if app.ui.platform == yaac_core::input::Platform::Android {
+                    remove["confirm"] = json!({ "title": format!("Remove {}?", h.name),
+                        "text": "This window forgets the hub. The hub itself, its threads and its targets are not touched.", "ok": "Remove" });
+                }
+                actions.push(args(remove, json!({ "index": h.index })));
             }
             json!({ "id": format!("hub-{}", h.index), "label": if h.selected { format!("✓ {}", h.name) } else { h.name.clone() },
                 "detail": h.detail, "status": h.status, "tone": if h.retry { "warning" } else { "" }, "actions": actions })
@@ -1429,12 +1560,7 @@ fn about(app: &YaacApp) -> Value {
         .enumerate()
         .map(|(i, c)| component_row(c, &format!("component-{i}"), false, None))
         .collect();
-    let last_checked = if app.updater.refreshing {
-        Some("Checking for a release…".into())
-    } else { app.updater.last_checked.map(|when| {
-        let local = chrono::DateTime::<chrono::Local>::from(when);
-        format!("Last checked {}", local.format("%Y-%m-%d %H:%M"))
-    }) };
+    let last_checked = crate::settings::release_status(app);
     components.push(component_row(
         components::release(&app.updater.check, crate::BUILD),
         "release",
@@ -1597,6 +1723,7 @@ pub(super) fn command(
             return Ok(());
         }
         "ssh.add" => {
+            crate::settings::targets::cancel_import(app);
             app.ui.set.ssh = Some(SshPanel::new(app.now(), None));
             app.ui.set.revoke = None;
             if !app.ui.settings || app.ui.settings_page != Page::Targets {
@@ -1609,6 +1736,9 @@ pub(super) fn command(
         "target.updateDaemon" => Action::UpdateDaemon(target_id(app, values)?),
         "target.remove" => {
             let target = target_id(app, values)?;
+            if app.ui.platform != yaac_core::input::Platform::Android {
+                return targets::begin_confirmation(app, &target, model::targets_page::ActionId::Remove);
+            }
             if app
                 .client
                 .state
@@ -1635,6 +1765,16 @@ pub(super) fn command(
             return Ok(());
         }
         "wsl.enabled" if app.host_windows => Action::WslOn(checked(values)?),
+        "wsl.open" if app.host_windows && app.client.state.wsl_on => {
+            app.ui.set.wsl_add_open = true;
+            Action::LoadDistros
+        }
+        "wsl.close" => {
+            app.ui.set.wsl_add_open = false;
+            app.ui.set.wsl_distro.clear();
+            app.ui.set.wsl_user.clear();
+            return Ok(());
+        }
         "wsl.refresh" if app.host_windows && app.client.state.wsl_on => Action::LoadDistros,
         "wsl.choose" if app.host_windows && app.client.state.wsl_on => {
             let distro = string(values, "distro");
@@ -1665,6 +1805,10 @@ pub(super) fn command(
                 return Err("Choose a distribution to add.".into());
             }
             let user = string(values, "user").trim();
+            if user.contains('\0') {
+                return Err("Remove the null character from the user name.".into());
+            }
+            app.ui.set.wsl_add_open = false;
             let name = if user.is_empty() {
                 format!("wsl: {distro}")
             } else {
@@ -1698,6 +1842,14 @@ pub(super) fn command(
             app.ui.set.add_kind = Some(provider_kind(app, target, values)?);
             return Ok(());
         }
+        "provider.openAdd" => {
+            app.ui.set.providers_add_open = true;
+            return Ok(());
+        }
+        "provider.closeAdd" => {
+            app.ui.set.providers_add_open = false;
+            return Ok(());
+        }
         "provider.add" => {
             let target = connected_target(app, values)?;
             let kind = provider_kind(app, &target, values)?;
@@ -1709,6 +1861,7 @@ pub(super) fn command(
             if name.is_empty() && socket.is_empty() && home.is_empty() {
                 return Err("Supply a name, socket or harness home for the instance.".into());
             }
+            app.ui.set.providers_add_open = false;
             Action::AddInstance(target, kind, name.to_owned(), socket.to_owned(), home.to_owned())
         }
         "provider.cancel" => {
@@ -1848,11 +2001,13 @@ pub(super) fn command(
             return Ok(());
         }
         "appearance.smaller" | "appearance.larger" | "appearance.reset" => {
-            app.ui.font_size = match id {
-                "appearance.smaller" => (app.ui.font_size - 0.5).max(11.0),
-                "appearance.larger" => (app.ui.font_size + 0.5).min(18.0),
-                _ => crate::theme::size::UI,
+            use model::appearance::{SizeAction, SizeStepper};
+            let change = match id {
+                "appearance.smaller" => SizeAction::Smaller,
+                "appearance.larger" => SizeAction::Larger,
+                _ => SizeAction::Reset,
             };
+            app.ui.font_size = SizeStepper::new(app.ui.font_size).apply(change);
             return Ok(());
         }
         "terminal.copyOnSelect" | "terminal.ctrlVToShell" | "terminal.confirmPaste" => {
@@ -1923,6 +2078,13 @@ pub(super) fn command(
         "advanced.always" => Action::SetAlways(checked(values)?),
         "hubs.select" => Action::SelectHub(index(values)?),
         "hubs.manage" => Action::SettingsPage(Page::Hubs),
+        #[cfg(feature = "hub")]
+        "hubs.remove" if app.ui.platform != yaac_core::input::Platform::Android => {
+            let index = index(values)?;
+            app.ui.hub_remove_confirm = app.hub_rows().into_iter().find(|h| h.index == index && h.removable && !h.local)
+                .map(|h| h.key);
+            return Ok(());
+        }
         "hubs.remove" => Action::RemoveHub(index(values)?),
         "hubs.rename" => {
             #[cfg(feature = "hub")]
@@ -1931,6 +2093,22 @@ pub(super) fn command(
                 let row = app.hub_rows().into_iter().find(|h| h.key == key).ok_or("That hub is no longer saved.")?;
                 app.ui.hub_rename = Some((row.key, row.label));
             }
+            return Ok(());
+        }
+        "hubs.openAdd" => {
+            app.ui.set.hub_add_open = true;
+            return Ok(());
+        }
+        "hubs.closeAdd" => {
+            app.ui.set.hub_add_open = false;
+            return Ok(());
+        }
+        "hubs.saveRename" => {
+            let (key, _) = app.ui.hub_rename.take().ok_or("The rename form has closed.")?;
+            Action::RenameHub(key, string(values, "label").to_owned())
+        }
+        "hubs.cancelRename" => {
+            app.ui.hub_rename = None;
             return Ok(());
         }
         "hubs.retry" => Action::RetryHub,
@@ -1944,9 +2122,20 @@ pub(super) fn command(
         "first.connect" => Action::TryHub(string(values, "address").to_owned(), string(values, "label").to_owned()),
         "hub.transferRefresh" => Action::TransferCandidates,
         "hub.transferTarget" => Action::TransferTarget(TargetId::new(string(values, "transferTarget"))),
-        "hub.transferStart" => Action::TransferStart,
+        #[cfg(feature = "hub")]
+        "hub.reviewTransfer" if app.ui.settings && app.ui.settings_page == Page::Advanced
+            && app.ui.platform != yaac_core::input::Platform::Android => {
+            let view = app.transfer_view();
+            app.ui.transfer_confirm = view.picked.filter(|_| view.can_start);
+            return Ok(());
+        }
+        "hub.transferStart" if app.ui.platform == yaac_core::input::Platform::Android => Action::TransferStart,
         "hub.transferAcceptRoutes" => Action::TransferConfirmRoutes(true),
         "hub.transferCancelRoutes" => Action::TransferConfirmRoutes(false),
+        "advanced.clearCache" if app.ui.platform != yaac_core::input::Platform::Android => {
+            app.ui.set.clear_cache_confirm = true;
+            return Ok(());
+        }
         "advanced.clearCache" => Action::ClearCache,
         "about.releases" => Action::OpenUrl(format!("{REPOSITORY}/releases")),
         "about.source" => Action::OpenUrl(REPOSITORY.to_owned()),
@@ -2077,7 +2266,7 @@ fn provider_command(app: &mut YaacApp, id: &str, values: &Value) -> Result<Actio
     }
 }
 
-fn keyboard_command(app: &mut YaacApp, id: &str, values: &Value) -> Result<(), String> {
+pub(super) fn keyboard_command(app: &mut YaacApp, id: &str, values: &Value) -> Result<(), String> {
     if let Some(id) = id.strip_prefix("keys.record/") {
         let def = keys::by_id(id)
             .filter(|d| d.scope == Scope::Global)
@@ -2120,6 +2309,7 @@ fn keyboard_command(app: &mut YaacApp, id: &str, values: &Value) -> Result<(), S
         }
         "keys.resetAll" => {
             app.ui.bindings.reset_all();
+            app.ui.bindings.in_terminal.clear();
             app.ui.set.keys = crate::keyboard::KeysUi::default();
         }
         "keys.cancel" => app.ui.set.keys.conflict = None,
@@ -2145,7 +2335,12 @@ fn keyboard_command(app: &mut YaacApp, id: &str, values: &Value) -> Result<(), S
 
 fn ssh_command(app: &mut YaacApp, id: &str, values: &Value) -> Result<(), String> {
     match id {
-        "ssh.import" => app.ui.set.ssh_config_hosts = Some(ssh_config_hosts()),
+        "ssh.import" => {
+            app.ui.set.ssh = None;
+            app.ui.set.revoke = None;
+            app.ui.set.ssh_config_hosts = None;
+            crate::settings::targets::start_import(app);
+        }
         id if id.starts_with("ssh.importHost.") => {
             let host = string(values, "host");
             if !app
@@ -2241,9 +2436,6 @@ fn ssh_command(app: &mut YaacApp, id: &str, values: &Value) -> Result<(), String
                     }
                     SignInMethod::KeyFile => {
                         let path = string(values, "keyPath").trim();
-                        if path.is_empty() {
-                            return Err("Choose a key file.".into());
-                        }
                         s.key_path = path.to_owned();
                         let passphrase = string(values, "passphrase");
                         Credential::KeyFile {
@@ -2266,6 +2458,7 @@ fn ssh_command(app: &mut YaacApp, id: &str, values: &Value) -> Result<(), String
             s.setup.try_again();
         }
         "ssh.close" => {
+            crate::settings::targets::cancel_import(app);
             if app
                 .ui
                 .set
@@ -2278,6 +2471,9 @@ fn ssh_command(app: &mut YaacApp, id: &str, values: &Value) -> Result<(), String
         }
         "ssh.revoke" => {
             let target = target_id(app, values)?;
+            if app.ui.platform != yaac_core::input::Platform::Android {
+                return targets::begin_confirmation(app, &target, model::targets_page::ActionId::Revoke);
+            }
             let record = app
                 .client
                 .state
@@ -2303,6 +2499,9 @@ fn ssh_command(app: &mut YaacApp, id: &str, values: &Value) -> Result<(), String
             start_revoke(app, target, conn, key);
         }
         "ssh.revokeReady" => {
+            if app.ui.platform != yaac_core::input::Platform::Android {
+                return targets::confirm_ready_revoke(app);
+            }
             let s = app
                 .ui
                 .set
@@ -2377,31 +2576,6 @@ fn start_revoke(
     app.ui.set.revoke = Some(RevokePanel { target, revoke });
     app.ui.set.ssh = None;
     app.ui.set.remove_confirm = None;
-}
-
-fn ssh_config_hosts() -> Vec<String> {
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
-    let Some(config) = home.and_then(|h| {
-        std::fs::read_to_string(std::path::Path::new(&h).join(".ssh").join("config")).ok()
-    }) else {
-        return Vec::new();
-    };
-    let mut result = Vec::new();
-    for line in config.lines() {
-        let line = line.split('#').next().unwrap_or_default();
-        let mut parts = line.split_whitespace();
-        if parts
-            .next()
-            .is_some_and(|key| key.eq_ignore_ascii_case("host"))
-        {
-            for alias in parts {
-                if !alias.contains(['*', '?', '!']) && !result.iter().any(|seen| seen == alias) {
-                    result.push(alias.to_owned());
-                }
-            }
-        }
-    }
-    result
 }
 
 #[cfg(test)]
@@ -2551,9 +2725,10 @@ mod tests {
         })).unwrap();
         let view = providers(&app, Some(&local));
         let rows = view["sections"].as_array().unwrap().iter().find(|section| section["id"] == "instances").unwrap()["rows"].as_array().unwrap();
-        let row = rows.iter().find(|row| row["detail"] == "Best used as: Small tests").unwrap();
-        assert_eq!(row["status"], "User-edited");
-        command(&mut app, &mut selected, "settings.action", &row["actions"][0]).unwrap();
+        let row = rows.iter().find(|row| row["detail"] == "Small tests · User-edited").unwrap();
+        let edit = row["actions"].as_array().unwrap().iter()
+            .find(|action| action["id"] == "provider.bestUseEdit").unwrap();
+        command(&mut app, &mut selected, "settings.action", edit).unwrap();
         assert_eq!(app.ui.set.model_guidance_edit.as_ref().unwrap().text, "Small tests");
         let mut values = identity;
         values["bestUse"] = json!("Review focused changes");
@@ -2634,26 +2809,31 @@ mod tests {
         let page = view(&app, None);
         assert_eq!(page["page"], "hubs");
         let rows = &page["sections"][0]["rows"];
-        assert_eq!(rows[0]["label"], "✓ This PC");
+        assert_eq!(rows[0]["label"], "This PC");
+        assert_eq!(rows[0]["selected"], true);
         let remove = rows[0]["actions"].as_array().unwrap().iter().find(|a| a["id"] == "hubs.removeLocal").unwrap();
         assert_eq!(remove["enabled"], true, "This PC can be removed: its hub is retired (P435)");
         assert!(remove.get("confirm").is_none(), "its confirmation is a panel of its own");
         let select = &rows[1]["actions"][0];
         assert_eq!((select["id"].as_str(), select["values"]["index"].as_u64()), (Some("hubs.select"), Some(1)));
+        command(&mut app, &mut None, "settings.action", &json!({ "id": "hubs.openAdd" })).unwrap();
         command(&mut app, &mut None, "settings.action", &json!({ "id": "hubs.add", "values": { "address": "", "label": "" } })).unwrap();
-        assert!(view(&app, None)["sections"][1]["rows"][0]["status"].as_str().unwrap().contains("Tailscale name"));
+        let add_page = view(&app, None);
+        let add = add_page["sections"].as_array().unwrap().iter().find(|section| section["id"] == "addHub").unwrap();
+        assert!(add["rows"][0]["status"].as_str().unwrap().contains("Tailscale name"));
 
-        // Rename…: a dialog with the label; the label wins over the hub's own name, empty goes back.
+        // Rename…: the inline form starts with the label, and leaving it empty returns to the hub's own name.
         let rename = rows[1]["actions"].as_array().unwrap().iter().find(|a| a["id"] == "hubs.rename").unwrap();
         command(&mut app, &mut None, "settings.action", &json!({ "id": "hubs.rename", "values": rename["values"] })).unwrap();
-        let dialog = crate::wpf::dialogs::view(&app);
-        assert_eq!((dialog["id"].as_str(), dialog["fields"][0]["value"].as_str()), (Some("hubRename"), Some("Lab")));
-        crate::wpf::dialogs::command(&mut app, "dialog.submit", &json!({ "id": "hubRename", "values": { "label": " Home " } })).unwrap();
+        let rename_page = view(&app, None);
+        let form = rename_page["sections"].as_array().unwrap().iter().find(|section| section["id"] == "renameHub").unwrap();
+        assert_eq!(form["rows"][0]["fields"][0]["value"], "Lab");
+        command(&mut app, &mut None, "settings.action", &json!({ "id": "hubs.saveRename", "values": { "label": " Home " } })).unwrap();
         assert!(app.ui.hub_rename.is_none());
         assert_eq!(crate::wpf::hubs_view(&app)["list"][1]["name"], "Home");
         assert_eq!(crate::wpf::hubs_view(&app)["badge"], "T");
         command(&mut app, &mut None, "settings.action", &json!({ "id": "hubs.rename", "values": rename["values"] })).unwrap();
-        crate::wpf::dialogs::command(&mut app, "dialog.submit", &json!({ "id": "hubRename", "values": { "label": "" } })).unwrap();
+        command(&mut app, &mut None, "settings.action", &json!({ "id": "hubs.saveRename", "values": { "label": "" } })).unwrap();
         assert_eq!(crate::wpf::hubs_view(&app)["list"][1]["name"], "lab");
 
         // Transfer hub to…: ineligible targets greyed with why; Transfer only once one is picked.
@@ -2665,26 +2845,33 @@ mod tests {
         ]));
         let transfer = |app: &YaacApp| {
             let v = view(app, None);
-            let hub = v["sections"].as_array().unwrap().iter().find(|s| s["id"] == "hub").unwrap().clone();
+            let hub = v["sections"].as_array().unwrap().iter().find(|s| s["id"] == "transfer").unwrap().clone();
             hub["rows"].as_array().unwrap().clone()
         };
         let rows = transfer(&app);
-        let row = rows.iter().find(|r| r["id"] == "transfer").unwrap();
-        let options = &row["fields"][0]["options"];
+        let destination = rows.iter().find(|r| r["id"] == "transferTarget").unwrap();
+        let options = &destination["fields"][0]["options"];
         assert_eq!((options[1]["enabled"].as_bool(), options[1]["detail"].as_str().unwrap().contains("WSL")), (Some(false), true));
-        assert_eq!(row["actions"][0]["enabled"], false);
+        assert_eq!(rows.iter().find(|r| r["id"] == "transferStart").unwrap()["actions"][0]["enabled"], false);
         command(&mut app, &mut None, "settings.action", &json!({ "id": "hub.transferTarget", "values": { "transferTarget": "box" } })).unwrap();
         let rows = transfer(&app);
-        let start = &rows.iter().find(|r| r["id"] == "transfer").unwrap()["actions"][0];
-        assert_eq!((start["enabled"].as_bool(), start["confirm"]["ok"].as_str()), (Some(true), Some("Transfer")));
-        command(&mut app, &mut None, "settings.action", &json!({ "id": "hub.transferStart", "values": {} })).unwrap();
+        let start = &rows.iter().find(|r| r["id"] == "transferStart").unwrap()["actions"][0];
+        assert_eq!(start["enabled"], true);
+        command(&mut app, &mut None, "settings.action", &json!({ "id": "hub.reviewTransfer", "values": {} })).unwrap();
+        assert!(app.client.state.hub.transfer.is_none());
+        assert_eq!(crate::wpf::dialogs::view(&app)["submit"], "Transfer");
+        crate::wpf::dialogs::command(&mut app, "dialog.cancel", &json!({ "id": "hubTransfer" })).unwrap();
+        assert!(app.client.state.hub.transfer.is_none());
+        assert!(app.ui.transfer_confirm.is_none());
+        command(&mut app, &mut None, "settings.action", &json!({ "id": "hub.reviewTransfer", "values": {} })).unwrap();
+        crate::wpf::dialogs::command(&mut app, "dialog.submit", &json!({ "id": "hubTransfer" })).unwrap();
         assert_eq!(app.client.state.hub.transfer.as_ref().unwrap().phase, HubTransferPhase::Requesting);
         app.client.state.hub.transfer = Some(HubTransfer { op_id: None, target_id: TargetId::new("box"), phase: HubTransferPhase::Copying, done: Some(1), total: Some(4), message: None });
         let rows = transfer(&app);
         let progress = rows.iter().find(|r| r["id"] == "transferProgress").unwrap();
         assert_eq!(progress["fields"][0]["value"], 25.0);
         assert!(progress["label"].as_str().unwrap().contains("box"));
-        assert_eq!(rows.iter().find(|r| r["id"] == "transfer").unwrap()["actions"][0]["enabled"], false, "not while one runs");
+        assert_eq!(rows.iter().find(|r| r["id"] == "transferStart").unwrap()["actions"][0]["enabled"], false, "not while one runs");
     }
 
     #[test]
@@ -2759,7 +2946,9 @@ mod tests {
         let local = TargetId::new("local");
         let remote = TargetId::new("devbox");
         let toggle = |app: &YaacApp, target: &TargetId| {
-            providers(app, Some(target))["sections"][1]["rows"][0]["actions"][0].clone()
+            let page = providers(app, Some(target));
+            page["sections"][0]["rows"].as_array().unwrap().iter().find(|row| row["id"] == "automatic")
+                .unwrap()["actions"][0].clone()
         };
         assert_eq!(toggle(&app, &local)["id"], "providers.sessionDiscovery");
         assert_eq!(toggle(&app, &local)["checked"], true);
@@ -2853,7 +3042,7 @@ mod tests {
         target.providers.clear();
 
         let view = providers(&app, Some(&local));
-        let refresh = &view["sections"][0]["rows"][0]["actions"][0];
+        let refresh = &view["sections"][0]["actions"][0];
         assert_eq!(refresh["id"], "providers.refresh");
         assert_eq!(refresh["enabled"], true);
         assert_eq!(refresh["values"], json!({ "target": local }));

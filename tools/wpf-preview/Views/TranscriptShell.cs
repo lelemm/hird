@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 
 namespace Yaac.WpfPreview.Views;
@@ -28,8 +29,9 @@ internal sealed class TranscriptShell : StackPanel
     private readonly TextBlock status = new() { FontSize = 12, Margin = new Thickness(0, 3, 0, 0) };
     private JsonElement stopAction;
     private JsonElement data;
+    internal DockPanel Header { get; } = new() { LastChildFill = true, Background = Brushes.Transparent };
 
-    public TranscriptShell(TranscriptRowState state, TranscriptText output, Action<JsonElement> submit)
+    public TranscriptShell(TranscriptRowState state, TranscriptText output, Action<JsonElement> submit, Action<bool> showRaw)
     {
         this.state = state;
         this.output = output;
@@ -37,23 +39,36 @@ internal sealed class TranscriptShell : StackPanel
         command.SetResourceReference(TextBlock.FontFamilyProperty, YaacFonts.CodeResource);
         Focusable = false;
 
-        var header = new DockPanel { LastChildFill = true };
+        Header.PreviewMouseRightButtonUp += (_, args) =>
+        {
+            if (!Header.Focusable) return;
+            showRaw(true);
+            args.Handled = true;
+        };
+        Header.PreviewKeyDown += (_, args) =>
+        {
+            var key = args.Key == Key.System ? args.SystemKey : args.Key;
+            if (!Header.Focusable || key is not (Key.F10 or Key.Apps)
+                || (key == Key.F10 ? Keyboard.Modifiers != ModifierKeys.Shift : Keyboard.Modifiers != ModifierKeys.None)) return;
+            showRaw(false);
+            args.Handled = true;
+        };
         var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) };
         right.Children.Add(spinner);
         right.Children.Add(mark);
         right.Children.Add(badge);
         right.Children.Add(stop);
         DockPanel.SetDock(right, Dock.Right);
-        header.Children.Add(right);
+        Header.Children.Add(right);
         var icon = PaneIcon.Draw("Terminal", 14);
         icon.Margin = new Thickness(0, 0, 7, 0);
         icon.VerticalAlignment = VerticalAlignment.Center;
         if (icon is Viewbox { Child: Canvas { Children: [System.Windows.Shapes.Path path] } })
             path.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, "YaacShell");
         DockPanel.SetDock(icon, Dock.Left);
-        header.Children.Add(icon);
-        header.Children.Add(command);
-        Children.Add(header);
+        Header.Children.Add(icon);
+        Header.Children.Add(command);
+        Children.Add(Header);
 
         output.Margin = new Thickness(0, 6, 0, 0);
         Children.Add(output);
@@ -84,6 +99,9 @@ internal sealed class TranscriptShell : StackPanel
         command.ToolTip = value.Value("cwd").OptionalText() is { } cwd ? $"{text}\n{cwd}" : text;
         command.SetResourceReference(TextBlock.ForegroundProperty, "YaacText");
         AutomationProperties.SetName(command, "Command " + text);
+        Header.Focusable = value.Value("rawTool").ValueKind == JsonValueKind.Object;
+        AutomationProperties.SetName(Header, text);
+        AutomationProperties.SetAutomationId(Header, Header.Focusable ? "transcript.row." + value.Value("id").Text() + ".raw-trigger" : "");
 
         var running = value.Value("running").Flag();
         spinner.Visibility = running ? Visibility.Visible : Visibility.Collapsed;

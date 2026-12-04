@@ -12,6 +12,48 @@ use crate::update::ReleaseCheck;
 use super::preferences::{Choice, ChoiceOption};
 
 pub const CLEAR_CACHE: &str = "Clear cache";
+pub const CACHE_NAME: &str = "Thread and transcript cache";
+pub const CACHE_CAPTION: &str = "YAAC reads thread lists and transcripts again. Drafts are kept.";
+pub const SEND_KEY: &str = "Send key";
+pub const DIAGNOSTIC_TARGET: &str = "Diagnostic target";
+pub const DIAGNOSTIC_FACT_GAP: f32 = crate::design::space::S;
+pub const RELEASES: &str = "Releases";
+pub const SOURCE_REPOSITORY: &str = "Source repository";
+pub const OPEN_IN_BROWSER: &str = "Open in browser";
+
+pub const TROUBLESHOOT_GUIDANCE: &str = "Describe the problem and how to reproduce it. YAAC sends the filtered symptom and public source excerpts to the selected harness. Review the report before sharing.";
+pub const TROUBLESHOOT_GUIDANCE_GAP: f32 = crate::design::space::L;
+pub const TROUBLESHOOT_TITLE: &str = "Describe the problem";
+pub const TROUBLESHOOT_NAME: &str = "Support diagnosis";
+pub const TROUBLESHOOT_ACTION: &str = "Diagnose";
+pub struct TroubleshootReportHeader {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub action_anchor: &'static str,
+    pub action_label: &'static str,
+    pub gap_before: f32,
+}
+
+pub const TROUBLESHOOT_REPORT_HEADER: TroubleshootReportHeader = TroubleshootReportHeader {
+    id: "developerHandoff", name: "Developer handoff", action_anchor: "settings.flow.troubleshoot.action.copy",
+    action_label: "Copy report", gap_before: crate::design::space::L,
+};
+
+#[derive(Debug)]
+pub struct TroubleshootField {
+    pub id: &'static str,
+    pub anchor: &'static str,
+    pub name: &'static str,
+    pub placeholder: &'static str,
+    pub lines: u32,
+}
+
+pub const TROUBLESHOOT_SYMPTOM: TroubleshootField = TroubleshootField {
+    id: "symptom", anchor: "settings.flow.troubleshoot.field.symptom", name: "Symptom", placeholder: "What is happening?", lines: 4,
+};
+pub const TROUBLESHOOT_REPORT: TroubleshootField = TroubleshootField {
+    id: "report", anchor: "settings.flow.troubleshoot.field.report", name: "Report", placeholder: "", lines: 8,
+};
 
 pub fn clear_cache_confirmation() -> DialogView {
     let mut dialog = DialogView::new("clearCache", "Clear the cache?", DialogWidth::Confirm);
@@ -38,7 +80,7 @@ pub struct Toggle {
 #[serde(rename_all = "camelCase")]
 pub struct AndroidView {
     pub tailscale: Toggle,
-    pub status: Option<String>,
+    pub status: Option<Fact>,
 }
 
 pub fn android(state: &AppState) -> AndroidView {
@@ -53,7 +95,9 @@ pub fn android(state: &AppState) -> AndroidView {
                 .is_none()
                 .then_some("The hub has not reported this setting."),
         },
-        status: state.hub.tailscale_status.clone(),
+        status: state.hub.tailscale_status.clone().map(|value| Fact {
+            id: "tailscaleStatus".into(), name: "Hub status".into(), value, detail: None, needs_attention: false,
+        }),
     }
 }
 
@@ -61,6 +105,7 @@ pub fn android(state: &AppState) -> AndroidView {
 #[serde(rename_all = "camelCase")]
 pub struct AdvancedView {
     pub send_key: Choice,
+    pub send_key_caption: &'static str,
     pub always: Toggle,
     pub last_error: Option<String>,
     pub diagnostic_target: Option<Choice>,
@@ -80,9 +125,13 @@ pub fn advanced(
         ChoiceOption::new("enter", "Enter"),
         ChoiceOption::new("ctrlEnter", "Ctrl+Enter"),
     ];
-    let send = &send_options[usize::from(send == SendKey::CtrlEnter)];
+    let send_option = &send_options[usize::from(send == SendKey::CtrlEnter)];
     AdvancedView {
-        send_key: Choice::new(send.id.clone(), send.label.clone(), send_options),
+        send_key: Choice::new(send_option.id.clone(), send_option.label.clone(), send_options),
+        send_key_caption: match send {
+            SendKey::Enter => "Shift+Enter starts a new line.",
+            SendKey::CtrlEnter => "Enter starts a new line.",
+        },
         always: Toggle {
             name: "Start the hub at login and keep it running",
             caption: "When off, the hub exits after the last window closes and its work finishes.",
@@ -130,8 +179,7 @@ pub struct Fact {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AboutView {
-    pub version: String,
-    pub build: String,
+    pub application: [Fact; 2],
     pub components: Vec<Fact>,
 }
 
@@ -167,8 +215,12 @@ pub fn about(
         })
         .collect();
     AboutView {
-        version: version.into(),
-        build: build.into(),
+        application: [
+            Fact { id: "applicationVersion".into(), name: "Version".into(), value: version.into(),
+                detail: None, needs_attention: false },
+            Fact { id: "applicationBuild".into(), name: "Build".into(), value: build.into(),
+                detail: None, needs_attention: false },
+        ],
         components,
     }
 }
@@ -187,6 +239,6 @@ mod tests {
         state.hub.tailscale_status = Some("Listening".into());
         let view = android(&state);
         assert!(view.tailscale.on);
-        assert_eq!(view.status.as_deref(), Some("Listening"));
+        assert_eq!(view.status.as_ref().map(|status| status.value.as_str()), Some("Listening"));
     }
 }

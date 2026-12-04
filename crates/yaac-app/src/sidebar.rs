@@ -6,8 +6,8 @@ use egui::{self, Rect, Sense, pos2, vec2};
 use yaac_core::attention::{AttentionMap, Mark};
 use yaac_core::commands::Cmd;
 use yaac_core::design::{Interaction, control, icon, radius, row, space, text};
-use yaac_core::sidebar::{NeedsCycle, Section, SectionKind, hub_footer, needs_you, sections};
-use yaac_core::sidebar_discovery::{self, OlderScope};
+use yaac_core::sidebar::{FooterAction, HUB_HEADING, NeedsCycle, SETTINGS_LABEL, STATUS_LABEL, Section, SectionKind, USAGE_HEADING, footer_actions, footer_targets, hub_footer, needs_you, sections};
+use yaac_core::sidebar_discovery::{self, OlderLine, OlderScope};
 use yaac_core::thread_menu::{MenuAction, MenuEntry, thread_menu};
 use yaac_core::state::Selection;
 use yaac_core::ThreadKey;
@@ -32,60 +32,6 @@ enum Line<'a> {
     Older(&'a Section, OlderScope, OlderLine),
 }
 
-enum OlderLine {
-    Fetch,
-    Status(String, bool),
-    Result(ThreadKey, String),
-}
-
-fn older_lines(app: &YaacApp, section: &Section) -> Option<(OlderScope, Vec<OlderLine>)> {
-    if section.collapsed || !app.ui.search.trim().is_empty() {
-        return None;
-    }
-    let state = &app.client.state;
-    let header = section.header.as_ref()?;
-    let scope = OlderScope::from_header(state, header)?;
-    let page = state.sidebar_older.get(&scope);
-    let unsupported = sidebar_discovery::older_unsupported(state, &scope);
-    let paused = header.project.as_deref().and_then(|id| state.project(id))
-        .is_some_and(|project| project.discovery == Some(false));
-    let discovered_folder = header.temporary && section.visible_rows().iter().any(|row| {
-        state.summary(&row.key).is_some_and(|summary| summary.origin_kind != yaac_protocol::OriginKind::Yaac)
-    });
-    let discovered_sessions = section.count > 0
-        && section.discovery.as_ref().is_some_and(|discovery| discovery.count > 0);
-    if page.is_none() && (unsupported || (!paused && !discovered_folder && !discovered_sessions)) {
-        return None;
-    }
-    let mut lines = Vec::new();
-    if let Some(page) = page {
-        lines.extend(page.rows.iter().filter_map(|summary| {
-            let key = ThreadKey::new(scope.target.clone(), summary.id.clone());
-            (!state.threads.contains_key(&key)).then(|| {
-                let title = if summary.title.trim().is_empty() { summary.id.to_string() }
-                    else { summary.title.clone() };
-                OlderLine::Result(key, title)
-            })
-        }));
-        if unsupported {
-            lines.push(OlderLine::Status(sidebar_discovery::OLDER_UNSUPPORTED.into(), true));
-        } else if page.loading {
-            lines.push(OlderLine::Status(sidebar_discovery::LOADING_OLDER.into(), false));
-        } else if let Some(error) = &page.error {
-            lines.push(OlderLine::Status(error.reason.clone(), true));
-            if error.retryable {
-                lines.push(OlderLine::Fetch);
-            }
-        } else if page.cursor.is_some() || !page.loaded {
-            lines.push(OlderLine::Fetch);
-        } else if page.rows.is_empty() {
-            lines.push(OlderLine::Status(sidebar_discovery::NO_OLDER.into(), false));
-        }
-    } else {
-        lines.push(OlderLine::Fetch);
-    }
-    Some((scope, lines))
-}
 
 fn older_line(ui: &egui::Ui, app: &mut YaacApp, section: &Section, scope: &OlderScope, line: &OlderLine, rect: Rect, actions: &mut Vec<Action>) {
     let p = app.p;
@@ -93,10 +39,7 @@ fn older_line(ui: &egui::Ui, app: &mut YaacApp, section: &Section, scope: &Older
     let a = ux::anatomy(rect, true, 0);
     match line {
         OlderLine::Fetch => {
-            let page = app.client.state.sidebar_older.get(scope);
-            let label = if page.is_some_and(|p| p.error.is_some()) { "Retry" }
-                else if page.is_some_and(|p| p.cursor.is_some()) { sidebar_discovery::MORE_OLDER }
-                else { sidebar_discovery::SHOW_OLDER };
+            let label = sidebar_discovery::older_fetch_label(&app.client.state, scope);
             let anchor = format!("{anchor}.fetch");
             let hit = Rect::from_min_size(pos2(a.text_x - control::PAD_X_SMALL, rect.top()),
                 vec2(ux_side::small_size(ui, label).x, ROW));
@@ -553,13 +496,11 @@ fn overflow(ui: &mut egui::Ui, app: &mut YaacApp, rect: Rect, needs: usize, acti
     crate::anchors::record(ui.ctx(), "sidebar.bar.overflow", painted);
     let exists = |pl: &yaac_core::history::Place| app.place_exists(pl);
     let (back, fwd) = (app.ui.history.can_back(&exists), app.ui.history.can_forward(&exists));
-    let key = |c: Cmd| app.ui.bindings.label(c);
-    let entries = vec![
-        Entry::Item(MenuRow { disabled: !back, ..MenuRow::new("Back").trailing(key(Cmd::Back)).id("nav.back") }),
-        Entry::Item(MenuRow { disabled: !fwd, ..MenuRow::new("Forward").trailing(key(Cmd::Forward)).id("nav.forward") }),
-        Entry::Item(MenuRow { disabled: needs == 0, ..MenuRow::new(NeedsCycle::tooltip(needs.max(1))).trailing(key(Cmd::NeedsNext)).id("nav.needsNext") }),
-        Entry::Scope("sidebar.overflow".into()),
-    ];
+    let mut entries: Vec<_> = yaac_core::sidebar::navigation_entries(back, fwd, needs).into_iter()
+        .map(|entry| Entry::Item(MenuRow { disabled: !entry.enabled, ..MenuRow::new(entry.label)
+            .trailing(app.ui.bindings.label(entry.command)).id(entry.id) }))
+        .collect();
+    entries.push(Entry::Scope("sidebar.overflow".into()));
     ux_side::placed(ux_side::popup(egui::Popup::menu(&resp)), resp.rect).show_surface("sidebar", |ui| match ux_side::menu_body(ui, &p, egui::Id::unique("sidebar-overflow-menu"), &entries, 220.0, resp.id) {
         Some(0) => actions.push(Action::Nav(-1)),
         Some(1) => actions.push(Action::Nav(1)),
@@ -608,7 +549,7 @@ fn list(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now: i64, area
             lines.push((y, h, Line::Row(s, r)));
             y += h;
         }
-        if let Some((scope, older)) = older_lines(app, s)
+        if let Some((scope, older)) = sidebar_discovery::older_lines(&app.client.state, s, &app.ui.search)
             && older_scopes.insert(scope.clone())
         {
             for line in older {
@@ -683,7 +624,7 @@ fn list(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now: i64, area
                     Line::Discovered(s) => {
                         let text_rect = ui.painter().text(
                             pos2(ux::anatomy(rect, true, 0).text_x, rect.center().y),
-                            egui::Align2::LEFT_CENTER, "Discovered", ux::font(text::CAPTION), p.text2,
+                            egui::Align2::LEFT_CENTER, sidebar_discovery::DISCOVERED_CAPTION, ux::font(text::CAPTION), p.text2,
                         );
                         ux_side::record_visible(ui, format!("sidebar.group.{}.discovered.header", s.id),
                             ux_side::passive(Painted { visual: rect, hit: rect, text: Some(text_rect) }));
@@ -1035,9 +976,9 @@ fn find_results(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, area: 
 /// the story".
 fn footer(ui: &mut egui::Ui, app: &mut YaacApp, now: i64, rect: Rect, actions: &mut Vec<Action>) {
     let p = app.p;
-    let label = ux_side::galley(ui, "Settings", ux::font(text::UI), p.text);
+    let label = ux_side::galley(ui, SETTINGS_LABEL, ux::font(text::UI), p.text);
     let settings = Rect::from_min_max(rect.min, pos2(rect.left() + (row::PAD_X + row::SLOT + row::GAP + label.size().x + row::PAD_X).ceil(), rect.bottom()));
-    let resp = ui.interact(settings, egui::Id::unique("settings-button"), Sense::click()).on_hover_text(crate::commander::tip(app, "Settings", Cmd::Settings));
+    let resp = ui.interact(settings, egui::Id::unique("settings-button"), Sense::click()).on_hover_text(crate::commander::tip(app, SETTINGS_LABEL, Cmd::Settings));
     let st = ux_side::state(&resp, "sidebar.footer.settings");
     let painted = ux::line_row(ui, &p, settings, st, &ux::LineRow { lead: ux::Lead::None, label: "", trailing: None, depth: 0 });
     let a = ux::anatomy(settings, true, 0);
@@ -1050,7 +991,7 @@ fn footer(ui: &mut egui::Ui, app: &mut YaacApp, now: i64, rect: Rect, actions: &
     // The cluster's plate starts where Settings' ends: 12 + 8 (more than 16) between the
     // label and the cluster's content.
     // Its content ends at width − 20 like every trailing item; the plate reaches 4 past it.
-    let right = rect.right() - (row::PAD_X - yaac_core::design::usage::PAD);
+    let right = rect.right() - yaac_core::design::usage::RIGHT_INSET;
     status(ui, app, now, Rect::from_min_max(pos2(settings.right(), rect.top()), pos2(right, rect.bottom())), actions);
 }
 
@@ -1060,18 +1001,17 @@ fn status(ui: &mut egui::Ui, app: &mut YaacApp, now: i64, room: Rect, actions: &
     let p = app.p;
     let panel = crate::limits_ui::panel(ui, app, now).unwrap_or_default();
     let usage = crate::limits_ui::usage(&panel);
-    let f = hub_footer(&app.client.state);
-    let hub = ux_side::Hub { reachable: f.reachable, up: f.up, down: f.down };
+    let hub = hub_footer(&app.client.state);
     let plan = ux_side::plan(ui, &usage, hub, room.width());
     let rect = Rect::from_min_max(pos2(room.right() - plan.width, room.top()), room.max);
     let resp = ui.interact(rect, egui::Id::unique("hub-status"), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Usage and hub"));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, STATUS_LABEL));
     let popup_id = egui::Popup::default_response_id(&resp);
     let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
     let st = ux_side::or(ux_side::state(&resp, "sidebar.footer.status"), Interaction { open, ..Interaction::default() });
     let painted = ux_side::usage_cluster(ui, &p, rect, st, &usage, hub, &plan);
     crate::anchors::record(ui.ctx(), "sidebar.footer.status", painted);
-    let resp = resp.on_hover_text("Usage and hub");
+    let resp = resp.on_hover_text(STATUS_LABEL);
     let demo = show_status_popover(ui, app, &panel, &resp, None, actions);
     if demo {
         open_demo(ui.ctx(), app);
@@ -1087,10 +1027,9 @@ pub(crate) fn show_status_popover(ui: &egui::Ui, app: &YaacApp, panel: &yaac_cor
     let forced = app.ui.limits_tip_force.is_some();
     let mut popup = ux_side::popup(egui::Popup::from_toggle_button_response(resp))
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
-    let width = body.map_or(300.0, |rect| (rect.width() - 4.0 * space::S).clamp(1.0, 300.0));
-    let max_height = body.map_or(f32::INFINITY, |rect| (rect.height() - 4.0 * space::S).max(1.0));
-    popup = if let Some(body) = body {
-        popup.at_position(body.min + vec2(space::S, space::S))
+    let layout = yaac_core::sidebar::usage_popover(body.map(ux_side::surface_rect));
+    popup = if let Some([x, y]) = layout.body_position {
+        popup.at_position(pos2(x, y))
             .align(egui::RectAlign::BOTTOM_START).align_alternatives(&[]).gap(0.0)
     } else {
         ux_side::placed(popup, resp.rect)
@@ -1101,8 +1040,9 @@ pub(crate) fn show_status_popover(ui: &egui::Ui, app: &YaacApp, panel: &yaac_cor
     let mut demo = false;
     if let Some(shown) = popup.show_surface("sidebar", |ui| {
         ux_side::surface_frame(&app.p, space::S).show(ui, |ui| {
-            ui.set_width(width);
+            ui.set_width(layout.content_width);
             if body.is_some() {
+                let max_height = layout.max_content_height;
                 ui.set_max_height(max_height);
                 let shown = egui::ScrollArea::vertical().max_height(max_height).animated(false)
                     .min_scrolled_height(0.0).auto_shrink([false, true])
@@ -1126,7 +1066,7 @@ pub(crate) fn show_status_popover(ui: &egui::Ui, app: &YaacApp, panel: &yaac_cor
 pub(crate) fn status_popover(ui: &mut egui::Ui, app: &YaacApp, panel: &yaac_core::limits::Panel, trigger: egui::Id, actions: &mut Vec<Action>) -> bool {
     // On the popover's raised surface.
     let p = app.p.on_raised();
-    let w = ui.available_width().min(300.0);
+    let w = ui.available_width().min(yaac_core::design::usage::POPOVER);
     ui.set_width(w);
     ui.spacing_mut().item_spacing.y = 0.0;
     let line = |ui: &mut egui::Ui, s: &str, c: egui::Color32| {
@@ -1140,7 +1080,7 @@ pub(crate) fn status_popover(ui: &mut egui::Ui, app: &YaacApp, panel: &yaac_core
         ux_side::record_visible(ui, format!("menu.header.sidebar.usage.{}", s.to_lowercase()), crate::anchors::Anchor { visual: r, hit: None, text: Some(t) });
     };
     if !panel.groups.is_empty() {
-        head(ui, "Usage");
+        head(ui, USAGE_HEADING);
     }
     for g in &panel.groups {
         for b in &g.bars {
@@ -1159,41 +1099,31 @@ pub(crate) fn status_popover(ui: &mut egui::Ui, app: &YaacApp, panel: &yaac_core
         ui.add_space(space::S);
     }
     let f = hub_footer(&app.client.state);
-    head(ui, "Hub");
+    head(ui, HUB_HEADING);
     let (r, _) = ui.allocate_exact_size(vec2(w, row::ONE), Sense::hover());
     let a = ux::anatomy(r, true, 0);
     ux::glyph(ui.painter(), a.lead.center(), row::ICON, if f.reachable { icon::CONNECTED } else { icon::DISCONNECTED }, if f.reachable { p.text2 } else { p.failed });
-    let hub = if f.reachable { "Hub running" } else { "The hub cannot be reached" };
+    let hub = f.label();
     ux_side::put(ui.painter(), ux_side::galley(ui, hub, ux::font(text::UI), p.text), a.text_x, a.line_top, text::UI.line, p.text);
-    let sync = format!("↑{} ↓{}", f.up, f.down);
+    let sync = f.counts();
     let cap = ux::font(text::CAPTION);
     ux_side::put_symbols(ui, &sync, &cap, p.text2, a.right - ux_side::symbols_width(ui, &sync, &cap), a.line_top, text::UI.line);
-    for t in app.client.state.targets.iter().filter(|t| t.entry.enabled) {
-        let word = if t.connected() { "connected" } else { "not connected" };
-        line(ui, &format!("{} · {word}", t.entry.name), p.text2);
+    for target in footer_targets(&app.client.state) {
+        line(ui, &target, p.text2);
     }
-    // Its actions, a flat menu's rows with its keyboard: the components older than this build
-    // (D135), "2 to update", which opens the list in Settings → About; the demo's story.
     let n = yaac_core::components::outdated(&app.client.state, crate::BUILD);
-    let mut entries = Vec::new();
-    let mut what = Vec::new();
-    if n > 0 {
-        entries.push(Entry::Item(MenuRow { reason: Some("Some of YAAC's components are older than this build. Show them".into()), ..MenuRow::new(format!("{n} to update")).id("status.components") }));
-        what.push(true);
-    }
-    if app.demo.is_some() {
-        entries.push(Entry::Item(MenuRow::new("Play the story").id("shell.story")));
-        what.push(false);
-    }
+    let (what, entries): (Vec<_>, Vec<_>) = footer_actions(n, app.demo.is_some()).map(|(action, label, reason)| (
+        action, Entry::Item(MenuRow { reason: reason.map(str::to_owned), ..MenuRow::new(label).id(action.id()) }),
+    )).unzip();
     let mut demo = false;
     if !entries.is_empty() {
         ui.add_space(space::S);
         match ux_side::menu_list(ui, &p, egui::Id::unique("status-popover-actions"), &entries, w, trigger).map(|i| what[i]) {
-            Some(true) => {
+            Some(FooterAction::Updates) => {
                 actions.push(Action::Settings(true));
                 actions.push(Action::SettingsPage(yaac_core::settings::Page::About));
             }
-            Some(false) => demo = true,
+            Some(FooterAction::Demo) => demo = true,
             None => {}
         }
     }
@@ -1547,9 +1477,7 @@ pub(crate) fn header_menu(app: &mut YaacApp, s: &Section, h: &yaac_core::sidebar
                 disabled: true,
                 ..MenuRow::new(sidebar_discovery::OLDER_UNSUPPORTED).id("section.olderUnsupported")
             }), None);
-        } else if page.is_none_or(|page| page.can_fetch()) {
-            let label = if page.is_some_and(|page| page.error.is_some()) { "Retry older sessions" }
-                else if page.is_some_and(|page| page.cursor.is_some()) { sidebar_discovery::MORE_OLDER } else { sidebar_discovery::SHOW_OLDER };
+        } else if let Some(label) = sidebar_discovery::older_menu_label(&app.client.state, scope) {
             let mut item = MenuRow::new(label).id("section.showOlder");
             if let Some(reason) = sidebar_discovery::older_unavailable(&app.client.state, scope) {
                 item.disabled = true;
@@ -1986,11 +1914,11 @@ pub(crate) fn demo_menu(ui: &mut egui::Ui, app: &mut YaacApp, resp: &egui::Respo
     let opening = ui.ctx().data(|d| d.get_temp::<u64>(demo_opened_id())) == Some(pass);
     let close = if opening { egui::PopupCloseBehavior::IgnoreClicks } else { egui::PopupCloseBehavior::CloseOnClick };
     let p = app.p;
-    let mut entries = vec![Entry::Header("Play the next moment of the story".into())];
+    let mut entries = vec![Entry::Header(yaac_core::sidebar::STORY_HEADING.into())];
     entries.extend(yaac_core::demo::Scene::ALL.iter().enumerate().map(|(i, s)| Entry::Item(MenuRow::new(s.label()).id(format!("demo.scene.{i}")))));
     entries.push(Entry::Gap);
-    entries.push(Entry::Item(MenuRow::new("Stream a reply in this thread").id("demo.stream")));
-    entries.push(Entry::Item(MenuRow::new("Start the story again").id("demo.reset")));
+    entries.push(Entry::Item(MenuRow::new(yaac_core::sidebar::STORY_STREAM).id("demo.stream")));
+    entries.push(Entry::Item(MenuRow::new(yaac_core::sidebar::STORY_RESET).id("demo.reset")));
     entries.push(Entry::Scope("sidebar.demo".into()));
     let n = yaac_core::demo::Scene::ALL.len();
     ux_side::placed(ux_side::popup(egui::Popup::from_response(resp)), resp.rect)

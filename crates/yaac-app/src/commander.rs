@@ -104,15 +104,23 @@ impl CommanderUi {
         root
     }
 
-    fn open(step: Option<(Cmd, StepKind)>, card: Option<(ThreadKey, ItemId)>, ctx: &egui::Context) -> Self {
+    pub(crate) fn open(step: Option<(Cmd, StepKind)>, card: Option<(ThreadKey, ItemId)>, ctx: &egui::Context) -> Self {
         let mut palette = Self::at(step, card);
         palette.opener = ctx.memory(|m| m.focused());
-        palette.menu.by_keys = ux_side::last_input_was_key(ctx);
+        palette.set_cursor_mode(ux_side::last_input_was_key(ctx));
         palette
+    }
+
+    pub(crate) fn native_cursor(&self) -> (Option<&'static str>, bool) {
+        (self.cursor_at.map(|cmd| cmds::def_of(cmd).id), self.menu.by_keys)
     }
 
     pub(crate) fn scene_cursor(&mut self, command: Cmd, by_keys: bool) {
         self.cursor_at = Some(command);
+        self.set_cursor_mode(by_keys);
+    }
+
+    pub(crate) fn set_cursor_mode(&mut self, by_keys: bool) {
         self.menu.by_keys = by_keys;
     }
 
@@ -750,7 +758,7 @@ pub(crate) fn rows(app: &YaacApp, c: &CommanderUi) -> Vec<Row> {
     level_rows(app, c).0
 }
 
-fn level_rows(app: &YaacApp, c: &CommanderUi) -> (Vec<Row>, bool) {
+pub(crate) fn level_rows(app: &YaacApp, c: &CommanderUi) -> (Vec<Row>, bool) {
     match c.step {
         None => with_ctx(app, c.card(app), |x| {
             let checkable = view::catalogue_checks(x);
@@ -824,14 +832,13 @@ pub(crate) fn show(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Act
             let (rows, leading_check) = level_rows(app, &c);
             let view = view::view(step, &rows, &app.ui.bindings, leading_check);
             let entries = menu_entries(&view);
-            let (enabled, checked) = ux_side::menu_choices(&entries);
+            let (enabled, _) = ux_side::menu_choices(&entries);
             if let Some(cmd) = c.cursor_at.take() {
                 let id = cmds::def_of(cmd).id;
                 c.menu.cursor = entries.iter().enumerate().position(|(i, _)| ux_side::chosen_id(&entries, i) == Some(id));
             }
             if changed || c.menu.cursor.is_none() {
-                let current = checked.filter(|_| c.step.is_some() && c.query.is_empty());
-                c.menu.cursor = current.or_else(|| enabled.iter().position(|e| *e));
+                c.menu.cursor = view.initial_entry(&c.query).map(|index| index + 1);
                 c.menu.by_keys |= changed && ux_side::last_input_was_key(ctx);
                 c.reveal = true;
             }
@@ -991,7 +998,7 @@ fn paint_results(
     out.inner
 }
 
-fn activate(app: &mut YaacApp, ctx: &egui::Context, c: CommanderUi, row: &Row, actions: &mut Vec<Action>) {
+pub(crate) fn activate(app: &mut YaacApp, ctx: &egui::Context, c: CommanderUi, row: &Row, actions: &mut Vec<Action>) {
     match row {
         Row::Cmd(r) if r.avail.enabled() => {
             let cmd = r.cmd;

@@ -28,6 +28,9 @@ public partial class FilesTree : UserControl
         rendering = true;
         try
         {
+            var inset = DesignResources.Number("row.inset");
+            Tree.Padding = new Thickness(inset, DesignResources.Number("space.xs") + DesignResources.Number("space.hair"),
+                inset + DesignResources.Number("scroll.gutter"), 0);
             if (thread != owner) roots = [];
             owner = thread;
             var folders = state.Value("folders");
@@ -43,7 +46,7 @@ public partial class FilesTree : UserControl
     }
 
     private static IReadOnlyList<Node> UpdateFolder(
-        IReadOnlyList<Node> previous, JsonElement folders, JsonElement errors, string path)
+        IReadOnlyList<Node> previous, JsonElement folders, JsonElement errors, string path, int depth = 0)
     {
         if (folders.Value(path) is not { ValueKind: JsonValueKind.Array } entries)
         {
@@ -58,15 +61,15 @@ public partial class FilesTree : UserControl
         foreach (var entry in entries.EnumerateArray())
         {
             var name = entry.GetProperty("name").GetString()!;
-            var entryPath = path.Length == 0 ? name : path + "/" + name;
+            var entryPath = entry.Value("path").OptionalText() ?? (path.Length == 0 ? name : path + "/" + name);
             var directory = entry.Value("directory").ValueKind == JsonValueKind.True;
             if (!existing.TryGetValue(entryPath, out var node) || node.Directory != directory)
-                node = new Node(entryPath, name, directory);
+                node = new Node(entryPath, name, directory, depth);
 
             var expanded = directory && entry.Value("expanded").ValueKind == JsonValueKind.True;
             IReadOnlyList<Node> children = expanded
-                ? UpdateFolder(node.Children, folders, errors, entryPath)
-                : directory ? LoadingChildren : [];
+                ? UpdateFolder(node.Children, folders, errors, entryPath, depth + 1)
+                : directory && entry.Value("expandable").Flag(true) ? LoadingChildren : [];
             node.Update(entry, expanded, children);
             next.Add(node);
         }
@@ -87,9 +90,20 @@ public partial class FilesTree : UserControl
         if (sender is Border { TemplatedParent: TreeViewItem { DataContext: Node { Directory: true } node } item })
         {
             item.IsSelected = true;
-            Command?.Invoke("expand", new { path = node.Path, expanded = !node.Expanded });
+            if (node.Expandable) Command?.Invoke("expand", new { path = node.Path, expanded = !node.Expanded });
             e.Handled = true;
         }
+    }
+
+    private void GitPreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Tab || Keyboard.Modifiers != ModifierKeys.Shift ||
+            sender is not Button git || VisualTreeHelper.GetParent(git) is not Grid row)
+            return;
+
+        // WPF reverse traversal can skip a realized row's sibling in the tree template.
+        var name = row.Children.OfType<Button>().FirstOrDefault(button => button.Name == "FileNameAction");
+        if (name is not null) e.Handled = name.Focus();
     }
 
     private void OpenName(object sender, RoutedEventArgs e) => Open(sender, diff: false, duplicate: false);
@@ -115,7 +129,7 @@ public partial class FilesTree : UserControl
         }
         if (node.Directory)
         {
-            Command?.Invoke("expand", new { path = node.Path, expanded = !node.Expanded });
+            if (node.Expandable) Command?.Invoke("expand", new { path = node.Path, expanded = !node.Expanded });
         }
         else
         {
@@ -123,7 +137,7 @@ public partial class FilesTree : UserControl
         }
     }
 
-    private sealed class Node(string path, string name, bool directory) : INotifyPropertyChanged
+    private sealed class Node(string path, string name, bool directory, int depth = 0) : INotifyPropertyChanged
     {
         public string Path { get; } = path;
         public string Name { get; } = name;
@@ -131,9 +145,20 @@ public partial class FilesTree : UserControl
         public bool CanOpen => Path.Length > 0;
         public bool ChangedFolder { get; private set; }
         public bool Expanded { get; private set; }
+        public bool Expandable { get; private set; }
+        public string Glyph { get; private set; } = "";
         public bool Ignored { get; private set; }
         public string Mark { get; private set; } = "";
         public Visibility MarkVisibility => Directory || Mark.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        public Thickness NamePadding
+        {
+            get
+            {
+                var pad = DesignResources.Number("row.padX");
+                return new Thickness(pad + depth * DesignResources.Number("row.indent"), 0,
+                    MarkVisibility == Visibility.Visible || ChangedFolder ? 0 : pad, 0);
+            }
+        }
         public Brush MarkBrush => Palette.Brush(Ignored ? "YaacMuted" : Mark switch
         {
             "A" or "U" => "YaacSuccess",
@@ -141,16 +166,7 @@ public partial class FilesTree : UserControl
             "R" => "YaacUnread",
             _ => "YaacWarning",
         });
-        public string MarkLabel => Mark switch
-        {
-            "M" => "Modified · Open diff",
-            "A" => "Added · Open diff",
-            "D" => "Deleted · Open diff",
-            "R" => "Renamed · Open diff",
-            "U" => "Untracked · Open diff",
-            "!" => "Conflicted · Open diff",
-            _ => "",
-        };
+        public string MarkLabel { get; private set; } = "";
         public IReadOnlyList<Node> Children { get; private set; } = [];
 
         public event PropertyChangedEventHandler? PropertyChanged;
@@ -161,13 +177,20 @@ public partial class FilesTree : UserControl
             var ignored = entry.Value("ignored").ValueKind == JsonValueKind.True;
             var mark = entry.Value("mark") is { ValueKind: JsonValueKind.String } value
                 ? value.GetString()! : "";
+            var expandable = Directory && entry.Value("expandable").Flag(true);
+            var glyph = entry.Value("glyph").String();
+            var tooltip = entry.Value("markTooltip").String();
             if (ChangedFolder == changed && Expanded == expanded && Ignored == ignored && Mark == mark
-                && ReferenceEquals(Children, children)) return;
+                && Expandable == expandable && Glyph == glyph && Mark == mark && MarkLabel == tooltip && ReferenceEquals(Children, children))
+                return;
 
             ChangedFolder = changed;
             Expanded = expanded;
             Ignored = ignored;
             Mark = mark;
+            Expandable = expandable;
+            Glyph = glyph;
+            MarkLabel = tooltip;
             Children = children;
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(null));
         }

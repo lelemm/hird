@@ -6,22 +6,27 @@ pub(super) fn command_view(app: &YaacApp) -> Value {
     let Some(ui) = &app.ui.commander else {
         return Value::Null;
     };
-    let rows = commander::rows(app, ui).into_iter().enumerate().map(|(index, row)| match row {
-        Row::Cmd(row) => {
-            let detail = match row.avail { Avail::Disabled(ref why) => Some(why), _ => None };
-            json!({
-                "id": commands::def_of(row.cmd).id, "label": row.name, "detail": detail,
-                "enabled": row.avail.enabled(), "checked": row.checked,
-                "heading": row.heading, "key": app.ui.bindings.label(row.cmd),
-            })
-        }
-        Row::Step(row) => json!({
-            "id": index.to_string(), "label": row.label, "detail": row.reason.as_ref().or(row.detail.as_ref()),
-            "enabled": row.reason.is_none(), "checked": row.current,
-        }),
-    }).collect::<Vec<_>>();
+    let (rows, leading_check) = commander::level_rows(app, ui);
+    let step = ui.step.map(|(cmd, _)| cmd);
+    let view = yaac_core::commander::view(step, &rows, &app.ui.bindings, leading_check);
+    let (cursor, keyed) = ui.native_cursor();
+    let hovered = view.entries.iter().find_map(|entry| match entry {
+        yaac_core::commander::Entry::Item { id, .. }
+            if crate::ux_side::forced(&format!("menu.item.{id}")).hovered => Some(id),
+        _ => None,
+    });
+    let palette = app.palette_for(&app.ctx).on_raised();
+    let hex = |color: egui::Color32| format!("#{:02X}{:02X}{:02X}", color.r(), color.g(), color.b());
     json!({
-        "rows": rows, "query": ui.query, "step": ui.step.map(|(cmd, _)| commands::def_of(cmd).id),
+        "view": view, "cursor": cursor, "keyed": keyed,
+        "colors": {
+            "hover": hex(palette.hover), "focus": hex(palette.focus), "disabled": hex(palette.unavailable),
+        },
+        "hovered": hovered,
+        "backHover": crate::ux_side::forced("commander.back").hovered,
+        "scrollHover": crate::ux_side::forced(commander::SCROLL_ID).hovered,
+        "query": ui.query,
+        "step": step.map(|cmd| commands::def_of(cmd).id),
     })
 }
 
@@ -30,12 +35,13 @@ pub(super) fn command(
     ctx: &egui::Context,
     cmd: &str,
     payload: &Value,
-) -> Result<(), String> {
+) -> Result<Option<&'static str>, String> {
     match cmd {
         "commander.open" => {
             if app.ui.commander.is_none() {
                 let card = focused_card(app, payload);
-                app.ui.commander = Some(CommanderUi::at(None, card));
+                crate::ux_side::set_last_input_keys(ctx, payload["keyed"] == true);
+                app.ui.commander = Some(CommanderUi::open(None, card, ctx));
             }
         }
         "commander.close" => app.ui.commander = None,
@@ -46,28 +52,43 @@ pub(super) fn command(
             }
         }
         "commander.pick" => {
-            let Some(ui) = app.ui.commander.take() else {
-                return Ok(());
+            let Some(mut ui) = app.ui.commander.take() else {
+                return Ok(None);
             };
             let id = string(payload, "id");
-            let mut actions = Vec::new();
+            let keyed = payload["keyed"] == true;
+            let choose_first = keyed && payload.get("id").is_some_and(Value::is_null);
             let rows = commander::rows(app, &ui);
-            let found = if let Some((cmd, _)) = ui.step {
-                if let Ok(index) = id.parse::<usize>()
-                    && let Some(Row::Step(row)) = rows.into_iter().nth(index)
-                    && row.reason.is_none()
+            let view = yaac_core::commander::view(ui.step.map(|(cmd, _)| cmd), &rows, &app.ui.bindings, false);
+            let entry = if choose_first {
+                view.initial_entry(&ui.query).and_then(|index| view.entries.get(index))
+            } else {
+                view.entries.iter().find(|entry| {
+                    matches!(entry, yaac_core::commander::Entry::Item { id: key, .. } if key == id)
+                })
+            };
+            let choice = entry.and_then(|entry| match entry {
+                yaac_core::commander::Entry::Item { index, reason: None, .. } => Some(*index),
+                _ => None,
+            });
+            let mut actions = Vec::new();
+            let row = choice.filter(|_| string(payload, "query") == ui.query)
+                .and_then(|index| rows.into_iter().nth(index));
+            if let Some(row) = row {
+                if payload["request"].is_u64() && let Row::Cmd(row) = &row
+                    && matches!(row.cmd, commands::Cmd::PrevMessage | commands::Cmd::NextMessage | commands::Cmd::JumpToBottom | commands::Cmd::CopySelection)
                 {
-                    if string(payload, "query") != ui.query { app.ui.commander = Some(ui); return Ok(()); }
-                    commander::run_step(app, cmd, row.value, &mut actions);
-                    true
-                } else { false }
-            } else if let Some(Row::Cmd(row)) = rows.into_iter().find(|row| matches!(row, Row::Cmd(row) if commands::def_of(row.cmd).id == id && row.avail.enabled())) {
-                let card = ui.card(app).cloned();
-                commander::run(app, ctx, row.cmd, card, true, &mut actions);
-                commands::note_recent(&mut app.ui.recent, id);
-                true
-            } else { false };
-            if found {
+                    if selected_thread(app).map(|key| key.address()).as_ref().map_or("", |address| address.as_str()) != string(payload, "threadId") {
+                        app.ui.commander = Some(ui);
+                        return Ok(None);
+                    }
+                    let id = commands::def_of(row.cmd).id;
+                    commands::note_recent(&mut app.ui.recent, id);
+                    return Ok(Some(id));
+                }
+                crate::ux_side::set_last_input_keys(ctx, keyed);
+                ui.set_cursor_mode(payload["cursorKeyed"].as_bool().unwrap_or(keyed));
+                commander::activate(app, ctx, ui, &row, &mut actions);
                 app.apply(actions);
             } else {
                 app.ui.commander = Some(ui);
@@ -75,7 +96,7 @@ pub(super) fn command(
         }
         _ => return Err(format!("Unknown Commander action {cmd}")),
     }
-    Ok(())
+    Ok(None)
 }
 
 fn focused_card(app: &YaacApp, payload: &Value) -> Option<(ThreadKey, ItemId)> {
@@ -154,6 +175,76 @@ mod tests {
     use yaac_protocol::{ItemBody, RequestState};
 
     #[test]
+    fn native_commander_preserves_input_mode_when_a_filtered_command_reopens() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        command(&mut app, &ctx, "commander.open", &json!({ "keyed": false })).unwrap();
+        assert_eq!(command_view(&app)["keyed"], false);
+        command(&mut app, &ctx, "commander.close", &Value::Null).unwrap();
+        command(&mut app, &ctx, "commander.open", &json!({ "keyed": true })).unwrap();
+        assert_eq!(command_view(&app)["keyed"], true);
+        command(&mut app, &ctx, "commander.query", &json!({ "text": "Commander" })).unwrap();
+        command(&mut app, &ctx, "commander.pick", &json!({
+            "id": "commander", "query": "Commander", "keyed": true,
+        })).unwrap();
+        let view = command_view(&app);
+        assert_eq!(view["query"], "");
+        assert_eq!(view["keyed"], true);
+        assert!(view["step"].is_null());
+    }
+
+    #[test]
+    fn native_commander_enters_on_the_latest_query_without_a_rendered_row() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        command(&mut app, &ctx, "commander.open", &json!({ "keyed": true })).unwrap();
+        command(&mut app, &ctx, "commander.query", &json!({ "text": "Commander" })).unwrap();
+        command(&mut app, &ctx, "commander.pick", &json!({
+            "id": null, "query": "previous query", "keyed": true,
+        })).unwrap();
+        assert_eq!(command_view(&app)["query"], "Commander");
+        command(&mut app, &ctx, "commander.pick", &json!({
+            "id": null, "query": "Commander", "keyed": true,
+        })).unwrap();
+        let view = command_view(&app);
+        assert_eq!(view["query"], "");
+        assert_eq!(view["keyed"], true);
+    }
+
+    #[test]
+    fn native_commander_enter_after_clearing_a_step_query_keeps_its_current_choice() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        app.apply(vec![Action::Theme(crate::theme::ThemeChoice::Dark)]);
+        command(&mut app, &ctx, "commander.open", &json!({ "keyed": true })).unwrap();
+        command(&mut app, &ctx, "commander.pick", &json!({ "id": "theme", "keyed": true })).unwrap();
+        assert_eq!(command_view(&app)["step"], "theme");
+        command(&mut app, &ctx, "commander.query", &json!({ "text": "light" })).unwrap();
+        command(&mut app, &ctx, "commander.query", &json!({ "text": "" })).unwrap();
+        command(&mut app, &ctx, "commander.pick", &json!({ "id": null, "query": "", "keyed": true })).unwrap();
+        assert!(app.ui.commander.is_none());
+        assert_eq!(app.ui.theme, crate::theme::ThemeChoice::Dark);
+    }
+
+    #[test]
+    fn native_commander_restores_pointer_cursor_after_back() {
+        for keyed in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = crate::app::tests::demo_app(&ctx);
+            app.apply(vec![Action::Open(threads::orchestrator())]);
+            command(&mut app, &ctx, "commander.open", &json!({ "keyed": true })).unwrap();
+            command(&mut app, &ctx, "commander.pick", &json!({
+                "id": "model", "keyed": keyed, "cursorKeyed": false,
+            })).unwrap();
+            assert_eq!(command_view(&app)["step"], "model");
+            command(&mut app, &ctx, "commander.back", &Value::Null).unwrap();
+            let view = command_view(&app);
+            assert_eq!(view["cursor"], "model");
+            assert_eq!(view["keyed"], false);
+        }
+    }
+
+    #[test]
     fn commander_keeps_the_focused_approval_scoped_to_its_thread() {
         let ctx = egui::Context::default();
         let mut app = crate::app::tests::demo_app(&ctx);
@@ -169,8 +260,8 @@ mod tests {
         app.apply(vec![Action::Open(fix.clone())]);
 
         let enabled = |app: &YaacApp, id: &str| {
-            command_view(app)["rows"].as_array().unwrap().iter()
-                .any(|row| row["id"] == id && row["enabled"] == true)
+            command_view(app)["view"]["entries"].as_array().unwrap().iter()
+                .any(|row| row["kind"] == "item" && row["id"] == id && row["reason"].is_null())
         };
         for payload in [json!({}), json!({ "card": item_id, "threadId": index.address() })] {
             command(&mut app, &ctx, "commander.open", &payload).unwrap();

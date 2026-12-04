@@ -1,11 +1,26 @@
 use super::*;
 use yaac_core::pr::{AgentDraft, CreatePr, Prepare};
-use yaac_core::{fork, mode_confirm, mute};
+use yaac_core::{dialog_view, fork, mode_confirm, mute};
 use yaac_protocol::{FsEntryKind, InstanceId, ModelId};
 
 fn form(id: &str, title: &str, body: &str, submit: &str, fields: Vec<Value>) -> Value {
     json!({ "id": id, "title": title, "body": body, "submit": submit, "fields": Value::Array(fields) })
 }
+fn described(id: &str, view: dialog_view::DialogView) -> Value {
+    use dialog_view::ActionKind;
+    let submit = view.actions.iter().find(|action| matches!(action.kind, ActionKind::Primary | ActionKind::Danger));
+    let hints: serde_json::Map<String, Value> = view.actions.iter()
+        .filter_map(|action| view.hint(action).map(|hint| (action.name.clone(), json!(hint))))
+        .collect();
+    json!({
+        "id": id, "title": view.title,
+        "submit": submit.map(|action| &action.label),
+        "submitBlocked": submit.and_then(|action| action.disabled.as_deref()),
+        "actionHints": hints, "ctrlEnter": view.enter_chord().ctrl,
+        "presentation": view,
+    })
+}
+
 fn field(id: &str, label: &str, value: &str) -> Value {
     json!({ "id": id, "label": label, "value": value, "type": "text" })
 }
@@ -23,30 +38,71 @@ fn live_field(id: &str, label: &str, value: &str) -> Value {
 }
 
 pub(super) fn upkeep(app: &mut YaacApp) {
+    #[cfg(feature = "hub")]
+    if app.ui.transfer_confirm.is_some() && (!app.ui.settings
+        || app.ui.settings_page != yaac_core::settings::Page::Advanced
+        || app.transfer_view().confirmation(app.ui.transfer_confirm.as_ref()).is_none())
+    {
+        app.ui.transfer_confirm = None;
+    }
     let state = &app.client.state;
     if state.mode_confirm.as_ref().is_some_and(|d| !mode_confirm::still_relevant(state, d)) {
         app.apply(vec![Action::CancelMode]);
     }
 }
 
+fn settings_dialog(app: &YaacApp) -> Option<Value> {
+    use yaac_core::settings::{self, Page};
+    let u = &app.ui;
+    if u.platform == yaac_core::input::Platform::Android || !u.settings { return None; }
+    let view = match u.settings_page {
+        Page::Targets => crate::settings::targets::confirmation_view(app)?,
+        Page::Keyboard => {
+            let (command, chord, other) = u.set.keys.conflict.as_ref()?;
+            settings::keyboard::conflict(*command, chord, *other)
+        }
+        Page::Advanced if u.set.clear_cache_confirm => settings::auxiliary::clear_cache_confirmation(),
+        #[cfg(feature = "hub")]
+        Page::Advanced => app.transfer_view().confirmation(u.transfer_confirm.as_ref())?,
+        Page::Providers => {
+            let change = app.client.state.home_confirm.as_ref()?;
+            let unavailable = settings::providers_view(&app.client.state, &change.target).map_or_else(
+                || Some("The target is no longer configured.".into()), |target| target.offline_reason());
+            change.dialog(unavailable)
+        }
+        Page::Skills => crate::catalog_settings::removal_dialog(app)?,
+        #[cfg(feature = "hub")]
+        Page::Hubs => {
+            let key = u.hub_remove_confirm.as_ref()?;
+            let row = app.hub_rows().into_iter().find(|h| &h.key == key && h.removable && !h.local)?;
+            settings::hubs::Confirmation::RemoveSaved.dialog(
+                format!("Remove {}?", row.name), settings::hubs::SAVED_HUB_REMOVAL)
+        }
+        _ => return None,
+    };
+    let id = view.id.clone();
+    Some(described(&id, view))
+}
+
 pub(super) fn view(app: &YaacApp) -> Value {
     let u = &app.ui;
     let state = &app.client.state;
-    if let Some(notice) = &app.updater.notice {
-        form("updateNotice", "The update was not installed", notice, "OK", vec![])
+    if let Some(scene) = &u.scene_dialog {
+        described("scene", scene.clone())
+    } else if let Some(dialog) = settings_dialog(app) {
+        dialog
+    } else if let Some(notice) = &app.updater.notice {
+        described("updateNotice", dialog_view::update_failed(notice))
     } else if u.quit_confirm {
-        form("quit", "Quit YAAC?", "The window closes. The hub keeps running, and so do the agents’ turns. Open YAAC again to see them.", "Quit", vec![])
+        described("quit", dialog_view::quit())
     } else if let Some(d) = &state.create_pr {
         pull_request_view(app, d)
     } else if let Some((_, title)) = &u.rename {
-        form(
-            "rename",
-            "Rename thread",
-            "",
-            "Rename",
-            vec![field("title", "Name", title)],
-        )
-    } else if let Some(row) = u.hub_rename.as_ref().and_then(|(key, _)| app.hub_rows().into_iter().find(|h| h.key == *key)) {
+        described("rename", dialog_view::rename(title))
+    } else if !(u.settings && u.settings_page == yaac_core::settings::Page::Hubs &&
+        u.platform != yaac_core::input::Platform::Android)
+        && let Some(row) = u.hub_rename.as_ref().and_then(|(key, _)| app.hub_rows().into_iter().find(|h| h.key == *key))
+    {
         let label = u.hub_rename.as_ref().map_or("", |(_, l)| l.as_str());
         form(
             "hubRename",
@@ -57,43 +113,37 @@ pub(super) fn view(app: &YaacApp) -> Value {
         )
     } else if let Some(review) = &app.client.family_archive_review {
         let view = review.dialog(|target| app.client.state.target_name(target).into());
-        let body = view.body();
-        if let Some(label) = view.confirm {
-            let mut dialog = form("familyArchive", &view.title, &body, label, vec![]);
-            if label == "Delete" {
-                dialog["id"] = json!("familyDelete");
-                dialog["explicit"] = json!(true);
-            }
-            dialog
+        let id = match view.confirm {
+            Some("Delete") => "familyDelete",
+            Some(_) => "familyArchive",
+            None => "familyArchiveBlocked",
+        };
+        if u.platform == yaac_core::input::Platform::Android {
+            let mut frame = form(id, &view.title, &view.body(), view.confirm.unwrap_or("Close"), vec![]);
+            if id == "familyDelete" { frame["explicit"] = json!(true); }
+            frame
+        } else {
+            described(id, view.presentation())
         }
-        else { form("familyArchiveBlocked", &view.title, &body, "Close", vec![]) }
     } else if let Some(report) = &app.client.family_archive_report {
-        if report.can_check_status() { form("familyArchiveStatus", report.title(), &report.body(), "Check status", vec![]) }
-        else { form("familyArchiveReport", report.title(), &report.body(), "Close", vec![]) }
+        let check = report.can_check_status();
+        let id = if check { "familyArchiveStatus" } else { "familyArchiveReport" };
+        if u.platform == yaac_core::input::Platform::Android {
+            form(id, report.title(), &report.body(), if check { "Check status" } else { "Close" }, vec![])
+        } else {
+            described(id, report.presentation())
+        }
     } else if let Some(d) = &u.archive {
-        form("archive", &d.title, d.body, "Archive", vec![])
+        described("archive", d.view())
     } else if let Some(d) = &u.delete {
-        let fields = d.harness_label.as_ref().map(|label| json!({
-            "id": "also", "label": format!("Also delete in {label}"), "type": "check", "value": d.also_in_harness,
-        })).into_iter().collect();
-        form("delete", &d.title, d.body(), "Delete", fields)
+        described("delete", d.view())
     } else if let Some(d) = &u.bulk_archive {
-        let body = [Some(d.body), d.skipped.as_deref()]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        form(
-            "bulkArchive",
-            &d.title,
-            &body,
-            if d.plan.eligible.is_empty() {
-                ""
-            } else {
-                "Archive"
-            },
-            vec![],
-        )
+        described("bulkArchive", d.view())
+    } else if let Some(d) = &u.mute && u.platform != yaac_core::input::Platform::Android {
+        let mut form = described("mute", d.view(app.now(), app.zone));
+        form["calendarStart"] = json!(yaac_core::time::date_in(app.now(), app.zone));
+        form["calendarOpen"] = json!(d.calendar_open);
+        form
     } else if let Some(d) = &u.mute {
         let options = [
             ("forever", "Until I unmute it"),
@@ -140,6 +190,8 @@ pub(super) fn view(app: &YaacApp) -> Value {
             form["submitBlocked"] = json!(why);
         }
         form
+    } else if let Some(d) = &u.move_dialog && u.platform != yaac_core::input::Platform::Android {
+        described("move", d.view(state))
     } else if let Some(d) = &u.move_dialog {
         let mut fields = vec![];
         if d.blocked.is_none() {
@@ -186,6 +238,14 @@ pub(super) fn view(app: &YaacApp) -> Value {
     } else if let Some(d) = &u.fork
         && let Some(v) = fork::view(state, &d.key, &d.choice)
     {
+        if u.platform != yaac_core::input::Platform::Android {
+            let draft = fork::DialogDraft {
+                preview_open: d.preview_open,
+                keep_children: fork::can_keep_children(state, &d.key).then_some(d.keep_children),
+                message: &d.message,
+            };
+            return described("fork", fork::dialog(&v, &d.choice, draft));
+        }
         let mut fields = vec![choice(
             "provider",
             "Continue with",
@@ -240,20 +300,20 @@ pub(super) fn view(app: &YaacApp) -> Value {
         )
     } else if let Some(d) = &state.mode_confirm {
         let v = mode_confirm::view(state, d);
-        let body = [vec![format!("{}{}{}", v.body.0, v.mode_name, v.body.1)], v.lines, vec![v.footer]]
-            .concat()
-            .join("\n");
-        let mut dialog = form("mode", &v.title, &body, &v.confirm_label, vec![]);
+        let mut dialog = described("mode", mode_confirm::dialog(&v, d, u.mode_workers_open));
         if !d.workers.is_empty() {
-            dialog["workers"] = json!(d.workers.iter().map(|r| &r.label).collect::<Vec<_>>());
+            dialog["workers"] = json!(true);
             dialog["instance"] = json!(format!("{:?}/{}", d.target, d.mode));
         }
         dialog
     } else if u.ultrafast_confirm.as_ref().and_then(|draft| app.composer_speed(draft)).is_some_and(|control| control.offers_ultrafast) {
-        use yaac_core::controls::{ULTRAFAST_CONFIRM_BODY, ULTRAFAST_CONFIRM_TITLE};
-        form("ultrafast", ULTRAFAST_CONFIRM_TITLE, ULTRAFAST_CONFIRM_BODY, "Enable Ultrafast", vec![])
+        described("ultrafast", dialog_view::ultrafast_consent())
+    } else if let Some((thread, address, error)) = &u.open_address {
+        let mut dialog = described("openAddress", dialog_view::open_address(address, error.as_deref()));
+        dialog["instance"] = json!(thread.address());
+        dialog
     } else if let Some(d) = &u.update_now {
-        form("update", &d.title, &d.body, "Update now", vec![])
+        described("update", d.view())
     } else {
         Value::Null
     }
@@ -262,12 +322,21 @@ pub(super) fn view(app: &YaacApp) -> Value {
 fn project_view(app: &YaacApp, d: &crate::app::CreateProject) -> Value {
     use yaac_core::state::FsListingState;
     let state = &app.client.state;
+    let count = crate::shell::project_thread_count(app, &d.target, d.folder.trim());
+    if app.ui.platform != yaac_core::input::Platform::Android {
+        let browse = d.browse.as_deref().map(|path| yaac_core::projects::browse_view(state, &d.target, path));
+        let mut form = described("project", yaac_core::projects::create_dialog(
+            &state.target_name(&d.target), &d.folder, &d.name, d.repo_root.as_deref(), count, browse.as_ref(),
+        ));
+        form["instance"] = json!(format!("project:{}:{}", d.target, d.for_draft.unwrap_or_default()));
+        form["fieldRevision"] = json!(d.field_revision);
+        return form;
+    }
     let mut form = form("project", "Create project",
         &format!("On {}\nUse a parent folder to include the whole project.", state.target_name(&d.target)),
         "Create project", vec![live_field("folder", "Folder", &d.folder), live_field("name", "Name", &d.name)]);
     form["instance"] = json!(format!("project:{}:{}", d.target, d.for_draft.unwrap_or_default()));
     form["fieldRevision"] = json!(d.field_revision);
-    let count = crate::shell::project_thread_count(app, &d.target, d.folder.trim());
     form["hint"] = json!(format!("{} in this folder will move into the project.", yaac_core::bulk::threads(count)));
     if d.folder.trim().is_empty() {
         form["submitBlocked"] = json!("Enter the project folder.");
@@ -303,6 +372,14 @@ fn project_view(app: &YaacApp, d: &crate::app::CreateProject) -> Value {
 
 fn pull_request_view(app: &YaacApp, d: &CreatePr) -> Value {
     let state = &app.client.state;
+    if app.ui.platform != yaac_core::input::Platform::Android {
+        let mut form = described("pullRequest", d.view(state));
+        form["instance"] = json!(format!("pullRequest:{}", d.key.address()));
+        form["editRevision"] = json!(app.ui.wpf_pr_edit);
+        form["creating"] = json!(d.creating);
+        form["writing"] = json!(matches!(d.agent, Some(AgentDraft::Sending | AgentDraft::Writing(_))));
+        return form;
+    }
     let ready = d.ready();
     let repo = ready.and_then(|r| r.access.repo.as_ref()).map(|r| r.slug.as_str());
     let branch = ready.and_then(|r| r.branch.as_deref());
@@ -405,23 +482,27 @@ fn project_action(app: &mut YaacApp, p: &Value) -> Option<Action> {
             if d.browse.take().is_some() { return None; }
             d.browse_start()
         }
-        "repoRoot" => {
+        "repoRoot" | "root" => {
             d.folder = d.repo_root.clone()?;
-            d.browse = None;
+            if action == "repoRoot" { d.browse = None; }
             d.field_revision += 1;
             return None;
         }
-        "folder" | "useFolder" => {
+        "folder" | "useFolder" | "use" => {
             let current = d.browse.as_ref()?;
             let Some(FsListingState::Ready(list)) = state.fs_listings.get(&(d.target.clone(), current.clone())) else { return None };
-            if action == "useFolder" {
+            if matches!(action, "useFolder" | "use") {
                 d.folder = format!("{}/", list.path.as_str().trim_end_matches('/'));
                 d.name = yaac_core::projects::suggested_name(list.path.as_str());
                 d.browse = None;
                 d.field_revision += 1;
                 return None;
             }
-            let selected = string(p, "path");
+            let selected = if p["item"] == yaac_core::projects::BROWSE_PARENT {
+                list.parent.as_ref()?.as_str()
+            } else {
+                string(p, "item").strip_prefix("browse.").unwrap_or_else(|| string(p, "path"))
+            };
             if !list.parent.as_ref().is_some_and(|p| p.as_str() == selected)
                 && !list.entries.iter().any(|e| e.kind == FsEntryKind::Directory && e.path.as_str() == selected) {
                 return None;
@@ -446,6 +527,19 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
         return Ok(());
     }
     let v = &p["values"];
+    if id == "settingsTarget" {
+        let decision = match name {
+            "dialog.cancel" => "cancel",
+            "dialog.action" => string(p, "action"),
+            "dialog.submit" => current["presentation"]["actions"].as_array()
+                .and_then(|actions| actions.iter()
+                    .find(|action| matches!(action["kind"].as_str(), Some("primary" | "danger"))))
+                .map_or("", |action| string(action, "name")),
+            _ => return Ok(()),
+        };
+        crate::settings::targets::resolve_confirmation(app, decision);
+        return Ok(());
+    }
     if name == "dialog.cancel" {
         let u = &mut app.ui;
         match id {
@@ -461,16 +555,29 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
             "project" => u.create_project = None,
             "fork" => u.fork = None,
             "update" => u.update_now = None,
+            "openAddress" => u.open_address = None,
+            "scene" => u.scene_dialog = None,
             "mode" => app.apply(vec![Action::CancelMode]),
             "ultrafast" => u.ultrafast_confirm = None,
             "quit" => u.quit_confirm = false,
             "updateNotice" => app.updater.notice = None,
+            "keyboardConflict" => u.set.keys.conflict = None,
+            "clearCache" => u.set.clear_cache_confirm = false,
+            "hubTransfer" => u.transfer_confirm = None,
+            "providerHome" => app.apply(vec![Action::CancelInstanceHome]),
+            "removeSkill" => crate::catalog_settings::cancel_removal(app),
+            #[cfg(feature = "hub")]
+            "hubRemoveSaved" => u.hub_remove_confirm = None,
             _ => {}
         }
         return Ok(());
     }
-    if name == "dialog.action" && id == "mode" && p["action"] == "all" && current["workers"].is_array() {
+    if name == "dialog.action" && id == "mode" && p["action"] == "all" && current["workers"] == true {
         app.apply(vec![Action::ConfirmModeTree]);
+        return Ok(());
+    }
+    if name == "dialog.action" && id == "mode" && p["action"] == "workers" && current["workers"] == true {
+        app.ui.mode_workers_open = !app.ui.mode_workers_open;
         return Ok(());
     }
     if name == "dialog.action" && id == "project" {
@@ -479,10 +586,35 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
         }
         return Ok(());
     }
+    if name == "dialog.action" && id == "fork" && p["action"] == "preview" {
+        if let Some(d) = &mut app.ui.fork {
+            d.preview_open = !d.preview_open;
+        }
+        return Ok(());
+    }
     if name == "dialog.change" {
         match id {
+            "rename" => {
+                if let Some((_, title)) = &mut app.ui.rename && let Some(text) = v["title"].as_str() {
+                    *title = text.to_owned();
+                }
+            }
+            "openAddress" => {
+                if let Some((_, address, error)) = &mut app.ui.open_address && let Some(text) = v["address"].as_str() {
+                    *address = text.to_owned();
+                    *error = None;
+                }
+            }
+            "delete" => {
+                if let Some(d) = &mut app.ui.delete && let Some(checked) = v["harness"].as_bool() {
+                    d.also_in_harness = checked;
+                }
+            }
             "mute" => {
                 if let Some(d) = &mut app.ui.mute {
+                    if let (Some(selector), Some(item)) = (v["selector"].as_str(), v["choice"].as_str()) {
+                        d.choose(selector, item);
+                    }
                     update_mute(d, v);
                 }
             }
@@ -493,6 +625,13 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
             }
             "move" => {
                 if let Some(d) = &mut app.ui.move_dialog {
+                    if let Some(item) = v["choice"].as_str().filter(|id| {
+                        current["presentation"]["body"].as_array().into_iter().flatten()
+                            .flat_map(|block| block["menu"].as_array().into_iter().flatten())
+                            .any(|entry| entry["id"] == *id && entry["disabled"].is_null())
+                    }) {
+                        d.choose(&app.client.state, item);
+                    }
                     if let Some(project) = v["project"].as_str() {
                         d.set_project(project);
                     }
@@ -504,7 +643,17 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
             "fork" => {
                 if let Some(d) = &mut app.ui.fork
                     && let Some(fields) = fork::view(&app.client.state, &d.key, &d.choice) {
-                    if let Some(provider) = v["provider"].as_str()
+                    if let Some(message) = v["message"].as_str() {
+                        d.message = message.to_owned();
+                    }
+                    if let Some(keep) = v["keep_children"].as_bool()
+                        && fork::can_keep_children(&app.client.state, &d.key) {
+                        d.keep_children = keep;
+                    }
+                    if let Some(choice) = v["choice"].as_str().and_then(|item| fork::choice_of(&fields, item)) {
+                        app.client.fork_preview(&d.key, &choice.instance);
+                        d.choice = choice;
+                    } else if let Some(provider) = v["provider"].as_str()
                         && fields.destinations.iter().any(|dest| dest.instance.as_str() == provider && dest.reason.is_none()) {
                         let instance = InstanceId::from(provider);
                         d.choice = fork::ForkChoice { instance: instance.clone(), model: None };
@@ -525,6 +674,34 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
     }
     let now = app.now();
     let action = match id {
+        "keyboardConflict" => {
+            if current["submit"].is_string() {
+                super::settings::keyboard_command(app, "keys.replace", &Value::Null)?;
+            }
+            None
+        }
+        "clearCache" => {
+            app.ui.set.clear_cache_confirm = false;
+            Some(Action::ClearCache)
+        }
+        #[cfg(feature = "hub")]
+        "hubTransfer" => {
+            let target = app.ui.transfer_confirm.take();
+            app.transfer_view().confirmation(target.as_ref()).map(|_| Action::TransferStart)
+        }
+        "providerHome" => current["submitBlocked"].is_null().then_some(Action::ConfirmInstanceHome),
+        "removeSkill" => {
+            if current["submitBlocked"].is_null() {
+                crate::catalog_settings::wpf_command(app, "catalog.remove", &Value::Null)?;
+            }
+            None
+        }
+        #[cfg(feature = "hub")]
+        "hubRemoveSaved" => {
+            let key = app.ui.hub_remove_confirm.take();
+            key.and_then(|key| app.hub_rows().into_iter().find(|h| h.key == key && h.removable && !h.local))
+                .map(|h| Action::RemoveHub(h.index))
+        }
         "rename" => {
             let value = string(v, "title").trim();
             if value.is_empty() {
@@ -534,6 +711,18 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
                 .rename
                 .take()
                 .map(|(key, _)| Action::Rename(key, value.to_owned()))
+        }
+        "openAddress" => {
+            let Some((thread, address, _)) = app.ui.open_address.as_ref() else { return Ok(()) };
+            let thread = thread.clone();
+            let address = v["address"].as_str().unwrap_or(address).to_owned();
+            if address.trim().is_empty() { return Ok(()) }
+            app.preview_ui.external_address.clone_from(&address);
+            app.ui.open_address = match app.browsers.external_address(&mut app.client, &thread, &address) {
+                Ok(()) => None,
+                Err(error) => Some((thread, address, Some(error))),
+            };
+            None
         }
         "hubRename" => app.ui.hub_rename.take().map(|(key, _)| Action::RenameHub(key, string(v, "label").to_owned())),
         "archive" => app
@@ -559,7 +748,7 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
         "delete" => app.ui.delete.as_ref().map(|d| {
             Action::Delete(
                 d.key.clone(),
-                d.harness_label.is_some() && v["also"] == true,
+                d.harness_label.is_some() && v["harness"].as_bool().or(v["also"].as_bool()).unwrap_or(d.also_in_harness),
             )
         }),
         "bulkArchive" => app
@@ -595,12 +784,15 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
                 Action::CreateProject(d)
             })
         }
-        "move" => app
-            .ui
-            .move_dialog
-            .as_ref()
-            .filter(|d| d.can_move(&app.client.state))
-            .map(|d| Action::Move(d.moves(&app.client.state), None)),
+        "move" => app.ui.move_dialog.as_ref().filter(|dialog| dialog.can_move(&app.client.state)).map(|dialog| {
+            let state = &app.client.state;
+            let moves = dialog.moves(state);
+            let label = dialog.destination().map(|to| yaac_core::moving::label(state, &dialog.target, &to)).unwrap_or_default();
+            let notice = (!dialog.changes_folder(state)).then(|| {
+                yaac_core::moving::notice(state, &moves.iter().map(|(key, _)| key.clone()).collect::<Vec<_>>(), &label)
+            });
+            Action::Move(moves, notice)
+        }),
         "fork" => {
             let Some(d) = &app.ui.fork else {
                 return Ok(());
@@ -619,9 +811,10 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
                 d.key.clone(),
                 d.choice.clone(),
                 view.handoff.then(|| message.to_owned()),
-                v["keepChildren"].as_bool().unwrap_or(d.keep_children),
+                v["keep_children"].as_bool().or_else(|| v["keepChildren"].as_bool()).unwrap_or(d.keep_children),
             ))
         }
+        "scene" => { app.ui.scene_dialog = None; None }
         "mode" => Some(Action::ConfirmMode),
         "ultrafast" => Some(Action::ConfirmUltrafast),
         "quit" => {
@@ -675,11 +868,15 @@ fn pull_request_command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), 
             None
         }
         "dialog.change" => {
-            let base = string(v, "base");
+            if let Some(draft) = v["draft"].as_bool() {
+                d.draft = draft;
+            }
+            let base = string(v, "choice").strip_prefix("pr.base.").unwrap_or_else(|| string(v, "base"));
             (base != d.base && d.ready().is_some_and(|r| r.branches.iter().any(|b| b == base)))
                 .then(|| Action::PrBase(base.to_owned()))
         }
         "dialog.askAgent" => Some(Action::AskAgentPr),
+        "dialog.action" if p["action"] == "ask" => Some(Action::AskAgentPr),
         "dialog.submit" => {
             if let Some(reason) = d.create_blocked() {
                 return Err(reason);
@@ -704,14 +901,16 @@ mod tests {
     fn worker_mode_dialog_routes_the_listed_workers() {
         let mut app = crate::app::tests::worker_mode_dialog(&egui::Context::default());
         let dialog = view(&app);
-        let workers = dialog["workers"].as_array().unwrap();
-        assert!(workers.iter().any(|w| w.as_str().unwrap().contains("interrupt and resume")));
-        assert!(dialog["body"].as_str().unwrap().contains("1 running worker"));
+        let body = dialog["presentation"]["body"].as_array().unwrap();
+        let workers = body.iter().find(|block| block["kind"] == "disclosure" && block["name"] == "workers")
+            .and_then(|block| block["body"].as_str()).unwrap();
+        assert!(workers.contains("interrupt and resume"));
+        assert!(body.iter().any(|block| block.to_string().contains("1 running worker")));
         command(&mut app, "dialog.action", &json!({
             "id": "mode", "instance": dialog["instance"], "action": "all"
         })).unwrap();
         let calls = app.demo.as_ref().unwrap().requests();
-        assert_eq!(calls.iter().filter(|(_, method, _)| method == "thread/setMode").count(), workers.len() + 1);
+        assert_eq!(calls.iter().filter(|(_, method, _)| method == "thread/setMode").count(), workers.lines().count() + 1);
     }
 
     #[test]
@@ -724,7 +923,7 @@ mod tests {
         let instance = view(&app)["instance"].clone();
         let args = json!({ "id": "project", "instance": instance, "values": { "name": "" } });
         command(&mut app, "dialog.change", &args).unwrap();
-        assert_eq!(view(&app)["submitBlocked"], "Enter a project name.");
+        assert_eq!(view(&app)["submitBlocked"], "Name the project");
         assert!(matches!(project_action(&mut app, &json!({ "action": "browse" })), Some(Action::FsList(_, path)) if path == "/project"));
         app.client.state.fs_listings.insert((target, "/project".to_owned()), FsListingState::Ready(
             serde_json::from_value(json!({
@@ -734,12 +933,14 @@ mod tests {
                 ]
             })).unwrap()
         ));
-        assert_eq!(view(&app)["folders"]["entries"].as_array().unwrap().len(), 3);
+        assert_eq!(view(&app)["presentation"]["body"][2]["items"].as_array().unwrap().len(), 2);
         assert!(project_action(&mut app, &json!({ "action": "folder", "path": "/project/readme" })).is_none());
         project_action(&mut app, &json!({ "action": "useFolder" }));
         let result = view(&app);
-        assert_eq!(result["fields"][0]["value"], "/project/");
-        assert_eq!(result["fields"][1]["value"], "project");
+        assert_eq!(result["presentation"]["body"][1]["value"]["controls"][0]["value"], "/project/");
+        assert!(result["presentation"]["body"].as_array().unwrap().iter().any(|block| {
+            block["label"] == "Name" && block["value"]["controls"][0]["value"] == "project"
+        }));
         assert_eq!(result["fieldRevision"], 1);
         assert!(result["submitBlocked"].is_null());
     }
@@ -758,10 +959,10 @@ mod tests {
                 "entries": [{ "path": "/home/user/work", "name": "work", "kind": "directory" }]
             })).unwrap()
         ));
-        assert_eq!(view(&app)["fields"][0]["value"], "~");
+        assert_eq!(view(&app)["presentation"]["body"][1]["value"]["controls"][0]["value"], "~");
         let nav = json!({ "action": "folder", "path": "/home/user/work" });
         assert!(matches!(project_action(&mut app, &nav), Some(Action::FsList(_, path)) if path == "/home/user/work"));
-        assert_eq!(view(&app)["fields"][0]["value"], "/home/user/work");
+        assert_eq!(view(&app)["presentation"]["body"][1]["value"]["controls"][0]["value"], "/home/user/work");
         assert_eq!(view(&app)["fieldRevision"], 1);
     }
 
@@ -770,18 +971,18 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = crate::app::tests::demo_app(&ctx);
         app.ui.mute = Some(mute::MuteDialog::new(threads::billing(), "Billing", app.now(), app.zone));
-        assert!(view(&app)["hint"].is_null());
+        assert_eq!(view(&app)["presentation"]["body"][0]["value"], "Until I unmute it");
         let change = |app: &mut YaacApp, values| {
             command(app, "dialog.change", &json!({ "id": "mute", "values": values })).unwrap();
         };
-        change(&mut app, json!({ "when": "for" }));
+        change(&mut app, json!({ "selector": "kind", "choice": mute::KIND_FOR }));
         change(&mut app, json!({ "amount": "0" }));
         assert_eq!(view(&app)["submitBlocked"], "Enter a number above zero");
         change(&mut app, json!({ "amount": "5" }));
-        assert!(string(&view(&app), "hint").starts_with("until "));
+        assert!(string(&view(&app)["presentation"]["body"][1], "caption").starts_with("until "));
         assert!(view(&app)["submitBlocked"].is_null());
-        change(&mut app, json!({ "when": "until" }));
-        assert_eq!(view(&app)["fields"][1]["type"], "date");
+        change(&mut app, json!({ "selector": "kind", "choice": mute::KIND_UNTIL }));
+        assert_eq!(view(&app)["presentation"]["body"][1]["value"]["controls"][0]["name"], "date");
         change(&mut app, json!({ "date": "not a date" }));
         assert!(!view(&app)["submitBlocked"].is_null());
     }
@@ -805,16 +1006,19 @@ mod tests {
         send(&mut app, "dialog.change", &change);
         app.pump_demo();
         let ready = view(&app);
-        assert_eq!(ready["body"], "auth/billing · acme/platform");
-        assert_eq!(ready["branches"][0]["label"], "main  (default)");
-        assert_eq!(ready["base"], "main");
-        assert_eq!(ready["prTitle"], "My PR title");
-        assert_eq!(ready["description"], "My description");
+        let body = &ready["presentation"]["body"];
+        assert_eq!(body[0]["value"]["text"], "auth/billing · acme/platform");
+        assert_eq!(body[1]["menu"][0]["trailing"], "default");
+        assert_eq!(body[1]["value"], "main");
+        assert_eq!(body[2]["value"]["controls"][0]["value"], "My PR title");
+        assert_eq!(body[3]["value"]["controls"][0]["value"], "My description");
         assert_eq!(ready["editRevision"], 1);
         assert!(ready["submitBlocked"].is_null());
 
         send(&mut app, "dialog.askAgent", &payload);
-        assert_eq!(view(&app)["agentStatus"], "The agent is writing…");
+        assert!(view(&app)["presentation"]["body"].as_array().unwrap().iter().any(|block| {
+            block["text"] == "The agent is writing the title and the description…"
+        }));
         for _ in 0..200 {
             app.demo.as_ref().unwrap().tick();
             app.pump_demo();
@@ -822,7 +1026,8 @@ mod tests {
                 break;
             }
         }
-        assert_eq!(view(&app)["prTitle"], "Fix the frame decoder's off-by-one on the last frame");
+        assert_eq!(view(&app)["presentation"]["body"][2]["value"]["controls"][0]["value"],
+            "Fix the frame decoder's off-by-one on the last frame");
 
         send(&mut app, "dialog.submit", &payload);
         assert_eq!(view(&app)["submit"], "Creating…");

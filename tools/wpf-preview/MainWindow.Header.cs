@@ -1,6 +1,8 @@
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Media;
 
 namespace Yaac.WpfPreview;
@@ -12,15 +14,14 @@ public partial class MainWindow
     private string? wslNotifications;
     private string headerKey = "";
 
-    private static string MarkGlyph(string mark) => mark switch
+    private static string MarkIcon(string mark) => mark switch
     {
-        "done" => "✓",
-        "needsYou" => "!",
-        "failed" => "×",
-        "paused" => "Ⅱ",
-        "waiting" => "⌛",
-        // Waiting on its background processes (P439): the shell prompt.
-        "background" => ">_",
+        "done" => "done",
+        "needsYou" => "needs-you",
+        "failed" => "failed",
+        "paused" => "paused",
+        "waiting" => "waiting",
+        "background" => "background",
         _ => "",
     };
 
@@ -36,23 +37,25 @@ public partial class MainWindow
     private void RenderHeader(JsonElement shell)
     {
         ThreadTitle.Text = Text(shell, "title");
-        ThreadLocation.Text = Text(shell, "location");
         var mark = Text(shell, "mark");
         var tag = Text(shell, "tag");
-        var glyph = MarkGlyph(mark);
-        ThreadMark.Text = glyph.Length == 0 && Flag(shell, "readOnly") ? "▫" : glyph;
+        var rest = shell.TryGetProperty("stateLineRest", out var placement) ? placement.GetString() ?? "" : Text(shell, "location");
+        var color = Text(shell, "stateLineColor");
+        ThreadLocation.Inlines.Clear();
+        if (tag.Length > 0)
+            ThreadLocation.Inlines.Add(new Run(tag)
+            {
+                Foreground = color.Length > 0 ? new SolidColorBrush((Color)ColorConverter.ConvertFromString(color))
+                    : MarkColor(Text(shell, "tagTone")),
+            });
+        ThreadLocation.Inlines.Add(new Run(rest));
+        ThreadSubtitle.Visibility = tag.Length + rest.Length > 0 || Flag(shell, "budget")
+            ? Visibility.Visible : Visibility.Collapsed;
+        var icon = MarkIcon(mark);
+        if (icon.Length == 0 && Flag(shell, "readOnly")) icon = "lock";
+        ThreadMark.Text = icon.Length > 0 && TryFindResource("Design.icons." + icon) is string glyph ? glyph : "";
+        ThreadMark.FontFamily = YaacFonts.Icons;
         ThreadMark.Foreground = MarkColor(mark);
-        // The prompt is two characters: smaller, in the code font, so it fits the slot.
-        if (mark == "background")
-        {
-            ThreadMark.FontSize = 14;
-            ThreadMark.FontFamily = new FontFamily("Consolas");
-        }
-        else
-        {
-            ThreadMark.FontSize = 21;
-            ThreadMark.ClearValue(TextBlock.FontFamilyProperty);
-        }
         var markTip = Text(shell, "markTip");
         ThreadMarkSlot.ToolTip = markTip.Length == 0 ? null : markTip;
         ThreadMarkSlot.Visibility = Flag(shell, "hasThread") ? Visibility.Visible : Visibility.Collapsed;
@@ -60,10 +63,10 @@ public partial class MainWindow
         ThreadSpinner.Fast = Flag(shell, "fast");
         ThreadSpinner.Ultrafast = Flag(shell, "ultrafast");
         ThreadSpinner.Foreground = RunningSpinner.Ink(ThreadSpinner.Fast, ThreadSpinner.Ultrafast);
-        ThreadTagText.Text = tag;
-        ThreadTagText.Foreground = MarkColor(Text(shell, "tagTone"));
-        ThreadTag.Visibility = tag.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         HeaderBudget.Visibility = Flag(shell, "budget") ? Visibility.Visible : Visibility.Collapsed;
+        HeaderBudgetNote.Text = Text(shell, "budgetNote");
+        HeaderBudget.ToolTip = Text(shell, "budgetHelp");
+        HeaderBudgetContinue.Content = Text(shell, "budgetContinue");
         headerKey = Text(shell, "threadId");
 
         if (shell.TryGetProperty("links", out var links) && headerLinks != links.GetRawText())
@@ -150,11 +153,12 @@ public partial class MainWindow
             var id = Text(target, "id");
             var body = new StackPanel();
             body.Children.Add(new TextBlock { Text = Text(target, "label"), TextWrapping = TextWrapping.Wrap });
-            var start = new Button { Content = "Start it", HorizontalAlignment = HorizontalAlignment.Left,
+            var start = new Button { Content = Text(target, "start"), HorizontalAlignment = HorizontalAlignment.Left,
                 Margin = new Thickness(0, 7, 0, 0) };
+            AutomationProperties.SetAutomationId(start, $"wsl.notice.{id}.start");
             start.Click += (_, _) => Send("shell.startWsl", new { id });
             body.Children.Add(start);
-            var card = new Border { CornerRadius = new CornerRadius(6), Padding = new Thickness(12),
+            var card = new Border { Tag = id, CornerRadius = new CornerRadius(6), Padding = new Thickness(12),
                 Margin = new Thickness(0, 5, 0, 0), Child = body };
             card.SetResourceReference(Border.BackgroundProperty, "YaacRaised");
             WslNotifications.Children.Add(card);

@@ -441,7 +441,7 @@ pub(crate) fn apply(ctx: &egui::Context, p: &Palette) {
     let v = visuals(p);
     ctx.set_visuals_of(if p.dark { egui::Theme::Dark } else { egui::Theme::Light }, v);
     ctx.global_style_mut(|s| {
-        s.spacing.item_spacing = egui::vec2(6.0, 4.0);
+        s.spacing.item_spacing = egui::vec2(yaac_core::design::space::ITEM_GAP_X, yaac_core::design::space::ITEM_GAP_Y);
         s.spacing.button_padding = egui::vec2(10.0, 4.0);
         s.spacing.interact_size.y = 26.0;
         s.spacing.scroll.floating = true;

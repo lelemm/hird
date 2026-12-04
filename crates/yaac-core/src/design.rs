@@ -43,10 +43,18 @@ pub struct Interaction {
 }
 
 /// The spacing scale. Every gap, inset and padding is one of these.
+pub mod transcript {
+    pub const TASK_RADIUS: f32 = 6.0;
+    pub const TASK_PAD_X: f32 = 14.0;
+    pub const TASK_PAD_Y: f32 = 10.0;
+}
+
 pub mod space {
     /// Optical glyph alignment and the focus ring only.
     pub const HAIR: f32 = 2.0;
     pub const XS: f32 = 4.0;
+    pub const ITEM_GAP_X: f32 = 6.0;
+    pub const ITEM_GAP_Y: f32 = XS;
     pub const S: f32 = 8.0;
     pub const M: f32 = 12.0;
     pub const L: f32 = 16.0;
@@ -75,6 +83,8 @@ pub struct Type {
 pub mod text {
     use super::Type;
     pub const CAPTION: Type = Type { size: 12.0, line: 16.0, bold: false };
+    /// Wrapped guidance uses the font's compact paragraph advance.
+    pub const CAPTION_PARAGRAPH: Type = Type { line: 14.0, ..CAPTION };
     pub const UI: Type = Type { size: 14.0, line: 20.0, bold: false };
     pub const ROW_TITLE: Type = Type { size: 14.0, line: 20.0, bold: true };
     pub const MESSAGE: Type = Type { size: 15.0, line: 22.0, bold: false };
@@ -109,9 +119,12 @@ pub mod row {
     pub const SLOT: f32 = 16.0;
     /// Between the slot and the title, and between the title and the trailing slot.
     pub const GAP: f32 = 8.0;
+    /// From the row's left edge to the title after its leading slot.
+    pub const TITLE_OFFSET: f32 = PAD_X + SLOT + GAP;
     /// An icon-only action: its hit area and its glyph.
     pub const ICON_HIT: f32 = 32.0;
     pub const ICON: f32 = 16.0;
+    pub const ICON_INSET: f32 = (ICON_HIT - ICON) / 2.0;
     /// Indentation of one tree level.
     pub const INDENT: f32 = 16.0;
     /// A row's inset from the edges of the panel or list it sits in.
@@ -142,6 +155,7 @@ pub mod scroll {
     pub const THUMB_HOVER: f32 = 6.0;
     pub const THUMB_DRAG: f32 = 8.0;
     pub const THUMB_MIN: f32 = 28.0;
+    pub const TAB_THUMB_OFFSET: f32 = (THUMB_DRAG - GUTTER) / 2.0;
     /// Opacity of the thumb (the secondary text colour) at rest; opaque on hover and drag.
     pub const REST_ALPHA: f32 = 0.55;
 }
@@ -149,10 +163,21 @@ pub mod scroll {
 /// Side-pane component dimensions.
 pub mod pane {
     pub const MENU_W: f32 = 240.0;
+    pub const TAB_STRIP: f32 = 40.0;
     pub const TAB_MIN: f32 = 110.0;
     pub const TAB_MAX: f32 = 200.0;
+    pub const TAB_SCROLL_LINGER_MS: u64 = 600;
     pub const ADDRESS_MIN: f32 = 80.0;
     pub const TERMINAL_SEARCH_W: f32 = 368.0;
+    pub const TERMINAL_PANEL_MIN: f32 = 120.0;
+    pub const TERMINAL_TRANSCRIPT_MIN: f32 = 160.0;
+    pub const TERMINAL_DIVIDER_HIT: f32 = 6.0;
+    pub const TERMINAL_DIVIDER_RULE: f32 = 1.0;
+    pub const LINE_NUMBER_PAD: f32 = super::space::S;
+    pub const LINE_NUMBER_END_INSET: f32 = super::space::XS;
+    pub const DIFF_SIGN_WIDTH: f32 = super::space::L;
+    pub const DIFF_COLUMN_GAP: f32 = super::space::S;
+    pub const FILE_BODY_INSET: f32 = 2.0;
 }
 
 /// A shadow: offset down, blur, and black's opacity in dark and in light.
@@ -210,6 +235,9 @@ pub mod control {
     pub const INPUT_PAD_X: f32 = 12.0;
     /// 6 + 20 + 6 = `HEIGHT`.
     pub const INPUT_PAD_Y: f32 = 6.0;
+    pub const fn field_height(lines: u32) -> f32 {
+        if lines <= 1 { HEIGHT } else { lines as f32 * super::text::UI.line + 2.0 * super::space::M }
+    }
     /// A toggle switch's track; its knob is inset by `space::HAIR`.
     pub const TOGGLE_W: f32 = 32.0;
     pub const TOGGLE_H: f32 = 18.0;
@@ -228,9 +256,46 @@ pub mod settings {
     pub const NAV_WIDTH: f32 = 220.0;
     pub const NAV_CONTENT_EDGE: f32 = 20.0;
     pub const NAME_COLUMN_MIN: f32 = 200.0;
+    pub const FACT_NAME_MAX_SHARE: f32 = 0.40;
     pub const CHOICE_MAX: f32 = 240.0;
+    pub const CHOICE_HIT_PAD: f32 = super::space::S;
+    pub const CHOICE_NAME_GAP: f32 = super::space::L;
     pub const THEME_SWATCH: f32 = 12.0;
     pub const THEME_SWATCH_RADIUS: f32 = 4.0;
+    pub const DISTRO_FIELD_MAX: f32 = 7.0 * super::space::XXL;
+    pub const SECTION_ACTION_OUTSET: f32 = super::control::PAD_X;
+
+    #[derive(Clone, Copy, serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct ProviderFormLayout {
+        pub open_gap: f32,
+        pub field_gap: f32,
+        pub label_gap: f32,
+        pub field_height: f32,
+        pub input_pad_x: f32,
+        pub choice_name_reserve: f32,
+        pub choice_max_width: f32,
+        pub choice_outset: f32,
+        pub choice_pad_x: f32,
+        pub actions_gap: f32,
+        pub action_spacing: f32,
+        pub action_pad_x: f32,
+    }
+
+    pub const PROVIDER_FORM: ProviderFormLayout = ProviderFormLayout {
+        open_gap: super::space::L,
+        field_gap: super::space::L,
+        label_gap: super::space::LABEL_GAP,
+        field_height: super::control::HEIGHT,
+        input_pad_x: super::control::INPUT_PAD_X,
+        choice_name_reserve: CHOICE_MAX + super::space::L,
+        choice_max_width: CHOICE_MAX + super::space::S * 2.,
+        choice_outset: super::space::S,
+        choice_pad_x: super::space::S,
+        actions_gap: super::space::XL,
+        action_spacing: super::space::ITEM_GAP_X,
+        action_pad_x: super::control::PAD_X,
+    };
 }
 
 pub mod shell {
@@ -273,6 +338,15 @@ pub mod usage {
     pub const TEXT_FROM: u32 = 80;
     /// The button's padding on each side.
     pub const PAD: f32 = 4.0;
+    /// One account's vertical slot in the compact sidebar footer.
+    pub const RAIL_ACCOUNT: f32 = 24.0;
+    pub const POPOVER: f32 = 300.0;
+    pub const POPOVER_BODY_INSET: f32 = super::space::S * 2.0;
+    pub const RAIL_WIDTH: f32 = super::row::ICON_HIT + super::space::XS * 2.0;
+    pub const RIGHT_INSET: f32 = super::row::PAD_X - PAD;
+    pub const SEGMENT_RADIUS: f32 = 1.0;
+    pub const PARTIAL: f32 = 0.45;
+    pub const STALE: f32 = 0.55;
 }
 
 /// Menus: flat, grouped by section headers, rows of `row::ONE`.
@@ -285,6 +359,29 @@ pub mod menu {
     pub const WIDTH: f32 = 280.0;
     /// Minimum outer width of a selector menu.
     pub const SELECTOR_MIN: f32 = 160.0;
+    pub const CHECK_LEAD: f32 = super::row::SLOT + super::row::GAP;
+    pub const TRAILING_GAP: f32 = 2.0 * super::row::GAP;
+    pub const ITEM_HORIZONTAL_PADDING: f32 = 2.0 * super::row::PAD_X;
+    pub const CHECK_ITEM_FRAME: f32 = ITEM_HORIZONTAL_PADDING + CHECK_LEAD + 2.0 * PAD;
+    pub const TYPE_AHEAD_MS: u32 = 750;
+
+    #[derive(Clone, Copy, Debug, serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct CheckedMenuLayout {
+        pub min_outer_width: f32,
+        pub max_outer_width: Option<f32>,
+        pub outer_frame: f32,
+        pub trailing_gap: f32,
+        pub right_aligned: bool,
+    }
+
+    pub const SETTINGS_SELECTOR: CheckedMenuLayout = CheckedMenuLayout {
+        min_outer_width: SELECTOR_MIN,
+        max_outer_width: Some(WIDTH),
+        outer_frame: CHECK_ITEM_FRAME,
+        trailing_gap: TRAILING_GAP,
+        right_aligned: true,
+    };
 }
 
 /// The lift preview for a sidebar drag.
@@ -325,10 +422,11 @@ fn shadow_json(s: Shadow) -> Value {
 pub fn metrics() -> Value {
     json!({
         "space": {
-            "hair": space::HAIR, "xs": space::XS, "s": space::S, "m": space::M, "l": space::L,
+            "hair": space::HAIR, "xs": space::XS, "itemGapX": space::ITEM_GAP_X, "s": space::S, "m": space::M, "l": space::L,
             "xl": space::XL, "xxl": space::XXL, "panelInset": space::PANEL_INSET,
             "chatGutter": space::CHAT_GUTTER, "sectionGap": space::SECTION_GAP, "labelGap": space::LABEL_GAP,
         },
+        "transcript": { "taskRadius": transcript::TASK_RADIUS, "taskPadX": transcript::TASK_PAD_X, "taskPadY": transcript::TASK_PAD_Y },
         "type": {
             "caption": type_json(text::CAPTION), "ui": type_json(text::UI), "rowTitle": type_json(text::ROW_TITLE),
             "message": type_json(text::MESSAGE), "section": type_json(text::SECTION), "title": type_json(text::TITLE),
@@ -337,7 +435,8 @@ pub fn metrics() -> Value {
         "radius": { "control": radius::CONTROL, "card": radius::CARD, "modal": radius::MODAL },
         "row": {
             "one": row::ONE, "two": row::TWO, "three": row::THREE, "padY": row::PAD_Y, "padX": row::PAD_X,
-            "slot": row::SLOT, "gap": row::GAP, "iconHit": row::ICON_HIT, "icon": row::ICON, "indent": row::INDENT,
+            "slot": row::SLOT, "gap": row::GAP, "titleOffset": row::TITLE_OFFSET, "searchInset": row::TITLE_OFFSET,
+            "iconHit": row::ICON_HIT, "icon": row::ICON, "iconInset": row::ICON_INSET, "indent": row::INDENT,
             "inset": row::INSET, "activity": row::ACTIVITY, "unreadDot": row::UNREAD_DOT, "menuInset": menu::PAD,
         },
         "line": { "hairline": line::HAIRLINE, "focus": line::FOCUS, "accent": line::ACCENT, "multi": line::MULTI },
@@ -359,18 +458,71 @@ pub fn metrics() -> Value {
         },
         "mark": { "row": mark::ROW, "header": mark::HEADER },
         "drawn": drawn::metrics(),
+        "inbox": crate::dialog_view::inbox_layout::metrics(),
         "icons": icon::TABLE.iter().map(|(name, code, _)| ((*name).to_owned(), json!(u32::from(*code)))).collect::<serde_json::Map<String, Value>>(),
-        "shell": { "titlebar": shell::TITLEBAR, "columnMax": shell::COLUMN_MAX, "chatDefaultWidth": shell::CHAT_DEFAULT_WIDTH, "columnMin": shell::COLUMN_MIN, "paneMin": shell::PANE_MIN, "pillGutter": shell::PILL_GUTTER },
-        "pane": { "menuWidth": pane::MENU_W, "tabMin": pane::TAB_MIN, "tabMax": pane::TAB_MAX, "addressMin": pane::ADDRESS_MIN, "terminalSearchWidth": pane::TERMINAL_SEARCH_W },
+        "symbols": icon::CAPTION_SYMBOLS.iter().map(|(text, glyph)| (text.to_string(), json!(u32::from(*glyph)))).collect::<serde_json::Map<String, Value>>(),
+        "timeline": { "column": crate::timeline::COLUMN, "pitch": crate::timeline::PITCH,
+            "minPitch": crate::timeline::MIN_PITCH, "minEntries": crate::timeline::MIN_ENTRIES,
+            "jumpBand": crate::timeline::JUMP_BAND, "jumpInset": crate::timeline::JUMP_INSET,
+            "jumpRadius": control::HEIGHT_SMALL / 2.0,
+            "endInset": crate::timeline::END_INSET, "scrollMargin": crate::timeline::MARGIN,
+            "markLeft": crate::timeline::MARK_LEFT, "markStroke": crate::timeline::MARK_STROKE,
+            "mutedDash": crate::timeline::MUTED_DASH, "mutedBoundary": crate::timeline::MUTED_BOUNDARY,
+            "dash": crate::timeline::DASH, "dashLit": crate::timeline::DASH_LIT,
+            "boundaryWidth": crate::timeline::BOUNDARY_WIDTH, "boundaryHeight": crate::timeline::BOUNDARY_HEIGHT },
+        "composer": { "editorMinHeight": crate::compose::MIN_ROWS as f32 * text::MESSAGE.line,
+            "editorMaxLines": crate::compose::MAX_ROWS, "chatReflowWidth": crate::shell_layout::CHAT_REFLOW_WIDTH },
+        "agentsPill": { "width": crate::agents::PILL_WIDTH, "radius": crate::agents::PILL_WIDTH / 2.0,
+            "padding": (crate::agents::PILL_WIDTH - row::ICON_HIT) / 2.0 - line::HAIRLINE,
+            "harness": crate::agents::PILL_ICON,
+            "corner": text::UI.size + 2.0 * space::HAIR,
+            "row": crate::agents::PILL_ROW, "label": crate::agents::GLYPH_H,
+            "ruleMargin": (crate::agents::SEP_H - line::HAIRLINE) / 2.0,
+            "verticalPadding": crate::agents::PILL_VERTICAL_PADDING / 2.0 - line::HAIRLINE,
+            "budget": crate::agents::BUDGET_H, "right": crate::agents::PILL_RIGHT,
+            "edge": crate::agents::PILL_EDGE, "dragGrip": crate::agents::PILL_DRAG_GRIP,
+            "cardMargin": crate::agents::CARD_MARGIN, "cardWidth": crate::agents::CARD_W,
+            "floatingMin": crate::shell_layout::AGENTS_FLOATING_MIN,
+            "compactReservation": crate::shell_layout::AGENTS_COMPACT_RESERVATION,
+            "moreTitle": text::CAPTION.size - 1.0, "moreCount": text::CAPTION.size,
+            "moreActivity": text::CAPTION.size - 2.0 },
+        "runningCommands": { "listHeight": crate::running_commands::LIST_HEIGHT,
+            "logHeight": crate::running_commands::LOG_HEIGHT,
+            "rowHeight": crate::running_commands::ROW_HEIGHT },
+        "settings": { "navWidth": settings::NAV_WIDTH, "navContentEdge": settings::NAV_CONTENT_EDGE,
+            "nameColumnMin": settings::NAME_COLUMN_MIN, "factNameMaxShare": settings::FACT_NAME_MAX_SHARE, "choiceMax": settings::CHOICE_MAX,
+            "choiceHitPad": settings::CHOICE_HIT_PAD,
+            "choiceLabelMargin": settings::CHOICE_NAME_GAP - settings::CHOICE_HIT_PAD,
+            "themeSwatch": settings::THEME_SWATCH, "themeSwatchRadius": settings::THEME_SWATCH_RADIUS,
+            "distroFieldMax": settings::DISTRO_FIELD_MAX, "providerForm": settings::PROVIDER_FORM },
+        "shell": { "windowMinWidth": shell::WINDOW_MIN_WIDTH, "windowMinHeight": shell::WINDOW_MIN_HEIGHT,
+            "splitFrom": shell::SPLIT_FROM, "sidebarInlineFrom": shell::SIDEBAR_INLINE_FROM,
+            "sidebarDrawerWidth": shell::SIDEBAR_DRAWER_WIDTH, "titlebar": shell::TITLEBAR, "columnMax": shell::COLUMN_MAX, "chatDefaultWidth": shell::CHAT_DEFAULT_WIDTH, "columnMin": shell::COLUMN_MIN, "paneMin": shell::PANE_MIN, "pillGutter": shell::PILL_GUTTER },
+        "pane": { "menuWidth": pane::MENU_W, "tabStrip": pane::TAB_STRIP, "tabMin": pane::TAB_MIN, "tabMax": pane::TAB_MAX,
+            "tabScrollLingerMs": pane::TAB_SCROLL_LINGER_MS, "tabThumbOffset": scroll::TAB_THUMB_OFFSET,
+            "addressMin": pane::ADDRESS_MIN, "terminalSearchWidth": pane::TERMINAL_SEARCH_W,
+            "terminalPanelMin": pane::TERMINAL_PANEL_MIN, "terminalTranscriptMin": pane::TERMINAL_TRANSCRIPT_MIN,
+            "terminalDividerHit": pane::TERMINAL_DIVIDER_HIT, "terminalDividerInset": -pane::TERMINAL_DIVIDER_HIT / 2.0,
+            "terminalDividerRule": pane::TERMINAL_DIVIDER_RULE, "terminalDividerRuleTop": pane::TERMINAL_DIVIDER_HIT / 2.0 - pane::TERMINAL_DIVIDER_RULE,
+            "lineNumberPad": pane::LINE_NUMBER_PAD, "lineNumberEndInset": pane::LINE_NUMBER_END_INSET,
+            "diffSignWidth": pane::DIFF_SIGN_WIDTH, "diffColumnGap": pane::DIFF_COLUMN_GAP,
+            "fileBodyInset": pane::FILE_BODY_INSET,
+            "browserToolsMinWidth": crate::pane_view::BROWSER_TOOLS_MIN_WIDTH },
         "commander": {
             "width": commander::WIDTH, "top": commander::TOP, "query": commander::QUERY,
             "bottom": commander::BOTTOM, "queryPad": commander::QUERY_PAD,
+            "symbols": icon::CAPTION_SYMBOLS.iter().filter_map(|(text, _)| {
+                icon::menu_caption_symbol(*text).map(|glyph| (text.to_string(), json!(u32::from(glyph))))
+            }).collect::<serde_json::Map<String, Value>>(),
         },
-        "menu": { "pad": menu::PAD, "header": menu::HEADER, "width": menu::WIDTH },
+        "menu": { "pad": menu::PAD, "header": menu::HEADER, "width": menu::WIDTH, "selectorMin": menu::SELECTOR_MIN,
+            "checkItemFrame": menu::CHECK_ITEM_FRAME, "typeAheadMs": menu::TYPE_AHEAD_MS },
         "usage": {
             "glyph": usage::GLYPH, "segments": usage::SEGMENTS, "segment": usage::SEGMENT, "segmentGap": usage::SEGMENT_GAP,
             "barW": usage::BAR_W, "glyphGap": usage::GLYPH_GAP, "textGap": usage::TEXT_GAP, "itemGap": usage::ITEM_GAP,
-            "textFrom": usage::TEXT_FROM, "pad": usage::PAD,
+            "textFrom": usage::TEXT_FROM, "pad": usage::PAD, "railAccount": usage::RAIL_ACCOUNT, "popover": usage::POPOVER,
+            "popoverBodyInset": usage::POPOVER_BODY_INSET, "railWidth": usage::RAIL_WIDTH, "rightInset": usage::RIGHT_INSET,
+            "segmentRadius": usage::SEGMENT_RADIUS,
         },
     })
 }

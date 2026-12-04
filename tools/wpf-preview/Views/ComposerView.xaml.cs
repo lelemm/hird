@@ -63,6 +63,17 @@ public partial class ComposerView : UserControl
     internal event Action<bool>? DropOverlayChanged;
     internal int CaretIndex => Editor.CaretIndex;
 
+    internal void ApplyViewport(double width, double height)
+    {
+        var reflow = width < DesignResources.Number("composer.chatReflowWidth");
+        var shortEditor = reflow || height > 0 && height < DesignResources.Number("shell.windowMinHeight");
+        var padding = DesignResources.Number(reflow ? "space.xs" : "space.m");
+        EditorPlate.Padding = new Thickness(padding);
+        EditorOutline.Margin = new Thickness(-padding);
+        Editor.MinHeight = DesignResources.Number(shortEditor ? "type.message.line" : "composer.editorMinHeight");
+        Editor.MaxLines = shortEditor ? 1 : Math.Max(1, (int)DesignResources.Number("composer.editorMaxLines"));
+    }
+
     // Each render describes the composer for a selection. The editor keeps its own text and
     // Markdown when those fields are omitted. Action ids are opaque to WPF. Picker and clipboard
     // work run in the controller, which returns a single-use insert token for a text paste.
@@ -336,19 +347,6 @@ public partial class ComposerView : UserControl
     }
 
     private void UpdatePlaceholder() => Placeholder.Visibility = VisibleWhen(Editor.Text.Length == 0);
-
-    private void EditorRowSizeChanged(object sender, SizeChangedEventArgs e)
-    {
-        if (EditorActions is null)
-            return;
-
-        // Keep the editor full width in a narrow pane, as in the egui composer.
-        var stacked = e.NewSize.Width < 500;
-        Grid.SetRow(EditorActions, stacked ? 1 : 0);
-        Grid.SetColumn(EditorActions, stacked ? 0 : 1);
-        EditorActions.Margin = stacked ? new Thickness(0, 4, 0, 0) : new Thickness(8, 0, 0, 0);
-        EditorActions.MaxWidth = stacked ? e.NewSize.Width : Math.Clamp(e.NewSize.Width - 135, 110, 420);
-    }
 
     private void EditorKeyDown(object sender, KeyEventArgs e)
     {

@@ -6,7 +6,7 @@ use yaac_core::{client::Client, state::AppState};
 use yaac_protocol::rpc::RpcId;
 use yaac_protocol::{Capability, ProviderStatus, TargetId, TroubleshootParams};
 
-pub(crate) const GUIDANCE: &str = "Describe the problem and how to reproduce it. YAAC sends the filtered symptom and public source excerpts to the selected harness. Review the report before sharing.";
+pub(crate) use yaac_core::settings::auxiliary::TROUBLESHOOT_GUIDANCE as GUIDANCE;
 pub(crate) const UNAVAILABLE: &str =
     "Connect a ready harness offering GPT-6.2 Sol or Opus 5.5 with medium effort.";
 pub(crate) const MAX_SYMPTOM: usize = 2000;

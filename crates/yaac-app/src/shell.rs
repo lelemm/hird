@@ -37,7 +37,6 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, full: egui::Rect, capti
     use yaac_core::design::{row, shell, space};
     use yaac_core::shell_layout::{ChatSplit, chat_split};
     let regular_min = shell::COLUMN_MIN + 2.0 * space::CHAT_GUTTER;
-    let floating_min = shell::COLUMN_MIN + 2.0 * shell::PILL_GUTTER;
     let mut split = center;
     let mut compact = false;
     if let Some(key) = selected.as_ref()
@@ -63,11 +62,12 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, full: egui::Rect, capti
     let chat_dock = (text_region.right() < split.right()).then(|| split.with_min_x(text_region.right()));
     let owns_float = panel.is_some() && chat_dock.is_none() && (!docked || pane);
     let pill_room = split.with_min_y(body_top);
-    compact = owns_float && (compact || one_view_pane || split.width() < floating_min
+    compact = owns_float && (compact || one_view_pane || split.width() < yaac_core::shell_layout::AGENTS_FLOATING_MIN
         || panel.as_ref().is_some_and(|panel| !crate::agents_ui::pill_fits(pill_room, panel)));
     let title_limit = full.left() + caption.title_right;
-    let compact_rect = (compact && title_limit >= center.left() + row::ICON_HIT + space::S).then(|| {
-        let right = title_limit.min(split.right()) - space::S;
+    let compact_rect = compact.then(|| {
+        yaac_core::shell_layout::compact_agents_right(title_limit, center.left(), split.right())
+    }).flatten().map(|right| {
         let center_y = full.top() + crate::titlebar::HEIGHT / 2.0;
         egui::Rect::from_center_size(egui::pos2(right - row::ICON_HIT / 2.0, center_y), egui::Vec2::splat(row::ICON_HIT))
     });
@@ -401,22 +401,11 @@ pub(crate) fn empty_workspace(app: &YaacApp) -> String {
 /// machine shown, the folder with Browse… and its folder browser (the target's `fs/list`),
 /// the repository root, the name; Create project (Enter) or Cancel.
 fn create_project_dialog(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Action>) {
-    use yaac_core::state::FsListingState;
     let p = app.p;
     let Some(mut cp) = app.ui.create_project.take() else { return };
     let machine = app.client.state.target_name(&cp.target);
     let moving = project_thread_count(app, &cp.target, &cp.folder);
-    let browse = cp.browse.clone().map(|path| match app.client.state.fs_listings.get(&(cp.target.clone(), path.clone())) {
-        Some(FsListingState::Ready(l)) => yaac_core::projects::Browse {
-            path: l.path.to_string(),
-            parent: l.parent.as_ref().map(ToString::to_string),
-            folders: l.entries.iter().filter(|e| e.kind == yaac_protocol::FsEntryKind::Directory).map(|e| (e.path.to_string(), e.name.clone())).collect(),
-            note: None,
-            truncated: l.truncated,
-        },
-        Some(FsListingState::Failed(e)) => yaac_core::projects::Browse { path, note: Some(e.clone()), ..Default::default() },
-        _ => yaac_core::projects::Browse { path, note: Some("Reading the folder…".into()), ..Default::default() },
-    });
+    let browse = cp.browse.as_deref().map(|path| yaac_core::projects::browse_view(&app.client.state, &cp.target, path));
     let view = yaac_core::projects::create_dialog(&machine, &cp.folder, &cp.name, cp.repo_root.as_deref(), moving, browse.as_ref());
     let mut keep = true;
     for e in crate::ux_dialog::show(ctx, &p, &view) {
@@ -508,9 +497,9 @@ fn wsl_notification(ctx: &egui::Context, app: &mut YaacApp, room: egui::Rect, ac
     use crate::ux::{self, ButtonText};
     use yaac_core::design::{depth, icon, menu, radius, row, sheet::ButtonVariant::Quiet, space, text};
 
-    let notices: Vec<_> = app.client.stopped_wsl_notices().filter(|(id, _)| {
-        !app.client.state.selected_thread().is_some_and(|key| key.target == *id && app.browsers.chat_visible(key))
-    }).collect();
+    let composer_target = app.client.state.selected_thread()
+        .filter(|key| app.browsers.chat_visible(key)).map(|key| &key.target);
+    let notices: Vec<_> = app.client.floating_stopped_wsl_notices(composer_target).collect();
     if notices.is_empty() { return None; }
     let p = app.p.on_raised();
     // In short views, give the notice more room horizontally so a wrapped line and

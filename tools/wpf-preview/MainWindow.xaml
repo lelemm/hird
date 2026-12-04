@@ -4,7 +4,7 @@
         xmlns:preview="clr-namespace:Yaac.WpfPreview"
         xmlns:views="clr-namespace:Yaac.WpfPreview.Views"
         xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
-        Title="YAAC · WPF preview" Icon="Assets/yaac.ico" Width="1440" Height="900" MinWidth="960" MinHeight="600"
+        Title="YAAC · WPF preview" Icon="Assets/yaac.ico" Width="1440" Height="900" MinWidth="720" MinHeight="600"
         ResizeMode="CanResize" WindowState="Maximized"
         WindowStartupLocation="CenterScreen"
         Background="{DynamicResource YaacCanvas}" Foreground="{DynamicResource YaacText}"
@@ -12,7 +12,7 @@
         UseLayoutRounding="True" SnapsToDevicePixels="True"
         PreviewKeyDown="WindowKey" PreviewMouseDown="WindowMouse">
   <shell:WindowChrome.WindowChrome>
-    <shell:WindowChrome CaptionHeight="42" ResizeBorderThickness="5" GlassFrameThickness="0"
+    <shell:WindowChrome CaptionHeight="40" ResizeBorderThickness="5" GlassFrameThickness="0"
                         CornerRadius="0" UseAeroCaptionButtons="False" />
   </shell:WindowChrome.WindowChrome>
   <Window.Template>
@@ -26,10 +26,11 @@
   </Window.Template>
   <Window.Resources>
     <Style x:Key="CaptionButton" TargetType="Button" BasedOn="{StaticResource YaacQuietButton}">
-      <Setter Property="Width" Value="44" />
-      <Setter Property="Height" Value="42" />
+      <Setter Property="Width" Value="{DynamicResource Design.row.iconHit}" />
+      <Setter Property="Height" Value="{DynamicResource Design.row.iconHit}" />
       <Setter Property="Padding" Value="0" />
-      <Setter Property="FontSize" Value="12" />
+      <Setter Property="FontSize" Value="{DynamicResource Design.row.icon}" />
+      <Setter Property="FontFamily" Value="{DynamicResource YaacIconFont}" />
       <Setter Property="Foreground" Value="{DynamicResource YaacMuted}" />
       <Setter Property="shell:WindowChrome.IsHitTestVisibleInChrome" Value="True" />
     </Style>
@@ -126,13 +127,28 @@
         </DataTrigger>
       </DataTemplate.Triggers>
     </DataTemplate>
+      <DataTemplate x:Key="CompactAgentsContent">
+        <Grid Width="{DynamicResource Design.row.iconHit}" Height="{DynamicResource Design.row.iconHit}">
+          <StackPanel HorizontalAlignment="Center">
+            <TextBlock Text="{DynamicResource Design.icons.people}" FontFamily="{DynamicResource YaacIconFont}"
+                       Height="{DynamicResource Design.row.icon}" FontSize="{DynamicResource Design.row.icon}"
+                       Foreground="{DynamicResource YaacMuted}" TextAlignment="Center" />
+            <TextBlock x:Name="CompactAgentsCount" Text="{Binding Count}" FontFamily="{DynamicResource YaacUiFont}"
+                       FontSize="{DynamicResource Design.type.caption.size}" Foreground="{DynamicResource YaacMuted}"
+                       TextAlignment="Center" HorizontalAlignment="Center" />
+          </StackPanel>
+          <TextBlock Text="{DynamicResource Design.icons.needs-you}" FontFamily="{DynamicResource YaacIconFont}"
+                     FontSize="{DynamicResource Design.type.caption.size}" Foreground="{DynamicResource YaacFailure}"
+                     HorizontalAlignment="Right" Visibility="{Binding Attention}" />
+        </Grid>
+      </DataTemplate>
   </Window.Resources>
 
   <Grid LayoutTransform="{DynamicResource YaacUiScale}">
     <Grid x:Name="Workspace">
       <Grid.ColumnDefinitions>
         <ColumnDefinition x:Name="SidebarColumn" Width="280" />
-        <ColumnDefinition x:Name="SidebarGap" Width="1" />
+        <ColumnDefinition Width="0" />
         <ColumnDefinition Width="*" />
       </Grid.ColumnDefinitions>
 
@@ -145,25 +161,45 @@
             <RowDefinition Height="Auto" />
           </Grid.RowDefinitions>
           <StackPanel>
-            <TextBlock Text="Y" Height="42" HorizontalAlignment="Center" Padding="0,9,0,0" FontWeight="Bold" FontSize="18" />
-            <Button x:Name="RailExpand" Style="{StaticResource RailButton}" Content="◫" Click="SidebarClicked"
+            <Grid Height="{DynamicResource Design.shell.titlebar}">
+              <TextBlock x:Name="RailWordmark" Text="Y" HorizontalAlignment="Center" VerticalAlignment="Center"
+                         FontWeight="Bold" FontSize="{DynamicResource Design.type.section.size}" />
+            </Grid>
+            <Button x:Name="RailExpand" Style="{StaticResource CaptionButton}" Content="{DynamicResource Design.icons.sidebar-off}" Click="SidebarClicked"
                     AutomationProperties.Name="Expand sidebar" ToolTip="Expand the sidebar (Ctrl+B)" />
-            <Button Style="{StaticResource RailButton}" Content="+" Click="RailNewClicked"
+            <Button x:Name="RailSearch" Style="{StaticResource CaptionButton}" Content="{DynamicResource Design.icons.search}" Click="RailSearchClicked"
+                    Visibility="Collapsed" AutomationProperties.Name="Search threads" ToolTip="Search threads (Ctrl+K)" />
+            <Button x:Name="RailNew" Style="{StaticResource CaptionButton}" Content="{DynamicResource Design.icons.add}" Click="RailNewClicked"
                     AutomationProperties.Name="New thread" ToolTip="New thread (Ctrl+N)" />
-            <UniformGrid Rows="1">
-              <Button x:Name="RailBack" Padding="0" Content="‹" Click="BackClicked" AutomationProperties.Name="Back" />
-              <Button x:Name="RailForward" Padding="0" Content="›" Click="ForwardClicked" AutomationProperties.Name="Forward" />
-            </UniformGrid>
-            <Button x:Name="RailNeeds" Style="{StaticResource RailButton}" Click="NeedsClicked" AutomationProperties.Name="Needs you" />
+            <Button x:Name="RailBack" Style="{StaticResource CaptionButton}" Content="{DynamicResource Design.icons.back}" Click="BackClicked" AutomationProperties.Name="Back" />
+            <Button x:Name="RailForward" Style="{StaticResource CaptionButton}" Content="{DynamicResource Design.icons.forward}" Click="ForwardClicked" AutomationProperties.Name="Forward" />
+            <Button x:Name="RailAgents" AutomationProperties.AutomationId="agents.compact.strip" Style="{StaticResource CaptionButton}" Visibility="Collapsed"
+                    ContentTemplate="{StaticResource CompactAgentsContent}" Click="CompactAgentsClicked"
+                    PreviewKeyDown="CompactAgentsKeyDown" />
           </StackPanel>
           <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled"
                         ScrollChanged="RailScrolled">
             <StackPanel x:Name="RailItems" />
           </ScrollViewer>
           <StackPanel Grid.Row="2">
-            <views:UsageMeter x:Name="RailUsage" Compact="True" Visibility="Collapsed" />
-            <Button Style="{StaticResource RailButton}" Content="⚙" Click="SettingsClicked"
-                    AutomationProperties.Name="Settings" ToolTip="Settings (Ctrl+,)" />
+            <Button x:Name="RailNeeds" Style="{StaticResource RailButton}" Height="{DynamicResource Design.row.iconHit}"
+                    Foreground="{DynamicResource YaacFailure}" Click="NeedsClicked" HorizontalContentAlignment="Left"
+                    Width="{DynamicResource Design.usage.railWidth}">
+              <StackPanel Orientation="Horizontal" Margin="{DynamicResource Design.row.iconInset.left}">
+                <Grid Width="{DynamicResource Design.row.icon}" Margin="{DynamicResource Design.space.xs.right}">
+                  <TextBlock x:Name="RailNeedsIcon" Text="{DynamicResource Design.icons.needs-you}" FontFamily="{DynamicResource YaacIconFont}"
+                             FontSize="{DynamicResource Design.row.icon}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Grid>
+                <TextBlock x:Name="RailNeedsNumber" FontSize="{DynamicResource Design.type.caption.size}" FontWeight="Bold" VerticalAlignment="Center" />
+              </StackPanel>
+            </Button>
+            <views:UsageMeter x:Name="RailUsage" Compact="True" HorizontalAlignment="Center" Width="{DynamicResource Design.usage.railWidth}"
+                              Style="{StaticResource RailButton}" />
+            <Button x:Name="RailSettings" Style="{StaticResource CaptionButton}" Click="SettingsClicked"
+                    AutomationProperties.AutomationId="sidebar.footer.settings">
+              <TextBlock x:Name="RailSettingsIcon" Text="{DynamicResource Design.icons.gear}" />
+            </Button>
+            <Border Height="{DynamicResource Design.row.inset}" />
           </StackPanel>
           <Popup x:Name="RailHover" Placement="Custom" AllowsTransparency="True" Focusable="False"
                  Opened="RailHoverChanged" Closed="RailHoverChanged">
@@ -176,33 +212,35 @@
           </Popup>
         </Grid>
       </Border>
+      <Border Grid.Column="0" HorizontalAlignment="Right" Width="1" Panel.ZIndex="2" IsHitTestVisible="False"
+              Background="{DynamicResource YaacRule}" />
       <Thumb x:Name="SidebarSplitter" Grid.Column="1" Panel.ZIndex="3" Style="{StaticResource PaneSplitter}"
              Margin="-3,0,-3,0" HorizontalAlignment="Center" IsHitTestVisible="False"
              DragStarted="PaneDragStarted" DragDelta="PaneDragDelta" DragCompleted="PaneDragCompleted"
              AutomationProperties.Name="Resize sidebar" />
       <Grid Grid.Column="2" x:Name="ThreadContent">
         <Grid.RowDefinitions>
-          <RowDefinition Height="42" />
+          <RowDefinition x:Name="ThreadCaptionRow" Height="{DynamicResource Design.shell.titlebar.grid}" />
           <RowDefinition Height="*" />
         </Grid.RowDefinitions>
+        <Canvas x:Name="CaptionRules" IsHitTestVisible="False">
+          <Border x:Name="PaneCaptionRule" Background="{DynamicResource YaacRule}" Width="1" Visibility="Collapsed"
+                  Height="{Binding ActualHeight, ElementName=CaptionRules}" />
+          <Border x:Name="AgentsCaptionFill" Background="{DynamicResource YaacPanel}" Visibility="Collapsed"
+                  Height="{Binding ActualHeight, ElementName=CaptionRules}" />
+          <Border x:Name="AgentsCaptionRule" Background="{DynamicResource YaacRule}" Width="1" Visibility="Collapsed"
+                  Height="{Binding ActualHeight, ElementName=CaptionRules}" />
+        </Canvas>
         <DockPanel x:Name="CaptionThreadHeader" Margin="28,0,176,0" HorizontalAlignment="Left">
-          <Grid x:Name="ThreadMarkSlot" DockPanel.Dock="Left" Width="25" Margin="0,0,4,0" VerticalAlignment="Center">
-            <TextBlock x:Name="ThreadMark" FontSize="21" VerticalAlignment="Center" />
-            <preview:RunningSpinner x:Name="ThreadSpinner" Width="20" Height="20" Visibility="Collapsed" />
+          <Grid x:Name="ThreadMarkSlot" DockPanel.Dock="Left" Width="{DynamicResource Design.row.slot}"
+                Margin="{DynamicResource Design.row.gap.right}" VerticalAlignment="Center">
+            <TextBlock x:Name="ThreadMark" FontSize="{DynamicResource Design.row.icon}"
+                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+            <preview:RunningSpinner x:Name="ThreadSpinner" Width="{DynamicResource Design.row.icon}"
+                                    Height="{DynamicResource Design.row.icon}" Visibility="Collapsed" />
           </Grid>
-          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-            <Border x:Name="ThreadTag" Visibility="Collapsed" Background="{DynamicResource YaacRaised}"
-                    CornerRadius="4" Padding="7,3" Margin="8,0,0,0" VerticalAlignment="Center">
-              <TextBlock x:Name="ThreadTagText" />
-            </Border>
-            <StackPanel x:Name="HeaderBudget" Visibility="Collapsed" Orientation="Horizontal"
-                        VerticalAlignment="Center" Margin="8,0,0,0">
-              <TextBlock Text="Agent budget reached" VerticalAlignment="Center" Foreground="{DynamicResource YaacMuted}" />
-              <Button Content="Continue" Click="ContinueClicked" shell:WindowChrome.IsHitTestVisibleInChrome="True" />
-            </StackPanel>
-          </StackPanel>
           <TextBlock x:Name="ThreadTitle" VerticalAlignment="Center"
-                     FontSize="19" FontWeight="Bold" TextTrimming="CharacterEllipsis" />
+                     FontSize="{DynamicResource Design.type.title.size}" FontWeight="Bold" TextTrimming="CharacterEllipsis" />
         </DockPanel>
         <Grid Grid.Row="1" x:Name="ThreadColumns" SizeChanged="ChatRegionSizeChanged">
           <Grid.ColumnDefinitions>
@@ -213,7 +251,6 @@
           <Grid x:Name="ChatRegion" ClipToBounds="True" SizeChanged="ChatRegionSizeChanged">
             <Grid.RowDefinitions>
               <RowDefinition x:Name="ConversationRow" Height="*"/>
-              <RowDefinition x:Name="TerminalDividerRow" Height="0"/>
               <RowDefinition x:Name="TerminalPanelRow" Height="0"/>
             </Grid.RowDefinitions>
             <Grid x:Name="ChatWork" SizeChanged="ThreadContentSizeChanged" Panel.ZIndex="1" ClipToBounds="True">
@@ -227,25 +264,35 @@
               <RowDefinition Height="*" />
               <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
-            <StackPanel x:Name="HeaderDetails" Margin="60,3,26,6">
-              <TextBlock x:Name="ThreadLocation" Foreground="{DynamicResource YaacMuted}" TextTrimming="CharacterEllipsis" />
+            <StackPanel x:Name="HeaderDetails">
+              <WrapPanel x:Name="ThreadSubtitle" Orientation="Horizontal" HorizontalAlignment="Left" MinHeight="{DynamicResource Design.type.caption.line}">
+                <TextBlock x:Name="ThreadLocation" Foreground="{DynamicResource YaacMuted}" TextTrimming="CharacterEllipsis"
+                           FontSize="{DynamicResource Design.type.caption.size}" VerticalAlignment="Center" />
+                <StackPanel x:Name="HeaderBudget" Visibility="Collapsed" Orientation="Horizontal">
+                  <TextBlock x:Name="HeaderBudgetNote" VerticalAlignment="Center" Foreground="{DynamicResource YaacMuted}"
+                             FontSize="{DynamicResource Design.type.caption.size}" />
+                  <Button x:Name="HeaderBudgetContinue" Click="ContinueClicked" Style="{StaticResource YaacQuietButton}"
+                          FontSize="{DynamicResource Design.type.caption.size}" Padding="0" MinHeight="0" />
+                </StackPanel>
+              </WrapPanel>
               <StackPanel x:Name="HeaderLinks" Orientation="Horizontal" />
               <Button x:Name="BrowserExternalFallback" HorizontalAlignment="Left" Visibility="Collapsed"
                       Style="{StaticResource YaacQuietButton}" Content="Open in browser"
                       Click="BrowserExternalClicked" />
               <StackPanel x:Name="HeaderBanners" />
             </StackPanel>
-            <Grid Grid.Row="1" x:Name="ChatSurface" Background="Transparent">
-              <views:TranscriptView x:Name="TranscriptPane" HorizontalAlignment="Center" />
+            <Grid Grid.Row="1" x:Name="ChatSurface" Background="Transparent" Margin="{DynamicResource Design.space.s.bottom}">
+              <views:TranscriptView x:Name="TranscriptPane" HorizontalAlignment="Left" />
               <DockPanel x:Name="TranscriptPreview" Background="{DynamicResource YaacCanvas}"
                          Visibility="Collapsed" IsHitTestVisible="False" KeyboardNavigation.TabNavigation="None">
                 <TextBlock x:Name="TranscriptPreviewTitle" DockPanel.Dock="Top" HorizontalAlignment="Center"
                            Foreground="{DynamicResource YaacMuted}" Margin="8,4" />
-                <views:TranscriptView x:Name="TranscriptPreviewPane" HorizontalAlignment="Center" />
+                <views:TranscriptView x:Name="TranscriptPreviewPane" HorizontalAlignment="Left" />
               </DockPanel>
             </Grid>
-            <Grid Grid.Row="2" x:Name="ComposerColumn" HorizontalAlignment="Center" Margin="0,0,0,10"
-                  Thumb.DragStarted="ComposerResizeStarted" Thumb.DragDelta="ComposerResize">
+            <Grid Grid.Row="2" x:Name="ComposerColumn" HorizontalAlignment="Left" Margin="0,0,0,10"
+                  Thumb.DragStarted="ComposerResizeStarted" Thumb.DragDelta="ComposerResize"
+                  Thumb.DragCompleted="ComposerResizeCompleted" PreviewMouseLeftButtonDown="ComposerGripPressed">
               <views:ComposerView x:Name="ComposerPane" />
             </Grid>
             <Grid x:Name="ComposerDropOverlay" Grid.RowSpan="3" Visibility="Collapsed" IsHitTestVisible="False">
@@ -262,46 +309,77 @@
              DragStarted="PaneDragStarted" DragDelta="PaneDragDelta" DragCompleted="PaneDragCompleted"
              AutomationProperties.Name="Resize docked agents panel" />
           </Grid>
-            <GridSplitter x:Name="TerminalDivider" Grid.Row="1" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
-                          ResizeDirection="Rows" ResizeBehavior="PreviousAndNext" Background="{DynamicResource YaacRule}"
-                          DragCompleted="TerminalHeightChanged" Visibility="Collapsed" AutomationProperties.Name="Resize terminal panel"/>
-            <ContentControl Grid.Row="2" x:Name="TerminalPanelHost" HorizontalContentAlignment="Stretch"
+            <GridSplitter x:Name="TerminalDivider" Grid.Row="1" Panel.ZIndex="2" HorizontalAlignment="Stretch" VerticalAlignment="Top"
+                          Height="{DynamicResource Design.pane.terminalDividerHit}" Margin="{DynamicResource Design.pane.terminalDividerInset.top}"
+                          ResizeDirection="Rows" ResizeBehavior="PreviousAndCurrent"
+                          DragCompleted="TerminalHeightChanged" Visibility="Collapsed" AutomationProperties.Name="Resize terminal panel">
+              <GridSplitter.Template>
+                <ControlTemplate TargetType="GridSplitter">
+                  <Grid Background="Transparent">
+                    <Border Background="{DynamicResource YaacRule}" IsHitTestVisible="False" VerticalAlignment="Top"
+                            Height="{DynamicResource Design.pane.terminalDividerRule}" Margin="{DynamicResource Design.pane.terminalDividerRuleTop.top}" />
+                  </Grid>
+                </ControlTemplate>
+              </GridSplitter.Template>
+            </GridSplitter>
+            <ContentControl Grid.Row="1" x:Name="TerminalPanelHost" HorizontalContentAlignment="Stretch"
                             VerticalContentAlignment="Stretch" Visibility="Collapsed"/>
           </Grid>
           <GridSplitter x:Name="BrowserDivider" Grid.Column="1" HorizontalAlignment="Stretch"
-                        VerticalAlignment="Stretch" Background="{DynamicResource YaacRule}"
+                        VerticalAlignment="Stretch"
                         ResizeDirection="Columns" ResizeBehavior="PreviousAndNext"
                         Visibility="Collapsed" DragStarted="BrowserDragStarted" DragCompleted="BrowserDragCompleted"
                         PreviewKeyUp="BrowserDividerKeyUp"
-                        AutomationProperties.Name="Resize chat and browser" />
-          <views:BrowserView x:Name="BrowserPane" Grid.Column="2" Visibility="Collapsed" />
+                        AutomationProperties.Name="Resize chat and browser">
+            <GridSplitter.Template>
+              <ControlTemplate TargetType="GridSplitter">
+                <Grid Background="Transparent">
+                  <Border x:Name="DividerRule" Width="1" HorizontalAlignment="Right" Margin="0,0,2,0"
+                          Background="{DynamicResource YaacRule}" />
+                </Grid>
+              </ControlTemplate>
+            </GridSplitter.Template>
+          </GridSplitter>
+          <views:BrowserView x:Name="BrowserPane" Grid.Column="2" Visibility="Collapsed"
+                             Margin="{DynamicResource Design.type.caption.line.top}" />
         </Grid>
       </Grid>
     </Grid>
 
-    <views:SettingsView x:Name="SettingsPane" Visibility="Collapsed" />
-    <StackPanel Panel.ZIndex="4" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top">
-      <Grid x:Name="CaptionUpdate" Width="44" Height="42" Visibility="Collapsed" Background="Transparent"
+    <Canvas x:Name="AgentsOverlay" Panel.ZIndex="2" />
+    <Grid x:Name="SidebarDrawer" Panel.ZIndex="3" Visibility="Collapsed" Margin="{DynamicResource Design.shell.titlebar.top}"
+          KeyboardNavigation.TabNavigation="Cycle" KeyboardNavigation.ControlTabNavigation="Cycle">
+      <Border Background="{DynamicResource YaacScrim}" MouseLeftButtonDown="DismissSidebarDrawer" MouseRightButtonDown="DismissSidebarDrawer" />
+      <Border x:Name="SidebarDrawerCard" HorizontalAlignment="Left" Background="{DynamicResource YaacPanel}"
+              Width="{DynamicResource Design.shell.sidebarDrawerWidth}" />
+    </Grid>
+    <views:SettingsView x:Name="SettingsPane" Panel.ZIndex="3" Visibility="Collapsed" />
+    <Canvas x:Name="CaptionActions" Panel.ZIndex="4" VerticalAlignment="Top" Height="{DynamicResource Design.shell.titlebar}">
+      <Grid x:Name="CaptionUpdate" Width="{DynamicResource Design.row.iconHit}" Height="{DynamicResource Design.row.iconHit}" Visibility="Collapsed" Background="Transparent"
             shell:WindowChrome.IsHitTestVisibleInChrome="True">
         <Button x:Name="CaptionUpdateButton" Style="{StaticResource CaptionButton}" Click="CaptionUpdateClicked" />
         <ProgressBar x:Name="CaptionUpdateProgress" Minimum="0" Maximum="1" Width="28" Height="4"
                      VerticalAlignment="Center" HorizontalAlignment="Center" Visibility="Collapsed"
                      Foreground="{DynamicResource YaacMuted}" Background="{DynamicResource YaacRule}" />
       </Grid>
-      <Button x:Name="CaptionAddPane" Style="{StaticResource CaptionButton}" Content="+"
+      <Button x:Name="CaptionAgents" AutomationProperties.AutomationId="agents.compact" Style="{StaticResource CaptionButton}" Visibility="Collapsed"
+              ContentTemplate="{StaticResource CompactAgentsContent}" Click="CompactAgentsClicked"
+              PreviewKeyDown="CompactAgentsKeyDown" />
+      <Button x:Name="CaptionAddPane" Style="{StaticResource CaptionButton}" Content="{DynamicResource Design.icons.add}"
               Click="CaptionAddClicked" AutomationProperties.Name="Add pane" ToolTip="Add pane" />
-      <Button Style="{StaticResource CaptionButton}" Content="&#xEABA;" Click="MinimizeClicked"
+      <Button x:Name="MinimizeButton" Style="{StaticResource CaptionButton}" Content="{DynamicResource Design.icons.minimize}" Click="MinimizeClicked"
               AutomationProperties.Name="Minimize" ToolTip="Minimize" />
-      <Button x:Name="MaximizeButton" Style="{StaticResource CaptionButton}" Content="&#xEAB9;" Click="MaximizeClicked"
+      <Button x:Name="MaximizeButton" Style="{StaticResource CaptionButton}" Content="{DynamicResource Design.icons.maximize}" Click="MaximizeClicked"
               AutomationProperties.Name="Maximize" ToolTip="Maximize" />
-      <Button Style="{StaticResource CaptionButton}" Content="&#xEAB8;" Click="CloseClicked"
+      <Button x:Name="CloseButton" Style="{StaticResource CaptionButton}" Content="{DynamicResource Design.icons.close}" Click="CloseClicked"
               AutomationProperties.Name="Close" ToolTip="Close" />
-    </StackPanel>
+    </Canvas>
     <DockPanel x:Name="StatusNotice" Panel.ZIndex="4" VerticalAlignment="Bottom" HorizontalAlignment="Center"
                Background="{DynamicResource YaacCanvas}" Margin="5" MaxWidth="640" Visibility="Collapsed">
-      <Button DockPanel.Dock="Right" Style="{StaticResource YaacQuietButton}" Content="&#x00D7;" Padding="6,1"
-              Click="DismissStatusClicked" AutomationProperties.Name="Dismiss notice" ToolTip="Dismiss notice" />
-      <TextBlock x:Name="Status" Foreground="{DynamicResource YaacFailure}" TextWrapping="Wrap"
+      <Button x:Name="DismissStatusNotice" DockPanel.Dock="Right" Style="{StaticResource YaacQuietButton}"
+              Content="&#x00D7;" Padding="6,1" Click="DismissStatusClicked"
+              AutomationProperties.AutomationId="window.notice.dismiss" />
+      <TextBlock x:Name="Status" AutomationProperties.AutomationId="window.notice.text" Foreground="{DynamicResource YaacFailure}" TextWrapping="Wrap"
                  VerticalAlignment="Center" Margin="5,1" />
     </DockPanel>
     <StackPanel x:Name="WslNotifications" Panel.ZIndex="4" HorizontalAlignment="Right"
@@ -315,64 +393,111 @@
     </Border>
     <Grid x:Name="CommanderOverlay" Panel.ZIndex="5" Visibility="Collapsed"
           PreviewKeyDown="CommanderKeyDown" shell:WindowChrome.IsHitTestVisibleInChrome="True">
-      <Border Background="#50000000" MouseLeftButtonDown="CommanderOutsideClicked"
+      <Border Background="{DynamicResource YaacScrim}" MouseLeftButtonDown="CommanderOutsideClicked"
               MouseRightButtonDown="CommanderOutsideClicked" />
-      <Border HorizontalAlignment="Center" VerticalAlignment="Center" Margin="24"
-              Width="620" MaxHeight="500" Padding="12" CornerRadius="8"
-              Background="{DynamicResource YaacPanel}" KeyboardNavigation.TabNavigation="Cycle">
+      <preview:FloatingPlate x:Name="CommanderCard" HorizontalAlignment="Center" VerticalAlignment="Top"
+              Width="{DynamicResource Design.commander.width}" CornerRadius="{DynamicResource Design.radius.modal.corners}"
+              ShadowInk="{DynamicResource YaacDialogShadow}" ShadowOffset="{DynamicResource Design.depth.dialog.y}"
+              ShadowFeather="{DynamicResource Design.depth.dialog.blur}"
+              Background="{DynamicResource YaacRaised}" KeyboardNavigation.TabNavigation="Cycle">
         <Grid>
           <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
+            <RowDefinition Height="{DynamicResource Design.commander.query.grid}" />
             <RowDefinition Height="*" />
           </Grid.RowDefinitions>
-          <TextBox x:Name="CommanderQuery" Margin="0,0,0,8" TextChanged="CommanderQueryChanged"
-                   AutomationProperties.Name="Search commands" />
-          <ListBox x:Name="CommanderRows" Grid.Row="1" Background="Transparent" BorderThickness="0"
-                   ItemContainerStyle="{StaticResource YaacNavigationItem}"
+          <Grid>
+            <Border BorderBrush="{DynamicResource YaacRule}" BorderThickness="{DynamicResource Design.line.hairline.bottom}" />
+            <DockPanel Margin="{DynamicResource Design.commander.queryPad.horizontal}">
+              <Button x:Name="CommanderBack" DockPanel.Dock="Left" Click="CommanderBackClicked"
+                      AutomationProperties.AutomationId="commander.back"
+                      Style="{StaticResource YaacQuietButton}" Height="{DynamicResource Design.control.heightSmall}"
+                      VerticalAlignment="Center" Visibility="Collapsed"
+                      Margin="{DynamicResource Design.space.s.right}"
+                      Padding="{DynamicResource Design.control.padXSmall.horizontal}"
+                      FontSize="{DynamicResource Design.type.caption.size}" />
+              <Grid>
+                <TextBlock x:Name="CommanderPlaceholder" VerticalAlignment="Center" IsHitTestVisible="False"
+                           AutomationProperties.AutomationId="commander.placeholder"
+                           Foreground="{DynamicResource YaacMuted}" FontSize="{DynamicResource Design.type.ui.size}" />
+                <TextBox x:Name="CommanderQuery" BorderThickness="0" Padding="0" Background="Transparent"
+                         VerticalContentAlignment="Center" FontSize="{DynamicResource Design.type.ui.size}"
+                         TextChanged="CommanderQueryChanged" AutomationProperties.Name="Search commands"
+                         AutomationProperties.AutomationId="commander.query">
+                  <TextBox.Template>
+                    <ControlTemplate TargetType="TextBox">
+                      <ScrollViewer x:Name="PART_ContentHost" Focusable="False" VerticalAlignment="Center"
+                                    HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden" />
+                    </ControlTemplate>
+                  </TextBox.Template>
+                </TextBox>
+              </Grid>
+            </DockPanel>
+          </Grid>
+          <ListBox x:Name="CommanderRows" Grid.Row="1" Background="Transparent" BorderThickness="0" Padding="0"
+                   Margin="{DynamicResource Design.menu.pad.thickness}" Focusable="False"
                    ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                   AutomationProperties.Name="Commands" PreviewMouseLeftButtonUp="CommanderRowClicked" />
+                   ScrollViewer.VerticalScrollBarVisibility="Auto"
+                   AutomationProperties.Name="Commands" PreviewMouseLeftButtonDown="CommanderRowPressed"
+                   PreviewMouseLeftButtonUp="CommanderRowClicked" PreviewMouseMove="CommanderPointerMoved">
+            <ListBox.Template>
+              <ControlTemplate TargetType="ListBox">
+                <ScrollViewer x:Name="ResultsViewport" Focusable="False" CanContentScroll="False"
+                              HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto"
+                              AutomationProperties.AutomationId="commander.viewport"
+                              Tag="commander" Template="{StaticResource YaacVerticalViewport}">
+                  <ItemsPresenter />
+                </ScrollViewer>
+              </ControlTemplate>
+            </ListBox.Template>
+            <ListBox.ItemContainerStyle>
+              <Style TargetType="ListBoxItem">
+                <Setter Property="Focusable" Value="False" />
+                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                <Setter Property="Foreground" Value="{DynamicResource YaacText}" />
+                <Setter Property="BorderThickness" Value="0" />
+                <Setter Property="Template">
+                  <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                      <Border x:Name="Face" Background="Transparent" CornerRadius="{DynamicResource Design.radius.control.corners}">
+                        <Grid>
+                          <ContentPresenter />
+                          <Border IsHitTestVisible="False"
+                                  BorderThickness="{TemplateBinding BorderThickness}"
+                                  BorderBrush="{TemplateBinding BorderBrush}"
+                                  CornerRadius="{DynamicResource Design.radius.control.corners}" />
+                        </Grid>
+                      </Border>
+                      <ControlTemplate.Triggers>
+                        <Trigger Property="IsSelected" Value="True">
+                          <Setter TargetName="Face" Property="Background" Value="{DynamicResource CommanderHover}" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                          <Setter TargetName="Face" Property="Background" Value="Transparent" />
+                          <Setter Property="Foreground" Value="{DynamicResource CommanderDisabled}" />
+                        </Trigger>
+                        <DataTrigger Binding="{Binding (preview:MainWindow.CommanderForcedHover), RelativeSource={RelativeSource TemplatedParent}}" Value="True">
+                          <Setter TargetName="Face" Property="Background" Value="{DynamicResource CommanderHover}" />
+                        </DataTrigger>
+                      </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                  </Setter.Value>
+                </Setter>
+              </Style>
+            </ListBox.ItemContainerStyle>
+          </ListBox>
         </Grid>
-      </Border>
+      </preview:FloatingPlate>
+    </Grid>
+    <Grid x:Name="ModalLayer" Panel.ZIndex="8" Visibility="Collapsed"
+          shell:WindowChrome.IsHitTestVisibleInChrome="True">
+      <Border Background="{DynamicResource YaacScrim}" />
+    </Grid>
+    <Grid x:Name="DialogMenuLayer" Panel.ZIndex="9" Visibility="Collapsed"
+          shell:WindowChrome.IsHitTestVisibleInChrome="True" PreviewMouseDown="DialogMenuOutside">
+      <Border Background="Transparent" />
+      <Canvas x:Name="DialogMenuCanvas" ClipToBounds="True" />
     </Grid>
     <views:ImageViewer x:Name="ImageOverlay" Panel.ZIndex="6" Visibility="Collapsed"
                        shell:WindowChrome.IsHitTestVisibleInChrome="True" />
-    <Grid x:Name="InboxOverlay" Panel.ZIndex="7" Visibility="Collapsed" Background="#80000000"
-          SizeChanged="InboxOverlaySizeChanged" shell:WindowChrome.IsHitTestVisibleInChrome="True">
-      <Border x:Name="InboxCard" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="20"
-              Width="560" MaxHeight="560" Padding="20" CornerRadius="8" BorderThickness="1"
-              Background="{DynamicResource YaacRaised}" BorderBrush="{DynamicResource YaacRule}"
-              Focusable="True" KeyboardNavigation.TabNavigation="Cycle">
-        <Grid>
-          <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="*" />
-            <RowDefinition Height="Auto" />
-          </Grid.RowDefinitions>
-          <DockPanel Margin="0,0,0,8">
-            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top" Margin="8,0,0,0">
-              <Button Style="{StaticResource YaacQuietButton}" Content="Later" Click="InboxLaterClicked"
-                      ToolTip="Hide it; it stays in Needs you" Padding="6,2" />
-              <Button Style="{StaticResource YaacQuietButton}" Content="&#x00D7;" Click="InboxCloseClicked"
-                      AutomationProperties.Name="Close dialog" Padding="6,2" />
-            </StackPanel>
-            <StackPanel>
-              <TextBlock x:Name="InboxTitle" FontSize="17" FontWeight="SemiBold" TextWrapping="Wrap"
-                         TextTrimming="CharacterEllipsis" MaxHeight="64" />
-              <TextBlock x:Name="InboxSource" Foreground="{DynamicResource YaacMuted}" TextWrapping="Wrap"
-                         TextTrimming="CharacterEllipsis" MaxHeight="36" Margin="0,3,0,0" />
-            </StackPanel>
-          </DockPanel>
-          <ScrollViewer x:Name="InboxScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto"
-                        HorizontalScrollBarVisibility="Disabled">
-            <StackPanel>
-              <TextBlock x:Name="InboxGone" Foreground="{DynamicResource YaacWarning}" TextWrapping="Wrap" />
-              <ContentControl x:Name="InboxContent" HorizontalContentAlignment="Stretch" />
-              <TextBlock x:Name="InboxStatus" TextWrapping="Wrap" />
-            </StackPanel>
-          </ScrollViewer>
-          <WrapPanel x:Name="InboxActions" Grid.Row="2" Margin="0,8,0,0" />
-        </Grid>
-      </Border>
-    </Grid>
   </Grid>
 </Window>

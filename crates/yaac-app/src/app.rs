@@ -286,6 +286,8 @@ pub(crate) struct UiState {
     pub dialog_drafts: HashMap<(TargetId, yaac_protocol::ThreadId, RequestId), yaac_core::dialogs::DialogDraft>,
     /// The inbox dialog shown over the shell (opened from Needs you or a notification).
     pub inbox_dialog: Option<(TargetId, RequestId)>,
+    /// The last WPF draft edit acknowledged for a hosted request.
+    pub inbox_edit_revision: Option<(TargetId, RequestId, u64)>,
     pub budgets: HashMap<(ThreadKey, RequestId), BudgetFields>,
     pub focus_search: bool,
     pub sidebar_drawer: Option<crate::sidebar::Drawer>,
@@ -479,6 +481,7 @@ impl UiState {
             questions: HashMap::new(),
             dialog_drafts: HashMap::new(),
             inbox_dialog: None,
+            inbox_edit_revision: None,
             budgets: HashMap::new(),
             focus_search: false,
             sidebar_drawer: None,
@@ -1494,9 +1497,9 @@ impl YaacApp {
             Modal::Archive => "archive",
             Modal::BulkArchive => "bulk-archive",
             Modal::FamilyArchive => if self.client.family_archive_review.is_some() {
-                crate::dialogs::FAMILY_ARCHIVE_REVIEW
+                yaac_core::family_archive::REVIEW_DIALOG_ID
             } else {
-                crate::dialogs::FAMILY_ARCHIVE_REPORT
+                yaac_core::family_archive::REPORT_DIALOG_ID
             },
             Modal::Move => "move",
             Modal::Mute => "mute",
@@ -9068,7 +9071,7 @@ pub(crate) mod tests {
         assert_eq!(dialog.title, "Delete “Migration coordinator” and its 2 workers?");
         assert!(dialog.body().contains("cannot always detect sessions opened outside YAAC"));
         assert!(applies().is_empty());
-        let modal = egui::Id::unique(("ux-dialog", crate::dialogs::FAMILY_ARCHIVE_REVIEW));
+        let modal = egui::Id::unique(("ux-dialog", yaac_core::family_archive::REVIEW_DIALOG_ID));
         keys(&ctx, &mut app, vec![]);
         assert!(ctx.memory(|memory| memory.has_focus(modal.with("action.cancel"))));
         keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);

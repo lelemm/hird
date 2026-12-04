@@ -27,7 +27,8 @@ impl Palette {
         let panel = self.on_panel();
         let raised = self.on_raised();
         let rgb = |c: Color32| u32::from_be_bytes([0, c.r(), c.g(), c.b()]);
-        let mut v = json!({"dark":self.dark,"YaacCanvas":rgb(self.bg),"YaacPanel":rgb(self.panel),"YaacCard":rgb(self.raised),
+        let [r, g, b, a] = self.scrim.to_srgba_unmultiplied();
+        let mut v = json!({"dark":self.dark,"YaacScrim":u32::from_be_bytes([a, r, g, b]),"YaacCanvas":rgb(self.bg),"YaacPanel":rgb(self.panel),"YaacCard":rgb(self.raised),
         "YaacRaised":rgb(self.raised),"YaacInput":rgb(self.faint),"YaacRule":rgb(self.border),"YaacText":rgb(self.text),
         "YaacMuted":rgb(self.text2),"YaacUnavailable":rgb(self.unavailable),"YaacAccent":rgb(self.primary),"YaacOnAccent":rgb(self.on_primary),"YaacLink":rgb(self.text),
         "YaacSelected":rgb(self.selected),"YaacHover":rgb(self.hover),"YaacPressed":rgb(self.pressed),"YaacSelectedHover":rgb(self.selected_hover),"YaacAccentHover":rgb(self.primary_hover),"YaacAccentPressed":rgb(self.primary_pressed),"YaacMulti":rgb(self.multi),"YaacFocus":rgb(self.focus),"YaacUnseen":rgb(self.unseen),"YaacWarning":rgb(self.needs),"YaacFailure":rgb(self.failed),
@@ -42,6 +43,8 @@ impl Palette {
         }
         for (name, fill) in [
             ("YaacCode", self.code_bg),
+            ("YaacGitAdded", self.git_added), ("YaacGitDeleted", self.git_deleted),
+            ("YaacGitModified", self.git_modified),
             ("YaacPanelInput", panel.faint), ("YaacPanelCode", panel.code_bg),
             ("YaacRaisedInput", raised.faint), ("YaacRaisedCode", raised.code_bg),
         ] {
@@ -389,6 +392,8 @@ mod tests {
         assert!(!p.dark);
         assert_eq!(p.bg, Color32::from_rgb(0xcc, 0xee, 0xdd));
         assert_eq!(p.wpf_colors()["YaacCanvas"], 0xcceedd);
+        let [r, g, b, a] = p.scrim.to_srgba_unmultiplied();
+        assert_eq!(p.wpf_colors()["YaacScrim"], u32::from_be_bytes([a, r, g, b]));
         assert_eq!(crate::theme::visuals(&p).panel_fill, p.bg);
         let mut loaded = UiPrefs::default();
         let saved = app.ui.prefs().value(keys::THEME);

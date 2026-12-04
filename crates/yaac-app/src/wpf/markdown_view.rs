@@ -64,7 +64,12 @@ fn block(block: &Block) -> Value {
         Block::Para(s) => json!({ "kind": "paragraph", "spans": spans(s) }),
         Block::Heading(level, s) => json!({ "kind": "heading", "level": level, "spans": spans(s) }),
         Block::Code { lang, text } if crate::mermaid::language(lang) => json!({ "kind": "mermaid", "text": text }),
-        Block::Code { lang, text } => json!({ "kind": "code", "language": lang, "text": text }),
+        Block::Code { lang, text } => {
+            use yaac_core::code_fence;
+            let syntax = code_fence::syntax(lang).map(|comments| text.split('\n')
+                .map(|line| code_fence::tokens(comments, line).collect::<Vec<_>>()).collect::<Vec<_>>());
+            json!({ "kind": "code", "language": lang, "text": text, "syntax": syntax })
+        }
         Block::Item { depth, marker, spans: s } => json!({ "kind": "item", "depth": depth, "marker": marker, "spans": spans(s) }),
         Block::Quote(s) => json!({ "kind": "quote", "spans": spans(s) }),
         Block::Rule => json!({ "kind": "rule" }),

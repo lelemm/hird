@@ -170,7 +170,9 @@ fn body(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &ThreadKe
         }
         let h = crate::terminal_ui::panel_height(app.ui.terminal.panel_share, column.height(), 130.0);
         let top = column.bottom() - h;
-        let divider = egui::Rect::from_center_size(egui::pos2(column.center().x, top), egui::vec2(column.width(), 6.0));
+        let rule = yaac_core::design::pane::TERMINAL_DIVIDER_RULE;
+        let divider = egui::Rect::from_center_size(egui::pos2(column.center().x, top),
+            egui::vec2(column.width(), yaac_core::design::pane::TERMINAL_DIVIDER_HIT));
         let drag = ui.interact(divider, ui.scope_id().with(("terminal-divider", key)), egui::Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeVertical);
         if drag.dragged()
             && let Some(pos) = drag.interact_pointer_pos()
@@ -183,8 +185,8 @@ fn body(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &ThreadKe
             crate::terminal_ui::panel(ui, app, key, r);
         });
         app.ui.terminal_top = Some(top);
-        let y = ui.painter().round_to_pixel_center(top - 0.5);
-        ui.painter().hline(column.x_range(), y, egui::Stroke::new(1.0, p.border));
+        let y = ui.painter().round_to_pixel_center(top - rule / 2.0);
+        ui.painter().hline(column.x_range(), y, egui::Stroke::new(rule, p.border));
     }
     // The whole region: while the pill floats, it sits in the column's wider margin (and left
     // of the scrollbar's gutter), so nothing is narrowed for it.
@@ -897,7 +899,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     let following_end = app.ui.scroll_end || app.ui.at_end.as_ref() == Some(key);
     let was_away = app.ui.away_from_end.as_ref().is_some_and(|(thread, _)| thread == key);
     let away = t.history_away || jumping || (!following_end && was_away);
-    let band_height = control::HEIGHT_SMALL + space::M;
+    let band_height = yaac_core::timeline::JUMP_BAND;
     let can_show_jump = available >= band_height + control::HEIGHT && (t.history_away || total > available);
     let jump_band = if !preview && can_show_jump && away {
         band_height
@@ -1362,11 +1364,12 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         ui.ctx().request_repaint();
     } else if let Some((_, seen)) = app.ui.away_from_end.as_ref().filter(|(k, _)| k == key && jump_band > 0.0) {
         let fresh = messages.saturating_sub(*seen);
+        use yaac_core::timeline::{JUMP_BOTTOM, JUMP_INSET, JUMP_LATEST, JUMP_NEW_SUFFIX, JUMP_ONE};
         let text = match (t.history_away, fresh) {
-            (true, _) => "Latest messages".to_owned(),
-            (_, 0) => "Jump to bottom".to_owned(),
-            (_, 1) => "1 new message".to_owned(),
-            (_, n) => format!("{n} new messages"),
+            (true, _) => JUMP_LATEST.to_owned(),
+            (_, 0) => JUMP_BOTTOM.to_owned(),
+            (_, 1) => JUMP_ONE.to_owned(),
+            (_, n) => format!("{n}{JUMP_NEW_SUFFIX}"),
         };
         let binding = app.ui.bindings.label(yaac_core::commands::Cmd::JumpToBottom);
         // A quiet pill (popup fill, menu shadow) centred over the transcript's bottom edge, 12
@@ -1379,7 +1382,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
             .filter(|g| g.size().x + space::S + label.size().x <= budget);
         let width_hint = hint.as_ref().map_or(0.0, |g| g.size().x + space::S);
         let size = vec2(label.size().x + width_hint + control::PAD_X * 2.0, control::HEIGHT_SMALL);
-        let desired = Rect::from_center_size(pos2(x0 + width / 2.0, viewport_top + available + space::S - space::M - size.y / 2.0), size);
+        let desired = Rect::from_center_size(pos2(x0 + width / 2.0, viewport_top + available - JUMP_INSET - size.y / 2.0), size);
         if let Some(r) = jump_targets.as_ref().and_then(|targets| targets.place(desired, x0, x0 + width)) {
             jump_hit = Some(r);
             let resp = ui.interact(r, ui.scope_id().with(("jump-to-bottom", key.to_string())), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1772,13 +1775,15 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
             let ItemBody::MeshReceived(r) = &item.body else { return None };
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                ui.label(widgets::secondary("From", &p));
+                ui.label(widgets::secondary(yaac_core::requests::WORKER_FROM, &p));
                 peer_link(ui, &p, v.state, v.attention, &r.from, Some(&r.message.id), false,
                     &format!("transcript.agent.{}.from", item.id), actions);
-                ui.label(widgets::secondary(peer_rest(&r.from), &p));
+                ui.label(widgets::secondary(yaac_core::agentcall::peer_suffix(&r.from), &p));
             });
-            ui.add_space(4.0);
-            widgets::faint_frame(&p).inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
+            use yaac_core::design::{space, transcript};
+            ui.add_space(space::XS);
+            widgets::faint_frame(&p).corner_radius(transcript::TASK_RADIUS)
+                .inner_margin(Margin::symmetric(transcript::TASK_PAD_X as i8, transcript::TASK_PAD_Y as i8)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 let parsed = v.md.get(&item.id, &r.message.text, true).clone();
                 let refs: Vec<&markdown::Block> = parsed.blocks().collect();
@@ -2169,18 +2174,6 @@ fn context_body(ui: &mut egui::Ui, sc: &mut SelCx<'_>, p: &Palette, ctx: &[yaac_
     });
 }
 
-/// "Codex · devbox" after a peer's name.
-fn peer_rest(peer: &yaac_protocol::MeshPeer) -> String {
-    let mut parts = Vec::new();
-    if let Some(pr) = &peer.provider {
-        parts.push(pr.clone());
-    }
-    if let Some(t) = &peer.target_name {
-        parts.push(t.clone());
-    }
-    if parts.is_empty() { String::new() } else { format!("· {}", parts.join(" · ")) }
-}
-
 fn matching_mesh_item(state: &yaac_core::state::AppState, key: &ThreadKey, message: &yaac_protocol::MessageId) -> Option<yaac_protocol::ItemId> {
     state.transcripts.get(key)?.items().iter().find_map(|i| match &i.body {
         ItemBody::MeshReceived(r) if &r.message.id == message => Some(i.id.clone()),
@@ -2541,7 +2534,7 @@ fn activity_detail(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Tra
                     sc.text(ui, "To", ui_font.clone(), p.text2);
                     peer_link(ui, &p, v.state, v.attention, &s.to, Some(&s.message.id), gone,
                         &format!("transcript.agent.{}.to", item.id), actions);
-                    sc.text(ui, &peer_rest(&s.to), ui_font.clone(), p.text2);
+                    sc.text(ui, &yaac_core::agentcall::peer_suffix(&s.to), ui_font.clone(), p.text2);
                 });
                 markdown::show_inline(ui, &mut sc, &s.message.text, &ui_font, p.text, true);
                 let target = s.to.target_name.clone().unwrap_or_default();
@@ -2568,7 +2561,7 @@ fn activity_detail(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Tra
                     sc.text(ui, "From", ui_font.clone(), p.text2);
                     peer_link(ui, &p, v.state, v.attention, &r.from, Some(&r.message.id), false,
                     &format!("transcript.agent.{}.from", item.id), actions);
-                    sc.text(ui, &peer_rest(&r.from), ui_font.clone(), p.text2);
+                    sc.text(ui, &yaac_core::agentcall::peer_suffix(&r.from), ui_font.clone(), p.text2);
                 });
                 markdown::show_inline(ui, &mut sc, &r.message.text, &ui_font, p.text, true);
                 if let Some(ago) = yaac_core::time::ago(now, &r.message.sent_at) {
@@ -2590,7 +2583,7 @@ fn activity_detail(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Tra
                             &format!("transcript.agent.{}.worker.{index}", item.id), actions);
                         let model = th.peer.model.as_ref().map(ToString::to_string).unwrap_or_default();
                         let activity = row.map(|r| r.activity).unwrap_or_default();
-                        sc.text(ui, &format!("{} · {model} · {activity}", peer_rest(&th.peer).trim_start_matches("· ")), small.clone(), p.text2);
+                        sc.text(ui, &format!("{} · {model} · {activity}", yaac_core::agentcall::peer_suffix(&th.peer).trim_start_matches("· ")), small.clone(), p.text2);
                     });
                 }
             }
@@ -2802,7 +2795,7 @@ fn raw_tool_detail(ui: &mut egui::Ui, v: &mut View<'_>, unit: Unit, id: &yaac_pr
     let shown = egui::Frame::NONE.inner_margin(BODY_MARGIN).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 0.0;
-        for (label, body) in [("Input", input.as_str()), ("Output", tool.output.as_str())] {
+        for (label, body) in [(yaac_core::activity::RAW_INPUT, input.as_str()), (yaac_core::activity::RAW_OUTPUT, tool.output.as_str())] {
             if body.is_empty() {
                 continue;
             }
@@ -2812,11 +2805,7 @@ fn raw_tool_detail(ui: &mut egui::Ui, v: &mut View<'_>, unit: Unit, id: &yaac_pr
             let copy = ui.scope_id().with(("raw-copy", id, label));
             code_surface(ui, &mut v.sel(unit), &p, body, body, copy);
         }
-        if tool.output_truncated {
-            let notice = tool.output_bytes.map_or_else(
-                || "Output is longer. The rest is on the target.".to_owned(),
-                |bytes| format!("Output is longer ({bytes} bytes). The rest is on the target."),
-            );
+        if let Some(notice) = yaac_core::activity::raw_truncation(tool) {
             v.sel(unit).text(ui, &notice, small, p.text2);
         }
     });

@@ -41,6 +41,17 @@ pub(super) fn fields(app: &YaacApp, map: &AttentionMap) -> Value {
         };
         (tag.as_str(), tone)
     });
+    let state_line = h.state_line();
+    let palette = app.palette_for(&app.ctx);
+    let tag_color = state_line.state.as_ref().map(|(_, tone)| {
+        let color = match tone {
+            Tone::NeedsYou => palette.needs,
+            Tone::Running => palette.running,
+            Tone::Failed => palette.failed,
+            Tone::Neutral => palette.text2,
+        };
+        format!("#{:02X}{:02X}{:02X}", color.r(), color.g(), color.b())
+    });
     let links = match h.links {
         LinkLine::None => vec![],
         LinkLine::SpawnedBy { parent, target } => vec![
@@ -91,6 +102,11 @@ pub(super) fn fields(app: &YaacApp, map: &AttentionMap) -> Value {
     }).collect::<Vec<_>>();
     json!({
         "title": h.title, "location": h.breadcrumb.join(" · "), "hasThread": true, "threadId": key.address(),
+        "stateLineRest": state_line.rest,
+        "stateLineColor": tag_color,
+        "budgetNote": format!(" · {} · ", header::BUDGET_REACHED),
+        "budgetContinue": header::BUDGET_CONTINUE,
+        "budgetHelp": header::BUDGET_HELP,
         "showEditor": !h.display.read_only, "readOnly": h.display.read_only, "mark": sidebar_view::tone(h.display.mark),
         "fast": h.display.fast, "ultrafast": h.display.ultrafast, "tag": tag, "tagTone": tone, "markTip": h.mark_tip, "links": links, "banners": banners, "budget": h.budget.is_some(),
         // Which limit ran out, in words, beside Continue (so it stays readable when the title

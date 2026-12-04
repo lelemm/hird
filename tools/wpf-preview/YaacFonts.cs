@@ -7,21 +7,26 @@ namespace Yaac.WpfPreview;
 public static class YaacFonts
 {
     private static readonly Uri AppResources = new("pack://application:,,,/Yaac.WpfPreview;component/");
-    private static readonly FontFamily DefaultUi = new(AppResources, "./Assets/Fonts/#UbuntuSans Nerd Font Propo, Segoe UI");
-    private static readonly FontFamily DefaultCode = new(AppResources, "./Assets/Fonts/#CaskaydiaCove Nerd Font Mono, Consolas, Segoe UI Emoji, Segoe UI Symbol");
+    private const string Symbols = ", ./Assets/Fonts/#Noto Sans Symbols 2, ./Assets/Fonts/#Noto Emoji";
+    private static readonly FontFamily DefaultUi = new(AppResources, "./Assets/Fonts/#UbuntuSans Nerd Font Propo" + Symbols + ", Segoe UI");
+    private static readonly FontFamily DefaultCode = new(AppResources, "./Assets/Fonts/#CaskaydiaCove Nerd Font Mono" + Symbols + ", Consolas");
+    private static readonly FontFamily DefaultTerminal = new(AppResources, "./Assets/Fonts/#CaskaydiaCove Nerd Font Mono, Consolas, Segoe UI Emoji, Segoe UI Symbol");
+    private static readonly FontFamily DefaultIcons = new(AppResources, "./Assets/Fonts/#UbuntuSans Nerd Font Propo");
     internal const string UiResource = "YaacUiFont";
     internal const string CodeResource = "YaacCodeFont";
     internal const string TerminalResource = "YaacTerminalFont";
     private static string? applied;
 
     public static FontFamily Ui => Application.Current?.Resources[UiResource] as FontFamily ?? DefaultUi;
+    internal static FontFamily Icons => DefaultIcons;
     public static FontFamily Mono => Application.Current?.Resources[CodeResource] as FontFamily ?? DefaultCode;
 
     internal static void Initialize()
     {
         Application.Current.Resources[UiResource] = DefaultUi;
         Application.Current.Resources[CodeResource] = DefaultCode;
-        Application.Current.Resources[TerminalResource] = DefaultCode;
+        Application.Current.Resources[TerminalResource] = DefaultTerminal;
+        Application.Current.Resources["YaacIconFont"] = DefaultIcons;
         applied = null;
     }
 
@@ -33,7 +38,7 @@ public static class YaacFonts
         applied = signature;
         Application.Current.Resources[UiResource] = Selected(fonts[0], DefaultUi, fallback: true);
         Application.Current.Resources[CodeResource] = Selected(fonts[1], DefaultCode, fallback: true);
-        Application.Current.Resources[TerminalResource] = Selected(fonts[1], DefaultCode, fallback: false);
+        Application.Current.Resources[TerminalResource] = Selected(fonts[1], DefaultTerminal, fallback: false);
     }
 
     internal static FontFamily Preview(JsonElement selection, bool code) =>

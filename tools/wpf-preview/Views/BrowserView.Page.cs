@@ -12,7 +12,7 @@ namespace Yaac.WpfPreview.Views;
 public partial class BrowserView
 {
     private ContextMenu? pageMenu;
-    private Window? pageDialog;
+    private ModalSurface? pageDialog;
     private Action? dismissHostMenu;
     private Action? dismissHostDialog;
     private Rect? popupBounds;
@@ -243,10 +243,10 @@ public partial class BrowserView
 
     private void OpenDialog(ulong tab, JsonElement notice)
     {
-        if (Window.GetWindow(this) is not Window owner) return;
+        if (Window.GetWindow(this) is not MainWindow owner) return;
         dismissHostDialog?.Invoke();
         var kind = notice.GetProperty("kind").GetUInt32();
-        var panel = new StackPanel { Margin = new Thickness(16) };
+        var panel = new StackPanel();
         panel.Children.Add(new TextBlock
         {
             Text = Text(notice, "message"), TextWrapping = TextWrapping.Wrap, MaxHeight = 280,
@@ -258,20 +258,13 @@ public partial class BrowserView
             panel.Children.Add(field);
         }
 
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Left,
             Margin = new Thickness(0, 12, 0, 0) };
         panel.Children.Add(buttons);
         var confirm = new Button { Content = "OK", IsDefault = true, MinWidth = 65 };
         buttons.Children.Add(confirm);
-        var dialog = new Window
-        {
-            Owner = owner, Title = "Browser dialog", Width = 430,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            ShowInTaskbar = false, SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize,
-            Content = panel, FontFamily = FontFamily, FontSize = FontSize,
-        };
-        dialog.SetResourceReference(BackgroundProperty, "YaacCanvas");
-        dialog.SetResourceReference(ForegroundProperty, "YaacText");
+        var dialog = owner.Overlay("Browser dialog", kind == 2 ? "form" : "confirm");
+        dialog.Content = panel;
         bool accepted = false, canceledByHost = false;
         confirm.Click += (_, _) => { accepted = true; dialog.Close(); };
         if (kind != 0)
@@ -279,12 +272,7 @@ public partial class BrowserView
             var cancel = new Button { Content = "Cancel", MinWidth = 65, Margin = new Thickness(6, 0, 0, 0) };
             cancel.Click += (_, _) => dialog.Close();
             buttons.Children.Add(cancel);
-            dialog.PreviewKeyDown += (_, e) =>
-            {
-                if (e.Key != Key.Escape) return;
-                e.Handled = true;
-                dialog.Close();
-            };
+
         }
         var sentThread = thread;
         dialog.Closed += (_, _) =>
@@ -365,4 +353,52 @@ public partial class BrowserView
         PositionImeInput();
     }
 
+}
+
+public sealed class BrowserDemoPage : FrameworkElement
+{
+    private JsonElement page;
+
+    internal void Show(JsonElement descriptor)
+    {
+        page = descriptor.Clone();
+        Visibility = Visibility.Visible;
+        InvalidateVisual();
+    }
+
+    protected override void OnRender(DrawingContext drawing)
+    {
+        if (page.ValueKind != JsonValueKind.Object) return;
+
+        var bounds = new Rect(RenderSize);
+        drawing.DrawRectangle(Brush("background"), null, bounds);
+        drawing.DrawRectangle(Brush("headerFill"), null,
+            new Rect(0, 0, bounds.Width, Number("headerHeight")));
+        var inset = Number("ruleInset");
+        var y = Number("ruleY");
+        if (bounds.Width > 2 * inset)
+            drawing.DrawLine(new Pen(Brush("ruleInk"), Number("ruleWidth")),
+                new Point(inset, y), new Point(bounds.Width - inset, y));
+
+        var ink = Brush("ink");
+        var pixelsPerDip = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+        foreach (var label in page.GetProperty("text").EnumerateArray())
+        {
+            var font = new Typeface(YaacFonts.Ui, FontStyles.Normal,
+                label.GetProperty("bold").GetBoolean() ? FontWeights.Bold : FontWeights.Normal, FontStretches.Normal);
+            var text = new FormattedText(label.GetProperty("label").GetString()!,
+                System.Globalization.CultureInfo.InvariantCulture, FlowDirection.LeftToRight, font,
+                label.GetProperty("size").GetDouble(), ink, pixelsPerDip);
+            drawing.DrawText(text, new Point(label.GetProperty("left").GetDouble(),
+                label.GetProperty("centerY").GetDouble() - text.Height / 2));
+        }
+    }
+
+    private double Number(string key) => page.GetProperty(key).GetDouble();
+
+    private SolidColorBrush Brush(string key)
+    {
+        var value = page.GetProperty(key);
+        return new SolidColorBrush(Color.FromRgb(value[0].GetByte(), value[1].GetByte(), value[2].GetByte()));
+    }
 }

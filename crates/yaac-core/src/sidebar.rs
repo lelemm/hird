@@ -745,6 +745,41 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
     out
 }
 
+pub const SETTINGS_LABEL: &str = "Settings";
+pub const STATUS_LABEL: &str = "Usage and hub";
+pub const USAGE_HEADING: &str = "Usage";
+pub const HUB_HEADING: &str = "Hub";
+pub const STORY_HEADING: &str = "Play the next moment of the story";
+pub const STORY_STREAM: &str = "Stream a reply in this thread";
+pub const STORY_UNREAD: &str = "Mark finished agents unread";
+pub const STORY_RESET: &str = "Start the story again";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FooterAction {
+    Updates,
+    Demo,
+}
+
+impl FooterAction {
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Updates => "status.components",
+            Self::Demo => "shell.story",
+        }
+    }
+}
+
+pub fn footer_actions(outdated: usize, demo: bool) -> impl Iterator<Item = (FooterAction, String, Option<&'static str>)> {
+    [
+        (outdated > 0).then(|| (
+            FooterAction::Updates,
+            format!("{outdated} to update"),
+            Some("Some of YAAC's components are older than this build. Show them"),
+        )),
+        demo.then(|| (FooterAction::Demo, "Play the story".into(), None)),
+    ].into_iter().flatten()
+}
+
 /// The footer's hub line (D106): a connection icon — crossed out while the hub cannot be
 /// reached — and the targets as counts only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -755,6 +790,32 @@ pub struct HubFooter {
     pub up: usize,
     /// Enabled targets that are not (hidden when 0).
     pub down: usize,
+}
+
+impl HubFooter {
+    pub const fn label(self) -> &'static str {
+        if self.reachable { "Hub running" } else { "The hub cannot be reached" }
+    }
+
+    pub const fn rail_help(self) -> &'static str {
+        if self.reachable { "Usage and hub: hub running" } else { "Usage and hub: the hub cannot be reached" }
+    }
+
+    pub fn compact_counts(self) -> impl Iterator<Item = String> {
+        [Some(format!("↑{}", self.up)), (self.down > 0).then(|| format!("↓{}", self.down))]
+            .into_iter().flatten()
+    }
+
+    pub fn counts(self) -> String {
+        format!("↑{} ↓{}", self.up, self.down)
+    }
+}
+
+pub fn footer_targets(state: &AppState) -> impl Iterator<Item = String> + '_ {
+    state.targets.iter().filter(|t| t.entry.enabled).map(|t| {
+        let status = if t.connected() { "connected" } else { "not connected" };
+        format!("{} · {status}", t.entry.name)
+    })
 }
 
 /// The footer's hub line, from the state.
@@ -832,6 +893,23 @@ impl NeedsCycle {
     }
 }
 
+/// One entry in the navigation menu when the sidebar header cannot fit all three controls.
+pub struct NavigationEntry {
+    pub id: &'static str,
+    pub command: crate::commands::Cmd,
+    pub label: String,
+    pub enabled: bool,
+}
+
+pub fn navigation_entries(back: bool, forward: bool, needs: usize) -> [NavigationEntry; 3] {
+    use crate::commands::Cmd;
+    [
+        NavigationEntry { id: "nav.back", command: Cmd::Back, label: "Back".into(), enabled: back },
+        NavigationEntry { id: "nav.forward", command: Cmd::Forward, label: "Forward".into(), enabled: forward },
+        NavigationEntry { id: "nav.needsNext", command: Cmd::NeedsNext, label: NeedsCycle::tooltip(needs.max(1)), enabled: needs > 0 },
+    ]
+}
+
 #[cfg(test)]
 mod moved_off_tests {
     use serde_json::json;
@@ -879,4 +957,65 @@ mod moved_off_tests {
         assert_eq!(crate::header::composer_connection_notice(&s, &id("win")).as_deref(), Some(format!("Target LAPTOP-LEANDRO: {WHY}").as_str()));
         assert_eq!(crate::header::composer_connection_notice(&s, &id("deb")), None, "turned off by the user: the composer says nothing new");
     }
+}
+
+/// Bounds of an anchored surface, in logical points.
+#[derive(Clone, Copy)]
+pub struct SurfaceRect {
+    pub left: f32,
+    pub top: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// Place a measured surface below its anchor, flipping it above when needed.
+pub fn anchored_surface(window: SurfaceRect, anchor: SurfaceRect, size: [f32; 2], right_aligned: bool) -> [f32; 2] {
+    use crate::design::space;
+    let [width, height] = size;
+    let gap = if anchor.width == 0.0 && anchor.height == 0.0 { 0.0 } else { space::XS };
+    let bottom = window.top + window.height - space::S;
+    let mut y = anchor.top + anchor.height + gap;
+    if y + height > bottom {
+        y = anchor.top - gap - height;
+    }
+    let x = if right_aligned { anchor.left + anchor.width - width } else { anchor.left };
+    [
+        x.min(window.left + window.width - space::S - width).max(window.left + space::S),
+        y.min(bottom - height).max(window.top + space::S),
+    ]
+}
+
+pub struct UsagePopover {
+    pub content_width: f32,
+    pub max_content_height: f32,
+    pub body_position: Option<[f32; 2]>,
+}
+
+pub fn usage_popover(body: Option<SurfaceRect>) -> UsagePopover {
+    use crate::design::{space, usage};
+    let room = 2.0 * usage::POPOVER_BODY_INSET;
+    let Some(body) = body else {
+        return UsagePopover { content_width: usage::POPOVER, max_content_height: f32::INFINITY, body_position: None };
+    };
+    UsagePopover {
+        content_width: (body.width - room).clamp(1.0, usage::POPOVER),
+        max_content_height: (body.height - room).max(1.0),
+        body_position: Some([body.left + space::S, body.top + space::S]),
+    }
+}
+
+/// Size and place the measured Usage and hub surface within the window.
+pub fn usage_surface(window: SurfaceRect, anchor: SurfaceRect, content_height: f32, compact: bool) -> [f32; 4] {
+    use crate::design::{shell, space};
+    let body = (compact && crate::shell_layout::one_view(window.width)).then(|| SurfaceRect {
+        top: window.top + shell::TITLEBAR,
+        height: window.height - shell::TITLEBAR,
+        ..window
+    });
+    let layout = usage_popover(body);
+    let pad = 2.0 * space::S;
+    let width = (layout.content_width + pad).min((window.width - pad).max(0.0));
+    let height = (content_height.min(layout.max_content_height) + pad).min((window.height - pad).max(0.0));
+    let [x, y] = layout.body_position.unwrap_or_else(|| anchored_surface(window, anchor, [width, height], false));
+    [x, y, width, height]
 }

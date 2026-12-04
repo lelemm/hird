@@ -38,8 +38,10 @@
 //! in the body: fields, selectors, checkboxes, disclosures), `dialog.<id>.action.<name>`.
 
 use serde::Serialize;
+use yaac_protocol::{DialogNode, DialogRequest, RequestState, dialog_tree};
 
 use crate::design::depth;
+use crate::dialogs::{self, ButtonStyle, DialogDraft};
 use crate::keys::Chord;
 
 /// The card's width: a confirmation or a form.
@@ -643,6 +645,181 @@ pub fn ultrafast_consent() -> DialogView {
     let mut v = DialogView::new("ultrafast", crate::controls::ULTRAFAST_CONFIRM_TITLE, DialogWidth::Confirm);
     v.body.push(Block::warning(crate::controls::ULTRAFAST_CONFIRM_BODY));
     v.actions = vec![Action::primary("enable", "Enable Ultrafast").explicit(true), Action::cancel()];
+    v
+}
+
+/// Presentation rules for the embedded integrator form in an inbox dialog.
+pub mod inbox_layout {
+    use super::{DialogNode, dialog_tree};
+    use crate::design::{control, line, space, text};
+    use std::borrow::Cow;
+
+    pub const FIELD_MAX: f32 = 480.0;
+    pub const SLIDER_MIN: f32 = 120.0;
+    pub const SLIDER_MAX: f32 = 360.0;
+    pub const SLIDER_RESERVE: f32 = 64.0;
+    pub const SLIDER_READOUT: f32 = 40.0;
+    pub const INTERACTIVE_HEIGHT: f32 = 26.0;
+    pub const SLIDER_RAIL: f32 = space::S;
+    pub const SLIDER_THUMB: f32 = INTERACTIVE_HEIGHT * 2.0 / 2.5;
+    pub const SLIDER_THUMB_ASPECT: f32 = 0.75;
+    pub const SLIDER_THUMB_RADIUS: u8 = 5;
+    pub const TABLE_COLUMN_GAP: f32 = space::M;
+    pub const TABLE_COLUMN_MIN: f32 = space::XXL;
+    pub const TABLE_ROW_PAD: f32 = space::S;
+
+    /// The equal-share cap applies to all columns before the final flexible one.
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct TableColumns {
+        pub content_columns: usize,
+        pub equal_shares: usize,
+    }
+
+    pub fn table_columns(columns: &[String], rows: &[Vec<String>]) -> TableColumns {
+        let count = columns.len().max(rows.iter().map(Vec::len).max().unwrap_or(0)).max(1);
+        TableColumns { content_columns: count - 1, equal_shares: count }
+    }
+
+    impl TableColumns {
+        #[allow(clippy::cast_precision_loss, reason = "column counts for a UI table")]
+        pub fn widths(&self, available: f32, natural: impl FnMut(usize) -> f32) -> Vec<f32> {
+            let gaps = TABLE_COLUMN_GAP * self.content_columns as f32;
+            let share = ((available - gaps) / self.equal_shares as f32).max(TABLE_COLUMN_MIN);
+            let mut widths: Vec<f32> = (0..self.content_columns).map(natural).map(|width| width.min(share)).collect();
+            let used = widths.iter().sum::<f32>() + gaps;
+            widths.push((available - used).max(TABLE_COLUMN_MIN));
+            widths
+        }
+    }
+
+    /// Projects egui's fallback underscore breaks into a native text layout.
+    /// The original cell remains the accessible text.
+    pub fn table_native_text(text: &str) -> Cow<'_, str> {
+        if text.contains('_') && !text.chars().any(char::is_whitespace) {
+            Cow::Owned(text.replace('_', "_\u{200b}"))
+        } else {
+            Cow::Borrowed(text)
+        }
+    }
+
+    /// Numeric label values and fixed copy are common to the form renderers.
+    pub fn progress_label(value: Option<f64>) -> String {
+        value.map_or_else(|| "Working…".to_owned(), |value| format!("{:.0}%", value.clamp(0.0, 1.0) * 100.0))
+    }
+
+    pub fn caption(node: &DialogNode) -> Option<Cow<'_, str>> {
+        let input = dialog_tree::input(node)?;
+        let label = input.label.as_deref()?;
+        Some(if input.required == Some(true) { Cow::Owned(format!("{label} *")) } else { Cow::Borrowed(label) })
+    }
+
+    pub fn hint(node: &DialogNode) -> &str {
+        match node {
+            DialogNode::TextInput(t) => t.placeholder.as_deref().unwrap_or_default(),
+            DialogNode::Number(_) => "0",
+            DialogNode::Date(_) => "YYYY-MM-DD",
+            DialogNode::Select(s) => s.placeholder.as_deref().unwrap_or("Choose…"),
+            _ => "",
+        }
+    }
+
+    /// The choice's stable menu anchor and the exact value sent in the draft.
+    #[derive(serde::Serialize)]
+    pub struct SelectOption<'a> {
+        pub id: String,
+        pub value: &'a str,
+        pub label: &'a str,
+        pub detail: Option<&'a str>,
+    }
+
+    pub fn select_options(select: &yaac_protocol::DialogSelect) -> impl Iterator<Item = SelectOption<'_>> {
+        select.options.iter().map(|option| SelectOption {
+            id: format!("dialog.select.{}.{}", select.input.id, option.value),
+            value: &option.value,
+            label: &option.label,
+            detail: option.detail.as_deref(),
+        })
+    }
+
+    pub fn field_lines(node: &DialogNode) -> u32 {
+        if matches!(node, DialogNode::TextInput(t) if t.multiline == Some(true)) { 3 } else { 1 }
+    }
+
+    pub use crate::design::control::field_height;
+
+    pub fn metrics() -> serde_json::Value {
+        serde_json::json!({
+            "fieldMax": FIELD_MAX,
+            "sliderMin": SLIDER_MIN, "sliderMax": SLIDER_MAX, "sliderReserve": SLIDER_RESERVE,
+            "sliderReadout": SLIDER_READOUT, "interactiveHeight": INTERACTIVE_HEIGHT,
+            "sliderRail": SLIDER_RAIL, "sliderThumb": SLIDER_THUMB,
+            "sliderThumbWidth": SLIDER_THUMB * SLIDER_THUMB_ASPECT,
+            "sliderThumbRadius": SLIDER_THUMB_RADIUS,
+            "tableColumnGap": TABLE_COLUMN_GAP, "tableColumnMin": TABLE_COLUMN_MIN,
+            "tableRowPad": TABLE_ROW_PAD,
+            "toggleRadius": control::TOGGLE_H / 2.0, "toggleKnob": control::TOGGLE_H - space::HAIR * 2.0,
+            "toggleLead": control::TOGGLE_W + space::XS * 2.0 + crate::design::row::GAP,
+            "checkLead": control::CHECK + space::XS + crate::design::row::GAP,
+            "checkHeight": text::UI.line + line::FOCUS * 2.0,
+        })
+    }
+}
+
+/// Stable anchors and action names for an integrator request in the shared host.
+pub const INBOX_ID: &str = "inbox";
+pub const INBOX_ACTION_PREFIX: &str = "b:";
+
+/// The inbox dialog's view: who asks (and whether it is still there), the integrator's layout
+/// as an embedded region, its buttons as the action row (a danger one explicit), then Dismiss
+/// (the integrator is told it was cancelled) and Later (it only hides; it stays in Needs you).
+/// A pending request is never dismissed by Esc. Once answered: what was chosen, or that the
+/// outcome is unknown, and Close.
+///
+/// Each of the integrator's buttons is available by its own rules against `draft`
+/// ([`dialogs::blocked`]): one that cannot answer yet is disabled with the reason, naming the
+/// input in its way (`Choose an environment`); Dismiss and Later always can be pressed.
+pub fn inbox(d: &DialogRequest, draft: &DialogDraft, state: &RequestState, source_line: &str, summary: Option<&str>, target_name: &str) -> DialogView {
+    let mut v = DialogView::new(INBOX_ID, d.title.clone(), DialogWidth::Form);
+    v.body.push(Block::Prose { spans: vec![Span { text: source_line.to_owned(), bold: false }] });
+    if let Some(gone) = dialogs::gone_line(d) {
+        v.body.push(Block::warning(gone));
+    }
+    match state {
+        RequestState::Pending => {
+            v.body.push(Block::Embedded { name: "integrator-layout".into() });
+            let mut actions: Vec<Action> = dialogs::buttons(&d.layout)
+                .into_iter()
+                .map(|b| {
+                    let name = format!("{INBOX_ACTION_PREFIX}{}", b.id);
+                    let a = match dialogs::button_style(b) {
+                        ButtonStyle::Primary => Action::primary(&name, b.label.clone()),
+                        ButtonStyle::Danger => Action::danger(&name, b.label.clone()),
+                        ButtonStyle::Normal => Action::quiet(&name, b.label.clone()),
+                    };
+                    a.disabled(dialogs::blocked(&d.layout, draft, &b.id))
+                })
+                .collect();
+            actions.push(Action::quiet("dismiss", "Dismiss").pinned());
+            actions.push(Action::quiet("later", "Later").pinned());
+            v.actions = actions;
+            v.keeps_on_esc = true;
+        }
+        RequestState::Submitted => {
+            v.body.push(Block::prose(format!("You chose: {}", summary.unwrap_or("your answer"))));
+            v.body.push(Block::info(format!("Sent · waiting for {target_name} to confirm")));
+            v.actions = vec![Action::close()];
+        }
+        RequestState::Unknown => {
+            v.body.push(Block::warning("Outcome unknown: YAAC lost contact while sending your answer. It may or may not have arrived."));
+            v.body.push(Block::Button { name: "check".into(), label: "Check latest status".into(), caption: Some("Your answer will not be sent again.".into()) });
+            v.actions = vec![Action::close()];
+        }
+        other => {
+            v.body.push(Block::prose(other.as_str()));
+            v.actions = vec![Action::close()];
+        }
+    }
     v
 }
 

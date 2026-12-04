@@ -32,6 +32,24 @@ pub struct View {
     pub entries: Vec<Entry>,
 }
 
+impl View {
+    /// The cursor starts on the current enabled choice in an unfiltered step,
+    /// or on the first enabled result when no current choice takes precedence.
+    pub fn initial_entry(&self, query: &str) -> Option<usize> {
+        let enabled = self.entries.iter().enumerate().filter(|(_, entry)| {
+            matches!(entry, Entry::Item { reason: None, .. })
+        });
+        if self.chip.is_some() && query.is_empty()
+            && let Some((index, _)) = enabled.clone().find(|(_, entry)| {
+                matches!(entry, Entry::Item { checked: Some(true), .. })
+            })
+        {
+            return Some(index);
+        }
+        enabled.map(|(index, _)| index).next()
+    }
+}
+
 /// A caption header or an actionable row.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]

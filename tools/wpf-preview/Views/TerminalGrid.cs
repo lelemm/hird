@@ -1,6 +1,8 @@
 using System.Text;
 using System.Windows;
 using System.Windows.Input;
+using System.Windows.Automation;
+using System.Windows.Automation.Peers;
 using System.Windows.Media;
 using System.Windows.Threading;
 
@@ -24,7 +26,7 @@ internal sealed partial class TerminalGrid : FrameworkElement
     private long blinkUntil;
     private bool cursorOn = true;
     private int cx, cy;
-    private bool wide, blinking;
+    private bool wide, blinking, shownFocused;
     private string shape = "hidden";
     private int cursorColor;
     private TerminalRun? cursorGlyph;
@@ -33,6 +35,8 @@ internal sealed partial class TerminalGrid : FrameworkElement
     internal event Action<ulong>? Painted;
     private double Cell { get; set; }
     private double Line { get; set; }
+    private int ViewportRows => Math.Clamp((int)(ActualHeight / Line), 1, 500);
+    internal bool HasViewportFrame => lines.Count - 1 == ViewportRows;
     private readonly ushort[] ascii = new ushort[128];
     private readonly Dictionary<(int Count, double Width), double[]> advanceCache = new();
 
@@ -40,6 +44,8 @@ internal sealed partial class TerminalGrid : FrameworkElement
     {
         MeasureFont();
         Focusable = true;
+        AutomationProperties.SetAutomationId(this, "terminal.grid");
+        AutomationProperties.SetName(this, "Terminal grid");
         ClipToBounds = true;
         lines = new(this) { cursor };
         SizeChanged += (_, _) => ResizeGrid();
@@ -65,6 +71,8 @@ internal sealed partial class TerminalGrid : FrameworkElement
         InitializeInput();
         SetResourceReference(CodeFontProperty, YaacFonts.TerminalResource);
     }
+
+    protected override AutomationPeer OnCreateAutomationPeer() => new FrameworkElementAutomationPeer(this);
 
     private void ApplyFont(FontFamily? family)
     {
@@ -131,6 +139,11 @@ internal sealed partial class TerminalGrid : FrameworkElement
         CompositionTarget.Rendering += Paint;
     }
 
+    internal void FlushForCapture()
+    {
+        if (scheduled && pending is not null) Paint(null, EventArgs.Empty);
+    }
+
     private void Paint(object? sender, EventArgs args)
     {
         CompositionTarget.Rendering -= Paint;
@@ -153,6 +166,7 @@ internal sealed partial class TerminalGrid : FrameworkElement
         shape = frame.Shape;
         cursorColor = frame.CursorColor;
         wide = frame.Wide;
+        shownFocused = frame.ShownFocused;
         if (blinking != frame.Blinking)
         {
             blinking = frame.Blinking;
@@ -301,7 +315,7 @@ internal sealed partial class TerminalGrid : FrameworkElement
         }
         if (!cursorOn || shape == "hidden") return;
         var ink = Ink(cursorColor);
-        if (!IsKeyboardFocused || shape == "hollow") dc.DrawRectangle(null, new Pen(ink, 1), bounds);
+        if ((!IsKeyboardFocused && !shownFocused) || shape == "hollow") dc.DrawRectangle(null, new Pen(ink, 1), bounds);
         else if (shape == "bar") dc.DrawRectangle(ink, null, new Rect(bounds.TopLeft, new Size(2, Line)));
         else if (shape == "underline") dc.DrawRectangle(ink, null, new Rect(bounds.X, bounds.Bottom - 2, bounds.Width, 2));
         else

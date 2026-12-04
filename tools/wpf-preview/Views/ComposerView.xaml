@@ -16,9 +16,14 @@
 
     <Style x:Key="ComposerButton" TargetType="Button" BasedOn="{StaticResource YaacButtonBase}">
       <Setter Property="Padding" Value="8,3" />
-      <Setter Property="Margin" Value="0,0,4,3" />
+      <Setter Property="Margin" Value="{DynamicResource Design.space.xs.right}" />
       <Setter Property="VerticalAlignment" Value="Center" />
       <Setter Property="ToolTipService.ShowOnDisabled" Value="True" />
+    </Style>
+    <Style x:Key="CommandStripButton" TargetType="Button" BasedOn="{StaticResource YaacQuietButton}">
+      <Setter Property="FontSize" Value="{DynamicResource Design.type.ui.size}" />
+      <Setter Property="Height" Value="{DynamicResource Design.control.height}" />
+      <Setter Property="Padding" Value="{DynamicResource Design.control.padX.horizontal}" />
     </Style>
     <Style x:Key="ComposerResizeEdge" TargetType="Thumb">
       <Setter Property="Width" Value="10" />
@@ -34,9 +39,17 @@
         </Setter.Value>
       </Setter>
     </Style>
-    <Style x:Key="ComposerIconButton" TargetType="Button" BasedOn="{StaticResource ComposerButton}">
-      <Setter Property="Width" Value="28" />
-      <Setter Property="Padding" Value="4,2" />
+    <Style x:Key="ComposerEditorButton" TargetType="Button" BasedOn="{StaticResource YaacQuietButton}">
+      <Setter Property="MinHeight" Value="{DynamicResource Design.control.height}" />
+      <Setter Property="Padding" Value="{DynamicResource Design.control.padX.horizontal}" />
+      <Setter Property="Margin" Value="{DynamicResource Design.space.xs.left}" />
+      <Setter Property="FontSize" Value="{DynamicResource Design.type.ui.size}" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style x:Key="ComposerIconButton" TargetType="Button" BasedOn="{StaticResource ComposerEditorButton}">
+      <Setter Property="Width" Value="{DynamicResource Design.row.iconHit}" />
+      <Setter Property="Height" Value="{DynamicResource Design.control.height}" />
+      <Setter Property="Padding" Value="0" />
       <Setter Property="Foreground" Value="{DynamicResource YaacMuted}" />
     </Style>
     <DataTemplate x:Key="ComposerAttachIcon">
@@ -69,15 +82,23 @@
     </DataTemplate>
     <Style x:Key="ComposerPrimaryButton" TargetType="Button" BasedOn="{StaticResource YaacPrimaryButton}">
       <Setter Property="Padding" Value="8,3" />
-      <Setter Property="Margin" Value="0,0,4,3" />
+      <Setter Property="Margin" Value="{DynamicResource Design.space.xs.right}" />
       <Setter Property="VerticalAlignment" Value="Center" />
       <Style.Triggers>
         <Trigger Property="IsEnabled" Value="False">
-          <Setter Property="Background" Value="Transparent" />
-          <Setter Property="Foreground" Value="{DynamicResource YaacText}" />
+          <Setter Property="Background" Value="{DynamicResource YaacPressed}" />
+          <Setter Property="Foreground" Value="{DynamicResource YaacUnavailable}" />
+          <Setter Property="Opacity" Value="1" />
           <Setter Property="FontWeight" Value="Normal" />
         </Trigger>
       </Style.Triggers>
+    </Style>
+    <Style x:Key="ComposerEditorPrimaryButton" TargetType="Button" BasedOn="{StaticResource ComposerPrimaryButton}">
+      <Setter Property="MinHeight" Value="{DynamicResource Design.control.height}" />
+      <Setter Property="Padding" Value="{DynamicResource Design.control.padX.horizontal}" />
+      <Setter Property="Margin" Value="{DynamicResource Design.space.xs.left}" />
+      <Setter Property="FontSize" Value="{DynamicResource Design.type.ui.size}" />
+      <Setter Property="FontWeight" Value="Bold" />
     </Style>
     <Style x:Key="ComposerQuietText" TargetType="TextBlock">
       <Setter Property="Foreground" Value="{DynamicResource YaacMuted}" />
@@ -86,7 +107,7 @@
     </Style>
   </UserControl.Resources>
 
-  <Border Padding="0,6,0,0">
+  <Border>
     <Grid>
       <StackPanel>
         <StackPanel x:Name="Notices" />
@@ -116,26 +137,27 @@
           </ScrollViewer>
         </StackPanel>
 
-        <StackPanel x:Name="CommandArea" Visibility="Collapsed" Margin="0,0,0,6">
-          <Button x:Name="CommandTitle" HorizontalAlignment="Left" Style="{StaticResource ComposerButton}"
-                  FontSize="11" Foreground="{DynamicResource YaacMuted}"
-                  Click="ToggleCommandsClicked" />
-          <ScrollViewer x:Name="CommandScroller" MaxHeight="112" VerticalScrollBarVisibility="Auto"
+        <StackPanel x:Name="CommandArea" Visibility="Collapsed">
+          <Button x:Name="CommandTitle" HorizontalAlignment="Left" Style="{StaticResource CommandStripButton}"
+                  AutomationProperties.AutomationId="composer.commands.toggle" Click="ToggleCommandsClicked" />
+          <ScrollViewer x:Name="CommandScroller" MaxHeight="{DynamicResource Design.runningCommands.listHeight}"
+                        Margin="{DynamicResource Design.space.xs.top}" VerticalScrollBarVisibility="Auto"
                         HorizontalScrollBarVisibility="Disabled" Focusable="False">
             <StackPanel x:Name="CommandRows" />
           </ScrollViewer>
-          <StackPanel x:Name="CommandLogArea" Margin="0,4,0,0">
+          <StackPanel x:Name="CommandLogArea" Margin="{DynamicResource Design.space.s.top}">
             <DockPanel>
-              <Button x:Name="CommandLogClose" DockPanel.Dock="Right" Style="{StaticResource ComposerButton}"
-                      Click="CloseCommandLogsClicked" />
+              <Button x:Name="CommandLogClose" DockPanel.Dock="Left" Style="{StaticResource CommandStripButton}"
+                      AutomationProperties.AutomationId="composer.commands.logs.close" Click="CloseCommandLogsClicked" />
               <TextBlock x:Name="CommandLogTitle" Style="{StaticResource ComposerQuietText}" />
             </DockPanel>
             <TextBlock x:Name="CommandLogStatus" Style="{StaticResource ComposerQuietText}" />
-            <TextBox x:Name="CommandOutput" MaxHeight="145" VerticalScrollBarVisibility="Auto"
+            <TextBox x:Name="CommandOutput" MaxHeight="{DynamicResource Design.runningCommands.logHeight}" VerticalScrollBarVisibility="Auto"
                      HorizontalScrollBarVisibility="Auto" IsReadOnly="True" FontFamily="{DynamicResource YaacCodeFont}"
                      Background="{DynamicResource YaacInput}" Foreground="{DynamicResource YaacMuted}" FontSize="11"
                      AutomationProperties.Name="Command output" />
           </StackPanel>
+          <Border x:Name="CommandBottomGap" Height="{DynamicResource Design.space.xs}" />
         </StackPanel>
 
         <StackPanel x:Name="QueueArea" Visibility="Collapsed" Margin="0,0,0,6">
@@ -149,8 +171,8 @@
         <WrapPanel x:Name="ProjectActions" Visibility="Collapsed" Margin="0,0,0,4" />
         <TextBlock x:Name="UltrafastWarning" Visibility="Collapsed" TextWrapping="Wrap" FontSize="12"
                    Foreground="{DynamicResource YaacWarning}" Margin="0,0,0,5" />
-        <Border x:Name="EditorPlate" Visibility="Collapsed" Background="{DynamicResource YaacInput}" BorderThickness="1"
-                CornerRadius="6" Padding="14,10">
+        <Border x:Name="EditorPlate" Visibility="Collapsed" Background="{DynamicResource YaacInput}"
+                CornerRadius="{DynamicResource Design.radius.card.corners}" Padding="{DynamicResource Design.space.m.thickness}">
           <Border.Style>
             <Style TargetType="Border">
               <Setter Property="BorderBrush" Value="Transparent" />
@@ -180,24 +202,22 @@
                          TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
             </DockPanel>
             <WrapPanel x:Name="AttachmentRows" Visibility="Collapsed" Margin="0,3,0,3" />
-            <Grid SizeChanged="EditorRowSizeChanged">
+            <Grid>
               <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
               </Grid.RowDefinitions>
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-              </Grid.ColumnDefinitions>
               <Grid TextOptions.TextRenderingMode="Grayscale">
-                <TextBox x:Name="Editor" FontSize="14.5" AcceptsReturn="True" TextWrapping="Wrap"
-                         MinLines="2" MaxLines="5" Padding="0,3" BorderThickness="0"
+                <TextBox x:Name="Editor" FontSize="{DynamicResource Design.type.message.size}" AcceptsReturn="True" TextWrapping="Wrap"
+                         MinHeight="{DynamicResource Design.composer.editorMinHeight}"
+                         Padding="0" BorderThickness="0"
                          Background="Transparent" Foreground="{DynamicResource YaacText}"
                          VerticalScrollBarVisibility="Auto"
                          HorizontalScrollBarVisibility="Disabled" InputMethod.IsInputMethodEnabled="True"
                          PreviewKeyDown="EditorKeyDown" TextChanged="EditorTextChanged"
                          SelectionChanged="EditorComposerSelectionChanged" GotKeyboardFocus="EditorFileSelectionChanged"
-                         LostKeyboardFocus="EditorLostFocus" AutomationProperties.Name="Message">
+                         LostKeyboardFocus="EditorLostFocus" AutomationProperties.Name="Message"
+                         AutomationProperties.AutomationId="composer.editor">
                   <TextBox.Resources>
                     <!-- EditorPlate draws the composer's focus border. -->
                     <Thickness x:Key="TextControlBorderThemeThicknessFocused">0</Thickness>
@@ -246,47 +266,62 @@
                 </Popup>
                 <TextBlock x:Name="Placeholder" Foreground="{DynamicResource YaacMuted}"
                            FontSize="{Binding FontSize, ElementName=Editor}"
-                           IsHitTestVisible="False" TextTrimming="CharacterEllipsis" Margin="1,4,6,0" />
+                           IsHitTestVisible="False" TextTrimming="CharacterEllipsis" />
               </Grid>
-              <WrapPanel x:Name="EditorActions" Grid.Column="1" MaxWidth="330" Margin="4,0,0,0"
-                         HorizontalAlignment="Right" VerticalAlignment="Center">
-                <Button x:Name="CallButton" Style="{StaticResource ComposerIconButton}" Click="CallClicked"
-                        ToolTip="Start voice call" AutomationProperties.Name="Start voice call" Visibility="Collapsed">
-                  <Path Width="16" Height="16" Stretch="Uniform" StrokeThickness="1.4" StrokeLineJoin="Round"
-                        Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                        Data="M 3,2 L 7,2 8.5,6.5 6.5,8 9,11 12,13.5 13.5,11.5 18,13 18,17 16,18 11.5,17 8,15 4.5,11.5 2.5,8 2,4 Z" />
-                </Button>
-                <Button x:Name="VoiceButton" Style="{StaticResource ComposerIconButton}" Click="VoiceClicked"
-                        ContentTemplate="{StaticResource ComposerVoiceIcon}" Visibility="Collapsed" />
-                <Button x:Name="AttachButton" Style="{StaticResource ComposerIconButton}" Click="AttachClicked"
-                        ContentTemplate="{StaticResource ComposerAttachIcon}" />
-                <Button x:Name="CancelEditButton" Style="{StaticResource ComposerButton}" Click="CancelEditClicked" />
-                <Button x:Name="SendButton" Style="{StaticResource ComposerPrimaryButton}" Click="SendClicked" />
-                <Button x:Name="SendNowButton" Style="{StaticResource ComposerButton}" Click="SendNowClicked" />
-                <Button x:Name="StopButton" Style="{StaticResource ComposerButton}" Click="StopClicked" />
-              </WrapPanel>
+              <DockPanel Grid.Row="1" Margin="{DynamicResource Design.space.s.top}"
+                         MinHeight="{DynamicResource Design.control.height}">
+                <WrapPanel x:Name="EditorActions" DockPanel.Dock="Right" VerticalAlignment="Center"
+                           KeyboardNavigation.TabNavigation="Local">
+                  <Button x:Name="AttachButton" Style="{StaticResource ComposerIconButton}" Click="AttachClicked"
+                          ContentTemplate="{StaticResource ComposerAttachIcon}" TabIndex="6"
+                          AutomationProperties.AutomationId="composer.attach.pick" />
+                  <Button x:Name="VoiceButton" Style="{StaticResource ComposerIconButton}" Click="VoiceClicked"
+                          ContentTemplate="{StaticResource ComposerVoiceIcon}" Visibility="Collapsed" TabIndex="5" />
+                  <Button x:Name="CallButton" Style="{StaticResource ComposerIconButton}" Click="CallClicked"
+                          ToolTip="Start voice call" AutomationProperties.Name="Start voice call" Visibility="Collapsed" TabIndex="4">
+                    <Path Width="16" Height="16" Stretch="Uniform" StrokeThickness="1.4" StrokeLineJoin="Round"
+                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                          Data="M 3,2 L 7,2 8.5,6.5 6.5,8 9,11 12,13.5 13.5,11.5 18,13 18,17 16,18 11.5,17 8,15 4.5,11.5 2.5,8 2,4 Z" />
+                  </Button>
+                  <Button x:Name="CancelEditButton" Style="{StaticResource ComposerEditorButton}" Click="CancelEditClicked" TabIndex="3"
+                          AutomationProperties.AutomationId="composer.queue.cancelEdit" />
+                  <Button x:Name="SendButton" Style="{StaticResource ComposerEditorPrimaryButton}" Click="SendClicked" TabIndex="2" />
+                  <Button x:Name="SendNowButton" Style="{StaticResource ComposerEditorButton}" Click="SendNowClicked" TabIndex="1"
+                          AutomationProperties.AutomationId="composer.action.sendNow" />
+                  <Button x:Name="StopButton" Style="{StaticResource ComposerEditorButton}" Click="StopClicked" TabIndex="0"
+                          AutomationProperties.AutomationId="composer.action.stop" />
+                </WrapPanel>
+                <TextBlock x:Name="Hint" Style="{StaticResource ComposerQuietText}"
+                           FontSize="{DynamicResource Design.type.caption.size}" VerticalAlignment="Center"
+                           TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+              </DockPanel>
             </Grid>
-            <TextBlock x:Name="Hint" Style="{StaticResource ComposerQuietText}" Margin="0,3,0,0" />
             <TextBlock x:Name="VoiceStatus" Style="{StaticResource ComposerQuietText}" Margin="0,3,0,0"
                        FontStyle="Italic" TextWrapping="Wrap" Visibility="Collapsed" />
           </StackPanel>
+            <Border x:Name="EditorOutline" IsHitTestVisible="False"
+                    BorderBrush="{Binding BorderBrush, ElementName=EditorPlate}"
+                    BorderThickness="{DynamicResource Design.line.focus.thickness}"
+                    CornerRadius="{DynamicResource Design.radius.card.corners}" />
             <Thumb x:Name="ComposerResizeLeft" HorizontalAlignment="Left" Margin="-20,-10,0,-10"
                    Style="{StaticResource ComposerResizeEdge}" />
             <Thumb x:Name="ComposerResizeRight" HorizontalAlignment="Right" Margin="0,-10,-20,-10"
                    Style="{StaticResource ComposerResizeEdge}" />
           </Grid>
         </Border>
-        <WrapPanel x:Name="ControlActions" Visibility="Collapsed" Margin="0,6,0,0">
-          <StackPanel x:Name="ContextMeter" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0,4,3"
+        <WrapPanel x:Name="ControlActions" Visibility="Collapsed" Margin="{DynamicResource Design.space.xs.top}"
+                   MinHeight="{DynamicResource Design.control.height}">
+          <StackPanel x:Name="ContextMeter" Orientation="Horizontal" VerticalAlignment="Center" Margin="17,0,4,5"
                       ToolTip="How full the context window is" Visibility="Collapsed">
-            <ProgressBar x:Name="ContextProgress" Width="64" Foreground="{DynamicResource YaacMuted}" Height="4" Maximum="100"
+            <ProgressBar x:Name="ContextProgress" Width="{DynamicResource Design.control.meterW}" Foreground="{DynamicResource YaacMuted}"
+                         Height="{DynamicResource Design.control.meterH}" Maximum="100"
                          AutomationProperties.Name="Context used" />
-            <TextBlock x:Name="ContextLabel" Style="{StaticResource ComposerQuietText}" Margin="5,0,0,0" />
+            <TextBlock x:Name="ContextLabel" Style="{StaticResource ComposerQuietText}" Margin="{DynamicResource Design.space.s.left}" />
           </StackPanel>
           <TextBlock x:Name="ControlNote" Style="{StaticResource ComposerQuietText}" VerticalAlignment="Center"
                      Margin="4,0,0,3" Visibility="Collapsed" />
           <WrapPanel x:Name="ForkActions" Margin="6,0,0,0" />
-          <Button x:Name="TerminalToggle" Visibility="Collapsed" Margin="2,0,0,0"/>
+          <Button x:Name="TerminalToggle" Visibility="Collapsed" Margin="2,0,0,0" AutomationProperties.AutomationId="composer.controls.terminal"/>
         </WrapPanel>
       </StackPanel>
     </Grid>

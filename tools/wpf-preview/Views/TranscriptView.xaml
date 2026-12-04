@@ -2,6 +2,7 @@
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:local="clr-namespace:Yaac.WpfPreview.Views"
+             xmlns:preview="clr-namespace:Yaac.WpfPreview"
              Focusable="False" UseLayoutRounding="True">
   <UserControl.Resources>
     <Style x:Key="TranscriptContainer" TargetType="ListBoxItem">
@@ -15,33 +16,49 @@
         </Setter.Value>
       </Setter>
     </Style>
-    <Style x:Key="TimelineButton" TargetType="Button" BasedOn="{StaticResource YaacQuietButton}">
-      <Setter Property="Padding" Value="0" />
-      <Setter Property="MinHeight" Value="0" />
-      <Setter Property="Height" Value="9" />
-      <Setter Property="Width" Value="14" />
+    <Style x:Key="TimelineCell" TargetType="Button">
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border Background="Transparent">
+              <ContentPresenter />
+            </Border>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
     </Style>
     <Style x:Key="LatestPill" TargetType="Button" BasedOn="{StaticResource YaacButtonBase}">
       <Setter Property="Background" Value="{DynamicResource YaacRaised}" />
       <Setter Property="Foreground" Value="{DynamicResource YaacText}" />
-      <Setter Property="FontSize" Value="12" />
+      <Setter Property="FontSize" Value="{DynamicResource Design.type.caption.size}" />
       <Setter Property="MinHeight" Value="0" />
-      <Setter Property="Padding" Value="14,6" />
+      <Setter Property="Height" Value="{DynamicResource Design.control.heightSmall}" />
+      <Setter Property="Padding" Value="{DynamicResource Design.control.padX.horizontal}" />
       <Setter Property="Cursor" Value="Hand" />
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="Button">
-            <Border x:Name="Pill" Background="{TemplateBinding Background}"
-                    BorderBrush="Transparent" BorderThickness="1" CornerRadius="16"
-                    Padding="{TemplateBinding Padding}">
-              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
-            </Border>
+            <preview:FloatingPlate x:Name="Pill" Background="{TemplateBinding Background}"
+                    ShadowInk="{DynamicResource YaacMenuShadow}" ShadowOffset="{DynamicResource Design.depth.menu.y}"
+                    ShadowFeather="{DynamicResource Design.depth.menu.blur}"
+                    CornerRadius="{DynamicResource Design.timeline.jumpRadius.corners}">
+              <Grid>
+                <ContentPresenter Margin="{TemplateBinding Padding}"
+                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                <Border x:Name="FocusRing" IsHitTestVisible="False" Visibility="Collapsed"
+                        BorderBrush="{DynamicResource YaacFocus}" BorderThickness="{DynamicResource Design.line.focus.thickness}"
+                        CornerRadius="{DynamicResource Design.timeline.jumpRadius.corners}" />
+              </Grid>
+            </preview:FloatingPlate>
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="Pill" Property="Background" Value="{DynamicResource YaacSelected}" />
+                <Setter TargetName="Pill" Property="Background" Value="{DynamicResource YaacRaisedHover}" />
+              </Trigger>
+              <Trigger Property="IsPressed" Value="True">
+                <Setter TargetName="Pill" Property="Background" Value="{DynamicResource YaacRaisedPressed}" />
               </Trigger>
               <Trigger Property="IsKeyboardFocused" Value="True">
-                <Setter TargetName="Pill" Property="BorderBrush" Value="{DynamicResource YaacAccent}" />
+                <Setter TargetName="FocusRing" Property="Visibility" Value="Visible" />
               </Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
@@ -54,11 +71,16 @@
       <ColumnDefinition x:Name="TimelineColumn" Width="28" />
       <ColumnDefinition Width="*" />
     </Grid.ColumnDefinitions>
-    <Canvas x:Name="Timeline" Margin="0,4" ClipToBounds="True" Background="Transparent" Panel.ZIndex="1"
-            SizeChanged="TimelineSizeChanged" AutomationProperties.Name="Message timeline" />
+    <Canvas x:Name="TimelineHost" Panel.ZIndex="1">
+      <local:TimelineRail x:Name="Timeline" ClipToBounds="True" PreviewKeyDown="TimelineKey"
+              MouseLeave="TimelineMouseLeave" GotKeyboardFocus="TimelineFocusChanged"
+              LostKeyboardFocus="TimelineFocusChanged" AutomationProperties.AutomationId="timeline" />
+    </Canvas>
+    <Canvas x:Name="TimelineCards" Grid.ColumnSpan="2" Panel.ZIndex="3" IsHitTestVisible="False" />
     <ListBox x:Name="Rows" Grid.Column="1" IsTabStop="False" FocusVisualStyle="{x:Null}"
              Style="{StaticResource YaacVerticalList}"
-             Background="Transparent" BorderThickness="0" Padding="0,10,28,16"
+             Background="Transparent" BorderThickness="0" Padding="0,0,28,16"
+             Margin="{DynamicResource Design.space.l.top}"
              ItemContainerStyle="{StaticResource TranscriptContainer}"
              ScrollViewer.HorizontalScrollBarVisibility="Disabled"
              ScrollViewer.VerticalScrollBarVisibility="Auto"
@@ -83,8 +105,15 @@
     <TextBlock x:Name="Empty" Grid.Column="1" Margin="16,24,44,0"
                HorizontalAlignment="Center" VerticalAlignment="Top" TextWrapping="Wrap"
                Foreground="{DynamicResource YaacMuted}" IsHitTestVisible="False" />
-    <Button x:Name="Latest" Grid.Column="1" Style="{StaticResource LatestPill}"
-            HorizontalAlignment="Center" VerticalAlignment="Bottom"
-            Margin="0,0,28,9" Visibility="Collapsed" Click="LatestClicked" />
+    <Canvas x:Name="JumpOverlay" Grid.ColumnSpan="2" Panel.ZIndex="2" ClipToBounds="True">
+      <Button x:Name="Latest" Style="{StaticResource LatestPill}" Click="LatestClicked" Visibility="Collapsed"
+              AutomationProperties.AutomationId="transcript.jump">
+        <StackPanel Orientation="Horizontal">
+          <TextBlock x:Name="LatestLabel" />
+          <TextBlock x:Name="LatestHint" Foreground="{DynamicResource YaacMuted}"
+                     Margin="{DynamicResource Design.space.s.left}" />
+        </StackPanel>
+      </Button>
+    </Canvas>
   </Grid>
 </UserControl>

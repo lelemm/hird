@@ -1342,7 +1342,7 @@ fn strip_button(ui: &mut egui::Ui, p: &Palette, label: &str, id: egui::Id, enabl
 pub(crate) fn running_commands(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey, actions: &mut Vec<Action>) {
     use crate::{ux, ux_side};
     use yaac_core::design::{sheet::ButtonVariant::Quiet, space, text};
-    use yaac_core::running_commands::{CLOSE_LOGS, LOGS, STOP, STOPPING};
+    use yaac_core::running_commands::{CLOSE_LOGS, LIST_HEIGHT, LOG_HEIGHT, LOGS, STOP, STOPPING};
 
     app.tick_running_commands(ui.ctx(), key);
     let rows = yaac_core::running_commands::rows(&app.client.state, key);
@@ -1364,7 +1364,7 @@ pub(crate) fn running_commands(ui: &mut egui::Ui, app: &mut YaacApp, key: &Threa
     if !expanded {
         return;
     }
-    egui::ScrollArea::vertical().id_salt(("running-commands", key)).max_height(112.0).show(ui, |ui| {
+    egui::ScrollArea::vertical().id_salt(("running-commands", key)).max_height(LIST_HEIGHT).show(ui, |ui| {
         for row in &rows {
             ui.push_id(&row.command.id, |ui| {
                 ui.horizontal(|ui| {
@@ -1411,7 +1411,7 @@ pub(crate) fn running_commands(ui: &mut egui::Ui, app: &mut YaacApp, key: &Threa
             ui.label(widgets::secondary(status, &p));
         }
         if let Some(mut output) = log.result.as_ref().and_then(|r| r.output.as_deref()).filter(|o| !o.is_empty()) {
-            egui::ScrollArea::vertical().id_salt(("command-logs", &log.command.id)).max_height(145.0).stick_to_bottom(true).show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt(("command-logs", &log.command.id)).max_height(LOG_HEIGHT).stick_to_bottom(true).show(ui, |ui| {
                 ui.add(egui::TextEdit::multiline(&mut output).font(ux::font(text::MONO)).text_color(p.text2).desired_width(f32::INFINITY));
             });
         }
