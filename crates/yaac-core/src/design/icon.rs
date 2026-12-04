@@ -116,6 +116,15 @@ pub fn get(name: &str) -> Option<char> {
     TABLE.iter().find(|(n, _, _)| *n == name).map(|(_, c, _)| *c)
 }
 
+/// Symbols in UI captions that use the bundled icon face instead of system fallback.
+pub const CAPTION_SYMBOLS: &[(char, char)] = &[
+    ('←', BACK), ('→', FORWARD), ('↑', AHEAD), ('↓', BEHIND), ('⇄', MESH_BOTH), ('⋯', MORE),
+];
+
+pub fn caption_symbol(symbol: char) -> Option<char> {
+    CAPTION_SYMBOLS.iter().find(|(text, _)| *text == symbol).map(|(_, glyph)| *glyph)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

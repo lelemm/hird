@@ -120,15 +120,7 @@ pub(crate) fn put_right(painter: &Painter, g: Arc<Galley>, right: f32, top: f32,
 /// Symbols the bundled UI face (Ubuntu Sans) lacks, drawn from the icon table instead: an
 /// OS fallback font would draw them differently on every platform.
 fn symbol_glyph(c: char) -> Option<char> {
-    match c {
-        '←' => Some(icon::BACK),
-        '→' => Some(icon::FORWARD),
-        '↑' => Some(icon::AHEAD),
-        '↓' => Some(icon::BEHIND),
-        '⇄' => Some(icon::MESH_BOTH),
-        '⋯' => Some(icon::MORE),
-        _ => None,
-    }
+    icon::caption_symbol(c)
 }
 
 /// Splits `s` into runs of text and symbols ([`symbol_glyph`]).

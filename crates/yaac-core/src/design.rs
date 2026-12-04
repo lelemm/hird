@@ -361,6 +361,7 @@ pub fn metrics() -> Value {
         "mark": { "row": mark::ROW, "header": mark::HEADER },
         "drawn": drawn::metrics(),
         "icons": icon::TABLE.iter().map(|(name, code, _)| ((*name).to_owned(), json!(u32::from(*code)))).collect::<serde_json::Map<String, Value>>(),
+        "symbols": icon::CAPTION_SYMBOLS.iter().map(|(text, glyph)| (text.to_string(), json!(u32::from(*glyph)))).collect::<serde_json::Map<String, Value>>(),
         "timeline": { "column": crate::timeline::COLUMN, "pitch": crate::timeline::PITCH,
             "minPitch": crate::timeline::MIN_PITCH, "minEntries": crate::timeline::MIN_ENTRIES,
             "jumpBand": crate::timeline::JUMP_BAND,

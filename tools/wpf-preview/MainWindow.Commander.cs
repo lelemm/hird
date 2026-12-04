@@ -103,7 +103,7 @@ public partial class MainWindow
                 var chip = Text(view, "chip");
                 var back = new StackPanel { Orientation = Orientation.Horizontal };
                 var arrow = CommanderText("", caption: true);
-                arrow.FontFamily = YaacFonts.Mono;
+                arrow.FontFamily = YaacFonts.Icons;
                 arrow.SetResourceReference(FrameworkElement.WidthProperty, "Design.type.caption.size");
                 arrow.SetResourceReference(FrameworkElement.MarginProperty, "Design.space.xs.right");
                 arrow.Name = "BackGlyph";
@@ -202,7 +202,7 @@ public partial class MainWindow
             check.SetResourceReference(FrameworkElement.WidthProperty, "Design.row.slot");
             if (current)
             {
-                check.FontFamily = YaacFonts.Mono;
+                check.FontFamily = YaacFonts.Icons;
                 check.SetResourceReference(TextBlock.TextProperty, "Design.icons.check");
             }
             var slot = new Border { Child = check, VerticalAlignment = VerticalAlignment.Top };
@@ -213,7 +213,16 @@ public partial class MainWindow
         var headline = new DockPanel();
         if (trailing.Length > 0)
         {
-            var suffix = CommanderText(trailing, caption: true);
+            var suffix = CommanderText("", caption: true);
+            int start = 0;
+            for (int i = 0; i < trailing.Length; ++i)
+            {
+                if (Application.Current.TryFindResource("Design.symbols." + trailing[i]) is not string glyph) continue;
+                if (i > start) suffix.Inlines.Add(new System.Windows.Documents.Run(trailing[start..i]));
+                suffix.Inlines.Add(new System.Windows.Documents.Run(glyph) { FontFamily = YaacFonts.Icons });
+                start = i + 1;
+            }
+            if (start < trailing.Length) suffix.Inlines.Add(new System.Windows.Documents.Run(trailing[start..]));
             suffix.Name = "Trailing";
             DockPanel.SetDock(suffix, Dock.Right);
             headline.Children.Add(suffix);

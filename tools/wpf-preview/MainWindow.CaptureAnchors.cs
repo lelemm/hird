@@ -106,6 +106,15 @@ public partial class MainWindow
         double size = owner is TextBlock block ? block.FontSize : ((Control)owner).FontSize;
         var format = new FormattedText(text, CultureInfo.CurrentUICulture, owner.FlowDirection,
             style, size, Brushes.Black, VisualTreeHelper.GetDpi(owner).PixelsPerDip);
+        if (owner is TextBlock { Name: "Trailing" } caption)
+        {
+            int offset = 0;
+            foreach (var run in caption.Inlines.OfType<System.Windows.Documents.Run>())
+            {
+                format.SetFontFamily(run.FontFamily, offset, run.Text.Length);
+                offset += run.Text.Length;
+            }
+        }
         return new Rect(bounds.Left, bounds.Top + (bounds.Height - format.Height) / 2,
             Math.Min(format.Width, bounds.Width), format.Height);
     }

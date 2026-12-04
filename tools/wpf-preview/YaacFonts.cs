@@ -15,6 +15,7 @@ public static class YaacFonts
     private static string? applied;
 
     public static FontFamily Ui => Application.Current?.Resources[UiResource] as FontFamily ?? DefaultUi;
+    internal static FontFamily Icons => DefaultUi;
     public static FontFamily Mono => Application.Current?.Resources[CodeResource] as FontFamily ?? DefaultCode;
 
     internal static void Initialize()
