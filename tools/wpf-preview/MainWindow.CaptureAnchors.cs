@@ -46,7 +46,13 @@ public partial class MainWindow
                 : TextBounds(CommanderPlaceholder, root);
             Record("commander.query", query, true, queryText);
             if (CommanderBack.Visibility == Visibility.Visible)
-                Record("commander.back", BoundsIn(CommanderBack, root), true);
+            {
+                var glyph = CaptureDescendant<TextBlock>(CommanderBack, "BackGlyph");
+                var label = CaptureDescendant<TextBlock>(CommanderBack, "BackLabel");
+                var text = label is null ? Rect.Empty : TextBounds(label, root);
+                if (glyph is not null && !text.IsEmpty) text.Union(TextBounds(glyph, root));
+                Record("commander.back", BoundsIn(CommanderBack, root), true, text);
+            }
 
             var scroll = CommanderRows.Template.FindName("ResultsViewport", CommanderRows) as ScrollViewer;
             if (scroll?.Template.FindName("PART_ScrollContentPresenter", scroll) is ScrollContentPresenter viewport)

@@ -52,7 +52,7 @@
               <Setter TargetName="Grip" Property="Width" Value="{DynamicResource Design.scroll.thumbHover}" />
               <Setter TargetName="Grip" Property="Opacity" Value="1" />
             </DataTrigger>
-            <DataTrigger Binding="{Binding (preview:MainWindow.CommanderForcedHover), RelativeSource={RelativeSource AncestorType=ScrollBar}}" Value="True">
+            <DataTrigger Binding="{Binding (preview:MainWindow.CommanderForcedHover), RelativeSource={RelativeSource TemplatedParent}}" Value="True">
               <Setter TargetName="Grip" Property="Width" Value="{DynamicResource Design.scroll.thumbHover}" />
               <Setter TargetName="Grip" Property="Opacity" Value="1" />
             </DataTrigger>

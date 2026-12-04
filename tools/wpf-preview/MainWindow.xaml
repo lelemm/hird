@@ -340,6 +340,7 @@
             <Border BorderBrush="{DynamicResource YaacRule}" BorderThickness="0,0,0,1" />
             <DockPanel Margin="{DynamicResource Design.commander.queryPad.horizontal}">
               <Button x:Name="CommanderBack" DockPanel.Dock="Left" Click="CommanderBackClicked"
+                      AutomationProperties.AutomationId="commander.back"
                       Style="{StaticResource YaacQuietButton}" Height="{DynamicResource Design.control.heightSmall}"
                       VerticalAlignment="Center" Visibility="Collapsed"
                       Margin="{DynamicResource Design.space.s.right}"
@@ -394,21 +395,21 @@
                       </Border>
                       <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
-                          <Setter TargetName="Face" Property="Background" Value="{DynamicResource YaacHover}" />
+                          <Setter TargetName="Face" Property="Background" Value="{DynamicResource CommanderHover}" />
                         </Trigger>
                         <Trigger Property="IsSelected" Value="True">
-                          <Setter TargetName="Face" Property="Background" Value="{DynamicResource YaacHover}" />
+                          <Setter TargetName="Face" Property="Background" Value="{DynamicResource CommanderHover}" />
                         </Trigger>
                         <DataTrigger Binding="{Binding (preview:MainWindow.CommanderKeyboardCursor), RelativeSource={RelativeSource TemplatedParent}}" Value="True">
                           <Setter TargetName="CursorRing" Property="BorderThickness" Value="{DynamicResource Design.line.focus.thickness}" />
-                          <Setter TargetName="CursorRing" Property="BorderBrush" Value="{DynamicResource YaacAccent}" />
+                          <Setter TargetName="CursorRing" Property="BorderBrush" Value="{DynamicResource CommanderFocus}" />
                         </DataTrigger>
                         <Trigger Property="IsEnabled" Value="False">
                           <Setter TargetName="Face" Property="Background" Value="Transparent" />
-                          <Setter Property="Foreground" Value="{DynamicResource YaacMuted}" />
+                          <Setter Property="Foreground" Value="{DynamicResource CommanderDisabled}" />
                         </Trigger>
                         <DataTrigger Binding="{Binding (preview:MainWindow.CommanderForcedHover), RelativeSource={RelativeSource TemplatedParent}}" Value="True">
-                          <Setter TargetName="Face" Property="Background" Value="{DynamicResource YaacHover}" />
+                          <Setter TargetName="Face" Property="Background" Value="{DynamicResource CommanderHover}" />
                         </DataTrigger>
                       </ControlTemplate.Triggers>
                     </ControlTemplate>

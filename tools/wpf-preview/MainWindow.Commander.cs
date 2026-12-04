@@ -24,6 +24,7 @@ public partial class MainWindow
     private Point? commanderLastPointer;
     private double? captureCommanderScroll;
     private bool commanderScrollHover;
+    private string? commanderColors;
 
     private IInputElement? commanderPreviousFocus;
     private bool renderingCommander;
@@ -69,6 +70,14 @@ public partial class MainWindow
         var pageChanged = opening || commanderStep != step;
         var queryChanged = query != commanderRenderedQuery;
         var signature = view.GetRawText();
+        var colors = data.Value("colors");
+        if (colors.ValueKind == JsonValueKind.Object && commanderColors != colors.GetRawText())
+        {
+            commanderColors = colors.GetRawText();
+            foreach (var (role, resource) in new[] { ("hover", "Hover"), ("focus", "Focus"), ("disabled", "Disabled") })
+                CommanderOverlay.Resources["Commander" + resource] =
+                    new SolidColorBrush((Color)ColorConverter.ConvertFromString(Text(colors, role)));
+        }
         renderingCommander = true;
         try
         {
@@ -97,11 +106,15 @@ public partial class MainWindow
                 arrow.FontFamily = YaacFonts.Mono;
                 arrow.SetResourceReference(FrameworkElement.WidthProperty, "Design.type.caption.size");
                 arrow.SetResourceReference(FrameworkElement.MarginProperty, "Design.space.xs.right");
+                arrow.Name = "BackGlyph";
                 arrow.SetResourceReference(TextBlock.TextProperty, "Design.icons.back");
                 back.Children.Add(arrow);
-                back.Children.Add(CommanderText(chip, caption: true));
+                var label = CommanderText(chip, caption: true);
+                label.Name = "BackLabel";
+                label.SetResourceReference(TextBlock.ForegroundProperty, "YaacText");
+                back.Children.Add(label);
                 CommanderBack.Content = back;
-                if (Flag(data, "backHover")) CommanderBack.Background = Palette.Brush("YaacHover");
+                if (Flag(data, "backHover")) CommanderBack.SetResourceReference(Control.BackgroundProperty, "CommanderHover");
                 else CommanderBack.ClearValue(Control.BackgroundProperty);
                 CommanderBack.Visibility = chip.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
                 CommanderQuery.Text = query;
@@ -323,8 +336,9 @@ public partial class MainWindow
         if (CommanderOverlay.Visibility != Visibility.Visible
             || CommanderRows.Template.FindName("ResultsViewport", CommanderRows) is not ScrollViewer scroll) return;
         if (captureCommanderScroll is double offset) scroll.ScrollToVerticalOffset(offset);
-        if (scroll.Template.FindName("PART_VerticalScrollBar", scroll) is ScrollBar bar)
-            bar.SetValue(CommanderForcedHoverProperty, commanderScrollHover);
+        if (scroll.Template.FindName("PART_VerticalScrollBar", scroll) is ScrollBar bar
+            && bar.Template.FindName("PART_Track", bar) is Track track)
+            track.Thumb.SetValue(CommanderForcedHoverProperty, commanderScrollHover);
     }
 
     private void CommanderRowPressed(object sender, MouseButtonEventArgs args)
@@ -369,6 +383,9 @@ public partial class MainWindow
                 break;
             case "next-message":
                 TranscriptPane.NavigatePrompt(1);
+                break;
+            case "jump-to-bottom":
+                TranscriptPane.JumpToBottom();
                 break;
             case "copy-selection" when pending.Opener is UIElement { IsVisible: true, IsEnabled: true } opener:
                 if (ApplicationCommands.Copy.CanExecute(null, opener))

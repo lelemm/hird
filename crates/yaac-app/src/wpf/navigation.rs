@@ -15,8 +15,13 @@ pub(super) fn command_view(app: &YaacApp) -> Value {
             if crate::ux_side::forced(&format!("menu.item.{id}")).hovered => Some(id),
         _ => None,
     });
+    let palette = app.palette_for(&app.ctx).on_raised();
+    let hex = |color: egui::Color32| format!("#{:02X}{:02X}{:02X}", color.r(), color.g(), color.b());
     json!({
         "view": view, "cursor": cursor, "keyed": keyed,
+        "colors": {
+            "hover": hex(palette.hover), "focus": hex(palette.focus), "disabled": hex(palette.unavailable),
+        },
         "hovered": hovered,
         "backHover": crate::ux_side::forced("commander.back").hovered,
         "scrollHover": crate::ux_side::forced(commander::SCROLL_ID).hovered,
@@ -61,7 +66,7 @@ pub(super) fn command(
                 .and_then(|index| rows.into_iter().nth(index));
             if let Some(row) = row {
                 if payload["request"].is_u64() && let Row::Cmd(row) = &row
-                    && matches!(row.cmd, commands::Cmd::PrevMessage | commands::Cmd::NextMessage | commands::Cmd::CopySelection)
+                    && matches!(row.cmd, commands::Cmd::PrevMessage | commands::Cmd::NextMessage | commands::Cmd::JumpToBottom | commands::Cmd::CopySelection)
                 {
                     if selected_thread(app).map(|key| key.address()).as_ref().map_or("", |address| address.as_str()) != string(payload, "threadId") {
                         app.ui.commander = Some(ui);
