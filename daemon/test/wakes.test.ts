@@ -319,6 +319,39 @@ test("the schedule card keeps its original identity through replacement, Stop, t
   assert.ok(await find(next.id, "stopped"));
 });
 
+test("a late first card write restores the position where the wake call was accepted", async t => {
+  const s = await setup(t, "/fake sleep 60000");
+  const note = (id: string) => s.d.core.journalMeshNotice(s.rt(), {
+    id, turnId: s.turnId, status: "completed", kind: "agentMessage", text: id,
+  });
+  await note("original-call-position");
+  const attempts: unknown[] = [];
+  const fault = t.mock.method(s.d.core, "journalWakeSchedule", async (_thread: ReturnType<typeof s.rt>, item: Item) => {
+    attempts.push(cardState(item));
+    throw new Error("injected wake card write failure");
+  });
+  let id: string;
+  try {
+    const result = await s.tool({ duration: 60 });
+    assert.equal(result.isError, false, result.text);
+    id = /Wake schedule ID: ([0-9a-f-]+)/.exec(result.text)![1]!;
+    await until(() => attempts.includes("active"), "the opening card write failed");
+    await note("later-same-turn-activity");
+    await s.stop(id);
+    await until(() => attempts.includes("stopped"), "the stopped card write failed");
+    assert.ok(!(await itemsOf(s.c, s.threadId)).some(item => item.id === `wake-schedule:${id}`));
+  } finally {
+    fault.mock.restore();
+  }
+  await s.restart();
+  const items = await itemsOf(s.c, s.threadId);
+  const start = items.findIndex(item => item.id === "original-call-position");
+  assert.ok(start >= 0);
+  assert.equal(items[start + 1]?.id, `wake-schedule:${id}`);
+  assert.equal(cardState(items[start + 1]!), "stopped");
+  assert.equal(items[start + 2]?.id, "later-same-turn-activity");
+});
+
 test("the daemon exposes wake state and Stop only to a client that negotiated them", async t => {
   const s = await setup(t);
   await untilIdle(s.d, s.threadId);

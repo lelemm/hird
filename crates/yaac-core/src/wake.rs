@@ -66,16 +66,32 @@ pub fn ordinal(wake: &ThreadWake) -> u32 {
 pub const WAITING: &str = "waiting for the next available turn";
 pub const DELAY_FROM_TURN_END: &str = "Next delay starts when this turn ends";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Status {
+    Pending(i64),
+    Waiting(Option<i64>),
+    InProgress,
+}
+
+pub(crate) fn status(next_fire_at: Option<&yaac_protocol::Timestamp>, queued: bool, now: i64) -> Status {
+    let at = next_fire_at.and_then(time::secs);
+    if queued || at.is_some_and(|at| at <= now) {
+        Status::Waiting(at)
+    } else {
+        at.map_or(Status::InProgress, Status::Pending)
+    }
+}
+
 pub fn card(wake: &ThreadWake, now: i64, zone: Zone) -> Card {
-    let at = wake.next_fire_at.as_ref().and_then(time::secs);
+    let status = status(wake.next_fire_at.as_ref(), wake.queued, now);
     let position = || format!("{} of {}", ordinal(wake), wake.total);
-    if wake.queued || at.is_some_and(|at| at <= now) {
+    if let Status::Waiting(at) = status {
         let timing = at.map_or_else(|| "Waiting for the next available turn".into(), |at| {
             format!("Due {} · {WAITING}", time::clock_in(at, zone))
         });
         return Card { title: format!("Wake scheduled · {}", position()), timing, repaint_after: None };
     }
-    if let Some(at) = at {
+    if let Status::Pending(at) = status {
         let seconds = at.saturating_sub(now).unsigned_abs();
         let minutes = seconds.div_ceil(60);
         let countdown = if minutes < 60 {
@@ -103,6 +119,32 @@ pub fn item_id(id: &str) -> ItemId {
     ItemId::new(format!("wake-schedule:{id}"))
 }
 
+/// Where the original schedule call was observed in the journal.
+pub(crate) fn anchor(item: &Item) -> Option<Option<&str>> {
+    let ItemBody::Notice(notice) = &item.body else { return None };
+    let detail = notice.details.as_ref()?;
+    if detail["type"] != "wakeSchedule" {
+        return None;
+    }
+    let anchor = detail["anchor"].as_object()?;
+    Some(anchor.get("afterItemId").and_then(serde_json::Value::as_str))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Destination {
+    Pinned { id: String, open_thread: bool },
+    Transcript(ItemId),
+}
+
+/// A divider links only to a pinned schedule or an available outcome row.
+pub fn destination(state: &AppState, key: &ThreadKey, schedule: &ItemId) -> Option<Destination> {
+    if let Some(wake) = sticky(state, key).filter(|wake| item_id(&wake.id) == *schedule) {
+        return Some(Destination::Pinned { id: wake.id.clone(), open_thread: state.selected_thread() != Some(key) });
+    }
+    let item = state.transcripts.get(key)?.item(schedule)?;
+    matches!(entry(item), Some(Entry::Ended { .. })).then(|| Destination::Transcript(schedule.clone()))
+}
+
 pub fn entry(item: &Item) -> Option<Entry<'_>> {
     let ItemBody::Notice(notice) = &item.body else { return None };
     if let Some(d) = &notice.details
@@ -111,7 +153,11 @@ pub fn entry(item: &Item) -> Option<Entry<'_>> {
         match d["type"].as_str()? {
             "wakeSchedule" => {
                 let state = d["state"].as_str()?;
-                return Some(if state == "active" { Entry::Active(id) } else { Entry::Ended { id, state, total: d["total"].as_u64()? } });
+                return match state {
+                    "active" => Some(Entry::Active(id)),
+                    "finished" | "stopped" | "replaced" | "uncertain" => Some(Entry::Ended { id, state, total: d["total"].as_u64()? }),
+                    _ => None,
+                };
             }
             "wakeDelivery" => return Some(Entry::Delivery { id, ordinal: d["ordinal"].as_u64()?, total: d["total"].as_u64()? }),
             "wakeUncertain" => return Some(Entry::UncertainNotice(id)),
@@ -209,6 +255,35 @@ mod tests {
         assert_eq!(card(&wake, at, zone), Card {
             title: "Wake in progress · 3 of 3".into(), timing: "Schedule finishes when this turn ends".into(), repaint_after: None,
         });
+    }
+
+    #[test]
+    fn a_late_schedule_outcome_is_inserted_after_the_original_call() {
+        let item = |id, body: serde_json::Value| {
+            let mut item = serde_json::json!({ "id": id, "turnId": "t", "status": "completed" });
+            item.as_object_mut().unwrap().extend(body.as_object().unwrap().clone());
+            serde_json::from_value::<Item>(item).unwrap()
+        };
+        let mut transcript = crate::transcript::Transcript::default();
+        for id in ["call", "later"] {
+            transcript.upsert(item(id, serde_json::json!({ "kind": "agentMessage", "text": id })), 1);
+        }
+        let outcome = item("wake-schedule:wake", serde_json::json!({
+            "kind": "notice", "noticeKind": "info", "text": "Wake schedule stopped",
+            "details": { "type": "wakeSchedule", "scheduleId": "wake", "state": "stopped", "total": 1,
+                "anchor": { "afterItemId": "call" } },
+        }));
+        transcript.upsert(outcome.clone(), 2);
+        transcript.upsert(outcome, 3);
+        assert_eq!(transcript.items().iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), ["call", "wake-schedule:wake", "later"]);
+        assert_eq!(transcript.index_of(&item_id("wake")), Some(1));
+        assert_eq!(transcript.index_of(&ItemId::new("later")), Some(2));
+
+        let mut cached = transcript.items().to_vec();
+        cached.swap(1, 2);
+        transcript.replace_all(cached, 4);
+        assert_eq!(transcript.index_of(&item_id("wake")), Some(1));
+        assert_eq!(transcript.index_of(&ItemId::new("later")), Some(2));
     }
 
     #[test]

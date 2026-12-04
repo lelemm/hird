@@ -21,6 +21,7 @@ interface Schedule {
   remaining: number;
   requestedTurn?: string;
   requestedAt?: string;
+  anchor?: { afterItemId?: string };
   handoff?: true;
   turnId?: string;
 }
@@ -111,7 +112,8 @@ export class Wakes {
     this.checkHandoff(rt.id, previous);
     const now = this.clock.now();
     const wake = { id: randomUUID(), root, intervalMs, due: now + intervalMs, total, remaining: total,
-      requestedTurn: rt.activeTurn ?? "", requestedAt: new Date(now).toISOString() };
+      requestedTurn: rt.activeTurn ?? "", requestedAt: new Date(now).toISOString(),
+      anchor: this.core.wakeScheduleAnchor(rt) };
     const updates = previous ? [this.update(rt.id, previous, "replaced")] : [];
     this.save(rt.id, wake, [...updates, this.update(rt.id, wake, "active")]);
     this.dispatches.get(rt.id)?.cancel();
@@ -214,7 +216,7 @@ export class Wakes {
       id: `wake-schedule:${wake.id}`, turnId: wake.requestedTurn ?? "", kind: "notice",
       status: "completed", noticeKind: "info", text,
       startedAt: wake.requestedAt,
-      details: { type: "wakeSchedule", scheduleId: wake.id, state, total: wake.total },
+      details: { type: "wakeSchedule", scheduleId: wake.id, state, total: wake.total, anchor: wake.anchor },
     } };
   }
 

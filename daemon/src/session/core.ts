@@ -100,7 +100,7 @@ import { restoreGeneratedImage } from "../providers/codex/mapping.js";
 import { Emitter } from "../util/emitter.js";
 import { ensureDir, nowIso, randomId, sha256Hex, syncDirectory, writeCompleteSync } from "../util/fsx.js";
 import { GenerationClosed } from "../util/generation.js";
-import { OUTPUT_HEAD_BYTES, Projection, applyDelta, clone, utf8Head } from "./items.js";
+import { OUTPUT_HEAD_BYTES, Projection, applyDelta, clone, utf8Head, wakeScheduleAnchor } from "./items.js";
 import { generateThreadTitle } from "./thread-title.js";
 import { CommandExplanations } from "./command-explanations.js";
 import { Journal, lastSeqOf, type JournalEntry, type JournalOptions, type WakeNotice, isWakeSchedule } from "./journal.js";
@@ -2472,13 +2472,17 @@ export class Core {
           }
         }
         let nativeTurn: string | undefined;
-        const insertSchedules = (turn: string | undefined) => {
+        const insertSchedules = (turn: string | undefined, fallback = false) => {
           if (turn === undefined) return;
+          const unresolved = [];
           for (const row of schedules.get(turn) ?? []) {
-            // Keep the original position even when only its later update survived trim.
-            if (!p.has(row.id)) p.upsert(row);
+            if (p.has(row.id)) continue;
+            const after = wakeScheduleAnchor(row)?.afterItemId;
+            if (!fallback && after && !p.has(after)) unresolved.push(row);
+            else p.upsert(row);
           }
-          schedules.delete(turn);
+          if (unresolved.length) schedules.set(turn, unresolved);
+          else schedules.delete(turn);
         };
         for (const item of base) {
           if (nativeTurn !== item.turnId) {
@@ -2500,7 +2504,7 @@ export class Core {
               && (item.title === "yaac.wake_me_in" || item.title === "yaac: wake_me_in")) {
             const id = /Wake schedule ID: ([0-9a-f-]+)/.exec(item.output ?? "")?.[1];
             const schedule = id ? scheduleById.get(`wake-schedule:${id}`) : undefined;
-            if (schedule?.turnId === item.turnId && !p.has(schedule.id)) p.upsert(schedule);
+            if (schedule?.turnId === item.turnId && !p.has(schedule.id)) p.upsert(schedule, item.id);
           }
         }
         insertSchedules(nativeTurn);
@@ -2541,7 +2545,7 @@ export class Core {
           if (e.event.type === "turnCompleted") insertSchedules(e.event.turnId);
           p.apply(this.restoreJournalEvent(e.event));
         }
-        for (const turn of schedules.keys()) insertSchedules(turn);
+        for (const turn of schedules.keys()) insertSchedules(turn, true);
         for (const item of meshItems) {
           const existing = p.get(item.id);
           if (existing?.kind === "meshSent" && item.kind === "meshSent") existing.receipt = item.receipt;
@@ -4503,6 +4507,17 @@ export class Core {
   async journalMeshNotice(rt: ThreadRuntime, item: Item): Promise<void> {
     if (this.journalOf(rt).entries().some(({ event }) => event.type === "itemCompleted" && event.item.id === item.id)) return;
     await this.appendDurable(rt, { type: "itemCompleted", item });
+  }
+
+  /** Remember the position observed at acceptance, even if the card write fails. */
+  wakeScheduleAnchor(rt: ThreadRuntime): { afterItemId?: string } | undefined {
+    const turnId = rt.activeTurn;
+    if (!turnId) return;
+    const after = rt.journal?.entries().findLast(({ event }) =>
+      (event.type === "itemStarted" || event.type === "itemCompleted") && event.item.turnId === turnId)?.event;
+    const afterItemId = after?.type === "itemStarted" || after?.type === "itemCompleted"
+      ? after.item.id : rt.projection?.items().findLast(item => item.turnId === turnId)?.id;
+    return { afterItemId };
   }
 
   /** Replay-safe upsert of a schedule card at its original transcript position. */

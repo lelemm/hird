@@ -227,6 +227,7 @@ pub(crate) struct UiState {
     pub limits_tip_force: Option<String>,
     /// Focus this request card's first button on the next frame.
     pub focus_card: Option<ItemId>,
+    pub focus_wake: Option<(ThreadKey, String)>,
     /// Scroll the transcript to this item on the next frame.
     pub scroll_to: Option<ItemId>,
     /// Scroll the transcript to the end on the next frame.
@@ -449,6 +450,7 @@ impl UiState {
             pr_more_force: None,
             limits_tip_force: None,
             focus_card: None,
+            focus_wake: None,
             scroll_to: None,
             scroll_end: false,
             away_from_end: None,
@@ -697,6 +699,7 @@ pub(crate) enum Action {
     TakeOver(ThreadKey),
     ContinueBudget(Address),
     StopWake(ThreadKey, String),
+    GoToWakeSchedule(ThreadKey, yaac_core::wake::Destination),
     /// Set, extend or remove an orchestration's time limit (P352); `None` removes it.
     SetTimeLimit(Address, Option<u64>),
     OpenFork(ThreadKey),
@@ -2164,6 +2167,19 @@ impl YaacApp {
                 Action::TakeOver(k) => self.client.take_over(&k),
                 Action::ContinueBudget(r) => self.client.continue_budget(&r),
                 Action::StopWake(key, id) => self.client.stop_wake(&key, &id),
+                Action::GoToWakeSchedule(key, destination) => {
+                    use yaac_core::wake::Destination;
+                    self.client.browser_interaction(Some(&key));
+                    match destination {
+                        Destination::Pinned { id, open_thread } => {
+                            if open_thread {
+                                self.open(&key, None);
+                            }
+                            self.ui.focus_wake = Some((key, id));
+                        }
+                        Destination::Transcript(id) => self.open(&key, Some(id)),
+                    }
+                }
                 Action::SetTimeLimit(r, secs) => self.client.set_time_limit(&r, secs),
                 Action::OpenFork(k) => {
                     if let Some(choice) = yaac_core::fork::default_choice(&self.client.state, &k) {
@@ -7691,6 +7707,50 @@ pub(crate) mod tests {
         let ended = original["wake.schedule.ended"].visual;
         assert!(original["thread.transcript"].visual.contains_rect(ended));
         assert!(!original.contains_key("wake.schedule.sticky"));
+    }
+
+    #[test]
+    fn the_wake_divider_reaches_an_offline_card_and_has_no_link_without_a_destination() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        crate::screenshot::setup(&mut app, "wake-divider");
+        crate::anchors::enable(true);
+        let key = app.client.state.selected_thread().cloned().unwrap();
+        let card = yaac_core::wake::item_id("fixture");
+        let target = app.client.state.targets.iter_mut().find(|target| target.entry.id == key.target).unwrap();
+        target.entry.state.status = yaac_protocol::attach::ConnectionStatus::Offline;
+        assert!(!yaac_core::wake::can_stop(&app.client.state, &key));
+
+        // A docked preview views the worker without selecting it. Its link opens the
+        // worker's thread before focusing the worker's pinned schedule.
+        app.client.state.selection = yaac_core::state::Selection::Thread(threads::orchestrator());
+        let preview = yaac_core::wake::destination(&app.client.state, &key, &card);
+        assert_eq!(preview, Some(yaac_core::wake::Destination::Pinned { id: "fixture".into(), open_thread: true }));
+        app.apply(vec![Action::GoToWakeSchedule(key.clone(), preview.unwrap())]);
+        assert_eq!(app.client.state.selected_thread(), Some(&key));
+
+        let frame = |app: &mut YaacApp, events| {
+            window_frame(&ctx, app, egui::RawInput { screen_rect: screen(), events, ..Default::default() });
+            crate::anchors::snapshot(&ctx)
+        };
+        for _ in 0..4 { frame(&mut app, vec![]); }
+        let focus = crate::thread::wake_card_focus(&key, "fixture");
+        assert!(ctx.memory(|memory| memory.has_focus(focus)));
+        ctx.memory_mut(|memory| memory.surrender_focus(focus));
+        let anchors = frame(&mut app, vec![]);
+        assert!(!anchors.contains_key("wake.schedule.stop"));
+        let pos = anchors["wake.delivery"].hit.expect("divider links to the offline card").center();
+        for pressed in [true, false] {
+            frame(&mut app, vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton {
+                pos, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+        frame(&mut app, vec![]);
+        assert!(ctx.memory(|memory| memory.has_focus(focus)));
+
+        app.client.state.threads.get_mut(&key).unwrap().summary.wake = None;
+        let anchors = frame(&mut app, vec![]);
+        assert!(anchors["wake.delivery"].hit.is_none(), "a divider without an outcome or a pinned card is a label");
     }
 
     #[test]
