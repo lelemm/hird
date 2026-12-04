@@ -498,6 +498,12 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
                     once = true;
                     continue;
                 }
+                if command == "shell.windowGeometry" {
+                    if let Some(geometry) = fit_windows_frame(payload) {
+                        write_frame(&mut stdout, &json!({ "windowGeometry": geometry }))?;
+                    }
+                    continue;
+                }
                 if command == "shell.viewport" {
                     if let (Some(width), Some(height)) = (payload["width"].as_f64(), payload["height"].as_f64())
                         && (0.0..100_000.0).contains(&width) && (0.0..100_000.0).contains(&height)
@@ -631,6 +637,25 @@ fn voice_insert(app: &mut YaacApp, insert: &mut Option<(String, Value)>) {
             *insert = Some((store, json!({ "id": id, "text": words })));
         }
     }
+}
+
+fn fit_windows_frame(payload: &Value) -> Option<Value> {
+    use yaac_core::window_geometry::{Rect, fit};
+    let rect = |value: &Value| -> Option<Rect> {
+        let finite = |name: &str| value[name].as_f64().filter(|n| n.is_finite());
+        Some(Rect { left: finite("left")?, top: finite("top")?, width: finite("width")?, height: finite("height")? })
+    };
+    let work = rect(&payload["work"])?;
+    let frame = rect(&payload["frame"])?;
+    let scale = payload["dpi"].as_f64().filter(|scale| (0.25..=10.0).contains(scale))?;
+    let insets = [payload["insetWidth"].as_f64()?.max(0.0), payload["insetHeight"].as_f64()?.max(0.0)];
+    let placement = fit(work, frame, insets, scale);
+    let rect = placement.visible_frame;
+    Some(json!({
+        "request": payload["request"].as_u64()?,
+        "minimumClient": placement.minimum_client,
+        "frame": { "left": rect.left, "top": rect.top, "width": rect.width, "height": rect.height },
+    }))
 }
 
 fn write_frame(stdout: &mut impl Write, frame: &Value) -> io::Result<()> {

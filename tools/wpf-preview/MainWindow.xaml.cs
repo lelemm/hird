@@ -73,6 +73,7 @@ public partial class MainWindow : Window
         SidebarPane.ObservePrRows(QueueVisiblePrRows);
         AgentsPane.ObservePrRows(QueueVisiblePrRows);
         Loaded += async (_, _) => await StartAsync(connect);
+        InitializeWindowGeometry();
         SourceInitialized += (_, _) => UpdateClientArea();
         LocationChanged += (_, _) => UpdateClientArea();
         DpiChanged += (_, _) => UpdateClientArea();
@@ -235,6 +236,7 @@ public partial class MainWindow : Window
             }
             Send("shell.ready", new { tray = tray is not null });
             ReportViewport();
+            QueueWindowGeometry();
             ReportSystemTheme();
             UpdateVisibility();
             await Task.Run(() => session.RunAsync(
@@ -325,6 +327,7 @@ public partial class MainWindow : Window
             else SetLocalStatus(error.GetString());
         }
         if (frame.TryGetProperty("copy", out var copy)) Send("shell.copy", copy.GetString());
+        if (frame.TryGetProperty("windowGeometry", out var geometry)) ApplyWindowGeometry(geometry);
         DesignResources.Apply(frame.Value("designMetrics"));
         if (captureFile is not null && frame.Value("captureSize") is { ValueKind: JsonValueKind.Array } size)
         {
