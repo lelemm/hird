@@ -235,6 +235,8 @@ pub mod control {
     pub const INPUT_PAD_X: f32 = 12.0;
     /// 6 + 20 + 6 = `HEIGHT`.
     pub const INPUT_PAD_Y: f32 = 6.0;
+    /// A question's free-text editor grows from one row to this many before it scrolls.
+    pub const QUESTION_ANSWER_MAX_ROWS: u32 = 5;
     pub const fn field_height(lines: u32) -> f32 {
         if lines <= 1 { HEIGHT } else { lines as f32 * super::text::UI.line + 2.0 * super::space::M }
     }
@@ -453,7 +455,8 @@ pub fn metrics() -> Value {
         },
         "control": {
             "height": control::HEIGHT, "padX": control::PAD_X, "heightSmall": control::HEIGHT_SMALL, "padXSmall": control::PAD_X_SMALL, "inputPadX": control::INPUT_PAD_X,
-            "inputPadY": control::INPUT_PAD_Y, "toggleW": control::TOGGLE_W, "toggleH": control::TOGGLE_H,
+            "inputPadY": control::INPUT_PAD_Y, "questionAnswerMaxRows": control::QUESTION_ANSWER_MAX_ROWS,
+            "toggleW": control::TOGGLE_W, "toggleH": control::TOGGLE_H,
             "check": control::CHECK, "checkRadius": control::CHECK_RADIUS, "disabledOpacity": control::DISABLED_OPACITY, "meterW": control::METER_W, "meterH": control::METER_H,
         },
         "mark": { "row": mark::ROW, "header": mark::HEADER },

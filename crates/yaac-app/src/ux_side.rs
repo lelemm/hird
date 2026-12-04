@@ -1597,7 +1597,7 @@ pub(crate) fn scrollbar<R>(ui: &mut Ui, p: &Palette, area: Rect, out: &egui::scr
         return;
     }
     let gutter = ux::gutter(area, ux::Axis::Vertical);
-    let resp = ui.interact(gutter, out.id.with("thumb"), egui::Sense::click_and_drag());
+    let resp = ui.interact(gutter, out.id.with("thumb"), egui::Sense::CLICK | egui::Sense::DRAG);
     let max = content - view;
     if (resp.dragged() || resp.clicked())
         && let Some(pt) = resp.interact_pointer_pos()
