@@ -141,6 +141,75 @@ test("a held session inbox retains a Codex notice and an approval settled by ano
   }
 });
 
+for (const active of [true, false]) test(`new Codex notices preserve earlier notices across a daemon restart (${active ? "active turn" : "idle thread"})`, async () => {
+  const home = tmpHome("codex-notice-restart-");
+  const fake = await FakeCodex.start(path.join(home, "codex.sock"));
+  let d: Awaited<ReturnType<typeof startDaemon>> | undefined;
+  let c: Awaited<ReturnType<typeof client>> | undefined;
+  try {
+    backend(fake, home, path.join(home, "native-store"));
+    d = await startDaemon(home, options);
+    c = await client(d);
+    const { instance } = await c.request("providerInstance/add", { opId: opId(), kind: "codex", endpoint: { socket: fake.socket } });
+    const { threadId } = await c.request("thread/start", { opId: opId(), instance: instance.id, cwd: home, input: text("go") });
+    if (!active) {
+      backend(fake, home, path.join(home, "native-store"), "idle");
+      fake.handlers.set("thread/turns/list", () => ({ data: [{ id: turn, status: "completed" }], nextCursor: null }));
+      fake.push({ method: "turn/completed", params: { threadId: native, turn: { id: turn, status: "completed", items: [] } } });
+      await until(() => !d!.core.thread(threadId)!.activeTurn);
+      const { providerIngress } = d.core as unknown as { providerIngress: ProviderIngress };
+      await providerIngress.drain();
+    }
+    const notices = async () => {
+      const { items } = await c!.request("thread/read", { threadId }) as { items: Item[] };
+      return items.flatMap(item => item.kind === "notice" && item.noticeKind === "warning"
+        ? [{ id: item.id, turnId: item.turnId, text: item.text }] : []).sort((a, b) => a.text.localeCompare(b.text));
+    };
+    const warn = (message: string) => fake.push({ method: "guardianWarning", params: { threadId: native, turnId: active ? turn : "", message } });
+    const restart = async (beforeOpen?: () => void) => {
+      await c!.close();
+      await d!.stop("restart the daemon during a native turn");
+      beforeOpen?.();
+      d = await startDaemon(home, options);
+      c = await client(d);
+    };
+    warn("A warning before restart");
+    await until(async () => (await notices()).length === 1);
+    const first = await notices();
+    await restart();
+    assert.deepEqual(await notices(), first);
+    const cursor = path.join(home, "provider-ingress", "applied.json");
+    const before = fs.readFileSync(cursor);
+    warn("B warning after restart");
+    await until(async () => (await notices()).some(item => item.text === "B warning after restart"));
+    const both = await notices();
+    assert.deepEqual(both.map(item => item.text), ["A warning before restart", "B warning after restart"]);
+    assert.deepEqual(both.map(item => item.turnId), active ? [turn, turn] : ["", ""]);
+    assert.deepEqual(both.slice(0, 1), first);
+    assert.notEqual(both[0]?.id, both[1]?.id);
+    // Retain the committed journal and source facts, but restore the earlier applied
+    // cursor, as if the daemon died after the journal sync and before its checkpoint.
+    await restart(() => {
+      assert.notDeepEqual(fs.readFileSync(cursor), before);
+      const dir = path.dirname(cursor);
+      assert.ok(fs.readdirSync(dir).some(name => name.endsWith(".jsonl") &&
+        fs.readFileSync(path.join(dir, name), "utf8").includes(both[1]!.id)));
+      fs.writeFileSync(cursor, before);
+    });
+    assert.deepEqual(await notices(), both);
+    const events = d.core.thread(threadId)!.journal!.entries().flatMap(({ event }) =>
+      (event.type === "itemStarted" || event.type === "itemCompleted") && event.item.kind === "notice" &&
+      event.item.noticeKind === "warning" ? [[event.type, event.item.id]] : []);
+    assert.deepEqual(events, both.flatMap(({ id }) => [["itemStarted", id], ["itemCompleted", id]]));
+    assert.equal(fake.requests("turn/start").length, 1);
+  } finally {
+    await c?.close();
+    await d?.stop("test cleanup");
+    await fake.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("a Codex reply behind a full ingress spool times out without losing the observed prefix", async () => {
   const home = tmpHome("codex-ingress-quota-");
   const fake = await FakeCodex.start(path.join(home, "codex.sock"));

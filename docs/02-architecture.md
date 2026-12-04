@@ -985,6 +985,9 @@ The ingress writer syncs its own files independently of the session journal. Bot
 same storage volume. The applied cursor advances after destination barriers and permits
 reclaiming the covered segments. `yaacd load` reports reserved bytes, committed and
 applied positions, and possible history gaps.
+Codex notifications that become transcript notices get a unique item ID at observation.
+Ingress records keep that ID through replay, so a later notice in the same turn or idle
+thread appears as a separate item after restart.
 
 If the provider can have dropped events upstream during an outage, the daemon retains
 the last verified prefix and shows “History may be incomplete since ‹time›” for the

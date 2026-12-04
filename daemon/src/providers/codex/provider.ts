@@ -283,7 +283,6 @@ interface ThreadState {
   usageAtStart: ThreadTokenUsage | undefined;
   lastUsage: ThreadTokenUsage | undefined;
   plan: Item | null;
-  notices: number;
   lastControl: string;
   /**
    * A `!command` (P344): Codex runs it in its own shell-only turn (`turn`), then YAAC starts
@@ -827,7 +826,6 @@ export class CodexProvider implements HarnessProvider {
         usageAtStart: undefined,
         lastUsage: undefined,
         plan: null,
-        notices: 0,
         lastControl: "",
       };
       this.threads.set(native, st);
@@ -2468,8 +2466,9 @@ export class CodexProvider implements HarnessProvider {
 
   private notice(st: ThreadState, p: Record<string, unknown>, noticeKind: "error" | "warning" | "modelRerouted", text: string, details: unknown): void {
     const turnId = this.turnOf(st, p);
-    st.notices += 1;
-    const item: Item = { id: `notice:${turnId || "thread"}:${st.notices}`, turnId, status: "completed", kind: "notice", noticeKind, text, ...(details ? { details } : {}) };
+    // Codex gives these notifications no item ID. Allocate it once, before ingress records
+    // the item, so replay reuses it and a later notice after a restart has a different ID.
+    const item: Item = { id: randomId("notice:", 16), turnId, status: "completed", kind: "notice", noticeKind, text, ...(details ? { details } : {}) };
     this.emit({ type: "itemStarted", thread: st.native, item });
     this.emit({ type: "itemCompleted", thread: st.native, item });
   }
