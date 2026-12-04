@@ -45,44 +45,67 @@ pub(crate) struct TimelineUi {
     group: Option<ItemId>,
     cursor: Option<(ThreadKey, ItemId)>,
     window: Option<(ThreadKey, tl::Window)>,
-    wheel_region: Option<(ThreadKey, Rect)>,
-    wheel_frame: Option<u64>,
-    wheel_captured: bool,
     pub(crate) native_viewport: Option<(f32, f32)>,
 }
 
 impl TimelineUi {
-    /// Route new wheel input by pointer position and keep its smoothing with the original
-    /// recipient if the pointer leaves the rail before egui finishes processing the input.
-    pub(crate) fn wheel(&mut self, ui: &egui::Ui, key: &ThreadKey, height: f32) -> (bool, f32) {
-        let over_rail = self.wheel_region.as_ref().is_some_and(|(k, rect)| k == key && ui.rect_contains_pointer(*rect));
-        let line = ui.ctx().options(|o| o.input_options.line_scroll_speed);
-        let (points, scrolling) = ui.input(|i| {
-            let points = i.events.iter().filter_map(|event| match event {
-                egui::Event::MouseWheel { unit, delta, modifiers, .. } if !modifiers.command => {
-                    let scale = match unit {
-                        egui::MouseWheelUnit::Point => 1.0,
-                        egui::MouseWheelUnit::Line => line,
-                        egui::MouseWheelUnit::Page => height,
-                    };
-                    Some(-delta.y * scale)
-                }
-                _ => None,
-            }).reduce(|sum, points| sum + points);
-            (points, i.is_scrolling())
-        });
-        if points.is_some() {
-            self.wheel_captured = over_rail;
-        } else if !scrolling {
-            self.wheel_captured = false;
-        }
-        (self.wheel_captured, if self.wheel_captured { points.unwrap_or_default() } else { 0.0 })
+    pub(crate) fn follow(&mut self, key: &ThreadKey) -> bool {
+        self.window.as_mut().is_some_and(|(thread, window)| thread == key && window.follow())
     }
+}
 
-    fn follow(&mut self) {
-        if let Some((_, window)) = &mut self.window {
-            window.follow();
+#[derive(Clone)]
+struct WheelArea {
+    key: ThreadKey,
+    rect: Rect,
+    layer: egui::LayerId,
+}
+
+fn wheel_area_id() -> egui::Id {
+    egui::Id::unique("timeline-wheel-area")
+}
+
+fn wheel_delta_id() -> egui::Id {
+    egui::Id::unique("timeline-wheel-delta")
+}
+
+pub(crate) fn clear_wheel_area(ctx: &egui::Context) {
+    ctx.data_mut(|data| data.remove::<WheelArea>(wheel_area_id()));
+}
+
+/// Divert vertical notches after ordered input delivery and before egui smooths wheel
+/// events. Use the pointer at each event, since a delivered segment can cross the rail.
+pub(crate) fn route_wheel(ctx: &egui::Context, input: &mut egui::RawInput) {
+    let area = ctx.data_mut(|data| {
+        data.remove::<(ThreadKey, f32)>(wheel_delta_id());
+        data.get_temp::<WheelArea>(wheel_area_id())
+    });
+    let Some(area) = area else { return };
+    let options = ctx.options(|o| o.input_options);
+    let mut pointer = ctx.input(|i| i.pointer.hover_pos());
+    let mut points = 0.0;
+    input.events.retain(|event| {
+        match event {
+            egui::Event::PointerMoved(at) | egui::Event::PointerButton { pos: at, .. } => pointer = Some(*at),
+            egui::Event::PointerGone => pointer = None,
+            egui::Event::MouseWheel { unit, delta, modifiers, .. }
+                if !modifiers.matches_any(options.zoom_modifier)
+                    && pointer.is_some_and(|pos| area.rect.contains(pos) && ctx.layer_id_at(pos) == Some(area.layer)) =>
+            {
+                let scale = match unit {
+                    egui::MouseWheelUnit::Point => 1.0,
+                    egui::MouseWheelUnit::Line => options.line_scroll_speed,
+                    egui::MouseWheelUnit::Page => area.rect.height(),
+                };
+                points -= delta.y * scale;
+                return false;
+            }
+            _ => {}
         }
+        true
+    });
+    if points != 0.0 {
+        ctx.data_mut(|data| data.insert_temp(wheel_delta_id(), (area.key, points)));
     }
 }
 
@@ -93,6 +116,9 @@ fn rail_rect(col: Rect, rect: tl::Rect) -> Rect {
 /// "Go to previous / next message" (Alt+PageUp / Alt+PageDown): the prompt before or after the
 /// view, from what was last drawn.
 pub(crate) fn go(app: &mut YaacApp, key: &ThreadKey, forward: bool) {
+    if app.ui.timeline.follow(key) {
+        app.ctx.request_repaint();
+    }
     let Some((k, entries, view_top)) = &app.ui.timeline.last else { return };
     if k != key {
         return;
@@ -101,7 +127,6 @@ pub(crate) fn go(app: &mut YaacApp, key: &ThreadKey, forward: bool) {
     let to = if forward { tl::next(&tops, *view_top) } else { tl::prev(&tops, *view_top) };
     if let Some(i) = to {
         app.ui.timeline.go_to = Some(entries[i].0.clone());
-        app.ui.timeline.follow();
     } else if let Some(t) = app.client.state.transcripts.get(key)
         && let Some(prompts) = &t.prompts
     {
@@ -115,7 +140,6 @@ pub(crate) fn go(app: &mut YaacApp, key: &ThreadKey, forward: bool) {
         };
         if let Some(item) = next.map(|p| p.item_id.clone()) {
             app.ui.timeline.go_to = Some(item.clone());
-            app.ui.timeline.follow();
             app.client.focus_history_item(key, item);
         }
     }
@@ -123,7 +147,7 @@ pub(crate) fn go(app: &mut YaacApp, key: &ThreadKey, forward: bool) {
 
 /// Draw the column at the left of `area`. Returns the prompt or boundary selected.
 #[allow(clippy::too_many_arguments, reason = "the drawing context of one column")]
-pub(crate) fn show(ui: &mut egui::Ui, state: &mut TimelineUi, p: &Palette, key: &ThreadKey, area: Rect, markers: &[Marker<'_>], view: &tl::View, wheel: f32, now: i64, zone: Zone) -> Option<ItemId> {
+pub(crate) fn show(ui: &mut egui::Ui, state: &mut TimelineUi, p: &Palette, key: &ThreadKey, area: Rect, markers: &[Marker<'_>], view: &tl::View, now: i64, zone: Zone) -> Option<ItemId> {
     use crate::{ux, ux_side};
     use yaac_core::design::{menu, row, space};
     use egui::Key;
@@ -137,18 +161,27 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut TimelineUi, p: &Palette, key: 
     }
     let (_, window) = state.window.as_mut().unwrap();
     let mut rail = window.describe(markers, col.height(), view);
-    state.wheel_region = rail.scrollbar.map(|_| (key.clone(), col));
+    ui.data_mut(|data| {
+        if rail.scrollbar.is_some() {
+            data.insert_temp(wheel_area_id(), WheelArea { key: key.clone(), rect: col, layer: ui.layer_id() });
+        } else {
+            data.remove::<WheelArea>(wheel_area_id());
+        }
+    });
     if rail.layout.dashes.is_empty() {
         state.group = None;
         return None;
     }
-    let frame = ui.ctx().cumulative_frame_nr();
-    if wheel != 0.0 && state.wheel_frame != Some(frame) {
-        state.wheel_frame = Some(frame);
-        if window.wheel(&rail, wheel) {
-            rail = window.describe(markers, col.height(), view);
-            state.group = None;
-        }
+    let wheel = ui.data_mut(|data| {
+        let wheel = data.get_temp::<(ThreadKey, f32)>(wheel_delta_id());
+        data.remove::<(ThreadKey, f32)>(wheel_delta_id());
+        wheel
+    });
+    if let Some((thread, points)) = wheel
+        && &thread == key && window.wheel(&rail, points)
+    {
+        rail = window.describe(markers, col.height(), view);
+        state.group = None;
     }
     let prompt = |i: usize| markers.get(i).map(|e| (e.item, e.title, e.at));
     let index_of = |id: &ItemId| markers.iter().position(|marker| marker.item == id);
@@ -314,9 +347,21 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut TimelineUi, p: &Palette, key: 
             card(ui, p, pos2(col.right() + space::S, col.top() + dash.y), candidate.title, candidate.at, more, now, zone);
         }
     }
-    if let Some(start) = window_controls(ui, p, id, col, &rail) {
+    if let Some((start, page_focus)) = window_controls(ui, p, id, col, &rail) {
         window.browse(start);
         state.group = None;
+        if let Some(direction) = page_focus {
+            let next = window.describe(markers, col.height(), view);
+            let destination = match direction {
+                PageDirection::Earlier if next.earlier.is_none() => Some(next.window.start),
+                PageDirection::Later if next.later.is_none() => Some(next.window.end - 1),
+                _ => None,
+            };
+            if let Some((item, _, _)) = destination.and_then(prompt) {
+                state.cursor = Some((key.clone(), item.clone()));
+                ui.memory_mut(|m| m.request_focus(id));
+            }
+        }
         ui.ctx().request_repaint();
     }
     if chosen.is_some() {
@@ -325,12 +370,20 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut TimelineUi, p: &Palette, key: 
     chosen
 }
 
-fn window_controls(ui: &egui::Ui, p: &Palette, id: egui::Id, col: Rect, rail: &tl::Rail) -> Option<usize> {
+#[derive(Clone, Copy)]
+enum PageDirection {
+    Earlier,
+    Later,
+}
+
+/// Returns the new start and, for keyboard or assistive paging, the direction of the activated button.
+fn window_controls(ui: &egui::Ui, p: &Palette, id: egui::Id, col: Rect, rail: &tl::Rail) -> Option<(usize, Option<PageDirection>)> {
     use yaac_core::design::{scroll, text};
 
     let mut start = None;
     let painter = ui.painter_at(col);
-    for (name, page) in [("earlier", &rail.earlier), ("later", &rail.later)] {
+    for (direction, name, page) in [(PageDirection::Earlier, "earlier", &rail.earlier),
+        (PageDirection::Later, "later", &rail.later)] {
         let Some(page) = page else { continue };
         let rect = rail_rect(col, page.bounds);
         let response = ui.interact(rect, id.with(name), Sense::click());
@@ -341,7 +394,7 @@ fn window_controls(ui: &egui::Ui, p: &Palette, id: egui::Id, col: Rect, rail: &t
             crate::ux::focus_ring(&painter, rect, p.focus);
         }
         if response.clicked() {
-            start = Some(page.start);
+            start = Some((page.start, (!response.clicked_by(egui::PointerButton::Primary)).then_some(direction)));
         }
         if response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -378,7 +431,7 @@ fn window_controls(ui: &egui::Ui, p: &Palette, id: egui::Id, col: Rect, rail: &t
             if response.dragged() || !(thumb.top()..=thumb.bottom()).contains(&pos.y) {
                 let next = bar.start_at(pos.y - col.top() - grab);
                 if next != rail.window.start {
-                    start = Some(next);
+                    start = Some((next, None));
                 }
             }
         }
@@ -503,6 +556,112 @@ mod tests {
         entries.iter().map(|(_, top)| top - view_top).collect()
     }
 
+    fn wheel(delta: f32) -> Event {
+        Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: vec2(0.0, delta),
+            modifiers: egui::Modifiers::NONE, phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel }
+    }
+
+    fn grow_last_reply(app: &mut YaacApp) {
+        let transcript = app.client.state.transcripts.get_mut(&threads::parser()).unwrap();
+        let mut reply = transcript.item(&"pl191-a".into()).unwrap().clone();
+        reply.body = yaac_protocol::ItemBody::AgentMessage(yaac_protocol::AgentMessageItem {
+            text: "Another paragraph arrives from the agent.\n\n".repeat(60),
+        });
+        transcript.upsert(reply, transcript.revision + 1);
+    }
+
+    #[test]
+    fn live_output_preserves_rail_browsing_until_a_transcript_scroll() {
+        let ctx = egui::Context::default();
+        let mut app = app_with_scene(&ctx, Scene::TimelineWindow(192));
+        crate::anchors::enable(true);
+        settle(&mut app, &ctx);
+        let bottom = crate::anchors::snapshot(&ctx);
+        click(&mut app, &ctx, bottom["timeline.earlier"].hit.unwrap().center());
+        settle(&mut app, &ctx);
+        let view = view_tops(&app);
+        let thumb = || crate::anchors::snapshot(&ctx)["timeline.scrollbar"].visual;
+        let browsed = thumb();
+        grow_last_reply(&mut app);
+        settle(&mut app, &ctx);
+        assert_ne!(view_tops(&app), view, "live output advances the pinned viewport");
+        assert_eq!(thumb(), browsed);
+        frame(&mut app, &ctx, vec![Event::PointerMoved(pos2(500.0, 300.0)), wheel(2.0)]);
+        settle(&mut app, &ctx);
+        assert!(thumb().top() > browsed.top());
+    }
+
+    #[test]
+    fn next_message_resumes_following_without_a_jump_target() {
+        let ctx = egui::Context::default();
+        let mut app = app_with_scene(&ctx, Scene::TimelineWindow(192));
+        crate::anchors::enable(true);
+        grow_last_reply(&mut app);
+        settle(&mut app, &ctx);
+        let bottom = crate::anchors::snapshot(&ctx);
+        click(&mut app, &ctx, bottom["timeline.earlier"].hit.unwrap().center());
+        settle(&mut app, &ctx);
+        assert!(crate::anchors::snapshot(&ctx).contains_key("timeline.later"));
+        let view = view_tops(&app);
+        crate::timeline::go(&mut app, &threads::parser(), true);
+        assert!(app.ui.timeline.go_to.is_none());
+        settle(&mut app, &ctx);
+        assert!(!crate::anchors::snapshot(&ctx).contains_key("timeline.later"));
+        assert_eq!(view_tops(&app), view);
+    }
+
+    #[test]
+    fn wheel_events_in_one_segment_keep_their_original_recipients() {
+        let ctx = egui::Context::default();
+        let mut app = app_with_scene(&ctx, Scene::TimelineWindow(192));
+        crate::anchors::enable(true);
+        settle(&mut app, &ctx);
+        let area = crate::anchors::snapshot(&ctx)["timeline"].visual;
+        let events = vec![
+            Event::PointerMoved(area.center()), wheel(1.0),
+            Event::PointerMoved(pos2(500.0, area.center().y)), wheel(2.0),
+            Event::PointerMoved(area.center()), wheel(4.0),
+        ];
+        let input = egui::RawInput { events, ..Default::default() };
+        let _ = ctx.run_ui(input, |ui| {
+            let wheel_events: Vec<_> = ui.input(|i| i.events.iter().filter_map(|event| match event {
+                Event::MouseWheel { delta, .. } => Some(delta.y),
+                _ => None,
+            }).collect());
+            assert_eq!(wheel_events, [2.0]);
+            let (_, points) = ui.data(|d| d.get_temp::<(yaac_core::ThreadKey, f32)>(super::wheel_delta_id())).unwrap();
+            let line = ctx.options(|o| o.input_options.line_scroll_speed);
+            assert_eq!(points, -5.0 * line);
+        });
+    }
+
+    #[test]
+    fn keyboard_paging_that_removes_its_button_focuses_the_nearest_dash() {
+        let ctx = egui::Context::default();
+        let mut app = app_with_scene(&ctx, Scene::TimelineWindow(192));
+        crate::anchors::enable(true);
+        settle(&mut app, &ctx);
+        let key = threads::parser();
+        let rail = egui::Id::unique(("thread-timeline", &key));
+        let prompts = app.client.state.transcripts[&key].prompts.as_ref().unwrap();
+        let last_start = prompts.len() - app.ui.timeline.dashes.len();
+        let edges = [(1, "earlier", prompts.first().unwrap().item_id.clone()),
+            (last_start - 1, "later", prompts.last().unwrap().item_id.clone())];
+        for (start, edge, item) in edges {
+            app.ui.timeline.window.as_mut().unwrap().1.browse(start);
+            settle(&mut app, &ctx);
+            let button = rail.with(edge);
+            ctx.memory_mut(|m| m.request_focus(button));
+            frame(&mut app, &ctx, vec![Event::Key { key: egui::Key::Space, physical_key: None,
+                pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }]);
+            frame(&mut app, &ctx, vec![Event::Key { key: egui::Key::Space, physical_key: None,
+                pressed: false, repeat: false, modifiers: egui::Modifiers::NONE }]);
+            assert!(!crate::anchors::snapshot(&ctx).contains_key(&format!("timeline.{edge}")));
+            assert!(ctx.memory(|m| m.has_focus(rail)));
+            assert_eq!(app.ui.timeline.cursor.as_ref().unwrap().1, item);
+        }
+    }
+
     #[test]
     fn the_windowed_rail_pages_and_drags_without_scrolling_the_transcript() {
         let ctx = egui::Context::default();
@@ -526,13 +685,12 @@ mod tests {
         assert_eq!(view_tops(&app), view);
 
         frame(&mut app, &ctx, vec![
-            Event::PointerMoved(earlier),
-            Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: vec2(0.0, 1.0),
-                modifiers: egui::Modifiers::NONE, phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel },
+            Event::PointerMoved(earlier), wheel(1.0),
         ]);
         let anchors = crate::anchors::snapshot(&ctx);
         assert!(anchors["timeline.scrollbar"].visual.top() < thumb.top());
         assert_eq!(view_tops(&app), view);
+        assert!(!ctx.input(|i| i.is_scrolling()), "a rail notch never enters egui wheel smoothing");
 
         let bar = anchors["timeline.scrollbar"];
         frame(&mut app, &ctx, vec![Event::PointerMoved(pos2(500.0, earlier.y))]);
@@ -580,10 +738,7 @@ mod tests {
 
         let menu = format!("menu.item.timeline.prompt.{selected}");
         assert!(!crate::anchors::snapshot(&ctx).contains_key(&menu));
-        let cell = crate::anchors::snapshot(&ctx).iter().filter(|(id, _)| id.starts_with("timeline.cell."))
-            .filter(|(_, anchor)| anchor.hit.is_some_and(|r| r.bottom() > dashes[index].center().y))
-            .min_by(|(_, a), (_, b)| a.visual.top().total_cmp(&b.visual.top())).unwrap().1.hit.unwrap().center();
-        click(&mut app, &ctx, cell);
+        click(&mut app, &ctx, dashes[index].center());
         // The cell opens the prompt list. Selecting the exact prompt is what reads it.
         frame(&mut app, &ctx, vec![]);
         assert!(app.client.state.transcripts[&key].item(&selected).is_none());

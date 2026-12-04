@@ -3626,6 +3626,7 @@ impl YaacApp {
         // Screenshot collection above reads the completed frame. The painters below
         // publish this frame's anchors afresh, including when a panel has scrolled away.
         crate::anchors::clear(&ctx);
+        crate::timeline::clear_wheel_area(&ctx);
         if let Some(page) = self.ui.ux_sheet.as_deref().and_then(yaac_core::design::sheet::page) {
             crate::ux_sheet::show(ui, &p, ui.max_rect().min, &page);
             return;

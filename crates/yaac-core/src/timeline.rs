@@ -148,7 +148,6 @@ const SCROLL_ACTIVE: f32 = 4.0;
 #[derive(Clone, Debug, PartialEq)]
 pub struct View {
     pub prompts: Range<usize>,
-    pub offset: f32,
     pub at_start: bool,
     pub at_end: bool,
 }
@@ -193,12 +192,12 @@ pub struct Rail {
     pub marks: Rect,
 }
 
-/// Keeps manual rail browsing until the transcript moves. While following, keep the
-/// previous window when it still contains the viewport, avoiding needless dash motion.
+/// Keeps manual rail browsing until a transcript navigation explicitly resumes following.
+/// While following, keep the previous window when it still contains the viewport.
 #[derive(Debug, Default)]
 pub struct Window {
     start: usize,
-    view: Option<View>,
+    initialized: bool,
     browsing: bool,
 }
 
@@ -208,8 +207,9 @@ impl Window {
         self.browsing = true;
     }
 
-    pub fn follow(&mut self) {
-        self.browsing = false;
+    /// Returns whether manual browsing was active.
+    pub fn follow(&mut self) -> bool {
+        std::mem::take(&mut self.browsing)
     }
 
     /// Scroll in logical points. A nonzero discrete wheel event always steps at least one mark.
@@ -240,10 +240,7 @@ impl Window {
         if height <= 0.0 || count == 0 || (count < MIN_ENTRIES && markers[0].prompt.is_some()) {
             return Rail::default();
         }
-        let previous = self.view.replace(view.clone());
-        if previous.as_ref() != Some(view) {
-            self.follow();
-        }
+        let initial = !std::mem::replace(&mut self.initialized, true);
         let overflow = count as f32 * WINDOW_PITCH > height;
         // Leave room for both page buttons throughout browsing, so the capacity stays
         // constant when only one button remains at either end.
@@ -256,18 +253,23 @@ impl Window {
         let highlighted = markers.iter().position(in_view)
             .zip(markers.iter().rposition(in_view)).map_or(0..0, |(first, last)| first..last + 1);
         if !self.browsing {
-            self.start = match highlighted.clone() {
-                _ if view.at_end => last_start,
-                _ if view.at_start => 0,
-                range if !range.is_empty() => {
-                    let low = range.end.saturating_sub(capacity).min(range.start);
-                    if previous.is_none() {
-                        range.start.saturating_sub(capacity.saturating_sub(range.len()) / 2).min(last_start)
-                    } else {
-                        self.start.clamp(low, range.start).min(last_start)
-                    }
-                }
-                _ => self.start,
+            let preferred = if view.at_end {
+                last_start
+            } else if view.at_start {
+                0
+            } else if initial && !highlighted.is_empty() {
+                highlighted.start.saturating_sub(capacity.saturating_sub(highlighted.len()) / 2)
+            } else {
+                self.start
+            };
+            self.start = if highlighted.is_empty() {
+                preferred.min(last_start)
+            } else {
+                // Compaction marks can extend past the first or last visible prompt. The
+                // transcript edge is a preference within the starts that keep prompts visible.
+                let high = highlighted.start.min(last_start);
+                let low = highlighted.end.saturating_sub(capacity).min(high);
+                preferred.clamp(low, high)
             };
         }
         let window = self.start..self.start + capacity;
@@ -517,7 +519,7 @@ mod tests {
     }
 
     fn rail_view(first: usize, end: usize) -> View {
-        View { prompts: first..end, offset: first as f32 * 100.0, at_start: false, at_end: false }
+        View { prompts: first..end, at_start: false, at_end: false }
     }
 
     #[test]
@@ -581,10 +583,41 @@ mod tests {
             assert_eq!(rail.window, 60..80);
             assert_eq!(rail.highlighted, 97..100);
             assert_eq!(rail.later.unwrap().start, 80);
+            assert!(window.follow());
             let rail = window.describe(markers, 304.0, &rail_view(46, 50));
             assert_eq!(rail.window, 46..66);
             let rail = window.describe(markers, 304.0, &rail_view(49, 52));
             assert_eq!(rail.window, 46..66, "following leaves a window that still fits in place");
+        });
+    }
+
+    #[test]
+    fn a_resize_keeps_the_last_prompt_visible_before_trailing_compactions() {
+        rail_with(104, |markers| {
+            let mut markers = markers.to_vec();
+            for marker in &mut markers[100..] {
+                marker.prompt = None;
+            }
+            let mut window = Window::default();
+            let view = View { at_end: true, ..rail_view(99, 100) };
+            assert_eq!(window.describe(&markers, 304.0, &view).window, 84..104);
+            let rail = window.describe(&markers, 100.0, &view);
+            assert_eq!(rail.highlighted, 99..100);
+            assert_eq!(rail.window, 99..102);
+        });
+    }
+
+    #[test]
+    fn appended_output_does_not_reset_manual_browsing() {
+        rail_with(101, |markers| {
+            let mut window = Window::default();
+            let view = View { at_end: true, ..rail_view(99, 100) };
+            let rail = window.describe(&markers[..100], 304.0, &view);
+            window.browse(rail.earlier.unwrap().start);
+            let live_view = View { at_end: true, ..rail_view(100, 101) };
+            assert_eq!(window.describe(markers, 304.0, &live_view).window, 60..80);
+            assert!(window.follow());
+            assert_eq!(window.describe(markers, 304.0, &live_view).window, 81..101);
         });
     }
 
