@@ -15,6 +15,7 @@ namespace Yaac.WpfPreview.Views;
 
 public partial class SettingsView : UserControl
 {
+    internal bool CatalogueLoading { get; private set; }
     public event Action<string, object?>? Command;
 
     public bool IsRecordingShortcut => capturing is not null;
@@ -61,6 +62,7 @@ public partial class SettingsView : UserControl
             _ => "settings"
         };
         var page = Str(view, "page");
+        CatalogueLoading = Flag(view, "catalogLoading");
         modeShown = mode;
         closeAllowed = Flag(view, "closeAllowed", true);
         settingPage = true;

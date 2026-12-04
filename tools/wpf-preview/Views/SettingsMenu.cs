@@ -9,6 +9,7 @@ namespace Yaac.WpfPreview.Views;
 public partial class SettingsView
 {
     private Button? settingsMenuOpener;
+    private Action<string?>? settingsMenuPreview;
     internal bool SettingsMenuOpen => settingsMenuOpener is not null;
 
     private void SettingsSizeChanged(object sender, SizeChangedEventArgs args)
@@ -99,13 +100,16 @@ public partial class SettingsView
     {
         if (settingsMenuOpener is not { } opener) return;
         settingsMenuOpener = null;
+        settingsMenuPreview?.Invoke(null);
+        settingsMenuPreview = null;
         SettingsMenuLayer.Visibility = Visibility.Collapsed;
         SettingsMenuCanvas.Children.Clear();
         if (opener.IsVisible) opener.Focus();
     }
 
     private void OpenSettingsMenu(Button opener, IEnumerable<(string Id, string Label, bool Checked, string? Reason)> entries,
-        Action<string> choose, string scope, bool pageMenu = false, IReadOnlyDictionary<string, string>? trailing = null)
+        Action<string> choose, string scope, bool pageMenu = false, IReadOnlyDictionary<string, string>? trailing = null,
+        Action<string?>? preview = null)
     {
         if (settingsMenuOpener == opener)
         {
@@ -156,6 +160,11 @@ public partial class SettingsView
             item.SetResourceReference(HeightProperty, "Design.row.one");
             AutomationProperties.SetName(item, entry.Label);
             AutomationProperties.SetAutomationId(item, "menu.item.settings." + scope + "." + entry.Id);
+            if (preview is not null && item.IsEnabled)
+            {
+                item.MouseEnter += (_, _) => preview(entry.Id);
+                item.GotKeyboardFocus += (_, _) => preview(entry.Id);
+            }
             menu.Items.Add(item);
             if (entry.Checked) menu.SelectedItem = item;
         }
@@ -189,6 +198,7 @@ public partial class SettingsView
         Canvas.SetLeft(plate, position.X);
         Canvas.SetTop(plate, position.Y);
         settingsMenuOpener = opener;
+        settingsMenuPreview = preview;
         SettingsMenuCanvas.Children.Add(plate);
         SettingsMenuLayer.Visibility = Visibility.Visible;
         menu.SelectedItem ??= menu.Items.OfType<ListBoxItem>().FirstOrDefault(item => item.IsEnabled);

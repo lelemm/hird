@@ -37,12 +37,12 @@ pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
     section(ui, &p, "theme", "Color");
     let bounds = row_rect(ui, row::ONE);
     let width = selector_name_width(ui, bounds.width(), &view.mode.label);
-    label(ui, &p, "themeMode", "Theme", None, bounds, width);
+    label(ui, &p, "themeMode", model::THEME_NAME, None, bounds, width);
     if let Some(id) = preferences::selector(
         ui,
         app,
         SettingId::ThemeMode,
-        "Theme",
+        model::THEME_NAME,
         &view.mode,
         bounds.right(),
         bounds.center().y,
@@ -59,7 +59,7 @@ pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
 
     ui.add_space(space::XL);
     let head = row_rect(ui, row::ONE);
-    let import = button_text("Import JSON…");
+    let import = button_text(model::IMPORT_THEME);
     let button = right_button(ui, head, &import);
     let title = head.with_max_x(button.left() - space::L);
     let ink = single_line(ui, title, "Custom themes", text::SECTION, p.text, false);
@@ -75,14 +75,14 @@ pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
     let reason = app
         .theme_import
         .importing()
-        .then_some("A theme import is already in progress.");
+        .then_some(model::THEME_IMPORT_BUSY);
     if quiet_action(
         ui,
         &p,
         button,
         "settings.action.importTheme",
-        "Import JSON…",
-        "Import JSON…",
+        model::IMPORT_THEME,
+        model::IMPORT_THEME,
         reason,
     ) {
         app.import_theme();
@@ -104,7 +104,7 @@ pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
 
     section(ui, &p, "fonts", "Fonts");
     if !app.fonts.catalog_ready {
-        paragraph(ui, &p, "Loading installed fonts…", text::CAPTION);
+        paragraph(ui, &p, model::FONTS_LOADING, text::CAPTION);
         ui.add_space(space::XS);
     }
     font_row(ui, app, Role::Normal, SettingId::NormalFont, &view.normal);
@@ -249,22 +249,22 @@ fn stepper(ui: &mut Ui, p: &Palette, size: &SizeStepper) -> Option<SizeAction> {
     );
     let smaller = larger.translate(vec2(-width - icon.x, 0.0));
     let reset_bounds = bounds.with_max_x(smaller.left() - space::L);
-    let reset = right_button(ui, reset_bounds, &button_text("Reset"));
+    let reset = right_button(ui, reset_bounds, &button_text(model::RESET_SIZE));
     label(
         ui,
         p,
         "fontSize",
-        "Font size",
-        Some("Scales the whole window."),
+        model::FONT_SIZE_NAME,
+        Some(model::FONT_SIZE_CAPTION),
         bounds,
         reset.left() - bounds.left() - space::L,
     );
 
     let mut changed = None;
     for (control, id, rect, ink, name) in [
-        (SizeAction::Reset, "reset", reset, "Reset", "Reset"),
-        (SizeAction::Smaller, "smaller", smaller, "−", "Smaller"),
-        (SizeAction::Larger, "larger", larger, "+", "Larger"),
+        (SizeAction::Reset, "reset", reset, model::RESET_SIZE, model::RESET_SIZE),
+        (SizeAction::Smaller, "smaller", smaller, model::SMALLER_SIZE, "Smaller"),
+        (SizeAction::Larger, "larger", larger, model::LARGER_SIZE, "Larger"),
     ] {
         if quiet_action(
             ui,
@@ -307,7 +307,7 @@ fn font_row(ui: &mut Ui, app: &mut YaacApp, role: Role, setting: SettingId, row:
     let button = right_button(
         ui,
         bounds.with_max_x(right - control::PAD_X),
-        &button_text("Import font…"),
+        &button_text(model::IMPORT_FONT),
     );
     label(
         ui,
@@ -321,14 +321,14 @@ fn font_row(ui: &mut Ui, app: &mut YaacApp, role: Role, setting: SettingId, row:
     let disabled = app
         .fonts
         .importing()
-        .then_some("A font import is already in progress.");
+        .then_some(model::FONT_IMPORT_BUSY);
     if quiet_action(
         ui,
         &p,
         button,
         &format!("settings.row.{id}.action.import"),
-        "Import font…",
-        "Import font…",
+        model::IMPORT_FONT,
+        model::IMPORT_FONT,
         disabled,
     ) {
         app.import_font(role);

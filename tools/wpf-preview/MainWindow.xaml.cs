@@ -209,7 +209,8 @@ public partial class MainWindow : Window
             // Document decoding and terminal painting run independently of the first browser view.
             // Let their dispatcher work finish before recording the fixture.
             for (int attempt = 0; attempt < 24 &&
-                (!BrowserPane.PaneCaptureReady || panelTabs is { PaneCaptureReady: false }); attempt++)
+                (!BrowserPane.PaneCaptureReady || panelTabs is { PaneCaptureReady: false } ||
+                 settingsOpen && SettingsPane.CatalogueLoading); attempt++)
                 await Task.Delay(50);
             ApplyCommanderCapturePose();
             if (settingsOpen)

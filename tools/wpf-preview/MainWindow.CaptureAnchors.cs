@@ -246,7 +246,10 @@ public partial class MainWindow
                 var clip = new Rect(size);
                 if (viewport is not null && viewport.IsAncestorOf(control))
                     clip = Rect.Intersect(clip, BoundsIn(viewport, root));
-                var bounds = Rect.Intersect(BoundsIn(control, root), clip);
+                var controlBounds = BoundsIn(control, root);
+                if (CaptureDescendant<Border>(control, "AppearanceSample") is { } appearanceSample)
+                    controlBounds.Height = Math.Max(0, BoundsIn(appearanceSample, root).Top - controlBounds.Top);
+                var bounds = Rect.Intersect(controlBounds, clip);
                 var visual = control is CheckBox && CaptureDescendant<Border>(control, "Track") is { } track
                     ? Rect.Intersect(BoundsIn(track, root), clip) : bounds;
                 var labelButton = CaptureDescendant<Button>(control, "SettingNameAction");
