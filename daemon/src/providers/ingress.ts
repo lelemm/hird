@@ -324,12 +324,22 @@ export class ProviderIngress {
   private async applyOne(record: Positioned<ProviderEvent>): Promise<void> {
     const id = `${record.source.generation}:${record.source.ordinal}`;
     const original = this.callbacks.get(id);
+    let notify = original?.committed;
+    const confirm = (error?: unknown) => {
+      const callback = notify;
+      notify = undefined;
+      callback?.(error);
+    };
     try {
       if (!validFact(record.fact)) throw new Error(`invalid provider fact at ingress position ${record.position}`);
-      await this.apply(record, original !== undefined);
-      original?.committed?.();
+      // A durable ending lets the adapter release the old turn before Core
+      // considers the thread idle. The ingress cursor still waits for all work.
+      const observed = notify && record.fact.type === "turnCompleted"
+        ? { ...record, fact: { ...record.fact, persisted: confirm } } : record;
+      await this.apply(observed, original !== undefined);
+      confirm();
     } catch (error) {
-      original?.committed?.(error);
+      confirm(error);
       throw error;
     } finally {
       this.callbacks.delete(id);
