@@ -19,7 +19,8 @@ Source and notices
 
 Mesa WGL/Gallium, llvmpipe, Mesa OpenGL/GLSL/NIR and Mesa utility libraries
 are built from Mesa 26.3.1 with the publisher's patches at the recipe commit.
-LICENSE-Mesa.txt contains Mesa's license inventory, texts and copyright notices.
+LICENSE-Mesa.txt includes Mesa's licenses and copyright notices, including
+the BSD notices for the bundled xxHash and SoftFloat source.
   https://archive.mesa3d.org/mesa-26.3.1.tar.xz
   SHA-256: 4e4e438eac7b840a9383988cbb7c08dad8041da544b9319fc26d319fa7348961
 
