@@ -2818,26 +2818,31 @@ mod tests {
         let page = view(&app, None);
         assert_eq!(page["page"], "hubs");
         let rows = &page["sections"][0]["rows"];
-        assert_eq!(rows[0]["label"], "✓ This PC");
+        assert_eq!(rows[0]["label"], "This PC");
+        assert_eq!(rows[0]["selected"], true);
         let remove = rows[0]["actions"].as_array().unwrap().iter().find(|a| a["id"] == "hubs.removeLocal").unwrap();
         assert_eq!(remove["enabled"], true, "This PC can be removed: its hub is retired (P435)");
         assert!(remove.get("confirm").is_none(), "its confirmation is a panel of its own");
         let select = &rows[1]["actions"][0];
         assert_eq!((select["id"].as_str(), select["values"]["index"].as_u64()), (Some("hubs.select"), Some(1)));
+        command(&mut app, &mut None, "settings.action", &json!({ "id": "hubs.openAdd" })).unwrap();
         command(&mut app, &mut None, "settings.action", &json!({ "id": "hubs.add", "values": { "address": "", "label": "" } })).unwrap();
-        assert!(view(&app, None)["sections"][1]["rows"][0]["status"].as_str().unwrap().contains("Tailscale name"));
+        let add_page = view(&app, None);
+        let add = add_page["sections"].as_array().unwrap().iter().find(|section| section["id"] == "addHub").unwrap();
+        assert!(add["rows"][0]["status"].as_str().unwrap().contains("Tailscale name"));
 
-        // Rename…: a dialog with the label; the label wins over the hub's own name, empty goes back.
+        // Rename…: the inline form starts with the label, and leaving it empty returns to the hub's own name.
         let rename = rows[1]["actions"].as_array().unwrap().iter().find(|a| a["id"] == "hubs.rename").unwrap();
         command(&mut app, &mut None, "settings.action", &json!({ "id": "hubs.rename", "values": rename["values"] })).unwrap();
-        let dialog = crate::wpf::dialogs::view(&app);
-        assert_eq!((dialog["id"].as_str(), dialog["fields"][0]["value"].as_str()), (Some("hubRename"), Some("Lab")));
-        crate::wpf::dialogs::command(&mut app, "dialog.submit", &json!({ "id": "hubRename", "values": { "label": " Home " } })).unwrap();
+        let rename_page = view(&app, None);
+        let form = rename_page["sections"].as_array().unwrap().iter().find(|section| section["id"] == "renameHub").unwrap();
+        assert_eq!(form["rows"][0]["fields"][0]["value"], "Lab");
+        command(&mut app, &mut None, "settings.action", &json!({ "id": "hubs.saveRename", "values": { "label": " Home " } })).unwrap();
         assert!(app.ui.hub_rename.is_none());
         assert_eq!(crate::wpf::hubs_view(&app)["list"][1]["name"], "Home");
         assert_eq!(crate::wpf::hubs_view(&app)["badge"], "T");
         command(&mut app, &mut None, "settings.action", &json!({ "id": "hubs.rename", "values": rename["values"] })).unwrap();
-        crate::wpf::dialogs::command(&mut app, "dialog.submit", &json!({ "id": "hubRename", "values": { "label": "" } })).unwrap();
+        command(&mut app, &mut None, "settings.action", &json!({ "id": "hubs.saveRename", "values": { "label": "" } })).unwrap();
         assert_eq!(crate::wpf::hubs_view(&app)["list"][1]["name"], "lab");
 
         // Transfer hub to…: ineligible targets greyed with why; Transfer only once one is picked.
@@ -2849,7 +2854,7 @@ mod tests {
         ]));
         let transfer = |app: &YaacApp| {
             let v = view(app, None);
-            let hub = v["sections"].as_array().unwrap().iter().find(|s| s["id"] == "hub").unwrap().clone();
+            let hub = v["sections"].as_array().unwrap().iter().find(|s| s["id"] == "transfer").unwrap().clone();
             hub["rows"].as_array().unwrap().clone()
         };
         let rows = transfer(&app);
@@ -2943,7 +2948,9 @@ mod tests {
         let local = TargetId::new("local");
         let remote = TargetId::new("devbox");
         let toggle = |app: &YaacApp, target: &TargetId| {
-            providers(app, Some(target))["sections"][1]["rows"][0]["actions"][0].clone()
+            let page = providers(app, Some(target));
+            page["sections"][0]["rows"].as_array().unwrap().iter().find(|row| row["id"] == "automatic")
+                .unwrap()["actions"][0].clone()
         };
         assert_eq!(toggle(&app, &local)["id"], "providers.sessionDiscovery");
         assert_eq!(toggle(&app, &local)["checked"], true);
@@ -3037,7 +3044,7 @@ mod tests {
         target.providers.clear();
 
         let view = providers(&app, Some(&local));
-        let refresh = &view["sections"][0]["rows"][0]["actions"][0];
+        let refresh = &view["sections"][0]["actions"][0];
         assert_eq!(refresh["id"], "providers.refresh");
         assert_eq!(refresh["enabled"], true);
         assert_eq!(refresh["values"], json!({ "target": local }));
