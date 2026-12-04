@@ -223,8 +223,8 @@ public partial class ComposerView
             AutomationProperties.SetAutomationId(button, $"composer.commands.{id[(id.IndexOf(':') + 1)..]}.{commandVerb}");
         if (id == "model")
         {
-            button.Height = 32;
-            button.Margin = new Thickness(4, 0, 4, 0);
+            button.SetResourceReference(HeightProperty, "Design.control.height");
+            button.SetResourceReference(MarginProperty, "Design.space.xs.horizontal");
         }
         if (id is "fast" or "speed")
             SetSpeedIcon(button, id == "speed");

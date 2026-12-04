@@ -104,7 +104,7 @@
               <ControlTemplate TargetType="Button">
                 <Grid Background="Transparent">
                   <Border x:Name="EyeFace" Height="{DynamicResource Design.control.heightSmall}" VerticalAlignment="Center"
-                          CornerRadius="{DynamicResource Design.radius.control.corners}" Padding="8,0">
+                          CornerRadius="{DynamicResource Design.radius.control.corners}" Padding="{DynamicResource Design.control.padXSmall.horizontal}">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                       <TextBlock x:Name="EyeGlyph" Text="{DynamicResource Design.icons.eye}" FontFamily="{DynamicResource YaacIconFont}"
                                  FontSize="{DynamicResource Design.row.icon}" Width="{DynamicResource Design.row.icon}" Foreground="{DynamicResource YaacMuted}"
