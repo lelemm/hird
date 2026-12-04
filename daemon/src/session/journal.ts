@@ -316,7 +316,9 @@ export class Journal {
     this.meta.trimmedThrough = this.list[0] ? this.list[0].seq - 1 : this.meta.headSeq;
     if (this.meta.trimmedThrough > 0) this.meta.complete = false;
     const newGap = this.inspectCoverage();
-    if (deferWriter && !newGap && primary !== undefined && fallback === undefined) return false;
+    // An empty sealed journal has no replay inode yet. Opening one here would
+    // manufacture a lineage mismatch before the seal can be verified.
+    if (deferWriter && !newGap && fallback === undefined) return false;
     this.openReplayWriter(fallback !== undefined);
     return newGap;
   }

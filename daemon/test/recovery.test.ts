@@ -21,13 +21,90 @@ import { UploadStore } from "../src/session/uploads.js";
 import { fsio, sha256Hex, writeAtomic } from "../src/util/fsx.js";
 import { Persistence } from "../src/util/persist.js";
 import { recoveryBytes } from "../src/util/recovery.js";
-import { client, fakeOf, FAKE, opId, startDaemon, startThread, text, tmpHome, until, waitTurnDone } from "./helpers.js";
+import { client, fakeOf, FAKE, opId, readAll, startDaemon, startThread, text, tmpHome, until, waitTurnDone } from "./helpers.js";
 
 function gate(): { promise: Promise<void>; resolve: () => void } {
   let resolve!: () => void;
   const promise = new Promise<void>((done) => { resolve = done; });
   return { promise, resolve };
 }
+
+test("a checkpointed question with missing native metadata remains readable after an offline restart", { skip: process.platform === "win32" }, async (t) => {
+  const home = tmpHome("yaac-index-question-");
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const env = { YAAC_FAKE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0" };
+  const child = `
+    import fs from "node:fs";
+    import path from "node:path";
+    import { codexProviderFactory } from ${JSON.stringify(new URL("../src/providers/codex/index.js", import.meta.url).href)};
+    import { FakeCodex, fixture, rpcError } from ${JSON.stringify(new URL("./fixtures/codex/fake-codex.js", import.meta.url).href)};
+    import { client, opId, readAll, startDaemon, until } from ${JSON.stringify(new URL("./helpers.js", import.meta.url).href)};
+    const home = process.argv[1];
+    const fake = await FakeCodex.start(path.join(home, "codex.sock"), {
+      userAgent: "test", codexHome: path.join(home, "codex-fixture"), platformFamily: "unix", platformOs: "linux"
+    });
+    fake.handlers.set("account/read", () => ({ account: { type: "apiKey" }, requiresOpenaiAuth: true }));
+    fake.handlers.set("model/list", () => ({ data: [], nextCursor: null }));
+    fake.handlers.set("thread/list", () => ({ data: [], nextCursor: null }));
+    fake.handlers.set("thread/read", () => rpcError(-32600, "rollout not yet materialized"));
+    const daemon = await startDaemon(home, { env: ${JSON.stringify(env)}, factories: [codexProviderFactory] });
+    const c = await client(daemon);
+    await c.request("providerInstance/add", { opId: opId(), kind: "codex", endpoint: { socket: fake.socket } });
+    const { request } = fixture("user-input.json");
+    fake.push(request);
+    const { id } = await until(async () => (await c.request("thread/sync", {})).changed.find(row =>
+      row.nativeId === request.params.threadId && row.state === "needsAttention"), "the pending question");
+    const pending = (await readAll(c, id)).flatMap(page => page.items).find(item => item.kind === "request");
+    if (!pending || pending.state !== "pending") throw new Error("the pending request is not readable");
+    const storage = daemon.core.providerIngress.storage;
+    await until(() => storage.progress.applied > 0 && storage.progress.applied === storage.progress.committed, "the ingress checkpoint");
+    const { token } = await c.request("thread/sync", {});
+    fs.writeFileSync(path.join(home, "index-question.json"), JSON.stringify({ id, token, requestId: pending.requestId }));
+    process.kill(process.pid, "SIGKILL");`;
+  await assert.rejects(promisify(execFile)(process.execPath, ["--input-type=module", "-e", child, home], { timeout: 15_000 }), { signal: "SIGKILL" });
+  const { id, token, requestId } = JSON.parse(fs.readFileSync(path.join(home, "index-question.json"), "utf8"));
+  const daemon = await startDaemon(home, { env, factories: [] });
+  const host = await client(daemon);
+  try {
+    const listing = await host.request<ThreadSyncResult>("thread/sync", { token });
+    const row = listing.changed?.find(summary => summary.id === id);
+    assert.equal(listing.full, true);
+    assert.equal(row?.state, "needsAttention");
+    assert.ok(row.unavailable);
+    assert.equal(daemon.core.thread(id)?.record.metadataPending, true);
+    const pending = (await readAll(host, id)).flatMap(page => page.items).find(item => item.kind === "request" && item.requestId === requestId);
+    assert.ok(pending?.kind === "request" && pending.state === "pending");
+  } finally {
+    await host.close();
+    await daemon.stop("test");
+  }
+});
+
+test("metadata-only sealed journals preserve a verified index generation", async (t) => {
+  const home = tmpHome("yaac-empty-sealed-journal-");
+  let daemon = await startDaemon(home);
+  let host = await client(daemon);
+  t.after(async () => {
+    await host.close();
+    await daemon.stop("test");
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const { threadId } = await startThread(host, "/fake say ready");
+  await until(() => daemon.core.thread(threadId)?.lastStatus === "completed");
+  const { token, changed } = await host.request<ThreadSyncResult>("thread/sync", {});
+  const empty = changed?.find(row => row.id !== threadId);
+  assert.ok(empty, "fake discovery seeded a conversation without a replay inode");
+  await host.close();
+  await daemon.stop("publish the sealed index and journal");
+  const journal = path.join(home, "threads", threadDirName(empty.id), "journal");
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(journal, "meta.json"), "utf8")).sealedInodes, { primary: null, fallback: null });
+  daemon = await startDaemon(home, { env: { YAAC_FAKE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0" } });
+  host = await client(daemon);
+  const sync = await host.request<ThreadSyncResult>("thread/sync", { token });
+  assert.equal(sync.full, false);
+  assert.equal(sync.token.split(":")[0], token.split(":")[0]);
+  assert.equal(fs.existsSync(path.join(journal, "events.jsonl")), false);
+});
 
 test("a crash before the index checkpoint rebuilds current rows with the providers offline", { skip: process.platform !== "linux" }, async (t) => {
   const home = tmpHome("yaac-index-crash-");

@@ -810,7 +810,9 @@ yaacd:  { changed: [ …summaries… ], removed: [ …ids… ], token: "idx3:891
   target. It displays new pages as they arrive and drops unconfirmed rows after the last page.
 - The target reuses a cached generation only when the clean-stop marker verifies its index
   file and identity. Otherwise it rebuilds the listing from the thread records and pending
-  work before serving sync. This also runs with providers offline.
+  work before serving sync. This also runs with providers offline. A thread with a
+  pending request stays in the listing and can be read by its YAAC id even when the
+  provider has not supplied its title, folder or other native metadata.
 - `yaacd` builds the index by scanning each instance's listing and listening for its change
   notices. A scan that fails or is incomplete **never removes threads**: the affected instance
   is marked stale, and its threads stay. A thread is removed only when the harness positively

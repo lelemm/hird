@@ -312,6 +312,8 @@ Keep the thread index as a derived cache. Delay routine writes by two seconds an
 stream them without fsync. Seal the final snapshot's data and name at shutdown and
 keep its checksum and inode in the clean-stop marker. An unverifiable snapshot or
 inherited journal lineage starts a new generation rebuilt from durable records.
+Keep a sealed empty replay inode absent until the first append. List and read
+local pending user work even when native metadata is unavailable after restart.
 Fold and trim one journal at a time after the turn, or when growth
 or a newly eligible acknowledgement crosses 1 MiB. The existing size ceiling still
 applies. Stream the committed prefix through the persistence service. Events received
