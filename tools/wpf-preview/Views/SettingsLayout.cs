@@ -666,7 +666,7 @@ public partial class SettingsView
                 if (Flag(row, "distroLayout")) ApplyDistro(row);
                 if (Flag(row, "providerForm")) ApplyProviderForm();
                 if (row.Value("editorLayout") is { ValueKind: JsonValueKind.Object } editor) ApplySkillEditor(row, editor);
-                if (row.Value("skillLayout") is { ValueKind: JsonValueKind.Object } skill) ApplySkillRow(skill);
+                if (!actionsOnly && row.Value("skillLayout") is { ValueKind: JsonValueKind.Object } skill) ApplySkillRow(skill);
                 Root.Visibility = actionsOnly && actions.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
             }
             finally
