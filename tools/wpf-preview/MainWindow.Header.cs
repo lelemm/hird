@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Media;
@@ -152,11 +153,12 @@ public partial class MainWindow
             var id = Text(target, "id");
             var body = new StackPanel();
             body.Children.Add(new TextBlock { Text = Text(target, "label"), TextWrapping = TextWrapping.Wrap });
-            var start = new Button { Content = "Start it", HorizontalAlignment = HorizontalAlignment.Left,
+            var start = new Button { Content = Text(target, "start"), HorizontalAlignment = HorizontalAlignment.Left,
                 Margin = new Thickness(0, 7, 0, 0) };
+            AutomationProperties.SetAutomationId(start, $"wsl.notice.{id}.start");
             start.Click += (_, _) => Send("shell.startWsl", new { id });
             body.Children.Add(start);
-            var card = new Border { CornerRadius = new CornerRadius(6), Padding = new Thickness(12),
+            var card = new Border { Tag = id, CornerRadius = new CornerRadius(6), Padding = new Thickness(12),
                 Margin = new Thickness(0, 5, 0, 0), Child = body };
             card.SetResourceReference(Border.BackgroundProperty, "YaacRaised");
             WslNotifications.Children.Add(card);

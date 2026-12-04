@@ -221,6 +221,8 @@ public partial class ComposerView
         };
         if (commandVerb is not null)
             AutomationProperties.SetAutomationId(button, $"composer.commands.{id[(id.IndexOf(':') + 1)..]}.{commandVerb}");
+        if (id == "startWsl")
+            AutomationProperties.SetAutomationId(button, "composer.notice.startWsl");
         if (id == "model")
         {
             button.SetResourceReference(HeightProperty, "Design.control.height");

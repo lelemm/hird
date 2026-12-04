@@ -497,9 +497,9 @@ fn wsl_notification(ctx: &egui::Context, app: &mut YaacApp, room: egui::Rect, ac
     use crate::ux::{self, ButtonText};
     use yaac_core::design::{depth, icon, menu, radius, row, sheet::ButtonVariant::Quiet, space, text};
 
-    let notices: Vec<_> = app.client.stopped_wsl_notices().filter(|(id, _)| {
-        !app.client.state.selected_thread().is_some_and(|key| key.target == *id && app.browsers.chat_visible(key))
-    }).collect();
+    let composer_target = app.client.state.selected_thread()
+        .filter(|key| app.browsers.chat_visible(key)).map(|key| &key.target);
+    let notices: Vec<_> = app.client.floating_stopped_wsl_notices(composer_target).collect();
     if notices.is_empty() { return None; }
     let p = app.p.on_raised();
     let width = (room.width() - space::M * 2.0 - space::S * 2.0).min(menu::WIDTH).max(space::XL);

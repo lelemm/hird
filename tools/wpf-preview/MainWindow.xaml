@@ -376,9 +376,10 @@
     </Canvas>
     <DockPanel x:Name="StatusNotice" Panel.ZIndex="4" VerticalAlignment="Bottom" HorizontalAlignment="Center"
                Background="{DynamicResource YaacCanvas}" Margin="5" MaxWidth="640" Visibility="Collapsed">
-      <Button DockPanel.Dock="Right" Style="{StaticResource YaacQuietButton}" Content="&#x00D7;" Padding="6,1"
-              Click="DismissStatusClicked" AutomationProperties.Name="Dismiss notice" ToolTip="Dismiss notice" />
-      <TextBlock x:Name="Status" Foreground="{DynamicResource YaacFailure}" TextWrapping="Wrap"
+      <Button x:Name="DismissStatusNotice" DockPanel.Dock="Right" Style="{StaticResource YaacQuietButton}"
+              Content="&#x00D7;" Padding="6,1" Click="DismissStatusClicked"
+              AutomationProperties.AutomationId="window.notice.dismiss" />
+      <TextBlock x:Name="Status" AutomationProperties.AutomationId="window.notice.text" Foreground="{DynamicResource YaacFailure}" TextWrapping="Wrap"
                  VerticalAlignment="Center" Margin="5,1" />
     </DockPanel>
     <StackPanel x:Name="WslNotifications" Panel.ZIndex="4" HorizontalAlignment="Right"

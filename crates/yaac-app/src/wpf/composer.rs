@@ -363,7 +363,7 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, insert: Option<&Value>) ->
                 v["showEditor"] = json!(false);
                 notices.push(json!({
                     "id": "targetConnection", "text": notice,
-                    "actions": stopped.then(|| action("startWsl", "Start it", !app.client.start_target_pending(&key.target))).into_iter().collect::<Vec<_>>()
+                    "actions": stopped.then(|| action("startWsl", header::START_STOPPED_TARGET, !app.client.start_target_pending(&key.target))).into_iter().collect::<Vec<_>>()
                 }));
                 v["notices"] = json!(notices);
                 app.ui.wpf_text.borrow_mut().fields(&mut v, &draft, text, Instant::now());

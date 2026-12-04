@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
@@ -496,6 +497,9 @@ public partial class MainWindow : Window
         statusId = id.ValueKind == JsonValueKind.Number ? id.GetUInt64() : null;
         controllerStatus = Text(status, "text");
         controllerStatusTone = Text(status, "tone");
+        var dismissStatus = Text(shell, "dismissStatusLabel");
+        AutomationProperties.SetName(DismissStatusNotice, dismissStatus);
+        DismissStatusNotice.ToolTip = dismissStatus;
         RenderStatusNotice();
         if (shell.TryGetProperty("stoppedWsl", out var stoppedWsl)) RenderWslNotifications(stoppedWsl);
         Palette.SetTheme(Text(shell, "theme"), shell.Value("customPalette"));

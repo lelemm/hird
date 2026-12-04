@@ -659,6 +659,17 @@ impl Inner {
                     self.target_state(&tid, ConnectionStatus::Connected, None, Some(true), None);
                 }
             }
+            crate::client::hub_names::TARGETS_START => {
+                let tid = params["id"].as_str().unwrap_or("");
+                if self.fleet.targets.iter().any(|t| t.id.as_str() == tid && t.enabled
+                    && t.state.status == ConnectionStatus::Stopped && matches!(t.transport, attach::TargetTransport::Wsl(_)))
+                {
+                    self.target_state(tid, ConnectionStatus::Connected, None, Some(true), None);
+                    self.ready.push_back(result(id, json!({})));
+                } else {
+                    self.ready.push_back(error(id, ErrorCode::InvalidParams, "target is not a stopped WSL distro"));
+                }
+            }
             crate::client::hub_names::CACHE_CLEAR => self.ready.push_back(result(id, json!({}))),
             attach::names::RATE_LIMITS_GET => self.ready.push_back(result(id, limits::accounts(&self.fleet))),
             crate::client::hub_names::WSL_DISTROS => match self.distros.clone() {

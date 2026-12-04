@@ -766,10 +766,14 @@ fn view(
         "canBack": !back.is_empty(), "canForward": !forward.is_empty(),
         "back": back, "forward": forward, "sidebarNavigation": sidebar_navigation,
         "needs": needs, "trayTooltip": yaac_core::display::tray_tooltip(needs),
+        "dismissStatusLabel": yaac_core::shell_layout::DISMISS_NOTICE,
         "status": app.client.window_notice().map(|e| json!({ "id": e.id, "text": e.text, "tone": e.tone.as_str() })),
         "stoppedWsl": if app.ui.settings { vec![] } else {
-            app.client.stopped_wsl_notices()
-                .map(|(target, notice)| json!({ "id": target, "label": notice })).collect::<Vec<_>>()
+            let composer_target = selected_thread(app).filter(|key| app.browsers.chat_visible(key)).map(|key| &key.target);
+            app.client.floating_stopped_wsl_notices(composer_target)
+                .map(|(target, notice)| json!({
+                    "id": target, "label": notice, "start": yaac_core::header::START_STOPPED_TARGET,
+                })).collect::<Vec<_>>()
         },
         "theme": app.ui.theme.id(),
         "customPalette": (app.ui.theme == ThemeChoice::Custom).then(|| app.ui.themes.current()).flatten()
@@ -943,6 +947,37 @@ fn shell_descriptor_withdraws_the_recovered_target_notice() {
     hub.set_target_connection("staging", ConnectionStatus::Offline);
     app.pump_demo();
     assert_ne!(status(&app)["id"], offline["id"]);
+}
+
+#[cfg(test)]
+#[test]
+fn stopped_wsl_composer_owns_the_start_action_until_the_distro_recovers() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::demo_app(&ctx);
+    crate::screenshot::setup(&mut app, "34");
+    let target = selected_thread(&app).unwrap().target.clone();
+    let views = |app: &YaacApp| {
+        let mut md = markdown_view::MarkdownView::default();
+        let mut preview = markdown_view::MarkdownView::default();
+        view(app, None, None, 0, &mut md, &mut preview, None)
+    };
+    let connection = |frame: &Map<String, Value>| frame["composer"]["notices"].as_array()
+        .and_then(|notices| notices.iter().find(|notice| notice["id"] == "targetConnection")).cloned();
+
+    let stopped = views(&app);
+    assert_eq!(stopped["shell"]["stoppedWsl"], json!([]));
+    assert_eq!(connection(&stopped).unwrap()["actions"][0]["enabled"], true);
+
+    app.client.start_target(&target);
+    let pending = views(&app);
+    assert_eq!(pending["shell"]["stoppedWsl"], json!([]));
+    assert_eq!(connection(&pending).unwrap()["actions"][0]["enabled"], false);
+
+    app.pump_demo();
+    let recovered = views(&app);
+    assert!(connection(&recovered).is_none());
+    assert_eq!(recovered["shell"]["stoppedWsl"], json!([]));
+    assert!(recovered["shell"]["status"].is_null());
 }
 
 /// Rule 2 end to end (docs/17-updates.md): a `yaacd` waiting for idle is in

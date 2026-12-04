@@ -40,6 +40,25 @@ public partial class MainWindow
             if (!bounds.IsEmpty) regions[id] = RectValues(bounds);
         }
 
+        if (statusId is { } noticeId)
+        {
+            Surface($"window.notice.{noticeId}", StatusNotice, label: Status);
+            Surface($"window.notice.{noticeId}.dismiss", DismissStatusNotice, true);
+        }
+        if (WslNotifications.Children.Count > 0)
+        {
+            Surface("wsl.notices", WslNotifications);
+            foreach (var card in WslNotifications.Children.OfType<Border>())
+            {
+                Surface($"wsl.notice.{card.Tag}", card);
+                foreach (var action in CaptureControls(card).OfType<Button>())
+                    Surface(AutomationProperties.GetAutomationId(action), action, true);
+            }
+        }
+        if (CaptureControls(ComposerPane).OfType<Button>().FirstOrDefault(element =>
+                AutomationProperties.GetAutomationId(element) == "composer.notice.startWsl") is { } startWsl)
+            Surface("composer.notice.startWsl", startWsl, true);
+
         Region("titlebar", CaptionActions);
         Surface("titlebar.close", CloseButton, true);
         Surface("titlebar.maximize", MaximizeButton, true);
