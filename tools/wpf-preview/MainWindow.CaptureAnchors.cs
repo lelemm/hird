@@ -85,6 +85,15 @@ public partial class MainWindow
             Surface(scope + ".add", pane.AddTabButton, true);
             Surface(scope + (terminal ? ".maximise" : ".fullscreen"), pane.Fullscreen, true);
             if (terminal) Surface(scope + ".hide", pane.PanelClose, true);
+            else
+            {
+                foreach (var control in new[] { pane.Back, pane.Forward, pane.Reload, pane.External, pane.Inspect, pane.MoreTools })
+                {
+                    var id = AutomationProperties.GetAutomationId(control);
+                    if (id.Length > 0) Surface(id, control, true);
+                }
+                Surface("pane.browser.address", pane.AddressField, !pane.AddressField.IsReadOnly);
+            }
             var clip = BoundsIn(pane.TabScroll, root);
             foreach (var element in CaptureControls(pane.TabStrip))
             {
@@ -112,6 +121,8 @@ public partial class MainWindow
                     control is ButtonBase or ListBoxItem, label is null ? null : TextBounds(label, root));
             }
         }
+        if (dialogMenu is { } menu)
+            Surface(AutomationProperties.GetAutomationId(menu), menu);
         if (TopModal is { } dialog)
         {
             var id = AutomationProperties.GetAutomationId(dialog);

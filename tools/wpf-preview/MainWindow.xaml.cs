@@ -181,6 +181,7 @@ public partial class MainWindow : Window
     private Size captureSize = new(1280, 800);
     private bool captureSidebarDrawer;
     private bool captureSettingsPages;
+    private bool captureBrowserTools;
     private bool capturedShell, capturedTranscript, capturedBrowser;
 
     private void SaveDemoCapture()
@@ -202,6 +203,7 @@ public partial class MainWindow : Window
             ApplyCommanderCapturePose();
             if (captureSettingsPages && settingsOpen) SettingsPane.ShowCapturePageMenu();
             if (captureCalendarOpen) captureCalendar?.Invoke();
+            if (captureBrowserTools) BrowserPane.ShowCaptureToolMenu();
             root.UpdateLayout();
             var bitmap = new RenderTargetBitmap((int)dimensions.Width, (int)dimensions.Height, 96, 96, PixelFormats.Pbgra32);
             bitmap.Render(root);
@@ -333,11 +335,13 @@ public partial class MainWindow : Window
         if (frame.TryGetProperty("windowGeometry", out var geometry)) ApplyWindowGeometry(geometry);
         DesignResources.Apply(frame.Value("designMetrics"));
         Palette.SetDesignColors(frame.Value("designPalettes"));
+        if (frame.Value("browserTools") is { ValueKind: JsonValueKind.Object } tools) BrowserPane.SetSharedTools(tools);
         if (captureFile is not null && frame.Value("captureSize") is { ValueKind: JsonValueKind.Array } size)
         {
             captureSize = new Size(size[0].GetDouble(), size[1].GetDouble());
             captureSidebarDrawer = Flag(frame, "captureDrawer");
             captureSettingsPages = Flag(frame, "captureSettingsPages");
+            captureBrowserTools = Flag(frame, "captureBrowserTools");
             if (frame.Value("captureCommanderScroll") is { ValueKind: JsonValueKind.Number } scroll)
                 captureCommanderScroll = scroll.GetDouble();
         }

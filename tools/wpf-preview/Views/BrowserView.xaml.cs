@@ -27,6 +27,7 @@ public partial class BrowserView : UserControl
     private string chatTone = "";
     private Border? selectedTab;
     private JsonElement browserHost;
+    private JsonElement sharedTools;
     private string filesReason = "Open a thread to use Files.";
     private TerminalPane? terminal;
     private string terminalReason = "Open a thread to use Terminal.";
@@ -55,6 +56,11 @@ public partial class BrowserView : UserControl
         PaneIcon.Set(Forward, "Forward", "Forward (Alt+Right)");
         PaneIcon.Set(External, "Open in browser");
         PaneIcon.Set(Inspect, "Inspect", "Inspect (F12)");
+        BrowserToolbar.SizeChanged += (_, args) =>
+        {
+            if (args.WidthChanged) UpdateBrowserTools(args.NewSize.Width);
+        };
+        MoreTools.Click += (_, _) => OpenBrowserTools();
         PaneIcon.Set(DismissError, "Close", "Dismiss error");
         AutomationProperties.SetName(DismissError, "Dismiss error");
         DismissError.Click += (_, _) => { dismissedError = ErrorBanner.Text; ErrorRow.Visibility = Visibility.Collapsed; };
@@ -286,9 +292,14 @@ public partial class BrowserView : UserControl
         Surface.Visibility = hasSurface ? Visibility.Visible : Visibility.Collapsed;
         Landing.Visibility = hasSurface ? Visibility.Collapsed : Visibility.Visible;
         Reload.IsEnabled = hasSurface;
-        if (addressModeChanged || (string?)Reload.ToolTip != (busy ? "Stop (F5 or Ctrl+R)" : "Reload (F5 or Ctrl+R)"))
+        var reloadTool = busy ? "pane.browser.stop" : "pane.browser.reload";
+        var reloadHint = busy ? "Stop (F5 or Ctrl+R)" : "Reload (F5 or Ctrl+R)";
+        var refreshIcon = sharedTools.ValueKind == JsonValueKind.Object
+            ? AutomationProperties.GetAutomationId(Reload) != reloadTool : (string?)Reload.ToolTip != reloadHint;
+        if (addressModeChanged || refreshIcon)
         {
-            PaneIcon.Set(Reload, busy ? "Stop" : "Reload", busy ? "Stop (F5 or Ctrl+R)" : "Reload (F5 or Ctrl+R)");
+            if (!SetTool(Reload, reloadTool))
+                PaneIcon.Set(Reload, busy ? "Stop" : "Reload", reloadHint);
             AddressIcon.Content = busy ? new RunningSpinner { Width = 16, Height = 16 } : PaneIcon.Draw(artifact ? "File" : "Browser");
         }
         ProgressLine.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
@@ -317,6 +328,70 @@ public partial class BrowserView : UserControl
                 }
             });
         }
+    }
+
+    internal void SetSharedTools(JsonElement tools)
+    {
+        sharedTools = tools.Clone();
+        SetTool(Back, "pane.browser.back");
+        SetTool(Forward, "pane.browser.forward");
+        SetTool(Reload, busy ? "pane.browser.stop" : "pane.browser.reload");
+        SetTool(External, "pane.browser.external");
+        SetTool(Inspect, "pane.browser.inspect");
+        SetTool(MoreTools, "pane.browser.more");
+        UpdateBrowserTools(BrowserToolbar.ActualWidth);
+    }
+
+    private bool SetTool(Button button, string id)
+    {
+        var tool = sharedTools.Value(id);
+        if (tool.ValueKind != JsonValueKind.Object) return false;
+        if (AutomationProperties.GetAutomationId(button) == id) return true;
+        var label = Text(tool, "label");
+        var shortcut = tool.Value("shortcut").OptionalText();
+        var glyph = new TextBlock { Text = Text(tool, "glyph"), FontFamily = YaacFonts.Icons };
+        glyph.SetResourceReference(TextBlock.FontSizeProperty, "Design.row.icon");
+        button.Content = glyph;
+        button.Padding = new Thickness(0);
+        button.SetResourceReference(WidthProperty, "Design.row.iconHit");
+        button.SetResourceReference(HeightProperty, "Design.row.iconHit");
+        button.SetResourceReference(StyleProperty, "YaacQuietButton");
+        button.ToolTip = shortcut is null ? label : $"{label} ({shortcut})";
+        AutomationProperties.SetName(button, label);
+        AutomationProperties.SetAutomationId(button, id);
+        return true;
+    }
+
+    private void UpdateBrowserTools(double width)
+    {
+        if (sharedTools.ValueKind != JsonValueKind.Object) return;
+        var compact = width < DesignResources.Number("pane.browserToolsMinWidth");
+        MoreTools.Visibility = compact ? Visibility.Visible : Visibility.Collapsed;
+        External.Visibility = Inspect.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void OpenBrowserTools()
+    {
+        if (Window.GetWindow(this) is not MainWindow owner) return;
+        var descriptors = new[] { ("pane.browser.external", External), ("pane.browser.inspect", Inspect) };
+        var entries = JsonSerializer.SerializeToElement(descriptors.Select(entry =>
+        {
+            var tool = sharedTools.Value(entry.Item1);
+            return new { id = entry.Item1, label = Text(tool, "label"), trailing = tool.Value("shortcut").OptionalText(),
+                disabled = entry.Item2.IsEnabled ? null : "", type = "item" };
+        }));
+        owner.OpenDialogMenu(MoreTools, "pane.browser", entries, id =>
+        {
+            var action = descriptors.FirstOrDefault(entry => entry.Item1 == id).Item2;
+            if (action?.IsEnabled == true)
+                action.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+        });
+    }
+
+    internal void ShowCaptureToolMenu()
+    {
+        if (MoreTools.Visibility == Visibility.Visible && BrowserToolbar.Visibility == Visibility.Visible)
+            OpenBrowserTools();
     }
 
     internal bool FilesShortcut(Key key, ModifierKeys modifiers)

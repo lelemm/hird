@@ -45,6 +45,7 @@
         <DockPanel>
           <Button x:Name="Back"/><Button x:Name="Forward"/><Button x:Name="Reload"/>
           <Button DockPanel.Dock="Right" x:Name="Inspect"/><Button DockPanel.Dock="Right" x:Name="External"/>
+          <Button DockPanel.Dock="Right" x:Name="MoreTools" Visibility="Collapsed"/>
           <Border Height="{DynamicResource Design.control.height}" CornerRadius="{DynamicResource Design.radius.control.corners}" Background="{DynamicResource YaacInput}" BorderBrush="{DynamicResource YaacRule}" BorderThickness="1" Margin="4,0" ClipToBounds="True">
             <Grid>
               <DockPanel Margin="6,0,3,0">

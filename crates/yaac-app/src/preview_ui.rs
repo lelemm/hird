@@ -1265,7 +1265,7 @@ fn select_text(ctx: &egui::Context, id: egui::Id, chars: usize) {
 }
 
 fn browser_tools_fit(width: f32) -> bool {
-    width >= 5. * (row::ICON_HIT + space::XS) + pane::ADDRESS_MIN
+    width >= pane_view::BROWSER_TOOLS_MIN_WIDTH
 }
 
 fn browser_overflow(ui: &mut Ui, p: &Palette, rect: egui::Rect, external: bool, inspect: bool, forced_open: bool) -> Option<Tool> {

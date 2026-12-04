@@ -9,6 +9,15 @@ use super::{selected_thread, string, write_frame};
 use super::files::{self, FilesPipe};
 use crate::{app::YaacApp, preview_controller};
 
+pub(super) fn tools() -> Value {
+    use yaac_core::pane_view::Tool;
+    [Tool::Back, Tool::Forward, Tool::ReloadPage, Tool::StopPage, Tool::OpenExternal, Tool::Inspect, Tool::BrowserMore]
+        .into_iter().map(|tool| {
+            let (id, label, glyph) = tool.view();
+            (id.to_owned(), json!({ "id": id, "label": label, "glyph": glyph, "shortcut": tool.shortcut() }))
+        }).collect::<serde_json::Map<_, _>>().into()
+}
+
 #[cfg(feature = "preview")]
 mod native;
 
