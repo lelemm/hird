@@ -380,7 +380,7 @@ pub(crate) fn selector(
     );
     let hit = Rect::from_center_size(
         value_box.center(),
-        vec2(width + 2.0 * space::S, control::HEIGHT),
+        vec2(width + 2.0 * settings::CHOICE_HIT_PAD, control::HEIGHT),
     );
     let response = ui.interact(hit, Id::unique(&id), Sense::click());
     response.widget_info(|| {

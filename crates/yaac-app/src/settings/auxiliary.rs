@@ -469,7 +469,7 @@ fn choice_row(
     label(
         ui,
         &p,
-        rect.with_max_x(rect.right() - width - space::L),
+        rect.with_max_x(rect.right() - width - yaac_core::design::settings::CHOICE_NAME_GAP),
         &format!("settings.row.{}", id.as_str()),
         name,
         detail,

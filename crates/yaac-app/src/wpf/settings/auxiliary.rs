@@ -12,7 +12,7 @@ fn toggle_row(id: &str, command: &str, source: &shared::Toggle) -> Value {
         "anchor": format!("{base}.toggle"), "iconOnly": true, "detail": source.disabled,
     }));
     json!({ "id": id, "anchor": base, "label": source.name, "detail": source.caption,
-        "layout": "setting", "bold": true, "actions": [widget] })
+        "layout": "setting", "labelColumn": true, "bold": true, "actions": [widget] })
 }
 
 fn selector_row(id: &str, label: &str, detail: Option<&str>, field: &str, command: &str, source: Choice) -> Value {
@@ -22,12 +22,12 @@ fn selector_row(id: &str, label: &str, detail: Option<&str>, field: &str, comman
     let widget = with(choice(field, "", Some(&source.selected), command, options),
         json!({ "anchor": format!("{base}.choice"), "accessName": label, "type": "selector", "menu": id, "placeholder": source.label }));
     json!({ "id": id, "anchor": base, "label": label, "detail": detail,
-        "layout": "setting", "bold": detail.is_some(), "fields": [widget] })
+        "layout": "setting", "labelColumn": true, "measuredChoice": true, "bold": detail.is_some(), "fields": [widget] })
 }
 
 fn action_row(id: &str, label: &str, detail: Option<&str>, command: &str, verb: &str) -> Value {
     let base = format!("settings.row.{id}");
-    json!({ "id": id, "anchor": base, "layout": "setting", "label": label, "detail": detail, "bold": detail.is_some(),
+    json!({ "id": id, "anchor": base, "layout": "setting", "labelColumn": true, "label": label, "detail": detail, "bold": detail.is_some(),
         "actions": [with(action(command, verb, true), json!({ "kind": "quiet", "anchor": format!("{base}.action.activate") }))] })
 }
 
@@ -98,7 +98,7 @@ fn transfer_section(app: &YaacApp) -> Value {
         Err(message) => vec![json!({ "id": "transferStatus", "layout": "settingContinuation", "detail": message })],
         Ok(destination) => {
             let selector = with(selector_row("transferTarget", model::TRANSFER_DESTINATION, None,
-                "transferTarget", "hub.transferTarget", destination), json!({ "reservedChoice": true, "labelColumn": true }));
+                "transferTarget", "hub.transferTarget", destination), json!({ "reservedChoice": true, "measuredChoice": false }));
             let mut start = action_row("transferStart", model::TRANSFER_START_LABEL, None,
                 "hub.reviewTransfer", model::TRANSFER_START);
             let reason = view.start_reason();

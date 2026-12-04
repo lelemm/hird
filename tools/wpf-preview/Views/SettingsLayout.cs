@@ -640,6 +640,8 @@ public partial class SettingsView
                     PositionActions(layout);
                     if (Flag(row, "reservedChoice"))
                         ReserveChoiceColumn();
+                    else if (Flag(row, "measuredChoice"))
+                        AlignChoiceColumn();
                     var sample = Str(row, "fontSample");
                     Say(fontSample, Str(row, "sampleAnchor").Length == 0 ? sample : "");
                     var fontKey = Flag(row, "codeFontSample") ? YaacFonts.CodeResource : YaacFonts.UiResource;
@@ -825,6 +827,14 @@ public partial class SettingsView
             var next = focused + (Keyboard.Modifiers == ModifierKeys.Shift ? -1 : 1);
             if (focused >= 0 && next >= 0 && next < controls.Length)
                 e.Handled = controls[next]!.Focus();
+        }
+
+        private void AlignChoiceColumn()
+        {
+            foreach (var field in fields.Values) field.AlignSettingSelector();
+            // The selector's hit extends past its text by the padding on both sides.
+            // The name's gap is measured from text, so the left padding uses part of it.
+            lines.Margin = new Thickness(0, 0, Metric("settings.choiceLabelMargin"), 0);
         }
 
         private void ReserveChoiceColumn()

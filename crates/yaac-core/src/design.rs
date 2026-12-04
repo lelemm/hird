@@ -238,6 +238,8 @@ pub mod settings {
     pub const NAME_COLUMN_MIN: f32 = 200.0;
     pub const FACT_NAME_MAX_SHARE: f32 = 0.40;
     pub const CHOICE_MAX: f32 = 240.0;
+    pub const CHOICE_HIT_PAD: f32 = super::space::S;
+    pub const CHOICE_NAME_GAP: f32 = super::space::L;
     pub const THEME_SWATCH: f32 = 12.0;
     pub const THEME_SWATCH_RADIUS: f32 = 4.0;
     pub const DISTRO_FIELD_MAX: f32 = 7.0 * super::space::XXL;
@@ -421,6 +423,8 @@ pub fn metrics() -> Value {
             "rowHeight": crate::running_commands::ROW_HEIGHT },
         "settings": { "navWidth": settings::NAV_WIDTH, "navContentEdge": settings::NAV_CONTENT_EDGE,
             "nameColumnMin": settings::NAME_COLUMN_MIN, "factNameMaxShare": settings::FACT_NAME_MAX_SHARE, "choiceMax": settings::CHOICE_MAX,
+            "choiceHitPad": settings::CHOICE_HIT_PAD,
+            "choiceLabelMargin": settings::CHOICE_NAME_GAP - settings::CHOICE_HIT_PAD,
             "themeSwatch": settings::THEME_SWATCH, "themeSwatchRadius": settings::THEME_SWATCH_RADIUS,
             "distroFieldMax": settings::DISTRO_FIELD_MAX, "providerForm": settings::PROVIDER_FORM },
         "shell": { "windowMinWidth": shell::WINDOW_MIN_WIDTH, "windowMinHeight": shell::WINDOW_MIN_HEIGHT,

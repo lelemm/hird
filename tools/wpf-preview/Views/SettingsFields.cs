@@ -682,10 +682,11 @@ public partial class SettingsView
 
         public void AlignSettingSelector()
         {
-            Root.Margin = new Thickness(0, 0, -Metric("space.s"), 0);
+            var pad = Metric("settings.choiceHitPad");
+            Root.Margin = new Thickness(0, 0, -pad, 0);
             if (selector is null) return;
-            selector.Padding = new Thickness(Metric("space.s"), 0, Metric("space.s"), 0);
-            selector.MaxWidth = Metric("settings.choiceMax") + 2 * Metric("space.s");
+            selector.Padding = new Thickness(pad, 0, pad, 0);
+            selector.MaxWidth = Metric("settings.choiceMax") + 2 * pad;
         }
 
         public void SizeDistroField(double width, bool first)
