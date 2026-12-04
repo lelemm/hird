@@ -323,6 +323,11 @@ public partial class MainWindow
             Region("settings", SettingsPane);
             var scroller = SettingsPane.Scroller;
             var viewport = scroller.Template?.FindName("PART_ScrollContentPresenter", scroller) as FrameworkElement;
+            if (scroller.ScrollableHeight > 0.5 &&
+                scroller.Template?.FindName("PART_VerticalScrollBar", scroller) is ScrollBar { Visibility: Visibility.Visible } scrollbar &&
+                scrollbar.Template.FindName("PART_Track", scrollbar) is Track scrollTrack &&
+                CaptureDescendant<Border>(scrollTrack.Thumb, "Grip") is { } grip)
+                Record("settings.scroll", BoundsIn(grip, root), true, hitBounds: BoundsIn(scrollbar, root));
             foreach (var control in CaptureControls(SettingsPane))
             {
                 var id = AutomationProperties.GetAutomationId(control);

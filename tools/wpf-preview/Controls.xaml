@@ -124,6 +124,7 @@
       </Trigger>
       <Trigger Property="Tag" Value="settings">
         <Setter TargetName="ScrollColumn" Property="Width" Value="{DynamicResource Design.scroll.gutter.grid}" />
+        <Setter TargetName="PART_VerticalScrollBar" Property="Tag" Value="design" />
         <Setter TargetName="PART_VerticalScrollBar" Property="MinWidth" Value="0" />
         <Setter TargetName="PART_VerticalScrollBar" Property="Width" Value="{DynamicResource Design.scroll.gutter}" />
       </Trigger>
