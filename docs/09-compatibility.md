@@ -380,7 +380,8 @@ reason and leaves the original format-1 files intact.
 
 **Rollback discards the live mailbox entries, relationships and budget changes made after
 migration.** It keeps delivery dispositions for older messages, deduplication records for
-incoming relays, pending terminal receipts owed to the hub, and pair sequence watermarks.
+incoming relays, the source links needed to apply new receipts, terminal receipts owed
+to the hub, and pair sequence watermarks.
 Thread journals are retained. The new-message count in `yaacd load`
 counts puts. It omits changes to older deliveries, receipts, policy, tickets and budgets.
 
@@ -395,8 +396,12 @@ counts puts. It omits changes to older deliveries, receipts, policy, tickets and
    terminal delivery dispositions, and marks uncertain or still-pending legacy mail
    `outcomeUnknown`. An incoming envelope retried by the hub returns the retained
    receipt without calling the provider again. An outstanding terminal receipt is
-   forwarded on reconnect until the hub acknowledges it. `yaacd load` reports how many
-   IDs and receipt obligations the export carried forward. The restore command publishes
+   forwarded on reconnect until the hub acknowledges it. The old sender can apply its
+   first terminal receipt after rollback without forwarding the original message again.
+   Until then, an older transcript can still show its previous receipt, even when the
+   export lists the unconfirmed handoff as quarantined. `yaacd load` reports how many
+   IDs and receipt obligations the export carried forward.
+   The restore command publishes
    committed full tool bodies under the legacy filenames and selects the format-1
    marker with a pending epoch fence. For a backup with an absent original marker,
    it produces that format-1 marker itself. A verification, space or write failure

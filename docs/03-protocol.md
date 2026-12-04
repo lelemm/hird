@@ -303,7 +303,9 @@ receipt. A later provider receipt has its own record and barrier. The storage fo
 uses the existing state format field in `initialize` and `daemon/status`. The offline
 rollback preserves incoming relay IDs and their known receipts across the format change.
 An ambiguous delivery becomes `outcomeUnknown`. The existing `mesh/deliveryReceipt`
-request forwards any terminal receipt still owed when the hub reconnects.
+request forwards any terminal receipt still owed when the hub reconnects. The existing
+`mesh/receipt` request can still update a rolled-back sender's transcript, because the
+export keeps its message link with delivery disabled.
 
 ### Tunnels and ports
 

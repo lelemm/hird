@@ -24,6 +24,7 @@ export interface LegacyRollback {
   settled: number;
   quarantined: number;
   deduplicated: number;
+  sourceRows: number;
   receiptsOwed: number;
   outputs: number;
 }
@@ -173,6 +174,10 @@ function mayHaveInboundRelay(record: ReadOnly<MessageRecord>): boolean {
   return !record.outbox && record.outState !== "local";
 }
 
+function mayHaveOutboundRelay(record: ReadOnly<MessageRecord>): boolean {
+  return record.outbox && !record.inbox && record.outState !== "local";
+}
+
 function carryReceipt(record: MessageRecord, current: ReadOnly<MessageRecord>, quarantined: boolean, remote: boolean): void {
   record.receipt = quarantined || !current.receipt ? { ...uncertain } : { ...current.receipt };
   record.receiptPending = current.receiptPending === true
@@ -180,14 +185,28 @@ function carryReceipt(record: MessageRecord, current: ReadOnly<MessageRecord>, q
   if (current.noticeJournaled) record.noticeJournaled = true;
 }
 
+function keepSourceReceipt(record: MessageRecord, current: ReadOnly<MessageRecord>): void {
+  record.outState = "done";
+  record.sender = current.sender ?? record.sender;
+  record.sentTurn = current.sentTurn ?? record.sentTurn;
+  if (record.sentTurn !== undefined && !record.sender) {
+    throw new Error(`mesh rollback: cannot recover the sender of message ${record.message.id}`);
+  }
+  // Keep the legacy receipt lookup and transcript link. A locally unconfirmed
+  // handoff must not resend, even if the hub accepted it and never replied.
+  delete record.fallbackNotice;
+}
+
 /** Builds a legacy image whose previously runnable mail cannot call a harness or relay. */
 function reconcileLegacyMail(record: MessageRecord, current: ReadOnly<MessageRecord> | undefined, remote: boolean): "settled" | "quarantined" | undefined {
   const runnable = record.inbox && (record.inState === "pending" || record.inState === "dispatching" || record.inState === "offered");
   const relay = record.outbox && record.outState === "relayPending";
-  if (!runnable && !relay && !remote) return;
+  const source = mayHaveOutboundRelay(record);
+  if (!runnable && !relay && !remote && !source) return;
   if (!current || current.message.seq !== record.message.seq || current.message.text !== record.message.text) {
     throw new Error(`mesh rollback: cannot establish the fate of message ${record.message.id}`);
   }
+  if (source) keepSourceReceipt(record, current);
   if (!runnable && !relay) {
     carryReceipt(record, current, false, remote);
     return;
@@ -224,8 +243,22 @@ export async function prepareLegacyRollback(home: string, preserved: string, mig
     if (outcome === "quarantined") quarantined++;
   }
   let deduplicated = 0;
+  let sourceRows = 0;
   for (const incoming of current.all()) {
-    if (legacy.records.has(incoming.message.id) || !mayHaveInboundRelay(incoming)) continue;
+    if (legacy.records.has(incoming.message.id)) continue;
+    if (mayHaveOutboundRelay(incoming)) {
+      const record: MessageRecord = {
+        message: structuredClone(incoming.message), inbox: false, outbox: true, storedAt: incoming.storedAt,
+      };
+      keepSourceReceipt(record, incoming);
+      const uncertainHandoff = incoming.outState === "relayPending";
+      carryReceipt(record, incoming, uncertainHandoff, false);
+      legacy.records.set(record.message.id, record);
+      sourceRows++;
+      if (uncertainHandoff) quarantined++;
+      continue;
+    }
+    if (!mayHaveInboundRelay(incoming)) continue;
     // A hub may still hold this envelope if its handoff reply was lost. Keep
     // the ID and its receipt without putting it back into a legacy mailbox.
     const uncertainHandoff = incoming.inbox && !terminalInbox(incoming);
@@ -265,5 +298,5 @@ export async function prepareLegacyRollback(home: string, preserved: string, mig
   }
   await owner.replaceStream(path.join(home, "mesh", "messages.jsonl"), "legacy mesh mailbox", mailbox());
   await owner.replaceStream(path.join(home, "mesh", "state.json"), "legacy mesh state", [state]);
-  return { messageCount: legacy.records.size - deduplicated, settled, quarantined, deduplicated, receiptsOwed, outputs: outputs.length };
+  return { messageCount: legacy.records.size - deduplicated - sourceRows, settled, quarantined, deduplicated, sourceRows, receiptsOwed, outputs: outputs.length };
 }

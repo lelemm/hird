@@ -278,7 +278,14 @@ test("rollback preserves incoming deduplication and outstanding terminal receipt
   const rows = [incoming("owed", 1), incoming("quarantined", 2), {
     ...incoming("already-acked", 3), inState: "consumed", receipt: delivery, receiptPending: true,
   }];
-  for (const rec of rows) fs.appendFileSync(path.join(home, "mesh", "messages.jsonl"), `${JSON.stringify({ op: "put", rec })}\n`);
+  const source = (id: string, seq: number, outState: MessageRecord["outState"]): MessageRecord => {
+    const { message, receipt, storedAt } = incoming(id, seq);
+    return { message: { ...message, from: "local/parent", to: "other/worker" }, inbox: false, outbox: true,
+      outState, sender: "parent", sentTurn: "turn-1", receipt, storedAt };
+  };
+  for (const rec of [...rows, source("older-relay", 1, "relayed")]) {
+    fs.appendFileSync(path.join(home, "mesh", "messages.jsonl"), `${JSON.stringify({ op: "put", rec })}\n`);
+  }
 
   const d = await startDaemon(home);
   try {
@@ -288,6 +295,9 @@ test("rollback preserves incoming deduplication and outstanding terminal receipt
       edit.put({ ...incoming("late-consumed", 4), inState: "consumed", turnId: "turn-3", receipt: delivery, receiptPending: true });
       edit.put(incoming("late-pending", 5));
       edit.put({ ...incoming("late-rejected", 6), inbox: false, outState: "done", receipt: { status: "failed", reason: "threadDeleted" } });
+      edit.update("older-relay", { outState: "done", receipt: delivery });
+      edit.put(source("new-relayed", 2, "relayed"));
+      edit.put(source("handoff-unconfirmed", 3, "relayPending"));
     });
   } finally {
     await d.stop("test");
@@ -295,6 +305,7 @@ test("rollback preserves incoming deduplication and outstanding terminal receipt
   fs.cpSync(home, saved, { recursive: true });
   const result = await restoreFormatOne(home, saved);
   assert.match(result, /3 incoming IDs retained for deduplication and 4 pending receipt obligations/);
+  assert.match(result, /2 source IDs retained for future receipts/);
   const records = readFormatOne(home).records;
   assert.equal(records.get("owed")?.inState, "consumed");
   assert.deepEqual(records.get("owed")?.receipt, delivery);
@@ -309,10 +320,19 @@ test("rollback preserves incoming deduplication and outstanding terminal receipt
   assert.equal(records.get("late-rejected")?.receipt?.reason, "threadDeleted");
   assert.deepEqual([...records.values()].filter(record => record.receiptPending).map(record => record.message.id),
     ["owed", "quarantined", "late-consumed", "late-pending"]);
+  for (const id of ["older-relay", "new-relayed", "handoff-unconfirmed"]) {
+    const row = records.get(id);
+    assert.equal(row?.outState, "done");
+    assert.equal(row.outbox, true);
+    assert.equal(row.sender, "parent");
+    assert.equal(row.sentTurn, "turn-1");
+  }
+  assert.deepEqual(records.get("older-relay")?.receipt, delivery);
+  assert.equal(records.get("new-relayed")?.receipt?.status, "queued");
+  assert.equal(records.get("handoff-unconfirmed")?.receipt?.status, "outcomeUnknown");
   const receiptFile = path.join(home, "mesh-format1-rollback.json");
   const receipt = JSON.parse(fs.readFileSync(receiptFile, "utf8"));
-  delete receipt.deduplicated;
-  delete receipt.receiptsOwed;
+  delete receipt.sourceRows;
   fs.writeFileSync(receiptFile, JSON.stringify(receipt));
   assert.match(readLoadReport(home), /mesh downgrade: restore the preserved format-2 home/);
   await assert.rejects(restoreFormatOne(home, saved), /protect cross-target deliveries/);

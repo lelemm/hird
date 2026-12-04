@@ -713,8 +713,9 @@ any other. Each provider adapter has a test proving the model can tell an agent'
   or still-runnable mail before an older dispatcher can see it. Incoming IDs recorded
   during format 2 survive outside the legacy mailbox so a hub retry returns the receipt
   without dispatching again. The legacy daemon forwards outstanding terminal receipts
-  until the hub confirms them. Pair watermarks carry forward so later messages keep
-  their order. See
+  until the hub confirms them. The export also retains the sender's message, thread and
+  turn link for hub receipts with relay disabled. Pair watermarks carry forward so later
+  messages keep their order. See
   [Restoring format 1](09-compatibility.md#restoring-format-1).
 - A local send reserves its sender transcript work before writing the mailbox entry. If there
   is too little space in the input queue, the daemon refuses the send before advancing the
