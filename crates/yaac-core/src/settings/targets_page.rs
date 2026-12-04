@@ -44,6 +44,12 @@ pub enum ActionId {
 }
 
 impl ActionId {
+    pub const ROW_SLOTS: [Self; 4] = [Self::Retry, Self::Revoke, Self::UpdateDaemon, Self::Remove];
+
+    pub fn row_slot(self) -> Self {
+        if self == Self::SetUp { Self::Revoke } else { self }
+    }
+
     /// Whether dispatch removes a key or configuration, independent of the control's style.
     pub fn destructive(self) -> bool {
         match self {

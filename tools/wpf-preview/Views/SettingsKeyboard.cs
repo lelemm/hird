@@ -17,6 +17,14 @@ public partial class SettingsView
 
     private static double Metric(string name) => DesignResources.Number(name);
 
+    private double SettingsTextWidth(string value, string role)
+    {
+        var font = new Typeface(YaacFonts.Ui, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
+        var line = new FormattedText(value, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, font,
+            Metric("type." + role + ".size"), Brushes.Black, VisualTreeHelper.GetDpi(this).PixelsPerDip);
+        return line.WidthIncludingTrailingWhitespace;
+    }
+
     private sealed class KeyboardPage
     {
         private readonly SettingsView owner;
@@ -67,19 +75,11 @@ public partial class SettingsView
             help.Text = Str(view, "recordHelp");
             var resetLabel = Str(view, "resetAllLabel");
             KeyboardButtonLabel(reset, resetLabel, Flag(view, "resetAll"), Str(view, "resetAllDisabled"));
-            reset.Width = Math.Ceiling(Measure(resetLabel, "ui") + 2 * Metric("control.padX"));
+            reset.Width = Math.Ceiling(owner.SettingsTextWidth(resetLabel, "ui") + 2 * Metric("control.padX"));
             heading.Margin = new Thickness(0, 0, reset.Width + Metric("space.l"), 0);
             Arrange(sections, groups, Items(view, "sections"), item => Str(item, "id"),
                 item => new KeyboardSection(owner, Str(item, "id")),
                 (section, item) => section.Apply(view, item), section => section.Root);
-        }
-
-        private double Measure(string value, string role)
-        {
-            var font = new Typeface(YaacFonts.Ui, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
-            var line = new FormattedText(value, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, font,
-                Metric("type." + role + ".size"), Brushes.Black, VisualTreeHelper.GetDpi(owner).PixelsPerDip);
-            return line.WidthIncludingTrailingWhitespace;
         }
 
         public void Resize(double width)
@@ -88,12 +88,12 @@ public partial class SettingsView
             var gap = Metric("space.l");
             var name = Metric("settings.nameColumnMin");
             var shortcut = groups.Values.SelectMany(section => section.Rows)
-                .Select(row => Measure(row.Shortcut, "ui"))
-                .Append(Measure(Str(view, "recordLabel"), "ui")).Max();
+                .Select(row => owner.SettingsTextWidth(row.Shortcut, "ui"))
+                .Append(owner.SettingsTextWidth(Str(view, "recordLabel"), "ui")).Max();
             shortcut = Math.Min(Math.Ceiling(shortcut), Metric("settings.choiceMax"));
             double ButtonWidth(string property) =>
-                Math.Ceiling(Measure(Str(view, property), "ui") + 2 * Metric("control.padX"));
-            var terminal = Math.Max(Measure(Str(view, "terminalLabel"), "caption"), Metric("control.toggleW"));
+                Math.Ceiling(owner.SettingsTextWidth(Str(view, property), "ui") + 2 * Metric("control.padX"));
+            var terminal = Math.Max(owner.SettingsTextWidth(Str(view, "terminalLabel"), "caption"), Metric("control.toggleW"));
             var clear = ButtonWidth("clearLabel");
             var resetSize = ButtonWidth("resetLabel");
             var next = new KeyboardColumns(shortcut, clear, resetSize, terminal,

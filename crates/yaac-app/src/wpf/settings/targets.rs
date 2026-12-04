@@ -35,6 +35,7 @@ fn target_action(command: &str, anchor: &str, control: &ActionView) -> Value {
     };
     with(action(command, &control.label, control.enabled), json!({
         "anchor": anchor, "kind": style, "detail": control.reason, "keyHint": control.key_hint,
+        "slot": control.id.row_slot().as_str(),
     }))
 }
 
@@ -72,15 +73,16 @@ pub(super) fn view(app: &YaacApp) -> Value {
             if let Some(on) = row.toggle {
                 let command = if row.target.is_some() { "target.enabled" } else { "wsl.enabled" };
                 let control = with(toggle(command, &row.name, on, true), json!({
-                    "anchor": format!("{base}.toggle"), "iconOnly": true,
+                    "anchor": format!("{base}.toggle"), "iconOnly": true, "slot": "toggle",
                 }));
                 actions.push(args(control, values));
             }
             rows.push(json!({
-                "id": row.id, "anchor": base, "layout": "setting",
-                "label": row.name, "detail": row.caption,
+                "id": row.id, "anchor": base, "layout": "setting", "targetRow": true,
+                "label": row.name, "detail": row.caption, "bold": row.kind != shared::RowKind::WslIntegration,
                 "status": row.status.as_ref().map(|status| &status.text),
-                "tone": row.status.as_ref().map(|status| status_tone(status.tone)), "actions": actions,
+                "tone": if row.status.as_ref().is_some_and(|status| status.tone == Tone::Muted) { "muted" } else { "normal" },
+                "actions": actions,
             }));
         }
         if let Some(note) = group.note {
@@ -88,7 +90,7 @@ pub(super) fn view(app: &YaacApp) -> Value {
         }
         sections.push(with(section(group.id.as_str(), &group.title, rows), json!({
             "anchor": format!("settings.section.{}", group.id.as_str()), "kind": "setting",
-            "inlineActions": !group.actions.is_empty(),
+            "targetSlots": ActionId::ROW_SLOTS.map(ActionId::as_str), "inlineActions": !group.actions.is_empty(),
             "actions": group.actions.iter().map(|item| section_action(group.id, item)).collect::<Vec<_>>(),
         })));
         if group.id == SectionId::Ssh && let Some(flow) = &page.ssh_flow {

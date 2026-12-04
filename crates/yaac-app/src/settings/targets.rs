@@ -204,22 +204,16 @@ struct Columns {
 impl Columns {
     fn new(ui: &Ui, section: &Section) -> Self {
         let mut actions = Vec::new();
-        // Set up and Revoke share a slot, independently of the presence of Retry or Remove.
-        for ids in [
-            &[ActionId::Retry][..],
-            &[ActionId::Revoke, ActionId::SetUp],
-            &[ActionId::UpdateDaemon],
-            &[ActionId::Remove],
-        ] {
+        for slot in ActionId::ROW_SLOTS {
             let width = section
                 .rows
                 .iter()
                 .flat_map(|row| &row.actions)
-                .filter(|action| ids.contains(&action.id))
+                .filter(|action| action.id.row_slot() == slot)
                 .map(|action| ux::button_size(ui, &button_text(action)).x)
                 .fold(0.0, f32::max);
             if width > 0.0 {
-                actions.push((ids[0], width));
+                actions.push((slot, width));
             }
         }
         let status = section
@@ -373,7 +367,7 @@ fn target_row(
     let mut x = actions_left;
     for &(slot, width) in &columns.actions {
         if let Some(action) = row.actions.iter().find(|action| {
-            action.id == slot || (slot == ActionId::Revoke && action.id == ActionId::SetUp)
+            action.id.row_slot() == slot
         }) {
             let size = ux::button_size(ui, &button_text(action));
             let hit = Rect::from_min_size(pos2(x + width - size.x, control_y - size.y / 2.0), size);

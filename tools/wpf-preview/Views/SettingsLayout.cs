@@ -229,6 +229,8 @@ public partial class SettingsView
         }
     }
 
+    private sealed record TargetColumns(double StatusWidth, (string Slot, double Width)[] Actions, bool Stacked);
+
     private sealed class Section
     {
         private readonly SettingsView owner;
@@ -256,6 +258,10 @@ public partial class SettingsView
             Root = new Border { Child = stack };
             if (card)
                 Root.MinHeight = 206;
+            Root.SizeChanged += (_, args) =>
+            {
+                if (args.WidthChanged) ResizeTargetRows(args.NewSize.Width);
+            };
 
             title.Margin = new Thickness(0, 0, 0, 5);
             detail.Margin = new Thickness(0, 0, 0, 6);
@@ -356,6 +362,8 @@ public partial class SettingsView
             }
             Arrange(rowHost, rows, Items(section, "rows"), item => Str(item, "id"),
                 _ => new Row(owner), (row, item) => row.Apply(item), row => row.Root, row => row.Detach());
+            targetSlots = Items(section, "targetSlots").Select(item => item.String()).ToArray();
+            ResizeTargetRows(Root.ActualWidth);
             if (!presented && Flag(section, "focus"))
             {
                 Root.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
@@ -367,6 +375,20 @@ public partial class SettingsView
                 });
             }
             presented = true;
+        }
+
+        private void ResizeTargetRows(double width)
+        {
+            if (targetSlots.Length == 0) return;
+            var targets = rows.Values.Where(row => row.IsTarget).ToArray();
+            if (targets.Length == 0) return;
+            var statusWidth = targets.Max(row => row.StatusWidth);
+            var actions = targetSlots.Select(slot => (Slot: slot, Width: targets.Max(row => row.TargetSlotWidth(slot))))
+                .Where(column => column.Width > 0).ToArray();
+            var cluster = statusWidth + actions.Sum(column => column.Width) + Metric("control.toggleW") + 2 * Metric("space.l");
+            var columns = new TargetColumns(statusWidth, actions, width - cluster < Metric("settings.nameColumnMin"));
+            foreach (var target in targets)
+                target.ResizeTarget(columns);
         }
 
         private static async System.Threading.Tasks.Task LoadPreviewAsync(string path, Image image, TextBlock status)
@@ -419,6 +441,7 @@ public partial class SettingsView
         private JsonElement nameActionValues;
         private readonly WrapPanel fieldHost = new();
         private readonly WrapPanel actionHost = new();
+        private readonly Grid targetHost = new();
         private readonly TextBlock fontSample = Text(14);
         private readonly Dictionary<string, Field> fields = new(StringComparer.Ordinal);
         private readonly Dictionary<string, ActionControl> actions = new(StringComparer.Ordinal);
@@ -432,6 +455,15 @@ public partial class SettingsView
         };
         private string resetKey = "";
         private bool applying;
+
+        public bool IsTarget { get; private set; }
+        public double StatusWidth => Math.Ceiling(owner.SettingsTextWidth(status.Text, "ui"));
+
+        public double TargetSlotWidth(string slot) =>
+            actions.Values.Where(action => action.Slot == slot).Select(TargetActionWidth).DefaultIfEmpty().Max();
+
+        private double TargetActionWidth(ActionControl action) =>
+            Math.Ceiling(owner.SettingsTextWidth(action.VisibleLabel, "ui") + 2 * Metric("control.padX"));
 
         public Grid Root { get; } = new()
         {
@@ -458,6 +490,8 @@ public partial class SettingsView
             Grid.SetColumnSpan(fieldHost, 3);
             Root.Children.Add(fieldHost);
             Root.Children.Add(actionHost);
+            Grid.SetColumnSpan(targetHost, 3);
+            Root.Children.Add(targetHost);
             Grid.SetRow(fontSample, 3);
             Grid.SetColumnSpan(fontSample, 3);
             fontSample.Margin = new Thickness(0, 3, 0, 5);
@@ -476,6 +510,7 @@ public partial class SettingsView
                 if (!actionsOnly)
                 {
                     var layout = Str(row, "layout");
+                    IsTarget = Flag(row, "targetRow");
                     var rowLabel = Str(row, "label");
                     var rowDetail = Str(row, "detail");
                     if (layout == "setting")
@@ -508,7 +543,8 @@ public partial class SettingsView
                 }
 
                 var visibleActions = Items(row, "actions");
-                Arrange(actionHost, actions, reverseActions ? visibleActions.Reverse() : visibleActions, item => Str(item, "id"),
+                Panel controls = IsTarget ? targetHost : actionHost;
+                Arrange(controls, actions, reverseActions ? visibleActions.Reverse() : visibleActions, item => Str(item, "id"),
                     _ => new ActionControl(owner, InvokeAction), (action, item) => action.Apply(item),
                     action => action.Root);
                 Root.Visibility = actionsOnly && actions.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
@@ -623,6 +659,55 @@ public partial class SettingsView
             }
             status.VerticalAlignment = VerticalAlignment.Center;
             status.HorizontalAlignment = HorizontalAlignment.Right;
+        }
+
+        public void ResizeTarget(TargetColumns columns)
+        {
+            var one = Metric("row.one");
+            var nameHeight = detail.Visibility == Visibility.Visible ? Metric("row.two") : one;
+            var gap = Metric("space.l");
+            var toggleWidth = Metric("control.toggleW");
+            var actionsWidth = columns.Actions.Sum(column => column.Width);
+            var actionInset = toggleWidth + gap;
+            var statusInset = columns.Stacked ? 0 : actionInset + actionsWidth + gap;
+            var nameInset = statusInset + columns.StatusWidth + gap;
+            var nameTop = (nameHeight - (Metric("type.ui.line") +
+                (detail.Visibility == Visibility.Visible ? Metric("type.caption.line") : 0))) / 2;
+
+            Root.Height = nameHeight + (columns.Stacked ? one : 0);
+            Grid.SetColumnSpan(lines, 3);
+            lines.VerticalAlignment = VerticalAlignment.Top;
+            lines.Margin = new Thickness(0, nameTop, columns.Stacked ? 0 : nameInset, 0);
+            label.Margin = new Thickness(0, 0, columns.Stacked ? nameInset : 0, 0);
+            Grid.SetColumn(status, 0);
+            Grid.SetColumnSpan(status, 3);
+            status.TextAlignment = TextAlignment.Right;
+            status.Width = columns.StatusWidth;
+            status.Height = Metric("type.ui.line");
+            status.FontSize = Metric("type.ui.size");
+            status.LineHeight = status.Height;
+            status.VerticalAlignment = VerticalAlignment.Top;
+            status.Margin = new Thickness(0, columns.Stacked ? nameTop : (nameHeight - status.Height) / 2, statusInset, 0);
+            var y = columns.Stacked ? nameHeight + one / 2 : nameHeight / 2;
+            var right = actionInset + actionsWidth;
+            foreach (var (slot, width) in columns.Actions)
+            {
+                right -= width;
+                var action = actions.Values.FirstOrDefault(item => item.Slot == slot);
+                if (action is null) continue;
+                var height = Metric("control.height");
+                action.Root.Width = TargetActionWidth(action);
+                Place(action.Root, right, y - height / 2);
+            }
+            if (actions.Values.FirstOrDefault(item => item.Slot == "toggle") is { } toggle)
+                Place(toggle.Root, -Metric("space.xs"), y - (Metric("control.toggleH") + 2 * Metric("space.xs")) / 2);
+
+            static void Place(FrameworkElement control, double right, double top)
+            {
+                control.HorizontalAlignment = HorizontalAlignment.Right;
+                control.VerticalAlignment = VerticalAlignment.Top;
+                control.Margin = new Thickness(0, top, right, 0);
+            }
         }
 
         public bool ShowCaptureChoice(string scope) => fields.Values.Any(field => field.ShowCaptureChoice(scope));

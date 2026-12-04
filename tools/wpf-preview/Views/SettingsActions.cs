@@ -34,6 +34,8 @@ public partial class SettingsView
         };
 
         public string Id { get; private set; } = "";
+        public string Slot { get; private set; } = "";
+        public string VisibleLabel { get; private set; } = "";
         public bool Default { get; private set; }
         public bool Cancel { get; private set; }
         public bool Submit { get; private set; }
@@ -50,6 +52,7 @@ public partial class SettingsView
         {
             Id = Str(action, "id");
             explicitActivation = Flag(action, "explicit");
+            Slot = Str(action, "slot");
             Default = Flag(action, "default");
             Cancel = Flag(action, "cancel");
             Submit = Flag(action, "submit");
@@ -73,6 +76,7 @@ public partial class SettingsView
             var hint = Str(action, "keyHint");
             var text = kind == "menu" ? label + "  ▾" : label;
             if (hint.Length > 0) text += "  " + hint;
+            VisibleLabel = text;
             var anchor = Str(action, "anchor");
             object? content = Flag(action, "iconOnly") ? null : text;
             if (anchor.Length > 0 && control is Button && content is string value)
