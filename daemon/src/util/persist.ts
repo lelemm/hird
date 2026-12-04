@@ -316,7 +316,7 @@ export class Persistence {
   }
 
   /** The caller owns its deferred input. Only active workers allocate an encoding buffer. */
-  replaceStream(file: string, kind: string, parts: Iterable<string>, durable = true): Promise<void> {
+  replaceStream(file: string, kind: string, parts: Exclude<Replacement, string>, durable = true): Promise<void> {
     return this.submitReplacement(file, kind, parts, durable, false).then(() => {});
   }
 

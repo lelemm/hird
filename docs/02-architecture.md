@@ -910,6 +910,8 @@ harness call, including when a user promotes a queued message. Recovery keeps a
 handoff without a confirmed outcome visible as uncertain and withholds another send.
 The queue hooks wake an existing mesh wait after the ledger and queue event are
 durable. Reopening a paused queue can wake the wait if an entry remains.
+The format-1 migration backup also records existing short legacy tool outputs.
+Rollback verifies their reference, length and checksum before retaining them.
 The operation ledger streams its retained snapshot during startup or an idle maintenance
 window. Calls admitted during rotation wait for the selected writer. Diagnostics report
 the retained count and whether maintenance is waiting, rotating or stalled.

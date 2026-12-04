@@ -130,6 +130,8 @@ daemon still belong to their original store. A request from the old store cannot
 answered through the replacement store.
 A durable composer queue entry can wake a mesh wait in the active turn. The queue
 still delivers the input through the ordinary turn path.
+After a verified format-1 rollback, an inherited short tool output reports the same
+readable bytes through `item/read` as it did before migration.
 
 ### Hub transfer
 

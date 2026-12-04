@@ -7,7 +7,7 @@ import { FORMAT_ONE_BACKUPS } from "../src/mesh/backup.js";
 import { readFormatOne, type MessageRecord } from "../src/mesh/store.js";
 import { meshTransactionsDir } from "../src/mesh/transactions.js";
 import { fenceRestoredHome, readLoadReport, restoreFormatOne } from "../src/session/daemon.js";
-import type { RequestRecord } from "../src/session/thread.js";
+import { threadDirName, type RequestRecord } from "../src/session/thread.js";
 import { fsio, sha256Hex } from "../src/util/fsx.js";
 import { client, fakeOf, startDaemon, startThread, tmpHome, until } from "./helpers.js";
 
@@ -432,6 +432,54 @@ test("rollback refuses a mismatched preserved copy and unreadable tool output wi
   await assert.rejects(restoreFormatOne(home, saved), /ENOENT.*\.out/);
   assert.equal(marker(home).stateFormat, 2);
 });
+
+for (const variant of ["inherited short", "became short", "changed short"] as const) {
+  test(`format-1 rollback verifies a short legacy spool (${variant})`, async (t) => {
+    const home = tmpHome("yrb-legacy-spool-");
+    const saved = tmpHome("yrb-legacy-saved-");
+    t.after(() => {
+      fs.rmSync(home, { recursive: true, force: true });
+      fs.rmSync(saved, { recursive: true, force: true });
+    });
+    legacy(home);
+    const threadId = "t_legacy_spool";
+    const dir = path.join(home, "threads", threadDirName(threadId));
+    const journal = path.join(dir, "journal");
+    const outputDir = path.join(dir, "outputs");
+    fs.mkdirSync(journal, { recursive: true });
+    fs.mkdirSync(outputDir);
+    fs.writeFileSync(path.join(dir, "thread.json"), JSON.stringify({
+      id: threadId, native: "native-legacy-spool", instance: "pi_fake", kind: "fake", storeKey: null, cwd: home,
+      originKind: "yaac", createdAt: "2026-12-03T00:00:00Z", updatedAt: "2026-12-03T00:00:00Z",
+    }));
+    fs.writeFileSync(path.join(journal, "meta.json"), JSON.stringify({ epoch: 1, headSeq: 1, trimmedThrough: 0, complete: true }));
+    const id = "legacy-short";
+    const body = "z".repeat(40000);
+    fs.writeFileSync(path.join(journal, "events.jsonl"), `${JSON.stringify({
+      seq: 1, event: { type: "itemCompleted", item: { id, turnId: "native-turn", kind: "toolCall", tool: "command",
+        title: "legacy output", status: "completed", output: body.slice(0, 16384), outputTruncated: true, outputBytes: body.length } },
+    })}\n`);
+    const file = path.join(outputDir, `${sha256Hex(id).slice(0, 32)}.out`);
+    const original = Buffer.from("short legacy bytes");
+    fs.writeFileSync(file, variant === "became short" ? body : original);
+    const d = await startDaemon(home);
+    await d.stop("test");
+    assert.equal(marker(home).clean, true);
+    if (variant === "became short") fs.writeFileSync(file, original);
+    if (variant === "changed short") fs.writeFileSync(file, Buffer.alloc(original.length, 65));
+    fs.cpSync(home, saved, { recursive: true });
+    if (variant !== "inherited short") {
+      await assert.rejects(restoreFormatOne(home, saved), /legacy tool output is incomplete/);
+      assert.equal(marker(home).stateFormat, 2);
+      return;
+    }
+    const result = await restoreFormatOne(home, saved);
+    assert.match(result, /inherited short tool output aliases preserved byte for byte \(1\)/i);
+    assert.match(readLoadReport(home), /inherited short tool output aliases preserved byte for byte \(1\)/);
+    assert.deepEqual(fs.readFileSync(file), original);
+    assert.equal(marker(home).stateFormat, 1);
+  });
+}
 
 test("a kill after the legacy export leaves format 2 selected until the final marker",
   { skip: process.platform !== "linux" }, async (t) => {

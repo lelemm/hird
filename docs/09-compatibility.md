@@ -408,6 +408,11 @@ counts puts. It omits changes to older deliveries, receipts, policy, tickets and
    marker with a pending epoch fence. For a backup with an absent original marker,
    it produces that format-1 marker itself. A verification, space or write failure
    leaves format 2 selected.
+   If a legacy tool output alias was already short when the format-1 backup was taken,
+   the command can retain it byte for byte. The migration records its checksum, size
+   and journal reference before writing format 2. The restore must verify all three
+   against that backup. Its report counts these aliases separately, since the full
+   output was already unavailable in the legacy reader.
    The restore also refuses while a P584 question or its saved answer still needs
    delivery through the newer request ledger. Keep using the newer daemon until
    the answer is settled so the older build cannot discard it on startup. If request

@@ -3,10 +3,12 @@ import * as path from "node:path";
 import { randomId } from "../util/fsx.js";
 import { checksumFile, type Persistence } from "../util/persist.js";
 import { recoveryJson, recoveryObject } from "../util/recovery.js";
+import { readShortLegacyProofs, shortLegacyProofs, type ShortLegacyProof } from "./legacy-outputs.js";
 
 export const FORMAT_ONE_BACKUPS = "mesh-format1-backup";
 const INPUTS = ["state.json", "mesh/state.json", "mesh/messages.jsonl"] as const;
 const BACKUP_HEADROOM = 1024n * 1024n;
+const LEGACY_PROOFS = "short-tool-outputs.jsonl";
 
 type BackupFile = { path: typeof INPUTS[number] } & ({ absent: true } | { bytes: string; sha256: string });
 
@@ -19,6 +21,7 @@ export interface MeshMigration {
 interface BackupManifest extends MeshMigration {
   format: 1;
   files: BackupFile[];
+  shortToolOutputs?: { bytes: string; sha256: string };
 }
 
 async function sizeOf(file: string): Promise<bigint | undefined> {
@@ -77,9 +80,24 @@ export async function backupLegacyMesh(home: string, previousMessages: number, w
     const sha256 = await writer.copyVerified(source, path.join(pending, relative), "mesh format-1 backup", bytes);
     files.push({ path: relative, bytes: bytes.toString(), sha256 });
   }
+  const proofFile = path.join(pending, LEGACY_PROOFS);
+  await writer.replaceStream(proofFile, "mesh format-1 short tool output evidence", async function* (chunkBytes) {
+    let totalProofBytes = 0n;
+    for await (const proof of shortLegacyProofs(home)) {
+      const row = Buffer.from(`${JSON.stringify(proof)}\n`);
+      totalProofBytes += BigInt(row.length);
+      if (totalProofBytes > available - required) throw new Error("mesh migration: insufficient space for legacy tool output evidence");
+      for (let offset = 0; offset < row.length; offset += chunkBytes) {
+        yield row.subarray(offset, offset + chunkBytes);
+      }
+    }
+  });
+  const proofBytes = (await sizeOf(proofFile))!;
   const name = randomId("backup-", 12);
   const migration: MeshMigration = { migratedAt: new Date().toISOString(), previousMessages, backup: `${FORMAT_ONE_BACKUPS}/${name}` };
-  const manifest: BackupManifest = { format: 1, ...migration, files };
+  const manifest: BackupManifest = {
+    format: 1, ...migration, files, shortToolOutputs: { bytes: String(proofBytes), sha256: await checksumFile(proofFile, proofBytes) },
+  };
   await writer.replace(path.join(pending, "manifest.json"), "mesh format-1 backup manifest", `${JSON.stringify(manifest)}\n`);
   await writer.runMaintenance(() => fs.rename(pending, path.join(backups, name)));
   await writer.syncDirectory(backups);
@@ -88,7 +106,8 @@ export async function backupLegacyMesh(home: string, previousMessages: number, w
 }
 
 /** Verify exactly the immutable legacy inputs named by the selected migration. */
-export async function verifyLegacyBackup(home: string, migration: MeshMigration): Promise<string> {
+export async function verifyLegacyBackup(home: string, migration: MeshMigration):
+  Promise<{ backup: string; shortToolOutputs: Map<string, ShortLegacyProof> }> {
   const backup = path.join(home, migration.backup);
   const file = path.join(backup, "manifest.json");
   const manifest = recoveryJson<BackupManifest>(file);
@@ -107,5 +126,13 @@ export async function verifyLegacyBackup(home: string, migration: MeshMigration)
       throw new Error(`mesh rollback: ${relative} failed manifest verification at ${backup}`);
     }
   }
-  return backup;
+  if (manifest.shortToolOutputs === undefined) return { backup, shortToolOutputs: new Map() };
+  const evidence = manifest.shortToolOutputs;
+  const proofFile = path.join(backup, LEGACY_PROOFS);
+  const proofBytes = await sizeOf(proofFile);
+  if (!recoveryObject(evidence) || proofBytes === undefined || evidence.bytes !== String(proofBytes)
+    || typeof evidence.sha256 !== "string" || await checksumFile(proofFile, proofBytes) !== evidence.sha256) {
+    throw new Error(`mesh rollback: legacy tool output evidence failed manifest verification at ${backup}`);
+  }
+  return { backup, shortToolOutputs: readShortLegacyProofs(proofFile) };
 }

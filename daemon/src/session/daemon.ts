@@ -172,9 +172,11 @@ const obsoleteRollback = "restore the preserved format-2 home and prepare the ro
 
 function describeLegacyRollback(receipt: LegacyRollbackReceipt, pending: boolean): string {
   const { preparedAt, messageCount, settled, quarantined, deduplicated, sourceRows, receiptsOwed, pendingReports, outputs } = receipt;
+  const inherited = receipt.inheritedShortOutputs ?? 0;
+  const partial = inherited ? ` Inherited short tool output aliases preserved byte for byte (${inherited}).` : "";
   const fence = pending ? "Restore fence pending. Start and stop the format-1-compatible intermediate build before connecting the hub."
     : "Restore fence applied. Verify the intermediate build's clean stop before connecting the hub.";
-  return `mesh rollback prepared at ${preparedAt}: ${messageCount} legacy messages, ${settled} terminal dispositions restored, ${quarantined} quarantined, ${outputs} tool bodies published. ${deduplicated} incoming IDs retained for deduplication and ${receiptsOwed} pending receipt obligations carried forward. ${sourceRows} source IDs retained for future receipts and ${pendingReports} passive reports still awaiting a relay ACK. ${fence}`;
+  return `mesh rollback prepared at ${preparedAt}: ${messageCount} legacy messages, ${settled} terminal dispositions restored, ${quarantined} quarantined, ${outputs} tool bodies published.${partial} ${deduplicated} incoming IDs retained for deduplication and ${receiptsOwed} pending receipt obligations carried forward. ${sourceRows} source IDs retained for future receipts and ${pendingReports} passive reports still awaiting a relay ACK. ${fence}`;
 }
 
 function rollbackReceiptPath(home: string): string {
@@ -265,6 +267,7 @@ export function readLoadReport(home: string): string {
           obsoleteExport = !rollbackCoversRelays(prepared);
           if (!obsoleteExport) {
             restore += `mesh rollback: ${prepared.quarantined} quarantined, ${prepared.outputs} tool bodies published, ${prepared.deduplicated} incoming IDs retained, ${prepared.sourceRows} source IDs retained, ${prepared.receiptsOwed} pending receipt obligations carried forward, ${prepared.pendingReports} passive reports awaiting a relay ACK. Preserved home ${prepared.preservedHome}\n`;
+            if (prepared.inheritedShortOutputs) restore += `mesh rollback: inherited short tool output aliases preserved byte for byte (${prepared.inheritedShortOutputs})\n`;
           }
         }
       }

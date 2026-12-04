@@ -754,6 +754,8 @@ any other. Each provider adapter has a test proving the model can tell an agent'
   listing uses the local binding and ledger while native metadata is unavailable.
 - Provider observations that wait on storage remain bound to their original store.
   A pending question from that store can be delivered only through its verified binding.
+- Format-1 rollback retains an inherited short tool output only when the migration
+  backup verifies that its reference and available bytes are unchanged.
 - A completed worker turn can report its result while journal maintenance is pending. A
   later mesh item or request still waits for its own journal and delivery barriers.
   A target connection rotates between worker subscriptions that have events ready to send.

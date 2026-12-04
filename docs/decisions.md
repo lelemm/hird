@@ -290,6 +290,9 @@ an existing unconfirmed fallback by its stable ID while keeping the result fence
 Quarantine legacy mail that could otherwise be handed over again.
 Publish complete committed tool bodies at the legacy names. Publish the format-1
 marker with its epoch fence after every export barrier.
+Record the reference and available bytes of existing short legacy output aliases
+in the format-1 backup. A verified matching alias keeps its original bytes, and
+the rollback receipt counts it separately from published full bodies.
 
 **P563. Proposed.** Publish authoritative thread records with the ordered persistence
 service. Keep the last published snapshot for external readers. A new thread becomes
