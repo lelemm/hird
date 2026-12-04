@@ -103,6 +103,11 @@ pub(in crate::wpf) fn decorate(
         }
     }
     if let Some(p) = b.terms.panel(key) {
+        use yaac_core::pane_view::Tool;
+        let tool = |tool: Tool| {
+            let (id, label, glyph) = tool.view();
+            json!({ "id": id, "label": label, "glyph": glyph, "shortcut": tool.shortcut() })
+        };
         let tabs: Vec<_> = p
             .tabs
             .iter()
@@ -110,7 +115,9 @@ pub(in crate::wpf) fn decorate(
             .collect();
         state["terminalPanel"] = json!({ "thread":key.address(),"tabs":tabs, "active":p.active,
             "open":p.open && !b.one_view, "maximised":p.maximised && !b.one_view, "share":prefs.panel_share,
-            "terminalReason":reason, "shells":shells });
+            "terminalReason":reason, "shells":shells,
+            "maximiseTool":tool(if p.maximised { Tool::RestoreTerminalPanel } else { Tool::MaximiseTerminalPanel }),
+            "hideTool":tool(Tool::CloseTerminalPanel) });
     }
 }
 

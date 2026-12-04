@@ -18,7 +18,6 @@ public partial class BrowserView : UserControl
     private ulong? active;
     internal bool IsTerminalPanel { get; set; }
     internal bool Capturing { get; set; }
-    private bool panelMaximised;
     private bool full, busy, focusNewTab, focusWhenConnected;
     private bool windowShown;
     private bool addressDirty, updatingAddress, composing;
@@ -217,7 +216,6 @@ public partial class BrowserView : UserControl
         thread = nextThread;
         full = Flag(state, "fullScreen");
         chat = nextChat;
-        panelMaximised = Flag(state, "maximised");
         PanelClose.Visibility = IsTerminalPanel ? Visibility.Visible : Visibility.Collapsed;
         var oneView = Flag(state, "oneView");
         chatTitle = oneView ? Text(state, "conversation") : Text(state, "chatTitle");
@@ -227,11 +225,17 @@ public partial class BrowserView : UserControl
         chatMarked = Flag(state, "chatMarked");
         chatTone = Text(state, "chatTone");
         ChatHost.Visibility = chat ? Visibility.Visible : Visibility.Collapsed;
-        var expanded = IsTerminalPanel ? panelMaximised : full;
-        var buttonTip = !IsTerminalPanel && oneView ? Text(state, "splitReason")
-            : expanded ? "Restore" : IsTerminalPanel ? "Maximise terminal panel" : "Full screen";
-        if ((string?)Fullscreen.ToolTip != buttonTip)
-            PaneIcon.Set(Fullscreen, expanded ? "Restore" : "Full screen", buttonTip, strip: true);
+        if (IsTerminalPanel)
+        {
+            SetTool(Fullscreen, state.Value("maximiseTool"));
+            SetTool(PanelClose, state.Value("hideTool"));
+        }
+        else
+        {
+            var buttonTip = oneView ? Text(state, "splitReason") : full ? "Restore" : "Full screen";
+            if ((string?)Fullscreen.ToolTip != buttonTip)
+                PaneIcon.Set(Fullscreen, full ? "Restore" : "Full screen", buttonTip, strip: true);
+        }
         var tabs = state.GetProperty("tabs");
         tabState = tabs.Clone();
         tabReason = Text(state, "reason");
@@ -350,12 +354,14 @@ public partial class BrowserView : UserControl
         UpdateBrowserTools(BrowserToolbar.ActualWidth);
     }
 
-    private bool SetTool(Button button, string id)
+    private bool SetTool(Button button, string id) => SetTool(button, sharedTools.Value(id));
+
+    private static bool SetTool(Button button, JsonElement tool)
     {
-        var tool = sharedTools.Value(id);
         if (tool.ValueKind != JsonValueKind.Object) return false;
-        if (AutomationProperties.GetAutomationId(button) == id) return true;
+        var id = Text(tool, "id");
         var label = Text(tool, "label");
+        if (AutomationProperties.GetAutomationId(button) == id && AutomationProperties.GetName(button) == label) return true;
         var shortcut = tool.Value("shortcut").OptionalText();
         var glyph = new TextBlock { Text = Text(tool, "glyph"), FontFamily = YaacFonts.Icons };
         glyph.SetResourceReference(TextBlock.FontSizeProperty, "Design.row.icon");
