@@ -3,7 +3,7 @@ use yaac_core::attention::Mark;
 use yaac_core::design::sheet::ButtonVariant;
 use yaac_core::design::{control, row, space, text};
 use yaac_core::settings::preferences::{Choice, ChoiceOption, SettingId};
-use yaac_core::settings::{HomeField, InstanceRow, kind_label, providers_view};
+use yaac_core::settings::{self as shared, HomeField, InstanceRow, kind_label, providers_view};
 use yaac_protocol::{ProviderKind, TargetId};
 
 use super::{
@@ -74,7 +74,7 @@ pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
         ui,
         &p,
         "providerTarget",
-        "Connection",
+        shared::PROVIDER_CONNECTION,
         "Refresh",
         disabled,
         || {
@@ -83,7 +83,7 @@ pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
     );
     let detail = view
         .offline
-        .then_some("Not connected · showing what was last read.");
+        .then_some(shared::PROVIDER_OFFLINE_CAPTION);
     let selected = name_slot(ui, &p, "providerTarget", "Target", detail);
     if let Some(id) = setting_selector(
         ui,
@@ -100,13 +100,13 @@ pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
     if let Some(record) = app.client.state.target(&target) {
         let waiting = app.client.session_discovery_pending(&target);
         if let Some(on) = record.session_discovery {
-            let reason = disabled.or(waiting.then_some("Wait for the current change to finish."));
+            let reason = disabled.or(waiting.then_some(shared::PROVIDER_DISCOVERY_PENDING));
             if toggle_row(
                 ui,
                 &p,
                 "providerDiscovery",
-                "Automatic session discovery",
-                "Look for sessions started directly in the target’s harnesses.",
+                shared::PROVIDER_DISCOVERY,
+                shared::PROVIDER_DISCOVERY_CAPTION,
                 on,
                 reason,
             ) {
@@ -117,9 +117,9 @@ pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
                 ui,
                 &p,
                 if waiting {
-                    "Reading session discovery…"
+                    shared::PROVIDER_DISCOVERY_LOADING
                 } else {
-                    "Session discovery settings require an updated target daemon."
+                    shared::PROVIDER_DISCOVERY_UNAVAILABLE
                 },
                 text::CAPTION,
             );
@@ -134,11 +134,11 @@ pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
         &p,
         "providerInstances",
         &target_heading,
-        "Add instance",
+        shared::ADD_PROVIDER_INSTANCE,
         disabled.or(view
             .kinds
             .is_empty()
-            .then_some("This target has not reported a harness kind.")),
+            .then_some(shared::NO_PROVIDER_KIND)),
         || {
             app.ui.set.providers_add_open = true;
             request_focus(&ctx, "settings.row.providerKind.choice");
@@ -399,11 +399,7 @@ fn instance(
 ) {
     let p = app.p;
     let id = format!("provider.{}.{}", target, item.instance);
-    let buttons = [
-        ("refresh", "Refresh"),
-        ("edit", "Edit"),
-        ("remove", "Remove"),
-    ];
+    let buttons = shared::PROVIDER_INSTANCE_CONTROLS;
     let widths = buttons.map(|(_, label)| button_width(ui, label));
     let status_width = ux_side::width(ui, "Not signed in", ux::font(text::UI));
     let cluster_w = widths.iter().sum::<f32>() + control::TOGGLE_W + status_width + space::L * 3.0;
@@ -865,7 +861,7 @@ fn add_instance(
     {
         app.ui.set.add_kind = kinds.first().cloned();
     }
-    let done = form(ui, &p, "addInstance", "Add instance", |ui, p| {
+    let done = form(ui, &p, "addInstance", shared::ADD_PROVIDER_INSTANCE, |ui, p| {
         let options: Vec<_> = kinds
             .iter()
             .map(|kind| ChoiceOption::new(kind.to_string(), kind_label(&app.client.state, kind)))
