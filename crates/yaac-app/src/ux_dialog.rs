@@ -948,33 +948,69 @@ pub(crate) fn question_answer(ui: &mut Ui, p: &Palette, id: Id, value: &mut Stri
     let content = &mut frame.content_ui;
     let width = content.available_width();
     let editor_width = (width - yaac_core::design::scroll::GUTTER).max(1.0);
-    let max_height = text::UI.line * control::QUESTION_ANSWER_MAX_ROWS as f32;
+    let pixels_per_point = content.pixels_per_point();
+    let row_height = (text::UI.line * pixels_per_point).round() / pixels_per_point;
+    let max_height = row_height * control::QUESTION_ANSWER_MAX_ROWS as f32;
     // Start with room for the full viewport even near the transcript's clipping edge.
     // Auto-shrink reduces the allocated height to the editor's height when it fits.
     let mut area = egui::ScrollArea::vertical().id_salt(id.with("scroll"))
         .max_width(editor_width).max_height(max_height).min_scrolled_height(max_height)
-        .auto_shrink([false, true])
+        .auto_shrink([false, true]).animated(false)
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
     let scroll = format!("field.scroll.{id:?}");
     if let Some(offset) = ux_side::take_scroll(ui.ctx(), &scroll) {
         area = area.vertical_scroll_offset(offset);
     }
-    let out = area.show(content, |ui| {
+    let out = area.show_viewport(content, |ui, viewport| {
+        // End editing at bare Enter, after applying any edits that preceded it in this pass.
+        let after_enter = ui.memory(|mem| mem.has_focus(id)).then(|| ui.input_mut(|input| {
+            let end = input.events.iter().position(|event| matches!(event,
+                egui::Event::Key { key: egui::Key::Enter, pressed: true, modifiers, .. }
+                if !modifiers.shift && modifiers.matches_logically(egui::Modifiers::NONE)
+            ))?;
+            Some(input.events.split_off(end))
+        })).flatten();
         let mut layouter = |ui: &Ui, buf: &dyn egui::TextBuffer, wrap| field_layout(ui, buf.as_str(), wrap, p.text, true);
-        egui::TextEdit::multiline(value).id(id).frame(egui::Frame::NONE).margin(egui::Margin::ZERO)
+        // TextEdit's built-in hint defers laying out a paste into an empty buffer.
+        let editor = egui::TextEdit::multiline(value).id(id).frame(egui::Frame::NONE).margin(egui::Margin::ZERO)
             .font(font(text::UI)).desired_rows(1).min_size(vec2(0.0, text::UI.line))
-            .desired_width(editor_width).hint_text(egui::RichText::new(placeholder).font(font(text::UI)).color(p.text2))
-            .layouter(&mut layouter).show(ui).response.response
+            .desired_width(editor_width).return_key(egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::Enter))
+            .layouter(&mut layouter).show(ui);
+        if let Some(events) = after_enter {
+            ui.input_mut(|input| input.events.extend(events.into_iter().skip(1)));
+            editor.response.response.surrender_focus();
+        }
+        if value.is_empty() {
+            let hint = field_layout(ui, placeholder, f32::INFINITY, p.text2, false);
+            ui.painter_at(editor.text_clip_rect).galley(editor.galley_pos, hint, p.text2);
+        }
+        (editor, viewport.min.y)
     });
+    let (editor, drawn_offset) = &out.inner;
+    let response = &editor.response.response;
+    if response.changed() {
+        let max_offset = (out.content_size.y - max_height).max(0.0);
+        let mut offset = drawn_offset.clamp(0.0, max_offset);
+        if let Some(cursor) = editor.state.cursor.char_range() {
+            let caret = editor.galley.pos_from_cursor(cursor.primary);
+            offset = offset.min(caret.top()).max(caret.bottom() - max_height).clamp(0.0, max_offset);
+        }
+        if (offset - drawn_offset).abs() > 0.5 / pixels_per_point {
+            // ScrollArea positions its children before it knows the edited height. Settle
+            // the new offset in the same frame so the caret and shortened drafts stay visible.
+            ux_side::request_scroll(ui.ctx(), &scroll, offset);
+            ui.ctx().request_discard("settle the edited question answer's scroll offset");
+        }
+    }
     content.set_min_width(width);
     let plate = frame.allocate_space(ui);
     let st = ux::interaction(&plate);
-    frame.frame.fill = if st.hovered && !out.inner.has_focus() { p.hover } else { p.faint };
+    frame.frame.fill = if st.hovered && !response.has_focus() { p.hover } else { p.faint };
     frame.paint(ui);
     let track = out.inner_rect.with_max_x(plate.rect.right() - control::INPUT_PAD_X);
     ux_side::scrollbar(ui, p, track, &out, &scroll);
-    finish_field(ui, p, plate.rect, &out.inner, st);
-    (out.inner, plate.rect)
+    finish_field(ui, p, plate.rect, response, st);
+    (out.inner.0.response.response, plate.rect)
 }
 
 /// A soft-wrapping view of a one-line value.
@@ -1834,11 +1870,39 @@ mod tests {
     use yaac_core::dialog_view::{Action, DialogWidth};
 
     fn key(k: egui::Key) -> egui::Event {
-        egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }
+        modified_key(k, egui::Modifiers::NONE)
+    }
+
+    fn modified_key(k: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers }
     }
 
     fn input(events: Vec<egui::Event>) -> egui::RawInput {
         egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))), events, ..Default::default() }
+    }
+
+    fn question_frame(ctx: &egui::Context, id: Id, answer: &mut String, events: Vec<egui::Event>) -> (Rect, Id, egui::FullOutput) {
+        let mut frame = Rect::NOTHING;
+        let mut submit = Id::NULL;
+        let mut output = ctx.run_ui(input(events), |ui| {
+            ui.set_width(275.0);
+            frame = question_answer(ui, &Palette::DARK, id, answer, "Your answer…", false).1;
+            assert!(ui.next_widget_position().y >= frame.bottom());
+            submit = ux::button(ui, &Palette::DARK, &ux::ButtonText {
+                variant: yaac_core::design::sheet::ButtonVariant::Primary,
+                label: yaac_core::requests::QUESTION_SUBMIT,
+                hint: Some("Enter"),
+            }, true).id;
+        });
+        output.textures_delta.clear();
+        (frame, submit, output)
+    }
+
+    fn painted_answer<'a>(output: &'a egui::FullOutput, answer: &str) -> (&'a egui::epaint::TextShape, Rect) {
+        output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(t) if t.galley.text() == answer => Some((t, shape.clip_rect)),
+            _ => None,
+        }).expect("the text editor painted the current answer")
     }
 
     #[test]
@@ -1846,22 +1910,11 @@ mod tests {
         let ctx = egui::Context::default();
         let id = Id::unique("question-answer");
         let mut answer = String::from("Yes, ");
+        ctx.memory_mut(|m| m.request_focus(id));
         let mut draw = |events| {
-            let mut frame = Rect::NOTHING;
-            let mut output = ctx.run_ui(input(events), |ui| {
-                ui.set_width(275.0);
-                ui.memory_mut(|m| m.request_focus(id));
-                frame = question_answer(ui, &Palette::DARK, id, &mut answer, "Your answer…", false).1;
-                assert!(ui.next_widget_position().y >= frame.bottom());
-            });
-            output.textures_delta.clear();
-            let (ink, clip, rows) = output.shapes.iter().find_map(|shape| match &shape.shape {
-                egui::Shape::Text(t) if t.galley.text() == answer => {
-                    Some((t.visual_bounding_rect(), shape.clip_rect, t.galley.rows.len()))
-                }
-                _ => None,
-            }).expect("the text editor painted the current answer");
-            (frame, ink, clip, rows)
+            let (frame, _, output) = question_frame(&ctx, id, &mut answer, events);
+            let (text, clip) = painted_answer(&output, &answer);
+            (frame, text.visual_bounding_rect(), clip, text.galley.rows.len())
         };
 
         let (initial, _, _, _) = draw(vec![]);
@@ -1883,8 +1936,98 @@ mod tests {
         ux_side::request_scroll(&ctx, &format!("field.scroll.{id:?}"), 40.0);
         let (scrolled, after, clip, _) = draw(vec![]);
         assert_eq!(scrolled, capped);
-        assert!(after.top() < ink.top());
+        assert!(after.top() > ink.top());
         assert!(scrolled.contains_rect(after.intersect(clip)));
+    }
+
+    #[test]
+    fn question_answer_enter_ends_editing_and_shift_enter_inserts_a_line_break() {
+        let ctx = egui::Context::default();
+        let id = Id::unique("answer-enter");
+        let mut answer = String::from("First");
+        ctx.memory_mut(|m| m.request_focus(id));
+        question_frame(&ctx, id, &mut answer, vec![]);
+        question_frame(&ctx, id, &mut answer, vec![modified_key(egui::Key::Enter, egui::Modifiers::SHIFT)]);
+        assert!(ctx.memory(|m| m.has_focus(id)));
+        assert_eq!(answer, "First\n");
+        question_frame(&ctx, id, &mut answer, vec![
+            egui::Event::Text("Second".into()),
+            key(egui::Key::Enter),
+            egui::Event::Text("After Enter".into()),
+        ]);
+        assert!(!ctx.memory(|m| m.has_focus(id)));
+        assert_eq!(answer, "First\nSecond");
+    }
+
+    #[test]
+    fn question_answer_tab_skips_the_scrollbar_and_focuses_send_answers() {
+        let ctx = egui::Context::default();
+        let id = Id::unique("answer-tab");
+        let mut answer = "Many rows\n".repeat(20);
+        ctx.memory_mut(|m| m.request_focus(id));
+        question_frame(&ctx, id, &mut answer, vec![]);
+        let (_, submit, _) = question_frame(&ctx, id, &mut answer, vec![key(egui::Key::Tab)]);
+        assert!(ctx.memory(|m| m.has_focus(submit)));
+    }
+
+    #[test]
+    fn question_answer_first_paste_and_later_edits_keep_the_caret_visible() {
+        let ctx = egui::Context::default();
+        let id = Id::unique("answer-paste");
+        let mut answer = String::new();
+        ctx.memory_mut(|m| m.request_focus(id));
+        question_frame(&ctx, id, &mut answer, vec![]);
+        let paste = format!("{}last line", "A pasted line.\n".repeat(25));
+        for event in [egui::Event::Paste(paste), modified_key(egui::Key::Enter, egui::Modifiers::SHIFT)] {
+            let (frame, _, output) = question_frame(&ctx, id, &mut answer, vec![event]);
+            let (text, clip) = painted_answer(&output, &answer);
+            let cursor = egui::TextEdit::load_state(&ctx, id).unwrap().cursor.char_range().unwrap().primary;
+            assert_eq!(usize::from(cursor.index), answer.chars().count());
+            let caret = text.galley.pos_from_cursor(cursor).translate(text.pos.to_vec2());
+            assert!(frame.contains_rect(caret));
+            assert!(clip.expand(0.5).contains_rect(caret), "caret {caret:?} outside {clip:?}");
+        }
+    }
+
+    #[test]
+    fn question_answer_replacement_clamps_a_scrolled_offset_before_painting() {
+        let ctx = egui::Context::default();
+        let id = Id::unique("answer-replace");
+        let mut answer = "An old line.\n".repeat(25);
+        ctx.memory_mut(|m| m.request_focus(id));
+        ux_side::request_scroll(&ctx, &format!("field.scroll.{id:?}"), 200.0);
+        let (frame, _, output) = question_frame(&ctx, id, &mut answer, vec![]);
+        assert!(painted_answer(&output, &answer).0.pos.y < frame.top());
+        let (frame, _, output) = question_frame(&ctx, id, &mut answer, vec![
+            modified_key(egui::Key::A, egui::Modifiers::COMMAND),
+            egui::Event::Paste("Short replacement".into()),
+        ]);
+        assert_eq!(answer, "Short replacement");
+        assert_eq!(frame.height(), control::HEIGHT);
+        let (text, clip) = painted_answer(&output, &answer);
+        assert!(frame.contains_rect(text.visual_bounding_rect()));
+        assert!(clip.contains_rect(text.visual_bounding_rect()));
+    }
+
+    #[test]
+    fn question_answer_five_rows_fit_in_the_viewport_at_fractional_scaling() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.03);
+        let id = Id::unique("answer-rounded");
+        let mut answer = "One\nTwo\nThree\nFour\nFive".to_owned();
+        let (frame, _, output) = question_frame(&ctx, id, &mut answer, vec![]);
+        let (text, clip) = painted_answer(&output, &answer);
+        assert_eq!(text.galley.rows.len(), control::QUESTION_ANSWER_MAX_ROWS as usize);
+        assert!((clip.bottom() - text.pos.y + 0.01) >= text.galley.size().y);
+        assert!(frame.contains_rect(text.visual_bounding_rect()));
+        let has_thumb = |output: &egui::FullOutput| {
+            let thumb = Palette::DARK.text2.gamma_multiply(yaac_core::design::scroll::REST_ALPHA);
+            output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Rect(rect) if rect.fill == thumb))
+        };
+        assert!(!has_thumb(&output));
+        answer.push_str("\nSix");
+        let (_, _, output) = question_frame(&ctx, id, &mut answer, vec![]);
+        assert!(has_thumb(&output));
     }
 
     #[test]
