@@ -63,7 +63,7 @@ internal sealed class SidebarActions
     }
 }
 
-internal enum SidebarItemKind { Row, Header, Status, More }
+internal enum SidebarItemKind { Row, Header, Status, Caption, More }
 
 internal sealed class SidebarItem(SidebarItemKind kind, string id) : INotifyPropertyChanged
 {
@@ -82,11 +82,15 @@ internal sealed class SidebarItem(SidebarItemKind kind, string id) : INotifyProp
     {
         SidebarItemKind.Header => "sidebar.group." + Id,
         SidebarItemKind.Row => "sidebar.row." + Id,
+        SidebarItemKind.Caption => "sidebar.group." + SectionId + ".discovered.header",
         _ => "",
     };
-    public double Height => Kind == SidebarItemKind.Header
-        ? DesignResources.Number("row.one") + (GappedHeader ? DesignResources.Number("space.s") : 0)
-        : DesignResources.Number(State.HasLine2 ? "row.two" : "row.one");
+    public double Height => Kind switch
+    {
+        SidebarItemKind.Header => DesignResources.Number("row.one") + (GappedHeader ? DesignResources.Number("space.s") : 0),
+        SidebarItemKind.Caption => DesignResources.Number("menu.header"),
+        _ => DesignResources.Number(State.HasLine2 ? "row.two" : "row.one"),
+    };
     public SidebarItemState State { get; private set; } = new();
     public bool IsMulti => multi;
     public bool IsMenuOpen => menuOpen;
@@ -164,7 +168,13 @@ internal sealed class SidebarItemState
             OlderDaemon = value.Flag("olderDaemon");
             Toggle = SidebarAction.Read(value.Get("toggle"));
             Primary = SidebarAction.Read(value.Get("primary"));
-            HeaderGlyph = value.Flag("plainHeading") ? "" : Toggle is not null ? (collapsed ? "▸" : "▾") : Temporary ? "◌" : "";
+            TargetLabel = value.Text("targetLabel");
+            var sessions = value.Get("sessionToggle");
+            SessionAction = SidebarAction.Read(sessions.Get("action"));
+            SessionCount = sessions.Get("count").ValueKind == JsonValueKind.Number ? sessions.Get("count").GetInt32().ToString() : "";
+            SessionsRevealed = sessions.Flag("revealed");
+            HeaderGlyph = value.Flag("inlineHeader") || value.Flag("plainHeading") ? ""
+                : Toggle is not null ? (collapsed ? "▸" : "▾") : Temporary ? "◌" : "";
             TemporaryGlyph = Toggle is not null && Temporary ? "◌" : "";
             return;
         }
@@ -236,12 +246,19 @@ internal sealed class SidebarItemState
     public bool Forked { get; }
     public bool Draggable { get; }
     public string Machine { get; } = "";
+    public string TargetLabel { get; } = "";
     public string Connection { get; } = "";
+    public SidebarAction? SessionAction { get; }
+    public string SessionLabel => SessionAction?.Label ?? "";
+    public string SessionCount { get; } = "";
+    public bool HasSessions => SessionLabel.Length > 0;
+    public bool SessionsRevealed { get; }
     public bool Temporary { get; }
     public bool OlderDaemon { get; }
     public string HeaderGlyph { get; } = "";
     public string TemporaryGlyph { get; } = "";
     public bool HasToggle => Toggle is not null;
+    public bool HasHeaderKeyboardMenu => !HasToggle && Actions.Any(action => action.Enabled && !action.IsSeparator);
     public SidebarAction? Toggle { get; }
     public SidebarAction? Primary { get; }
     public SidebarAction? Secondary { get; }

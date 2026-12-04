@@ -45,12 +45,42 @@ public partial class MainWindow
         var sidebar = sidebarCollapsed ? (FrameworkElement)SidebarRail : SidebarPane;
         Surface("shell.sidebar", sidebar);
         Region("sidebar", sidebar);
-        Surface("sidebar.bar.back", sidebarCollapsed ? RailBack : SidebarPane.BackButton, true);
-        Surface("sidebar.bar.forward", sidebarCollapsed ? RailForward : SidebarPane.ForwardButton, true);
-        Surface("sidebar.bar.needs", sidebarCollapsed ? RailNeeds : SidebarPane.NeedsButton, true);
-        Surface("sidebar.bar.new", sidebarCollapsed ? RailNew : SidebarPane.NewButton, true);
-        Surface("sidebar.search", SidebarPane.SearchBox, true);
-        Surface("sidebar.footer.settings", SidebarPane.SettingsButton, true);
+        bool useRailControls = sidebarCollapsed && !narrowSidebarOpen;
+        if (narrowSidebarOpen)
+        {
+            Surface("sidebar.drawer", SidebarDrawerCard);
+            Region("sidebar-drawer", SidebarDrawerCard);
+        }
+        if (useRailControls)
+        {
+            Surface("sidebar.bar.wordmark", RailWordmark, false, RailWordmark);
+            Surface("sidebar.bar.expand", RailExpand, true);
+            Surface("sidebar.bar.search", RailSearch, true);
+        }
+        else
+        {
+            Surface("sidebar.bar.wordmark", SidebarPane.Wordmark, false, SidebarPane.Wordmark);
+            Surface("sidebar.bar.collapse", SidebarPane.CollapseButton, true);
+            Surface("sidebar.bar.overflow", SidebarPane.NavigationOverflow, true);
+        }
+        Surface("sidebar.bar.back", useRailControls ? RailBack : SidebarPane.BackButton, true);
+        Surface("sidebar.bar.forward", useRailControls ? RailForward : SidebarPane.ForwardButton, true);
+        Surface("sidebar.bar.needs", useRailControls ? RailNeeds : SidebarPane.NeedsButton, true);
+        Surface("sidebar.bar.new", useRailControls ? RailNew : SidebarPane.NewButton, true);
+        if (IsIncludedInCapture(SidebarPane.SearchSurface, root))
+        {
+            var bounds = BoundsIn(SidebarPane.SearchSurface, root);
+            var editor = SidebarPane.SearchBox;
+            var editorBounds = BoundsIn(editor, root);
+            var field = new Rect(editorBounds.Left + editor.Padding.Left, editorBounds.Top,
+                Math.Max(0, editorBounds.Width - editor.Padding.Left), editorBounds.Height);
+            var text = editor.Text.Length == 0 ? SidebarPane.SearchPlaceholder.Text : editor.Text;
+            Record("sidebar.search", bounds, true, MeasureCaptureText(editor, text, field));
+            Surface("sidebar.search.order", SidebarPane.OrderButton, true);
+            Surface("sidebar.search.group", SidebarPane.GroupButton, true);
+            Surface("sidebar.search.clear", SidebarPane.ClearSearch, true);
+        }
+        Surface("sidebar.footer.settings", useRailControls ? RailSettings : SidebarPane.SettingsButton, true);
         if (IsIncludedInCapture(SidebarPane, root))
         {
             var clip = BoundsIn(SidebarPane.ListHost, root);
@@ -60,8 +90,23 @@ public partial class MainWindow
                 if ((!id.StartsWith("sidebar.row.", StringComparison.Ordinal) &&
                      !id.StartsWith("sidebar.group.", StringComparison.Ordinal)) || !IsIncludedInCapture(element, root))
                     continue;
-                var label = CaptureDescendant<TextBlock>(element, id.StartsWith("sidebar.row.", StringComparison.Ordinal) ? "Title" : "HeaderTitle");
-                Record(id, Rect.Intersect(BoundsIn(element, root), clip), true,
+                if (element.Name == "HeaderEye" && element is Button eye
+                    && CaptureDescendant<Border>(eye, "EyeFace") is { } face)
+                {
+                    var glyph = CaptureDescendant<TextBlock>(eye, "EyeGlyph");
+                    var number = CaptureDescendant<TextBlock>(eye, "EyeNumber");
+                    var text = glyph is null ? Rect.Empty : TextBounds(glyph, root);
+                    if (number is not null) text.Union(TextBounds(number, root));
+                    Record(id, Rect.Intersect(BoundsIn(face, root), clip), true,
+                        Rect.Intersect(text, clip), hitBounds: Rect.Intersect(BoundsIn(eye, root), clip));
+                    continue;
+                }
+                var isCaption = id.EndsWith(".discovered.header", StringComparison.Ordinal);
+                var label = CaptureDescendant<TextBlock>(element,
+                    id.StartsWith("sidebar.row.", StringComparison.Ordinal) ? "Title" : isCaption ? "Status" : "HeaderInteractiveTitle");
+                if (label is null || !IsIncludedInCapture(label, root))
+                    label = CaptureDescendant<TextBlock>(element, "HeaderTitle");
+                Record(id, Rect.Intersect(BoundsIn(element, root), clip), !isCaption,
                     label is null ? null : Rect.Intersect(TextBounds(label, root), clip));
             }
         }
@@ -88,11 +133,17 @@ public partial class MainWindow
                 !id.EndsWith(".raw-trigger", StringComparison.Ordinal))
                 Surface(id, element, !id.EndsWith(".raw", StringComparison.Ordinal));
         }
-        Surface("composer", ComposerColumn);
+        Surface("composer", ComposerPane.EditorPlate);
         Surface("composer.editor", ComposerPane.Editor, true);
         Surface("composer.actions", ComposerPane.EditorActions);
         Surface("composer.action.stop", ComposerPane.StopButton, true);
         Surface("composer.attach.pick", ComposerPane.AttachButton, true);
+        foreach (var button in CaptureControls(ComposerPane.CommandArea).OfType<Button>())
+        {
+            var id = AutomationProperties.GetAutomationId(button);
+            if (id.StartsWith("composer.commands.", StringComparison.Ordinal))
+                Surface(id, button, button.IsEnabled);
+        }
         Surface("agents.floating.pill", AgentsPane.Pill, true);
         Surface("agents.dock", AgentsPane.Docked);
         Surface("agents.dock.resize", DockSplitter, true);
@@ -194,7 +245,7 @@ public partial class MainWindow
             {
                 var anchor = AutomationProperties.GetAutomationId(control);
                 if (anchor.StartsWith(id + ".", StringComparison.Ordinal) && control.Visibility == Visibility.Visible)
-                    Record(anchor, BoundsIn(control, root), hit: true);
+                    Surface(anchor, control, true, CaptureDescendant<TextBlock>(control, "ActionLabel"));
             }
         }
         else if (CommanderOverlay.Visibility == Visibility.Visible)

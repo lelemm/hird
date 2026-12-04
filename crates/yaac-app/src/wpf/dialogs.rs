@@ -9,10 +9,14 @@ fn form(id: &str, title: &str, body: &str, submit: &str, fields: Vec<Value>) -> 
 fn described(id: &str, view: dialog_view::DialogView) -> Value {
     use dialog_view::ActionKind;
     let submit = view.actions.iter().find(|action| matches!(action.kind, ActionKind::Primary | ActionKind::Danger));
+    let hints: serde_json::Map<String, Value> = view.actions.iter()
+        .filter_map(|action| view.hint(action).map(|hint| (action.name.clone(), json!(hint))))
+        .collect();
     json!({
         "id": id, "title": view.title,
         "submit": submit.map(|action| &action.label),
         "submitBlocked": submit.and_then(|action| action.disabled.as_deref()),
+        "actionHints": hints, "ctrlEnter": view.enter_chord().ctrl,
         "presentation": view,
     })
 }

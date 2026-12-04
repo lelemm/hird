@@ -205,11 +205,15 @@ public partial class ComposerView
 
     private OptionButton CreateAction(string id)
     {
+        var commandVerb = id.StartsWith("commandStop:", StringComparison.Ordinal) ? "stop"
+            : id.StartsWith("commandLogs:", StringComparison.Ordinal) ? "logs" : null;
         var button = new OptionButton
         {
             Tag = id,
-            Style = (Style)FindResource("ComposerButton"),
+            Style = (Style)FindResource(commandVerb is null ? "ComposerButton" : "CommandStripButton"),
         };
+        if (commandVerb is not null)
+            AutomationProperties.SetAutomationId(button, $"composer.commands.{id[(id.IndexOf(':') + 1)..]}.{commandVerb}");
         if (id is "fast" or "speed")
             SetSpeedIcon(button, id == "speed");
         button.Unloaded += (_, _) =>
@@ -277,6 +281,7 @@ public partial class ComposerView
         AutomationProperties.SetName(CommandTitle, title);
         RenderRows(CommandRows, Field(view, "rows"), RowKind.Command);
         CommandScroller.Visibility = VisibleWhen(expanded && CommandRows.Children.Count > 0);
+        CommandBottomGap.Visibility = VisibleWhen(expanded);
         if (keyChanged) CommandScroller.ScrollToTop();
 
         var log = Field(view, "log");
@@ -338,11 +343,23 @@ public partial class ComposerView
             switch (kind)
             {
                 case RowKind.Command:
+                    SetResourceReference(HeightProperty, "Design.runningCommands.rowHeight");
+                    actions.VerticalAlignment = VerticalAlignment.Top;
+                    AddDocked(actions, Dock.Right);
                     label.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
-                    label.FontSize = 11;
+                    label.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.mono.size");
                     label.SetResourceReference(TextBlock.FontFamilyProperty, YaacFonts.CodeResource);
-                    detail.FontSize = 11;
-                    goto case RowKind.Queue;
+                    label.SetResourceReference(TextBlock.LineHeightProperty, "Design.type.mono.line");
+                    detail.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.caption.size");
+                    detail.SetResourceReference(TextBlock.LineHeightProperty, "Design.type.caption.line");
+                    label.LineStackingStrategy = detail.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+                    label.TextTrimming = detail.TextTrimming = TextTrimming.CharacterEllipsis;
+                    detail.Margin = new Thickness(0);
+                    var commandText = new StackPanel();
+                    commandText.Children.Add(label);
+                    commandText.Children.Add(detail);
+                    Children.Add(commandText);
+                    return;
                 case RowKind.Queue:
                     label.TextTrimming = TextTrimming.CharacterEllipsis;
                     detail.TextTrimming = TextTrimming.CharacterEllipsis;

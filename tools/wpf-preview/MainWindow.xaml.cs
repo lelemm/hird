@@ -88,6 +88,7 @@ public partial class MainWindow : Window
         Workspace.SizeChanged += (_, e) =>
         {
             if (e.WidthChanged) UpdatePaneLayout();
+            if (paneSizingReady && e.HeightChanged) ComposerPane.ApplyViewport(ComposerColumn.Width, e.NewSize.Height);
             if (e.WidthChanged || e.HeightChanged) ReportViewport();
         };
         Workspace.GotKeyboardFocus += (_, _) => ReportPaneFocus();
@@ -451,8 +452,9 @@ public partial class MainWindow : Window
         SettingsPane.SetNeedsCount(count);
         trayOnClose = Flag(shell, "trayOnClose");
         tray?.Update(count, Text(shell, "trayTooltip"));
-        SidebarPane.NeedsButton.Content = RailNeeds.Content = $"!  {count}";
-        SidebarPane.NeedsButton.Visibility = RailNeeds.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        SidebarPane.RenderNavigation(shell.Value("sidebarNavigation"), count);
+        RailNeeds.Content = $"!  {count}";
+        RailNeeds.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
         var status = shell.Value("status");
         var id = status.Value("id");
         statusId = id.ValueKind == JsonValueKind.Number ? id.GetUInt64() : null;
@@ -606,6 +608,8 @@ public partial class MainWindow : Window
     }
 
     private void RailNewClicked(object sender, RoutedEventArgs args) => Send("shell.new");
+
+    private void RailSearchClicked(object sender, RoutedEventArgs args) => Send("shell.focusSearch");
     private double? preferredChatWidth;
     private bool draggingComposer;
     private double draggedComposerWidth;
@@ -671,6 +675,7 @@ public partial class MainWindow : Window
         var padding = Math.Max(0, (viewport - width) / 2);
         var edge = Math.Min(rail, padding);
         ComposerColumn.Width = width;
+        ComposerPane.ApplyViewport(width, Workspace.ActualHeight);
         TranscriptPane.Width = width + edge * 2;
         TranscriptPane.SetChatGutter(edge);
         TranscriptPreviewPane.Width = TranscriptPane.Width;
@@ -874,7 +879,6 @@ public partial class MainWindow : Window
             narrowSidebarOpen && !SidebarPane.SearchHasText)
         {
             CloseNarrowSidebar();
-            RailExpand.Focus();
             args.Handled = true;
             return;
         }

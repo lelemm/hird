@@ -255,6 +255,17 @@ pub fn older_fetch_label(state: &AppState, scope: &OlderScope) -> &'static str {
     else { SHOW_OLDER }
 }
 
+pub const DISCOVERED_CAPTION: &str = "Discovered";
+
+pub fn older_menu_label(state: &AppState, scope: &OlderScope) -> Option<&'static str> {
+    let page = state.sidebar_older.get(scope);
+    page.is_none_or(|page| page.can_fetch()).then(|| {
+        if page.is_some_and(|page| page.error.is_some()) { "Retry older sessions" }
+        else if page.is_some_and(|page| page.cursor.is_some()) { MORE_OLDER }
+        else { SHOW_OLDER }
+    })
+}
+
 pub const SHOW_OLDER: &str = "Show older";
 pub const MORE_OLDER: &str = "Load more older sessions";
 pub const LOADING_OLDER: &str = "Loading older sessions…";

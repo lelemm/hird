@@ -64,6 +64,7 @@ public partial class MainWindow
         SidebarDrawer.Visibility = narrowSidebarOpen ? Visibility.Visible : Visibility.Collapsed;
         SidebarPane.Visibility = !collapsed || narrowSidebarOpen ? Visibility.Visible : Visibility.Collapsed;
         SidebarRail.Visibility = collapsed ? Visibility.Visible : Visibility.Collapsed;
+        UpdateRailSearch();
         if (collapsed != sidebarCollapsed)
         {
             sidebarCollapsed = collapsed;
@@ -103,16 +104,12 @@ public partial class MainWindow
     {
         if (narrowSidebarOpen)
         {
-            bool focused = SidebarPane.IsKeyboardFocusWithin;
             CloseNarrowSidebar();
-            if (focused) RailExpand.Focus();
+            return;
         }
-        else
-        {
-            bool focused = RailExpand.IsKeyboardFocused;
-            OpenNarrowSidebar();
-            if (focused) SidebarPane.CollapseButton.Focus();
-        }
+        bool focused = RailExpand.IsKeyboardFocused;
+        OpenNarrowSidebar();
+        if (focused) SidebarPane.CollapseButton.Focus();
     }
 
     private void SidebarClicked(object sender, RoutedEventArgs args)

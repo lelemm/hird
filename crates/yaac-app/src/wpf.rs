@@ -711,6 +711,12 @@ fn view(
     let back = navigation::places(app, false);
     let forward = navigation::places(app, true);
     let needs = sidebar::needs_you(state, &attention, app.now()).len();
+    let sidebar_navigation: Vec<_> = yaac_core::sidebar::navigation_entries(!back.is_empty(), !forward.is_empty(), needs)
+        .into_iter().map(|entry| json!({
+            "id": entry.id, "label": entry.label,
+            "disabled": (!entry.enabled).then_some(""),
+            "trailing": app.ui.bindings.label(entry.command),
+        })).collect();
     let offers = app.update_offers();
     let daemons = yaac_core::update::daemon_offers(state);
     let mut shell = json!({
@@ -749,7 +755,7 @@ fn view(
         "inbox": inbox::rows(app),
         "inboxDialog": inbox::view(app),
         "canBack": !back.is_empty(), "canForward": !forward.is_empty(),
-        "back": back, "forward": forward,
+        "back": back, "forward": forward, "sidebarNavigation": sidebar_navigation,
         "needs": needs, "trayTooltip": yaac_core::display::tray_tooltip(needs),
         "status": app.client.errors.iter().rfind(|e| e.key.is_none()).map(|e| json!({ "id": e.id, "text": e.text })),
         "stoppedWsl": if app.ui.settings { vec![] } else {

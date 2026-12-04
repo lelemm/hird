@@ -280,9 +280,12 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, selection_epoch: u64) -> V
         .flat_map(|s| s.visible_rows().iter().map(|r| r.key.clone()))
         .collect();
     let picked = app.ui.list_sel.in_order(&order);
+    let desktop = app.ui.platform != yaac_core::input::Platform::Android;
     let group = |s: &Section, rail: bool| {
         let header = s.header.as_ref().map(|h| {
-            let toggle = (rail || crate::sidebar::can_toggle_section(app, s)).then(|| {
+            let can_toggle = crate::sidebar::can_toggle_section(app, s);
+            let metrics = yaac_core::row_view::header(s, can_toggle).expect("section header");
+            let toggle = (rail || if desktop { metrics.toggles } else { can_toggle }).then(|| {
                 let label = match s.kind {
                     SectionKind::DiscoveredProjects => discovery::projects_label(s.count, !s.collapsed),
                     SectionKind::DiscoveredSessions => discovery::session_label(s.count, !s.collapsed),
@@ -308,6 +311,21 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, selection_epoch: u64) -> V
                 actions.push(action("section.archiveAll", &format!("Archive all ({})…", relevant.len()), true));
                 actions.push(action("section.muteAll", "Mute all…", true));
             }
+            if desktop {
+                if let Some(sessions) = &metrics.sessions {
+                    actions.push(action("section.discovered", &sessions.accessible_name, true));
+                }
+                if let Some(scope) = discovery::OlderScope::from_header(state, h) {
+                    if discovery::older_unsupported(state, &scope) {
+                        actions.push(action("section.olderUnsupported", discovery::OLDER_UNSUPPORTED, false));
+                    } else if let Some(label) = discovery::older_menu_label(state, &scope) {
+                        let reason = discovery::older_unavailable(state, &scope);
+                        let mut entry = action("section.showOlder", label, reason.is_none());
+                        entry["detail"] = json!(reason);
+                        actions.push(entry);
+                    }
+                }
+            }
             // A user project's thread discovery (P428), last.
             if let Some((label, _, _)) = state.header_discovery(h) {
                 if !actions.is_empty() {
@@ -317,19 +335,26 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, selection_epoch: u64) -> V
             }
             let session_toggle = s.discovery.as_ref().filter(|session| session.count > 0)
                 .map(|session| action("section.sessions", &discovery::session_label(session.count, session.revealed), true));
-            if rail {
+            if rail && !desktop {
                 actions.extend(session_toggle);
             }
             let label = match s.kind {
                 SectionKind::DiscoveredProjects if rail => discovery::STRIP_PROJECTS_LABEL.to_owned(),
                 SectionKind::DiscoveredProjects | SectionKind::DiscoveredSessions => toggle.as_ref()
                     .and_then(|toggle| toggle["label"].as_str()).unwrap_or(&h.left).to_owned(),
-                _ => h.left.clone(),
+                _ if rail || !desktop => h.left.clone(),
+                _ if metrics.toggles && metrics.folded && metrics.count > 0 => format!("{} · {}", metrics.name, metrics.count),
+                _ => metrics.name.clone(),
             };
+            let session_toggle = metrics.sessions.map(|sessions| json!({
+                "action": action("section.discovered", &sessions.accessible_name, true),
+                "count": sessions.count, "revealed": sessions.revealed,
+            }));
             json!({
                 "label": label, "machine": h.machine, "plainHeading": matches!(s.kind, SectionKind::DiscoveredProjects | SectionKind::DiscoveredSessions), "connection": h.connection.as_ref().map(|(_, s)| s),
                 "tone": h.connection.as_ref().map(|(mark, _)| tone(*mark)), "temporary": h.temporary,
                 "olderDaemon": h.older_daemon, "toggle": toggle, "primary": retry, "actions": actions,
+                "inlineHeader": desktop && !rail, "targetLabel": metrics.target, "sessionToggle": session_toggle,
             })
         });
         let rows: Vec<_> = s.visible_rows().iter().map(|r| {
@@ -380,6 +405,7 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, selection_epoch: u64) -> V
         let sessions = s.discovery.as_ref().filter(|session| session.count > 0).map(|session| json!({
             "action": action("section.sessions", &discovery::session_label(session.count, session.revealed), true),
             "captionAt": session.caption_at,
+            "caption": discovery::DISCOVERED_CAPTION,
         }));
         let older = discovery::older_lines(state, s, if rail { "" } else { &app.ui.search })
             .map(|(scope, lines)| lines.into_iter().map(|line| match line {
@@ -616,12 +642,18 @@ fn section_action(app: &mut YaacApp, id: &str, p: &Value) -> Option<Action> {
         .into_iter()
         .find(|s| s.id == string(p, "sectionId"))?;
     match id {
-        "section.sessions" if section.discovery.as_ref().is_some_and(|d| d.count > 0) => {
+        "section.sessions" | "section.discovered" if section.discovery.as_ref().is_some_and(|d| d.count > 0) => {
             crate::sidebar::toggle_discovered_sessions(app, &section);
         }
         "section.olderFetch" => {
             let (scope, lines) = discovery::older_lines(state, &section, query)?;
             if lines.iter().any(|line| matches!(line, OlderLine::Fetch)) && discovery::older_unavailable(state, &scope).is_none() {
+                app.client.fetch_sidebar_older(scope);
+            }
+        }
+        "section.showOlder" => {
+            let scope = discovery::OlderScope::from_header(state, section.header.as_ref()?)?;
+            if discovery::older_menu_label(state, &scope).is_some() && discovery::older_unavailable(state, &scope).is_none() {
                 app.client.fetch_sidebar_older(scope);
             }
         }

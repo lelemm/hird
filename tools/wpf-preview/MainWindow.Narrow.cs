@@ -40,7 +40,7 @@ public partial class MainWindow
         CaptionActions.Height = height;
         ThreadCaptionRow.Height = new GridLength(height);
         if (WindowChrome.GetWindowChrome(this) is { } chrome) chrome.CaptionHeight = height * fontScale;
-        SidebarDrawerCard.Margin = new Thickness(SidebarStripWidth, height, 0, 0);
+        SidebarDrawer.Margin = new Thickness(0, height, 0, 0);
         var right = layout.GetProperty("titleRight").GetDouble();
         var total = captureFile is not null ? captureSize.Width : reportedViewport.Width;
         var margin = CaptionThreadHeader.Margin;

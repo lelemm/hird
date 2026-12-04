@@ -56,24 +56,66 @@ public class FloatingPlate : Border
     protected override void OnRender(DrawingContext drawing)
     {
         if (ShadowInk is { Color.A: > 0 } ink && ShadowFeather > 0 && RenderSize.Width > 1 && RenderSize.Height > 1)
-        {
-            var rect = new Rect(new Point(0, ShadowOffset), RenderSize);
-            var feather = Math.Min(ShadowFeather, Math.Min(rect.Width, rect.Height) - .1);
-            var steps = (int)Math.Ceiling(feather);
-            var radius = CornerRadius.TopLeft + feather / 2;
-            var previous = 0.0;
-            for (var step = 0; step < steps; step++)
-            {
-                var outward = feather * (.5 - (step + .5) / steps);
-                var layer = Rect.Inflate(rect, outward, outward);
-                var rounded = Math.Clamp(radius + outward, 0, Math.Min(layer.Width, layer.Height) / 2);
-                var target = ink.Color.A / 255.0 * (step + 1) / steps;
-                drawing.PushOpacity((target - previous) / (1 - previous));
-                drawing.DrawRoundedRectangle(Brushes.Black, null, layer, rounded, rounded);
-                drawing.Pop();
-                previous = target;
-            }
-        }
+            DrawShadow(drawing, ink);
         base.OnRender(drawing);
+    }
+
+    private void DrawShadow(DrawingContext drawing, SolidColorBrush ink)
+    {
+        var rect = new Rect(new Point(0, ShadowOffset), RenderSize);
+        var feather = Math.Min(ShadowFeather, Math.Min(rect.Width, rect.Height) - .1);
+        var radius = Math.Min(CornerRadius.TopLeft + feather / 2, Math.Min(rect.Width, rect.Height) / 2);
+        var outerRadius = radius + feather / 2;
+        var innerStop = (radius - feather / 2) / outerRadius;
+        var outer = Rect.Inflate(rect, feather / 2, feather / 2);
+        var clear = Color.FromArgb(0, ink.Color.R, ink.Color.G, ink.Color.B);
+
+        // The borders share a single penumbra with the corners. Paint each point once
+        // so low-alpha layers cannot lose precision when composited over a dark scrim.
+        var left = outer.Left + outerRadius;
+        var right = outer.Right - outerRadius;
+        var top = outer.Top + outerRadius;
+        var bottom = outer.Bottom - outerRadius;
+        if (right > left && bottom > top)
+            drawing.DrawRectangle(ink, null, new Rect(new Point(left, top), new Point(right, bottom)));
+        if (right > left)
+        {
+            PaintEdge(new Rect(new Point(left, outer.Top), new Point(right, top)),
+                new Point(0, outer.Top + feather), new Point(0, outer.Top));
+            PaintEdge(new Rect(new Point(left, bottom), new Point(right, outer.Bottom)),
+                new Point(0, outer.Bottom - feather), new Point(0, outer.Bottom));
+        }
+        if (bottom > top)
+        {
+            PaintEdge(new Rect(new Point(outer.Left, top), new Point(left, bottom)),
+                new Point(outer.Left + feather, 0), new Point(outer.Left, 0));
+            PaintEdge(new Rect(new Point(right, top), new Point(outer.Right, bottom)),
+                new Point(outer.Right - feather, 0), new Point(outer.Right, 0));
+        }
+        PaintCorner(new Point(outer.Left, outer.Top), new Point(left, top));
+        PaintCorner(new Point(right, outer.Top), new Point(right, top));
+        PaintCorner(new Point(outer.Left, bottom), new Point(left, bottom));
+        PaintCorner(new Point(right, bottom), new Point(right, bottom));
+
+        void PaintEdge(Rect edge, Point inside, Point outside)
+        {
+            var brush = new LinearGradientBrush(ink.Color, clear, inside, outside) { MappingMode = BrushMappingMode.Absolute };
+            brush.Freeze();
+            drawing.DrawRectangle(brush, null, edge);
+        }
+
+        void PaintCorner(Point location, Point center)
+        {
+            var brush = new RadialGradientBrush
+            {
+                MappingMode = BrushMappingMode.Absolute,
+                Center = center, GradientOrigin = center,
+                RadiusX = outerRadius, RadiusY = outerRadius,
+            };
+            brush.GradientStops.Add(new GradientStop(ink.Color, innerStop));
+            brush.GradientStops.Add(new GradientStop(clear, 1));
+            brush.Freeze();
+            drawing.DrawRectangle(brush, null, new Rect(location, new Size(outerRadius, outerRadius)));
+        }
     }
 }

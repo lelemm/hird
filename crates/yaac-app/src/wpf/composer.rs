@@ -615,24 +615,25 @@ fn shell_view(state: &yaac_core::state::AppState, key: &ThreadKey, mode: &header
 }
 
 fn command_strip(app: &YaacApp, key: &ThreadKey) -> Value {
-    let rows = yaac_core::running_commands::rows(&app.client.state, key);
+    use yaac_core::running_commands::{CLOSE_LOGS, LOGS, STOP, STOPPING, heading, rows};
+
+    let rows = rows(&app.client.state, key);
     let log = app.client.command_log.as_ref().filter(|log| &log.view == key);
     if rows.is_empty() && log.is_none() {
         return Value::Null;
     }
     let expanded = !app.ui.commands_collapsed.contains(key);
-    let arrow = if expanded { "▾" } else { "▸" };
-    let title = format!("{arrow} Running commands · {}", rows.len());
+    let title = heading(rows.len(), expanded);
     let mut out = json!({ "title": title, "expanded": expanded });
     if !expanded {
         return out;
     }
     out["rows"] = json!(rows.iter().map(|r| {
         let id = &r.command.id;
-        let mut actions = vec![action(&format!("commandLogs:{id}"), "Logs", true)];
+        let mut actions = vec![action(&format!("commandLogs:{id}"), LOGS, true)];
         if r.can_stop {
             let waiting = app.client.stopping_command(&r.key());
-            actions.push(action(&format!("commandStop:{id}"), if waiting { "Stopping…" } else { "Stop" }, !waiting));
+            actions.push(action(&format!("commandStop:{id}"), if waiting { STOPPING } else { STOP }, !waiting));
         }
         json!({ "id": id, "label": r.command.command, "detail": r.detail(app.now()), "actions": actions })
     }).collect::<Vec<_>>());
@@ -642,7 +643,7 @@ fn command_strip(app: &YaacApp, key: &ThreadKey) -> Value {
             "title": log.title.lines().next(),
             "status": log.status(listed),
             "output": log.result.as_ref().and_then(|r| r.output.as_ref()),
-            "close": action(&format!("commandLogs:{}", log.command.id), "Close logs", true),
+            "close": action(&format!("commandLogs:{}", log.command.id), CLOSE_LOGS, true),
         });
     }
     out

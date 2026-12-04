@@ -146,25 +146,30 @@
             <RowDefinition Height="Auto" />
           </Grid.RowDefinitions>
           <StackPanel>
-            <TextBlock Text="Y" Height="42" HorizontalAlignment="Center" Padding="0,9,0,0" FontWeight="Bold" FontSize="18" />
-            <Button x:Name="RailExpand" Style="{StaticResource RailButton}" Content="◫" Click="SidebarClicked"
+            <Grid Height="{DynamicResource Design.shell.titlebar}">
+              <TextBlock x:Name="RailWordmark" Text="Y" HorizontalAlignment="Center" VerticalAlignment="Center"
+                         FontWeight="Bold" FontSize="{DynamicResource Design.type.section.size}" />
+            </Grid>
+            <Button x:Name="RailExpand" Style="{StaticResource CaptionButton}" Content="{DynamicResource Design.icons.sidebar-off}" Click="SidebarClicked"
                     AutomationProperties.Name="Expand sidebar" ToolTip="Expand the sidebar (Ctrl+B)" />
-            <Button x:Name="RailNew" Style="{StaticResource RailButton}" Content="+" Click="RailNewClicked"
+            <Button x:Name="RailSearch" Style="{StaticResource CaptionButton}" Content="{DynamicResource Design.icons.search}" Click="RailSearchClicked"
+                    Visibility="Collapsed" AutomationProperties.Name="Search threads" ToolTip="Search threads (Ctrl+K)" />
+            <Button x:Name="RailNew" Style="{StaticResource CaptionButton}" Content="{DynamicResource Design.icons.add}" Click="RailNewClicked"
                     AutomationProperties.Name="New thread" ToolTip="New thread (Ctrl+N)" />
-            <UniformGrid Rows="1">
-              <Button x:Name="RailBack" Padding="0" Content="‹" Click="BackClicked" AutomationProperties.Name="Back" />
-              <Button x:Name="RailForward" Padding="0" Content="›" Click="ForwardClicked" AutomationProperties.Name="Forward" />
-            </UniformGrid>
-            <Button x:Name="RailNeeds" Style="{StaticResource RailButton}" Click="NeedsClicked" AutomationProperties.Name="Needs you" />
+            <Button x:Name="RailBack" Style="{StaticResource CaptionButton}" Content="{DynamicResource Design.icons.back}" Click="BackClicked" AutomationProperties.Name="Back" />
+            <Button x:Name="RailForward" Style="{StaticResource CaptionButton}" Content="{DynamicResource Design.icons.forward}" Click="ForwardClicked" AutomationProperties.Name="Forward" />
           </StackPanel>
           <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled"
                         ScrollChanged="RailScrolled">
             <StackPanel x:Name="RailItems" />
           </ScrollViewer>
           <StackPanel Grid.Row="2">
+            <Button x:Name="RailNeeds" Style="{StaticResource RailButton}" Height="{DynamicResource Design.row.iconHit}"
+                    Click="NeedsClicked" AutomationProperties.Name="Needs you" />
             <views:UsageMeter x:Name="RailUsage" Compact="True" Visibility="Collapsed" />
-            <Button Style="{StaticResource RailButton}" Content="⚙" Click="SettingsClicked"
+            <Button x:Name="RailSettings" Style="{StaticResource CaptionButton}" Content="{DynamicResource Design.icons.gear}" Click="SettingsClicked"
                     AutomationProperties.Name="Settings" ToolTip="Settings (Ctrl+,)" />
+            <Border Height="{DynamicResource Design.row.inset}" />
           </StackPanel>
           <Popup x:Name="RailHover" Placement="Custom" AllowsTransparency="True" Focusable="False"
                  Opened="RailHoverChanged" Closed="RailHoverChanged">
@@ -290,13 +295,11 @@
       </Grid>
     </Grid>
 
-    <Grid x:Name="SidebarDrawer" Panel.ZIndex="3" Visibility="Collapsed"
+    <Grid x:Name="SidebarDrawer" Panel.ZIndex="3" Visibility="Collapsed" Margin="{DynamicResource Design.shell.titlebar.top}"
           KeyboardNavigation.TabNavigation="Cycle" KeyboardNavigation.ControlTabNavigation="Cycle">
-      <Border Background="Transparent" MouseLeftButtonDown="DismissSidebarDrawer" MouseRightButtonDown="DismissSidebarDrawer" />
+      <Border Background="{DynamicResource YaacScrim}" MouseLeftButtonDown="DismissSidebarDrawer" MouseRightButtonDown="DismissSidebarDrawer" />
       <Border x:Name="SidebarDrawerCard" HorizontalAlignment="Left" Background="{DynamicResource YaacPanel}"
-              BorderBrush="{DynamicResource YaacRule}" BorderThickness="0,0,1,0"
-              Width="{DynamicResource Design.shell.sidebarDrawerWidth}"
-              Margin="{DynamicResource Design.shell.titlebar.top}" />
+              Width="{DynamicResource Design.shell.sidebarDrawerWidth}" />
     </Grid>
     <views:SettingsView x:Name="SettingsPane" Panel.ZIndex="3" Visibility="Collapsed" />
     <Canvas x:Name="CaptionActions" Panel.ZIndex="4" VerticalAlignment="Top" Height="{DynamicResource Design.shell.titlebar}">
