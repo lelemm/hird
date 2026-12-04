@@ -331,7 +331,7 @@
     </Border>
     <Grid x:Name="CommanderOverlay" Panel.ZIndex="5" Visibility="Collapsed"
           PreviewKeyDown="CommanderKeyDown" shell:WindowChrome.IsHitTestVisibleInChrome="True">
-      <Border x:Name="CommanderScrim" MouseLeftButtonDown="CommanderOutsideClicked"
+      <Border Background="{DynamicResource YaacScrim}" MouseLeftButtonDown="CommanderOutsideClicked"
               MouseRightButtonDown="CommanderOutsideClicked" />
       <Border x:Name="CommanderCard" HorizontalAlignment="Center" VerticalAlignment="Top"
               Width="{DynamicResource Design.commander.width}" CornerRadius="{DynamicResource Design.radius.modal.corners}"
@@ -432,7 +432,7 @@
     </Grid>
     <Grid x:Name="ModalLayer" Panel.ZIndex="8" Visibility="Collapsed"
           shell:WindowChrome.IsHitTestVisibleInChrome="True">
-      <Border x:Name="ModalScrim" />
+      <Border Background="{DynamicResource YaacScrim}" />
     </Grid>
     <Grid x:Name="DialogMenuLayer" Panel.ZIndex="9" Visibility="Collapsed"
           shell:WindowChrome.IsHitTestVisibleInChrome="True" PreviewMouseDown="DialogMenuOutside">

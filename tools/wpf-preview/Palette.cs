@@ -82,6 +82,15 @@ internal static class Palette
         IsDark = !light;
         var currentPalette = custom.ValueKind == JsonValueKind.Object ? custom
             : design.ValueKind == JsonValueKind.Array ? design[light ? 1 : 0] : default;
+        if (currentPalette.ValueKind == JsonValueKind.Object && currentPalette.TryGetProperty("YaacScrim", out var scrim)
+            && scrim.TryGetUInt32(out var argb))
+            SetColor("YaacScrim", argb, (byte)(argb >> 24));
+        else
+        {
+            var token = light ? "Design.depth.scrimLight" : "Design.depth.scrimDark";
+            var fallback = app.TryFindResource(token) is double alpha ? (byte)Math.Round(alpha * 255) : (byte)0;
+            SetColor("YaacScrim", 0, fallback);
+        }
         foreach (var (name, darkValue, lightValue) in Colors)
         {
             var value = light ? lightValue : darkValue;
@@ -93,13 +102,13 @@ internal static class Palette
         if (currentPalette.ValueKind == JsonValueKind.Object)
         {
             foreach (var swatch in currentPalette.EnumerateObject())
-                if (swatch.Value.ValueKind == JsonValueKind.Number && swatch.Value.TryGetUInt32(out var value))
+                if (swatch.Name != "YaacScrim" && swatch.Value.ValueKind == JsonValueKind.Number && swatch.Value.TryGetUInt32(out var value))
                     SetColor(swatch.Name, value);
         }
 
-        void SetColor(string name, uint value)
+        void SetColor(string name, uint value, byte alpha = 255)
         {
-            var color = Color.FromRgb((byte)(value >> 16), (byte)(value >> 8), (byte)value);
+            var color = Color.FromArgb(alpha, (byte)(value >> 16), (byte)(value >> 8), (byte)value);
             if (Brushes.TryGetValue(name, out var current))
             {
                 current.Swatch.Set(color);

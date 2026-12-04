@@ -83,8 +83,6 @@ public partial class MainWindow
         {
             var dark = Palette.IsDark;
             var theme = dark ? "dark" : "light";
-            var alpha = DesignResources.Number(dark ? "depth.scrimDark" : "depth.scrimLight");
-            CommanderScrim.Background = new SolidColorBrush(Color.FromArgb((byte)Math.Round(alpha * 255), 0, 0, 0));
             CommanderShadow.ShadowDepth = DesignResources.Number("depth.dialog.y");
             CommanderShadow.BlurRadius = DesignResources.Number("depth.dialog.blur");
             CommanderShadow.Opacity = DesignResources.Number("depth.dialog." + theme);

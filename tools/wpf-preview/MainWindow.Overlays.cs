@@ -67,8 +67,6 @@ public partial class MainWindow
     private void RefreshModalTheme()
     {
         if (TopModal is not { } modal) return;
-        var alpha = DesignResources.Number(Palette.IsDark ? "depth.scrimDark" : "depth.scrimLight");
-        ModalScrim.Background = new SolidColorBrush(Color.FromArgb((byte)Math.Round(alpha * 255), 0, 0, 0));
         modal.RefreshShadow();
     }
 
