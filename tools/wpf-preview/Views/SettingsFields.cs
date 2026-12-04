@@ -53,6 +53,8 @@ public partial class SettingsView
         private WrapPanel? radios;
         private ProgressBar? progress;
         private Grid? providerKindSlot;
+        private Grid? editorChoiceSlot;
+        private TextBox? wrappedEditorLine;
 
         public StackPanel Root { get; } = new()
         {
@@ -549,6 +551,77 @@ public partial class SettingsView
         }
 
         public UIElement? FormFocusTarget => (UIElement?)selector ?? text;
+
+        public void AlignSkillEditorField(JsonElement layout, JsonElement field)
+        {
+            Root.MaxWidth = double.PositiveInfinity;
+            Root.SetBinding(WidthProperty, new Binding(nameof(FrameworkElement.ActualWidth))
+            {
+                RelativeSource = new RelativeSource(RelativeSourceMode.FindAncestor, typeof(WrapPanel), 1),
+            });
+            Root.Margin = new Thickness(0, layout.GetProperty("fieldGap").GetDouble(), 0, 0);
+            label.FontWeight = FontWeights.Normal;
+            label.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.caption.size");
+            label.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
+            label.Margin = new Thickness(0, 0, 0, layout.GetProperty("labelGap").GetDouble());
+
+            if (selector is not null)
+            {
+                if (editorChoiceSlot is null)
+                {
+                    editorChoiceSlot = new Grid();
+                    Root.Children.Clear();
+                    editorChoiceSlot.Children.Add(label);
+                    editorChoiceSlot.Children.Add(body);
+                    Root.Children.Add(editorChoiceSlot);
+                }
+                var pad = layout.GetProperty("choicePadding").GetDouble();
+                editorChoiceSlot.Height = layout.GetProperty("activationHeight").GetDouble();
+                label.VerticalAlignment = VerticalAlignment.Center;
+                label.Margin = new Thickness();
+                body.HorizontalAlignment = HorizontalAlignment.Right;
+                body.Margin = new Thickness(0, 0, -pad, 0);
+                selector.Height = editorChoiceSlot.Height;
+                selector.Padding = new Thickness(pad, 0, pad, 0);
+                selector.MaxWidth = layout.GetProperty("choiceTextMax").GetDouble() + 2 * pad;
+            }
+            else if (text is not null && body.Content is Grid input)
+            {
+                var padX = layout.GetProperty("inputPadX").GetDouble();
+                var padY = field.GetProperty("padY").GetDouble();
+                body.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+                input.Width = double.NaN;
+                text.Height = field.GetProperty("height").GetDouble();
+                text.Padding = new Thickness(padX, padY, padX, padY);
+                text.SetResourceReference(Control.FontSizeProperty, "Design.type.ui.size");
+                placeholder.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.ui.size");
+                placeholder.Margin = new Thickness(padX, 0, padX, 0);
+                if (Flag(field, "wrapSingleLine") && wrappedEditorLine != text)
+                {
+                    wrappedEditorLine = text;
+                    text.PreviewKeyDown += AdvanceWrappedEditorLine;
+                    DataObject.AddPastingHandler(text, PasteWrappedEditorLine);
+                }
+            }
+        }
+
+        private static void AdvanceWrappedEditorLine(object sender, KeyEventArgs e)
+        {
+            if (e.Key != Key.Enter) return;
+            e.Handled = true;
+            if (Keyboard.Modifiers == ModifierKeys.None && !e.IsRepeat)
+                ((TextBox)sender).MoveFocus(new TraversalRequest(FocusNavigationDirection.Next));
+        }
+
+        private static void PasteWrappedEditorLine(object sender, DataObjectPastingEventArgs e)
+        {
+            if (e.DataObject.GetData(DataFormats.UnicodeText) is not string pasted ||
+                !pasted.Contains('\r') && !pasted.Contains('\n')) return;
+
+            e.DataObject = new DataObject(DataFormats.UnicodeText,
+                pasted.Replace("\r\n", " ", StringComparison.Ordinal).Replace('\r', ' ').Replace('\n', ' '));
+            e.FormatToApply = DataFormats.UnicodeText;
+        }
 
         public void AlignProviderFormField()
         {

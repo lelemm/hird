@@ -467,36 +467,43 @@ pub(crate) fn wpf_view(app: &YaacApp) -> Value {
             }
         }
         let mut fields = vec![
-            json!({ "id": "skillId", "label": "Skill ID", "value": d.id, "placeholder": "yaac.my-skill",
+            json!({ "id": model::SKILL_ID.id, "label": model::SKILL_ID.label, "value": d.id, "placeholder": model::SKILL_ID.placeholder,
                 "enabled": enabled && d.revision.is_none(), "required": true }),
-            json!({ "id": "description", "label": "Description", "value": d.description, "enabled": enabled,
+            json!({ "id": model::DESCRIPTION.id, "label": model::DESCRIPTION.label, "value": d.description, "enabled": enabled,
                 "required": true, "type": "textarea", "height": 64, "maxLength": 240 }),
             json!({ "id": "activation", "label": model::ACTIVATION, "type": if native { "selector" } else { "radio" }, "menu": "skillActivation",
                 "enabled": enabled, "value": if d.automatic { "auto" } else { "manual" },
                 "options": [action("manual", model::mode(false), true), action("auto", model::mode(true), true)] }),
-            json!({ "id": "markdown", "label": "SKILL.md", "type": "textarea", "value": d.markdown, "height": 300,
+            json!({ "id": model::MARKDOWN.id, "label": model::MARKDOWN.label, "type": "textarea", "value": d.markdown, "height": 300,
                 "enabled": enabled, "required": true, "maxLength": MAX_CATALOG_SKILL_BYTES }),
         ];
         let mut title = "Skill editor";
         if native {
             title = if d.revision.is_some() { model::EDIT_SKILL } else { model::NEW_SKILL };
-            for field in &mut fields {
-                field["anchor"] = json!(format!("settings.flow.skillEditor.field.{}", field["id"].as_str().unwrap()));
+            for (index, field) in [(0, model::SKILL_ID), (1, model::DESCRIPTION), (3, model::MARKDOWN)] {
+                fields[index]["anchor"] = json!(format!("settings.flow.skillEditor.field.{}", field.id));
+                fields[index]["editorField"] = json!(field);
             }
+            fields[2]["anchor"] = json!(model::ACTIVATION_ANCHOR);
             for (control, id) in actions.iter_mut().zip(["save", "close", "remove"]) {
                 control["anchor"] = json!(format!("settings.flow.skillEditor.action.{id}"));
                 control["detail"] = json!(unavailable);
+                if id != "save" {
+                    control["kind"] = json!("quiet");
+                }
             }
             actions[1]["cancel"] = json!(true);
         }
         let mut editor = json!({ "id": "catalog-editor", "title": title, "rows": [{
             "id": "form", "layout": "form", "resetKey": settings.reset.to_string(),
-            "detail": format!("{} supporting files", d.files.len()), "fields": fields, "actions": actions,
+            "detail": model::file_summary(d.files.len()), "fields": fields, "actions": actions,
         }] });
         if native {
             editor["kind"] = json!("panel");
             editor["anchor"] = json!("settings.flow.skillEditor");
             editor["focus"] = json!(true);
+            editor["editorLayout"] = json!(model::EDITOR_LAYOUT);
+            editor["rows"][0]["editorLayout"] = json!(model::EDITOR_LAYOUT);
         }
         sections.push(editor);
     }

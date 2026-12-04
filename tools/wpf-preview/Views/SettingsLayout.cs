@@ -206,7 +206,7 @@ public partial class SettingsView
         public void RevealInitialSection()
         {
             var section = sections.Values.FirstOrDefault(item => item.RevealOnOpen);
-            if (section is not null) owner.RevealSection(section.Root);
+            if (section is not null) owner.RevealSection(section.Root, section.RevealBottomInset);
         }
 
         private Section? InlinePanel => sections.Values.FirstOrDefault(item => item.IsPanel && item.RevealOnOpen);
@@ -278,6 +278,7 @@ public partial class SettingsView
         public Border Root { get; }
         public bool IsPanel { get; private set; }
         public bool RevealOnOpen { get; private set; }
+        public double? RevealBottomInset { get; private set; }
         public IEnumerable<Row> Rows => rows.Values.Prepend(header);
 
         public Section(SettingsView owner, bool card)
@@ -356,6 +357,16 @@ public partial class SettingsView
                 title.LineHeight = Metric("type.section.line");
                 title.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
             }
+            var editor = section.Value("editorLayout");
+            RevealBottomInset = null;
+            if (editor.ValueKind == JsonValueKind.Object)
+            {
+                Root.Margin = new Thickness(0, editor.GetProperty("panelGap").GetDouble(), 0, 0);
+                Root.Padding = new Thickness(editor.GetProperty("panelPadding").GetDouble());
+                Root.CornerRadius = new CornerRadius(editor.GetProperty("radius").GetDouble());
+                title.Margin = new Thickness();
+                RevealBottomInset = editor.GetProperty("revealBottomInset").GetDouble();
+            }
             if (Flag(section, "tightTitle")) title.Margin = new Thickness();
             var sharedHeader = setting && inlineActions;
             var appearanceHeader = Str(section, "id") == "customThemes";
@@ -428,8 +439,9 @@ public partial class SettingsView
                 {
                     if (!Root.IsVisible || owner.IsVisible && Keyboard.FocusedElement is DependencyObject focused &&
                         Window.GetWindow(owner)?.IsActive == true && !owner.IsAncestorOf(focused)) return;
-                    owner.RevealSection(Root);
+                    if (RevealBottomInset is null) owner.RevealSection(Root);
                     Root.MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
+                    if (RevealBottomInset is not null) owner.RevealSection(Root, RevealBottomInset);
                 });
             }
             presented = true;
@@ -653,6 +665,7 @@ public partial class SettingsView
                 if (!actionsOnly) ApplyAppearance(row);
                 if (Flag(row, "distroLayout")) ApplyDistro(row);
                 if (Flag(row, "providerForm")) ApplyProviderForm();
+                if (row.Value("editorLayout") is { ValueKind: JsonValueKind.Object } editor) ApplySkillEditor(row, editor);
                 if (row.Value("skillLayout") is { ValueKind: JsonValueKind.Object } skill) ApplySkillRow(skill);
                 Root.Visibility = actionsOnly && actions.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
             }

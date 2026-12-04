@@ -48,6 +48,7 @@ pub mod space {
     pub const HAIR: f32 = 2.0;
     pub const XS: f32 = 4.0;
     pub const ITEM_GAP_X: f32 = 6.0;
+    pub const ITEM_GAP_Y: f32 = XS;
     pub const S: f32 = 8.0;
     pub const M: f32 = 12.0;
     pub const L: f32 = 16.0;
@@ -214,6 +215,9 @@ pub mod control {
     pub const INPUT_PAD_X: f32 = 12.0;
     /// 6 + 20 + 6 = `HEIGHT`.
     pub const INPUT_PAD_Y: f32 = 6.0;
+    pub const fn field_height(lines: u32) -> f32 {
+        if lines <= 1 { HEIGHT } else { lines as f32 * super::text::UI.line + 2.0 * super::space::M }
+    }
     /// A toggle switch's track; its knob is inset by `space::HAIR`.
     pub const TOGGLE_W: f32 = 32.0;
     pub const TOGGLE_H: f32 = 18.0;

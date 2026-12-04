@@ -141,14 +141,15 @@ public partial class SettingsView : UserControl
 
     internal void PrepareCaptureScroll() => current?.RevealInitialSection();
 
-    private void RevealSection(FrameworkElement section)
+    private void RevealSection(FrameworkElement section, double? bottomInset = null)
     {
         var viewport = Scroller.ViewportHeight;
         if (viewport <= 0 || section.ActualHeight <= 0 || !Scroller.IsAncestorOf(section)) return;
         var inset = Metric("space.xl");
         var top = section.TranslatePoint(new Point(), Scroller).Y - inset;
         var bottom = top + section.ActualHeight + 2 * inset;
-        var delta = bottom - top > viewport || top < 0 ? top : Math.Max(0, bottom - viewport);
+        var delta = bottomInset is double padding ? bottom - inset + padding - viewport
+            : bottom - top > viewport || top < 0 ? top : Math.Max(0, bottom - viewport);
         if (Math.Abs(delta) > 0.01)
             Scroller.ScrollToVerticalOffset(Math.Clamp(Scroller.VerticalOffset + delta, 0, Scroller.ScrollableHeight));
     }

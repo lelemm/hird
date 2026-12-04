@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Linq;
 
 namespace Yaac.WpfPreview.Views;
 
@@ -38,6 +39,27 @@ public partial class SettingsView
             status.HorizontalAlignment = HorizontalAlignment.Stretch;
             status.TextAlignment = TextAlignment.Right;
             status.Margin = new Thickness();
+        }
+
+        private void ApplySkillEditor(JsonElement row, JsonElement layout)
+        {
+            Root.Margin = new Thickness();
+            fieldHost.Orientation = Orientation.Vertical;
+            Grid.SetRow(fieldHost, 0);
+            Grid.SetRow(lines, 1);
+            lines.Margin = new Thickness(0, layout.GetProperty("summaryGap").GetDouble(), 0, 0);
+            detail.Margin = new Thickness();
+            detail.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.caption.size");
+            detail.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
+
+            foreach (var item in Items(row, "fields"))
+                fields[Str(item, "id")].AlignSkillEditorField(layout, item.Value("editorField"));
+
+            actionHost.Margin = new Thickness(0, layout.GetProperty("actionsGap").GetDouble(), 0, 0);
+            var gap = layout.GetProperty("actionSpacing").GetDouble();
+            var buttons = Items(row, "actions").Select(item => actions[Str(item, "id")]).ToArray();
+            for (var i = 0; i < buttons.Length; i++)
+                buttons[i].SetFormButtonGeometry(i + 1 < buttons.Length ? gap : 0);
         }
 
         private void ConfigureSkillColumns(JsonElement layout)
