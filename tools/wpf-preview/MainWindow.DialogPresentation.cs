@@ -65,7 +65,7 @@ public partial class MainWindow
                     break;
                 case "check":
                     var name = Text(block, "name");
-                    var check = new CheckBox { Content = Text(block, "label"), IsChecked = Flag(block, "checked"),
+                    var check = new CheckBox { Content = name == "keep_children" ? new TextBlock { Name = "ActionLabel", Text = Text(block, "label") } : Text(block, "label"), IsChecked = Flag(block, "checked"),
                         IsEnabled = !lockChecks,
                         ToolTip = block.Value("tip").OptionalText(), VerticalContentAlignment = VerticalAlignment.Center,
                         HorizontalAlignment = HorizontalAlignment.Left, Style = (Style)FindResource("YaacDialogCheck") };

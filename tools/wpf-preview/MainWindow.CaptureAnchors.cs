@@ -343,7 +343,7 @@ public partial class MainWindow
                 var anchor = AutomationProperties.GetAutomationId(control);
                 if (!anchor.StartsWith(id + ".", StringComparison.Ordinal) || !IsIncludedInCapture(control, root))
                     continue;
-                if (anchor == "dialog.paste.field.dont_ask" && control is CheckBox &&
+                if ((anchor == "dialog.paste.field.dont_ask" || anchor == "dialog.fork.field.keep_children") && control is CheckBox &&
                     CaptureDescendant<Border>(control, "CheckBoxFace") is { } face)
                 {
                     var label = CaptureDescendant<TextBlock>(control, "ActionLabel");
