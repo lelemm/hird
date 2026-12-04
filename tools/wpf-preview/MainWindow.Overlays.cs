@@ -256,12 +256,12 @@ public partial class MainWindow
             surface.Show();
             if (dialogExplicit) FocusDialogWhenArranged(surface, cancel);
         }
-        if (id == "settingsTarget" && targetConfirmAlternate is { } alternate)
+        if (id == "settingsTarget" && targetConfirmAlternate is { } alternateButton)
         {
             var item = descriptor.Value("actions").Elements().FirstOrDefault(action => Text(action, "kind") == "quiet");
-            alternate.ToolTip = item.Value("disabled").OptionalText();
-            alternate.IsEnabled = alternate.ToolTip is null;
-            ToolTipService.SetShowOnDisabled(alternate, true);
+            alternateButton.ToolTip = item.Value("disabled").OptionalText();
+            alternateButton.IsEnabled = alternateButton.ToolTip is null;
+            ToolTipService.SetShowOnDisabled(alternateButton, true);
         }
         dialogBody!.Text = Text(data, "body");
         dialogBody.Visibility = dialogBody.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
