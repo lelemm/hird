@@ -5,6 +5,7 @@
 // for a short turn. Counts fsyncs, blocked milliseconds and host notifications per message.
 // env: P (pairs), SUBS (how many of the 2P threads the host client subscribes to)
 // EXP_FAKE_TMP isolates the fake harness's synchronous writes on a separate volume.
+// EXP_FAKE_VOLATILE=1 keeps the single fake harness's fixture data in memory.
 
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -14,6 +15,7 @@ import { once } from "node:events";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { performance } from "node:perf_hooks";
 import { Daemon } from "../src/session/daemon.js";
+import { FakeProvider } from "../src/providers/fake/index.js";
 import { TestClient } from "../test/helpers.js";
 
 const P = Number(process.env.P ?? 50);
@@ -103,6 +105,15 @@ async function main(): Promise<void> {
   let fakeStore: string | undefined;
   let daemon: Daemon | undefined;
   let client: TestClient | undefined;
+  // This probe owns one fake instance. It does not need to merge a second fake's
+  // native store or reopen that store. YAAC's real files still use their normal barriers.
+  const fakeFiles = FakeProvider.prototype as unknown as { sync(): void; save(): void };
+  const { sync, save } = fakeFiles;
+  const volatileFake = process.env.EXP_FAKE_VOLATILE === "1";
+  if (volatileFake) {
+    fakeFiles.sync = () => {};
+    fakeFiles.save = () => {};
+  }
   try {
     if (process.env.EXP_FAKE_TMP) fakeStore = fs.mkdtempSync(path.join(process.env.EXP_FAKE_TMP, "ym-fake-"));
     const running = daemon = await Daemon.start({
@@ -196,7 +207,7 @@ async function main(): Promise<void> {
         const n = pairs.length;
         console.log(JSON.stringify({
           scenario: { phase, pairs: reportParent ? n : P, messages: n, SUBS, threadsOnTarget: 2 * P + Number(!!reportParent),
-            fakeStoreOverride: fakeStore !== undefined },
+            fakeStoreOverride: fakeStore !== undefined, volatileFake },
           wallMs: Math.round(ms), pingMs,
           perMessage: {
             fsyncs: r((disk.fsyncs - d0.fsyncs) / n),
@@ -225,6 +236,7 @@ async function main(): Promise<void> {
   } finally {
     client?.socket.destroy();
     await daemon?.stop("experiment over").catch(() => {});
+    Object.assign(fakeFiles, { sync, save });
     fs.rmSync(home, { recursive: true, force: true });
     if (fakeStore) fs.rmSync(fakeStore, { recursive: true, force: true });
   }
