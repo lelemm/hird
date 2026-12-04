@@ -866,8 +866,15 @@ fn controls_line(ui: &mut Ui, cx: &mut Ctx<'_, '_>, controls: &[Control], rect: 
 }
 
 /// The text layouter of a dialog's field: UI 14, lines 20 apart.
-fn field_layout(ui: &Ui, s: &str, wrap: f32, c: Color32) -> Arc<Galley> {
-    wrapped(ui, s, text::UI, c, wrap)
+fn field_layout(ui: &Ui, s: &str, wrap: f32, c: Color32, multiline: bool) -> Arc<Galley> {
+    let mut job = LayoutJob::single_section(s.to_owned(), TextFormat {
+        font_id: font(text::UI), color: c, line_height: Some(text::UI.line), ..TextFormat::default()
+    });
+    // A custom layouter must honor single-line mode for fixed-height fields.
+    job.wrap.max_width = if multiline { wrap } else { f32::INFINITY };
+    job.break_on_newline = multiline;
+    job.keep_trailing_whitespace = true;
+    ui.fonts_mut(|f| f.layout_job(job))
 }
 
 #[allow(clippy::too_many_arguments, reason = "a field's name, text and state")]
@@ -925,6 +932,51 @@ pub(crate) fn edit_text_with(ui: &mut Ui, p: &Palette, rect: Rect, id: Id, value
     edit_text_inner(ui, p, rect, id, value, placeholder, lines, st, false, secret)
 }
 
+/// An inline question answer. Size the plate from the editor as laid out in this pass,
+/// including text that wraps after a keystroke or paste.
+pub(crate) fn question_answer(ui: &mut Ui, p: &Palette, id: Id, value: &mut String, placeholder: &str, secret: bool) -> (egui::Response, Rect) {
+    if secret {
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), control::HEIGHT), Sense::hover());
+        let hover = ui.interact(rect, id.with("plate"), Sense::hover());
+        let response = edit_text_with(ui, p, rect, id, value, placeholder, 1, ux::interaction(&hover), true);
+        return (response, rect);
+    }
+
+    let mut frame = egui::Frame::NONE.corner_radius(radius::CONTROL)
+        .inner_margin(vec2(control::INPUT_PAD_X, control::INPUT_PAD_Y))
+        .begin(ui);
+    let content = &mut frame.content_ui;
+    let width = content.available_width();
+    let editor_width = (width - yaac_core::design::scroll::GUTTER).max(1.0);
+    let max_height = text::UI.line * control::QUESTION_ANSWER_MAX_ROWS as f32;
+    // Start with room for the full viewport even near the transcript's clipping edge.
+    // Auto-shrink reduces the allocated height to the editor's height when it fits.
+    let mut area = egui::ScrollArea::vertical().id_salt(id.with("scroll"))
+        .max_width(editor_width).max_height(max_height).min_scrolled_height(max_height)
+        .auto_shrink([false, true])
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+    let scroll = format!("field.scroll.{id:?}");
+    if let Some(offset) = ux_side::take_scroll(ui.ctx(), &scroll) {
+        area = area.vertical_scroll_offset(offset);
+    }
+    let out = area.show(content, |ui| {
+        let mut layouter = |ui: &Ui, buf: &dyn egui::TextBuffer, wrap| field_layout(ui, buf.as_str(), wrap, p.text, true);
+        egui::TextEdit::multiline(value).id(id).frame(egui::Frame::NONE).margin(egui::Margin::ZERO)
+            .font(font(text::UI)).desired_rows(1).min_size(vec2(0.0, text::UI.line))
+            .desired_width(editor_width).hint_text(egui::RichText::new(placeholder).font(font(text::UI)).color(p.text2))
+            .layouter(&mut layouter).show(ui).response.response
+    });
+    content.set_min_width(width);
+    let plate = frame.allocate_space(ui);
+    let st = ux::interaction(&plate);
+    frame.frame.fill = if st.hovered && !out.inner.has_focus() { p.hover } else { p.faint };
+    frame.paint(ui);
+    let track = out.inner_rect.with_max_x(plate.rect.right() - control::INPUT_PAD_X);
+    ux_side::scrollbar(ui, p, track, &out, &scroll);
+    finish_field(ui, p, plate.rect, &out.inner, st);
+    (out.inner, plate.rect)
+}
+
 /// A soft-wrapping view of a one-line value.
 pub(crate) fn edit_wrapping_line(ui: &mut Ui, p: &Palette, rect: Rect, id: Id, value: &mut String, st: Interaction) -> egui::Response {
     let focused = ui.memory(|memory| memory.has_focus(id));
@@ -947,7 +999,7 @@ pub(crate) fn edit_wrapping_line(ui: &mut Ui, p: &Palette, rect: Rect, id: Id, v
 }
 
 #[allow(clippy::too_many_arguments, reason = "the field's draft binding and visual state")]
-fn edit_text_inner(ui: &mut Ui, p: &Palette, rect: Rect, id: Id, value: &mut String, placeholder: &str, lines: u32, mut st: Interaction, wrapping_line: bool, secret: bool) -> egui::Response {
+fn edit_text_inner(ui: &mut Ui, p: &Palette, rect: Rect, id: Id, value: &mut String, placeholder: &str, lines: u32, st: Interaction, wrapping_line: bool, secret: bool) -> egui::Response {
     field_plate(ui, p, rect, st);
     let pad_y = if lines <= 1 { control::INPUT_PAD_Y } else { space::M };
     let inner = rect.shrink2(vec2(control::INPUT_PAD_X, pad_y));
@@ -955,9 +1007,9 @@ fn edit_text_inner(ui: &mut Ui, p: &Palette, rect: Rect, id: Id, value: &mut Str
         if secret {
             // A custom layouter replaces egui's default password masking.
             let masked = "•".repeat(buf.as_str().chars().count());
-            field_layout(ui, &masked, wrap, p.text)
+            field_layout(ui, &masked, wrap, p.text, lines > 1)
         } else {
-            field_layout(ui, buf.as_str(), wrap, p.text)
+            field_layout(ui, buf.as_str(), wrap, p.text, lines > 1)
         }
     };
     let hint = egui::RichText::new(placeholder).font(font(text::UI)).color(p.text2);
@@ -989,6 +1041,11 @@ fn edit_text_inner(ui: &mut Ui, p: &Palette, rect: Rect, id: Id, value: &mut Str
         ux_side::scrollbar(ui, p, inner, &out, &scroll);
         out.inner
     };
+    finish_field(ui, p, rect, &resp, st);
+    resp
+}
+
+fn finish_field(ui: &Ui, p: &Palette, rect: Rect, resp: &egui::Response, mut st: Interaction) {
     let visible = ui.clip_rect().expand(0.05).contains_rect(rect);
     if resp.enabled() {
         crate::thread::protect_from_jump(ui, rect.intersect(ui.clip_rect()));
@@ -998,7 +1055,6 @@ fn edit_text_inner(ui: &mut Ui, p: &Palette, rect: Rect, id: Id, value: &mut Str
     }
     st.focused |= resp.has_focus() && visible;
     field_edge(ui, p, rect, st);
-    resp
 }
 
 /// A selector (S1) and the flat menu it opens.
@@ -1783,6 +1839,73 @@ mod tests {
 
     fn input(events: Vec<egui::Event>) -> egui::RawInput {
         egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))), events, ..Default::default() }
+    }
+
+    #[test]
+    fn question_answer_grows_with_wrapped_text_and_clips_at_the_scroll_limit() {
+        let ctx = egui::Context::default();
+        let id = Id::unique("question-answer");
+        let mut answer = String::from("Yes, ");
+        let mut draw = |events| {
+            let mut frame = Rect::NOTHING;
+            let mut output = ctx.run_ui(input(events), |ui| {
+                ui.set_width(275.0);
+                ui.memory_mut(|m| m.request_focus(id));
+                frame = question_answer(ui, &Palette::DARK, id, &mut answer, "Your answer…", false).1;
+                assert!(ui.next_widget_position().y >= frame.bottom());
+            });
+            output.textures_delta.clear();
+            let (ink, clip, rows) = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == answer => {
+                    Some((t.visual_bounding_rect(), shape.clip_rect, t.galley.rows.len()))
+                }
+                _ => None,
+            }).expect("the text editor painted the current answer");
+            (frame, ink, clip, rows)
+        };
+
+        let (initial, _, _, _) = draw(vec![]);
+        assert_eq!(initial.height(), control::HEIGHT);
+        let (grown, ink, clip, rows) = draw(vec![egui::Event::Paste(
+            "here is an answer that wraps across multiple lines inside the question card.".into(),
+        )]);
+        assert!((2..control::QUESTION_ANSWER_MAX_ROWS as usize).contains(&rows));
+        assert!(grown.height() > initial.height());
+        assert!(grown.contains_rect(ink));
+        assert!(clip.contains_rect(ink));
+
+        let (capped, ink, clip, rows) = draw(vec![egui::Event::Paste(" More details.".repeat(100))]);
+        assert!(rows > control::QUESTION_ANSWER_MAX_ROWS as usize);
+        assert_eq!(capped.height(), text::UI.line * control::QUESTION_ANSWER_MAX_ROWS as f32 + 2.0 * control::INPUT_PAD_Y);
+        assert!(ink.height() > capped.height());
+        assert!(capped.contains_rect(ink.intersect(clip)));
+
+        ux_side::request_scroll(&ctx, &format!("field.scroll.{id:?}"), 40.0);
+        let (scrolled, after, clip, _) = draw(vec![]);
+        assert_eq!(scrolled, capped);
+        assert!(after.top() < ink.top());
+        assert!(scrolled.contains_rect(after.intersect(clip)));
+    }
+
+    #[test]
+    fn a_fixed_one_line_field_keeps_wide_text_on_one_row() {
+        let ctx = egui::Context::default();
+        let mut value = "A long value in an external form field. ".repeat(8);
+        let mut frame = Rect::NOTHING;
+        let mut output = ctx.run_ui(input(vec![]), |ui| {
+            let id = Id::unique("one-line-field");
+            ui.memory_mut(|m| m.request_focus(id));
+            frame = ui.allocate_exact_size(vec2(200.0, control::HEIGHT), Sense::hover()).0;
+            edit_text(ui, &Palette::DARK, frame, id, &mut value, "", 1, Interaction::default());
+        });
+        output.textures_delta.clear();
+        let (text, clip) = output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(t) if t.galley.text() == value => Some((t, shape.clip_rect)),
+            _ => None,
+        }).expect("the text editor painted the value");
+        assert_eq!(text.galley.rows.len(), 1);
+        assert!(text.galley.size().x > frame.width());
+        assert!(frame.contains_rect(text.visual_bounding_rect().intersect(clip)));
     }
 
     /// Review 2, round 4, item 1: with a dialog open the gate takes every input that is not
