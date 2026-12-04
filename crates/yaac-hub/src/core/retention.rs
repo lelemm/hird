@@ -204,10 +204,6 @@ impl Retention {
         }
     }
 
-    pub(super) fn has_suspended_view(&self, client: ClientKey, key: &Key) -> bool {
-        self.suspended_views.get(key) == Some(&client)
-    }
-
     pub(super) fn take_suspended_views(&mut self, client: ClientKey) -> Vec<Key> {
         let mut closed = Vec::new();
         self.suspended_views.retain(|key, holder| {
@@ -335,7 +331,7 @@ impl Core {
             .get(key)?
             .iter()
             .filter(|other| **other != initiator)
-            .find_map(|other| self.clients.get(other).filter(|viewer| !viewer.history_subs.contains(key)))?;
+            .find_map(|other| self.clients.get(other))?;
         Some(if other.remote {
             "This thread is open on another device."
         } else {
@@ -356,6 +352,24 @@ impl Core {
                 )))
             }
         }).collect()
+    }
+
+    pub(super) fn check_native_singleton_route(&self, target: &TargetId) -> Result<(), ErrorObject> {
+        let features = self.targets.get(target).and_then(|entry| entry.conn.as_ref())
+            .filter(|conn| conn.ready).and_then(|conn| conn.session.features());
+        if features.is_some_and(|features| features.allows(&Capability::ThreadFamilyDelete)) {
+            // The legacy wire carries no reservation. Let a current target
+            // report any local blocker, but never forward past a known
+            // missing gateway. A ready gateway list is not an admission cut.
+            self.delete_gateways()?;
+        } else if let Some((source, _)) = self.targets.iter().find(|(source, entry)| {
+            *source != target && (!entry.def.enabled || !entry.conn.as_ref().is_some_and(|conn| conn.ready))
+        }) {
+            return Err(super::hub_err("admission_unavailable", format!(
+                "{} is unreachable. Its mesh outbox could not be checked for Delete.", self.family_target_name(source)
+            )));
+        }
+        Ok(())
     }
 
     pub(super) fn check_legacy_retention(
@@ -642,9 +656,6 @@ impl Core {
             self.retention.deleting.remove(&key);
             let pending = self.retention.suspended_views.remove(&key);
             if let Some(client) = pending.filter(|id| !deleted && self.clients.contains_key(id)) {
-                if let Some(viewer) = self.clients.get_mut(&client) {
-                    viewer.history_subs.remove(&key);
-                }
                 self.hold(client, &key);
                 self.start_open(&key.0, &key.1, false);
             }
@@ -2036,7 +2047,9 @@ impl Core {
                         else { &Capability::ThreadFamilyRetention },
                     )))
         {
-            let check = self.check_legacy_retention(client, &target, &thread);
+            let check = if selection.action == ThreadFamilyAction::Delete {
+                self.check_native_singleton_route(&target)
+            } else { Ok(()) }.and_then(|()| self.check_legacy_retention(client, &target, &thread));
             let legacy_write = check.is_ok().then_some(true);
             let blockers = check
                 .err()

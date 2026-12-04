@@ -44,7 +44,7 @@ interface Subscription {
   epoch: number;
   mode: "replay" | "reset";
   snapshotSeen: boolean;
-  historyOnly: boolean;
+  historyFor?: string;
   blocked?: boolean;
 }
 
@@ -101,8 +101,9 @@ export class ClientSession implements SessionHandler, ClientLink {
     const threadId = typeof p.threadId === "string" ? p.threadId : typeof p.source === "string" ? p.source : null;
     const info = METHOD_INFO[method as keyof typeof METHOD_INFO];
     const opensWork = method === METHODS.THREAD_SUBSCRIBE || info?.stateChanging;
-    const settlingDeleteRequest = method === METHODS.REQUEST_RESPOND && threadId && this.core.requestProtectedByDelete(threadId);
-    const historyOnly = method === METHODS.THREAD_SUBSCRIBE && threadId && this.core.requestProtectedByDelete(threadId);
+    const deleteReservation = threadId ? this.core.deleteReservationFor(threadId) : undefined;
+    const settlingDeleteRequest = method === METHODS.REQUEST_RESPOND && deleteReservation !== undefined;
+    const historyOnly = method === METHODS.THREAD_SUBSCRIBE && deleteReservation !== undefined;
     if (threadId && opensWork && !settlingDeleteRequest && !historyOnly) {
       return this.core.admitRetentionWork(threadId, () => this.dispatch(method, p), method === METHODS.THREAD_SUBSCRIBE);
     }
@@ -198,14 +199,14 @@ export class ClientSession implements SessionHandler, ClientLink {
         });
       case METHODS.THREAD_SUBSCRIBE: {
         const threadId = str(p, "threadId");
-        const historyOnly = core.requestProtectedByDelete(threadId);
+        const historyFor = core.deleteReservationFor(threadId);
         const result = await core.subscribe(
           this,
           { threadId, epoch: p.epoch as number | null, afterSeq: p.afterSeq as number | null },
           (cursor, mode) => {
-            this.subs.set(threadId, { cursor, epoch: core.position(threadId).epoch, mode, snapshotSeen: false, historyOnly });
+            this.subs.set(threadId, { cursor, epoch: core.position(threadId).epoch, mode, snapshotSeen: false, historyFor });
           },
-          historyOnly,
+          historyFor !== undefined,
         );
         // Replayed events follow the response (they are queued behind it).
         setImmediate(() => this.wake(threadId));
@@ -447,7 +448,7 @@ export class ClientSession implements SessionHandler, ClientLink {
 
   isSubscribed(threadId: string): boolean {
     const sub = this.subs.get(threadId);
-    return !!sub && !sub.historyOnly;
+    return !!sub && (sub.historyFor === undefined || sub.historyFor !== this.core.deleteReservationFor(threadId));
   }
 
   // ── Live events ────────────────────────────────────────────────────────────────────────

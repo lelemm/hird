@@ -490,6 +490,11 @@ fn routed_delete_closes_the_source_gateway_before_dispatch_and_commits_only_veri
     assert!(local.family_mutations().is_empty() && gateway.family_mutations().is_empty());
     window.call(names::TARGETS_ENABLE, json!({ "id": sender, "enabled": false })).unwrap();
     window.wait_status(&sender, ConnectionStatus::Disabled);
+    let legacy = window.routed(&owner, daemon::THREAD_DELETE, json!({
+        "threadId": "root", "opId": "disabled-singleton", "alsoInHarness": true,
+    })).unwrap_err();
+    assert_eq!(legacy.code.as_str(), "admission_unavailable");
+    assert!(legacy.message.contains("delete-sender"));
     let refused = window.call(names::THREAD_FAMILY_APPLY, json!({ "cleanupId": "disabled-after-review",
         "opId": "disabled-apply", "planDigest": review["digest"] })).unwrap_err();
     assert_eq!(refused.code.as_str(), "admission_unavailable");
@@ -527,6 +532,79 @@ fn routed_delete_closes_the_source_gateway_before_dispatch_and_commits_only_veri
     assert!(native < commit);
     assert_eq!(native_calls.iter().filter(|method| method.as_str() == daemon::THREAD_FAMILY_APPLY).count(), 1);
     drop(window);
+    hub.shutdown();
+}
+
+#[test]
+fn a_history_view_protects_the_next_family_even_after_disconnect_and_hub_restart() {
+    let home = Home::new();
+    let local = FakeDaemon::new("delete-reader");
+    local.add_thread("root");
+    local.turn("root", "retained", 1);
+    local.set_features(vec![Capability::ThreadFamilyRetention, Capability::ThreadFamilyDelete]);
+    for method in [daemon::HOUSEKEEPING_RESERVE, daemon::HOUSEKEEPING_RENEW, daemon::HOUSEKEEPING_RELEASE] {
+        local.set_family_answer(method, Ok(json!({})));
+    }
+    local.set_family_answer(daemon::THREAD_FAMILY_APPLY, Err(ErrorObject::new(
+        ErrorCode::OutcomeUnknown, "The disposition is under review.",
+    )));
+    local.set_family_answer(daemon::HOUSEKEEPING_STATUS, Ok(json!({ "status": "needsReconciliation", "members": [] })));
+    home.fakes.add(&local);
+    let hub = home.start();
+    let first = hub.client();
+    let target = first.add_target("delete-reader").id;
+    first.wait_status(&target, ConnectionStatus::Connected);
+    let root = Address::new(&target, &ThreadId::new("root"));
+    local.set_family_forecast(ThreadFamilyForecastResult {
+        root: root.clone(), action: ThreadFamilyAction::Delete,
+        members: vec![member(root.clone(), None, "Retained thread")],
+        remote_branches: vec![], blockers: vec![], windows_host_disk_unmeasured: None,
+    });
+    let forecast = |client: &support::Client| client.call(
+        names::THREAD_FAMILY_FORECAST, json!({ "root": root, "action": "delete" }),
+    ).unwrap();
+    let initial = forecast(&first);
+    assert!(initial["digest"].is_string());
+    let cleanup = "reader-first";
+    first.call(names::THREAD_FAMILY_APPLY, json!({ "cleanupId": cleanup, "opId": "reader-command",
+        "planDigest": initial["digest"] })).unwrap();
+    let status = || first.call(names::HOUSEKEEPING_STATUS, json!({ "cleanupId": cleanup })).unwrap();
+    support::wait_until("the original Delete is awaiting read-back", || status()["status"] == "needsReconciliation");
+    let reader_lease = "retained-history-window";
+    let attach_reader = |hub: &support::RunningHub| {
+        let reader = support::Client { link: yaac_hub::client::HubClient::connect(&hub.socket).unwrap() };
+        reader.call(names::HELLO, json!({ "build": support::BUILD, "viewLease": reader_lease })).unwrap();
+        reader
+    };
+    let reader = attach_reader(&hub);
+    let open = reader.routed(&target, daemon::THREAD_SUBSCRIBE, json!({ "threadId": "root" })).unwrap();
+    assert_eq!(open["control"], "external");
+    local.set_family_answer(daemon::HOUSEKEEPING_STATUS, Ok(json!({
+        "status": "stopped",
+        "members": [{ "address": root, "wasArchived": false, "disposition": "failed" }],
+    })));
+    support::wait_until("the unchanged thread is released", || status()["status"] == "stopped");
+    let assert_blocked = |client: &support::Client| {
+        let review = forecast(client);
+        assert!(review["digest"].is_null(), "{review}");
+        assert_eq!(review["blockers"][0]["code"], "open_view");
+        assert_eq!(review["blockers"][0]["address"], root.as_str());
+    };
+    assert_blocked(&first);
+    drop(reader);
+    drop(first);
+    hub.shutdown();
+
+    let hub = home.start();
+    let first = hub.client();
+    first.wait_status(&target, ConnectionStatus::Connected);
+    assert_blocked(&first);
+    let releasing = attach_reader(&hub);
+    releasing.routed(&target, daemon::THREAD_UNSUBSCRIBE, json!({ "threadId": "root" })).unwrap();
+    assert!(forecast(&first)["digest"].is_string());
+    assert_eq!(local.family_calls().iter().filter(|(method, _)| method == daemon::THREAD_FAMILY_APPLY).count(), 1);
+    drop(releasing);
+    drop(first);
     hub.shutdown();
 }
 

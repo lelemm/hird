@@ -84,7 +84,7 @@ impl Core {
             pending.repeats.push((reply, request));
             return None;
         }
-        if !c.history_subs.remove(&key) && c.subs.contains(&key) {
+        if c.subs.contains(&key) {
             return self.subscribe_held_view(client, &reply, &key, request);
         }
         c.pending_views.insert(
@@ -109,20 +109,22 @@ impl Core {
         result: Result<Value, ErrorObject>,
     ) {
         let moving = self.transfer_quiesced() || self.shutdown_pending;
+        // History viewers have a normal durable claim. Only the target
+        // ignores the subscription for the Delete that admitted the read.
+        let result = if self.retention.deleting(key) {
+            result.map(|mut value| {
+                value["control"] = serde_json::json!("external");
+                value["controlHolder"] = serde_json::json!("Family Delete review");
+                value["takeOverBlocked"] = serde_json::json!("This history is read-only while Delete is under review.");
+                value
+            })
+        } else { result };
         let Some(c) = self.clients.get_mut(&client) else {
             return;
         };
         let Some(pending) = c.pending_views.get_mut(key) else {
             // Already granted, or a late response to a refused provisional open.
             if c.subs.contains(key) {
-                let result = if c.history_subs.contains(key) {
-                    result.map(|mut value| {
-                        value["control"] = serde_json::json!("external");
-                        value["controlHolder"] = serde_json::json!("Family Delete review");
-                        value["takeOverBlocked"] = serde_json::json!("This history is read-only while Delete is under review.");
-                        value
-                    })
-                } else { result };
                 self.reply(client, reply, result);
             }
             return;
@@ -187,11 +189,6 @@ impl Core {
         let Some(c) = self.clients.get(&client) else {
             return;
         };
-        if c.history_subs.contains(key) && !self.retention.has_suspended_view(client, key) {
-            self.release(client, key);
-            self.reply(client, reply, Ok(serde_json::json!({})));
-            return;
-        }
         let viewer = c.viewer(key);
         if c.pending_views.get(key).is_some_and(|p| !p.committing) {
             self.refuse_view(client, key, hub_err("view_closed", "This view was closed."));
@@ -216,7 +213,7 @@ impl Core {
         let suspended = self.retention.take_suspended_views(client);
         let disconnected_at_ms = now_ms();
         let mut has_claim = false;
-        for key in c.subs.iter().filter(|key| !c.history_subs.contains(*key)).chain(&suspended) {
+        for key in c.subs.iter().chain(suspended.iter().filter(|key| !c.subs.contains(*key))) {
             if c.pending_views.get(key).is_some_and(|p| !p.committing) {
                 continue;
             }

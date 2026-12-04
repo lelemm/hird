@@ -436,8 +436,21 @@ before publishing its local removals. A restart keeps outstanding commits protec
 while the hub gathers fresh evidence. A later “not found” alone cannot confirm deletion.
 For a partial or unresolved result, YAAC keeps the records, journals, relationships,
 requests and mail. The thread can be opened for history while new work and destructive
-actions remain fenced. **Check status** reads the original native command again and
-updates its report if the residual clears. It never invokes native Delete again.
+actions remain fenced. That reader is exempt only for the operation that admitted
+the read. If the thread survives, the view protects it against later operations
+and follows P555 on disconnect. **Check status** reads the original native command
+again. A recovered ledger or cleared residual can update the report, while a
+measured write-budget overrun remains recorded. Checking never invokes native
+Delete again.
+
+A native deletion notification changes the thread's availability. YAAC keeps
+the history and pending requests, including when the notification arrives after a
+stopped Delete or after reconnect. On a current target that belongs to a hub,
+native singleton Delete uses the hub's review so every possible source outbox
+can be checked. The legacy request can delete in the harness only on a standalone
+current target. The older-target P554 exception remains available through a
+current hub while its known sources are reachable. Explicit local-only removal
+still leaves the native conversation intact.
 
 ## In use elsewhere
 

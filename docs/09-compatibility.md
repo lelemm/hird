@@ -384,5 +384,8 @@ cleanup ID, the target checks its complete reservation before local commit.
 After a restart, the coordinator rechecks the participants before finishing an
 outstanding local commit. A hub announces the feature to its windows with `threadFamilyDelete`
 in `hub/hello`. Earlier peers continue to use the negotiated archive and
-restore methods. The older single-thread Delete remains subject to the
-P554 guard. A bulk Delete never falls back to a series of older writes.
+restore methods. A current hub keeps the P554 fallback for older targets,
+and refuses a legacy native Delete when a known source is unreachable. A
+current target that belongs to a hub requires the coordinated Delete path.
+Neither restriction changes confirmed local-only removal. A bulk Delete never
+falls back to a series of older writes.

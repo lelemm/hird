@@ -96,8 +96,8 @@ export interface ThreadRecord {
   userArchived?: boolean;
   /** Archive was observed natively, but a late blocker kept the thread visible in YAAC. */
   protectedArchive?: boolean;
-  /** Keep this journal after native Delete encountered late work. */
-  nativeDeleteInterrupted?: "removed" | "unverified";
+  /** Preserve the journal when native removal was observed but YAAC did not commit Delete. */
+  nativeDeleteInterrupted?: "removed" | "unverified" | "reported";
   /** Outside the discovery caps at the last scan: not listed unless something keeps it. */
   capped?: boolean;
   /** Brought in by a lookup by id or an older-threads page; dropped again at a scan once nothing keeps it. */

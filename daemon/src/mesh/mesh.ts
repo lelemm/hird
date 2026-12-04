@@ -2783,6 +2783,17 @@ export class Mesh implements CoreMeshHooks {
     return null;
   }
 
+  standaloneDeleteBlocker(): string | null {
+    // A detached target still belongs to its last roster. Reachability there
+    // is not a cut of another daemon's durable outbox.
+    const offline = this.store.state.roster.find((target) => !this.isSelfTarget(target.id) && !target.reachable);
+    if (offline) return `${offline.name} is unreachable. Its mesh outbox could not be checked for Delete.`;
+    if (this.hub || this.store.state.self || this.store.state.roster.length) {
+      return "Use the hub's Delete review to verify every mesh outbox before deleting in the harness.";
+    }
+    return null;
+  }
+
   deleteAdmissionBlocker(addresses: readonly string[]): string | null {
     const reserved = new Set(addresses.map((address) => this.normalise(address)));
     for (const row of this.store.all()) {

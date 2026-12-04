@@ -632,6 +632,37 @@ for (const uncertain of [false, true]) {
   });
 }
 
+test("a native deletion notice preserves a pending question without any YAAC Delete", async (t) => {
+  const home = tmpHome("yaac-harness-delete-notice-");
+  let daemon = await startDaemon(home);
+  let host = await client(daemon);
+  t.after(async () => {
+    await host.close();
+    await daemon.stop("test");
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const { threadId } = await startThread(host, "/fake ask Keep this question? | Yes | No");
+  const runtime = daemon.core.thread(threadId)!;
+  await until(() => runtime.pendingRequestCount() === 1);
+  const requestId = [...runtime.requests.keys()][0]!;
+  assert.equal(runtime.record.nativeDeleteInterrupted, undefined);
+  const fake = fakeOf(daemon);
+  await fake.remove(runtime.record.native);
+  fake.events.emit({ type: "threadRemoved", thread: runtime.record.native });
+  assert.ok(fs.existsSync(runtime.dir));
+  await host.close();
+  await daemon.stop("test");
+  daemon = await startDaemon(home);
+  host = await client(daemon);
+  const page = await host.request<ThreadSyncResult>("thread/sync", { token: "" });
+  const item = page.changed?.find((row) => row.id === threadId);
+  assert.equal(item?.state, "needsAttention");
+  assert.match(item?.unavailable ?? "", /reported this session deleted/);
+  assert.equal((await host.request("thread/subscribe", { threadId })).control, "external");
+  assert.ok((await readAll(host, threadId)).flatMap((p) => p.items)
+    .some((entry) => entry.kind === "request" && entry.requestId === requestId && entry.state === "pending"));
+});
+
 for (const result of ["present", "removed", "removed before the native error", "removed after a late request settles"] as const) {
   const nativeGone = result !== "present";
   const externallyAnswered = result === "removed after a late request settles";
@@ -693,11 +724,18 @@ for (const result of ["present", "removed", "removed before the native error", "
       await until(() => runtime.requests.get(pending)?.state === "resolved", "the actual native answer");
     } else {
       await assert.rejects(host.request("request/respond", answer), { code: "provider_unavailable", message: /request is preserved/ });
+      provider.events.emit({ type: "threadRemoved", thread: native });
+      assert.equal(daemon.core.thread(threadId), runtime, "the delayed native notification cannot commit YAAC Delete");
+      assert.ok(fs.existsSync(runtime.dir));
       await host.close();
       await daemon.stop("test");
       daemon = await startDaemon(home);
       host = await client(daemon);
+      fakeOf(daemon).events.emit({ type: "threadRemoved", thread: native });
       assert.equal(daemon.core.thread(threadId)?.requests.get(pending)?.state, "pending");
+      const stillListed = (await host.request<ThreadSyncResult>("thread/sync", { token: "" })).changed?.find((row) => row.id === threadId);
+      assert.equal(stillListed?.state, "needsAttention");
+      assert.match(stillListed?.unavailable ?? "", /deleted in the harness/);
       assert.ok((await history()).some((p) => p.items.some((item) => item.kind === "request" && item.requestId === pending)));
     }
   });

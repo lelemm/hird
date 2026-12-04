@@ -241,6 +241,7 @@ export interface CoreMeshHooks {
   /** Work already accepted by the mesh that would be affected by retention. */
   retentionBlocker?(rt: ThreadRuntime, unsettledSenders: ReadonlySet<string>): string | null;
   retentionUnsettledSenders?(): ReadonlySet<string>;
+  standaloneDeleteBlocker?(): string | null;
   deleteAdmissionBlocker?(addresses: readonly string[]): string | null;
 }
 
@@ -430,6 +431,7 @@ export class Core {
   private threads = new Map<string, ThreadRuntime>();
   private readonly retentionAdmissions = new Map<string, number>();
   private readonly legacyRetention = new Set<string>();
+  private readonly legacyNativeDeletes = new Set<string>();
   private readonly questionWaiters = new Map<RequestRecord, (answer: RequestResponse | null) => void>();
   /** Only observed changes with no durable copy are retained in memory here. */
   private readonly requestStorage = new Map<ThreadRuntime, Map<string, RequestRecord>>();
@@ -893,6 +895,7 @@ export class Core {
       !!r.spawnedBy ||
       this.kept.has(rt.id) ||
       this.requestProtectedByDelete(rt.id) ||
+      !!r.nativeDeleteInterrupted ||
       !!r.userArchived ||
       !!r.protectedArchive ||
       !!r.hold ||
@@ -1597,7 +1600,7 @@ export class Core {
       archived: r.archived === true && !r.protectedArchive && state !== "needsAttention",
       agents: r.agents ?? "ask",
     };
-    const away = this.storeAway(rt) ?? (r.metadataPending ? METADATA_PENDING : null);
+    const away = this.nativeDeleteUnavailable(rt) ?? this.storeAway(rt) ?? (r.metadataPending ? METADATA_PENDING : null);
     if (away) s.unavailable = away;
     else if (rt.runningCommands.length) {
       const controller = this.commandController(rt);
@@ -1671,8 +1674,17 @@ export class Core {
 
   /** Refuses to drive a thread of another store than its instance's now (P10, P300). */
   private checkStore(rt: ThreadRuntime): void {
-    const away = this.storeAway(rt);
+    const away = this.nativeDeleteUnavailable(rt) ?? this.storeAway(rt);
     if (away) throw rpc("provider_unavailable", away);
+  }
+
+  private nativeDeleteUnavailable(rt: ThreadRuntime): string | null {
+    switch (rt.record.nativeDeleteInterrupted) {
+      case "removed": return "The session was deleted in the harness. YAAC kept its history.";
+      case "reported": return "The harness reported this session deleted. YAAC kept its history.";
+      case "unverified": return "YAAC could not verify whether the session is still available in the harness.";
+      default: return null;
+    }
   }
 
   private clearInstanceCommands(id: string): void {
@@ -2117,21 +2129,24 @@ export class Core {
 
   async subscribe(client: ClientLink, p: { threadId: string; epoch?: number | null; afterSeq?: number | null }, register: (cursor: number, mode: "replay" | "reset") => void, historyOnly = false): Promise<ThreadSubscribeResult> {
     const rt = this.requireThread(p.threadId);
-    if (!historyOnly) {
+    const nativeUnavailable = this.nativeDeleteUnavailable(rt);
+    const readOnly = historyOnly || nativeUnavailable !== null;
+    if (!readOnly) {
       await this.refreshExternal(rt);
       await this.reconcileWorkflows(rt);
     }
     // A harness sub-agent (D151) YAAC is not streaming is read again from the harness when it
     // is opened, as its parent may have moved it on since (a session in a terminal).
-    if (!historyOnly && rt.record.subagent && !rt.activeTurn && !rt.projectionLoading) rt.projection = null;
-    const effective = historyOnly ? undefined : await this.computeEffective(rt);
+    if (!readOnly && rt.record.subagent && !rt.activeTurn && !rt.projectionLoading) rt.projection = null;
+    const effective = readOnly ? undefined : await this.computeEffective(rt);
     this.flushDeltas(rt);
     const journal = this.journalOf(rt);
     journal.touch(client.key);
     const holder = this.holderOf(rt);
-    const c = historyOnly ? { control: "external" as const, controlHolder: "Family Delete review" } : controlFor(holder, client.key);
+    const c = readOnly ? { control: "external" as const, controlHolder: historyOnly ? "Family Delete review" : "Harness session" }
+      : controlFor(holder, client.key);
     const blocked = historyOnly ? "This history is read-only while Delete is under review."
-      : rt.record.metadataPending ? METADATA_PENDING : rt.external.takeOverBlocked;
+      : nativeUnavailable ?? (rt.record.metadataPending ? METADATA_PENDING : rt.external.takeOverBlocked);
     const common = {
       control: c.control,
       ...(c.controlHolder ? { controlHolder: c.controlHolder } : {}),
@@ -2144,7 +2159,7 @@ export class Core {
       ...(rt.record.hold ? { hold: rt.record.hold } : {}),
     };
     // Someone is watching this thread: make sure its checkout's git status is known.
-    if (!historyOnly) {
+    if (!readOnly) {
       if (!rt.record.repoResolved || !rt.record.repo) void this.resolveProject(rt, true);
       else if (!this.gitStatus.has(rt.record.repo.root)) void this.gitStatus.refresh(rt.record.repo.root, true);
     }
@@ -3413,7 +3428,8 @@ export class Core {
   }
 
   private pump(rt: ThreadRuntime): void {
-    if (!rt.canDispatch() || this.retentionFencesThread(rt.id) || rt.queueLedgerUnknown || rt.requestLedgerUnknown || this.requestStorage.has(rt)) return;
+    if (!rt.canDispatch() || rt.record.nativeDeleteInterrupted || this.retentionFencesThread(rt.id)
+      || rt.queueLedgerUnknown || rt.requestLedgerUnknown || this.requestStorage.has(rt)) return;
     // A queue recovered after startup can contain an older, unacknowledged
     // delivery. It has the same no-replay path as recovery during startup.
     for (const entry of rt.userQueue.filter((q) => q.dispatching)) {
@@ -4140,7 +4156,8 @@ export class Core {
       const verifiedRemoved = this.retention.deletedNative(rt.record.instance, rt.record.storeKey, rt.record.native, rt.record.createdAt);
       if (rt.record.nativeDeleteInterrupted || verifiedRemoved) {
         const detail = verifiedRemoved || rt.record.nativeDeleteInterrupted === "removed" ? "The harness session was removed."
-          : "YAAC could not verify that the harness session is still available.";
+          : rt.record.nativeDeleteInterrupted === "reported" ? "The harness reported this session deleted."
+            : "YAAC could not verify that the harness session is still available.";
         throw notActed("provider_unavailable", `${detail} The request is preserved in YAAC's history.`);
       }
       let provider: HarnessProvider;
@@ -4493,13 +4510,19 @@ export class Core {
 
   deleteAdmissionClosed(address: string): boolean {
     if (this.retention.admissionUncertain) throw rpc("retention_journal_unavailable", "The target could not verify Delete admission.");
-    return this.retention.deleteAdmissionClosed(address);
+    if (this.retention.deleteReservation(address) !== undefined) return true;
+    const id = address.slice(address.indexOf("/") + 1);
+    return this.legacyNativeDeletes.has(id) && this.mesh?.addressOf?.(id) === address;
+  }
+
+  deleteReservationFor(threadId: string): string | undefined {
+    if (!this.retention.hasClosedDeletes) return undefined;
+    const address = this.mesh?.addressOf?.(threadId);
+    return address === undefined ? undefined : this.retention.deleteReservation(address);
   }
 
   requestProtectedByDelete(threadId: string): boolean {
-    if (!this.retention.hasClosedDeletes) return false;
-    const address = this.mesh?.addressOf?.(threadId);
-    return address !== undefined && this.retention.deleteAdmissionClosed(address);
+    return this.legacyNativeDeletes.has(threadId) || this.deleteReservationFor(threadId) !== undefined;
   }
 
   deletedRecipient(address: string): boolean {
@@ -4546,16 +4569,33 @@ export class Core {
     if (blocker) throw notActed(blocker.code, blocker.detail);
   }
 
-  private async withLegacyRetention<T>(rt: ThreadRuntime, work: () => Promise<T>): Promise<T> {
+  private assertStandaloneDeleteAdmission(rt: ThreadRuntime): void {
+    const mesh = this.mesh;
+    const address = mesh?.addressOf?.(rt.id);
+    if (!address || !mesh?.standaloneDeleteBlocker || !mesh.deleteAdmissionBlocker) {
+      throw notActed("admission_unavailable", "This target could not verify a standalone mesh outbox for Delete.");
+    }
+    const unavailable = mesh.standaloneDeleteBlocker();
+    if (unavailable) throw notActed("admission_unavailable", unavailable);
+    const queued = mesh.deleteAdmissionBlocker([address]);
+    if (queued) throw notActed("queued_work", queued);
+  }
+
+  private async withLegacyRetention<T>(rt: ThreadRuntime, work: () => Promise<T>, nativeDelete = false): Promise<T> {
     if (this.retentionFencesThread(rt.id) || (this.retentionAdmissions.get(rt.id) ?? 0) > 1) {
       throw notActed("thread_in_use", "This thread is already being changed.");
     }
     this.assertRetentionWorkSettled(rt);
+    if (nativeDelete) {
+      this.assertStandaloneDeleteAdmission(rt);
+      this.legacyNativeDeletes.add(rt.id);
+    }
     this.legacyRetention.add(rt.id);
     try {
       return await work();
     } finally {
       this.legacyRetention.delete(rt.id);
+      if (nativeDelete) this.legacyNativeDeletes.delete(rt.id);
       if (!rt.deleted) {
         this.pump(rt);
         this.mesh?.holdReleased?.(rt);
@@ -4794,7 +4834,7 @@ export class Core {
   private async gated(rt: ThreadRuntime, cap: Capability, method: "rename" | "archive" | "remove"): Promise<HarnessProvider> {
     const readOnly = rt.record.metadataPending ? METADATA_PENDING : this.subagentReadOnly(rt);
     if (readOnly) throw notActed("thread_in_use", readOnly);
-    const away = this.storeAway(rt);
+    const away = this.nativeDeleteUnavailable(rt) ?? this.storeAway(rt);
     if (away) throw notActed("provider_unavailable", away);
     const inst = this.registry.get(rt.record.instance);
     const provider = inst?.provider;
@@ -4907,6 +4947,7 @@ export class Core {
           const store = rt.record.storeKey;
           const nativeId = rt.record.native;
           this.assertRetentionWorkSettled(rt);
+          this.assertStandaloneDeleteAdmission(rt);
           const earlierRequests = new Set(rt.requests.values());
           let nativeError: string | undefined;
           try { await provider.remove!(nativeId); }
@@ -4927,6 +4968,7 @@ export class Core {
           let workBlocker: string | undefined;
           try {
             this.assertRetentionWorkSettled(rt);
+            this.assertStandaloneDeleteAdmission(rt);
             if ([...rt.requests.values()].some((request) => !earlierRequests.has(request))) {
               throw notActed("retention_stopped", "A request arrived while the harness was deleting this thread.");
             }
@@ -4951,7 +4993,7 @@ export class Core {
         }
         this.forget(rt);
         return {};
-      });
+      }, p.alsoInHarness === true);
     });
   }
 
@@ -5058,9 +5100,15 @@ export class Core {
     if (ev.type === "threadRemoved") {
       const id = this.byNative.get(instanceId, ev.thread, this.storeNow(instanceId));
       const rt = id ? this.threads.get(id) : undefined;
-      // Native notifications are observations, never the commit for a
-      // reserved Delete. A late request must still have its YAAC journal.
-      if (rt && !this.retentionFencesThread(rt.id)) this.forget(rt);
+      // Native events may arrive after a stopped Delete or after reconnect.
+      // Only a reviewed commit can forget the local record.
+      if (rt && !rt.deleted && !this.retentionFencesThread(rt.id)
+        && rt.record.nativeDeleteInterrupted !== "removed" && rt.record.nativeDeleteInterrupted !== "reported") {
+        rt.record.nativeDeleteInterrupted = "reported";
+        rt.saveRecord();
+        this.noticeItem(rt, "warning", this.nativeDeleteUnavailable(rt)!);
+        this.updateIndex(rt);
+      }
       return;
     }
     const id = this.byNative.get(instanceId, ev.thread, this.storeNow(instanceId));
@@ -5124,7 +5172,7 @@ export class Core {
           }
           // A mesh permission prompt is yaacd's own, not the harness's: it outlives the turn.
           if (r.requestKind === "meshPermission") continue;
-          if (r.state === "pending" && !this.requestProtectedByDelete(rt.id)) this.setRequestState(rt, r, "expired", null, true);
+          if (r.state === "pending" && !rt.record.nativeDeleteInterrupted && !this.requestProtectedByDelete(rt.id)) this.setRequestState(rt, r, "expired", null, true);
           else if (r.state === "submitted") this.setRequestState(rt, r, "unknown", null, true);
         }
         const status = rt.interruptReason === "update" && ev.status === "interrupted" ? "interruptedByUpdate" : ev.status;

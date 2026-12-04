@@ -35,7 +35,13 @@ type Command = {
   opId: string;
   inputDigest: string;
 };
-type StepResult = { cleanupId: string; opId: string; result: ThreadFamilyApplyResult; space?: ArchiveSpaceSample[] };
+type StepResult = {
+  cleanupId: string;
+  opId: string;
+  result: ThreadFamilyApplyResult;
+  space?: ArchiveSpaceSample[];
+  permanentStop?: string;
+};
 type Entry =
   | (Command & { kind: "reserve"; plan: HousekeepingReserveParams; baseline: ArchiveSpaceSample[]; expires: number })
   | (Command & { kind: "renew"; expires: number })
@@ -52,6 +58,7 @@ interface Receipt {
   result?: ThreadFamilyApplyResult;
   observed?: ThreadFamilyApplyResult;
   changedNative?: boolean;
+  permanentStop?: string;
   committed?: boolean;
 }
 
@@ -95,7 +102,7 @@ export class RetentionJournal {
   private readonly preparing = new Map<string, string>();
   private readonly sealed = new Set<string>();
   private readonly invoking = new Set<string>();
-  private readonly closedDeleteAddresses = new Set<string>();
+  private readonly closedDeleteAddresses = new Map<string, string>();
   private readonly removedNatives = new Set<string>();
   private readonly retiredAddresses = new Set<string>();
   private usable = true;
@@ -125,7 +132,7 @@ export class RetentionJournal {
       const deleteAddresses = new Set(entry.plan.deleteAddresses ?? []);
       this.operations.set(entry.cleanupId, { plan: entry.plan, baseline: entry.baseline, byAddress,
         deleteAddresses, expires: entry.expires, released: false, steps: new Map() });
-      for (const address of deleteAddresses) this.closedDeleteAddresses.add(address);
+      for (const address of deleteAddresses) this.closedDeleteAddresses.set(address, entry.cleanupId);
       this.receipts.set(entry.opId, { entry });
       return;
     }
@@ -148,8 +155,10 @@ export class RetentionJournal {
       if (receipt?.entry.kind !== "apply" || receipt.entry.cleanupId !== entry.cleanupId) {
         throw new Error("A retention result has no native command.");
       }
-      if (entry.kind === "result") receipt.result = entry.result;
-      else receipt.observed = entry.result;
+      if (entry.kind === "result") {
+        receipt.result = entry.result;
+        receipt.permanentStop = entry.permanentStop;
+      } else receipt.observed = entry.result;
       if (receipt.entry.deletion) {
         receipt.changedNative ||= entry.result.members.some((member) => member.disposition === "deleted" || member.disposition === "partial");
         const removed = new Set(entry.result.members.filter((member) => member.disposition === "deleted").map((member) => member.address));
@@ -345,8 +354,8 @@ export class RetentionJournal {
 
   get hasClosedDeletes(): boolean { return this.closedDeleteAddresses.size > 0; }
 
-  deleteAdmissionClosed(address: string): boolean {
-    return this.closedDeleteAddresses.has(address);
+  deleteReservation(address: string): string | undefined {
+    return this.closedDeleteAddresses.get(address);
   }
 
   retiredAddress(address: string): boolean {
@@ -377,7 +386,8 @@ export class RetentionJournal {
     params: ThreadFamilyApplyParams,
     prepare: (plan: HousekeepingReserveParams, scope: string, done: readonly ThreadFamilyMemberResult[],
       baseline: readonly ArchiveSpaceSample[], observe: (samples: ArchiveSpaceSample[]) => void,
-      bindDeletion: (evidence: DeleteEvidence[]) => void) => Promise<() => Promise<ThreadFamilyApplyResult>>,
+      bindDeletion: (evidence: DeleteEvidence[]) => void, recordPermanentStop: (reason: string) => void,
+    ) => Promise<() => Promise<ThreadFamilyApplyResult>>,
   ): Promise<ThreadFamilyApplyResult> {
     const { info, receipt } = this.duplicate("apply", params);
     if (receipt) {
@@ -396,10 +406,12 @@ export class RetentionJournal {
     const settledScopes = operation.steps.size;
     let space: ArchiveSpaceSample[] | undefined;
     let deletion: DeleteEvidence[] | undefined;
+    let permanentStop: string | undefined;
     let invoke: () => Promise<ThreadFamilyApplyResult>;
     this.preparing.set(params.opId, params.cleanupId);
     try {
-      invoke = await prepare(operation.plan, params.scope, done, operation.baseline, (observed) => { space = observed; }, (evidence) => { deletion = evidence; });
+      invoke = await prepare(operation.plan, params.scope, done, operation.baseline,
+        (observed) => { space = observed; }, (evidence) => { deletion = evidence; }, (reason) => { permanentStop = reason; });
     } finally {
       this.preparing.delete(params.opId);
     }
@@ -415,7 +427,7 @@ export class RetentionJournal {
     this.invoking.add(params.opId);
     try {
       const result = await invoke();
-      this.write({ kind: "result", cleanupId: params.cleanupId, opId: params.opId, result, space });
+      this.write({ kind: "result", cleanupId: params.cleanupId, opId: params.opId, result, space, permanentStop });
       return result;
     } finally {
       this.invoking.delete(params.opId);
@@ -460,7 +472,7 @@ export class RetentionJournal {
             member.reason ??= "The verified native footprint changed after Delete.";
           }
         }
-        if (previous.members.every((m) => m.disposition === "deleted")) result.stopReason ??= previous.stopReason;
+        result.stopReason ??= receipt.permanentStop;
         if (canonical(result) !== canonical(previous)) {
           this.write({ kind: "deleteObserved", cleanupId: params.cleanupId, opId, result });
         }

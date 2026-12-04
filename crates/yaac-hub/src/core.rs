@@ -221,7 +221,6 @@ struct Client {
     viewer_connection: String,
     pending_views: HashMap<Key, retention_views::PendingView>,
     subs: HashSet<Key>,
-    history_subs: HashSet<Key>,
     /// What the window shows (`hub/view/showing`, D114).
     showing: HashSet<Key>,
     visible_requests: Option<HashSet<attach::RequestLocation>>,
@@ -772,7 +771,6 @@ impl Core {
                         viewer_connection: new_id("view"),
                         pending_views: HashMap::new(),
                         subs: HashSet::new(),
-                        history_subs: HashSet::new(),
                         showing: HashSet::new(),
                         visible_requests: None,
                         feed: false,
@@ -3178,10 +3176,6 @@ impl Core {
                 "the target is not connected and the thread is not cached",
             )));
         }
-        if self.retention.deleting(&key) {
-            self.clients.get_mut(&client)?.history_subs.insert(key.clone());
-            return self.subscribe_held_view(client, rid, &key, request);
-        }
         self.claim_view(client, key, rid.clone(), request)
     }
 
@@ -3258,7 +3252,6 @@ impl Core {
         self.retention.release_window_view(client, key);
         if let Some(c) = self.clients.get_mut(&client) {
             c.subs.remove(key);
-            c.history_subs.remove(key);
         }
         let Some(holders) = self.open.get_mut(key) else { return };
         holders.remove(&client);
@@ -3318,6 +3311,11 @@ impl Core {
         }
         match method {
             names::THREAD_ARCHIVE | names::THREAD_UNARCHIVE | names::THREAD_DELETE => {
+                if method == names::THREAD_DELETE && request.params["alsoInHarness"].as_bool() == Some(true)
+                    && let Err(error) = self.check_native_singleton_route(&target)
+                {
+                    return Some(Err(error));
+                }
                 if let Some(thread) = thread
                     && let Err(error) =
                         self.check_legacy_retention(client, &target, &ThreadId::new(thread))

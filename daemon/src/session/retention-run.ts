@@ -306,6 +306,7 @@ async function prepareDelete(
   journal: RetentionJournal, hooks: FamilyArchiveHooks, plan: HousekeepingReserveParams, scope: string,
   baseline: readonly ArchiveSpaceSample[], recordSpace: (samples: ArchiveSpaceSample[]) => void,
   bindDeletion: (evidence: DeleteEvidence[]) => void,
+  recordPermanentStop: (reason: string) => void,
 ): Promise<() => Promise<ThreadFamilyApplyResult>> {
   const deleted = await verifyDeletedMembers(journal, hooks, plan);
   const before = await archiveStorage(hooks, plan, deleted);
@@ -369,6 +370,12 @@ async function prepareDelete(
       result.storeGrowthBytes = checkArchiveStorage(baseline, after, settled, { before, members: affected });
     } catch (error) {
       result.stopReason ??= (error as Error).message;
+      // A recovered ledger or free-space report can be checked again.
+      // A measured overrun or changed work observed inside the call stands.
+      if (error instanceof RpcError && (error.code === "retention_stopped"
+        || (error.code === "retention_headroom" && error.data && typeof error.data === "object" && "growthBytes" in error.data))) {
+        recordPermanentStop(error.message);
+      }
     }
     return result;
   };
@@ -390,8 +397,8 @@ export function renewFamilyArchive(journal: RetentionJournal, hooks: FamilyArchi
 }
 
 export function applyFamilyArchive(journal: RetentionJournal, hooks: FamilyArchiveHooks, params: ThreadFamilyApplyParams): Promise<ThreadFamilyApplyResult> {
-  return journal.apply(params, async (plan, scope, settled, baseline, recordSpace, bindDeletion) => {
-    if (plan.action === "delete") return prepareDelete(journal, hooks, plan, scope, baseline, recordSpace, bindDeletion);
+  return journal.apply(params, async (plan, scope, settled, baseline, recordSpace, bindDeletion, recordPermanentStop) => {
+    if (plan.action === "delete") return prepareDelete(journal, hooks, plan, scope, baseline, recordSpace, bindDeletion, recordPermanentStop);
     const expected = new Map(plan.branches.flatMap((branch) => branch.members).map((member) => [member.address, member]));
     const completed = new Map(settled.map((member) => [member.address, member]));
     const selected = [...expected.values()].filter((member) => member.nativeScope === scope);
