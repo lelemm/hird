@@ -8,7 +8,7 @@ namespace Yaac.WpfPreview.Views;
 
 public partial class SettingsView
 {
-    private sealed record PreferenceRow(Grid Frame, FrameworkElement Name, FrameworkElement Control);
+    private sealed record PreferenceRow(Grid Frame, FrameworkElement Name, FrameworkElement Control, double ColumnWidth);
     private readonly List<PreferenceRow> preferenceRows = [];
 
     private static readonly Dictionary<string, (string Action, string Field)> PreferenceActions = new()
@@ -31,16 +31,23 @@ public partial class SettingsView
     private void ResizePreferences(double width)
     {
         if (preferenceRows.Count == 0) return;
-        var column = Math.Min(DesignResources.Number("shell.columnMax"), width - 2 * DesignResources.Number("space.xl"));
-        var stack = column < DesignResources.Number("settings.nameColumnMin") + DesignResources.Number("settings.choiceMax")
-            + DesignResources.Number("space.l");
-        foreach (var row in preferenceRows)
+        var column = Math.Clamp(width - 2 * Metric("space.xl"), 0, Metric("shell.columnMax"));
+        var gap = Metric("space.l");
+        foreach (var section in preferenceRows.GroupBy(row => row.Frame.Parent))
         {
-            var stacked = stack && row.Control is Button;
-            Grid.SetRow(row.Control, stacked ? 1 : 0);
-            Grid.SetColumn(row.Control, stacked ? 0 : 1);
-            Grid.SetColumnSpan(row.Control, stacked ? 2 : 1);
-            Grid.SetColumnSpan(row.Name, stacked ? 2 : 1);
+            var nameWidth = column - section.Max(row => row.ColumnWidth) - gap;
+            var stacked = nameWidth < Metric("settings.nameColumnMin");
+            foreach (var row in section)
+            {
+                var moveControl = stacked && row.Control is not TextBlock;
+                var widthForName = stacked ? column - row.ColumnWidth - gap : nameWidth;
+                row.Frame.ColumnDefinitions[0].Width = new GridLength(Math.Max(0, widthForName));
+                row.Frame.RowDefinitions[1].Height = new GridLength(moveControl ? Metric("row.one") : 0);
+                Grid.SetRow(row.Control, moveControl ? 1 : 0);
+                Grid.SetColumn(row.Control, moveControl ? 0 : 1);
+                Grid.SetColumnSpan(row.Control, moveControl ? 2 : 1);
+                Grid.SetColumnSpan(row.Name, moveControl ? 2 : 1);
+            }
         }
     }
 
@@ -94,15 +101,34 @@ public partial class SettingsView
                 frame.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
                 frame.ColumnDefinitions.Add(new ColumnDefinition());
                 frame.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                frame.SetResourceReference(MinHeightProperty, caption.Length == 0 ? "Design.row.one" : "Design.row.two");
+                var nameHeight = Metric(caption.Length == 0 ? "row.one" : "row.two");
+                frame.RowDefinitions[0].MinHeight = nameHeight;
                 frame.Children.Add(details);
                 if (model is not null)
                 {
-                    model.VerticalAlignment = VerticalAlignment.Center;
-                    model.HorizontalAlignment = HorizontalAlignment.Right;
+                    if (model is TextBlock value)
+                    {
+                        value.VerticalAlignment = VerticalAlignment.Top;
+                        value.TextAlignment = TextAlignment.Right;
+                        var textHeight = Metric("type.ui.line") + (caption.Length == 0 ? 0 : Metric("type.caption.line"));
+                        value.Margin = new Thickness(Metric("space.l"), (nameHeight - textHeight) / 2, 0, 0);
+                        value.SetResourceReference(ForegroundProperty, "YaacMuted");
+                    }
+                    else
+                    {
+                        model.VerticalAlignment = VerticalAlignment.Center;
+                        model.HorizontalAlignment = HorizontalAlignment.Right;
+                    }
                     Grid.SetColumn(model, 1);
                     frame.Children.Add(model);
-                    preferenceRows.Add(new PreferenceRow(frame, details, model));
+                    var columnWidth = Str(control, "kind") switch
+                    {
+                        "toggle" => Metric("control.toggleW"),
+                        "choice" => Math.Min(Metric("settings.choiceMax"), SettingsTextWidth(Str(control, "label"), "ui")),
+                        "action" => SettingsTextWidth(Str(control, "label"), "ui") + 2 * Metric("control.padX"),
+                        _ => Math.Min(Metric("settings.choiceMax"), SettingsTextWidth(Str(control, "value"), "ui")),
+                    };
+                    preferenceRows.Add(new PreferenceRow(frame, details, model, columnWidth));
                     if (AutomationProperties.GetAutomationId(model) == focusedId) restore = model;
                 }
                 AutomationProperties.SetHelpText(frame, inert);
@@ -117,7 +143,12 @@ public partial class SettingsView
     {
         var kind = Str(control, "kind");
         if (!PreferenceActions.TryGetValue(id, out var command))
-            return kind == "readOnly" ? PreferenceText(Str(control, "value"), "ui") : null;
+        {
+            if (kind != "readOnly") return null;
+            var value = PreferenceText(Str(control, "value"), "ui");
+            AutomationProperties.SetAutomationId(value, "settings.row." + id + ".status");
+            return value;
+        }
         FrameworkElement widget;
         switch (kind)
         {
@@ -128,13 +159,19 @@ public partial class SettingsView
                 var inset = 2 * DesignResources.Number("space.xs");
                 toggle.Width = DesignResources.Number("control.toggleW") + inset;
                 toggle.MinHeight = DesignResources.Number("control.toggleH") + inset;
+                toggle.Margin = new Thickness(0, 0, -Metric("space.xs"), 0);
                 toggle.Click += (_, _) => SendAction(command.Action, new() { [command.Field] = toggle.IsChecked == true });
                 widget = toggle;
                 break;
             case "choice":
-                var choice = new Button { Content = Str(control, "label"), Style = (Style)FindResource("YaacQuietButton") };
+            {
+                var pad = Metric("settings.choiceHitPad");
+                var label = PreferenceText(Str(control, "label"), "ui");
+                label.Name = "SettingName";
+                var choice = new Button { Content = label, Style = (Style)FindResource("YaacQuietButton"),
+                    HorizontalContentAlignment = HorizontalAlignment.Right, Padding = new Thickness(pad, 0, pad, 0),
+                    Margin = new Thickness(0, 0, -pad, 0), MaxWidth = Metric("settings.choiceMax") + 2 * pad };
                 choice.SetResourceReference(HeightProperty, "Design.control.height");
-                choice.SetResourceReference(MaxWidthProperty, "Design.settings.choiceMax");
                 var options = control.Value("options").Elements().Select(option =>
                     (Str(option, "id"), Str(option, "label"), Str(option, "id") == Str(control, "selected"),
                         option.Value("disabled").OptionalText())).ToArray();
@@ -142,17 +179,25 @@ public partial class SettingsView
                     value => SendAction(command.Action, new() { [command.Field] = value }), id);
                 widget = choice;
                 break;
+            }
             case "action":
-                var action = new Button { Content = Str(control, "label"), Style = (Style)FindResource("YaacQuietButton") };
+            {
+                var pad = Metric("control.padX");
+                var label = PreferenceText(Str(control, "label"), "ui");
+                label.Name = "SettingName";
+                var action = new Button { Content = label,
+                    Style = (Style)FindResource("YaacQuietButton"), Padding = new Thickness(pad, 0, pad, 0),
+                    Margin = new Thickness(0, 0, -pad, 0) };
                 action.SetResourceReference(HeightProperty, "Design.control.height");
                 action.Click += (_, _) => SendAction(command.Action);
                 widget = action;
                 break;
+            }
             default:
                 return null;
         }
         AutomationProperties.SetName(widget, name);
-        AutomationProperties.SetAutomationId(widget, "settings.row." + id + "." + kind);
+        AutomationProperties.SetAutomationId(widget, "settings.row." + id + "." + kind + (kind == "action" ? "." + id : ""));
         return widget;
     }
 
