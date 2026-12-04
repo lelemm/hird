@@ -17,6 +17,7 @@ internal sealed class ModalSurface : FloatingPlate
     internal event CancelEventHandler? Closing;
     internal event EventHandler? Closed;
     internal bool KeepOnEscape { get; set; }
+    internal Func<bool, bool>? MoveActionFocus { get; set; }
 
     internal ModalSurface(MainWindow owner, string title, string width)
     {
@@ -43,7 +44,6 @@ internal sealed class ModalSurface : FloatingPlate
         stack.Children.Add(body);
         Child = stack;
         Focusable = true;
-        KeyboardNavigation.SetIsTabStop(this, false);
         KeyboardNavigation.SetTabNavigation(this, KeyboardNavigationMode.Cycle);
         KeyboardNavigation.SetControlTabNavigation(this, KeyboardNavigationMode.Cycle);
         Title = title;
@@ -92,5 +92,13 @@ internal sealed class ModalSurface : FloatingPlate
             return;
         }
         if (!KeepOnEscape) Close();
+    }
+
+    internal bool HandleTab(KeyEventArgs args)
+    {
+        if (args.Key != Key.Tab || Keyboard.Modifiers is not (ModifierKeys.None or ModifierKeys.Shift) ||
+            MoveActionFocus?.Invoke(Keyboard.Modifiers == ModifierKeys.Shift) != true) return false;
+        args.Handled = true;
+        return true;
     }
 }

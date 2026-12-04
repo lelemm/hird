@@ -831,6 +831,7 @@ public partial class MainWindow : Window
         }
         if (TopModal is { } modal)
         {
+            if (modal.HandleTab(args)) return;
             if (!modal.IsKeyboardFocusWithin)
             {
                 modal.Focus();

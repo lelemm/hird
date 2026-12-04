@@ -259,6 +259,22 @@ public partial class MainWindow
             content.Children.Add(buttons);
             dialog.Content = content;
             var surface = dialog;
+            if (descriptor.ValueKind == JsonValueKind.Object && width == "confirm")
+            {
+                var actionOrder = actions.Select(action => scope + ".action." + Text(action, "name")).ToArray();
+                surface.MoveActionFocus = backward =>
+                {
+                    if (firstPresentedControl is not null) return false;
+                    var stops = actionOrder.Select(actionId => buttons.Children.OfType<Button>().FirstOrDefault(button =>
+                        AutomationProperties.GetAutomationId(button) == actionId && button.IsEnabled && button.IsVisible))
+                        .OfType<Button>().ToArray();
+                    if (stops.Length == 0) return false;
+                    int at = Array.FindIndex(stops, button => button.IsKeyboardFocusWithin);
+                    int next = at < 0 ? (backward ? stops.Length - 1 : 0)
+                        : (at + (backward ? -1 : 1) + stops.Length) % stops.Length;
+                    return Keyboard.Focus(stops[next]) == stops[next];
+                };
+            }
             surface.PreviewKeyDown += (_, e) =>
             {
                 var key = e.Key == Key.System ? e.SystemKey : e.Key;
