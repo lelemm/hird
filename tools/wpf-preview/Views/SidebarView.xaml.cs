@@ -763,6 +763,8 @@ public partial class SidebarView : UserControl
 
     private void OpenItemMenu(SidebarItem row, FrameworkElement anchor, PlacementMode placement, bool keyboard = false)
     {
+        if (row.Kind == SidebarItemKind.Header && OpenSectionMenu(row, anchor, placement))
+            return;
         bool forBulk = row.Kind == SidebarItemKind.Row && selected.Count >= 2 && selected.Contains(row);
         ShowMenu(anchor,
             () => !items.Contains(row) ? [] : forBulk ? SelectionMenu() : row.State.Actions,
@@ -775,6 +777,47 @@ public partial class SidebarView : UserControl
                 else
                     InvokeRowAction(row, action);
             }, placement, row, keyboard: keyboard);
+    }
+
+    private bool OpenSectionMenu(SidebarItem row, FrameworkElement anchor, PlacementMode placement)
+    {
+        var actions = row.State.Actions;
+        if (actions.Count == 0 || actions.Any(action => action.Children.Count > 0) ||
+            (Window.GetWindow(this) ?? Application.Current.MainWindow) is not MainWindow window
+            || window.Content is not FrameworkElement root || !anchor.IsDescendantOf(root))
+            return false;
+        activeMenu?.SetCurrentValue(ContextMenu.IsOpenProperty, false);
+        var entries = JsonSerializer.SerializeToElement(actions.Select(action => new
+        {
+            id = action.Id, label = action.Label, type = action.IsSeparator ? "gap" : "item",
+            @checked = action.Checked, danger = action.Danger,
+            disabled = action.Enabled ? null : action.Detail,
+        }));
+        window.DismissDialogMenu();
+        menuHoldsLayout = true;
+        row.SetMenuOpen(true);
+        var pointer = placement == PlacementMode.MousePoint ? (Point?)Mouse.GetPosition(root) : null;
+        window.OpenDialogMenu(anchor, "sidebar.group-context", entries, picked =>
+        {
+            if (items.Contains(row) && row.State.Actions.FirstOrDefault(action => action.Id == picked && action.Enabled) is { } current)
+                InvokeAction(current, [], row.SectionId);
+        }, pointer, leadingCheck: actions.Any(action => action.Checked.HasValue), onClose: () =>
+        {
+            row.SetMenuOpen(false);
+            menuHoldsLayout = false;
+            if (!HoldLayout) ApplyLayout(false);
+        });
+        return true;
+    }
+
+    internal void ShowCaptureHeaderMenu(string section)
+    {
+        if (items.FirstOrDefault(row => row.Kind == SidebarItemKind.Header && row.SectionId == section) is not { } header)
+            return;
+        Threads.ScrollIntoView(header);
+        Threads.UpdateLayout();
+        if (Threads.ItemContainerGenerator.ContainerFromItem(header) is FrameworkElement anchor)
+            OpenSectionMenu(header, anchor, PlacementMode.Bottom);
     }
 
     private IReadOnlyList<SidebarAction> SelectionMenu() =>

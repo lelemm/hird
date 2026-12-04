@@ -463,6 +463,10 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
                             _ => None,
                         });
                         frame["captureBrowserTools"] = json!(crate::ux_side::forced(yaac_core::pane_view::Tool::BrowserMore.view().0).open);
+                        frame["captureSectionMenu"] = json!(match &app.ui.menu {
+                            Some(crate::app::Menu::Header(section)) => Some(section),
+                            _ => None,
+                        });
                         frame["captureCommanderScroll"] = json!(crate::ux_side::take_scroll(&ctx, crate::commander::SCROLL_ID));
                     }
                 }

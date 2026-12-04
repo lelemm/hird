@@ -14,8 +14,9 @@ public partial class MainWindow
 {
     private FrameworkElement? dialogMenu;
     private FrameworkElement? dialogMenuOpener;
+    private Action? dialogMenuClosed;
 
-    private void DismissDialogMenu()
+    internal void DismissDialogMenu()
     {
         if (dialogMenu is null) return;
         dialogMenu = null;
@@ -23,6 +24,9 @@ public partial class MainWindow
         DialogMenuCanvas.Children.Clear();
         if (dialogMenuOpener is { IsVisible: true, IsEnabled: true } opener) opener.Focus();
         dialogMenuOpener = null;
+        var closed = dialogMenuClosed;
+        dialogMenuClosed = null;
+        closed?.Invoke();
     }
 
     private void DialogMenuOutside(object sender, MouseButtonEventArgs args)
@@ -33,7 +37,7 @@ public partial class MainWindow
     }
 
     internal void OpenDialogMenu(FrameworkElement opener, string scope, JsonElement entries, Action<string> choose,
-        Point? pointer = null, bool leadingCheck = true)
+        Point? pointer = null, bool leadingCheck = true, Action? onClose = null)
     {
         DismissDialogMenu();
         var pad = DesignResources.Number("menu.pad");
@@ -52,6 +56,13 @@ public partial class MainWindow
         foreach (var entry in entries.Elements())
         {
             var name = Text(entry, "label");
+            if (Text(entry, "type") == "gap")
+            {
+                var gap = new ListBoxItem { Focusable = false, IsEnabled = false };
+                gap.SetResourceReference(HeightProperty, "Design.space.s");
+                menu.Items.Add(gap);
+                continue;
+            }
             var header = Text(entry, "type") == "header";
             var disabled = entry.Value("disabled");
             var item = new ListBoxItem { IsEnabled = !header && disabled.ValueKind != JsonValueKind.String,
@@ -87,6 +98,7 @@ public partial class MainWindow
                 }
                 var label = DialogText(name);
                 label.Name = "DialogMenuLabel";
+                if (Flag(entry, "danger")) label.SetResourceReference(TextBlock.ForegroundProperty, "YaacFailure");
                 label.TextWrapping = TextWrapping.NoWrap;
                 label.TextTrimming = TextTrimming.CharacterEllipsis;
                 first.Children.Add(label);
@@ -123,7 +135,12 @@ public partial class MainWindow
             Activate(item);
             args.Handled = true;
         };
-        if (!ShowDialogMenu(opener, menu, pointer)) return;
+        if (!ShowDialogMenu(opener, menu, pointer))
+        {
+            onClose?.Invoke();
+            return;
+        }
+        dialogMenuClosed = onClose;
         menu.SelectedItem ??= menu.Items.OfType<ListBoxItem>().FirstOrDefault(item => item.IsEnabled);
         if (menu.SelectedItem is ListBoxItem selected)
         {
