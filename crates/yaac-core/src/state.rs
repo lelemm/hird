@@ -303,6 +303,8 @@ pub enum HelloOutcome {
 pub struct HubState {
     /// `hub/hello` completed with the same build.
     pub attached: bool,
+    /// The attached hub supports reviewed family archive and restore.
+    pub thread_family_retention: bool,
     /// A lost attach is being replaced. The last target and transcript state stays visible.
     pub reconnecting: bool,
     /// How `hub/hello` ended.
@@ -532,6 +534,8 @@ pub struct AppState {
     pub recent: VecDeque<ThreadKey>,
     /// Orchestration budgets, by root.
     pub budgets: BTreeMap<Address, MeshBudgetResult>,
+    /// Budget roots whose target confirmed that the thread is unavailable.
+    pub missing_budget_roots: BTreeSet<Address>,
     /// Composer drafts of started threads.
     pub drafts: BTreeMap<ThreadKey, Draft>,
     /// New-thread drafts.
@@ -734,13 +738,18 @@ impl AppState {
     /// what it asks is the user's (D162), answered by whoever may act on its parent.
     pub fn may_answer(&self, key: &ThreadKey) -> bool {
         let Some(s) = self.summary(key) else { return self.may_act(key) };
-        match (&s.subagent, &s.spawned_by) {
-            (Some(_), Some(parent)) => match self.key_of(parent) {
-                Some(p) => self.may_act(&p),
-                // Its parent is not listed here: nothing says another writer holds it.
-                None => !self.target_temporarily_unavailable(&key.target),
-            },
-            _ => self.may_act(key),
+        if s.subagent.is_none() {
+            return self.may_act(key);
+        }
+        if self.store_away(key).is_some() {
+            return false;
+        }
+        let listed_parent = s.spawned_by.as_ref().and_then(|address| self.key_of(address));
+        match listed_parent.filter(|parent| parent.target == key.target) {
+            Some(parent) => self.may_act(&parent),
+            // A hidden or historical parent address does not authorize an answer. The daemon
+            // resolves the live native controller independently when this request is sent.
+            None => !self.target_temporarily_unavailable(&key.target),
         }
     }
 
@@ -863,6 +872,7 @@ impl AppState {
 
     /// A summary changed or appeared.
     pub fn upsert_summary(&mut self, target: &TargetId, summary: ThreadSummary) {
+        self.missing_budget_roots.remove(&Address::new(target, &summary.id));
         let stamp = self.next_stamp();
         let key = ThreadKey::new(target.clone(), summary.id.clone());
         self.copies.dirty = true;

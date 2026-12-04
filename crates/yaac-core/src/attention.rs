@@ -106,8 +106,11 @@ pub fn own_attention(state: &AppState, key: &ThreadKey) -> Option<Attention> {
     let rec = state.threads.get(key)?;
     // Held by another program: not "needs you" here. (A stopped WSL distro does not hide a
     // blocked thread: its question is still the user's.) A harness sub-agent's requests follow
-    // its parent's writer (D162).
-    if !state.control(key).may_act() && !state.may_answer(key) {
+    // its parent's writer (D162). A disconnected native subagent's pending request
+    // still belongs in the cycle. This does not enable its answer controls.
+    let subagent_offline = rec.summary.subagent.is_some() && state.store_away(key).is_none()
+        && state.target(&key.target).is_some_and(|target| !target.connected() || target.daemon_updating());
+    if !state.control(key).may_act() && !state.may_answer(key) && !subagent_offline {
         return None;
     }
     let from_requests = match state.hints.get(key) {

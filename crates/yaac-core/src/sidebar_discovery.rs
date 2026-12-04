@@ -503,6 +503,14 @@ pub fn project(
             trailing.push(section);
             continue;
         }
+        // Worker sections have their own visibility and are never part of discovery.
+        if section.kind == SectionKind::UnplacedWorkers && folded.contains(&section.id) {
+            section.collapsed = !section.collapsed;
+        }
+        if matches!(section.kind, SectionKind::UnplacedWorkers | SectionKind::ProtectedWorkers) {
+            normal.push(section);
+            continue;
+        }
         let external = section.rows.iter().any(|row| visibility.external(row));
         if !external {
             apply_fold(&mut section, folded);

@@ -381,17 +381,13 @@ instant; it is converted only when drawn or entered.
 Choosing **Mute** on a thread opens a small dialog, because a mute is often temporary — "not
 now, but tell me again tomorrow".
 
-- Title: "Mute *Fix frame decoder*".
-- Three choices, one selected:
-  - **Until I unmute it** — no end. The default.
-  - **For** a number and a unit — a number field and a dropdown of *minutes*, *hours*,
-    *days*. Beneath it, in secondary text, the moment that works out to: "until Sat 21 Nov,
-    14:30".
-  - **Until** a date and a time — a **date field** ("2026-11-21", typed or picked) with a
-    **calendar button** that opens the calendar as a **dropdown** (D112), not inside the
-    dialog, and an editable time of day. The calendar is the month with two arrows, weekday
-    initials, and **always six week rows**, so it never changes size between months; past
-    days are unavailable; picking a day fills the field and closes the dropdown.
+- Title: **Mute “Fix frame decoder”**.
+- The egui **Mute** selector offers **Until I unmute it**, **For a while**, and **Until a date
+  and time**. The first is the default. A duration reveals amount, unit and the end time.
+  The date choice reveals a date field, a calendar and a local time field. The calendar
+  shows weekday initials and six weeks. Arrow keys move by a day or week, Page Up and Page
+  Down move by a month, Enter chooses and Esc returns focus to its opener. Past days are
+  unavailable.
 - One line in secondary text: "The agent keeps working. If it gets blocked it still comes to
   the top of its group."
 - Actions: one filled button **Mute  ⏎**, and plain-text **Cancel  Esc**.
@@ -404,7 +400,7 @@ A time in the past cannot be chosen.
 
 ### The composer's height
 
-- **Two lines tall when empty.**
+- **Three lines tall when empty in the regular layout.**
 - **Shift+Enter** inserts a line break; **Enter** sends.
 - It grows with its text, one line at a time, **up to five lines**. A long line that wraps
   counts as the lines it takes up.
@@ -829,8 +825,11 @@ step.*
 - "Carried over: 12 turns · 9,400 words · 3 files still on the target."
   "Not carried over: hidden reasoning · 2 images no longer on the target."
 - A notice with an info mark: "This sends the conversation to Anthropic (work@example.com)."
-- A collapsible "Preview transcript" showing a few lines.
-- Buttons: **Cancel  Esc**, **Fork  ⏎**.
+- In egui the last body control is **Show transcript preview**, which opens a wrapped
+  code surface up to 184 points high. A handoff opens with that preview visible and its
+  first-message field focused.
+- The primary action precedes **Cancel**. **Fork** takes Enter on an eligible control.
+  **Send and fork** takes a click or Space on the focused button.
 
 ### 12 — The forked thread
 
@@ -1176,14 +1175,14 @@ reflex.*
 - Main shell, a thread open; a small dialog centred over a dimmed background.
 - Title, with a warning icon: "Let this agent act without asking?"
 - Body, primary text: "In **bypass permissions** mode the agent runs commands and changes files
-  without asking you first." Then three plain lines in secondary text: "Thread: Fix frame
-  decoder", "Machine: devbox", "Folder: /home/dev/yaac".
+  without asking you first." The dialog shows Thread, Machine and Folder as labelled values.
 - A last line in secondary text: "This applies to this thread only. You can switch back at any
   time."
 - Actions: **Cancel  Esc** has the focus ring and is the default; the confirming action is the
   screen's one filled button, in the failed colour: **Bypass permissions**. Enter does not
   confirm.
-- Behind the dialog, the control row's mode selector is open on the mode being chosen.
+- In egui the mode selector closes when the confirmation opens. The filled confirmation
+  action comes first, with **Cancel** initially focused.
 
 ### 37–40 — Attachments in the composer
 
@@ -1220,10 +1219,10 @@ reflex.*
 *Deleting must be deliberate, and must say whether the harness's own session goes too.*
 
 - Main shell, Fix frame decoder open; the shell dimmed by the scrim.
-- A dialog: "Delete billing-service?"; a checkbox, ticked, **"Also delete the session from
-  Claude"** (shown because Claude can delete its sessions); in secondary text "The thread and
-  its session in the harness are deleted. This cannot be undone."; **Cancel  Esc** and a
-  filled **Delete** in the failed colour (D110).
+- **Delete “billing-service”?** offers **Also delete the session from Claude** when the
+  provider supports it. A warning below the checkbox explains the consequence. The filled
+  **Delete** precedes **Cancel**, which has initial focus. A click or Space on Delete
+  confirms it (D110).
 
 ### 43 — Archiving asks first
 
@@ -1543,9 +1542,10 @@ D150. The orchestrator's second turn, as `yaacd` reads its `yaac` tool calls:
 ### 91 — An agent call opened
 
 - The message line opened: **To** and the pill, the message in full (markdown), the receipt
-  ("Delivered · stored in its mailbox"), and a closed **Raw call** disclosure.
+  ("Delivered · stored in its mailbox"). In egui the row's context menu contains **Show raw**.
 - The wait line opened: **Waited for** and the pill, **Result** — what came back, attributed
-  ("Message from billing-service") — and **Raw call**.
+  ("Message from billing-service"). Right-click or press **Shift+F10** on the focused row for
+  the same menu.
 
 ### 92 — Claude Code's own subagents (users-service)
 
@@ -1560,9 +1560,9 @@ D150. The orchestrator's second turn, as `yaacd` reads its `yaac` tool calls:
 
 ### 93 — A subagent call opened, with its raw call
 
-- The resumed-subagent line opened: **To** and the pill, the message in full, and **Raw call**
-  open — the input as indented JSON and the output as the harness returned it, each in a code
-  block with its copy button. The raw form is there for debugging, never in the line.
+- The resumed-subagent line opened: **To** and the pill, the message in full, and the payload
+  revealed through **Show raw**. The input is indented JSON and the output is as the harness
+  returned it, each in a code block with its copy button.
 
 ### 95 — A harness's own subagents under their parent (search-service)
 

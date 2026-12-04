@@ -179,6 +179,7 @@ pub(crate) enum Input {
     Command(Value),
     Wake,
     BrowserWake,
+    Quit,
     Closed,
 }
 
@@ -354,6 +355,7 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
                 for command in &viewport.commands {
                     match command {
                         egui::ViewportCommand::Close => {
+                            app.close_thread_views();
                             write_frame(&mut stdout, &json!({ "window": "quit" }))?;
                             return Ok(());
                         }
@@ -371,7 +373,7 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
                     write_frame(&mut stdout, &json!({ "copy": text }))?;
                 }
             }
-            for event in app.files.paste_events.drain(..) {
+            for (_, event) in app.files.paste_events.drain(..) {
                 if let egui::Event::Paste(text) = event
                     && let Some(key) = paste_for.take()
                 {
@@ -621,6 +623,10 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
                 once = true;
             }
             Ok(Input::Wake | Input::BrowserWake) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Ok(Input::Quit) => {
+                app.close_thread_views();
+                return Ok(());
+            }
             Ok(Input::Closed) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
         }
     })();

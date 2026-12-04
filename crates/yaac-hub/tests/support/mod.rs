@@ -1,7 +1,12 @@
 //! Test harness: a hub on its own thread, in a temporary directory, with fake daemons as
 //! targets. Nothing touches the real home, config, or data directories.
 
-#![allow(dead_code, unreachable_pub, clippy::needless_pass_by_value, clippy::missing_panics_doc)]
+#![allow(
+    dead_code,
+    unreachable_pub,
+    clippy::needless_pass_by_value,
+    clippy::missing_panics_doc
+)]
 
 pub mod fake_daemon;
 
@@ -32,14 +37,19 @@ pub struct Fakes(pub Arc<Mutex<HashMap<String, FakeDaemon>>>);
 
 impl Fakes {
     pub fn add(&self, daemon: &FakeDaemon) {
-        self.0.lock().unwrap().insert(daemon.name().to_owned(), daemon.clone());
+        self.0
+            .lock()
+            .unwrap()
+            .insert(daemon.name().to_owned(), daemon.clone());
     }
 }
 
 impl ConnectorFactory for Fakes {
     fn connector(&self, target: &TargetDef) -> Result<Arc<dyn Connector>, String> {
         let fakes = self.0.lock().unwrap();
-        let fake = fakes.get(target.name.as_str()).ok_or_else(|| format!("no fake daemon named {}", target.name))?;
+        let fake = fakes
+            .get(target.name.as_str())
+            .ok_or_else(|| format!("no fake daemon named {}", target.name))?;
         Ok(Arc::new(fake.clone()))
     }
 }
@@ -53,8 +63,14 @@ pub struct Home {
 impl Home {
     pub fn new() -> Self {
         // Under /tmp, so the socket path stays short.
-        let dir = tempfile::Builder::new().prefix("yh").tempdir_in("/tmp").expect("temp dir");
-        Self { dir, fakes: Fakes::default() }
+        let dir = tempfile::Builder::new()
+            .prefix("yh")
+            .tempdir_in("/tmp")
+            .expect("temp dir");
+        Self {
+            dir,
+            fakes: Fakes::default(),
+        }
     }
 
     pub fn paths(&self) -> HubPaths {
@@ -63,7 +79,10 @@ impl Home {
 
     pub fn config(&self) -> HubConfig {
         let mut c = HubConfig::new(BUILD, self.paths(), Arc::new(self.fakes.clone()));
-        c.backoff = Backoff { initial: Duration::from_millis(20), max: Duration::from_millis(200) };
+        c.backoff = Backoff {
+            initial: Duration::from_millis(20),
+            max: Duration::from_millis(200),
+        };
         c.ack_interval = Duration::from_millis(50);
         c.idle_exit = Some(Duration::from_secs(600));
         c.seed_local_target = false;
@@ -90,7 +109,10 @@ impl Home {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        RunningHub { thread: Some(thread), socket }
+        RunningHub {
+            thread: Some(thread),
+            socket,
+        }
     }
 
     pub fn cache(&self) -> Cache {
@@ -108,7 +130,9 @@ impl RunningHub {
     pub fn client(&self) -> Client {
         let link = HubClient::connect(&self.socket).expect("connect");
         let client = Client { link };
-        client.call(attach::names::HELLO, json!({ "build": BUILD })).expect("hello");
+        client
+            .call(attach::names::HELLO, json!({ "build": BUILD }))
+            .expect("hello");
         client
     }
 
@@ -116,13 +140,20 @@ impl RunningHub {
     pub fn shutdown(mut self) -> HubExit {
         let link = HubClient::connect(&self.socket).expect("connect");
         let c = Client { link };
-        c.call(attach::names::HELLO, json!({ "build": BUILD })).expect("hello");
-        c.call(attach::names::SHUTDOWN, json!({})).expect("shutdown");
+        c.call(attach::names::HELLO, json!({ "build": BUILD }))
+            .expect("hello");
+        c.call(attach::names::SHUTDOWN, json!({}))
+            .expect("shutdown");
         self.join()
     }
 
     pub fn join(&mut self) -> HubExit {
-        self.thread.take().unwrap().join().expect("hub thread").expect("hub result")
+        self.thread
+            .take()
+            .unwrap()
+            .join()
+            .expect("hub thread")
+            .expect("hub result")
     }
 }
 
@@ -150,26 +181,46 @@ impl Client {
         self.link.request_blocking(method, params, WAIT)
     }
 
-    pub fn routed(&self, target: &TargetId, method: &str, params: Value) -> Result<Value, ErrorObject> {
-        self.call(attach::names::REQUEST, json!({ "target": target, "method": method, "params": params }))
+    pub fn routed(
+        &self,
+        target: &TargetId,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, ErrorObject> {
+        self.call(
+            attach::names::REQUEST,
+            json!({ "target": target, "method": method, "params": params }),
+        )
     }
 
     pub fn add_target(&self, name: &str) -> TargetEntry {
-        let r = self.call(attach::names::TARGETS_ADD, json!({ "name": name, "transport": { "kind": "local" }, "enabled": true })).expect("add");
+        let r = self
+            .call(
+                attach::names::TARGETS_ADD,
+                json!({ "name": name, "transport": { "kind": "local" }, "enabled": true }),
+            )
+            .expect("add");
         serde_json::from_value(r["target"].clone()).expect("entry")
     }
 
     pub fn targets(&self) -> Vec<TargetEntry> {
-        let r: TargetsListResult = serde_json::from_value(self.call(attach::names::TARGETS_LIST, json!({})).unwrap()).unwrap();
+        let r: TargetsListResult =
+            serde_json::from_value(self.call(attach::names::TARGETS_LIST, json!({})).unwrap())
+                .unwrap();
         r.targets
     }
 
     pub fn wait_status(&self, id: &TargetId, status: ConnectionStatus) {
-        wait_until(&format!("{id} {status}"), || self.targets().iter().any(|t| &t.id == id && t.state.status == status));
+        wait_until(&format!("{id} {status}"), || {
+            self.targets()
+                .iter()
+                .any(|t| &t.id == id && t.state.status == status)
+        });
     }
 
     pub fn subscribe(&self, target: &TargetId, thread: &str) -> Value {
-        self.routed(target, "thread/subscribe", json!({ "threadId": thread })).expect("subscribe")
+        self.routed(target, "thread/subscribe", json!({ "threadId": thread }))
+            .expect("subscribe")
     }
 
     /// Every message received so far that is not an answer.
@@ -191,12 +242,21 @@ pub fn wait_until(what: &str, mut f: impl FnMut() -> bool) {
 }
 
 /// The cached text of one agent-message item, and the thread's cached position.
-pub fn cached_text(home: &Home, target: &TargetId, thread: &str, item: &str) -> Option<(String, u64, u64)> {
+pub fn cached_text(
+    home: &Home,
+    target: &TargetId,
+    thread: &str,
+    item: &str,
+) -> Option<(String, u64, u64)> {
     let mut cache = home.cache();
     let t = cache.thread(target, &ThreadId::new(thread)).ok()??;
-    let text = t.items.iter().find(|i| i.id.as_str() == item).and_then(|i| match &i.body {
-        yaac_protocol::ItemBody::AgentMessage(m) => Some(m.text.clone()),
-        _ => None,
-    })?;
+    let text = t
+        .items
+        .iter()
+        .find(|i| i.id.as_str() == item)
+        .and_then(|i| match &i.body {
+            yaac_protocol::ItemBody::AgentMessage(m) => Some(m.text.clone()),
+            _ => None,
+        })?;
     Some((text, t.position.epoch.0, t.position.seq.0))
 }

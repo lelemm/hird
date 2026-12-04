@@ -990,6 +990,9 @@ fn edit_text_inner(ui: &mut Ui, p: &Palette, rect: Rect, id: Id, value: &mut Str
         out.inner
     };
     let visible = ui.clip_rect().expand(0.05).contains_rect(rect);
+    if resp.enabled() {
+        crate::thread::protect_from_jump(ui, rect.intersect(ui.clip_rect()));
+    }
     if !visible && (resp.gained_focus() || ux_side::last_input_was_key(ui.ctx())) {
         ux::reveal_focus(ui, resp.id, rect);
     }
@@ -1186,12 +1189,21 @@ pub(crate) fn part_rect(ctx: &egui::Context, dialog: &str, part: &str) -> Option
 #[derive(Clone, Debug)]
 struct OpenDialog {
     id: String,
+    /// This opening's identity: a dialog of the same kind opened again is another instance
+    /// (an asynchronous reply bound to the first is not for it).
+    instance: u64,
     opener: Option<Id>,
     last: u64,
+    /// The opening focus is not in place yet (until it is, or the user moves the focus).
+    opening: bool,
+    /// The action that cancels it (Esc's), if any.
+    cancel: Option<String>,
     want: Option<Id>,
     /// What had the focus inside it last pass (egui drops the focus on any Esc; one the
     /// dialog does not act on leaves it where it was).
     held: Option<Id>,
+    /// The window no longer asks for it (its state closed): drawn again, it is a new opening.
+    ended: bool,
 }
 
 type Open = Vec<OpenDialog>;
@@ -1245,8 +1257,10 @@ pub(crate) fn show(ctx: &egui::Context, p: &Palette, v: &DialogView) -> Vec<Even
 
 /// As [`show`], drawing the dialog's embedded regions with `embed`.
 pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut embed: Option<Embed<'_>>) -> Vec<Event> {
-    // The keyboard the gate held for the open dialog.
-    claim_keys(ctx);
+    // The keyboard the gate held, for the top-most dialog only (one under another hears none).
+    if is_top(ctx, &v.id) {
+        claim_keys(ctx);
+    }
     let base = Id::unique(("ux-dialog", v.id.as_str()));
     let pass = ctx.cumulative_pass_nr();
     let win = ctx.content_rect();
@@ -1261,6 +1275,10 @@ pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut em
     let trigger = ctx.data(|d| d.get_temp::<(Id, u64)>(menu_trigger_key())).filter(|(_, at)| at + 2 >= pass).map(|(t, _)| t);
     let opening = opening_focus(ctx, v, base);
     let mut continued = false;
+    let mut still_opening = false;
+    let mut instance = 0;
+    // The identity the next opening gets.
+    let next_instance = ctx.data(|d| d.get_temp::<u64>(Id::unique("ux-dialog-instances"))).unwrap_or(0) + 1;
     // An embedded region tells its controls once it has drawn: until then the opening focus is
     // not settled (it may be one of them).
     let measured = v.body.iter().all(|b| match b {
@@ -1270,30 +1288,40 @@ pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut em
     let want = ctx.data_mut(|d| {
         let open = d.get_temp_mut_or_default::<Open>(open_key());
         let i = match open.iter().position(|o| o.id == v.id) {
-            Some(i) if open[i].last + 1 >= pass => i,
+            Some(i) if open[i].last + 1 >= pass && !open[i].ended => i,
             found => {
                 if let Some(i) = found {
                     open.remove(i);
                 }
-                let want = opening;
-                open.push(OpenDialog { id: v.id.clone(), opener: trigger.or(focused), last: pass, want, held: None });
+                open.push(OpenDialog { id: v.id.clone(), instance: next_instance, opener: trigger.or(focused), last: pass, opening: true, cancel: None, want: None, held: None, ended: false });
                 fresh = true;
                 open.len() - 1
             }
         };
         let o = &mut open[i];
+        instance = o.instance;
         continued = !fresh && o.last + 1 == pass;
         o.last = pass;
-        // Still opening: the target may have moved (an embedded region told its controls).
-        if o.want.is_some() && !tabbed {
-            o.want = opening;
+        o.cancel = v.esc_action().map(str::to_owned);
+        // Opening: the focus goes to its target once the layout is measured (an embedded
+        // region has told its controls), never to a disabled control; it is in place when it
+        // holds at a pass's start — or the user moved it.
+        if tabbed {
+            o.opening = false;
         }
-        if o.want.is_some() && ((o.want == focused && measured) || tabbed) {
-            o.want = None;
+        o.want = None;
+        if o.opening && measured {
+            match opening {
+                // In place, or nothing to focus: opened.
+                Some(t) if focused == Some(t) => o.opening = false,
+                None => o.opening = false,
+                target => o.want = target,
+            }
         }
+        still_opening = o.opening;
         // An Esc this pass dropped the focus (egui does on any Esc): back where it was, unless
         // the dialog closes on it.
-        if focused.is_none() && escaped && v.esc_action().is_none() && o.want.is_none() {
+        if focused.is_none() && escaped && v.esc_action().is_none() && !o.opening {
             return o.held;
         }
         if focused.is_some() {
@@ -1301,6 +1329,10 @@ pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut em
         }
         o.want
     });
+    if fresh {
+        ctx.data_mut(|d| d.insert_temp(Id::unique("ux-dialog-instances"), next_instance));
+    }
+    // The opening this card is drawn for (its buttons bind a pointer click to it).
     if continued {
         ctx.data_mut(|d| {
             let c = d.get_temp_mut_or_default::<(u64, Vec<String>)>(continued_key());
@@ -1316,9 +1348,11 @@ pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut em
     if fresh {
         // A menu left open behind it closes (it would draw over the scrim).
         egui::Popup::close_all(ctx);
-        // egui sizes a new area invisibly: draw the frame again at once, so the dialog's
-        // first paint already has its opening focus.
-        ctx.request_discard("a dialog opened: its first paint has its focus");
+    }
+    // The settle loop: until the opening focus holds, the frame is drawn again (to egui's
+    // pass bound) — the frame returned has the dialog with its focus in place.
+    if still_opening {
+        ctx.request_discard("a dialog's opening focus is not in place yet");
     }
     // Tab and Shift+Tab move through the dialog's parts in the descriptor's order (the same in
     // every renderer), wrapping at both ends; nothing behind the dialog takes the focus.
@@ -1432,16 +1466,35 @@ pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut em
     settle(v, events)
 }
 
-/// At most one terminal action per pass ([`DialogView::settle`]: cancelling wins an ambiguous
-/// batch), and it comes **last**: every edit of the same input batch is delivered before it, so
-/// the caller applies them, then checks the action against the updated draft ([`allowed`]).
+/// **A dialog's outcome comes from its activations, in the order they were made.** The
+/// window's input queue gives a pass at most one ownership change (`input_queue`), so a pass
+/// holds at most one activation of this dialog's controls — egui's own click (press and
+/// release on the control, the release still over it), a keyboard activation of the focused
+/// control, an assistive action on its node, Esc delivered to it; the first one closes the
+/// dialog and what follows reaches what is then on screen. Should a pass still hold two
+/// (a control's own events), [`DialogView::settle`] decides — cancelling wins. The terminal
+/// action is emitted **last**: every edit of the same input comes before it, so the caller
+/// applies them, then checks the action against the updated draft ([`allowed`]).
 fn settle(v: &DialogView, events: Vec<Event>) -> Vec<Event> {
     let pressed: Vec<String> = events.iter().filter_map(|e| if let Event::Action(a) = e { Some(a.clone()) } else { None }).collect();
-    let names: Vec<&str> = pressed.iter().map(String::as_str).collect();
-    let one = v.settle(&names).map(str::to_owned);
     let mut out: Vec<Event> = events.into_iter().filter(|e| !matches!(e, Event::Action(_))).collect();
-    out.extend(one.map(Event::Action));
+    let names: Vec<&str> = pressed.iter().map(String::as_str).collect();
+    out.extend(v.settle(&names).map(|a| Event::Action(a.to_owned())));
     out
+}
+
+/// Whether dialog `id` is the top-most open one (the latest opening shown last pass or this
+/// one), or not open yet (an opening is on top of what was there): only the top-most surface
+/// receives the keys — an Esc or Enter settles only it.
+pub(crate) fn is_top(ctx: &egui::Context, id: &str) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<Open>(open_key())).is_none_or(|o| {
+        let live: Vec<&OpenDialog> = o.iter().filter(|o| o.last + 1 >= pass && !o.ended).collect();
+        match live.iter().find(|o| o.id == id) {
+            None => true,
+            Some(me) => live.iter().all(|o| o.instance <= me.instance),
+        }
+    })
 }
 
 /// Whether `action` can be pressed in `v` — the view built again from the draft after this
@@ -1455,6 +1508,37 @@ pub(crate) fn allowed(v: &DialogView, action: &str) -> bool {
 pub(crate) fn any_open(ctx: &egui::Context) -> bool {
     let pass = ctx.cumulative_pass_nr();
     ctx.data(|d| d.get_temp::<Open>(open_key())).is_some_and(|o| o.iter().any(|o| o.last + 1 >= pass))
+}
+
+/// The dialog on top of the window (shown last pass or this one): its host id and the
+/// identity of this opening.
+pub(crate) fn top_open(ctx: &egui::Context) -> Option<(String, u64)> {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<Open>(open_key())).and_then(|o| o.iter().rev().find(|o| o.last + 1 >= pass && !o.ended).map(|o| (o.id.clone(), o.instance)))
+}
+
+/// Once the window has applied a pass's actions: the dialogs it still asks for. An opening it
+/// no longer asks for has ended — closed in this pass even if it was drawn in it — so the same
+/// dialog drawn again is a new opening (a new instance, its own opening focus), and nothing
+/// captured for the old one reaches it.
+pub(crate) fn note_requested(ctx: &egui::Context, requested: &[String]) {
+    ctx.data_mut(|d| {
+        for o in d.get_temp_mut_or_default::<Open>(open_key()).iter_mut().filter(|o| !requested.contains(&o.id)) {
+            o.ended = true;
+        }
+    });
+}
+
+/// The top-most dialog opening drawn in this pass (what this pass paints over the window).
+pub(crate) fn drawn_top(ctx: &egui::Context) -> Option<(String, u64)> {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<Open>(open_key())).and_then(|o| o.iter().rev().find(|o| o.last == pass).map(|o| (o.id.clone(), o.instance)))
+}
+
+/// Whether a dialog was painted in this pass.
+pub(crate) fn shown_this_pass(ctx: &egui::Context) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<Open>(open_key())).is_some_and(|o| o.iter().any(|o| o.last == pass))
 }
 
 // ── The keyboard gate ────────────────────────────────────────────────────────────────────────
@@ -1662,6 +1746,19 @@ pub(crate) fn end_pass(ctx: &egui::Context) {
     if let Some(g) = &gate {
         for id in &continued {
             debug_assert!(g.requested.contains(id), "dialog {id:?} is painted but crate::app::Modal did not request it at the gate");
+        }
+    }
+    // The exit guard (owner, 2026-12-03): a pointer release on a dialog shown this pass arms
+    // its card; if the dialog has closed when the next press comes, within the double-click
+    // window, that press (and its release) is swallowed — a double-click's second click never
+    // lands on what was behind the dialog (`input_queue`).
+    if ctx.input(|i| i.pointer.primary_released()) {
+        let (t, window) = (ctx.input(|i| i.time), ctx.options(|o| o.input_options.max_double_click_delay));
+        let shown: Vec<String> = ctx.data(|d| d.get_temp::<Open>(open_key())).unwrap_or_default().into_iter().filter(|o| o.last == pass).map(|o| o.id).collect();
+        for id in shown {
+            if let Some(card) = part_rect(ctx, &id, "card") {
+                crate::input_queue::arm(ctx, id, card, t + window);
+            }
         }
     }
     let closed: Vec<Option<Id>> = ctx.data_mut(|d| {

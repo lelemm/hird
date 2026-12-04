@@ -23,65 +23,48 @@ pub(crate) struct KeysUi {
     opening_key: Option<Key>,
     /// A recorded chord another command has: (for, chord, the other).
     pub conflict: Option<(Cmd, Chord, Cmd)>,
+    /// This pass: the armed chip was drawn inside the page's visible area.
+    pub armed_in_view: bool,
 }
 
-/// While recording: the next key press (or mouse side button) is the chord. Esc cancels,
+/// While recording: takes the next key press (or mouse side button). Esc cancels,
 /// Backspace or Delete alone clears the command's keys.
-pub(crate) fn capture(app: &mut YaacApp, ctx: &egui::Context) {
-    let Some(cmd) = app.ui.set.keys.recording else {
-        return;
-    };
-    if !app.ui.settings || app.ui.settings_page != yaac_core::settings::Page::Keyboard {
-        app.ui.set.keys.recording = None;
-        app.ui.set.keys.opening_key = None;
-        return;
-    }
+pub(crate) fn capture(app: &mut YaacApp, ctx: &egui::Context) -> Option<Captured> {
+    let cmd = app.ui.set.keys.recording?;
     let mut opening_key = app.ui.set.keys.opening_key;
-    let mut got: Option<Option<Chord>> = None;
-    let mut cancel = false;
+    let mut got: Option<Capture> = None;
     ctx.input_mut(|i| {
         i.events.retain(|e| {
-            if let Some(opening) = opening_key {
-                if matches!(e, Event::Key { key, pressed: false, .. } if *key == opening) {
+            if let Some(opening) = opening_key
+                && matches!(e, Event::Key { key, .. } if *key == opening)
+            {
+                if matches!(e, Event::Key { pressed: false, .. }) {
                     opening_key = None;
                 }
-                return !matches!(e, Event::Key { .. } | Event::Text(_));
+                return false;
             }
-            if got.is_some() || cancel {
+            if got.is_some() {
                 return true;
             }
             match e {
-                Event::Key {
-                    key,
-                    pressed: true,
-                    modifiers,
-                    ..
-                } => {
-                    let plain =
-                        !modifiers.ctrl && !modifiers.command && !modifiers.alt && !modifiers.shift;
-                    if *key == Key::Escape && plain {
-                        cancel = true;
+                Event::Key { key, pressed: true, modifiers, .. } => {
+                    let plain = !modifiers.ctrl && !modifiers.command && !modifiers.alt && !modifiers.shift;
+                    let c = if *key == Key::Escape && plain {
+                        Capture::Cancel
                     } else if matches!(key, Key::Backspace | Key::Delete) && plain {
-                        got = Some(None);
+                        Capture::Clear
                     } else {
-                        got = Some(Some(crate::commander::chord_of(*key, *modifiers)));
-                    }
+                        Capture::Chord(crate::commander::chord_of(*key, *modifiers))
+                    };
+                    got = Some(c);
                     false
                 }
-                Event::PointerButton {
-                    button: egui::PointerButton::Extra1,
-                    pressed: true,
-                    ..
-                } => {
-                    got = Some(Some(Chord::mouse(MouseButton::Back)));
+                Event::PointerButton { button: egui::PointerButton::Extra1, pressed: true, .. } => {
+                    got = Some(Capture::Chord(Chord::mouse(MouseButton::Back)));
                     false
                 }
-                Event::PointerButton {
-                    button: egui::PointerButton::Extra2,
-                    pressed: true,
-                    ..
-                } => {
-                    got = Some(Some(Chord::mouse(MouseButton::Forward)));
+                Event::PointerButton { button: egui::PointerButton::Extra2, pressed: true, .. } => {
+                    got = Some(Capture::Chord(Chord::mouse(MouseButton::Forward)));
                     false
                 }
                 // Typed text is not a chord.
@@ -91,24 +74,43 @@ pub(crate) fn capture(app: &mut YaacApp, ctx: &egui::Context) {
         });
     });
     app.ui.set.keys.opening_key = opening_key;
-    if cancel || got.is_some() {
-        ctx.memory_mut(|mem| mem.request_focus(shortcut_id(cmds::def_of(cmd).id)));
+    got.map(|capture| Captured { cmd, capture })
+}
+
+/// What the recorder took: Esc cancels, Backspace / Delete clear, anything else is the chord.
+#[derive(Clone, Debug)]
+pub(crate) enum Capture {
+    Cancel,
+    Clear,
+    Chord(Chord),
+}
+
+/// A key the recorder took, for `cmd` (`commit`).
+#[derive(Clone, Debug)]
+pub(crate) struct Captured {
+    pub cmd: Cmd,
+    pub capture: Capture,
+}
+
+/// Commits what the recorder took.
+pub(crate) fn commit(app: &mut YaacApp, c: Captured) {
+    app.ui.set.keys.recording = None;
+    app.ui.set.keys.opening_key = None;
+    app.ctx.memory_mut(|mem| mem.request_focus(shortcut_id(cmds::def_of(c.cmd).id)));
+    match c.capture {
+        Capture::Cancel => {}
+        Capture::Clear => app.ui.bindings.clear(c.cmd),
+        Capture::Chord(chord) => record(app, c.cmd, chord),
     }
-    if cancel {
-        app.ui.set.keys.recording = None;
-        return;
-    }
-    match got {
-        None => {}
-        Some(None) => {
-            app.ui.bindings.clear(cmd);
-            app.ui.set.keys.recording = None;
-        }
-        Some(Some(chord)) => {
-            app.ui.set.keys.recording = None;
-            record(app, cmd, chord);
-        }
-    }
+}
+
+/// Whether the recorder is on screen and owns the keys: Settings → Keyboard is the window's
+/// surface, the window has the focus and no dialog is requested. Capture ends otherwise.
+pub(crate) fn recorder_on_screen(app: &YaacApp, ctx: &egui::Context) -> bool {
+    app.surface() == crate::app::Surface::Settings
+        && app.ui.settings_page == yaac_core::settings::Page::Keyboard
+        && ctx.input(|i| i.focused)
+        && app.requested_dialogs().is_empty()
 }
 
 /// Give a recorded chord to a command, or flag the command that already has it.
@@ -211,6 +213,7 @@ pub(crate) fn page(ui: &mut Ui, app: &mut YaacApp) {
         text::CAPTION,
     );
 
+    app.ui.set.keys.armed_in_view = false;
     let columns = Columns::new(ui, &view);
     for section in &view.sections {
         ui.add_space(space::XL);
@@ -249,6 +252,11 @@ pub(crate) fn page(ui: &mut Ui, app: &mut YaacApp) {
         for row in &section.rows {
             paint_row(ui, app, row, &columns);
         }
+    }
+    // A control you cannot see is not listening: capture ends when the armed chip is not in
+    // the page's visible area (scrolled away, or not drawn).
+    if !app.ui.set.keys.armed_in_view {
+        app.ui.set.keys.recording = None;
     }
     if let Some((command, chord, other)) = app.ui.set.keys.conflict.clone() {
         for event in ux_dialog::show(ui.ctx(), &p, &model::conflict(command, &chord, other)) {
@@ -506,6 +514,9 @@ fn shortcut(ui: &Ui, app: &mut YaacApp, row: &Row, base: &str, right: egui::Pos2
     } else {
         ux::paint_selector_plate(ui.painter(), &p, slot, SelectorStyle::S1, state);
     }
+    if row.recording && ui.clip_rect().intersects(slot) {
+        app.ui.set.keys.armed_in_view = true;
+    }
     let color = if row.recording || row.unbound || row.fixed.is_some() {
         p.text2
     } else {
@@ -534,6 +545,7 @@ fn shortcut(ui: &Ui, app: &mut YaacApp, row: &Row, base: &str, right: egui::Pos2
     }
     if response.clicked() && row.fixed.is_none() {
         app.ui.set.keys.recording = (!row.recording).then_some(row.command);
+        app.ui.set.keys.armed_in_view |= !row.recording;
         app.ui.set.keys.opening_key =
             if row.recording || response.clicked_by(egui::PointerButton::Primary) {
                 None

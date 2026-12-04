@@ -20,13 +20,14 @@ use yaac_protocol::frame::{Frame, FrameDecoder, encode_message_frame};
 use yaac_protocol::methods::names;
 use yaac_protocol::rpc::{ErrorCode, ErrorObject, Message, RpcId};
 use yaac_protocol::{
-    AgentMessageItem, Control, DaemonInfo, DeltaField, Epoch, InitializeParams, InitializeResult, InstanceId, Item,
-    ItemBody, ItemDeltaEvent, ItemEvent, ItemStatus, ItemUpdatedEvent, JournalPosition, ListThreadsReply,
-    MeshDeliverParams, MeshMessage, MeshQueryResult, MeshReceiptParams, MeshRosterParams, OriginKind, Receipt,
-    ReceiptStatus, Seq, SubscribeMode, SubscribeReplay, SubscribeReset, TargetFacts, TargetPath, ThreadAckParams,
-    ThreadEvent, ThreadEventParams, ThreadId, ThreadReadParams, ThreadReadResult, ThreadState, ThreadSubscribeParams,
-    ThreadSubscribeResult, ThreadSummary, ThreadSyncResult, Timestamp, TurnCompletedEvent, TurnId, TurnOrigin,
-    TurnStartedEvent, TurnStatus,
+    AgentMessageItem, Control, DaemonInfo, DeltaField, Epoch, InitializeParams, InitializeResult,
+    InstanceId, Item, ItemBody, ItemDeltaEvent, ItemEvent, ItemStatus, ItemUpdatedEvent,
+    JournalPosition, ListThreadsReply, MeshDeliverParams, MeshMessage, MeshQueryResult,
+    MeshReceiptParams, MeshRosterParams, OriginKind, Receipt, ReceiptStatus, Seq, SubscribeMode,
+    SubscribeReplay, SubscribeReset, TargetFacts, TargetPath, ThreadAckParams, ThreadEvent,
+    ThreadEventParams, ThreadId, ThreadReadParams, ThreadReadResult, ThreadState,
+    ThreadSubscribeParams, ThreadSubscribeResult, ThreadSummary, ThreadSyncResult, Timestamp,
+    TurnCompletedEvent, TurnId, TurnOrigin, TurnStartedEvent, TurnStatus,
 };
 use yaac_transport::{BoxFuture, ChildGuard, ConnectCtx, ConnectError, Connector, Stream};
 
@@ -87,6 +88,8 @@ struct State {
     lookups: Vec<String>,
     hold_mesh_reads: bool,
     held_mesh_reads: Vec<(u64, Message)>,
+    hold_thread_open: Option<ThreadId>,
+    held_thread_open: Option<(u64, Message, Vec<Message>)>,
     caps: Option<yaac_protocol::DiscoveryCaps>,
     keeps: Vec<Vec<ThreadId>>,
     /// `provider/list`'s providers (default: none).
@@ -108,6 +111,9 @@ struct State {
     call_requests: Vec<(String, Value)>,
     /// `hubHost/*` (moving the hub here).
     hub_host: HubHost,
+    family_forecasts: BTreeMap<yaac_protocol::Address, yaac_protocol::ThreadFamilyForecastResult>,
+    family_calls: Vec<(String, Value)>,
+    family_answers: BTreeMap<String, Result<Value, ErrorObject>>,
 }
 
 /// What the fake does and saw for `hubHost/*`.
@@ -140,7 +146,10 @@ pub fn default_probe() -> Value {
 
 fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::Digest as _;
-    sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// A fake daemon. Cheap to clone; clones share state.
@@ -206,14 +215,44 @@ pub fn agent_item(id: &str, turn: &str, text: &str, status: ItemStatus) -> Item 
         status,
         started_at: None,
         completed_at: None,
-        body: ItemBody::AgentMessage(AgentMessageItem { text: text.to_owned() }),
+        body: ItemBody::AgentMessage(AgentMessageItem {
+            text: text.to_owned(),
+        }),
     }
 }
 
 impl FakeDaemon {
+    pub fn set_family_forecast(&self, forecast: yaac_protocol::ThreadFamilyForecastResult) {
+        self.lock()
+            .family_forecasts
+            .insert(forecast.root.clone(), forecast);
+    }
+
+    pub fn family_mutations(&self) -> Vec<String> {
+        self.lock()
+            .family_calls
+            .iter()
+            .filter(|(method, _)| method != names::HOUSEKEEPING_STATUS)
+            .map(|(method, _)| method.clone())
+            .collect()
+    }
+
+    pub fn set_family_answer(&self, method: &str, outcome: Result<Value, ErrorObject>) {
+        self.lock().family_answers.insert(method.into(), outcome);
+    }
+
+    pub fn family_calls(&self) -> Vec<(String, Value)> {
+        self.lock().family_calls.clone()
+    }
     pub fn new(name: &str) -> Self {
-        let state = State { page_items: 2, ..State::default() };
-        Self { name: name.to_owned(), state: Arc::new(Mutex::new(state)) }
+        let state = State {
+            page_items: 2,
+            ..State::default()
+        };
+        Self {
+            name: name.to_owned(),
+            state: Arc::new(Mutex::new(state)),
+        }
     }
 
     pub fn name(&self) -> &str {
@@ -236,7 +275,12 @@ impl FakeDaemon {
         s.index_changes += 1;
         s.threads.insert(
             ThreadId::new(id),
-            FakeThread { summary: summary(id), epoch: Epoch(1), journal: Vec::new(), items: Vec::new() },
+            FakeThread {
+                summary: summary(id),
+                epoch: Epoch(1),
+                journal: Vec::new(),
+                items: Vec::new(),
+            },
         );
     }
 
@@ -247,10 +291,16 @@ impl FakeDaemon {
         let id = ThreadId::new(thread);
         let t = s.threads.get_mut(&id).expect("thread");
         let seq = t.journal.len() as u64 + 1;
-        let params = ThreadEventParams { thread_id: id.clone(), epoch: t.epoch, seq: Seq(seq), event };
+        let params = ThreadEventParams {
+            thread_id: id.clone(),
+            epoch: t.epoch,
+            seq: Seq(seq),
+            event,
+        };
         apply(&mut t.items, &params.event);
         t.journal.push(params.clone());
-        let message = Message::notification(names::THREAD_EVENT, serde_json::to_value(&params).unwrap());
+        let message =
+            Message::notification(names::THREAD_EVENT, serde_json::to_value(&params).unwrap());
         let bytes = frame(&message);
         for conn in s.conns.values() {
             if conn.subs.contains(&id) {
@@ -263,19 +313,40 @@ impl FakeDaemon {
     /// A whole turn: started, an agent message streamed in `deltas` pieces, completed.
     /// Returns the message text.
     pub fn turn(&self, thread: &str, turn: &str, deltas: usize) -> String {
-        self.emit(thread, ThreadEvent::TurnStarted(TurnStartedEvent { turn_id: TurnId::new(turn), origin: TurnOrigin::User, at: None }));
+        self.emit(
+            thread,
+            ThreadEvent::TurnStarted(TurnStartedEvent {
+                turn_id: TurnId::new(turn),
+                origin: TurnOrigin::User,
+                at: None,
+            }),
+        );
         let item = format!("{turn}-msg");
-        self.emit(thread, ThreadEvent::ItemStarted(ItemEvent { item: agent_item(&item, turn, "", ItemStatus::InProgress) }));
+        self.emit(
+            thread,
+            ThreadEvent::ItemStarted(ItemEvent {
+                item: agent_item(&item, turn, "", ItemStatus::InProgress),
+            }),
+        );
         let mut text = String::new();
         for i in 0..deltas {
             let delta = format!("{turn}.{i};");
             text.push_str(&delta);
             self.emit(
                 thread,
-                ThreadEvent::ItemDelta(ItemDeltaEvent { item_id: yaac_protocol::ItemId::new(&item), field: DeltaField::Text, delta }),
+                ThreadEvent::ItemDelta(ItemDeltaEvent {
+                    item_id: yaac_protocol::ItemId::new(&item),
+                    field: DeltaField::Text,
+                    delta,
+                }),
             );
         }
-        self.emit(thread, ThreadEvent::ItemCompleted(ItemEvent { item: agent_item(&item, turn, &text, ItemStatus::Completed) }));
+        self.emit(
+            thread,
+            ThreadEvent::ItemCompleted(ItemEvent {
+                item: agent_item(&item, turn, &text, ItemStatus::Completed),
+            }),
+        );
         self.emit(
             thread,
             ThreadEvent::TurnCompleted(TurnCompletedEvent {
@@ -302,7 +373,10 @@ impl FakeDaemon {
     pub fn head(&self, thread: &str) -> JournalPosition {
         let s = self.lock();
         let t = &s.threads[&ThreadId::new(thread)];
-        JournalPosition { epoch: t.epoch, seq: Seq(t.journal.len() as u64) }
+        JournalPosition {
+            epoch: t.epoch,
+            seq: Seq(t.journal.len() as u64),
+        }
     }
 
     /// The thread's items as the harness has them.
@@ -344,9 +418,14 @@ impl FakeDaemon {
     /// Answers a held `hubHost/start`.
     pub fn release_start(&self) {
         let mut s = self.lock();
-        let Some((conn, id)) = s.hub_host.held_start.take() else { return };
+        let Some((conn, id)) = s.hub_host.held_start.take() else {
+            return;
+        };
         if let Some(c) = s.conns.get(&conn) {
-            let _ = c.tx.send(frame(&Message::Response { id, result: json!({ "armed": true }) }));
+            let _ = c.tx.send(frame(&Message::Response {
+                id,
+                result: json!({ "armed": true }),
+            }));
         }
     }
 
@@ -366,7 +445,11 @@ impl FakeDaemon {
 
     /// Registers a channel (as `yaacd channel` would) and tells live connections.
     pub fn register_channel(&self, id: &str, name: &str) {
-        let c = yaac_protocol::ChannelRegisteredParams { channel_id: id.into(), name: name.into(), description: None };
+        let c = yaac_protocol::ChannelRegisteredParams {
+            channel_id: id.into(),
+            name: name.into(),
+            description: None,
+        };
         self.lock().channels.push(c.clone());
         self.originate_notification(names::CHANNEL_REGISTERED, serde_json::to_value(c).unwrap());
     }
@@ -428,7 +511,10 @@ impl FakeDaemon {
         let s = self.lock();
         let params = json!({ "projects": s.projects });
         for c in s.conns.values() {
-            let _ = c.tx.send(frame(&Message::notification(names::PROJECT_UPDATED, params.clone())));
+            let _ = c.tx.send(frame(&Message::notification(
+                names::PROJECT_UPDATED,
+                params.clone(),
+            )));
         }
     }
 
@@ -469,6 +555,27 @@ impl FakeDaemon {
         }
     }
 
+    pub fn hold_thread_open(&self, thread: &str) {
+        self.lock().hold_thread_open = Some(ThreadId::new(thread));
+    }
+
+    pub fn thread_open_waiting(&self) -> bool {
+        self.lock().held_thread_open.is_some()
+    }
+
+    pub fn release_thread_open(&self) {
+        let mut s = self.lock();
+        s.hold_thread_open = None;
+        if let Some((id, reply, notices)) = s.held_thread_open.take()
+            && let Some(conn) = s.conns.get(&id)
+        {
+            let _ = conn.tx.send(frame(&reply));
+            for notice in notices {
+                let _ = conn.tx.send(frame(&notice));
+            }
+        }
+    }
+
     /// Every `thread/keep` received, in order.
     pub fn keeps(&self) -> Vec<Vec<ThreadId>> {
         self.lock().keeps.clone()
@@ -480,7 +587,10 @@ impl FakeDaemon {
         s.threads.remove(&ThreadId::new(id));
         s.index_changes += 1;
         let token = yaac_protocol::SyncToken::new(format!("fake:{}", s.index_changes));
-        let bytes = frame(&Message::notification(names::THREAD_REMOVED, json!({ "threadId": id, "token": token })));
+        let bytes = frame(&Message::notification(
+            names::THREAD_REMOVED,
+            json!({ "threadId": id, "token": token }),
+        ));
         for conn in s.conns.values() {
             let _ = conn.tx.send(bytes.clone());
         }
@@ -508,7 +618,10 @@ impl FakeDaemon {
         if let Some(t) = s.threads.get_mut(&summary.id) {
             t.summary = summary.clone();
         }
-        let bytes = frame(&Message::notification(names::THREAD_UPDATED, json!({ "thread": summary, "token": token })));
+        let bytes = frame(&Message::notification(
+            names::THREAD_UPDATED,
+            json!({ "thread": summary, "token": token }),
+        ));
         for conn in s.conns.values() {
             let _ = conn.tx.send(bytes.clone());
         }
@@ -516,7 +629,11 @@ impl FakeDaemon {
 
     /// Audio received on a voice stream (daemon numbering).
     pub fn voice_audio(&self, stream: u32) -> Vec<u8> {
-        self.lock().voice_audio.get(&stream).cloned().unwrap_or_default()
+        self.lock()
+            .voice_audio
+            .get(&stream)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Every `voiceCall/*` request received.
@@ -563,7 +680,15 @@ impl FakeDaemon {
             s.connects += 1;
             s.next_conn += 1;
             let id = s.next_conn;
-            s.conns.insert(id, Conn { tx: tx.clone(), subs: HashSet::new(), abort: None, snapshots: HashMap::new() });
+            s.conns.insert(
+                id,
+                Conn {
+                    tx: tx.clone(),
+                    subs: HashSet::new(),
+                    abort: None,
+                    snapshots: HashMap::new(),
+                },
+            );
             id
         };
         let me = self.clone();
@@ -572,7 +697,11 @@ impl FakeDaemon {
             conn.abort = Some(task.abort_handle());
         }
         let (reader, writer) = tokio::io::split(hub_side);
-        Ok(Stream { reader: Box::new(reader), writer: Box::new(writer), child: ChildGuard::none() })
+        Ok(Stream {
+            reader: Box::new(reader),
+            writer: Box::new(writer),
+            child: ChildGuard::none(),
+        })
     }
 
     async fn serve(
@@ -636,15 +765,27 @@ impl FakeDaemon {
                     s.hub_host.held_start = Some((conn_id, id));
                     let watch = s.hub_host.watch.clone();
                     drop(s);
-                    let seen: Vec<(String, bool)> = watch.iter().map(|d| (d.name().to_owned(), d.connected())).collect();
+                    let seen: Vec<(String, bool)> = watch
+                        .iter()
+                        .map(|d| (d.name().to_owned(), d.connected()))
+                        .collect();
                     self.lock().hub_host.connected_at_start = seen;
                     return;
                 }
+                let hold = method == names::THREAD_SUBSCRIBE && self.lock().hold_thread_open
+                    .as_ref().is_some_and(|thread| params["threadId"].as_str() == Some(thread.as_str()));
                 let outcome = self.on_request(conn_id, &method, params, &mut out);
                 let reply = match outcome {
                     Ok(result) => Message::Response { id, result },
-                    Err(error) => Message::Error { id: Some(id), error },
+                    Err(error) => Message::Error {
+                        id: Some(id),
+                        error,
+                    },
                 };
+                if hold {
+                    self.lock().held_thread_open = Some((conn_id, reply, out));
+                    return;
+                }
                 if matches!(method.as_str(), names::THREAD_LOOKUP | names::MESH_QUERY) {
                     let mut s = self.lock();
                     if s.hold_mesh_reads {
@@ -657,10 +798,16 @@ impl FakeDaemon {
                     let _ = tx.send(frame(&m));
                 }
             }
-            Message::Response { id: RpcId::Number(n), result } => {
+            Message::Response {
+                id: RpcId::Number(n),
+                result,
+            } => {
                 self.lock().peer_answers.insert(n, Ok(result));
             }
-            Message::Error { id: Some(RpcId::Number(n)), error } => {
+            Message::Error {
+                id: Some(RpcId::Number(n)),
+                error,
+            } => {
                 self.lock().peer_answers.insert(n, Err(error));
             }
             _ => {}
@@ -669,20 +816,51 @@ impl FakeDaemon {
 
     /// Answers a request; `out` gets messages to send right after the answer (replayed
     /// events).
-    fn on_request(&self, conn_id: u64, method: &str, params: Value, out: &mut Vec<Message>) -> Result<Value, ErrorObject> {
+    fn on_request(
+        &self,
+        conn_id: u64,
+        method: &str,
+        params: Value,
+        out: &mut Vec<Message>,
+    ) -> Result<Value, ErrorObject> {
         let bad = |e: serde_json::Error| ErrorObject::new(ErrorCode::InvalidParams, e.to_string());
         let mut s = self.lock();
         match method {
+            names::THREAD_FAMILY_FORECAST => {
+                let params: yaac_protocol::ThreadFamilyForecastParams =
+                    serde_json::from_value(params).map_err(bad)?;
+                s.family_forecasts
+                    .get(&params.root)
+                    .map(|p| serde_json::to_value(p).unwrap())
+                    .ok_or_else(|| ErrorObject::new(ErrorCode::ThreadNotFound, "no fixture family"))
+            }
+            names::HOUSEKEEPING_RESERVE
+            | names::HOUSEKEEPING_RENEW
+            | names::THREAD_FAMILY_APPLY
+            | names::HOUSEKEEPING_RELEASE
+            | names::HOUSEKEEPING_STATUS => {
+                s.family_calls.push((method.into(), params));
+                s.family_answers.get(method).cloned().unwrap_or_else(|| {
+                    Err(ErrorObject::new(
+                        ErrorCode::InvalidRequest,
+                        "this fixture must not mutate a family",
+                    ))
+                })
+            }
             names::INITIALIZE => {
                 let p: InitializeParams = serde_json::from_value(params).map_err(bad)?;
-                let negotiated = negotiate(dialect::SUPPORTED, p.protocol).map_err(|e| e.to_error_object())?;
+                let negotiated =
+                    negotiate(dialect::SUPPORTED, p.protocol).map_err(|e| e.to_error_object())?;
                 let result = InitializeResult {
                     message_chunks: None,
                     terminal_unavailable_reason: None,
                     features: s.features.clone(),
                     protocol: negotiated.answer(),
                     schema_hash: CURRENT.schema_hash().to_owned(),
-                    daemon: DaemonInfo { build: format!("fake-{}", self.name), state_format: 1 },
+                    daemon: DaemonInfo {
+                        build: format!("fake-{}", self.name),
+                        state_format: 1,
+                    },
                     target: TargetFacts {
                         os: "linux".into(),
                         arch: "x86_64".into(),
@@ -697,10 +875,18 @@ impl FakeDaemon {
             m if m.starts_with("hubHost/") => {
                 s.hub_host.calls.push((m.to_owned(), params.clone()));
                 match m {
-                    names::HUB_HOST_PROBE => Ok(s.hub_host.probe.clone().unwrap_or_else(default_probe)),
+                    names::HUB_HOST_PROBE => {
+                        Ok(s.hub_host.probe.clone().unwrap_or_else(default_probe))
+                    }
                     names::HUB_HOST_REACH_JUMP => Ok(json!({})),
                     names::HUB_HOST_CHECK_ROUTE => {
-                        if let Some((_, reason)) = s.hub_host.fail_route.as_ref().filter(|(needle, _)| params["command"].as_str().is_some_and(|cmd| cmd.contains(needle))) {
+                        if let Some((_, reason)) =
+                            s.hub_host.fail_route.as_ref().filter(|(needle, _)| {
+                                params["command"]
+                                    .as_str()
+                                    .is_some_and(|cmd| cmd.contains(needle))
+                            })
+                        {
                             Err(ErrorObject::new(ErrorCode::InternalError, reason))
                         } else {
                             Ok(json!({}))
@@ -716,21 +902,36 @@ impl FakeDaemon {
                         let sha = params["sha256"].as_str().unwrap_or_default().to_owned();
                         s.hub_host.next_stream += 1;
                         let stream = 9000 + s.hub_host.next_stream;
-                        if let Some((_, message)) = s.hub_host.fail_put.clone().filter(|(n, _)| *n == name) {
-                            out.push(Message::notification(names::HUB_HOST_PUT_COMPLETE, json!({ "stream": stream, "message": message })));
+                        if let Some((_, message)) =
+                            s.hub_host.fail_put.clone().filter(|(n, _)| *n == name)
+                        {
+                            out.push(Message::notification(
+                                names::HUB_HOST_PUT_COMPLETE,
+                                json!({ "stream": stream, "message": message }),
+                            ));
                         } else if size == 0 {
                             let ok = sha256_hex(&[]) == sha;
                             if ok {
                                 s.hub_host.staged.push((name, Vec::new()));
                             }
-                            out.push(Message::notification(names::HUB_HOST_PUT_COMPLETE, json!({ "stream": stream, "message": (!ok).then_some("bad hash") })));
+                            out.push(Message::notification(
+                                names::HUB_HOST_PUT_COMPLETE,
+                                json!({ "stream": stream, "message": (!ok).then_some("bad hash") }),
+                            ));
                         } else {
-                            s.hub_host.streams.insert(stream, (name, size, sha, Vec::new()));
+                            s.hub_host
+                                .streams
+                                .insert(stream, (name, size, sha, Vec::new()));
                         }
                         Ok(json!({ "stream": stream, "credit": size.max(1) }))
                     }
                     names::HUB_HOST_START => {
-                        let seen: Vec<(String, bool)> = s.hub_host.watch.iter().map(|d| (d.name().to_owned(), d.connected())).collect();
+                        let seen: Vec<(String, bool)> = s
+                            .hub_host
+                            .watch
+                            .iter()
+                            .map(|d| (d.name().to_owned(), d.connected()))
+                            .collect();
                         s.hub_host.connected_at_start = seen;
                         Ok(json!({ "armed": true }))
                     }
@@ -738,7 +939,10 @@ impl FakeDaemon {
                         s.hub_host.streams.clear();
                         Ok(json!({}))
                     }
-                    other => Err(ErrorObject::new(ErrorCode::MethodNotFound, format!("fake daemon: unknown method {other}"))),
+                    other => Err(ErrorObject::new(
+                        ErrorCode::MethodNotFound,
+                        format!("fake daemon: unknown method {other}"),
+                    )),
                 }
             }
             names::VOICE_START | names::VOICE_STOP | names::VOICE_CANCEL => {
@@ -748,16 +952,32 @@ impl FakeDaemon {
                         s.next_voice += 1;
                         let stream = 7000 + s.next_voice;
                         s.voice_audio.insert(stream, Vec::new());
-                        Ok(json!({ "stream": stream, "initialCredit": 8, "format": { "format": "pcm16le", "sampleRate": 16000, "channels": 1 } }))
+                        Ok(
+                            json!({ "stream": stream, "initialCredit": 8, "format": { "format": "pcm16le", "sampleRate": 16000, "channels": 1 } }),
+                        )
                     }
                     names::VOICE_STOP => {
-                        let text = String::from_utf8_lossy(s.voice_audio.get(&(params["stream"].as_u64().unwrap_or(0) as u32)).map_or(&[][..], |a| a)).into_owned();
-                        out.push(Message::notification(names::VOICE_TRANSCRIPT, json!({ "stream": params["stream"], "text": text, "final": true })));
-                        out.push(Message::notification(names::VOICE_ENDED, json!({ "stream": params["stream"] })));
+                        let text = String::from_utf8_lossy(
+                            s.voice_audio
+                                .get(&(params["stream"].as_u64().unwrap_or(0) as u32))
+                                .map_or(&[][..], |a| a),
+                        )
+                        .into_owned();
+                        out.push(Message::notification(
+                            names::VOICE_TRANSCRIPT,
+                            json!({ "stream": params["stream"], "text": text, "final": true }),
+                        ));
+                        out.push(Message::notification(
+                            names::VOICE_ENDED,
+                            json!({ "stream": params["stream"] }),
+                        ));
                         Ok(json!({}))
                     }
                     _ => {
-                        out.push(Message::notification(names::VOICE_ENDED, json!({ "stream": params["stream"] })));
+                        out.push(Message::notification(
+                            names::VOICE_ENDED,
+                            json!({ "stream": params["stream"] }),
+                        ));
                         Ok(json!({}))
                     }
                 }
@@ -766,25 +986,43 @@ impl FakeDaemon {
                 s.call_requests.push((method.to_owned(), params.clone()));
                 if method == names::VOICE_CALL_START {
                     let call = format!("call-{}", s.call_requests.len());
-                    out.push(Message::notification(names::VOICE_CALL_STATE, json!({ "callId": call, "state": "connecting" })));
-                    out.push(Message::notification(names::VOICE_CALL_ANSWER, json!({ "callId": call, "sdpAnswer": "v=answer" })));
-                    out.push(Message::notification(names::VOICE_CALL_STATE, json!({ "callId": call, "state": "active" })));
+                    out.push(Message::notification(
+                        names::VOICE_CALL_STATE,
+                        json!({ "callId": call, "state": "connecting" }),
+                    ));
+                    out.push(Message::notification(
+                        names::VOICE_CALL_ANSWER,
+                        json!({ "callId": call, "sdpAnswer": "v=answer" }),
+                    ));
+                    out.push(Message::notification(
+                        names::VOICE_CALL_STATE,
+                        json!({ "callId": call, "state": "active" }),
+                    ));
                     Ok(json!({ "callId": call }))
                 } else {
-                    out.push(Message::notification(names::VOICE_CALL_STATE, json!({ "callId": params["callId"], "state": "ended" })));
+                    out.push(Message::notification(
+                        names::VOICE_CALL_STATE,
+                        json!({ "callId": params["callId"], "state": "ended" }),
+                    ));
                     Ok(json!({}))
                 }
             }
-            names::FS_TREE if s.features.as_ref().is_some_and(|features| features.contains(&yaac_protocol::Capability::FileView)) => {
+            names::FS_TREE
+                if s.features.as_ref().is_some_and(|features| {
+                    features.contains(&yaac_protocol::Capability::FileView)
+                }) =>
+            {
                 Ok(json!({ "entries": [], "repo": true, "truncated": false }))
             }
             names::PROVIDER_LIST => Ok(json!({ "providers": s.providers })),
             names::PROVIDER_RATE_LIMITS => {
-                s.rate_limit_asks.push(params["refresh"].as_bool().unwrap_or(false));
+                s.rate_limit_asks
+                    .push(params["refresh"].as_bool().unwrap_or(false));
                 Ok(json!({ "instances": s.rate_limits }))
             }
             names::THREAD_SYNC => {
-                let changed: Vec<ThreadSummary> = s.threads.values().map(|t| t.summary.clone()).collect();
+                let changed: Vec<ThreadSummary> =
+                    s.threads.values().map(|t| t.summary.clone()).collect();
                 let result = ThreadSyncResult {
                     changed,
                     removed: vec![],
@@ -797,20 +1035,39 @@ impl FakeDaemon {
             }
             names::THREAD_SUBSCRIBE => {
                 let p: ThreadSubscribeParams = serde_json::from_value(params).map_err(bad)?;
-                let t = s.threads.get(&p.thread_id).ok_or_else(|| ErrorObject::new(ErrorCode::ThreadNotFound, "no such thread"))?;
+                let t = s
+                    .threads
+                    .get(&p.thread_id)
+                    .ok_or_else(|| ErrorObject::new(ErrorCode::ThreadNotFound, "no such thread"))?;
                 let head = t.journal.len() as u64;
                 let replay = p.epoch == Some(t.epoch) && p.after_seq.is_some_and(|a| a.0 <= head);
                 let (mode, logged) = if replay {
                     let after = p.after_seq.map_or(0, |a| a.0);
                     for e in &t.journal[usize::try_from(after).unwrap()..] {
-                        out.push(Message::notification(names::THREAD_EVENT, serde_json::to_value(e).unwrap()));
+                        out.push(Message::notification(
+                            names::THREAD_EVENT,
+                            serde_json::to_value(e).unwrap(),
+                        ));
                     }
                     (
-                        SubscribeMode::Replay(SubscribeReplay { epoch: t.epoch, from_seq: Seq(after + 1), head_seq: Seq(head) }),
-                        Subscribed::Replay { epoch: t.epoch.0, from: after + 1 },
+                        SubscribeMode::Replay(SubscribeReplay {
+                            epoch: t.epoch,
+                            from_seq: Seq(after + 1),
+                            head_seq: Seq(head),
+                        }),
+                        Subscribed::Replay {
+                            epoch: t.epoch.0,
+                            from: after + 1,
+                        },
                     )
                 } else {
-                    (SubscribeMode::Reset(SubscribeReset { epoch: t.epoch, head_seq: Seq(head) }), Subscribed::Reset { epoch: t.epoch.0 })
+                    (
+                        SubscribeMode::Reset(SubscribeReset {
+                            epoch: t.epoch,
+                            head_seq: Seq(head),
+                        }),
+                        Subscribed::Reset { epoch: t.epoch.0 },
+                    )
                 };
                 let result = ThreadSubscribeResult {
                     mode,
@@ -831,7 +1088,10 @@ impl FakeDaemon {
                 Ok(serde_json::to_value(result).unwrap())
             }
             names::THREAD_UNSUBSCRIBE => {
-                let id = params.get("threadId").and_then(Value::as_str).map(ThreadId::new);
+                let id = params
+                    .get("threadId")
+                    .and_then(Value::as_str)
+                    .map(ThreadId::new);
                 if let (Some(id), Some(conn)) = (id, s.conns.get_mut(&conn_id)) {
                     conn.subs.remove(&id);
                 }
@@ -846,34 +1106,67 @@ impl FakeDaemon {
                         (a.parse::<u64>().unwrap(), b.parse::<usize>().unwrap())
                     }
                     None => {
-                        let t = s.threads.get(&p.thread_id).ok_or_else(|| ErrorObject::new(ErrorCode::ThreadNotFound, "no such thread"))?;
-                        let snapshot = (t.items.iter().rev().cloned().collect::<Vec<_>>(), JournalPosition { epoch: t.epoch, seq: Seq(t.journal.len() as u64) });
+                        let t = s.threads.get(&p.thread_id).ok_or_else(|| {
+                            ErrorObject::new(ErrorCode::ThreadNotFound, "no such thread")
+                        })?;
+                        let snapshot = (
+                            t.items.iter().rev().cloned().collect::<Vec<_>>(),
+                            JournalPosition {
+                                epoch: t.epoch,
+                                seq: Seq(t.journal.len() as u64),
+                            },
+                        );
                         s.next_snapshot += 1;
                         let id = s.next_snapshot;
-                        s.conns.get_mut(&conn_id).unwrap().snapshots.insert(id, snapshot);
+                        s.conns
+                            .get_mut(&conn_id)
+                            .unwrap()
+                            .snapshots
+                            .insert(id, snapshot);
                         (id, 0)
                     }
                 };
                 let (items, position) = s.conns[&conn_id].snapshots[&snap_id].clone();
                 let end = (offset + page).min(items.len());
-                let cursor = (end < items.len()).then(|| yaac_protocol::PageCursor::new(format!("{snap_id}:{end}")));
-                let result = ThreadReadResult { items: items[offset..end].to_vec(), position, cursor, newer_cursor: None, continues_turn: None, prompts: None, required_items: None, uploads: vec![], context: None };
+                let cursor = (end < items.len())
+                    .then(|| yaac_protocol::PageCursor::new(format!("{snap_id}:{end}")));
+                let result = ThreadReadResult {
+                    items: items[offset..end].to_vec(),
+                    position,
+                    cursor,
+                    newer_cursor: None,
+                    continues_turn: None,
+                    prompts: None,
+                    required_items: None,
+                    uploads: vec![],
+                    context: None,
+                };
                 Ok(serde_json::to_value(result).unwrap())
             }
             names::INBOX_LIST => Ok(json!({ "requests": s.inbox, "channels": s.channels })),
             names::INBOX_RESPOND => {
-                let p: yaac_protocol::InboxRespondParams = serde_json::from_value(params).map_err(bad)?;
-                let Some(at) = s.inbox.iter().position(|r| r.request_id == p.request_id && r.state == yaac_protocol::RequestState::Pending) else {
-                    return Err(ErrorObject::new(ErrorCode::RequestNotPending, "already answered"));
+                let p: yaac_protocol::InboxRespondParams =
+                    serde_json::from_value(params).map_err(bad)?;
+                let Some(at) = s.inbox.iter().position(|r| {
+                    r.request_id == p.request_id && r.state == yaac_protocol::RequestState::Pending
+                }) else {
+                    return Err(ErrorObject::new(
+                        ErrorCode::RequestNotPending,
+                        "already answered",
+                    ));
                 };
                 let mut request = s.inbox.remove(at);
                 request.state = yaac_protocol::RequestState::Resolved;
                 s.inbox_answers.push(p);
-                out.push(Message::notification(names::INBOX_UPDATED, json!({ "request": request })));
+                out.push(Message::notification(
+                    names::INBOX_UPDATED,
+                    json!({ "request": request }),
+                ));
                 Ok(json!({}))
             }
             names::REQUEST_RESPOND => {
-                s.request_answers.push(serde_json::from_value(params).map_err(bad)?);
+                s.request_answers
+                    .push(serde_json::from_value(params).map_err(bad)?);
                 Ok(json!({}))
             }
             names::THREAD_ACK => {
@@ -886,7 +1179,8 @@ impl FakeDaemon {
                 Ok(json!({}))
             }
             names::MESH_RECEIPT => {
-                s.receipts.push(serde_json::from_value(params).map_err(bad)?);
+                s.receipts
+                    .push(serde_json::from_value(params).map_err(bad)?);
                 Ok(json!({}))
             }
             names::MESH_DELIVER => {
@@ -898,51 +1192,80 @@ impl FakeDaemon {
                 if !s.mailbox.iter().any(|m| m.id == p.message.id) {
                     s.mailbox.push(p.message);
                 }
-                let receipt = Receipt { status: ReceiptStatus::Delivered, reason: None, detail: None, handling: None };
+                let receipt = Receipt {
+                    status: ReceiptStatus::Delivered,
+                    reason: None,
+                    detail: None,
+                    handling: None,
+                };
                 Ok(json!({ "receipt": receipt }))
             }
             names::PROJECT_LIST => Ok(json!({ "projects": s.projects })),
             names::THREAD_SET_MODE => {
-                s.mode_changes.push(serde_json::from_value(params).map_err(bad)?);
+                s.mode_changes
+                    .push(serde_json::from_value(params).map_err(bad)?);
                 Ok(json!({}))
             }
             names::THREAD_KEEP => {
-                let p: yaac_protocol::ThreadKeepParams = serde_json::from_value(params).map_err(bad)?;
+                let p: yaac_protocol::ThreadKeepParams =
+                    serde_json::from_value(params).map_err(bad)?;
                 s.keeps.push(p.thread_ids);
                 Ok(json!({}))
             }
             names::DISCOVERY_CAPS => Ok(json!({ "caps": s.caps.clone().unwrap_or_default() })),
             names::THREAD_LOOKUP => {
-                let p: yaac_protocol::ThreadLookupParams = serde_json::from_value(params).map_err(bad)?;
+                let p: yaac_protocol::ThreadLookupParams =
+                    serde_json::from_value(params).map_err(bad)?;
                 s.lookups.push(p.id.clone());
-                let found: Vec<ThreadSummary> =
-                    s.hidden.iter().filter(|t| t.id.as_str() == p.id || t.native_id.as_deref() == Some(p.id.as_str())).cloned().collect();
+                let found: Vec<ThreadSummary> = s
+                    .hidden
+                    .iter()
+                    .filter(|t| {
+                        t.id.as_str() == p.id || t.native_id.as_deref() == Some(p.id.as_str())
+                    })
+                    .cloned()
+                    .collect();
                 Ok(json!({ "threads": found }))
             }
             names::MESH_USAGE => {
-                let p: yaac_protocol::MeshUsageParams = serde_json::from_value(params).map_err(bad)?;
+                let p: yaac_protocol::MeshUsageParams =
+                    serde_json::from_value(params).map_err(bad)?;
                 s.usage_reports.push(p);
                 Ok(json!({ "exhausted": s.usage_exhausted }))
             }
             names::MESH_QUERY => {
                 s.queries += 1;
-                Ok(serde_json::to_value(MeshQueryResult::ListThreads(ListThreadsReply { threads: vec![], ..Default::default() })).unwrap())
+                Ok(
+                    serde_json::to_value(MeshQueryResult::ListThreads(ListThreadsReply {
+                        threads: vec![],
+                        ..Default::default()
+                    }))
+                    .unwrap(),
+                )
             }
-            other => Err(ErrorObject::new(ErrorCode::MethodNotFound, format!("fake daemon: unknown method {other}"))),
+            other => Err(ErrorObject::new(
+                ErrorCode::MethodNotFound,
+                format!("fake daemon: unknown method {other}"),
+            )),
         }
     }
 }
 
 fn apply(items: &mut Vec<Item>, event: &ThreadEvent) {
-    let upsert = |items: &mut Vec<Item>, item: &Item| match items.iter_mut().find(|i| i.id == item.id) {
-        Some(existing) => *existing = item.clone(),
-        None => items.push(item.clone()),
-    };
+    let upsert =
+        |items: &mut Vec<Item>, item: &Item| match items.iter_mut().find(|i| i.id == item.id) {
+            Some(existing) => *existing = item.clone(),
+            None => items.push(item.clone()),
+        };
     match event {
         ThreadEvent::ItemStarted(e) | ThreadEvent::ItemCompleted(e) => upsert(items, &e.item),
         ThreadEvent::ItemUpdated(ItemUpdatedEvent { item, .. }) => upsert(items, item),
         ThreadEvent::ItemDelta(d) => {
-            if let Some(Item { body: ItemBody::AgentMessage(m), .. }) = items.iter_mut().find(|i| i.id == d.item_id) {
+            if let Some(Item {
+                body: ItemBody::AgentMessage(m),
+                ..
+            }) = items.iter_mut().find(|i| i.id == d.item_id)
+            {
                 m.text.push_str(&d.delta);
             }
         }

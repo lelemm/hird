@@ -39,12 +39,15 @@ column — pill or docked panel included — fills the pane.
 
 - The floating pill keeps its own gutter at the column's right edge: the transcript and
   composer stop short of it, so text never runs under it.
-- The chat column keeps at least 360 px beside the pane (P314) and the pane at least 280 px;
-  the divider cannot go past either. A docked panel gives way first, and when the column cannot
-  hold 360 px of chat beside the panel's minimum width, the panel shows as the floating pill.
+- In egui the split reserves 320 points plus gutters for chat and 280 points for the pane.
+  Related agents moves to a compact control when the pill cannot fit. If the split cannot fit,
+  **Conversation** and the pane tabs share the full region. Widening the window restores the
+  split when the user had chosen it.
+- WPF reserves 360 points for chat and 280 points for the pane. A docked panel gives way
+  first and becomes the floating pill when needed.
 
-The split divider reaches the top of the window through the caption. Resize it below the
-caption. Add pane and the window controls stay at the right over the pane.
+In egui the split divider reaches the top of the window through the caption. Resize it below
+the caption. Add pane and the window controls stay at the right over the pane.
 
 ### Tab strip
 

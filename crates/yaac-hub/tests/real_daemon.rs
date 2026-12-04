@@ -130,3 +130,118 @@ fn a_turn_on_the_real_daemon_survives_a_dropped_connection() {
     drop(c);
     hub.shutdown();
 }
+
+#[test]
+fn manual_family_archive_and_restore_survive_the_confirming_window_closing() {
+    let Some(bundle) = bundle() else {
+        eprintln!("SKIPPED: build daemon/dist/yaacd.mjs to run this test");
+        return;
+    };
+    let runtime = std::env::var_os("YAAC_RUNTIME").unwrap_or_else(|| "node".into());
+    if std::process::Command::new(&runtime).arg("--version").output().is_err() {
+        eprintln!("SKIPPED: the runtime does not run");
+        return;
+    }
+    let home = Home::new();
+    let target_home = home.dir.path().join("target");
+    std::fs::create_dir_all(&target_home).unwrap();
+    let local = LocalConfig { runtime, bundle, env: vec![], inherit_stderr: false, build: None, install_files: vec![] }
+        .with_env("YAAC_FAKE_PROVIDER", "1")
+        .with_env("YAAC_CODEX_PROVIDER", "0")
+        .with_env("YAAC_CLAUDE_PROVIDER", "0")
+        .with_env("YAAC_HOME", target_home.join(".yaac"))
+        .with_env("YAAC_SOCKET", home.dir.path().join("d.sock"))
+        .with_env("YAAC_IDLE_TIMEOUT_MS", "3000")
+        .with_env("HOME", &target_home);
+    let mut config = home.config();
+    config.connectors = Arc::new(DefaultConnectors { local, wsl: Default::default() });
+    let hub = home.start_with(config);
+    let first = hub.client();
+    let target = first.add_target("local").id;
+    first.wait_status(&target, ConnectionStatus::Connected);
+    let providers = first.routed(&target, "provider/list", json!({})).unwrap();
+    let instance = providers["providers"][0]["instance"].as_str().unwrap();
+    let start = first.routed(&target, "thread/start", json!({
+        "opId": "fixture-start-family", "instance": instance, "cwd": target_home,
+        "input": [{ "type": "text", "text": "/fake subagent Explore | Family worker fixture | Finished." }],
+    })).unwrap();
+    let thread = start["threadId"].as_str().unwrap();
+    let root = yaac_protocol::Address::new(&target, &ThreadId::new(thread));
+    let visible = |c: &support::Client| c.routed(&target, "thread/sync", json!({ "token": "" })).unwrap();
+    wait_until("native child and idle parent", || {
+        let page = visible(&first);
+        let rows = page["changed"].as_array().unwrap();
+        rows.iter().any(|r| r["title"] == "Family worker fixture" && r["state"] == "done")
+            && rows.iter().any(|r| r["id"] == thread && r["state"] == "idle")
+    });
+    let initial = visible(&first);
+    let child = initial["changed"].as_array().unwrap().iter().find(|r| r["title"] == "Family worker fixture").unwrap();
+    let child_addr = yaac_protocol::Address::new(&target, &ThreadId::new(child["id"].as_str().unwrap()));
+    first.subscribe(&target, thread);
+    let other = hub.client();
+    other.subscribe(&target, thread);
+    let forecast = yaac_protocol::attach::names::THREAD_FAMILY_FORECAST;
+    let blocked = first.call(forecast, json!({ "root": root, "action": "archive" })).unwrap();
+    assert!(blocked["digest"].is_null());
+    assert_eq!(blocked["blockers"][0]["code"], "open_view");
+    other.routed(&target, "thread/unsubscribe", json!({ "threadId": thread })).unwrap();
+    drop(other);
+    first.routed(&target, "thread/unsubscribe", json!({ "threadId": thread })).unwrap();
+    let apply = yaac_protocol::attach::names::THREAD_FAMILY_APPLY;
+    let status = yaac_protocol::attach::names::HOUSEKEEPING_STATUS;
+    let child_review = first.call(forecast, json!({ "root": child_addr, "action": "archive" })).unwrap();
+    assert_eq!(child_review["members"].as_array().unwrap().len(), 1);
+    assert_eq!(child_review["members"][0]["archived"], false);
+    let child_accept = json!({ "cleanupId": "fixture-archive-child", "opId": "apply-child", "planDigest": child_review["digest"] });
+    first.call(apply, child_accept).unwrap();
+    wait_until("the separately archived child", || first.call(status, json!({ "cleanupId": "fixture-archive-child" })).ok()
+        .is_some_and(|result| result["status"] == "complete" && result["members"][0]["archived"] == true));
+    let confirming_window = || {
+        let window = support::Client { link: yaac_hub::client::HubClient::connect(&hub.socket).unwrap() };
+        window.call(yaac_protocol::attach::names::HELLO, json!({
+            "build": BUILD, "viewLease": "retention-fixture-window",
+        })).unwrap();
+        window
+    };
+    for (action, archive) in [("archive", true), ("restore", false)] {
+        let window = confirming_window();
+        // The hub must release this window's view before reserving the family.
+        window.subscribe(&target, thread);
+        for row in visible(&window)["changed"].as_array().unwrap() {
+            if row["id"] == thread {
+                assert_eq!(row["archived"].as_bool().unwrap_or(false), !archive);
+            } else if row["title"] == "Family worker fixture" {
+                assert_eq!(row["archived"], true, "the child is already archived before either family transition");
+            }
+        }
+        let review = window.call(forecast, json!({ "root": root, "action": action })).unwrap();
+        assert_eq!(review["members"].as_array().unwrap().len(), 2);
+        assert!(review["digest"].is_string(), "{review}");
+        let cleanup = format!("fixture-{action}");
+        let acceptance = json!({ "cleanupId": cleanup, "opId": format!("apply-{action}"), "planDigest": review["digest"] });
+        assert_eq!(window.call(apply, acceptance.clone()).unwrap()["status"], "running");
+        drop(window);
+        let observer = hub.client();
+        wait_until(action, || observer.call(status, json!({ "cleanupId": cleanup })).ok()
+            .is_some_and(|result| result["status"] == "complete"));
+        let result = observer.call(apply, acceptance).unwrap();
+        assert_eq!(result["status"], "complete");
+        for address in [&root, &child_addr] {
+            let row = result["members"].as_array().unwrap().iter().find(|member| member["address"] == address.as_str()).unwrap();
+            assert_eq!(row["archived"], archive);
+            assert_eq!(row["disposition"], if archive && address == &child_addr { "already" } else { "done" });
+        }
+        let next_action = if archive { "restore" } else { "archive" };
+        let blocked = observer.call(forecast, json!({ "root": root, "action": next_action })).unwrap();
+        assert!(blocked["digest"].is_null(), "{blocked}");
+        assert_eq!(blocked["blockers"][0]["code"], "open_view");
+        assert_eq!(blocked["blockers"][0]["address"], root.as_str());
+        // A completed family change does not release the initiating view
+        // after its disconnected owner returns.
+        confirming_window().routed(&target, "thread/unsubscribe", json!({ "threadId": thread })).unwrap();
+        let unblocked = observer.call(forecast, json!({ "root": root, "action": next_action })).unwrap();
+        assert!(unblocked["digest"].is_string(), "{unblocked}");
+    }
+    drop(first);
+    hub.shutdown();
+}

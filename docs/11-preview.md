@@ -266,7 +266,9 @@ controller. WPF sends browser input and text composition through the pipe and us
 caret coordinates to position the IME input control. WPF shows the browser host's context menus,
 script prompts, and file choosers and dismisses menus and prompts when the host cancels them. When the host is unavailable
 but the thread's target supports port forwarding, the thread header offers **Open in browser**
-with an address or port field.
+with an address or port field. In egui the side pane's **+** menu offers **Open in
+browser…**. Its Address field accepts a URL or port and retains it for correction on failure.
+The loaded page's toolbar action opens its address directly.
 
 ### CEF details
 
@@ -276,7 +278,9 @@ with an address or port field.
 - Input is forwarded from egui: mouse move, buttons, wheel, keys and characters, IME composition,
   focus; CEF's cursor changes set the egui cursor. `<select>` popups are drawn over the page at
   the rectangle CEF gives. The page's context menu, `alert`/`confirm`/`prompt` and file choosers
-  are drawn by YAAC.
+  are drawn by YAAC. In egui the shared dialog host titles a script prompt with its origin,
+  shows its message and adds a field for `prompt`. OK is the default. Esc cancels `confirm`
+  and `prompt`, or acknowledges `alert`.
 - **Each tab has its own request context** (in-memory, so cookies and storage of two
   tabs never mix). The host keeps its own process data in a disposable session directory. Its proxy is set at runtime to `socks5://127.0.0.1:<socksPort>` for **all** hosts
   (fixed servers, bypass list `<-loopback>` so Chromium's implicit loopback bypass is removed

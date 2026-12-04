@@ -1117,3 +1117,97 @@ was `stopped`. The workflow left `background_tasks_changed` in both runs.
   and agent progress with IDs, timestamps and durations when available. The persisted
   `workflows/<runId>.json` contains the name, summary, status, result or error,
   phase definitions and `workflowProgress` from the completed or stopped run.
+
+## Family retention probes (2026-12-03)
+
+These probes used disposable stores, generated bindings and local fixtures. No
+managed Codex daemon was stopped, restarted or updated. Neither harness database
+was opened directly.
+
+- **Codex 0.173.0 app-server executable** (the installed CLI is 0.172.0).
+  A private stdio server with an isolated `CODEX_HOME` and a loopback Responses
+  fixture produced a persisted parent and a native spawned child. Paginated
+  `thread/list` with `parentThreadId` or `ancestorThreadId` found the child and
+  agreed with its reported parent. The ordinary listing omitted that child even
+  with explicit source kinds. Check active and archived partitions using the
+  ancestry filter. `thread/archive` on the parent moved both to the archived
+  listing and `thread/unarchive` moved both back. In a separate run both were
+  still loaded before archive. The archive succeeded there too. After the last
+  unsubscribe both remained idle and loaded at 55 seconds and disappeared from
+  the loaded listing by 60 seconds. That listing contains IDs and a cursor,
+  with no subscriber count or client identity.
+  Directly unarchiving the child left the parent archived. Issuing archive on
+  that already archived parent failed with “no rollout found”. A mixed-state
+  family must call the topmost member that needs a transition in each native
+  branch, then read back its full scope. `thread/delete`
+  on the parent in these fixtures removed both known rollouts and both native
+  records became unreadable. In another run, deleting the leaf first removed its
+  record and rollout while the parent's state and rollout remained. The subsequent
+  parent deletion removed its record and rollout. These are observed rollouts, not an exhaustive
+  contract for attached threads or generated and companion artifacts.
+- **Claude Code 2.1.332 and Agent SDK 0.3.329.** The local SDK found one isolated
+  parent fixture and its child via `getSessionInfo` and `listSubagents`.
+  `archiveSession` and `unarchiveSession` changed the parent's `archived` state;
+  the native child remained readable under the parent in both states. The SDK
+  exposes no separate archive action for that child. `deleteSession` removed the
+  fixture transcript and subagent directory. The same APIs found no parent or
+  child afterward. The SDK declares custom session stores unsupported by its
+  archive/unarchive calls. The probe used the native local store only.
+- The generated Codex mutation parameters identify a thread but carry no
+  expected revision or writer exclusion. Claude's `SessionMutationOptions`
+  specifies a project directory and an optional store, with no writer exclusion.
+  `thread/loaded/list` and `claude agents --json` give observations. Neither is a
+  reservation against an external client opening or resuming the native session
+  between the check and the mutation. YAAC's family reservation can close its
+  own admission paths. A native archive policy that relies on preflight and
+  read-back still has this external race. No native Delete eligibility follows
+  from these probes.
+
+Five fresh two-member fixtures per harness sampled file metadata during the
+native calls. The Codex probe included its database, WAL and shared-memory
+sidecars, without opening them. The Claude probe included the transcript,
+subagent directory and any files the SDK created in the local store. The
+maximum observed positive growth was:
+
+| Native call | Codex logical / allocated bytes | Claude logical / allocated bytes |
+| --- | ---: | ---: |
+| Archive parent | 173,040 / 172,032 | 60 / 4,096 |
+| Restore parent | 148,320 / 147,456 | 1 / 0 |
+| Delete one leaf or parent scope | 403,760 / 401,408 | 0 / 0 |
+
+Codex growth in these runs was in the WAL. Use four times the respective
+measured maximum, rounded upward, as an initial allowance per included member:
+1 MiB for Codex archive or restore, 2 MiB for Codex Delete, and a 16 KiB minimum
+for Claude. The probes give a starting allowance, not a bound on a larger
+store's WAL. Leave the independent per-volume floor, account separately for
+journal writes and sample observed space before and after each native step.
+
+A follow-up archive/restore run used the same private Codex 0.173.0 app-server
+fixture. It forked 319 disposable roots, archived and restored all 320 roots
+by RPC, and checked both archive partitions afterward. One root had a native
+worker. Across the run the separately observed category peaks was 3,145,728 bytes of databases, 12,349,440 bytes of WAL and
+196,608 bytes of SHM. The six local SQLite names were
+`goals_1`, `logs_2`, `memories_1`, `queue_1`, `state_5` and `thread_history_1`.
+The largest measured rollout was 43,111 bytes. During archive the maximum
+positive between-call changes per category were 1,916,928 bytes of databases
+and 249,856 bytes of WAL. Checkpoints could grow the database without shrinking
+the still-allocated WAL. The guarded archive/restore uses the measured layout
+and combined allocation as an eligibility envelope. It reserves 1 MiB per
+member plus 9 MiB per distinct database store for checkpoint growth, four
+times the combined between-call peaks rounded up. Larger databases, alternate SQLite layouts, relocated rollout stores
+and unverifiable volumes require new calibration. A direct verified singleton remains exempt from the size guard.
+In the Claude native local layout, the archive marker was a 60-byte
+`<session>/archived.json` file with one 4 KiB allocation. The 16 KiB allowance
+covers this layout, with space checked again after the call.
+
+The larger Codex sample exercised archive and restore only. It did not measure
+hundreds of native Deletes and supplies no bulk Delete allowance.
+
+The production adapter smoke checks reopened those local formats in separate
+disposable stores. The Codex adapter passed inventory, space checks, archive
+and restore for two members. The reopened 321-member sample exceeded the
+measured envelope once its logging and database allocation changed and the
+space check refused it. The Claude adapter saw an old unfinished child as
+unknown despite an empty matching-store external census. Adding an explicit
+terminal marker admitted the same scope, and archive and restore both read
+back for the same parent and child.

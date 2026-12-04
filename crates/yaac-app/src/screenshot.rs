@@ -78,6 +78,10 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("feedback-1280-composer-fence-long", "composer-fence-scrolled"),
     ("feedback-1280-code-prose", "user-code-prose"),
     ("feedback-1280-code-languages", "agent-code-languages"),
+    ("feedback-1280-glyphs", "transcript-symbols"),
+    ("feedback-1280-spawn-from-claude", "spawn-from-claude"),
+    ("feedback-1280-spawn-from-codex", "spawn-from-codex"),
+    ("feedback-1280-spawn-unresolved", "spawn-unresolved"),
     ("feedback-1280-live-pill", "worker-states"),
     ("feedback-1920-request", "chat-width"),
     ("feedback-2560-request", "chat-width"),
@@ -86,6 +90,12 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("feedback-1920-jump", "chat-width"),
     ("feedback-2560-jump", "chat-width"),
     ("feedback-960-request", "chat-width"),
+    ("feedback-720-jump-reading", "jump-over-transcript"),
+    ("feedback-960-jump-reading", "jump-over-transcript"),
+    ("feedback-1280-jump-reading", "jump-over-transcript"),
+    ("feedback-720-jump-running", "jump-with-running-commands"),
+    ("feedback-960-jump-running", "jump-with-running-commands"),
+    ("feedback-1280-jump-running", "jump-with-running-commands"),
     ("feedback-960-dock", "dock-divider"),
     ("feedback-1920-dock", "dock-divider"),
     ("feedback-960-pane", "pane-divider"),
@@ -557,6 +567,14 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("term-panel-maximised", "term"),
     ("term-panel-fullchat", "term"),
     ("term-panel-rename", "term"),
+    ("worker-folded", "unresolved-workers"),
+    ("worker-unfolded", "unresolved-workers"),
+    ("worker-protected", "pending-worker"),
+    ("worker-legacy", "review-counts"),
+    ("worker-archive-review", "family-archive"),
+    ("worker-archive-blocked", "family-archive"),
+    ("worker-archive-restore", "family-archive"),
+    ("worker-archive-result", "family-archive"),
     // The state sheets (the UX plan's `ux-states`): the fixture of yaac_core::design::sheet
     // at 1280 × 800 points and 100 %, with anchors; written as ux-states-<page>-<theme>.png.
     ("ux-states-rows", "ux-states"),
@@ -860,6 +878,90 @@ impl Shots {
     }
 }
 
+/// Only the screenshot harness and headless window tests populate these workers.
+pub(crate) fn worker_cascade_demo(app: &mut YaacApp, scene: &str) {
+    use yaac_core::ThreadKey;
+    use yaac_protocol::{Address, TargetId, ThreadState};
+
+    let primary = threads::parser();
+    let parent = threads::orchestrator();
+    let legacy = [threads::users(), threads::billing(), threads::ci()];
+    let pending = threads::index();
+    let target = TargetId::new("devbox");
+    let missing = Address::new(&target, &"old-parent".into());
+    let group = yaac_core::sidebar::unresolved_workers_id(Some(&target));
+    app.ui.muted_open = false;
+    app.ui.archived_open = false;
+    app.ui.collapsed_groups.remove(&group);
+    let state = &mut app.client.state;
+    state.threads.retain(|key, _| key == &primary
+        || (scene == "legacy" && key == &parent)
+        || (scene != "legacy" && legacy.contains(key))
+        || (scene == "protected" && key == &pending));
+    if let Some(row) = state.threads.get_mut(&primary) {
+        row.summary.spawned_by = None;
+    }
+    if scene == "legacy" {
+        let template = state.summary(&parent).expect("the demo parent").clone();
+        let archived = &mut state.threads.get_mut(&parent).expect("the demo parent").summary;
+        archived.title = "Archived migration coordinator".into();
+        archived.archived = true;
+        archived.state = ThreadState::Idle;
+        archived.turn_active = None;
+        for (prefix, count, ancestry) in [
+            ("Archived migration worker", 52, parent.address()),
+            ("Imported maintenance worker", 25, missing),
+        ] {
+            for i in 1..=count {
+                let id = format!("{prefix}-{i}").replace(' ', "-").to_lowercase();
+                let key = ThreadKey::new(target.clone(), id.as_str());
+                let mut summary = template.clone();
+                summary.id = key.thread;
+                summary.title = format!("{prefix} {i}");
+                summary.spawned_by = Some(ancestry.clone());
+                summary.state = ThreadState::Idle;
+                summary.turn_active = None;
+                summary.reports_to_parent = None;
+                summary.children = 0;
+                summary.archived = false;
+                state.upsert_summary(&target, summary);
+            }
+        }
+        app.ui.panel = PanelMode::Docked;
+        app.open(&parent, None);
+        return;
+    }
+    for (index, (key, title)) in legacy.iter().zip([
+        "Update user settings",
+        "Review billing retries",
+        "Clean up the CI job",
+    ]).enumerate() {
+        let summary = &mut state.threads.get_mut(key).expect("demo worker").summary;
+        summary.title = title.into();
+        summary.spawned_by = Some(missing.clone());
+        summary.state = ThreadState::Idle;
+        summary.turn_active = None;
+        summary.reports_to_parent = None;
+        summary.archived = index == 2;
+        state.hints.remove(key);
+        let view = state.view.entry(key.clone()).or_default();
+        view.muted = index == 1;
+        view.dismissed = false;
+    }
+    if scene == "unfolded" {
+        app.ui.collapsed_groups.insert(group);
+    }
+    if scene == "protected" {
+        let summary = &mut state.threads.get_mut(&pending).expect("demo approval").summary;
+        summary.spawned_by = Some(missing);
+        summary.archived = true;
+        state.view.entry(pending.clone()).or_default().muted = true;
+        app.open(&pending, None);
+    } else {
+        app.open(&primary, None);
+    }
+}
+
 fn compaction_fixture(app: &mut YaacApp, scene: &str) {
     use serde_json::json;
     use yaac_protocol::{AgentMessageItem, InputPart, Item, ItemBody, ItemStatus, UserMessageItem};
@@ -906,7 +1008,46 @@ fn compaction_fixture(app: &mut YaacApp, scene: &str) {
     app.ui.timeline.force_hover = scene.ends_with("@hover").then_some(1);
 }
 
+fn spawn_fixture(app: &mut YaacApp, id: &str) {
+    use serde_json::json;
+    setup(app, "90");
+    let codex = threads::orchestrator();
+    let claude = threads::billing();
+    let (parent, child, wrapped) = if id.ends_with("from-codex") { (codex, claude, true) } else { (claude, threads::fix(), false) };
+    app.open(&parent, None);
+    let instance = app.client.state.summary(&child).unwrap().instance.as_str();
+    let target = app.client.state.target_name(&child.target);
+    let task = "Check the API migration and report what still needs review.";
+    let title = "Review the migration";
+    let mut args = json!({"title": title, "text": task, "target": target});
+    if !id.ends_with("unresolved") {
+        args["instance"] = json!(instance);
+    }
+    let input = if wrapped {
+        json!({"server":"yaac","tool":"spawn_thread","arguments":args})
+    } else {
+        args["name"] = json!("mcp__yaac__spawn_thread");
+        args
+    };
+    let item: yaac_protocol::Item = serde_json::from_value(json!({
+        "id":"feedback-spawn","turnId":"feedback-spawn","status":"inProgress","kind":"toolCall",
+        "tool":"mcp","title":"Starting a thread","input":input,
+        "agentCall":{"kind":"spawn","target":target,"title":title,"text":task},
+    })).expect("live-shaped spawn call");
+    let transcript = app.client.state.transcripts.get_mut(&parent).expect("parent fixture");
+    transcript.replace_all(vec![item], transcript.revision + 1);
+    transcript.prompts = None;
+    app.ui.expansion.toggle_line(&parent, &"feedback-spawn".into());
+    app.ui.scroll_to = None;
+    app.ui.scroll_end = true;
+    app.ui.layout_size = scene_size(id).map(Into::into);
+}
+
 pub(crate) fn setup(app: &mut YaacApp, id: &str) {
+    if id.starts_with("feedback-1280-spawn-") {
+        spawn_fixture(app, id);
+        return;
+    }
     if let Some((_, variant)) = id.strip_prefix("narrow-").and_then(|rest| rest.split_once('-')) {
         let base = match variant {
             "browser" | "browser-update" => "pane-wide-browser",
@@ -1005,7 +1146,7 @@ pub(crate) fn setup(app: &mut YaacApp, id: &str) {
         return;
     }
 
-    if matches!(id, "feedback-1280-code-prose" | "feedback-1280-code-languages") {
+    if matches!(id, "feedback-1280-code-prose" | "feedback-1280-code-languages" | "feedback-1280-glyphs") {
         use yaac_protocol::{AgentMessageItem, InputPart, Item, ItemBody, ItemStatus, UserMessageItem};
         setup(app, "03");
         let key = threads::billing();
@@ -1016,6 +1157,16 @@ pub(crate) fn setup(app: &mut YaacApp, id: &str) {
                 "Construção\nNão iniciou (spec aprovada)\nÍcones de projeto + Settings → Projects\n",
                 "Construção\nNão iniciou (spec aprovada)\nAba Housekeeping\nConstrução\nNão iniciou (spec aprovada)\n```",
             ))], op_id: None })
+        } else if id.ends_with("glyphs") {
+            ItemBody::AgentMessage(AgentMessageItem { text: concat!(
+                "| Stage | Status |\n| --- | --- |\n",
+                "| **Review** | ✅ Approved · Cancel→Delete |\n",
+                "| **Deploy** | ❌ Pending · Recheck↗ |\n\n",
+                "**Bold checks ✓ ✗ ✅ ❌ · arrows ← ↑ → ↓ ↔ ↗**\n\n",
+                "Math ≥ ≤ ≠ ± ∑ · ‘single’ and “double” · • ◦ ▪\n\n",
+                "Emoji 🚀 🎉 😀 🤔 👍 📎 🧪 🔧 🤖 💡 🔥 ✨\n\n",
+                "```text\n┌────┬────┐\n│ ✓  │ ✅ │\n└────┴────┘\nCancel→Delete ≥ ≤ ≠ ±\n```",
+            ).into() })
         } else {
             ItemBody::AgentMessage(AgentMessageItem { text: concat!(
                 "```rust\nlet Ações = \"construção\";\n```\n\n",
@@ -1068,6 +1219,24 @@ pub(crate) fn setup(app: &mut YaacApp, id: &str) {
         return;
     }
     if let Some((_, case)) = id.strip_prefix("feedback-").and_then(|scene| scene.split_once('-')) {
+        if matches!(case, "jump-reading" | "jump-running") {
+            setup(app, if case == "jump-running" { "143@process" } else { "03" });
+            let key = app.client.state.selected_thread().cloned().expect("jump fixture thread");
+            let transcript = app.client.state.transcripts.get_mut(&key).unwrap();
+            let lines = (1..=120).map(|line| format!("{line:02}. Read the current integration notes before adding the next change.  \n")).collect::<String>();
+            let item = yaac_protocol::Item {
+                id: "jump-prose".into(), turn_id: "jump-prose".into(), status: yaac_protocol::ItemStatus::Completed,
+                started_at: None, completed_at: None,
+                body: yaac_protocol::ItemBody::AgentMessage(yaac_protocol::AgentMessageItem { text: lines }),
+            };
+            transcript.replace_all(vec![item], transcript.revision + 1);
+            transcript.prompts = None;
+            app.ui.scroll_to = None;
+            app.ui.scroll_end = false;
+            app.ui.timeline.force_inset = Some(yaac_core::history::Anchor { item: "jump-prose".into(), offset: 137.0 });
+            app.ui.layout_size = scene_size(id).map(Into::into);
+            return;
+        }
         let base = match case {
             "request" => "25@budget",
             "markup" => "76",
@@ -1111,7 +1280,7 @@ pub(crate) fn setup(app: &mut YaacApp, id: &str) {
     if id == "39@large-paste" {
         setup(app, "39");
         let draft = yaac_core::attachments::DraftRef::Thread(threads::billing());
-        app.files.large_paste = Some(crate::files::LargePaste { draft, text: "Log from the failing run.\n".repeat(500) });
+        app.files.large_paste = Some(crate::files::LargePaste { draft, target: None, text: "Log from the failing run.\n".repeat(500) });
         return;
     }
     if id == "143@process" {
@@ -1460,6 +1629,40 @@ fn demo_update_caption(app: &mut YaacApp, id: &str) {
     };
 }
 
+pub(crate) fn family_archive_demo(app: &mut YaacApp, blocked: bool) {
+    use yaac_protocol::{
+        InstanceId, Sha256Hex, ThreadFamilyAction, ThreadFamilyBlocker, ThreadFamilyForecastParams,
+        ThreadFamilyMember, attach::HubThreadFamilyForecastResult,
+    };
+
+    let root = threads::orchestrator();
+    let selection = ThreadFamilyForecastParams { root: root.address(), action: ThreadFamilyAction::Archive };
+    let label = "Migration coordinator";
+    let mut members = Vec::new();
+    for (key, name) in [(root.clone(), label), (threads::billing(), "Review billing retries"), (threads::ci(), "Clean up the CI job")] {
+        let address = key.address();
+        let blockers = if blocked && key == threads::billing() {
+            vec![ThreadFamilyBlocker { address: address.clone(), code: "awaiting_user".into(),
+                detail: "This worker has an approval waiting for you.".into() }]
+        } else { Vec::new() };
+        members.push(ThreadFamilyMember {
+            parent: (key != root).then(|| root.address()),
+            title: name.into(), instance: InstanceId::new("demo"), store_key: "demo".into(),
+            native_id: key.thread.to_string(), incarnation: "demo".into(), revision: Sha256Hex::new("demo"),
+            archived: key == threads::ci(), native_scope: address.clone(), address, blockers,
+        });
+    }
+    app.open(&root, None);
+    app.client.family_archive_review = Some(yaac_core::family_archive::FamilyArchiveReview {
+        request_id: 0, selection: selection.clone(), root_title: label.into(), bulk: false,
+        result: Some(Ok(HubThreadFamilyForecastResult {
+            selection, members, blockers: vec![], digest: (!blocked).then(|| Sha256Hex::new("demo")),
+            windows_host_disk_unmeasured: (!blocked).then_some(true),
+            legacy_write: None,
+        })),
+    });
+}
+
 fn setup_scene(app: &mut YaacApp, id: &str) {
     let scenario = if matches!(id, "07" | "08" | "09") { Scenario::Fresh } else { Scenario::Fleet };
     app.reset_demo(scenario);
@@ -1497,6 +1700,166 @@ fn setup_scene(app: &mut YaacApp, id: &str) {
     }
     if let Some(scene) = id.strip_prefix("term-") {
         terminal(app, scene);
+        return;
+    }
+    if let Some(scene) = id.strip_prefix("worker-archive-") {
+        family_archive_demo(app, scene == "blocked");
+        let root = threads::orchestrator();
+        let root_address = root.address();
+        app.pump_demo();
+        let billing = threads::billing();
+        let ci = threads::ci();
+        for (key, row) in &mut app.client.state.threads {
+            if row.summary.spawned_by.as_ref() == Some(&root_address) && key != &billing && key != &ci {
+                row.summary.spawned_by = None;
+            }
+        }
+        for (key, title) in [(&billing, "Review billing retries"), (&ci, "Clean up the CI job")] {
+            if let Some(row) = app.client.state.threads.get_mut(key) {
+                row.summary.title = title.into();
+                row.summary.spawned_by = Some(root_address.clone());
+                row.summary.state = if scene == "blocked" && key == &billing {
+                    yaac_protocol::ThreadState::NeedsAttention
+                } else { yaac_protocol::ThreadState::Idle };
+                row.summary.archived = key == &ci || scene == "restore";
+            }
+            app.client.state.hints.remove(key);
+        }
+        if let Some(row) = app.client.state.threads.get_mut(&root) {
+            row.summary.title = "Migration coordinator".into();
+            row.summary.state = yaac_protocol::ThreadState::Idle;
+            row.summary.archived = matches!(scene, "restore" | "result");
+            row.summary.children = 2;
+        }
+        if let Some(view) = app.client.state.transcripts.get_mut(&root) {
+            view.active_turn = None;
+            let settled = view.items().iter().filter(|item| matches!(item.body,
+                yaac_protocol::ItemBody::UserMessage(_) | yaac_protocol::ItemBody::AgentMessage(_)))
+                .take(2).cloned().map(|mut item| {
+                    match &mut item.body {
+                        yaac_protocol::ItemBody::UserMessage(message) => message.parts = vec![
+                            yaac_protocol::InputPart::Text(yaac_protocol::TextPart {
+                                text: "Review billing retries and clean up the CI job.".into(),
+                                role: None, label: None,
+                            }),
+                        ],
+                        yaac_protocol::ItemBody::AgentMessage(message) => {
+                            message.text = if scene == "blocked" { "The billing review is waiting for approval." }
+                                else { "Both workers have finished the migration checks." }.into();
+                        }
+                        _ => {}
+                    }
+                    item.status = yaac_protocol::ItemStatus::Completed;
+                    item
+                }).collect();
+            view.replace_all(settled, view.revision.saturating_add(1));
+        }
+        let review = app.client.family_archive_review.as_mut().expect("family review fixture");
+        if scene == "restore" {
+            review.selection.action = yaac_protocol::ThreadFamilyAction::Restore;
+            if let Some(Ok(reviewed)) = &mut review.result {
+                reviewed.selection.action = yaac_protocol::ThreadFamilyAction::Restore;
+                for member in &mut reviewed.members { member.archived = true; }
+            }
+        } else if scene == "result" {
+            use yaac_protocol::{HousekeepingStatusResult, ThreadFamilyDisposition, ThreadFamilyMemberResult, ThreadFamilyStatus};
+            let review = app.client.family_archive_review.take().expect("family review fixture");
+            let reviewed = review.result.expect("fixture result").expect("valid fixture");
+            let mut result = HousekeepingStatusResult::new(ThreadFamilyStatus::Stopped);
+            result.windows_host_disk_unmeasured = Some(true);
+            result.members = reviewed.members.iter().enumerate().map(|(i, member)| ThreadFamilyMemberResult {
+                address: member.address.clone(), was_archived: member.archived,
+                archived: if i == 1 { None } else { Some(true) },
+                native_archived: None,
+                disposition: [ThreadFamilyDisposition::Done, ThreadFamilyDisposition::Blocked, ThreadFamilyDisposition::Already][i].clone(),
+                reason: (i == 1).then(|| "devbox disconnected before this worker was changed.".into()),
+            }).collect();
+            app.client.family_archive_report = Some(yaac_core::family_archive::FamilyArchiveReport {
+                cleanup_id: "fixture-family-report".into(), members: reviewed.members, result: Some(result), error: None,
+            });
+        }
+        return;
+    }
+    if let Some(scene) = id.strip_prefix("worker-archive-") {
+        family_archive_demo(app, scene == "blocked");
+        let root = threads::orchestrator();
+        let root_address = root.address();
+        app.pump_demo();
+        let billing = threads::billing();
+        let ci = threads::ci();
+        for (key, row) in &mut app.client.state.threads {
+            if row.summary.spawned_by.as_ref() == Some(&root_address) && key != &billing && key != &ci {
+                row.summary.spawned_by = None;
+            }
+        }
+        for (key, title) in [(&billing, "Review billing retries"), (&ci, "Clean up the CI job")] {
+            if let Some(row) = app.client.state.threads.get_mut(key) {
+                row.summary.title = title.into();
+                row.summary.spawned_by = Some(root_address.clone());
+                row.summary.state = if scene == "blocked" && key == &billing {
+                    yaac_protocol::ThreadState::NeedsAttention
+                } else { yaac_protocol::ThreadState::Idle };
+                row.summary.archived = key == &ci || scene == "restore";
+            }
+            app.client.state.hints.remove(key);
+        }
+        if let Some(row) = app.client.state.threads.get_mut(&root) {
+            row.summary.title = "Migration coordinator".into();
+            row.summary.state = yaac_protocol::ThreadState::Idle;
+            row.summary.archived = matches!(scene, "restore" | "result");
+            row.summary.children = 2;
+        }
+        if let Some(view) = app.client.state.transcripts.get_mut(&root) {
+            view.active_turn = None;
+            let settled = view.items().iter().filter(|item| matches!(item.body,
+                yaac_protocol::ItemBody::UserMessage(_) | yaac_protocol::ItemBody::AgentMessage(_)))
+                .take(2).cloned().map(|mut item| {
+                    match &mut item.body {
+                        yaac_protocol::ItemBody::UserMessage(message) => message.parts = vec![
+                            yaac_protocol::InputPart::Text(yaac_protocol::TextPart {
+                                text: "Review billing retries and clean up the CI job.".into(),
+                                role: None, label: None,
+                            }),
+                        ],
+                        yaac_protocol::ItemBody::AgentMessage(message) => {
+                            message.text = if scene == "blocked" { "The billing review is waiting for approval." }
+                                else { "Both workers have finished the migration checks." }.into();
+                        }
+                        _ => {}
+                    }
+                    item.status = yaac_protocol::ItemStatus::Completed;
+                    item
+                }).collect();
+            view.replace_all(settled, view.revision.saturating_add(1));
+        }
+        let review = app.client.family_archive_review.as_mut().expect("family review fixture");
+        if scene == "restore" {
+            review.selection.action = yaac_protocol::ThreadFamilyAction::Restore;
+            if let Some(Ok(reviewed)) = &mut review.result {
+                reviewed.selection.action = yaac_protocol::ThreadFamilyAction::Restore;
+                for member in &mut reviewed.members { member.archived = true; }
+            }
+        } else if scene == "result" {
+            use yaac_protocol::{HousekeepingStatusResult, ThreadFamilyDisposition, ThreadFamilyMemberResult, ThreadFamilyStatus};
+            let review = app.client.family_archive_review.take().expect("family review fixture");
+            let reviewed = review.result.expect("fixture result").expect("valid fixture");
+            let mut result = HousekeepingStatusResult::new(ThreadFamilyStatus::Stopped);
+            result.windows_host_disk_unmeasured = Some(true);
+            result.members = reviewed.members.iter().enumerate().map(|(i, member)| ThreadFamilyMemberResult {
+                address: member.address.clone(), was_archived: member.archived,
+                archived: if i == 1 { None } else { Some(true) },
+                native_archived: None,
+                disposition: [ThreadFamilyDisposition::Done, ThreadFamilyDisposition::Blocked, ThreadFamilyDisposition::Already][i].clone(),
+                reason: (i == 1).then(|| "devbox disconnected before this worker was changed.".into()),
+            }).collect();
+            app.client.family_archive_report = Some(yaac_core::family_archive::FamilyArchiveReport {
+                cleanup_id: "fixture-family-report".into(), members: reviewed.members, result: Some(result), error: None,
+            });
+        }
+        return;
+    }
+    if let Some(scene) = id.strip_prefix("worker-") {
+        worker_cascade_demo(app, scene);
         return;
     }
     match id {

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::json;
-use yaac_core::settings::skills::description_error;
+use yaac_core::settings::skills::validate_catalog_description;
 use yaac_hub::{DefaultConnectors, HubConfig, HubPaths, client::HubClient};
 use yaac_protocol::{CatalogSkill, CatalogSkillFile, CatalogSkillInfo, CatalogSkillSave, OpId, attach::names};
 use yaac_transport::LocalConfig;
@@ -68,7 +68,7 @@ fn settings_and_the_release_hub_validate_the_same_descriptions() {
             op_id: OpId::new(format!("preview-{index}")),
             previous_revision: None,
         };
-        let ui = description_error(description).map_or(Ok(()), |message| Err(message.to_owned()));
+        let ui = validate_catalog_description(description).map_err(str::to_owned);
         let hub = client.request_blocking(names::CATALOG_SKILL_SAVE, json!(request), WAIT)
             .map(|_| ())
             .map_err(|error| error.message);

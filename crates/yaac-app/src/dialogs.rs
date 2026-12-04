@@ -104,7 +104,9 @@ pub(crate) fn mute(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Act
     let cal_id = egui::Id::unique("mute-calendar");
     let was_open = d.calendar_open;
     // The calendar reads its keys before the dialog is drawn: claim them from the gate first.
-    ux_dialog::claim_keys(ctx);
+    if ux_dialog::is_top(ctx, "mute") {
+        ux_dialog::claim_keys(ctx);
+    }
     if d.calendar_open {
         calendar_keys(ctx, &mut d, now, zone);
     }
@@ -330,7 +332,29 @@ pub(crate) fn delete(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<A
     }
 }
 
-/// D111: "Archive <title>?" (screen 43) — Archive (Enter) or Cancel (Esc).
+pub(crate) const FAMILY_ARCHIVE_REVIEW: &str = "family-archive-review";
+pub(crate) const FAMILY_ARCHIVE_REPORT: &str = "family-archive-report";
+
+pub(crate) fn family_archive(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Action>) {
+    if let Some(review) = app.client.family_archive_review.as_ref() {
+        let d = review.dialog(|target| app.client.state.target_name(target).into());
+        let close = if d.confirm.is_some() { "Cancel" } else { "Close" };
+        match family_archive_window(ctx, &app.p, FAMILY_ARCHIVE_REVIEW, &d.title, &d.groups, d.confirm, close) {
+            Some(true) => actions.push(Action::ConfirmFamilyArchive),
+            Some(false) => app.client.family_archive_review = None,
+            None => {}
+        }
+    } else if let Some(report) = app.client.family_archive_report.as_ref() {
+        let check = report.can_check_status().then_some("Check status");
+        match family_archive_window(ctx, &app.p, FAMILY_ARCHIVE_REPORT, "Family archive and restore", &[vec![report.body()]], check, "Close") {
+            Some(true) => app.client.check_family_archive(report.cleanup_id.clone()),
+            Some(false) => app.client.close_family_archive_report(),
+            None => {}
+        }
+    }
+}
+
+/// D111: "Archive <title>?" — Archive (Enter) or Cancel (Esc).
 pub(crate) fn archive(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Action>) {
     let p = app.p;
     let Some(d) = app.ui.archive.take() else { return };
@@ -348,6 +372,29 @@ pub(crate) fn archive(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<
     if keep {
         app.ui.archive = Some(d);
     }
+}
+
+fn family_archive_window(
+    ctx: &egui::Context,
+    palette: &crate::theme::Palette,
+    id: &str,
+    title: &str,
+    groups: &[Vec<String>],
+    confirm: Option<&str>,
+    close_label: &str,
+) -> Option<bool> {
+    use yaac_core::dialog_view::{Action, Block, DialogView, DialogWidth};
+
+    let mut view = DialogView::new(id, title, DialogWidth::Confirm);
+    view.body.extend(groups.iter().map(|group| Block::prose(group.join("\n"))));
+    if let Some(label) = confirm {
+        view.actions.push(Action::primary("confirm", label).explicit(true));
+    }
+    view.actions.push(if close_label == "Cancel" { Action::cancel() } else { Action::close() });
+    ux_dialog::show(ctx, palette, &view).into_iter().find_map(|event| match event {
+        Event::Action(action) => Some(action == "confirm"),
+        _ => None,
+    })
 }
 
 /// "Update yaacd on <target> now?" — shown by **Update now** only while turns there would be

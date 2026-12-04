@@ -2,7 +2,7 @@
 //! unseen mark (D114), narrow rows (D115), ordering (D116), and the Needs-you button (D117).
 mod common;
 
-use common::{NOW, boot};
+use common::{NOW, boot, settle};
 use yaac_core::demo::threads;
 use yaac_core::thread_menu::{ArchiveDialog, DeleteDialog, MenuAction, MenuEntry, thread_menu};
 
@@ -46,7 +46,7 @@ fn the_thread_menu_has_the_owners_order() {
 
 #[test]
 fn muted_archived_and_capability_less_threads() {
-    let (mut c, _) = boot();
+    let (mut c, hub) = boot();
     let k = threads::billing();
     c.set_muted(&k, true);
     assert_eq!(
@@ -54,6 +54,8 @@ fn muted_archived_and_capability_less_threads() {
         ["Copy thread ID", "Rename", " · ", "Fork", "Move…", "Pin", "Unmute", "Change mute…", "Archive…", " · ", "Delete… [danger]"]
     );
     c.archive(&k);
+    assert!(!c.state.summary(&k).unwrap().archived);
+    settle(&mut c, &hub);
     assert_eq!(labels(&thread_menu(&c.state, &k, NOW)), ["Copy thread ID", "Rename", " · ", "Fork", "Unarchive", " · ", "Delete… [danger]"]);
     // A harness that cannot rename or archive: the entries are there, unavailable, with why.
     let b = threads::users();

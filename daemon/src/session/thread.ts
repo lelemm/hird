@@ -27,6 +27,7 @@ import type {
 import type { ExternalControl, MeshInputMessage, NativeId, TurnOverrides } from "../providers/types.js";
 import { Journal, type JournalOptions } from "./journal.js";
 import type { Projection } from "./items.js";
+import { PendingLedger } from "./pending-ledger.js";
 import { readJson, sha256Hex, writeJsonAtomic } from "../util/fsx.js";
 
 /** The immutable binding plus what YAAC itself knows about a thread (`thread.json`). */
@@ -82,6 +83,8 @@ export interface ThreadRecord {
    * the same instance, and what the harness last said of it. Never a mesh relation.
    */
   nativeParent?: NativeId | null;
+  /** Historical YAAC parent ID for display, scoped by this child’s native parent, instance and store. */
+  nativeParentThreadId?: string;
   subagent?: HarnessSubagent | null;
   /**
    * The key of the thread's attachment folder, fixed for its whole life. A thread started
@@ -91,6 +94,10 @@ export interface ThreadRecord {
   uploadsKey?: string | null;
   /** Archived from YAAC (the user touched it: never cut by the discovery caps). */
   userArchived?: boolean;
+  /** Archive was observed natively, but a late blocker kept the thread visible in YAAC. */
+  protectedArchive?: boolean;
+  /** Keep this journal after native Delete encountered late work. */
+  nativeDeleteInterrupted?: "removed" | "unverified";
   /** Outside the discovery caps at the last scan: not listed unless something keeps it. */
   capped?: boolean;
   /** Brought in by a lookup by id or an older-threads page; dropped again at a scan once nothing keeps it. */
@@ -179,6 +186,8 @@ export interface RequestRecord {
   turnId: TurnId;
   requestKind: string;
   state: RequestState;
+  /** Orders changes to this request independently of which file admitted them. */
+  ledgerRevision?: number;
   secretQuestions: string[];
   /** Only stored when the original tool approval was eligible for P342. */
   approval?: Extract<import("../providers/types.js").RaisedRequest, { requestKind: "approval" }>;
@@ -190,10 +199,39 @@ export interface RequestRecord {
     /** The user answered after the tool could no longer receive a result. */
     followupOp?: string;
   };
+  /** Repairs a crash between durable provider admission and transcript publication. */
+  openingItem?: Extract<Item, { kind: "request" }>;
+  /** A segment survived a restart with the request still unsettled. Only
+   * explicit harness events can settle it. */
+  recoveredPending?: true;
   submittedBy?: Driver | null;
   /** Set while yaacd answers it itself (P342): the never-ask mode that made it automatic. */
   automatic?: AutomaticResolution | null;
   resolution?: RequestResolution | null;
+}
+
+const requestStateOrder: Record<RequestState, number> = { pending: 0, submitted: 1, unknown: 2, expired: 3, resolved: 4 };
+
+function mergeRequestRecords(previous: RequestRecord, incoming: RequestRecord): RequestRecord {
+  const previousOrder = requestStateOrder[previous.state];
+  const incomingOrder = requestStateOrder[incoming.state];
+  const previousSettled = previousOrder >= requestStateOrder.expired;
+  const incomingSettled = incomingOrder >= requestStateOrder.expired;
+  if (previousSettled !== incomingSettled) return previousSettled ? previous : incoming;
+  // A refused automatic approval can legitimately go from submitted back to
+  // pending. Revisions distinguish that write from an old pending snapshot.
+  const previousRevision = previous.ledgerRevision ?? 0;
+  const incomingRevision = incoming.ledgerRevision ?? 0;
+  if (previousRevision !== incomingRevision) return previousRevision > incomingRevision ? previous : incoming;
+  // Older builds recorded no revision. Keep the strongest state they recorded.
+  return previousOrder > incomingOrder ? previous : incoming;
+}
+
+function retainPendingRequest(record: RequestRecord): RequestRecord {
+  if (record.state === "pending" && !record.meshQuestion && record.requestKind !== "meshPermission") {
+    record.recoveredPending = true;
+  }
+  return record;
 }
 
 /** Something that can start work in a thread: the dispatcher's unit. */
@@ -232,6 +270,13 @@ export function threadDirName(id: string): string {
 }
 
 export class ThreadRuntime {
+  private readonly requestLedger: PendingLedger<RequestRecord>;
+  private requestLedgerRevision = 0;
+  private readonly queueLedger: PendingLedger<QueuedEntry>;
+
+  get requestLedgerUnknown(): boolean { return this.requestLedger.isUnknown; }
+  get queueLedgerUnknown(): boolean { return this.queueLedger.isUnknown; }
+
   journal: Journal | null = null;
   projection: Projection | null = null;
   projectionLoading: Promise<Projection> | null = null;
@@ -244,6 +289,7 @@ export class ThreadRuntime {
   external: ExternalControl = { external: false };
   lastStatus: string | null = null;
   requests = new Map<string, RequestRecord>();
+
   queue: Work[] = [];
   dispatching = false;
   /** Owns the thread from the manual compaction request through native completion. */
@@ -273,7 +319,20 @@ export class ThreadRuntime {
   constructor(
     public record: ThreadRecord,
     readonly dir: string,
-  ) {}
+  ) {
+    this.requestLedger = new PendingLedger(path.join(dir, "requests.json"), (entry): entry is RequestRecord => {
+      const request = entry as RequestRecord | null;
+      return !!request && typeof request.requestId === "string" && typeof request.state === "string" &&
+        Object.hasOwn(requestStateOrder, request.state) &&
+        (request.ledgerRevision === undefined || (Number.isSafeInteger(request.ledgerRevision) && request.ledgerRevision > 0)) &&
+        typeof request.itemId === "string" && typeof request.turnId === "string" && Array.isArray(request.secretQuestions);
+    }, (entry) => entry.requestId, (entry) => JSON.stringify([entry.requestId, entry.turnId, entry.itemId]),
+    mergeRequestRecords, path.join(dir, "journal"));
+    this.queueLedger = new PendingLedger(path.join(dir, "queue.json"), (entry): entry is QueuedEntry => {
+      const queued = entry as QueuedEntry | null;
+      return !!queued && typeof queued.queueId === "string" && Array.isArray(queued.input);
+    }, (entry) => entry.queueId, (entry) => entry.queueId, (previous) => previous);
+  }
 
   get id(): string {
     return this.record.id;
@@ -302,30 +361,42 @@ export class ThreadRuntime {
     }
   }
 
-  saveRequests(): void {
-    if (!this.deleted) writeJsonAtomic(path.join(this.dir, "requests.json"), [...this.requests.values()]);
+  saveRequests(changed: RequestRecord): void {
+    if (this.deleted) return;
+    changed.ledgerRevision = ++this.requestLedgerRevision;
+    this.mergeRequests(this.requestLedger.record(changed, retainPendingRequest) ?? []);
+  }
+
+  get hasSpilledRequests(): boolean { return this.requestLedger.hasSpill; }
+
+  spillRequest(changed: RequestRecord): void {
+    this.requestLedger.spill(retainPendingRequest(changed));
+  }
+
+  retryRequestLedger(): void {
+    this.mergeRequests(this.requestLedger.retryRecovery());
+  }
+
+  private mergeRequests(records: RequestRecord[]): void {
+    for (const record of records) {
+      this.requestLedgerRevision = Math.max(this.requestLedgerRevision, record.ledgerRevision ?? 0);
+      // Keep live objects used by the original request's waiter.
+      if (!this.requests.has(record.requestId)) this.requests.set(record.requestId, record);
+    }
   }
 
   loadRequests(): void {
-    let list: RequestRecord[] | undefined;
-    try {
-      list = readJson<RequestRecord[]>(path.join(this.dir, "requests.json"));
-    } catch {
-      list = undefined;
-    }
-    for (const r of list ?? []) this.requests.set(r.requestId, r);
+    this.mergeRequests(this.requestLedger.load(retainPendingRequest));
   }
 
-  saveQueue(): void {
-    if (!this.deleted) writeJsonAtomic(path.join(this.dir, "queue.json"), this.userQueue);
+  saveQueue(prospective = this.userQueue, changes = prospective): void {
+    if (this.deleted) return;
+    const combined = this.queueLedger.save(prospective, changes);
+    this.userQueue = combined ?? prospective;
   }
 
   loadQueue(): void {
-    try {
-      this.userQueue = readJson<QueuedEntry[]>(path.join(this.dir, "queue.json")) ?? [];
-    } catch {
-      this.userQueue = [];
-    }
+    this.userQueue = this.queueLedger.load();
   }
 
   pendingRequestCount(): number {

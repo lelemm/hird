@@ -60,6 +60,19 @@ pub(crate) struct CommanderUi {
     keys: Keys,
 }
 
+#[cfg(test)]
+impl CommanderUi {
+    /// Tests: the highlighted entry.
+    pub(crate) fn cursor(&self) -> Option<usize> {
+        self.menu.cursor
+    }
+
+    /// Tests: the query field's widget.
+    pub(crate) fn query_widget() -> egui::Id {
+        query_id()
+    }
+}
+
 /// Arrows, Enter, Esc and Backspace-on-empty, taken by the dispatcher.
 #[derive(Clone, Copy, Debug, Default)]
 struct Keys {
@@ -193,21 +206,30 @@ pub(crate) fn sidebar_order(app: &YaacApp) -> Vec<yaac_core::ThreadKey> {
         .collect()
 }
 
-/// The keyboard, once per frame, before anything is drawn.
-pub(crate) fn dispatch(app: &mut YaacApp, ctx: &egui::Context, actions: &mut Vec<Action>) {
+/// The keyboard, once per frame, before anything is drawn: takes the shortcuts' keys (no
+/// focused field sees them); their commands run from `run_pending`.
+pub(crate) fn dispatch(app: &mut YaacApp, ctx: &egui::Context) {
     // The request card that has focus (last frame's), for the Commander's Allow and Deny.
     let card = app.ui.card_focus.take();
-    // Settings → Keyboard is recording a chord: the next press is that chord.
+    // Settings → Keyboard is recording a chord: the next press is that chord — while the
+    // recorder is on screen; off screen, capture ends (it never takes a key unseen).
     if app.ui.set.keys.recording.is_some() {
-        crate::keyboard::capture(app, ctx);
-        return;
+        if !crate::keyboard::recorder_on_screen(app, ctx) {
+            app.ui.set.keys.recording = None;
+        } else {
+            if let Some(c) = crate::keyboard::capture(app, ctx) {
+                crate::keyboard::commit(app, c);
+            }
+            return;
+        }
     }
     // A focused terminal gets every key except the terminal commands (docs/13-terminal.md#the-tab).
     let in_terminal = crate::terminal_ui::focused(ctx);
     // Ctrl+V arrives as a key (`clipboard_shortcuts` is off): see `YaacApp::paste`.
     let paste = !in_terminal && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::V) || i.consume_key(Modifiers::NONE, Key::Paste) || (cfg!(windows) && i.consume_key(Modifiers::SHIFT, Key::Insert)));
     if paste {
-        app.paste(ctx);
+        // Read when the shortcuts act (`YaacApp::run_shortcuts`), for the field that takes it then.
+        app.ui.paste_pending = true;
     }
     // A dialog owns the keyboard: no window key reaches what is under it.
     if crate::ux_dialog::any_open(ctx) {
@@ -280,19 +302,29 @@ pub(crate) fn dispatch(app: &mut YaacApp, ctx: &egui::Context, actions: &mut Vec
             false
         });
     });
-    for (cmd, type_after) in hits {
+    // They act right after (`run_pending`), once the paste and the tab switcher have taken theirs.
+    app.ui.pending_commands.extend(hits.into_iter().map(|(cmd, type_after)| (cmd, type_after, card.clone())));
+    if app.ui.menu.is_some() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        app.ui.menu = None;
+    }
+}
+
+/// Runs the commands the dispatcher matched this pass — none when a dialog owns the window
+/// (`owned`): those keys are the dialog's.
+pub(crate) fn run_pending(app: &mut YaacApp, ctx: &egui::Context, owned: bool, actions: &mut Vec<Action>) {
+    let pending = std::mem::take(&mut app.ui.pending_commands);
+    if owned {
+        return;
+    }
+    for (cmd, type_after, card) in pending {
         if cmd == Cmd::Commander && let Some(palette) = app.ui.commander.take() {
             palette.return_focus(ctx);
             continue;
         }
-        let card = card.clone();
         let avail = with_ctx(app, card.as_ref(), |c| cmds::availability(cmd, c));
         if avail.enabled() {
             run(app, ctx, cmd, card, type_after, actions);
         }
-    }
-    if app.ui.menu.is_some() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-        app.ui.menu = None;
     }
 }
 
@@ -482,7 +514,8 @@ pub(crate) fn run(app: &mut YaacApp, ctx: &egui::Context, cmd: Cmd, card: Option
         }
         Cmd::Paste => {
             app.ui.focus_composer = true;
-            app.paste_into(app.open_composer());
+            let target = app.paste_owner(ctx);
+            app.paste_into(app.open_composer(), Some(target));
         }
         Cmd::Fast => {
             let on = with_ctx(app, None, |c| cmds::control_row(c).and_then(|r| r.fast).map(|f| f.on || f.ultrafast_on));
@@ -1018,7 +1051,8 @@ mod tests {
             let screen_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0)));
             let mut output = ctx.run_ui(egui::RawInput { screen_rect, events, ..egui::RawInput::default() }, |ui| {
                 let mut actions = Vec::new();
-                dispatch(&mut app, ui.ctx(), &mut actions);
+                dispatch(&mut app, ui.ctx());
+                run_pending(&mut app, ui.ctx(), false, &mut actions);
                 show(ui.ctx(), &mut app, &mut actions);
                 assert!(actions.is_empty());
             });

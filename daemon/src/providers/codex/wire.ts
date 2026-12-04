@@ -73,6 +73,7 @@ export interface Thread {
   sessionId?: string;
   forkedFromId?: string | null;
   parentThreadId?: string | null;
+  attachedToThreadId?: string | null;
   preview?: string;
   model?: string | null;
   reasoningEffort?: string | null;

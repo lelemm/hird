@@ -14,7 +14,7 @@ pub(crate) fn focus_ring(ui: &Ui, rect: Rect, p: &Palette) {
 
 /// A disclosure that opens and closes what is under it (plan §4, no chevron): a small quiet
 /// button — caption text in secondary ink, 24 high, a hover plate, the focus ring — whose
-/// label the caller words for each state (`Show raw call` / `Hide raw call`). Returns true
+/// label the caller supplies for each state. Returns true
 /// when clicked.
 pub(crate) fn disclosure_row(ui: &mut Ui, p: &Palette, label: &str, open: bool, id: egui::Id) -> bool {
     use yaac_core::design::{control, radius, text};
@@ -22,7 +22,7 @@ pub(crate) fn disclosure_row(ui: &mut Ui, p: &Palette, label: &str, open: bool, 
     let g = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), font, p.text2));
     let w = g.size().x + control::PAD_X_SMALL * 2.0;
     let (rect, _) = ui.allocate_exact_size(vec2(w, control::HEIGHT_SMALL), Sense::hover());
-    let resp = ui.interact(rect, id, Sense::click());
+    let resp = crate::ux::interact(ui, rect, id, Sense::click());
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, label));
     let st = crate::ux::interaction(&resp);
     let fill = if st.pressed { Some(p.pressed) } else if st.hovered { Some(p.hover) } else { None };

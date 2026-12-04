@@ -236,6 +236,7 @@ pub fn sidebar_row(state: &AppState, section: &Section, row: &ThreadRow) -> RowV
         RowRight::Age(a) => a.clone(),
         RowRight::Machine { name, muted } => if *muted { format!("{name} · muted") } else { name.clone() },
         RowRight::Until(u) => u.clone(),
+        RowRight::WorkerFlags(flags) => (*flags).to_owned(),
     };
     let pr = crate::pr::badge_of(state, &row.key).as_ref().and_then(PrItem::of);
     let forked = state.summary(&row.key).is_some_and(|s| s.forked_from.is_some());

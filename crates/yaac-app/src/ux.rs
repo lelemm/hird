@@ -87,6 +87,9 @@ pub(crate) fn reveal_focus(ui: &Ui, id: egui::Id, rect: Rect) -> bool {
 /// Keep keyboard and assistive activation from clicking a clipped control. Pointer input
 /// still uses egui's clipped hit, including partially visible controls the user can see.
 pub(crate) fn scroll_control(ui: &Ui, mut response: Response) -> Response {
+    if response.enabled() && (response.sense.is_focusable() || response.sense.senses_click() || response.sense.senses_drag()) {
+        crate::thread::protect_from_jump(ui, response.interact_rect);
+    }
     if !fully_visible(&response) {
         if response.gained_focus() || crate::ux_side::last_input_was_key(ui.ctx()) {
             reveal_focus(ui, response.id, response.rect);

@@ -25,6 +25,8 @@ pub(crate) struct Renderer {
     switch_hold: Option<yaac_core::keys::Chord>,
     split_bounds: Option<(ThreadKey, egui::Rect, egui::Rect)>,
     split_focus: std::collections::HashMap<ThreadKey, ViewFocus>,
+    /// What the tab switcher took this pass, applied at its end (`switch_apply`).
+    switch_input: Option<SwitchInput>,
     edits: std::collections::HashMap<u64, String>,
     invalid_addresses: std::collections::HashSet<u64>,
     pub(crate) external_address: String,
@@ -156,14 +158,19 @@ pub(crate) const BAR_H: f32 = shell::TITLEBAR;
 /// The chat column's minimum width beside the pane (P314), and the pane's.
 
 /// Consume the configured switcher chord before the focused pane handles its own keys.
+/// The thread whose full-screen tabs the switcher cycles now: the selected one, when it can
+/// switch (not under a dialog, the Commander or Settings, the window focused).
+fn switch_target(app: &YaacApp, ctx: &egui::Context) -> Option<ThreadKey> {
+    let focused = ctx.input(|i| i.focused);
+    app.client.state.selected_thread().filter(|key| {
+        focused && !app.ui.settings && app.ui.commander.is_none() && !crate::ux_dialog::any_open(ctx) && app.browsers.can_switch_tabs(key)
+    }).cloned()
+}
+
 pub(crate) fn switch_keys(app: &mut YaacApp, ctx: &egui::Context) {
     use yaac_core::commands::Cmd::CycleFullscreenTabs;
     // A dialog owns the keyboard: no tab switching under it.
-    let key = app.client.state.selected_thread().filter(|key| {
-        !app.ui.settings && app.ui.commander.is_none() && !crate::ux_dialog::any_open(ctx) && app.browsers.can_switch_tabs(key)
-    }).cloned();
-    let focused = ctx.input(|i| i.focused);
-    let key = key.filter(|_| focused);
+    let key = switch_target(app, ctx);
     app.browsers.retain_tab_switch(key.as_ref());
     let Some(key) = key else {
         app.preview_ui.switch_hold = None;
@@ -193,6 +200,29 @@ pub(crate) fn switch_keys(app: &mut YaacApp, ctx: &egui::Context) {
         });
         input.modifiers
     });
+    // It acts at the end of the pass, once its clicks have taken effect (`switch_apply`).
+    app.preview_ui.switch_input = Some(SwitchInput { hits, cancelled, modifiers });
+}
+
+/// The tab switcher's keys of one pass (its target is found when it acts: `switch_apply`).
+struct SwitchInput {
+    hits: Vec<yaac_core::keys::Chord>,
+    cancelled: bool,
+    modifiers: egui::Modifiers,
+}
+
+/// The tab switcher acts on what it took this pass — or stands down, when a dialog owns the
+/// input by its end (`owned`: one a click opened or brought on screen).
+pub(crate) fn switch_apply(app: &mut YaacApp, ctx: &egui::Context, owned: bool) {
+    let Some(SwitchInput { hits, cancelled, modifiers }) = app.preview_ui.switch_input.take() else { return };
+    // The target as it is now — after this pass's clicks (one may have selected another
+    // thread) — never the one when the keys were taken.
+    let key = switch_target(app, ctx).filter(|_| !owned);
+    app.browsers.retain_tab_switch(key.as_ref());
+    let Some(key) = key else {
+        app.preview_ui.switch_hold = None;
+        return;
+    };
     if cancelled {
         app.browsers.finish_tab_switch(&key, false);
         app.preview_ui.switch_hold = None;

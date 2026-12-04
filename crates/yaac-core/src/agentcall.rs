@@ -36,6 +36,8 @@ pub struct Pill {
     pub key: Option<ThreadKey>,
     /// The item to land on in that thread (the message's other end), when known.
     pub at: Option<ItemId>,
+    /// A mesh worker whose instance is still unknown while the spawn runs.
+    pub starting: bool,
 }
 
 /// The identity and live state shown beside a named agent in the transcript.
@@ -44,6 +46,8 @@ pub struct InlineAgent {
     pub kind: Option<String>,
     pub provider: Option<String>,
     pub finished: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub starting: bool,
 }
 
 impl InlineAgent {
@@ -53,6 +57,7 @@ impl InlineAgent {
             kind: provider.map(|p| p.kind.to_string()),
             provider: provider.map(|p| p.display_name.clone()),
             finished: display(state, map, key).mark == Mark::Done,
+            starting: false,
         }
     }
 
@@ -69,6 +74,7 @@ impl InlineAgent {
         if identity.kind.is_none() {
             identity.kind.clone_from(&pill.kind);
         }
+        identity.starting = pill.starting;
         identity
     }
 }
@@ -274,6 +280,7 @@ pub fn pill(state: &AppState, caller: &ThreadKey, r: &AgentRef) -> Pill {
             machine: (k.target != caller.target).then(|| state.target_name(&k.target)),
             key,
             at: None,
+            starting: false,
         },
         None => {
             let label = if r.parent {
@@ -285,7 +292,7 @@ pub fn pill(state: &AppState, caller: &ThreadKey, r: &AgentRef) -> Pill {
             // no harness YAAC can name.
             let kind = harness_own.then(|| state.provider_of(caller).map(|p| p.kind.to_string())).flatten();
             let machine = r.address.as_ref().and_then(|a| a.target()).filter(|t| *t != caller.target).map(|t| state.target_name(&t));
-            Pill { label, kind, machine, key: None, at: None }
+            Pill { label, kind, machine, key: None, at: None, starting: false }
         }
     }
 }
@@ -360,6 +367,43 @@ fn outcome_word(o: &AgentCallOutcome, detail: Option<&str>) -> String {
     }
 }
 
+/// Both adapters keep the mesh MCP arguments in ToolCallItem.input. A native subagent has
+/// no mesh tool signature, even though it can share the same structured spawn kind.
+fn mesh_spawn_args(item: &Item) -> Option<&serde_json::Value> {
+    let (tool, _) = of(item)?;
+    let input = tool.input.as_ref()?;
+    let mesh = input.get("name").and_then(serde_json::Value::as_str) == Some("mcp__yaac__spawn_thread")
+        || (input.get("server").and_then(serde_json::Value::as_str) == Some("yaac")
+            && input.get("tool").and_then(serde_json::Value::as_str) == Some("spawn_thread"));
+    mesh.then(|| input.get("arguments").filter(|args| args.is_object()).unwrap_or(input))
+}
+
+fn spawn_target<'a>(state: &'a AppState, caller: &ThreadKey, target: Option<&str>) -> Option<&'a crate::state::TargetRecord> {
+    let Some(name) = target.map(str::trim).filter(|name| !name.is_empty() && *name != "local") else {
+        return state.target(&caller.target);
+    };
+    state.target(&yaac_protocol::TargetId::new(name)).or_else(|| {
+        state.targets.iter().find(|target| target.entry.name.as_str().eq_ignore_ascii_case(name))
+    })
+}
+
+fn spawn_provider<'a>(target: &'a crate::state::TargetRecord, instance: &str) -> Option<&'a yaac_protocol::ProviderDescriptor> {
+    let name = instance.trim();
+    if name.is_empty() {
+        return None;
+    }
+    target.provider(&yaac_protocol::InstanceId::new(name)).or_else(|| {
+        // The daemon also accepts a unique display-name match or a kind alias supplied by
+        // the caller. Read those aliases from this target's descriptors.
+        let name = name.to_lowercase();
+        let mut matches = target.providers.iter().filter(|p| {
+            p.kind.as_str().eq_ignore_ascii_case(&name) || p.display_name.to_lowercase().contains(&name)
+        });
+        let first = matches.next()?;
+        matches.next().is_none().then_some(first)
+    })
+}
+
 /// The line an agent call becomes, in thread `caller`.
 pub fn line(state: &AppState, map: &AttentionMap, caller: &ThreadKey, t: Option<&Transcript>, item: &Item, call: &AgentCall) -> CallLine {
     let in_progress = item.status == ItemStatus::InProgress;
@@ -407,18 +451,32 @@ pub fn line(state: &AppState, map: &AttentionMap, caller: &ThreadKey, t: Option<
             }
         }
         AgentCallKind::Spawn => {
-            let harness_own = call.peers.iter().all(|r| r.address.is_none());
+            let mesh = mesh_spawn_args(item);
+            let harness_own = mesh.is_none() && call.peers.iter().all(|r| r.address.is_none())
+                && of(item).is_some_and(|(tool, _)| tool.tool == yaac_protocol::ToolKind::Subagent);
+            let target = mesh.and_then(|args| spawn_target(state, caller,
+                args.get("target").and_then(serde_json::Value::as_str).or(call.target.as_deref())));
+            let instance = mesh.and_then(|args| args.get("instance")).and_then(serde_json::Value::as_str);
+            let requested = target.zip(instance).and_then(|(target, instance)| spawn_provider(target, instance));
             l.lead = if harness_own { "Subagent".to_owned() } else if in_progress { "Starting".to_owned() } else { "Started".to_owned() };
             if pills.is_empty() || (harness_own && pills.iter().all(|p| p.key.is_none())) {
-                // A harness's sub-agent that is not a thread: the pill is the work's name.
+                // A pending spawn uses its requested instance until the worker has an indexed
+                // thread. Only a native subagent belongs to the calling harness by definition.
                 let label = call.title.clone().or_else(|| pills.first().map(|p| p.label.clone())).unwrap_or_else(|| "an agent".to_owned());
-                let kind = state.provider_of(caller).map(|p| p.kind.to_string());
-                pills = vec![Pill { label, kind, machine: None, key: None, at: None }];
-            } else if let Some(title) = &call.title
-                && pills.len() == 1
-                && pills[0].key.is_none()
-            {
-                pills[0].label = title.clone();
+                let provider = if harness_own { state.provider_of(caller) } else { requested };
+                let kind = provider.map(|p| p.kind.to_string());
+                let machine = target.filter(|t| t.entry.id != caller.target).map(|t| t.entry.name.to_string());
+                pills = vec![Pill { label, kind, machine, key: None, at: None, starting: false }];
+            } else if let [pill] = pills.as_mut_slice() {
+                if pill.key.is_none() && let Some(title) = &call.title {
+                    pill.label.clone_from(title);
+                }
+                if pill.kind.is_none() || (!harness_own && pill.key.is_none()) {
+                    pill.kind = requested.map(|p| p.kind.to_string());
+                }
+            }
+            for pill in &mut pills {
+                pill.starting = in_progress && !harness_own && pill.kind.is_none();
             }
             let model = match pills.first().and_then(|p| p.key.as_ref()) {
                 Some(k) => crate::agents::model_label(state, k).or_else(|| call.model.clone()),
@@ -586,7 +644,7 @@ mod one_line_tests {
     use super::{CallLine, Pill};
 
     fn pill(label: &str) -> Pill {
-        Pill { label: label.into(), kind: None, machine: Some("devbox".into()), key: None, at: None }
+        Pill { label: label.into(), kind: None, machine: Some("devbox".into()), key: None, at: None, starting: false }
     }
 
     #[test]

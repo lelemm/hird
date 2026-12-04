@@ -301,7 +301,17 @@ test("codex + session layer: threads archived in Codex are listed and marked arc
   ]);
   fake.handlers.set("account/read", () => ({ account: { type: "apiKey" }, requiresOpenaiAuth: true }));
   fake.handlers.set("model/list", () => ({ data: [], nextCursor: null }));
-  fake.handlers.set("thread/list", (p) => ({ data: [...store.values()].filter((e) => e.archived === (p.archived === true)).map((e) => e.thread), nextCursor: null }));
+  fake.handlers.set("thread/list", (p) => ({
+    // Both fixtures are independent roots. Honor the native scope filters used to verify that.
+    data: [...store.values()].filter((entry) =>
+      entry.archived === (p.archived === true)
+      && !p.ancestorThreadId
+      && !p.attachedToThreadId
+      && (!p.includedThreadIds || p.includedThreadIds.includes(entry.thread.id))
+    ).map((entry) => entry.thread),
+    nextCursor: null,
+  }));
+  fake.handlers.set("thread/loaded/list", () => ({ data: [], nextCursor: null }));
   fake.handlers.set("thread/read", (p) => ({ thread: store.get(p.threadId)!.thread }));
   fake.handlers.set("thread/archive", (p) => {
     store.get(p.threadId)!.archived = true;

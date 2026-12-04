@@ -5,6 +5,9 @@ do. Each row shows the command's name, a one-line explanation of what selecting 
 its key binding when it has one. Every command below is in the Commander; the ones with a key
 are also reachable directly. Every key is **rebindable** in Settings → Keyboard.
 
+In egui the Commander opens as a menu inside the window. In a narrow window, **Search threads**
+opens the sidebar drawer and focuses its search field.
+
 Rules:
 
 - A command that does not apply right now (no thread open, the harness lacks the capability,

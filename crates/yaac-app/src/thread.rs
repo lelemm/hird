@@ -871,8 +871,8 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     // egui's bars are hidden: the transcript's scrollbar is painted below (spec-shell §1, the
     // 12 gutter at the region's right end, reserved always).
     use yaac_core::design::{control, space};
-    // Jump to bottom owns its own band above the composer. The scrolling transcript,
-    // including its pointer hits, stops above that band at every width.
+    // Keep context above the jump control when navigating, but paint and hit-test the
+    // transcript down to the composer. The control finds a clear spot over that view.
     let available = ui.available_height();
     if app.ui.focus_card.is_some() && ui.rect_contains_pointer(ui.available_rect_before_wrap())
         && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::MouseWheel { delta, .. } if delta.y != 0.0)))
@@ -894,9 +894,9 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     }
     let jumping = app.ui.scroll_to.is_some() || app.ui.timeline.go_to.is_some()
         || app.ui.timeline.force_inset.is_some() || app.ui.restore.is_some();
-    let at_end = app.ui.scroll_end || app.ui.at_end.as_ref() == Some(key);
+    let following_end = app.ui.scroll_end || app.ui.at_end.as_ref() == Some(key);
     let was_away = app.ui.away_from_end.as_ref().is_some_and(|(thread, _)| thread == key);
-    let away = t.history_away || jumping || (!at_end && was_away);
+    let away = t.history_away || jumping || (!following_end && was_away);
     let band_height = yaac_core::timeline::JUMP_BAND;
     let can_show_jump = available >= band_height + control::HEIGHT && (t.history_away || total > available);
     let jump_band = if !preview && can_show_jump && away {
@@ -912,10 +912,11 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         .animated(false)
         .auto_shrink([false, false])
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-        .stick_to_bottom(!t.history_away);
+        .stick_to_bottom(!t.history_away && following_end && !jumping);
     let drag_id = egui::Id::unique(("transcript-scroll-drag", key.to_string()));
     // An item gone to, kept in place while the heights around it are measured.
     let mut pinned: Option<(yaac_protocol::ItemId, usize, f32, f32)> = None;
+    let mut jumped_to_end = false;
     let dragged_to = ui.ctx().data_mut(|d| d.remove_temp::<f32>(drag_id));
     let layout_changed = !preview && ui.ctx().data_mut(|d| {
         let id = egui::Id::unique("transcript-layout");
@@ -989,7 +990,8 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         // only moves the offset when a pass ends, so content that grew would be drawn one pass
         // late, below the view. A jump to the end goes to the end itself, not past it.
         let was_at_end = app.ui.at_end.as_ref() == Some(key);
-        if (t.is_loaded() && std::mem::take(&mut app.ui.scroll_end)) || was_at_end {
+        jumped_to_end = t.is_loaded() && std::mem::take(&mut app.ui.scroll_end);
+        if jumped_to_end || was_at_end {
             sa = sa.vertical_scroll_offset((total - available).max(0.0));
         } else if let Some((_, id, off)) = app.ui.scroll_anchor.as_ref().filter(|(k, ..)| k == key)
             && let Some(i) = idents.iter().position(|x| x == id)
@@ -1031,13 +1033,17 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
             geom.drawn_offset = view.top();
         }
         ui.set_height(total);
-        // The footer shortens the interactive clip, while the scroll extent stays stable.
-        // Removing it at the newest item must not move content against the wheel.
         let clip = ui.clip_rect();
-        // The rail is fixed to the chat body. Only transcript content and its scrollbar
-        // yield room to the jump button.
+        // The rail and transcript keep their full extent as the jump control appears.
         rail_area = clip;
-        area = clip.with_max_y((clip.bottom() - jump_band).max(clip.top()));
+        area = clip;
+        if jump_band > 0.0 {
+            ui.data_mut(|data| data.insert_temp(jump_targets_id(), Some(JumpTargets {
+                band: clip.with_min_y(clip.bottom() - jump_band),
+                layer: ui.layer_id(),
+                hits: Vec::new(),
+            })));
+        }
         // Row plates may outdent into the side margins. Their paint and interactions stop
         // at the timeline rail on the left and the scroll track on the right.
         let right_inset = if column_margin(ui.ctx()) == yaac_core::design::shell::PILL_GUTTER {
@@ -1189,11 +1195,15 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         });
         ui.data_mut(|d| d.remove::<egui::Id>(transcript_scroll_id()));
     });
+    let jump_targets = ui.data_mut(|d| d.remove_temp::<Option<JumpTargets>>(jump_targets_id())).flatten();
     if repositioning {
         ui.spacing_mut().scroll.kinetic = kinetic;
     }
     // Re-measure changed blocks before showing the frame.
     if changed {
+        if jumped_to_end {
+            app.ui.scroll_end = true;
+        }
         ui.ctx().request_discard("a transcript block changed height");
         if !ui.ctx().will_discard() {
             ui.ctx().request_repaint();
@@ -1208,7 +1218,8 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     let view_rect = out.inner_rect.intersect(area);
     let scroll_range = (out.content_size.y - out.inner_rect.height()).max(0.0);
     if let Some(target) = reveal {
-        let delta = if target.top() < view_rect.top() { target.top() - view_rect.top() } else { (target.bottom() - view_rect.bottom()).max(0.0) };
+        let reveal_bottom = view_rect.bottom() - jump_band;
+        let delta = if target.top() < view_rect.top() { target.top() - view_rect.top() } else { (target.bottom() - reveal_bottom).max(0.0) };
         let next = (view_top + delta).clamp(0.0, scroll_range);
         if (next - view_top).abs() > 0.5 {
             ui.ctx().data_mut(|d| d.insert_temp(drag_id, next));
@@ -1287,9 +1298,21 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     }
     // Away from the newest message (D142): remember how many messages there were when the
     // view left the bottom, and offer a way back above the composer.
-    let at_end = !t.history_away && out.state.clamped_offset().y + out.inner_rect.height() >= out.content_size.y - 8.0;
+    // An extra pass can reach the end of an estimated extent while an item is being
+    // revealed. Wait for a frame without remeasurement before following new messages.
+    let frame = ui.ctx().cumulative_frame_nr();
+    let measured_id = egui::Id::unique("transcript-measured-frame");
+    let measured = ui.ctx().data_mut(|data| {
+        if changed {
+            data.insert_temp(measured_id, (key.clone(), frame));
+        }
+        data.get_temp::<(ThreadKey, u64)>(measured_id)
+            .is_some_and(|(thread, measured_frame)| &thread == key && measured_frame == frame)
+    });
+    let can_follow = !t.history_away && (!measured || (following_end && !jumping));
+    let at_end = can_follow && out.state.clamped_offset().y + out.inner_rect.height() >= out.content_size.y - 8.0;
     // Exactly at the end: egui's own test for sticking to it.
-    let stuck = !t.history_away && out.state.unclamped_offset().y + out.inner_rect.height() >= out.content_size.y - 0.5;
+    let stuck = can_follow && out.state.unclamped_offset().y + out.inner_rect.height() >= out.content_size.y - 0.5;
     app.ui.at_end = stuck.then(|| key.clone());
     // What the next pass keeps in place (D163): the block reaching into the top of the view,
     // as a browser's scroll anchoring does. Its own growth (a reply streaming into it) is
@@ -1316,6 +1339,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     } else if !app.ui.away_from_end.as_ref().is_some_and(|(k, _)| k == key) {
         app.ui.away_from_end = Some((key.clone(), messages));
     }
+    let mut jump_hit = None;
     if !at_end && can_show_jump && jump_band == 0.0 {
         // A wheel notch can leave the end after layout was chosen. Register the jump
         // button on the next pass, once its band is available.
@@ -1333,44 +1357,49 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         // above the composer (spec-shell §4).
         use yaac_core::design::{depth, text as tx};
         let font = theme::ui(tx::CAPTION.size);
-        let label = ui.fonts_mut(|f| f.layout_no_wrap(text.clone(), font.clone(), p.text));
-        let hint = (!binding.is_empty()).then(|| ui.fonts_mut(|f| f.layout_no_wrap(binding.clone(), font, p.text2)));
+        let budget = (width - control::PAD_X * 2.0).max(0.0);
+        let label = crate::ux_side::elided(ui, &text, &font, p.text, budget);
+        let hint = (!binding.is_empty()).then(|| ui.fonts_mut(|f| f.layout_no_wrap(binding.clone(), font, p.text2)))
+            .filter(|g| g.size().x + space::S + label.size().x <= budget);
         let width_hint = hint.as_ref().map_or(0.0, |g| g.size().x + space::S);
         let size = vec2(label.size().x + width_hint + control::PAD_X * 2.0, control::HEIGHT_SMALL);
-        let r = Rect::from_center_size(pos2(x0 + width / 2.0, viewport_top + available + space::S - space::M - size.y / 2.0), size);
-        let resp = ui.interact(r, ui.scope_id().with(("jump-to-bottom", key.to_string())), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        let st = crate::ux::interaction(&resp);
-        let d = depth::MENU;
-        let alpha = if p.dark { d.dark } else { d.light };
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "small positive token values")]
-        let shadow = egui::epaint::Shadow { offset: [0, d.y as i8], blur: d.blur as u8, spread: 0, color: egui::Color32::from_black_alpha((alpha * 255.0) as u8) };
-        ui.painter().add(shadow.as_shape(r, egui::CornerRadius::from(size.y / 2.0)));
-        let raised = p.on_raised();
-        let fill = if st.pressed { raised.pressed } else if st.hovered { raised.hover } else { raised.raised };
-        ui.painter().rect_filled(r, size.y / 2.0, fill);
-        let left = r.left() + control::PAD_X;
-        let name = crate::ux_side::put(ui.painter(), label, left, r.top(), r.height(), p.text);
-        let line = hint.map_or(name, |g| name.union(crate::ux_side::put(ui.painter(), g, name.right() + space::S, r.top(), r.height(), p.text2)));
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &text));
-        #[cfg(feature = "desktop")]
-        if !binding.is_empty() {
-            ui.ctx().accesskit_node_builder(resp.id, |node| node.set_keyboard_shortcut(binding));
-        }
-        if st.focused {
-            crate::ux::focus_ring(ui.painter(), r, p.focus);
-        }
-        crate::anchors::surface(ui.ctx(), ui.layer_id(), "transcript.jump", "chat", r, crate::anchors::OverlayPolicy::Clear);
-        crate::anchors::record(ui.ctx(), "transcript.jump", crate::anchors::Anchor { visual: r, hit: Some(r), text: Some(line) });
-        if resp.clicked() {
-            actions.push(if t.history_away {
-                Action::LatestHistory(key.clone())
-            } else {
-                Action::JumpToEnd(key.clone())
-            });
-            ui.ctx().request_repaint();
+        let desired = Rect::from_center_size(pos2(x0 + width / 2.0, viewport_top + available + space::S - space::M - size.y / 2.0), size);
+        if let Some(r) = jump_targets.as_ref().and_then(|targets| targets.place(desired, x0, x0 + width)) {
+            jump_hit = Some(r);
+            let resp = ui.interact(r, ui.scope_id().with(("jump-to-bottom", key.to_string())), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let st = crate::ux::interaction(&resp);
+            let d = depth::MENU;
+            let alpha = if p.dark { d.dark } else { d.light };
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "small positive token values")]
+            let shadow = egui::epaint::Shadow { offset: [0, d.y as i8], blur: d.blur as u8, spread: 0, color: egui::Color32::from_black_alpha((alpha * 255.0) as u8) };
+            ui.painter().add(shadow.as_shape(r, egui::CornerRadius::from(size.y / 2.0)));
+            let raised = p.on_raised();
+            let fill = if st.pressed { raised.pressed } else if st.hovered { raised.hover } else { raised.raised };
+            ui.painter().rect_filled(r, size.y / 2.0, fill);
+            let left = r.left() + control::PAD_X;
+            let name = crate::ux_side::put(ui.painter(), label, left, r.top(), r.height(), p.text);
+            let line = hint.map_or(name, |g| name.union(crate::ux_side::put(ui.painter(), g, name.right() + space::S, r.top(), r.height(), p.text2)));
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &text));
+            #[cfg(feature = "desktop")]
+            if !binding.is_empty() {
+                ui.ctx().accesskit_node_builder(resp.id, |node| node.set_keyboard_shortcut(binding));
+            }
+            if st.focused {
+                crate::ux::focus_ring(ui.painter(), r, p.focus);
+            }
+            crate::anchors::surface(ui.ctx(), ui.layer_id(), "transcript.jump", "chat", r, crate::anchors::OverlayPolicy::Clear);
+            crate::anchors::record(ui.ctx(), "transcript.jump", crate::anchors::Anchor { visual: r, hit: Some(r), text: Some(line) });
+            if resp.clicked() {
+                actions.push(if t.history_away {
+                    Action::LatestHistory(key.clone())
+                } else {
+                    Action::JumpToEnd(key.clone())
+                });
+                ui.ctx().request_repaint();
+            }
         }
     }
-    if app.ui.textsel.end(ui, area, |n| item_units(&bl, t, n)) {
+    if app.ui.textsel.end(ui, area, jump_hit, |n| item_units(&bl, t, n)) {
         ui.ctx().request_repaint();
     }
     if let Some(url) = app.ui.textsel.take_opened_link() {
@@ -1422,6 +1451,51 @@ fn reveal_control_id() -> egui::Id {
 
 fn transcript_scroll_id() -> egui::Id {
     egui::Id::unique("transcript-scroll-scope")
+}
+
+#[derive(Clone)]
+struct JumpTargets {
+    band: Rect,
+    layer: egui::LayerId,
+    hits: Vec<Rect>,
+}
+
+impl JumpTargets {
+    /// Stay centred when clear, otherwise use the nearest opening on the same line.
+    /// A busy viewport keeps all its controls and the jump shortcut still works.
+    fn place(&self, desired: Rect, left: f32, right: f32) -> Option<Rect> {
+        use yaac_core::design::space;
+        let max_left = right - desired.width();
+        if max_left < left {
+            return None;
+        }
+        let candidates = std::iter::once(desired.left()).chain(self.hits.iter().flat_map(|hit| [
+            hit.left() - desired.width() - space::XS,
+            hit.right() + space::XS,
+        ]));
+        candidates.map(|x| x.clamp(left, max_left))
+            .map(|x| desired.translate(vec2(x - desired.left(), 0.0)))
+            .filter(|r| self.hits.iter().all(|hit| !hit.intersect(*r).is_positive()))
+            .min_by(|a, b| (a.left() - desired.left()).abs().total_cmp(&(b.left() - desired.left()).abs()))
+    }
+}
+
+fn jump_targets_id() -> egui::Id {
+    egui::Id::unique("transcript-jump-targets")
+}
+
+/// Record real controls from the shared interaction path during transcript layout.
+pub(crate) fn protect_from_jump(ui: &egui::Ui, rect: Rect) {
+    ui.data_mut(|d| {
+        if let Some(targets) = d.get_temp_mut_or_default::<Option<JumpTargets>>(jump_targets_id())
+            && targets.layer == ui.layer_id()
+        {
+            let hit = rect.intersect(targets.band);
+            if hit.is_positive() {
+                targets.hits.push(hit);
+            }
+        }
+    });
 }
 
 pub(crate) fn owns_scroll(ctx: &egui::Context, scope: egui::Id) -> bool {
@@ -1652,7 +1726,8 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
                             let name = name.cloned().unwrap_or_else(|| upload_name(up.as_str()));
                             if image && !gone {
                                 let source = crate::images::ImageSource::Target(key.target.clone(), up.clone());
-                                if ui.button(&name).on_hover_text("Open image").clicked() {
+                                let response = ui.button(&name).on_hover_text("Open image");
+                                if crate::ux::scroll_control(ui, response).clicked() {
                                     actions.push(Action::OpenImage(source, name));
                                 }
                             } else {
@@ -1769,7 +1844,7 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
         }
         Block::Folded { first, text, failed, .. } => {
             let open = v.ui.expansion.runs.contains(&(key.clone(), first.clone()));
-            let resp = line_row(ui, &mut v.sel(unit), &p, Row { state_mark: if *failed { Some(Mark::Failed) } else { None }, mark: LineMark::Other, text, highlighted: false, folded: true, counts: None, trailer: None, open: Some(open), label: open.then_some(yaac_core::activity::GENERIC_HOLDS), running: false, anchor: None, names: Vec::new() }, actions);
+            let resp = line_row(ui, &mut v.sel(unit), &p, Row { state_mark: if *failed { Some(Mark::Failed) } else { None }, mark: LineMark::Other, text, highlighted: false, folded: true, counts: None, trailer: None, open: Some(open), label: open.then_some(yaac_core::activity::GENERIC_HOLDS), running: false, anchor: None, names: Vec::new(), context_menu: false }, actions);
             crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.row.~folded:{first}"), crate::anchors::Anchor { visual: resp.rect, hit: Some(resp.rect), text: None });
             if resp.clicked() {
                 v.ui.expansion.toggle_run(key, first);
@@ -1793,6 +1868,7 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
                     running: false,
                     anchor: None,
                     names: Vec::new(),
+                    context_menu: false,
                 },
                 actions,
             );
@@ -1892,6 +1968,11 @@ fn command_block(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
     let output = fold(&cb.output, open);
     let expandable = fold(&cb.output, false).hidden > 0;
     let id = ui.scope_id().with(("command-block", anchor));
+    let raw_tool = cb.call.as_ref().and_then(|id| t.item(id)).and_then(|item| match &item.body {
+        ItemBody::ToolCall(tool) if yaac_core::activity::has_raw_tool_payload(tool) => Some((&item.id, tool)),
+        _ => None,
+    });
+    let mut context = None;
     let block = egui::Frame::NONE.fill(v.p.code_bg).corner_radius(radius::CARD)
         .inner_margin(Margin::symmetric(row::PAD_X as i8, space::S as i8))
         .show(ui, |ui| {
@@ -1924,6 +2005,16 @@ fn command_block(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         let g = command_text(ui, &cb.command, p.text);
                         let r = v.sel(unit).label(ui, g, p.text);
+                        if raw_tool.is_some() {
+                            let rect = ux::trim_hit_width(ui, r.rect.with_max_y(r.rect.top() + control::HEIGHT));
+                            let response = ux::interact(ui, rect, id.with("context"), Sense::click());
+                            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &cb.command));
+                            if response.has_focus() && ux::fully_visible(&response) {
+                                ux::focus_ring(ui.painter(), rect, p.focus);
+                            }
+                            ux_side::record_visible(ui, format!("transcript.command.{anchor}.context"), ux::Painted::same(rect));
+                            context = Some(response);
+                        }
                         if let Some(cwd) = &cb.cwd {
                             r.on_hover_text(format!("Ran in {cwd}"));
                         }
@@ -1960,6 +2051,18 @@ fn command_block(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
             }
         });
     ux_side::record_visible(ui, format!("transcript.command.{anchor}"), crate::anchors::Anchor { visual: block.response.rect, hit: None, text: None });
+    if let Some((item, tool)) = raw_tool
+        && let Some(context) = context
+    {
+        let raw_open = v.ui.expansion.raw.contains(&(key.clone(), item.clone()));
+        let toggled = tool_raw_menu(ui, &p, &context, raw_open);
+        if toggled {
+            v.ui.expansion.toggle_raw(key, item);
+        }
+        if raw_open ^ toggled {
+            raw_tool_detail(ui, v, unit, item, tool);
+        }
+    }
 }
 
 /// Monospace command and output use the same line grid.
@@ -2095,6 +2198,7 @@ struct Row<'a> {
     anchor: Option<&'a str>,
     /// Agent names, with their byte ranges and link destinations.
     names: Vec<InlineName>,
+    context_menu: bool,
 }
 
 /// An activity row's rect in the column `ui` lays out: its fill reaches 8 beyond the column on
@@ -2112,10 +2216,13 @@ fn activity_rect(ui: &mut egui::Ui) -> Rect {
 #[allow(clippy::needless_pass_by_value, reason = "a row is built for this call")]
 fn line_row(ui: &mut egui::Ui, sc: &mut SelCx<'_>, p: &Palette, row: Row<'_>, actions: &mut Vec<Action>) -> egui::Response {
     let clickable = row.folded || row.open.is_some();
+    let focusable = clickable || row.context_menu;
     let rect = activity_rect(ui);
-    let id = ui.auto_id_with(("activity-line", row.text));
-    let resp = crate::ux::interact(ui, crate::ux::trim_hit_width(ui, rect), id, if clickable { Sense::click() } else { Sense::hover() });
-    let mut st = if clickable { crate::ux::interaction(&resp) } else { yaac_core::design::Interaction::default() };
+    let id = ui.auto_id_with(("activity-line", row.anchor.unwrap_or(row.text)));
+    let resp = crate::ux::interact(ui, crate::ux::trim_hit_width(ui, rect), id, if focusable { Sense::click() } else { Sense::hover() });
+    let mut st = if clickable { crate::ux::interaction(&resp) } else {
+        yaac_core::design::Interaction { focused: focusable && resp.has_focus(), ..Default::default() }
+    };
     st.selected = row.highlighted;
     if let Some(a) = row.anchor {
         st = crate::ux::with_forced(ui.ctx(), a, st);
@@ -2158,8 +2265,10 @@ fn line_row(ui: &mut egui::Ui, sc: &mut SelCx<'_>, p: &Palette, row: Row<'_>, ac
             }
         }
     }
-    if clickable {
+    if focusable {
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, row.open == Some(true), row.text));
+    }
+    if clickable {
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
     } else {
         resp
@@ -2230,6 +2339,10 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
     let unit = Unit::new(l.index, l.diff.map_or(0, |d| d.file));
     let state_mark = if l.failed { Some(Mark::Failed) } else { None };
     let holds = yaac_core::activity::holds(item, l);
+    let raw_tool = match &item.body {
+        ItemBody::ToolCall(tool) if l.diff.is_none_or(|d| d.file == 0) && yaac_core::activity::has_raw_tool_payload(tool) => Some(tool),
+        _ => None,
+    };
     // One row grammar for every step (spec-shell §4): an agent call reads as one line like a
     // mesh row, its agent's name a link.
     let (text, names) = match &l.call {
@@ -2282,10 +2395,13 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
             label: holds.as_deref(),
             running: l.in_progress,
             names,
+            context_menu: raw_tool.is_some(),
         },
         actions,
     );
-    crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), anchor, crate::anchors::Anchor { visual: resp.rect, hit: holds.as_ref().map(|_| resp.rect), text: None });
+    crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), anchor, crate::anchors::Anchor {
+        visual: resp.rect, hit: (holds.is_some() || raw_tool.is_some()).then_some(resp.rect), text: None,
+    });
     // An item being gone to: where its row is inside its block (the first, for a diff's files).
     if ui.ctx().data(|d| d.get_temp::<yaac_protocol::ItemId>(pin_watch_id())).is_some_and(|w| w == l.id) {
         ui.ctx().data_mut(|d| {
@@ -2294,16 +2410,31 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
             }
         });
     }
-    if resp.clicked() {
+    if resp.clicked() && holds.is_some() {
         match l.diff {
             Some(d) => v.ui.expansion.toggle_file(key, &l.id, d.file),
             None if thought.is_some() => v.ui.expansion.toggle_thought(key, &l.id),
             None => v.ui.expansion.toggle_line(key, &l.id),
         }
     }
-    if !l.expanded {
-        return;
+    let raw_open = v.ui.expansion.raw.contains(&(key.clone(), l.id.clone()));
+    let toggle_raw = raw_tool.is_some() && tool_raw_menu(ui, &p, &resp, raw_open);
+    if toggle_raw {
+        v.ui.expansion.toggle_raw(key, &l.id);
     }
+    if l.expanded {
+        activity_detail(ui, v, key, t, l, unit, now, prose_gap, actions);
+    }
+    if let Some(tool) = raw_tool.filter(|_| raw_open ^ toggle_raw) {
+        raw_tool_detail(ui, v, unit, &l.id, tool);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn activity_detail(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Transcript, l: &ActivityLine, unit: Unit, now: i64, prose_gap: f32, actions: &mut Vec<Action>) {
+    let p = v.p;
+    let item = &t.items()[l.index];
+    let thought = thought_text(item);
     if let Some(d) = l.diff
         && let ItemBody::ToolCall(tc) = &item.body
     {
@@ -2323,16 +2454,11 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
     if let (Some(call), ItemBody::ToolCall(tc)) = (&l.call, &item.body)
         && let Some(ac) = &tc.agent_call
     {
-        let raw_open = v.ui.expansion.raw.contains(&(key.clone(), l.id.clone()));
-        let mut toggle_raw = false;
         let body = egui::Frame::NONE.fill(fill).corner_radius(4).inner_margin(BODY_MARGIN).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            toggle_raw = call_detail(ui, v, unit, t, item, tc, ac, call, raw_open, actions);
+            call_detail(ui, v, unit, t, item, tc, ac, call, actions);
             tool_images(ui, v.images, key, &tc.images, actions);
         });
-        if toggle_raw {
-            v.ui.expansion.toggle_raw(key, &l.id);
-        }
         if body_guide(ui, &p, body.response.rect, &l.id) {
             v.ui.expansion.toggle_line(key, &l.id);
         }
@@ -2529,8 +2655,7 @@ fn failed_call_label(tc: &yaac_protocol::ToolCallItem) -> &str {
 }
 
 /// An agent call expanded: who it was with (pills), the message or task in full, the receipt
-/// or reason, what came back, and a "Raw call" disclosure with the original input and output.
-/// Returns true when "Raw call" was clicked.
+/// or reason, and what came back.
 #[allow(clippy::too_many_arguments)]
 fn call_detail(
     ui: &mut egui::Ui,
@@ -2541,9 +2666,8 @@ fn call_detail(
     tc: &yaac_protocol::ToolCallItem,
     ac: &yaac_protocol::AgentCall,
     call: &CallLine,
-    raw_open: bool,
     actions: &mut Vec<Action>,
-) -> bool {
+) {
     let p = v.p;
     let d = yaac_core::agentcall::detail(Some(t), tc, ac);
     use yaac_core::design::text::{CAPTION, UI};
@@ -2611,27 +2735,64 @@ fn call_detail(
         });
         md(v, ui, "call-result", &bounded(result), p.text);
     }
-    let clicked = widgets::disclosure_row(ui, &p, if raw_open { "Hide raw call" } else { "Show raw call" }, raw_open, ui.scope_id().with(("raw", &item.id)));
-    if raw_open {
-        for (label, body) in [("Input", &d.raw_input), ("Output", &d.raw_output)] {
+}
+
+fn tool_raw_menu(ui: &egui::Ui, p: &Palette, row: &egui::Response, raw_open: bool) -> bool {
+    use crate::ux_side::{self, Entry, MenuRow};
+    use yaac_core::activity::{HIDE_RAW, RAW_ACTION, RAW_MENU, SHOW_RAW};
+    let id = egui::Popup::default_response_id(row);
+    let keyboard = row.has_focus() && crate::ux::fully_visible(row)
+        && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
+    if keyboard || row.secondary_clicked() {
+        ux_side::set_menu_anchor(ui.ctx(), ux_side::opened_at(row));
+        egui::Popup::open_id(ui.ctx(), id);
+        ui.memory_mut(|m| m.surrender_focus(row.id));
+    }
+    let popup = ux_side::popup(egui::Popup::from_response(row))
+        .kind(egui::PopupKind::Menu)
+        .open_memory(None)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    let entries = [Entry::Item(MenuRow::new(if raw_open { HIDE_RAW } else { SHOW_RAW }).id(RAW_ACTION)), Entry::Scope(RAW_MENU.into())];
+    ux_side::placed(popup, ux_side::menu_anchor(ui.ctx(), row.rect)).show_surface("transcript", |ui| {
+        if ux_side::menu_body(ui, p, id.with("items"), &entries, 0.0, row.id).is_some() {
+            ui.close();
+            ui.memory_mut(|m| m.request_focus(row.id));
+            true
+        } else {
+            false
+        }
+    }).is_some_and(|shown| shown.inner)
+}
+
+fn raw_tool_detail(ui: &mut egui::Ui, v: &mut View<'_>, unit: Unit, id: &yaac_protocol::ItemId, tool: &yaac_protocol::ToolCallItem) {
+    use yaac_core::design::text::CAPTION;
+    let p = v.p;
+    let small = theme::ui(CAPTION.size);
+    let input = tool.input.as_ref().and_then(|value| serde_json::to_string_pretty(value).ok()).unwrap_or_default();
+    let shown = egui::Frame::NONE.inner_margin(BODY_MARGIN).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for (label, body) in [("Input", input.as_str()), ("Output", tool.output.as_str())] {
             if body.is_empty() {
                 continue;
             }
             body_line(ui, CAPTION.line, |ui| {
                 v.sel(unit).text(ui, label, small.clone(), p.text2);
             });
-            let copy = ui.scope_id().with(("raw-copy", &item.id, label));
+            let copy = ui.scope_id().with(("raw-copy", id, label));
             code_surface(ui, &mut v.sel(unit), &p, body, body, copy);
         }
-        if tc.output_truncated {
-            let notice = tc.output_bytes.map_or_else(
+        if tool.output_truncated {
+            let notice = tool.output_bytes.map_or_else(
                 || "Output is longer. The rest is on the target.".to_owned(),
                 |bytes| format!("Output is longer ({bytes} bytes). The rest is on the target."),
             );
             v.sel(unit).text(ui, &notice, small, p.text2);
         }
-    }
-    clicked
+    });
+    crate::ux_side::record_visible(ui, format!("transcript.row.{id}.raw"), crate::anchors::Anchor {
+        visual: shown.response.rect, hit: None, text: None,
+    });
 }
 
 fn tool_images(ui: &mut egui::Ui, images: &mut crate::images::Images, key: &ThreadKey, entries: &[yaac_protocol::ToolImage], actions: &mut Vec<Action>) {
@@ -2755,6 +2916,21 @@ fn bounded(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jump_placement_yields_to_interactive_content() {
+        let band = Rect::from_min_max(pos2(0.0, 100.0), pos2(400.0, 136.0));
+        let desired = Rect::from_center_size(pos2(200.0, 118.0), vec2(140.0, 24.0));
+        let mut targets = JumpTargets { band, layer: egui::LayerId::background(), hits: Vec::new() };
+        assert_eq!(targets.place(desired, 0.0, 400.0), Some(desired));
+        let control = Rect::from_center_size(desired.center(), vec2(32.0, 32.0));
+        targets.hits.push(control);
+        let moved = targets.place(desired, 0.0, 400.0).unwrap();
+        assert!(band.contains_rect(moved));
+        assert!(!moved.intersect(control).is_positive());
+        targets.hits.push(band);
+        assert!(targets.place(desired, 0.0, 400.0).is_none());
+    }
     use yaac_core::demo::{Scene, threads};
 
     #[test]
@@ -3005,6 +3181,7 @@ mod tests {
         }
         line.expanded = true;
         let expanded = draw(&line, 360.0, false);
+        assert!(!expanded.iter().any(|(text, _)| text.galley.text().contains("raw call")));
         let summaries: Vec<_> = expanded.iter().filter(|(text, _)| text.galley.text().contains(reason.trim())).collect();
         assert_eq!(summaries.len(), 1);
         assert!(summaries[0].0.galley.rows.len() > 1);
@@ -3137,7 +3314,17 @@ mod tests {
         crate::screenshot::setup(&mut app, "101");
         let key = app.client.state.selected_thread().cloned().unwrap();
         app.ui.scroll_end = false;
-        app.client.state.transcripts.get_mut(&key).unwrap().history_away = true;
+        let t = app.client.state.transcripts.get_mut(&key).unwrap();
+        // Isolate the viewport-height threshold from the independent collision rule.
+        t.replace_all(vec![yaac_protocol::Item {
+            id: "long-prose".into(), turn_id: "long-prose".into(), status: yaac_protocol::ItemStatus::Completed,
+            started_at: None, completed_at: None,
+            body: ItemBody::AgentMessage(yaac_protocol::AgentMessageItem { text: "A paragraph in the timeline.\n\n".repeat(30) }),
+        }], t.revision + 1);
+        t.prompts = Some((0..5).map(|i| yaac_protocol::TimelinePrompt {
+            item_id: format!("earlier-{i}").into(), title: format!("Earlier prompt {i}"), at: None,
+        }).collect());
+        t.history_away = true;
         let mut previous: Option<Rect> = None;
         for (available, jump) in [(67.0, false), (68.0, true), (67.0, false)] {
             let height = available + yaac_core::timeline::MARGIN;
@@ -3396,7 +3583,7 @@ mod tests {
         );
         // The last billing-service pill drawn is the wait line's ("reported back").
         assert!(!app.ui.expansion.lines.contains(&(key.clone(), "ac5".into())), "a pill click does not expand the line");
-        // Beside the pill, the row expands; expanded, the full message and "Raw call" show.
+        // Beside the pill, the row expands to the full message.
         let beside = pos2(rect.right() + 200.0, at.y);
         frame(&mut app, vec![egui::Event::PointerMoved(beside)]);
         frame(&mut app, click(beside));

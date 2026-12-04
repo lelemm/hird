@@ -62,6 +62,7 @@ mod display;
 mod files;
 mod fonts;
 mod images;
+mod input_queue;
 mod artifacts;
 mod first_run;
 mod icons;

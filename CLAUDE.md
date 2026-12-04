@@ -1,5 +1,7 @@
 # YAAC — agent guide
 
+@AGENTS.md
+
 YAAC is a Rust/egui desktop app that drives coding-agent harnesses (Codex, Claude Code) on
 local, SSH, and WSL targets through one TypeScript daemon per target (`yaacd`).
 

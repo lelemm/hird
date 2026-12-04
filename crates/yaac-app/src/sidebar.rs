@@ -158,7 +158,7 @@ pub(crate) fn sections_for_query(app: &YaacApp, map: &AttentionMap, now: i64, qu
 }
 
 fn is_collapsible_group(section: &Section) -> bool {
-    section.header.is_some() && matches!(section.kind, SectionKind::Group | SectionKind::Pinned)
+    section.header.is_some() && matches!(section.kind, SectionKind::Group | SectionKind::Pinned | SectionKind::UnplacedWorkers)
 }
 
 pub(crate) fn can_toggle_section(app: &YaacApp, section: &Section) -> bool {
@@ -1640,6 +1640,8 @@ fn drag_overlay(ui: &egui::Ui, app: &mut YaacApp, secs: &[Section], tint: &egui:
 fn modal_open(app: &YaacApp) -> bool {
     let u = &app.ui;
     u.commander.is_some()
+        || app.client.family_archive_review.is_some()
+        || app.client.family_archive_report.is_some()
         || u.mute.is_some()
         || u.archive.is_some()
         || u.bulk_archive.is_some()

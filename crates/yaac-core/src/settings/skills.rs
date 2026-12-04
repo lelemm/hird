@@ -2,21 +2,9 @@
 
 use serde::Serialize;
 use yaac_protocol::CatalogSkillInfo;
+pub use yaac_protocol::validate_catalog_description;
 
 use crate::dialog_view::{Action, Block, DialogView, DialogWidth, Span};
-
-/// Error shown beside the catalogue description field.
-pub fn description_error(description: &str) -> Option<&'static str> {
-    (!valid_description(description)).then_some("Enter a description of 1–240 bytes on one line.")
-}
-
-// Mirrors the hub's catalogue rule while the preview keeps release 1083's hub and protocol
-// byte for byte. Use the shared protocol validator when the redesign lands on main.
-fn valid_description(description: &str) -> bool {
-    !description.trim().is_empty()
-        && description.len() <= 240
-        && !description.chars().any(char::is_control)
-}
 
 pub const GUIDANCE: &str = "Use a yaac. skill ID in chat to load it on the agent’s target. Enable automatic use if the model should also consider it when relevant.";
 

@@ -81,6 +81,8 @@ pub enum Banner {
         /// The parent, when it is in the index.
         parent: Option<LinkPart>,
     },
+    /// A worker whose parent is archived or whose orchestration is unavailable.
+    WorkerFamily(&'static str),
     /// The target's daemon is older, or being updated; one action, when the hub can update
     /// it: **Update now**.
     OlderDaemon {
@@ -140,13 +142,14 @@ impl Banner {
     pub fn view(&self) -> BannerView {
         use crate::design::icon::{INFO, WARNING};
         let (id, glyph, text) = match self {
-            Self::InUseElsewhere { text, .. } => ("held", INFO, text),
-            Self::Subagent { text, .. } => ("subagent", INFO, text),
-            Self::OlderDaemon { text, .. } => ("olderDaemon", WARNING, text),
-            Self::StoreAway { text } => ("storeAway", WARNING, text),
+            Self::InUseElsewhere { text, .. } => ("held", INFO, text.as_str()),
+            Self::Subagent { text, .. } => ("subagent", INFO, text.as_str()),
+            Self::WorkerFamily(text) => ("workerFamily", INFO, *text),
+            Self::OlderDaemon { text, .. } => ("olderDaemon", WARNING, text.as_str()),
+            Self::StoreAway { text } => ("storeAway", WARNING, text.as_str()),
         };
         let mut view = BannerView {
-            id: id.into(), glyph, body: text.clone(), caption: None, caption_failed: false,
+            id: id.into(), glyph, body: text.to_owned(), caption: None, caption_failed: false,
             busy: false, buttons: Vec::new(),
         };
         match self {
@@ -176,7 +179,7 @@ impl Banner {
                     view.buttons.push(BannerButton::new("update", "Update now", BannerAction::UpdateDaemon(target.clone()), false));
                 }
             }
-            Self::StoreAway { .. } => {}
+            Self::StoreAway { .. } | Self::WorkerFamily(_) => {}
         }
         view
     }
@@ -321,6 +324,9 @@ pub fn header(state: &AppState, map: &AttentionMap, key: &ThreadKey) -> Option<H
     };
 
     let mut banners = Vec::new();
+    if let Some(notice) = crate::worker_family::notice(state, key) {
+        banners.push(Banner::WorkerFamily(notice));
+    }
     let target_name = state.target_name(&key.target);
     if let Some(text) = s.unavailable.clone() {
         banners.push(Banner::StoreAway { text });

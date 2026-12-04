@@ -512,8 +512,11 @@ pub(crate) fn install_fonts(ctx: &egui::Context) {
 }
 
 pub(crate) fn base_fonts() -> egui::FontDefinitions {
+    font_definitions(system_fonts())
+}
+
+fn system_fonts() -> Option<(Vec<u8>, Vec<u8>)> {
     use std::path::PathBuf;
-    let mut fonts = egui::FontDefinitions::default();
     let mut candidates: Vec<(PathBuf, PathBuf)> = Vec::new();
     if let Some(windir) = std::env::var_os("WINDIR").or_else(|| std::env::var_os("SystemRoot")).filter(|_| cfg!(windows)) {
         let dir = PathBuf::from(windir).join("Fonts");
@@ -527,17 +530,19 @@ pub(crate) fn base_fonts() -> egui::FontDefinitions {
     ] {
         candidates.push((regular.into(), bold.into()));
     }
+    candidates.iter().find_map(|(regular, bold)| {
+        Some((std::fs::read(regular).ok()?, std::fs::read(bold).ok()?))
+    })
+}
+
+fn font_definitions(system: Option<(Vec<u8>, Vec<u8>)>) -> egui::FontDefinitions {
+    let mut fonts = egui::FontDefinitions::default();
     let mut bold_family = Vec::new();
-    for (regular, boldf) in &candidates {
-        if let (Ok(r), Ok(b)) = (std::fs::read(regular), std::fs::read(boldf)) {
-            fonts.font_data.insert("sys-regular".into(), std::sync::Arc::new(egui::FontData::from_owned(r)));
-            fonts.font_data.insert("sys-bold".into(), std::sync::Arc::new(egui::FontData::from_owned(b)));
-            if let Some(f) = fonts.families.get_mut(&FontFamily::Proportional) {
-                f.insert(0, "sys-regular".into());
-            }
-            bold_family.push("sys-bold".to_owned());
-            break;
-        }
+    if let Some((regular, bold)) = system {
+        fonts.font_data.insert("sys-regular".into(), std::sync::Arc::new(egui::FontData::from_owned(regular)));
+        fonts.font_data.insert("sys-bold".into(), std::sync::Arc::new(egui::FontData::from_owned(bold)));
+        fonts.families.get_mut(&FontFamily::Proportional).unwrap().insert(0, "sys-regular".into());
+        bold_family.push("sys-bold".to_owned());
     }
     let fallback = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
     bold_family.extend(fallback);
@@ -545,11 +550,26 @@ pub(crate) fn base_fonts() -> egui::FontDefinitions {
     fonts.families.insert(bold.clone(), bold_family);
     for (family, name, data) in [
         (FontFamily::Proportional, "ubuntu-sans-ui", &include_bytes!("../assets/fonts/UbuntuSansNerdFontPropo-Regular.ttf")[..]),
-        (bold, "ubuntu-sans-bold", &include_bytes!("../assets/fonts/UbuntuSansNerdFontPropo-Bold.ttf")[..]),
+        (bold.clone(), "ubuntu-sans-bold", &include_bytes!("../assets/fonts/UbuntuSansNerdFontPropo-Bold.ttf")[..]),
         (FontFamily::Monospace, "caskaydia-mono", &include_bytes!("../assets/fonts/CaskaydiaCoveNerdFontMono-Regular.ttf")[..]),
     ] {
         fonts.font_data.insert(name.to_owned(), std::sync::Arc::new(egui::FontData::from_static(data)));
         fonts.families.entry(family).or_default().insert(0, name.to_owned());
+    }
+    // Hack is already in egui's monospace chain and covers arrows, math and box drawing.
+    for family in [&FontFamily::Proportional, &bold] {
+        fonts.families.get_mut(family).unwrap().push("Hack".into());
+    }
+    // Deterministic symbol and emoji fallbacks even on hosts without a system font.
+    for (name, bytes, scale) in [
+        ("noto-dingbats", &include_bytes!("../assets/fonts/NotoSansSymbols2-Regular-Dingbats.ttf")[..], 1.0),
+        ("noto-emoji", &include_bytes!("../assets/fonts/NotoEmoji-Regular-Subset.ttf")[..], 0.85),
+    ] {
+        let font = egui::FontData::from_static(bytes).tweak(egui::FontTweak { scale, ..Default::default() });
+        fonts.font_data.insert(name.into(), std::sync::Arc::new(font));
+        for family in [&FontFamily::Proportional, &bold, &FontFamily::Monospace] {
+            fonts.families.get_mut(family).unwrap().push(name.into());
+        }
     }
     // The icons (yaac_core::design::icon): always the bundled face, whatever text font the
     // user picks.
@@ -624,6 +644,29 @@ mod tests {
         }
         // 12 % of the way from #E6E8EC to #16181D.
         assert_eq!(Palette::DARK.primary_hover, Color32::from_rgb(0xCD, 0xCF, 0xD3));
+    }
+
+    #[test]
+    fn bundled_text_families_lay_out_common_symbols_without_notdef() {
+        const SYMBOLS: &str = concat!(
+            "←↑→↓↔↖↘↗↙⇒⟶↪✓✔✗✘✅❌•◦‣▪●○─━│┌┬┐└┴┘┼╭╮╰╯═║",
+            "≥≤≠±≈∞√∑×÷·‘’“”–—…⚠⚙⏳🚀🎉😀🤔👍📎🧪🔧🛠🔍🤖🙏📌💡🔥🎯✨🟢🟡🔴🟣📝🧠🪄🆕🫡",
+        );
+        let ctx = egui::Context::default();
+        ctx.set_fonts(font_definitions(None));
+        ctx.set_missing_glyph_policy(egui::epaint::text::MissingGlyphPolicy::Panic);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |root| {
+            root.fonts_mut(|fonts| {
+                for font in [ui(15.0), bold(15.0), mono(13.0)] {
+                    for ch in SYMBOLS.chars() {
+                        assert!(fonts.has_glyph(&font, ch), "{font:?} missing {ch} (U+{:04X})", u32::from(ch));
+                    }
+                    let sample = format!("Cancel→Delete {SYMBOLS}");
+                    let _ = fonts.layout_no_wrap(sample, font, Color32::WHITE);
+                }
+            });
+        });
+        out.textures_delta.clear();
     }
 
     #[test]

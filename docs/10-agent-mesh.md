@@ -29,6 +29,17 @@ each such choice is listed in [pending.md](pending.md) for review.
 | D52 | A message from another agent **wakes an idle thread**. |
 | D53 | Once enabled locally, the hub runs **always, started at login** by default. |
 
+### Worker retention
+
+Archive, restore and delete follow verified worker relationships (P498). The durable
+spawn ledger and the target's native subagent relationships define ownership. Peers and
+fork references remain separate. Workers holding live or pending work remain visible and
+block the family mutation. For Archive and Restore, the coordinating hub verifies each
+remote ownership edge with the participating target. Unknown or cross-hub membership
+blocks the operation. While a reservation is held, the hub and target prevent new work
+from entering the family and retain work already accepted for delivery. If observations
+change, the hub stops with the recorded member outcomes. See [archive and delete](05-threads.md#archive-and-delete-follow-the-family).
+
 ## The picture
 
 ```
@@ -967,14 +978,20 @@ resolved while its transcript is cached. Its answer time places it among the anc
 messages. For an answer made in this window, each card names the thread where the user answered.
 For an answer made in another client, the card shows the resolution reported by the harness.
 
+An archived or unavailable ancestor does not hide a worker’s pending work. Workers with
+unavailable ancestry keep their own history and a native subagent can retain its historical
+parent address. The read-side view describes index availability, and leaves proof of deletion
+to the later coordinated operation. [Worker presentation and the pending family actions](05-threads.md#workers-whose-parent-is-unavailable).
+
 ### Changing the mode of a whole orchestration (P356)
 
 Changing a thread's permission mode **to or from a never-ask mode** (the Full access tier, P437:
 Claude Code bypass, Codex full access) while it has workers asks whether to apply the change to every thread
 under it. The dialog names the thread, says how many workers (all levels, on every target) the
-change would reach, and lists them; **Apply to all** and **Only this thread** (default **Only
-this thread**). It merges with the existing confirmation for a mode that bypasses approvals, so
-the user answers once. **The dialog says up front which running workers will be briefly
+change would reach, lists them and offers **Apply to all** and **Only this thread**.
+In egui a mode that never asks, or a mode with unknown effects, starts on **Cancel** and
+requires a click or Space on either scope. A mode that keeps asking defaults to **Only this
+thread**. The scope choice is part of the same confirmation. **The dialog says up front which running workers will be briefly
 interrupted** — those whose harness cannot change the mode of a running turn — e.g. "3 running
 workers will be interrupted for a moment and resumed in the new mode", and marks them in the
 list; workers that change in place or are idle are listed without the mark.

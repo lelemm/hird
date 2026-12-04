@@ -60,7 +60,7 @@ fn the_orchestrators_calls_read_as_lines_with_pills_and_their_echoes_are_folded_
     let send = line(&ls, "ac4").call.clone().unwrap();
     assert_eq!(
         send.pills,
-        [Pill { label: "billing-service".into(), kind: Some("claude".into()), machine: Some("devbox".into()), key: Some(threads::billing()), at: None }]
+        [Pill { label: "billing-service".into(), kind: Some("claude".into()), machine: Some("devbox".into()), key: Some(threads::billing()), at: None, starting: false }]
     );
     let spawn = line(&ls, "ac3").call.clone().unwrap();
     assert_eq!(spawn.pills[0].kind.as_deref(), Some("codex"));

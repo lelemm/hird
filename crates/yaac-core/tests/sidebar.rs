@@ -98,7 +98,7 @@ fn header_text_follows_the_ticks() {
 
 #[test]
 fn muted_and_archived() {
-    let (mut c, _) = common::boot_with_independent_threads();
+    let (mut c, hub) = common::boot_with_independent_threads();
     let (mute, unmute) = DemoHub::mute_scene();
     for k in &mute {
         c.set_muted(k, true);
@@ -121,20 +121,23 @@ fn muted_and_archived() {
     assert_eq!(r[archived_at + 1..].iter().map(|l| l.split(" (").next().unwrap()).collect::<Vec<_>>(), ["Spike: protobuf codec", "Old CI flake hunt", "Rename the crates"]);
     // Archiving lists a thread only under Archived, and clears its pin and mute; unarchiving
     // does not restore them.
-    let users = threads::users();
-    c.set_pinned(&users, true);
-    c.archive(&users);
-    assert!(!c.state.is_pinned(&users) && !c.state.is_muted(&users, NOW));
+    let spike = yaac_core::ThreadKey::new("local", "t-spike");
+    c.set_pinned(&spike, true);
+    c.archive(&spike);
+    assert!(c.state.is_pinned(&spike) && c.state.is_muted(&spike, NOW));
+    common::settle(&mut c, &hub);
+    assert!(!c.state.is_pinned(&spike) && !c.state.is_muted(&spike, NOW));
     let map = AttentionMap::compute(&c.state);
     let secs = sections(&c.state, &map, Grouping::default(), Ordering::default(), "", Open { muted: true, archived: true }, NOW, Zone::UTC);
-    let holding: Vec<_> = secs.iter().filter(|s| s.rows.iter().any(|r| r.key == users)).map(|s| s.kind.clone()).collect();
+    let holding: Vec<_> = secs.iter().filter(|s| s.rows.iter().any(|r| r.key == spike)).map(|s| s.kind.clone()).collect();
     assert_eq!(holding, [SectionKind::Archived]);
-    c.unarchive(&users);
-    assert!(!c.state.is_pinned(&users) && !c.state.is_muted(&users, NOW));
+    c.unarchive(&spike);
+    common::settle(&mut c, &hub);
+    assert!(!c.state.is_pinned(&spike) && !c.state.is_muted(&spike, NOW));
     // Collapsed: the header and its count only.
     let secs = sections(&c.state, &map, Grouping::default(), Ordering::default(), "", Open::default(), NOW, Zone::UTC);
     let a = secs.last().unwrap();
-    assert_eq!((a.kind.clone(), a.collapsed, a.rows.len(), a.count), (SectionKind::Archived, true, 0, 3), "users-service is back in its project");
+    assert_eq!((a.kind.clone(), a.collapsed, a.rows.len(), a.count), (SectionKind::Archived, true, 0, 3), "Old spike is back in its section");
 }
 
 #[test]
