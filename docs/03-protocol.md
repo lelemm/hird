@@ -429,7 +429,10 @@ methods and only when the target negotiated `messageSource` in `initialize`. The
 device-reported metadata. The target associates it with the hub login from the negotiated
 connection, journals the `userMessage.sentFrom` alongside its input, and retains it through
 queue edits, promotion, and restart. Android uses the device name from system Settings when
-available. Live user input reported by the harness is marked `outsideYaac`.
+available. The provider marks live native input as `outsideYaac` when it can identify an external human
+prompt. The user role alone is insufficient evidence because it also carries agent and harness input.
+For Codex this requires a native client input ID on a foreign turn. For Claude Code it requires
+the SDK's explicit human origin on a non-metadata prompt in the main conversation.
 Items with no reliable source omit the field. The dialect omits sources for peers without
 the extension and omits device metadata for other hub logins.
 

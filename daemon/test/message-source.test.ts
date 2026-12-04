@@ -80,6 +80,15 @@ test("sending devices survive replay, queue edits, promotion, and target restart
     await until(async () => (await sources(c, threadId)).has("(typed in the terminal)"), "native input");
     assert.deepEqual((await sources(c, threadId)).get("(typed in the terminal)"), { type: "outsideYaac" });
 
+    const parent = await startThread(c, "/fake subagent Explore | Map the parser | Found it.", { messageDevice: desk });
+    await untilIdle(d, parent.threadId);
+    const index = await c.request("thread/sync", { token: "" });
+    const child = index.changed.find((thread: { subagent?: unknown; title: string }) => thread.subagent && thread.title === "Map the parser");
+    assert.ok(child, "the harness reported its own subagent");
+    const childSources = await sources(c, child.id);
+    assert.ok(childSources.has("Map the parser"), "the agent-authored prompt is still present");
+    assert.equal(childSources.get("Map the parser"), undefined, "agent-authored input is not an external human prompt");
+
     const old = await client(d, "owner");
     const other = await attach(d, "another-owner");
     try {

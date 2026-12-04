@@ -502,7 +502,7 @@ export class LiveTranslator {
    * A user message of the main conversation: tool results, or a prompt yaacd did not send.
    * `toolUseResult` is the SDK's structured result of the (single) tool it answers.
    */
-  user(content: unknown, uuid: string | null, origin: unknown, toolUseResult?: unknown, flags: PromptFlags = {}): void {
+  user(content: unknown, uuid: string | null, origin: unknown, toolUseResult?: unknown, flags: PromptFlags = {}, attributeHuman = false): void {
     if (isToolResultMessage(content)) {
       const results = (content as Block[]).filter((b) => b.type === "tool_result");
       for (const b of results) this.result(b, results.length === 1 ? toolUseResult : undefined);
@@ -510,6 +510,9 @@ export class LiveTranslator {
     }
     if (!uuid) return;
     const item = promptItem(uuid, this.turnId, content, origin, flags);
+    if (attributeHuman && item.kind === "userMessage" && !flags.meta && obj(origin).kind === "human") {
+      item.sentFrom = { type: "outsideYaac" };
+    }
     this.start(item);
     this.complete(item);
   }

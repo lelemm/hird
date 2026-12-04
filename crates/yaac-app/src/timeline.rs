@@ -501,8 +501,7 @@ mod tests {
         let tops = view_tops(&app);
         let hover = frame(&mut app, &ctx, vec![Event::PointerMoved(bubble.center())]);
         assert!(hover.iter().any(|(s, _)| s.ends_with("Sent from workstation")));
-        let details = hover.iter().find(|(s, r)| s == "…" && r.top() >= bubble.bottom()).unwrap().1;
-        click(&mut app, &ctx, details.center());
+        click(&mut app, &ctx, bubble.center());
         let expanded = frame(&mut app, &ctx, vec![Event::PointerMoved(pos2(500.0, 5.0))]);
         assert!(expanded.iter().any(|(s, _)| s.ends_with("Sent from workstation (egui)")));
         let space = |pressed| Event::Key {
@@ -511,6 +510,17 @@ mod tests {
         frame(&mut app, &ctx, vec![space(true), space(false)]);
         let collapsed = frame(&mut app, &ctx, vec![Event::PointerMoved(bubble.center())]);
         assert!(collapsed.iter().any(|(s, _)| s.ends_with("Sent from workstation")));
+
+        let start = pos2(bubble.left() + 4.0, bubble.center().y);
+        let end = pos2(bubble.right() - 4.0, bubble.center().y);
+        let button = |pos, pressed| Event::PointerButton {
+            pos, button: PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut app, &ctx, vec![Event::PointerMoved(start), button(start, true)]);
+        frame(&mut app, &ctx, vec![Event::PointerMoved(end)]);
+        let dragged = frame(&mut app, &ctx, vec![button(end, false)]);
+        assert!(app.ui.textsel.selection().is_some());
+        assert!(dragged.iter().any(|(s, _)| s.ends_with("Sent from workstation")));
         assert_eq!(view_tops(&app), tops);
     }
 

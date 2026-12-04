@@ -25,7 +25,7 @@ pub(crate) fn stamp_space(b: &Block) -> f32 {
 /// The user's bubble: the `user_bg` fill, right-aligned in the column, as wide as its text
 /// (`natural`, from [`crate::markdown::natural_width`]) up to [`BUBBLE_SHARE`] of the column;
 /// a message with code, a table, a paste or files takes the full share.
-pub(crate) fn bubble<R>(ui: &mut egui::Ui, p: &Palette, natural: Option<f32>, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+pub(crate) fn bubble(ui: &mut egui::Ui, p: &Palette, natural: Option<f32>, add: impl FnOnce(&mut egui::Ui)) -> Rect {
     let column = ui.available_width();
     let margin = f32::from(BUBBLE_MARGIN.left + BUBBLE_MARGIN.right);
     let max = (column * BUBBLE_SHARE).max(column.min(240.0));
@@ -43,9 +43,8 @@ pub(crate) fn bubble<R>(ui: &mut egui::Ui, p: &Palette, natural: Option<f32>, ad
                 ui.set_width(inner);
                 add(ui)
             })
-            .inner
-    })
-    .inner
+            .response.rect
+    }).inner
 }
 
 /// When a message was written: the user's when sent, the agent's when finished.
@@ -78,40 +77,60 @@ pub(crate) fn stamp(ui: &egui::Ui, p: &Palette, drawn: Rect, at: i64, now: i64, 
     r
 }
 
-/// The timestamp line doubles as a details disclosure and leaves the message body selectable.
+/// The message's context-menu response sits under its text and inline controls. Use the
+/// bubble's actual bounds for primary clicks, even though the context menu covers the row.
 #[allow(clippy::too_many_arguments, reason = "timestamp layout and source state")]
 pub(crate) fn source_stamp(
-    ui: &egui::Ui, p: &Palette, drawn: Rect, at: i64, now: i64, zone: Zone, item: &Item,
-    key: &yaac_core::ThreadKey, source: &yaac_core::message::SourceDetails, hovered: bool, force_expanded: bool,
+    ui: &egui::Ui, p: &Palette, drawn: Rect, bubble: Rect, at: i64, now: i64, zone: Zone,
+    item: &Item, response: &egui::Response, source: &yaac_core::message::SourceDetails,
+    hovered: bool, force_expanded: bool, selecting: bool,
 ) {
-    let id = ui.scope_id().with((key, &item.id, "source-details"));
+    let mut response = response.clone();
+    response.rect = bubble;
+    response.interact_rect = bubble.intersect(ui.clip_rect());
+    let response = crate::ux::scroll_control(ui, response);
+    let id = response.id;
+    let press_id = id.with("source-press");
+    let hit = response.interact_rect;
+    let (pressed, released, pos) = ui.input(|i| (
+        i.pointer.primary_pressed(), i.pointer.primary_released(), i.pointer.interact_pos(),
+    ));
+    if pressed {
+        ui.data_mut(|data| data.insert_temp(press_id, pos.is_some_and(|pos| hit.contains(pos))));
+    }
     let mut expanded = force_expanded || ui.data(|data| data.get_temp(id).unwrap_or(false));
-    let area = Rect::from_min_max(pos2(drawn.left(), drawn.bottom()), pos2(drawn.right() - 2.0, drawn.bottom() + STAMP_LINE));
-    let hit = Rect::from_min_max(pos2((area.right() - yaac_core::design::row::ICON_HIT).max(area.left()), area.top()), area.right_bottom());
-    let resp = crate::ux::interact(ui, hit, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    if resp.clicked() {
-        resp.request_focus();
+    let primary = egui::PointerButton::Primary;
+    let click = response.clicked_by(primary);
+    let simple_click = click && !selecting
+        && ui.data(|data| data.get_temp(press_id).unwrap_or(false))
+        && response.interact_pointer_pos().is_some_and(|pos| hit.contains(pos))
+        && !response.double_clicked_by(primary) && !response.triple_clicked_by(primary)
+        && ui.input(|i| i.modifiers.is_none());
+    if simple_click || (response.clicked() && !click) {
+        response.request_focus();
         expanded = !expanded;
         ui.data_mut(|data| data.insert_temp(id, expanded));
     }
+    if released {
+        ui.data_mut(|data| data.remove::<bool>(press_id));
+    }
     let time = yaac_core::time::message_time(now, at, zone);
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, expanded, source.caption(&time, true)));
-    if expanded || hovered || resp.hovered() || resp.has_focus() {
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, expanded, source.caption(&time, true)));
+    let area = Rect::from_min_max(pos2(drawn.left(), drawn.bottom()), pos2(drawn.right() - 2.0, drawn.bottom() + STAMP_LINE));
+    if expanded || hovered || response.has_focus() {
         let text = source.caption(&time, expanded);
-        let galley = crate::widgets::elided(ui, &text, &theme::ui(size::SMALL - 0.5), p.text2, area.width() - hit.width());
+        let galley = crate::widgets::elided(ui, &text, &theme::ui(size::SMALL - 0.5), p.text2, area.width());
         if galley.elided {
-            resp.clone().on_hover_text(text);
+            response.clone().on_hover_text(text);
         }
-        let pos = pos2(hit.left() - galley.size().x, area.center().y - galley.size().y / 2.0);
+        let pos = pos2(area.right() - galley.size().x, area.center().y - galley.size().y / 2.0);
         ui.painter().galley(pos, galley, p.text2);
     }
-    let glyph = if expanded { "−" } else { "…" };
-    ui.painter().text(hit.center(), egui::Align2::CENTER_CENTER, glyph, theme::ui(size::SMALL), p.text2);
-    if resp.has_focus() {
+    if hit.is_positive() && response.has_focus() && crate::ux_side::last_input_was_key(ui.ctx()) {
         crate::ux::focus_ring(ui.painter(), hit, p.focus);
     }
     crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.source.{}", item.id),
-        crate::anchors::Anchor { visual: area, hit: Some(hit), text: None });
+        crate::anchors::Anchor { visual: bubble.union(area), hit: Some(hit), text: None });
 }
 
 /// `Worked for 3m 18s · 3 steps`: the folded work of a finished turn, a 28-high row whose text

@@ -5664,9 +5664,11 @@ export class Core {
         if (item.kind === "agentMessage" && ev.type === "itemCompleted" && item.text) {
           rt.record.preview = item.text.slice(0, 120);
         }
-        // Providers emit live userMessage items only for input that came from elsewhere.
-        // YAAC's own input is journaled directly when accepted, including when steered.
-        if (item.kind === "userMessage") item.sentFrom = { type: "outsideYaac" };
+        // User-role items can be instructions from a parent agent or harness metadata.
+        // A provider must specifically identify a human prompt before we attribute it.
+        if (item.kind === "userMessage" && (item.sentFrom?.type !== "outsideYaac" || rt.record.subagent)) {
+          delete item.sentFrom;
+        }
         this.stampItem(rt, item, ev.type === "itemCompleted");
         const wasWaiting = rt.waiting.size > 0;
         if (item.kind === "meshWait" && item.status === "inProgress" && ev.type !== "itemCompleted") rt.waiting.add(item.id);

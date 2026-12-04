@@ -1072,8 +1072,14 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
                 Block::User { index } | Block::Task { index } | Block::Prose { index } => Some(*index),
                 _ => None,
             };
-            if let Some(index) = menu {
-                let bg = ui.interact(rect, ui.scope_id().with(("message-menu", idents[i])), Sense::CLICK);
+            let source = match b {
+                Block::User { index } => t.items().get(*index)
+                    .and_then(|item| yaac_core::message::source_details(&app.client.state, key, item)),
+                _ => None,
+            };
+            let message_menu = menu.map(|index| {
+                let sense = if source.is_some() { Sense::click() } else { Sense::CLICK };
+                let bg = ui.interact(rect, ui.scope_id().with(("message-menu", key, idents[i])), sense);
                 let has_sel = app.ui.textsel.selection().is_some();
                 let mut copy_sel = false;
                 if let Some(shown) = crate::widgets::menu_popup(egui::Popup::context_menu(&bg), &p).show_surface("transcript", |ui| {
@@ -1096,7 +1102,8 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
                     let text = app.ui.textsel.copy(|n| item_units(&bl, t, n));
                     ui.ctx().copy_text(text);
                 }
-            }
+                bg
+            });
             let unit = block_unit(b, t);
             // Ids by identity, so a streaming block's widgets (an open menu, a hovered link)
             // live on through its updates.
@@ -1106,7 +1113,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
                     Block::Worked { turn, .. } => step_counts.get(turn).copied().unwrap_or_default(),
                     _ => 0,
                 };
-                render_block(ui, View { p, state: &app.client.state, attention: map, ui: &mut app.ui, md: &mut app.md, images: &mut app.images }, key, t, b, unit, now, app.zone, steps, &mut actions_local);
+                render_block(ui, View { p, state: &app.client.state, attention: map, ui: &mut app.ui, md: &mut app.md, images: &mut app.images }, key, t, b, unit, now, app.zone, steps, &mut actions_local)
             });
             let h = r.response.rect.height();
             if let Block::User { index } | Block::Task { index } | Block::Prose { index } | Block::Handoff { index } = b
@@ -1126,10 +1133,12 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
                 if let Some(at) = crate::messages::message_time(b, t) {
                     if let Block::User { index } = b
                         && let Some(item) = t.items().get(*index)
-                        && let Some(source) = yaac_core::message::source_details(&app.client.state, key, item)
+                        && let Some(response) = &message_menu
+                        && let Some(source) = &source
                     {
                         let expanded = app.ui.timeline.force_source.as_ref() == Some(&item.id);
-                        crate::messages::source_stamp(ui, &p, drawn, at, now, app.zone, item, key, &source, hovered, expanded);
+                        crate::messages::source_stamp(ui, &p, drawn, r.inner.unwrap_or(drawn), at, now, app.zone,
+                            item, response, source, hovered, expanded, app.ui.textsel.selection().is_some());
                     } else if hovered {
                         crate::messages::stamp(ui, &p, drawn, at, now, app.zone, matches!(b, Block::User { .. }));
                     }
@@ -1655,7 +1664,7 @@ impl View<'_> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcript, b: &Block, unit: Unit, now: i64, zone: yaac_core::time::Zone, steps: usize, actions: &mut Vec<Action>) {
+fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcript, b: &Block, unit: Unit, now: i64, zone: yaac_core::time::Zone, steps: usize, actions: &mut Vec<Action>) -> Option<Rect> {
     let p = v.p;
     match b {
         Block::User { index } => {
@@ -1663,9 +1672,9 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
             // A `!command` the user ran (P346): one command block, not a bubble.
             if let Some(cb) = yaac_core::shell_block::block(t, *index) {
                 command_block(ui, &mut v, key, t, &cb, &item.id, unit, actions);
-                return;
+                return None;
             }
-            let ItemBody::UserMessage(u) = &item.body else { return };
+            let ItemBody::UserMessage(u) = &item.body else { return None };
             let context = yaac_core::message::context(u);
             let context_open = v.ui.expansion.context.contains(&(key.clone(), item.id.clone()));
             if yaac_core::message::context_only(u) {
@@ -1676,7 +1685,7 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
                 if context_open {
                     context_body(ui, &mut v.sel(unit), &p, &context);
                 }
-                return;
+                return None;
             }
             // The bubble hugs a message that is only short typed text; anything else takes
             // the bubble's full width (D155).
@@ -1690,7 +1699,7 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
                 }
                 _ => None,
             };
-            crate::messages::bubble(ui, &p, natural, |ui| {
+            let bubble = crate::messages::bubble(ui, &p, natural, |ui| {
                 let mut first = true;
                 for (n, piece) in pieces.iter().enumerate() {
                     if !first {
@@ -1756,10 +1765,11 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
             if let Some(pending) = t.pending_of(&item.id) {
                 send_state(ui, &p, key, pending, actions);
             }
+            return Some(bubble);
         }
         Block::Task { index } => {
             let item = &t.items()[*index];
-            let ItemBody::MeshReceived(r) = &item.body else { return };
+            let ItemBody::MeshReceived(r) = &item.body else { return None };
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 ui.label(widgets::secondary("From", &p));
@@ -1777,7 +1787,7 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
         }
         Block::Prose { index } => {
             let item = &t.items()[*index];
-            let ItemBody::AgentMessage(a) = &item.body else { return };
+            let ItemBody::AgentMessage(a) = &item.body else { return None };
             v.assistant_prose(ui, unit, key, item, &a.text, actions);
             if item.status == yaac_protocol::ItemStatus::InProgress {
                 // The cursor at the end of streaming prose.
@@ -1786,8 +1796,8 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
             }
         }
         Block::Copy { worker, item } => {
-            let Some(source) = v.state.transcripts.get(worker) else { return };
-            let Some(index) = source.index_of(item) else { return };
+            let Some(source) = v.state.transcripts.get(worker) else { return None };
+            let Some(index) = source.index_of(item) else { return None };
             // A request is anchored as its card only (transcript.card.<request id>).
             ui.push_id((worker, item), |ui| crate::cards::show(ui, &mut v, key, worker, source, index, now, actions));
         }
@@ -1799,7 +1809,7 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
         }
         Block::Handoff { index } => {
             let item = &t.items()[*index];
-            let ItemBody::Handoff(h) = &item.body else { return };
+            let ItemBody::Handoff(h) = &item.body else { return None };
             if let Some(text) = &h.transcript {
                 let parsed = v.md.get(&item.id, text, true).clone();
                 let refs: Vec<&markdown::Block> = parsed.blocks().collect();
@@ -1818,7 +1828,7 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
         Block::Compaction { index, summary } => {
             use yaac_core::design::{line, row, space, text};
             let item = &t.items()[*index];
-            let Some((label, at, complete)) = yaac_core::activity::compaction(item) else { return };
+            let Some((label, at, complete)) = yaac_core::activity::compaction(item) else { return None };
             let label = at.map_or_else(|| label.to_owned(), |at| format!("{label} · {}", yaac_core::time::message_time(now, at, zone)));
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), row::TWO), Sense::hover());
             let mut job = egui::text::LayoutJob::simple(label, theme::ui(text::CAPTION.size), p.text2, (rect.width() - 2.0 * space::M).max(0.0));
@@ -1898,6 +1908,7 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
             }
         }
     }
+    None
 }
 
 /// Under the echo of a sent message (D165): "Sending…" quietly in the line kept free under it
