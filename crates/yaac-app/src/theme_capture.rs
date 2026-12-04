@@ -157,6 +157,7 @@ pub(crate) fn capture_cli(
     output: &Path,
     file: Option<&Path>,
     theme: ThemeChoice,
+    #[cfg_attr(not(all(windows, feature = "wpf-preview")), allow(unused_variables))]
     renderer: Option<&str>,
 ) -> ExitCode {
     let run = || -> Result<(), String> {
@@ -170,15 +171,9 @@ pub(crate) fn capture_cli(
         } else {
             ThemeInput::BuiltIn(theme)
         };
+        #[cfg(all(windows, feature = "wpf-preview"))]
         if renderer == Some("windows-wpf") {
-            #[cfg(windows)]
-            {
-                return crate::wpf::capture(input, output).map_err(display_error);
-            }
-            #[cfg(not(windows))]
-            {
-                return Err("WPF is available on Windows only.".into());
-            }
+            return crate::view_controller::capture_wpf(input, output).map_err(display_error);
         }
         #[cfg(feature = "wgpu")]
         {

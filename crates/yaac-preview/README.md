@@ -56,7 +56,9 @@ sandbox bootstrap, which supplies sandbox information to the adapter's `RunWinMa
 
 The Python fixture serves HTTP and a WebSocket after accepting SOCKS CONNECT. The page changes
 to a specific color only after receiving a WebSocket message. The live tests run in an isolated
-temporary profile and require Python 3.11+, Linux x64 and a display. Set `YAAC_CEF_DIR` as above.
+temporary profile and require Python 3.11+, Linux x64 and a display. The `--host` probe also
+checks the four isolated HTML permission combinations, scroll restoration, and the snapshot's
+navigation and storage boundaries. Set `YAAC_CEF_DIR` as above.
 
 ```sh
 cargo test -p yaac-preview

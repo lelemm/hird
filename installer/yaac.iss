@@ -80,7 +80,6 @@ Source: "{#SourceDir}\runtime\node.exe"; DestDir: "{app}\runtime"; Flags: ignore
 Source: "{#SourceDir}\runtime\mermaid\*"; DestDir: "{app}\runtime\mermaid"; Flags: ignoreversion
 Source: "{#SourceDir}\runtime\pty-1.2.0-beta.18\*"; DestDir: "{app}\runtime\pty-1.2.0-beta.18"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#SourceDir}\runtime\LICENSE-Node.js.txt"; DestDir: "{app}\runtime"; Flags: ignoreversion
-Source: "{#SourceDir}\wpf\*"; DestDir: "{app}\wpf"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 
 [Registry]
 ; Identity used by the unpackaged hub when it posts a WinRT reminder.

@@ -66,6 +66,188 @@ fn item_updated_with_through_seq_replaces_a_range() {
 }
 
 #[test]
+fn restarting_a_worker_updates_its_spawn_row_without_bringing_it_to_the_live_end() {
+    let spawn: Item = serde_json::from_value(serde_json::json!({
+        "id": "spawn:original", "turnId": "original", "status": "completed", "kind": "meshSpawn",
+        "threads": [{ "peer": { "address": "local/worker", "title": "Worker" }, "state": "done" }],
+    })).unwrap();
+    let latest = agent("later-reply", "A later reply", ItemStatus::Completed);
+    let mut full = Transcript::new();
+    full.replace_all(vec![spawn.clone(), latest.clone()], 1);
+    let mut recent = Transcript::new();
+    recent.replace_all(vec![latest], 1);
+    recent.older_cursor = Some("history:later-reply".into());
+
+    let mut running = spawn.clone();
+    let ItemBody::MeshSpawn(card) = &mut running.body else { unreachable!() };
+    card.threads[0].state = yaac_protocol::ThreadState::Running;
+    let update = ev(2, ThreadEvent::ItemUpdated(ItemUpdatedEvent { item: running.clone(), through_seq: None }));
+    for transcript in [&mut full, &mut recent] {
+        assert!(transcript.apply(&update, 2));
+        assert_eq!(transcript.position.unwrap().seq, Seq(2));
+        let reply = agent("live-reply", "Another reply", ItemStatus::Completed);
+        transcript.apply(&ev(3, ThreadEvent::ItemCompleted(ItemEvent { item: reply })), 3);
+    }
+
+    let ids = |t: &Transcript| t.items().iter().map(|item| item.id.to_string()).collect::<Vec<_>>();
+    assert_eq!(ids(&full), ["spawn:original", "later-reply", "live-reply"]);
+    assert_eq!(ids(&recent), ["later-reply", "live-reply"]);
+    assert_eq!(full.item(&spawn.id), Some(&running));
+
+    // A page requested before the update still gets the newest version in the right spot.
+    recent.prepend_history(vec![spawn], Seq(1), 4);
+    assert_eq!(recent.items(), full.items());
+}
+
+#[test]
+fn an_out_of_turn_notice_can_leave_the_spawn_outside_its_loaded_turn() {
+    let spawn: Item = serde_json::from_value(serde_json::json!({
+        "id": "spawn", "turnId": "turn", "status": "completed", "kind": "meshSpawn",
+        "threads": [{ "peer": { "address": "local/worker", "title": "Worker" }, "state": "done" }],
+    })).unwrap();
+    let notice: Item = serde_json::from_value(serde_json::json!({
+        "id": "notice", "turnId": "", "status": "completed", "kind": "notice",
+        "noticeKind": "info", "text": "An independently journaled notice",
+    })).unwrap();
+    let reply = agent("reply", "The rest of the same turn", ItemStatus::Completed);
+    let mut t = Transcript::new();
+    t.replace_all(vec![reply.clone()], 1);
+    t.active_turn = Some(reply.turn_id.clone());
+    t.older_cursor = Some("history:reply".into());
+
+    let mut updated = spawn.clone();
+    let ItemBody::MeshSpawn(card) = &mut updated.body else { unreachable!() };
+    card.threads[0].state = yaac_protocol::ThreadState::Running;
+    t.apply(&ev(2, ThreadEvent::ItemUpdated(ItemUpdatedEvent { item: updated.clone(), through_seq: None })), 2);
+    assert_eq!(t.items(), std::slice::from_ref(&reply));
+
+    t.prepend_history(vec![notice.clone(), spawn], Seq(1), 3);
+    assert_eq!(t.items(), &[updated, notice, reply]);
+}
+
+#[test]
+fn old_tool_updates_keep_their_place_and_merge_into_an_older_page() {
+    let tool: Item = serde_json::from_value(serde_json::json!({
+        "id": "old-command", "turnId": "old-turn", "kind": "toolCall",
+        "status": "completed", "tool": "command", "title": "cargo test", "output": "first",
+    })).unwrap();
+    let mut updated = tool.clone();
+    let ItemBody::ToolCall(command) = &mut updated.body else { unreachable!() };
+    command.output = "updated".into();
+    let event = ev(2, ThreadEvent::ItemUpdated(ItemUpdatedEvent { item: updated.clone(), through_seq: None }));
+    let latest = agent("latest", "A later reply", ItemStatus::Completed);
+    let mut t = Transcript::new();
+    t.replace_all(vec![latest.clone()], 1);
+    t.older_cursor = Some("history:latest".into());
+    t.apply(&event, 2);
+    assert_eq!(t.items(), &[latest.clone()]);
+
+    // An older in-flight page must use the update. A newer page has its own current version
+    // and must also ignore any older updates replayed after the page arrives.
+    let mut newer = t.clone();
+    t.prepend_history(vec![tool.clone()], Seq(1), 3);
+    assert_eq!(t.items(), &[updated.clone(), latest.clone()]);
+    newer.prepend_history(vec![tool.clone()], Seq(4), 3);
+    newer.apply(&ev(3, event.event.clone()), 4);
+    assert_eq!(newer.items(), &[tool.clone(), latest.clone()]);
+
+    let prompt: Item = serde_json::from_value(serde_json::json!({
+        "id": "old-prompt", "turnId": "old-turn", "kind": "userMessage",
+        "status": "completed", "parts": [{ "type": "text", "text": "Run the tests" }],
+    })).unwrap();
+    let key = threads::orchestrator();
+    let mut state = yaac_core::state::AppState::default();
+    let mut folded = Transcript::new();
+    folded.replace_all(vec![prompt.clone(), tool, latest.clone()], 1);
+    folded.apply(&event, 2);
+    state.transcripts.insert(key.clone(), folded);
+    let map = yaac_core::attention::AttentionMap::compute(&state);
+    let expansion = yaac_core::activity::Expansion::default();
+    let blocks = yaac_core::activity::blocks(&state, &map, &key, &expansion);
+    let folded = &state.transcripts[&key];
+    let shown = yaac_core::turns::collapse(folded, &key, &blocks, &yaac_core::turns::Opened::default(), &expansion, None);
+    assert!(matches!(shown[1], yaac_core::activity::Block::Worked { expanded: false, .. }));
+    assert_eq!(folded.items(), &[prompt, updated, latest]);
+}
+
+#[test]
+fn an_update_that_arrives_before_a_live_item_started_survives_the_start() {
+    let mut t = Transcript::new();
+    t.replace_all(vec![agent("previous", "previous", ItemStatus::Completed)], 1);
+    t.older_cursor = Some("history:previous".into());
+    let start = Item { turn_id: "current".into(), ..agent("live", "", ItemStatus::InProgress) };
+    let updated = Item { turn_id: start.turn_id.clone(), ..agent("live", "partial", ItemStatus::InProgress) };
+    let event = ev(2, ThreadEvent::ItemUpdated(ItemUpdatedEvent { item: updated, through_seq: None }));
+    let mut known_turn = t.clone();
+    known_turn.active_turn = Some(start.turn_id.clone());
+    t.apply(&event, 2);
+    known_turn.apply(&event, 2);
+    assert!(t.item(&start.id).is_none());
+    assert_eq!(text(&known_turn, "live"), "partial", "active recovery restores a running row immediately");
+    for transcript in [&mut t, &mut known_turn] {
+        transcript.apply(&ev(3, ThreadEvent::ItemStarted(ItemEvent { item: start.clone() })), 3);
+        assert_eq!(text(transcript, "live"), "partial");
+        assert_eq!(transcript.index_of(&start.id), Some(1));
+    }
+}
+
+#[test]
+fn a_live_recovery_update_places_the_running_item_and_accepts_deltas() {
+    let mut t = Transcript::new();
+    let prior = Item {
+        started_at: Some(yaac_core::time::timestamp(100)),
+        ..agent("prior", "Earlier reply", ItemStatus::Completed)
+    };
+    t.replace_all(vec![prior], 1);
+    t.older_cursor = Some("history:prior".into());
+    t.active_turn = Some("running".into());
+    let recovered = Item {
+        turn_id: "running".into(),
+        ..agent("a", "recovered", ItemStatus::InProgress)
+    };
+    let update = |seq, item| ev(seq, ThreadEvent::ItemUpdated(ItemUpdatedEvent { item, through_seq: None }));
+    t.apply(&update(2, recovered), 2);
+    assert_eq!(t.index_of(&"a".into()), Some(1));
+    t.apply(&delta(3, " text"), 3);
+    assert_eq!(text(&t, "a"), "recovered text");
+
+    // A creation time after the window is evidence of live placement even before the
+    // subscription has identified the active turn. A completion time by itself is not.
+    let recently_started = Item {
+        started_at: Some(yaac_core::time::timestamp(101)),
+        ..agent("new", "A new item", ItemStatus::Completed)
+    };
+    let historical = Item {
+        started_at: Some(yaac_core::time::timestamp(90)),
+        completed_at: Some(yaac_core::time::timestamp(102)),
+        turn_id: "running".into(),
+        ..agent("off-page", "Off-page item from the active turn", ItemStatus::InProgress)
+    };
+    t.apply(&update(4, recently_started), 4);
+    t.apply(&update(5, historical), 5);
+    assert_eq!(t.index_of(&"new".into()), Some(2));
+    assert!(t.item(&"off-page".into()).is_none());
+}
+
+#[test]
+fn a_replayed_start_keeps_the_held_bodys_sequence_floor() {
+    let mut t = Transcript::new();
+    let update = |seq, body| ev(seq, ThreadEvent::ItemUpdated(ItemUpdatedEvent {
+        item: agent("a", body, ItemStatus::InProgress), through_seq: None,
+    }));
+    t.apply(&update(9, "at nine"), 9);
+    t.begin_reset();
+    t.finish_reset(JournalPosition { epoch: Epoch(3), seq: Seq(3) }, 10);
+    t.apply(&ev(4, ThreadEvent::ItemStarted(ItemEvent { item: agent("a", "", ItemStatus::InProgress) })), 11);
+    assert_eq!(text(&t, "a"), "at nine");
+    assert!(!t.apply(&update(5, "stale update"), 12));
+    assert!(!t.apply(&delta(9, "stale delta"), 13));
+    assert_eq!(text(&t, "a"), "at nine");
+    assert!(t.apply(&delta(10, " plus fresh delta"), 14));
+    assert_eq!(text(&t, "a"), "at nine plus fresh delta");
+}
+
+#[test]
 fn a_reset_holds_live_events_until_the_snapshot_is_complete() {
     let mut t = Transcript::new();
     t.begin_reset();
@@ -85,9 +267,9 @@ fn older_pages_slide_the_window_without_losing_live_items() {
         ..agent(&format!("row-{i}"), "", ItemStatus::Completed)
     };
     t.replace_all((400..520).map(item).chain([agent("live", "", ItemStatus::InProgress)]).collect(), 1);
-    t.prepend_history((280..400).rev().map(item).collect(), 2);
-    t.prepend_history((160..280).rev().map(item).collect(), 3);
-    t.prepend_history((40..160).rev().map(item).collect(), 4);
+    t.prepend_history((280..400).rev().map(item).collect(), Seq(0), 2);
+    t.prepend_history((160..280).rev().map(item).collect(), Seq(0), 3);
+    t.prepend_history((40..160).rev().map(item).collect(), Seq(0), 4);
     assert_eq!(t.items().len(), 360);
     assert!(t.history_away);
     assert_eq!(t.items()[0].id.as_str(), "row-40");
@@ -97,7 +279,7 @@ fn older_pages_slide_the_window_without_losing_live_items() {
 
     t.history_away = false;
     t.newer_cursor = None;
-    t.append_history(&"row-398".into(), (399..520).rev().map(item).collect(), 5);
+    t.append_history(&"row-398".into(), (399..520).rev().map(item).collect(), Seq(0), 5);
     assert_eq!(t.items().len(), 360);
     assert!(t.items()[..359].iter().map(|item| item.id.as_str()).eq((161..520).map(|i| format!("row-{i}"))));
     assert_eq!(t.items()[359].id.as_str(), "live");
@@ -113,12 +295,12 @@ fn trimming_history_keeps_boundary_turns_whole() {
         ..agent(&format!("row-{i}"), "", ItemStatus::Completed)
     };
     t.replace_all((200..500).map(item).collect(), 1);
-    t.prepend_history((0..200).rev().map(item).collect(), 2);
+    t.prepend_history((0..200).rev().map(item).collect(), Seq(0), 2);
     assert_eq!(t.items().len(), 400);
     assert_eq!(t.items().last().unwrap().id.as_str(), "row-399");
     assert_eq!(t.newer_cursor.as_deref(), Some("history-newer:row-399"));
 
-    t.append_history(&"row-399".into(), (400..500).rev().map(item).collect(), 3);
+    t.append_history(&"row-399".into(), (400..500).rev().map(item).collect(), Seq(0), 3);
     assert_eq!(t.items().len(), 400);
     assert_eq!(t.items()[0].id.as_str(), "row-100");
     assert_eq!(t.older_cursor.as_deref(), Some("history:row-100"));

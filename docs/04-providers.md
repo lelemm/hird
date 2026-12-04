@@ -225,6 +225,33 @@ life. A provider that confines reads (Claude Code) keeps them; one that does not
 sandbox reads anywhere) may ignore them. `forkThread` is only the native fork
 ([05 Threads](05-threads.md#fork)).
 
+### Harness hook diagnostics
+
+Adapters normalize a harness-reported hook failure or block into a journaled transcript notice.
+The label names the hook and the body holds the reported message. These are ordinary
+notices with `details.hookEvent` identifying the hook. Older peers can
+read them as ordinary notices. Hook completion does not consume an approval or question.
+
+- Codex supplies `hook/completed` on its app-server connection. A nominally completed
+  turn with blocked or stopped prompts is marked failed if none was admitted. A native
+  user item or model activity confirms admission. A `turn/steer` acknowledgement confirms
+  queuing, even if the original prompt's hook is still running. When native history
+  recovery is pending, YAAC classifies the terminal event when it is ready to commit.
+  Model-facing Stop feedback is covered by a matching journaled notice. Feedback with
+  no matching notice remains visible.
+- Claude's live SDK query requests `includeHookEvents` and reads `system/hook_response`.
+  An initial prompt refusal is also reported by `system/informational` and a terminal
+  result with zero model turns. That terminal result fails the submitted turn, including
+  a blocked answer to a `!command`. A successful SessionStart hook that requests a stop
+  gets an informational notice while Claude proceeds with the prompt.
+
+Repeated identical Stop blocks use a stable notice id per turn and message. The journal
+increments the count so a reconnection or daemon restart can continue the same notice.
+The usual interrupt action remains available while the harness continues.
+
+See [installed harness probes](research/harness-surfaces.md#harness-hook-diagnostics-verified-2026-12-04)
+for the observed payloads and outcomes.
+
 ### Running shell processes
 
 Providers publish the currently observed processes by owning thread, separately from turn events.

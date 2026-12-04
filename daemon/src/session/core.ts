@@ -100,7 +100,7 @@ import { restoreGeneratedImage } from "../providers/codex/mapping.js";
 import { Emitter } from "../util/emitter.js";
 import { ensureDir, nowIso, randomId, sha256Hex, syncDirectory, writeCompleteSync } from "../util/fsx.js";
 import { GenerationClosed } from "../util/generation.js";
-import { OUTPUT_HEAD_BYTES, Projection, applyDelta, clone, utf8Head, wakeScheduleAnchor } from "./items.js";
+import { OUTPUT_HEAD_BYTES, Projection, applyDelta, clone, coversHookFeedback, hookCount, incrementHookCount, utf8Head, wakeScheduleAnchor } from "./items.js";
 import { generateThreadTitle } from "./thread-title.js";
 import { CommandExplanations } from "./command-explanations.js";
 import { Journal, lastSeqOf, type JournalEntry, type JournalOptions, type WakeNotice, isWakeSchedule } from "./journal.js";
@@ -2491,7 +2491,8 @@ export class Core {
           }
           const wake = wakes.get(item.turnId);
           if (wake && !p.has(wake.id)) p.upsert(wake);
-          if (!wakeEchoes.has(item.id) && (wake || nativeHistoryNeeded) && !inJournal.has(item.id)) {
+          if (!wakeEchoes.has(item.id) && (wake || nativeHistoryNeeded) && !inJournal.has(item.id)
+              && !coversHookFeedback(item, (id) => inJournal.has(id))) {
             const copy = clone(item);
             if (copy.kind === "toolCall") {
               const version = await this.boundToolOutput(rt, copy);
@@ -6919,6 +6920,24 @@ export class Core {
         if (item.kind === "userMessage" && (item.sentFrom?.type !== "outsideYaac" || rt.record.subagent)) delete item.sentFrom;
         const final = ev.type === "itemCompleted";
         const confirm = "persisted" in ev ? ev.persisted : undefined;
+        if (item.kind === "notice") {
+          const journal = this.journalOf(rt);
+          const lastNotice = (id: string) => journal.entries().findLast(({ event }) =>
+            event.type === "itemCompleted" && event.item.kind === "notice" && event.item.id === id)?.event;
+          if (coversHookFeedback(item, (id) => !!lastNotice(id))) {
+            confirm?.();
+            return;
+          }
+          if (final && hookCount(item)) {
+            const last = lastNotice(item.id);
+            incrementHookCount(item, last?.type === "itemCompleted" ? last.item : undefined);
+            // Replay uses the ingress identity above, and the committed journal count
+            // also survives replacing the adapter while the native turn keeps running.
+            this.stampItem(rt, item, true);
+            return this.appendDurable(rt, { type: "itemCompleted", item }, undefined, undefined, undefined, admission)
+              .then(() => confirm?.());
+          }
+        }
         if (confirm && this.journalOf(rt).entries().some(({ event }) => event.type === "itemCompleted" && event.item.id === item.id)) {
           confirm();
           return;

@@ -3,7 +3,7 @@
 The Android client ([docs/14-android.md](../docs/14-android.md), plan in
 [docs/plan/android.md](../docs/plan/android.md), work package A3). It is a thin view over the
 YAAC window controller, the same one the Windows WPF renderer drives
-(`crates/yaac-app/src/wpf.rs`). The controller sends JSON view frames and receives JSON commands
+(`crates/yaac-app/src/view_controller.rs`). The controller sends JSON view frames and receives JSON commands
 (`{"command": "...", "payload": {...}}`). This app draws the frames with Jetpack Compose and
 sends the commands WPF sends. The reference for every view is its counterpart in
 `tools/wpf-preview`.
@@ -126,7 +126,7 @@ The UI does not know which transport carries the frames (`core/Transport.kt`).
 
   ```sh
   ~/.cargo/bin/cargo build -p yaac-app
-  socat TCP-LISTEN:47100,reuseaddr,fork EXEC:"target/debug/yaac --wpf-controller fleet dark"
+  socat TCP-LISTEN:47100,reuseaddr,fork EXEC:"target/debug/yaac --view-controller fleet dark"
   adb reverse tcp:47100 tcp:47100
   ```
 

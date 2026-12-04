@@ -10,7 +10,7 @@ import kotlinx.serialization.json.longOrNull
 
 /*
  * The terminal's pure logic, kept free of Compose and Android so it runs in JVM unit tests:
- * the `terminalFrame` wire (crates/yaac-app/src/wpf/terminal.rs, decoded as WPF's
+ * the `terminalFrame` wire (crates/yaac-app/src/view_controller/terminal.rs, decoded as WPF's
  * TerminalFrame.cs does), the screen it builds up, hardware-key routing (K04), touch
  * gestures (cells, scrollback swipes) and paste.
  */
@@ -143,7 +143,7 @@ sealed interface KeyRoute {
 
 /**
  * Android key codes (`android.view.KeyEvent.KEYCODE_*`, stable public constants) mapped to the
- * names the controller reads: the terminal's keys (wpf/terminal/input.rs `key`) and the key
+ * names the controller reads: the terminal's keys (view_controller/terminal/input.rs `key`) and the key
  * bindings' canonical names (WPF's `CanonicalKey`, as Settings records them).
  */
 object TermKeys {

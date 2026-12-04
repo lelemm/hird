@@ -76,7 +76,7 @@ class NativeTransport(private val config: String) : FrameTransport {
 }
 
 /**
- * Development: a desktop-built controller (`yaac --wpf-controller fleet dark`) bridged to TCP and
+ * Development: a desktop-built controller (`yaac --view-controller fleet dark`) bridged to TCP and
  * reached through `adb reverse`. Each connection is one controller. It reconnects after a drop.
  */
 class TcpTransport(private val host: String, private val port: Int) : FrameTransport {

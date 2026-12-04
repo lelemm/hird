@@ -142,7 +142,7 @@ enum Call {
     ReadOlder(ThreadKey, String),
     ReadNewer(ThreadKey, String),
     /// A turn exceeded one wire page. Keep the complete visible window until the rest arrives.
-    HistoryTail { read: Box<Call>, page: Box<ThreadReadResult> },
+    HistoryTail { read: Box<Call>, page: Box<ThreadReadResult>, covered: HashMap<ItemId, yaac_protocol::Seq> },
     Budget,
     BudgetStatus(Address),
     Respond { key: ThreadKey, request_id: RequestId, op: OpId },
@@ -1651,9 +1651,9 @@ impl Client {
                 self.refresh_budget_of(&key);
             }
             read @ (Call::Read(_) | Call::ReadAround(_, _) | Call::ReadOlder(_, _) | Call::ReadNewer(_, _)) => {
-                self.on_history_page(read, None, result);
+                self.on_history_page(read, None, HashMap::new(), result);
             }
-            Call::HistoryTail { read, page } => self.on_history_page(*read, Some(*page), result),
+            Call::HistoryTail { read, page, covered } => self.on_history_page(*read, Some(*page), covered, result),
             Call::Budget | Call::BudgetStatus(_) => {
                 if let Ok(b) = serde_json::from_value::<MeshBudgetResult>(result) {
                     self.state.apply_budget(b);
@@ -1826,7 +1826,7 @@ impl Client {
         }
     }
 
-    fn on_history_page(&mut self, read: Call, buffered: Option<ThreadReadResult>, result: Value) {
+    fn on_history_page(&mut self, read: Call, buffered: Option<ThreadReadResult>, mut covered: HashMap<ItemId, yaac_protocol::Seq>, result: Value) {
         let (key, forward, edge) = match &read {
             Call::Read(key) => (key, false, None),
             Call::ReadAround(key, _) => (key, true, None),
@@ -1858,10 +1858,8 @@ impl Client {
                 self.on_error(read, &ErrorObject::new(ErrorCode::InvalidParams, "The thread changed while loading history."));
                 return;
             }
-            if edge.is_none() && page.position.seq > first.position.seq
-                && let Some(load) = self.state.transcripts.get_mut(key).and_then(|t| t.loading.as_mut())
-            {
-                load.covered_items.extend(page.items.iter().map(|item| (item.id.clone(), page.position.seq)));
+            if page.position.seq > first.position.seq {
+                covered.extend(page.items.iter().map(|item| (item.id.clone(), page.position.seq)));
             }
             if forward {
                 // Buffer in traversal order, then reverse once when the entire turn is ready.
@@ -1884,7 +1882,7 @@ impl Client {
                 let params = json!({ "threadId": key.thread, "cursor": cursor, "maxItems": 1, "wholeTurns": true });
                 let target = key.target.clone();
                 if forward && !resumed { page.items.reverse(); }
-                self.routed(&target, m::THREAD_READ, params, Call::HistoryTail { read: Box::new(read), page: Box::new(page) });
+                self.routed(&target, m::THREAD_READ, params, Call::HistoryTail { read: Box::new(read), page: Box::new(page), covered });
                 return;
             }
             self.on_error(read, &ErrorObject::new(ErrorCode::InternalError, "The target did not return the rest of this turn."));
@@ -1895,10 +1893,10 @@ impl Client {
             let included: std::collections::HashSet<_> = page.items.iter().map(|item| &item.id).collect();
             required.retain(|item| !included.contains(&item.id));
         }
-        self.apply_history_page(read, page);
+        self.apply_history_page(read, page, covered);
     }
 
-    fn apply_history_page(&mut self, read: Call, r: ThreadReadResult) {
+    fn apply_history_page(&mut self, read: Call, r: ThreadReadResult, covered: HashMap<ItemId, yaac_protocol::Seq>) {
         match read {
             read @ (Call::Read(_) | Call::ReadAround(_, _)) => {
                 let (key, around) = match read {
@@ -1922,6 +1920,7 @@ impl Client {
                     t.context = r.context;
                 }
                 let Some(load) = t.loading.as_mut() else { return };
+                load.covered_items.extend(covered);
                 load.pages.extend(r.items);
                 load.required.extend(r.required_items.into_iter().flatten());
                 for u in r.uploads {
@@ -1961,14 +1960,16 @@ impl Client {
                     self.latest_history(&key);
                     return;
                 }
+                // Only imported rows gain coverage. Existing rows keep consuming the live stream.
+                t.cover_history_items(covered.into_iter().filter(|(id, _)| t.index_of(id).is_none()).collect());
                 t.missing_uploads.extend(r.uploads.into_iter().filter(|u| !u.present).map(|u| u.upload_id));
                 if let Some(anchor) = newer {
                     t.newer_cursor = r.newer_cursor.map(|cursor| cursor.to_string());
                     t.history_away = t.newer_cursor.is_some();
-                    t.append_history(&ItemId::new(anchor), r.items, rev);
+                    t.append_history(&ItemId::new(anchor), r.items, r.position.seq, rev);
                 } else {
                     t.older_cursor = r.cursor.map(|cursor| cursor.to_string());
-                    t.prepend_history(r.items, rev);
+                    t.prepend_history(r.items, r.position.seq, rev);
                 }
                 self.load_history_focus(&key);
             }
@@ -2584,7 +2585,7 @@ impl Client {
                 if stale_epoch {
                     // A new journal: rebuild from a snapshot.
                     if let Some(t) = self.state.transcripts.get_mut(&key) {
-                        t.position = None;
+                        t.invalidate_position();
                     }
                     self.subscribe(&key);
                 }
@@ -4657,6 +4658,70 @@ mod history_tests {
     use super::*;
     use crate::transcript::Transcript;
     use yaac_protocol::{Epoch, JournalPosition, Seq};
+
+    fn history_message(id: &str, text: &str) -> Value {
+        json!({ "id": id, "turnId": "turn", "status": "completed", "kind": "agentMessage", "text": text })
+    }
+
+    fn history_event(client: &mut Client, key: &ThreadKey, epoch: u64, seq: u64, kind: &str, item: Value) {
+        client.on_routed(RoutedNotification { target: key.target.clone(), method: m::THREAD_EVENT.to_owned(),
+            params: json!({ "threadId": key.thread, "epoch": epoch, "seq": seq, "event": { "type": kind, "item": item } }),
+        });
+    }
+
+    #[test]
+    fn an_epoch_change_fences_updates_before_the_subscription_reply() {
+        let mut client = Client::new(Box::new(crate::link::DetachedLink), "test", ClientId::new("window"));
+        let key = ThreadKey::new("local", "thread");
+        let mut transcript = Transcript::new();
+        transcript.position = Some(JournalPosition { epoch: Epoch(3), seq: Seq(10) });
+        transcript.older_cursor = Some("history:visible".into());
+        client.state.transcripts.insert(key.clone(), transcript);
+        history_event(&mut client, &key, 3, 11, "itemUpdated", history_message("shared", "old journal"));
+        history_event(&mut client, &key, 4, 1, "itemCompleted", history_message("signal", "new journal"));
+        history_event(&mut client, &key, 4, 2, "itemStarted", history_message("shared", "new journal row"));
+
+        let transcript = &client.state.transcripts[&key];
+        assert_eq!(transcript.position, Some(JournalPosition { epoch: Epoch(4), seq: Seq(2) }));
+        assert!(matches!(&transcript.items()[0].body, ItemBody::AgentMessage(m) if m.text == "new journal row"));
+    }
+
+    #[test]
+    fn seeking_and_paging_newer_keep_updates_after_the_snapshot_position() {
+        let mut client = Client::new(Box::new(crate::link::DetachedLink), "test", ClientId::new("window"));
+        client.pending.clear();
+        let key = ThreadKey::new("local", "thread");
+        let mut transcript = Transcript::new();
+        transcript.replace_all(vec![serde_json::from_value(history_message("anchor", "latest")).unwrap()], 1);
+        transcript.position = Some(JournalPosition { epoch: Epoch(3), seq: Seq(2) });
+        transcript.older_cursor = Some("history:anchor".into());
+        transcript.prompts = Some(vec![]);
+        client.state.transcripts.insert(key.clone(), transcript);
+        history_event(&mut client, &key, 3, 5, "itemUpdated", history_message("older", "held at five"));
+        history_event(&mut client, &key, 3, 6, "itemUpdated", history_message("newer", "held at six"));
+
+        client.focus_history_item(&key, "older".into());
+        let seek = client.pending.drain().next().unwrap().1;
+        assert!(matches!(seek, Call::ReadAround(..)));
+        client.on_result(seek, json!({
+            "items": [history_message("older", "old page")], "position": { "epoch": 3, "seq": 3 },
+            "newerCursor": "history-newer:older",
+        }));
+        // A replay crossing the older snapshot cannot roll back either of the retained updates.
+        history_event(&mut client, &key, 3, 4, "itemUpdated", history_message("newer", "stale replay"));
+        history_event(&mut client, &key, 3, 5, "itemUpdated", history_message("older", "held at five"));
+        client.newer_history(&key);
+        let newer = client.pending.drain().next().unwrap().1;
+        assert!(matches!(newer, Call::ReadNewer(..)));
+        client.on_result(newer, json!({
+            "items": [history_message("newer", "stale newer page")], "position": { "epoch": 3, "seq": 4 },
+        }));
+
+        let items = client.state.transcripts[&key].items();
+        assert_eq!(items.len(), 2);
+        assert!(matches!(&items[0].body, ItemBody::AgentMessage(m) if m.text == "held at five"));
+        assert!(matches!(&items[1].body, ItemBody::AgentMessage(m) if m.text == "held at six"));
+    }
 
     #[test]
     fn a_saved_mesh_answer_reuses_the_operation_until_target_resolution() {

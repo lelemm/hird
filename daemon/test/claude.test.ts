@@ -12,8 +12,9 @@ import { ClaudeProvider, claudeProviderFactory, opUuid, setRunsAsRootForTests, t
 import type { AgentEntry, ClaudeCli, ClaudeSdk, SdkQuery } from "../src/providers/claude/sdk.js";
 import { historyItems } from "../src/providers/claude/translate.js";
 import { InputOutcomeUnknown, PeerInputDenied, type ProviderEvent, type ProviderInput } from "../src/providers/types.js";
-import type { Item } from "../src/protocol/generated/types.js";
+import type { Item, ThreadStartResult } from "../src/protocol/generated/types.js";
 import { UploadStore } from "../src/session/uploads.js";
+import { client, opId, readAll, startDaemon, text, until as untilDaemon } from "./helpers.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 // Compiled to dist/test-build/test/; the fixtures stay in the source tree.
@@ -45,6 +46,7 @@ class StubQuery implements SdkQuery {
     private readonly version: string,
     exitBeforeReading: boolean,
     exitAfterReading: string | null,
+    replayPrompts: boolean,
   ) {
     this.model = options.model ?? null;
     this.effort = (options.effort as string | undefined) ?? null;
@@ -58,7 +60,7 @@ class StubQuery implements SdkQuery {
         }
         // Ordinary prompts have no priority or command envelope. Peer and slash command
         // acknowledgements are driven explicitly by their test.
-        if (!u.priority && u.uuid && !u.isSynthetic) {
+        if (replayPrompts && !u.priority && u.uuid && !u.isSynthetic) {
           this.push({ type: "user", uuid: u.uuid, isReplay: true, message: u.message, parent_tool_use_id: null });
         }
       }
@@ -166,8 +168,9 @@ class StubSdk implements ClaudeSdk {
   /** The next query's process ends at once with this error. */
   exitNext: string | null = null;
   exitOnRead: string | null = null;
+  replayPrompts = true;
   query(params: { prompt: AsyncIterable<SDKUserMessage>; options: Options }): SdkQuery {
-    const q = new StubQuery(params.options, params.prompt, MODELS, this.version, this.exitNext !== null, this.exitOnRead);
+    const q = new StubQuery(params.options, params.prompt, MODELS, this.version, this.exitNext !== null, this.exitOnRead, this.replayPrompts);
     this.exitOnRead = null;
     this.queries.push(q);
     if (this.exitNext !== null) {
@@ -634,6 +637,119 @@ test("a recorded turn (Bash, then AskUserQuestion) replays into items whose ids 
   assert.equal(req.id, `request:${ask.toolUseID}`);
   assert.equal(req.state, "resolved");
   await r.provider.dispose();
+});
+
+for (const version of ["2.1.332", "2.1.329"]) {
+  const { cases } = JSON.parse(fs.readFileSync(path.join(FIXTURES, `hooks-${version}.json`), "utf8")) as {
+    cases: Array<{ name: string; status: string; stream: Array<Record<string, unknown>> }>;
+  };
+  for (const { name, status, stream } of cases) {
+    test(`Claude Code ${version}: ${name}`, async () => {
+      const r = rig();
+      r.sdk.version = version;
+      r.sdk.replayPrompts = false;
+      try {
+        const starting = r.provider.startThread({ cwd: r.dir }, input("Hook probe"));
+        const q = await until(() => r.sdk.queries.at(-1), "open query");
+        const prompt = await q.nextUser();
+        assert.equal(q.options.includeHookEvents, true);
+        for (const row of stream) {
+          if (row.type === "fixture_prompt") continue;
+          q.push(row.type === "command_lifecycle" ? { ...row, command_uuid: prompt.uuid }
+            : row.isReplay ? { ...row, uuid: prompt.uuid } : row);
+        }
+        const { thread, turn } = await starting;
+        const done = await until(() => of(r.events, "turnCompleted")[0], "turn completion");
+        assert.equal(done.status, status);
+        assert.equal(done.turnId, turn);
+        assert.equal(await r.provider.runningTurn(thread), null);
+        const notices = completedItems(r.events).filter((item) => item.kind === "notice");
+        assert.equal(notices.length, 1);
+        assert.equal(notices[0]!.text, name);
+        assert.match(notices[0]!.body ?? "", /missing\.py|fixture-denied|fixture-stopped/);
+        assert.equal(notices[0]!.turnId, name.startsWith("SessionStart") ? "" : turn);
+        assert.equal(of(r.events, "turnStarted").length, 1);
+        if (status === "failed") assert.match(done.error ?? "", /missing\.py|fixture-stopped/);
+      } finally {
+        await r.provider.dispose();
+      }
+    });
+  }
+}
+
+test("Claude SessionStart can request a stop while the prompt still completes", async () => {
+  const { sessionStart } = JSON.parse(fs.readFileSync(path.join(FIXTURES, "hooks-continuation-2.1.332.json"), "utf8")) as {
+    sessionStart: SDKMessage[];
+  };
+  const r = rig();
+  try {
+    const { q } = await startedThread(r);
+    q.push(...sessionStart);
+    const done = await until(() => of(r.events, "turnCompleted")[0], "native result");
+    assert.equal(done.status, "completed");
+    const notice = completedItems(r.events).find((item) => item.kind === "notice");
+    assert.equal(notice?.noticeKind, "info");
+    assert.equal(notice?.text, "SessionStart:startup hook requested a stop");
+    assert.equal(notice?.body, "fixture-stopped");
+  } finally {
+    await r.provider.dispose();
+  }
+});
+
+test("Claude Stop requests in a live loop are journaled in one notice with a count", async () => {
+  const { stop } = JSON.parse(fs.readFileSync(path.join(FIXTURES, "hooks-continuation-2.1.332.json"), "utf8")) as {
+    stop: SDKMessage[];
+  };
+  const r = rig();
+  const factory = { ...claudeProviderFactory, implicit: () => false, create: () => r.provider };
+  const daemon = await startDaemon(r.dir, {
+    factories: [factory], env: { YAAC_FAKE_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0" },
+  });
+  const host = await client(daemon);
+  try {
+    const { instance } = await host.request("providerInstance/add", { opId: opId(), kind: "claude" });
+    const { threadId, turnId } = await host.request<ThreadStartResult>("thread/start", {
+      opId: opId(), instance: instance.id, cwd: r.dir, input: text("Hook probe"),
+    });
+    const q = r.sdk.queries.at(-1)!;
+    q.push(...stop);
+    const title = `Stop hook blocked · ×${stop.length}`;
+    const notices = await untilDaemon(async () => {
+      const items = (await readAll(host, threadId)).flatMap(({ items }) => items)
+        .filter((item): item is Extract<Item, { kind: "notice" }> => item.kind === "notice" && item.text.startsWith("Stop hook"));
+      return items.some((item) => item.text === title) ? items : undefined;
+    }, "journaled Stop occurrences");
+    assert.equal(stop.length, 9);
+    assert.equal(notices.length, 1);
+    assert.equal(notices[0]?.body, "fixture-blocked");
+    assert.equal(daemon.core.thread(threadId)?.activeTurn, turnId);
+    q.push(result({ num_turns: 1 }));
+    await until(() => daemon.core.thread(threadId)?.lastStatus === "completed", "native result");
+  } finally {
+    await host.close();
+    await daemon.stop("test");
+  }
+});
+
+test("Claude's recorded prompt-block result settles a submitted prompt without a start acknowledgement", async () => {
+  const { cases } = JSON.parse(fs.readFileSync(path.join(FIXTURES, "hooks-2.1.329.json"), "utf8"));
+  const result = cases[0].stream.find((message: { type: string }) => message.type === "result");
+  const r = rig();
+  r.sdk.replayPrompts = false;
+  try {
+    const starting = r.provider.startThread({ cwd: r.dir }, input("Hook probe"));
+    const q = await until(() => r.sdk.queries.at(-1), "open query");
+    await q.nextUser();
+    q.push(result);
+    const { turn } = await starting;
+    const done = await until(() => of(r.events, "turnCompleted")[0], "failed turn");
+    assert.equal(done.turnId, turn);
+    assert.equal(done.status, "failed");
+    assert.match(done.error ?? "", /missing\.py/);
+    assert.ok(!done.error?.includes("Original prompt"));
+  } finally {
+    await r.provider.dispose();
+  }
 });
 
 test("an approval offers the decisions Claude Code makes available and returns the chosen one", async () => {
@@ -1798,6 +1914,27 @@ test("P344: a `!command` runs in the session's folder, then one SDK message in C
   assert.ok(completedItems(r.events).some((i) => i.kind === "agentMessage" && i.turnId === turn));
   assert.deepEqual(of(r.events, "turnStarted").filter((e) => e.turnId === turn).map((e) => e.origin), ["user"]);
   await r.provider.dispose();
+});
+
+test("a blocked Claude shell answer ends its `!command` turn despite the zero-turn result", async () => {
+  const { cases } = JSON.parse(fs.readFileSync(path.join(FIXTURES, "hooks-2.1.332.json"), "utf8"));
+  const blocked = cases.find((entry: { name: string }) => entry.name === "UserPromptSubmit hook blocked the prompt");
+  const r = rig({ env: { PATH: process.env.PATH ?? "/usr/bin:/bin", SHELL: "/bin/sh" } });
+  try {
+    const { thread, q } = await startedThread(r);
+    q.push(result());
+    await until(() => of(r.events, "turnCompleted")[0], "first turn");
+    const turnId = await r.provider.shellCommand!(thread, "printf shell-probe", {}, "op-hook-block");
+    await q.nextUser(2);
+    q.push(...blocked.stream.filter((message: { type: string }) => ["system", "result"].includes(message.type)));
+    const done = await until(() => of(r.events, "turnCompleted")[1], "blocked shell answer");
+    assert.equal(done.turnId, turnId);
+    assert.equal(done.status, "failed");
+    assert.match(done.error ?? "", /missing\.py/);
+    assert.equal(await r.provider.runningTurn(thread), null);
+  } finally {
+    await r.provider.dispose();
+  }
 });
 
 test("P344: Stop on a running `!command` ends it; the record joins as context only and no answer is asked for", async () => {

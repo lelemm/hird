@@ -435,6 +435,11 @@ mod engine {
                                 "The tab has no page; use browser_navigate first.",
                             )));
                         }
+                        if matches!(action, BrowserAction::Eval(_))
+                            && tab.html_permissions().is_some_and(|html| !html.javascript)
+                        {
+                            return Some(Err(page_error("JavaScript is off for this HTML tab.")));
+                        }
                         let Some(engine) = driver.engine(id) else {
                             job.state = State::Engine(action);
                             return None;

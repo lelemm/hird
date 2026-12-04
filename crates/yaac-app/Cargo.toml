@@ -29,6 +29,9 @@ hub = ["dep:yaac-hub", "dep:ureq"]
 # Offline Windows capture only. The normal renderer-selection path remains in use.
 renderer-benchmark = ["preview", "glow", "wgpu", "yaac-core/renderer-benchmark", "yaac-winsys/renderer-benchmark"]
 preview = ["desktop", "dep:yaac-preview"]
+# Development only: launch the WPF frontend beside yaac.exe. The controller it shares
+# with Android is available independently of this feature.
+wpf-preview = ["desktop"]
 # Both renderers are built in and chosen at start (D128, docs/02-architecture.md#the-renderer):
 # OpenGL through glow, the default (smaller and lighter);
 glow = ["desktop", "eframe/glow"]

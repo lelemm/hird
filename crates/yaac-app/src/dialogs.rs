@@ -452,6 +452,16 @@ pub(crate) fn bulk_archive(ctx: &egui::Context, app: &mut YaacApp, actions: &mut
     }
 }
 
+pub(crate) fn external_link(ctx: &egui::Context, app: &mut YaacApp) {
+    let Some(request) = app.external_link_confirmation() else { return };
+    let view = yaac_core::dialog_view::confirm_external_link(request.url.as_str());
+    for event in ux_dialog::show(ctx, &app.p, &view) {
+        if let Event::Action(action) = event {
+            app.browsers.answer_external_link(&mut app.client, action == "open");
+        }
+    }
+}
+
 /// "Open in browser…" (the side pane's `+` menu): an address on the thread's machine, opened
 /// outside YAAC. Open in browser (Enter) or Cancel; a failure stays in the dialog with the
 /// address as typed.

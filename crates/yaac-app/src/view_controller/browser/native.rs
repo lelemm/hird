@@ -121,10 +121,17 @@ impl Surfaces {
             .collect::<Vec<_>>();
         let mut updates = Vec::new();
         for (key, id) in ready {
+            let replacing = browsers.tab(&key, id).is_some_and(|tab| !tab.started())
+                && self.tabs.remove(&id).is_some();
+            if replacing { self.awake.remove(&id); }
             if let Some(tab) = browsers.open_ready(&key, id, wake.clone()) {
                 if active != Some(id) {
                     tab.send(Action::Hidden(true));
-                } else if browsers.tab(&key, id).is_some_and(|model| model.retry_delay.is_some()) {
+                } else if replacing || browsers.tab(&key, id).is_some_and(|model| model.retry_delay.is_some()) {
+                    if replacing {
+                        updates.push(Output::Event(id, Event::DismissMenu));
+                        updates.push(Output::Event(id, Event::DismissDialog));
+                    }
                     updates.push(Output::Restarted(id));
                 }
                 self.tabs.insert(
@@ -209,8 +216,11 @@ impl Surfaces {
                         closed.push(id);
                         break;
                     }
-                    Update::Event(Event::ExternalLink(url)) => external_links.push((surface.thread.clone(), url)),
+                    Update::Event(Event::ExternalLink(url) | Event::ConfirmExternalLink(url)) => {
+                        external_links.push((surface.thread.clone(), id, url, foreground));
+                    }
                     Update::Event(Event::Url(url)) => tab.url = url,
+                    Update::Event(Event::ScrollOffset(offset)) => tab.snapshot_scroll = Some(offset),
                     Update::Event(Event::Title(title)) => tab.title = title,
                     Update::Event(Event::Loading {
                         busy,
@@ -275,8 +285,8 @@ impl Surfaces {
         for id in closed {
             self.tabs.remove(&id);
         }
-        for (thread, url) in external_links {
-            browsers.external_link(client, &thread, &url);
+        for (thread, id, url, foreground) in external_links {
+            browsers.external_link(client, &thread, id, &url, foreground);
         }
         updates
     }

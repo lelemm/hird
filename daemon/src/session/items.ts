@@ -44,6 +44,30 @@ export function clone<T>(value: T): T {
   return structuredClone(value);
 }
 
+type Notice = Extract<Item, { kind: "notice" }>;
+
+/** Native hook feedback is redundant only when its full diagnostic was already recorded. */
+export function coversHookFeedback(item: Item, hasNotice: (id: string) => boolean): boolean {
+  if (item.kind !== "notice") return false;
+  const references = (item.details as { hookFeedbackFor?: unknown } | undefined)?.hookFeedbackFor;
+  return Array.isArray(references) && references.length > 0
+    && references.every((id) => typeof id === "string" && hasNotice(id));
+}
+
+export function hookCount(item: Item): number {
+  if (item.kind !== "notice") return 0;
+  const count = (item.details as { hookCount?: unknown } | undefined)?.hookCount;
+  return typeof count === "number" && Number.isSafeInteger(count) && count > 0 ? count : 0;
+}
+
+/** Apply a fresh occurrence to the last durable count before publishing the replacement. */
+export function incrementHookCount(item: Notice, previous: Item | undefined): void {
+  if (!previous) return;
+  const count = hookCount(previous) + 1;
+  item.text = `${item.text} · ×${count}`;
+  item.details = { ...item.details as object, hookCount: count };
+}
+
 /** Where a wake schedule belongs in the calling turn, if recorded at acceptance. */
 export function wakeScheduleAnchor(item: Item): { afterItemId?: string } | undefined {
   if (item.kind !== "notice") return;
