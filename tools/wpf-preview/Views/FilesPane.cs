@@ -178,11 +178,14 @@ internal sealed class FilesPane : DockPanel
         {
             var next = ActionButton("pane.diff.next", () => editor.Navigate(true));
             SetDock(next, Dock.Right);
+            next.SetResourceReference(MarginProperty, "Design.space.xs.right");
             next.IsEnabled = canNavigate;
             SetDock(counter, Dock.Right);
+            counter.SetResourceReference(MarginProperty, "Design.space.xs.right");
             tools.Children.Add(counter);
             var prev = ActionButton("pane.diff.previous", () => editor.Navigate(false));
             SetDock(prev, Dock.Right);
+            prev.SetResourceReference(MarginProperty, "Design.space.xs.right");
             prev.IsEnabled = canNavigate;
             var modes = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             foreach (var (mode, index) in layoutModes.Elements().Select((item, index) => (item, index)))
@@ -198,6 +201,7 @@ internal sealed class FilesPane : DockPanel
             var group = new Border { Child = modes, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(5),
                 BorderBrush = Palette.Brush("YaacRule"), VerticalAlignment = VerticalAlignment.Center };
             SetDock(group, Dock.Right);
+            group.SetResourceReference(MarginProperty, "Design.space.xs.right");
             tools.Children.Add(group);
         }
         var text = new TextBlock { Text = path, FlowDirection = FlowDirection.LeftToRight,

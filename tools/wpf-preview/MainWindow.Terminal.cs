@@ -30,7 +30,10 @@ public partial class MainWindow
         var warning = view.Value("body").Elements().First(row => Text(row, "kind") == "status");
         box.Children.Add(DialogText(Text(warning, "text")));
         var check = view.Value("body").Elements().First(row => Text(row, "kind") == "check");
-        var remember = new CheckBox { Content = Text(check, "label"), ToolTip = Text(check, "tip") };
+        var remember = new CheckBox { Content = new TextBlock { Name = "ActionLabel", Text = Text(check, "label") },
+            ToolTip = Text(check, "tip"), IsChecked = Flag(check, "checked"),
+            HorizontalAlignment = HorizontalAlignment.Left, VerticalContentAlignment = VerticalAlignment.Center,
+            Style = (Style)FindResource("YaacDialogCheck") };
         remember.SetResourceReference(MarginProperty, "Design.depth.dialogGroupGap.top");
         AutomationProperties.SetAutomationId(remember, "dialog.paste.field.dont_ask");
         box.Children.Add(remember);

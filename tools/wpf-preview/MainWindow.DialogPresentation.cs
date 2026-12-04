@@ -79,7 +79,9 @@ public partial class MainWindow
                     break;
                 case "selector":
                     var selector = new StackPanel();
-                    selector.Children.Add(Selector(block));
+                    var selectorButton = Selector(block);
+                    selectorButton.Margin = new Thickness(-DesignResources.Number("space.s"), 0, 0, 0);
+                    selector.Children.Add(selectorButton);
                     if (block.Value("caption").OptionalText() is { } reason)
                         selector.Children.Add(DialogText(reason, caption: true));
                     element = selector;
@@ -296,13 +298,14 @@ public partial class MainWindow
             {
                 var secondary = DialogText(label);
                 secondary.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
-                secondary.SetResourceReference(MarginProperty, "Design.space.s.right");
+                secondary.SetResourceReference(MarginProperty, "Design.space.xs.right");
                 content.Children.Add(secondary);
             }
             var value = Text(selector, "value");
             var entries = selector.Value("menu").Clone();
             content.Children.Add(DialogText(value));
             var button = DialogAction("", "quiet");
+            button.SetResourceReference(PaddingProperty, "Design.space.s.horizontal");
             button.Content = content;
             button.HorizontalAlignment = HorizontalAlignment.Left;
             button.IsEnabled = entries.Elements().Any();

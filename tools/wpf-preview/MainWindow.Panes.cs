@@ -154,7 +154,7 @@ public partial class MainWindow
         AgentsPane.Margin = new Thickness(0, 0, floating && paneSizingReady ? DesignResources.Number("space.m") : 0, 0);
         PaneCaptionRule.Visibility = split ? Visibility.Visible : Visibility.Collapsed;
         if (split)
-            Canvas.SetLeft(PaneCaptionRule, BrowserDivider.TranslatePoint(new Point(BrowserDivider.ActualWidth / 2, 0), ThreadContent).X);
+            Canvas.SetLeft(PaneCaptionRule, BrowserDivider.TranslatePoint(new Point((BrowserDivider.ActualWidth - 1) / 2, 0), ThreadContent).X);
         AgentsCaptionRule.Visibility = docked ? Visibility.Visible : Visibility.Collapsed;
         if (docked)
             Canvas.SetLeft(AgentsCaptionRule, AgentsPane.TranslatePoint(new Point(0, 0), ThreadContent).X);

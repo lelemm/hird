@@ -135,7 +135,8 @@ fn ssh_flow(app: &YaacApp, flow: &shared::Flow) -> Value {
     if let Some(panel) = &app.ui.set.ssh {
         if flow.step == Step::SignIn {
             let method = |id| if id == ActionId::Password { "password" } else { "key" };
-            let options = flow.choices.iter().map(|item| action(method(item.id), &item.label, item.enabled))
+            let options = flow.choices.iter().map(|item| with(action(method(item.id), &item.label, item.enabled),
+                json!({ "anchor": format!("{base}.action.{}", item.id.as_str()) })))
                 .collect();
             fields.push(with(choice("method", "", flow.selected.map(method), "ssh.method", options),
                 json!({ "type": "radio" })));

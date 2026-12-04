@@ -819,14 +819,14 @@ fn providers(app: &YaacApp, target: Option<&TargetId>) -> Value {
                 let mut control = args(action(&command, label, !v.offline), context.clone());
                 if native {
                     control = with(control, json!({ "anchor": format!("{base}.action.{id}"),
-                        "kind": "quiet", "detail": offline,
+                        "kind": "quiet", "detail": offline, "slot": id,
                     }));
                 }
                 control
             }).collect();
         let mut on = args(toggle("provider.enabled", if native { &row.name } else { "Enabled" }, row.enabled, !v.offline), context.clone());
         if native {
-            on = with(on, json!({ "anchor": format!("{base}.toggle"), "iconOnly": true, "detail": offline }));
+            on = with(on, json!({ "anchor": format!("{base}.toggle"), "iconOnly": true, "detail": offline, "slot": "toggle" }));
         }
         if native { actions.push(on); } else { actions.insert(0, on); }
         let mut facts = row.facts.clone();
@@ -837,7 +837,9 @@ fn providers(app: &YaacApp, target: Option<&TargetId>) -> Value {
             "detail": facts.join(" · "), "tone": tone(row.mark), "actions": actions });
         if native {
             instance = with(instance, json!({ "anchor": base, "layout": "setting", "bold": true,
-                "detail": row.caption(), "status": row.status_phrase(),
+                "detail": row.caption(), "status": row.status_phrase(), "tone": "muted",
+                "columnActions": model::PROVIDER_INSTANCE_CONTROLS.into_iter().map(|(id, label)| json!({ "id": id, "label": label })).collect::<Vec<_>>(),
+                "statusSample": "Not signed in", "columnToggle": true,
             }));
         }
         rows.push(instance);

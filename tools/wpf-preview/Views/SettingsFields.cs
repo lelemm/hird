@@ -137,6 +137,15 @@ public partial class SettingsView
                 var name = Str(field, "label");
                 var hint = Str(field, "placeholder");
                 var description = Str(field, "detail");
+                if (Str(field, "anchor") == "settings.flow.signIn.field.keyPath" && type == "file")
+                {
+                    Root.MaxWidth = double.PositiveInfinity;
+                    if (text?.Parent is Grid pathGrid) pathGrid.Width = 380;
+                    Root.SetBinding(FrameworkElement.WidthProperty, new Binding(nameof(FrameworkElement.ActualWidth))
+                    {
+                        RelativeSource = new RelativeSource(RelativeSourceMode.FindAncestor, typeof(WrapPanel), 1)
+                    });
+                }
                 Say(label, name);
                 owner.SayDetail(detail, description);
                 Say(placeholder, hint);
@@ -507,6 +516,7 @@ public partial class SettingsView
                     option.Tag = YaacFonts.Preview(item.Value("fontPreview"), codeFont);
                 option.IsEnabled = Flag(item, "enabled", true);
                 AutomationProperties.SetName(option, optionLabel);
+                AutomationProperties.SetAutomationId(option, Str(item, "anchor"));
                 if (checkedOption is null && Flag(item, "checked"))
                     checkedOption = id;
 

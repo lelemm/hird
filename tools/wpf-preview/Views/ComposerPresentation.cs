@@ -112,6 +112,13 @@ public partial class ComposerView
         }).ToArray();
         RenderActions(ControlActions, selectors);
         RenderActions(ForkActions, actions.Where(a => a.Id == "fork").ToArray());
+        foreach (var button in ControlActions.Children.OfType<OptionButton>().Concat(ForkActions.Children.OfType<OptionButton>()))
+        {
+            if (button.Option is not { } option) continue;
+            AutomationProperties.SetAutomationId(button, "composer.controls." + (option.Id == "fast" ? "speed" : option.Id));
+            if (option.Id is "model" or "effort" or "mode" or "agents")
+                button.Content = option.Label.Replace(": ", " ");
+        }
 
         var percent = Field(view, "contextPercent");
         var hasPercent = percent.ValueKind == JsonValueKind.Number && percent.TryGetDouble(out _);

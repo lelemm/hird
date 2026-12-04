@@ -70,7 +70,7 @@ fn controls(row: &ControlRow) -> Vec<Value> {
         v.push(menu(
             "model",
             &format!("{} · {}", model.instance_label, model.model_label),
-            model.changeable,
+            model.changeable || !model.groups.is_empty(),
             groups,
         ));
     }

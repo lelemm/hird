@@ -47,6 +47,14 @@ public partial class MainWindow
         var sidebar = sidebarCollapsed ? (FrameworkElement)SidebarRail : SidebarPane;
         Surface("shell.sidebar", sidebar);
         Region("sidebar", sidebar);
+        var workspaceBounds = BoundsIn(Workspace, root);
+        var sidebarBounds = BoundsIn(sidebar, root);
+        Record("shell.divider.sidebar", Rect.Intersect(new Rect(sidebarBounds.Right - 1, workspaceBounds.Top, 1, workspaceBounds.Height), new Rect(size)));
+        if (IsIncludedInCapture(BrowserDivider, root))
+        {
+            var dividerBounds = BoundsIn(BrowserDivider, root);
+            Record("shell.divider.pane", Rect.Intersect(new Rect(dividerBounds.Left + (dividerBounds.Width - 1) / 2, workspaceBounds.Top, 1, workspaceBounds.Height), new Rect(size)));
+        }
         bool useRailControls = sidebarCollapsed && !narrowSidebarOpen;
         if (narrowSidebarOpen)
         {
@@ -67,7 +75,11 @@ public partial class MainWindow
         }
         Surface("sidebar.bar.back", useRailControls ? RailBack : SidebarPane.BackButton, true);
         Surface("sidebar.bar.forward", useRailControls ? RailForward : SidebarPane.ForwardButton, true);
-        Surface("sidebar.bar.needs", useRailControls ? RailNeeds : SidebarPane.NeedsButton, true);
+        if (useRailControls && IsIncludedInCapture(RailNeeds, root))
+            Record("sidebar.bar.needs", Rect.Intersect(BoundsIn(RailNeeds, root), new Rect(size)), true,
+                Rect.Union(TextBounds(RailNeedsIcon, root), TextBounds(RailNeedsNumber, root)));
+        else if (!useRailControls)
+            Surface("sidebar.bar.needs", SidebarPane.NeedsButton, true);
         Surface("sidebar.bar.new", useRailControls ? RailNew : SidebarPane.NewButton, true);
         if (IsIncludedInCapture(SidebarPane.SearchSurface, root))
         {
@@ -82,7 +94,8 @@ public partial class MainWindow
             Surface("sidebar.search.group", SidebarPane.GroupButton, true);
             Surface("sidebar.search.clear", SidebarPane.ClearSearch, true);
         }
-        Surface("sidebar.footer.settings", useRailControls ? RailSettings : SidebarPane.SettingsButton, true);
+        Surface("sidebar.footer.settings", useRailControls ? RailSettings : SidebarPane.SettingsButton, true,
+            useRailControls ? null : SidebarPane.SettingsLabel);
         if (IsIncludedInCapture(SidebarPane, root))
         {
             var clip = BoundsIn(SidebarPane.ListHost, root);
@@ -124,7 +137,11 @@ public partial class MainWindow
             }
         }
         Surface("thread.title", ThreadTitle, label: ThreadTitle);
-        Surface("thread.subtitle", ThreadSubtitle, label: ThreadLocation);
+        if (IsIncludedInCapture(ThreadSubtitle, root))
+        {
+            var bounds = Rect.Intersect(BoundsIn(ThreadSubtitle, root), new Rect(size));
+            Record("thread.subtitle", bounds, text: bounds);
+        }
         Surface("thread.transcript", TranscriptPane);
         if (IsIncludedInCapture(TranscriptPane.Latest, root))
         {
@@ -153,6 +170,14 @@ public partial class MainWindow
         {
             var id = AutomationProperties.GetAutomationId(button);
             if (id.Length > 0)
+                Surface(id, button, button.IsEnabled);
+        }
+        Surface("composer.controls", ComposerPane.ControlActions);
+        Surface("composer.controls.context", ComposerPane.ContextMeter, label: ComposerPane.ContextLabel);
+        foreach (var button in CaptureControls(ComposerPane.ControlActions).OfType<Button>())
+        {
+            var id = AutomationProperties.GetAutomationId(button);
+            if (id.StartsWith("composer.controls.", StringComparison.Ordinal))
                 Surface(id, button, button.IsEnabled);
         }
         foreach (var button in CaptureControls(ComposerPane.CommandArea).OfType<Button>())
@@ -271,7 +296,7 @@ public partial class MainWindow
                 var text = label is null ? (Rect?)null : TextBounds(label, root);
                 if (text is Rect ink && label?.TextAlignment == TextAlignment.Right)
                     text = new Rect(BoundsIn(label, root).Right - ink.Width, ink.Y, ink.Width, ink.Height);
-                Record(id, visual, control is ButtonBase or ListBoxItem || labelButton is not null,
+                Record(id, visual, control is ButtonBase or ListBoxItem or TextBox or PasswordBox || labelButton is not null,
                     text is Rect measured ? Rect.Intersect(clip, measured) : null,
                     hitBounds: labelButton is null ? bounds : Rect.Intersect(BoundsIn(labelButton, root), clip));
             }
@@ -294,7 +319,14 @@ public partial class MainWindow
                 var anchor = AutomationProperties.GetAutomationId(control);
                 if (!anchor.StartsWith(id + ".", StringComparison.Ordinal) || !IsIncludedInCapture(control, root))
                     continue;
-                if (ReferenceEquals(dialog, inboxSurface))
+                if (anchor == "dialog.paste.field.dont_ask" && control is CheckBox &&
+                    CaptureDescendant<Border>(control, "CheckBoxFace") is { } face)
+                {
+                    var label = CaptureDescendant<TextBlock>(control, "ActionLabel");
+                    Record(anchor, BoundsIn(face, root), true, label is null ? null : TextBounds(label, root),
+                        hitBounds: BoundsIn(control, root));
+                }
+                else if (ReferenceEquals(dialog, inboxSurface))
                 {
                     var bounds = Rect.Intersect(BoundsIn(control, root), new Rect(size));
                     if (Views.TranscriptView.FindAncestor<ScrollViewer>(control) is { } viewport)

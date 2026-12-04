@@ -510,6 +510,7 @@ public partial class SettingsView
         private string resetKey = "";
         private (string Slot, string Label)[] savedHubSlots = [];
         private string statusSample = "";
+        private bool columnToggle;
         private bool applying;
 
         public bool IsTarget { get; private set; }
@@ -572,6 +573,7 @@ public partial class SettingsView
                     IsTarget = Flag(row, "targetRow");
                     savedHubSlots = Items(row, "columnActions").Select(item => (Str(item, "id"), Str(item, "label"))).ToArray();
                     statusSample = Str(row, "statusSample");
+                    columnToggle = Flag(row, "columnToggle");
                     var rowLabel = Str(row, "label");
                     var rowDetail = Str(row, "detail");
                     if (layout == "setting")
@@ -739,8 +741,9 @@ public partial class SettingsView
             if (savedHubSlots.Length == 0) return;
             var slots = savedHubSlots.Select(item => (item.Slot, Width: ActionWidth(item.Label))).ToArray();
             var statusWidth = owner.SettingsTextWidth(statusSample, "ui");
-            var cluster = statusWidth + slots.Sum(slot => slot.Width) + 2 * Metric("space.l");
-            ResizeColumns(new RowColumns(statusWidth, slots, width - cluster < Metric("settings.nameColumnMin"), HasToggle: false));
+            var cluster = statusWidth + slots.Sum(slot => slot.Width) + 2 * Metric("space.l") +
+                (columnToggle ? Metric("control.toggleW") + Metric("space.l") : 0);
+            ResizeColumns(new RowColumns(statusWidth, slots, width - cluster < Metric("settings.nameColumnMin"), HasToggle: columnToggle));
         }
 
         public void ResizeColumns(RowColumns columns)

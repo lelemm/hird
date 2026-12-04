@@ -62,7 +62,7 @@ internal sealed class TerminalPane : DockPanel
         Tool(searchButtons, "terminal.search.close", CloseSearch);
         matches.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.caption.size");
         matches.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
-        matches.Margin = new Thickness(side, 0, small, 0);
+        matches.Margin = new Thickness(side, 0, 0, 0);
         SetDock(matches, Dock.Right);
         AutomationProperties.SetAutomationId(matches, "terminal.search.results");
         searchBar.Children.Add(matches);

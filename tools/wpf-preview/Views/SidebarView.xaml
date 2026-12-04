@@ -96,7 +96,7 @@
           </DockPanel>
         </Button>
         <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="{DynamicResource Design.row.padX.right}">
-          <Button x:Name="HeaderEye" Height="{DynamicResource Design.row.one}"
+          <Button x:Name="HeaderEye" Height="{DynamicResource Design.row.one}" Margin="0,0,6,0"
                   AutomationProperties.AutomationId="{Binding AutomationId, StringFormat={}{0}.discovered}"
                   AutomationProperties.Name="{Binding State.SessionLabel}" ToolTip="{Binding State.SessionLabel}"
                   Click="OnHeaderSessions" Visibility="{Binding State.HasSessions, Converter={StaticResource SidebarBooleanVisibility}}">
@@ -104,10 +104,10 @@
               <ControlTemplate TargetType="Button">
                 <Grid Background="Transparent">
                   <Border x:Name="EyeFace" Height="{DynamicResource Design.control.heightSmall}" VerticalAlignment="Center"
-                          CornerRadius="{DynamicResource Design.radius.control.corners}" Padding="{DynamicResource Design.control.padXSmall.horizontal}">
+                          CornerRadius="{DynamicResource Design.radius.control.corners}" Padding="9,0">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                       <TextBlock x:Name="EyeGlyph" Text="{DynamicResource Design.icons.eye}" FontFamily="{DynamicResource YaacIconFont}"
-                                 FontSize="{DynamicResource Design.row.icon}" Foreground="{DynamicResource YaacMuted}"
+                                 FontSize="{DynamicResource Design.row.icon}" Width="{DynamicResource Design.row.icon}" Foreground="{DynamicResource YaacMuted}"
                                  Margin="{DynamicResource Design.space.xs.right}" VerticalAlignment="Center" />
                       <TextBlock x:Name="EyeNumber" Text="{Binding State.SessionCount}" FontSize="{DynamicResource Design.type.caption.size}"
                                  Foreground="{DynamicResource YaacMuted}" VerticalAlignment="Center" />
@@ -553,7 +553,17 @@
       <Button x:Name="ScenesButton" Content="Demo: play the story" HorizontalAlignment="Left" />
       <DockPanel>
         <Button x:Name="SettingsButton" DockPanel.Dock="Left" AutomationProperties.Name="Settings"
-                Content="⚙  Settings" ToolTip="Settings (Ctrl+,)" Padding="4,3" />
+                ToolTip="Settings (Ctrl+,)" Style="{StaticResource YaacQuietButton}"
+                Height="{DynamicResource Design.row.one}" Margin="0,0,0,8" Padding="0">
+          <StackPanel Orientation="Horizontal" Margin="{DynamicResource Design.row.padX.horizontal}">
+            <TextBlock Text="{DynamicResource Design.icons.gear}" FontFamily="{DynamicResource YaacIconFont}"
+                       FontSize="{DynamicResource Design.row.icon}" Foreground="{DynamicResource YaacMuted}"
+                       Width="{DynamicResource Design.row.slot}" Margin="{DynamicResource Design.row.gap.right}"
+                       VerticalAlignment="Center" />
+            <TextBlock x:Name="SettingsLabel" Text="Settings" FontSize="{DynamicResource Design.type.ui.size}"
+                       VerticalAlignment="Center" />
+          </StackPanel>
+        </Button>
         <ItemsControl x:Name="FooterActions" DockPanel.Dock="Left"
                       ItemsPanel="{StaticResource SidebarActionPanel}" ItemTemplate="{StaticResource SidebarActionButton}" />
         <TextBlock x:Name="FooterLabel" TextAlignment="Right" VerticalAlignment="Center" Style="{StaticResource SidebarQuietLabel}" />

@@ -165,7 +165,13 @@
           </ScrollViewer>
           <StackPanel Grid.Row="2">
             <Button x:Name="RailNeeds" Style="{StaticResource RailButton}" Height="{DynamicResource Design.row.iconHit}"
-                    Click="NeedsClicked" AutomationProperties.Name="Needs you" />
+                    Foreground="{DynamicResource YaacFailure}" Click="NeedsClicked" AutomationProperties.Name="Needs you">
+              <StackPanel Orientation="Horizontal">
+                <TextBlock x:Name="RailNeedsIcon" Text="{DynamicResource Design.icons.needs-you}" FontFamily="{DynamicResource YaacIconFont}"
+                           FontSize="{DynamicResource Design.row.icon}" VerticalAlignment="Center" Margin="{DynamicResource Design.space.xs.right}" />
+                <TextBlock x:Name="RailNeedsNumber" FontSize="{DynamicResource Design.type.caption.size}" FontWeight="Bold" VerticalAlignment="Center" />
+              </StackPanel>
+            </Button>
             <views:UsageMeter x:Name="RailUsage" Compact="True" Visibility="Collapsed" />
             <Button x:Name="RailSettings" Style="{StaticResource CaptionButton}" Content="{DynamicResource Design.icons.gear}" Click="SettingsClicked"
                     AutomationProperties.Name="Settings" ToolTip="Settings (Ctrl+,)" />
@@ -234,7 +240,7 @@
               <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
             <StackPanel x:Name="HeaderDetails">
-              <WrapPanel x:Name="ThreadSubtitle" Orientation="Horizontal" MinHeight="{DynamicResource Design.type.caption.line}">
+              <WrapPanel x:Name="ThreadSubtitle" Orientation="Horizontal" HorizontalAlignment="Left" MinHeight="{DynamicResource Design.type.caption.line}">
                 <TextBlock x:Name="ThreadLocation" Foreground="{DynamicResource YaacMuted}" TextTrimming="CharacterEllipsis"
                            FontSize="{DynamicResource Design.type.caption.size}" VerticalAlignment="Center" />
                 <StackPanel x:Name="HeaderBudget" Visibility="Collapsed" Orientation="Horizontal">
@@ -285,11 +291,19 @@
                             VerticalContentAlignment="Stretch" Visibility="Collapsed"/>
           </Grid>
           <GridSplitter x:Name="BrowserDivider" Grid.Column="1" HorizontalAlignment="Stretch"
-                        VerticalAlignment="Stretch" Background="{DynamicResource YaacRule}"
+                        VerticalAlignment="Stretch"
                         ResizeDirection="Columns" ResizeBehavior="PreviousAndNext"
                         Visibility="Collapsed" DragStarted="BrowserDragStarted" DragCompleted="BrowserDragCompleted"
                         PreviewKeyUp="BrowserDividerKeyUp"
-                        AutomationProperties.Name="Resize chat and browser" />
+                        AutomationProperties.Name="Resize chat and browser">
+            <GridSplitter.Template>
+              <ControlTemplate TargetType="GridSplitter">
+                <Grid Background="Transparent">
+                  <Border Width="1" Background="{DynamicResource YaacRule}" />
+                </Grid>
+              </ControlTemplate>
+            </GridSplitter.Template>
+          </GridSplitter>
           <views:BrowserView x:Name="BrowserPane" Grid.Column="2" Visibility="Collapsed"
                              Margin="{DynamicResource Design.type.caption.line.top}" />
         </Grid>

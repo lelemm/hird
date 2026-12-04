@@ -460,7 +460,7 @@ public partial class MainWindow : Window
         trayOnClose = Flag(shell, "trayOnClose");
         tray?.Update(count, Text(shell, "trayTooltip"));
         SidebarPane.RenderNavigation(shell.Value("sidebarNavigation"), count);
-        RailNeeds.Content = $"!  {count}";
+        RailNeedsNumber.Text = count.ToString();
         RailNeeds.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
         var status = shell.Value("status");
         var id = status.Value("id");
