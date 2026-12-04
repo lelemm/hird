@@ -134,7 +134,7 @@ public partial class TranscriptView : UserControl
             if (scroll.ComputedVerticalScrollBarVisibility == Visibility.Visible)
                 rightPadding -= Math.Min(scrollbar.Width, chatGutter);
         }
-        Rows.Padding = new Thickness(0, 10, rightPadding, 16);
+        Rows.Padding = new Thickness(0, 0, rightPadding, 16);
     }
 
     public void Render(JsonElement view)
@@ -700,7 +700,9 @@ public partial class TranscriptView : UserControl
         var fresh = Math.Max(0, messages - seen);
         var label = historyAway ? "Latest messages" : fresh switch { 0 => "Jump to bottom", 1 => "1 new message", _ => $"{fresh} new messages" };
         Latest.Content = latestShortcut.Length == 0 ? label : $"{label} ({latestShortcut})";
-        Latest.Visibility = historyAway || !follow && items.Count > 0 && !AtBottom() ? Visibility.Visible : Visibility.Collapsed;
+        var hasRoom = JumpBand.Height > 0 && ActualHeight >= JumpBand.Height + DesignResources.Number("row.one");
+        JumpBand.Visibility = hasRoom && (historyAway || !follow && items.Count > 0 && !AtBottom())
+            ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void TimelineSizeChanged(object sender, SizeChangedEventArgs e) => RebuildTimeline();

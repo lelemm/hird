@@ -363,6 +363,7 @@ pub fn metrics() -> Value {
         "icons": icon::TABLE.iter().map(|(name, code, _)| ((*name).to_owned(), json!(u32::from(*code)))).collect::<serde_json::Map<String, Value>>(),
         "timeline": { "column": crate::timeline::COLUMN, "pitch": crate::timeline::PITCH,
             "minPitch": crate::timeline::MIN_PITCH, "minEntries": crate::timeline::MIN_ENTRIES,
+            "jumpBand": crate::timeline::JUMP_BAND,
             "dash": crate::timeline::DASH, "dashLit": crate::timeline::DASH_LIT,
             "boundaryWidth": crate::timeline::BOUNDARY_WIDTH, "boundaryHeight": crate::timeline::BOUNDARY_HEIGHT },
         "settings": { "navWidth": settings::NAV_WIDTH, "navContentEdge": settings::NAV_CONTENT_EDGE,

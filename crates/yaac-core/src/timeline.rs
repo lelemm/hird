@@ -190,6 +190,7 @@ fn layout_with_minimum(n: usize, height: f32, minimum: usize) -> Layout {
 pub const LABEL: &str = "Message timeline";
 pub const GROUP_TITLE: &str = "Prompts";
 pub const MIXED_GROUP_TITLE: &str = "Timeline";
+pub const JUMP_BAND: f32 = crate::design::control::HEIGHT_SMALL + crate::design::space::M;
 pub const COLUMN: f32 = crate::design::row::ICON_HIT;
 pub const END_INSET: f32 = crate::design::row::ACTIVITY;
 pub const DASH: f32 = 7.0;

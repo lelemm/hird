@@ -50,15 +50,20 @@
     </Style>
   </UserControl.Resources>
   <Grid>
+    <Grid.RowDefinitions>
+      <RowDefinition Height="*" />
+      <RowDefinition Height="Auto" />
+    </Grid.RowDefinitions>
     <Grid.ColumnDefinitions>
       <ColumnDefinition x:Name="TimelineColumn" Width="28" />
       <ColumnDefinition Width="*" />
     </Grid.ColumnDefinitions>
-    <Canvas x:Name="Timeline" Margin="0,4" ClipToBounds="True" Background="Transparent" Panel.ZIndex="1"
+    <Canvas x:Name="Timeline" Grid.RowSpan="2" Margin="0,4" ClipToBounds="True" Background="Transparent" Panel.ZIndex="1"
             SizeChanged="TimelineSizeChanged" AutomationProperties.Name="Message timeline" />
     <ListBox x:Name="Rows" Grid.Column="1" IsTabStop="False" FocusVisualStyle="{x:Null}"
              Style="{StaticResource YaacVerticalList}"
-             Background="Transparent" BorderThickness="0" Padding="0,10,28,16"
+             Background="Transparent" BorderThickness="0" Padding="0,0,28,16"
+             Margin="{DynamicResource Design.space.l.top}"
              ItemContainerStyle="{StaticResource TranscriptContainer}"
              ScrollViewer.HorizontalScrollBarVisibility="Disabled"
              ScrollViewer.VerticalScrollBarVisibility="Auto"
@@ -83,8 +88,9 @@
     <TextBlock x:Name="Empty" Grid.Column="1" Margin="16,24,44,0"
                HorizontalAlignment="Center" VerticalAlignment="Top" TextWrapping="Wrap"
                Foreground="{DynamicResource YaacMuted}" IsHitTestVisible="False" />
-    <Button x:Name="Latest" Grid.Column="1" Style="{StaticResource LatestPill}"
-            HorizontalAlignment="Center" VerticalAlignment="Bottom"
-            Margin="0,0,28,9" Visibility="Collapsed" Click="LatestClicked" />
+    <Border x:Name="JumpBand" Grid.Column="1" Grid.Row="1" Height="{DynamicResource Design.timeline.jumpBand}" Visibility="Collapsed">
+      <Button x:Name="Latest" Style="{StaticResource LatestPill}"
+              HorizontalAlignment="Center" VerticalAlignment="Center" Click="LatestClicked" />
+    </Border>
   </Grid>
 </UserControl>

@@ -897,7 +897,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     let at_end = app.ui.scroll_end || app.ui.at_end.as_ref() == Some(key);
     let was_away = app.ui.away_from_end.as_ref().is_some_and(|(thread, _)| thread == key);
     let away = t.history_away || jumping || (!at_end && was_away);
-    let band_height = control::HEIGHT_SMALL + space::M;
+    let band_height = yaac_core::timeline::JUMP_BAND;
     let can_show_jump = available >= band_height + control::HEIGHT && (t.history_away || total > available);
     let jump_band = if !preview && can_show_jump && away {
         band_height
