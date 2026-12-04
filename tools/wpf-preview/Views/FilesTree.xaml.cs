@@ -95,6 +95,17 @@ public partial class FilesTree : UserControl
         }
     }
 
+    private void GitPreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Tab || Keyboard.Modifiers != ModifierKeys.Shift ||
+            sender is not Button git || VisualTreeHelper.GetParent(git) is not Grid row)
+            return;
+
+        // WPF reverse traversal can skip a realized row's sibling in the tree template.
+        var name = row.Children.OfType<Button>().FirstOrDefault(button => button.Name == "FileNameAction");
+        if (name is not null) e.Handled = name.Focus();
+    }
+
     private void OpenName(object sender, RoutedEventArgs e) => Open(sender, diff: false, duplicate: false);
     private void OpenMark(object sender, RoutedEventArgs e) => Open(sender, diff: true, duplicate: false);
     private void MiddleName(object sender, MouseButtonEventArgs e) => MiddleOpen(sender, e, diff: false);
