@@ -14,7 +14,17 @@ use yaac_protocol::{
     QuestionAnswers, RequestBody, RequestItem, RequestResponse, RequestState, TextRole, ToolKind, TurnId,
 };
 
-fn peer_action(app: &YaacApp, peer_data: &MeshPeer, gone: bool) -> Value {
+fn inline_identity(action: &mut Value, agent: &agentcall::InlineAgent) {
+    let logo = agent.kind.as_deref().and_then(crate::logos::for_kind);
+    action["logo"] = json!(logo.map(|(mark, _)| crate::logos::source(mark).0));
+    action["logoColor"] = json!(logo.and_then(|(_, ink)| ink).map(|color| {
+        format!("#{:02X}{:02X}{:02X}", color.r(), color.g(), color.b())
+    }));
+    action["provider"] = json!(agent.provider);
+    action["finished"] = json!(agent.finished);
+}
+
+fn peer_action(app: &YaacApp, map: &AttentionMap, peer_data: &MeshPeer, gone: bool) -> Value {
     let peer_key = key(app, peer_data.address.as_str());
     let title = yaac_core::agentcall::compact_label(peer_data.title.as_deref().unwrap_or(peer_data.address.as_str()));
     let mut action = sidebar_view::action(
@@ -23,26 +33,26 @@ fn peer_action(app: &YaacApp, peer_data: &MeshPeer, gone: bool) -> Value {
         peer_key.is_some() && !gone,
     );
     action["machine"] = json!(peer_data.target_name);
-    action["logo"] = json!(peer_key.as_ref().and_then(|key| app.client.state.provider_of(key))
-        .and_then(|p| crate::logos::for_kind(p.kind.as_str())).map(|(logo, _)| crate::logos::source(logo).0));
+    action["suffix"] = json!(agentcall::peer_suffix(peer_data));
+    inline_identity(&mut action, &agentcall::InlineAgent::peer(&app.client.state, map, peer_data));
     action
 }
 
-fn prose_references(app: &YaacApp, key: &ThreadKey, blocks: &mut Value) {
+fn prose_references(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, blocks: &mut Value) {
     if let Some(object) = blocks.as_object_mut() {
         if let Some(spans) = object.get_mut("spans").and_then(Value::as_array_mut) {
-            annotate_spans(app, key, spans);
+            annotate_spans(app, map, key, spans);
         }
         for field in ["head", "rows"] {
             if let Some(cells) = object.get_mut(field).and_then(Value::as_array_mut) {
                 if field == "head" {
                     for cell in cells.iter_mut().filter_map(Value::as_array_mut) {
-                        annotate_spans(app, key, cell);
+                        annotate_spans(app, map, key, cell);
                     }
                 } else {
                     for row in cells.iter_mut().filter_map(Value::as_array_mut) {
                         for cell in row.iter_mut().filter_map(Value::as_array_mut) {
-                            annotate_spans(app, key, cell);
+                            annotate_spans(app, map, key, cell);
                         }
                     }
                 }
@@ -50,12 +60,12 @@ fn prose_references(app: &YaacApp, key: &ThreadKey, blocks: &mut Value) {
         }
     } else if let Some(blocks) = blocks.as_array_mut() {
         for block in blocks {
-            prose_references(app, key, block);
+            prose_references(app, map, key, block);
         }
     }
 }
 
-fn annotate_spans(app: &YaacApp, key: &ThreadKey, spans: &mut Vec<Value>) {
+fn annotate_spans(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, spans: &mut Vec<Value>) {
     let mut output = Vec::new();
     for span in std::mem::take(spans) {
         let text = string(&span, "text");
@@ -66,7 +76,7 @@ fn annotate_spans(app: &YaacApp, key: &ThreadKey, spans: &mut Vec<Value>) {
         }
         let mut start = 0;
         for (range, pill) in references {
-            let Some(peer) = pill.key else { continue };
+            let Some(peer) = pill.key.as_ref() else { continue };
             if start < range.start {
                 let mut part = span.clone();
                 part["text"] = json!(&text[start..range.start]);
@@ -74,8 +84,7 @@ fn annotate_spans(app: &YaacApp, key: &ThreadKey, spans: &mut Vec<Value>) {
             }
             let mut action = sidebar_view::action(&format!("openReference:{}", peer.address()), &pill.label, true);
             action["machine"] = json!(pill.machine);
-            action["logo"] = json!(pill.kind.as_deref().and_then(crate::logos::for_kind)
-                .map(|(logo, _)| crate::logos::source(logo).0));
+            inline_identity(&mut action, &agentcall::InlineAgent::pill(&app.client.state, map, &pill));
             output.push(json!({ "text": &text[range.clone()], "pill": action }));
             start = range.end;
         }
@@ -357,7 +366,7 @@ fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
             let pills: Vec<_> = line.pills.iter().enumerate().map(|(index, pill)| {
                 let mut action = sidebar_view::action(&format!("openCall:{index}"), &pill.label, pill.key.is_some());
                 action["machine"] = json!(pill.machine);
-                action["logo"] = json!(pill.kind.as_deref().and_then(crate::logos::for_kind).map(|(logo, _)| crate::logos::source(logo).0));
+                inline_identity(&mut action, &agentcall::InlineAgent::pill(&app.client.state, map, pill));
                 action
             }).collect();
             let tail = line.meta.iter().chain(line.status.iter()).cloned().collect::<Vec<_>>().join(" · ");
@@ -435,21 +444,21 @@ fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
                 receipt.push_str(&format!(" · {ago}"));
             }
             json!({ "kind": "call", "mark": "↗", "heading": "To", "message": m.message.text,
-                "preview": yaac_core::message::one_line(&m.message.text), "pills": [peer_action(app, &m.to, gone)],
+                "preview": yaac_core::message::one_line(&m.message.text), "pills": [peer_action(app, map, &m.to, gone)],
                 "tail": receipt, "receipt": receipt, "tone": if m.receipt.status == ReceiptStatus::Failed { "error" } else { "muted" } })
         }
         ItemBody::MeshReceived(m) => {
             if task {
-                json!({ "kind": "task", "title": "From", "text": m.message.text, "taskPeer": peer_action(app, &m.from, false) })
+                json!({ "kind": "task", "title": "From", "text": m.message.text, "taskPeer": peer_action(app, map, &m.from, false) })
             } else {
                 json!({ "kind": "call", "mark": "↙", "heading": "From", "message": m.message.text,
                     "receipt": yaac_core::time::ago(app.now(), &m.message.sent_at).map(|ago| format!("Sent {ago}")),
-                    "preview": yaac_core::message::one_line(&m.message.text), "pills": [peer_action(app, &m.from, false)] })
+                    "preview": yaac_core::message::one_line(&m.message.text), "pills": [peer_action(app, map, &m.from, false)] })
             }
         }
         ItemBody::MeshSpawn(m) => json!({ "kind": "call", "mark": "⑂", "lead": "Started", "heading": "Workers",
             "pills": m.threads.iter().map(|t| {
-                let mut pill = peer_action(app, &t.peer, false);
+                let mut pill = peer_action(app, map, &t.peer, false);
                 let agent = app.client.state.key_of(&t.peer.address).and_then(|k| yaac_core::agents::row_for(&app.client.state, map, &k, 0));
                 pill["detail"] = json!([t.peer.provider.as_deref(), t.peer.model.as_ref().map(|m| m.as_str()),
                     agent.as_ref().map(|r| r.activity.as_str()), t.error.as_deref()].into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · "));
@@ -457,7 +466,7 @@ fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
             }).collect::<Vec<_>>() }),
         ItemBody::MeshWait(m) => json!({ "kind": "call", "mark": "⌛", "lead": "Waiting for",
             "heading": if m.for_messages { "Ends on any message, or when these finish" } else { "Waiting for" },
-            "pills": m.targets.iter().map(|t| peer_action(app, &t.peer, false)).collect::<Vec<_>>() }),
+            "pills": m.targets.iter().map(|t| peer_action(app, map, &t.peer, false)).collect::<Vec<_>>() }),
         _ => json!({ "kind": "activity", "mark": "•", "lead": item.kind() }),
     };
     let complete = item.status != ItemStatus::InProgress;
@@ -470,7 +479,7 @@ fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
             if kind == "markdown" || kind == "pasted" && fenced {
                 let mut blocks = markdown.blocks(&item.id, &format!("part{index}"), text, kind == "markdown", complete);
                 if text.contains("yaac-") {
-                    prose_references(app, key, &mut blocks);
+                    prose_references(app, map, key, &mut blocks);
                 }
                 part["blocks"] = blocks;
             }
@@ -486,7 +495,7 @@ fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
         if let Some(text) = row[field].as_str() {
             let mut blocks = markdown.blocks(&item.id, field, text, false, complete);
             if text.contains("yaac-") {
-                prose_references(app, key, &mut blocks);
+                prose_references(app, map, key, &mut blocks);
             }
             row[format!("{field}Blocks")] = blocks;
         }
@@ -659,12 +668,16 @@ impl Projection<'_> {
                 let Some(i) = t.item(&item) else { return };
                 let ItemBody::Request(request) = &i.body else { return };
                 let mut row = card(self.app, self.key, &worker, t, i, request);
-                let header = yaac_core::copies::header(state, &worker);
+                let origin = yaac_core::copies::origin(state, &worker);
+                let (range, _) = origin.link;
                 let id = yaac_core::copies::copy_id(&worker, &item);
                 row["id"] = json!(id);
                 row["actionId"] = json!(id);
-                row["taskPeer"] = sidebar_view::action("openWorker", "Open", true);
-                row["taskPeer"]["heading"] = json!(header.text());
+                let mut peer = sidebar_view::action("openWorker", &origin.text[range.clone()], true);
+                peer["heading"] = json!(&origin.text[..range.start]);
+                peer["suffix"] = json!(&origin.text[range.end..]);
+                inline_identity(&mut peer, &agentcall::InlineAgent::thread(state, self.map, &worker));
+                row["taskPeer"] = peer;
                 self.rows.push(row);
             }
             Block::User { index } => match yaac_core::shell_block::block(self.transcript, index) {
@@ -1350,8 +1363,9 @@ mod tests {
         let id = yaac_core::copies::copy_id(&worker, &"i3".into());
         let row = view["rows"].as_array().unwrap().iter().find(|row| row["id"] == id.as_str()).unwrap();
         assert_eq!(row["requestLocation"]["target"], worker.target.as_str());
-        assert_eq!(row["taskPeer"]["heading"], "From index-rebuild · Claude on gpu-box");
-        assert_eq!(row["taskPeer"]["label"], "Open");
+        assert_eq!(row["taskPeer"]["heading"], "From ");
+        assert_eq!(row["taskPeer"]["label"], "index-rebuild");
+        assert_eq!(row["taskPeer"]["suffix"], " · Claude on gpu-box");
         assert_eq!(view["focusId"], id.as_str());
         assert_eq!(app.ui.focus_card.as_ref(), Some(&id));
         command(&mut app, "transcript.action", &json!({"threadId":root.address(),"id":id,"action":"approval:allow"})).unwrap();
@@ -1728,7 +1742,7 @@ mod tests {
         let text = format!("Endereço `{}` e `{thread_id}`, depois.", peer.address());
         let mut markdown = super::super::markdown_view::MarkdownView::default();
         let mut blocks = markdown.blocks(&"prose".into(), "text", &text, false, true);
-        prose_references(&app, &caller, &mut blocks);
+        prose_references(&app, &AttentionMap::compute(&app.client.state), &caller, &mut blocks);
         let spans = blocks[0]["spans"].as_array().unwrap();
         let references: Vec<_> = spans.iter().filter_map(|span| span["pill"]["id"].as_str()).collect();
         let action = format!("openReference:{}", peer.address());

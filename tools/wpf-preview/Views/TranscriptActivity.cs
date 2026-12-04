@@ -180,6 +180,7 @@ internal sealed class TranscriptActivity : StackPanel
             foreach (var pill in pills)
             {
                 peers.Children.Add(Pill(pill));
+                if (pill.Value("suffix").OptionalText() is { } suffix) AddLabel(peers, suffix, tone);
                 if (pill.Value("detail").OptionalText() is { } detail)
                     AddLabel(peers, detail, tone);
             }
@@ -299,41 +300,56 @@ internal sealed class TranscriptActivity : StackPanel
 
     private FrameworkElement Pill(JsonElement data) => AgentPill(data, open);
 
-    internal static FrameworkElement AgentPill(JsonElement data, Action<JsonElement> open)
+    internal static FrameworkElement AgentPill(JsonElement data, Action<JsonElement> open, bool caption = false)
     {
         var title = data.Value("label").Text();
         var target = data.Value("machine").OptionalText();
         var clickable = data.Value("enabled").Flag();
-        var text = Label(target is null ? title : $"{title} · {target}",
-            clickable ? TranscriptColors.Text : TranscriptColors.Muted);
+        var text = Label(title, TranscriptColors.Text);
+        text.SetResourceReference(TextBlock.FontSizeProperty, caption ? "Design.type.caption.size" : "Design.type.ui.size");
         text.Margin = new Thickness(0);
-        text.MaxWidth = 185;
-        var face = new DockPanel();
+        var face = new DockPanel { VerticalAlignment = VerticalAlignment.Center };
+        var size = DesignResources.Number("type.ui.size");
+        bool finished = data.Value("finished").Flag();
+        var identity = new Grid { Width = size, Height = size, VerticalAlignment = VerticalAlignment.Center,
+            Opacity = finished ? .45 : 1 };
+        identity.SetResourceReference(FrameworkElement.MarginProperty, "Design.space.xs.right");
         if (AgentsRow.ReadLogo(data.Value("logo").Text()) is { } logo)
         {
-            face.Children.Add(new System.Windows.Shapes.Path
+            var ink = data.Value("logoColor").OptionalText();
+            identity.Children.Add(new System.Windows.Shapes.Path
             {
-                Data = logo, Fill = TranscriptColors.Muted, Stretch = Stretch.Uniform,
-                Width = 12, Height = 12, Margin = new Thickness(0, 0, 5, 0),
-                VerticalAlignment = VerticalAlignment.Center,
+                Data = logo, Fill = ink is null ? TranscriptColors.Text : new SolidColorBrush((Color)ColorConverter.ConvertFromString(ink)),
+                Stretch = Stretch.Uniform, Width = size * .9, Height = size * .9,
             });
         }
-        face.Children.Add(text);
-        var plate = new Border
+        else
         {
-            Child = face, Background = Palette.Brush("YaacInput"), CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(7, 1, 7, 1), VerticalAlignment = VerticalAlignment.Center,
-        };
-        if (!clickable)
-        {
-            plate.Margin = new Thickness(0, 0, 5, 0);
-            return plate;
+            var provider = data.Value("provider").OptionalText() ?? title;
+            var initial = provider.Length > 0 ? System.Globalization.StringInfo.GetNextTextElement(provider).ToUpperInvariant() : "?";
+            identity.Children.Add(new System.Windows.Shapes.Ellipse
+            {
+                Width = size * .84, Height = size * .84, Stroke = TranscriptColors.Text, StrokeThickness = 1.4,
+            });
+            identity.Children.Add(new TextBlock
+            {
+                Text = initial, Foreground = TranscriptColors.Text, FontSize = size * .5, FontWeight = FontWeights.Bold,
+                VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center,
+            });
         }
+        face.Children.Add(identity);
+        face.Children.Add(text);
+        if (!clickable) return face;
         var button = new Button
         {
-            Style = (Style)Application.Current.FindResource("YaacQuietButton"), Content = plate, Padding = new Thickness(0),
-            MinHeight = 0, Margin = new Thickness(0, 0, 5, 0), ToolTip = text.Text,
+            Style = (Style)Application.Current.FindResource("YaacQuietButton"), Content = face, Padding = new Thickness(0),
+            MinHeight = 0, ToolTip = target is null ? title : $"{title} · {target}", Cursor = Cursors.Hand,
         };
+        void Underline() => text.TextDecorations = button.IsMouseOver || button.IsKeyboardFocused
+            ? TextDecorations.Underline : null;
+        button.MouseEnter += (_, _) => Underline();
+        button.MouseLeave += (_, _) => Underline();
+        button.IsKeyboardFocusedChanged += (_, _) => Underline();
         AutomationProperties.SetName(button, title);
         button.Click += (_, _) => open(data);
         return button;

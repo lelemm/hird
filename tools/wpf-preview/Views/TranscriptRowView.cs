@@ -353,19 +353,15 @@ public sealed class TranscriptRowView : UserControl
         taskHeader.Children.Clear();
         if (peer.ValueKind != JsonValueKind.Object)
             return;
-        var from = Label(peer.Value("heading").OptionalText() ?? "From", color: TranscriptColors.Muted);
-        from.Margin = new Thickness(0, 0, 5, 0);
+        var from = Label(peer.Value("heading").OptionalText() ?? "From ", color: TranscriptColors.Muted);
         taskHeader.Children.Add(from);
-        if (peer.Value("enabled").Flag())
-            taskHeader.Children.Add(ActionButton(peer, includeDraft: false));
-        else
-            taskHeader.Children.Add(Label(peer.Value("label").Text(), semiBold: true));
-        if (peer.Value("machine").OptionalText() is { } machine)
+        var bound = row;
+        taskHeader.Children.Add(TranscriptActivity.AgentPill(peer, descriptor =>
         {
-            var on = Label($"on {machine}", color: TranscriptColors.Muted);
-            on.Margin = new Thickness(5, 0, 0, 0);
-            taskHeader.Children.Add(on);
-        }
+            if (ReferenceEquals(bound, row)) Submit(descriptor, includeDraft: false);
+        }, caption: true));
+        if (peer.Value("suffix").OptionalText() is { } suffix)
+            taskHeader.Children.Add(Label(suffix, color: TranscriptColors.Muted));
     }
 
     private void UpdateWorkflow(JsonElement data)

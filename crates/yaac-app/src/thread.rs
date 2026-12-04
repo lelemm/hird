@@ -1683,7 +1683,7 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
                 ui.label(widgets::secondary("From", &p));
                 peer_link(ui, &p, v.state, v.attention, &r.from, Some(&r.message.id), false,
                     &format!("transcript.agent.{}.from", item.id), actions);
-                ui.label(widgets::secondary(peer_rest(&r.from), &p));
+                ui.label(widgets::secondary(yaac_core::agentcall::peer_suffix(&r.from), &p));
             });
             ui.add_space(4.0);
             widgets::faint_frame(&p).inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
@@ -2048,18 +2048,6 @@ fn context_body(ui: &mut egui::Ui, sc: &mut SelCx<'_>, p: &Palette, ctx: &[yaac_
     });
 }
 
-/// "Codex · devbox" after a peer's name.
-fn peer_rest(peer: &yaac_protocol::MeshPeer) -> String {
-    let mut parts = Vec::new();
-    if let Some(pr) = &peer.provider {
-        parts.push(pr.clone());
-    }
-    if let Some(t) = &peer.target_name {
-        parts.push(t.clone());
-    }
-    if parts.is_empty() { String::new() } else { format!("· {}", parts.join(" · ")) }
-}
-
 fn matching_mesh_item(state: &yaac_core::state::AppState, key: &ThreadKey, message: &yaac_protocol::MessageId) -> Option<yaac_protocol::ItemId> {
     state.transcripts.get(key)?.items().iter().find_map(|i| match &i.body {
         ItemBody::MeshReceived(r) if &r.message.id == message => Some(i.id.clone()),
@@ -2397,7 +2385,7 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
                     sc.text(ui, "To", ui_font.clone(), p.text2);
                     peer_link(ui, &p, v.state, v.attention, &s.to, Some(&s.message.id), gone,
                         &format!("transcript.agent.{}.to", item.id), actions);
-                    sc.text(ui, &peer_rest(&s.to), ui_font.clone(), p.text2);
+                    sc.text(ui, &yaac_core::agentcall::peer_suffix(&s.to), ui_font.clone(), p.text2);
                 });
                 markdown::show_inline(ui, &mut sc, &s.message.text, &ui_font, p.text, true);
                 let target = s.to.target_name.clone().unwrap_or_default();
@@ -2424,7 +2412,7 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
                     sc.text(ui, "From", ui_font.clone(), p.text2);
                     peer_link(ui, &p, v.state, v.attention, &r.from, Some(&r.message.id), false,
                     &format!("transcript.agent.{}.from", item.id), actions);
-                    sc.text(ui, &peer_rest(&r.from), ui_font.clone(), p.text2);
+                    sc.text(ui, &yaac_core::agentcall::peer_suffix(&r.from), ui_font.clone(), p.text2);
                 });
                 markdown::show_inline(ui, &mut sc, &r.message.text, &ui_font, p.text, true);
                 if let Some(ago) = yaac_core::time::ago(now, &r.message.sent_at) {
@@ -2446,7 +2434,7 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
                             &format!("transcript.agent.{}.worker.{index}", item.id), actions);
                         let model = th.peer.model.as_ref().map(ToString::to_string).unwrap_or_default();
                         let activity = row.map(|r| r.activity).unwrap_or_default();
-                        sc.text(ui, &format!("{} · {model} · {activity}", peer_rest(&th.peer).trim_start_matches("· ")), small.clone(), p.text2);
+                        sc.text(ui, &format!("{} · {model} · {activity}", yaac_core::agentcall::peer_suffix(&th.peer).trim_start_matches("· ")), small.clone(), p.text2);
                     });
                 }
             }
