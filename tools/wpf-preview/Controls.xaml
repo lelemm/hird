@@ -219,7 +219,8 @@
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="CheckBox">
-          <Border x:Name="CheckHit" Background="Transparent" BorderBrush="Transparent" BorderThickness="1">
+          <Border x:Name="CheckHit" Background="Transparent" BorderBrush="Transparent" BorderThickness="1"
+                  Padding="{TemplateBinding Padding}">
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
               <Border x:Name="CheckBoxFace" Width="{DynamicResource Design.control.check}"
                       Height="{DynamicResource Design.control.check}"

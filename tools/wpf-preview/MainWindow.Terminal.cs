@@ -34,7 +34,9 @@ public partial class MainWindow
             ToolTip = Text(check, "tip"), IsChecked = Flag(check, "checked"),
             HorizontalAlignment = HorizontalAlignment.Left, VerticalContentAlignment = VerticalAlignment.Center,
             Style = (Style)FindResource("YaacDialogCheck") };
-        remember.SetResourceReference(MarginProperty, "Design.depth.dialogGroupGap.top");
+        var checkMargin = (Thickness)FindResource("Design.depth.dialogGroupGap.top");
+        remember.Margin = new Thickness(checkMargin.Left - 4, checkMargin.Top, checkMargin.Right, checkMargin.Bottom);
+        remember.Padding = new Thickness(4, 0, 1.5, 0);
         AutomationProperties.SetAutomationId(remember, "dialog.paste.field.dont_ask");
         box.Children.Add(remember);
         var buttons = new WrapPanel();
