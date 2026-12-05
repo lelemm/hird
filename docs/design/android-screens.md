@@ -223,6 +223,8 @@ editable title (under `ThreadRename`), origin, project, worktree, the links (*sp
   and unread completions, including failed turns. It shows running spinners, waiting and failure marks, needs-you
   marks, unread rings, and message direction. The overflow counts agents eligible for the rail.
   Reading a failed turn removes it from the rail and its count, just like a done turn.
+  When none qualify, the compact people glyph and total count (the desktop Related agents
+  trigger) open the same sheet; without relations there is no rail, except for a budget.
   Related agents still lists the completed and inactive agents. Scroll the pill when it is short.
 - **The timeline** uses dashes in the left gutter. Hold and scrub to preview a prompt, then
   release on a dash to jump.

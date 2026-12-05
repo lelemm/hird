@@ -41,6 +41,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -259,13 +261,19 @@ internal fun SettingsRow(row: JsonObject, prefix: String, drafts: MutableMap<Str
     }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val width = maxWidth
-        val cluster = (metrics.touch + metrics.xxl * 2) * rest.size + if (toggle == null) metrics.zero else metrics.touch
+        val measurer = rememberTextMeasurer()
+        val density = LocalDensity.current
+        // Row gives unweighted actions their preferred widths before the weighted name.
+        // Measure the same text style and horizontal padding as TextAction, including font
+        // scaling, and reserve the gaps and project icon before deciding to inline.
+        val cluster = rest.fold(metrics.zero) { total, action ->
+            val textWidth = with(density) { measurer.measure(action["label"].str, style = type.ui).size.width.toDp() }
+            total + textWidth + metrics.m * 2 + metrics.s
+        } + (if (toggle == null) metrics.zero else metrics.touch + metrics.s) +
+            (if (projectRow) 32.dp + metrics.s else metrics.zero)
         val nameColumn = metrics.dp("settings", "nameColumnMin", 200f)
-        // A long action label (e.g. "Update YAAC on <pc> to build N") goes below the text:
-        // inline it would squeeze the name column to one character per line.
-        val longAction = rest.any { !it["iconOnly"].flag() && (it["label"].text?.length ?: 0) > 16 }
-        val inline = fields.isEmpty() && !form && !longAction && width >= nameColumn + cluster
-        val inlineStatus = inline && width >= nameColumn * 2 + cluster
+        val inline = fields.isEmpty() && !form && width >= nameColumn + cluster
+        val inlineStatus = inline && width >= nameColumn * 2 + cluster + metrics.s
         val flow = if (form) Modifier.clip(RoundedCornerShape(metrics.cardRadius)).background(c.panel).padding(metrics.panelInset) else Modifier
         Column(flow.fillMaxWidth().padding(bottom = metrics.xs)) {
             if (label != null || detail != null || status != null || (inline && rest.isNotEmpty())) {

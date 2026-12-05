@@ -90,6 +90,14 @@ class AgentsModelTest {
         assertTrue(pillEntries(json("""{"groups":[],"pill":{"rowIds":[]}}""")).isEmpty())
     }
 
+    @Test
+    fun inactiveRelationsShowTheControllersCompactCountEvenWithABudget() {
+        val v = json("""{"budget":{"turns":"1 of 100"},"groups":[{"id":"workers","rows":[{"id":"a"}]}],"pill":{"rowIds":[],"hidden":0},"compact":{"count":12,"label":"Related agents (12)"}}""")
+        assertEquals(listOf(PillEntry.Summary(12, "Related agents (12)")), pillEntries(v))
+        val none = json("""{"groups":[],"pill":{"rowIds":[],"hidden":0},"compact":{"count":0}}""")
+        assertTrue(pillEntries(none).isEmpty())
+    }
+
     private fun shape(entries: List<SheetEntry>) = entries.map {
         when (it) {
             is SheetEntry.Heading -> "# ${it.label}"
