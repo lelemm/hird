@@ -104,7 +104,7 @@ pub(crate) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
         let reason=offline(app,&target);
         ui.add_space(space::L);
         ui.horizontal(|ui| {
-            heading(ui,&p,&name,text::SECTION,&format!("settings.projects.target.{target}"));
+            heading(ui,&p,name.as_str(),text::SECTION,&format!("settings.projects.target.{target}"));
             if button(ui,&p,"Add project…",&format!("settings.projects.add.{target}"),reason) {
                 flow.edit=Some(Edit {target:target.clone(),kind:EditKind::Add,name:String::new(),folder:String::new(),browse:None,pending:None,error:None});
             }

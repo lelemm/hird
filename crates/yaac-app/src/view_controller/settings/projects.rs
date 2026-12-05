@@ -185,7 +185,7 @@ pub(super) fn view(app: &YaacApp) -> Value {
         if flow.target.as_ref() == Some(id) && !flow.kind.is_empty() {
             rows.push(flow_row(app, &flow, &snapshot));
         }
-        sections.push(with(section(&format!("projects:{id}"), &target.entry.name, rows), json!({
+        sections.push(with(section(&format!("projects:{id}"), target.entry.name.as_str(), rows), json!({
             "actions": [available(action(&format!("projects.add:{id}"), "Add project…", true), reason)]
         })));
     }
