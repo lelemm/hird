@@ -199,13 +199,22 @@ fun ThreadScreen(
             }
             val page = transcript["page"]
             val first by remember(listState) { derivedStateOf { listState.firstVisibleItemIndex } }
-            var requested by remember(threadId) { mutableStateOf<String?>(null) }
+            var requestedOlder by remember(threadId) { mutableStateOf<String?>(null) }
+            var requestedNewer by remember(threadId) { mutableStateOf<String?>(null) }
             LaunchedEffect(first, atEnd, page) {
                 if (page["loading"].flag()) return@LaunchedEffect
                 val older = page["older"].text
-                if (first < 2 && older != null && older != requested) { requested = older; send("transcript.page", mapOf("id" to "older", "threadId" to threadId)) }
                 val newer = page["newer"].text
-                if (atEnd && newer != null && newer != requested) { requested = newer; send("transcript.page", mapOf("id" to "newer", "threadId" to threadId)) }
+                when {
+                    first < 2 && older != null && older != requestedOlder -> {
+                        requestedOlder = older
+                        send("transcript.page", mapOf("id" to "older", "threadId" to threadId))
+                    }
+                    atEnd && newer != null && newer != requestedNewer -> {
+                        requestedNewer = newer
+                        send("transcript.page", mapOf("id" to "newer", "threadId" to threadId))
+                    }
+                }
             }
             // The request cards on screen, so the hub does not notify them (as WPF reports them).
             LaunchedEffect(listState, threadId) {
@@ -236,9 +245,10 @@ fun ThreadScreen(
                 }
             }
             if (rows.isNotEmpty() && (historyAway || !atEnd && !follow)) {
+                val jumpEnabled = !historyAway || !page["loading"].flag()
                 Row(Modifier.align(Alignment.BottomCenter).padding(bottom = metrics.s)
                     .clip(RoundedCornerShape(metrics.l)).background(c.raised)
-                    .clickable {
+                    .clickable(enabled = jumpEnabled) {
                         scope.launch {
                             unread.clear()
                             follow = true
@@ -256,9 +266,10 @@ fun ThreadScreen(
                         fresh > 1 -> "$fresh${copy["suffix"].text ?: " new messages"}"
                         else -> copy["bottom"].text ?: "Jump to bottom"
                     }
-                    T(label, type.ui)
+                    val ink = if (jumpEnabled) c.text else c.unavailable
+                    T(label, type.ui, ink)
                     Spacer(Modifier.width(metrics.xs))
-                    Icon(YIcon.ArrowDown, c.text, size = metrics.icon)
+                    Icon(YIcon.ArrowDown, ink, size = metrics.icon)
                 }
             }
             val fraction = (agents["pillPosition"].double ?: 0.5).toFloat().coerceIn(0.05f, 0.95f)
