@@ -147,7 +147,9 @@ fun Modifier.timelineGestures(
                     event.changes.forEach { it.consume() }
                     if (finger == null || event.changes.any { it.id != down.id && it.pressed }) break
                     if (released) {
-                        val chosen = state.active
+                        val canPick = finger.position.x in 0f..(edge + slop) &&
+                            state.frame?.geometry?.containsMark(finger.position.y) == true
+                        val chosen = if (state.active != null && canPick) scrub(finger.position.y) else null
                         if (chosen != null && currentPrompts().any { it["id"].text == chosen }) currentJump(chosen)
                         break
                     }

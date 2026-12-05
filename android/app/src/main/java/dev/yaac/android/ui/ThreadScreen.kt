@@ -200,7 +200,7 @@ fun ThreadScreen(
             val page = transcript["page"]
             val first by remember(listState) { derivedStateOf { listState.firstVisibleItemIndex } }
             var requested by remember(threadId) { mutableStateOf<String?>(null) }
-            LaunchedEffect(first, page) {
+            LaunchedEffect(first, atEnd, page) {
                 if (page["loading"].flag()) return@LaunchedEffect
                 val older = page["older"].text
                 if (first < 2 && older != null && older != requested) { requested = older; send("transcript.page", mapOf("id" to "older", "threadId" to threadId)) }

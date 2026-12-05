@@ -13,6 +13,9 @@ internal data class TimelineGeometry(
     private val firstY = (height - pitch * (capacity - 1)) / 2f
 
     fun yOf(slot: Int): Float = firstY + slot * pitch
+    fun containsMark(y: Float): Boolean =
+        y >= yOf(0) - pitch / 2 && y <= yOf(capacity - 1) + pitch / 2
+
     fun slotAt(y: Float): Int = ((y - firstY) / pitch).roundToInt().coerceIn(0, capacity - 1)
 
     fun edgeAt(y: Float): TimelineEdge? = when {
