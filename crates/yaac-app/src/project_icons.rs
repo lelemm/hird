@@ -123,6 +123,7 @@ pub struct ProjectIcons {
     pub mutation: Option<RpcId>,
     mutation_op: Option<yaac_protocol::OpId>,
     mutation_status: bool,
+    mutation_clears_preview: bool,
     pub generation: Option<Generation>,
 }
 
@@ -140,6 +141,7 @@ pub fn saved_generator(state:&AppState)->Option<yaac_protocol::ProjectIconGenera
 }
 
 pub fn generator_choices(state: &AppState) -> Vec<(yaac_protocol::ProjectIconGenerator, String)> {
+    if !state.hub.attached{return Vec::new()}
     let mut choices = Vec::new();
     for target in &state.targets {
         if !target.connected() || !target.providers_fresh || !target.entry.enabled { continue }
@@ -206,6 +208,7 @@ impl ProjectIcons {
     pub fn busy(&self) -> bool { self.upload.is_some() || self.mutation_op.is_some() || self.mutation.is_some() || self.generation.is_some() }
 
     pub fn begin_file(&mut self, client: &mut Client, project: &str, bytes: Vec<u8>) {
+        if !client.state.hub.attached {self.error=Some("Connect to the hub first".into());return}
         if self.busy() { return }
         if bytes.is_empty() || bytes.len() > 8 * 1024 * 1024 {
             self.error = Some("Choose a non-empty image of at most 8 MiB".into()); return
@@ -230,22 +233,27 @@ impl ProjectIcons {
     }
 
     pub fn dismiss_alternative(&mut self, client: &mut Client, id: &str) {
+        if !client.state.hub.attached {self.error=Some("Connect to the hub first".into());return}
         if self.busy() { return }
         let op = client.op_id();
         self.mutation_op=Some(op.clone());
         self.mutation_status=false;
+        self.mutation_clears_preview=false;
         self.mutation = Some(client.project_icon_request("hub/projectIcon/dismissAlternative",&json!({"opId":op,"recoveredAlternativeId":id})));
     }
 
     pub fn set_generator(&mut self, client: &mut Client, generator: Option<&yaac_protocol::ProjectIconGenerator>) {
+        if !client.state.hub.attached {self.error=Some("Connect to the hub first".into());return}
         if self.busy() { return }
         let op = client.op_id();
         self.mutation_op=Some(op.clone());
         self.mutation_status=false;
+        self.mutation_clears_preview=false;
         self.mutation = Some(client.project_icon_request("hub/projectIcon/setGenerator",&json!({"opId":op,"generator":generator})));
     }
 
     pub fn begin_generate(&mut self, client: &mut Client, project: &str, generator: &yaac_protocol::ProjectIconGenerator, description: &str) {
+        if !client.state.hub.attached {self.error=Some("Connect to the hub first".into());return}
         if self.busy() || description.trim().is_empty() || description.trim().chars().count()>2000 { return }
         if !generator_choices(&client.state).iter().any(|(g,_)|g == generator) { self.error = Some("Choose an available generator".into()); return }
         let Some(expected) = expectation(&client.state, project) else { return };
@@ -258,11 +266,13 @@ impl ProjectIcons {
     }
 
     pub fn cancel_generation(&mut self, client: &mut Client) {
+        if !client.state.hub.attached {self.error=Some("Connect to the hub first".into());return}
         if self.mutation_op.is_some(){return}
         let Some(g) = &self.generation else { return };
         let op = client.op_id();
         self.mutation_op=Some(op.clone());
         self.mutation_status=false;
+        self.mutation_clears_preview=false;
         self.mutation = Some(client.project_icon_request("hub/projectIcon/cancel",&json!({"opId":op,"attemptId":g.op_id})));
     }
 
@@ -276,6 +286,7 @@ impl ProjectIcons {
     }
 
     pub fn use_preview(&mut self, client: &mut Client) {
+        if !client.state.hub.attached {self.error=Some("Connect to the hub first".into());return}
         let Some(p) = &self.preview else { return };
         if self.busy() { return }
         if p.expired(){self.error=Some("This preview expired. Choose the file or generate again.".into());return}
@@ -286,25 +297,30 @@ impl ProjectIcons {
         let op = client.op_id();
         self.mutation_op=Some(op.clone());
         self.mutation_status=false;
+        self.mutation_clears_preview=true;
         self.mutation = Some(client.project_icon_request("hub/projectIcon/use", &json!({"opId":op,"expected":p.expected,"stagingId":if p.recovered_alternative_id.is_none() {Some(&p.staging_id)} else {None},"recoveredAlternativeId":p.recovered_alternative_id})));
     }
 
     pub fn discard_preview(&mut self, client: &mut Client) {
+        if !client.state.hub.attached {self.error=Some("Connect to the hub first".into());return}
         if self.mutation_op.is_some(){return}
         if let Some(p) = self.preview.take().filter(|p|p.recovered_alternative_id.is_none()) {
             let op = client.op_id();
             self.mutation_op=Some(op.clone());
         self.mutation_status=false;
+        self.mutation_clears_preview=false;
         self.mutation = Some(client.project_icon_request("hub/projectIcon/cancel", &json!({"opId":op,"stagingId":p.staging_id})));
         }
         self.retire_preview_read();
     }
 
     pub fn remove(&mut self, client: &mut Client, expected: &ProjectIconExpectation) {
+        if !client.state.hub.attached {self.error=Some("Connect to the hub first".into());return}
         if self.busy() { return }
         let op = client.op_id();
         self.mutation_op=Some(op.clone());
         self.mutation_status=false;
+        self.mutation_clears_preview=false;
         self.mutation = Some(client.project_icon_request("hub/projectIcon/remove", &json!({"opId":op,"expected":expected})));
     }
 
@@ -500,14 +516,14 @@ impl ProjectIcons {
                         if self.mutation_status {
                             match serde_json::from_value::<Option<ProjectIconOperation>>(value) {
                                 Ok(Some(op)) if ["succeeded","cancelled"].contains(&op.state.as_str()) => {
-                                    self.error=None; self.preview=None; self.retire_preview_read();
+                                    self.error=None; if self.mutation_clears_preview {self.preview=None; self.retire_preview_read();}
                                 }
                                 Ok(Some(op)) => self.error=Some(op.error.unwrap_or_else(||format!("Operation status: {}",op.state))),
                                 _ => self.error=Some("Outcome unknown: the hub has no operation receipt. Review current settings before trying again.".into()),
                             }
                             client.project_icons_list();
                         } else {
-                            self.error=None; self.preview=None; self.retire_preview_read();
+                            self.error=None; if self.mutation_clears_preview {self.preview=None; self.retire_preview_read();}
                         }
                     }
                 }
