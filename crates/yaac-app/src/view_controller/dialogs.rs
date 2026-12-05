@@ -119,7 +119,7 @@ pub(super) fn view(app: &YaacApp) -> Value {
             None => "familyArchiveBlocked",
         };
         if u.platform == yaac_core::input::Platform::Android {
-            let mut frame = form(id, &view.title, &view.body(), view.confirm.unwrap_or("Close"), vec![]);
+            let mut frame = form(id, &view.title, &view.body(), view.confirm.unwrap_or(""), vec![]);
             if id == "familyDelete" { frame["explicit"] = json!(true); }
             frame
         } else {
@@ -129,7 +129,8 @@ pub(super) fn view(app: &YaacApp) -> Value {
         let check = report.can_check_status();
         let id = if check { "familyArchiveStatus" } else { "familyArchiveReport" };
         if u.platform == yaac_core::input::Platform::Android {
-            form(id, report.title(), &report.body(), if check { "Check status" } else { "Close" }, vec![])
+            // Only Check status is a submit; the form's own Close dismisses (one Close, not two).
+            form(id, report.title(), &report.body(), if check { "Check status" } else { "" }, vec![])
         } else {
             described(id, report.presentation())
         }

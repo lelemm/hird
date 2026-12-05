@@ -1449,8 +1449,11 @@ impl Client {
                 self.state.hub.thread_family_delete = hello.thread_family_delete == Some(true);
                 self.state.hub.thread_wake = hello.thread_wake == Some(true);
                 self.state.hub.message_source = hello.message_source == Some(true);
+                // Only an unsettled result is reopened on attach. A settled one was shown to the
+                // window that ran it; reopening it on every attach showed it forever (owner, 2026-12-05).
                 if self.family_archive_report.is_none()
                     && let Some(pending) = hello.latest_family_retention
+                    && family_result_unsettled(&pending.result.status)
                     && self.dismissed_family_archive.as_ref() != Some(&pending.cleanup_id) {
                     self.family_archive_report = Some(crate::family_archive::FamilyArchiveReport {
                         cleanup_id: pending.cleanup_id, members: pending.members, result: Some(pending.result), error: None,
@@ -4946,6 +4949,19 @@ mod index_tests {
     }
 
     #[test]
+    fn a_settled_family_result_is_not_reopened_on_every_attach() {
+        let hello = |status: &str| json!({"hubId":"hub","build":"test","targets":[],
+            "latestFamilyRetention": {"cleanupId":"op-1","result":{"status":status,"members":[]}}});
+        for (status, reopened) in [("complete", false), ("stopped", false), ("notStarted", false),
+            ("running", true), ("needsReconciliation", true), ("unknown", true)] {
+            let mut client = Client::new(Box::new(crate::link::DetachedLink), "test", ClientId::new("window"));
+            client.on_result(Call::Hello, hello(status));
+            assert!(client.state.hub.attached, "{status}");
+            assert_eq!(client.family_archive_report.is_some(), reopened, "{status}");
+        }
+    }
+
+    #[test]
     fn startup_readiness_waits_for_a_valid_inbox_list() {
         let mut client = Client::new(Box::new(crate::link::DetachedLink), "test", ClientId::new("window"));
         client.pending.clear();
@@ -6175,4 +6191,15 @@ mod voice_tests {
         let starts = wire.borrow().sent.iter().filter(|m| matches!(m, Message::Request { method, .. } if method == attach::names::VOICE_START)).count();
         assert_eq!(starts, 1);
     }
+}
+
+/// A family operation whose outcome the user still has to see: accepted but not settled, or
+/// unreadable. A settled operation (complete, stopped, never started) is not reopened on attach.
+fn family_result_unsettled(status: &yaac_protocol::ThreadFamilyStatus) -> bool {
+    matches!(
+        status,
+        yaac_protocol::ThreadFamilyStatus::Running
+            | yaac_protocol::ThreadFamilyStatus::NeedsReconciliation
+            | yaac_protocol::ThreadFamilyStatus::Unknown
+    )
 }

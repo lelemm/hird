@@ -812,7 +812,9 @@ hidden or memoized threads. The hub assembles and retains a digest of the review
 The window uses `hub/thread/familyForecast` or `hub/thread/familyBulkForecast`, then
 `hub/thread/familyApply` with the digest and a unique acceptance id. The window may
 read `hub/housekeeping/status`. Updates and the most recent retained result are
-also delivered through `hub/housekeeping/result` and `hub/hello`.
+also delivered through `hub/housekeeping/result` and `hub/hello`. A client reopens the
+result from `hub/hello` only while it is unsettled (`running`, `needsReconciliation` or
+`unknown`); a settled one is not shown again on each attach.
 
 The coordinator journals reserve, renew, native apply and release commands with
 distinct operation ids. These commands are hub-to-daemon only. The daemon keeps
