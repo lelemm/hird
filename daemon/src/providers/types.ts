@@ -379,7 +379,7 @@ export type RaisedRequest =
  * - Item ids are unique within the conversation.
  */
 export type ProviderEvent =
-  | { type: "runningCommands"; thread: NativeId; commands: RunningCommand[]; controller?: NativeId }
+  | { type: "runningCommands"; thread: NativeId; commands: RunningCommand[]; controller?: NativeId; confirmed?: boolean }
   | { type: "turnStarted"; thread: NativeId; turnId: TurnId; origin?: TurnOrigin; at?: Timestamp }
   | {
       type: "turnCompleted";
@@ -501,6 +501,8 @@ export interface HarnessProvider {
   /** Apply a permission mode to an already running turn. */
   setModeLive?(thread: NativeId, mode: string): Promise<void>;
   interrupt(thread: NativeId, turn: TurnId): Promise<void>;
+  /** Refresh the live shell inventory, including previously observed idle owners. */
+  recoverCommands?(owners: { thread: NativeId; controller?: NativeId }[]): Promise<void>;
   commandLogs?(thread: NativeId, id: string): Promise<CommandLogsResult>;
   /** False when the command is no longer running or the harness refuses to stop it. */
   stopCommand?(thread: NativeId, id: string): Promise<boolean>;

@@ -449,6 +449,7 @@ export class Core {
   private readonly journalsDue = new Set<ThreadRuntime>();
   private journalMaintenance?: Promise<void>;
   private journalMaintenanceReady = false;
+  private readonly commandRecoveryRuns = new Map<Instance, Promise<void>>();
   private readonly threadViews = new WeakMap<ThreadRuntime, CommittedThreadView>();
   private readonly journalPreviews = new WeakMap<ThreadRuntime, { text: string }>();
   private readonly deferredIndex = new WeakSet<ThreadRuntime>();
@@ -594,6 +595,10 @@ export class Core {
     this.troubleshooter = new Troubleshooter(this.registry);
     this.registry.onDescriptor((d) => {
       this.broadcast("provider/updated", { provider: d });
+      if (this.journalMaintenanceReady && !this.admissionStopped) {
+        const instance = this.registry.get(d.instance);
+        if (instance) void this.recoverInstanceCommands(instance);
+      }
       const hasCall = d.capabilities?.includes("voiceCall") === true;
       for (const rt of this.allThreads()) {
         if (rt.record.instance !== d.instance || !rt.effective
@@ -651,6 +656,9 @@ export class Core {
     for (const gap of ingress.gaps) this.showProviderGap(gap);
     await this.channels.restore();
     await this.scanAll();
+    // Recover independently of turn state; the provider's inventory is authoritative.
+    await Promise.all(this.registry.all().map(instance => this.recoverInstanceCommands(instance, true)));
+    await ingress.settleAdmitted();
     await this.index.publish();
     this.journalMaintenanceReady = true;
     this.runJournalMaintenance();
@@ -722,7 +730,12 @@ export class Core {
         rt.lastStatus = runtime.lastStatus;
         rt.context = runtime.context ?? null;
         rt.tokens = runtime.tokens ?? null;
+        rt.runningCommands = (runtime.runningCommands ?? []).map(c => ({ ...c, canStop: false }));
+        rt.recoveringCommands = rt.runningCommands.length > 0;
+        rt.commandController = runtime.commandController;
+        rt.commandInventoryPosition = runtime.commandInventoryPosition;
       }
+      rt.legacyCommandInventory = runtime?.runningCommands === undefined;
       this.threads.set(record.id, rt);
       this.byNative.set(record.instance, record.storeKey, record.native, record.id);
       this.linkSubagent(rt);
@@ -2044,11 +2057,50 @@ export class Core {
     }
   }
 
+  private recoverInstanceCommands(instance: Instance, discover = false): Promise<void> {
+    const provider = instance.provider;
+    const store = instance.descriptor.store.key;
+    if (!provider?.recoverCommands || !store || !["ready", "needsAuth"].includes(instance.descriptor.status)) return Promise.resolve();
+    const existing = this.commandRecoveryRuns.get(instance);
+    if (existing) return existing;
+    // The journal fallback also covers an upgrade from a daemon predating runtime inventory.
+    const owners = this.allThreads().filter(rt => rt.record.instance === instance.config.id && rt.record.storeKey === store
+      && (rt.recoveringCommands || (rt.legacyCommandInventory && rt.journal?.entries().some(({ event }) => event.type === "itemCompleted"
+        && event.item.kind === "notice" && event.item.id.startsWith("notice:command:")))));
+    if (!discover && !owners.length) return Promise.resolve();
+    const work = provider.recoverCommands(owners.map(rt => ({ thread: rt.record.native, controller: rt.commandController ?? rt.record.nativeParent ?? undefined })))
+      .catch(error => this.opts.log(`command inventory recovery: ${error}`))
+      .finally(() => this.commandRecoveryRuns.delete(instance));
+    this.commandRecoveryRuns.set(instance, work);
+    return work;
+  }
+
+  private async reconcileCommands(rt: ThreadRuntime, commands: import("../protocol/generated/types.js").RunningCommand[], confirmed: boolean, admission?: InputAdmission): Promise<void> {
+    // The inventory and its ingress position share one durable replacement. If the
+    // ingress cursor lagged a completed runtime write, an older replay cannot
+    // manufacture an ending by replacing today's inventory with yesterday's.
+    const replay = admission?.ingress?.replay === true;
+    const ended = rt.recoveringCommands && confirmed ? rt.runningCommands.filter(c => !commands.some(next => next.id === c.id)) : [];
+    for (const command of ended) {
+      const item: Item = { id: `notice:command-ended:${command.id}`, turnId: "", kind: "notice", status: "completed", noticeKind: "info",
+        text: `Background command is no longer running in the harness: ${command.command}` };
+      if (!this.journalOf(rt).itemStateAt(item.id, this.journalOf(rt).headSeq)) await this.appendDurable(rt, { type: "itemCompleted", item });
+    }
+    const observations = confirmed ? commands : [...commands, ...rt.runningCommands.filter(c => !commands.some(next => next.id === c.id))];
+    rt.runningCommands = observations.map(c => ({ ...c, ...((replay || !confirmed) && { canStop: false }), observedAt: rt.runningCommands.find(prev => prev.id === c.id)?.observedAt ?? c.observedAt }));
+    rt.recoveringCommands = (replay || !confirmed) && rt.runningCommands.length > 0;
+    rt.legacyCommandInventory = false;
+    if (admission?.ingress) rt.commandInventoryPosition = admission.ingress.position;
+    await rt.saveRuntime();
+  }
+
   private clearInstanceCommands(id: string): void {
     for (const rt of this.allThreads()) {
       if (rt.record.instance !== id || !rt.runningCommands.length) continue;
-      rt.runningCommands = [];
-      rt.commandController = undefined;
+      // A replacement adapter must confirm the same-store observation before
+      // it can stop the process. Changing endpoints is not proof of an ending.
+      rt.runningCommands = rt.runningCommands.map(c => ({ ...c, canStop: false }));
+      rt.recoveringCommands = true;
       this.updateIndex(rt);
     }
     this.activity.emit();
@@ -7138,11 +7190,13 @@ export class Core {
       case "threadObserved":
         return;
       case "runningCommands": {
-        const changed = !!rt.runningCommands.length !== !!ev.commands.length;
-        rt.runningCommands = ev.commands;
+        if (admission?.ingress && rt.commandInventoryPosition !== undefined
+          && admission.ingress.position <= rt.commandInventoryPosition) return;
+        const had = !!rt.runningCommands.length;
         rt.commandController = ev.controller;
+        await this.reconcileCommands(rt, ev.commands, ev.confirmed !== false, admission);
         this.updateIndex(rt);
-        if (changed) this.activity.emit();
+        if (had !== !!rt.runningCommands.length) this.activity.emit();
         return;
       }
       case "turnStarted": {
