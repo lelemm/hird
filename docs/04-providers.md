@@ -342,6 +342,7 @@ pub enum Capability {
     InlineSkills,        // a skill can be named anywhere in a message (`$name` + a skill part)
     Subagents,
     WebSearch,
+    ImageGeneration,     // proposed instance-level native tool (P486)
     FileDiffs,           // per-turn diff of file changes
 
     Unknown(String),     // a capability this build does not know; kept, ignored
@@ -659,6 +660,57 @@ Codex also exposes `ultrafastMode` when that instance's catalog advertises the e
 `thread/start` or `turn/start` selects `serviceTierForTurn: "ultrafast"`.
 The daemon validates the model and saves the setting for later turns.
 Queued user messages retain their explicit speed selection.
+
+## Project icon generation
+
+**Confirmed (owner, 2026-12-03), P480.** Generation is offered when a harness with the
+image-generation capability is available.
+
+**Proposed (P486).** The adapter publishes `ImageGeneration` when it has positive runtime
+evidence that its enabled and reachable instance exposes a native image-generation tool
+with a collectable output. This is an instance capability. The selector lists the
+eligible instances and their enabled, live turn models. The user selects the model that
+will call the tool. There is no picker for the image backend's own model. Image input
+modalities and model names play no part in tool discovery. An adapter may narrow the live
+choices if its harness explicitly limits the tool to particular models. If an instance offers
+several backends, use the live turn models from the backend to which the positive capability
+signal applies. A default-backend-only signal qualifies only that backend. When capability
+is known at instance/backend scope and the model list supplies no tool metadata, include its
+enabled live turn models. A positive signal scoped to only the default backend leaves the
+selection bound to that backend. Capture the effective backend id with the choice where the
+harness reports one. If that scope changes, revalidate the selection before starting.
+An explicit tool-unavailable error from the provider or the helper's fixed response maps
+to `image_generation_tool_unavailable` and **Choose another model**. A completed turn with
+no image and no such signal remains a missing-result error. A new model requires a new
+explicit attempt. Refresh capability on connection, account and provider changes. When
+the signal is absent, unknown or false, the instance is unavailable for this flow. The
+[research](research/project-icons.md#codex-live-daemon) records the runtime signal and its
+scope on the installed harnesses. Exact plan eligibility can still fail at execution.
+
+`yaacd` rechecks the selected instance, model and capability before sending a prompt.
+It opens a private ephemeral helper in an isolated empty directory on that target, with
+no project access, extra tools, MCP servers or hooks. It verifies ephemeral mode and
+the requested turn model where the harness supplies these checks, then sends only the
+description and fixed instructions. Where the harness enforces a native invocation limit,
+set it to one. Otherwise the prompt requests one call and the harness controls tool
+execution. Accept the first completed native image with verified bytes, ignore later
+images for the preview, and clean up their attempt-owned output too. This limits accepted
+artwork, while the provider may count multiple calls against its allowance. A path in assistant prose, a URL or a file id without a supported local
+retrieval path produces an error. It suppresses the helper from discovery and the YAAC
+registry and keeps no transcript. Cancellation interrupts the turn where supported and
+unsubscribes the helper. If it has to start the harness daemon it leaves that daemon running.
+
+A harness may save generated output even when the thread is ephemeral. The adapter copies
+only the native item's verified output into the private temporary upload store, then cleans
+up the just-created harness file after transfer of ownership. For path results, validate that
+the regular file lies within a dedicated output location, belongs to this attempt and is
+within the byte limit. Never remove a path supplied by assistant text. On crash or
+cancellation, a bounded cleanup receipt may retain the ephemeral id and owned output
+location only until the adapter can reap it. If a backend cannot isolate or collect its
+output this way it does not advertise the capability. The provider's own service still
+applies its account and usage rules. The hub can run this helper on its own machine if an
+eligible instance on the local target is selected, or through the existing stream to another
+target with an eligible instance selected.
 
 ## Models are never hardcoded
 

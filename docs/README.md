@@ -29,6 +29,8 @@ Reference:
 - [Screens](design/screens.md) — every screen, its mockups, and the design review.
 - [Harness surfaces](research/harness-surfaces.md) — what Codex and Claude Code actually expose,
   verified against installed versions.
+- [Project icon research](research/project-icons.md) — native image tools, temporary sessions,
+  and the current image pipeline.
 - [Codex design review](research/codex-review-2026-11-20.md) — an independent review of the
   first draft. Historical; the numbered docs are current.
 - [Original introduction](introduction.md) — the design-phase introduction that was the

@@ -804,6 +804,89 @@ the user, with a name the user gives it. The name is free — "Billing API" rath
 Projects are stored on the target, like the rest of the thread registry, so every host sees
 the same ones.
 
+#### Project registration and icon
+
+**Confirmed (owner, 2026-12-03), P476–P478.** Settings → Projects creates, renames, changes
+the folder of, and removes registrations. It also sets [thread discovery](#discovery-off-for-one-project-p428)
+and manages the icon. Registration lives on the target. The hub owns the icon and supplies a
+local cache. A project without an icon shows the [monogram](07-ui.md#project-icon-placements).
+
+**Confirmed (owner, 2026-12-03), P481.** Copies of the same project share one icon by
+repository identity across all targets known to the hub. Choosing a file, accepting a
+generated icon, replacing or removing the icon on any copy affects every registration
+that shares it. Separate hubs have separate libraries.
+
+**Proposed (P481).** The shared key combines the repository's normalised fetch
+`origin` and the project's path relative to the Git checkout root. Use `.` for the root
+and slash-separated, case-preserving components for a folder inside it. Use the actual
+checkout root for a linked worktree. Inside an initialized submodule, use the submodule's
+own origin and checkout root. If a registered path enters a recorded submodule that has
+no checkout, its gitlink marks an unresolved identity and the project uses the
+registration fallback. Distinct
+folders in one monorepo keep distinct icon keys.
+A project's registration retains its own `(TargetId, ProjectId)` for editing the name,
+folder and discovery, and as its fallback icon key.
+
+- Read effective fetch URLs with `git remote get-url --all origin` from the resolved
+  repository root. Git applies `url.*.insteadOf` rewrites. Ignore push URLs, push-only
+  rewrites and other remotes such as `upstream`. Accept several origins only when all
+  normalise to the same identity. A fork with a different effective origin has a separate
+  icon, even if it names the original repository as upstream. [Git remote URLs and rewrites](https://git-scm.com/docs/git-remote#Documentation/git-remote.txt-emget-urlem)
+- Lowercase the host and preserve path case and non-default ports. For documented forge
+  forms, trim a trailing slash and one optional `.git` suffix. Fold HTTPS and SSH into one
+  identity only when the forge documents a common repository namespace, for example
+  default-port `git@github.com:org/repo.git` and `https://github.com/org/repo`. For other
+  supported URLs retain the transport namespace and exact server path, where a literal
+  `.git` suffix can be part of the repository name. A generic SSH origin needs an absolute
+  server path, a literal host and an explicit login retained as part of its routing identity.
+  A user-relative origin such as `host:repo`, `alice@host:repo` or an SSH path beginning
+  with `~` can depend on the remote account or SSH configuration. Use the registration key
+  unless it matches a documented fixed-login forge form. Local paths, `file:` origins,
+  SSH aliases and ambiguous or unsupported endpoints also fall back to the registration.
+  Do not resolve SSH aliases or follow redirects. Strip passwords, tokens and HTTP
+  authentication from the identity before reporting it. The sidebar's existing grouping
+  key drops ports and does not include the relative folder. [Git URL syntax](https://git-scm.com/docs/git-clone#_git_urls) · [GitHub remote URL forms](https://docs.github.com/en/get-started/git-basics/about-remote-repositories)
+- Re-evaluate the binding on an authoritative update, including a new connection,
+  Change Folder and the target's refresh of repository metadata. A transient read
+  failure or offline target keeps its last known binding. A target that was already
+  known offline follows changes in the hub immediately and reads that same icon when it
+  reconnects. A newly discovered registration joins after its identity is known.
+- An identity's icon state is **never set**, **set**, or **explicitly cleared**. Only a
+  never-set identity adopts an existing icon from a joining registration. If it is already
+  set, keep its current icon and retain any different joining icon as a recoverable
+  alternative. If it was explicitly cleared, keep the monogram and retain the joining icon
+  as a recoverable alternative. A join or reconnect never undoes a clear. Only an explicit
+  **Use icon** sets artwork again. The clear marker survives loss of the identity's last
+  registration, cache clears and hub transfer.
+- If several existing registrations join a never-set identity in the same update, the
+  earliest registered member with an icon supplies the active icon (stable target and
+  registration ids break ties). Persist the selected state and each distinct alternative
+  in the same hub transaction. The page names the affected sources. Each alternative
+  remains until the user chooses or explicitly dismisses it.
+- If a registration leaves an identity, it starts with a copy of its formerly shared
+  icon, or a cleared fallback state if the shared icon was cleared. If it joins a
+  different identity in the same update, that destination applies its own joining rules
+  to any available artwork. A combined sidebar group shows the active icon when its members have one
+  common digest, or the group monogram otherwise. Individual registrations still show
+  their own resolved icons.
+- **Create** assigns a new id and starts with discovery enabled. It shows the identity's
+  existing icon if it joins one, or a monogram otherwise. Temporary projects use a
+  monogram derived from the display label (the folder basename for a path label) and
+  get an editable icon after registration.
+- **Rename** keeps the id, matching and discovery. A monogram follows the new name.
+- **Change folder** validates an existing directory on the target and re-resolves the repo,
+  checkout-relative folder and cross-target grouping key together. It keeps the registration id
+  and discovery. The target recomputes automatic memberships and re-runs discovery under the
+  normal caps. Explicit thread placements in the registration keep their id and existing
+  working directory. New drafts use the new folder. The operation moves no directory and
+  starts no turn.
+- **Remove project** forgets that registration and clears explicit placements into it.
+  Its threads fall back to folder/repository matching, including an outer or temporary
+  project. The folder, files and harness conversations stay on the target. Once the hub
+  confirms the id is gone, it removes the binding and invalidates its cached copies.
+  An icon shared by surviving registrations stays active. A registration created later
+  gets a new id and follows the normal identity match.
+
 #### Which project a thread belongs to
 
 1. **The deepest project whose folder contains the thread's folder.** A thread anywhere inside

@@ -129,10 +129,10 @@ old hub has let go of all of them.
    `hubHost/putComplete` after it verifies and stages the file. The hub waits for this outcome
    before continuing. First it streams a live copy of `cache.sqlite` from a SQLite online backup.
 4. **Quiesce** — the hub tells clients "moving to X" (progress `handingOver`), stops accepting
-   state-changing client requests (`hub_moving` error), closes every target connection except X,
+   state-changing client requests (`hub_moving` error), settles or interrupts icon operations, closes every target connection except X,
    checkpoints `relay.sqlite`, `drafts.sqlite`, `cache.sqlite`, and copies the final `relay`,
    `drafts`, the cache again (only if changed since the live copy), the family
-   retention journal if present, and a **rewritten `hub.json`** (P410). Agent
+   retention journal and durable project icon library if present, and a **rewritten `hub.json`** (P410). Agent
    messages in flight move with `relay.sqlite` (invariant 13). With the retention
    journal, the new hub also recovers active and disconnected view claims.
    The one-hour limit for disconnected views still applies. Each viewer can
@@ -183,9 +183,12 @@ request carries the transfer's `opId`.
 - **Files put, in order**, one stream at a time, each waiting for its `hubHost/putComplete`:
   `data/cache.sqlite` (live `VACUUM INTO` through a separate read-only connection), then after
   the quiesce `data/relay.sqlite`, `data/drafts.sqlite`, `data/cache.sqlite` (only if its hash
-  changed), `data/housekeeping.sqlite` if present, YAAC's own keys `data/ssh/keys/<slug>/id_ed25519(.pub)`, `data/ssh/known_hosts`
+  changed), `data/housekeeping.sqlite` if present, the durable `data/project-icons.sqlite` if present, YAAC's own keys `data/ssh/keys/<slug>/id_ed25519(.pub)`, `data/ssh/known_hosts`
   (the host keys the user confirmed), and `config/hub.json` last. The final copies are
-  `VACUUM INTO` on the store thread itself, after every write queued before them.
+  `VACUUM INTO` on the store thread itself, after every write queued before them. The source
+  hub settles or interrupts outstanding icon operations for the final copy. Their small
+  receipts follow the store so the destination can report a terminal or uncertain outcome.
+  Unaccepted preview files are temporary and expire on the source.
 - **During the hand-over** only reads are served (target list, status, settings, view,
   drafts and operations lists, UI state, finds, blob reads). Every other client request, including
   `hub/shutdown` and routed requests, gets `hub_moving`. `mesh/relay` and
