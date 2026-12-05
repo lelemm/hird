@@ -501,6 +501,9 @@ pub(crate) fn move_dialog(ctx: &egui::Context, app: &mut YaacApp, actions: &mut 
     let p = app.p;
     let Some(mut d) = app.ui.move_dialog.take() else { return };
     let view = d.view(&app.client.state);
+    let art:std::collections::HashMap<String,crate::project_icons::MenuIcon>=app.client.state.projects.iter().filter(|p|p.target==d.target)
+        .map(|project|(format!("move.project.{}",project.wire_id),crate::project_icons::menu_icon(ctx,app,project))).collect();
+    ctx.data_mut(|data|data.insert_temp(egui::Id::new("move-project-icons"),art));
     let mut keep = true;
     for e in ux_dialog::show(ctx, &p, &view) {
         match e {

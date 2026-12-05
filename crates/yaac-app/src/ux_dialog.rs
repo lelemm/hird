@@ -1133,7 +1133,14 @@ fn selector(ui: &mut Ui, cx: &mut Ctx<'_, '_>, s: &Selector, rect: Rect) {
             i.consume_key(egui::Modifiers::NONE, egui::Key::Space);
         });
     }
-    let entries = entries(cx, s);
+    let mut entries = entries(cx, s);
+    if s.name=="project" {
+        if let Some(art)=ui.data(|d|d.get_temp::<std::collections::HashMap<String,crate::project_icons::MenuIcon>>(Id::new("move-project-icons"))) {
+            for entry in &mut entries {
+                if let Entry::Item(row)=entry {row.project_icon=row.anchor.as_ref().and_then(|id|art.get(id).cloned());}
+            }
+        }
+    }
     let mut chosen = None;
     let min_w = rect.width().max(yaac_core::design::menu::WIDTH);
     ux_side::placed(ux_side::popup(egui::Popup::menu(&resp)), rect).show_surface("dialog", |ui| {

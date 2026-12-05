@@ -209,7 +209,8 @@ fn label(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, width: f32, actions:
     let toggles = crate::sidebar::can_toggle_section(app, s)
         && (s.count > 0 || !s.visible_rows().is_empty());
     let sense = if aggregate { Sense::hover() } else { Sense::click() };
-    let (outer, resp) = if s.kind == SectionKind::Pinned {
+    let project = h.project.as_deref().and_then(|id| app.client.state.project(id));
+    let (outer, resp) = if s.kind == SectionKind::Pinned || project.is_some() {
         ui.allocate_exact_size(vec2(width, CELL), sense)
     } else {
         let g = ux_side::elided(ui, &name, &ux::font(text::CAPTION), p.text2, 110.0);
@@ -235,19 +236,25 @@ fn label(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, width: f32, actions:
     if s.kind == SectionKind::Pinned {
         ux::glyph(ui.painter(), hit.center(), row::ICON, icon::PINNED, p.text2);
     }
+    if let Some(project) = project {
+        crate::project_icons::paint_project(ui, app, Rect::from_center_size(hit.center(), vec2(20.,20.)), &project.id, &project.name);
+    }
     if st.focused {
         ux::focus_ring(ui.painter(), hit, p.focus);
     }
     ux_side::record_visible(ui, anchor, ux::Painted { visual: hit, hit, text: None });
     let full_name = if aggregate {
         yaac_core::sidebar_discovery::projects_label(s.count, !s.collapsed)
+    } else if let Some(project) = project {
+        let target = app.client.state.target_name(&project.target);
+        format!("{} · {} · {}", h.left, target, project.folder)
     } else {
         name.clone()
     };
-    let tip = if !aggregate && s.collapsed { format!("{name} · {} (folded)", s.count) } else { full_name.clone() };
+    let tip = if !aggregate && s.collapsed { format!("{full_name} · {} (folded)", s.count) } else { full_name.clone() };
     let resp = resp.on_hover_text(tip);
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, toggles, !s.collapsed, &full_name));
-    if aggregate {
+    if aggregate || project.is_some() {
         #[cfg(feature = "desktop")]
         ui.ctx().accesskit_node_builder(resp.id, |node| node.set_expanded(!s.collapsed));
         if st.focused && ui.clip_rect().intersects(hit) {

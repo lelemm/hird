@@ -119,7 +119,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key
         let lines = ui.scope_builder(UiBuilder::new().max_rect(col), |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let model = app.client.state.next_model_info(key).map(|model| model.display_name.as_str());
-            header_view(ui, &p, key, header, model, actions);
+            header_view(ui, app, &p, key, header, model, actions);
         });
         // The scroll region starts right under the header's last line, across the region.
         ui.advance_cursor_after_rect(Rect::from_min_max(avail.min, pos2(avail.right(), lines.response.rect.bottom())));
@@ -330,7 +330,7 @@ fn ux_mark(painter: &egui::Painter, p: &Palette, c: egui::Pos2, d: &yaac_core::a
 /// The header's caption lines (spec-shell §3), on the column's left edge: the state word in
 /// its colour then the breadcrumb (`Running · local · api · main`), with the budget note and
 /// its **Continue**; then, when the thread has a parent or a source, its line; then banners.
-fn header_view(ui: &mut egui::Ui, p: &Palette, key: &ThreadKey, h: &HeaderView, model: Option<&str>, actions: &mut Vec<Action>) {
+fn header_view(ui: &mut egui::Ui, app: &YaacApp, p: &Palette, key: &ThreadKey, h: &HeaderView, model: Option<&str>, actions: &mut Vec<Action>) {
     use yaac_core::design::{space, text};
     use yaac_core::header::{BUDGET_CONTINUE, BUDGET_HELP, BUDGET_REACHED, DETAILS};
 
@@ -341,7 +341,8 @@ fn header_view(ui: &mut egui::Ui, p: &Palette, key: &ThreadKey, h: &HeaderView, 
     let budget_note = h.budget.as_ref().map(|_| format!(" · {BUDGET_REACHED} · "));
     let measure = |label: &str| crate::ux_side::width(ui, label, caption.clone());
     let width = ui.available_width();
-    let complete = measure(&line.text()) + budget_note.as_ref()
+    let project = app.client.state.project_of(key);
+    let complete = measure(&line.text()) + if project.is_some() { 16.0 } else { 0.0 } + budget_note.as_ref()
         .map_or(0.0, |note| measure(note) + measure(BUDGET_CONTINUE));
     let details = complete > width && !h.breadcrumb.is_empty();
     let budget = |ui: &mut egui::Ui, label: &str, actions: &mut Vec<Action>| {
@@ -385,7 +386,16 @@ fn header_view(ui: &mut egui::Ui, p: &Palette, key: &ThreadKey, h: &HeaderView, 
                     header_links(ui, &p, h, actions);
                 });
         } else {
-            ui.add(egui::Label::new(egui::RichText::new(&line.rest).font(caption.clone()).color(p.text2)).truncate().selectable(false));
+            if let Some(project) = project.filter(|_| h.breadcrumb.len() >= 2) {
+                let leading = format!("{}{} · ", if line.state.is_some() { " · " } else { "" }, h.breadcrumb[0]);
+                ui.label(egui::RichText::new(leading).font(caption.clone()).color(p.text2));
+                let (rect, _) = ui.allocate_exact_size(vec2(12.,12.), egui::Sense::hover());
+                crate::project_icons::paint_project(ui, app, rect, &project.id, &project.name);
+                ui.add_space(4.);
+                ui.add(egui::Label::new(egui::RichText::new(h.breadcrumb[1..].join(" · ")).font(caption.clone()).color(p.text2)).truncate().selectable(false));
+            } else {
+                ui.add(egui::Label::new(egui::RichText::new(&line.rest).font(caption.clone()).color(p.text2)).truncate().selectable(false));
+            }
             if let Some(note) = &budget_note {
                 budget(ui, note, actions);
             }
