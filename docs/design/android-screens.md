@@ -454,7 +454,9 @@ appear only with a hardware keyboard. Steps continue inside it, with Back on an 
 *Covers: 12 Files; D01–D05.*
 
 - The **Files** tab: the worktree tree, folders first, with git marks M/A/D/R/U/! and the
-  changed-folder mark. The toolbar has **Show ignored**, **Refresh**, **Collapse all**.
+  changed-folder mark. Folders use open and closed glyphs. Children are indented by one 16 dp
+  step, and empty folders have no toggle. The toolbar has **Show ignored**, **Refresh**, **Collapse all**.
+  The tab-add sheet shows grouped choices, including the available shells, on one page.
 - A **file** tab: read-only, syntax colours, line numbers, the relative path, **Reload**, and the
   binary or oversize notice.
 - A **diff** tab: against HEAD, **unified** or **side by side** (side by side scrolls sideways on
@@ -520,7 +522,11 @@ pinned Chat marked. A25e a JavaScript prompt.
 
 *Covers: 13, 13d, 17, 49, 67, 68; S01–S17, K02.* A list of pages: Targets, Providers,
 Appearance, Window, Terminal, Keyboard, Approvals, Notifications, Skills, Advanced, About. Each
-page opens full screen (side by side at expanded width), and Back returns to the threads.
+page opens from a plain navigation row. On a phone, Back first returns to the list. At expanded
+width, the navigation stays beside the selected page. Page sections use quiet actions, show disabled
+reasons inline, and wrap actions when space runs out. Selectors pair a secondary label with the
+current value and open a single sheet with the choices and current check. **Voice call language**
+appears in the phone's Settings list and uses the phone's locale for **Same as this device**.
 
 - **Targets**: Local; SSH connections (add, edit, enable, disable, remove, retry, and the line
   about Disable / Remove / Revoke); WSL (the master switch, the distros from the hub with
@@ -530,7 +536,7 @@ page opens full screen (side by side at expanded width), and Back returns to the
   instance; harness home with **Change**, and the another-store question; the outside-tools
   switch; **Trust folders**; **Model guidance**, with the editor for **Best used as** and the
   on/off switches.
-- **Appearance**: Follow the system / Dark / Light / Custom, the preview cards, **Import JSON…**,
+- **Appearance**: Follow the system / Dark / Light / Custom, custom theme swatches, **Import JSON…**,
   the normal and code fonts with their samples, **Import font…**, and the interface scale
   (larger / smaller / reset).
 - **Window**: Keep running in the background (the tray setting), and the renderer row, which

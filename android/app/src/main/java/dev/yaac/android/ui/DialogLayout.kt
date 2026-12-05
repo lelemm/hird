@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -41,16 +42,12 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import dev.yaac.android.core.DialogValues
 import dev.yaac.android.core.double
 import dev.yaac.android.core.flag
 import dev.yaac.android.core.get
 import dev.yaac.android.core.list
 import dev.yaac.android.core.objects
-import dev.yaac.android.core.scalar
 import dev.yaac.android.core.str
 import dev.yaac.android.core.text
 import kotlinx.serialization.json.JsonElement
@@ -66,6 +63,7 @@ import kotlinx.serialization.json.JsonObject
 @Composable
 fun DialogLayout(dialog: JsonObject, values: SnapshotStateMap<String, Any?>, onPress: (String) -> Unit) {
     val c = LocalYaac.current
+    val metrics = LocalMetrics.current
     val layout = dialog["layout"]
     // Defaults once per layout; what was typed survives the next frames.
     remember(layout) { DialogValues.initial(layout).forEach { (k, v) -> if (k !in values) values[k] = v }; 0 }
@@ -75,13 +73,15 @@ fun DialogLayout(dialog: JsonObject, values: SnapshotStateMap<String, Any?>, onP
     dialog["source"].text?.let { T(it, LocalType.current.small, c.muted) }
     dialog["gone"].text?.let { T(it, LocalType.current.small, c.warning) }
     problems[""].text?.let { T(it, LocalType.current.small, c.failure) }
-    Spacer(Modifier.height(6.dp))
+    Spacer(Modifier.height(metrics.xs))
     Node(layout, values, enabled, problems, newer, onPress, 0)
 }
 
 @Composable
 private fun Header(n: JsonObject) {
-    n["label"].text?.let { T(it + if (n["required"].flag()) " *" else "", LocalType.current.ui, weight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp)) }
+    val metrics = LocalMetrics.current
+    n["label"].text?.let { T(it + if (n["required"].flag()) " *" else "", LocalType.current.small,
+        LocalYaac.current.muted, modifier = Modifier.padding(top = metrics.xs)) }
 }
 
 @Composable
@@ -94,14 +94,16 @@ private fun Footer(n: JsonObject, problems: JsonElement?) {
 @Composable
 private fun Field(value: String, enabled: Boolean, onChange: (String) -> Unit, secret: Boolean = false, multiline: Boolean = false, number: Boolean = false, hint: String? = null) {
     val c = LocalYaac.current
-    Box(Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(RoundedCornerShape(6.dp)).background(c.input).padding(horizontal = 10.dp, vertical = 10.dp).alpha(if (enabled) 1f else 0.5f)) {
-        if (value.isEmpty() && hint != null) T(hint, LocalType.current.ui.copy(fontSize = 15.sp), c.muted)
+    val metrics = LocalMetrics.current
+    Box(Modifier.fillMaxWidth().padding(vertical = metrics.xs).clip(RoundedCornerShape(metrics.controlRadius))
+        .background(c.input).padding(horizontal = metrics.m, vertical = metrics.s).alpha(if (enabled) 1f else 0.5f)) {
+        if (value.isEmpty() && hint != null) T(hint, LocalType.current.ui, c.muted)
         BasicTextField(
             value, onChange, enabled = enabled, singleLine = !multiline,
-            textStyle = LocalType.current.ui.copy(color = c.text, fontSize = 15.sp), cursorBrush = SolidColor(c.text),
+            textStyle = LocalType.current.ui.copy(color = c.text), cursorBrush = SolidColor(c.text),
             visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
             keyboardOptions = KeyboardOptions(keyboardType = when { secret -> KeyboardType.Password; number -> KeyboardType.Decimal; else -> KeyboardType.Text }),
-            modifier = Modifier.fillMaxWidth().heightIn(min = if (multiline) 70.dp else 0.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = if (multiline) metrics.control * 2 else metrics.control - metrics.s * 2),
         )
     }
 }
@@ -109,7 +111,8 @@ private fun Field(value: String, enabled: Boolean, onChange: (String) -> Unit, s
 @Composable
 private fun Choice(label: String, detail: String?, checked: Boolean, multi: Boolean, enabled: Boolean, onClick: () -> Unit) {
     val c = LocalYaac.current
-    Row(Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onClick).heightIn(min = 40.dp).alpha(if (enabled) 1f else 0.5f), verticalAlignment = Alignment.CenterVertically) {
+    val metrics = LocalMetrics.current
+    Row(Modifier.fillMaxWidth().heightIn(min = metrics.touch).clickable(enabled = enabled, onClick = onClick).alpha(if (enabled) 1f else 0.5f), verticalAlignment = Alignment.CenterVertically) {
         val shape = RoundedCornerShape(if (multi) 4.dp else 10.dp)
         Box(Modifier.size(20.dp).clip(shape).border(1.5.dp, if (checked) c.text else c.muted, shape), contentAlignment = Alignment.Center) {
             if (checked) Box(Modifier.size(10.dp).clip(RoundedCornerShape(if (multi) 2.dp else 5.dp)).background(c.text))
@@ -128,28 +131,29 @@ private fun Node(e: JsonElement?, values: SnapshotStateMap<String, Any?>, enable
     val type = LocalType.current
     val id = n["id"].str
     val on = enabled && !n["disabled"].flag()
-    val gap = (n["gap"].double ?: 6.0).coerceIn(0.0, 64.0).dp
+    val metrics = LocalMetrics.current
+    val gap = n["gap"].double?.coerceIn(0.0, 64.0)?.dp ?: metrics.s
     when (n["type"].str) {
-        "column" -> Column(verticalArrangement = Arrangement.spacedBy(gap)) { for (child in n["children"].list) Node(child, values, enabled, problems, newer, onPress, depth + 1) }
-        "row" -> FlowRow(horizontalArrangement = Arrangement.spacedBy(gap), verticalArrangement = Arrangement.spacedBy(4.dp), itemVerticalAlignment = Alignment.CenterVertically) {
-            for (child in n["children"].list) Node(child, values, enabled, problems, newer, onPress, depth + 1)
+        "column" -> Column(verticalArrangement = Arrangement.spacedBy(gap)) { for (child in n["children"].list) Node(child, values, on, problems, newer, onPress, depth + 1) }
+        "row" -> FlowRow(horizontalArrangement = Arrangement.spacedBy(gap), verticalArrangement = Arrangement.spacedBy(metrics.xs), itemVerticalAlignment = Alignment.CenterVertically) {
+            for (child in n["children"].list) Node(child, values, on, problems, newer, onPress, depth + 1)
         }
-        "group" -> Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).border(1.dp, c.rule, RoundedCornerShape(6.dp)).padding(10.dp)) {
+        "group" -> Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(metrics.controlRadius)).background(c.panel).padding(metrics.m)) {
             n["label"].text?.let { T(it, type.ui, weight = FontWeight.SemiBold) }
-            for (child in n["children"].list) Node(child, values, enabled, problems, newer, onPress, depth + 1)
+            for (child in n["children"].list) Node(child, values, on, problems, newer, onPress, depth + 1)
         }
-        "divider" -> Box(Modifier.fillMaxWidth().padding(vertical = 4.dp).height(1.dp).background(c.rule))
+        "divider" -> Box(Modifier.fillMaxWidth().padding(vertical = metrics.xs).height(metrics.dp("line", "hairline", 1f)).background(c.rule))
         "text" -> {
             val style = n["style"].str
-            val s = when (style) { "heading" -> type.title; "caption" -> type.small; "code" -> type.mono; else -> type.ui.copy(fontSize = 15.sp) }
+            val s = when (style) { "heading" -> type.title; "caption" -> type.small; "code" -> type.mono; else -> type.ui }
             T(n["text"].str, s, c.tone(n["tone"].text, c.text))
         }
-        "markdown" -> T(n["text"].str, type.ui.copy(fontSize = 15.sp))
+        "markdown" -> T(n["text"].str, type.ui)
         "image" -> T("🖼 " + n["alt"].str, type.small, c.muted)
         "link" -> {
             val uri = LocalUriHandler.current
             val url = n["url"].str
-            T(n["label"].str, type.ui.copy(fontSize = 15.sp), c.accent, modifier = Modifier.clickable {
+            T(n["label"].str, type.ui, c.accent, modifier = Modifier.clickable {
                 if (url.startsWith("https://") || url.startsWith("http://")) runCatching { uri.openUri(url) }
             })
         }
@@ -191,17 +195,15 @@ private fun Node(e: JsonElement?, values: SnapshotStateMap<String, Any?>, enable
             Footer(n, problems)
         }
         "select" -> {
-            Header(n)
-            var open by remember { mutableStateOf(false) }
+            var open by remember(id) { mutableStateOf(false) }
             val options = n["options"].objects
-            val shown = options.firstOrNull { it["value"].str == values[id] }?.get("label").text ?: n["placeholder"].text ?: "Choose…"
-            Row(Modifier.padding(top = 4.dp).fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(c.input).clickable(enabled = on) { open = true }
-                .heightIn(min = 44.dp).padding(horizontal = 12.dp).alpha(if (on) 1f else 0.5f), verticalAlignment = Alignment.CenterVertically) {
-                T(shown, type.ui.copy(fontSize = 15.sp), modifier = Modifier.weight(1f)); Icon(YIcon.CaretDown, c.text, size = 11.dp)
-            }
+            val selected = options.firstOrNull { it["value"].str == values[id] }
+            val label = n["label"].text?.let { it + if (n["required"].flag()) " *" else "" }
+            SelectorRow(label, selected?.get("label").text ?: n["placeholder"].text ?: "Choose…",
+                enabled = on && options.isNotEmpty(), placeholder = selected == null) { open = true }
             if (open) {
-                val items = options.map { o -> ActionItem(o["value"].str, o["label"].str, true, o["detail"].text, false, values[id] == o["value"].str, emptyList(), false) }
-                ActionSheet(n["label"].text, items, { open = false }) { picked -> values[id] = picked.id; open = false }
+                val items = options.map { o -> ActionItem(o["value"].str, o["label"].str, on && !o["disabled"].flag(), o["detail"].text, false, values[id] == o["value"].str, emptyList(), false) }
+                ActionSheet(n["label"].text, items, { open = false }) { picked -> values[id] = picked.id }
             }
             Footer(n, problems)
         }
@@ -222,9 +224,9 @@ private fun Node(e: JsonElement?, values: SnapshotStateMap<String, Any?>, enable
         "button" -> {
             val label = n["label"].str
             when (n["kind"].str) {
-                "primary" -> PrimaryButton(label, enabled) { onPress(id) }
-                "danger" -> TextAction(label, enabled, color = c.failure) { onPress(id) }
-                else -> TextAction(label, enabled) { onPress(id) }
+                "primary" -> PrimaryButton(label, on) { onPress(id) }
+                "danger" -> TextAction(label, on, color = c.failure) { onPress(id) }
+                else -> TextAction(label, on) { onPress(id) }
             }
         }
         else -> T(newer, type.small.copy(fontStyle = FontStyle.Italic), c.muted)
@@ -238,6 +240,7 @@ private fun trim(v: Double): String = if (v == Math.floor(v) && kotlin.math.abs(
  * notification: a sheet over the app. Back (or ×) closes it — a cancellation the integrator is
  * told about; **Later** only hides it, and it stays in Needs you.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun InboxDialogSheet(data: JsonObject, send: (String, Any?) -> Unit) {
     val c = LocalYaac.current
@@ -252,8 +255,10 @@ fun InboxDialogSheet(data: JsonObject, send: (String, Any?) -> Unit) {
         send("inbox.action", payload)
     }
     val close = { if (pending && !unsupported) act("dialogDismiss") else act("later") }
-    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 24.dp).clip(RoundedCornerShape(8.dp)).background(c.raised).padding(20.dp).verticalScroll(rememberScrollState())) {
+    val metrics = LocalMetrics.current
+    YaacSheet(close) {
+        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = metrics.panelInset)
+            .verticalScroll(rememberScrollState()).padding(bottom = metrics.l)) {
             if (unsupported) {
                 val model = dev.yaac.android.ui.transcript.PublicRow.read(data)
                 PublicRowContent(model) { action -> act(action.id) }
@@ -266,11 +271,15 @@ fun InboxDialogSheet(data: JsonObject, send: (String, Any?) -> Unit) {
             if (pending) DialogLayout(data, values) { act("dialog:$it") }
             else {
                 data["source"].text?.let { T(it, LocalType.current.small, c.muted) }
-                data["status"].text?.let { Spacer(Modifier.height(8.dp)); T(it, LocalType.current.ui, c.tone(data["tone"].text, c.muted)) }
+                data["status"].text?.let { Spacer(Modifier.height(metrics.s)); T(it, LocalType.current.ui, c.tone(data["tone"].text, c.muted)) }
             }
-            Spacer(Modifier.height(12.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                for (a in ActionItem.list(data["actions"])) TextAction(a.label, a.enabled) { act(a.id) }
+            Spacer(Modifier.height(metrics.m))
+            val actions = ActionItem.list(data["actions"])
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(metrics.xs, Alignment.End)) {
+                for (a in actions) TextAction(a.label, a.enabled) { act(a.id) }
+            }
+            for (a in actions.filterNot { it.enabled }) a.detail?.let {
+                T("${a.label} · $it", LocalType.current.small, c.muted)
             }
         }
     }
@@ -280,13 +289,14 @@ fun InboxDialogSheet(data: JsonObject, send: (String, Any?) -> Unit) {
 @Composable
 fun InboxRows(rows: JsonElement?, send: (String, Any?) -> Unit) {
     val c = LocalYaac.current
+    val metrics = LocalMetrics.current
     for (r in rows.objects) {
         Row(Modifier.fillMaxWidth().clickable { send("inbox.open", mapOf("target" to r["target"].str, "requestId" to r["requestId"].str) ) }
-            .heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            .heightIn(min = metrics.twoLine).padding(horizontal = metrics.panelInset, vertical = metrics.xs), verticalAlignment = Alignment.CenterVertically) {
             StateMark("needs")
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(metrics.m))
             Column(Modifier.weight(1f)) {
-                T(r["title"].str, LocalType.current.ui.copy(fontSize = 15.sp), maxLines = 1)
+                T(r["title"].str, LocalType.current.ui, maxLines = 1)
                 T(listOfNotNull(r["source"].text, r["targetName"].text).joinToString(" · "), LocalType.current.small, c.muted, maxLines = 1)
             }
         }

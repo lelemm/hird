@@ -4,6 +4,10 @@ import android.widget.FrameLayout
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -35,11 +39,11 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.yaac.android.core.BrowserHost
 import dev.yaac.android.core.BrowserPlacement
@@ -50,6 +54,7 @@ import dev.yaac.android.core.get
 import dev.yaac.android.core.objects
 import dev.yaac.android.core.str
 import dev.yaac.android.core.text
+import dev.yaac.android.ui.LocalMetrics
 import dev.yaac.android.ui.LocalType
 import dev.yaac.android.ui.LocalYaac
 import dev.yaac.android.ui.T
@@ -57,10 +62,12 @@ import dev.yaac.android.ui.TextAction
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun BrowserPane(browser: JsonElement?, tab: JsonObject, thread: String, id: Long, send: (String, Any?) -> Unit) {
     val colors = LocalYaac.current
     val type = LocalType.current
+    val metrics = LocalMetrics.current
     val keyboard = LocalSoftwareKeyboardController.current
     val url = tab["url"].str
     val loading = tab["loading"].flag()
@@ -89,11 +96,12 @@ internal fun BrowserPane(browser: JsonElement?, tab: JsonObject, thread: String,
 
     if (tab["localHtml"].flag()) {
         Column(Modifier.fillMaxSize()) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = metrics.s), verticalAlignment = Alignment.CenterVertically) {
                 T(url, type.ui, modifier = Modifier.weight(1f))
                 BrowserButton(PaneGlyph.Reload, "Reload", true) { history("reload") }
             }
-            Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            FlowRow(Modifier.fillMaxWidth().padding(horizontal = metrics.s),
+                horizontalArrangement = Arrangement.spacedBy(metrics.s), itemVerticalAlignment = Alignment.CenterVertically) {
                 for (toggle in tab["htmlToggles"].objects) {
                     val checked = toggle["enabled"].flag()
                     val label = toggle["label"].str
@@ -101,11 +109,17 @@ internal fun BrowserPane(browser: JsonElement?, tab: JsonObject, thread: String,
                         send("browser.htmlPermission", mapOf("thread" to thread, "tab" to id,
                             "data" to mapOf("permission" to toggle["action"].str, "enabled" to enabled)))
                     }
-                    Checkbox(checked, set, modifier = Modifier.semantics { contentDescription = label })
-                    T(label, type.small, modifier = Modifier.clickable { set(!checked) })
+                    // One interactive row supplies both checkbox semantics and the YAAC pressed fill.
+                    Row(Modifier.heightIn(min = metrics.touch).clip(RoundedCornerShape(metrics.controlRadius))
+                        .toggleable(value = checked, role = Role.Checkbox, onValueChange = set)
+                        .padding(horizontal = metrics.s), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(metrics.s)) {
+                        Checkbox(checked, onCheckedChange = null)
+                        T(label, type.ui)
+                    }
                 }
             }
-            tab["error"].text?.let { T(it, type.small, colors.failure, modifier = Modifier.padding(10.dp)) }
+            tab["error"].text?.let { T(it, type.small, colors.failure, modifier = Modifier.padding(metrics.s)) }
             AndroidView(
                 factory = ::FrameLayout,
                 modifier = Modifier.fillMaxSize(),
@@ -118,7 +132,7 @@ internal fun BrowserPane(browser: JsonElement?, tab: JsonObject, thread: String,
     }
 
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = metrics.s), verticalAlignment = Alignment.CenterVertically) {
             T(if (demo) "Browser on phone" else placement.label, type.small, colors.muted, modifier = Modifier.weight(1f))
             placement.switchTo?.let { device ->
                 TextAction(if (device == "pc") "Use PC" else "Use this phone",
@@ -129,7 +143,8 @@ internal fun BrowserPane(browser: JsonElement?, tab: JsonObject, thread: String,
         }
         if (!here) return@Column
 
-        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        val servers = browser["serverList"]
+        Row(Modifier.fillMaxWidth().padding(horizontal = metrics.xs), verticalAlignment = Alignment.CenterVertically) {
             BrowserButton(PaneGlyph.Back, "Back", tab["back"].flag()) { history("back") }
             BrowserButton(PaneGlyph.Forward, "Forward", tab["forward"].flag()) { history("forward") }
             BrowserButton(if (loading) PaneGlyph.Close else PaneGlyph.Reload, if (loading) "Stop loading" else "Reload", url.isNotEmpty()) {
@@ -139,14 +154,14 @@ internal fun BrowserPane(browser: JsonElement?, tab: JsonObject, thread: String,
                 cursorBrush = SolidColor(colors.text),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
                 keyboardActions = KeyboardActions(onGo = { navigate(address) }),
-                modifier = Modifier.weight(1f).heightIn(min = 42.dp).clip(RoundedCornerShape(6.dp))
+                modifier = Modifier.weight(1f).heightIn(min = metrics.control).clip(RoundedCornerShape(metrics.controlRadius))
                     .background(colors.input).semantics { contentDescription = "Browser address" }
                     .onFocusChanged { editing = it.isFocused }.onPreviewKeyEvent {
                         if (it.type == KeyEventType.KeyDown && it.key == Key.Enter) { navigate(address); true } else false
                     },
                 decorationBox = { field ->
-                    Box(Modifier.padding(horizontal = 10.dp), contentAlignment = Alignment.CenterStart) {
-                        if (address.isEmpty()) T("URL or port", type.ui, colors.muted, maxLines = 1)
+                    Box(Modifier.padding(horizontal = metrics.s), contentAlignment = Alignment.CenterStart) {
+                        if (address.isEmpty()) T(servers["addressHint"].text ?: "URL or port", type.ui, colors.muted, maxLines = 1)
                         field()
                     }
                 })
@@ -154,34 +169,39 @@ internal fun BrowserPane(browser: JsonElement?, tab: JsonObject, thread: String,
                 BrowserButton(PaneGlyph.External, "Open in browser", true) { send("browser.external", mapOf("thread" to thread, "tab" to id)) }
             }
         }
-        tab["error"].text?.let { T(it, type.small, colors.failure, modifier = Modifier.padding(10.dp)) }
+        tab["error"].text?.let { T(it, type.small, colors.failure, modifier = Modifier.padding(metrics.s)) }
         if (url.isNotEmpty()) {
             AndroidView(
                 factory = ::FrameLayout,
-                modifier = Modifier.fillMaxSize().padding(top = 4.dp),
+                modifier = Modifier.fillMaxSize().padding(top = metrics.xs),
                 onReset = BrowserHost::detach,
                 onRelease = BrowserHost::detach,
                 update = { BrowserHost.attach(id, it) },
             )
         } else {
-            val ports = browser["ports"].objects
-            LazyColumn(Modifier.fillMaxSize().padding(horizontal = 10.dp)) {
+            val ports = servers["ports"].objects
+            LazyColumn(Modifier.fillMaxSize().padding(horizontal = metrics.s)) {
                 item {
-                    T(browser["reason"].text ?: browser["portsError"].text ?: when {
-                        browser["discovering"].flag() -> "Looking for listening ports…"
-                        ports.isEmpty() -> "No listening ports found"
-                        else -> "Listening on ${browser["machine"].str}"
-                    }, type.small, colors.muted, modifier = Modifier.padding(vertical = 12.dp))
+                    val heading = servers["heading"].text
+                    val status = browser["reason"].text ?: servers["error"].text ?: when {
+                        servers["discovering"].flag() -> "Looking for listening ports…"
+                        ports.isEmpty() -> servers["empty"].text
+                        else -> null
+                    }
+                    heading?.let { T(it, type.heading, modifier = Modifier.padding(top = metrics.m)) }
+                    status?.let { T(it, type.small, colors.muted, modifier = Modifier.padding(top = metrics.xs)) }
+                    if (ports.isEmpty()) servers["start"].text?.let { T(it, type.small, colors.muted) }
                 }
-                items(ports) { port ->
-                    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable { navigate(port["url"].str) }.padding(10.dp)) {
-                        T(port["url"].str, type.mono)
-                        listOfNotNull(port["command"].text, port["cwd"].text).joinToString(" · ").takeIf(String::isNotEmpty)?.let {
-                            T(it, type.small, colors.muted, maxLines = 2)
-                        }
+                items(ports, key = { it["anchor"].text ?: it["url"].str }) { port ->
+                    Column(Modifier.fillMaxWidth().heightIn(min = metrics.twoLine).clip(RoundedCornerShape(metrics.controlRadius))
+                        .clickable { navigate(port["url"].str) }.padding(horizontal = metrics.s, vertical = metrics.xs),
+                        verticalArrangement = Arrangement.Center) {
+                        T(port["title"].text ?: port["url"].str, type.ui)
+                        port["detail"].text?.let { T(it, type.small, colors.muted) }
                     }
                 }
             }
+
         }
     }
 }
@@ -189,8 +209,9 @@ internal fun BrowserPane(browser: JsonElement?, tab: JsonObject, thread: String,
 @Composable
 private fun BrowserButton(icon: PaneGlyph, label: String, enabled: Boolean, click: () -> Unit) {
     val colors = LocalYaac.current
-    Box(Modifier.size(42.dp).clip(RoundedCornerShape(6.dp)).clickable(enabled = enabled, onClick = click)
+    val metrics = LocalMetrics.current
+    Box(Modifier.size(metrics.touch).clip(RoundedCornerShape(metrics.controlRadius)).clickable(enabled = enabled, onClick = click)
         .semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
-        PaneIcon(icon, if (enabled) colors.text else colors.muted.copy(alpha = 0.45f))
+        PaneIcon(icon, if (enabled) colors.text else colors.unavailable, size = metrics.actionIcon)
     }
 }

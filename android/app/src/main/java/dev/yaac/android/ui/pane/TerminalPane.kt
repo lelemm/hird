@@ -10,10 +10,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -61,7 +61,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import dev.yaac.android.ui.LocalMetrics
 import dev.yaac.android.ui.LocalType
 import dev.yaac.android.ui.LocalYaac
 import dev.yaac.android.ui.PrimaryButton
@@ -124,7 +124,8 @@ fun TerminalPane(threadId: String, tab: JsonObject, screen: TermScreen?, side: S
     val type = LocalType.current
     val tabId = (tab["id"] as? JsonPrimitive)?.content?.toLongOrNull()
     val info = Tabs.info(tab)
-    val style = type.mono.copy(fontSize = 12.sp, lineHeight = 15.sp)
+    val metrics = LocalMetrics.current
+    val style = type.mono
     val measurer = rememberTextMeasurer()
     val cell = remember(style) { measurer.measure("MMMMMMMMMM", style).size.let { it.width / 10f to it.height.toFloat() } }
     var ctrl by remember { mutableStateOf(false) }
@@ -153,50 +154,52 @@ fun TerminalPane(threadId: String, tab: JsonObject, screen: TermScreen?, side: S
 
     Column(Modifier.fillMaxSize().background(c.input)) {
         // Toolbar: shell · folder, then the actions.
-        Row(Modifier.fillMaxWidth().background(c.canvas).padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().background(c.canvas).padding(start = metrics.m), verticalAlignment = Alignment.CenterVertically) {
             T(listOfNotNull(tab["shell"].let { (it as? JsonPrimitive)?.content }, info.detail).joinToString(" · "), type.small, c.muted, maxLines = 1, modifier = Modifier.weight(1f))
-            ToolButton(PaneGlyph.Search, "Search") { searching = true }
-            ToolButton(PaneGlyph.Eraser, "Clear terminal") { input("clear", emptyMap()) }
-            ToolButton(PaneGlyph.Clipboard, "Paste") { paste() }
-            ToolButton(PaneGlyph.AddToComposer, "Add selection to composer", enabled = screen?.selection == true) { input("add", emptyMap(), mapOf("caret" to side.caret())) }
-            if (Tabs.canRestart(info)) ToolButton(PaneGlyph.Reload, "Restart shell") { input("restart", emptyMap()) }
-            // Send commands to the agent (P345): shown only when the controller describes it.
-            if (tab.containsKey("sendCommands")) {
-                val on = (tab["sendCommands"] as? JsonPrimitive)?.booleanOrNull ?: false
-                val reason = (tab["sendCommandsReason"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-                Row(Modifier.clickable(enabled = reason == null) { input("sendCommands", mapOf("on" to !on)) }
-                    .semantics { contentDescription = "Send commands to the agent, " + (if (on) "on" else "off") + (reason?.let { ", unavailable: $it" } ?: "") }
-                    .padding(horizontal = 8.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(width = 28.dp, height = 16.dp).clip(RoundedCornerShape(8.dp)).background(if (on) c.accent else c.rule).alpha(if (reason == null) 1f else .45f),
-                        contentAlignment = if (on) Alignment.CenterEnd else Alignment.CenterStart) {
-                        Box(Modifier.padding(2.dp).size(12.dp).clip(RoundedCornerShape(6.dp)).background(if (on) c.onAccent else c.muted))
+            Row(Modifier.weight(3f, fill = false).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                ToolButton(PaneGlyph.Search, "Search") { searching = true }
+                ToolButton(PaneGlyph.Eraser, "Clear terminal") { input("clear", emptyMap()) }
+                ToolButton(PaneGlyph.Clipboard, "Paste") { paste() }
+                ToolButton(PaneGlyph.AddToComposer, "Add selection to composer", enabled = screen?.selection == true) { input("add", emptyMap(), mapOf("caret" to side.caret())) }
+                if (Tabs.canRestart(info)) ToolButton(PaneGlyph.Reload, "Restart shell") { input("restart", emptyMap()) }
+                // Send commands to the agent (P345): shown only when the controller describes it.
+                if (tab.containsKey("sendCommands")) {
+                    val on = (tab["sendCommands"] as? JsonPrimitive)?.booleanOrNull ?: false
+                    val reason = (tab["sendCommandsReason"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                    Row(Modifier.heightIn(min = metrics.touch).clickable(enabled = reason == null) { input("sendCommands", mapOf("on" to !on)) }
+                        .semantics { contentDescription = "Send commands to the agent, " + (if (on) "on" else "off") + (reason?.let { ", unavailable: $it" } ?: "") }
+                        .padding(horizontal = metrics.s, vertical = metrics.s), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(width = metrics.dp("control", "toggleW", 32f), height = metrics.dp("control", "toggleH", 18f)).clip(RoundedCornerShape(metrics.s)).background(if (on) c.accent else c.rule).alpha(if (reason == null) 1f else .45f),
+                            contentAlignment = if (on) Alignment.CenterEnd else Alignment.CenterStart) {
+                            Box(Modifier.padding(2.dp).size(metrics.m).clip(RoundedCornerShape(metrics.xs)).background(if (on) c.onAccent else c.muted))
+                        }
                     }
                 }
             }
         }
         if (tab.containsKey("sendCommands")) (tab["sendCommandsReason"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.let {
-            T(it, type.small, c.muted, modifier = Modifier.fillMaxWidth().background(c.canvas).padding(horizontal = 12.dp, vertical = 2.dp))
+            T(it, type.small, c.muted, modifier = Modifier.fillMaxWidth().background(c.canvas).padding(horizontal = metrics.m, vertical = 2.dp))
         }
-        if (searching) Row(Modifier.fillMaxWidth().background(c.panel).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (searching) Row(Modifier.fillMaxWidth().background(c.panel).padding(horizontal = metrics.s), verticalAlignment = Alignment.CenterVertically) {
             val searchFocus = remember { FocusRequester() }
             LaunchedEffect(Unit) { runCatching { searchFocus.requestFocus() } }
             BasicTextField(query, { q -> query = q; input("search", mapOf("query" to q)) }, singleLine = true,
                 textStyle = type.mono.copy(color = c.text), cursorBrush = SolidColor(c.text),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { input("next", mapOf("backward" to true)) }),
-                modifier = Modifier.weight(1f).focusRequester(searchFocus).clip(RoundedCornerShape(6.dp)).background(c.input).padding(10.dp)
+                modifier = Modifier.weight(1f).focusRequester(searchFocus).clip(RoundedCornerShape(metrics.xs)).background(c.input).padding(metrics.s)
                     .semantics { contentDescription = "Search the terminal" })
-            T(TerminalWire.searchStatus(screen?.search, screen?.found ?: false, screen?.matches ?: 0), type.small, c.muted, modifier = Modifier.padding(horizontal = 6.dp))
+            T(TerminalWire.searchStatus(screen?.search, screen?.found ?: false, screen?.matches ?: 0), type.small, c.muted, modifier = Modifier.padding(horizontal = metrics.xs))
             // Older is up, as WPF's Enter; newer is down.
             ToolButton(PaneGlyph.Up, "Older match") { input("next", mapOf("backward" to true)) }
             ToolButton(PaneGlyph.Down, "Newer match") { input("next", mapOf("backward" to false)) }
             ToolButton(PaneGlyph.Close, "Close search") { query = ""; input("search", mapOf("query" to "")); searching = false; runCatching { focus.requestFocus() } }
         }
-        if (screen?.selection == true) Row(Modifier.fillMaxWidth().background(c.panel).horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (screen?.selection == true) Row(Modifier.fillMaxWidth().background(c.panel).horizontalScroll(rememberScrollState()).padding(horizontal = metrics.s), verticalAlignment = Alignment.CenterVertically) {
             TextAction("Copy", style = type.small) { input("copy", emptyMap()) }
             TextAction("Add to composer", style = type.small) { input("add", emptyMap(), mapOf("caret" to side.caret())) }
             TextAction("Search for this", style = type.small) { input("searchSelection", emptyMap()) }
         }
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(6.dp)) {
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(metrics.xs)) {
             val density = LocalDensity.current
             val (fitCols, fitRows) = TermGestures.fit(with(density) { maxWidth.toPx() }, with(density) { maxHeight.toPx() }, cell.first, cell.second)
             LaunchedEffect(tabId, fitCols, fitRows) {
@@ -275,13 +278,13 @@ fun TerminalPane(threadId: String, tab: JsonObject, screen: TermScreen?, side: S
         }
         // The exit status (E01): the code, or why the shell failed, with Restart.
         Tabs.terminalStatus(info)?.let { status ->
-            Row(Modifier.fillMaxWidth().background(c.panel).padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                T(status, type.ui, if (info.mark == TabMark.Failed || (info.exitCode ?: 0) != 0) c.failure else c.text, modifier = Modifier.weight(1f).padding(vertical = 8.dp))
-                if (Tabs.canRestart(info)) PrimaryButton("Restart", modifier = Modifier.padding(6.dp)) { input("restart", emptyMap()) }
+            Row(Modifier.fillMaxWidth().background(c.panel).padding(start = metrics.m), verticalAlignment = Alignment.CenterVertically) {
+                T(status, type.ui, if (info.mark == TabMark.Failed || (info.exitCode ?: 0) != 0) c.failure else c.text, modifier = Modifier.weight(1f).padding(vertical = metrics.s))
+                if (Tabs.canRestart(info)) PrimaryButton("Restart", modifier = Modifier.padding(metrics.xs)) { input("restart", emptyMap()) }
             }
         }
         // The keys a touch keyboard lacks.
-        Row(Modifier.fillMaxWidth().background(c.panel).navigationBarsPadding().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().background(c.panel).navigationBarsPadding().horizontalScroll(rememberScrollState()).padding(horizontal = metrics.xs), verticalAlignment = Alignment.CenterVertically) {
             TextAction("Ctrl", color = if (ctrl) c.warning else c.text, style = type.mono) { ctrl = !ctrl; runCatching { focus.requestFocus() } }
             for ((label, key) in listOf("Esc" to "Escape", "Tab" to "Tab", "↑" to "Up", "↓" to "Down", "←" to "Left", "→" to "Right", "PgUp" to "PageUp", "PgDn" to "PageDown", "Home" to "Home", "End" to "End", "⏎" to "Enter"))
                 TextAction(label, style = type.mono) { input("key", mapOf("key" to key, "mods" to 0)) }
