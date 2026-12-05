@@ -162,6 +162,16 @@ private fun SettingsPage(view: JsonElement?, send: (String, Any?) -> Unit, pageT
     // Drafts of text fields, by "section/row/field", included when a submit action runs.
     val drafts = remember(view["page"].str) { mutableStateMapOf<String, String>() }
     val updateRequired = view["mode"].str == "updateNeeded"
+    view["projectIconDialog"].obj?.let { row ->
+        androidx.compose.ui.window.Dialog(onDismissRequest = { send("settings.action", mapOf("id" to "projects.closeIcon")) }) {
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(metrics.modalRadius)).background(c.raised)
+                .padding(metrics.panelInset).heightIn(max = 600.dp).verticalScroll(rememberScrollState())) {
+                SettingsRow(row, "icon-dialog/${row["id"].str}/", drafts, send)
+                TextAction("Close") { send("settings.action", mapOf("id" to "projects.closeIcon")) }
+            }
+        }
+    }
+
     if (view["mode"].str != "firstRun") {
         // Pages can be long (Keyboard has a row per binding): compose only what is on screen.
         androidx.compose.foundation.lazy.LazyColumn(Modifier.widthIn(max = metrics.dp("shell", "columnMax", 800f)).fillMaxWidth(),

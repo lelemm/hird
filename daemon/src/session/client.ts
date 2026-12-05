@@ -17,7 +17,7 @@ import type { ClientLink, Core } from "./core.js";
 import { eventItemId } from "./items.js";
 import { lastSeqOf, type JournalEntry } from "./journal.js";
 import { fsList, fsSearch, projectResolve } from "./fsinfo.js";
-import { fsRead, fsTree, gitFileDiff } from "./files.js";
+import { fsRead, fsReadBytes, fsTree, gitFileDiff } from "./files.js";
 import type { HubHost } from "./hub-host.js";
 
 export interface ClientOptions {
@@ -402,6 +402,8 @@ export class ClientSession implements SessionHandler, ClientLink {
         return fsSearch(p as never);
       case METHODS.FS_TREE:
         return fsTree(p as never);
+      case METHODS.FS_READ_BYTES:
+        return fsReadBytes(p as never);
       case METHODS.FS_READ:
         return fsRead(p as never);
       case METHODS.GIT_FILE_DIFF:

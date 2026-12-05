@@ -558,7 +558,7 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
                 // The debug APK sends this offline-fixture lifecycle command before its
                 // first frame (so the renderer quite correctly stamps it startupStale).
                 // This exception is strictly local to the in-memory Android demo.
-                let demo_fixture = command == "projectIcon.demoFixture"
+                let demo_fixture = matches!(command,"projectIcon.demoFixture"|"projectIcon.demoBrowser")
                     && app.demo.is_some() && app.ui.platform == yaac_core::input::Platform::Android;
                 if !demo_fixture && !yaac_core::startup::frame_command_allowed(stale, frame["startupRevision"].as_u64(), app.startup_revision(), command) {
                     continue;
@@ -1496,6 +1496,13 @@ fn dispatch(
         cmd if cmd.starts_with("composer.") => return composer::command(app, cmd, payload),
         cmd if cmd.starts_with("transcript.") => return transcript::command(app, cmd, payload),
         "projectIcon.visible" => return settings::projects::visible(app, payload),
+        "projectIcon.demoBrowser" => {
+            if app.demo.is_none() || app.ui.platform != yaac_core::input::Platform::Android {return Err("Offline demo only".into());}
+            app.ctx.data_mut(|data| data.insert_temp(egui::Id::new("android.project-icons.fixture"), true));
+            crate::project_icons::demo_fixture(app);
+            settings::projects::demo_browser(app);
+            None
+        }
         "projectIcon.demoFixture" => {
             if app.demo.is_none() || app.ui.platform != yaac_core::input::Platform::Android {
                 return Err("This fixture is only available in the Android offline demo.".into());

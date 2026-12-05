@@ -23,6 +23,8 @@ open_enum! {
         Terminal = "terminal",
         /// Worktree file browser.
         FileView = "fileView",
+        /// Bounded binary reads inside a worktree.
+        FileBytes = "fileBytes",
         /// This target's `yaacd` can set or remove an orchestration's time limit
         /// (`mesh/budget` `setTimeLimit`, P352).
         BudgetTimeLimit = "budgetTimeLimit",

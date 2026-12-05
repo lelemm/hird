@@ -4,7 +4,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { fsRead, fsTree, gitFileDiff } from "../src/session/files.js";
+import { fsRead, fsReadBytes, fsTree, gitFileDiff } from "../src/session/files.js";
 import { encodeMessage } from "../src/protocol/rpc.js";
 import { startDaemon, TestClient, tmpHome } from "./helpers.js";
 
@@ -132,6 +132,7 @@ test("all methods reject escapes and the tree lists a link without following it"
     const params = { root, path: file };
     for (const read of [fsTree, gitFileDiff]) await assert.rejects(read(params), { code: "invalid_params" });
     await assert.rejects(fsRead({ ...params, maxBytes: LIMIT }), { code: "invalid_params" });
+    await assert.rejects(fsReadBytes({ ...params, offset: 0 }), { code: "invalid_params" });
   }
 });
 
@@ -246,4 +247,30 @@ test("daemon advertises Files and reconstructs bounded UTF-8 pages over the wire
   await fs.writeFile(file, Buffer.concat([after, Buffer.from("!")]));
   assert.notEqual((await client.request("fs/read", { ...params, maxBytes: LIMIT })).etag, initial);
   assert.notEqual((await client.request("git/fileDiff", params)).etag, etag);
+});
+
+test("icon byte pages preserve bytes and revisions within 12 KiB frames", async t => {
+  const root = fixture(t);
+  const file = path.join(root, "logo.png");
+  const input = Buffer.alloc(20_000, 0xa5);
+  await fs.writeFile(file, input);
+  const chunks: Buffer[] = [];
+  let offset = 0;
+  let etag: string | undefined;
+  while (offset < input.length) {
+    const page = await fsReadBytes({ root, path: "logo.png", offset });
+    assert.equal(page.offset, offset);
+    assert.equal(page.size, input.length);
+    assert.ok(Buffer.byteLength(JSON.stringify({jsonrpc:"2.0",id:1,result:page})) + 8 <= 12 * 1024);
+    if (etag) assert.equal(page.etag, etag);
+    etag = page.etag;
+    const bytes = Buffer.from(page.bytes, "base64");
+    assert.ok(bytes.length > 0 && bytes.length <= 8192);
+    chunks.push(bytes);
+    offset += bytes.length;
+  }
+  assert.deepEqual(Buffer.concat(chunks), input);
+  await assert.rejects(fsReadBytes({ root, path: "logo.png", offset }), { code: "invalid_params" });
+  await fs.truncate(file, 8 * 1024 * 1024 + 1);
+  await assert.rejects(fsReadBytes({ root, path: "logo.png", offset: 0 }), { code: "invalid_params" });
 });

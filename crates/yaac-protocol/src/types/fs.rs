@@ -269,3 +269,20 @@ pub struct ProjectResolveResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin_url: Option<String>,
 }
+
+/// Bounded binary file page, using the same confined worktree paths as fs/read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FsReadBytesParams {
+    pub root: TargetPath,
+    pub path: TargetPath,
+    pub offset: u64,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FsReadBytesResult {
+    pub size: u64,
+    pub etag: String,
+    pub bytes: String,
+    pub offset: u64,
+}

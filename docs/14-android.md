@@ -133,7 +133,7 @@ icon or monogram a 20 dp slot before the project name. The phone fetches bounded
 from its active hub, caches them by hub and resolved asset identity, and applies the same binding, revision
 and removal semantics as desktop. A missing asset draws the monogram in the same space.
 Switching hubs cannot reuse a different hub's icon. Thread list changes keep their scroll
-position. Settings → Projects on Android provides the same registrations, discovery and file-icon actions as desktop. Generation and preview are also included.
+position. Settings → Projects on Android provides the same registrations, discovery and file-icon actions as desktop. Generation and preview are also included. P605 uses a modal dialog over Settings for icon actions, generation and review. The device picker remains available; **Choose from the project folder…** opens an in-app rooted target browser (not SAF), with the same availability, size and review rules as desktop.
 
 ## The link (P393)
 

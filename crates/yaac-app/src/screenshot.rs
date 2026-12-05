@@ -26,6 +26,8 @@ const OPT_IN_SCREENS: &[(&str, &str)] = &[
     ("project-icons-sidebar", "project-icons-sidebar"),
     ("project-icons-strip", "project-icons-strip"),
     ("project-icons-settings", "project-icons-settings"),
+    ("project-icons-settings-browser","project-icons-settings-browser"),
+    ("project-icons-settings-dialog","project-icons-settings-dialog"),
     ("project-icons-settings-narrow", "project-icons-settings-narrow"),
     ("project-icons-sidebar@2x", "project-icons-sidebar-2x"),
     ("project-icons-strip@2x", "project-icons-strip-2x"),
@@ -1182,6 +1184,7 @@ pub(crate) fn setup(app: &mut YaacApp, id: &str) {
             app.ui.settings_page=Page::Projects;
         }
         crate::project_icons::demo_fixture(app);
+        if matches!(scene,"settings-browser"|"settings-dialog"){crate::settings::projects::demo_icon_dialog(app,scene=="settings-browser");}
         return;
     }
     if matches!(id, "wake-active" | "wake-ended" | "wake-divider" | "wake-divider-ended" | "wake-divider-static") {
@@ -1199,7 +1202,7 @@ pub(crate) fn setup(app: &mut YaacApp, id: &str) {
                 schema_hash_matches: true,
                 can_update: false,
                 port_forward: false,
-                file_view: false,
+                file_view: false, file_bytes: false,
                 terminal: false,
                 budget_time_limit: false,
                 terminal_unavailable_reason: None,
@@ -3503,7 +3506,7 @@ pub(crate) fn pane(app: &mut YaacApp, scene: &str) {
             schema_hash_matches: true,
             can_update: false,
             port_forward: true,
-            file_view: true,
+            file_view: true, file_bytes: true,
             terminal: false,
             budget_time_limit: false,
             terminal_unavailable_reason: None,
@@ -3629,7 +3632,7 @@ pub(crate) fn terminal(app: &mut YaacApp, scene: &str) {
             schema_hash_matches: true,
             can_update: false,
             port_forward: true,
-            file_view: true,
+            file_view: true, file_bytes: true,
             terminal: true,
             budget_time_limit: false,
             terminal_unavailable_reason: None,

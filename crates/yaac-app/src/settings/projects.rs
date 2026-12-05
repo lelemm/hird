@@ -42,6 +42,8 @@ struct Generate {
 #[derive(Default,Clone)]
 struct Flow {
     edit: Option<Edit>,
+    icon_project: Option<String>,
+    icon_closed: bool,
     confirmation: Option<Confirm>,
     generate: Option<Generate>,
     retry_generate: Option<Generate>,
@@ -134,48 +136,10 @@ pub(crate) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
         if app.project_icons.error.is_some() && flow.generate.is_none() {flow.generate=flow.retry_generate.take();}
         else if app.project_icons.error.is_none(){flow.retry_generate=None;}
     }
-    if let Some(g)=flow.generate.as_mut() {
-        let project=g.project.clone();
-        let name=app.client.state.project(&project).map(|p|p.name.as_str()).unwrap_or("project").to_owned();
-        let mut submit=false;
-        let mut cancel=false;
-        inline_plate(ui,&p,"settings.projects.generate", &format!("Generate icon for {name}"),|ui,p| {
-            generator_picker(ui,p,&choices,&mut g.generator,"settings.projects.generate.model");
-            ui.label("Description");
-            ui.add(egui::TextEdit::multiline(&mut g.description).desired_rows(4).desired_width(f32::INFINITY));
-            let label=g.generator.as_ref().and_then(|g|choices.iter().find(|(a,_)|a==g)).map(|(_,l)|l);
-            if let Some(label)=label {
-                ui.label(format!("YAAC sends your description and the icon instructions to {label}. One attempt may use more than one image generation from the provider's allowance."));
-            }
-            if button(ui,p,if g.instructions {"Hide instructions"}else{"Show instructions"},"settings.projects.generate.instructions",None) { g.instructions=!g.instructions; }
-            if g.instructions {
-                ui.label(INSTRUCTIONS);
-            }
-            ui.add_space(space::L);
-            ui.horizontal(|ui| {
-                let valid=label.is_some() && !g.description.trim().is_empty() && g.description.trim().chars().count()<=2000;
-                submit=button(ui,p,"Generate","settings.projects.generate.submit",(!valid).then_some("Choose a model and enter a description of 1–2,000 characters"));
-                cancel=button(ui,p,"Cancel","settings.projects.generate.cancel",None);
-            });
-        });
-        if submit {
-            if let Some(generator)=g.generator.as_ref() {
-                app.project_icons.begin_generate(&mut app.client,&g.project,generator,&g.description);
-            }
-            flow.retry_generate=flow.generate.take();
-        } else if cancel || ui.input_mut(|i|i.consume_key(egui::Modifiers::NONE,egui::Key::Escape)) { flow.generate=None; }
+    if app.project_icons.busy() || app.project_icons.preview.is_some() || flow.picker.is_some() || app.project_icons.browser.is_some() || flow.generate.is_some() {
+        if flow.icon_closed && button(ui,&p,"Open icon dialog…","settings.projects.icon.reopen",None) {flow.icon_closed=false;}
     }
-    if let Some(status)=app.project_icons.generation.as_ref().map(|g|g.status.clone()) {
-        ui.horizontal(|ui| {
-            ui.label(format!("Generating project icon · {status}"));
-            if button(ui,&p,"Cancel","settings.projects.generation.cancel",None) {app.project_icons.cancel_generation(&mut app.client);}
-        });
-    } else if app.project_icons.busy() {
-        ui.label("Preparing project icon…");
-    }
-    if let Some(error)=app.project_icons.error.as_ref() {
-        ui.label(egui::RichText::new(error).color(p.needs));
-    }
+    if let Some(error)=app.project_icons.error.as_ref() {if flow.icon_closed {ui.label(error);}}
 
     let receipts=app.project_icons.recoveries(&app.client);
     if !receipts.is_empty() {
@@ -185,11 +149,11 @@ pub(crate) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
                 ui.label(egui::RichText::new(&receipt.project).strong());
                 ui.label(&receipt.status);
                 ui.horizontal_wrapped(|ui| {
-                    let busy=app.project_icons.busy() || app.project_icons.preview.is_some();
+                    let busy=app.project_icons.busy() || app.project_icons.preview.is_some() || app.project_icons.browser.is_some() || flow.picker.is_some();
                     if receipt.reviewable && button(ui,&p,"Open attempt…",&format!("settings.projects.attempt.open.{}",receipt.op_id),busy.then_some("Finish the open icon operation first")) {
-                        app.project_icons.recover_generation(&mut app.client,&receipt.op_id);
+                        app.project_icons.recover_generation(&mut app.client,&receipt.op_id);flow.icon_closed=false;flow.icon_project=receipt.project_id.clone();
                     }
-                    if receipt.cancellable && button(ui,&p,"Cancel attempt",&format!("settings.projects.attempt.cancel.{}",receipt.op_id),app.project_icons.busy().then_some("Finish the open icon operation first")) {
+                    if receipt.cancellable && button(ui,&p,"Cancel attempt",&format!("settings.projects.attempt.cancel.{}",receipt.op_id),busy.then_some("Finish the open icon operation first")) {
                         app.project_icons.cancel_recovered(&mut app.client,&receipt.op_id);
                     }
                     if receipt.uncertain && button(ui,&p,"Acknowledge",&format!("settings.projects.attempt.ack.{}",receipt.op_id),None) {
@@ -213,7 +177,7 @@ pub(crate) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
             });
         }
     }
-    preview(ui,app,&p,&mut flow);
+    icon_dialog(ui,app,&p,&mut flow);
     confirm(ui,app,&mut flow);
     ui.data_mut(|d|d.insert_temp(id,flow));
 }
@@ -238,7 +202,7 @@ fn row(ui:&mut Ui,app:&mut YaacApp,p:&Palette,flow:&mut Flow,project:&Project,re
         format!("{} · Icon shared with {}{}",project.folder,first,if shared.len()>1{format!(" and {} more",shared.len()-1)}else{String::new()})
     }else{project.folder.clone()};
     let has_icon=icons::binding(state,&project.id).and_then(|b|state.project_icons.as_ref()?.states.get(&b.icon_key)).is_some_and(|state|matches!(state,ProjectIconState::Set{..}));
-    let icon_reason=if !state.hub.attached {Some("Connect to the hub first")} else if icons::binding(state,&project.id).is_none(){Some("Project icon metadata unavailable")}else if app.project_icons.busy(){Some("An icon operation is in progress")}else{None};
+    let icon_reason=if !state.hub.attached {Some("Connect to the hub first")} else if icons::binding(state,&project.id).is_none(){Some("Project icon metadata unavailable")}else if app.project_icons.busy() || app.project_icons.browser.is_some() || flow.picker.is_some() || app.project_icons.preview.is_some(){Some("An icon operation is in progress")}else{None};
     let width=ui.available_width();
     let narrow=width<460.;
     let (rect,_)=ui.allocate_exact_size(vec2(width,if narrow{80.}else{48.}),Sense::hover());
@@ -264,18 +228,8 @@ fn row(ui:&mut Ui,app:&mut YaacApp,p:&Palette,flow:&mut Flow,project:&Project,re
         .max_rect(Rect::from_min_size(pos2(x,y),vec2(icon_width,32.))).layout(controls_layout));
     let label=if has_icon {"Change icon…"} else {"Icon…"};
     controls.add_enabled_ui(icon_reason.is_none(),|ui| {
-        let response=ui.menu_button(label,|ui| {
-            if !shared.is_empty() {ui.label(format!("Shared with {}",shared.join(", ")));}
-            if ui.button("Choose file…").clicked() {start_picker(ui,flow,&project.id);ui.close();}
-            let choices=icons::generator_choices(&app.client.state);
-            if ui.add_enabled(!choices.is_empty(),egui::Button::new("Generate…")).on_disabled_hover_text("No connected harness can generate images").clicked() {
-                flow.generate=Some(Generate{project:project.id.clone(),generator:icons::saved_generator(&app.client.state),description:String::new(),instructions:false});ui.close();
-            }
-            if has_icon && ui.button("Remove icon…").clicked() {
-                if let Some(expected)=icons::expectation(&app.client.state,&project.id) { flow.confirmation=Some(Confirm::Icon(project.clone(),expected)); }
-                ui.close();
-            }
-        }).response.on_disabled_hover_text(icon_reason.unwrap_or(""));
+        let response=ui.button(label).on_disabled_hover_text(icon_reason.unwrap_or(""));
+        if response.clicked() {flow.icon_project=Some(project.id.clone());flow.icon_closed=false; if flow.generate.as_ref().is_some_and(|g|g.project!=project.id){flow.generate=None;} app.project_icons.error=None;}
         crate::ux_side::record_visible(ui,format!("settings.projects.icon.{}",project.id),crate::anchors::Anchor{visual:response.rect,hit:Some(response.rect),text:None});
     });
     let mut more=ui.new_child(egui::UiBuilder::new().id_salt("more-control")
@@ -299,7 +253,7 @@ fn row(ui:&mut Ui,app:&mut YaacApp,p:&Palette,flow:&mut Flow,project:&Project,re
     for a in alternatives {
         ui.horizontal(|ui| {
             ui.label(format!("Review shared icon · {}",a.source_label));
-            if button(ui,p,"Review…",&format!("settings.projects.review.{}",a.id),icon_reason) {app.project_icons.review_alternative(&app.client,&project.id,&a.id);}
+            if button(ui,p,"Review…",&format!("settings.projects.review.{}",a.id),icon_reason) {flow.icon_closed=false; app.project_icons.review_alternative(&app.client,&project.id,&a.id);}
         });
     }
 }
@@ -368,56 +322,108 @@ fn edit(ui:&mut Ui,app:&mut YaacApp,p:&Palette,flow:&mut Flow,actions:&mut Vec<A
     if !cancel && !ui.input_mut(|i|i.consume_key(egui::Modifiers::NONE,egui::Key::Escape)) {flow.edit=Some(e);}
 }
 
-fn preview(ui:&mut Ui,app:&mut YaacApp,p:&Palette,flow:&mut Flow) {
-    let Some(prev)=app.project_icons.preview.as_ref() else{return};
-    let project=prev.project.clone();
-    let alternatives=prev.recovered_alternative_id.clone();
-    let shared=icons::members(&app.client.state,&project);
-    let mut use_icon=false;
-    let mut cancel=false;
-    let mut dismiss=false;
-    let mut refresh=false;
-    inline_plate(ui,p,"settings.projects.preview","Review icon",|ui,p| {
-        if let Some(pj)=app.client.state.project(&project) {
-            ui.label(format!("{} · {}",pj.name,app.client.state.target_name(&pj.target)));
-            if alternatives.is_some() {
+fn icon_dialog(ui:&mut Ui,app:&mut YaacApp,p:&Palette,flow:&mut Flow) {
+    use yaac_core::dialog_view::{Control, Value, Selector, MenuEntry, ListView};
+    if flow.icon_closed || flow.confirmation.is_some() {return}
+    let project=app.project_icons.preview.as_ref().map(|p|p.project.clone())
+        .or_else(||app.project_icons.generation.as_ref().map(|g|g.project.clone()))
+        .or_else(||flow.icon_project.clone());
+    let Some(id)=project else{return};
+    let Some(project)=app.client.state.project(&id).cloned() else{return};
+    let mut v=DialogView::new("settings-project-icon",format!("Icon for {}",project.name),DialogWidth::Form);
+    v.body.push(Block::fact("Target",app.client.state.target_name(&project.target)));
+    let shared=icons::members(&app.client.state,&id);
+    if !shared.is_empty(){v.body.push(Block::fact("Also affected",shared.join("\n")));}
+    if let Some(error)=&app.project_icons.error {v.body.push(Block::prose(error));}
+    let mut preview=false;
+    let choices=icons::generator_choices(&app.client.state);
+    if let Some(prev)=app.project_icons.preview.as_ref() {
+        preview=true;
+        v.body.push(Block::Embedded{name:"preview".into()});
+        if !prev.manifest.has_transparency {v.body.push(Block::prose("This image has an opaque background"));}
+        let scope=icons::expectation(&app.client.state,&id).as_ref()==Some(&prev.expected);
+        let ready=[12.,16.,20.,32.].iter().all(|slot|prev.variants.get(&icons::edge(*slot,ui.ctx().pixels_per_point())).is_some_and(|v|!v.is_empty()));
+        v.actions.push(DialogAction::primary("use","Use icon").disabled((!scope || !ready || prev.expired() || app.project_icons.busy()).then_some("Wait for preview or review changed scope")));
+        if !scope {v.actions.push(DialogAction::quiet("refresh","Review updated scope"));}
+        v.actions.push(DialogAction::quiet("discard","Discard preview"));
+        if prev.recovered_alternative_id.is_some(){v.actions.push(DialogAction::quiet("dismiss","Dismiss alternative…"));}
+    } else if let Some(g)=app.project_icons.generation.as_ref() {
+        v.body.push(Block::prose(format!("Generating project icon · {}",g.status)));
+        v.actions.push(DialogAction::quiet("cancelGeneration","Cancel generation"));
+    } else if app.project_icons.busy() || flow.picker.is_some() {
+        v.body.push(Block::prose("Preparing project icon…"));
+    } else if let Some(b)=app.project_icons.browser.as_ref() {
+        let mut items=Vec::new();
+        if b.pending.is_none() {
+            if !b.path.is_empty(){items.push(("..".into(),"Parent folder".into()));}
+            items.extend(b.entries.iter().filter(|e|e.directory || e.size.is_some_and(|s|s>0 && s<=8*1024*1024)).map(|e|(e.name.clone(),if e.directory {format!("{}/",e.name)}else{format!("{} · {} bytes",e.name,e.size.unwrap_or(0))})));
+        }
+        v.body.push(Block::List(ListView{name:"target".into(),header:format!("/{}",b.path.join("/")),action:None,items,note:b.note.clone()}));
+        v.actions.push(DialogAction::quiet("back","Back").disabled(b.pending.is_some().then_some("Wait for the current page")));
+    } else if let Some(g)=flow.generate.as_ref() {
+        let selected=g.generator.as_ref().and_then(|g|choices.iter().find(|(a,_)|a==g));
+        v.body.push(Block::Group{label:"Generate icons with".into(),value:Value::Controls{controls:vec![Control::Selector(Selector{name:"model".into(),label:String::new(),value:selected.map_or("Choose a model".into(),|(_,l)|l.clone()),reason:choices.is_empty().then_some("No connected harness can generate images".into()),menu:choices.iter().enumerate().map(|(i,(model,label))|MenuEntry::Item{id:i.to_string(),label:label.clone(),checked:g.generator.as_ref()==Some(model),trailing:None,detail:None,disabled:None}).collect(),caption:None})]},caption:None});
+        v.body.push(Block::Group{label:"Description".into(),value:Value::Controls{controls:vec![Control::Field{name:"description".into(),value:g.description.clone(),placeholder:"Describe the icon".into(),lines:4,width:None,error:None}]},caption:None});
+        if let Some((_,label))=selected {v.body.push(Block::prose(format!("YAAC sends your description and the icon instructions to {label}. One attempt may use more than one image generation from the provider's allowance.")));}
+        if g.instructions {v.body.push(Block::prose(INSTRUCTIONS));}
+        v.actions.push(DialogAction::quiet("instructions",if g.instructions{"Hide instructions"}else{"Show instructions"}));
+        v.actions.push(DialogAction::primary("generateStart","Generate").disabled((selected.is_none() || g.description.trim().is_empty() || g.description.trim().chars().count()>2000).then_some("Choose a model and enter a description of 1–2,000 characters")));
+        v.actions.push(DialogAction::quiet("back","Back"));
+    } else {
+        v.actions.push(DialogAction::quiet("device","Choose a file…"));
+        if !project.folder.trim().is_empty(){v.actions.push(DialogAction::quiet("target","Choose from the project folder…").disabled(icons::target_browser::reason(&app.client.state,&id)));}
+        v.actions.push(DialogAction::quiet("generate","Generate…").disabled(choices.is_empty().then_some("No connected harness can generate images")));
+        if icons::binding(&app.client.state,&id).and_then(|b|app.client.state.project_icons.as_ref()?.states.get(&b.icon_key)).is_some_and(|s|matches!(s,ProjectIconState::Set{..})) {v.actions.push(DialogAction::quiet("remove","Remove icon…"));}
+    }
+    v.actions.push(DialogAction::close());
+    let mut draw=|ui:&mut Ui,_:&str| {
+        if let Some(prev)=app.project_icons.preview.as_ref() {
+            if prev.recovered_alternative_id.is_some() {
                 ui.horizontal(|ui| {
                     let (r,_)=ui.allocate_exact_size(vec2(32.,32.),Sense::hover());
-                    icons::paint_project(ui,app,r,&pj.id,&pj.name);
+                    icons::paint_project(ui,app,r,&project.id,&project.name);
                     ui.label("Current icon");
                 });
             }
+            for palette in [Palette::DARK,Palette::LIGHT] {
+                egui::Frame::NONE.fill(palette.panel).inner_margin(8).show(ui,|ui|ui.horizontal(|ui| {
+                    for slot in [12.,16.,20.,32.] {
+                        let (r,_)=ui.allocate_exact_size(vec2(slot,slot),Sense::hover());
+                        icons::paint(ui,&palette,r,"·",prev.variants.get(&icons::edge(slot,ui.ctx().pixels_per_point())).map(Vec::as_slice));
+                    }
+                }));
+            }
         }
-        for palette in [crate::theme::Palette::DARK,crate::theme::Palette::LIGHT] {
-            egui::Frame::NONE.fill(palette.panel).inner_margin(8).show(ui,|ui|ui.horizontal(|ui| {
-                for slot in [12.,16.,20.,32.] {
-                    let (r,_)=ui.allocate_exact_size(vec2(slot,slot),Sense::hover());
-                    let edge=icons::edge(slot,ui.ctx().pixels_per_point());
-                    icons::paint(ui,&palette,r,"·",prev.variants.get(&edge).map(Vec::as_slice));
-                }
-            }));
+        Vec::new()
+    };
+    let events=if preview {crate::ux_dialog::show_with(ui.ctx(),p,&v,Some(&mut draw))}else{crate::ux_dialog::show(ui.ctx(),p,&v)};
+    for ev in events {
+        use crate::ux_dialog::Event;
+        match ev {
+            Event::Edit(name,value) if name=="description"=>if let Some(g)=flow.generate.as_mut(){g.description=value;},
+            Event::Choose(name,value) if name=="model"=>if let Some(g)=flow.generate.as_mut(){g.generator=value.parse::<usize>().ok().and_then(|i|choices.get(i)).map(|(m,_)|m.clone());},
+            Event::Choose(name,value) if name=="target"=>{
+                if let Some(b)=app.project_icons.browser.as_mut(){if let Err(e)=b.select(&mut app.client,&value){app.project_icons.error=Some(e);}}
+            }
+            Event::Action(action)=>match action.as_str(){
+                "close"=>{flow.icon_closed=true; if !app.project_icons.busy() && app.project_icons.preview.is_none() && flow.picker.is_none() && app.project_icons.browser.as_ref().is_none_or(|b|b.pending.is_none()) {app.project_icons.browser=None;flow.generate=None;flow.icon_project=None;}},
+                "device"=>start_picker(ui,flow,&id),
+                "target"=>match icons::target_browser::Browser::open(&mut app.client,&id){Ok(b)=>app.project_icons.browser=Some(b),Err(e)=>app.project_icons.error=Some(e)},
+                "generate"=>flow.generate=Some(Generate{project:id.clone(),generator:icons::saved_generator(&app.client.state),description:String::new(),instructions:false}),
+                "back"=>{flow.generate=None;if app.project_icons.browser.as_ref().is_some_and(|b|b.pending.is_none()){app.project_icons.browser=None;}},
+                "instructions"=>if let Some(g)=flow.generate.as_mut(){g.instructions=!g.instructions;},
+                "generateStart"=>if let Some(g)=flow.generate.take(){if let Some(model)=&g.generator{app.project_icons.begin_generate(&mut app.client,&id,model,&g.description);}flow.retry_generate=Some(g);},
+                "cancelGeneration"=>app.project_icons.cancel_generation(&mut app.client),
+                "use"=>{app.project_icons.use_preview(&mut app.client);flow.icon_closed=true;},
+                "discard"=>app.project_icons.discard_preview(&mut app.client),
+                "refresh"=>{if !app.project_icons.refresh_scope(&app.client){app.project_icons.error=Some("The icon or binding changed. Choose again.".into());}},
+                "remove"=>if let Some(expected)=icons::expectation(&app.client.state,&id){flow.confirmation=Some(Confirm::Icon(project.clone(),expected));},
+                "dismiss"=>if let Some(id)=app.project_icons.preview.as_ref().and_then(|p|p.recovered_alternative_id.clone()){flow.confirmation=Some(Confirm::Alternative(id,"Recovered icon".into()));},
+                _=>{if let Some(b)=app.project_icons.browser.as_mut(){if let Err(e)=b.select(&mut app.client,&action){app.project_icons.error=Some(e);}}}
+            },
+            _=>{}
         }
-        if !prev.manifest.has_transparency {ui.label("This image has an opaque background");}
-        if !shared.is_empty() {
-            ui.label("This icon also affects:");
-            egui::ScrollArea::vertical().max_height(120.).show(ui,|ui|for name in &shared {ui.label(name);});
-        }
-        if icons::expectation(&app.client.state,&project).as_ref()!=Some(&prev.expected) {
-            ui.label("The affected registrations changed. Review the updated scope before using this icon.");
-            refresh=button(ui,p,"Review updated scope","settings.projects.preview.refresh",None);
-        }
-        if prev.expired(){ui.label("This preview expired. Choose the file or generate again.");}
-        ui.horizontal(|ui| {
-            let ready=[12.,16.,20.,32.].iter().all(|slot|prev.variants.get(&icons::edge(*slot,ui.ctx().pixels_per_point())).is_some_and(|v|!v.is_empty()))&&icons::expectation(&app.client.state,&project).as_ref()==Some(&prev.expected)&&!prev.expired();
-            use_icon=button(ui,p,"Use icon","settings.projects.preview.use",(!ready).then_some("Wait for the preview or review the changed scope"));
-            cancel=button(ui,p,"Cancel","settings.projects.preview.cancel",None);
-            if alternatives.is_some(){dismiss=button(ui,p,"Dismiss alternative…","settings.projects.preview.dismiss",None);}
-        });
-    });
-    if refresh && !app.project_icons.refresh_scope(&app.client){app.project_icons.error=Some("The icon or project binding changed. Choose the file or generate again.".into());}
-    if use_icon{app.project_icons.use_preview(&mut app.client);}
-    if cancel || ui.input_mut(|i|i.consume_key(egui::Modifiers::NONE,egui::Key::Escape)){app.project_icons.discard_preview(&mut app.client);}
-    if dismiss {if let Some(id)=alternatives{flow.confirmation=Some(Confirm::Alternative(id,"Recovered icon".into()));}}
+    }
 }
 
 fn confirm(ui:&mut Ui,app:&mut YaacApp,flow:&mut Flow) {
@@ -481,5 +487,15 @@ mod tests {
                 }
             }
         }
+    }
+}
+
+/// Synthetic screenshot fixture, reached only by the demo capture setup.
+pub(crate) fn demo_icon_dialog(app:&mut YaacApp,browse:bool) {
+    if app.demo.is_none(){return}
+    if let Some(p)=app.client.state.projects.first() {
+        let flow=Flow{icon_project:Some(p.id.clone()),..Default::default()};
+        if browse {app.project_icons.browser=Some(icons::target_browser::Browser::fixture(p));}
+        app.ctx.data_mut(|d|d.insert_temp(Id::new("settings-projects-flow"),flow));
     }
 }

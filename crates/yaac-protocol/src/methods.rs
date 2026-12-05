@@ -544,6 +544,9 @@ catalogue! {
         /// Read a file inside a worktree.
         FsRead = "fs/read" as FS_READ:
             t::FsReadParams => t::FsReadResult, HostToDaemon, request Control, response Bulk;
+        /// Read a bounded binary page inside a worktree.
+        FsReadBytes = "fs/readBytes" as FS_READ_BYTES:
+            t::FsReadBytesParams => t::FsReadBytesResult, HostToDaemon, request Control, response Bulk;
         /// Read both sides of a worktree file's diff against HEAD.
         GitFileDiff = "git/fileDiff" as GIT_FILE_DIFF:
             t::GitFileDiffParams => t::GitFileDiffResult, HostToDaemon, request Control, response Bulk;
