@@ -1684,6 +1684,10 @@ are alive.
   it, running and waiting before done. At the end of the list, **Show 17 inactive agents**
   reveals billing-service and 16 Codex subagents, one of them stopped. The same line reads
   **Show fewer** when open.
+- Open a worker with enough inactive siblings: in the egui dock, **Siblings** has its
+  own disclosure, independent of **Workers**. Both fold only a trailing run of four
+  or more inactive rows; alive or unread rows stay visible. Expanding preserves the
+  order and the selected thread's *self* marker.
 
 ### 133 — Thirty agents, more alive than the pill has room for
 
