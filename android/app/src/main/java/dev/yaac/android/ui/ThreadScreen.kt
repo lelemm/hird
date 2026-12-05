@@ -50,6 +50,7 @@ import dev.yaac.android.core.double
 import dev.yaac.android.core.flag
 import dev.yaac.android.core.get
 import dev.yaac.android.core.int
+import dev.yaac.android.core.obj
 import dev.yaac.android.core.objects
 import dev.yaac.android.core.list
 import dev.yaac.android.core.scalar
@@ -58,6 +59,7 @@ import dev.yaac.android.core.text
 import kotlinx.coroutines.launch
 import dev.yaac.android.ui.transcript.timelineGestures
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 
 /** The thread (A05, A07, A12): header, transcript, request cards, composer, control row, pill. */
 @Composable
@@ -104,7 +106,15 @@ fun ThreadScreen(
     }
     BackHandler(enabled = backToAgents != null && !agentsOpen, onBack = returnToAgents)
 
-    val rows = transcript["rows"].objects
+    val pinnedWake = transcript["pinnedWake"].obj
+    val pinnedWakeId = pinnedWake?.get("id").text
+    val transcriptRows = transcript["rows"]
+    val rows = remember(transcriptRows, pinnedWakeId) {
+        val projected = transcriptRows.objects
+        if (pinnedWakeId == null) projected else projected.filterNot {
+            it["kind"].text == "wakeSchedule" && it["id"].text == pinnedWakeId
+        }
+    }
     val listState = remember(threadId) { androidx.compose.foundation.lazy.LazyListState(firstVisibleItemIndex = maxOf(0, rows.size - 1)) }
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
@@ -159,8 +169,8 @@ fun ThreadScreen(
                     // "Unread from here": drawn inside the row's item, so row indices stay the list's.
                     if (unread.dividerBefore == row["id"].str) Column {
                         dev.yaac.android.ui.transcript.UnreadDivider(unread.count)
-                        TranscriptRow(row, threadId, states.of(threadId, row["id"].str)) { payload -> send("transcript.action", payload) }
-                    } else TranscriptRow(row, threadId, states.of(threadId, row["id"].str)) { payload -> send("transcript.action", payload) }
+                        ThreadTranscriptRow(row, threadId, states, send)
+                    } else ThreadTranscriptRow(row, threadId, states, send)
                 }
             } }
             dev.yaac.android.ui.transcript.TimelineOverlay(timelineState, prompts)
@@ -251,6 +261,9 @@ fun ThreadScreen(
         }
         // A voice call, whichever thread it is with (docs/07-ui.md#voice-calls-on-android).
         CallBar(composer["key"].text)
+        pinnedWake?.let { wake ->
+            PinnedWake(wake, threadId) { payload -> send("transcript.action", payload) }
+        }
         Box(Modifier.navigationBarsPadding()) {
             // The thread's harness logo for the model control (a started thread never changes provider).
             val logo = remember(sidebar, threadId) { threadLogo(sidebar, threadId) }
@@ -301,6 +314,21 @@ fun ThreadScreen(
                     else send("sidebar.action", mapOf("action" to a.id, "ids" to listOf(shell["threadId"].str)))
             }
         }
+    }
+}
+
+@Composable
+private fun ThreadTranscriptRow(
+    row: JsonObject,
+    threadId: String,
+    states: TranscriptStates,
+    send: (String, Any?) -> Unit,
+) {
+    val kind = row["kind"].str
+    val action: (Map<String, Any?>) -> Unit = { send("transcript.action", it) }
+    when (kind) {
+        "wakeDelivery", "wakeOutcome" -> WakeHistoryRow(row, kind == "wakeDelivery", threadId, action)
+        else -> TranscriptRow(row, threadId, states.of(threadId, row["id"].str), action)
     }
 }
 

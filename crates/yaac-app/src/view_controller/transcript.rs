@@ -823,15 +823,17 @@ impl Projection<'_> {
             | Block::Card { index } | Block::Handoff { index } => self.render(index, None, None),
             Block::Wake { index } => {
                 let item = &items[index];
-                let (label, delivery) = match wake::row(item, self.app.zone) {
-                    Some(wake::Row::Ended { label }) => (label, false),
-                    Some(wake::Row::Delivery { label, .. }) => (label, true),
+                let (kind, label, actions) = match wake::row(item, self.app.zone) {
+                    Some(wake::Row::Ended { label }) => ("wakeOutcome", label, vec![]),
+                    Some(wake::Row::Delivery { label, .. }) => {
+                        let actions = wake::destination(&self.app.client.state, self.key, item)
+                            .map(|_| sidebar_view::action("openWakeSchedule", wake::OPEN_SCHEDULE_HELP, true))
+                            .into_iter().collect::<Vec<_>>();
+                        ("wakeDelivery", label, actions)
+                    }
                     None => return,
                 };
-                let actions = if delivery && wake::destination(&self.app.client.state, self.key, item).is_some() {
-                    vec![sidebar_view::action("openWakeSchedule", wake::OPEN_SCHEDULE_HELP, true)]
-                } else { vec![] };
-                self.push(json!({ "id": item.id, "kind": "wake", "title": label, "actions": actions }), &item.turn_id);
+                self.push(json!({ "id": item.id, "kind": kind, "title": label, "actions": actions }), &item.turn_id);
             }
             Block::Compaction { index, summary } => {
                 let item = &items[index];
@@ -1031,9 +1033,35 @@ fn project_timeline(app: &YaacApp, transcript: &yaac_core::transcript::Transcrip
 }
 
 const HTML_UNAVAILABLE: &str = "Opening isolated HTML requires a WebView with isolated profile support.";
+const WAKE_STOP_OFFLINE: &str = "Connect to the target to stop scheduled wakes.";
 
 fn android_html_available(app: &YaacApp) -> bool {
     app.browsers.external.as_ref().is_some_and(|host| host.isolated_html)
+}
+
+fn pinned_wake(app: &YaacApp, key: &ThreadKey) -> Option<Value> {
+    let state = &app.client.state;
+    let schedule = wake::sticky(state, key)?;
+    let id = wake::item_id(&schedule.id);
+    let card = wake::card(schedule, app.now(), app.zone);
+    let timing = if card.repaint_after.is_some() && schedule.total > 1 {
+        format!("{} · {} of {}", card.timing, wake::ordinal(schedule), schedule.total)
+    } else {
+        card.timing
+    };
+    let enabled = wake::can_stop(state, key);
+    let mut stop = sidebar_view::action("stopWakeSchedule", wake::STOP, enabled);
+    stop["help"] = json!(wake::STOP_HELP);
+    if !enabled {
+        stop["detail"] = json!(WAKE_STOP_OFFLINE);
+    }
+    let focus_token = app.ui.focus_wake.as_ref()
+        .filter(|(thread, schedule_id)| thread == key && schedule_id == &schedule.id)
+        .map(|_| format!("{}:{id}", app.ui.wake_focus_serial));
+    let mut row = json!({ "id": id, "kind": "wakeSchedule", "title": card.title,
+        "status": timing, "actions": [stop], "focusToken": focus_token });
+    publish_fallback(&mut row);
+    Some(row)
 }
 
 fn conversation(app: &YaacApp, map: &AttentionMap, markdown: &mut super::markdown_view::MarkdownView, key: &ThreadKey, preview: bool) -> Value {
@@ -1097,15 +1125,13 @@ fn conversation(app: &YaacApp, map: &AttentionMap, markdown: &mut super::markdow
             "publishedAt":card.publication_time(app.zone),
             "mermaidSource":app.artifacts.diagrams.get(&id), "status":status, "actions":actions}));
     }
-    let active_wake = show_wakes.then(|| wake::sticky(state, key)).flatten();
-    if let Some(schedule) = active_wake {
-        let card = wake::card(schedule, app.now(), app.zone);
-        let position = card.repaint_after.map(|_| format!(" · {} of {}", wake::ordinal(schedule), schedule.total)).unwrap_or_default();
-        let enabled = wake::can_stop(state, key);
-        let mut stop = sidebar_view::action("stopWakeSchedule", wake::STOP, enabled);
-        if !enabled { stop["detail"] = json!("Connect to the target to stop scheduled wakes."); }
-        rows.push(json!({ "id": wake::item_id(&schedule.id), "kind": "wake",
-            "title": format!("{}{position}", card.title), "status": card.timing, "actions": [stop] }));
+    let pinned_wake = show_wakes.then(|| pinned_wake(app, key)).flatten();
+    if let Some(card) = &pinned_wake
+        && !rows.iter().any(|row| row["id"] == card["id"])
+    {
+        // The generic transcript surface keeps the public card and Stop action
+        // available to a renderer that has not adopted the pinned slot.
+        rows.push(card.clone());
     }
     rows.extend(pinned);
     if app.ui.platform == yaac_core::input::Platform::Android {
@@ -1113,14 +1139,12 @@ fn conversation(app: &YaacApp, map: &AttentionMap, markdown: &mut super::markdow
     }
     if preview {
         let Some(summary) = state.summary(key) else { return Value::Null };
-        return json!({ "threadId": key.address(), "rows": rows, "loading": transcript.is_none_or(|t| !t.is_loaded()),
+        return json!({ "threadId": key.address(), "rows": rows, "pinnedWake": pinned_wake, "loading": transcript.is_none_or(|t| !t.is_loaded()),
             "emptyText": "No messages yet", "previewTitle": summary.title });
     }
-    let active_focus = active_wake.filter(|wake| app.ui.focus_wake.as_ref().is_some_and(|(thread, id)| thread == key && id == &wake.id))
-        .map(|wake| wake::item_id(&wake.id));
-    let focus = if let Some(id) = focus {
+    let focus = focus.and_then(|id| {
         transcript.and_then(|t| t.item(id).map(row_id)).or_else(|| yaac_core::copies::find(state, key, id).map(|c| c.id()))
-    } else { active_focus };
+    });
     let focus_token = focus.as_ref().map(|id| {
         if app.ui.platform == yaac_core::input::Platform::Android && app.ui.wake_focus_serial != 0 {
             format!("{}:{id}", app.ui.wake_focus_serial)
@@ -1136,7 +1160,7 @@ fn conversation(app: &YaacApp, map: &AttentionMap, markdown: &mut super::markdow
         let stamp = p.at.as_ref().and_then(yaac_core::time::secs).map(|at| yaac_core::time::message_time(now, at, app.zone));
         json!({ "id": p.item_id, "title": p.title, "stamp": stamp })
     }).collect::<Vec<_>>());
-    json!({ "threadId": key.address(), "rows": rows, "loading": transcript.is_some_and(|t| !t.is_loaded()),
+    json!({ "threadId": key.address(), "rows": rows, "pinnedWake": pinned_wake, "loading": transcript.is_some_and(|t| !t.is_loaded()),
         "page": page, "prompts": prompts, "timeline": timeline, "historyAway": transcript.is_some_and(|t| t.history_away),
         "latestShortcut": app.ui.bindings.label(yaac_core::commands::Cmd::JumpToBottom),
         "latestCopy": { "latest": JUMP_LATEST, "bottom": JUMP_BOTTOM, "one": JUMP_ONE, "suffix": JUMP_NEW_SUFFIX },
@@ -1701,20 +1725,25 @@ mod tests {
         assert!(app.client.state.transcripts[&key].active_turn.is_none());
         let schedule = "wake-schedule:fixture";
         let delivery = "m_wake_fixture_3";
-        let active = rows.iter().find(|row| row["id"] == schedule).unwrap();
-        assert!(string(active, "title").contains("Wake in progress · 1 of 3"));
+        let active = &projected["pinnedWake"];
+        assert_eq!(active["id"], schedule);
+        assert!(rows.iter().any(|row| row == active));
+        assert_eq!(active["fallback"]["summary"], "Wake in progress · 1 of 3");
+        assert_eq!(active["fallback"]["state"], wake::DELAY_FROM_TURN_END);
         assert_eq!(active["actions"][0]["label"], "Stop");
         assert_eq!(active["actions"][0]["enabled"], true);
         let divider = rows.iter().find(|row| row["id"] == delivery).unwrap();
+        assert_eq!(divider["kind"], "wakeDelivery");
         assert!(string(divider, "title").starts_with("Woken by YAAC · 1 of 3"));
         assert_eq!(divider["actions"][0]["id"], "openWakeSchedule");
 
         let jump = json!({ "id": delivery, "action": "openWakeSchedule", "threadId": key.address() });
         command(&mut app, "transcript.action", &jump).unwrap();
         let focused = view(&app, &map, &mut md);
-        assert_eq!(focused["focusId"], schedule);
+        assert!(focused["focusId"].is_null());
+        assert!(focused["pinnedWake"]["focusToken"].is_string());
         command(&mut app, "transcript.action", &jump).unwrap();
-        assert_ne!(view(&app, &map, &mut md)["focusToken"], focused["focusToken"]);
+        assert_ne!(view(&app, &map, &mut md)["pinnedWake"]["focusToken"], focused["pinnedWake"]["focusToken"]);
         let transcript = app.client.state.transcripts.get_mut(&key).unwrap();
         transcript.prompts = serde_json::from_value(json!([{"itemId":"wake-user","title":"Schedule the wake"}])).unwrap();
         command(&mut app, "transcript.prompt", &json!({ "id": "wake-user" })).unwrap();
@@ -1729,12 +1758,89 @@ mod tests {
         let transcript = app.client.state.transcripts.get_mut(&key).unwrap();
         transcript.upsert(crate::screenshot::wake_schedule_item("finished", now), transcript.revision + 1);
         let projected = view(&app, &map, &mut md);
+        assert!(projected["pinnedWake"].is_null());
         let rows = projected["rows"].as_array().unwrap();
         let ended = rows.iter().position(|row| row["id"] == schedule).unwrap();
         let delivery = rows.iter().position(|row| row["id"] == delivery).unwrap();
         assert!(ended < delivery);
+        assert_eq!(rows[ended]["kind"], "wakeOutcome");
         assert_eq!(rows[ended]["title"], "Wake schedule finished · 3 of 3");
         assert_eq!(rows[ended]["actions"], json!([]));
+        command(&mut app, "transcript.action", &jump).unwrap();
+        assert_eq!(view(&app, &map, &mut md)["focusId"], schedule);
+    }
+
+    #[test]
+    fn android_wake_delivery_links_to_an_unloaded_outcome_but_a_legacy_orphan_is_plain() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        crate::screenshot::setup(&mut app, "wake-divider-ended");
+        app.ui.platform = yaac_core::input::Platform::Android;
+        let key = selected_thread(&app).unwrap().clone();
+        let now = app.now();
+        let delivery = crate::screenshot::wake_delivery_item(now);
+        let mut orphan = delivery.clone();
+        let ItemBody::Notice(notice) = &mut orphan.body else { unreachable!() };
+        notice.details = None;
+        orphan.id = "m_wake_unavailable_3".into();
+        let transcript = app.client.state.transcripts.get_mut(&key).unwrap();
+        transcript.replace_all(vec![delivery.clone(), orphan.clone()], transcript.revision + 1);
+        transcript.older_cursor = Some("history:m_wake_fixture_3".into());
+        transcript.prompts = Some(Vec::new());
+
+        let mut md = super::super::markdown_view::MarkdownView::default();
+        let map = AttentionMap::compute(&app.client.state);
+        let projected = view(&app, &map, &mut md);
+        assert!(projected["pinnedWake"].is_null());
+        let rows = projected["rows"].as_array().unwrap();
+        let linked = rows.iter().find(|row| row["id"] == delivery.id.as_str()).unwrap();
+        let plain = rows.iter().find(|row| row["id"] == orphan.id.as_str()).unwrap();
+        assert_eq!(linked["kind"], "wakeDelivery");
+        assert_eq!(linked["actions"][0]["id"], "openWakeSchedule");
+        assert_eq!(plain["kind"], "wakeDelivery");
+        assert_eq!(plain["actions"], json!([]));
+
+        let jump = |id: &ItemId| json!({ "id": id, "action": "openWakeSchedule", "threadId": key.address() });
+        assert!(command(&mut app, "transcript.action", &jump(&orphan.id)).is_err());
+        command(&mut app, "transcript.action", &jump(&delivery.id)).unwrap();
+        assert!(app.demo.as_ref().unwrap().requests().iter().any(|(target, method, params)|
+            target.as_ref() == Some(&key.target) && method == "thread/read" && params["around"] == "wake-schedule:fixture"));
+        let transcript = app.client.state.transcripts.get_mut(&key).unwrap();
+        transcript.replace_all(vec![crate::screenshot::wake_schedule_item("finished", now)], transcript.revision + 1);
+        assert_eq!(view(&app, &map, &mut md)["focusId"], "wake-schedule:fixture");
+    }
+
+    #[test]
+    fn android_wake_stop_uses_the_current_schedule_and_waits_for_the_hub() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        crate::screenshot::setup(&mut app, "wake-active");
+        app.ui.platform = yaac_core::input::Platform::Android;
+        let key = selected_thread(&app).unwrap().clone();
+        let mut md = super::super::markdown_view::MarkdownView::default();
+        let map = AttentionMap::compute(&app.client.state);
+        let stop = |id: &str| json!({ "id": id, "action": "stopWakeSchedule", "threadId": key.address() });
+        let id = "wake-schedule:fixture";
+
+        app.client.state.hub.reconnecting = true;
+        let offline = &view(&app, &map, &mut md)["pinnedWake"];
+        assert_eq!(offline["actions"][0]["enabled"], false);
+        assert_eq!(offline["actions"][0]["detail"], WAKE_STOP_OFFLINE);
+        assert!(command(&mut app, "transcript.action", &stop(id)).is_err());
+        app.client.state.hub.reconnecting = false;
+        assert!(command(&mut app, "transcript.action", &stop("wake-schedule:previous")).is_err());
+        command(&mut app, "transcript.action", &stop(id)).unwrap();
+        let requests = app.demo.as_ref().unwrap().requests();
+        let calls: Vec<_> = requests.iter().filter(|(_, method, _)| method == "thread/wakeStop").collect();
+        assert_eq!(calls.len(), 1);
+        let (target, _, params) = calls[0];
+        assert_eq!(target.as_ref(), Some(&key.target));
+        assert_eq!(params["wakeId"], "fixture");
+        assert!(params["opId"].is_string());
+        let waiting = &view(&app, &map, &mut md)["pinnedWake"];
+        assert_eq!(waiting["id"], id);
+        assert_eq!(waiting["title"], "Wake scheduled · in 10 min · 3 times");
+        assert_eq!(waiting["status"], "next 16:42 · 1 of 3");
     }
 
     #[test]
