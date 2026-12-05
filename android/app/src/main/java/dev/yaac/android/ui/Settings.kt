@@ -270,7 +270,7 @@ internal fun SettingsRow(row: JsonObject, prefix: String, drafts: MutableMap<Str
             val textWidth = with(density) { measurer.measure(action["label"].str, style = type.ui).size.width.toDp() }
             total + textWidth + metrics.m * 2 + metrics.s
         } + (if (toggle == null) metrics.zero else metrics.touch + metrics.s) +
-            (if (projectRow) 32.dp + metrics.s else metrics.zero)
+            (if (projectRow) metrics.xxl + metrics.s else metrics.zero)
         val nameColumn = metrics.dp("settings", "nameColumnMin", 200f)
         val inline = fields.isEmpty() && !form && width >= nameColumn + cluster
         val inlineStatus = inline && width >= nameColumn * 2 + cluster + metrics.s
@@ -280,7 +280,7 @@ internal fun SettingsRow(row: JsonObject, prefix: String, drafts: MutableMap<Str
                 val rowHeight = if (label != null && detail != null) metrics.twoLine else metrics.oneLine
                 val rowModifier = if (label == null && status == null && toggle == null && !inline) Modifier else Modifier.heightIn(min = rowHeight)
                 Row(rowModifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(metrics.s), verticalAlignment = Alignment.CenterVertically) {
-                    ProjectIcon(row["projectIcon"], 32.dp, send)
+                    ProjectIcon(row["projectIcon"], metrics.xxl, send)
                     Column(Modifier.weight(1f)) {
                         if (projectRow) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(metrics.xs)) {
