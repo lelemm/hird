@@ -223,7 +223,7 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
                                     horizontalArrangement = Arrangement.spacedBy(metrics.s)) {
                                     for (empty in run) {
                                         val heading = empty["header"].obj() ?: continue
-                                        val title = heading["label"].str
+                                        val title = groupMenuTitle(heading)
                                         val actions = heading["actions"].objects
                                         val action = if (startup.readOnly || actions.isEmpty()) Modifier else
                                             Modifier.clickable(onClickLabel = "Group actions", role = Role.Button) {
@@ -354,13 +354,16 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
     }
     headerMenu?.let { m ->
         val header = m["header"].obj()
-        ActionSheet(header?.get("label").str, ActionItem.list(header?.get("actions")), { headerMenu = null }) { a ->
+        ActionSheet(groupMenuTitle(header), ActionItem.list(header?.get("actions")), { headerMenu = null }) { a ->
             sectionAction(m["sectionId"].str, a)
         }
     }
     prOthers?.let { row -> ThreadPrSheet(row, showOthers = true, send) { prOthers = null } }
     prMenu?.let { row -> ThreadPrSheet(row, showOthers = false, send) { prMenu = null } }
 }
+
+private fun groupMenuTitle(header: JsonObject?): String =
+    listOfNotNull(header["label"].text, header["machine"].text).distinct().joinToString(" · ")
 
 @Composable
 private fun OlderSessionLine(line: JsonObject, onAction: (ActionItem) -> Unit) {

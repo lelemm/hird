@@ -301,16 +301,18 @@ the full list with search, grouping, project menus and pull-request badges.
 | Grouping, Discovered sessions, Order, Unseen first, Needs first, Running only, Show dismissed, Show archived | Open the list’s **Grouping and order** sheet, the project’s discovered-session action, or the Archived group. |
 | Copy selection | Touch and hold text, select the range, then use the Android selection toolbar’s **Copy**. |
 | Retry, Start WSL, Enable/disable target, Add SSH, Add WSL, Refresh providers | Use **Settings → Targets** and the stopped-WSL notice. Use **Settings → Providers** for the refresh. Target capabilities determine availability. |
-| Toggle terminal panel, New Terminal, New Terminal with Shell, Next / Previous terminal, Maximise terminal panel | Open the side-tab add menu where the tab bar or expanded header offers it and select Terminal or a named shell. Open, select, close, and maximise tabs from the side tab bar. |
+| Toggle terminal panel, New Terminal, New Terminal with Shell, Next / Previous terminal, Maximise terminal panel | Use **Files, Terminal or Browser** in the compact thread menu when there are no tabs. Once tabs are open, use the tab bar’s add action. Select Terminal or a named shell. Open, select, close, and maximise tabs from the side tab bar. |
 | Hide to tray, Quit | Leave YAAC with Android Home. Enable **Settings → Window → Keep running in the background** to keep its notification, which also offers **Quit**. |
 
 ## Android thread menu omissions
 
-The owner dropped **Open beside the chat**, **Message timeline**, **Forward**, the **Back
-history** and **Forward history** lists, **Next unseen finished thread**, and **New thread in
-this project** from the Android thread menu. System Back and the timeline’s scrub gesture
-remain. Existing keyboard routes retain their behavior. These are navigation conveniences.
-P597 still applies to public content, request states and actions.
+The owner dropped **Message timeline**, **Forward**, the **Back history** and **Forward
+history** lists, **Next unseen finished thread**, and **New thread in this project** from the
+Android thread menu. The owner kept **Files, Terminal or Browser** as the single first-tab
+entry on compact layouts. System Back and the timeline’s scrub gesture handle navigation.
+The gutter also offers **Previous message** and **Next message** accessibility actions.
+Existing keyboard routes retain their behavior. The removed items are navigation
+conveniences. P597 still applies to public content, request states and actions.
 
 ## Functional parity follow-up
 

@@ -204,7 +204,8 @@ fun ThreadScreen(
                 }
             }
             dev.yaac.android.ui.transcript.TimelineOverlay(timelineState, prompts, timeline, listState,
-                hasOlderPage = transcript["page"]["older"].text != null, historyAway = transcript["historyAway"].flag())
+                hasOlderPage = transcript["page"]["older"].text != null, historyAway = transcript["historyAway"].flag(),
+                onPick = jumpToPrompt)
             // Follow the end while it is in view; page older and newer history at the edges.
             // Only the user's own scrolling changes whether the end is followed; new rows do not.
             val currentRows by androidx.compose.runtime.rememberUpdatedState(rows)
@@ -350,9 +351,12 @@ fun ThreadScreen(
         }
         val related = ActionItem("nav.agents", agents["title"].text ?: "Related agents", true, null, false, null, emptyList(), false)
             .takeIf { agents["visible"].flag() && agentEntries.isEmpty() }
-        val actions = ActionItem.list(selected?.get("actions")) + threadCommands + listOfNotNull(related)
+        val addSide = ActionItem("nav.addSide", "Files, Terminal or Browser", true, null, false, null, emptyList(), false)
+            .takeIf { canAddSide && !expanded }
+        val actions = ActionItem.list(selected?.get("actions")) + threadCommands + listOfNotNull(addSide, related)
         ActionSheet(shell["title"].str, actions, { threadMenu = false }) { a ->
             when {
+                a.id == "nav.addSide" -> addingSide = true
                 a.id == "nav.agents" -> { agentsAtHidden = false; agentsOpen = true }
                 a.id == "copyId" -> clipboard.setText(AnnotatedString(selected?.get("copyId").text ?: shell["threadId"].str))
                 a in threadCommands -> send("shell.touchCommand", mapOf("id" to a.id, "threadId" to shell["threadId"].text))

@@ -142,7 +142,7 @@ fun SettingsScreen(
             }
             if (!showPages || !metrics.compact) {
                 Box(Modifier.weight(1f).padding(start = if (showPages) metrics.s else metrics.xs)) {
-                    SettingsPage(view, send, if (showPages) view["title"].text ?: title(page) else null)
+                    SettingsPage(view, send, if (showPages) view["title"].text ?: title(page) else null, updatesInNavigation = showPages)
                 }
             }
         }
@@ -151,12 +151,13 @@ fun SettingsScreen(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SettingsPage(view: JsonElement?, send: (String, Any?) -> Unit, pageTitle: String?) {
+private fun SettingsPage(view: JsonElement?, send: (String, Any?) -> Unit, pageTitle: String?, updatesInNavigation: Boolean) {
     val metrics = LocalMetrics.current
     val c = LocalYaac.current
     val type = LocalType.current
     // Drafts of text fields, by "section/row/field", included when a submit action runs.
     val drafts = remember(view["page"].str) { mutableStateMapOf<String, String>() }
+    val updateRequired = view["mode"].str == "updateNeeded"
     if (view["mode"].str != "firstRun") {
         // Pages can be long (Keyboard has a row per binding): compose only what is on screen.
         androidx.compose.foundation.lazy.LazyColumn(Modifier.widthIn(max = metrics.dp("shell", "columnMax", 800f)).fillMaxWidth(),
@@ -172,9 +173,16 @@ private fun SettingsPage(view: JsonElement?, send: (String, Any?) -> Unit, pageT
                     }
                 }
             }
+            if (updateRequired) item("required-update") { UpdatesRow(required = true, inset = metrics.zero) }
             for (section in view["sections"].objects) {
                 val sid = section["id"].str
                 val sectionActions = section["actions"].objects
+                val rows = section["rows"].objects.filterNot { row ->
+                    val id = row["id"].str
+                    val reportsUpdates = updateRequired && sid == "updates" ||
+                        updatesInNavigation && view["page"].str == "advanced" && sid == "hub"
+                    reportsUpdates && (id == "pc" || id == "windowUpdate" || id.startsWith("daemonUpdate:"))
+                }
                 item("s:$sid") {
                     Column(Modifier.padding(top = metrics.xl, bottom = metrics.s)) {
                         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
@@ -190,7 +198,7 @@ private fun SettingsPage(view: JsonElement?, send: (String, Any?) -> Unit, pageT
                 }
                 val cards = section["cards"].objects
                 if (cards.isNotEmpty()) item("c:$sid") { ThemeSwatches(cards, send) }
-                for (row in section["rows"].objects) item("r:$sid/${row["id"].str}") {
+                for (row in rows) item("r:$sid/${row["id"].str}") {
                     SettingsRow(row, "$sid/${row["id"].str}/", drafts, send)
                 }
             }

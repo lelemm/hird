@@ -27,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -101,13 +102,16 @@ fun UpdateCardsOverlay(modifier: Modifier = Modifier, visible: Boolean = true) {
 
 /** Settings: Check for updates, then the same cards. */
 @Composable
-fun UpdatesRow() {
+fun UpdatesRow(required: Boolean = false, inset: Dp = LocalMetrics.current.dp("settings", "navContentEdge", 20f)) {
     val c = LocalYaac.current
     val type = LocalType.current
     val cards = rememberUpdateCards()
     val metrics = LocalMetrics.current
-    Column(Modifier.fillMaxWidth().padding(horizontal = metrics.dp("settings", "navContentEdge", 20f))) {
-        Row(Modifier.fillMaxWidth().clickable { AppUpdates.checkLatest() }.heightIn(min = metrics.twoLine)
+    Column(Modifier.fillMaxWidth().padding(horizontal = inset)) {
+        Row(Modifier.fillMaxWidth().clickable {
+            if (required && cards.none { it is Card.Phone }) AppUpdates.check(forHub = true)
+            else AppUpdates.checkLatest()
+        }.heightIn(min = metrics.twoLine)
             .padding(vertical = metrics.xs), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 T("Check for updates", type.ui)
@@ -117,9 +121,9 @@ fun UpdatesRow() {
                     + (AppUpdates.latestBuild?.let { " · latest $it" } ?: ""), type.small, c.muted)
             }
         }
-        if (cards.isEmpty() && AppUpdates.state is State.Idle)
-            T("Everything is on the same build.", type.small, c.muted)
-        else UpdateCardList(cards, phoneCardAlways = AppUpdates.state !is State.Idle)
+        if (cards.isNotEmpty() || AppUpdates.state !is State.Idle) {
+            UpdateCardList(cards, phoneCardAlways = AppUpdates.state !is State.Idle)
+        } else if (!required) T("Everything is on the same build.", type.small, c.muted)
         Box(Modifier.height(12.dp))
     }
 }

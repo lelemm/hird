@@ -97,8 +97,9 @@ The top bars used throughout:
 - **List:** the YAAC mark · the Needs-you button "(!) 2" · the search field (searches threads only)
   · ⇅ (grouping and order) · ＋ New. At medium width the strip’s **Open thread list** control
   presents this list with search and grouping.
-- **Thread:** ← · title, state and location · the Needs-you button · ⋮ (thread actions and
-  the tool-line controls). Android Back handles navigation. The left gutter handles the timeline.
+- **Thread:** ← · title, state and location · the Needs-you button · ⋮ (thread actions, the
+  tool-line controls, and **Files, Terminal or Browser** when no side tab is open on a phone).
+  Android Back handles navigation. The left gutter handles the timeline.
 
 ### A01 — The list
 

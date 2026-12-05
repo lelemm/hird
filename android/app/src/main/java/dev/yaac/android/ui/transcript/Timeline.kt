@@ -8,9 +8,11 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -41,6 +43,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import dev.yaac.android.core.double
 import dev.yaac.android.core.flag
@@ -170,6 +176,7 @@ fun TimelineOverlay(
     listState: LazyListState? = null,
     hasOlderPage: Boolean = false,
     historyAway: Boolean = false,
+    onPick: (String) -> Unit,
 ) {
     val c = LocalYaac.current
     val m = LocalMetrics.current
@@ -211,6 +218,19 @@ fun TimelineOverlay(
     val selected = state.active?.let(index::get)
     BackHandler(enabled = state.active != null) { state.cancel() }
     if (frame == null) return
+
+    // The same gutter navigates by adjacent prompt for a screen reader's custom actions.
+    // It has no separate visible entry, and ordinary pointer input stays with the scrub gesture.
+    val current = first ?: if (atEnd) index.entries.lastIndex else frame.restingStart
+    val previous = (current - 1 downTo 0).firstOrNull { !index.entries[it].boundary }
+    val next = (current + 1 until index.entries.size).firstOrNull { !index.entries[it].boundary }
+    Box(Modifier.width(m.gutter).fillMaxHeight().semantics {
+        contentDescription = label
+        customActions = listOfNotNull(
+            previous?.let { CustomAccessibilityAction("Previous message") { onPick(index.entries[it].id); true } },
+            next?.let { CustomAccessibilityAction("Next message") { onPick(index.entries[it].id); true } },
+        )
+    })
 
     val start = frame.windowStart(state.manualStart)
     val end = start + frame.geometry.capacity
