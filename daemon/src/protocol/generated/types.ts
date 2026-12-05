@@ -686,7 +686,7 @@ export interface BrowserTypeParams {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type Capability = "channels" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "fileView" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "threadWake" | "threadFamilyRetention" | "threadFamilyDelete" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
+export type Capability = "channels" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "fileView" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "threadWake" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
 
 /**
  * Complete bundle staged on a target on demand.
@@ -5348,6 +5348,14 @@ export interface RepoLocation {
  */
 export interface RequestChangedEvent {
   /**
+   * Dismissal requires explicit consent to stop the asking turn.
+   */
+  dismissStopsTurn?: boolean | null;
+  /**
+   * Whether the daemon can dismiss this question; omitted for older peers and other requests.
+   */
+  dismissible?: boolean | null;
+  /**
    * The request item.
    */
   itemId: ItemId;
@@ -5366,6 +5374,19 @@ export interface RequestChangedEvent {
 }
 
 /**
+ * `request/dismiss`: explicitly decline a question or form.
+ */
+export interface RequestDismissParams {
+  opId: OpId;
+  requestId: RequestId;
+  /**
+   * The exact asking turn the user confirmed may be stopped.
+   */
+  stopTurnId?: TurnId | null;
+  threadId: ThreadId;
+}
+
+/**
  * A pending approval, question, or form inside a thread.
  */
 export type RequestId = string;
@@ -5380,6 +5401,14 @@ export type RequestItem = ({
    * Whether the agent is blocked until it is answered.
    */
   blocking?: boolean;
+  /**
+   * Dismissal requires explicit consent to stop the asking turn.
+   */
+  dismissStopsTurn?: boolean | null;
+  /**
+   * Whether the daemon can dismiss this question; omitted for older peers and other requests.
+   */
+  dismissible?: boolean | null;
   /**
    * The request, for `request/respond`.
    */
@@ -5482,7 +5511,7 @@ export type RequestResponse = ({
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type RequestState = "pending" | "submitted" | "resolved" | "expired" | "unknown";
+export type RequestState = "pending" | "submitted" | "resolved" | "expired" | "dismissed" | "unknown";
 
 /**
  * One target in the roster.
