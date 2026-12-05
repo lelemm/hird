@@ -84,3 +84,25 @@ fn with_no_window_attached_every_finished_turn_is_unseen() {
     wait_until("t1 marked unseen", || unseen(&c, "t1"));
     let _ = a;
 }
+
+#[test]
+fn a_new_failed_turn_becomes_unseen_again_after_reading() {
+    let home = Home::new();
+    let alpha = FakeDaemon::new("alpha");
+    alpha.add_thread("t1");
+    home.fakes.add(&alpha);
+    let hub = home.start();
+    let c = hub.client();
+    let a = c.add_target("alpha").id;
+    c.wait_status(&a, ConnectionStatus::Connected);
+    for _ in 0..2 {
+        let mut s = support::fake_daemon::summary("t1");
+        s.state = ThreadState::Running;
+        alpha.originate_notification_thread_updated(&s);
+        s.state = ThreadState::Failed;
+        alpha.originate_notification_thread_updated(&s);
+        wait_until("failure marked unseen", || unseen(&c, "t1"));
+        c.call("hub/view/set", json!({ "target": a, "threadId": "t1", "unseen": false })).unwrap();
+        assert!(!unseen(&c, "t1"));
+    }
+}

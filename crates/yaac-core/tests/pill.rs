@@ -334,3 +334,25 @@ fn a_parent_waiting_on_its_harness_subagents_shows_as_waiting() {
     let row = p.all().find(|r| r.key.as_ref() == Some(&users)).unwrap();
     assert_eq!(Liveness::of(row), Liveness::Waiting);
 }
+
+#[test]
+fn unread_failure_stays_visible_in_both_folds_until_read() {
+    let mut failed = row("failed", Role::Worker, Mark::Failed, 1, 0);
+    failed.display.unseen = true;
+    let mut p = panel(None, vec![failed, row("a", Role::Worker, Mark::Done, 2, 0),
+        row("b", Role::Worker, Mark::Done, 3, 0), row("c", Role::Worker, Mark::Done, 4, 0),
+        row("d", Role::Worker, Mark::Done, 5, 0)], Vec::new());
+    p.siblings = p.workers.clone();
+    for read in [false, true, false] {
+        p.workers[0].display.unseen = !read;
+        p.siblings[0].display.unseen = !read;
+        for rows in [sibling_rows(&p), clusters(&p).remove(0).rows] {
+            let entries = docked_entries(&rows);
+            assert_eq!(entries.len(), if read { 1 } else { 2 });
+            assert!(matches!(entries.last(), Some(DockEntry::Fold { rows, .. }) if rows.len() == if read { 5 } else { 4 }));
+            if !read {
+                assert!(matches!(entries[0], DockEntry::Row(r) if r.display.mark == Mark::Failed));
+            }
+        }
+    }
+}

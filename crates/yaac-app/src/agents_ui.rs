@@ -1499,6 +1499,8 @@ mod tests {
             panel.all().filter(|row| row.display.mark == Mark::Done).filter_map(|row| row.key.clone()).collect::<Vec<_>>()
         };
         assert!(related.len() > yaac_core::agents::PILL_MAX);
+        // A failed agent has the same unread border and is included in the batch.
+        app.client.state.threads.get_mut(&related[0]).unwrap().summary.state = yaac_protocol::ThreadState::Failed;
         let unrelated = yaac_core::demo::threads::fix();
         assert!(!related.contains(&unrelated));
         for key in related.iter().chain(std::iter::once(&unrelated)) {

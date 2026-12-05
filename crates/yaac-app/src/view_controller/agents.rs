@@ -230,6 +230,29 @@ fn android_siblings_fold_preserves_the_card_and_pill() {
     assert!(!ids(&data["pill"]["rowIds"]).contains(&running), "siblings are not pill rows");
 }
 
+#[test]
+fn android_failed_agent_read_state_changes_the_serialized_rail() {
+    use yaac_core::demo::threads;
+    use yaac_core::state::ViewPatch;
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::demo_app(&ctx);
+    app.ui.platform = yaac_core::input::Platform::Android;
+    app.open(&threads::orchestrator(), None);
+    let key = threads::billing();
+    let id = json!(key.address().to_string());
+    app.client.state.threads.get_mut(&key).unwrap().summary.state = yaac_protocol::ThreadState::Failed;
+    for unread in [true, false, true] {
+        app.client.set_view(&key, ViewPatch { unseen: Some(unread), ..Default::default() });
+        let data = view(&app, &AttentionMap::compute(&app.client.state), None);
+        assert_eq!(data["pill"]["rowIds"].as_array().unwrap().contains(&id), unread);
+        let worker = data["groups"].as_array().unwrap().iter()
+            .flat_map(|group| group["rows"].as_array().unwrap())
+            .find(|row| row["id"] == id).unwrap();
+        assert_eq!(worker["mark"], "failed");
+        assert_eq!(worker["unseen"], unread);
+    }
+}
+
 #[cfg(test)]
 mod budget_tests {
     //! The budget line in the WPF view (P352): both limits, which ran out, the time-limit menu.

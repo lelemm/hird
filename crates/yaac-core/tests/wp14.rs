@@ -132,7 +132,7 @@ fn the_unseen_mark_lives_in_the_hub_clears_on_open_and_yields_to_louder_marks() 
     common::settle(&mut c, &hub);
     let map = AttentionMap::compute(&c.state);
     assert!(yaac_core::attention::display(&c.state, &map, &billing).unseen);
-    // Needs you, running, failed and paused win: the mark is kept, but not drawn.
+    // Needs you, running and paused win: the mark is kept, but not drawn.
     for (k, why) in [(threads::fix(), "needs you"), (threads::orchestrator(), "running")] {
         unseen(&mut c, &k);
         assert!(c.state.is_unseen(&k));
@@ -378,4 +378,23 @@ fn running_only_keeps_running_and_floated_threads() {
     assert_eq!(group_titles(&c, Ordering { unseen_first: false, ..only }, "api"), ["CI integration"]);
     // Off again: everything is back.
     assert_eq!(group_titles(&c, Ordering::default(), "api").len(), 2);
+}
+
+#[test]
+fn a_failed_turn_has_the_same_unseen_display_and_read_actions_as_done() {
+    use yaac_core::attention::{display, Mark};
+    let (mut c, hub) = boot();
+    let key = threads::billing();
+    c.state.threads.get_mut(&key).unwrap().summary.state = yaac_protocol::ThreadState::Failed;
+    unseen(&mut c, &key);
+    let d = display(&c.state, &AttentionMap::compute(&c.state), &key);
+    assert_eq!(d.mark, Mark::Failed);
+    assert!(d.unseen);
+    c.set_view(&key, ViewPatch { unseen: Some(false), ..Default::default() });
+    assert!(!display(&c.state, &AttentionMap::compute(&c.state), &key).unseen);
+    unseen(&mut c, &key);
+    assert!(display(&c.state, &AttentionMap::compute(&c.state), &key).unseen);
+    c.open(&key);
+    common::settle(&mut c, &hub);
+    assert!(!c.state.is_unseen(&key));
 }

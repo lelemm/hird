@@ -205,7 +205,7 @@ pub struct ThreadDisplay {
     /// Held by another program or client: read-only here.
     pub read_only: bool,
     /// Its last turn ended while nobody looked (D114): the cornflower outline. Not drawn
-    /// while the thread needs the user, is paused, failed, or running — those marks already
+    /// while the thread needs the user, is paused or running — those marks already
     /// say more, and win where both would be drawn.
     pub unseen: bool,
     /// Running in fast mode (D125), as the target reports it: the spinner is yellow and
@@ -235,9 +235,9 @@ pub fn display(state: &AppState, map: &AttentionMap, key: &ThreadKey) -> ThreadD
 }
 
 /// Whether the unseen outline is drawn beside this mark (D114's precedence): needs you,
-/// paused, failed and running take precedence.
+/// paused and running take precedence. Failed retains the unread outline like Done.
 pub fn unseen_shows(mark: Mark) -> bool {
-    !matches!(mark, Mark::NeedsYou | Mark::Paused | Mark::Failed | Mark::Running)
+    !matches!(mark, Mark::NeedsYou | Mark::Paused | Mark::Running)
 }
 
 /// The mark from the thread's own state, without attention.

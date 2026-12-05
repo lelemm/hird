@@ -273,14 +273,13 @@ pub fn pill(panel: &AgentsPanel, cap: usize) -> PillLayout<'_> {
 }
 
 /// The Android rail retains the shared priority and geometry, with only actionable agents,
-/// failed agents and unread completions. The full set remains available in Related agents.
+/// unread completions (including failures). The full set remains available in Related agents.
 pub fn activity_pill(panel: &AgentsPanel, cap: usize) -> PillLayout<'_> {
     pill_with(panel, cap, activity_pill_row, |_| true)
 }
 
 pub fn activity_pill_row(row: &AgentRow) -> bool {
-    Liveness::of(row).alive() || row.display.mark == Mark::Failed
-        || (row.display.mark == Mark::Done && row.display.unseen)
+    Liveness::of(row).alive() || (Liveness::of(row) == Liveness::Finished && row.display.unseen)
 }
 
 fn pill_with(

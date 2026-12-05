@@ -219,9 +219,10 @@ editable title (under `ThreadRename`), origin, project, worktree, the links (*sp
   · done`, `↗ [billing-service · devbox] "…" · delivered`, `⧗ Waiting for [pill] [pill]`,
   `↙ [pill] reported back`), and mesh lines `→ CI integration · delivered`, `← billing-service ·
   Migration merged…`.
-- **The pill** sits in a reserved lane on the right edge. It groups active and failed agents
-  and unread completions. It shows running spinners, waiting and failure marks, needs-you
+- **The pill** sits in a reserved lane on the right edge. It groups active agents
+  and unread completions, including failed turns. It shows running spinners, waiting and failure marks, needs-you
   marks, unread rings, and message direction. The overflow counts agents eligible for the rail.
+  Reading a failed turn removes it from the rail and its count, just like a done turn.
   Related agents still lists the completed and inactive agents. Scroll the pill when it is short.
 - **The timeline** uses dashes in the left gutter. Hold and scrub to preview a prompt, then
   release on a dash to jump.

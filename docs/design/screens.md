@@ -146,9 +146,10 @@ the row (sidebar, docked panel, the strip's hover card) and a **ring** around th
 A turn running in **fast mode** (D125) keeps the running spinner, drawn in the **fast** yellow
 and turning once per 1.8 s instead of 2.5 s — in the sidebar, the strip, the agents panel, and
 the thread header. Whether a turn is fast comes from the thread's summary (`fast`), never from
-the window's own toggle. Needs you, paused, failed and running
+the window's own toggle. Needs you, paused and running
 take precedence: while a thread shows one of those marks the outline is not drawn (the mark
-is kept and returns once the louder state has passed).
+is kept and returns once the louder state has passed). Failed turns retain the outline until
+read, like done turns. A read failure joins the inactive fold; a new unseen failure returns.
 
 ### Needing the user outranks everything
 
