@@ -8,13 +8,13 @@ and gives every agent the tools to work with the others. A Codex thread can hand
 Claude workers on a GPU box, wait for them, and tell a thread on another server when it is done.
 You see every message they exchange, in both transcripts.
 
-![The orchestrator thread in dark and light: three Claude workers it started, messages it sent and received, and the Related agents panel docked on the right with the orchestration's budget](docs/images/readme/agent-mesh-orchestrator.png)
+![The orchestrator thread in dark and light: workers it started, messages it sent and received, and the Related agents panel docked on the right with the orchestration's budget](docs/images/readme/agent-mesh-orchestrator.png)
 
-<sub>Every screenshot shows the dark theme on the left and the light theme on the right. All data is
-the built-in demo (`yaac --demo`).</sub>
+<sub>Desktop screenshots show the dark theme on the left and the light theme on the right. All
+screenshots use synthetic demo data.</sub>
 
-- **Native and small.** A Rust window drawn with egui, with software rendering available on machines
-  without a GPU. It uses no CPU while idle and reads from a local cache on start.
+- **Native and small.** The desktop window uses egui, with Mesa software OpenGL available on Windows
+  machines without a GPU. It uses no CPU while idle and reads from a local cache on start.
 - **One connection per target.** Each machine gets one SSH session or one `wsl.exe`, and nothing
   else. Every thread, upload, terminal and browser tab is multiplexed over it.
 - **Nothing is lost while you are away.** Turns keep running when the window closes. The daemon on
@@ -23,7 +23,7 @@ the built-in demo (`yaac --demo`).</sub>
 - **Nothing about models is hardcoded.** Models, effort levels and what each model can do come from
   the target at runtime.
 
-**Contents:** [Feature tour](#feature-tour) · [Install](#install) · [Where the UI runs](#where-the-ui-runs) ·
+**Contents:** [Feature tour](#feature-tour) · [Android](#android) · [Install](#install) · [Where the UI runs](#where-the-ui-runs) ·
 [Extending to Linux and macOS](#extending-to-linux-and-macos) · [Building](#building-from-source) ·
 [Status and docs](#project-status-and-documentation)
 
@@ -49,11 +49,13 @@ and the in-app browser (see [the side pane](#the-side-pane-browser-files-diffs-t
 
 A thread that has a parent, workers or contacts shows a narrow **pill** on the right edge of the
 chat. It has one icon per related agent, in three clusters: *spawned by*, *workers* and *in
-contact with*. Small arrows show messages in flight, and a red mark shows an agent that needs you.
+contact with*. Small arrows show messages in flight, and a red attention mark shows an agent that needs you.
+Failed turns retain their red failure mark and are treated as unread completions until read.
 Hover over the pill and it becomes a **card**. **Dock** it and it becomes a resizable panel listing
 each agent's state, branch, git changes, provider, model, target and latest activity. Rest on a
 row for two seconds to preview that agent's transcript without leaving your thread. Harness
-sub-agents (Claude Code's and Codex's own) are listed next to YAAC workers.
+sub-agents (Claude Code's and Codex's own) are listed next to YAAC workers. Inactive agents can be
+revealed with **Show N inactive agents**.
 
 Every orchestration has a **budget**: the turns its agents start, and the time since a person last
 acted on it. When the budget runs out nothing is cancelled. Running turns finish, further agent
@@ -62,6 +64,8 @@ ask / allow* control and its permission prompt.
 
 ![The Related agents card over the transcript: workers with their latest activity, contacts, and the budget line showing 41 of 100 agent turns and 3 h since you acted with a 12 h limit](docs/images/readme/related-agents-card-budget.png)
 
+![The docked Related agents panel folding completed agents under Show 21 inactive agents](docs/images/readme/inactive-agents.png)
+
 ### Threads and the sidebar
 
 A thread is one conversation of one provider. The sidebar is a flat list under sticky headers,
@@ -69,10 +73,13 @@ grouped by machine, project and worktree, each level switchable. Every row shows
 branch, files added, modified and deleted, unpushed and unpulled commits, and how many workers it
 has. Threads that need you float to the top with a red mark, and **Ctrl+J** cycles through them.
 You can pin, mute (with a duration), archive, search, multi-select, and move threads between
-projects. YAAC also finds sessions you started in a terminal. A thread in use by another program is
-shown live and read-only until you **Take over**. The sidebar collapses to a narrow strip.
+projects. Custom project icons identify projects in the sidebar and the thread caption. YAAC also
+finds sessions you started in a terminal. A thread in use by another program is shown live and
+read-only until you **Take over**. The sidebar collapses to a narrow strip.
 
-![The sidebar with pinned, project and machine groups, git counts on each row, an offline machine with Retry, and the agents pill on the open thread](docs/images/readme/threads-sidebar.png)
+![The sidebar with project icons, grouped threads and git counts](docs/images/readme/threads-sidebar.png)
+
+![Settings → Projects with custom project icons](docs/images/readme/projects-settings.png)
 
 ### The composer
 
@@ -94,18 +101,21 @@ shown live and read-only until you **Take over**. The sidebar collapses to a nar
 
 ![The composer in ! mode: a monospace command with the target and folder above it, Run, and the hint "Runs here, then Claude answers"](docs/images/readme/composer-shell-command.png)
 
-![Two attachments uploading in the composer: a log file at 62 % and an image thumbnail](docs/images/readme/composer-attachments.png)
+![Two attachments in the composer: a log file uploading at 62 % and a plot image](docs/images/readme/composer-attachments.png)
 
 ### Approvals and questions
 
 When an agent asks to run a command or edit files, or asks you a question, the request is written
 to disk on the target before anything else happens to it. It is never dropped, auto-answered or
 timed out. Approval keys act only on the card that has focus, so pressing Enter in the composer
-never approves anything. If the connection drops while you answer, the card says the outcome is
-unknown and never sends the answer again. The one exception is a thread you put in the harness's
-never-ask mode: there YAAC approves tool calls, records each one and shows it.
+never approves anything. When supported, **Don’t answer** dismisses a question without supplying a
+response; some harnesses require stopping the turn instead. If the connection drops while you answer,
+the card says the outcome is unknown and never sends the answer again. The one exception is a thread
+you put in the harness's never-ask mode: there YAAC approves tool calls, records each one and shows it.
 
-![An approval card for "cargo fix --allow-dirty" with Allow once, Allow for this thread and Deny](docs/images/readme/approval-card.png)
+![A command approval card with a recursive-deletion warning, an explanation and Allow once, Allow for this thread and Deny](docs/images/readme/approval-card.png)
+
+![A question card with choices and the option not to answer](docs/images/readme/question-card.png)
 
 ### Fork and handoff
 
@@ -133,7 +143,7 @@ tabs:
   macOS. Terminal tabs live in the side pane, and a **terminal panel** sits under the composer
   (Ctrl+`). It handles full-screen programs like `vim`, `htop` and `tmux`.
 
-![A Vite dev server on the target shown in the browser tab beside the chat](docs/images/readme/side-pane-browser.png)
+![A project documentation page on a target dev server shown in the browser tab beside the chat](docs/images/readme/side-pane-browser.png)
 
 ![A diff tab for src/app.rs with unified and side-by-side modes](docs/images/readme/side-pane-diff.png)
 
@@ -151,11 +161,11 @@ pull request tools through the mesh.
 
 ### Rate limits
 
-The bottom of the sidebar shows the plan rate limits of every account your targets use. Each window
-shows as a bar with the share used and the time until reset. An account used on several targets
-appears once. Hover for exact values and reset times in your local time.
+The bottom of the sidebar shows a compact usage indicator. Open the usage popover to see each
+account’s rate-limit windows, the share used and reset times in your local time. An account used
+on several targets appears once. The popover also reports hub and target connection status.
 
-![The rate-limit panel with Claude and Codex accounts and the tooltip of one account](docs/images/readme/rate-limits.png)
+![The usage popover with Claude and Codex account limits, reset times and hub connection status](docs/images/readme/rate-limits.png)
 
 ### Commander and rebindable keys
 
@@ -185,12 +195,37 @@ your agents keep messaging and spawning each other. Open it again and everything
 there. On Windows the window can also stay in the tray. The tray icon shows a badge when a thread
 needs you.
 
-### Themes, renderers and updates
+### Themes, graphics backends and updates
 
 Dark, light, or follow the system, and a font size. **Settings → Window** shows which
-egui graphics backend is in use and reports any fallback. On Windows, YAAC checks GitHub Releases at start and every ten minutes, verifies the
-installer against the release manifest, and installs when you say so. The hub then updates each
-target's `yaacd` once it is idle.
+egui graphics backend is in use and reports any fallback. The desktop ships only egui.
+On software-only Windows sessions Automatic uses the bundled Mesa llvmpipe OpenGL driver,
+falling back to Direct3D 12 (WARP) if Mesa cannot start. On Windows and Linux, released desktop builds check GitHub
+Releases at start and every ten minutes, verify the download against the release manifest, and
+install when you say so. The hub then updates each target's `yaacd` once it is idle.
+
+## Android
+
+The Android app is a native Jetpack Compose client of the same YAAC hub, over Tailscale.
+On a phone or tablet you can follow your threads, inspect related agents, send messages, and
+answer approvals and questions while the hub and harnesses keep running on your computers.
+You can save several hubs and switch between them. The APK and the hub must be from the same
+build.
+
+<p align="center">
+  <img src="docs/images/readme/android-threads-dark.png" width="240" alt="Android thread list with project icons, git counts and usage indicators">
+  <img src="docs/images/readme/android-chat-dark.png" width="240" alt="Android orchestrator chat in dark theme with the related agents rail and a pending approval">
+  <img src="docs/images/readme/android-chat-light.png" width="240" alt="The Android orchestrator chat in light theme">
+</p>
+<p align="center"><sub>Thread list · Orchestrator chat in dark and light</sub></p>
+
+<p align="center">
+  <img src="docs/images/readme/android-composer-light.png" width="240" alt="Android composer with an unsent draft and send controls">
+  <img src="docs/images/readme/android-projects-dark.png" width="240" alt="Android Settings → Projects with project icons">
+</p>
+<p align="center"><sub>Composer · Project settings</sub></p>
+
+→ [Android documentation](docs/14-android.md) · [Build and connection guide](android/README.md)
 
 ## Install
 
@@ -200,7 +235,11 @@ administrator rights. The installer is not code-signed yet, so SmartScreen asks 
 Run anyway*). What goes where, the login entry, upgrades and uninstall:
 [docs/install.md](docs/install.md).
 
-**Linux:** no package yet. [Build from source](#building-from-source).
+**Android:** download the matching `yaac-android-<version>-build.<id>.apk` from the
+same release as your hub.
+
+**Linux:** download `yaac-linux-x86_64.tar.gz` and the matching `manifest.json`. Extract the archive
+and run its per-user installer; see [docs/install.md](docs/install.md#linux-desktop-on-arch).
 
 Then install the harnesses you want on each target (`codex`, `claude`) and sign in to them there.
 YAAC installs `yaacd` on its own.
@@ -209,8 +248,9 @@ YAAC installs `yaacd` on its own.
 
 | Host | Front ends | Status |
 | --- | --- | --- |
-| **Windows 10/11** | egui on OpenGL (glow), or wgpu on Direct3D 12, Vulkan or OpenGL. Software fallback on WARP. | The released, packaged platform: installer, tray, single-instance window, hub at login, in-app updater, embedded browser. Targets: local Windows, SSH, WSL. |
-| **Linux** | egui (glow or wgpu; software through lavapipe/llvmpipe), on X11 or Wayland. | Developed and tested under **WSLg** (Weston), not on a native desktop. The hub, Unix-socket attach, XDG autostart and `notify-send` notifications are implemented and covered by the Linux test suite. No tray and no updater, and **no package**: build from source. The embedded browser needs a CEF runtime you stage yourself ([crate guide](crates/yaac-preview/README.md)). Targets: local Linux and SSH. |
+| **Windows 10/11** | egui on OpenGL (glow), or wgpu on Direct3D 12, Vulkan or OpenGL. Mesa llvmpipe for software-only sessions, with WARP fallback. | Released, packaged desktop platform: installer, tray, single-instance window, hub at login, in-app updater, embedded browser. Targets: local Windows, SSH, WSL. |
+| **Linux** | egui (glow or wgpu; software through lavapipe/llvmpipe), on X11 or Wayland. | Released x86_64 Linux desktop archive and headless hub. Supports X11 and Wayland, Unix-socket attach, systemd user service or XDG autostart, notifications and updater. No tray. The embedded browser needs a CEF runtime you stage yourself ([crate guide](crates/yaac-preview/README.md)). Targets: local Linux and SSH. |
+| **Android 10+** | Jetpack Compose, sharing the Rust window controller. | Released APK; connects to an existing hub over Tailscale (same build). |
 | **macOS** | egui (glow or wgpu, through eframe). | Not packaged or tested. The code keeps macOS in mind in a few places (paths under `~/Library/Application Support`, `open` for URLs, Node.js runtimes for Darwin targets), but nobody runs it. |
 
 ### Microphone routing for Linux dictation
@@ -240,9 +280,9 @@ Exec=env ALSA_CONFIG_PATH=/home/your-user/.config/yaac/alsa-pipewire.conf /home/
 
 ### Extending to Linux and macOS
 
-**The short answer:** the core already runs on Linux, so the remaining work is mostly packaging and
-desktop integration. macOS needs the same, plus Apple's signing and bundle rules, and a different
-layout for the browser host.
+**The short answer:** Linux already has a desktop release and updater; remaining work is mostly
+additional package formats and desktop integration. macOS still needs packaging, Apple's signing
+and bundle rules, and a different layout for the browser host.
 
 What is already portable:
 
@@ -261,26 +301,25 @@ What is already portable:
   and musl) and macOS (x64 and arm64) (`crates/yaac-transport/src/runtime.rs`), so macOS and Linux
   machines work as SSH targets today.
 
-What is Windows-only, and what each piece would need:
+Desktop portability: what is already implemented and what remains:
 
 | Piece | Where | Linux | macOS | Effort |
 | --- | --- | --- | --- | --- |
-| **Packaging** | `installer/yaac.iss` (Inno Setup), `scripts/build-installer.sh`, release workflow builds only `x86_64-pc-windows-gnu` | AppImage, `.deb`/`.rpm` or Flatpak, plus a Linux job in the release workflow | A `.app` bundle and a `.dmg`, **code signing and notarisation** (Apple Developer ID), universal or per-arch builds | Linux small–medium · macOS medium |
-| **Updater** | `crates/yaac-app/src/updater.rs` (compiled everywhere, started only on Windows; it runs the Inno installer) | Per-format: let the package manager or AppImage update handle it, or extend the manifest with Linux artefacts | Sparkle-style flow, or download a signed `.dmg` | small–medium |
+| **Packaging** | `installer/yaac.iss` (Inno Setup), `scripts/build-installer.sh`, release workflow also builds the Linux desktop archive | Archive available; optional AppImage, `.deb`/`.rpm` or Flatpak | A `.app` bundle and a `.dmg`, **code signing and notarisation** (Apple Developer ID), universal or per-arch builds | Linux small–medium · macOS medium |
+| **Updater** | `crates/yaac-app/src/updater.rs` | Implemented for the release archive; package-managed builds defer to the package manager | Sparkle-style flow, or download a signed `.dmg` | small–medium |
 | **Tray** | `crates/yaac-app/src/tray.rs`; `tray-icon` is a Windows-only dependency in `crates/yaac-app/Cargo.toml` | `tray-icon`'s `ksni` (StatusNotifier) backend, with a check that a StatusNotifier host exists (P74; WSLg has none) | `tray-icon` supports the macOS menu bar; enable it and test hide-on-close | small |
-| **Login start for the hub** | `crates/yaac-hub/src/autostart.rs`: Windows `Run` key, XDG `.desktop` elsewhere | Done (XDG autostart) | Needs a `launchd` LaunchAgent plist: today macOS would get the XDG file, which does nothing there | small |
+| **Login start for the hub** | `crates/yaac-hub/src/autostart.rs`: Windows `Run` key, XDG `.desktop` elsewhere | Done (systemd user service or XDG autostart) | Needs a `launchd` LaunchAgent plist: today macOS would get the XDG file, which does nothing there | small |
 | **Hub notifications** (a thread needs you, no window open) | `crates/yaac-hub/src/notify.rs` | Done (`notify-send`); Windows toasts are not implemented yet either | Not implemented (`osascript` or `UserNotifications`) | small |
 | **Single instance and quit signal** | `crates/yaac-winsys` (Windows named event) and `tray.rs` | A lock or socket next to the hub's | Same as Linux | small |
 | **Embedded browser (CEF)** | `crates/yaac-preview`, `scripts/build-preview-runtime.sh` / `stage-cef-runtime.sh` (`linux64` and `windows64` only) | Works for development. Needs the ~333 MB runtime packaged with the app | CEF on macOS requires a framework bundle and separate helper `.app`s, signed and notarised; the host would need a new launch path | Linux medium · macOS large |
-| **WPF development preview** | `tools/wpf-preview`, `crates/yaac-app/src/view_controller.rs` | Not applicable; egui is the front end | Not applicable | — |
 | **WSL targets** | `crates/yaac-transport/src/wsl.rs` (`wsl.exe`) | Not applicable | Not applicable | — |
 | **Console attach, pipe ownership checks** | `crates/yaac-winsys` | Not needed (Unix sockets and file modes) | Not needed | — |
 
-**Rough effort, easiest first:** a **Linux package** (AppImage or `.deb`, and a CI job) is
-the smallest step. Next comes a **Linux tray**. Then a **macOS build that runs** (launchd entry,
+**Rough effort, easiest first:** additional **Linux package formats** (AppImage or `.deb`) and a
+**Linux tray**. Then a **macOS build that runs** (launchd entry,
 notifications, `.app` bundle). After that, **macOS signing and notarisation**. The largest is the
-**embedded browser on macOS**. Running on a native Linux desktop (GNOME and KDE, X11 and Wayland)
-rather than WSLg also needs a round of testing, notably for clipboard file paste on Wayland
+**embedded browser on macOS**. Further desktop-environment coverage is useful, notably for
+clipboard file paste on Wayland
 ([06-attachments](docs/06-attachments.md)).
 
 ## Building from source
@@ -306,12 +345,13 @@ exe to a Windows folder before running it. `yaac.exe hub` and `yaac.exe --demo -
 print to the terminal they are started from. The installer is built with
 `scripts/build-installer.sh` ([docs/install.md](docs/install.md)).
 
-The screenshots in this README come from `yaac --demo --screenshots <dir> --only <scenes>`
+The desktop screenshots in this README come from `yaac --demo --screenshots <dir> --only <scenes>`
 (`crates/yaac-app/src/screenshot.rs`).
 
 ## Project status and documentation
 
-YAAC is young and moving fast. It is released for Windows as `0.1.0` builds and changes often. The design lives in [`docs/`](docs/README.md), which is the
+YAAC is young and moving fast. It is released for Windows, Linux and Android as `0.1.0` builds
+and changes often. The design lives in [`docs/`](docs/README.md), which is the
 specification. Start with the [overview](docs/01-overview.md) and the
 [agent mesh](docs/10-agent-mesh.md). Decisions, and the proposals awaiting the owner, are in
 [`docs/decisions.md`](docs/decisions.md). The original design-phase introduction is kept as
@@ -331,6 +371,7 @@ specification. Start with the [overview](docs/01-overview.md) and the
 | [11 Web preview](docs/11-preview.md) | The embedded browser and its agent tools |
 | [12 Files](docs/12-files.md) | Files, file and diff tabs, Add to composer |
 | [13 Terminal](docs/13-terminal.md) | Terminal tabs, the panel, `!` commands |
+| [14 Android](docs/14-android.md) | Mobile client, hub connection, saved hubs |
 | [Install](docs/install.md) | The Windows installer, releases, updating |
 
 Agents working in this repository: read [`AGENTS.md`](AGENTS.md) / [`CLAUDE.md`](CLAUDE.md) first.
