@@ -8,6 +8,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.input.pointer.pointerInput
@@ -79,7 +81,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 /** A01: the list (the desktop sidebar), the home screen at compact width. */
-@OptIn(ExperimentalFoundationApi::class, FlowPreview::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class, FlowPreview::class)
 @Composable
 fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) -> Unit, openThread: (String) -> Unit, onNeeds: () -> Unit, onClose: (() -> Unit)? = null) {
     val c = LocalYaac.current
@@ -210,8 +212,33 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
             } else {
                 // Dialogs integrators raised without a thread (P418), above every thread.
                 if (shell["inbox"].list.isNotEmpty()) item("inbox") { InboxRows(shell["inbox"], send) }
-                for (section in sections) {
+                for ((index, section) in sections.withIndex()) {
                     val sid = section["id"].str
+                    if (selection.isEmpty() && section["emptyGroup"].flag()) {
+                        if (sections.getOrNull(index - 1)?.get("emptyGroup").flag()) continue
+                        val run = sections.drop(index).takeWhile { it["emptyGroup"].flag() }
+                        item("empty-groups:$sid") {
+                            androidx.compose.runtime.key(startup) {
+                                FlowRow(Modifier.fillMaxWidth().padding(horizontal = metrics.panelInset),
+                                    horizontalArrangement = Arrangement.spacedBy(metrics.s)) {
+                                    for (empty in run) {
+                                        val heading = empty["header"].obj() ?: continue
+                                        val title = heading["label"].str
+                                        val actions = heading["actions"].objects
+                                        val action = if (startup.readOnly || actions.isEmpty()) Modifier else
+                                            Modifier.clickable(onClickLabel = "Group actions", role = Role.Button) {
+                                                headerMenu = JsonObject(mapOf("sectionId" to JsonPrimitive(empty["id"].str), "header" to heading))
+                                            }
+                                        Box(Modifier.then(action).widthIn(min = metrics.touch).heightIn(min = metrics.touch)
+                                            .padding(horizontal = metrics.xs), contentAlignment = Alignment.CenterStart) {
+                                            T(title, type.small, c.muted)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        continue
+                    }
                     val header = section["header"].obj()
                     if (header != null) stickyHeader(key = "section:$sid") {
                         androidx.compose.runtime.key(startup) {
@@ -244,7 +271,9 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
                         }
                     }
                     items(section["older"].objects, key = { "older:$sid:" + it["id"].str }) { older ->
-                        OlderSessionLine(older) { sectionAction(sid, it) }
+                        androidx.compose.runtime.key(startup) {
+                            OlderSessionLine(older) { sectionAction(sid, it) }
+                        }
                     }
                 }
             }
@@ -313,9 +342,14 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
     }
     rowMenu?.let { row ->
         val title = listOfNotNull(row["title"].text, row["detail"].text).joinToString("\n")
-        ActionSheet(title, ActionItem.list(row["actions"]), { rowMenu = null }) { a ->
-            if (a.id == "copyId") clipboard.setText(AnnotatedString(row["copyId"].text ?: row["id"].str))
-            else send("sidebar.action", mapOf("action" to a.id, "ids" to listOf(row["id"].str)))
+        val selectThread = ActionItem("local.selectThread", "Select thread", true, null, false, null, emptyList(), false)
+            .takeIf { row["id"].str in visibleIds }
+        ActionSheet(title, ActionItem.list(row["actions"]) + listOfNotNull(selectThread), { rowMenu = null }) { a ->
+            when (a.id) {
+                "local.selectThread" -> toggle(row["id"].str)
+                "copyId" -> clipboard.setText(AnnotatedString(row["copyId"].text ?: row["id"].str))
+                else -> send("sidebar.action", mapOf("action" to a.id, "ids" to listOf(row["id"].str)))
+            }
         }
     }
     headerMenu?.let { m ->
@@ -339,12 +373,19 @@ private fun OlderSessionLine(line: JsonObject, onAction: (ActionItem) -> Unit) {
         return
     }
     val action = ActionItem.of(line) ?: return
-    Row(Modifier.fillMaxWidth().padding(horizontal = metrics.xs), verticalAlignment = Alignment.CenterVertically) {
-        MenuRow(action) { onAction(action) }
-    }
-    ActionItem.of(line["secondary"])?.let { secondary ->
-        TextAction(secondary.label, secondary.enabled, style = caption,
-            modifier = Modifier.padding(start = metrics.panelInset).heightIn(min = metrics.touch)) { onAction(secondary) }
+    val secondary = ActionItem.of(line["secondary"])
+    Row(Modifier.fillMaxWidth().padding(start = metrics.panelInset, end = metrics.s),
+        verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).clip(RoundedCornerShape(metrics.controlRadius))
+            .clickable(enabled = action.enabled, role = Role.Button) { onAction(action) }
+            .heightIn(min = metrics.touch).padding(vertical = metrics.xs),
+            verticalArrangement = Arrangement.Center) {
+            T(action.label, caption, if (action.enabled) c.muted else c.unavailable)
+            action.detail?.takeIf { it != action.label }?.let { T(it, caption, c.muted) }
+        }
+        if (secondary != null) {
+            TextAction(secondary.label, secondary.enabled, style = caption) { onAction(secondary) }
+        }
     }
 }
 
@@ -411,7 +452,6 @@ private fun SectionHeader(header: JsonObject?, collapsed: Boolean, outlined: Boo
             }
         }
         ActionItem.of(header["primary"])?.let { a -> TextAction(a.label, a.enabled, style = type.small) { onPrimary(a) } }
-        if (hasMenu) ListIconAction("more-vertical", "Group actions", c.muted, onClick = onHold)
     }
 }
 
@@ -472,8 +512,10 @@ private fun ThreadRow(row: JsonObject, selected: Boolean = false, onMark: (() ->
     val shape = RoundedCornerShape(metrics.controlRadius)
     var m = Modifier.fillMaxWidth().padding(horizontal = metrics.xs).clip(shape)
     if (selected) m = m.background(c.selection) else if (open) m = m.background(c.selected)
+    val hasMark = selected || tone in setOf("running", "needs", "needsYou", "waiting", "background", "paused", "done", "failed", "offline", "off")
+
     val detail = row["detail"].text
-    val hasMeta = line2 != null || detail != null
+    val hasMeta = line2 != null || detail != null || row["badge"].obj() != null
     val rowHeight = if (hasMeta) metrics.twoLine else metrics.oneLine
     Row(
         m.tapAndHold(onOpen, onHold)
@@ -485,47 +527,51 @@ private fun ThreadRow(row: JsonObject, selected: Boolean = false, onMark: (() ->
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // The multi-selection bar on the left edge.
-        Box(Modifier.width(metrics.dp("line", "multi", 3f)).fillMaxHeight().background(if (selected) c.focus else Color.Transparent))
-        Box(Modifier.width(if (onMark != null) metrics.touch else metrics.xl).fillMaxHeight().then(if (onMark != null) Modifier.clickable(onClickLabel = if (selected) "Deselect" else "Select", onClick = onMark) else Modifier),
-            contentAlignment = Alignment.Center) {
-            if (selected) DesignIcon("check", c.text) else
-                ListStateMark(tone, fast = row["fast"].flag(), ultrafast = row["ultrafast"].flag())
-        }
-        Column(Modifier.weight(1f).padding(vertical = metrics.xs)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                    UnseenSlot(unseen)
-                    T(row["title"].str, if (unseen) type.rowTitle else type.ui, if (dim) c.muted else c.text,
-                        maxLines = 1, modifier = Modifier.weight(1f, fill = false))
-                    // In use elsewhere (D140): watched, not sent to.
-                    if (row["readOnly"].flag()) { Spacer(Modifier.width(metrics.xs)); DesignIcon("lock", c.muted, Modifier.semantics { contentDescription = "Read-only" }) }
-                    row["badge"].obj()?.let { badge -> Spacer(Modifier.width(metrics.s)); PrBadge(badge, prAction, prOthers, prMenu) }
-                }
-                row["right"].text?.takeIf { it.isNotBlank() }?.let { Spacer(Modifier.width(metrics.s)); T(it, type.small, c.muted, maxLines = 1, modifier = Modifier.weight(0.55f, fill = false)) }
+        if (hasMark) {
+            Box(Modifier.width(metrics.dp("line", "multi", 3f)).fillMaxHeight().background(if (selected) c.focus else Color.Transparent))
+            Box(Modifier.width(if (onMark != null) metrics.touch else metrics.xl).fillMaxHeight()
+                .then(if (onMark != null) Modifier.clickable(onClickLabel = if (selected) "Deselect" else "Select", onClick = onMark) else Modifier),
+                contentAlignment = Alignment.Center) {
+                if (selected) DesignIcon("check", c.text) else
+                    ListStateMark(tone, fast = row["fast"].flag(), ultrafast = row["ultrafast"].flag())
             }
-            if (line2 != null) {
-                Row(Modifier.padding(start = metrics.unreadDot + metrics.xs), verticalAlignment = Alignment.CenterVertically) {
-                    Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                        // The harness mark (its real logo in its colour), then the branch.
-                        line2["logo"].text?.let { Logo(it, parseColor(line2["logoColor"].text) ?: c.muted, size = metrics.icon); Spacer(Modifier.width(metrics.xs)) }
-                        line2["branch"].text?.let { branch ->
-                            DesignIcon("branch", c.muted)
-                            Spacer(Modifier.width(metrics.xs))
-                            T(branch, type.small, c.muted, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
-                        }
-                        GitCounts(line2)
-                        if (line2["branch"].text == null) detail?.let {
-                            T(it, type.small, c.muted, maxLines = 1)
-                        }
-                    }
-                    val workers = line2["workers"].int ?: 0
-                    if (workers > 0) {
-                        DesignIcon("people", c.muted, Modifier.semantics { contentDescription = "Workers" })
-                        Spacer(Modifier.width(metrics.xs))
-                        T(workers.toString(), type.small, c.muted)
-                    }
+        } else Spacer(Modifier.width(metrics.panelInset - metrics.xs))
+        Column(Modifier.weight(1f).padding(vertical = metrics.xs)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(metrics.xs), verticalAlignment = Alignment.CenterVertically) {
+                T(row["title"].str, if (unseen) type.rowTitle else type.ui, if (dim) c.muted else c.text,
+                    maxLines = 1, modifier = Modifier.weight(1f))
+                if (row["readOnly"].flag()) {
+                    DesignIcon("lock", c.muted, Modifier.semantics { contentDescription = "Read-only" })
                 }
-            } else detail?.let { T(it, type.small, c.muted, maxLines = 1, modifier = Modifier.padding(start = metrics.unreadDot + metrics.xs)) }
+                if (unseen) UnseenSlot(true)
+                row["right"].text?.takeIf { it.isNotBlank() }?.let {
+                    T(it, type.small, c.muted, maxLines = 1, modifier = Modifier.widthIn(max = metrics.xxl * 3))
+                }
+            }
+            val badge = row["badge"].obj()
+            if (line2 != null || badge != null || detail != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(metrics.xs), verticalAlignment = Alignment.CenterVertically) {
+                    if (line2 != null) {
+                        val branch = line2["branch"].text
+                        Row(Modifier.weight(1f, fill = false), verticalAlignment = Alignment.CenterVertically) {
+                            line2["logo"].text?.let { Logo(it, parseColor(line2["logoColor"].text) ?: c.muted, size = metrics.icon); Spacer(Modifier.width(metrics.xs)) }
+                            if (branch != null) {
+                                DesignIcon("branch", c.muted)
+                                Spacer(Modifier.width(metrics.xs))
+                                T(branch, type.small, c.muted, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
+                            }
+                            GitCounts(line2)
+                            if (branch == null && detail != null) T(detail, type.small, c.muted, maxLines = 1)
+                        }
+                        val workers = line2["workers"].int ?: 0
+                        if (workers > 0) Row(horizontalArrangement = Arrangement.spacedBy(metrics.xs), verticalAlignment = Alignment.CenterVertically) {
+                            DesignIcon("people", c.muted, Modifier.semantics { contentDescription = "Workers" })
+                            T(workers.toString(), type.small, c.muted)
+                        }
+                    } else if (detail != null) T(detail, type.small, c.muted, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
+                    badge?.let { PrBadge(it, prAction, prOthers, prMenu) }
+                }
+            }
         }
         // Selected rows carry a drag handle at the right edge (A03): drag onto a group to move.
         if (selected && drag != null && row["draggable"].flag(true)) {

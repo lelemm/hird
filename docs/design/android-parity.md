@@ -286,11 +286,11 @@ the full list with search, grouping, project menus and pull-request badges.
 | Commander actions | Android touch route |
 | --- | --- |
 | Search threads, Find a thread, Previous / Next thread | Search by title or ID in the thread list, or tap the desired row. The medium-width strip has **Open thread list**. |
-| Next needs you, Next unseen finished thread | Tap **Needs you**. For unseen work, use **Grouping and order → Next unseen finished thread** or the same action in the thread menu. |
-| Jump to bottom, Previous / Next message | Tap **Jump to bottom** or **Latest messages** below the transcript. Scrub the gutter dashes or select the adjacent prompt in **Thread menu → Message timeline**. |
-| Back, Forward, History, Parent, Related agents | Use system Back and the Forward and History entries in the thread menu. Tap the parent link or open the Related agents pill and choose a row. |
+| Next needs you, Next unseen finished thread | Tap **Needs you**. For unseen work, use **Grouping and order → Next unseen finished thread** in the list. |
+| Jump to bottom, Previous / Next message | Tap **Jump to bottom** or **Latest messages** below the transcript. Scrub the gutter dashes and release on the adjacent prompt. |
+| Back, Forward, History, Parent, Related agents | Use system Back. Tap the parent link or open Related agents and choose a row. See the navigation omissions below. |
 | Settings, Settings page, Graphics, Theme, Zoom in/out/reset | Open Settings from the thread list or strip. Use **Window** for Graphics and **Appearance** for theme and font size. |
-| New thread, New thread in this project | Tap **New** in the list. Use **Thread menu → New thread in this project** to keep the current target, project, harness and model. |
+| New thread, New thread in this project | Tap **New** in the list or use the project’s **New Thread** action. Commander retains its current-project command for hardware-keyboard users. |
 | Rename, Copy thread ID, Pin, Mute, Archive, Delete, Dismiss, Fork, Take over, Move | Touch and hold a list row or open the thread menu. The header details include Copy thread ID, and the read-only banner offers Take over. |
 | Dismiss all in this temporary project, Move/Archive/Mute selected, Clear selection | Open the temporary project’s menu, or select rows by their state marks and use the selection bar and its menu. |
 | Check for the latest, Continue (budget), Expand/Collapse all tool lines, Copy message | Use **Thread menu → Check for the latest**, **Expand all tool lines**, **Collapse all tool lines**, or **Copy last agent message**. The read-only/unknown request and budget surfaces also provide recovery and Continue where available. |
@@ -301,8 +301,16 @@ the full list with search, grouping, project menus and pull-request badges.
 | Grouping, Discovered sessions, Order, Unseen first, Needs first, Running only, Show dismissed, Show archived | Open the list’s **Grouping and order** sheet, the project’s discovered-session action, or the Archived group. |
 | Copy selection | Touch and hold text, select the range, then use the Android selection toolbar’s **Copy**. |
 | Retry, Start WSL, Enable/disable target, Add SSH, Add WSL, Refresh providers | Use **Settings → Targets** and the stopped-WSL notice. Use **Settings → Providers** for the refresh. Target capabilities determine availability. |
-| Toggle terminal panel, New Terminal, New Terminal with Shell, Next / Previous terminal, Maximise terminal panel | Open the side-tab menu through **Open beside the chat** and select Terminal or a named shell. Open, select, close, and maximise tabs from the side tab bar. |
+| Toggle terminal panel, New Terminal, New Terminal with Shell, Next / Previous terminal, Maximise terminal panel | Open the side-tab add menu where the tab bar or expanded header offers it and select Terminal or a named shell. Open, select, close, and maximise tabs from the side tab bar. |
 | Hide to tray, Quit | Leave YAAC with Android Home. Enable **Settings → Window → Keep running in the background** to keep its notification, which also offers **Quit**. |
+
+## Android thread menu omissions
+
+The owner dropped **Open beside the chat**, **Message timeline**, **Forward**, the **Back
+history** and **Forward history** lists, **Next unseen finished thread**, and **New thread in
+this project** from the Android thread menu. System Back and the timeline’s scrub gesture
+remain. Existing keyboard routes retain their behavior. These are navigation conveniences.
+P597 still applies to public content, request states and actions.
 
 ## Functional parity follow-up
 

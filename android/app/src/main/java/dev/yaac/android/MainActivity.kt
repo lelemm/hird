@@ -555,7 +555,9 @@ private fun YaacApp(
                 // Builds that differ, across every saved hub (docs/17-updates.md): this phone to the
                 // newest hub's build, each older hub to this phone's, yaacd waiting for idle.
                 LaunchedEffect(shell) { dev.yaac.android.core.AppUpdates.observe(shell, BuildConfig.VERSION_NAME) }
-                if (conn?.mode == "hub") dev.yaac.android.ui.UpdateCardsOverlay(Modifier.align(Alignment.BottomCenter))
+                if (conn?.mode == "hub") {
+                    dev.yaac.android.ui.UpdateCardsOverlay(Modifier.align(Alignment.BottomCenter), visible = !settingsCover)
+                }
                 (if (stale && !shell["hub"]["unreachable"].flag()) "Updating…" else store.status)?.let { s ->
                     Box(Modifier.fillMaxWidth().statusBarsPadding().padding(top = metrics.startupStatusInset).align(Alignment.TopCenter), contentAlignment = Alignment.Center) {
                         T(s, LocalType.current.small, c.muted)

@@ -99,11 +99,15 @@ fun pillEntries(view: JsonElement?): List<PillEntry> {
         val (heading, glyph) = clusterDefaults(id)
         val shownGlyph = g["glyph"].text ?: glyph
         if (shownGlyph.isNotEmpty()) out += PillEntry.Cluster(id, shownGlyph, g["label"].text ?: heading)
-        for (r in visible) out += PillEntry.Agent(r["id"].str, r, marksOf(r))
+        for (r in visible) {
+            val marks = marksOf(r)
+            out += PillEntry.Agent(r["id"].str, r, marks.copy(unseen = r["pillUnseen"].flag(marks.unseen)))
+        }
     }
     val hidden = pill["hidden"].int ?: all.count { it["id"].str !in order }
     val alive = pill["alive"].int ?: 0
-    val firstHidden = pill["firstHiddenId"].text ?: all.firstOrNull { it["id"].str !in order }?.get("id").text
+    val firstHidden = if (pill["firstHiddenId"] != null) pill["firstHiddenId"].text
+        else all.firstOrNull { it["id"].str !in order }?.get("id").text
     if (hidden > 0) {
         if (hasGroup) out += PillEntry.Rule
         out += PillEntry.More(hidden, alive, (pill["needsYou"].int ?: 0) > 0, firstHidden)

@@ -77,7 +77,7 @@ fun SettingsScreen(
     onChangeHub: () -> Unit,
     keepScreenOn: Boolean,
     onKeepScreenOnChange: (Boolean) -> Unit,
-) {
+) = SettingsTypography {
     val c = LocalYaac.current
     val type = LocalType.current
     val metrics = LocalMetrics.current
@@ -92,7 +92,7 @@ fun SettingsScreen(
         else if (view["closeAllowed"].flag(true)) close()
     }
     BackHandler(onBack = ::back)
-    Column(Modifier.fillMaxSize().background(c.canvas).statusBarsPadding().imePadding()) {
+    Column(Modifier.fillMaxSize().background(c.canvas).statusBarsPadding().navigationBarsPadding().imePadding()) {
         Row(Modifier.fillMaxWidth().heightIn(min = metrics.touch).padding(horizontal = metrics.xs),
             verticalAlignment = Alignment.CenterVertically) {
             if ((settings && view["closeAllowed"].flag(true)) || (metrics.compact && onPage)) {
@@ -104,10 +104,10 @@ fun SettingsScreen(
                 else -> view["title"].text ?: title(page)
             }, type.title, modifier = Modifier.padding(horizontal = metrics.s))
         }
-        Row(Modifier.fillMaxSize()) {
+        Row(Modifier.weight(1f).fillMaxWidth()) {
             if (showPages) {
                 val nav = if (metrics.compact) Modifier.fillMaxWidth() else Modifier.width(metrics.dp("settings", "navWidth", 220f))
-                Column(nav.navigationBarsPadding().verticalScroll(rememberScrollState())) {
+                Column(nav.verticalScroll(rememberScrollState()).padding(bottom = metrics.l)) {
                     val inset = metrics.dp("settings", "navContentEdge", 20f)
                     val labels = view["pages"].objects.associate { it["id"].str to it["label"].str }
                     for (p in Pages) {
@@ -159,7 +159,7 @@ private fun SettingsPage(view: JsonElement?, send: (String, Any?) -> Unit, pageT
     val drafts = remember(view["page"].str) { mutableStateMapOf<String, String>() }
     if (view["mode"].str != "firstRun") {
         // Pages can be long (Keyboard has a row per binding): compose only what is on screen.
-        androidx.compose.foundation.lazy.LazyColumn(Modifier.widthIn(max = metrics.dp("shell", "columnMax", 800f)).fillMaxWidth().navigationBarsPadding(),
+        androidx.compose.foundation.lazy.LazyColumn(Modifier.widthIn(max = metrics.dp("shell", "columnMax", 800f)).fillMaxWidth(),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(start = metrics.panelInset, end = metrics.panelInset, bottom = metrics.xl)) {
             pageTitle?.let { item("pageTitle") { T(it, type.title, modifier = Modifier.padding(bottom = metrics.s)) } }
             view["detail"].text?.let { d -> item("detail") { T(d, type.ui, c.muted, modifier = Modifier.padding(top = metrics.xs)) } }
@@ -198,7 +198,7 @@ private fun SettingsPage(view: JsonElement?, send: (String, Any?) -> Unit, pageT
         }
         return
     }
-    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = metrics.panelInset).padding(bottom = metrics.xl)) {
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = metrics.panelInset).padding(bottom = metrics.xl)) {
         view["detail"].text?.let { T(it, type.ui, c.muted, modifier = Modifier.padding(top = metrics.xs)) }
         val top = view["actions"].objects
         if (top.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(metrics.xs)) { for (a in top) SettingsAction(a, null, send) }
@@ -249,8 +249,9 @@ internal fun SettingsRow(row: JsonObject, prefix: String, drafts: MutableMap<Str
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val width = maxWidth
         val cluster = (metrics.touch + metrics.xxl * 2) * rest.size + if (toggle == null) metrics.zero else metrics.touch
-        val inline = fields.isEmpty() && !form &&
-            width >= metrics.dp("settings", "nameColumnMin", 200f) + cluster
+        val nameColumn = metrics.dp("settings", "nameColumnMin", 200f)
+        val inline = fields.isEmpty() && !form && width >= nameColumn + cluster
+        val inlineStatus = inline && width >= nameColumn * 2 + cluster
         val flow = if (form) Modifier.clip(RoundedCornerShape(metrics.cardRadius)).background(c.panel).padding(metrics.panelInset) else Modifier
         Column(flow.fillMaxWidth().padding(bottom = metrics.xs)) {
             if (label != null || detail != null || status != null || (inline && rest.isNotEmpty())) {
@@ -260,8 +261,13 @@ internal fun SettingsRow(row: JsonObject, prefix: String, drafts: MutableMap<Str
                     Column(Modifier.weight(1f)) {
                         label?.let { T(it, if (row["bold"].flag()) type.rowTitle else type.ui, if (row["dimmed"].flag()) c.muted else c.text) }
                         detail?.let { T(it, type.small, c.muted) }
+                        if (!inlineStatus && status != null) {
+                            T(status, type.ui, c.tone(row["tone"].text, c.text), modifier = Modifier.padding(top = metrics.xs))
+                        }
                     }
-                    status?.let { T(it, type.ui, c.tone(row["tone"].text, c.text), modifier = Modifier.widthIn(max = width / 2)) }
+                    if (inlineStatus && status != null) {
+                        T(status, type.ui, c.tone(row["tone"].text, c.text), modifier = Modifier.widthIn(max = nameColumn))
+                    }
                     if (inline) actionButtons()
                     if ((inline || rest.isEmpty()) && toggle != null) SettingsAction(toggle, fieldValues, send)
                 }

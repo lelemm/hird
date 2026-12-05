@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -140,17 +141,43 @@ internal fun AgentsPill(view: JsonElement?, entries: List<PillEntry>, width: Dp,
 private fun PillAgent(e: PillEntry.Agent) {
     val c = LocalYaac.current
     val small = LocalType.current.small
+    val metrics = LocalMetrics.current
     val r = e.row
     val m = e.marks
-    Box(Modifier.padding(vertical = 3.dp).size(32.dp), contentAlignment = Alignment.Center) {
-        // Unseen completion: the cornflower ring (D114), at full strength even when finished.
-        if (m.unseen) Box(Modifier.size(28.dp).border(1.5.dp, c.unread, RoundedCornerShape(14.dp)))
-        Box(Modifier.alpha(if (m.finished) 0.45f else 1f)) {
-            r["logo"].text?.let { Logo(it, parseColor(r["logoColor"].text) ?: c.text, size = 20.dp) }
+    val mark = r["mark"].str
+    val status = when {
+        m.needsYou -> "needs-you"
+        mark == "waiting" || mark == "background" || mark == "failed" || mark == "done" -> mark
+        else -> null
+    }
+    Box(Modifier.padding(vertical = metrics.xs).size(metrics.xxl).semantics {
+        contentDescription = r["title"].text ?: e.id
+        stateDescription = listOfNotNull(
+            r["attention"].text ?: r["markLabel"].text,
+            "Unseen activity".takeIf { m.unseen },
+            m.transfer.takeIf(String::isNotBlank),
+        ).joinToString(" · ")
+    }, contentAlignment = Alignment.Center) {
+        if (mark == "running") {
+            val fast = r["fast"].flag()
+            val ultrafast = r["ultrafast"].flag()
+            val ink = if (ultrafast) c["YaacUltrafast"] else if (fast) c["YaacFast"] else c.text
+            RunningSpinner(ink, size = metrics.xxl, fast = fast, ultrafast = ultrafast)
+        }
+        if (m.unseen) Box(Modifier.size(metrics.xl + metrics.xs).border(metrics.hair / 2, c.unread, CircleShape))
+        Box(Modifier.alpha(if (m.finished && !m.unseen && status != "failed") 0.45f else 1f)) {
+            r["logo"].text?.let { Logo(it, parseColor(r["logoColor"].text) ?: c.text, size = metrics.actionIcon) }
                 ?: T(r["provider"].text?.take(1)?.uppercase() ?: "?", small, c.text)
         }
-        if (m.needsYou) T("!", small, c.failure, weight = FontWeight.Bold, modifier = Modifier.align(Alignment.BottomEnd))
-        if (m.flow.isNotEmpty()) T(m.flow, small.copy(fontSize = 11.sp), c.accent, weight = FontWeight.Bold, modifier = Modifier.align(Alignment.TopEnd))
+        status?.let {
+            val ink = when (it) {
+                "needs-you", "failed" -> c.failure
+                "done" -> c.success
+                else -> c.muted
+            }
+            DesignIcon(it, ink, Modifier.align(Alignment.BottomEnd).background(c.raised, CircleShape), size = metrics.icon)
+        }
+        if (m.flow.isNotEmpty()) T(m.flow, small, c.accent, weight = FontWeight.Bold, modifier = Modifier.align(Alignment.TopEnd))
     }
 }
 

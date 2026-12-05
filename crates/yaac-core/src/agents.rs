@@ -269,17 +269,38 @@ impl PillLayout<'_> {
 /// order across all relations fill what is left; finished and idle agents are never drawn
 /// then, only counted in the "more" item.
 pub fn pill(panel: &AgentsPanel, cap: usize) -> PillLayout<'_> {
+    pill_with(panel, cap, |_| true, prominent)
+}
+
+/// The Android rail retains the shared priority and geometry, with only actionable agents,
+/// failed agents and unread completions. The full set remains available in Related agents.
+pub fn activity_pill(panel: &AgentsPanel, cap: usize) -> PillLayout<'_> {
+    pill_with(panel, cap, activity_pill_row, |_| true)
+}
+
+pub fn activity_pill_row(row: &AgentRow) -> bool {
+    Liveness::of(row).alive() || row.display.mark == Mark::Failed
+        || (row.display.mark == Mark::Done && row.display.unseen)
+}
+
+fn pill_with(
+    panel: &AgentsPanel,
+    cap: usize,
+    include: impl Fn(&AgentRow) -> bool,
+    prioritize: impl Fn(&AgentRow) -> bool,
+) -> PillLayout<'_> {
     let all = relation_clusters(panel).map(|mut cluster| {
+        cluster.rows.retain(|row| include(row));
         cluster.rows.sort_by_key(|row| order_key(row));
         cluster
-    }).collect::<Vec<_>>();
+    }).filter(|cluster| !cluster.rows.is_empty()).collect::<Vec<_>>();
     let total: usize = all.iter().map(|c| c.rows.len()).sum();
     if total <= cap {
         return PillLayout { clusters: all, more: Overflow::default() };
     }
     let parent = all.iter().find(|c| c.relation == Relation::SpawnedBy).and_then(|c| c.rows.first().copied());
     let mut keep: Vec<&AgentRow> = parent.into_iter().collect();
-    let rest = by_liveness(all.iter().filter(|c| c.relation != Relation::SpawnedBy).flat_map(|c| c.rows.iter().copied()).filter(|r| prominent(r)));
+    let rest = by_liveness(all.iter().filter(|c| c.relation != Relation::SpawnedBy).flat_map(|c| c.rows.iter().copied()).filter(|r| prioritize(r)));
     keep.extend(rest.into_iter().take(cap.saturating_sub(keep.len())));
     let kept = |r: &AgentRow| keep.iter().any(|k| std::ptr::eq(*k, r));
     let mut more = Overflow::default();

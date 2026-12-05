@@ -40,6 +40,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import dev.yaac.android.core.StartupFrame
@@ -148,6 +150,9 @@ fun ThreadScreen(
         var seenCount by remember(threadId) { mutableStateOf(rows.size) }
         if (follow && seenCount != rows.size) seenCount = rows.size
         val page = transcript["page"]
+        val showJump = rows.isNotEmpty() && (historyAway || !atEnd && !follow)
+        val density = LocalDensity.current
+        var jumpHeight by remember(threadId) { mutableStateOf(metrics.touch + metrics.xs) }
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().timelineGestures(timelineState, { prompts }, jumpToPrompt) { strong ->
             haptics.performHapticFeedback(if (strong) androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress else androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
         }) {
@@ -159,7 +164,7 @@ fun ThreadScreen(
             androidx.compose.foundation.text.selection.SelectionContainer { LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(
                 start = metrics.gutter,
                 end = if (agentEntries.isNotEmpty()) agentPillWidth + metrics.m else metrics.gutter,
-                top = metrics.xs, bottom = metrics.m,
+                top = metrics.xs, bottom = if (showJump) jumpHeight + metrics.xs else metrics.m,
             )) {
                 itemsIndexed(rows, key = { index, row -> row["id"].text ?: "~row:$index" }, contentType = { _, row -> row["kind"].str }) { _, row ->
                     // "Unread from here": drawn inside the row's item, so row indices stay the list's.
@@ -169,9 +174,37 @@ fun ThreadScreen(
                     } else ThreadTranscriptRow(row, threadId, states, send)
                 }
             } }
+            if (showJump) {
+                val jumpEnabled = !historyAway || !page["loading"].flag()
+                Row(Modifier.align(Alignment.BottomCenter)
+                    .onSizeChanged { jumpHeight = with(density) { it.height.toDp() } }.padding(bottom = metrics.xs)
+                    .clip(RoundedCornerShape(metrics.l)).background(c.raised)
+                    .clickable(enabled = jumpEnabled) {
+                        scope.launch {
+                            unread.clear()
+                            follow = true
+                            if (historyAway) {
+                                send("transcript.page", mapOf("id" to "latest", "threadId" to threadId))
+                            } else listState.scrollToItem(rows.size - 1, Int.MAX_VALUE / 2)
+                        }
+                    }.heightIn(min = metrics.touch).padding(horizontal = metrics.m, vertical = metrics.xs),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    val fresh = rows.size - seenCount
+                    val copy = transcript["latestCopy"]
+                    val label = when {
+                        historyAway -> copy["latest"].text ?: "Latest messages"
+                        fresh == 1 -> copy["one"].text ?: "1 new message"
+                        fresh > 1 -> "$fresh${copy["suffix"].text ?: " new messages"}"
+                        else -> copy["bottom"].text ?: "Jump to bottom"
+                    }
+                    val ink = if (jumpEnabled) c.text else c.unavailable
+                    T(label, type.ui, ink)
+                    Spacer(Modifier.width(metrics.xs))
+                    Icon(YIcon.ArrowDown, ink, size = metrics.icon)
+                }
+            }
             dev.yaac.android.ui.transcript.TimelineOverlay(timelineState, prompts, timeline, listState,
-                hasOlderPage = transcript["page"]["older"].text != null, historyAway = transcript["historyAway"].flag(),
-                onPick = jumpToPrompt)
+                hasOlderPage = transcript["page"]["older"].text != null, historyAway = transcript["historyAway"].flag())
             // Follow the end while it is in view; page older and newer history at the edges.
             // Only the user's own scrolling changes whether the end is followed; new rows do not.
             val currentRows by androidx.compose.runtime.rememberUpdatedState(rows)
@@ -255,34 +288,7 @@ fun ThreadScreen(
                 ) { parent -> openAgent(parent, parent = true, atHidden = false) }
             }
         }
-        if (rows.isNotEmpty() && (historyAway || !atEnd && !follow)) {
-            val jumpEnabled = !historyAway || !page["loading"].flag()
-            Row(Modifier.align(Alignment.CenterHorizontally).padding(bottom = metrics.xs)
-                .clip(RoundedCornerShape(metrics.l)).background(c.raised)
-                .clickable(enabled = jumpEnabled) {
-                    scope.launch {
-                        unread.clear()
-                        follow = true
-                        if (historyAway) {
-                            send("transcript.page", mapOf("id" to "latest", "threadId" to threadId))
-                        } else listState.scrollToItem(rows.size - 1, Int.MAX_VALUE / 2)
-                    }
-                }.heightIn(min = metrics.touch).padding(horizontal = metrics.m, vertical = metrics.xs),
-                verticalAlignment = Alignment.CenterVertically) {
-                val fresh = rows.size - seenCount
-                val copy = transcript["latestCopy"]
-                val label = when {
-                    historyAway -> copy["latest"].text ?: "Latest messages"
-                    fresh == 1 -> copy["one"].text ?: "1 new message"
-                    fresh > 1 -> "$fresh${copy["suffix"].text ?: " new messages"}"
-                    else -> copy["bottom"].text ?: "Jump to bottom"
-                }
-                val ink = if (jumpEnabled) c.text else c.unavailable
-                T(label, type.ui, ink)
-                Spacer(Modifier.width(metrics.xs))
-                Icon(YIcon.ArrowDown, ink, size = metrics.icon)
-            }
-        }
+
     }
 
     val chat: @Composable ColumnScope.() -> Unit = {
@@ -338,38 +344,19 @@ fun ThreadScreen(
     }
     if (threadMenu) {
         val selected = sidebar["sections"].objects.flatMap { it["rows"].objects }.firstOrNull { it["id"].str == shell["threadId"].str }
-        fun places(key: String) = shell[key].objects.map { ActionItem("history:" + (it["steps"].int ?: 0), it["label"].str, true, it["detail"].text, false, null, emptyList(), false) }
-        val timelineAvailable = chatVisible && (prompts.size >= metrics.number("timeline", "minEntries", 2f).toInt() ||
-            prompts.any { it["boundary"].flag() })
-        val touchCommands = ActionItem.list(shell["touchCommands"])
-        val threadCommands = touchCommands.filter { chatVisible || it.id !in listOf("expand-all", "collapse-all") }
-        val nav = listOfNotNull(
-            ActionItem("nav.addSide", "Open beside the chat", true, null, false, null, emptyList(), false)
-                .takeIf { canAddSide && !expanded },
-            ActionItem("nav.timeline", timeline["label"].text ?: "Message timeline", true, null, false, null, emptyList(), false)
-                .takeIf { timelineAvailable },
-            ActionItem("nav.forward", "Forward", shell["canForward"].flag(), null, false, null, emptyList(), false),
-            ActionItem("nav.backList", "Back history", places("back").isNotEmpty(), null, false, null, places("back"), false),
-            ActionItem("nav.forwardList", "Forward history", places("forward").isNotEmpty(), null, false, null, places("forward"), false),
-            ActionItem("", "", false, null, false, null, emptyList(), false),
-        )
-        ActionSheet(shell["title"].str, nav + threadCommands + ActionItem.list(selected?.get("actions")), { threadMenu = false }) { a ->
-            when (a.id) {
-                "nav.addSide" -> {
-                    threadMenu = false
-                    addingSide = true
-                }
-                "nav.timeline" -> {
-                    threadMenu = false
-                    timelineState.pickerOpen = true
-                }
-                "nav.forward" -> send("shell.forward", null)
-                "copyId" -> clipboard.setText(AnnotatedString(selected?.get("copyId").text ?: shell["threadId"].str))
-                else -> when {
-                    a.id.startsWith("history:") -> send("shell.history", mapOf("steps" to a.id.removePrefix("history:").toInt()))
-                    a in threadCommands -> send("shell.touchCommand", mapOf("id" to a.id, "threadId" to shell["threadId"].text))
-                    else -> send("sidebar.action", mapOf("action" to a.id, "ids" to listOf(shell["threadId"].str)))
-                }
+        val threadCommands = ActionItem.list(shell["touchCommands"]).filter { action ->
+            action.id != "next-unseen" && action.id != "new-in-project"
+                && (chatVisible || action.id !in listOf("expand-all", "collapse-all"))
+        }
+        val related = ActionItem("nav.agents", agents["title"].text ?: "Related agents", true, null, false, null, emptyList(), false)
+            .takeIf { agents["visible"].flag() && agentEntries.isEmpty() }
+        val actions = ActionItem.list(selected?.get("actions")) + threadCommands + listOfNotNull(related)
+        ActionSheet(shell["title"].str, actions, { threadMenu = false }) { a ->
+            when {
+                a.id == "nav.agents" -> { agentsAtHidden = false; agentsOpen = true }
+                a.id == "copyId" -> clipboard.setText(AnnotatedString(selected?.get("copyId").text ?: shell["threadId"].str))
+                a in threadCommands -> send("shell.touchCommand", mapOf("id" to a.id, "threadId" to shell["threadId"].text))
+                else -> send("sidebar.action", mapOf("action" to a.id, "ids" to listOf(shell["threadId"].str)))
             }
         }
     }
