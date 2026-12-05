@@ -142,8 +142,13 @@ Typing 59 keys: 0 bytes on the link (about 1.4 KB before P393). Idle: 0 bytes. S
 A returning phone shows the selected hub's last saved list or conversation while it connects.
 **Updating…** marks the read-only view. The phone keeps the order of surviving groups and
 threads as the live index arrives, then replaces changed sections together. If the hub is
-unreachable, Retry and Hubs remain available over the saved view. Pending requests and their
-actions come from the current hub connection. [Startup snapshot](02-architecture.md#startup-snapshot-p598)
+unreachable, Retry and Hubs remain available over the saved view. If the address answers
+as a different hub or refuses the hello, the app discards the saved view and shows the
+connection outcome. It waits for the current inbox before replacing the saved Needs you
+count. Shares received during refresh wait for a current destination picker. The app marks
+the restored conversation seen once the current conversation is actually on screen.
+Open section menus carry the revision of their offered actions. A discovery action names
+the requested setting, and a changed section asks the user to reopen its menu. [Startup snapshot](02-architecture.md#startup-snapshot-p598)
 
 ## Several hubs (P405)
 
