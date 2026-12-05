@@ -39,6 +39,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.foundation.border
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -189,9 +191,12 @@ fun ThreadScreen(
             } }
             if (showJump) {
                 val jumpEnabled = !historyAway || !page["loading"].flag()
+                val jumpShape = RoundedCornerShape(metrics.touch / 2)
                 Row(Modifier.align(Alignment.BottomCenter)
                     .onSizeChanged { jumpHeight = with(density) { it.height.toDp() } }.padding(bottom = metrics.xs)
-                    .clip(RoundedCornerShape(metrics.l)).background(c.raised)
+                    .shadow(metrics.xs, jumpShape, clip = false)
+                    .clip(jumpShape).background(c.raised)
+                    .border(metrics.hairline, c.muted.copy(alpha = 0.55f), jumpShape)
                     .clickable(enabled = jumpEnabled) {
                         scope.launch {
                             unread.clear()

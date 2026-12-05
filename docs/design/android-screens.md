@@ -50,10 +50,10 @@ same rules at these widths.
 | --- | --- |
 | Hover (tooltip, card, preview) | **Touch and hold** shows the same content in a small floating card, which stays until you lift your finger. Where the desktop shows something on hover that you then *click* (the `+N` PR list, the agents card), a **tap** opens it instead. |
 | Right-click / context-menu key | **Touch and hold** opens the same menu as a bottom sheet, with the same items in the same order and the same separators. A **⋮** on headers gives a second way in, as the desktop's hover dots do. Where a context menu exists, it takes precedence over the tooltip. Elsewhere hold reveals details, or begins text selection in selectable prose. Tap a message for its timestamp. In Related agents hold previews a row (A08), and **⋮** opens its menu. |
-| Ctrl+click, Shift+click, Ctrl+A | A tap on a row's **state mark** (its left 48 dp) adds the row to a **selection** or takes it out (Ctrl+click). Once a selection exists, a tap anywhere on a row toggles it. **Select range** in the selection bar selects every row from the last one selected to the next one tapped (Shift+click). **Select all** in the selection bar is Ctrl+A. With no selection, a tap on the rest of the row opens the thread. |
+| Ctrl+click, Shift+click, Ctrl+A | Hold a row and choose **Select thread** to add it to a **selection** or take it out (Ctrl+click). Once a selection exists, a tap anywhere on a row toggles it. **Select range** in the selection bar selects every row from the last one selected to the next one tapped (Shift+click). **Select all** in the selection bar is Ctrl+A. With no selection, a tap on the rest of the row opens the thread. |
 | Dragging rows onto a group | Select the row (or rows) and drag the **drag handle** that selected rows show at their right edge onto a group header or its rows. The same outline, the same "Move to api" card, and the same not-allowed reason. |
 | Keyboard shortcuts, the Commander | **Ctrl+Space** on a hardware keyboard opens the Commander (P599). Menus, Settings and inline controls provide the [touch routes](android-parity.md#commander-and-touch-routes). |
-| Back / forward buttons, mouse buttons, Alt+← / → | The system **Back** gesture goes back through YAAC's history: threads, Settings pages, drafts. **Forward**, and the history lists in both directions, are in the thread's ⋮ menu. |
+| Back / forward buttons, mouse buttons, Alt+← / → | The system **Back** gesture goes back through YAAC's history: threads, Settings pages, drafts. See [Android thread menu omissions](android-parity.md#android-thread-menu-omissions). |
 | Resizable sidebar, docked panel, composer width, divider | Compact width has no dividers: each region becomes full width. Medium and expanded widths keep the drag handles. |
 | The tray: hide on close, the needs-you badge, Quit | **Keep running in the background** (the same setting, on by default) keeps the attach alive through an Android foreground service. Its ongoing notification is the tray icon: "YAAC · 2 need you". Tapping it opens the app, and it has a **Quit** action, which ends the client, never the hub. The launcher icon carries the same badge. |
 | Sticky request toasts (P355) | Android notifications on a high-importance channel, with sound. They are not auto-cancelled and are withdrawn when the request is answered anywhere. They offer the same actions: **Open**, and **Allow once** / **Deny** for a plain allow/deny. The same single reminder becomes "N requests need you" with the three oldest previewed. |
@@ -103,10 +103,12 @@ The top bars used throughout:
 
 ### A01 — The list
 
-Idle thread titles and **Show older** share an inset. The age uses its natural width at the
-trailing edge, and the worker count follows the branch and git figures on the second line.
+Every thread title and **Show older** share an inset. The first line contains the full-width
+title and the naturally sized age at the trailing edge. The second starts with the activity
+mark or unread dot when present, followed by the provider, branch and git information. The
+worker count aligns at the trailing edge. This is the owner’s correction after release 1090.
 Touch and hold a group heading for its actions. Adjacent empty groups fit on one row when
-space allows. Touch and hold an idle thread to select it for bulk actions.
+space allows. Touch and hold a row and choose Select thread to enter bulk selection.
 
 *Covers: Sidebar (07); 21, 35, 36, 44, 45, 60, 110; F-ids of the shell and fleet.*
 
@@ -152,7 +154,7 @@ results and "Search older threads on devbox".
 
 *Covers: 69, 70, 71, 73, 78–82; D138, D144.*
 
-- A tap on a row's state mark selects it. Selected rows have the multi-selection tint, the
+- Hold a row and choose **Select thread**. Selected rows have the multi-selection tint, the
   3 px bar, and a drag handle at the right edge. The top bar becomes the selection bar: "3
   selected" · **Archive** · **Mute** · **Move** · ⋮ (Unmute selected, Select range, Select
   all, Clear selection) · ×.
@@ -205,11 +207,9 @@ its row card.
 
 *Covers: Header (07); Back / Forward (D-history); 31.* A tap on the title opens a sheet: the
 editable title (under `ThreadRename`), origin, project, worktree, the links (*spawned by*,
-*forked from*, the ancestry), Copy thread ID. The ⋮ menu's **Back history** and **Forward
-history** list the places in each direction (screen 31).
+*forked from*, the ancestry), Copy thread ID. System Back navigates the thread history.
 
-**Frames:** A06a the header sheet of index-rebuild, with its ancestry. A06b the back history
-list.
+**Frame:** A06a the header sheet of index-rebuild, with its ancestry.
 
 ### A07 — The orchestrator, with its agents
 
@@ -329,7 +329,8 @@ messages, with the toolbar. A11f the timeline beside a long thread, with a dash 
 - The collapsible **Running commands** strip: who ran it, the target, the age, **Logs** (a live
   tail), and **Stop**.
 - "3 new messages ↓" floats over the lower transcript when you have scrolled up. Only the
-  button has a fill. End padding lets the last message and request actions scroll above it.
+  button has a filled surface, outline and shadow, fixed at bottom center. End padding lets
+  the last message and request actions scroll above it.
 - The buttons sit on their own row under the field (the desktop's rule below 500 points): **+**
   attach, **Queue** (filled), **Send now** (touch and hold says whether it joins the turn or
   interrupts it), **Stop**. The field grows to five lines, then scrolls.
@@ -529,7 +530,8 @@ pinned Chat marked. A25e a JavaScript prompt.
 ### A27 — Settings
 
 Settings uses 16 sp body text and 14 sp secondary text at the default scale. Update details
-and status stack in narrow columns, and the Settings list scrolls inside the system insets.
+and status stack in narrow columns, and the Settings list scrolls inside the system insets
+with an additional bottom margin before the navigation bar.
 The in-page update cards are the only update surface while Settings is open.
 
 *Covers: 13, 13d, 17, 49, 67, 68; S01–S17, K02.* A list of pages: Targets, Providers,

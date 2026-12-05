@@ -92,7 +92,8 @@ fun SettingsScreen(
         else if (view["closeAllowed"].flag(true)) close()
     }
     BackHandler(onBack = ::back)
-    Column(Modifier.fillMaxSize().background(c.canvas).statusBarsPadding().navigationBarsPadding().imePadding()) {
+    Column(Modifier.fillMaxSize().background(c.canvas).statusBarsPadding()
+        .navigationBarsPadding().imePadding().padding(bottom = metrics.m)) {
         Row(Modifier.fillMaxWidth().heightIn(min = metrics.touch).padding(horizontal = metrics.xs),
             verticalAlignment = Alignment.CenterVertically) {
             if ((settings && view["closeAllowed"].flag(true)) || (metrics.compact && onPage)) {
