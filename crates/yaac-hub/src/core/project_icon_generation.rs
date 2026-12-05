@@ -119,7 +119,11 @@ impl Core {
         self.worker.submit(move |s| {
             let outcome = (|| {
                 // A duplicate acknowledges the recorded operation, never starts another turn.
-                if !s.project_icons.reserve_external(&p.op_id, "hub/projectIcon/generate", &p).map_err(store_error)? { return Ok(false); }
+                if !s.project_icons.reserve_external(&p.op_id, "hub/projectIcon/generate", &p).map_err(store_error)? {
+                    s.project_icons.receipt_result(&p.op_id).map_err(store_error)?;
+                    return Ok(false);
+                }
+                let accepted=(|| {
                 s.project_icons.validate(&p.expected).map_err(store_error)?;
                 let providers = s.cache.providers(&p.generator.target).map_err(|e| err(ErrorCode::InternalError, e.to_string()))?;
                 let available = providers.iter().any(|provider| {
@@ -131,6 +135,10 @@ impl Core {
                 if !available { return Err(err(ErrorCode::CapabilityMissing, "The selected live model no longer offers image generation.")); }
                 s.project_icons.record_operation(operation(p.op_id.clone(), "starting", None, None)).map_err(store_error)?;
                 Ok(true)
+                })();
+                let receipt=accepted.as_ref().map(|_|serde_json::json!({"opId":p.op_id})).map_err(|e:&ErrorObject|e.message.clone());
+                s.project_icons.finish_external(&p.op_id,&receipt,None).map_err(store_error)?;
+                accepted
             })();
             Some(CoreEvent::IconGeneration(Event::Accepted { client, id, request: p, outcome }))
         });
@@ -142,11 +150,12 @@ impl Core {
         let id = id.clone();
         self.worker.submit(move |s| {
             let outcome = (|| {
-                if s.project_icons.reserve_external(&p.op_id, "hub/projectIcon/setGenerator", &p).map_err(store_error)? {
-                    s.project_icons.set_generator(p.generator).map_err(store_error)?;
-                    s.project_icons.record_operation(operation(p.op_id, "succeeded", None, None)).map_err(store_error)?;
+                if !s.project_icons.reserve_external(&p.op_id, "hub/projectIcon/setGenerator", &p).map_err(store_error)? {
+                    return s.project_icons.receipt_result(&p.op_id).map_err(store_error);
                 }
-                Ok(serde_json::json!({}))
+                let outcome=s.project_icons.set_generator(p.generator).map(|()|serde_json::json!({}));
+                s.project_icons.finish_external(&p.op_id,&outcome,None).map_err(store_error)?;
+                outcome.map_err(store_error)
             })();
             Some(CoreEvent::ReplyAndNotify { client, id, outcome, notify: super::Message::notification(
                 "hub/projectIcon/changed", to_value(&s.project_icons.list()),
@@ -371,7 +380,16 @@ impl Core {
     pub(super) fn icon_cancel_attempt(&mut self, client: ClientKey, id: &RpcId, op_id: OpId, attempt: OpId) {
         let id=id.clone();
         self.worker.submit(move |s| {
-            let outcome=s.project_icons.reserve_external(&op_id,"hub/projectIcon/cancel",&attempt).map_err(store_error);
+            let outcome=(|| {
+                let reserved=s.project_icons.reserve_external(&op_id,"hub/projectIcon/cancel",&attempt).map_err(store_error)?;
+                if !reserved {s.project_icons.receipt_result(&op_id).map_err(store_error)?;return Ok(false);}
+                if !s.project_icons.status(&attempt).is_some_and(|p|active(&p.state)||matches!(p.state.as_str(),"ready"|"cancelled"|"expired")) {
+                    let message="Unknown or finished icon generation operation.".to_owned();
+                    s.project_icons.finish_external(&op_id,&Err(message.clone()),None).map_err(store_error)?;
+                    return Err(store_error(message));
+                }
+                Ok(true)
+            })();
             Some(CoreEvent::IconGeneration(Event::CancelReserved{client,id,op_id,attempt,outcome}))
         });
     }
@@ -393,9 +411,12 @@ impl Core {
                 if let Some(staging) = &current.staging_id { s.project_icons.cancel(staging).map_err(store_error)?; }
                 let progress = operation(attempt, "cancelled", None, None);
                 s.project_icons.record_operation(progress.clone()).map_err(store_error)?;
-                s.project_icons.record_operation(operation(op_id, "cancelled", None, None)).map_err(store_error)?;
                 Ok(progress)
             })();
+            let receipt=outcome.as_ref().map(to_value).map_err(|e:&ErrorObject|e.message.clone());
+            if let Err(e)=s.project_icons.finish_external(&op_id,&receipt,None){
+                return Some(CoreEvent::Reply{client,id,outcome:Err(store_error(e))});
+            }
             match outcome {
                 Ok(progress) => Some(CoreEvent::ReplyAndNotify { client, id, outcome: Ok(to_value(&progress)),
                     notify: super::Message::notification("hub/projectIcon/progress", to_value(&progress)) }),
