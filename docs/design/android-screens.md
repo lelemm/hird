@@ -53,7 +53,7 @@ same rules at these widths.
 | Ctrl+click, Shift+click, Ctrl+A | Hold a row and choose **Select thread** to add it to a **selection** or take it out (Ctrl+click). Once a selection exists, a tap anywhere on a row toggles it. **Select range** in the selection bar selects every row from the last one selected to the next one tapped (Shift+click). **Select all** in the selection bar is Ctrl+A. With no selection, a tap on the rest of the row opens the thread. |
 | Dragging rows onto a group | Select the row (or rows) and drag the **drag handle** that selected rows show at their right edge onto a group header or its rows. The same outline, the same "Move to api" card, and the same not-allowed reason. |
 | Keyboard shortcuts, the Commander | **Ctrl+Space** on a hardware keyboard opens the Commander (P599). Menus, Settings and inline controls provide the [touch routes](android-parity.md#commander-and-touch-routes). |
-| Back / forward buttons, mouse buttons, Alt+← / → | The system **Back** gesture goes back through YAAC's history: threads, Settings pages, drafts. **Forward**, and the history lists in both directions, are in the thread's ⋮ menu. |
+| Back / forward buttons, mouse buttons, Alt+← / → | The system **Back** gesture goes back through YAAC's history: threads, Settings pages, drafts. See [Android thread menu omissions](android-parity.md#android-thread-menu-omissions). |
 | Resizable sidebar, docked panel, composer width, divider | Compact width has no dividers: each region becomes full width. Medium and expanded widths keep the drag handles. |
 | The tray: hide on close, the needs-you badge, Quit | **Keep running in the background** (the same setting, on by default) keeps the attach alive through an Android foreground service. Its ongoing notification is the tray icon: "YAAC · 2 need you". Tapping it opens the app, and it has a **Quit** action, which ends the client, never the hub. The launcher icon carries the same badge. |
 | Sticky request toasts (P355) | Android notifications on a high-importance channel, with sound. They are not auto-cancelled and are withdrawn when the request is answered anywhere. They offer the same actions: **Open**, and **Allow once** / **Deny** for a plain allow/deny. The same single reminder becomes "N requests need you" with the three oldest previewed. |
@@ -207,11 +207,9 @@ its row card.
 
 *Covers: Header (07); Back / Forward (D-history); 31.* A tap on the title opens a sheet: the
 editable title (under `ThreadRename`), origin, project, worktree, the links (*spawned by*,
-*forked from*, the ancestry), Copy thread ID. The ⋮ menu's **Back history** and **Forward
-history** list the places in each direction (screen 31).
+*forked from*, the ancestry), Copy thread ID. System Back navigates the thread history.
 
-**Frames:** A06a the header sheet of index-rebuild, with its ancestry. A06b the back history
-list.
+**Frame:** A06a the header sheet of index-rebuild, with its ancestry.
 
 ### A07 — The orchestrator, with its agents
 
