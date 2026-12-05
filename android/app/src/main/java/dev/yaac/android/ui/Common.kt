@@ -193,12 +193,22 @@ data class ActionItem(val id: String, val label: String, val enabled: Boolean, v
 }
 
 /** Ordinary menus keep group context and dispatch the original actionable descriptors. */
-internal data class GroupedAction(val item: ActionItem, val depth: Int)
+internal data class GroupedAction(val item: ActionItem, val depth: Int, val key: String)
 
-internal fun groupedActions(items: List<ActionItem>, depth: Int = 0): List<GroupedAction> =
-    items.flatMap { item ->
-        listOf(GroupedAction(item, depth)) + groupedActions(item.children, depth + 1)
+internal fun groupedActions(items: List<ActionItem>, flatten: Boolean = true): List<GroupedAction> {
+    fun addGroup(items: List<ActionItem>, group: String, depth: Int): List<GroupedAction> = buildList {
+        val counts = mutableMapOf<String, Int>()
+        for (item in items) {
+            val name = item.id.ifEmpty { item.label }
+            val occurrence = counts.getOrDefault(name, 0)
+            counts[name] = occurrence + 1
+            val key = "$group/${name.length}:$name:$occurrence"
+            add(GroupedAction(item, depth, key))
+            if (flatten) addAll(addGroup(item.children, key, depth + 1))
+        }
     }
+    return addGroup(items, "", 0)
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -221,18 +231,41 @@ fun ActionSheet(title: String?, items: List<ActionItem>, onDismiss: () -> Unit, 
     val c = LocalYaac.current
     val metrics = LocalMetrics.current
     val composer = LocalComposerChrome.current
-    val rows = remember(items) { groupedActions(items) }
+    var path by remember { mutableStateOf<List<String>>(emptyList()) }
+    val levels = remember(items, path) {
+        buildList {
+            var children = items
+            for (id in path) {
+                val item = children.firstOrNull { it.id == id && it.children.isNotEmpty() } ?: break
+                add(item)
+                children = item.children
+            }
+        }
+    }
+    val heading = levels.lastOrNull()?.label ?: title
+    val shown = levels.lastOrNull()?.children ?: items
+    val rows = remember(shown, composer) { groupedActions(shown, flatten = !composer) }
     // A shared leading slot keeps checked choices aligned without indenting ordinary menus.
     val checked = rows.any { it.item.checked != null }
     YaacSheet(onDismiss) {
         LazyColumn(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = metrics.m)) {
-            if (!title.isNullOrEmpty()) item {
-                T(title, LocalType.current.heading, modifier = Modifier
+            if (!heading.isNullOrEmpty()) item(key = "heading") {
+                if (levels.isNotEmpty()) {
+                    Row(Modifier.fillMaxWidth().heightIn(min = metrics.touch).clickable(onClickLabel = "Back") {
+                        path = path.take(levels.size - 1)
+                    }.padding(horizontal = metrics.panelInset), verticalAlignment = Alignment.CenterVertically) {
+                        DesignIcon("back", c.muted)
+                        Spacer(Modifier.width(metrics.s))
+                        T(heading, LocalType.current.heading, modifier = Modifier.semantics { heading() })
+                    }
+                } else T(heading, LocalType.current.heading, modifier = Modifier
                     .padding(horizontal = if (composer) metrics.composerMenuInset else metrics.panelInset, vertical = if (composer) metrics.composerMenuTitleGap else metrics.s)
                     .semantics { heading() })
             }
-            items(rows) { (item, depth) ->
+            items(rows, key = { it.key }) { (item, depth) ->
                 when {
+                    item.children.isNotEmpty() && composer ->
+                        ActionMenuRow(item.copy(enabled = true), checked, depth) { path = path.take(levels.size) + item.id }
                     item.children.isNotEmpty() -> MenuGroup(item, checked, depth)
                     item.separator -> Box(Modifier.fillMaxWidth().padding(horizontal = metrics.panelInset, vertical = metrics.xs)
                         .height(metrics.dp("line", "hairline", 1f)).background(c.rule))

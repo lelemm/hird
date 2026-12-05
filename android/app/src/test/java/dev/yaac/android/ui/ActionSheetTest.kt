@@ -38,4 +38,17 @@ class ActionSheetTest {
         assertEquals(true, rows[5].item.checked)
         assertTrue(rows[6].item.separator)
     }
+    @Test
+    fun duplicateActionsHaveStableSectionKeys() {
+        val open = localNoticeAction("open", "Open")
+        val separator = ActionItem("", "", false, null, false, null, emptyList(), false)
+        val first = localNoticeAction("first", "First").copy(children = listOf(open))
+        val second = localNoticeAction("second", "Second").copy(children = listOf(open))
+        val rows = groupedActions(listOf(first, separator, second, separator))
+        val keys = rows.map { it.key }
+
+        assertEquals(keys.size, keys.distinct().size)
+        assertEquals(keys, groupedActions(listOf(localNoticeAction("new", "New"), first, separator, second, separator)).drop(1).map { it.key })
+        assertEquals(listOf(first, second), groupedActions(listOf(first, second), flatten = false).map { it.item })
+    }
 }

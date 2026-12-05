@@ -1,5 +1,6 @@
 package dev.yaac.android.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
@@ -60,12 +61,25 @@ fun CommanderSheet(view: JsonObject, send: (String, Any?) -> Unit) {
     val metrics = LocalMetrics.current
     val step = view["step"].text
     val level = view["view"]
-    val rows = level["entries"].objects
+    val entries = level["entries"].objects
+    val rows = remember(entries) {
+        var section = ""
+        val counts = mutableMapOf<String, Int>()
+        entries.map { row ->
+            if (row["kind"].str == "section") section = row["label"].str
+            val name = row["id"].text ?: row["label"].str
+            val anchor = "${section.length}:$section/${name.length}:$name/${row["kind"].str}"
+            val occurrence = counts.getOrDefault(anchor, 0)
+            counts[anchor] = occurrence + 1
+            "$anchor:$occurrence" to row
+        }
+    }
     val checkSlot = level["leadingCheck"].flag()
     var query by remember(step) { mutableStateOf(TextFieldValue(view["query"].str, TextRange(view["query"].str.length))) }
     val focus = remember { FocusRequester() }
     val hardKeys = LocalConfiguration.current.keyboard == Configuration.KEYBOARD_QWERTY
     YaacSheet({ send("commander.close", null) }) {
+        BackHandler(enabled = step != null && query.text.isEmpty()) { send("commander.back", null) }
         Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding().padding(bottom = metrics.s)) {
             level["chip"].text?.let { label ->
                 Row(
@@ -98,7 +112,7 @@ fun CommanderSheet(view: JsonObject, send: (String, Any?) -> Unit) {
                         T(level["empty"].str, type.ui, c.muted, modifier = Modifier.padding(metrics.panelInset))
                     }
                     // The same command may appear in Recent and again under its ordinary heading.
-                    items(rows) { row ->
+                    items(rows, key = { it.first }) { (_, row) ->
                         if (row["kind"].str == "section") {
                             T(row["label"].str, type.small, c.muted, modifier = Modifier
                                 .padding(horizontal = metrics.panelInset, vertical = metrics.xs).semantics { heading() })

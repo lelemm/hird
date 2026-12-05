@@ -4,6 +4,7 @@ import android.widget.FrameLayout
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
@@ -144,17 +145,25 @@ internal fun BrowserPane(browser: JsonElement?, tab: JsonObject, thread: String,
         if (!here) return@Column
 
         val servers = browser["serverList"]
-        Row(Modifier.fillMaxWidth().padding(horizontal = metrics.xs), verticalAlignment = Alignment.CenterVertically) {
+        val showExternal = BrowserRoute.forUrl(url) == BrowserRoute.Direct
+        val navigation: @Composable () -> Unit = {
             BrowserButton(PaneGlyph.Back, "Back", tab["back"].flag()) { history("back") }
             BrowserButton(PaneGlyph.Forward, "Forward", tab["forward"].flag()) { history("forward") }
             BrowserButton(if (loading) PaneGlyph.Close else PaneGlyph.Reload, if (loading) "Stop loading" else "Reload", url.isNotEmpty()) {
                 history(if (loading) "stop" else "reload")
             }
+        }
+        val external: @Composable () -> Unit = {
+            if (showExternal) BrowserButton(PaneGlyph.External, "Open in browser", true) {
+                send("browser.external", mapOf("thread" to thread, "tab" to id))
+            }
+        }
+        val addressField: @Composable (Modifier) -> Unit = { modifier ->
             BasicTextField(address, { address = it }, singleLine = true, textStyle = type.ui.copy(color = colors.text),
                 cursorBrush = SolidColor(colors.text),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
                 keyboardActions = KeyboardActions(onGo = { navigate(address) }),
-                modifier = Modifier.weight(1f).heightIn(min = metrics.control).clip(RoundedCornerShape(metrics.controlRadius))
+                modifier = modifier.heightIn(min = metrics.control).clip(RoundedCornerShape(metrics.controlRadius))
                     .background(colors.input).semantics { contentDescription = "Browser address" }
                     .onFocusChanged { editing = it.isFocused }.onPreviewKeyEvent {
                         if (it.type == KeyEventType.KeyDown && it.key == Key.Enter) { navigate(address); true } else false
@@ -165,8 +174,22 @@ internal fun BrowserPane(browser: JsonElement?, tab: JsonObject, thread: String,
                         field()
                     }
                 })
-            if (BrowserRoute.forUrl(url) == BrowserRoute.Direct) {
-                BrowserButton(PaneGlyph.External, "Open in browser", true) { send("browser.external", mapOf("thread" to thread, "tab" to id)) }
+        }
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = metrics.xs)) {
+            val addressMinimum = metrics.dp("pane", "addressMin", 80f)
+            val buttons = if (showExternal) 4 else 3
+            if (maxWidth >= metrics.touch * buttons + addressMinimum) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    navigation()
+                    addressField(Modifier.weight(1f))
+                    external()
+                }
+            } else Column {
+                addressField(Modifier.fillMaxWidth())
+                FlowRow {
+                    navigation()
+                    external()
+                }
             }
         }
         tab["error"].text?.let { T(it, type.small, colors.failure, modifier = Modifier.padding(metrics.s)) }
