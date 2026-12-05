@@ -196,6 +196,8 @@ pub struct Transcript {
     pub history_away: bool,
     /// Answers this window gave.
     pub local_answers: BTreeMap<RequestId, LocalAnswer>,
+    /// Local status of dismissals awaiting an authoritative event.
+    dismissals: BTreeMap<RequestId, crate::requests::Dismissal>,
     /// User messages queued behind the running turn, in delivery order (D166): from the
     /// subscription's snapshot, then its `queueChanged` events.
     pub queued: Vec<QueuedMessage>,
@@ -271,6 +273,12 @@ impl Transcript {
     /// Insert or replace an item. A sent message's own item takes the place of its echo
     /// (D165).
     pub fn upsert(&mut self, item: Item, rev: u64) {
+        if let ItemBody::Request(r) = &item.body
+            && !crate::hints::request_is_open(&r.state)
+        {
+            self.dismissals.remove(&r.request_id);
+            if r.state == RequestState::Dismissed { self.local_answers.remove(&r.request_id); }
+        }
         self.unplaced_updates.remove(&item.id);
         let echo = if self.index.contains_key(&item.id) { None } else { self.pending.iter().position(|p| p.matches(&item)) };
         if let Some(n) = echo {
@@ -338,6 +346,14 @@ impl Transcript {
         items.extend(self.pending.iter().map(crate::sending::Pending::item));
         self.index = items.iter().enumerate().map(|(i, item)| (item.id.clone(), i)).collect();
         self.revs = vec![rev; items.len()];
+        if !self.dismissals.is_empty() || !self.local_answers.is_empty() {
+            for item in &items {
+                if let ItemBody::Request(r) = &item.body {
+                    if !crate::hints::request_is_open(&r.state) { self.dismissals.remove(&r.request_id); }
+                    if r.state == RequestState::Dismissed { self.local_answers.remove(&r.request_id); }
+                }
+            }
+        }
         self.items = items;
         self.restore_wake_positions();
         self.revision = rev;
@@ -525,6 +541,10 @@ impl Transcript {
                 if let Some(&i) = self.index.get(&e.item_id)
                     && matches!(self.items[i].body, ItemBody::Request(_))
                 {
+                    if !crate::hints::request_is_open(&e.state) {
+                        self.dismissals.remove(&e.request_id);
+                    }
+                    if e.state == RequestState::Dismissed { self.local_answers.remove(&e.request_id); }
                     change_request(&mut self.items[i], e);
                     self.revs[i] = rev;
                 } else if self.partial_head.is_some() {
@@ -685,6 +705,23 @@ impl Transcript {
             }
         }
         false
+    }
+
+    pub fn dismissal(&self, request: &yaac_protocol::RequestItem) -> Option<crate::requests::Dismissal> {
+        (request.state == RequestState::Pending).then(|| self.dismissals.get(&request.request_id).copied()).flatten()
+    }
+
+    pub(crate) fn set_dismissal(&mut self, id: &RequestId, status: Option<crate::requests::Dismissal>, rev: u64) -> bool {
+        let Some(i) = self.items.iter().position(|item| matches!(&item.body,
+            ItemBody::Request(r) if &r.request_id == id && r.state == RequestState::Pending)) else { return false };
+        if let Some(status) = status {
+            self.dismissals.insert(id.clone(), status);
+        } else {
+            self.dismissals.remove(id);
+        }
+        self.revs[i] = rev;
+        self.revision = rev;
+        true
     }
 
     /// Begin a reset: subsequent events are held until [`Self::finish_reset`].
@@ -940,7 +977,14 @@ fn merge_held_item(held: &mut HashMap<ItemId, HeldUpdate>, item: &mut Item, snap
 fn change_request(item: &mut Item, change: &yaac_protocol::RequestChangedEvent) {
     let ItemBody::Request(request) = &mut item.body else { return };
     request.state = change.state.clone();
-    if change.resolution.is_some() {
+    if !crate::hints::request_is_open(&change.state) {
+        request.dismissible = None;
+        request.dismiss_stops_turn = None;
+    } else {
+        if change.dismissible.is_some() { request.dismissible = change.dismissible; }
+        if change.dismiss_stops_turn.is_some() { request.dismiss_stops_turn = change.dismiss_stops_turn; }
+    }
+    if change.resolution.is_some() || change.state == RequestState::Dismissed {
         request.resolution = change.resolution.clone();
     } else if change.state == RequestState::Pending {
         // Back to waiting after an automatic approval the harness did not take (P342).

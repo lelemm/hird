@@ -424,6 +424,13 @@ impl Fleet {
                     && let yaac_protocol::ItemBody::Request(r) = &mut i.body
                 {
                     r.state = e.state.clone();
+                    if !crate::hints::request_is_open(&e.state) {
+                        r.dismissible = None;
+                        r.dismiss_stops_turn = None;
+                    } else {
+                        if e.dismissible.is_some() { r.dismissible = e.dismissible; }
+                        if e.dismiss_stops_turn.is_some() { r.dismiss_stops_turn = e.dismiss_stops_turn; }
+                    }
                     r.resolution = e.resolution.clone();
                 }
             }

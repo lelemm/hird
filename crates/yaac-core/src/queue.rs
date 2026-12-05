@@ -79,10 +79,20 @@ pub fn running(state: &AppState, key: &ThreadKey) -> bool {
     state.transcripts.get(key).is_some_and(|t| t.active_turn.is_some())
 }
 
-/// The thread waits on an approval or a question for the user: a message can only be queued
-/// (answering the card is what moves the agent on).
+/// The thread has a request waiting for the user.
 pub fn awaiting_user(state: &AppState, key: &ThreadKey) -> bool {
     matches!(own_attention(state, key), Some(Attention::Request(_) | Attention::Unspecified))
+}
+
+/// Questions and forms don't prevent sending into the running turn. Other requests retain
+/// their existing guard. Inspect all known requests, not just the one in the sidebar.
+pub fn blocks_immediate_send(state: &AppState, key: &ThreadKey) -> bool {
+    match own_attention(state, key) {
+        Some(Attention::Request(kind)) if kind.is_question_or_form() => state.hints.get(key).is_some_and(|hints|
+            hints.requests.values().any(|hint| !hint.kind.is_question_or_form() && crate::hints::request_is_open(&hint.state))),
+        Some(Attention::Request(_) | Attention::Unspecified) => true,
+        _ => false,
+    }
 }
 
 fn has(state: &AppState, key: &ThreadKey, cap: &Capability) -> bool {
@@ -96,10 +106,10 @@ pub fn now_hint(steer: bool) -> &'static str {
 }
 
 /// The Send now button of a running thread, when it is offered — its hover text ([`now_hint`]):
-/// not while the thread waits on the user, and only where the message can reach the running
-/// turn (steered, or by stopping it).
+/// only if no request blocks immediate sending and the message can reach the running turn
+/// (steered, or by stopping it).
 pub fn send_now(state: &AppState, key: &ThreadKey) -> Option<&'static str> {
-    if !running(state, key) || awaiting_user(state, key) {
+    if !running(state, key) || blocks_immediate_send(state, key) {
         return None;
     }
     let steer = has(state, key, &Capability::Steer);

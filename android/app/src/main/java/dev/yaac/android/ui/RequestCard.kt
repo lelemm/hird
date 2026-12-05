@@ -162,6 +162,7 @@ internal fun CardRow(row: JsonObject, threadId: String, state: RowState, submit:
                         icon = row["statusIcon"].text)
                 }
             }
+            row["dismissalConfirmation"].text?.let { T(it, type.ui) }
             val actions = questionActions(ActionItem.list(row["actions"]), row, state, unsupported)
             if (workflow || kind == "artifact") ActionButtons(actions, submit, stacked = false)
             else RequestActions(actions) { submit(it, true) }

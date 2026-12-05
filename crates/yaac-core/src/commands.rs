@@ -659,9 +659,10 @@ pub fn availability(cmd: Cmd, ctx: &Ctx<'_>) -> Avail {
         }),
         Cmd::CheckLatest => {
             let unknown = key.as_ref().and_then(|k| st.transcripts.get(k)).is_some_and(|t| {
-                t.items().iter().any(|i| matches!(&i.body, ItemBody::Request(r) if r.state == RequestState::Unknown))
+                t.items().iter().any(|i| matches!(&i.body, ItemBody::Request(r) if r.state == RequestState::Unknown
+                    || t.dismissal(r) == Some(crate::requests::Dismissal::Unknown)))
             });
-            when(!may_act || unknown, "Only for a thread in use elsewhere, or an answer whose outcome is unknown")
+            when(!may_act || unknown, "Only for a thread in use elsewhere, or a request action whose outcome is unknown")
         }
         Cmd::ContinueBudget => {
             let exhausted = key.as_ref().and_then(|k| crate::agents::root_of(st, k)).and_then(|r| st.budgets.get(&r)).is_some_and(|b| b.exhausted);
@@ -676,8 +677,8 @@ pub fn availability(cmd: Cmd, ctx: &Ctx<'_>) -> Avail {
                 off(in_use)
             } else if !k.is_some_and(|k| crate::queue::running(st, k)) {
                 off("No turn is running")
-            } else if k.is_some_and(|k| crate::queue::awaiting_user(st, k)) {
-                off("The agent waits for your answer: a message can only be queued")
+            } else if k.is_some_and(|k| crate::queue::blocks_immediate_send(st, k)) {
+                off("The agent waits for your answer to a request: a message can only be queued")
             } else {
                 when(k.is_some_and(|k| crate::queue::send_now(st, k).is_some()), "This harness can neither steer nor stop a turn")
             }

@@ -386,6 +386,7 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, insert: Option<&Value>) ->
                 ComposerView::Shown {
                     placeholder,
                     dimmed_hint,
+                    question_hint,
                     stop,
                     chips: chip_views,
                     blocked,
@@ -429,7 +430,7 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, insert: Option<&Value>) ->
                     v["hint"] = json!(if editing {
                         Some("Editing a queued message")
                     } else {
-                        dimmed_hint.as_deref().or(blocked.as_deref())
+                        dimmed_hint.as_deref().or(blocked.as_deref()).or(question_hint.as_deref())
                     });
                     v["send"] = action("send", label, allowed);
                     v["sendNow"] = json!(
@@ -458,7 +459,7 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, insert: Option<&Value>) ->
                             // moment the user leaves it, before this view is redrawn (P346).
                             let mut view = shell_view(state, &key, mode);
                             view["run"] = action("send", mode.run_label, allowed && mode.ready);
-                            view["hint"] = json!(dimmed_hint.as_deref().or(blocked.as_deref()).unwrap_or(&mode.hint));
+                            view["hint"] = json!(dimmed_hint.as_deref().or(blocked.as_deref()).or(question_hint.as_deref()).unwrap_or(&mode.hint));
                             v["shell"] = view;
                         }
                     }

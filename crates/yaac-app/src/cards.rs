@@ -154,6 +154,11 @@ fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &Threa
         automatic(ui, v, item, text, detail);
         return;
     }
+    if st == CardState::Dismissed {
+        v.ui.questions.remove(&(key.clone(), r.request_id.clone()));
+        ui.label(widgets::secondary(requests::DISMISSED, &p));
+        return;
+    }
     let perm = permission::parse(&r.body);
     let edge = match &st {
         CardState::Pending { .. } | CardState::OutcomeUnknown => p.needs,
@@ -250,6 +255,19 @@ fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &Threa
                 if let RequestBody::Dialog(d) = &r.body {
                     crate::dialog_ui::source(ui, &p, d, &target);
                 }
+                if let Some(dismissal) = t.dismissal(r) {
+                    body_summary(ui, v, r, perm.as_ref());
+                    match dismissal {
+                        requests::Dismissal::Sending => { ui.label(requests::DISMISS_PENDING); }
+                        requests::Dismissal::Unknown => {
+                            ui.label(requests::DISMISS_UNKNOWN);
+                            if card_button(ui, &p, false, requests::UNKNOWN_CHECK, None).clicked() {
+                                actions.push(Action::CheckLatest(key.clone()));
+                            }
+                        }
+                    }
+                    return;
+                }
                 if !actionable {
                     body_summary(ui, v, r, perm.as_ref());
                     ui.add_space(4.0);
@@ -305,6 +323,40 @@ fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &Threa
                         ui.label(widgets::secondary("This request must be answered in the harness itself.", &p));
                     }
                 }
+                if let Some(eligible) = requests::question_dismissible(r) {
+                    let button = |ui: &mut egui::Ui, id: &str, label: &str, variant, enabled| {
+                        let response = ux::button(ui, &p, &ux::ButtonText { variant, label, hint: None }, enabled);
+                        crate::anchors::record_visible(ui.ctx(), ui.clip_rect(),
+                            format!("transcript.card.{}.{id}", r.request_id),
+                            crate::anchors::Anchor { visual: response.rect, hit: enabled.then_some(response.rect), text: None });
+                        response.clicked()
+                    };
+                    let enabled = eligible && !v.state.hub.reconnecting;
+                    let stops = requests::dismissal_stop_turn(r, &item.turn_id);
+                    if enabled && v.ui.question_dismiss_confirm.as_ref().is_some_and(|(k, id, turn)|
+                        k == key && id == &r.request_id && turn.as_ref() == stops) {
+                        ui.label(requests::dismissal_confirmation(r));
+                        ui.horizontal_wrapped(|ui| {
+                            let label = if stops.is_some() { requests::DISMISS_AND_STOP } else { requests::DISMISS_QUESTION };
+                            if button(ui, "dismissConfirm", label, Primary, true) {
+                                actions.push(Action::DismissQuestionConfirm {
+                                    viewing: viewing.clone(), key: key.clone(), request: r.request_id.clone(),
+                                    stop_turn_id: stops.cloned(),
+                                });
+                            }
+                            if button(ui, "dismissCancel", "Cancel", Quiet, true) {
+                                actions.push(Action::DismissQuestionCancel(key.clone(), r.request_id.clone()));
+                            }
+                        });
+                    } else {
+                        if button(ui, "dismiss", requests::DISMISS_QUESTION, Quiet, enabled) {
+                            actions.push(Action::DismissQuestionAsk(key.clone(), r.request_id.clone()));
+                        }
+                        if !eligible {
+                            ui.label(widgets::secondary(requests::DISMISS_UNAVAILABLE, &p));
+                        }
+                    }
+                }
             }
             CardState::Submitted { summary } => {
                 header_line(ui, &p, requests::SUBMITTED_TITLE, None);
@@ -358,7 +410,7 @@ fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &Threa
                 header_line(ui, &p, s, None);
             }
             // Drawn as a line above, never as a card.
-            CardState::Automatic { .. } => {}
+            CardState::Automatic { .. } | CardState::Dismissed => {}
         }
     });
     let rect = egui::Rect::from_min_max(top, egui::pos2(ui.max_rect().right(), ui.min_rect().bottom()));

@@ -157,6 +157,22 @@ fn card(app: &YaacApp, viewing: &ThreadKey, key: &ThreadKey, transcript: &Transc
         return json!({ "kind": "activity", "icon": "done", "lead": text, "detail": (!detail.is_empty()).then_some(detail),
             "tone": "muted", "disclosureName": "approval", "copyText": text });
     }
+    if status == CardState::Dismissed {
+        return json!({ "kind": "activity", "icon": "done", "lead": requests::DISMISSED,
+            "copyText": requests::DISMISSED, "tone": "muted" });
+    }
+    if let Some(dismissal) = transcript.dismissal(request) {
+        let (status, tone, actions) = match dismissal {
+            requests::Dismissal::Sending => (requests::DISMISS_PENDING, "muted", vec![]),
+            requests::Dismissal::Unknown => (requests::DISMISS_UNKNOWN, "warning", vec![
+                sidebar_view::action("checkLatest", requests::UNKNOWN_CHECK, true),
+            ]),
+        };
+        return json!({ "kind": if matches!(&request.body, RequestBody::Form(_)) { "form" } else { "question" },
+            "title": if matches!(&request.body, RequestBody::Form(_)) { "Form" } else { requests::QUESTION_TITLE },
+            "status": status, "tone": tone, "actions": actions,
+            "requestLocation": { "target":key.target, "threadId":key.thread, "requestId":request.request_id } });
+    }
     let pending = matches!(status, CardState::Pending { actionable: true });
     let is_pending = matches!(status, CardState::Pending { .. });
     let status_icon = match status {
@@ -180,6 +196,7 @@ fn card(app: &YaacApp, viewing: &ThreadKey, key: &ThreadKey, transcript: &Transc
             "success",
         ),
         CardState::ResolvedElsewhere { text } => (text.clone(), "muted"),
+        CardState::Dismissed => unreachable!("Dismissed requests are activity lines"),
         CardState::Expired => ("Expired\nNo longer needed · the turn ended before this was answered.".to_owned(), "muted"),
         CardState::OutcomeUnknown => ("Outcome unknown\nYAAC lost contact while sending your answer. It may or may not have arrived. Your answer will not be sent again.".to_owned(), "warning"),
         CardState::Other(s) => (s.clone(), "muted"),
@@ -341,13 +358,33 @@ fn card(app: &YaacApp, viewing: &ThreadKey, key: &ThreadKey, transcript: &Transc
             true,
         ));
     }
+    let mut dismissal_confirmation = None;
+    if let Some(eligible) = requests::question_dismissible(request).filter(|_| pending) {
+        let enabled = eligible && !state.hub.reconnecting;
+        let stops = requests::dismissal_stop_turn(request, &item.turn_id);
+        if enabled && app.ui.question_dismiss_confirm.as_ref().is_some_and(|(k, id, turn)|
+            k == key && id == &request.request_id && turn.as_ref() == stops) {
+            dismissal_confirmation = Some(requests::dismissal_confirmation(request));
+            let (id, label) = stops.map_or(("confirmQuestionDismissal".to_owned(), requests::DISMISS_QUESTION), |turn|
+                (format!("confirmQuestionDismissalAndStop:{turn}"), requests::DISMISS_AND_STOP));
+            actions.push(sidebar_view::action(&id, label, true));
+            actions.push(sidebar_view::action("cancelQuestionDismissal", "Cancel", true));
+        } else {
+            actions.push(json!({ "id": "dismissQuestion", "label": requests::DISMISS_QUESTION, "enabled": enabled,
+                "detail": (!eligible).then_some(requests::DISMISS_UNAVAILABLE) }));
+        }
+    }
+    // The desktop view already renders body text; keep the warning visible there too.
+    let text = if app.ui.platform != yaac_core::input::Platform::Android && let Some(confirm) = dismissal_confirmation {
+        if text.is_empty() { confirm.to_owned() } else { format!("{text}\n\n{confirm}") }
+    } else { text };
     let approval_layout = (!approval.is_null()).then(|| approval_action_layout(app, &actions));
     let label = place
         .map_or_else(|| label.clone(), |place| format!("{label}\n{place}"));
     let answer_elsewhere = (is_pending && !generic_answer && matches!(request.body, RequestBody::Unknown(_)))
         .then_some(public_extension::ANSWER_ELSEWHERE);
     json!({ "pending": is_pending, "actionable": pending, "statusIcon": status_icon, "canAnswerHere": generic_answer, "answerElsewhere": answer_elsewhere, "approval": approval, "approvalLayout": approval_layout, "requestId": request.request_id, "requestLocation": (request.state == RequestState::Pending).then(|| json!({ "target":key.target,"threadId":key.thread,"requestId":request.request_id })), "kind": kind, "title": title, "text": text, "tone": tone, "status": label,
-        "actions": actions, "questions": questions, "fields": fields, "dialog": dialog })
+        "actions": actions, "questions": questions, "fields": fields, "dialog": dialog, "dismissalConfirmation": dismissal_confirmation })
 }
 
 fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Transcript, item: &Item, markdown: &mut super::markdown_view::MarkdownView, task: bool) -> Option<Value> {
@@ -1473,7 +1510,7 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
             app.apply(vec![Action::OpenAt(copy.worker, Some(copy.item))]);
             return Ok(());
         }
-        if !matches!(act, "checkLatest" | "answerQuestions" | "dialogDismiss") && !act.starts_with("approval:") && !act.starts_with("permission:") && !act.starts_with("dialog:") && !public_extension::is_action(act) {
+        if !matches!(act, "checkLatest" | "answerQuestions" | "dialogDismiss" | "dismissQuestion" | "cancelQuestionDismissal" | "confirmQuestionDismissal") && !act.starts_with("confirmQuestionDismissalAndStop:") && !act.starts_with("approval:") && !act.starts_with("permission:") && !act.starts_with("dialog:") && !public_extension::is_action(act) {
             return unavailable(app);
         }
         (copy.worker, copy.item)
@@ -1626,6 +1663,19 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
         "editSend" => Action::EditSend(k, item),
         "dismissSend" => Action::DismissSend(k, item),
         "checkLatest" => Action::CheckLatest(k),
+        act if matches!(act, "dismissQuestion" | "cancelQuestionDismissal" | "confirmQuestionDismissal")
+            || act.starts_with("confirmQuestionDismissalAndStop:") => {
+            let Some(request) = app.client.state.transcripts.get(&k).and_then(|t| t.item(&item)).and_then(|item| {
+                if let ItemBody::Request(r) = &item.body { Some(r.request_id.clone()) } else { None }
+            }) else { return unavailable(app) };
+            match act {
+                "dismissQuestion" => Action::DismissQuestionAsk(k, request),
+                "cancelQuestionDismissal" => Action::DismissQuestionCancel(k, request),
+                _ => Action::DismissQuestionConfirm { viewing, key: k, request,
+                    stop_turn_id: act.strip_prefix("confirmQuestionDismissalAndStop:").map(TurnId::new),
+                },
+            }
+        }
         "continueBudget" | "reviewWorkers" => {
             let state = &app.client.state;
             let notice = state.transcripts.get(&k).and_then(|t| t.item(&item))
@@ -1912,6 +1962,93 @@ mod tests {
         assert_eq!(waiting["id"], id);
         assert_eq!(waiting["title"], "Wake scheduled · in 10 min · 3 times");
         assert_eq!(waiting["status"], "next 16:42 · 1 of 3");
+    }
+
+    #[test]
+    fn android_confirms_dismissal_and_keeps_the_composer_usable_with_an_orphaned_question() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        app.ui.platform = yaac_core::input::Platform::Android;
+        let key = yaac_core::demo::threads::parser();
+        app.apply(vec![Action::Open(key.clone())]);
+        app.pump_demo();
+        app.demo.as_ref().unwrap().ask_dismissible_question(&key, false);
+        app.pump_demo();
+        app.client.state.drafts.entry(key.clone()).or_default().text = "Separate message".into();
+        let attention = |app: &YaacApp| AttentionMap::compute(&app.client.state);
+        let composer = super::super::composer::view(&app, &attention(&app), None);
+        assert_eq!(composer["editable"], true);
+        assert_eq!(composer["send"]["enabled"], true);
+        assert_eq!(composer["send"]["label"], "Send");
+        assert!(attention(&app).of(&key).is_some());
+        super::super::composer::command(&mut app, "composer.send", &json!({
+            "key": yaac_core::attachments::DraftRef::Thread(key.clone()).store_key(),
+        })).unwrap();
+        assert!(app.demo.as_ref().unwrap().requests().iter().any(|(_, method, params)|
+            method == "turn/start" && params["input"][0]["text"] == "Separate message"));
+
+        let row = |app: &YaacApp| {
+            let mut md = super::super::markdown_view::MarkdownView::default();
+            conversation(app, &attention(app), &mut md, &key, false)["rows"].as_array().unwrap()
+                .iter().find(|row| row["id"] == "dismiss-question").unwrap().clone()
+        };
+        let click = |app: &mut YaacApp, action| command(app, "transcript.action",
+            &json!({ "threadId": key.address(), "id": "dismiss-question", "action": action })).unwrap();
+        let sent = |app: &YaacApp| app.demo.as_ref().unwrap().requests().into_iter()
+            .filter(|(_, method, _)| method == yaac_protocol::methods::names::REQUEST_DISMISS).count();
+        let offered = row(&app);
+        assert!(offered["actions"].as_array().unwrap().iter().any(|a| a["id"] == "dismissQuestion" && a["enabled"] == true));
+        click(&mut app, "confirmQuestionDismissal");
+        assert_eq!(sent(&app), 0, "stale or forged confirmation cannot send");
+        click(&mut app, "dismissQuestion");
+        assert_eq!(row(&app)["dismissalConfirmation"], requests::DISMISS_CONFIRM);
+        click(&mut app, "cancelQuestionDismissal");
+        assert_eq!(sent(&app), 0);
+        assert!(row(&app)["dismissalConfirmation"].is_null());
+
+        click(&mut app, "dismissQuestion");
+        click(&mut app, "confirmQuestionDismissal");
+        click(&mut app, "confirmQuestionDismissal");
+        assert_eq!(sent(&app), 1);
+        app.pump_demo();
+        let settled = row(&app);
+        assert_eq!(settled["kind"], "activity");
+        assert_eq!(settled["lead"], requests::DISMISSED);
+        assert!(settled["actions"].as_array().is_none_or(Vec::is_empty));
+        assert!(attention(&app).of(&key).is_none());
+    }
+
+    #[test]
+    fn android_stop_to_dismiss_requires_consent_for_the_exact_asking_turn() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        app.ui.platform = yaac_core::input::Platform::Android;
+        let key = yaac_core::demo::threads::billing();
+        app.apply(vec![Action::Open(key.clone())]);
+        app.demo.as_ref().unwrap().play(yaac_core::demo::Scene::QueueWhileRunning);
+        app.pump_demo();
+        app.demo.as_ref().unwrap().ask_dismissible_question(&key, true);
+        app.pump_demo();
+        let turn = app.client.state.transcripts[&key].active_turn.clone().unwrap();
+        let click = |app: &mut YaacApp, action: &str| command(app, "transcript.action",
+            &json!({ "threadId": key.address(), "id": "dismiss-question", "action": action })).unwrap();
+        let sent = |app: &YaacApp| app.demo.as_ref().unwrap().requests().into_iter()
+            .filter(|(_, method, _)| method == yaac_protocol::methods::names::REQUEST_DISMISS)
+            .map(|(_, _, params)| params).collect::<Vec<_>>();
+
+        click(&mut app, "dismissQuestion");
+        let mut md = super::super::markdown_view::MarkdownView::default();
+        let map = AttentionMap::compute(&app.client.state);
+        let view = conversation(&app, &map, &mut md, &key, false);
+        let row = view["rows"].as_array().unwrap().iter().find(|row| row["id"] == "dismiss-question").unwrap();
+        assert_eq!(row["dismissalConfirmation"], requests::DISMISS_STOP_CONFIRM);
+        let action = row["actions"].as_array().unwrap().iter().find(|action| action["label"] == requests::DISMISS_AND_STOP).unwrap();
+        click(&mut app, "confirmQuestionDismissal");
+        click(&mut app, "confirmQuestionDismissalAndStop:another-turn");
+        assert!(sent(&app).is_empty(), "a plain confirmation or the wrong turn cannot authorize a stop");
+        click(&mut app, action["id"].as_str().unwrap());
+        assert_eq!(sent(&app).len(), 1);
+        assert_eq!(sent(&app)[0]["stopTurnId"], json!(turn));
     }
 
     #[test]
@@ -2244,6 +2381,8 @@ mod tests {
         let transcript = app.client.state.transcripts.get(&key).unwrap();
         let mut item = transcript.items()[0].clone();
         let mut request = RequestItem {
+            dismiss_stops_turn: None,
+            dismissible: None,
             request_id: RequestId::new("r-auto"),
             blocking: true,
             state: RequestState::Pending,

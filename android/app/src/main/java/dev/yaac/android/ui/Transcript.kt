@@ -95,7 +95,7 @@ private val ActivityKinds = setOf("call", "tool", "activity", "worked", "changes
 @Composable
 fun TranscriptRow(row: JsonObject, threadId: String, state: RowState, send: (Map<String, Any?>) -> Unit) {
     val kind = row["kind"].str
-    val submit: (ActionItem, Boolean) -> Unit = { a, draft -> if (a.enabled && a.id.isNotEmpty()) send(payload(row, threadId, a, draft, state)) }
+    val submit: (ActionItem, Boolean) -> Unit = { a, draft -> if (a.enabled && a.id.isNotEmpty()) send(transcriptActionPayload(row, threadId, a, draft, state)) }
     CompositionLocalProvider(LocalTranscriptPill provides submit) {
         when {
             kind == "shell" -> ShellRow(row, state, submit)
@@ -128,7 +128,7 @@ private fun GenericTranscriptRow(row: JsonObject, threadId: String, state: RowSt
         }
     }
     PublicRowContent(model, form) { action ->
-        send(payload(row, threadId, action, true, state) + ("fallback" to true))
+        send(transcriptActionPayload(row, threadId, action, true, state) + ("fallback" to true))
     }
     RawDetails(row)
 }
@@ -153,10 +153,13 @@ internal fun PublicRowContent(
     }
 }
 
-private fun payload(row: JsonObject, threadId: String, a: ActionItem, includeDraft: Boolean, state: RowState): Map<String, Any?> {
+private val QuestionDismissalActions = setOf("dismissQuestion", "cancelQuestionDismissal", "confirmQuestionDismissal")
+
+internal fun transcriptActionPayload(row: JsonObject, threadId: String, a: ActionItem, includeDraft: Boolean, state: RowState): Map<String, Any?> {
     val out = linkedMapOf<String, Any?>("id" to (row["actionId"].text ?: row["id"].str), "action" to a.id, "threadId" to threadId)
     if (a.id == row["rawTool"]["id"].text) row["rawTool"]["itemId"].text?.let { out["id"] = it }
-    if (!includeDraft) return out
+    // Declining is not answering. Don't include draft values, even on a fallback row.
+    if (!includeDraft || a.id in QuestionDismissalActions || a.id.startsWith("confirmQuestionDismissalAndStop:")) return out
     // An external dialog's button (P418): the values entered go with it.
     if (a.id.startsWith("dialog:")) { out["values"] = dev.yaac.android.core.DialogValues.payload(row["dialog"]["layout"], state.dialog); return out }
     val answers = linkedMapOf<String, Any?>()
