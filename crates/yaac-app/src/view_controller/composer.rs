@@ -317,7 +317,10 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, insert: Option<&Value>) ->
             "actions": [action("largeFile", "Attach as file", true), action("largeText", "Paste as text", true), action("largeCancel", "Cancel", true)] }));
     }
     let mut v = json!({
-        "key": draft_key, "focus": app.ui.focus_composer && !(app.ui.platform == yaac_core::input::Platform::Android && app.startup_stale()),
+        "key": draft_key,
+        "voiceStopToken": app.ui.voice_stop_token.as_ref().filter(|(key, _)| key == &draft_key).map(|(_, token)| token),
+        "turnStopToken": app.ui.turn_stop_token.as_ref().filter(|(key, _)| key == &draft_key).map(|(_, token)| token),
+        "focus": app.ui.focus_composer && !(app.ui.platform == yaac_core::input::Platform::Android && app.startup_stale()),
         "sendKey": if app.ui.send_key == SendKey::CtrlEnter { "ctrlEnter" } else { "enter" },
         "attach": action("attach", "Attach files…", !app.files.picking),
         "drop": action("attachPaths", "Attach files", true),
@@ -438,7 +441,9 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, insert: Option<&Value>) ->
                             .filter(|_| !editing)
                             .map(|what| now_action("sendNow", what, allowed))
                     );
-                    v["stop"] = json!((stop && !editing).then(|| action("stop", "Stop", true)));
+                    v["stopTurnId"] = json!(state.transcripts.get(&key).and_then(|t| t.active_turn.as_ref()));
+                    let stopping = app.ui.platform == yaac_core::input::Platform::Android && app.client.interrupt_pending(&key);
+                    v["stop"] = json!((stop && !editing).then(|| action("stop", if stopping { "Stopping…" } else { "Stop" }, !stopping)));
                     if let Some(e) = edit {
                         editor_text = &e.text;
                         v["textKey"] = json!(e.queue_id);
@@ -744,7 +749,10 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
     // Stopping or dropping a dictation is always allowed; starting one needs the composer. Any
     // composer dictates, a new-thread draft's too (P392).
     match name {
-        "composer.voiceStop" => { crate::voice::stop(app, &draft); return Ok(()); }
+        "composer.voiceStop" => {
+            app.ui.voice_stop_token = optional_string(p, "stopToken").map(|token| (draft.store_key(), token.to_owned()));
+            crate::voice::stop(app, &draft); return Ok(());
+        }
         "composer.voiceCancel" => { crate::voice::cancel(app, &draft); return Ok(()); }
         "composer.voiceAudio" => {
             use base64::Engine as _;
@@ -773,6 +781,16 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
                 return Ok(());
             }
             _ => {}
+        }
+    }
+    if name == "composer.stop" {
+        app.ui.turn_stop_token = optional_string(p, "stopToken").map(|token| (draft.store_key(), token.to_owned()));
+        // A queued Android click must not stop a replacement turn.
+        if let Some(expected) = optional_string(p, "turnId")
+            && thread.as_ref().and_then(|key| app.client.state.transcripts.get(key))
+                .and_then(|t| t.active_turn.as_ref()).is_none_or(|turn| turn.as_str() != expected)
+        {
+            return Ok(());
         }
     }
     if !can_write
@@ -1482,7 +1500,8 @@ mod tests {
         assert_eq!(app.client.state.drafts[&key].text, "Please");
 
         voice_command(&mut app, &key, "composer.voiceAudio", half_second());
-        voice_command(&mut app, &key, "composer.voiceStop", json!({}));
+        voice_command(&mut app, &key, "composer.voiceStop", json!({"stopToken": "local-stop"}));
+        assert_eq!(composer_view(&app)["voiceStopToken"], "local-stop");
         assert_eq!(composer_view(&app)["voice"]["state"], "stopping");
         voice_pass(&mut app);
         assert_eq!(composer_view(&app)["voice"]["state"], "idle");

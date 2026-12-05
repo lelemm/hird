@@ -264,3 +264,12 @@ where the hub reads it, and the field says so.
 
 - Delivering notifications in the background: Android's limits on foreground services must be
   checked on real phones.
+
+### Stop actions
+
+Android queues JNI commands on a single background writer (including dictation audio
+and its final stop), in submission order. Stop dictation shows *Transcribing…* locally
+and turn Stop shows *Stopping…* before the controller processes either command; the
+controller echoes the local stop token so stale frames cannot re-enable the buttons.
+The voice call changes to its ended phase locally and queues its end command without
+waiting for the hub.

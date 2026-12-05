@@ -57,7 +57,7 @@ class VoiceRecorder(
         val buffer = ShortArray(frame)
         var failed = false
         try {
-            record.startRecording()
+            if (running) record.startRecording()
             while (running) {
                 val n = record.read(buffer, 0, buffer.size)
                 if (n < 0) { failed = true; onError("The microphone stopped (error $n)."); break }
@@ -66,13 +66,15 @@ class VoiceRecorder(
                 onLevel(level)
                 chunks.forEach(onChunk)
             }
-            if (flushOnEnd && !failed) { pipeline.flush()?.let(onChunk); onStopped() }
+
         } catch (e: Exception) {
+            failed = true
             onError("The microphone stopped: ${e.message}")
         } finally {
             running = false
             runCatching { record.stop() }
             record.release()
         }
+        if (flushOnEnd && !failed) { pipeline.flush()?.let(onChunk); onStopped() }
     }
 }

@@ -3436,6 +3436,11 @@ impl Client {
         self.routed(&key.target, m::THREAD_WAKE_STOP, json!(params), Call::WakeStop(key.clone()));
     }
 
+    /// A stop request still awaiting its response.
+    pub fn interrupt_pending(&self, key: &ThreadKey) -> bool {
+        self.pending.values().any(|call| matches!(call, Call::Interrupt(k) if k == key))
+    }
+
     /// Stop the running turn (by turn id, so a late Stop never hits the next turn).
     pub fn interrupt(&mut self, key: &ThreadKey) {
         let Some(turn) = self.state.transcripts.get(key).and_then(|t| t.active_turn.clone()) else { return };

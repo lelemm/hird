@@ -12,7 +12,38 @@ class VoiceTapTest {
         voice.stop()
 
         assertEquals(emptyList<String>(), cached)
-        assertEquals(listOf("composer.voiceStop" to mapOf("key" to "thread:desk/chat")), fresh)
+        assertEquals(listOf("composer.voiceStop" to mapOf("key" to "thread:desk/chat", "stopToken" to voice.stopToken)), fresh)
+    }
+
+    @Test fun stopDisablesTheMicBeforeDispatchAndUntilAcknowledged() {
+        lateinit var voice: VoiceUi
+        var sent = 0
+        voice = VoiceUi("thread:desk/chat", { _, _ ->
+            sent++
+            assertEquals("stopping", voice.displayState("listening", null))
+            assertEquals("stopping", voice.displayState("idle", null))
+        })
+        voice.stop()
+        voice.stop()
+        assertEquals(1, sent)
+        assertEquals("stopping", voice.displayState("listening", null))
+        assertEquals("stopping", voice.displayState("stopping", voice.stopToken))
+        assertEquals("idle", voice.displayState("idle", voice.stopToken))
+    }
+
+    @Test fun acknowledgmentIsConsumedAndOldAcknowledgmentsCannotReleaseNewStops() {
+        val voice = VoiceUi("thread:desk/chat", { _, _ -> })
+        voice.stop()
+        val first = voice.stopToken!!
+        voice.acknowledge(first)
+        assertEquals(null, voice.stopToken)
+        voice.stop()
+        val second = voice.stopToken!!
+        voice.acknowledge(first)
+        assertEquals(second, voice.stopToken)
+        voice.unconfirmed(second)
+        assertEquals(null, voice.stopToken)
+        assertEquals("Could not confirm that dictation stopped.", voice.localError)
     }
 
     @Test fun a_tap_starts_when_idle_or_after_an_error() {

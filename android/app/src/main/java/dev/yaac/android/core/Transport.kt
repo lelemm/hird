@@ -21,58 +21,61 @@ interface FrameTransport {
 
 /**
  * In-process: the controller in `libyaac_android.so`. Starting it can take a while, so it starts
- * on the frame thread, never the UI thread (invariant 7); commands sent before then wait, in
+ * on the command thread, never the UI thread (invariant 7); commands sent before then wait, in
  * order, and are handed over once the handle exists.
  */
 class NativeTransport(private val config: String) : FrameTransport {
-    @Volatile private var handle = 0L
+    private var handle = 0L // writer thread only
     @Volatile private var running = false
-    private val early = ArrayList<String>()
-    private var reader: Thread? = null
+    private val writer = Executors.newSingleThreadExecutor { r -> Thread(r, "yaac-commands").apply { isDaemon = true } }
 
     override fun start(onFrame: (String) -> Unit, onStatus: (String?) -> Unit) {
         running = true
-        reader = Thread({
+        writer.execute {
             val h = try {
                 if (!NativeController.available) error("libyaac_android could not be loaded")
                 NativeController.start(config)
             } catch (e: Throwable) {
-                // Reported as the library reports its own end, so the UI has one failure path.
-                onFrame(jsonOf("stopped" to mapOf("error" to (e.message ?: e.javaClass.simpleName))).toString()); return@Thread
+                onFrame(jsonOf("stopped" to mapOf("error" to (e.message ?: e.javaClass.simpleName))).toString())
+                return@execute
             }
-            synchronized(early) {
-                handle = h
-                early.forEach { command(h, it) }
-                early.clear()
-            }
-            var first = true
-            while (running) {
-                val frame = try { NativeController.waitFrame(h, 500) } catch (e: Throwable) {
-                    onStatus("The controller stopped: ${e.message}"); null
-                } ?: continue
-                if (first) { onStatus(null); first = false }
-                onFrame(frame)
-            }
-        }, "yaac-frames").apply { isDaemon = true; start() }
+            handle = h
+            Thread({
+                var first = true
+                while (running) {
+                    val frame = try { NativeController.waitFrame(h, 500) } catch (e: Throwable) {
+                        onStatus("The controller stopped: ${e.message}"); break
+                    } ?: continue
+                    if (first) { onStatus(null); first = false }
+                    onFrame(frame)
+                }
+            }, "yaac-frames").apply { isDaemon = true; start() }
+        }
     }
 
-    override fun send(json: String) {
-        val h = handle
-        if (h != 0L) { command(h, json); return }
-        synchronized(early) { if (handle == 0L) early += json else command(handle, json) }
+    // All JNI commands go through one FIFO, including audio and its final stop. The native
+    // controller queues commands, but obtaining its registry lock can still wait on startup.
+    // Neither that lock nor a backlog of audio may hold the UI thread.
+    @Synchronized override fun send(json: String) {
+        if (!running) return
+        writer.execute {
+            if (handle != 0L) {
+                try { NativeController.command(handle, json) }
+                catch (e: Exception) { Log.w("yaac", "command refused: ${e.message}") }
+            }
+        }
     }
 
-    private fun command(h: Long, json: String) {
-        try { NativeController.command(h, json) } catch (e: IllegalArgumentException) { Log.w("yaac", "command refused: ${e.message}") }
-    }
-
-    override fun stop() {
+    @Synchronized override fun stop() {
+        if (!running) return
         running = false
-        val h = handle
-        handle = 0
-        // stop() flushes drafts to the hub and waits; keep it off the UI thread too.
-        if (h != 0L) Thread({ NativeController.stop(h) }, "yaac-stop").start()
+        writer.execute {
+            if (handle != 0L) NativeController.stop(handle)
+            handle = 0
+        }
+        writer.shutdown()
     }
+
 }
 
 /**

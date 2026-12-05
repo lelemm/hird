@@ -346,6 +346,18 @@ private fun ButtonRow(composer: JsonObject, key: String, send: (String, Any?) ->
     val sendA = if (shell) ActionItem.of(composer["shell"]["run"]) ?: ActionItem.of(composer["send"]) else ActionItem.of(composer["send"])
     val now = if (shell) null else ActionItem.of(composer["sendNow"])
     val stop = ActionItem.of(composer["stop"])
+    var turnStopToken by remember(key) { mutableStateOf<String?>(null) }
+    val turnAcknowledged = composer["turnStopToken"].text
+    val turnStopping = turnStopToken != null && turnStopToken != turnAcknowledged
+    var turnStopError by remember(key) { mutableStateOf<String?>(null) }
+    LaunchedEffect(turnStopToken, turnAcknowledged) {
+        val token = turnStopToken ?: return@LaunchedEffect
+        if (token != turnAcknowledged) {
+            kotlinx.coroutines.delay(15_000)
+            turnStopError = "Could not confirm that the turn stopped."
+        }
+        turnStopToken = null
+    }
     val attach = ActionItem.of(composer["attach"])
     val editable = composer["editable"].flag(true)
     val voice = composer["voice"].obj()
@@ -363,14 +375,23 @@ private fun ButtonRow(composer: JsonObject, key: String, send: (String, Any?) ->
         Spacer(Modifier.width(4.dp))
         sendA?.let { a -> PrimaryButton(a.label, a.enabled && editable) { send("composer.send", mapOf("key" to key)) } }
         now?.takeIf { it.enabled }?.let { a -> TextAction(a.label, editable) { send("composer.sendNow", mapOf("key" to key)) } }
-        stop?.takeIf { it.enabled }?.let { a -> TextAction(a.label, editable) { send("composer.stop", mapOf("key" to key)) } }
+        stop?.let { a ->
+            TextAction(if (turnStopping) "Stopping…" else a.label, editable && a.enabled && !turnStopping) {
+                if (turnStopToken == null || turnStopToken == composer["turnStopToken"].text) {
+                    val token = java.util.UUID.randomUUID().toString()
+                    turnStopError = null
+                    turnStopToken = token
+                    send("composer.stop", mapOf("key" to key, "stopToken" to token, "turnId" to composer["stopTurnId"].text))
+                }
+            }
+        }
         ActionItem.of(composer["cancelEdit"])?.let { a -> TextAction(a.label, a.enabled && editable) { act(a) } }
         Spacer(Modifier.weight(1f))
         // Clear the draft: shown whenever there is text (leaving `!` mode too, since the `!` goes).
         // Dictation (voice input): on every composer, a draft's too; disabled with the reason when no
         // connected machine can transcribe (P392).
         // The microphone is the call's while one runs (docs/plan/voice-call.md): no dictation then.
-        if (voice != null && !shell) VoiceButton(voice, voiceUi, editable && !dev.yaac.android.core.CallManager.phase.live)
+        if (voice != null && !shell) VoiceButton(voice, voiceUi, editable && !dev.yaac.android.core.CallManager.phase.live && !dev.yaac.android.core.CallManager.closing, composer["voiceStopToken"].text)
         // A voice call with the thread, only where the composer carries `call` (the capability).
         if (!shell) CallButton(composer, key, editable)
         if (!empty && editable) IconButton(YIcon.Close, "Clear the message") { clear() }
@@ -393,7 +414,8 @@ private fun ButtonRow(composer: JsonObject, key: String, send: (String, Any?) ->
         }
     }
     if (attachMenu) ActionSheet(null, listOfNotNull(attach, ActionItem.of(composer["paste"])), { attachMenu = false }) { act(it) }
-    if (voice != null && !shell) VoiceStatus(voice, voiceUi)
+    if (voice != null && !shell) VoiceStatus(voice, voiceUi, composer["voiceStopToken"].text)
+    turnStopError?.let { T(it, type.small, c.failure) }
     composer["hint"].text?.let { T(it, type.small, c.muted, modifier = Modifier.padding(top = 2.dp, start = 4.dp)) }
 }
 
