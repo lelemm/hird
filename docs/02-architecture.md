@@ -136,6 +136,14 @@ from 694 kB to 121 kB. The WSL controller and JVM numbers above include that cha
 A separate review run on a loaded WSL host measured 271 ms saved against 614 ms
 empty. These measurements describe their test conditions.
 
+A second Arch run with compact APK source `f59eaa04` used the same host observation
+method and three paired launches. The median first projection was 1,248 ms empty and
+894 ms saved. The three empty starts showed 1, 2 and 3 populated layouts by two seconds.
+Each saved start showed one. Each saved reconciliation preserved the surviving row order
+while removing one row and adding one. A screenshot verifies the painted **Updating…**
+list. The host frame records establish the reconciliation and its order.
+[Compact APK evidence](https://github.com/lelemm/yaac/tree/1d2cf66f5c03897bb10f693fc58a6e3164ec7be6/.exp/result/android/startup/compacted-f59eaa04)
+
 The Android controller fixture can be run on demand with
 `cargo test -p yaac-app --no-default-features --features glow,hub --test startup_snapshot -- --ignored --nocapture`.
 Set `YAAC_STARTUP_TRACE` to a disposable file for that test and then for
