@@ -234,6 +234,9 @@ class ViewStore {
     /** Development: every frame line is appended here when `log.tag.yaac-dump` is DEBUG. */
     @Volatile var dump: java.io.File? = null
 
+    // Offline debug-demo screenshot fixture; never set for a hub or release APK.
+    internal var debugFixture: String? = null
+
     /** Called on the transport's thread for every frame line. */
     fun ingest(line: String) {
         dump?.runCatching { appendText(line + "\n") }
@@ -243,7 +246,7 @@ class ViewStore {
         main.post {
             for ((name, value) in update.views) {
                 if (name == "composer" && localEdit?.matches(value) == false) localEdit = null
-                slot(name).value = value
+                slot(name).value = debugFixture?.let { androidBugFixture(it, name, value) } ?: value
                 if (name == "shell") startupFrame = StartupFrame.from(value)
             }
             update.stopped?.let { stopped = it; status = null }

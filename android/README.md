@@ -202,6 +202,7 @@ The UI does not know which transport carries the frames (`core/Transport.kt`).
 - **Settings** (`ui/Settings.kt`): the page list, then a page with Back and its name. Rows,
   toggles (switches), radio and choice fields, text fields, and actions are drawn from the
   `settings` view; `settings.page`, `settings.action{id, values}`, `settings.close`.
+  The measured action widths, text scale and gaps determine whether actions fit inline; otherwise they wrap below the full-width text.
   Toggles among a row's actions get their own labelled line; a disabled action's reason sits
   under the actions; key bindings are shown, not edited (they are recorded by pressing keys).
 - **First run** (A15) is the `settings` view in `firstRun` mode: the sentence, the sections as

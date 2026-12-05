@@ -122,6 +122,13 @@ internal fun AgentsPill(view: JsonElement?, entries: List<PillEntry>, width: Dp,
         }
         for (e in entries) when (e) {
             PillEntry.Paused -> T("Ⅱ", small, c.failure, weight = FontWeight.Bold, modifier = Modifier.padding(vertical = 2.dp))
+            is PillEntry.Summary -> Column(
+                Modifier.fillMaxWidth().semantics { contentDescription = e.label },
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                DesignIcon("people", c.muted)
+                T(e.count.toString(), small, c.muted)
+            }
             PillEntry.Related -> T("⇄", small, c.muted, modifier = Modifier.padding(vertical = 2.dp))
             PillEntry.Rule -> Box(Modifier.padding(vertical = 4.dp).width(22.dp).height(1.dp).background(c.rule))
             is PillEntry.Cluster -> T(e.glyph, small.copy(fontSize = 11.sp), c.muted)

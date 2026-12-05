@@ -71,6 +71,8 @@ sealed interface PillEntry {
     data class More(val hidden: Int, val alive: Int, val needsYou: Boolean, val firstHiddenId: String?) : PillEntry {
         val lines: List<String> get() = listOfNotNull("more", "($hidden)", if (alive > 0) "$alive alive" else null)
     }
+    /** The desktop compact trigger, using the controller's total rather than filtered rows. */
+    data class Summary(val count: Int, val label: String) : PillEntry
     /** Only a budget to show: "⇄" opens the sheet. */
     data object Related : PillEntry
 }
@@ -111,6 +113,11 @@ fun pillEntries(view: JsonElement?): List<PillEntry> {
     if (hidden > 0) {
         if (hasGroup) out += PillEntry.Rule
         out += PillEntry.More(hidden, alive, (pill["needsYou"].int ?: 0) > 0, firstHidden)
+    }
+    val compact = view["compact"]
+    val count = compact["count"].int ?: 0
+    if (!hasGroup && hidden == 0 && count > 0) {
+        out += PillEntry.Summary(count, compact["label"].text ?: "Related agents ($count)")
     }
     if (out.isEmpty() && hasBudget) out += PillEntry.Related
     return out

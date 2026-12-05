@@ -291,6 +291,12 @@ object YaacRuntime {
 
     private fun startOne(context: Context, key: String, hub: Hub?, c: Connection): HubRuntime {
         val store = ViewStore()
+        if (BuildConfig.DEBUG && c.mode == "demo") {
+            store.debugFixture = when (c.scenario) {
+                "update-row-fixture", "inactive-rail-fixture" -> c.scenario
+                else -> null
+            }
+        }
         val native = c.mode != "tcp" && NativeController.packaged()
         val transport = when {
             !native -> TcpTransport(c.tcpHost ?: BuildConfig.DEV_HOST, c.tcpPort, runningCommands::initialCommand)
@@ -365,5 +371,5 @@ val LocalHubKey = androidx.compose.runtime.staticCompositionLocalOf { "" }
  */
 internal fun controllerConfig(c: Connection, dataDir: String?, hubId: String? = null, clientHostname: String? = null, startupDir: String? = null): String = when (c.mode) {
     "hub" -> jsonOf("mode" to "hub", "hubAddress" to c.hub, "dataDir" to dataDir, "expectedHubId" to hubId, "clientHostname" to clientHostname, "startupDir" to startupDir, "theme" to (c.theme ?: "system"), "customFonts" to false)
-    else -> jsonOf("mode" to "demo", "scenario" to (if (BuildConfig.DEBUG && c.scenario == "project-icons") "fleet" else c.scenario), "theme" to (c.theme ?: "dark"), "customFonts" to false)
+    else -> jsonOf("mode" to "demo", "scenario" to (if (BuildConfig.DEBUG && c.scenario in listOf("project-icons", "update-row-fixture", "inactive-rail-fixture")) "fleet" else c.scenario), "theme" to (c.theme ?: "dark"), "customFonts" to false)
 }.toString()
