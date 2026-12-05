@@ -71,7 +71,10 @@ advertised separately on `hub/hello`.
 per-item dismissal availability for peers that opt in. The hub does not route
 `request/dismiss` to a target that did not advertise it. Earlier windows
 ignore the optional availability and can show the new terminal state
-generically.
+generically. The request ledger stores a settled dismissal as legacy
+`expired` plus an explicit dismissal marker, so an older rollback reader
+will not treat the question or its discarded answer as pending. Rollback
+refuses an outstanding dismissal Stop intent.
 
 ### The frozen core
 

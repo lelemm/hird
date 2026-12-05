@@ -441,6 +441,9 @@ pub struct RequestDismissParams {
     pub op_id: OpId,
     pub thread_id: ThreadId,
     pub request_id: RequestId,
+    /// The exact asking turn the user confirmed may be stopped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_turn_id: Option<super::TurnId>,
 }
 
 /// One live model selection for optional explanations.

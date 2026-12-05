@@ -108,7 +108,7 @@ import { Journal, lastSeqOf, type JournalEntry, type JournalOptions, type WakeNo
 import { NotActed, OpLog, type Reconciler } from "./ops.js";
 import { PendingWriteUncertain } from "./pending-ledger.js";
 import { ThreadIndex, type Holder, type IndexCheckpoint } from "./thread-index.js";
-import { ThreadRuntime, threadDirName, type Driver, type MeshPermissionDecision, type OutputTrack, type PlacementRecord, type QueuedEntry, type RequestRecord, type ThreadRecord, type Work } from "./thread.js";
+import { ThreadRuntime, threadDirName, type Driver, type MeshPermissionDecision, type OutputTrack, type PlacementRecord, type QueuedEntry, type QuestionDismissStop, type RequestRecord, type ThreadRecord, type Work } from "./thread.js";
 import { UploadStore } from "./uploads.js";
 import { HANDOFF_ITEM_BYTES, boundTranscript, cutoffTurn, itemsThrough, preamble, previewOf, renderTranscript, type AttachmentLookup, type RenderedTranscript } from "./handoff.js";
 import { expandHomeAlias, normaliseRemote } from "./fsinfo.js";
@@ -430,6 +430,8 @@ function rpc(code: string, message: string, data?: unknown): RpcError {
 function notActed(code: string, message: string, data?: unknown): NotActed {
   return new NotActed(new RpcError(code, message, data));
 }
+
+type QuestionDismissal = { kind: "local" } | { kind: "decline"; send(): void | Promise<void> } | { kind: "stop"; turnId: TurnId };
 
 type MeshQuestionAnswer = {
   answer: RequestResponse;
@@ -834,21 +836,29 @@ export class Core {
       }
       const endings = new Set(journal.entries().flatMap(({ event }) =>
         event.type === "turnCompleted" ? [event.turnId] : []));
-      // An old saved mesh answer can outlive the runtime and the opening turn's
-      // journal prefix. Only a definitive provider result, not the absent local
-      // runner, proves that its call cannot reconnect.
-      const stranded = !turn ? [...rt.requests.values()].filter(r => r.state === "pending" && r.turnId
-        && r.meshQuestion?.answerIntent && !r.providerRequestGone && !endings.has(r.turnId)) : [];
-      if (stranded.length && (await this.probeRunningTurn(rt, NOW_INTERRUPT_WAIT_MS)) === null && !rt.activeTurn) {
-        for (const r of stranded) {
-          await this.editRequests(rt, async () => {
-            if (r.state !== "pending" || rt.activeTurn) return;
-            const next: RequestRecord = { ...r, providerRequestGone: true };
-            await this.saveObservedRequest(rt, next);
-            Object.assign(r, next);
-          });
-        }
+      // A saved answer or an accepted Stop can outlive the runtime and the
+      // original turn's journal prefix. A definitive provider probe is evidence;
+      // a missing local runner or a disconnected provider is not.
+      const stranded = [...rt.requests.values()].filter(r => r.state === "pending" && r.turnId
+        && (r.dismissStop ? r.turnId !== turn : !turn && r.meshQuestion?.answerIntent && !r.providerRequestGone)
+        && !endings.has(r.turnId));
+      const observed = stranded.length && !turn ? await this.probeRunningTurn(rt, NOW_INTERRUPT_WAIT_MS) : running;
+      for (const r of stranded) {
+        if (observed !== null && (!r.dismissStop || !observed || observed === r.turnId)) continue;
+        await this.editRequests(rt, async () => {
+          if (r.state !== "pending" || rt.activeTurn !== turn) return;
+          if (r.dismissStop) {
+            await this.settleQuestionDismissal(rt, r, r.dismissStop.resolution);
+            return;
+          }
+          const next: RequestRecord = { ...r, providerRequestGone: true };
+          await this.saveObservedRequest(rt, next);
+          Object.assign(r, next);
+        });
       }
+      const endingDismissals = new Set([...rt.requests.values()].flatMap(r =>
+        r.state === "pending" && r.dismissStop && endings.has(r.dismissStop.turnId) ? [r.dismissStop.turnId] : []));
+      for (const turnId of endingDismissals) await this.settleStoppedQuestionDismissals(rt, turnId);
       if (turn && rt.activeTurn === turn && running !== turn && !ended) {
         this.noticeItem(rt, "warning", "YAAC could not verify whether the previous turn is still running. It remains open.");
       }
@@ -924,6 +934,7 @@ export class Core {
         const error = end?.type === "turnCompleted" ? end.error ?? null : "yaacd stopped while the turn was running";
         const at = end?.type === "turnCompleted" && end.at ? end.at : new Date().toISOString();
         if (!end) await this.appendDurable(rt, { type: "turnCompleted", turnId, status, error, at });
+        await this.settleStoppedQuestionDismissals(rt, turnId);
         await this.mesh?.turnFinishing(rt, turnId, status, error);
         rt.activeTurn = null;
         rt.turnOrigin = null;
@@ -2575,8 +2586,14 @@ export class Core {
           const item = p.get(r.itemId) as (Item & { state?: string; resolution?: unknown }) | undefined;
           if (item && item.kind === "request") {
             item.state = r.state;
-            if (r.state === "pending" && this.isQuestion(r)) item.dismissible = !!this.questionDismissal(rt, r);
-            else delete item.dismissible;
+            if (r.state === "pending" && this.isQuestion(r)) {
+              const capability = this.questionDismissal(rt, r);
+              item.dismissible = capability !== null;
+              item.dismissStopsTurn = capability?.kind === "stop" || r.dismissStop ? true : undefined;
+            } else {
+              delete item.dismissible;
+              delete item.dismissStopsTurn;
+            }
             if (r.resolution) item.resolution = r.resolution;
             else delete item.resolution;
           }
@@ -3403,6 +3420,7 @@ export class Core {
     const committed = Promise.all(writes).then(async () => {
       status.published = true;
       rt.lastStatus = null;
+      if (!admission?.ingress?.replay) await this.settleSupersededQuestionDismissals(rt, turnId);
       if (items) await this.mesh?.turnInput(rt, turnId, items);
       if (driver) this.appendControl(rt);
       rt.record.updatedAt = nowIso();
@@ -3656,6 +3674,14 @@ export class Core {
   }
 
   private async reconcileQueueOperation(...[method, opId, previous]: Parameters<Reconciler>): ReturnType<Reconciler> {
+    if (method === "request/dismiss") {
+      for (const rt of this.threads.values()) {
+        if ([...rt.requests.values()].some(rec => rec.state === "dismissed" && rec.dismissStop?.opId === opId)) {
+          return { ok: true, result: {} };
+        }
+      }
+      return null;
+    }
     if (method === "request/respond") {
       const threadId = (previous?.data as { threadId?: string } | undefined)?.threadId;
       const known = threadId ? this.threads.get(threadId) : undefined;
@@ -5311,6 +5337,10 @@ export class Core {
   private setRequestState(rt: ThreadRuntime, rec: RequestRecord, state: RequestRecord["state"], resolution: RequestResolution | null,
     changes?: Partial<RequestRecord>, mustBePending = false, admission?: InputAdmission): Promise<void> {
     return this.editRequests(rt, async () => {
+      if (rec.dismissStop && rec.state === "pending") {
+        if (mustBePending) throw notActed("request_not_pending", "The user already chose not to answer this question.");
+        return;
+      }
       if (mustBePending && rec.state !== "pending") throw notActed("request_not_pending", `the request is ${rec.state}`, { state: rec.state });
       // Decide using the state after all earlier request writes finished. In particular, a
       // transport error parked behind a confirmed answer cannot undo that answer.
@@ -5432,19 +5462,23 @@ export class Core {
   }
 
   /** No negative lookup of an unhydrated provider session proves a lost request. */
-  private questionDismissal(rt: ThreadRuntime, rec: RequestRecord): (() => void) | null {
-    if (rec.state !== "pending" || !this.isQuestion(rec)) return null;
+  private questionDismissal(rt: ThreadRuntime, rec: RequestRecord): QuestionDismissal | null {
+    if (rec.state !== "pending" || !this.isQuestion(rec) || rec.dismissStop) return null;
     const provider = !this.storeAway(rt) && !this.nativeDeleteUnavailable(rt)
       ? this.registry.get(rt.record.instance)?.provider : undefined;
     const decline = provider?.questionDecline?.(rt.record.native, rec.requestId);
-    if (decline) return decline;
+    if (decline) return { kind: "decline", send: decline };
     if (rec.meshQuestion && !rec.meshQuestion.detached && rt.activeTurn === rec.turnId) {
       const waiter = this.questionWaiters.get(rec);
-      if (waiter) return () => this.questionWaiters.get(rec)?.(null);
+      if (waiter) return { kind: "decline", send: () => this.questionWaiters.get(rec)?.(null) };
+    }
+    if (rec.turnId && rt.activeTurn === rec.turnId && !this.subagentReadOnly(rt)
+      && provider?.questionDismissStopsTurn?.(rt.record.native, rec.requestId, rec.turnId)) {
+      return { kind: "stop", turnId: rec.turnId };
     }
     if (provider?.hasPendingRequest?.(rt.record.native, rec.requestId)) return null;
     const removed = rt.record.nativeDeleteInterrupted === "removed" || rt.record.nativeDeleteInterrupted === "reported";
-    if (rec.providerRequestGone || rec.recoveredQuestion?.detached || removed) return () => { /* local only */ };
+    if (rec.providerRequestGone || rec.recoveredQuestion?.detached || removed) return { kind: "local" };
     if (!rec.turnId) return null;
     const entries = this.journalOf(rt).entries();
     const opened = entries.findIndex(({ event }) => event.type === "itemStarted" && event.item.id === rec.itemId);
@@ -5453,7 +5487,7 @@ export class Core {
     // cannot reconnect, even if that turn's completion did not reach the log.
     const superseded = rec.meshQuestion && opened >= 0 && rt.activeTurn !== rec.turnId
       && entries.some(({ event }, at) => at > opened && event.type === "turnStarted" && event.turnId !== rec.turnId);
-    return ended || superseded ? () => { /* local only */ } : null;
+    return ended || superseded ? { kind: "local" } : null;
   }
 
   private dismissedQuestion(rec: RequestRecord, resolution: RequestResolution): RequestRecord {
@@ -5466,7 +5500,16 @@ export class Core {
   /** The journal is the decision of record if a crash preceded the ledger rewrite.
    * Never replay the provider decline: there is no durable acknowledgement of its delivery. */
   private async recoverQuestionDismissals(rt: ThreadRuntime): Promise<void> {
-    for (const { event } of this.journalOf(rt).entries()) {
+    for (const { event, meta } of this.journalOf(rt).entries()) {
+      if (event.type === "requestChanged" && meta?.dismissStop) {
+        const rec = rt.requests.get(event.requestId);
+        const stop = meta.dismissStop;
+        if (rec?.state === "pending" && this.isQuestion(rec) && !rec.dismissStop && rec.turnId === stop.turnId) {
+          const next = { ...rec, dismissStop: stop };
+          await rt.saveRequests(next);
+          Object.assign(rec, next);
+        }
+      }
       const change = event.type === "requestChanged" ? event
         : event.type === "itemCompleted" && event.item.kind === "request" ? event.item : null;
       if (change?.state !== "dismissed" || !change.resolution) continue;
@@ -5480,6 +5523,45 @@ export class Core {
     }
   }
 
+  /** Called with the request write lane held. */
+  private async settleQuestionDismissal(rt: ThreadRuntime, rec: RequestRecord, resolution: RequestResolution): Promise<void> {
+    const next = this.dismissedQuestion(rec, resolution);
+    const journal = this.journalOf(rt);
+    const journalItem = journal.itemStateAt(rec.itemId, journal.headSeq);
+    const opening = journalItem ?? this.requestCardFromLedger(rec);
+    if (opening?.kind !== "request") throw notActed("pending_work_unknown", "YAAC could not read the saved question.");
+    const event: ThreadEvent = !journalItem || journal.hasRetainedRequest(rec.itemId)
+      ? { type: "itemCompleted", item: { ...opening, state: "dismissed", status: "completed", dismissible: undefined, dismissStopsTurn: undefined, resolution } }
+      : { type: "requestChanged", requestId: rec.requestId, itemId: rec.itemId, state: "dismissed", resolution };
+    this.dismissingQuestions.add(rec);
+    try {
+      await this.appendDurable(rt, event, undefined, undefined, async () => {
+        await this.saveObservedRequest(rt, next);
+        Object.assign(rec, next);
+      });
+    } finally {
+      this.dismissingQuestions.delete(rec);
+    }
+  }
+
+  private async settleStoppedQuestionDismissals(rt: ThreadRuntime, turnId: TurnId): Promise<void> {
+    if (![...rt.requests.values()].some(rec => rec.state === "pending" && rec.dismissStop?.turnId === turnId)) return;
+    await this.editRequests(rt, async () => {
+      for (const rec of rt.requests.values()) {
+        if (rec.state === "pending" && rec.dismissStop?.turnId === turnId) {
+          await this.settleQuestionDismissal(rt, rec, rec.dismissStop.resolution);
+        }
+      }
+    });
+  }
+
+  /** There is only one current turn in the same provider conversation. */
+  private async settleSupersededQuestionDismissals(rt: ThreadRuntime, currentTurn: TurnId): Promise<void> {
+    const superseded = new Set([...rt.requests.values()].flatMap(rec =>
+      rec.state === "pending" && rec.dismissStop && rec.dismissStop.turnId !== currentTurn ? [rec.dismissStop.turnId] : []));
+    for (const turnId of superseded) await this.settleStoppedQuestionDismissals(rt, turnId);
+  }
+
   async requestDismiss(client: ClientLink, p: RequestDismissParams): Promise<void> {
     await this.ops.run("request/dismiss", p.opId, async () => {
       const rt = await this.findThread(p.threadId);
@@ -5487,18 +5569,21 @@ export class Core {
       // Mirror request/respond: a worker question is controlled by whoever may write to its parent.
       const writer = this.subagentReadOnly(rt) ? this.subagentParent(rt) : rt;
       if (writer) await this.refreshExternal(writer);
-      let decline!: () => void;
-      await this.editRequests(rt, async () => {
+      const identity = { opId: p.opId, threadId: rt.id };
+      const plan = await this.editRequests(rt, async () => {
         if (writer) this.checkWriter(writer, client, true, true);
         if (rt.requestLedgerUnknown || this.requestStorage.has(rt)) {
           throw notActed("pending_work_unknown", "YAAC is recovering the saved request. Try again after storage recovers.");
         }
         const rec = rt.requests.get(p.requestId);
-        if (!rec || !this.isQuestion(rec) || rec.state !== "pending") {
-          throw notActed("request_not_pending", "This question or form is no longer pending.");
+        if (!rec || !this.isQuestion(rec) || rec.state !== "pending" || rec.dismissStop) {
+          throw notActed("request_not_pending", "This question or form is no longer awaiting a decision.");
         }
         const available = this.questionDismissal(rt, rec);
         if (!available) throw notActed("capability_missing", "The original question may still be active but YAAC cannot decline it there.");
+        if (available.kind === "stop" && p.stopTurnId !== available.turnId) {
+          throw notActed("turn_mismatch", "Dismissing this question would stop its turn. Confirm that before continuing.");
+        }
         if (rec.meshQuestion?.answerIntent && (this.meshAnswerWork.has(rec) || rt.queueLedgerUnknown
           || rt.userQueue.some(entry => entry.queueId === `q_${rec.requestId}`))) {
           throw notActed("question_pending", "YAAC is checking the saved answer's handoff. No dismissal was sent.");
@@ -5508,37 +5593,62 @@ export class Core {
           thread: threadDirName(rt.id), answer: sha256Hex(JSON.stringify([rec.requestId, intent.opId])),
         }))) throw notActed("request_not_pending", "The original tool already acknowledged the saved answer.");
         const resolution: RequestResolution = { by: "client", at: nowIso(), clientId: client.key, ...(client.host ? { clientHost: client.host } : {}) };
-        const next = this.dismissedQuestion(rec, resolution);
-        const journal = this.journalOf(rt);
-        const journalItem = journal.itemStateAt(rec.itemId, journal.headSeq);
-        const opening = journalItem ?? this.requestCardFromLedger(rec);
-        if (opening?.kind !== "request") throw notActed("pending_work_unknown", "YAAC could not read the saved question.");
-        const event: ThreadEvent = !journalItem || journal.hasRetainedRequest(rec.itemId)
-          ? { type: "itemCompleted", item: { ...opening, state: "dismissed", status: "completed", dismissible: undefined, resolution } }
-          : { type: "requestChanged", requestId: rec.requestId, itemId: rec.itemId, state: "dismissed", resolution };
-        this.dismissingQuestions.add(rec);
+        const stopAlreadyRequested = available.kind === "stop" && [...rt.requests.values()]
+          .some(r => r.state === "pending" && r.dismissStop?.turnId === available.turnId);
         try {
-          await this.appendDurable(rt, event, undefined, undefined, async () => {
-            await this.saveObservedRequest(rt, next);
-            Object.assign(rec, next);
-          });
-        } catch {
-          throw rpc("outcome_unknown", "YAAC could not verify that the dismissal was recorded. It will not send it again.", { opId: p.opId, threadId: rt.id });
-        } finally {
-          this.dismissingQuestions.delete(rec);
+          if (available.kind === "stop") {
+            const dismissStop: QuestionDismissStop = { opId: p.opId, turnId: available.turnId, resolution };
+            const next: RequestRecord = { ...rec, dismissStop };
+            await this.appendDurable(rt, {
+              type: "requestChanged", requestId: rec.requestId, itemId: rec.itemId, state: "pending",
+              dismissible: false, dismissStopsTurn: true,
+            }, undefined, { dismissStop }, async () => {
+              await this.saveObservedRequest(rt, next);
+              Object.assign(rec, next);
+            });
+          } else {
+            await this.settleQuestionDismissal(rt, rec, resolution);
+          }
+        } catch (error) {
+          if (error instanceof NotActed) throw error;
+          throw rpc("outcome_unknown", "YAAC could not verify that the dismissal was recorded. It will not send it again.", identity);
         }
-        decline = available;
+        return { available, rec, stopAlreadyRequested };
       });
+      const { available, rec, stopAlreadyRequested } = plan;
+      let declineReceipt: Promise<boolean> | undefined;
+      if (available.kind === "stop") {
+        const turnId = available.turnId;
+        // A provider completion can beat the handoff. Stop always fences to
+        // the exact confirmed turn, and the journal ending, not the RPC ack,
+        // is what settles the card.
+        if (this.turnEndingJournaled(rt, turnId)) await this.settleStoppedQuestionDismissals(rt, turnId);
+        else if (!stopAlreadyRequested) {
+          try { await this.turnInterrupt(client, { threadId: rt.id, turnId }); }
+          catch { /* A simultaneous or uncertain ending still settles through the journal. */ }
+        }
+        const deadline = Date.now() + NOW_INTERRUPT_WAIT_MS;
+        while (rec.state === "pending" && Date.now() < deadline) await sleepMs(25);
+        if (rec.state !== "dismissed") {
+          throw rpc("outcome_unknown", "YAAC recorded that you declined, but could not confirm that the asking turn stopped. It will not stop the turn again automatically.", identity);
+        }
+      } else if (available.kind === "decline") {
+        try { declineReceipt = Promise.resolve(available.send()).then(() => true, () => false); }
+        catch { declineReceipt = Promise.resolve(false); }
+      }
       this.updateIndex(rt);
       this.activity.emit();
       if (!rt.pendingRequestCount()) this.mesh?.holdReleased?.(rt);
       if (rt.canDispatch()) this.afterIdle(rt);
-      try { decline(); }
-      catch {
-        throw rpc("outcome_unknown", "Your dismissal was recorded. YAAC could not confirm delivery to the harness and will not send it again.", { opId: p.opId, threadId: rt.id });
+      if (declineReceipt && !await declineReceipt) {
+        throw rpc("outcome_unknown", "Your dismissal was recorded. YAAC could not confirm delivery to the harness and will not send it again.", identity);
       }
       return {};
     });
+  }
+
+  private turnEndingJournaled(rt: ThreadRuntime, turnId: TurnId): boolean {
+    return this.journalOf(rt).entries().some(({ event }) => event.type === "turnCompleted" && event.turnId === turnId);
   }
 
   async requestRespond(client: ClientLink, p: RequestRespondParams, source?: MessageSource): Promise<void> {
@@ -5570,7 +5680,7 @@ export class Core {
         await this.refreshExternal(writer);
         this.checkWriter(writer, client, true, true);
       }
-      if (rec.state !== "pending") throw notActed("request_not_pending", `the request is ${rec.state}`, { state: rec.state });
+      if (rec.state !== "pending" || rec.dismissStop) throw notActed("request_not_pending", "The request is no longer awaiting an answer.", { state: rec.state });
       if (!this.requestCardFromLedger(rec)) {
         const journal = this.journalOf(rt);
         if (journal.itemStateAt(rec.itemId, journal.headSeq)?.kind !== "request") {
@@ -7055,6 +7165,7 @@ export class Core {
         const runtime = rt.saveRuntime();
         return this.appendDurable(rt, { type: "turnStarted", turnId: ev.turnId, origin, at: ev.at ?? nowIso() },
           runtime, undefined, undefined, admission).then(async () => {
+          if (!admission?.ingress?.replay) await this.settleSupersededQuestionDismissals(rt, ev.turnId);
           if (rt.driver) this.appendControl(rt);
           await this.mesh?.turnStarted(rt, ev.turnId, origin);
           this.updateIndex(rt);
@@ -7157,9 +7268,13 @@ export class Core {
       case "requestExpired": {
         const rec = rt.requests.get(ev.requestId);
         if (rec) this.approvalTimings.delete(rec);
+        if (rec?.dismissStop && rec.state === "pending") {
+          ev.persisted?.();
+          return;
+        }
         if (rec?.state === "pending" && (rec.recoveredQuestion || (this.isQuestion(rec) && rec.recoveredPending))) {
           await this.editRequests(rt, async () => {
-            if (rec.state !== "pending") return;
+            if (rec.state !== "pending" || rec.dismissStop) return;
             const next: RequestRecord = { ...rec, providerRequestGone: true };
             await this.saveObservedRequest(rt, next);
             Object.assign(rec, next);
@@ -7267,7 +7382,9 @@ export class Core {
       }
       const item = this.raisedRequestItem(rec);
       if (item.kind === "request" && rec.state === "pending" && this.isQuestion(rec)) {
-        item.dismissible = !!this.questionDismissal(rt, rec);
+        const capability = this.questionDismissal(rt, rec);
+        item.dismissible = capability !== null;
+        if (capability?.kind === "stop") item.dismissStopsTurn = true;
       }
       await this.appendDurable(rt, { type: "itemStarted", item }, undefined, undefined, undefined, admission);
       rt.requests.set(rec.requestId, rec);
@@ -7315,10 +7432,12 @@ export class Core {
     if (rec.state !== "pending" || !this.isQuestion(rec)) return;
     const journal = this.journalOf(rt);
     const item = journal.itemStateAt(rec.itemId, journal.headSeq);
-    const dismissible = !!this.questionDismissal(rt, rec);
-    if (item?.kind !== "request" || item.dismissible === dismissible) return;
+    const capability = this.questionDismissal(rt, rec);
+    const dismissible = capability !== null;
+    const dismissStopsTurn = capability?.kind === "stop" || rec.dismissStop !== undefined;
+    if (item?.kind !== "request" || (item.dismissible === dismissible && (item.dismissStopsTurn ?? false) === dismissStopsTurn)) return;
     await this.appendDurable(rt, {
-      type: "requestChanged", itemId: rec.itemId, requestId: rec.requestId, state: "pending", dismissible,
+      type: "requestChanged", itemId: rec.itemId, requestId: rec.requestId, state: "pending", dismissible, dismissStopsTurn,
     });
   }
 
@@ -7358,6 +7477,7 @@ export class Core {
     if (ev.usage) done.usage = ev.usage;
     await this.appendDurable(rt, done, undefined, undefined, undefined, admission);
     ev.persisted?.();
+    await this.settleStoppedQuestionDismissals(rt, ev.turnId);
     for (const rec of rt.requests.values()) {
       if (rec.turnId === ev.turnId && rec.state === "pending" && this.isQuestion(rec)) {
         await this.editRequests(rt, () => this.publishQuestionDismissibility(rt, rec));

@@ -154,7 +154,7 @@ export class Dialect {
     const e = event as unknown as Json;
     if ("item" in e && e.item) return { ...e, item: this.encodeItem(e.item as Item) };
     if (!this.requestDismiss && e.type === "requestChanged") {
-      const { dismissible: _, ...plain } = e;
+      const { dismissible: _, dismissStopsTurn: _stop, ...plain } = e;
       return plain;
     }
     if (e.type === "settingsChanged" && e.effective) {
@@ -167,7 +167,7 @@ export class Dialect {
 
   encodeItem(item: Item): unknown {
     if (!this.requestDismiss && item.kind === "request" && item.dismissible !== undefined) {
-      const { dismissible: _, ...plain } = item;
+      const { dismissible: _, dismissStopsTurn: _stop, ...plain } = item;
       return plain;
     }
     if (item.kind === "userMessage" && item.sentFrom

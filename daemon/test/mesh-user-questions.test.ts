@@ -429,7 +429,9 @@ test("a provider form uses the live decline only after it was journaled; approva
   provider.questionDecline = (_, id) => id !== "native-form" ? undefined : () => {
     assert.equal(rt.requests.get(id)?.state, "dismissed");
     assert.ok(rt.journal!.entries().some(({ event }) => event.type === "requestChanged" && event.requestId === id && event.state === "dismissed"));
-    assert.equal(JSON.parse(fs.readFileSync(path.join(rt.dir, "requests.json"), "utf8")).find((r: { requestId: string }) => r.requestId === id).state, "dismissed");
+    const stored = JSON.parse(fs.readFileSync(path.join(rt.dir, "requests.json"), "utf8")).find((r: { requestId: string }) => r.requestId === id);
+    assert.equal(stored.state, "expired", "legacy readers recognise a settled request");
+    assert.equal(stored.dismissed, true);
     calls++;
   };
   ask("unsupported-question", { requestKind: "question", questions: [{ id: "q", text: "Native question" }] });
@@ -474,4 +476,110 @@ test("a failing native decline never replays or reopens the journaled dismissal"
   assert.equal(calls, 1);
   assert.equal(rt.requests.get("form")?.state, "dismissed");
   assert.equal(rt.pendingRequestCount(), 0);
+});
+
+test("stopping to dismiss requires consent to the exact turn, journals first and settles only after completion", async t => {
+  const home = tmpHome("yaac-dismiss-stop-");
+  const d = await startDaemon(home);
+  const c = await dismissalClient(d);
+  let unblock!: () => void;
+  const canStop = new Promise<void>(resolve => { unblock = resolve; });
+  t.after(async () => {
+    unblock();
+    await c.close();
+    await d.stop("test");
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const { threadId, turnId } = await startThread(c, "/fake sleep 30000");
+  const rt = d.core.thread(threadId)!;
+  const fake = fakeOf(d);
+  const provider = d.core.registry.get(rt.record.instance)!.provider!;
+  const requestId = "no-native-decline";
+  provider.hasPendingRequest = (native, id) => native === rt.record.native && id === requestId;
+  provider.questionDismissStopsTurn = (native, id, turn) => native === rt.record.native && id === requestId && turn === turnId;
+  let stops = 0;
+  const stop = provider.interrupt.bind(provider);
+  provider.interrupt = async (native, turn) => {
+    assert.equal(turn, turnId);
+    assert.equal(rt.requests.get(requestId)?.state, "pending");
+    assert.ok(rt.journal!.entries().some(({ event, meta }) =>
+      event.type === "requestChanged" && event.requestId === requestId && meta?.dismissStop?.turnId === turnId));
+    stops++;
+    await canStop;
+    // A native request withdrawal can arrive before turn completion.
+    await new Promise<void>(resolve => fake.events.emit({ type: "requestExpired", thread: native, requestId, persisted: () => resolve() }));
+    assert.equal(rt.requests.get(requestId)?.state, "pending");
+    await stop(native, turn);
+  };
+  fake.events.emit({ type: "requestRaised", thread: rt.record.native, turnId, requestId,
+    request: { requestKind: "question", questions: [{ id: "one", text: "Choose one" }] } });
+  await until(() => rt.requests.has(requestId));
+  const [card] = await kinds(c, threadId, "request");
+  assert.equal(card?.dismissible, true);
+  assert.equal(card?.dismissStopsTurn, true);
+  const params = { opId: opId(), threadId, requestId };
+  await assert.rejects(c.request("request/dismiss", params), { code: "turn_mismatch" });
+  await assert.rejects(c.request("request/dismiss", { ...params, stopTurnId: "previous-turn" }), { code: "turn_mismatch" });
+  assert.equal(stops, 0);
+  const confirmed = { ...params, stopTurnId: turnId };
+  const dismissal = c.request("request/dismiss", confirmed);
+  const duplicate = c.request("request/dismiss", confirmed);
+  await until(() => stops === 1);
+  assert.equal(rt.requests.get(requestId)?.state, "pending");
+  assert.equal((await kinds(c, threadId, "request"))[0]?.dismissible, false);
+  await assert.rejects(c.request("request/respond", { ...params, opId: opId(), response }), { code: "request_not_pending" });
+  unblock();
+  await Promise.all([dismissal, duplicate]);
+  assert.equal(stops, 1);
+  const journal = rt.journal!.entries();
+  const ending = journal.findIndex(({ event }) => event.type === "turnCompleted" && event.turnId === turnId);
+  const dismissed = journal.findIndex(({ event }) => event.type === "requestChanged" && event.state === "dismissed");
+  assert.ok(ending >= 0 && dismissed > ending);
+  assert.equal((await kinds(c, threadId, "request"))[0]?.state, "dismissed");
+  assert.equal(rt.pendingRequestCount(), 0);
+});
+
+test("an uncertain Stop decision survives a ledger cut and settles when the original turn ends, without another Stop", async t => {
+  const { open, native, turnId, threadId, requestId, recordDir } = await meshCrash(t, true);
+  const { d, c, rt, fake } = await open();
+  const provider = d.core.registry.get(rt.record.instance)!.provider!;
+  provider.questionDismissStopsTurn = (thread, request, turn) => thread === native && request === requestId && turn === turnId;
+  let stops = 0;
+  provider.interrupt = async () => {
+    stops++;
+    throw new Error("lost connection while stopping");
+  };
+  const file = path.join(recordDir, "requests.json");
+  const prior = fs.readFileSync(file);
+  const dismiss = await dismissalClient(d, "c_test", "fixture");
+  const params = { opId: opId(), threadId, requestId, stopTurnId: turnId };
+  try {
+    await assert.rejects(dismiss.request("request/dismiss", params), { code: "outcome_unknown", message: /could not confirm.*stopped/ });
+    assert.equal(stops, 1);
+    assert.equal(rt.requests.get(requestId)?.state, "pending");
+    assert.equal(fake.received.length, 0);
+  } finally {
+    await dismiss.close();
+  }
+  await c.close();
+  await d.stop("test");
+  fs.writeFileSync(file, prior);
+  const restarted = await open();
+  assert.equal(restarted.rt.activeTurn, turnId, "startup did not send another Stop");
+  assert.equal(restarted.rt.requests.get(requestId)?.dismissStop?.opId, params.opId, "the journal restored the intent");
+  const observe = await dismissalClient(restarted.d, "c_test", "fixture");
+  try {
+    const [waiting] = await kinds(observe, threadId, "request");
+    assert.equal(waiting?.state, "pending");
+    assert.equal(waiting?.dismissible, false);
+    assert.equal(waiting?.dismissStopsTurn, true);
+    await assert.rejects(observe.request("request/dismiss", params), { code: "outcome_unknown" });
+    restarted.fake.finishSurvivor(native, "The original turn ended.");
+    await until(() => restarted.rt.requests.get(requestId)?.state === "dismissed");
+    await observe.request("request/dismiss", params); // check original receipt, no new Stop
+    assert.equal((await kinds(observe, threadId, "request"))[0]?.state, "dismissed");
+    assert.equal(restarted.fake.received.length, 0);
+  } finally {
+    await observe.close();
+  }
 });

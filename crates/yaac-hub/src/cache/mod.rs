@@ -842,6 +842,9 @@ fn apply_one(
                 } else if e.state != yaac_protocol::RequestState::Pending {
                     request.dismissible = None;
                 }
+                if e.dismiss_stops_turn.is_some() || e.state != yaac_protocol::RequestState::Pending {
+                    request.dismiss_stops_turn = e.dismiss_stops_turn;
+                }
                 if e.state == yaac_protocol::RequestState::Dismissed {
                     item.status = yaac_protocol::ItemStatus::Completed;
                 }

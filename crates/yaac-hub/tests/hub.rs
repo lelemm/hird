@@ -703,6 +703,7 @@ fn secret_answers_are_never_written_to_the_cache() {
         completed_at: None,
         body: ItemBody::Request(RequestItem {
             dismissible: None,
+            dismiss_stops_turn: None,
             request_id: RequestId::new("q1"),
             blocking: true,
             state: RequestState::Resolved,

@@ -542,14 +542,21 @@ the harness itself, rather than being dropped.
 
 ### Dismiss a question or form (P600)
 
-`request/dismiss { opId, threadId, requestId }` is a new state-changing method,
+`request/dismiss { opId, threadId, requestId, stopTurnId? }` is a new state-changing method,
 negotiated with the additive `requestDismiss` capability in `initialize`. No
 protocol-version bump. It does not accept approvals, mesh permissions, or
 integrator dialogs. Pending questions and forms carry `dismissible` on the item
 and when availability changes in `requestChanged`: omitted for older peers,
 false when the original request may still be live and no verified decline is
-available, true when a live decline or local dismissal is available. A missing
-connection alone does not prove a request is gone.
+available, true when a live decline, confirmed Stop, or local dismissal is available.
+`dismissStopsTurn: true` means the original per-request response has no decline path.
+The confirmation must explain that the asking turn will stop and supply its exact
+`stopTurnId`; consent for another turn never stops the current turn. The daemon
+journals the decision before using the ordinary Stop path. The combination
+`dismissible: false, dismissStopsTurn: true` means a user has already authorized
+Stop, so no answer can be submitted. This path settles the question only after
+a confirmed turn ending and never reissues Stop on reconnect.
+A missing connection alone does not prove a request is gone.
 
 After explicit user confirmation, the daemon rechecks the opening, ownership,
 and availability. It commits the user's dismissal to the journal before

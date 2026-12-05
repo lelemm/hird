@@ -201,6 +201,8 @@ export interface RequestRecord {
   /** Enough to rebuild the display item if the request snapshot outlived its journal append. */
   raised?: { request: RaisedRequest; blocking: boolean; at: string };
   state: RequestState;
+  /** The durable image uses expired + this marker so legacy readers see a settled request. */
+  dismissed?: true;
   /** Orders changes to this request independently of which file admitted them. */
   ledgerRevision?: number;
   secretQuestions: string[];
@@ -239,10 +241,18 @@ export interface RequestRecord {
   recoveredPending?: true;
   /** The provider explicitly ended the original request, not just a disconnected lookup. */
   providerRequestGone?: true;
+  /** User authorized stopping this turn. The stop is never retried after a crash. */
+  dismissStop?: QuestionDismissStop;
   submittedBy?: Driver | null;
   /** Set while yaacd answers it itself (P342): the never-ask mode that made it automatic. */
   automatic?: AutomaticResolution | null;
   resolution?: RequestResolution | null;
+}
+
+export interface QuestionDismissStop {
+  opId: string;
+  turnId: TurnId;
+  resolution: RequestResolution;
 }
 
 export interface MeshPermissionDecision {
@@ -255,8 +265,8 @@ export interface MeshPermissionDecision {
 const requestStateOrder: Record<RequestState, number> = { pending: 0, submitted: 1, unknown: 2, expired: 3, resolved: 4, dismissed: 5 };
 
 function mergeRequestRecords(previous: RequestRecord, incoming: RequestRecord): RequestRecord {
-  if (previous.state === "dismissed") return previous;
-  if (incoming.state === "dismissed") return incoming;
+  if (previous.state === "dismissed" || previous.dismissed) return previous;
+  if (incoming.state === "dismissed" || incoming.dismissed) return incoming;
   if (previous.state === "resolved" && incoming.state !== "resolved") return previous;
   if (incoming.state === "resolved" && previous.state !== "resolved") return incoming;
   const previousOrder = requestStateOrder[previous.state];
@@ -271,6 +281,10 @@ function mergeRequestRecords(previous: RequestRecord, incoming: RequestRecord): 
   if (previousRevision !== incomingRevision) return previousRevision > incomingRevision ? previous : incoming;
   // Older builds recorded no revision. Keep the strongest state they recorded.
   return previousOrder > incomingOrder ? previous : incoming;
+}
+
+function requestDiskImage(record: RequestRecord): RequestRecord {
+  return record.state === "dismissed" ? { ...record, state: "expired", dismissed: true } : record;
 }
 
 function retainPendingRequest(record: RequestRecord): RequestRecord {
@@ -390,8 +404,15 @@ export class ThreadRuntime {
       const request = entry as RequestRecord | null;
       return !!request && typeof request.requestId === "string" && typeof request.state === "string" &&
         Object.hasOwn(requestStateOrder, request.state) &&
+        (request.dismissed === undefined || (request.dismissed === true && request.state === "expired")) &&
         (request.ledgerRevision === undefined || (Number.isSafeInteger(request.ledgerRevision) && request.ledgerRevision > 0)) &&
          typeof request.itemId === "string" && typeof request.turnId === "string" && Array.isArray(request.secretQuestions)
+         && (request.dismissStop === undefined || (recoveryObject(request.dismissStop)
+           && (request.requestKind === "question" || request.requestKind === "form")
+           && typeof request.dismissStop.opId === "string" && !!request.dismissStop.opId
+           && request.dismissStop.turnId === request.turnId && !!request.turnId
+           && recoveryObject(request.dismissStop.resolution) && request.dismissStop.resolution.by === "client"
+           && request.dismissStop.resolution.answer === undefined))
          && (request.permissionDecision === undefined || (recoveryObject(request.permissionDecision)
            && typeof request.permissionDecision.root === "string" && Number.isSafeInteger(request.permissionDecision.seq)
            && request.permissionDecision.seq >= 1 && Number.isSafeInteger(request.permissionDecision.actedAt)
@@ -463,14 +484,14 @@ export class ThreadRuntime {
   async saveRequests(changed: RequestRecord): Promise<void> {
     if (this.deleted) throw new Error("thread was removed");
     changed.ledgerRevision = ++this.requestLedgerRevision;
-    this.mergeRequests(await this.requestLedger.recordAsync(changed, requestSnapshot(this.requests, changed), this.persistence,
+    this.mergeRequests(await this.requestLedger.recordAsync(requestDiskImage(changed), requestSnapshot(this.requests, changed), this.persistence,
       retainPendingRequest) ?? [], false, changed.requestId);
   }
 
   get hasSpilledRequests(): boolean { return this.requestLedger.hasSpill; }
 
   spillRequest(changed: RequestRecord): void {
-    this.requestLedger.spill(retainPendingRequest(changed));
+    this.requestLedger.spill(retainPendingRequest(requestDiskImage(changed)));
   }
 
   retryRequestLedger(): void {
@@ -478,7 +499,8 @@ export class ThreadRuntime {
   }
 
   private mergeRequests(records: RequestRecord[], recovering = false, pendingId?: string): void {
-    for (const record of records) {
+    for (const saved of records) {
+      const record = saved.dismissed ? { ...saved, state: "dismissed" as const, dismissed: undefined } : saved;
       this.requestLedgerRevision = Math.max(this.requestLedgerRevision, record.ledgerRevision ?? 0);
       // Keep live objects used by the original request's waiter.
       if (record.requestId === pendingId || this.requests.has(record.requestId)) continue;
@@ -530,8 +552,8 @@ function* requestSnapshot(records: ReadonlyMap<string, RequestRecord>, next: Req
   let separator = "";
   for (const record of records.values()) {
     if (record.requestId === next.requestId) continue;
-    yield separator + JSON.stringify(record);
+    yield separator + JSON.stringify(requestDiskImage(record));
     separator = ",";
   }
-  yield separator + JSON.stringify(next) + "]\n";
+  yield separator + JSON.stringify(requestDiskImage(next)) + "]\n";
 }

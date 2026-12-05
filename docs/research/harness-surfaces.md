@@ -1316,8 +1316,10 @@ and nine successive Stop blocks with the same reason and distinct invocation UUI
   managed app-server executable 0.174.0. `McpServerElicitationRequestResponse`
   supports `action: "decline"` with null content and metadata. In contrast,
   `ToolRequestUserInputResponse` describes an answers map only, with no native
-  decline/cancel variant. YAAC does not synthesize an empty answer, interrupt the
-  whole turn, or assume a JSON-RPC error is a user decline for that request.
+  decline/cancel variant. YAAC neither synthesizes an empty answer nor assumes
+  a JSON-RPC error is a user decline. The fallback is the ordinary
+  `turn/interrupt` for the exact asking turn, only when the user separately
+  confirms that dismissal will stop it.
 - Checked installed Claude Code 2.1.332 and the repo's pinned
   `@anthropic-ai/claude-agent-sdk` declarations: the tool permission result can
   deny `AskUserQuestion`, the bypass-mode `PreToolUse` hook can return a denial,

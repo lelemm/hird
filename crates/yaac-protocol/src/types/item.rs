@@ -380,6 +380,9 @@ pub struct RequestItem {
     /// Whether the daemon can dismiss this question; omitted for older peers and other requests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dismissible: Option<bool>,
+    /// Dismissal requires explicit consent to stop the asking turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dismiss_stops_turn: Option<bool>,
     /// The request, for `request/respond`.
     pub request_id: RequestId,
     /// Whether the agent is blocked until it is answered.

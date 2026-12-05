@@ -1307,6 +1307,9 @@ fn apply(items: &mut Vec<Item>, event: &ThreadEvent) {
                 if e.dismissible.is_some() || e.state != yaac_protocol::RequestState::Pending {
                     request.dismissible = e.dismissible;
                 }
+                if e.dismiss_stops_turn.is_some() || e.state != yaac_protocol::RequestState::Pending {
+                    request.dismiss_stops_turn = e.dismiss_stops_turn;
+                }
             }
         }
         ThreadEvent::ItemDelta(d) => {

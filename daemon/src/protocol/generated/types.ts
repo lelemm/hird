@@ -5236,6 +5236,10 @@ export interface RepoLocation {
  */
 export interface RequestChangedEvent {
   /**
+   * Dismissal requires explicit consent to stop the asking turn.
+   */
+  dismissStopsTurn?: boolean | null;
+  /**
    * Whether the daemon can dismiss this question; omitted for older peers and other requests.
    */
   dismissible?: boolean | null;
@@ -5263,6 +5267,10 @@ export interface RequestChangedEvent {
 export interface RequestDismissParams {
   opId: OpId;
   requestId: RequestId;
+  /**
+   * The exact asking turn the user confirmed may be stopped.
+   */
+  stopTurnId?: TurnId | null;
   threadId: ThreadId;
 }
 
@@ -5281,6 +5289,10 @@ export type RequestItem = ({
    * Whether the agent is blocked until it is answered.
    */
   blocking?: boolean;
+  /**
+   * Dismissal requires explicit consent to stop the asking turn.
+   */
+  dismissStopsTurn?: boolean | null;
   /**
    * Whether the daemon can dismiss this question; omitted for older peers and other requests.
    */

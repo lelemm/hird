@@ -550,7 +550,9 @@ has no receipt, only the original call can recover that result. A missing sessio
 leaves the saved answer pending and queues no message.
 
 The user can instead **Dismiss question** (P600). Where a live decline is
-available, YAAC sends it to the asking request; with positive evidence that the
+available, YAAC sends it to the asking request. If it cannot decline a live
+request, confirmation can authorize stopping that exact turn; the dismissal
+settles on the verified ending. With positive evidence that the
 turn or provider request is gone, dismissal is local and drops any saved,
 undelivered answer. A temporary disconnect by itself is not that evidence.
 The dismissal remains in the transcript and never runs automatically.

@@ -102,6 +102,8 @@ export class Projection {
           item.state = e.state;
           if (e.dismissible !== undefined) item.dismissible = e.dismissible;
           else if (e.state !== "pending") delete item.dismissible;
+          if (e.dismissStopsTurn !== undefined) item.dismissStopsTurn = e.dismissStopsTurn;
+          else if (e.state !== "pending") delete item.dismissStopsTurn;
           if (e.resolution !== undefined) item.resolution = e.resolution;
           else delete item.resolution;
           // A request that can no longer be answered is finished; its `state` says how.
