@@ -3,9 +3,14 @@ package dev.yaac.android.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -26,11 +31,16 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.ui.unit.Dp
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -49,6 +59,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -59,7 +70,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.yaac.android.core.flag
 import dev.yaac.android.core.get
-import dev.yaac.android.core.int
+import dev.yaac.android.core.list
 import dev.yaac.android.core.str
 import dev.yaac.android.core.text
 import dev.yaac.android.ui.agents.Budget
@@ -72,7 +83,6 @@ import dev.yaac.android.ui.agents.marksOf
 import dev.yaac.android.ui.agents.pillEntries
 import dev.yaac.android.ui.agents.rowActivity
 import dev.yaac.android.ui.agents.rowAt
-import dev.yaac.android.ui.agents.rowInfo
 import dev.yaac.android.ui.agents.rowMeta
 import dev.yaac.android.ui.agents.sheetEntries
 import dev.yaac.android.ui.agents.timeLimitChoice
@@ -83,26 +93,27 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
 /**
- * The 44 dp pill on the right edge (A07): the clusters with their direction glyphs (↑ spawned by,
+ * The agents pill on the right edge (A07): the clusters with their direction glyphs (↑ spawned by,
  * ⑂ workers, ⇄ in contact), each agent's logo with the in-flight arrow, the red "!" on the one
  * that needs you, the unseen ring, finished agents dimmed, and "more (23) · 4 alive".
  * [onOpen] gets true when "more" was tapped: the sheet then opens at the first hidden agent.
  */
 @Composable
-fun AgentsPill(view: JsonElement?, onOpen: (atHidden: Boolean) -> Unit, modifier: Modifier = Modifier, onParent: ((String) -> Unit)? = null) {
-    if (!view["visible"].flag()) return
-    val entries = remember(view) { pillEntries(view) }
-    if (entries.isEmpty()) return
+internal fun AgentsPill(view: JsonElement?, entries: List<PillEntry>, width: Dp, onOpen: (atHidden: Boolean) -> Unit, modifier: Modifier = Modifier, onParent: ((String) -> Unit)? = null) {
     val c = LocalYaac.current
     val small = LocalType.current.small
+    val metrics = LocalMetrics.current
     Column(
-        modifier.width(44.dp).clip(RoundedCornerShape(10.dp)).background(c.raised).clickable { onOpen(false) }.padding(vertical = 6.dp),
+        modifier.width(width).clip(RoundedCornerShape(metrics.controlRadius)).background(c.raised)
+            .clickable(onClickLabel = "Open Related agents") { onOpen(false) }
+            .semantics { contentDescription = "Related agents" }
+            .verticalScroll(rememberScrollState()).heightIn(min = metrics.touch).padding(vertical = metrics.xs),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         // Back to the parent, when there is one (the phone's quick way up the orchestration).
         val parent = remember(view) { dev.yaac.android.ui.agents.parentOf(view) }
         if (parent != null && onParent != null) {
-            Box(Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)).clickable { onParent(parent) }
+            Box(Modifier.size(metrics.touch).clip(RoundedCornerShape(metrics.controlRadius)).clickable { onParent(parent) }
                 .semantics { contentDescription = "Open the parent agent" }, contentAlignment = Alignment.Center) {
                 Icon(YIcon.ArrowUp, c.text, size = 18.dp)
             }
@@ -114,7 +125,8 @@ fun AgentsPill(view: JsonElement?, onOpen: (atHidden: Boolean) -> Unit, modifier
             PillEntry.Rule -> Box(Modifier.padding(vertical = 4.dp).width(22.dp).height(1.dp).background(c.rule))
             is PillEntry.Cluster -> T(e.glyph, small.copy(fontSize = 11.sp), c.muted)
             is PillEntry.Agent -> PillAgent(e)
-            is PillEntry.More -> Box(Modifier.fillMaxWidth().clickable { onOpen(true) }.padding(vertical = 2.dp), contentAlignment = Alignment.Center) {
+            is PillEntry.More -> Box(Modifier.fillMaxWidth().clickable { onOpen(true) }
+                .heightIn(min = metrics.touch).padding(vertical = metrics.xs), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     for (line in e.lines) T(line, small.copy(fontSize = 10.sp, textAlign = TextAlign.Center), c.muted, maxLines = 1)
                 }
@@ -144,7 +156,7 @@ private fun PillAgent(e: PillEntry.Agent) {
 
 /**
  * Related agents as a sheet (A08): Mark all as read, the budget line with its time-limit menu,
- * the docked rows with "› N finished", *Spawned by* at the foot. Touch and hold a row previews
+ * the docked rows, inactive-agent disclosure and *Spawned by* at the foot. Touch and hold a row previews
  * it (the sheet drops to half height and the transcript above shows it); ⋮ opens its menu.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -152,13 +164,16 @@ private fun PillAgent(e: PillEntry.Agent) {
 fun AgentsSheet(view: JsonElement?, send: (String, Any?) -> Unit, onDismiss: () -> Unit, atHidden: Boolean = false, onOpenThread: (id: String, parent: Boolean) -> Unit) {
     val c = LocalYaac.current
     val type = LocalType.current
+    val metrics = LocalMetrics.current
     var menu by remember { mutableStateOf<JsonObject?>(null) }
+    var prMenu by remember { mutableStateOf<JsonObject?>(null) }
+    var prOthers by remember { mutableStateOf<JsonObject?>(null) }
     var timeMenu by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val sheet = rememberModalBottomSheetState()
     val scroll = rememberScrollState()
-    val firstHidden = view["pill"]["firstHiddenId"].text
+    val firstHidden = remember(view) { (pillEntries(view).lastOrNull() as? PillEntry.More)?.firstHiddenId }
     val unfolded = remember { mutableStateMapOf<String, Boolean>().apply { if (atHidden) foldedGroupOf(view, firstHidden)?.let { put(it, true) } } }
     val entries = remember(view, unfolded.toMap()) { sheetEntries(view, unfolded.filterValues { it }.keys) }
     val rowTops = remember { mutableStateMapOf<String, Int>() }
@@ -191,7 +206,8 @@ fun AgentsSheet(view: JsonElement?, send: (String, Any?) -> Unit, onDismiss: () 
 
     ModalBottomSheet(
         onDismissRequest = { endPreview(); onDismiss() }, sheetState = sheet, containerColor = c.raised, contentColor = c.text, tonalElevation = 0.dp,
-        scrimColor = if (previewing != null) Color.Transparent else BottomSheetDefaults.ScrimColor,
+        scrimColor = if (previewing != null) Color.Transparent else c.scrim,
+        shape = RoundedCornerShape(topStart = metrics.sheetRadius, topEnd = metrics.sheetRadius),
     ) {
         // *Spawned by* stays at the foot while the rest scrolls above it, as in the docked panel.
         val footAt = entries.indexOfFirst { it is SheetEntry.Heading && it.key == "spawnedBy" }
@@ -199,54 +215,69 @@ fun AgentsSheet(view: JsonElement?, send: (String, Any?) -> Unit, onDismiss: () 
         val foot = if (footAt >= 0) entries.subList(footAt, entries.size) else emptyList()
         @Composable fun Entry(e: SheetEntry) {
             when (e) {
-                is SheetEntry.Heading -> T(e.label, type.ui.copy(fontSize = 15.sp), c.muted, modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 4.dp))
-                is SheetEntry.Fold -> TextAction(if (e.open) "Hide ${e.label.substringAfter(' ')}" else "› ${e.label}", modifier = Modifier.padding(start = 8.dp)) {
+                is SheetEntry.Heading -> T(e.label, type.ui, c.muted, modifier = Modifier
+                    .padding(start = metrics.panelInset, top = metrics.m, bottom = metrics.xs).semantics { heading() })
+                is SheetEntry.Fold -> TextAction(e.label, color = c.muted, style = type.ui, modifier = Modifier
+                    .padding(start = metrics.xs).heightIn(min = metrics.touch)
+                    .semantics { stateDescription = if (e.open) "Expanded" else "Collapsed" }) {
                     unfolded[e.group] = !e.open
                 }
-                is SheetEntry.Info -> T(e.text, type.ui, c.muted, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
-                is SheetEntry.Root -> TextAction(e.title, enabled = e.canOpen, modifier = Modifier.padding(start = 8.dp)) {
+                is SheetEntry.Info -> T(e.text, type.ui, c.muted, modifier = Modifier.padding(horizontal = metrics.panelInset, vertical = metrics.xs))
+                is SheetEntry.Root -> TextAction(e.title, enabled = e.canOpen, style = type.ui, modifier = Modifier.padding(start = metrics.xs).heightIn(min = metrics.touch)) {
                     e.id?.let { endPreview(); onOpenThread(it, true) }
                 }
-                is SheetEntry.Agent -> {
+                is SheetEntry.Agent -> key(e.group, e.id) {
                     val r = e.row
                     val id = e.id
+                    val canOpen = r["canOpen"].flag(true)
+                    val canPreview = canOpen && !r["self"].flag()
+                    DisposableEffect(e.group, id, canPreview) {
+                        onDispose { rowTops.remove(id); rowBounds.remove(id) }
+                    }
                     AgentRow(
                         r, previewing == id,
                         Modifier.onGloballyPositioned { co ->
                             rowTops[id] = co.positionInParent().y.toInt()
-                            co.boundsInRoot().let { b -> rowBounds[id] = RowBounds(id, b.top, b.bottom) }
+                            if (canPreview) co.boundsInRoot().let { b -> rowBounds[id] = RowBounds(id, b.top, b.bottom) }
                         },
-                        onOpen = { if (r["canOpen"].flag(true)) { endPreview(); onOpenThread(id, e.group == "spawnedBy") } },
+                        onOpen = { if (canOpen) { endPreview(); onOpenThread(id, e.group == "spawnedBy") } },
                         onMenu = { menu = r },
-                        onHold = { scope.launch { sheet.partialExpand() }; hover(id.takeIf { r["canOpen"].flag(true) && !r["self"].flag() }) },
+                        onHold = { if (canPreview) { scope.launch { sheet.partialExpand() }; hover(id) } },
                         onSlide = { y -> hover(rowAt(y, rowBounds.values)?.takeIf { it != owner }) },
                         onRelease = endPreview,
-                        send = send,
+                        onPrOpen = { action, number -> send("pr.action", mapOf("id" to id, "action" to action, "number" to number)) },
+                        onPrMenu = { prMenu = r },
+                        onPrOthers = { prOthers = r },
                     )
                 }
             }
         }
-        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 16.dp)) {
-        Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(scroll, enabled = previewing == null)) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                T("Related agents", type.title.copy(fontSize = 19.sp), modifier = Modifier.weight(1f))
-                // Every unseen agent, hidden ones included (A05): the docked set, not the card's.
-                if (view["canMarkRead"].flag()) TextAction("Mark all as read") { send("agents.markRead", mapOf("floating" to false)) }
+        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = metrics.panelInset)) {
+            Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(scroll, enabled = previewing == null)) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = metrics.panelInset), verticalAlignment = Alignment.CenterVertically) {
+                    T(view["title"].text ?: "Related agents", type.title, modifier = Modifier.weight(1f).semantics { heading() })
+                    // Every unseen agent, hidden ones included (A05): the docked set, not the card's.
+                    if (view["canMarkRead"].flag()) TextAction(
+                        view["labels"]["markRead"].text ?: "Mark all as read",
+                        color = c.muted, style = type.ui, modifier = Modifier.heightIn(min = metrics.touch),
+                    ) { send("agents.markRead", mapOf("floating" to false)) }
+                }
+                Budget.of(view["budget"])?.let { b -> BudgetLine(b, send) { timeMenu = true } }
+                for (e in body) Entry(e)
             }
-            Budget.of(view["budget"])?.let { b -> BudgetLine(b, send) { timeMenu = true } }
-            for (e in body) Entry(e)
-        }
-        if (foot.isNotEmpty()) {
-            Box(Modifier.fillMaxWidth().height(1.dp).background(c.rule))
-            for (e in foot) Entry(e)
-        }
+            if (foot.isNotEmpty()) {
+                Box(Modifier.fillMaxWidth().height(metrics.hairline).background(c.rule))
+                for (e in foot) Entry(e)
+            }
         }
     }
     menu?.let { r ->
         ActionSheet(r["title"].str, ActionItem.list(r["actions"]), { menu = null }) { a ->
-            if (a.id == "copyId") clipboard.setText(AnnotatedString(r["id"].str)) else send("agents.action", mapOf("id" to r["id"].str, "action" to a.id))
+            if (a.id == "copyId") clipboard.setText(AnnotatedString(r["copyId"].text ?: r["id"].str)) else send("agents.action", mapOf("id" to r["id"].str, "action" to a.id))
         }
     }
+    prMenu?.let { ThreadPrSheet(it, showOthers = false, send) { prMenu = null } }
+    prOthers?.let { ThreadPrSheet(it, showOthers = true, send) { prOthers = null } }
     if (timeMenu) Budget.of(view["budget"])?.let { b -> b.timeMenu?.let { TimeLimitSheet(b.root, it, send) { timeMenu = false } } }
 }
 
@@ -255,15 +286,16 @@ fun AgentsSheet(view: JsonElement?, send: (String, Any?) -> Unit, onDismiss: () 
 private fun BudgetLine(b: Budget, send: (String, Any?) -> Unit, onTimeMenu: () -> Unit) {
     val c = LocalYaac.current
     val type = LocalType.current
-    Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+    val metrics = LocalMetrics.current
+    Column(Modifier.padding(horizontal = metrics.panelInset, vertical = metrics.xs)) {
         b.turns?.let { T(it, type.ui, if (b.failing("turns")) c.failure else c.muted) }
         b.time?.let {
             // Touch and hold opens Set / Extend time limit (the desktop's right-click).
             T(it, type.ui, if (b.failing("time")) c.failure else c.muted,
-                modifier = Modifier.fillMaxWidth().tapAndHold({}, if (b.timeMenu != null && b.root.isNotEmpty()) onTimeMenu else null).padding(vertical = 2.dp))
+                modifier = Modifier.fillMaxWidth().tapAndHold({}, if (b.timeMenu != null && b.root.isNotEmpty()) onTimeMenu else null).padding(vertical = metrics.hair))
         }
         if (b.exhausted) Row(verticalAlignment = Alignment.CenterVertically) {
-            b.reached?.let { T("$it ·", type.ui, c.failure); Spacer(Modifier.width(8.dp)) }
+            b.reached?.let { T("$it ·", type.ui, c.failure); Spacer(Modifier.width(metrics.s)) }
             PrimaryButton("Continue", b.root.isNotEmpty()) { send("agents.continue", mapOf("id" to b.root)) }
         }
     }
@@ -314,93 +346,175 @@ private fun TimeLimitSheet(root: String, m: TimeMenu, send: (String, Any?) -> Un
  * A tap opens; a touch and hold starts the preview, the finger may then slide onto other rows
  * ([onSlide] gets the y in root coordinates), and lifting it ends the preview.
  */
-private fun Modifier.holdToPreview(onTap: () -> Unit, onHold: () -> Unit, onSlide: (Float) -> Unit, onRelease: () -> Unit, origin: () -> Float): Modifier =
-    pointerInput(Unit) {
-        val timeout = viewConfiguration.longPressTimeoutMillis
-        awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = false)
+private fun Modifier.holdToPreview(
+    interactions: MutableInteractionSource,
+    canPreview: Boolean,
+    onTap: () -> Unit,
+    onHold: () -> Unit,
+    onSlide: (Float) -> Unit,
+    onRelease: () -> Unit,
+    origin: () -> Float,
+): Modifier = pointerInput(interactions, canPreview) {
+    val timeout = viewConfiguration.longPressTimeoutMillis
+    awaitEachGesture {
+        val down = awaitFirstDown()
+        val press = PressInteraction.Press(down.position)
+        interactions.tryEmit(press)
+        var released = false
+        var holding = false
+        try {
             var cancelled = false
-            val up = withTimeoutOrNull(timeout) { waitForUpOrCancellation().also { if (it == null) cancelled = true } }
+            val up = withTimeoutOrNull(timeout) {
+                waitForUpOrCancellation().also { if (it == null) cancelled = true }
+            }
             when {
-                up != null -> { up.consume(); onTap() }
-                cancelled -> Unit // scrolled away before the hold
-                else -> {
+                up != null -> {
+                    up.consume()
+                    released = true
+                    onTap()
+                }
+                cancelled -> Unit
+                canPreview -> {
                     down.consume()
+                    holding = true
                     onHold()
                     while (true) {
                         val event = awaitPointerEvent()
                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
                         change.consume()
-                        if (!change.pressed) break
+                        if (!change.pressed) {
+                            released = true
+                            break
+                        }
                         onSlide(origin() + change.position.y)
                     }
-                    onRelease()
                 }
             }
+        } finally {
+            if (holding) onRelease()
+            interactions.tryEmit(if (released) PressInteraction.Release(press) else PressInteraction.Cancel(press))
         }
     }
+}
 
 @Composable
 private fun AgentRow(
     r: JsonObject, previewed: Boolean, modifier: Modifier,
     onOpen: () -> Unit, onMenu: () -> Unit, onHold: () -> Unit, onSlide: (Float) -> Unit, onRelease: () -> Unit,
-    send: (String, Any?) -> Unit,
+    onPrOpen: (String, Int?) -> Unit, onPrMenu: () -> Unit, onPrOthers: () -> Unit,
 ) {
     val c = LocalYaac.current
     val type = LocalType.current
+    val metrics = LocalMetrics.current
     val self = r["self"].flag()
+    val canOpen = r["canOpen"].flag(true)
     val marks = marksOf(r)
-    val mono = type.mono.copy(fontSize = 13.sp)
+    val mark = r["mark"].text
+    val markLabel = r["markLabel"].text
+    val markInk = if (marks.needsYou || mark == "failed") c.failure else c.muted
+    val git = r["git"].obj()
+    val badge = r["badge"].obj()
+    val meta = rowMeta(r)
+    val flow = when (r["flow"].text) {
+        "sending" -> "up"
+        "receiving" -> "down"
+        else -> null
+    }
     var top by remember { mutableStateOf(0f) }
     val tap by rememberUpdatedState(onOpen)
     val hold by rememberUpdatedState(onHold)
     val slide by rememberUpdatedState(onSlide)
     val release by rememberUpdatedState(onRelease)
+    val interactions = remember { MutableInteractionSource() }
+    val pressed = remember(c.pressed) { PressedFill(c.pressed) }
     Row(
-        modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp).onGloballyPositioned { top = it.boundsInRoot().top }
-            .clip(RoundedCornerShape(8.dp))
+        modifier.fillMaxWidth().padding(horizontal = metrics.xs)
+            .heightIn(min = metrics.threeLine.coerceAtLeast(metrics.touch))
+            .clip(RoundedCornerShape(metrics.controlRadius))
             .background(if (self || previewed) c.selected else Color.Transparent)
-            .holdToPreview({ tap() }, { hold() }, { slide(it) }, { release() }) { top }
-            .padding(start = 8.dp, top = 8.dp, bottom = 8.dp).alpha(if (marks.finished) 0.6f else 1f),
+            .padding(start = metrics.s),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.width(36.dp).padding(top = 2.dp)) {
-            if (marks.unseen) Box(Modifier.size(28.dp).border(1.5.dp, c.unread, RoundedCornerShape(14.dp)))
-            Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) { r["logo"].text?.let { Logo(it, parseColor(r["logoColor"].text) ?: c.text, size = 22.dp) } }
-            if (marks.flow.isNotEmpty()) T(marks.flow, type.small, c.accent, weight = FontWeight.Bold, modifier = Modifier.align(Alignment.TopEnd))
-        }
-        Column(Modifier.weight(1f)) {
+        Column(
+            Modifier.weight(1f).heightIn(min = metrics.threeLine)
+                .onGloballyPositioned { top = it.positionInRoot().y }
+                .semantics(mergeDescendants = true) {
+                    if (canOpen) onClick(label = "Open thread") { tap(); true }
+                }
+                .then(if (canOpen) Modifier.indication(interactions, pressed)
+                    .holdToPreview(interactions, !self, { tap() }, { hold() }, { slide(it) }, { release() }) { top }
+                    else Modifier)
+                .padding(vertical = metrics.xs),
+            verticalArrangement = Arrangement.Center,
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                T(r["title"].str, type.ui.copy(fontSize = 17.sp), maxLines = 1, modifier = Modifier.weight(1f, fill = false))
-                if (r["ultrafast"].flag()) { Spacer(Modifier.width(4.dp)); Icon(YIcon.Bolt, c["YaacUltrafast"], size = 14.dp) }
-                else if (r["fast"].flag()) { Spacer(Modifier.width(4.dp)); Icon(YIcon.Bolt, c["YaacFast"], size = 14.dp) }
-                if (self) { Spacer(Modifier.width(6.dp)); T("self", type.small, c.muted, modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(c.input).padding(horizontal = 6.dp, vertical = 1.dp)) }
-                Spacer(Modifier.weight(1f).width(8.dp))
-                val mark = r["mark"].text
-                StateMark(mark, size = 14.dp, fast = r["fast"].flag(), ultrafast = r["ultrafast"].flag())
-                Spacer(Modifier.width(6.dp))
-                T(r["markLabel"].str.replaceFirstChar { it.uppercase() }, type.ui, when (mark) { "needsYou", "needs", "failed" -> c.failure; "done" -> c.success; else -> c.text }, maxLines = 1)
-            }
-            // The flags after the state word: in flight, attention, unread, read-only.
-            rowInfo(r).split(" · ").drop(if (r["markLabel"].text != null) 1 else 0).filter { it.isNotEmpty() }.takeIf { it.isNotEmpty() }?.let {
-                T(it.joinToString(" · "), type.small, if (marks.needsYou) c.failure else c.muted, maxLines = 1)
-            }
-            val git = r["git"].obj()?.takeIf { it["branch"].text != null }
-            val badge = r["badge"].obj()
-            if (git != null || badge != null) Row(verticalAlignment = Alignment.CenterVertically) {
-                git?.let { g ->
-                    Icon(YIcon.Branch, c.muted, size = 13.dp); Spacer(Modifier.width(5.dp))
-                    T(g["branch"].str, mono, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
+                UnseenSlot(marks.unseen)
+                T(r["title"].str, if (marks.unseen) type.rowTitle else type.ui,
+                    maxLines = 1, modifier = Modifier.weight(1f))
+                if (self) {
+                    Spacer(Modifier.width(metrics.xs))
+                    T("self", type.small, c.muted, maxLines = 1)
                 }
-                badge?.let { b -> Spacer(Modifier.width(6.dp)); PrBadge(b, { action, n -> send("pr.action", mapOf("id" to r["id"].str, "action" to action, "number" to n)) }, {}, {}) }
-                git?.let { g ->
-                    g["changes"].text?.let { T("  $it", mono, c.warning) }
-                    (g["ahead"].int ?: 0).takeIf { it > 0 }?.let { T("  ↑$it", mono, c.muted) }
-                    (g["behind"].int ?: 0).takeIf { it > 0 }?.let { T("  ↓$it", mono, c.muted) }
+                if (r["readOnly"].flag()) {
+                    Spacer(Modifier.width(metrics.xs))
+                    DesignIcon("lock", c.muted, Modifier.semantics { contentDescription = "Read-only" })
+                }
+                if (flow != null) {
+                    Spacer(Modifier.width(metrics.xs))
+                    DesignIcon(flow, c.muted, Modifier.semantics { contentDescription = marks.transfer })
+                }
+                if (r["ultrafast"].flag() || r["fast"].flag()) {
+                    val speed = if (r["ultrafast"].flag()) "Ultrafast" else "Fast"
+                    Spacer(Modifier.width(metrics.xs))
+                    DesignIcon("bolt", c["Yaac$speed"], Modifier.semantics { contentDescription = speed })
+                }
+                if (markLabel != null) {
+                    Spacer(Modifier.width(metrics.xs))
+                    ListStateMark(mark, fast = r["fast"].flag(), ultrafast = r["ultrafast"].flag())
+                    Spacer(Modifier.width(metrics.hair))
+                    T(markLabel, type.small, markInk, maxLines = 1)
+                }
+                r["age"].text?.let {
+                    Spacer(Modifier.width(metrics.xs))
+                    T(it, type.small, c.muted, maxLines = 1)
                 }
             }
-            rowMeta(r).takeIf { it.isNotEmpty() }?.let { T(it, mono, maxLines = 1) }
-            rowActivity(r).takeIf { it.isNotEmpty() }?.let { T(it, mono, c.muted, maxLines = 1) }
+            rowActivity(r).takeIf { it.isNotEmpty() }?.let {
+                T(it, type.ui, c.muted, maxLines = 1, modifier = Modifier.padding(start = metrics.unreadDot + metrics.xs))
+            }
+            // Keep git, PR, provider, model and target reachable at the narrowest widths.
+            if (git != null || badge != null || meta.isNotEmpty() || r["logo"].text != null) {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = metrics.unreadDot + metrics.xs)
+                        .horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    r["logo"].text?.let {
+                        Logo(it, parseColor(r["logoColor"].text) ?: c.muted, size = metrics.icon)
+                        Spacer(Modifier.width(metrics.xs))
+                    }
+                    git?.let {
+                        it["branch"].text?.let { branch ->
+                            DesignIcon("branch", c.muted)
+                            Spacer(Modifier.width(metrics.xs))
+                            T(branch, type.small, c.muted, maxLines = 1)
+                        }
+                        GitCounts(it)
+                        if (it["added"] == null) it["changes"].text?.let { changes ->
+                            Spacer(Modifier.width(metrics.xs))
+                            T(changes, type.small, c.muted, maxLines = 1)
+                        }
+                        Spacer(Modifier.width(metrics.s))
+                    }
+                    badge?.let {
+                        PrBadge(it, onPrOpen, onPrOthers, onPrMenu)
+                        Spacer(Modifier.width(metrics.s))
+                    }
+                    if (meta.isNotEmpty()) T(meta, type.small, c.muted, maxLines = 1)
+                }
+            }
         }
-        if (r["actions"] != null) Box(Modifier.size(40.dp).clip(RoundedCornerShape(6.dp)).clickable(onClick = onMenu), contentAlignment = Alignment.Center) { Icon(YIcon.More, c.text, size = 20.dp, strokeWidth = 3f) }
+        if (r["actions"].list.isNotEmpty()) ListIconAction("more-vertical", "Thread actions", onClick = onMenu)
+        else Spacer(Modifier.width(metrics.touch))
     }
 }

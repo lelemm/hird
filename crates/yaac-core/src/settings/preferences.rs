@@ -241,8 +241,8 @@ pub struct WindowInput<'a> {
     pub started_with: Renderer,
 }
 
-/// English labels for the egui Settings picker. Other callers retain native names.
-fn desktop_language_label(tag: &str) -> &str {
+/// English labels for the Settings picker. Other callers retain native names.
+pub fn voice_language_label(tag: &str) -> &str {
     match tag {
         "pt-BR" => "Portuguese (Brazil)",
         "pt-PT" => "Portuguese (Portugal)",
@@ -291,7 +291,7 @@ pub fn window(input: WindowInput<'_>) -> PreferencesPage {
             format!(
                 "{} ({})",
                 voice_language::SAME_AS_DEVICE,
-                desktop_language_label(tag)
+                voice_language_label(tag)
             )
         },
     );
@@ -301,7 +301,7 @@ pub fn window(input: WindowInput<'_>) -> PreferencesPage {
             .iter()
             .map(|&(tag, native)| ChoiceOption {
                 id: tag.into(),
-                label: desktop_language_label(tag).into(),
+                label: voice_language_label(tag).into(),
                 native_label: Some(native.to_owned()),
                 disabled: None,
             }),
@@ -310,7 +310,7 @@ pub fn window(input: WindowInput<'_>) -> PreferencesPage {
     let (selected, label) = if language.is_empty() {
         (DEVICE_LANGUAGE, same_as_device.as_str())
     } else {
-        (language, desktop_language_label(language))
+        (language, voice_language_label(language))
     };
     let voice_caption = if languages.iter().any(|option| option.id == selected) {
         "Used in calls and dictation. Code identifiers stay as they are."

@@ -42,7 +42,7 @@ impl Palette {
             v[k] = json!(rgb(c));
         }
         for (name, fill) in [
-            ("YaacCode", self.code_bg),
+            ("YaacCode", self.code_bg), ("YaacSelection", self.selection_bg),
             ("YaacGitAdded", self.git_added), ("YaacGitDeleted", self.git_deleted),
             ("YaacGitModified", self.git_modified),
             ("YaacPanelInput", panel.faint), ("YaacPanelCode", panel.code_bg),

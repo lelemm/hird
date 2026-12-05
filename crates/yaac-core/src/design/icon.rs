@@ -1,7 +1,7 @@
 //! The icons: one table, name → codepoint in the bundled Nerd Font
 //! (`UbuntuSansNerdFontPropo-Regular.ttf`, which every renderer ships), drawn at the slot's
 //! glyph size (16; 12 in a meta line), always in the bundled icon face and never the user's
-//! chosen text font. Codicons (U+EA60–EC5E) first; an Octicon or a Font Awesome glyph only
+//! chosen text font. Codicons (U+EA60–EC5E) first; a glyph from another bundled set only
 //! where Codicons have none, one set per icon. Every codepoint here was read from the font's
 //! own glyph names and is checked on the `icons` state sheet.
 //!
@@ -20,7 +20,11 @@ macro_rules! icons {
 
 icons! {
     // Actions.
+    ADD_CIRCLE = '\u{F501}', "add-circle", "octicon";
     ADD = '\u{EA60}', "add", "codicon";
+    COMMANDER = '\u{F4B5}', "commander", "octicon";
+    GRIP = '\u{EB04}', "grip", "codicon";
+    MORE_VERTICAL = '\u{F142}', "more-vertical", "font awesome";
     SEARCH = '\u{EA6D}', "search", "codicon";
     ORDER = '\u{F51A}', "order", "octicon";
     GROUP = '\u{EB86}', "group", "codicon";
@@ -45,7 +49,9 @@ icons! {
     UNMUTE = '\u{EAA2}', "unmute", "codicon";
     FORK = '\u{EA63}', "fork", "codicon";
     CLEAR = '\u{EABF}', "clear", "codicon";
+    STOP_FILLED = '\u{F04D}', "stop-filled", "font awesome";
     STOP = '\u{EAD7}', "stop", "codicon";
+    LOADING = '\u{EB19}', "loading", "codicon";
     PLAY = '\u{EB2C}', "play", "codicon";
     COLLAPSE_ALL = '\u{EAC5}', "collapse-all", "codicon";
     EXPAND_ALL = '\u{EB95}', "expand-all", "codicon";
@@ -85,6 +91,14 @@ icons! {
     CALENDAR = '\u{EAB0}', "calendar", "codicon";
     HISTORY = '\u{EA82}', "history", "codicon";
     MIC = '\u{EC12}', "mic", "codicon";
+    CLOCK = '\u{F43A}', "clock", "octicon";
+    SHIELD = '\u{EB53}', "shield", "codicon";
+    BOT = '\u{EC20}', "bot", "codicon";
+    BRAIN = '\u{F09D1}', "brain", "material design";
+    MIC_OFF = '\u{F131}', "mic-off", "font awesome";
+    SPEAKER = '\u{F028}', "speaker", "font awesome";
+    EAR = '\u{F2A2}', "ear", "font awesome";
+    HEADPHONES = '\u{F025}', "headphones", "font awesome";
     MIC_ON = '\u{EC1C}', "mic-on", "codicon";
     PHONE = '\u{F095}', "phone", "font awesome";
     BOLT = '\u{F0E7}', "bolt", "font awesome";
@@ -143,8 +157,9 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         for (name, code, set) in TABLE {
             assert!(seen.insert(*name), "{name} twice");
+            assert!(!name.contains("chevron") && !name.contains("caret"));
             let c = u32::from(*code);
-            assert!((0xE000..=0xF8FF).contains(&c), "{name}: U+{c:04X} is outside the private use area");
+            assert!((0xE000..=0xF8FF).contains(&c) || (0xF0000..=0xFFFFD).contains(&c), "{name}: U+{c:04X} is outside the private use area");
             if *set == "codicon" {
                 assert!((0xEA60..=0xEC5E).contains(&c), "{name}: U+{c:04X} is not a Codicon");
             }

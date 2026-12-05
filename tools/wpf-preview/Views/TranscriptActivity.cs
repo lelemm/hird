@@ -42,6 +42,7 @@ internal sealed class TranscriptActivity : StackPanel
     private JsonElement groupToggle;
     private bool groupOpen;
     private string mark = "";
+    private string? icon;
 
     public TranscriptActivity(TranscriptRowState state, Func<string?> copy, Action<JsonElement> open,
         FrameworkElement details, Action showDetails, Action<bool> showRaw, bool call)
@@ -118,7 +119,13 @@ internal sealed class TranscriptActivity : StackPanel
     public void Render(JsonElement data)
     {
         current = data;
-        mark = data.Value("mark").Text();
+        icon = data.Value("icon").OptionalText();
+        mark = data.Value("mark").OptionalText() ?? (icon switch
+        {
+            "failed" or "error" => "×",
+            null => "•",
+            _ => "",
+        });
         var markerTone = TranscriptColors.Tone(data.Value("tone").Text(), TranscriptColors.Muted);
         var tone = mark == "×" ? TranscriptColors.Muted : markerTone;
         var pills = data.Value("pills").Elements().ToArray();
@@ -135,7 +142,7 @@ internal sealed class TranscriptActivity : StackPanel
         AutomationProperties.SetAutomationId(line, anchor);
         AutomationProperties.SetAutomationId(disclosure, HasRaw ? anchor + ".raw-trigger" : "");
         if (!canExpand && !HasRaw)
-            staticMark.Content = Marker(mark, markerTone);
+            staticMark.Content = Marker(mark, markerTone, icon);
         line.Cursor = canExpand ? Cursors.Hand : null;
         var marker = canExpand || HasRaw ? (UIElement)disclosure : staticMark;
         if (line.Children.Count > 0 && line.Children[0] == marker)
@@ -281,12 +288,21 @@ internal sealed class TranscriptActivity : StackPanel
             ? groupOpen ? "⌄" : "›"
             : !call && mark == "•" && active ? IsExpanded ? "⌄" : "›" : mark;
         if (canExpand || HasRaw)
-            disclosure.Content = Marker(symbol, disclosure.Foreground);
+            disclosure.Content = Marker(symbol, disclosure.Foreground, symbol == mark ? icon : null);
     }
 
     // Marker paths share a 12 DIP box. The chevrons use the egui proportions and stroke.
-    private static FrameworkElement Marker(string symbol, Brush ink)
+    private static FrameworkElement Marker(string symbol, Brush ink, string? icon)
     {
+        if (icon is not null && Application.Current.TryFindResource("Design.icons." + icon) is string glyph)
+        {
+            var label = Label(glyph, ink);
+            label.Margin = new Thickness(0);
+            label.SetResourceReference(TextBlock.FontFamilyProperty, "YaacIconFont");
+            label.SetResourceReference(TextBlock.FontSizeProperty, "Design.row.icon");
+            return label;
+        }
+
         if (symbol == "•")
             return new System.Windows.Shapes.Ellipse { Width = 4, Height = 4, Fill = ink };
 

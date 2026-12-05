@@ -88,6 +88,9 @@ pub fn line_count(text: &str) -> usize {
     if t.is_empty() { 0 } else { t.split('\n').count() }
 }
 
+pub const HIDE_PASTED: &str = "Hide pasted text";
+pub const HIDE_CONTEXT: &str = "Hide context";
+
 /// "Pasted text · 12 lines".
 pub fn pasted_label(lines: usize) -> String {
     format!("Pasted text · {lines} {}", if lines == 1 { "line" } else { "lines" })

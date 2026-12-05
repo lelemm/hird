@@ -1,8 +1,9 @@
 package dev.yaac.android
 
 import android.os.Bundle
+import android.view.InputDevice
+import android.view.KeyEvent
 import android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -10,9 +11,12 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.only
@@ -20,6 +24,8 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import dev.yaac.android.core.flag
@@ -32,17 +38,19 @@ import dev.yaac.android.ui.ShellDialog
 import dev.yaac.android.ui.obj
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.ClipboardManager
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.navigationBarsPadding
 import dev.yaac.android.core.Controller
 import dev.yaac.android.core.FrameEffect
@@ -53,6 +61,12 @@ import dev.yaac.android.ui.ConnectScreen
 import dev.yaac.android.ui.ConnectionFailed
 import dev.yaac.android.ui.ListScreen
 import dev.yaac.android.ui.LocalType
+import dev.yaac.android.ui.LocalMetrics
+import dev.yaac.android.ui.NoticeBanner
+import dev.yaac.android.ui.WindowNotices
+import dev.yaac.android.ui.dismissNoticeLabel
+import dev.yaac.android.ui.localNoticeAction
+import dev.yaac.android.ui.noticeSpacing
 import dev.yaac.android.ui.LocalYaac
 import dev.yaac.android.ui.T
 import dev.yaac.android.ui.ThreadScreen
@@ -74,6 +88,22 @@ class MainActivity : ComponentActivity() {
     private val displayPreferences by lazy { applicationContext.getSharedPreferences("yaac.display", MODE_PRIVATE) }
     private var keepScreenOn by mutableStateOf(false)
     private var resumed = false
+    private val commanderApprovalFocus = dev.yaac.android.ui.CommanderApprovalFocus()
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val ctl = controller
+        if (ctl != null && ctl.store.stopped == null && !adding.value && !hubsOpen.value &&
+            event.keyCode == KeyEvent.KEYCODE_SPACE && event.hasModifiers(KeyEvent.META_CTRL_ON) &&
+            event.isFromSource(InputDevice.SOURCE_KEYBOARD) && event.flags and KeyEvent.FLAG_SOFT_KEYBOARD == 0
+        ) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                val focused = commanderApprovalFocus.approval
+                ctl.send("commander.open", mapOf("keyed" to true, "card" to focused?.cardId, "threadId" to focused?.threadId))
+            }
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -102,7 +132,7 @@ class MainActivity : ComponentActivity() {
             val failed = sel?.store?.stopped
             val plain = kotlinx.serialization.json.JsonObject(mapOf("theme" to kotlinx.serialization.json.JsonPrimitive("system")))
             when {
-                sel == null || adding.value -> YaacTheme(sel?.store?.view("shell") ?: plain) {
+                sel == null || adding.value -> YaacTheme(sel?.store?.view("shell") ?: plain, sel?.store?.view("designMetrics")) {
                     val first = sel == null
                     ConnectScreen(if (first) YaacRuntime.hubs.current?.address ?: Connection.lastHub(this) else null, adding = !first || YaacRuntime.hubs.hubs.isNotEmpty(),
                         onConnect = { address, label -> addHub(address, label) },
@@ -110,10 +140,10 @@ class MainActivity : ComponentActivity() {
                         onHubs = if (first && YaacRuntime.hubs.hubs.isNotEmpty()) ({ Connection.saveMode(this, "hub"); YaacRuntime.startHubs(applicationContext) }) else null,
                         onCancel = if (!first) ({ adding.value = false }) else null)
                 }
-                hubsOpen.value -> YaacTheme(sel.store.view("shell")) {
+                hubsOpen.value -> YaacTheme(sel.store.view("shell"), sel.store.view("designMetrics")) {
                     dev.yaac.android.ui.HubsScreen(onAdd = { adding.value = true }, onLeaveDemo = ::leaveDemo, onClose = { hubsOpen.value = false })
                 }
-                failed != null -> YaacTheme(sel.store.view("shell")) {
+                failed != null -> YaacTheme(sel.store.view("shell"), sel.store.view("designMetrics")) {
                     ConnectionFailed(sel.connection.takeIf { sel.hub == null } ?: Connection("hub", hub = sel.fullName), failed,
                         onRetry = ::retry,
                         onChange = ::openHubs)
@@ -125,6 +155,7 @@ class MainActivity : ComponentActivity() {
                     androidx.compose.runtime.CompositionLocalProvider(
                         dev.yaac.android.core.LocalHubKey provides sel.localKey,
                         dev.yaac.android.ui.LocalOpenHubs provides ::openHubs,
+                        dev.yaac.android.ui.LocalCommanderApprovalFocus provides commanderApprovalFocus,
                     ) {
                         YaacApp(ctl.store, { name, payload -> dev.yaac.android.ui.pane.ComposerCaret.observe(name, payload); ctl.send(name, payload) }, openRequest, onHubs = ::openHubs, onRetry = ::retry, share = share,
                             keepScreenOn = keepScreenOn, onKeepScreenOnChange = ::changeKeepScreenOn)
@@ -276,6 +307,11 @@ private const val KEEP_SCREEN_ON = "keepScreenOn"
 
 private enum class Screen { List, Thread }
 
+// The controller survives navigation and activity recreation. Keep its unread errors
+// until acted on, with separate queues for separate hubs.
+private class ControllerError(val text: String)
+private val controllerErrors = java.util.WeakHashMap<ViewStore, SnapshotStateList<ControllerError>>()
+
 @Composable
 private fun YaacApp(
     store: ViewStore,
@@ -288,17 +324,17 @@ private fun YaacApp(
     onKeepScreenOnChange: (Boolean) -> Unit,
 ) {
     val shell = store.view("shell")
-    YaacTheme(shell) {
+    YaacTheme(shell, store.view("designMetrics")) {
         val clipboard: ClipboardManager = LocalClipboardManager.current
         val side = remember(store) { dev.yaac.android.ui.SidePaneState(send) }
         side.shortcuts(store.view("shortcuts"))
         side.composerKey = store.view("composer")["key"].text
         var viewer by remember { mutableStateOf<kotlinx.serialization.json.JsonObject?>(null) }
-        val context = androidx.compose.ui.platform.LocalContext.current
+        val pendingErrors = remember(store) { controllerErrors.getOrPut(store) { mutableStateListOf() } }
         store.effects = { fx ->
             when (fx) {
                 is FrameEffect.Copy -> clipboard.setText(AnnotatedString(fx.text))
-                is FrameEffect.Error -> Toast.makeText(context, fx.text, Toast.LENGTH_LONG).show()
+                is FrameEffect.Error -> pendingErrors.add(ControllerError(fx.text))
                 is FrameEffect.Window -> {}
                 is FrameEffect.FilesDocument -> side.document(fx.frame)
                 is FrameEffect.Terminal -> side.terminal(fx.frame)
@@ -310,6 +346,7 @@ private fun YaacApp(
             }
         }
         var screen by rememberSaveable { mutableStateOf(Screen.List) }
+        var fullListOnMedium by rememberSaveable { mutableStateOf(false) }
         // The compact agent list is an Android destination, independent of controller history.
         var listEntryThread by rememberSaveable { mutableStateOf<String?>(null) }
         val showList = {
@@ -324,7 +361,11 @@ private fun YaacApp(
         val opened = threadId ?: draftKey
         var lastOpened by remember { mutableStateOf(opened) }
         LaunchedEffect(opened) {
-            if (opened != lastOpened && openOnChange && opened != null) { screen = Screen.Thread; openOnChange = false }
+            if (opened != lastOpened && openOnChange && opened != null) {
+                if (screen == Screen.List) listEntryThread = threadId
+                screen = Screen.Thread
+                openOnChange = false
+            }
             lastOpened = opened
         }
         // A navigating command opens what it opens soon, or not at all (Start a thread may first
@@ -332,7 +373,9 @@ private fun YaacApp(
         LaunchedEffect(openOnChange) { if (openOnChange) { kotlinx.coroutines.delay(20_000); openOnChange = false } }
         val navigate: (String, Any?) -> Unit = { cmd, payload ->
             val starts = cmd == "settings.action" && (payload as? Map<*, *>)?.get("id") == "first.start"
-            if (cmd == "commander.pick" || cmd == "shell.needs" || starts) openOnChange = true
+            val touchId = (payload as? Map<*, *>)?.get("id")
+            val touchNavigates = cmd == "shell.touchCommand" && (touchId == "next-unseen" || touchId == "new-in-project")
+            if (cmd == "commander.pick" || cmd == "shell.needs" || starts || touchNavigates) openOnChange = true
             send(cmd, payload)
         }
         LaunchedEffect(openRequest.value) {
@@ -344,73 +387,117 @@ private fun YaacApp(
         }
         val states = remember { TranscriptStates() }
         val c = LocalYaac.current
+        val metrics = LocalMetrics.current
         val settingsView = store.view("settings")
         val settingsMode = settingsView["mode"].text
         val settingsCover = shell["settings"].flag() || settingsMode == "firstRun" || settingsMode == "updateNeeded"
+        val focus = LocalFocusManager.current
         val input = remember(store) { dev.yaac.android.ui.BrowserInput() }
         val inputModifier = input.observe(threadId.takeUnless { settingsCover }, send)
         // Landscape puts the navigation bar (and a cutout) at the side: keep content clear of it.
         val sides = androidx.compose.foundation.layout.WindowInsetsSides.Horizontal
-        Box(Modifier.fillMaxSize().background(c.canvas).then(inputModifier)
+        val pendingError = pendingErrors.firstOrNull()
+        Column(Modifier.fillMaxSize().background(c.canvas).then(inputModifier)
+            .then(if (pendingError != null) Modifier.imePadding().navigationBarsPadding() else Modifier)
             .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.navigationBars.only(sides))
             .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.displayCutout.only(sides))) {
-            val thread: @Composable (Modifier, Boolean, Boolean) -> Unit = { m, compact, expanded ->
-                Box(m.then(input.threadRegion(threadId.takeUnless { settingsCover }, send))) {
-                    androidx.compose.runtime.CompositionLocalProvider(dev.yaac.android.ui.LocalBrowserInput provides input) {
-                        ThreadScreen(shell, store.view("transcript"), store.view("composer"), store.view("agents"), store.view("sidebar"), store.view("composerMessageHistory"), states, navigate, browser = store.view("browser"), side = side,
-                            onBack = showList, onNeeds = { navigate("shell.needs", null) }, showBack = compact, expanded = expanded)
-                    }
-                }
-            }
-            androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
-                val wide = maxWidth
-                if (wide >= 600.dp) {
-                    // Medium and expanded width (A04): the list and the thread side by side, as the
-                    // desktop does in a narrow window; one hairline between the regions.
-                    if (shell["canBack"].flag()) BackHandler { send("shell.back", null) }
-                    androidx.compose.foundation.layout.Row(Modifier.fillMaxSize()) {
-                        // Expanded width shows the full list; medium width, the strip (desktop rule).
-                        if (wide >= 840.dp) Box(Modifier.width(340.dp).fillMaxHeight()) {
-                            ListScreen(store.view("sidebar"), shell, navigate, openThread = { }, onNeeds = { navigate("shell.needs", null) })
-                        } else dev.yaac.android.ui.StripScreen(store.view("sidebar"), shell, navigate)
-                        Box(Modifier.width(1.dp).fillMaxHeight().background(c.rule))
-                        thread(Modifier.weight(1f).fillMaxHeight(), false, wide >= 840.dp)
-                    }
-                } else when (screen) {
-                    Screen.List -> ListScreen(store.view("sidebar"), shell, navigate, openThread = { id ->
-                        listEntryThread = id.takeIf { it.isNotEmpty() }
-                        screen = Screen.Thread
-                    }, onNeeds = { navigate("shell.needs", null) })
-                    Screen.Thread -> {
-                        // Stop at this visit's entry from the agent list, even with older chats in history.
-                        BackHandler {
-                            if (backGoesToAgentList(threadId, listEntryThread, shell["canBack"].flag())) showList()
-                            else send("shell.back", null)
+            Box(Modifier.fillMaxWidth().weight(1f)) {
+                val thread: @Composable (Modifier, Boolean, Boolean, Boolean) -> Unit = { m, compact, expanded, covered ->
+                    Box(m.then(input.threadRegion(threadId.takeUnless { covered || settingsCover }, send))) {
+                        androidx.compose.runtime.CompositionLocalProvider(dev.yaac.android.ui.LocalBrowserInput provides input) {
+                            ThreadScreen(shell, store.view("transcript"), store.view("composer"), store.view("agents"), store.view("sidebar"), store.view("composerMessageHistory"), states, navigate, browser = store.view("browser"), side = side,
+                                onBack = showList, onNeeds = { navigate("shell.needs", null) }, showBack = compact, expanded = expanded,
+                                covered = covered || settingsCover)
                         }
-                        thread(Modifier.fillMaxSize(), true, false)
+                    }
+                }
+                androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
+                    val wide = maxWidth
+                    if (wide >= metrics.mediumWidth) {
+                        // Medium and expanded width (A04): the list and the thread side by side, as the
+                        // desktop does in a narrow window; one hairline between the regions.
+                        val expanded = wide >= metrics.expandedWidth
+                        val listCoversChat = !expanded && fullListOnMedium
+                        if (shell["canBack"].flag() && !listCoversChat) BackHandler { send("shell.back", null) }
+                        // An unplaced chat retains its scroll state and leaves keyboard focus to the list.
+                        Layout(modifier = Modifier.fillMaxSize(), content = {
+                            androidx.compose.foundation.layout.Row(Modifier.fillMaxSize()) {
+                                if (expanded) Box(Modifier.width(metrics.expandedListWidth).fillMaxHeight()) {
+                                    ListScreen(store.view("sidebar"), shell, navigate, openThread = { }, onNeeds = { navigate("shell.needs", null) })
+                                } else dev.yaac.android.ui.StripScreen(store.view("sidebar"), shell, navigate) {
+                                    focus.clearFocus(force = true)
+                                    fullListOnMedium = true
+                                }
+                                Box(Modifier.width(metrics.hairline).fillMaxHeight().background(c.rule))
+                                thread(Modifier.weight(1f).fillMaxHeight(), false, expanded, listCoversChat)
+                            }
+                        }) { measurables, constraints ->
+                            val chat = measurables.single().measure(constraints)
+                            layout(chat.width, chat.height) {
+                                if (!listCoversChat) chat.placeRelative(0, 0)
+                            }
+                        }
+                        if (listCoversChat) {
+                            val closeList = { fullListOnMedium = false }
+                            BackHandler(onBack = closeList)
+                            ListScreen(store.view("sidebar"), shell, navigate, openThread = { closeList() },
+                                onNeeds = { navigate("shell.needs", null); closeList() }, onClose = closeList)
+                        }
+                    } else when (screen) {
+                        Screen.List -> {
+                            val showNotices = !settingsCover && (
+                                shell["stoppedWsl"].list.isNotEmpty() || shell["publicNotices"].list.isNotEmpty()
+                                    || shell["publicNotices"] == null && shell["status"]["text"].text != null
+                                )
+                            val noticeMaxHeight = maxHeight / 2
+                            Column(Modifier.fillMaxSize().then(if (showNotices) Modifier.navigationBarsPadding() else Modifier)) {
+                                Box(Modifier.fillMaxWidth().weight(1f)) {
+                                    ListScreen(store.view("sidebar"), shell, navigate, openThread = { id ->
+                                        listEntryThread = id.takeIf { it.isNotEmpty() }
+                                        screen = Screen.Thread
+                                    }, onNeeds = { navigate("shell.needs", null) })
+                                }
+                                if (showNotices) {
+                                    Column(Modifier.heightIn(max = noticeMaxHeight).verticalScroll(rememberScrollState())) {
+                                        WindowNotices(shell, send)
+                                    }
+                                }
+                            }
+                        }
+                        Screen.Thread -> {
+                            // Stop at this visit's entry from the agent list, even with older chats in history.
+                            BackHandler {
+                                if (backGoesToAgentList(threadId, listEntryThread, shell["canBack"].flag())) showList()
+                                else send("shell.back", null)
+                            }
+                            thread(Modifier.fillMaxSize(), true, false, false)
+                        }
+                    }
+                }
+                // Settings covers the list and the thread while it is open (`shell.settings`), and
+                // first run or a required update takes the whole window.
+                if (settingsCover)
+                    dev.yaac.android.ui.SettingsScreen(settingsView, navigate, onHubs, keepScreenOn, onKeepScreenOnChange)
+                // Attached to a hub that does not answer (or refused the hello, e.g. another build):
+                // say which hub, why, and offer Retry and Hubs….
+                val conn = YaacRuntime.connection
+                // A build mismatch is not "not connected": the card at the bottom explains it.
+                if (conn?.mode == "hub" && shell != null && !shell["hub"]["reachable"].flag(true) && !shell["hub"]["mismatch"].flag())
+                    HubDown(YaacRuntime.selected?.let { if (YaacRuntime.running.size > 1 || it.saved?.label != null) it.fullName else conn.hub } ?: "", shell["status"]["text"].text, onRetry, onHubs)
+                // Builds that differ, across every saved hub (docs/17-updates.md): this phone to the
+                // newest hub's build, each older hub to this phone's, yaacd waiting for idle.
+                LaunchedEffect(shell) { dev.yaac.android.core.AppUpdates.observe(shell, BuildConfig.VERSION_NAME) }
+                if (conn?.mode == "hub") dev.yaac.android.ui.UpdateCardsOverlay(Modifier.align(Alignment.BottomCenter))
+                store.status?.let { s ->
+                    Box(Modifier.fillMaxWidth().statusBarsPadding().padding(top = metrics.startupStatusInset).align(Alignment.TopCenter), contentAlignment = Alignment.Center) {
+                        T(s, LocalType.current.small, c.muted)
                     }
                 }
             }
-            // Settings covers the list and the thread while it is open (`shell.settings`), and
-            // first run or a required update takes the whole window.
-            if (settingsCover)
-                dev.yaac.android.ui.SettingsScreen(settingsView, navigate, onHubs, keepScreenOn, onKeepScreenOnChange)
-            // On a phone the WSL cards and the status notice sit over the list; the thread shows
-            // the status as a banner and the stopped distro in its composer.
-            if (screen == Screen.List) ShellNotices(shell, send)
-            // Attached to a hub that does not answer (or refused the hello, e.g. another build):
-            // say which hub, why, and offer Retry and Hubs….
-            val conn = YaacRuntime.connection
-            // A build mismatch is not "not connected": the card at the bottom explains it.
-            if (conn?.mode == "hub" && shell != null && !shell["hub"]["reachable"].flag(true) && !shell["hub"]["mismatch"].flag())
-                HubDown(YaacRuntime.selected?.let { if (YaacRuntime.running.size > 1 || it.saved?.label != null) it.fullName else conn.hub } ?: "", shell["status"]["text"].text, onRetry, onHubs)
-            // Builds that differ, across every saved hub (docs/17-updates.md): this phone to the
-            // newest hub's build, each older hub to this phone's, yaacd waiting for idle.
-            LaunchedEffect(shell) { dev.yaac.android.core.AppUpdates.observe(shell, BuildConfig.VERSION_NAME) }
-            if (conn?.mode == "hub") dev.yaac.android.ui.UpdateCardsOverlay(Modifier.align(Alignment.BottomCenter))
-            store.status?.let { s ->
-                Box(Modifier.fillMaxWidth().statusBarsPadding().padding(top = 60.dp).align(Alignment.TopCenter), contentAlignment = Alignment.Center) {
-                    T(s, LocalType.current.small, c.muted)
+            pendingError?.let { error ->
+                NoticeBanner(error.text, Modifier.noticeSpacing(), tone = "error",
+                    actions = listOf(localNoticeAction("dismiss", dismissNoticeLabel(shell)))) {
+                    pendingErrors.remove(error)
                 }
             }
         }
@@ -442,61 +529,14 @@ private fun YaacApp(
     }
 }
 
-/**
- * Window-level notices (WPF's status notice and WSL toasts): `shell.status` with Dismiss
- * (`shell.dismissStatus`), and a card per stopped WSL distro with Start it (`shell.startWsl`).
- */
-@Composable
-private fun ShellNotices(shell: kotlinx.serialization.json.JsonElement?, send: (String, Any?) -> Unit) {
-    val c = LocalYaac.current
-    val type = LocalType.current
-    val status = shell["status"].obj().takeIf { shell["publicNotices"] == null }
-    val notices = shell["publicNotices"].list
-    val stopped = shell["stoppedWsl"].let { (it as? kotlinx.serialization.json.JsonArray)?.mapNotNull { e -> e as? kotlinx.serialization.json.JsonObject } }.orEmpty()
-    if (status?.get("text").text == null && stopped.isEmpty() && notices.isEmpty()) return
-    androidx.compose.foundation.layout.Column(Modifier.fillMaxSize().navigationBarsPadding().padding(start = 12.dp, end = 12.dp, bottom = 96.dp),
-        verticalArrangement = androidx.compose.foundation.layout.Arrangement.Bottom) {
-        for (w in stopped) {
-            androidx.compose.foundation.layout.Column(Modifier.fillMaxWidth().padding(top = 6.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(8.dp)).background(c.raised).padding(14.dp)) {
-                T(w["label"].text ?: "", type.ui.copy(fontSize = 15.sp))
-                dev.yaac.android.ui.TextAction("Start it") { send("shell.startWsl", mapOf("id" to w["id"].text)) }
-            }
-        }
-        for (notice in notices) {
-            val model = dev.yaac.android.ui.transcript.PublicRow.read(notice)
-            androidx.compose.foundation.layout.Column(Modifier.fillMaxWidth().padding(top = 6.dp)
-                .clip(androidx.compose.foundation.shape.RoundedCornerShape(8.dp)).background(c.raised).padding(horizontal = 14.dp)) {
-                dev.yaac.android.ui.PublicRowContent(model) { action ->
-                    send("shell.noticeAction", mapOf("id" to model.id, "action" to action.id))
-                }
-            }
-        }
-        status?.get("text").text?.let { text ->
-            androidx.compose.foundation.layout.Row(Modifier.fillMaxWidth().padding(top = 6.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(8.dp)).background(c.input).padding(start = 14.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                T(text, type.ui, when (status["tone"].text) {
-                    "warning" -> c.warning
-                    "info" -> c.text
-                    else -> c.failure
-                }, modifier = Modifier.weight(1f))
-                dev.yaac.android.ui.TextAction("Dismiss") { status["id"]?.let { send("shell.dismissStatus", mapOf("id" to (it as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull())) } }
-            }
-        }
-    }
-}
-
 @Composable
 private fun HubDown(hub: String, reason: String?, onRetry: () -> Unit, onChange: () -> Unit) {
-    val c = LocalYaac.current
-    val type = LocalType.current
-    androidx.compose.foundation.layout.Column(Modifier.fillMaxWidth().statusBarsPadding().padding(start = 12.dp, end = 12.dp, top = 64.dp)
-        .clip(androidx.compose.foundation.shape.RoundedCornerShape(8.dp)).background(c.raised).padding(16.dp)) {
-        T("Not connected to $hub", type.heading)
-        T(reason ?: "The hub does not answer. Check that the PC is on, on the same Tailscale account, with Settings → Android turned on.",
-            type.ui, if (reason != null) c.failure else c.muted, modifier = Modifier.padding(top = 4.dp))
-        androidx.compose.foundation.layout.Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            dev.yaac.android.ui.PrimaryButton("Retry", onClick = onRetry)
-            dev.yaac.android.ui.TextAction("Hubs…", onClick = onChange)
-        }
-    }
+    val m = LocalMetrics.current
+    NoticeBanner(
+        text = "Not connected to $hub",
+        modifier = Modifier.statusBarsPadding().padding(start = m.m, end = m.m, top = m.touch + m.l),
+        tone = "error",
+        caption = reason ?: "The hub does not answer. Check that the PC is on, on the same Tailscale account, with Settings → Android turned on.",
+        actions = listOf(localNoticeAction("retry", "Retry", primary = true), localNoticeAction("hubs", "Hubs…")),
+    ) { action -> if (action.id == "retry") onRetry() else onChange() }
 }

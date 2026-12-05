@@ -91,10 +91,14 @@ fn search_rows(app: &YaacApp, map: &AttentionMap, find: &yaac_core::state::FindS
     let state = &app.client.state;
     find.results.iter().filter_map(|key| {
         let summary = state.summary(key)?;
-        let mark = yaac_core::attention::display(state, map, key).mark;
+        let display = yaac_core::attention::display(state, map, key);
         Some(json!({
             "id": key.address(), "title": summary.title, "right": state.target_name(&key.target),
-            "selected": state.selected_thread() == Some(key), "status": mark.word(), "tone": tone(mark),
+            "selected": state.selected_thread() == Some(key), "unseen": display.unseen,
+            "status": display.mark.word(), "tone": tone(display.mark), "readOnly": display.read_only,
+            "detail": detail(state, key, &display), "actions": menu(app, key),
+            "copyId": yaac_core::thread_menu::copy_id(state, key),
+            "badge": pull_requests::badge(state, key),
         }))
     }).collect()
 }
@@ -230,6 +234,38 @@ fn wpf_collapsed_groups_keep_header_actions_and_start_drafts_in_their_checkout()
     super::composer::command(&mut app, "composer.action", &json!({ "key": draft_key, "id": format!("project:{project}") })).unwrap();
     let composer = super::composer::view(&app, &AttentionMap::compute(&app.client.state), None);
     assert_eq!(composer["worktree"]["children"].as_array().unwrap().len(), 2);
+}
+
+#[cfg(test)]
+#[test]
+fn android_sidebar_labels_count_closed_groups_and_keep_their_actions() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::demo_app(&ctx);
+    app.ui.platform = yaac_core::input::Platform::Android;
+    let header = |app: &YaacApp, id: &str| {
+        view(app, &AttentionMap::compute(&app.client.state), 0)["sections"]
+            .as_array().unwrap().iter().find(|s| s["id"] == id).unwrap()["header"].clone()
+    };
+
+    for (id, label) in [("muted", "Muted"), ("archived", "Archived"), ("pinned", "Pinned")] {
+        let map = AttentionMap::compute(&app.client.state);
+        let count = sections(&app, &map).into_iter().find(|s| s.id == id).unwrap().count;
+        let toggle = |app: &mut YaacApp| {
+            command(app, &ctx, "sidebar.action", &json!({ "action": "section.toggle", "sectionId": id })).unwrap()
+        };
+        if id == "pinned" {
+            assert_eq!(header(&app, id)["label"], label);
+            toggle(&mut app);
+        }
+        let closed = header(&app, id);
+        assert_eq!(closed["label"], format!("{label} · {count}"));
+        assert_eq!(closed["toggle"]["label"], format!("Expand {label}"));
+        if id == "pinned" {
+            assert!(closed["actions"].as_array().unwrap().iter().any(|a| a["id"] == "section.archiveAll"));
+        }
+        toggle(&mut app);
+        assert_eq!(header(&app, id)["label"], label);
+    }
 }
 
 #[cfg(test)]
@@ -388,11 +424,13 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, selection_epoch: u64) -> V
         let header = s.header.as_ref().map(|h| {
             let can_toggle = crate::sidebar::can_toggle_section(app, s);
             let metrics = yaac_core::row_view::header(s, can_toggle).expect("section header");
-            let toggle = (rail || if desktop { metrics.toggles } else { can_toggle }).then(|| {
+            let android_name = if s.kind == SectionKind::Group { &h.left } else { &metrics.name };
+            let toggle = (rail || metrics.toggles).then(|| {
                 let label = match s.kind {
                     SectionKind::DiscoveredProjects => discovery::projects_label(s.count, !s.collapsed),
                     SectionKind::DiscoveredSessions => discovery::session_label(s.count, !s.collapsed),
-                    _ => format!("{} {}", if s.collapsed { "Expand" } else { "Collapse" }, h.left),
+                    _ => format!("{} {}", if s.collapsed { "Expand" } else { "Collapse" },
+                        if desktop || rail { &h.left } else { android_name }),
                 };
                 json!({ "id": "section.toggle", "label": label, "detail": label, "enabled": true })
             });
@@ -422,15 +460,15 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, selection_epoch: u64) -> V
                 if let Some(sessions) = &metrics.sessions {
                     actions.push(action("section.discovered", &sessions.accessible_name, true));
                 }
-                if let Some(scope) = discovery::OlderScope::from_header(state, h) {
-                    if discovery::older_unsupported(state, &scope) {
-                        actions.push(action("section.olderUnsupported", discovery::OLDER_UNSUPPORTED, false));
-                    } else if let Some(label) = discovery::older_menu_label(state, &scope) {
-                        let reason = discovery::older_unavailable(state, &scope);
-                        let mut entry = action("section.showOlder", label, reason.is_none());
-                        entry["detail"] = json!(reason);
-                        actions.push(entry);
-                    }
+            }
+            if (desktop || !rail) && let Some(scope) = discovery::OlderScope::from_header(state, h) {
+                if discovery::older_unsupported(state, &scope) {
+                    actions.push(action("section.olderUnsupported", discovery::OLDER_UNSUPPORTED, false));
+                } else if let Some(label) = discovery::older_menu_label(state, &scope) {
+                    let reason = discovery::older_unavailable(state, &scope);
+                    let mut entry = action("section.showOlder", label, reason.is_none());
+                    entry["detail"] = json!(reason);
+                    actions.push(entry);
                 }
             }
             // A user project's thread discovery (P428), last.
@@ -442,14 +480,18 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, selection_epoch: u64) -> V
             }
             let session_toggle = s.discovery.as_ref().filter(|session| session.count > 0)
                 .map(|session| action("section.sessions", &discovery::session_label(session.count, session.revealed), true));
-            if rail && !desktop {
+            if !desktop {
                 actions.extend(session_toggle);
             }
             let label = match s.kind {
                 SectionKind::DiscoveredProjects if rail => discovery::STRIP_PROJECTS_LABEL.to_owned(),
-                SectionKind::DiscoveredProjects | SectionKind::DiscoveredSessions if rail || !desktop => toggle.as_ref()
+                SectionKind::DiscoveredProjects | SectionKind::DiscoveredSessions if rail => toggle.as_ref()
                     .and_then(|toggle| toggle["label"].as_str()).unwrap_or(&h.left).to_owned(),
-                _ if rail || !desktop => h.left.clone(),
+                _ if rail => h.left.clone(),
+                _ if !desktop => {
+                    if s.collapsed && s.count > 0 { format!("{android_name} · {}", s.count) }
+                    else { android_name.clone() }
+                }
                 _ if metrics.toggles && metrics.folded && metrics.count > 0 => format!("{} · {}", metrics.name, metrics.count),
                 _ => metrics.name.clone(),
             };

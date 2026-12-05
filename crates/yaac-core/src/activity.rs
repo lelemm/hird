@@ -814,6 +814,8 @@ pub fn tool_output_detail(tool: &yaac_protocol::ToolCallItem) -> Option<&str> {
     (!text.is_empty() && text != tool.title.trim()).then_some(tool.output.as_str())
 }
 
+pub const RAW_CALL: &str = "Raw call";
+pub const HIDE_RAW_CALL: &str = "Hide raw call";
 pub const SHOW_RAW: &str = "Show raw";
 pub const HIDE_RAW: &str = "Hide raw";
 pub const RAW_MENU: &str = "transcript.tool";

@@ -425,7 +425,7 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
                     app.browsers.fit_window(&thread, one_view, focused);
                 }
             }
-            let current = view(
+            let mut current = view(
                 &app,
                 selected_settings_target.as_ref(),
                 insert.as_ref().map(|(_, v)| v),
@@ -434,6 +434,11 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
                 &mut preview_markdown,
                 (window_shown && !app.ui.settings && agent_rows_visible).then_some(&ctx),
             );
+            if app.ui.platform == yaac_core::input::Platform::Android
+                && let Some(shell) = current.get_mut("shell")
+            {
+                shell["palette"] = app.palette_for(&ctx).wpf_colors();
+            }
             let mut changes: Map<String, Value> = current
                 .iter()
                 .filter(|(key, value)| previous.get(*key) != Some(*value))
@@ -784,9 +789,11 @@ fn view(
         "status": app.client.window_notice().map(|e| json!({ "id": e.id, "text": e.text, "tone": e.tone.as_str() })),
         "stoppedWsl": if app.ui.settings { vec![] } else {
             let composer_target = selected_thread(app).filter(|key| app.browsers.chat_visible(key)).map(|key| &key.target);
-            app.client.floating_stopped_wsl_notices(composer_target)
+            let android = app.ui.platform == yaac_core::input::Platform::Android;
+            app.client.floating_stopped_wsl_notices(if android { None } else { composer_target })
                 .map(|(target, notice)| json!({
                     "id": target, "label": notice, "start": yaac_core::header::START_STOPPED_TARGET,
+                    "inComposer": android && composer_target == Some(&target),
                 })).collect::<Vec<_>>()
         },
         "theme": app.ui.theme.id(),
@@ -797,6 +804,7 @@ fn view(
         "commander": navigation::command_view(app),
     });
     if app.ui.platform == yaac_core::input::Platform::Android {
+        shell["touchCommands"] = json!(navigation::android_touch_commands(app));
         shell["publicNotices"] = json!(app.client.window_notice().into_iter().map(|notice| json!({
             "id": format!("status:{}", notice.id),
             "fallback": { "summary": notice.text, "state": "" },
@@ -1025,6 +1033,12 @@ fn stopped_wsl_composer_owns_the_start_action_until_the_distro_recovers() {
     let stopped = views(&app);
     assert_eq!(stopped["shell"]["stoppedWsl"], json!([]));
     assert_eq!(connection(&stopped).unwrap()["actions"][0]["enabled"], true);
+    app.ui.platform = yaac_core::input::Platform::Android;
+    let android = views(&app);
+    let notice = &android["shell"]["stoppedWsl"][0];
+    assert_eq!(notice["id"], json!(target));
+    assert_eq!(notice["inComposer"], true);
+    assert_eq!(notice["start"], yaac_core::header::START_STOPPED_TARGET);
 
     app.client.start_target(&target);
     let pending = views(&app);
@@ -1239,6 +1253,10 @@ fn dispatch(
         }
         "shell.focusComposerDone" => {
             app.ui.focus_composer = false;
+            None
+        }
+        "shell.touchCommand" => {
+            navigation::android_touch_command(app, ctx, payload);
             None
         }
         "shell.shortcut" => {

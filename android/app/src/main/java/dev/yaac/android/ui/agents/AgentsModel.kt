@@ -112,7 +112,7 @@ fun pillEntries(view: JsonElement?): List<PillEntry> {
     return out
 }
 
-/** An entry of the sheet: a heading, a row, or a "› N finished" fold toggle. */
+/** An entry of the sheet: a heading, a row, or a text fold toggle. */
 sealed interface SheetEntry {
     data class Heading(val key: String, val label: String) : SheetEntry
     data class Agent(val group: String, val id: String, val row: JsonObject) : SheetEntry
@@ -125,7 +125,7 @@ sealed interface SheetEntry {
 
 /**
  * The sheet's rows, the docked order (A08b): *Siblings* (self marked), each cluster in its docked
- * order with inactive workers folded behind "› N finished" unless [unfolded] holds the cluster,
+ * order with inactive workers folded unless [unfolded] holds the cluster,
  * then *Spawned by* at the foot (WPF BuildDock and BuildDockParent).
  */
 fun sheetEntries(view: JsonElement?, unfolded: Set<String>): List<SheetEntry> {
@@ -152,7 +152,13 @@ fun sheetEntries(view: JsonElement?, unfolded: Set<String>): List<SheetEntry> {
         order.forEach { out += SheetEntry.Agent(gid, it, rows.getValue(it)) }
         if (foldIds.isNotEmpty()) {
             val open = gid in unfolded
-            out += SheetEntry.Fold(gid, docked["foldLabel"].text ?: "${foldIds.size} inactive", open)
+            val disclosure = docked["foldDisclosure"]
+            val label = if (open) {
+                disclosure["open"].text ?: view["labels"]["showFewer"].text ?: "Show fewer"
+            } else {
+                disclosure["closed"].text ?: "Show ${foldIds.size} inactive agents"
+            }
+            out += SheetEntry.Fold(gid, label, open)
             if (open) foldIds.forEach { out += SheetEntry.Agent(gid, it, rows.getValue(it)) }
         }
     }
@@ -173,19 +179,12 @@ fun foldedGroupOf(view: JsonElement?, id: String?): String? =
 /** The second line of a row: provider · model · target. */
 fun rowMeta(r: JsonObject): String = listOfNotNull(r["provider"].text, r["model"].text, r["target"].text).joinToString(" · ")
 
-/** The last line: what it did last (or is doing) · its age. */
-fun rowActivity(r: JsonObject): String = listOfNotNull(r["activity"].text ?: r["lastAction"].text, r["age"].text).joinToString(" · ")
-
-/** The words after the state mark: the state, in-flight direction, attention, unread, read-only. */
-fun rowInfo(r: JsonObject): String {
-    val m = marksOf(r)
-    return listOfNotNull(
-        r["markLabel"].text, m.transfer.takeIf { it.isNotEmpty() }, r["attention"].text,
-        // What the background mark waits on (P439).
-        r["markTip"].text,
-        "unread".takeIf { m.unseen }, "read-only".takeIf { r["readOnly"].flag() },
-    ).joinToString(" · ")
-}
+/** Current or last activity and any supporting state detail. The age lives beside the state. */
+fun rowActivity(r: JsonObject): String = listOfNotNull(
+    r["attention"].text?.takeUnless { it == r["markLabel"].text },
+    r["markTip"].text,
+    r["activity"].text ?: r["lastAction"].text,
+).distinct().joinToString(" · ")
 
 /** The budget line (P352): both limits, which ran out, Continue. */
 data class Budget(
