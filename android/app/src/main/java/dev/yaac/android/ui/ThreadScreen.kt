@@ -112,26 +112,6 @@ fun ThreadScreen(
     val unreadClear = remember(threadId) { arrayOf<() -> Unit>({}) }
 
     val chat: @Composable ColumnScope.() -> Unit = {
-        for (b in shell["banners"].objects) Banner(b, shell["threadId"].str, send)
-        for (notice in shell["publicNotices"].list) {
-            val model = dev.yaac.android.ui.transcript.PublicRow.read(notice)
-            Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                PublicRowContent(model) { action -> send("shell.noticeAction", mapOf("id" to model.id, "action" to action.id)) }
-            }
-        }
-        if (shell["publicNotices"] == null) shell["status"].obj()?.let { st ->
-            st["text"].text?.let { text ->
-                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).clip(RoundedCornerShape(6.dp)).background(c.input).padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    T(text, type.ui, when (st["tone"].text) {
-                        "warning" -> c.warning
-                        "info" -> c.text
-                        else -> c.failure
-                    }, modifier = Modifier.weight(1f))
-                    TextAction("Dismiss") { send("shell.dismissStatus", mapOf("id" to (st["id"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull())) }
-                }
-            }
-        }
-
         val prompts = transcript["prompts"].objects
         val timelineState = dev.yaac.android.ui.transcript.rememberTimelineState()
         val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
@@ -249,6 +229,7 @@ fun ThreadScreen(
             val fraction = (agents["pillPosition"].double ?: 0.5).toFloat().coerceIn(0.05f, 0.95f)
             AgentsPill(agents, { hidden -> agentsAtHidden = hidden; agentsOpen = true }, Modifier.align(Alignment.TopEnd).padding(end = 6.dp).offset(y = height * fraction * 0.6f)) { parent -> openAgent(parent, parent = true, atHidden = false) }
         }
+        WindowNotices(shell, send)
         // A voice call, whichever thread it is with (docs/07-ui.md#voice-calls-on-android).
         CallBar(composer["key"].text)
         Box(Modifier.navigationBarsPadding()) {
@@ -266,6 +247,7 @@ fun ThreadScreen(
             onAddSide = { addingSide = true }.takeIf { browser != null && browser["tabs"].objects.isEmpty() },
             // With an approval on screen the Commander offers its Allow / Deny rows (WPF sends the focused card).
             onCommander = { send("commander.open", mapOf("card" to visibleApproval, "threadId" to visibleApproval?.let { threadId })) }) { threadMenu = true }
+        ThreadConditionNotices(shell, send)
         // The side pane's tabs (Files, Terminal, Browser) beside the chat, at compact width.
         if (browser != null) SideTabs(browser, shell["threadId"].str, send, addingSide, side) { addingSide = it }
         Spacer(Modifier.height(4.dp))
@@ -275,7 +257,10 @@ fun ThreadScreen(
                 SideSplit(browser, shell["threadId"].str, side!!, send, Modifier.weight(1f)) {
                     Column(Modifier.fillMaxSize(), content = chat)
                 }
-            sideVisible -> SideContent(browser, shell["threadId"].str, side!!, send, Modifier.weight(1f))
+            sideVisible -> {
+                SideContent(browser, shell["threadId"].str, side!!, send, Modifier.weight(1f))
+                Column(Modifier.navigationBarsPadding()) { WindowNotices(shell, send) }
+            }
             else -> Column(Modifier.weight(1f).fillMaxWidth(), content = chat)
         }
     }
@@ -363,24 +348,6 @@ private fun toneColor(tone: String?, c: YaacColors) = when (tone) {
     "done" -> c.success
     else -> c.muted
 }
-
-@Composable
-private fun Banner(b: kotlinx.serialization.json.JsonObject, threadId: String, send: (String, Any?) -> Unit) {
-    val c = LocalYaac.current
-    val type = LocalType.current
-    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).clip(RoundedCornerShape(6.dp)).background(c.input).padding(12.dp)) {
-        T(b["label"].str, type.ui)
-        b["detail"].text?.let { T(it, type.small, if (b["failed"].flag()) c.failure else c.muted) }
-        Row {
-            for (a in ActionItem.list(b["actions"])) {
-                if (a.primary) PrimaryButton(a.label, a.enabled) { send("header.action", mapOf("id" to a.id, "threadId" to threadId)) }
-                else TextAction(a.label, a.enabled) { send("header.action", mapOf("id" to a.id, "threadId" to threadId)) }
-            }
-        }
-    }
-}
-
-
 
 /** The open thread's harness logo and colour, from its row in the list. */
 private fun threadLogo(sidebar: JsonElement?, threadId: String): Pair<String, androidx.compose.ui.graphics.Color?>? {

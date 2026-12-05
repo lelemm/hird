@@ -159,6 +159,13 @@ fn card(app: &YaacApp, viewing: &ThreadKey, key: &ThreadKey, transcript: &Transc
     }
     let pending = matches!(status, CardState::Pending { actionable: true });
     let is_pending = matches!(status, CardState::Pending { .. });
+    let status_icon = match status {
+        CardState::Pending { .. } | CardState::Submitted { .. } => "waiting",
+        CardState::Confirmed { .. } => "done",
+        CardState::Expired => "clock",
+        CardState::OutcomeUnknown => "question",
+        _ => "info",
+    };
     let mut approval = Value::Null;
     let place = yaac_core::copies::answered_where(state, key, request, viewing);
     let (label, tone) = match &status {
@@ -245,7 +252,8 @@ fn card(app: &YaacApp, viewing: &ThreadKey, key: &ThreadKey, transcript: &Transc
         }
 
         RequestBody::Question(q) => {
-            if pending {
+            let show_options = pending || is_pending && app.ui.platform == yaac_core::input::Platform::Android;
+            if show_options {
                 questions = q.questions.iter().map(|q| json!({
                     "id": q.id, "header": q.header, "text": q.text, "multiSelect": q.multi_select,
                     "allowOther": q.allow_other || q.options.is_empty(), "secret": q.secret,
@@ -253,9 +261,11 @@ fn card(app: &YaacApp, viewing: &ThreadKey, key: &ThreadKey, transcript: &Transc
                     "options": q.options.iter().map(|o| json!({ "id": o.label, "label": o.label, "enabled": true,
                         "detail": o.description.as_ref().or(o.preview.as_ref()) })).collect::<Vec<_>>(),
                 })).collect();
+            }
+            if pending {
                 actions.push(json!({ "id": "answerQuestions", "label": "Submit answer", "enabled": true, "primary": true }));
             }
-            let text = if pending {
+            let text = if show_options {
                 String::new()
             } else {
                 q.questions
@@ -335,7 +345,7 @@ fn card(app: &YaacApp, viewing: &ThreadKey, key: &ThreadKey, transcript: &Transc
         .map_or_else(|| label.clone(), |place| format!("{label}\n{place}"));
     let answer_elsewhere = (is_pending && !generic_answer && matches!(request.body, RequestBody::Unknown(_)))
         .then_some(public_extension::ANSWER_ELSEWHERE);
-    json!({ "pending": is_pending, "canAnswerHere": generic_answer, "answerElsewhere": answer_elsewhere, "approval": approval, "approvalLayout": approval_layout, "requestId": request.request_id, "requestLocation": (request.state == RequestState::Pending).then(|| json!({ "target":key.target,"threadId":key.thread,"requestId":request.request_id })), "kind": kind, "title": title, "text": text, "tone": tone, "status": label,
+    json!({ "pending": is_pending, "actionable": pending, "statusIcon": status_icon, "canAnswerHere": generic_answer, "answerElsewhere": answer_elsewhere, "approval": approval, "approvalLayout": approval_layout, "requestId": request.request_id, "requestLocation": (request.state == RequestState::Pending).then(|| json!({ "target":key.target,"threadId":key.thread,"requestId":request.request_id })), "kind": kind, "title": title, "text": text, "tone": tone, "status": label,
         "actions": actions, "questions": questions, "fields": fields, "dialog": dialog })
 }
 

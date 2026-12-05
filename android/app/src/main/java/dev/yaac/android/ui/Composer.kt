@@ -78,26 +78,11 @@ private fun ComposerContent(composer: JsonObject, send: (String, Any?) -> Unit, 
     val act: (ActionItem) -> Unit = { a -> if (a.enabled) send("composer.action", mapOf("key" to key, "id" to a.id)) }
 
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-        for (n in composer["notices"].objects) {
-            Row(Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(RoundedCornerShape(6.dp)).background(c.input).padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                val ink = when {
-                    n["tone"].text == "warning" -> c.warning
-                    n["error"].flag() -> c.failure
-                    else -> c.text
-                }
-                T(n["text"].str, type.small, ink, modifier = Modifier.weight(1f))
-                for (a in ActionItem.list(n["actions"])) TextAction(a.label, a.enabled, style = type.small) { act(a) }
-            }
-        }
+        ComposerNotices(composer, send)
         RunningCommands(composer["runningCommands"].obj(), type, act)
         Queue(composer, act)
 
-        composer["status"].obj()?.let { st ->
-            Row(Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(RoundedCornerShape(6.dp)).background(c.input).padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                T(st["text"].str, type.small, modifier = Modifier.weight(1f))
-                for (a in ActionItem.list(st["actions"])) TextAction(a.label, a.enabled, style = type.small) { act(a) }
-            }
-        }
+        ComposerStatusNotice(composer, send)
         composer["ultrafastWarning"].text?.let { T(it, type.small, c["YaacUltrafast"], modifier = Modifier.padding(vertical = 4.dp)) }
         val attachments = composer["attachments"].objects
         if (attachments.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {

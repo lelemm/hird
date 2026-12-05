@@ -114,7 +114,7 @@ private fun GenericTranscriptRow(row: JsonObject, threadId: String, state: RowSt
     val questions = row["questions"].list
     val fields = row["fields"].list
     val supported = buildSet {
-        if (questions.isNotEmpty() && questions.all { it["id"].text != null && it["text"].text != null }) add("question")
+        if (questions.isNotEmpty() && questions.all(::supportsRequestQuestion)) add("question")
         if (fields.isNotEmpty() && fields.all { it["id"].text != null && it["label"].text != null && it["value"].scalar != null }) add("fields")
     }
     val model = dev.yaac.android.ui.transcript.PublicRow.read(row, supported)

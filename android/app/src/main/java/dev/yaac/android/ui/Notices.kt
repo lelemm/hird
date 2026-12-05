@@ -126,7 +126,7 @@ internal fun CardAction(
     ) {
         Box(width.heightIn(min = m.control).clip(shape)
             .then(if (primary) Modifier.background(c.accent.copy(alpha = if (enabled) 1f else 0.55f)) else Modifier)
-            .indication(interaction, PressedFill(if (primary) c.pressed.copy(alpha = 0.3f) else c.pressed))
+            .indication(interaction, PressedFill(if (primary) c.accentPressed else c.pressed))
             .padding(horizontal = m.m, vertical = m.xs),
             contentAlignment = Alignment.Center,
         ) {

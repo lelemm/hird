@@ -109,9 +109,9 @@ The top bars used throughout:
   and **Archived · N**, both collapsed. A temporary project is in italics, with a dashed mark and
   its folder path.
 - Two-line rows, exactly as on desktop: the state mark, the title, the PR badge, the relative
-  time; the branch icon, the branch, the git counts, ahead and behind, the worker count. Unseen
-  rows have the cornflower outline, and floated rows sit at the top of their group. Rows are
-  56 dp tall. The open thread keeps its selected tint when you come back to the list.
+  time; the branch icon, the branch, the git counts, ahead and behind, the worker count. An
+  unseen turn gives the row a bold title and a 6 dp dot. Floated rows sit at the top of their
+  group. Compact rows are 56 dp tall. The open thread keeps its selected tint in the list.
 - The ⇅ sheet: Machine / Project / Worktree checkboxes; Last message / A → Z / Z → A; *Keep
   unseen finished threads at the top*; *Keep threads that need you at the top*; Show only running and Show dismissed. Show archived opens the Archived section.
 - "Show older" ends a section, and search offers "Search older threads on *devbox*".
@@ -182,10 +182,12 @@ its row card.
 - The transcript: the user's bubble at the right with the chip `decoder-log.txt`, "Thought for
   4s" and "Ran cargo test -p yaac-protocol — passed" as tight muted lines, the agent's prose, and
   a six-line Rust block with **Copy**.
-- **The approval card**: an amber left edge; "Run command"; the explanation labelled **AI
-  explanation — check the command**; the deterministic danger mark when it applies; "Show command
-  (N lines)"; `/home/dev/yaac`; the harness's reason; the offered decisions as stacked full-width
-  buttons: **Allow once** (filled), Allow for this thread, Deny.
+- **The approval card** has a 2 dp state edge and a semantic icon. It shows up to three command
+  lines with **Copy**. **Show all N lines** opens the full command and **Show fewer lines**
+  restores the excerpt. The card keeps the AI explanation, danger warning, working directory
+  and harness reason visible when present. Decisions are stacked full width with the primary
+  action filled. Question choices have a full-width touch target and a free-text answer grows
+  from one to five lines before it scrolls.
 - **The composer stays usable**: you can type, and **Queue** is the only send button, with the
   hint "Queued until the turn ends".
 - The control row is one line of text selectors that scrolls sideways: `Codex · work ▸
@@ -225,11 +227,12 @@ full, the receipt, **Result**, **Raw call**. A07c thirty agents, "more" in the p
 *Covers: 28, 48, 131, 132; A02–A07, A10; P341, P347, P352.*
 
 - A tap on the pill opens **Related agents** as a sheet at half height (the card). Rows: logo,
-  name, last activity, age, under *Siblings* (the open thread marked **self**), *Workers*, *In
-  contact with*, *Spawned by*. Each row has a ⋮ for the thread menu.
-- Dragging the sheet to full height is **docked**: the full docked rows (state word; logo,
-  branch, git counts, PR badge; provider · model · target; activity and age), the speed bolts,
-  "› 17 finished", and the budget line at the top, with *Spawned by* fixed at the bottom when a parent exists. The
+  name and lowercase state with age on the first line, current activity on the second, and
+  branch, git counts, PR, model and target in the caption line. An unseen row has a bold title
+  and a 6 dp dot. Each row has a separate ⋮ touch target for the thread menu.
+- Dragging the sheet to full height shows the docked form. **Show N inactive agents** reveals
+  the folded workers and **Show fewer** closes them. The budget line stays at the top and
+  *Spawned by* is at the bottom when a parent exists. The
   sheet comes back at the height you left it at (the dock is remembered). **Open root** is
   there when the root's thread is known.
 - **Preview**: touch and hold a row. The sheet drops to half height (from full height too), and

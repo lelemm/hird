@@ -1,6 +1,8 @@
 package dev.yaac.android.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -74,7 +76,8 @@ internal fun CardRow(row: JsonObject, state: RowState, submit: (ActionItem, Bool
     val approval = row["approval"].obj
     val questions = row["questions"].list
     val pending = row["pending"].flag()
-    val unsupported = kind == "question" && pending
+    val questionReadOnly = kind == "question" && pending && !row["actionable"].flag(true)
+    val unsupported = kind == "question" && pending && !questionReadOnly
         && (questions.isEmpty() || questions.any { !supportsRequestQuestion(it) })
     val tone = approval["edge"].text ?: row["tone"].text
     val edge = if (workflow || kind == "artifact") c.rule else c.tone(tone, c.rule)
@@ -120,7 +123,7 @@ internal fun CardRow(row: JsonObject, state: RowState, submit: (ActionItem, Bool
             }
             Details(row, state, submit)
             Attachments(row, submit)
-            if (unsupported) {
+            if (unsupported || questionReadOnly) {
                 if (questions.none { it["text"].text != null }) {
                     row["fallback"]["summary"].text?.takeUnless { it == row["title"].text }?.let { T(it, type.prose) }
                 }
@@ -132,7 +135,7 @@ internal fun CardRow(row: JsonObject, state: RowState, submit: (ActionItem, Bool
                         option["detail"].text?.let { T(it, type.small, c.muted) }
                     }
                 }
-                T(row["answerElsewhere"].text ?: AnswerElsewhere, type.small, c.muted)
+                if (unsupported) T(row["answerElsewhere"].text ?: AnswerElsewhere, type.small, c.muted)
             } else DisableSelection { Questions(row, state); Fields(row, state) }
             row["dialog"].obj()?.let { d ->
                 DialogLayout(d, state.dialog) { id ->
@@ -228,7 +231,8 @@ private fun ApprovalCommand(line: JsonObject, state: RowState) {
     }
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(m.controlRadius)).background(c.input)
         .padding(start = m.m, end = m.m, top = m.s)) {
-        T(if (open) command else excerpt?.preview ?: command, LocalType.current.mono)
+        T(if (open) command else excerpt?.preview ?: command, LocalType.current.mono,
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()))
         DisableSelection {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
                 excerpt?.let {
