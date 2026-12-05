@@ -789,9 +789,11 @@ fn view(
         "status": app.client.window_notice().map(|e| json!({ "id": e.id, "text": e.text, "tone": e.tone.as_str() })),
         "stoppedWsl": if app.ui.settings { vec![] } else {
             let composer_target = selected_thread(app).filter(|key| app.browsers.chat_visible(key)).map(|key| &key.target);
-            app.client.floating_stopped_wsl_notices(composer_target)
+            let android = app.ui.platform == yaac_core::input::Platform::Android;
+            app.client.floating_stopped_wsl_notices(if android { None } else { composer_target })
                 .map(|(target, notice)| json!({
                     "id": target, "label": notice, "start": yaac_core::header::START_STOPPED_TARGET,
+                    "inComposer": android && composer_target == Some(&target),
                 })).collect::<Vec<_>>()
         },
         "theme": app.ui.theme.id(),
@@ -1030,6 +1032,12 @@ fn stopped_wsl_composer_owns_the_start_action_until_the_distro_recovers() {
     let stopped = views(&app);
     assert_eq!(stopped["shell"]["stoppedWsl"], json!([]));
     assert_eq!(connection(&stopped).unwrap()["actions"][0]["enabled"], true);
+    app.ui.platform = yaac_core::input::Platform::Android;
+    let android = views(&app);
+    let notice = &android["shell"]["stoppedWsl"][0];
+    assert_eq!(notice["id"], json!(target));
+    assert_eq!(notice["inComposer"], true);
+    assert_eq!(notice["start"], yaac_core::header::START_STOPPED_TARGET);
 
     app.client.start_target(&target);
     let pending = views(&app);

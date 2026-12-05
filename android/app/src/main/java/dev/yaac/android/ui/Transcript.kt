@@ -37,6 +37,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.TextLinkStyles
@@ -117,7 +119,8 @@ private fun GenericTranscriptRow(row: JsonObject, threadId: String, state: RowSt
         if (questions.isNotEmpty() && questions.all(::supportsRequestQuestion)) add("question")
         if (fields.isNotEmpty() && fields.all { it["id"].text != null && it["label"].text != null && it["value"].scalar != null }) add("fields")
     }
-    val model = dev.yaac.android.ui.transcript.PublicRow.read(row, supported)
+    val read = dev.yaac.android.ui.transcript.PublicRow.read(row, supported)
+    val model = read.copy(actions = questionActions(read.actions, row, state))
     val form: @Composable () -> Unit = {
         DisableSelection {
             if ("question" in supported) Questions(row, state)
@@ -127,6 +130,7 @@ private fun GenericTranscriptRow(row: JsonObject, threadId: String, state: RowSt
     PublicRowContent(model, form) { action ->
         send(payload(row, threadId, action, true, state) + ("fallback" to true))
     }
+    RawDetails(row)
 }
 
 @Composable
@@ -349,7 +353,13 @@ private fun ActivityRow(row: JsonObject, state: RowState, submit: (ActionItem, B
             Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(m.controlRadius))
                     .background(if (row["highlighted"].flag()) c.selected else Color.Transparent)
-                    .then(menu.gesture(canExpand, toggleDetails))
+                    .then(menu.gesture(canExpand, stepLabel ?: if (open) "Collapse" else "Expand", toggleDetails))
+                    .semantics {
+                        val itemState = row["itemState"].text
+                        val disclosure = if (canExpand) if (open) "Expanded" else "Collapsed" else null
+                        val description = listOfNotNull(itemState, disclosure).joinToString(" · ")
+                        if (description.isNotEmpty()) stateDescription = description
+                    }
                     .heightIn(min = if (canExpand || menu.hasActions) m.activityTouch else m.activity)
                     .padding(start = if (row["foldRun"].text != null) m.xl else m.hair),
                 horizontalArrangement = Arrangement.spacedBy(m.xs), verticalAlignment = Alignment.CenterVertically,
@@ -440,10 +450,14 @@ private class RowMenu(
 ) {
     val hasActions get() = copy != null || raw != null
 
-    fun gesture(canTap: Boolean, onTap: () -> Unit): Modifier = when {
-        hasActions -> Modifier.combinedClickable(onClick = if (canTap) onTap else ({ setShow(true) }),
-            onLongClick = { setShow(true) })
-        canTap -> Modifier.clickable(onClick = onTap)
+    fun gesture(canTap: Boolean, tapLabel: String? = null, onTap: () -> Unit): Modifier = when {
+        hasActions -> Modifier.combinedClickable(
+            onClickLabel = if (canTap) tapLabel else "Show actions",
+            onClick = if (canTap) onTap else ({ setShow(true) }),
+            onLongClickLabel = "Show actions",
+            onLongClick = { setShow(true) },
+        )
+        canTap -> Modifier.clickable(onClickLabel = tapLabel, onClick = onTap)
         else -> Modifier
     }
 

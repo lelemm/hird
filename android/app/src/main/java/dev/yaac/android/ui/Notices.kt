@@ -13,6 +13,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.unit.Dp
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.runtime.Composable
@@ -147,8 +150,9 @@ internal fun ThreadConditionNotices(shell: JsonElement?, send: (String, Any?) ->
 }
 
 @Composable
-internal fun WindowNotices(shell: JsonElement?, send: (String, Any?) -> Unit, showStopped: Boolean = true) {
-    if (showStopped) for (notice in shell["stoppedWsl"].objects) {
+internal fun WindowNotices(shell: JsonElement?, send: (String, Any?) -> Unit, includeComposerTarget: Boolean = true) {
+    for (notice in shell["stoppedWsl"].objects) {
+        if (!includeComposerTarget && notice["inComposer"].flag()) continue
         val id = notice["id"].text ?: continue
         val start = notice["start"].text ?: "Start it"
         NoticeBanner(notice["label"].str, Modifier.noticeSpacing(), tone = "warning",
@@ -202,6 +206,13 @@ internal fun SidebarNotice(sidebar: JsonElement?, send: (String, Any?) -> Unit) 
     NoticeBanner(notice["label"].str, Modifier.noticeSpacing(), tone = notice["tone"].text,
         icon = notice["icon"].text, caption = notice["detail"].text, actions = ActionItem.list(notice["actions"])) { action ->
         send("sidebar.action", mapOf("action" to action.id, "ids" to emptyList<String>()))
+    }
+}
+
+@Composable
+internal fun ScrollableNotices(maxHeight: Dp, content: @Composable () -> Unit) {
+    Column(Modifier.fillMaxWidth().heightIn(max = maxHeight).verticalScroll(rememberScrollState())) {
+        content()
     }
 }
 

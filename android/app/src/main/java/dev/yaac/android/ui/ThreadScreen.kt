@@ -69,7 +69,6 @@ fun ThreadScreen(
     browser: JsonElement? = null, side: SidePaneState? = null, expanded: Boolean = false,
 ) {
     var addingSide by remember { mutableStateOf(false) }
-    var visibleApproval by remember { mutableStateOf<String?>(null) }
     val c = LocalYaac.current
     val type = LocalType.current
     val metrics = LocalMetrics.current
@@ -117,6 +116,8 @@ fun ThreadScreen(
         }
     }
     val listState = remember(threadId) { androidx.compose.foundation.lazy.LazyListState(firstVisibleItemIndex = maxOf(0, rows.size - 1)) }
+    val rowsById = remember(rows) { rows.associateBy { it["id"].str } }
+    val visibleRowsById by androidx.compose.runtime.rememberUpdatedState(rowsById)
     val timeline = transcript["timeline"]
     val prompts = (timeline["entries"] as? kotlinx.serialization.json.JsonArray)?.objects
         ?: transcript["prompts"].objects
@@ -128,7 +129,7 @@ fun ThreadScreen(
     // The open visit's "Unread from here" clear, for the composer below the transcript.
     val unreadClear = remember(threadId) { arrayOf<() -> Unit>({}) }
 
-    val chat: @Composable ColumnScope.() -> Unit = {
+    val transcriptBody: @Composable ColumnScope.() -> Unit = {
         val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
         // A prompt picked on the timeline: jumped to as soon as its row is loaded (it may be on an older page).
         var pendingJump by remember(threadId) { mutableStateOf<String?>(null) }
@@ -206,16 +207,11 @@ fun ThreadScreen(
             // The request cards on screen, so the hub does not notify them (as WPF reports them).
             LaunchedEffect(listState, threadId) {
                 snapshotFlow {
-                    listState.layoutInfo.visibleItemsInfo.mapNotNull { info -> rows.getOrNull(info.index)?.get("requestLocation").obj() }
+                    listState.layoutInfo.visibleItemsInfo.mapNotNull { info -> visibleRowsById[info.key]?.get("requestLocation").obj() }
                         .map { mapOf("target" to it["target"].str, "threadId" to it["threadId"].str, "requestId" to it["requestId"].str) }
                 }.distinctUntilChanged().collect { cards -> send("shell.visibleRequests", mapOf("cards" to cards)) }
             }
             androidx.compose.runtime.DisposableEffect(threadId) { onDispose { send("shell.visibleRequests", mapOf("cards" to emptyList<Any>())) } }
-            // The approval on screen, for the Commander's Allow once / Allow for the session / Deny.
-            LaunchedEffect(listState, threadId) {
-                snapshotFlow { listState.layoutInfo.visibleItemsInfo.firstNotNullOfOrNull { info -> rows.getOrNull(info.index)?.takeIf { it["kind"].str == "approval" }?.get("actionId").text } }
-                    .distinctUntilChanged().collect { visibleApproval = it }
-            }
             val focusToken = transcript["focusToken"].scalar
             // Applied once per focus: retried only until its row has arrived (it may be on a page
             // that is still loading), never again afterwards, so later row changes leave the view alone.
@@ -230,7 +226,7 @@ fun ThreadScreen(
                 if (i >= 0) {
                     appliedFocus = token
                     follow = false
-                    if (pendingJump == id || pendingJump == rows[i]["actionId"].text) {
+                    if (pendingJump != null && (pendingJump == id || pendingJump == rows[i]["actionId"].text)) {
                         pendingJump = null
                         listState.scrollToItem(i)
                     } else listState.animateScrollToItem(i)
@@ -252,12 +248,22 @@ fun ThreadScreen(
             val fraction = (agents["pillPosition"].double ?: 0.5).toFloat().coerceIn(0.05f, 0.95f)
             AgentsPill(agents, { hidden -> agentsAtHidden = hidden; agentsOpen = true }, Modifier.align(Alignment.TopEnd).padding(end = 6.dp).offset(y = height * fraction * 0.6f)) { parent -> openAgent(parent, parent = true, atHidden = false) }
         }
-        WindowNotices(shell, send)
-        // A voice call, whichever thread it is with (docs/07-ui.md#voice-calls-on-android).
-        CallBar(composer["key"].text)
+    }
+
+    val chat: @Composable ColumnScope.() -> Unit = {
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            val noticeLimit = maxHeight / 3
+            Column(Modifier.fillMaxSize()) {
+                ScrollableNotices(noticeLimit) { ThreadConditionNotices(shell, send) }
+                transcriptBody()
+                ScrollableNotices(noticeLimit) { WindowNotices(shell, send, includeComposerTarget = false) }
+            }
+        }
         pinnedWake?.let { wake ->
             PinnedWake(wake, threadId) { payload -> send("transcript.action", payload) }
         }
+        // A voice call, whichever thread it is with (docs/07-ui.md#voice-calls-on-android).
+        CallBar(composer["key"].text)
         Box(Modifier.navigationBarsPadding()) {
             // The thread's harness logo for the model control (a started thread never changes provider).
             val logo = remember(sidebar, threadId) { threadLogo(sidebar, threadId) }
@@ -271,9 +277,14 @@ fun ThreadScreen(
     Column(Modifier.fillMaxSize().background(c.canvas).statusBarsPadding().imePadding()) {
         Header(shell, (if (backToAgents != null) returnToAgents else onBack).takeIf { showBack }, onNeeds, send, { headerSheet = true },
             onAddSide = { addingSide = true }.takeIf { browser != null && browser["tabs"].objects.isEmpty() },
-            // With an approval on screen the Commander offers its Allow / Deny rows (WPF sends the focused card).
-            onCommander = { send("commander.open", mapOf("card" to visibleApproval, "threadId" to visibleApproval?.let { threadId })) }) { threadMenu = true }
-        ThreadConditionNotices(shell, send)
+            onCommander = {
+                val approval = if (chatVisible && selectedThread == threadId) listState.layoutInfo.visibleItemsInfo.firstNotNullOfOrNull { item ->
+                    rowsById[item.key]?.takeIf {
+                        it["kind"].str == "approval" && it["pending"].flag() && it["actionable"].flag(true)
+                    }?.get("actionId").text
+                } else null
+                send("commander.open", mapOf("card" to approval, "threadId" to approval?.let { threadId }))
+            }) { threadMenu = true }
         // The side pane's tabs (Files, Terminal, Browser) beside the chat, at compact width.
         if (browser != null) SideTabs(browser, shell["threadId"].str, send, addingSide, side) { addingSide = it }
         Spacer(Modifier.height(4.dp))
@@ -282,9 +293,13 @@ fun ThreadScreen(
                 SideSplit(browser, shell["threadId"].str, side!!, send, Modifier.weight(1f)) {
                     Column(Modifier.fillMaxSize(), content = chat)
                 }
-            sideVisible -> {
-                SideContent(browser, shell["threadId"].str, side!!, send, Modifier.weight(1f))
-                Column(Modifier.navigationBarsPadding()) { WindowNotices(shell, send) }
+            sideVisible -> BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                val noticeLimit = maxHeight / 3
+                Column(Modifier.fillMaxSize()) {
+                    ScrollableNotices(noticeLimit) { ThreadConditionNotices(shell, send) }
+                    SideContent(browser, shell["threadId"].str, side!!, send, Modifier.weight(1f))
+                    ScrollableNotices(noticeLimit) { WindowNotices(shell, send) }
+                }
             }
             else -> Column(Modifier.weight(1f).fillMaxWidth(), content = chat)
         }

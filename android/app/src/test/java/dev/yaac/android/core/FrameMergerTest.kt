@@ -9,6 +9,18 @@ import org.junit.Test
 class FrameMergerTest {
     private fun ids(v: kotlinx.serialization.json.JsonElement?) = v["rows"].objects.map { it["id"].str }
 
+    @Test fun keepsTimelineAndPreviewAcrossIndependentDeltas() {
+        val merger = FrameMerger()
+        merger.merge("""{"views":{"transcript":{"threadId":"main","rows":[{"id":"r1","text":"A"}],"timeline":{"entries":[{"id":"p1","boundary":true}]}},"transcriptPreview":{"threadId":"worker","rows":[{"id":"w1","text":"B"},{"id":"w2","text":"C"}]}}}""")
+        val update = merger.merge("""{"views":{"transcript":{"threadId":"main","rowChanges":{"rows":[{"id":"r1","text":"AA"}]}},"transcriptPreview":{"threadId":"worker","rowChanges":{"rows":[{"id":"w1","text":"BB"}]}}}}""")!!.views.toMap()
+
+        assertEquals("p1", update["transcript"]["timeline"]["entries"].list.single()["id"].text)
+        assertEquals(listOf("BB", "C"), update["transcriptPreview"]["rows"].list.map { it["text"].text })
+
+        val switched = merger.merge("""{"views":{"transcript":{"threadId":"other","rows":[]}}}""")!!.views.toMap()
+        assertTrue(switched["transcript"]["timeline"].isNullish)
+    }
+
     @Test fun sharesInitialDesignMetricsWithTheRenderer() {
         val merger = FrameMerger()
         val metrics = """{"phone":{"activity":36}}"""

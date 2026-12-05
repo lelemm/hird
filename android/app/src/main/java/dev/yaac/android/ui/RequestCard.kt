@@ -149,10 +149,7 @@ internal fun CardRow(row: JsonObject, state: RowState, submit: (ActionItem, Bool
                         icon = row["statusIcon"].text)
                 }
             }
-            val actions = ActionItem.list(row["actions"]).map { action ->
-                if (unsupported && action.id == "answerQuestions") action.copy(enabled = false)
-                else action
-            }
+            val actions = questionActions(ActionItem.list(row["actions"]), row, state, unsupported)
             if (workflow || kind == "artifact") ActionButtons(actions, submit, stacked = false)
             else RequestActions(actions) { submit(it, true) }
         }
@@ -165,6 +162,27 @@ internal fun supportsRequestQuestion(question: JsonElement): Boolean {
     val options = question["options"]
     return !question["id"].text.isNullOrBlank() && !question["text"].text.isNullOrBlank()
         && (options == null || options is JsonArray && options.all { optionLabel(it) != null })
+}
+
+internal fun questionActions(
+    actions: List<ActionItem>, row: JsonObject, state: RowState, unsupported: Boolean = false,
+): List<ActionItem> {
+    if (actions.none { it.id == "answerQuestions" && it.enabled }) return actions
+    val reason = if (unsupported) row["answerElsewhere"].text ?: AnswerElsewhere else
+        row["questions"].objects.firstNotNullOfOrNull { question ->
+            val id = question["id"].text ?: return@firstNotNullOfOrNull "Complete the request before submitting it."
+            val options = question["options"].list
+            val selected = state.selected[id].orEmpty()
+            val validChoice = options.any { option ->
+                option["enabled"].flag(true) && (option["id"].text ?: optionLabel(option)) in selected
+            }
+            val validText = (question["allowOther"].flag() || options.isEmpty()) && !state.other[id].isNullOrBlank()
+            if (validChoice || validText) null
+            else question["missingAnswer"].text ?: "Complete the request before submitting it."
+        }
+    return if (reason == null) actions else actions.map {
+        if (it.id == "answerQuestions" && it.enabled) it.copy(enabled = false, detail = reason) else it
+    }
 }
 
 private fun optionLabel(option: JsonElement): String? = option["label"].text ?: option.text

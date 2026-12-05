@@ -258,6 +258,7 @@ fn card(app: &YaacApp, viewing: &ThreadKey, key: &ThreadKey, transcript: &Transc
                     "id": q.id, "header": q.header, "text": q.text, "multiSelect": q.multi_select,
                     "allowOther": q.allow_other || q.options.is_empty(), "secret": q.secret,
                     "answerLabel": if q.options.is_empty() { requests::QUESTION_TEXT_PLACEHOLDER } else { requests::QUESTION_OTHER_PLACEHOLDER },
+                    "missingAnswer": requests::question_missing_answer(q),
                     "options": q.options.iter().map(|o| json!({ "id": o.label, "label": o.label, "enabled": true,
                         "detail": o.description.as_ref().or(o.preview.as_ref()) })).collect::<Vec<_>>(),
                 })).collect();
@@ -1235,6 +1236,8 @@ fn publish_fallback(row: &mut Value) {
         .into_iter().map(|field| &row[field])
         .chain(row["pills"].as_array().into_iter().flatten())
         .chain(row["attachments"].as_array().into_iter().flatten().map(|attachment| &attachment["action"]))
+        .chain(row["parts"].as_array().into_iter().flatten().filter(|part| part["kind"] == "image").map(|part| &part["action"]))
+        .chain(row["rawTool"]["menu"].as_array().into_iter().flatten())
         .filter(|action| !string(action, "id").is_empty() && !string(action, "label").is_empty())
         .cloned().collect::<Vec<_>>();
     if !inline.is_empty() {
@@ -1526,10 +1529,17 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
 
     let action = match act {
         activity::RAW_ACTION => {
-            if app.client.state.transcripts.get(&k).and_then(|t| t.item(&item))
-                .is_some_and(|entry| matches!(&entry.body, ItemBody::ToolCall(tool) if activity::has_raw_tool_payload(tool)))
-            {
-                app.ui.expansion.toggle_raw(&k, &item);
+            if let Some(transcript) = app.client.state.transcripts.get(&k) {
+                // A shell block's display row addresses the user's prompt while its raw
+                // source is the backing command call. Resolve the relationship in Rust.
+                let raw_item = transcript.index_of(&item)
+                    .and_then(|index| yaac_core::shell_block::block(transcript, index))
+                    .and_then(|block| block.call).unwrap_or(item);
+                if transcript.item(&raw_item).is_some_and(|entry|
+                    matches!(&entry.body, ItemBody::ToolCall(tool) if activity::has_raw_tool_payload(tool)))
+                {
+                    app.ui.expansion.toggle_raw(&k, &raw_item);
+                }
             }
             return Ok(());
         }
@@ -2346,6 +2356,8 @@ mod tests {
             assert!(rows.iter().any(|row| row["kind"] == "worked" && string(row, "lead").contains(" step")));
             let row = rows.iter().find(|row| row["id"] == "parser-3").unwrap();
             assert_eq!(row["stepLabel"], "3 lines");
+            assert!(row["fallback"]["actions"].as_array().unwrap()
+                .iter().any(|action| action == &row["rawTool"]["menu"][0]));
             row["rawTool"].clone()
         };
         let initial = raw(&app);
