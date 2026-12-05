@@ -241,6 +241,12 @@ const MESH_TOOLS: ToolDef[] = [
 export const TOOLS: ToolDef[] = [...MESH_TOOLS, ...PR_TOOLS, ...BROWSER_TOOLS];
 
 export const TOOL_NAMES = new Set(TOOLS.map((t) => t.name));
+/** Private bridge query; not advertised as a mesh tool. */
+export const PROJECT_ICON_FEATURE_QUERY = "__yaac_project_icon_read_available";
+export function meshTools(projectIconRead: boolean): ToolDef[] {
+  return projectIconRead ? TOOLS : TOOLS.filter(t => t.name !== "read_project_icon");
+}
+
 
 /** A worker's parent, for its identity block: its address (from `spawnedBy`) and readable label. */
 export interface IdentityParent {
