@@ -24,6 +24,8 @@ import androidx.compose.ui.platform.LocalDensity
 import dev.yaac.android.core.get
 import dev.yaac.android.core.text
 import dev.yaac.android.core.int
+import dev.yaac.android.core.obj
+import dev.yaac.android.core.objects
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
@@ -80,3 +82,8 @@ internal fun projectIconEdge(slotDp: Float, density: Float): Int {
     val pixels = slotDp * density
     return listOf(12,16,20,24,32,40,48,64,128).firstOrNull { it >= pixels } ?: 128
 }
+
+
+/** Only the controller's explicit modal projection may open the icon dialog. */
+internal fun projectIconDialog(settings: JsonElement?): JsonObject? = settings["projectIconDialog"].obj
+internal fun projectIconBrowserEntries(dialog: JsonElement?): List<JsonObject> = dialog["browserEntries"].objects

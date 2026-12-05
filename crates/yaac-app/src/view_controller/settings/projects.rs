@@ -378,8 +378,16 @@ fn flow_row(app: &YaacApp, f: &Flow, snapshot: &Value) -> Value {
         if action["values"].is_null() { action["values"] = json!({}); }
         action["values"]["flowSerial"] = json!(f.serial);
     }
+    let mut browser_entries=Vec::new();
+    if f.kind=="chooseTarget" {
+        actions.retain(|a|{
+            if a["id"].as_str().is_some_and(|id|id.starts_with("projects.targetEntry:")) {
+                browser_entries.push(a.clone());false
+            } else {true}
+        });
+    }
     let active = (f.kind == "review").then(||f.project.as_deref().and_then(|id|icon(app,id,32))).flatten();
-    json!({"id":format!("flow:{}",f.serial),"layout":"form","label":title,"detail":detail.trim(),"fields":fields,"actions":actions,"projectPreviews":previews,"activeProjectIcon":active})
+    json!({"id":format!("flow:{}",f.serial),"layout":"form","label":title,"detail":detail.trim(),"fields":fields,"actions":actions,"projectPreviews":previews,"activeProjectIcon":active,"browserEntries":browser_entries})
 }
 
 pub(super) fn upkeep(app: &mut YaacApp) {

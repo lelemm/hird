@@ -89,7 +89,7 @@ fun SettingsScreen(
     var onPage by rememberSaveable { mutableStateOf(false) }
     val close = { send("settings.close", null) }
     val settings = mode != "firstRun" && mode != "updateNeeded"
-    val showPages = settings && (!metrics.compact || !onPage)
+    val showPages = settings && (!metrics.compact || !onPage && projectIconDialog(view) == null)
     fun back() {
         if (settings && metrics.compact && onPage) onPage = false
         else if (view["closeAllowed"].flag(true)) close()
@@ -162,16 +162,38 @@ private fun SettingsPage(view: JsonElement?, send: (String, Any?) -> Unit, pageT
     // Drafts of text fields, by "section/row/field", included when a submit action runs.
     val drafts = remember(view["page"].str) { mutableStateMapOf<String, String>() }
     val updateRequired = view["mode"].str == "updateNeeded"
-    view["projectIconDialog"].obj?.let { row ->
+    projectIconDialog(view)?.let { row ->
         androidx.compose.ui.window.Dialog(onDismissRequest = { send("settings.action", mapOf("id" to "projects.closeIcon")) }) {
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(metrics.modalRadius)).background(c.raised)
-                .padding(metrics.panelInset).heightIn(max = 600.dp).verticalScroll(rememberScrollState())) {
-                SettingsRow(row, "icon-dialog/${row["id"].str}/", drafts, send)
+                .padding(metrics.panelInset).heightIn(max = 600.dp)) {
+                val entries = projectIconBrowserEntries(row)
+                if (entries.isNotEmpty()) {
+                    T(row["label"].str, type.title)
+                    row["detail"].text?.let { T(it, type.small, c.muted) }
+                    androidx.compose.foundation.lazy.LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth()) {
+                        items(entries.size) { i ->
+                            val a = entries[i]
+                            Row(Modifier.fillMaxWidth().heightIn(min = metrics.touch)
+                                .clickable(enabled = a["enabled"].flag(true)) {
+                                    send("settings.action", mapOf("id" to a["id"].str,
+                                        "values" to mapOf("flowSerial" to a["values"]["flowSerial"].scalar?.toLongOrNull())))
+                                }.padding(horizontal = metrics.s), verticalAlignment = Alignment.CenterVertically) {
+                                T(a["label"].str, type.ui, if(a["enabled"].flag(true)) c.text else c.muted)
+                            }
+                        }
+                    }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(metrics.xs)) {
+                        for (a in row["actions"].objects) SettingsAction(a, null, send)
+                    }
+                } else {
+                    Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                        SettingsRow(row, "icon-dialog/${row["id"].str}/", drafts, send)
+                    }
+                }
                 TextAction("Close") { send("settings.action", mapOf("id" to "projects.closeIcon")) }
             }
         }
     }
-
     if (view["mode"].str != "firstRun") {
         // Pages can be long (Keyboard has a row per binding): compose only what is on screen.
         androidx.compose.foundation.lazy.LazyColumn(Modifier.widthIn(max = metrics.dp("shell", "columnMax", 800f)).fillMaxWidth(),
