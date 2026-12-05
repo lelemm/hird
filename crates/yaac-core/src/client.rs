@@ -148,6 +148,7 @@ enum Call {
     Budget,
     BudgetStatus(Address),
     Respond { key: ThreadKey, request_id: RequestId, op: OpId },
+    DismissQuestion { viewing: ThreadKey, key: ThreadKey, request_id: RequestId },
     /// `turn/start` or `turn/steer` of the composer's message; `op` is its echo (D165).
     TurnStart { key: ThreadKey, draft: Draft, op: OpId },
     ThreadStart { draft: NewThreadDraft },
@@ -1692,6 +1693,7 @@ impl Client {
                     answer.saved_op = None;
                 }
             }
+            Call::DismissQuestion { .. } => {} // The journal event settles the card.
             Call::Ignore | Call::TargetAction { .. } | Call::Advisory | Call::WakeStop(_) | Call::Interrupt(_) | Call::UpdateDaemon(_) | Call::StartTarget(_) => {}
             // `project/updated` brings the new state to every window.
             Call::ProjectDiscovery { .. } => {}
@@ -2183,6 +2185,22 @@ impl Client {
                 let message = format!("Mode change for {title}: {}", error.message);
                 self.error(Some(root.clone()), message);
                 self.mode_reply(batch, root, &key, false, true);
+            }
+            Call::DismissQuestion { viewing, key, request_id } => {
+                let unknown = error.code == ErrorCode::OutcomeUnknown;
+                let rev = self.state.next_stamp();
+                let shown_on_card = self.state.transcripts.get_mut(&key).is_some_and(|t|
+                    t.set_dismissal(&request_id, unknown.then_some(crate::requests::Dismissal::Unknown), rev));
+                if !unknown {
+                    self.error(Some(viewing), format!("The question was not dismissed: {}", error.message));
+                } else if !shown_on_card {
+                    // The daemon journals the decision before it delivers the decline. Even if the
+                    // card already shows the journaled dismissal, disclose uncertain delivery.
+                    let dismissed = self.state.transcripts.get(&key).is_some_and(|t| t.items().iter().any(|item|
+                        matches!(&item.body, ItemBody::Request(r) if r.request_id == request_id && r.state == RequestState::Dismissed)));
+                    let text = if dismissed { crate::requests::DISMISS_DELIVERY_UNKNOWN } else { crate::requests::DISMISS_UNKNOWN };
+                    self.result_notice(Some(viewing), text.to_owned(), NoticeTone::Warning);
+                }
             }
             Call::Respond { key, request_id, op } => {
                 let rev = self.state.next_stamp();
@@ -3291,6 +3309,34 @@ impl Client {
         self.request(attach::names::TARGETS_LIST, json!({}), Call::Targets);
     }
 
+    /// Request a dismissal only once while it is in flight or its outcome is unknown.
+    pub fn dismiss_question(&mut self, viewing: &ThreadKey, key: &ThreadKey, request_id: &RequestId, stop_turn_id: Option<TurnId>) {
+        if self.state.hub.reconnecting || !self.state.may_answer(key) { return; }
+        if self.pending.values().any(|call| matches!(call, Call::DismissQuestion { key: k, request_id: id, .. } if k == key && id == request_id)) {
+            return;
+        }
+        let Some(t) = self.state.transcripts.get(key) else { return };
+        if !t.items().iter().any(|item| matches!(&item.body, ItemBody::Request(r)
+            if &r.request_id == request_id && crate::requests::question_dismissible(r) == Some(true)
+                && crate::requests::dismissal_stop_turn(r, &item.turn_id) == stop_turn_id.as_ref()
+                && t.dismissal(r).is_none())) {
+            return;
+        }
+        let params = yaac_protocol::RequestDismissParams {
+            stop_turn_id,
+            op_id: self.op_id(),
+            thread_id: key.thread.clone(),
+            request_id: request_id.clone(),
+        };
+        let rev = self.state.next_stamp();
+        if let Some(t) = self.state.transcripts.get_mut(key) {
+            t.set_dismissal(request_id, Some(crate::requests::Dismissal::Sending), rev);
+        }
+        self.routed(&key.target, m::REQUEST_DISMISS, json!(params), Call::DismissQuestion {
+            viewing: viewing.clone(), key: key.clone(), request_id: request_id.clone(),
+        });
+    }
+
     /// Answer a request. The card shows "submitted" at once; a lost answer becomes "outcome
     /// unknown" and is never re-sent.
     pub fn respond(&mut self, key: &ThreadKey, request_id: &RequestId, response: &RequestResponse, summary: String) {
@@ -3302,7 +3348,8 @@ impl Client {
         if !self.state.may_answer(key) { return; }
         // Two views can deliver actions for the same card before either view redraws.
         if self.state.transcripts.get(key).is_some_and(|t| t.items().iter().any(|item|
-            matches!(&item.body, ItemBody::Request(r) if &r.request_id == request_id && r.state != RequestState::Pending))) {
+            matches!(&item.body, ItemBody::Request(r) if &r.request_id == request_id
+                && (r.state != RequestState::Pending || t.dismissal(r).is_some() || crate::requests::dismissal_waiting_for_stop(r))))) {
             return;
         }
         self.state.copies.answered_in.insert((key.clone(), request_id.clone()), view.clone());
@@ -4976,6 +5023,47 @@ mod history_tests {
         assert_eq!(items.len(), 2);
         assert!(matches!(&items[0].body, ItemBody::AgentMessage(m) if m.text == "held at five"));
         assert!(matches!(&items[1].body, ItemBody::AgentMessage(m) if m.text == "held at six"));
+    }
+
+    #[test]
+    fn a_question_dismissal_has_one_fresh_operation_and_uncertainty_does_not_resend() {
+        let hub = crate::demo::DemoHub::new(crate::demo::Scenario::Fleet, 1_800_000_000);
+        let mut client = Client::new(Box::new(hub.clone()), "test", ClientId::new(crate::demo::DEMO_CLIENT));
+        while client.pump() {}
+        let key = crate::demo::threads::parser();
+        let request = RequestId::new("r-dismiss");
+        client.open(&key);
+        client.pump();
+        hub.ask_dismissible_question(&key, false);
+        client.pump();
+        let previous_op = client.op_id();
+        hub.lose_next_answer();
+        client.dismiss_question(&key, &key, &request, None);
+        client.dismiss_question(&key, &key, &request, None);
+        client.pump();
+        let t = &client.state.transcripts[&key];
+        let ItemBody::Request(r) = &t.item(&"dismiss-question".into()).unwrap().body else { panic!() };
+        assert_eq!(r.state, RequestState::Pending, "don't invent an authoritative result");
+        assert_eq!(t.dismissal(r), Some(crate::requests::Dismissal::Unknown));
+        client.check_latest(&key);
+        client.pump();
+        client.dismiss_question(&key, &key, &request, None);
+        let dismissals: Vec<_> = hub.requests().into_iter().filter(|(_, method, _)| method == m::REQUEST_DISMISS).collect();
+        assert_eq!(dismissals.len(), 1);
+        let params = &dismissals[0].2;
+        assert_eq!(params["requestId"], json!(request));
+        assert_eq!(params["threadId"], json!(key.thread));
+        assert_ne!(params["opId"], json!(previous_op));
+        assert!(params["opId"].is_string());
+        assert!(params.get("response").is_none());
+        assert!(params.get("stopTurnId").is_none());
+
+        let rev = client.state.next_stamp();
+        client.state.transcripts.get_mut(&key).unwrap().set_request_state(&request, RequestState::Dismissed, rev);
+        client.on_error(Call::DismissQuestion { viewing: key.clone(), key: key.clone(), request_id: request },
+            &ErrorObject::new(ErrorCode::OutcomeUnknown, "harness did not confirm delivery"));
+        assert!(client.errors.iter().any(|notice| notice.key.as_ref() == Some(&key)
+            && notice.text == crate::requests::DISMISS_DELIVERY_UNKNOWN));
     }
 
     #[test]

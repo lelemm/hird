@@ -549,6 +549,16 @@ still reach either route after restart. If the original reply was released and Y
 has no receipt, only the original call can recover that result. A missing session
 leaves the saved answer pending and queues no message.
 
+The user can instead **Dismiss question** (P600). Where a live decline is
+available, YAAC sends it to the asking request. If it cannot decline a live
+request, confirmation can authorize stopping that exact turn; the dismissal
+settles on the verified ending. With positive evidence that the
+turn or provider request is gone, dismissal is local and drops any saved,
+undelivered answer. A temporary disconnect by itself is not that evidence.
+The dismissal remains in the transcript and never runs automatically.
+A pending question or form does not gate either a new user turn or the user's
+normal running-turn composer actions.
+
 ### A turn whose harness is gone (P425)
 
 *Confirmed (P425).* A thread never shows **Running** for a turn no harness process runs. That

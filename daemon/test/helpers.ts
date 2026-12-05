@@ -145,9 +145,9 @@ export class TestClient {
     return (m as { result: T }).result;
   }
 
-  async initialize(id = "c_test", host = "test-host", messageChunks = false): Promise<any> {
+  async initialize(id = "c_test", host = "test-host", messageChunks = false, clientFeatures: string[] = []): Promise<any> {
     const result = await this.request("initialize", { protocol: { min: 1, max: 1 },
-      client: { name: "yaac-test", version: "0.0.0", id, host }, ...(messageChunks ? { messageChunks } : {}) });
+      client: { name: "yaac-test", version: "0.0.0", id, host }, ...(messageChunks ? { messageChunks } : {}), ...(clientFeatures.length ? { clientFeatures } : {}) });
     if (messageChunks && result.messageChunks === true) this.messageChunks = new MessageChunks();
     return result;
   }

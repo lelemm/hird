@@ -59,6 +59,53 @@ pub fn approval_lines(
     lines
 }
 
+pub const DISMISS_QUESTION: &str = "Don't answer";
+pub const DISMISS_CONFIRM: &str = "The agent won't get an answer from you. YAAC will record the question as dismissed by you.";
+pub const DISMISS_AND_STOP: &str = "Don't answer and stop turn";
+pub const DISMISS_STOP_CONFIRM: &str = "The harness can't dismiss this question on its own. YAAC will stop the agent's current turn. The agent won't get an answer from you, and YAAC will record the question as dismissed by you.";
+pub const DISMISS_UNAVAILABLE: &str = "This question can't be dismissed while the harness is waiting for an answer.";
+pub const DISMISS_STOP_PENDING: &str = "You chose not to answer. Waiting for the asking turn to end.";
+pub const DISMISS_PENDING: &str = "Recording dismissal…";
+pub const DISMISS_UNKNOWN: &str = "Outcome unknown · YAAC couldn't confirm whether the question was dismissed. The dismissal won't be sent again.";
+pub const DISMISS_DELIVERY_UNKNOWN: &str = "Your dismissal was recorded. YAAC couldn't confirm delivery to the harness and won't send it again.";
+pub const DISMISSED: &str = "Question dismissed by you";
+
+pub fn dismissal_confirmation(request: &RequestItem) -> &'static str {
+    if request.dismiss_stops_turn == Some(true) { DISMISS_STOP_CONFIRM } else { DISMISS_CONFIRM }
+}
+
+/// The exact turn that the confirmation must name to authorize an interruption.
+pub fn dismissal_stop_turn<'a>(request: &RequestItem, turn: &'a TurnId) -> Option<&'a TurnId> {
+    (request.dismiss_stops_turn == Some(true)).then_some(turn)
+}
+
+/// The optional daemon capability is authoritative. Never offer this on approvals or dialogs.
+pub fn question_dismissible(request: &RequestItem) -> Option<bool> {
+    (request.state == RequestState::Pending && matches!(&request.body, RequestBody::Question(_) | RequestBody::Form(_)))
+        .then_some(request.dismissible).flatten()
+}
+
+/// The daemon accepted a confirmed stop-to-dismiss, but the asking turn has not ended yet.
+pub fn dismissal_waiting_for_stop(request: &RequestItem) -> bool {
+    question_dismissible(request) == Some(false) && request.dismiss_stops_turn == Some(true)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dismissal {
+    Sending,
+    Unknown,
+}
+
+impl Dismissal {
+    pub fn status(self, waiting_for_stop: bool) -> &'static str {
+        match (self, waiting_for_stop) {
+            (Self::Sending, true) => DISMISS_STOP_PENDING,
+            (Self::Sending, false) => DISMISS_PENDING,
+            (Self::Unknown, _) => DISMISS_UNKNOWN,
+        }
+    }
+}
+
 pub const QUESTION_TITLE: &str = "Question";
 pub const QUESTION_SUBMIT: &str = "Send answers";
 pub const QUESTION_OTHER: &str = "Answer in my own words";
@@ -121,6 +168,8 @@ pub enum CardState {
         /// "Allowed in another program on devbox · 2m ago".
         text: String,
     },
+    /// Explicitly dismissed by the user, without giving an answer.
+    Dismissed,
     /// No longer answerable. Not an error.
     Expired,
     /// The answer may or may not have arrived. Never re-sent; one action: check the status.
@@ -324,6 +373,7 @@ pub fn card_state(
             }
             CardState::ResolvedElsewhere { text }
         }
+        RequestState::Dismissed => CardState::Dismissed,
         RequestState::Expired => CardState::Expired,
         RequestState::Unknown => CardState::OutcomeUnknown,
         RequestState::Other(s) => CardState::Other(s.clone()),
@@ -366,6 +416,8 @@ mod tests {
 
     fn approval() -> RequestItem {
         RequestItem {
+            dismiss_stops_turn: None,
+            dismissible: None,
             request_id: RequestId::new("r1"),
             blocking: true,
             state: RequestState::Pending,
@@ -391,6 +443,8 @@ mod tests {
 
     fn secret_question() -> RequestItem {
         RequestItem {
+            dismiss_stops_turn: None,
+            dismissible: None,
             request_id: RequestId::new("r2"),
             blocking: true,
             state: RequestState::Pending,

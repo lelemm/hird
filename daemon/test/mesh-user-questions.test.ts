@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import { ASK_USER_QUESTIONS } from "../src/mesh/user-questions.js";
 import type { RequestResponse, ThreadSyncResult } from "../src/protocol/generated/types.js";
 import type { Daemon } from "../src/session/daemon.js";
-import { client, FAKE, fakeOf, opId, RpcFailure, startDaemon, startThread, tmpHome, until } from "./helpers.js";
+import { client, FAKE, fakeOf, opId, RpcFailure, startDaemon, startThread, TestClient, tmpHome, until } from "./helpers.js";
 import { kinds, untilIdle } from "./mesh-helpers.js";
 
 const argumentsFor = {
@@ -327,4 +327,259 @@ test("a crash before saving the live answer leaves the user free to submit expli
   await untilIdle(d, threadId);
   assert.equal(fake.received.length, 1);
   assert.equal(rt.requests.get(requestId)?.state, "resolved");
+});
+
+async function dismissalClient(d: Daemon, id = "c_test", host = "test-host") {
+  const c = await TestClient.connect(d.socketPath);
+  const hello = await c.initialize(id, host, false, ["requestDismiss"]);
+  assert.ok(hello.features.includes("requestDismiss"));
+  return c;
+}
+
+test("a live mesh question is dismissed exactly once across clients; a composer message does not dismiss it", async t => {
+  const home = tmpHome("yaac-dismiss-live-");
+  const d = await startDaemon(home);
+  const c = await dismissalClient(d);
+  const old = await client(d, "c_old");
+  const other = await dismissalClient(d, "c_other");
+  t.after(async () => {
+    await Promise.all([c.close(), old.close(), other.close()]);
+    await d.stop("test");
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const { threadId, turnId } = await startThread(c, "/fake sleep 30000");
+  const rt = d.core.thread(threadId)!;
+  const pending = ask(d, threadId);
+  const item = await until(async () => (await kinds(c, threadId, "request")).find(item => item.dismissible === true));
+  assert.equal((await kinds(old, threadId, "request"))[0]?.dismissible, undefined);
+  await other.request("thread/subscribe", { threadId });
+  const params = { opId: opId(), threadId, requestId: item.requestId };
+  await assert.rejects(old.request("request/dismiss", params), { code: "capability_missing" });
+  const now = await c.request("turn/start", { opId: opId(), threadId, delivery: "now",
+    input: [{ type: "text", text: "steer without answering" }] });
+  assert.equal(now.outcome, "steered");
+  const followup = await c.request("turn/start", { opId: opId(), threadId, delivery: "queue",
+    input: [{ type: "text", text: "continue with ordinary chat" }] });
+  assert.equal(followup.outcome, "queued");
+  assert.equal(rt.requests.get(item.requestId)?.state, "pending", "sending does not answer or dismiss the card");
+  await Promise.all([c.request("request/dismiss", params), c.request("request/dismiss", params)]);
+  assert.deepEqual(await pending, { text: "cancelled", isError: true });
+  const changed = await other.waitEvent(e => e.event.type === "requestChanged" && e.event.state === "dismissed");
+  assert.equal(changed.event.type === "requestChanged" && changed.event.resolution?.clientId, "c_test");
+  assert.equal(rt.pendingRequestCount(), 0);
+  assert.equal(rt.journal!.entries().filter(({ event }) => event.type === "requestChanged" && event.state === "dismissed").length, 1);
+  await assert.rejects(c.request("request/respond", { ...params, opId: opId(), response }), { code: "request_not_pending" });
+  await c.request("turn/interrupt", { threadId, turnId });
+});
+
+test("dismissal of an orphaned saved answer is journal-first and cannot deliver after restart", async t => {
+  const { params, open, threadId, native, requestId, recordDir } = await meshCrash(t, false);
+  const { d, c, rt, fake } = await open();
+  await fake.remove(native);
+  await assert.rejects(c.request("request/respond", params), { code: "question_pending" });
+  const file = path.join(recordDir, "requests.json");
+  const before = fs.readFileSync(file);
+  const dismiss = await dismissalClient(d, "c_test", "fixture");
+  try {
+    assert.equal((await kinds(dismiss, threadId, "request"))[0]?.dismissible, true);
+    const request = { opId: opId(), threadId, requestId };
+    await dismiss.request("request/dismiss", request);
+    await dismiss.request("request/dismiss", request);
+    assert.equal(rt.requests.get(requestId)?.state, "dismissed");
+    assert.equal(rt.requests.get(requestId)?.meshQuestion?.answerIntent, undefined);
+    assert.equal((await kinds(dismiss, threadId, "request"))[0]?.state, "dismissed");
+    await assert.rejects(c.request("request/respond", params), { code: "request_not_pending" });
+    assert.equal(rt.pendingRequestCount(), 0);
+    assert.equal(rt.userQueue.length, 0);
+    assert.equal(fake.received.length, 0);
+  } finally {
+    await dismiss.close();
+  }
+  await c.close();
+  await d.stop("test");
+  // Reinstall the pre-dismissal ledger, simulating a crash after the journal
+  // barrier and before its corresponding ledger rewrite.
+  fs.writeFileSync(file, before);
+  const restarted = await open();
+  assert.equal(restarted.rt.requests.get(requestId)?.state, "dismissed");
+  assert.equal(restarted.rt.requests.get(requestId)?.meshQuestion?.answerIntent, undefined);
+  assert.equal(restarted.rt.pendingRequestCount(), 0);
+  assert.equal(restarted.fake.received.length, 0);
+  assert.equal((await kinds(restarted.c, threadId, "request"))[0]?.state, "dismissed");
+});
+
+test("a provider form uses the live decline only after it was journaled; approvals cannot use dismissal", async t => {
+  const home = tmpHome("yaac-dismiss-form-");
+  const d = await startDaemon(home);
+  const c = await dismissalClient(d);
+  t.after(async () => {
+    await c.close();
+    await d.stop("test");
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const { threadId, turnId } = await startThread(c, "/fake sleep 30000");
+  const rt = d.core.thread(threadId)!;
+  const fake = fakeOf(d);
+  const provider = d.core.registry.get(rt.record.instance)!.provider!;
+  const ask = (requestId: string, request: import("../src/providers/types.js").RaisedRequest) => {
+    fake.events.emit({ type: "requestRaised", thread: rt.record.native, turnId, requestId, request });
+  };
+  let calls = 0;
+  provider.hasPendingRequest = (_, id) => id === "unsupported-question" || (id === "native-form" && calls === 0);
+  provider.questionDecline = (_, id) => id !== "native-form" ? undefined : () => {
+    assert.equal(rt.requests.get(id)?.state, "dismissed");
+    assert.ok(rt.journal!.entries().some(({ event }) => event.type === "requestChanged" && event.requestId === id && event.state === "dismissed"));
+    const stored = JSON.parse(fs.readFileSync(path.join(rt.dir, "requests.json"), "utf8")).find((r: { requestId: string }) => r.requestId === id);
+    assert.equal(stored.state, "expired", "legacy readers recognise a settled request");
+    assert.equal(stored.dismissed, true);
+    calls++;
+  };
+  ask("unsupported-question", { requestKind: "question", questions: [{ id: "q", text: "Native question" }] });
+  await until(() => rt.requests.has("unsupported-question"));
+  assert.equal((await kinds(c, threadId, "request"))[0]?.dismissible, false);
+  await assert.rejects(c.request("request/dismiss", { opId: opId(), threadId, requestId: "unsupported-question" }), { code: "capability_missing" });
+  ask("native-form", { requestKind: "form", message: "Native form", schema: {} });
+  await until(() => rt.requests.has("native-form"));
+  assert.equal((await kinds(c, threadId, "request")).find(item => item.requestId === "native-form")?.dismissible, true);
+  const params = { opId: opId(), threadId, requestId: "native-form" };
+  await c.request("request/dismiss", params);
+  await c.request("request/dismiss", params);
+  assert.equal(calls, 1);
+  ask("native-approval", { requestKind: "approval", approvalKind: "command", title: "Test", decisions: [] });
+  await until(() => rt.requests.has("native-approval"));
+  await assert.rejects(c.request("request/dismiss", { opId: opId(), threadId, requestId: "native-approval" }), { code: "request_not_pending" });
+  assert.equal(rt.requests.get("native-approval")?.state, "pending");
+});
+
+test("a failing native decline never replays or reopens the journaled dismissal", async t => {
+  const home = tmpHome("yaac-dismiss-unknown-");
+  const d = await startDaemon(home);
+  const c = await dismissalClient(d);
+  t.after(async () => {
+    await c.close();
+    await d.stop("test");
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const { threadId, turnId } = await startThread(c, "/fake sleep 30000");
+  const rt = d.core.thread(threadId)!;
+  let calls = 0;
+  d.core.registry.get(rt.record.instance)!.provider!.questionDecline = () => () => {
+    calls++;
+    throw new Error("connection lost");
+  };
+  fakeOf(d).events.emit({ type: "requestRaised", thread: rt.record.native, turnId, requestId: "form",
+    request: { requestKind: "form", message: "Form", schema: {} } });
+  await until(() => rt.requests.has("form"));
+  const params = { opId: opId(), threadId, requestId: "form" };
+  await assert.rejects(c.request("request/dismiss", params), { code: "outcome_unknown", message: /dismissal was recorded/ });
+  await assert.rejects(c.request("request/dismiss", params), { code: "outcome_unknown" });
+  assert.equal(calls, 1);
+  assert.equal(rt.requests.get("form")?.state, "dismissed");
+  assert.equal(rt.pendingRequestCount(), 0);
+});
+
+test("stopping to dismiss requires consent to the exact turn, journals first and settles only after completion", async t => {
+  const home = tmpHome("yaac-dismiss-stop-");
+  const d = await startDaemon(home);
+  const c = await dismissalClient(d);
+  let unblock!: () => void;
+  const canStop = new Promise<void>(resolve => { unblock = resolve; });
+  t.after(async () => {
+    unblock();
+    await c.close();
+    await d.stop("test");
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const { threadId, turnId } = await startThread(c, "/fake sleep 30000");
+  const rt = d.core.thread(threadId)!;
+  const fake = fakeOf(d);
+  const provider = d.core.registry.get(rt.record.instance)!.provider!;
+  const requestId = "no-native-decline";
+  provider.hasPendingRequest = (native, id) => native === rt.record.native && id === requestId;
+  provider.questionDismissStopsTurn = (native, id, turn) => native === rt.record.native && id === requestId && turn === turnId;
+  let stops = 0;
+  const stop = provider.interrupt.bind(provider);
+  provider.interrupt = async (native, turn) => {
+    assert.equal(turn, turnId);
+    assert.equal(rt.requests.get(requestId)?.state, "pending");
+    assert.ok(rt.journal!.entries().some(({ event, meta }) =>
+      event.type === "requestChanged" && event.requestId === requestId && meta?.dismissStop?.turnId === turnId));
+    stops++;
+    await canStop;
+    // A native request withdrawal can arrive before turn completion.
+    await new Promise<void>(resolve => fake.events.emit({ type: "requestExpired", thread: native, requestId, persisted: () => resolve() }));
+    assert.equal(rt.requests.get(requestId)?.state, "pending");
+    await stop(native, turn);
+  };
+  fake.events.emit({ type: "requestRaised", thread: rt.record.native, turnId, requestId,
+    request: { requestKind: "question", questions: [{ id: "one", text: "Choose one" }] } });
+  await until(() => rt.requests.has(requestId));
+  const [card] = await kinds(c, threadId, "request");
+  assert.equal(card?.dismissible, true);
+  assert.equal(card?.dismissStopsTurn, true);
+  const params = { opId: opId(), threadId, requestId };
+  await assert.rejects(c.request("request/dismiss", params), { code: "turn_mismatch" });
+  await assert.rejects(c.request("request/dismiss", { ...params, stopTurnId: "previous-turn" }), { code: "turn_mismatch" });
+  assert.equal(stops, 0);
+  const confirmed = { ...params, stopTurnId: turnId };
+  const dismissal = c.request("request/dismiss", confirmed);
+  const duplicate = c.request("request/dismiss", confirmed);
+  await until(() => stops === 1);
+  assert.equal(rt.requests.get(requestId)?.state, "pending");
+  assert.equal((await kinds(c, threadId, "request"))[0]?.dismissible, false);
+  await assert.rejects(c.request("request/respond", { ...params, opId: opId(), response }), { code: "request_not_pending" });
+  unblock();
+  await Promise.all([dismissal, duplicate]);
+  assert.equal(stops, 1);
+  const journal = rt.journal!.entries();
+  const ending = journal.findIndex(({ event }) => event.type === "turnCompleted" && event.turnId === turnId);
+  const dismissed = journal.findIndex(({ event }) => event.type === "requestChanged" && event.state === "dismissed");
+  assert.ok(ending >= 0 && dismissed > ending);
+  assert.equal((await kinds(c, threadId, "request"))[0]?.state, "dismissed");
+  assert.equal(rt.pendingRequestCount(), 0);
+});
+
+test("an uncertain Stop decision survives a ledger cut and settles when the original turn ends, without another Stop", async t => {
+  const { open, native, turnId, threadId, requestId, recordDir } = await meshCrash(t, true);
+  const { d, c, rt, fake } = await open();
+  const provider = d.core.registry.get(rt.record.instance)!.provider!;
+  provider.questionDismissStopsTurn = (thread, request, turn) => thread === native && request === requestId && turn === turnId;
+  let stops = 0;
+  provider.interrupt = async () => {
+    stops++;
+    throw new Error("lost connection while stopping");
+  };
+  const file = path.join(recordDir, "requests.json");
+  const prior = fs.readFileSync(file);
+  const dismiss = await dismissalClient(d, "c_test", "fixture");
+  const params = { opId: opId(), threadId, requestId, stopTurnId: turnId };
+  try {
+    await assert.rejects(dismiss.request("request/dismiss", params), { code: "outcome_unknown", message: /could not confirm.*stopped/ });
+    assert.equal(stops, 1);
+    assert.equal(rt.requests.get(requestId)?.state, "pending");
+    assert.equal(fake.received.length, 0);
+  } finally {
+    await dismiss.close();
+  }
+  await c.close();
+  await d.stop("test");
+  fs.writeFileSync(file, prior);
+  const restarted = await open();
+  assert.equal(restarted.rt.activeTurn, turnId, "startup did not send another Stop");
+  assert.equal(restarted.rt.requests.get(requestId)?.dismissStop?.opId, params.opId, "the journal restored the intent");
+  const observe = await dismissalClient(restarted.d, "c_test", "fixture");
+  try {
+    const [waiting] = await kinds(observe, threadId, "request");
+    assert.equal(waiting?.state, "pending");
+    assert.equal(waiting?.dismissible, false);
+    assert.equal(waiting?.dismissStopsTurn, true);
+    await assert.rejects(observe.request("request/dismiss", params), { code: "outcome_unknown" });
+    restarted.fake.finishSurvivor(native, "The original turn ended.");
+    await until(() => restarted.rt.requests.get(requestId)?.state === "dismissed");
+    await observe.request("request/dismiss", params); // check original receipt, no new Stop
+    assert.equal((await kinds(observe, threadId, "request"))[0]?.state, "dismissed");
+    assert.equal(restarted.fake.received.length, 0);
+  } finally {
+    await observe.close();
+  }
 });

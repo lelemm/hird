@@ -785,7 +785,7 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
             });
             None
         }
-        ComposerView::Shown { placeholder, dimmed_hint, stop, chips: chip_views, blocked, running, send_now, editing, shell, .. } => {
+        ComposerView::Shown { placeholder, dimmed_hint, question_hint, stop, chips: chip_views, blocked, running, send_now, editing, shell, .. } => {
             let running = running || compacting;
             // `!` mode (P346): not while a queued message is being edited.
             let shell = shell.filter(|_| !editing);
@@ -867,7 +867,7 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
                 // The hint: the queue's, an edit's, `!` mode's, or why sending waits.
                 let hint = if editing {
                     Some("Editing a queued message".to_owned())
-                } else if let Some(h) = &dimmed_hint {
+                } else if let Some(h) = dimmed_hint.as_ref().or(question_hint.as_ref()) {
                     Some(h.clone())
                 } else if let Some(sh) = &shell {
                     Some(sh.hint.clone())

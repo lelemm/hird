@@ -351,6 +351,18 @@ pub fn short_receipt(sent: &yaac_protocol::MeshSentItem) -> String {
 
 /// The activity line an item becomes, or `None` when it is not activity.
 pub fn line_of(state: &AppState, map: &AttentionMap, key: &ThreadKey, index: usize, item: &Item) -> Option<ActivityLine> {
+    // The pending-delivery notices can stay in the journal, but are no
+    // longer current once this exact question has been dismissed.
+    if matches!(&item.body, ItemBody::Notice(_))
+        && let Some(request) = item.id.as_str().strip_prefix("notice:mesh-answer-pending:")
+        && let Some(question) = state.transcripts.get(key).and_then(|t| {
+            let request = request.strip_suffix(":offered").unwrap_or(request);
+            t.item(&ItemId::new(format!("request:{request}")))
+        })
+        && matches!(&question.body, ItemBody::Request(r) if r.state == yaac_protocol::RequestState::Dismissed)
+    {
+        return None;
+    }
     let in_progress = item.status == ItemStatus::InProgress;
     if let Some((_, call)) = crate::agentcall::of(item) {
         use yaac_protocol::{AgentCallKind as K, AgentCallOutcome as O};
@@ -1006,6 +1018,37 @@ mod tests {
 
     fn item(body: ItemBody) -> Item {
         Item { id: ItemId::new("i"), turn_id: TurnId::new("t1"), status: ItemStatus::Completed, body, started_at: None, completed_at: None }
+    }
+
+    #[test]
+    fn dismissed_questions_hide_only_their_stale_delivery_notices() {
+        use serde_json::json;
+        let key = ThreadKey::new(TargetId::new("local"), ThreadId::new("t"));
+        let question: Item = serde_json::from_value(json!({
+            "id": "request:mq-1", "turnId": "t1", "kind": "request", "status": "inProgress",
+            "requestId": "mq-1", "requestKind": "question", "state": "pending",
+            "questions": [{"id":"q1", "text":"Volume?"}]
+        })).unwrap();
+        let notice = |id: &str| serde_json::from_value::<Item>(json!({
+            "id": id, "turnId": "t1", "kind": "notice", "noticeKind": "info",
+            "status": "completed", "text": "Your answer is saved. Waiting to deliver."
+        })).unwrap();
+        let matching = notice("notice:mesh-answer-pending:mq-1");
+        let offered = notice("notice:mesh-answer-pending:mq-1:offered");
+        let other = notice("notice:mesh-answer-pending:mq-2");
+        let mut state = AppState::default();
+        let mut t = crate::transcript::Transcript::new();
+        t.upsert(question, 1);
+        state.transcripts.insert(key.clone(), t);
+        let map = AttentionMap::compute(&state);
+        assert!(line_of(&state, &map, &key, 0, &matching).is_some());
+        state.transcripts.get_mut(&key).unwrap().set_request_state(
+            &yaac_protocol::RequestId::new("mq-1"), yaac_protocol::RequestState::Dismissed, 2,
+        );
+        let map = AttentionMap::compute(&state);
+        assert!(line_of(&state, &map, &key, 0, &matching).is_none());
+        assert!(line_of(&state, &map, &key, 0, &offered).is_none());
+        assert!(line_of(&state, &map, &key, 0, &other).is_some());
     }
 
     #[test]

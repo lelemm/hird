@@ -357,6 +357,13 @@ export class ClientSession implements SessionHandler, ClientLink {
         return {};
       case METHODS.APPROVAL_EXPLAIN:
         return { text: await core.commandExplanations.explain(p as never) };
+      case METHODS.REQUEST_DISMISS:
+        if (!this.view.features.allows("requestDismiss")) throw new RpcError("capability_missing", "Question dismissal was not negotiated");
+        await core.requestDismiss(this, {
+          opId: str(p, "opId"), threadId: str(p, "threadId"), requestId: str(p, "requestId"),
+          ...(p.stopTurnId == null ? {} : { stopTurnId: str(p, "stopTurnId") }),
+        });
+        return {};
       case METHODS.REQUEST_RESPOND:
         await core.requestRespond(this, p as never, this.messageSource(p));
         return {};

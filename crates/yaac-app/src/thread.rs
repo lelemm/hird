@@ -3391,7 +3391,7 @@ mod tests {
             let mut item = t.items().last().unwrap().clone();
             item.id = id.into();
             item.status = yaac_protocol::ItemStatus::InProgress;
-            item.body = ItemBody::Request(RequestItem { request_id: yaac_protocol::RequestId::new(id), blocking: true, state: RequestState::Pending, resolution: None, body });
+            item.body = ItemBody::Request(RequestItem { dismiss_stops_turn: None, dismissible: None, request_id: yaac_protocol::RequestId::new(id), blocking: true, state: RequestState::Pending, resolution: None, body });
             let rev = t.revision + 1;
             t.upsert(item, rev);
             let index = t.index_of(&id.into()).unwrap();

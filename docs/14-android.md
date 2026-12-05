@@ -3,6 +3,17 @@
 **Confirmed** (P372, P373, P375, P403, P405, P406, P445, P452). Post-MVP ([01](01-overview.md#mvp-scope)).
 Full Windows parity (P374) remains **Proposed**.
 
+## Questions and forms (P600)
+
+Android shows the same **Don't answer** action, reason when unavailable,
+and confirmation as egui, including **Don't answer and stop turn** when required.
+Both use the shared controller and the active hub's routed operation; a lost acknowledgement shows an uncertain outcome and
+**Check latest status**, never a resend. Dismissed items stop counting toward
+**Needs you** and leave one line in chat: **Question dismissed by you**. A pending
+question or form does not disable the **Send**, **Queue**, or **Send now** actions
+that would otherwise be available. Older peers that lack the capability
+do not show the dismissal action.
+
 ## What it is (P372)
 
 The Android app is **a second client of the hub** and uses the same attach protocol as the

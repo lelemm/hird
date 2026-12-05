@@ -155,6 +155,8 @@ pub(crate) fn decision(id: &str, label: &str, kind: DecisionKind) -> ApprovalDec
 
 pub(crate) fn approval(request: &str, command: &str, cwd: &str, decisions: Vec<ApprovalDecision>) -> ItemBody {
     ItemBody::Request(RequestItem {
+        dismiss_stops_turn: None,
+        dismissible: None,
         request_id: RequestId::new(request),
         blocking: true,
         state: RequestState::Pending,
@@ -184,6 +186,8 @@ pub(crate) fn with_state(mut body: ItemBody, state: RequestState, resolution: Op
 
 pub(crate) fn question(request: &str, questions: Vec<Question>) -> ItemBody {
     ItemBody::Request(RequestItem {
+        dismiss_stops_turn: None,
+        dismissible: None,
         request_id: RequestId::new(request),
         blocking: true,
         state: RequestState::Pending,

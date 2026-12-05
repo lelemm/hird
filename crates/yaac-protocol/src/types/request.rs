@@ -25,6 +25,8 @@ open_enum! {
         Resolved = "resolved",
         /// No longer answerable (turn ended, interrupted, process stopped). Not an error.
         Expired = "expired",
+        /// The user explicitly declined to answer.
+        Dismissed = "dismissed",
         /// `yaacd` cannot tell whether the answer reached the harness. Never re-sent.
         Unknown = "unknown",
     }
@@ -430,6 +432,18 @@ pub struct RequestRespondParams {
     pub request_id: RequestId,
     /// The answer.
     pub response: RequestResponse,
+}
+
+/// `request/dismiss`: explicitly decline a question or form.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestDismissParams {
+    pub op_id: OpId,
+    pub thread_id: ThreadId,
+    pub request_id: RequestId,
+    /// The exact asking turn the user confirmed may be stopped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_turn_id: Option<super::TurnId>,
 }
 
 /// One live model selection for optional explanations.

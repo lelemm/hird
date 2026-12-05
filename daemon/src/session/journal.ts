@@ -31,6 +31,8 @@ export interface EntryMeta {
   output?: OutputReference;
   /** Local identity of a source record. Never serialized in the thread protocol. */
   ingress?: IngressStamp;
+  /** The user's durable decision, before handing a confirmed Stop to the provider. */
+  dismissStop?: import("./thread.js").QuestionDismissStop;
 }
 
 export interface IngressStamp { id: string; position: number }
@@ -69,6 +71,8 @@ function advanceRequestCheckpoint(rows: Map<string, RequestCheckpoint>, { event,
     rows.set(id, { seq, item: card });
   } else if (previous && event.type === "requestChanged") {
     const item = { ...previous.item, state };
+    if (event.dismissible !== undefined) item.dismissible = event.dismissible;
+    if (event.dismissStopsTurn !== undefined) item.dismissStopsTurn = event.dismissStopsTurn;
     if (event.resolution === undefined) delete item.resolution;
     else item.resolution = event.resolution;
     rows.set(id, { seq, item });
@@ -446,6 +450,13 @@ export class Journal {
       const entry = value as unknown as JournalEntry;
       if (!natural(lastSeqOf(entry)) || lastSeqOf(entry) < entry.seq) throw new Error("invalid journal range");
       if (entry.meta?.output !== undefined && !validOutputReference(entry.meta.output)) throw new Error("invalid tool output reference");
+      const dismissStop = entry.meta?.dismissStop;
+      if (dismissStop !== undefined && (entry.event.type !== "requestChanged" || entry.event.state !== "pending"
+        || !recoveryObject(dismissStop) || typeof dismissStop.opId !== "string" || !dismissStop.opId
+        || typeof dismissStop.turnId !== "string" || !dismissStop.turnId
+        || !recoveryObject(dismissStop.resolution) || dismissStop.resolution.by !== "client" || dismissStop.resolution.answer !== undefined)) {
+        throw new Error("invalid question dismissal decision");
+      }
       const ingress = entry.meta?.ingress;
       if (ingress !== undefined && (!recoveryObject(ingress) || typeof ingress.id !== "string" || !ingress.id ||
         !natural(ingress.position) || ingress.position === 0)) throw new Error("invalid journal ingress identity");
@@ -861,6 +872,11 @@ export class Journal {
       else if (e.event.type === "requestChanged" && state) {
         const s = state as unknown as Record<string, unknown>;
         s.state = ev.state;
+        if (ev.dismissible !== undefined) s.dismissible = ev.dismissible;
+        else if (ev.state !== "pending") delete s.dismissible;
+        if (ev.dismissStopsTurn !== undefined) s.dismissStopsTurn = ev.dismissStopsTurn;
+        else if (ev.state !== "pending") delete s.dismissStopsTurn;
+        if (ev.state === "dismissed") s.status = "completed";
         if (ev.resolution !== undefined) s.resolution = ev.resolution;
         else delete s.resolution;
       }

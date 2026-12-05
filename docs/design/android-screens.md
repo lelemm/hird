@@ -281,9 +281,13 @@ original card. A09c the copy after it was answered, with "confirmed — answered
 
 - The question card: options, multi-select, free text, a masked secret, **Submit answer**. A form
   or another request kind that the window cannot render tells you to answer it in the harness,
-  as the desktop does.
-- The outcomes: submitted, confirmed — answered by you, resolved elsewhere, expired, and
-  outcome unknown with **Check latest status** (never resend).
+  as the desktop does. An eligible question or form also shows **Don't answer** (P600).
+  It opens an inline confirmation explaining that the agent won't get an answer from you
+  and that YAAC will record the dismissal. When this requires stopping the current turn,
+  the confirmation explicitly says so. The composer remains usable throughout.
+- The outcomes: submitted, confirmed — answered by you, resolved elsewhere, expired,
+  outcome unknown with **Check latest status** (never resend), and the quiet
+  **Question dismissed by you** transcript line with no remaining card or Needs you entry.
 - **The permission card** (screen 25): "This agent wants to work with other agents", "It
   will:" with its lines, "Budget for this orchestration" with **Agent turns 100** and **Hours
   12**, and **Allow** (filled), **Deny**, **Always allow in this chat**.
@@ -294,7 +298,7 @@ original card. A09c the copy after it was answered, with "confirmed — answered
   the default. For a thread with workers, the scope confirmation names the workers that will
   be interrupted, with **Only this thread** as the default.
 
-**Frames:** A10a the question card. A10b the five outcomes stacked. A10c the permission card.
+**Frames:** A10a the question card. A10b the request outcomes stacked. A10c the permission card.
 A10d the budget notice. A10e the bypass confirmation. A10f the scope confirmation.
 
 ### A11 — The transcript in detail

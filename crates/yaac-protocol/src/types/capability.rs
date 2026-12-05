@@ -64,6 +64,8 @@ open_enum! {
         ThreadFamilyRetention = "threadFamilyRetention",
         /// The participant can close and reconcile native family Delete operations.
         ThreadFamilyDelete = "threadFamilyDelete",
+        /// Explicit dismissal of user questions and forms.
+        RequestDismiss = "requestDismiss",
         /// The harness can delete its own sessions: `thread/delete` may be asked to delete the
         /// session there too (`alsoInHarness`, D110). Without it YAAC removes only its record.
         ThreadDelete = "threadDelete",

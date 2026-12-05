@@ -116,6 +116,7 @@ pub(crate) struct UiState {
     pub pill_drag: Option<f32>,
     pub pill_wait_for_exit: bool,
     pub ultrafast_confirm: Option<DraftRef>,
+    pub question_dismiss_confirm: Option<(ThreadKey, RequestId, Option<yaac_protocol::TurnId>)>,
     pub workflow_stop_confirm: Option<(ThreadKey, ItemId)>,
     /// The Archived section is open.
     pub archived_open: bool,
@@ -402,6 +403,7 @@ impl UiState {
             pill_drag: None,
             pill_wait_for_exit: false,
             ultrafast_confirm: None,
+            question_dismiss_confirm: None,
             workflow_stop_confirm: None,
             archived_open: false,
             mute: None,
@@ -669,6 +671,9 @@ pub(crate) enum Action {
     RespondInbox { target: TargetId, request: RequestId, answer: yaac_protocol::DialogAnswer },
     /// Ask a target what became of an inbox dialog whose answer may not have arrived.
     CheckInbox(TargetId),
+    DismissQuestionAsk(ThreadKey, RequestId),
+    DismissQuestionCancel(ThreadKey, RequestId),
+    DismissQuestionConfirm { viewing: ThreadKey, key: ThreadKey, request: RequestId, stop_turn_id: Option<yaac_protocol::TurnId> },
     Respond { viewing: ThreadKey, key: ThreadKey, request: RequestId, response: RequestResponse, summary: String },
     Send(ThreadKey),
     /// Send now while a turn runs: steered or interrupting (D166).
@@ -1824,7 +1829,8 @@ impl YaacApp {
         if self.ui.scroll_to.is_none() {
             self.ui.scroll_end = true;
         }
-        self.ui.focus_card = self.pending_card(key);
+        self.ui.question_dismiss_confirm = None;
+        self.ui.focus_card = self.pending_card(key, false);
     }
 
     /// The caret goes to the open thread's composer (D149, P171) — only when it can be typed in:
@@ -1841,13 +1847,14 @@ impl YaacApp {
         }
     }
 
-    fn pending_card(&self, key: &ThreadKey) -> Option<ItemId> {
+    fn pending_card(&self, key: &ThreadKey, include_questions: bool) -> Option<ItemId> {
         if !self.client.state.may_answer(key) {
             return None;
         }
         let t = self.client.state.transcripts.get(key)?;
         t.items().iter().rev().find_map(|i| match &i.body {
-            yaac_protocol::ItemBody::Request(r) if r.state == yaac_protocol::RequestState::Pending => Some(i.id.clone()),
+            yaac_protocol::ItemBody::Request(r) if r.state == yaac_protocol::RequestState::Pending
+                && (include_questions || !yaac_core::hints::RequestKindWord::of(&r.body).is_question_or_form()) => Some(i.id.clone()),
             yaac_protocol::ItemBody::Notice(n)
                 if n.notice_kind == yaac_protocol::NoticeKind::BudgetExhausted
                     && yaac_core::agents::root_of(&self.client.state, key)
@@ -2169,10 +2176,37 @@ impl YaacApp {
                         self.client.browser_interaction(Some(&k));
                         self.open(&k, None);
                         self.browsers.select_chat(&k);
-                        self.pending_card(&k)
+                        self.pending_card(&k, true)
                     };
                     self.ui.scroll_to = item.clone();
                     self.ui.focus_card = item;
+                }
+                Action::DismissQuestionAsk(key, request) => {
+                    if self.client.state.may_answer(&key) && !self.client.state.hub.reconnecting
+                        && let Some(t) = self.client.state.transcripts.get(&key)
+                        && let Some(stop_turn_id) = t.items().iter().find_map(|item| match &item.body {
+                            yaac_protocol::ItemBody::Request(r) if r.request_id == request
+                                && yaac_core::requests::question_dismissible(r) == Some(true) && t.dismissal(r).is_none() =>
+                                Some(yaac_core::requests::dismissal_stop_turn(r, &item.turn_id).cloned()),
+                            _ => None,
+                        })
+                    {
+                        self.ui.question_dismiss_confirm = Some((key, request, stop_turn_id));
+                    }
+                }
+                Action::DismissQuestionCancel(key, request) => {
+                    if self.ui.question_dismiss_confirm.as_ref().is_some_and(|(k, id, _)| k == &key && id == &request) {
+                        self.ui.question_dismiss_confirm = None;
+                    }
+                }
+                Action::DismissQuestionConfirm { viewing, key, request, stop_turn_id } => {
+                    if self.ui.question_dismiss_confirm.as_ref().is_some_and(|(k, id, turn)|
+                        k == &key && id == &request && turn == &stop_turn_id)
+                    {
+                        self.ui.question_dismiss_confirm = None;
+                        self.client.browser_interaction(Some(&viewing));
+                        self.client.dismiss_question(&viewing, &key, &request, stop_turn_id);
+                    }
                 }
                 Action::Respond { viewing, key, request, response, summary } => {
                     self.client.browser_interaction(Some(&viewing));
@@ -2694,7 +2728,7 @@ impl YaacApp {
                     self.pump_demo();
                     if let Some(k) = self.client.state.selected_thread().cloned() {
                         self.ui.scroll_end = true;
-                        self.ui.focus_card = self.pending_card(&k);
+                        self.ui.focus_card = self.pending_card(&k, true);
                     }
                 }
                 Action::DemoReset => self.reset_demo(self.scenario),
@@ -7305,6 +7339,42 @@ pub(crate) mod tests {
             assert_eq!(app.ui.settings_page, yaac_core::settings::Page::Approvals);
             assert!(pending(&app), "opening explanation settings does not submit a decision");
         }
+    }
+
+    #[test]
+    fn shell_keeps_the_composer_usable_while_confirming_a_question_dismissal() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let key = threads::parser();
+        app.open(&key, None);
+        app.pump_demo();
+        app.demo.as_ref().unwrap().ask_dismissible_question(&key, false);
+        app.pump_demo();
+        app.apply(vec![Action::Open(key.clone()), Action::TypeHere]);
+        assert!(app.ui.focus_composer, "a pending question does not take the keyboard");
+        app.client.state.drafts.entry(key).or_default().text = "Separate message".into();
+        crate::anchors::enable(true);
+        for _ in 0..6 { window_frame(&ctx, &mut app, egui::RawInput { screen_rect: screen(), ..Default::default() }); }
+        let activate = |app: &mut YaacApp, step: &str| {
+            let anchor = format!("transcript.card.r-dismiss.{step}");
+            let at = crate::anchors::snapshot(&ctx)[&anchor].hit.unwrap().center();
+            click_at(&ctx, app, at, egui::PointerButton::Primary, Modifiers::NONE);
+            for _ in 0..4 { window_frame(&ctx, app, egui::RawInput { screen_rect: screen(), ..Default::default() }); }
+        };
+        let dismissals = |app: &YaacApp| app.demo.as_ref().unwrap().requests().into_iter()
+            .filter(|(_, method, _)| method == yaac_protocol::methods::names::REQUEST_DISMISS).count();
+        assert!(crate::anchors::snapshot(&ctx)["composer.action.send"].hit.is_some());
+        activate(&mut app, "dismiss");
+        assert_eq!(dismissals(&app), 0);
+        activate(&mut app, "dismissCancel");
+        assert_eq!(dismissals(&app), 0);
+        activate(&mut app, "dismiss");
+        activate(&mut app, "dismissConfirm");
+        assert_eq!(dismissals(&app), 1);
+        // Headless window_frame paints only; production logic pumps the attached journal before paint.
+        app.pump_demo();
+        window_frame(&ctx, &mut app, egui::RawInput { screen_rect: screen(), ..Default::default() });
+        assert!(!crate::anchors::snapshot(&ctx).contains_key("transcript.card.r-dismiss"));
     }
 
     #[test]

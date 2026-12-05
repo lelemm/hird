@@ -40,6 +40,25 @@ class RequestCardTest {
 
         assertFalse(supportsRequestQuestion(question))
     }
+    @Test fun dismissIsAvailableWithoutAnswersAndDoesNotSendDraftValues() {
+        val row = FrameJson.parseToJsonElement(
+            """{"id":"card","questions":[{"id":"secret","text":"A question","options":[]}]}""",
+        ) as JsonObject
+        val state = RowState()
+        val answer = localNoticeAction("answerQuestions", "Submit answer")
+        val dismiss = localNoticeAction("dismissQuestion", "Don't answer")
+        for (unsupported in listOf(false, true)) {
+            val offered = questionActions(listOf(answer, dismiss), row, state, unsupported)
+            assertFalse(offered[0].enabled)
+            assertTrue(offered[1].enabled)
+        }
+        state.other["secret"] = "sensitive unsent answer"
+        for (action in listOf("dismissQuestion", "confirmQuestionDismissal", "cancelQuestionDismissal", "confirmQuestionDismissalAndStop:turn")) {
+            val payload = transcriptActionPayload(row, "thread", localNoticeAction(action, "Don't answer"), true, state)
+            assertEquals(mapOf("id" to "card", "action" to action, "threadId" to "thread"), payload)
+        }
+    }
+
     @Test fun submitWaitsForEachRequiredAnswer() {
         val row = FrameJson.parseToJsonElement(
             """{"questions":[{"id":"choice","options":["Option"],"missingAnswer":"Choose one"},

@@ -11,6 +11,7 @@ use yaac_protocol::{Capability, InputPart, QueuedMessage, has_capability};
 use crate::ThreadKey;
 use crate::attention::{Attention, own_attention};
 use crate::state::AppState;
+use crate::hints::RequestKindWord;
 
 /// The Send now button's label. What it does is said by its hover text ([`now_hint`]).
 pub const SEND_NOW: &str = "Send now";
@@ -79,10 +80,27 @@ pub fn running(state: &AppState, key: &ThreadKey) -> bool {
     state.transcripts.get(key).is_some_and(|t| t.active_turn.is_some())
 }
 
-/// The thread waits on an approval or a question for the user: a message can only be queued
-/// (answering the card is what moves the agent on).
+/// The thread has a request waiting for the user.
 pub fn awaiting_user(state: &AppState, key: &ThreadKey) -> bool {
     matches!(own_attention(state, key), Some(Attention::Request(_) | Attention::Unspecified))
+}
+
+/// A known request that retains its existing composer guard. Look past questions/forms
+/// when several requests are waiting: the first one in the sidebar may not be an approval.
+pub fn composer_guard(state: &AppState, key: &ThreadKey) -> Option<RequestKindWord> {
+    match own_attention(state, key) {
+        Some(Attention::Request(kind)) if !kind.is_question_or_form() => Some(kind),
+        Some(Attention::Request(_) | Attention::Unspecified) => state.hints.get(key)?.requests.values()
+            .find(|hint| !hint.kind.is_question_or_form() && crate::hints::request_is_open(&hint.state))
+            .map(|hint| hint.kind),
+        _ => None,
+    }
+}
+
+/// Questions and forms do not prevent sending into the running turn. When the daemon
+/// has not told us what is waiting yet, the ordinary composer still sends/queues.
+pub fn blocks_immediate_send(state: &AppState, key: &ThreadKey) -> bool {
+    composer_guard(state, key).is_some() || matches!(own_attention(state, key), Some(Attention::Unspecified))
 }
 
 fn has(state: &AppState, key: &ThreadKey, cap: &Capability) -> bool {
@@ -96,10 +114,10 @@ pub fn now_hint(steer: bool) -> &'static str {
 }
 
 /// The Send now button of a running thread, when it is offered — its hover text ([`now_hint`]):
-/// not while the thread waits on the user, and only where the message can reach the running
-/// turn (steered, or by stopping it).
+/// only if no request blocks immediate sending and the message can reach the running turn
+/// (steered, or by stopping it).
 pub fn send_now(state: &AppState, key: &ThreadKey) -> Option<&'static str> {
-    if !running(state, key) || awaiting_user(state, key) {
+    if !running(state, key) || blocks_immediate_send(state, key) {
         return None;
     }
     let steer = has(state, key, &Capability::Steer);

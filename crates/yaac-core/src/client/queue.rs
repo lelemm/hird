@@ -43,13 +43,13 @@ impl Client {
     /// **Send now** (Ctrl+Enter): with a turn running, the message reaches it at once —
     /// steered where the thread can steer, otherwise the turn is interrupted and a new one
     /// starts with it; `yaacd` chooses by the same capability. While the thread waits on an
-    /// approval or a question it is queued instead (answering is what moves the agent on).
+    /// tool approval it is queued instead. Questions and forms do not divert the send.
     pub fn send_now(&mut self, key: &ThreadKey) -> bool {
         if self.state.hub.reconnecting { return false; }
         if self.state.queue_edits.contains_key(key) {
             return self.save_queue_edit(key);
         }
-        let delivery = if crate::queue::awaiting_user(&self.state, key) { Delivery::Queue } else { Delivery::Now };
+        let delivery = if crate::queue::blocks_immediate_send(&self.state, key) { Delivery::Queue } else { Delivery::Now };
         self.send_with(key, &delivery)
     }
 
@@ -164,7 +164,7 @@ impl Client {
     /// **Send now** on a queued message (`turn/queuePromote`): out of the queue, with the same
     /// mechanics as Ctrl+Enter. Not offered while the thread waits on the user.
     pub fn queue_promote(&mut self, key: &ThreadKey, queue_id: &str) {
-        if !self.state.may_act(key) || crate::queue::awaiting_user(&self.state, key) {
+        if !self.state.may_act(key) || crate::queue::blocks_immediate_send(&self.state, key) {
             return;
         }
         let op = self.op_id();

@@ -512,6 +512,11 @@ export interface HarnessProvider {
 
   /** Whether a previously admitted request has a live answer channel on this connection. */
   hasPendingRequest?(thread: NativeId, requestId: RequestId): boolean;
+  /** A native decline for this exact live question or form; absent means no verified path.
+   * The returned action rechecks the captured provider request before handing the decline over. */
+  questionDecline?(thread: NativeId, requestId: RequestId): (() => void | Promise<void>) | undefined;
+  /** This exact live request has no decline response and can only end with its turn. */
+  questionDismissStopsTurn?(thread: NativeId, requestId: RequestId, turn: TurnId): boolean;
 
   /** Capabilities and settings for one conversation, given its model and current state. */
   effective(thread: NativeId): Promise<ThreadEffective>;
