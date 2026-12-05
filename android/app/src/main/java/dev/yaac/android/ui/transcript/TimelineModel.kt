@@ -48,6 +48,12 @@ internal class TimelineIndex(val entries: List<TimelineEntry>) {
     operator fun get(id: String): TimelineEntry? = ids[id]?.let(entries::get)
     fun anchorAt(i: Int) = TimelineAnchor(entries[i].id, i)
     fun position(anchor: TimelineAnchor?): Int = anchor?.let { ids[it.id] ?: it.index } ?: 0
+    fun adjacentPrompt(cursor: String?, visible: Int, later: Boolean): TimelineEntry? {
+        val current = cursor?.let(ids::get) ?: visible
+        val candidates = if (later) current + 1 until entries.size else current - 1 downTo 0
+        return candidates.firstOrNull { !entries[it].boundary }?.let(entries::get)
+    }
+
     fun countPrompts(start: Int, end: Int): Int = promptCounts[end] - promptCounts[start]
 }
 

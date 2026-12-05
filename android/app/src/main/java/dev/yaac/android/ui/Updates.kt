@@ -109,8 +109,11 @@ fun UpdatesRow(required: Boolean = false, inset: Dp = LocalMetrics.current.dp("s
     val metrics = LocalMetrics.current
     Column(Modifier.fillMaxWidth().padding(horizontal = inset)) {
         Row(Modifier.fillMaxWidth().clickable {
-            if (required && cards.none { it is Card.Phone }) AppUpdates.check(forHub = true)
-            else AppUpdates.checkLatest()
+            val ownBuild = AppUpdates.ownBuild?.number
+            val hubBuild = AppUpdates.hubBuild?.number
+            if (required && ownBuild != null && hubBuild != null && hubBuild > ownBuild && cards.none { it is Card.Phone }) {
+                AppUpdates.check(forHub = true)
+            } else AppUpdates.checkLatest()
         }.heightIn(min = metrics.twoLine)
             .padding(vertical = metrics.xs), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {

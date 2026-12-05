@@ -5,6 +5,22 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class TimelineModelTest {
+    @Test
+    fun accessibilityNavigationAdvancesEvenWhenTheViewportCannotScrollFarther() {
+        val index = TimelineIndex(listOf(
+            TimelineEntry("first", "first", "", null, false),
+            TimelineEntry("boundary", "boundary", "", null, true),
+            TimelineEntry("second", "second", "", null, false),
+            TimelineEntry("third", "third", "", null, false),
+        ))
+        val second = index.adjacentPrompt(null, visible = 0, later = true)
+        assertEquals("second", second?.id)
+        val third = index.adjacentPrompt(second?.id, visible = 0, later = true)
+        assertEquals("third", third?.id)
+        assertEquals(null, index.adjacentPrompt(third?.id, visible = 0, later = true))
+        assertEquals("second", index.adjacentPrompt(third?.id, visible = 0, later = false)?.id)
+    }
+
     @Test fun short_chats_are_centered_at_the_shared_pitch() {
         val track = TimelineModel.geometry(5, 400f, 28f, 12f, 32f)!!
         assertEquals(5, track.capacity)

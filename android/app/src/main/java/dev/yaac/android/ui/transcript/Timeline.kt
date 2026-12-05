@@ -76,6 +76,7 @@ internal data class TimelineFrame(
 class TimelineState {
     internal var active by mutableStateOf<String?>(null)
     internal var manualStart by mutableStateOf<TimelineAnchor?>(null)
+    internal var accessibilityCursor by mutableStateOf<String?>(null)
     internal var fingerY by mutableFloatStateOf(0f)
     internal var height by mutableFloatStateOf(0f)
     internal var frame: TimelineFrame? = null
@@ -221,14 +222,14 @@ fun TimelineOverlay(
 
     // The same gutter navigates by adjacent prompt for a screen reader's custom actions.
     // It has no separate visible entry, and ordinary pointer input stays with the scrub gesture.
-    val current = first ?: if (atEnd) index.entries.lastIndex else frame.restingStart
-    val previous = (current - 1 downTo 0).firstOrNull { !index.entries[it].boundary }
-    val next = (current + 1 until index.entries.size).firstOrNull { !index.entries[it].boundary }
+    val visible = first ?: if (atEnd) index.entries.lastIndex else frame.restingStart
+    val previous = index.adjacentPrompt(state.accessibilityCursor, visible, later = false)
+    val next = index.adjacentPrompt(state.accessibilityCursor, visible, later = true)
     Box(Modifier.width(m.gutter).fillMaxHeight().semantics {
         contentDescription = label
         customActions = listOfNotNull(
-            previous?.let { CustomAccessibilityAction("Previous message") { onPick(index.entries[it].id); true } },
-            next?.let { CustomAccessibilityAction("Next message") { onPick(index.entries[it].id); true } },
+            previous?.let { prompt -> CustomAccessibilityAction("Previous message") { onPick(prompt.id); true } },
+            next?.let { prompt -> CustomAccessibilityAction("Next message") { onPick(prompt.id); true } },
         )
     })
 

@@ -39,6 +39,10 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.onSizeChanged
@@ -122,6 +126,14 @@ fun ThreadScreen(
     val prompts = (timeline["entries"] as? kotlinx.serialization.json.JsonArray)?.objects
         ?: transcript["prompts"].objects
     val timelineState = dev.yaac.android.ui.transcript.rememberTimelineState(threadId)
+    val resetTimelineCursorOnScroll = remember(timelineState) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput) timelineState.accessibilityCursor = null
+                return Offset.Zero
+            }
+        }
+    }
     val sideVisible = browser != null && side != null && !showsChat(browser, side)
     val chatVisible = !sideVisible || expanded && !browser["fullScreen"].flag()
     val canAddSide = browser != null && browser["tabs"].objects.isEmpty()
@@ -138,6 +150,7 @@ fun ThreadScreen(
         var pendingJump by remember(threadId) { mutableStateOf<String?>(null) }
         val jumpToPrompt: (String) -> Unit = { id ->
             pendingJump = id
+            timelineState.accessibilityCursor = id
             send("transcript.prompt", mapOf("id" to id, "threadId" to threadId))
         }
         var follow by remember(threadId) { mutableStateOf(true) }
@@ -161,7 +174,7 @@ fun ThreadScreen(
                 T(if (transcript["loading"].flag()) "Loading…" else transcript["emptyText"].str, type.ui, c.muted, modifier = Modifier.align(Alignment.Center))
             }
             // One selection over the whole transcript, so it runs across rows (T05).
-            androidx.compose.foundation.text.selection.SelectionContainer { LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(
+            androidx.compose.foundation.text.selection.SelectionContainer { LazyColumn(Modifier.fillMaxSize().nestedScroll(resetTimelineCursorOnScroll), state = listState, contentPadding = PaddingValues(
                 start = metrics.gutter,
                 end = if (agentEntries.isNotEmpty()) agentPillWidth + metrics.m else metrics.gutter,
                 top = metrics.xs, bottom = if (showJump) jumpHeight + metrics.xs else metrics.m,
@@ -182,6 +195,7 @@ fun ThreadScreen(
                     .clickable(enabled = jumpEnabled) {
                         scope.launch {
                             unread.clear()
+                            timelineState.accessibilityCursor = null
                             follow = true
                             if (historyAway) {
                                 send("transcript.page", mapOf("id" to "latest", "threadId" to threadId))
@@ -278,7 +292,10 @@ fun ThreadScreen(
                     if (pendingJump != null && (pendingJump == id || pendingJump == rows[i]["actionId"].text)) {
                         pendingJump = null
                         listState.scrollToItem(i)
-                    } else listState.animateScrollToItem(i)
+                    } else {
+                        timelineState.accessibilityCursor = null
+                        listState.animateScrollToItem(i)
+                    }
                 }
             }
             if (agentEntries.isNotEmpty()) {
