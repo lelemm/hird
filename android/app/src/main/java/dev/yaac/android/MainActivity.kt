@@ -45,10 +45,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.platform.ClipboardManager
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
@@ -421,27 +419,29 @@ private fun YaacApp(
                         val expanded = wide >= metrics.expandedWidth
                         val listCoversChat = !expanded && fullListOnMedium
                         if (shell["canBack"].flag() && !listCoversChat) BackHandler { send("shell.back", null) }
-                        val chatSemantics = if (listCoversChat) Modifier.clearAndSetSemantics { hideFromAccessibility() } else Modifier
-                        androidx.compose.foundation.layout.Row(Modifier.fillMaxSize().then(chatSemantics)) {
-                            if (expanded) Box(Modifier.width(metrics.expandedListWidth).fillMaxHeight()) {
-                                ListScreen(store.view("sidebar"), shell, navigate, openThread = { }, onNeeds = { navigate("shell.needs", null) })
-                            } else dev.yaac.android.ui.StripScreen(store.view("sidebar"), shell, navigate) {
-                                focus.clearFocus()
-                                fullListOnMedium = true
+                        // An unplaced chat retains its scroll state and leaves keyboard focus to the list.
+                        Layout(modifier = Modifier.fillMaxSize(), content = {
+                            androidx.compose.foundation.layout.Row(Modifier.fillMaxSize()) {
+                                if (expanded) Box(Modifier.width(metrics.expandedListWidth).fillMaxHeight()) {
+                                    ListScreen(store.view("sidebar"), shell, navigate, openThread = { }, onNeeds = { navigate("shell.needs", null) })
+                                } else dev.yaac.android.ui.StripScreen(store.view("sidebar"), shell, navigate) {
+                                    focus.clearFocus(force = true)
+                                    fullListOnMedium = true
+                                }
+                                Box(Modifier.width(metrics.hairline).fillMaxHeight().background(c.rule))
+                                thread(Modifier.weight(1f).fillMaxHeight(), false, expanded, listCoversChat)
                             }
-                            Box(Modifier.width(metrics.hairline).fillMaxHeight().background(c.rule))
-                            thread(Modifier.weight(1f).fillMaxHeight(), false, expanded, listCoversChat)
+                        }) { measurables, constraints ->
+                            val chat = measurables.single().measure(constraints)
+                            layout(chat.width, chat.height) {
+                                if (!listCoversChat) chat.placeRelative(0, 0)
+                            }
                         }
                         if (listCoversChat) {
                             val closeList = { fullListOnMedium = false }
                             BackHandler(onBack = closeList)
-                            // The overlay owns touch across its surface. Keep the chat composed to retain its scroll.
-                            Box(Modifier.fillMaxSize().pointerInput(Unit) {
-                                awaitPointerEventScope { while (true) awaitPointerEvent() }
-                            }) {
-                                ListScreen(store.view("sidebar"), shell, navigate, openThread = { closeList() },
-                                    onNeeds = { navigate("shell.needs", null); closeList() }, onClose = closeList)
-                            }
+                            ListScreen(store.view("sidebar"), shell, navigate, openThread = { closeList() },
+                                onNeeds = { navigate("shell.needs", null); closeList() }, onClose = closeList)
                         }
                     } else when (screen) {
                         Screen.List -> {
