@@ -382,6 +382,10 @@ impl ProjectIcons {
                             } else if attached {
                                 let request=Self::read_request(client,&key,0);
                                 self.read=Some(Read{key,digest,length,bytes:Vec::new(),request});
+                            } else {
+                                // The local cache miss is harmless offline; retry only once the hub reconnects.
+                                if self.failed.len()>=64{self.failed.clear();}
+                                self.failed.insert(key,());
                             }
                         }
                         Verify::Preview{edge,revision,digest,..} => {
@@ -413,7 +417,11 @@ impl ProjectIcons {
                 }
             } else { self.read = Some(read); }
         }
-        if attached && self.read.is_none() && self.preview_read.is_none() && self.retired_read.is_none() && self.verify.is_none() && self.preview.as_ref().is_none_or(|p|p.expired() || p.variants.len()>=8) {
+        #[cfg(feature="hub")]
+        let can_read=attached||self.local_cache.is_some();
+        #[cfg(not(feature="hub"))]
+        let can_read=attached;
+        if can_read && self.read.is_none() && self.preview_read.is_none() && self.retired_read.is_none() && self.verify.is_none() && self.preview.as_ref().is_none_or(|p|p.expired() || p.variants.len()>=8) {
             let wanted = self.wanted.lock().unwrap().pop_front();
             if let Some((key, digest, length)) = wanted.filter(|(k,_,_)|client.state.project_icons.as_ref().is_some_and(|s|s.states.get(&k.1).is_some_and(|state|state.asset_revision()==k.2))) {
                 #[cfg(feature="hub")]
