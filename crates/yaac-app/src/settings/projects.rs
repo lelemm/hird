@@ -372,7 +372,7 @@ fn preview(ui:&mut Ui,app:&mut YaacApp,p:&Palette,flow:&mut Flow) {
         }
         if prev.expired(){ui.label("This preview expired. Choose the file or generate again.");}
         ui.horizontal(|ui| {
-            let ready=[12,16,20,32].iter().all(|e|prev.variants.get(e).is_some_and(|v|!v.is_empty()))&&icons::expectation(&app.client.state,&project).as_ref()==Some(&prev.expected)&&!prev.expired();
+            let ready=[12.,16.,20.,32.].iter().all(|slot|prev.variants.get(&icons::edge(*slot,ui.ctx().pixels_per_point())).is_some_and(|v|!v.is_empty()))&&icons::expectation(&app.client.state,&project).as_ref()==Some(&prev.expected)&&!prev.expired();
             use_icon=button(ui,p,"Use icon","settings.projects.preview.use",(!ready).then_some("Wait for the preview or review the changed scope"));
             cancel=button(ui,p,"Cancel","settings.projects.preview.cancel",None);
             if alternatives.is_some(){dismiss=button(ui,p,"Dismiss alternative…","settings.projects.preview.dismiss",None);}
