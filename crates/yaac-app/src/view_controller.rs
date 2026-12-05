@@ -1470,6 +1470,7 @@ fn dispatch(
         }
         cmd if cmd.starts_with("composer.") => return composer::command(app, cmd, payload),
         cmd if cmd.starts_with("transcript.") => return transcript::command(app, cmd, payload),
+        "projectIcon.visible" => return settings::projects::visible(app, payload),
         cmd if cmd.starts_with("settings.") => {
             return settings::command(app, settings_target, cmd, payload);
         }

@@ -58,11 +58,12 @@ import dev.yaac.android.core.scalar
 import dev.yaac.android.core.str
 import dev.yaac.android.core.text
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 /** The pages, in the controller's order (`Page::ALL`); Notifications matters most on a phone. */
-private val Pages = listOf("targets", "providers", "skills", "approvals", "appearance", "window", "android", "keyboard", "terminal", "notifications", "advanced", "about")
+private val Pages = listOf("targets", "projects", "providers", "skills", "approvals", "appearance", "window", "android", "keyboard", "terminal", "notifications", "advanced", "about")
 private fun title(id: String) = id.replaceFirstChar { it.uppercase() }
 
 /**
@@ -245,6 +246,7 @@ internal fun SettingsRow(row: JsonObject, prefix: String, drafts: MutableMap<Str
     val detail = row["detail"].text
     val status = row["status"].text
     val form = row["layout"].text == "form"
+    val projectRow = row["projectIcon"]["name"].text != null
     val fieldValues = fields.associate { it["id"].str to (drafts[prefix + it["id"].str] ?: it["value"].scalar ?: "") }
     val execute: (JsonObject, String, Any?) -> Unit = { action, command, payload ->
         if (action["submit"].flag() || action["cancel"].flag()) {
@@ -267,10 +269,19 @@ internal fun SettingsRow(row: JsonObject, prefix: String, drafts: MutableMap<Str
                 val rowHeight = if (label != null && detail != null) metrics.twoLine else metrics.oneLine
                 val rowModifier = if (label == null && status == null && toggle == null && !inline) Modifier else Modifier.heightIn(min = rowHeight)
                 Row(rowModifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(metrics.s), verticalAlignment = Alignment.CenterVertically) {
+                    ProjectIcon(row["projectIcon"], 32.dp, send)
                     Column(Modifier.weight(1f)) {
-                        label?.let { T(it, if (row["bold"].flag()) type.rowTitle else type.ui, if (row["dimmed"].flag()) c.muted else c.text) }
-                        detail?.let { T(it, type.small, c.muted) }
-                        if (!inlineStatus && status != null) {
+                        if (projectRow) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(metrics.xs)) {
+                                label?.let { T(it, type.rowTitle, c.text, maxLines = 1, modifier = Modifier.weight(1f)) }
+                                if (!inlineStatus && status != null) T(status, type.small, c.muted, maxLines = 1)
+                            }
+                            detail?.let { T(it, type.small, c.muted, maxLines = 1) }
+                        } else {
+                            label?.let { T(it, if (row["bold"].flag()) type.rowTitle else type.ui, if (row["dimmed"].flag()) c.muted else c.text) }
+                            detail?.let { T(it, type.small, c.muted) }
+                        }
+                        if (!projectRow && !inlineStatus && status != null) {
                             T(status, type.ui, c.tone(row["tone"].text, c.text), modifier = Modifier.padding(top = metrics.xs))
                         }
                     }
@@ -281,6 +292,14 @@ internal fun SettingsRow(row: JsonObject, prefix: String, drafts: MutableMap<Str
                     if ((inline || rest.isEmpty()) && toggle != null) SettingsAction(toggle, fieldValues, send)
                 }
             }
+            if (row["activeProjectIcon"]["name"].text != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(metrics.s), verticalAlignment = Alignment.CenterVertically) {
+                    T("Current icon", type.small, c.muted)
+                    ProjectIcon(row["activeProjectIcon"], 32.dp, send)
+                }
+            }
+            val previews = row["projectPreviews"].objects
+            if (previews.isNotEmpty()) ProjectIconPreviews(previews)
             for (field in fields) SettingsField(field, prefix, drafts, send)
             row["fontSample"].text?.let {
                 T(it, if (row["codeFontSample"].flag()) type.mono else type.prose, modifier = Modifier.padding(vertical = metrics.s))
@@ -321,31 +340,39 @@ private fun SettingsAction(a: JsonObject, fields: Map<String, String>?, send: (S
     var menu by remember(id) { mutableStateOf(false) }
     // An action that asks first (`confirm`): the dialog sends it, Cancel does nothing.
     val confirm = dev.yaac.android.core.ActionConfirm.parse(a)
-    var confirming by remember(id) { mutableStateOf<Map<String, Any?>?>(null) }
+    var confirming by remember(id) { mutableStateOf<Pair<dev.yaac.android.core.ActionConfirm, Map<String, Any?>>?>(null) }
     fun values(extra: Map<String, Any?> = emptyMap()): Map<String, Any?> {
         val v = LinkedHashMap<String, Any?>()
-        a["values"].obj?.forEach { (k, x) -> v[k] = (x as? JsonPrimitive)?.let { p -> if (p.isString) p.content else p.content.toBooleanStrictOrNull() ?: p.content.toLongOrNull() ?: p.content } }
+        a["values"].obj?.forEach { (k, x) -> v[k] = (x.takeUnless { it == JsonNull } as? JsonPrimitive)?.let { p -> if (p.isString) p.content else p.content.toBooleanStrictOrNull() ?: p.content.toLongOrNull() ?: p.content } }
         if (a["submit"].flag() && fields != null) v.putAll(fields)
         v.putAll(extra)
         return v
     }
-    fun dispatch(extra: Map<String, Any?>) {
-        val v = values(extra)
+    fun dispatch(v: Map<String, Any?>) {
         send("settings.action", if (v.isEmpty()) mapOf("id" to id) else mapOf("id" to id, "values" to v))
     }
     fun run(extra: Map<String, Any?> = emptyMap()) {
-        if (confirm != null) confirming = extra else dispatch(extra)
+        if (confirm != null) confirming = confirm to values(extra) else dispatch(values(extra))
     }
     val pending = confirming
-    if (pending != null && confirm != null) {
+    if (pending != null) {
+        val shown = pending.first
         val type = LocalType.current
         androidx.compose.ui.window.Dialog(onDismissRequest = { confirming = null }) {
             Column(Modifier.clip(RoundedCornerShape(metrics.modalRadius)).background(c.raised).padding(metrics.panelInset)) {
-                T(confirm.title, type.title)
-                if (confirm.text.isNotEmpty()) T(confirm.text, type.ui, c.muted, modifier = Modifier.padding(top = metrics.s))
+                T(shown.title, type.title)
+                if (shown.text.isNotEmpty()) Column(Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState())) {
+                    T(shown.text, type.ui, c.muted, modifier = Modifier.padding(top = metrics.s))
+                }
                 Row(Modifier.fillMaxWidth().padding(top = metrics.l), horizontalArrangement = Arrangement.End) {
-                    TextAction("Cancel") { confirming = null }
-                    PrimaryButton(confirm.ok, enabled = enabled) { confirming = null; dispatch(pending) }
+                    val cancelFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+                    androidx.compose.runtime.LaunchedEffect(Unit) { runCatching { cancelFocus.requestFocus() } }
+                    TextAction("Cancel", modifier = Modifier.focusRequester(cancelFocus)) { confirming = null }
+                    if (a["kind"].text == "danger") {
+                        TextAction(shown.ok, enabled = enabled, color = c.failure) { confirming = null; dispatch(pending.second) }
+                    } else {
+                        PrimaryButton(shown.ok, enabled = enabled) { confirming = null; dispatch(pending.second) }
+                    }
                 }
             }
         }
@@ -361,7 +388,7 @@ private fun SettingsAction(a: JsonObject, fields: Map<String, String>?, send: (S
         }
         a["children"].objects.isNotEmpty() -> {
             TextAction(a["label"].str, enabled) { menu = true }
-            if (menu) ActionSheet(a["label"].str, ActionItem.list(a["children"]), { menu = false }) { child -> send("settings.action", mapOf("id" to child.id)) }
+            if (menu) ActionSheet(a["menuTitle"].text ?: a["label"].str, ActionItem.list(a["children"]), { menu = false }) { child -> send("settings.action", mapOf("id" to child.id)) }
         }
         a["kind"].text == "copy" -> TextAction(a["label"].str, enabled) { a["text"].text?.let { clipboard.setText(AnnotatedString(it)) } ?: run() }
         primary && (a["kind"].text == "primary" || a["default"].flag()) -> PrimaryButton(a["label"].str, enabled) { run() }

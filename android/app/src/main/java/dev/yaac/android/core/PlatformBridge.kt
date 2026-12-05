@@ -131,7 +131,8 @@ object PlatformBridge {
     @JvmStatic
     fun pickFile(title: String, filterName: String?, extensions: Array<String>): String? {
         val uri = launch(ActivityResultContracts.OpenDocument(), mimeTypes(extensions)) ?: return null
-        return copyIn(uri)
+        val limit = if (filterName == "Project icon") 8L * 1024 * 1024 + 1 else MAX_COPY
+        return copyIn(uri, limit)
     }
 
     /**
@@ -340,12 +341,12 @@ object PlatformBridge {
     }
 
     /** A picked document as a local file, its name kept (the controller shows it on the chip). */
-    private fun copyIn(uri: Uri): String? {
+    private fun copyIn(uri: Uri, limit: Long = MAX_COPY): String? {
         val context = app ?: return null
         return try {
             val out = File(freshDir(context), safeName(nameOf(context, uri)))
             val input: InputStream = context.contentResolver.openInputStream(uri) ?: return null
-            input.use { i -> out.outputStream().use { o -> copyLimited(i, o) } }
+            input.use { i -> out.outputStream().use { o -> copyLimited(i, o, limit) } }
             out.absolutePath
         } catch (e: Exception) {
             Log.w(TAG, "could not copy $uri", e)
