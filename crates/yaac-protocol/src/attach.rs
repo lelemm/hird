@@ -956,7 +956,8 @@ pub struct TargetsRemoveParams {
 pub struct TargetsEnableParams {
     /// The target.
     pub id: TargetId,
-    /// Enabled or not.
+    /// Enabled or not. Enabling an already enabled offline target is an explicit reconnect
+    /// without permission to boot a stopped machine.
     pub enabled: bool,
 }
 

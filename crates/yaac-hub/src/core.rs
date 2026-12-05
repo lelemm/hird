@@ -2132,6 +2132,20 @@ impl Core {
                 self.stop_target(&p.id, state(ConnectionStatus::Disabled, None));
             }
             self.targets_changed();
+        } else if p.enabled {
+            // Settings → Retry sends enable(true) even when the target is already enabled.
+            // Wake the existing supervisor (including a blocked startup waiting for explicit
+            // reconnect), not a second connection. If connector construction failed there
+            // is no supervisor yet, so try constructing it again.
+            let t = &self.targets[&p.id];
+            if matches!(t.state.status, ConnectionStatus::Offline | ConnectionStatus::Stopped) {
+                if let Some((_, _, wake)) = &t.supervisor {
+                    wake.retry();
+                } else {
+                    self.set_state(&p.id, state(ConnectionStatus::Connecting, None));
+                    self.start_target(&p.id);
+                }
+            }
         }
         Ok(to_value(&TargetResult { target: self.targets[&p.id].entry() }))
     }
