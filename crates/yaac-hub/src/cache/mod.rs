@@ -499,6 +499,20 @@ impl Cache {
         Ok(())
     }
 
+    /// Local icon cache scope; never reuse another install's metadata or blobs.
+    pub fn project_icon_hub_id(&self)->Result<Option<String>,CacheError>{
+        Ok(self.ui_state("projectIconHub")?.and_then(|v|v.as_str().map(str::to_owned)))
+    }
+
+    pub(crate) fn set_project_icon_hub_id(&mut self,id:Option<&str>)->Result<(),CacheError>{
+        if self.project_icon_hub_id()?.as_deref()!=id {
+            self.conn.execute("DELETE FROM project_icon_variants",[])?;
+            self.set_ui_state("projectIcons",&Value::Null)?;
+        }
+        self.set_ui_state("projectIconHub",&serde_json::to_value(id)?)?;
+        Ok(())
+    }
+
     /// Disposable manifest snapshot; active operation leases are never served from disk.
     pub fn project_icon_snapshot(&self) -> Result<Option<yaac_protocol::attach::HubProjectIconListResult>,CacheError> {
         self.ui_state("projectIcons")?.map(serde_json::from_value).transpose().map_err(Into::into)

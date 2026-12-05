@@ -262,6 +262,7 @@ fn run(config: HubConfig, only_if_wanted: bool) -> Result<HubExit, HubError> {
             cache.replace_projects(target,&registered)?;
         }
     }
+    cache.set_project_icon_hub_id(settings.hub_id.as_deref())?;
     cache.replace_project_icon_snapshot(project_icons.list())?;
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     let reason = runtime.block_on(async move {

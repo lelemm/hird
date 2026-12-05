@@ -419,9 +419,10 @@ impl ProjectIcons {
                 #[cfg(feature="hub")]
                 if let Some(path)=self.local_cache.clone() {
                     let (tx,work)=std::sync::mpsc::channel();
-                    let (icon,d,e)=(key.1.clone(),digest.clone(),key.3);
+                    let (hub,icon,d,e)=(key.0.clone(),key.1.clone(),digest.clone(),key.3);
                     std::thread::spawn(move || {
                         let bytes=yaac_hub::cache::Cache::open_read_only(&path).ok()
+                            .filter(|cache|cache.project_icon_hub_id().ok().flatten().as_deref()==Some(hub.as_str()))
                             .and_then(|cache|cache.project_icon_variant(&icon,&d,e).ok().flatten()).unwrap_or_default();
                         let actual=format!("{:x}",Sha256::digest(&bytes));
                         let _=tx.send((bytes,actual));

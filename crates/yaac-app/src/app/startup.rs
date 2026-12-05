@@ -88,6 +88,7 @@ impl Startup {
                 // shell is enriched, never the live state. The live attach list remains authoritative.
                 if let (Some(snapshot),Some(path))=(&mut snapshot,&icon_cache) {
                     if let Some(metadata)=yaac_hub::cache::Cache::open_read_only(path).ok()
+                        .filter(|c|c.project_icon_hub_id().ok().flatten()==snapshot.hub_id)
                         .and_then(|c|c.project_icon_snapshot().ok().flatten()) {
                         snapshot.project_icons=Some(metadata);
                     }

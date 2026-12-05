@@ -1830,9 +1830,11 @@ impl Core {
         self.tokens.clear();
         // Every open subscription is now ahead of an empty cache: each is re-opened with no
         // position (a reset), once the cache is empty (the worker runs jobs in order).
+        let hub_id=self.settings.hub_id.clone();
         self.worker.submit(move |stores| {
             let outcome = (|| {
                 stores.cache.clear()?;
+                stores.cache.set_project_icon_hub_id(hub_id.as_deref())?;
                 stores.cache.replace_project_icon_snapshot(stores.project_icons.list())?;
                 let targets: BTreeSet<_> = stores.project_icons.list().bindings.into_iter().map(|b| b.registration.target).collect();
                 for target in targets { stores.cache.replace_projects(&target,&stores.project_icons.projects(&target))?; }
