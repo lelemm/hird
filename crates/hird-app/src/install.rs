@@ -46,6 +46,14 @@ pub fn dispatch(args: &[String], build: &str) -> Option<ExitCode> {
         "migration-system-units" if rest.is_empty() => match crate::yaac_import::system_units() {
             Ok(v) => { println!("{v}"); ExitCode::SUCCESS }, Err(e) => {eprintln!("{e}"); ExitCode::FAILURE}
         },
+        #[cfg(windows)]
+        "migration-runtime" => match rest {
+            [archive] => match crate::yaac_import::install_windows_runtime(Path::new(archive)) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => { eprintln!("hird migration-runtime: {e}"); ExitCode::FAILURE }
+            },
+            _ => ExitCode::from(2),
+        },
         "migration-service" => match rest {
             [action, mode, enabled] if matches!(action.as_str(),"check"|"start"|"remove") && matches!(enabled.as_str(),"on"|"off") =>
                 match crate::yaac_import::service(action, mode, enabled == "on") {

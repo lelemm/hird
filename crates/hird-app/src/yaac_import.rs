@@ -274,3 +274,60 @@ pub(crate) fn system_units() -> Result<serde_json::Value, String> {
         serde_json::json!({"hub":hird_hub::transfer::system_unit(&probe)?, "rollback":hub_service::rollback_unit(data,Scope::System,Some(&user))}),
     )
 }
+
+/// Install the authenticated runtime archive alongside this executable, using the same
+/// directory layout as Windows Setup. The caller verified the release hash before launch.
+#[cfg(windows)]
+pub(crate) fn install_windows_runtime(archive: &Path) -> io::Result<()> {
+    use std::process::Command;
+    let exe = std::env::current_exe()?;
+    let bin = exe
+        .parent()
+        .ok_or_else(|| io::Error::other("missing executable directory"))?;
+    let dest = bin.join("runtime");
+    let checksum = digest(archive)?
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let receipt = ".hird-release-runtime";
+    let probe = |dir: &Path| -> io::Result<()> {
+        for name in ["LICENSE-Node.js.txt", "mermaid/render.cjs"] {
+            if !dir.join(name).is_file() {
+                return Err(io::Error::other(format!("missing runtime file {name}")));
+            }
+        }
+        let out = Command::new(dir.join("node.exe")).current_dir(dir)
+            .env_remove("NODE_OPTIONS").env_remove("NODE_PATH")
+            .args(["-e", "require('./pty-1.2.0-beta.18/lib/index.js'); if (process.platform !== 'win32' || process.arch !== 'x64') process.exit(1)"])
+            .output()?;
+        if !out.status.success() {
+            return Err(io::Error::other(
+                String::from_utf8_lossy(&out.stderr).into_owned(),
+            ));
+        }
+        Ok(())
+    };
+    if dest.try_exists()? {
+        if fs::read_to_string(dest.join(receipt))? != checksum {
+            return Err(io::Error::other("different HIRD runtime already installed"));
+        }
+        return probe(&dest);
+    }
+    let stage = tempfile::tempdir_in(bin)?;
+    let root = std::env::var_os("SystemRoot")
+        .ok_or_else(|| io::Error::other("missing Windows system directory"))?;
+    let out = Command::new(Path::new(&root).join("System32/tar.exe"))
+        .arg("-xf")
+        .arg(archive.canonicalize()?)
+        .arg("-C")
+        .arg(stage.path())
+        .output()?;
+    if !out.status.success() {
+        return Err(io::Error::other(
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        ));
+    }
+    probe(stage.path())?;
+    fs::write(stage.path().join(receipt), checksum)?;
+    fs::rename(stage.path(), dest)
+}
