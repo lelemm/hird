@@ -1,6 +1,6 @@
 //! D35, D96: a target whose machine is not running (a stopped WSL distro) is reported as
 //! `stopped`, with the notice text, and is never started behind the user's back: the hub keeps
-//! checking without starting it, Retry (`hub/targets/reconnect`) does not start it either,
+//! checking without starting it, Retry (`hub/targets/enable` or `hub/targets/reconnect`) does not start it either,
 //! and **Start it** (`hub/targets/start`) is the one attempt allowed to — answered once the
 //! target is connected, or with the reason it is not.
 
@@ -94,6 +94,31 @@ fn a_down_target_is_shown_down_and_starts_only_when_asked() {
     drop(c);
     std::thread::sleep(Duration::from_millis(20));
     hub.shutdown();
+}
+
+#[test]
+fn retry_enable_checks_a_stopped_target_without_booting_it() {
+    let home = Home::new();
+    let checks = Arc::new(AtomicU32::new(0));
+    let fake = FakeDaemon::new("wsl");
+    let mut config = home.config();
+    config.connectors = Arc::new(Factory { inner: fake.clone(), checks: checks.clone(), boot_fails: false });
+    config.backoff.initial = Duration::from_secs(3600);
+    config.backoff.max = config.backoff.initial;
+    let hub = home.start_with(config);
+    let c = hub.client();
+    let id = c.add_target("wsl").id;
+    c.wait_status(&id, ConnectionStatus::Stopped);
+    assert_eq!(checks.load(Ordering::SeqCst), 1);
+
+    c.call(yaac_protocol::attach::names::TARGETS_ENABLE, json!({ "id": id, "enabled": true })).unwrap();
+    wait_until("checked again without waiting for backoff", || checks.load(Ordering::SeqCst) == 2);
+    assert_eq!(c.targets()[0].state.status, ConnectionStatus::Stopped);
+    assert_eq!(fake.connects(), 0);
+
+    c.call(ext::TARGETS_START, json!({ "id": id })).unwrap();
+    c.wait_status(&id, ConnectionStatus::Connected);
+    assert_eq!(fake.connects(), 1);
 }
 
 #[test]

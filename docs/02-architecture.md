@@ -936,8 +936,12 @@ object on Windows, a distro shutdown on WSL. Each is specified and tested on its
 1. The transport notices the stream closed (EOF, child exit, or missed heartbeats).
 2. The target is marked *offline* in the UI. Its threads stay visible from cache, read-only.
 3. The connector retries with capped exponential backoff, and immediately on user request or
-   when the OS reports the network is back. (WSL is the exception: a stopped distro is not
-   restarted automatically — see [WSL](#wsl).)
+   when the OS reports the network is back. Settings → Targets → **Retry** sends
+   `hub/targets/enable` with `enabled: true` even for an already enabled offline target.
+   This wakes the existing connection supervisor, including one waiting after a refused
+   startup, or creates it if connector construction previously failed. It never opens a
+   second connection or interrupts a connected target. (WSL is the exception: a stopped
+   distro is not restarted automatically — see [WSL](#wsl).)
 4. After the handshake, the UI resubscribes to its threads with the last sequence number it
    saw, and `yaacd` replays everything after it from the journal. Work that happened while the
    host was away — finished turns, new approvals — appears as if the UI had been watching.
