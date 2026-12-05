@@ -60,6 +60,42 @@ class StartupSnapshotTest {
         assertFalse(FrameJson.parseToJsonElement(fresh)["startupStale"].flag())
     }
 
+    @Test fun sharesWaitForFreshChoicesAndKeepArrivalOrder() {
+        val first = PendingShare(Share("first", listOf("/cache/shared/one")))
+        val second = PendingShare(Share("second", emptyList()))
+        val pending = mutableListOf(first, second)
+        fun shell(json: String) = FrameJson.parseToJsonElement(json)
+        assertEquals(null, nextShare(pending, null))
+        assertEquals(null, nextShare(pending, shell("""{"startupStale":true,"startupReady":false}""")))
+        assertEquals(null, nextShare(pending, shell("""{"startupReady":false}""")))
+        val fresh = shell("""{"startupStale":false,"startupReady":true,"startupRevision":1}""")
+        assertEquals(first, nextShare(pending, fresh))
+        pending.remove(first)
+        assertEquals(second, nextShare(pending, fresh))
+    }
+
+    @Test fun liveObserversRebindAtHandoffEvenWhenTheSelectedThreadSurvives() {
+        fun shell(json: String) = FrameJson.parseToJsonElement(json)
+        val saved = StartupFrame.from(shell("""{"threadId":"box/thread","startupStale":true,"startupRevision":0}"""))
+        val current = StartupFrame.from(shell("""{"threadId":"box/thread","startupRevision":1}"""))
+        val updated = StartupFrame.from(shell("""{"threadId":"box/thread","startupRevision":1,"needs":2}"""))
+        assertTrue(saved.readOnly)
+        assertFalse(current.readOnly)
+        assertFalse(saved == current)
+        assertEquals(current, updated)
+        val late = FrameJson.parseToJsonElement(controllerCommand("sidebar.action", JsonNull, false, saved.revision))
+        assertEquals(0L, late["startupRevision"].long)
+    }
+
+    @Test fun aHeldCachedEnterExpiresAcrossTheHandoff() {
+        val keys = StartupKeys<String>()
+        assertTrue(keys.consume("Enter", down = true, readOnly = true))
+        assertTrue(keys.consume("Enter", down = true, readOnly = false))
+        assertTrue(keys.consume("Enter", down = false, readOnly = false))
+        assertFalse(keys.consume("Enter", down = true, readOnly = false))
+        assertFalse(keys.consume("Enter", down = false, readOnly = false))
+    }
+
     @Test fun mergeRealStartupTraceWhenRequested() {
         // Optional timings from the Rust controller fixture, with no wall-clock assertions.
         val path = System.getenv("YAAC_STARTUP_TRACE") ?: return

@@ -282,6 +282,8 @@ pub enum HelloOutcome {
     /// Not answered yet.
     #[default]
     Pending,
+    /// The peer answered, but this window could not attach.
+    Rejected(String),
     /// The same build: attached.
     Attached,
     /// The window is newer than the running hub: ask it to shut down (`hub/shutdown`) and
@@ -341,6 +343,8 @@ pub struct HubState {
     /// Targets whose first thread index (`thread/sync`) has not answered since `hub/hello`:
     /// until it is empty, "no threads" may only mean "not loaded yet" (no first run).
     pub index_pending: std::collections::BTreeSet<TargetId>,
+    /// A full inbox snapshot has been applied on this attach.
+    pub inbox_loaded: bool,
     /// Whether the hub is listening on Tailscale now, as a line for Settings
     /// (`hub/settings/get`, then `hub/tailscale/status`).
     pub tailscale_status: Option<String>,

@@ -283,6 +283,7 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
     let mut insert = None;
     let mut paste_sequence = 0;
     let mut window_shown = false;
+    let mut android_visible_thread = None;
     let mut system_theme = None;
     let mut visible_pr_rows = Vec::new();
     let mut agent_rows_visible = false;
@@ -308,14 +309,8 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
                 *next = None;
             }
             drop(next);
-            // An offscreen fixture still shows its conversation in the captured frame.
-            app.client.set_showing(
-                ((window_shown || scene.is_some()) && !app.ui.settings)
-                    .then(|| selected_thread(&app).filter(|key| app.browsers.chat_visible(key)).cloned())
-                    .flatten()
-                    .into_iter()
-                    .collect(),
-            );
+            app.client.set_showing(presented_thread(&app, window_shown || scene.is_some(),
+                android_visible_thread.as_ref()).into_iter().collect());
             let mut output = ctx.run_ui(
                 egui::RawInput {
                     system_theme,
@@ -544,7 +539,14 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
                 let command = string(&frame, "command");
                 let payload = &frame["payload"];
                 let stale = app.startup_frame_pending() || app.startup_loading() || frame["startupStale"] == true;
-                if !yaac_core::startup::command_allowed(stale, command) { continue; }
+                if !yaac_core::startup::frame_command_allowed(stale, frame["startupRevision"].as_u64(), app.startup_revision(), command) {
+                    continue;
+                }
+                if command == "shell.threadVisible" {
+                    android_visible_thread = optional_string(payload, "id").and_then(|id| key(&app, id));
+                    once = true;
+                    continue;
+                }
                 if command == "shell.startupSurface" {
                     app.startup_surface(payload["chat"] == true);
                     once = true;
@@ -735,6 +737,28 @@ fn write_frame(stdout: &mut impl Write, frame: &Value) -> io::Result<()> {
     stdout.flush()
 }
 
+fn presented_thread(app: &YaacApp, shown: bool, android_visible: Option<&ThreadKey>) -> Option<ThreadKey> {
+    if !shown || app.ui.settings || app.startup_frame_pending() || app.startup_loading() { return None; }
+    selected_thread(app).filter(|key| {
+        app.browsers.chat_visible(key) && (app.ui.platform != yaac_core::input::Platform::Android
+            || android_visible == Some(*key))
+    }).cloned()
+}
+
+#[cfg(test)]
+#[test]
+fn android_marks_the_thread_showing_only_after_the_fresh_chat_is_presented() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::demo_app(&ctx);
+    app.ui.platform = yaac_core::input::Platform::Android;
+    let selected = selected_thread(&app).unwrap().clone();
+    assert!(presented_thread(&app, true, None).is_none(), "compact list");
+    assert!(presented_thread(&app, false, Some(&selected)).is_none(), "background activity");
+    assert_eq!(presented_thread(&app, true, Some(&selected)), Some(selected.clone()));
+    app.ui.settings = true;
+    assert!(presented_thread(&app, true, Some(&selected)).is_none(), "settings over chat");
+}
+
 fn view(
     app: &YaacApp,
     settings_target: Option<&yaac_protocol::TargetId>,
@@ -770,6 +794,8 @@ fn view(
         "startupStale": app.startup_stale(),
         "startupChat": app.startup_chat(),
         "startupLoading": app.startup_loading(),
+        "startupReady": app.startup_ready(),
+        "startupRevision": app.startup_revision(),
         "focusSearch": app.ui.focus_search,
         "demo": app.demo.is_some(), "trayOnClose": app.ui.tray_on_close,
         "scenes": Scene::ALL.into_iter().enumerate().map(|(id, s)| json!({ "id": id, "label": s.label() })).collect::<Vec<_>>(),
@@ -782,6 +808,7 @@ fn view(
         "hub": {
             "reachable": footer.reachable, "up": footer.up, "down": footer.down,
             "attached": state.hub.attached, "unreachable": app.hub_unreachable(),
+            "error": state.hub.last_error,
             "movedFrom": state.hub.moved_from,
             "hubKind": state.hub.hub_kind,
             "build": state.hub.build,

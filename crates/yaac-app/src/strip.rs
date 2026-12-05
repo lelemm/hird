@@ -14,7 +14,7 @@ use yaac_core::attention::{AttentionMap, Mark};
 use yaac_core::commands::Cmd;
 use yaac_core::design::{Interaction, icon, row, space, text};
 use yaac_core::hover::Region;
-use yaac_core::sidebar::{Section, SectionKind, needs_you};
+use yaac_core::sidebar::{Section, SectionKind};
 
 use crate::app::{Action, Menu, YaacApp};
 use crate::ux;
@@ -86,7 +86,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
     let mut foot = side.bottom() - row::INSET - CELL;
     let panel = crate::limits_ui::panel(ui, app, now).unwrap_or_default();
     let usage = crate::limits_ui::usage(&panel);
-    let needs = needs_you(&app.client.state, map, now).len();
+    let needs = app.needs_count(map, now);
     let status_height = CELL + USAGE_H * usage.len() as f32;
     let notice_bottom = if notice_in_chat {
         side.bottom() - row::INSET

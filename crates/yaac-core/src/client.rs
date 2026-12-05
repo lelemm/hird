@@ -646,6 +646,13 @@ impl Client {
         self.request(attach::names::HELLO, json!(hello), Call::Hello);
     }
 
+    fn reject_hello(&mut self, message: String) {
+        self.link = Box::new(crate::link::DetachedLink);
+        self.state.hub.attached = false;
+        self.state.hub.last_error = Some(message.clone());
+        self.state.hub.outcome = HelloOutcome::Rejected(message);
+    }
+
     /// Fail the old link's unanswered calls as uncertain while keeping the window's state.
     pub fn connection_lost(&mut self) {
         self.load.stop.pending = None;
@@ -661,6 +668,7 @@ impl Client {
         self.state.hub.reconnecting = true;
         self.state.hub.outcome = HelloOutcome::Pending;
         self.state.hub.index_pending.clear();
+        self.state.hub.inbox_loaded = false;
         self.resubscribe_after_read.clear();
         for record in &mut self.state.targets {
             record.commands_current = false;
@@ -684,7 +692,7 @@ impl Client {
         self.refresh_host_update_notice();
         let error = ErrorObject::new(ErrorCode::OutcomeUnknown, "connection lost");
         for (_, call) in std::mem::take(&mut self.pending) {
-            self.on_error(call, &error);
+            if !matches!(call, Call::Hello) { self.on_error(call, &error); }
         }
         self.voice_finish(Some(error.message.clone()));
         self.voice_call_finish(Some(error.message));
@@ -1377,11 +1385,14 @@ impl Client {
             Call::ImportTheme(_) | Call::ImportBlobBegin { .. } | Call::ImportBlobStep(_) | Call::ImportBlobEnd { .. }
             | Call::ImportFont(_) | Call::FontsList | Call::FontRead { .. } => self.on_import_result(call, result),
             Call::Hello => {
-                let Ok(hello) = serde_json::from_value::<HelloResult>(result) else { return };
+                let Ok(hello) = serde_json::from_value::<HelloResult>(result) else {
+                    self.reject_hello("The hub returned an invalid hello.".into());
+                    return;
+                };
                 if let Some(expected) = &self.expected_hub_id
                     && hello.hub_id.as_ref() != Some(expected)
                 {
-                    self.state.hub.last_error = Some("This address answered as a different hub.".into());
+                    self.reject_hello("This address answered as a different hub.".into());
                     return;
                 }
                 self.expected_hub_id = hello.hub_id.clone().filter(|id| !id.is_empty());
@@ -2393,7 +2404,10 @@ impl Client {
                         }
                         HelloOutcome::Pending
                     }
-                    _ => HelloOutcome::Pending,
+                    _ => {
+                        self.reject_hello(error.message.clone());
+                        return;
+                    }
                 };
                 self.state.hub.last_error = Some(error.message.clone());
             }
@@ -3072,7 +3086,7 @@ impl Client {
 
     /// All index pages, visible project names, and view flags from this attach have settled.
     pub fn startup_index_ready(&self) -> bool {
-        self.state.hub.attached && self.state.hub.index_pending.is_empty()
+        self.state.hub.attached && self.state.hub.inbox_loaded && self.state.hub.index_pending.is_empty()
             && !self.pending.values().any(|call| matches!(call, Call::View | Call::Projects(_) | Call::Providers(_)))
     }
 
@@ -4758,6 +4772,47 @@ struct FindHit {
 #[cfg(test)]
 mod index_tests {
     use super::*;
+
+    #[test]
+    fn a_hello_refusal_or_reused_address_never_is_an_attached_hub() {
+        let client = || Client::new(Box::new(crate::link::DetachedLink), "test", ClientId::new("window"));
+        let mut wrong = client();
+        wrong.expect_hub(Some("saved-hub".into()));
+        wrong.on_result(Call::Hello, json!({"hubId":"another-hub","build":"test","targets":[]}));
+        assert!(matches!(&wrong.state.hub.outcome, HelloOutcome::Rejected(reason) if reason.contains("different hub")));
+        assert!(!wrong.state.hub.attached);
+        assert_eq!(wrong.expected_hub_id(), Some("saved-hub"));
+
+        let mut malformed = client();
+        malformed.on_result(Call::Hello, json!({}));
+        assert!(matches!(malformed.state.hub.outcome, HelloOutcome::Rejected(_)));
+        let mut refused = client();
+        refused.on_error(Call::Hello, &ErrorObject::new(ErrorCode::InvalidParams, "refused"));
+        assert_eq!(refused.state.hub.outcome, HelloOutcome::Rejected("refused".into()));
+    }
+
+    #[test]
+    fn startup_readiness_waits_for_a_valid_inbox_list() {
+        let mut client = Client::new(Box::new(crate::link::DetachedLink), "test", ClientId::new("window"));
+        client.pending.clear();
+        client.state.hub.attached = true;
+        client.load_inboxes();
+        assert!(!client.startup_index_ready());
+        assert!(!client.startup_inbox_needs_retry());
+        client.pending.clear();
+        client.on_result(Call::Inboxes, json!({}));
+        assert!(!client.startup_index_ready());
+        assert!(client.startup_inbox_needs_retry());
+
+        client.on_result(Call::Inboxes, json!({"targets":[{"target":"box","requests":[{
+            "requestId":"wait","state":"pending","requestKind":"question","questions":[]
+        }]}]}));
+        assert!(client.startup_index_ready());
+        assert!(client.state.inbox.request(&"box".into(), &"wait".into()).is_some());
+        client.connection_lost();
+        assert!(!client.startup_index_ready());
+    }
+
 
     #[test]
     fn index_pages_are_visible_before_completion_and_keep_newer_pushes() {

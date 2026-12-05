@@ -90,8 +90,8 @@ fn frame(controller: &ViewController, timeout: Duration) -> Option<Value> {
     serde_json::from_str(&controller.wait_frame(timeout)?).ok()
 }
 
-fn command(controller: &ViewController, name: &str, payload: Value, stale: bool) {
-    controller.command(&json!({"command": name, "payload": payload, "startupStale": stale}).to_string()).unwrap();
+fn command(controller: &ViewController, name: &str, payload: Value, stale: bool, revision: u64) {
+    controller.command(&json!({"command": name, "payload": payload, "startupStale": stale, "startupRevision": revision}).to_string()).unwrap();
 }
 
 fn until(controller: &ViewController, views: &mut Views, mut done: impl FnMut(&Views) -> bool) {
@@ -145,8 +145,8 @@ fn android_startup_keeps_the_sidebar_and_reconciles_with_a_fresh_tail() {
     let controller = start(&hub.address, data.clone());
     let mut live = observe(&controller, began, &mut baseline_trace);
     assert_eq!(live.count(), 120);
-    command(&controller, "sidebar.open", json!({"id":"fixture/t120"}), false);
-    command(&controller, "shell.startupSurface", json!({"chat":true}), false);
+    command(&controller, "sidebar.open", json!({"id":"fixture/t120"}), false, 0);
+    command(&controller, "shell.startupSurface", json!({"chat":true}), false, 0);
     until(&controller, &mut live, |v| v.transcript["rows"].as_array().is_some_and(|rows| !rows.is_empty()));
     controller.stop();
     assert!(data.join("startup-shell.json").is_file());
@@ -167,7 +167,7 @@ fn android_startup_keeps_the_sidebar_and_reconciles_with_a_fresh_tail() {
     assert_eq!(cached.shell["threadId"], "fixture/t120");
     assert_eq!(cached.shell["startupChat"], true);
     assert!(cached.transcript["rows"].to_string().contains("newest reply"));
-    command(&controller, "sidebar.open", json!({"id":"fixture/t99"}), true);
+    command(&controller, "sidebar.open", json!({"id":"fixture/t99"}), true, 0);
 
     let end = began + Duration::from_secs(2);
     let mut changes = vec![(first, 120)];
@@ -194,9 +194,9 @@ fn android_startup_keeps_the_sidebar_and_reconciles_with_a_fresh_tail() {
         layout.iter().flat_map(|(_, rows)| rows).filter(|row| row.as_str() != excluded).cloned().collect::<Vec<_>>()
     };
     assert_eq!(stable(&old_order, "fixture/t118"), stable(&new_order, "fixture/t121"));
-    command(&controller, "sidebar.open", json!({"id":"fixture/t99"}), true);
+    command(&controller, "sidebar.open", json!({"id":"fixture/t99"}), true, 0);
     // A fresh navigation after the delayed command proves the action channel still works.
-    command(&controller, "sidebar.open", json!({"id":"fixture/t100"}), false);
+    command(&controller, "sidebar.open", json!({"id":"fixture/t100"}), false, cached.shell["startupRevision"].as_u64().unwrap());
     until(&controller, &mut cached, |v| {
         assert_ne!(v.shell["threadId"], "fixture/t99", "a stale click escaped the controller");
         v.shell["threadId"] == "fixture/t100"

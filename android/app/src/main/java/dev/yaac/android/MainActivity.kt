@@ -25,6 +25,10 @@ import androidx.compose.runtime.LaunchedEffect
 import dev.yaac.android.core.flag
 import dev.yaac.android.core.get
 import dev.yaac.android.core.list
+import dev.yaac.android.core.PendingShare
+import dev.yaac.android.core.StartupFrame
+import dev.yaac.android.core.StartupKeys
+import dev.yaac.android.core.nextShare
 import dev.yaac.android.core.startupChat
 import dev.yaac.android.core.str
 import dev.yaac.android.core.text
@@ -39,7 +43,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ClipboardManager
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -68,7 +78,7 @@ class MainActivity : ComponentActivity() {
     /** The selected hub's controller, or none while the connection screen is up (P404). */
     private val controller: Controller? get() = YaacRuntime.controller
     /** Something shared into YAAC, waiting for the user to choose its thread. */
-    private val share = mutableStateOf<dev.yaac.android.core.Share?>(null)
+    private val share = androidx.compose.runtime.mutableStateListOf<PendingShare>()
     /** A thread a notification asked to open; the UI shows it and clears this. */
     private val openRequest = mutableStateOf<String?>(null)
     /** Settings → Hubs… is open; Add a hub is open. */
@@ -130,9 +140,9 @@ class MainActivity : ComponentActivity() {
                         dev.yaac.android.core.LocalHubKey provides sel.localKey,
                         dev.yaac.android.ui.LocalOpenHubs provides ::openHubs,
                     ) {
-                        YaacApp(ctl.store, { name, payload, stale ->
-                            if (!stale) dev.yaac.android.ui.pane.ComposerCaret.observe(name, payload)
-                            ctl.send(name, payload, stale)
+                        YaacApp(ctl.store, { name, payload, origin ->
+                            if (!origin.readOnly) dev.yaac.android.ui.pane.ComposerCaret.observe(name, payload)
+                            ctl.send(name, payload, origin)
                         }, openRequest, onHubs = ::openHubs, onRetry = ::retry, share = share,
                             keepScreenOn = keepScreenOn, onKeepScreenOnChange = ::changeKeepScreenOn)
                     }
@@ -202,7 +212,7 @@ class MainActivity : ComponentActivity() {
                 }.getOrNull()
             }
             val s = dev.yaac.android.core.Share(text, paths)
-            if (!s.isEmpty) runOnUiThread { share.value = s }
+            if (!s.isEmpty) runOnUiThread { share.add(PendingShare(s)) }
         }, "yaac-share").start()
     }
 
@@ -286,18 +296,20 @@ private enum class Screen { List, Thread }
 @Composable
 private fun YaacApp(
     store: ViewStore,
-    dispatch: (String, Any?, Boolean) -> Unit,
+    dispatch: (String, Any?, StartupFrame) -> Unit,
     openRequest: androidx.compose.runtime.MutableState<String?>,
     onHubs: () -> Unit,
     onRetry: () -> Unit,
-    share: androidx.compose.runtime.MutableState<dev.yaac.android.core.Share?>,
+    share: androidx.compose.runtime.snapshots.SnapshotStateList<PendingShare>,
     keepScreenOn: Boolean,
     onKeepScreenOnChange: (Boolean) -> Unit,
 ) {
     val shell = store.view("shell")
     val stale = shell["startupStale"].flag()
     val waiting = shell["startupLoading"].flag()
-    val send: (String, Any?) -> Unit = { command, payload -> dispatch(command, payload, stale || waiting) }
+    val origin = StartupFrame.from(shell)
+    val startupKeys = remember(store) { StartupKeys<Key>() }
+    val send: (String, Any?) -> Unit = { command, payload -> dispatch(command, payload, origin) }
     YaacTheme(shell) {
         val clipboard: ClipboardManager = LocalClipboardManager.current
         val sendNow by rememberUpdatedState(send)
@@ -367,7 +379,9 @@ private fun YaacApp(
         val inputModifier = input.observe(threadId.takeUnless { settingsCover }, send)
         // Landscape puts the navigation bar (and a cutout) at the side: keep content clear of it.
         val sides = androidx.compose.foundation.layout.WindowInsetsSides.Horizontal
-        Box(Modifier.fillMaxSize().background(c.canvas).then(inputModifier)
+        Box(Modifier.fillMaxSize().background(c.canvas)
+            .onPreviewKeyEvent { startupKeys.consume(it.key, it.type == KeyEventType.KeyDown, origin.readOnly) }
+            .then(inputModifier)
             .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.navigationBars.only(sides))
             .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.displayCutout.only(sides))) {
             val thread: @Composable (Modifier, Boolean, Boolean) -> Unit = { m, compact, expanded ->
@@ -378,8 +392,19 @@ private fun YaacApp(
                     }
                 }
             }
-            androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
+            val shellSemantics = if (origin.readOnly) Modifier.clearAndSetSemantics {} else Modifier
+            androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize().then(shellSemantics)) {
                 val wide = maxWidth
+                val visibleThread = threadId.takeIf {
+                    !origin.readOnly && !settingsCover && (wide >= 600.dp || screen == Screen.Thread)
+                        && store.view("transcript")["threadId"].text == it
+                        && !store.view("transcript")["page"]["loading"].flag()
+                }
+                LaunchedEffect(origin, visibleThread) {
+                    if (origin.readOnly) return@LaunchedEffect
+                    if (visibleThread != null) androidx.compose.runtime.withFrameNanos { }
+                    send("shell.threadVisible", mapOf("id" to visibleThread))
+                }
                 if (wide >= 600.dp) {
                     // Medium and expanded width (A04): the list and the thread side by side, as the
                     // desktop does in a narrow window; one hairline between the regions.
@@ -431,7 +456,7 @@ private fun YaacApp(
             // A build mismatch is not "not connected": the card at the bottom explains it.
             if (conn?.mode == "hub" && shell != null && !shell["hub"]["reachable"].flag(true) && !shell["hub"]["mismatch"].flag()
                 && !waiting && (!stale || shell["hub"]["unreachable"].flag()))
-                HubDown(YaacRuntime.selected?.let { if (YaacRuntime.running.size > 1 || it.saved?.label != null) it.fullName else conn.hub } ?: "", shell["status"]["text"].text, onRetry, onHubs)
+                HubDown(YaacRuntime.selected?.let { if (YaacRuntime.running.size > 1 || it.saved?.label != null) it.fullName else conn.hub } ?: "", shell["hub"]["error"].text ?: shell["status"]["text"].text, onRetry, onHubs)
             // Builds that differ, across every saved hub (docs/17-updates.md): this phone to the
             // newest hub's build, each older hub to this phone's, yaacd waiting for idle.
             LaunchedEffect(shell) { dev.yaac.android.core.AppUpdates.observe(shell, BuildConfig.VERSION_NAME) }
@@ -444,12 +469,13 @@ private fun YaacApp(
         }
         shell["commander"].obj()?.let { CommanderSheet(it, navigate) }
         // Shared from another app: choose the thread (or a new one), then attach and append.
-        share.value?.let { sh ->
-            var target by remember(sh) { mutableStateOf<String?>(null) }
+        nextShare(share, shell)?.let { pending ->
+            val sh = pending.value
+            var target by remember(pending) { mutableStateOf<String?>(null) }
             val composer = store.view("composer")
             val composerKey = composer["key"].text
             val draftText = composer["localText"]?.str ?: composer["text"].str
-            if (target == null) dev.yaac.android.ui.ShareTargetSheet(store.view("sidebar"), sh, onDismiss = { share.value = null }) { id ->
+            if (target == null) dev.yaac.android.ui.ShareTargetSheet(store.view("sidebar"), sh, onDismiss = { share.remove(pending) }) { id ->
                 if (id == null) send("sidebar.new", null) else send("sidebar.open", mapOf("id" to id))
                 target = id ?: "draft"
             } else LaunchedEffect(composerKey) {
@@ -457,7 +483,7 @@ private fun YaacApp(
                 val ready = composerKey != null && (if (target == "draft") composerKey.startsWith("draft") else composerKey == "thread:$target")
                 if (ready) {
                     dev.yaac.android.core.shareCommands(composerKey!!, draftText, sh).forEach { (cmd, payload) -> send(cmd, payload) }
-                    share.value = null
+                    share.remove(pending)
                     listEntryThread = null
                     chosenScreen = Screen.Thread
                 }

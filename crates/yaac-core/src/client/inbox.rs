@@ -19,6 +19,16 @@ impl Client {
         self.request(attach::names::INBOX_LIST, json!({}), Call::Inboxes);
     }
 
+    /// A failed or malformed initial list can be refreshed without changing any request.
+    pub fn startup_inbox_needs_retry(&self) -> bool {
+        self.state.hub.attached && !self.state.hub.inbox_loaded
+            && !self.pending.values().any(|call| matches!(call, Call::Inboxes))
+    }
+
+    pub fn retry_startup_inbox(&mut self) {
+        if self.startup_inbox_needs_retry() { self.load_inboxes(); }
+    }
+
     pub(super) fn on_inboxes(&mut self, result: Value) {
         let Ok(list) = serde_json::from_value::<attach::InboxListResult>(result) else { return };
         let known: Vec<TargetId> = self.state.inbox.targets.keys().cloned().collect();
@@ -30,6 +40,7 @@ impl Client {
         for inbox in list.targets {
             self.state.inbox.replace(inbox);
         }
+        self.state.hub.inbox_loaded = true;
     }
 
     pub(super) fn on_inbox_changed(&mut self, params: Value) {

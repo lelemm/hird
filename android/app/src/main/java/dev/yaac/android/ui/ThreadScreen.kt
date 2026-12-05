@@ -46,6 +46,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.yaac.android.core.StartupFrame
 import dev.yaac.android.core.double
 import dev.yaac.android.core.flag
 import dev.yaac.android.core.get
@@ -67,13 +68,14 @@ fun ThreadScreen(
     browser: JsonElement? = null, side: SidePaneState? = null, expanded: Boolean = false,
 ) {
     var addingSide by remember { mutableStateOf(false) }
-    var visibleApproval by remember { mutableStateOf<String?>(null) }
+    val startup = StartupFrame.from(shell)
+    var visibleApproval by remember(startup) { mutableStateOf<String?>(null) }
     val c = LocalYaac.current
     val type = LocalType.current
-    var agentsOpen by remember { mutableStateOf(false) }
-    var agentsAtHidden by remember { mutableStateOf(false) }
-    var threadMenu by remember { mutableStateOf(false) }
-    var headerSheet by remember { mutableStateOf(false) }
+    var agentsOpen by remember(startup) { mutableStateOf(false) }
+    var agentsAtHidden by remember(startup) { mutableStateOf(false) }
+    var threadMenu by remember(startup) { mutableStateOf(false) }
+    var headerSheet by remember(startup) { mutableStateOf(false) }
     val threadId = transcript["threadId"].str
     val selectedThread = shell["threadId"].text
     val agentsOwner = agents["threadId"].text
@@ -203,16 +205,21 @@ fun ThreadScreen(
                 if (atEnd && newer != null && newer != requested) { requested = newer; send("transcript.page", mapOf("id" to "newer", "threadId" to threadId)) }
             }
             // The request cards on screen, so the hub does not notify them (as WPF reports them).
-            LaunchedEffect(listState, threadId) {
+            val currentSend by androidx.compose.runtime.rememberUpdatedState(send)
+            LaunchedEffect(listState, threadId, startup) {
+                if (startup.readOnly) return@LaunchedEffect
                 snapshotFlow {
-                    listState.layoutInfo.visibleItemsInfo.mapNotNull { info -> rows.getOrNull(info.index)?.get("requestLocation").obj() }
+                    listState.layoutInfo.visibleItemsInfo.mapNotNull { info -> currentRows.getOrNull(info.index)?.get("requestLocation").obj() }
                         .map { mapOf("target" to it["target"].str, "threadId" to it["threadId"].str, "requestId" to it["requestId"].str) }
-                }.distinctUntilChanged().collect { cards -> send("shell.visibleRequests", mapOf("cards" to cards)) }
+                }.distinctUntilChanged().collect { cards -> currentSend("shell.visibleRequests", mapOf("cards" to cards)) }
             }
-            androidx.compose.runtime.DisposableEffect(threadId) { onDispose { send("shell.visibleRequests", mapOf("cards" to emptyList<Any>())) } }
+            androidx.compose.runtime.DisposableEffect(threadId, startup) {
+                onDispose { if (!startup.readOnly) send("shell.visibleRequests", mapOf("cards" to emptyList<Any>())) }
+            }
             // The approval on screen, for the Commander's Allow once / Allow for the session / Deny.
-            LaunchedEffect(listState, threadId) {
-                snapshotFlow { listState.layoutInfo.visibleItemsInfo.firstNotNullOfOrNull { info -> rows.getOrNull(info.index)?.takeIf { it["kind"].str == "approval" }?.get("actionId").text } }
+            LaunchedEffect(listState, threadId, startup) {
+                if (startup.readOnly) return@LaunchedEffect
+                snapshotFlow { listState.layoutInfo.visibleItemsInfo.firstNotNullOfOrNull { info -> currentRows.getOrNull(info.index)?.takeIf { it["kind"].str == "approval" }?.get("actionId").text } }
                     .distinctUntilChanged().collect { visibleApproval = it }
             }
             val focusToken = transcript["focusToken"].scalar

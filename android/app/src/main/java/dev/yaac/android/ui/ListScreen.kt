@@ -50,6 +50,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.yaac.android.core.StartupFrame
 import dev.yaac.android.core.flag
 import dev.yaac.android.core.get
 import dev.yaac.android.core.int
@@ -70,11 +71,12 @@ import kotlinx.serialization.json.JsonPrimitive
 fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) -> Unit, openThread: (String) -> Unit, onNeeds: () -> Unit) {
     val c = LocalYaac.current
     val type = LocalType.current
-    var sortSheet by remember { mutableStateOf(false) }
-    var rowMenu by remember { mutableStateOf<JsonObject?>(null) }
-    var headerMenu by remember { mutableStateOf<JsonObject?>(null) }
-    var prOthers by remember { mutableStateOf<JsonObject?>(null) }
-    var prMenu by remember { mutableStateOf<JsonObject?>(null) }
+    val startup = StartupFrame.from(shell)
+    var sortSheet by remember(startup) { mutableStateOf(false) }
+    var rowMenu by remember(startup) { mutableStateOf<JsonObject?>(null) }
+    var headerMenu by remember(startup) { mutableStateOf<JsonObject?>(null) }
+    var prOthers by remember(startup) { mutableStateOf<JsonObject?>(null) }
+    var prMenu by remember(startup) { mutableStateOf<JsonObject?>(null) }
     var usageTip by remember { mutableStateOf<String?>(null) }
     val clipboard = LocalClipboardManager.current
     val listState = rememberLazyListState()
@@ -84,8 +86,8 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
     // a selection, a tap anywhere on a row does. The controller learns it through sidebar.selection.
     var selection by remember { mutableStateOf(listOf<String>()) }
     var rangeMode by remember { mutableStateOf(false) }
-    var moveSheet by remember { mutableStateOf(false) }
-    var selectionMenu by remember { mutableStateOf(false) }
+    var moveSheet by remember(startup) { mutableStateOf(false) }
+    var selectionMenu by remember(startup) { mutableStateOf(false) }
     val visibleIds = sections.filter { !it["collapsed"].flag() }.flatMap { it["rows"].objects }.map { it["id"].str }
     fun select(next: List<String>) {
         val clean = next.distinct().filter { it in visibleIds }
@@ -132,9 +134,11 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
 
     // The controller refreshes pull requests for the rows on screen (`shell.prVisible`).
     val currentSections by rememberUpdatedState(sections)
-    LaunchedEffect(listState) {
+    val currentSend by rememberUpdatedState(send)
+    LaunchedEffect(listState, startup) {
+        if (startup.readOnly) return@LaunchedEffect
         snapshotFlow { listState.layoutInfo.visibleItemsInfo.mapNotNull { (it.key as? String)?.removePrefix("row:")?.takeIf { _ -> (it.key as String).startsWith("row:") } } }
-            .distinctUntilChanged().debounce(250).collect { ids -> send("shell.prVisible", mapOf("ids" to ids, "agentsVisible" to false)) }
+            .distinctUntilChanged().debounce(250).collect { ids -> currentSend("shell.prVisible", mapOf("ids" to ids, "agentsVisible" to false)) }
     }
 
     Column(Modifier.fillMaxSize().background(c.panel).statusBarsPadding()) {
@@ -188,7 +192,7 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
                         SectionHeader(header, section["collapsed"].flag(), outlined = dragAt != null && hoverSection == sid,
                             onToggle = { ActionItem.of(header?.get("toggle"))?.takeIf { it.enabled }?.let { send("sidebar.action", mapOf("action" to it.id, "ids" to emptyList<String>(), "sectionId" to sid)) } },
                             onPrimary = { a -> send("sidebar.action", mapOf("action" to a.id, "ids" to emptyList<String>(), "sectionId" to sid)) },
-                            onHold = { if (header?.get("actions").list.isNotEmpty()) headerMenu = JsonObject(mapOf("sectionId" to JsonPrimitive(sid), "header" to (header ?: JsonObject(emptyMap())))) },
+                            onHold = { if (!startup.readOnly && header?.get("actions").list.isNotEmpty()) headerMenu = JsonObject(mapOf("sectionId" to JsonPrimitive(sid), "header" to (header ?: JsonObject(emptyMap())))) },
                         )
                     }
                     if (!section["collapsed"].flag()) {
@@ -199,7 +203,7 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
                                 drag = dragHandler,
                                 onMark = { toggle(rid) },
                                 onOpen = { if (selection.isNotEmpty()) toggle(rid) else { send("sidebar.open", mapOf("id" to rid)); openThread(rid) } },
-                                onHold = { rowMenu = row },
+                                onHold = { if (!startup.readOnly) rowMenu = row },
                                 prAction = { action, number -> send("pr.action", mapOf("id" to row["id"].str, "action" to action, "number" to number)) },
                                 prOthers = { prOthers = row }, prMenu = { prMenu = row })
                         }

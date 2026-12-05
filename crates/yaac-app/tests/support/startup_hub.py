@@ -50,6 +50,8 @@ class Attach(socketserver.StreamRequestHandler):
             time.sleep(.25)
             return dict(build=params["build"], hubId="startup-fixture", hostName="Startup fixture",
                         clientId="fixture-window", targets=[TARGET])
+        if method == "hub/inbox/list":
+            return dict(targets=[])
         if method == "hub/uiState/get":
             return dict(values={"grouping": {"machine": False, "project": True, "worktree": False}})
         if method == "hub/notifications/subscribe":

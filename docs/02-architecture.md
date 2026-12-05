@@ -81,17 +81,22 @@ unreadable file takes the ordinary attach path.
 
 The saved view includes project groups, the visible ordering, pin and unread flags,
 attention counts, the last selected conversation and its recent conversational text. The
-cached tail is capped at 40 items and 128 KiB of text. The full file is capped at 8 MiB.
-Only the display projection of targets and providers is stored. The file excludes
-credentials and account metadata, request bodies and answers, tool data, attachments,
-drafts and journal positions. The hub's cache remains hub-owned.
+cached tail is capped at 12 items and 16 KiB of text. The full file is capped at 8 MiB.
+The snapshot stores display metadata, thread titles and a limited portion of ordinary
+user and agent message text of the kind already stored in the hub's local transcript
+cache. A title or message can contain sensitive text pasted by the user. The projection
+omits connection credentials, account metadata, structured request bodies and answers,
+tool data, attachments, drafts and journal positions. On Unix the snapshot file has
+mode 0600, and Android stores it inside the app-private cache directory. The hub's
+cache remains hub-owned.
 
 A saved frame is read-only. The real controller attaches through the ordinary protocol
-and applies replies and notifications in the background. Once the index, projects, view
-preferences and the selected conversation's initial load settle, the controller publishes
-the current shell together. A removed row disappears and a new row follows existing rows
-in its section. The surviving sections and rows retain their saved relative positions
-until the ordering or grouping choice changes. Android receives the changed sidebar
+and applies replies and notifications in the background. The controller publishes the
+current shell together once the index, projects, view preferences, inbox and initial
+conversation load are ready. A removed row disappears and a new row follows existing rows
+in its section. Surviving sections and rows keep their saved relative positions during
+reconciliation. The next live ordering change uses the normal ordering, including
+attention and unread priority. Android receives the changed sidebar
 sections and the ordinary transcript delta. The first saved frame sends each provider logo
 once and excludes row menus. There is no startup transition animation.
 Commands from the saved frame expire even if they arrive after the switch. Native request
@@ -108,7 +113,7 @@ seconds.
 | Surface and method | First row before | First row from snapshot | Populated layouts before → after |
 | --- | ---: | ---: | ---: |
 | egui OpenGL on WSL Xvfb, median of three cold processes | 688 ms | 67 ms | 3 → 2 |
-| Android controller with its JVM frame merger, cold controller | 614 ms | 101 ms | 4 → 2 |
+| Android controller with its JVM frame merger, cold controller | 614 ms | 101 ms in the controlled run | 4 → 2 |
 
 For egui, the baseline is main at `d689740b`. The same 1200 × 800 viewport is sampled
 from the displayed X11 window. Its baseline also shows a project-only menu before the
@@ -128,6 +133,8 @@ presentation or enumerate intermediate layouts within two seconds.
 
 The subsequent compact frame reduced the first saved Android frame in the same fixture
 from 694 kB to 121 kB. The WSL controller and JVM numbers above include that change.
+A separate review run on a loaded WSL host measured 271 ms saved against 614 ms
+empty. These measurements describe their test conditions.
 
 The Android controller fixture can be run on demand with
 `cargo test -p yaac-app --no-default-features --features glow,hub --test startup_snapshot -- --ignored --nocapture`.

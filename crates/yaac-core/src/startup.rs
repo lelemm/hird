@@ -15,10 +15,10 @@ use crate::sidebar::{Section, SectionKind};
 use crate::state::{AppState, Selection, ViewPref};
 use crate::transcript::Transcript;
 
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 pub const MAX_BYTES: usize = 8 * 1024 * 1024;
-const TAIL_BYTES: usize = 128 * 1024;
-const TAIL_ITEMS: usize = 40;
+const TAIL_BYTES: usize = 16 * 1024;
+const TAIL_ITEMS: usize = 12;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -268,6 +268,40 @@ impl Order {
     }
 }
 
+/// Keep the saved order for the reconciliation and unchanged repaints. A subsequent
+/// change in the live order or an attention/unread flag restores the ordinary sort.
+#[derive(Debug)]
+pub struct HandoffOrder {
+    saved: Order,
+    first_live: Option<(Order, Vec<(bool, bool)>)>,
+    finished: bool,
+}
+
+impl HandoffOrder {
+    pub fn new(saved: Order) -> Self {
+        Self { saved, first_live: None, finished: false }
+    }
+
+    pub fn apply(&mut self, sections: &mut [Section], stale: bool) {
+        if self.finished { return; }
+        if !stale {
+            let live = (Order::capture(sections), sections.iter().flat_map(|s| &s.rows)
+                .map(|r| (r.display.attention.is_some(), r.display.unseen)).collect());
+            if self.first_live.as_ref().is_some_and(|before| before != &live) {
+                self.first_live = None;
+                self.finished = true;
+                return;
+            }
+            if self.first_live.is_none() { self.first_live = Some(live); }
+        }
+        self.saved.apply(sections);
+    }
+}
+
+pub fn frame_command_allowed(stale: bool, offered: Option<u64>, current: u64, command: &str) -> bool {
+    command_allowed(stale || (current != 0 && offered != Some(current)), command)
+}
+
 /// Renderer commands originating from a cached frame may arrive after reconciliation.
 /// Only lifecycle and viewport reports are safe in either order.
 pub fn command_allowed(stale_frame: bool, command: &str) -> bool {
@@ -402,12 +436,55 @@ mod tests {
     }
 
     #[test]
+    fn the_next_live_attention_change_restores_normal_ordering() {
+        let mut state = fixture();
+        let mut order = HandoffOrder::new(Order::capture(&ordered(&state)));
+        add(&mut state, "one", "First", 8);
+        let mut fresh = ordered(&state);
+        order.apply(&mut fresh, false);
+        assert_eq!(ids(&fresh), ["two", "one"]);
+        let mut same = ordered(&state);
+        order.apply(&mut same, false);
+        assert_eq!(ids(&same), ["two", "one"]);
+
+        state.threads.get_mut(&ThreadKey::new("box", "one")).unwrap().summary.state = yaac_protocol::ThreadState::NeedsAttention;
+        let mut attention = ordered(&state);
+        order.apply(&mut attention, false);
+        assert_eq!(ids(&attention), ["one", "two"]);
+    }
+
+    #[test]
+    fn cached_free_text_is_bounded_to_a_short_latest_tail() {
+        let mut state = fixture();
+        let key = ThreadKey::new("box", "one");
+        state.selection = Selection::Thread(key.clone());
+        let mut transcript = Transcript::new();
+        let message = |i: usize, text: String| serde_json::from_value(json!({
+            "id": format!("msg-{i}"), "turnId": "turn", "status": "completed",
+            "kind": "agentMessage", "text": text
+        })).unwrap();
+        let mut items: Vec<_> = (0..TAIL_ITEMS + 1).map(|i| message(i, format!("ordinary chat {i}"))).collect();
+        items.push(message(TAIL_ITEMS + 1, "X".repeat(TAIL_BYTES + 1)));
+        transcript.replace_all(items, 1);
+        transcript.position = Some(yaac_protocol::JournalPosition { epoch: yaac_protocol::Epoch(1), seq: yaac_protocol::Seq(2) });
+        state.transcripts.insert(key, transcript);
+        let snapshot = Snapshot::capture("local".into(), &state, &UiPrefs::default(), Order::default(), false, 0);
+        let text = String::from_utf8(snapshot.encode().unwrap()).unwrap();
+        assert!(!text.contains("ordinary chat 0"));
+        assert!(text.contains("ordinary chat 12"));
+        assert!(!text.contains(&"X".repeat(TAIL_BYTES)));
+    }
+
+    #[test]
     fn stale_ui_commands_require_a_new_click_and_live_notifications_keep_their_authority() {
         for cmd in ["composer.send", "request.answer", "sidebar.rowAction", "bulk.archive", "terminal.write"] {
             assert!(!command_allowed(true, cmd));
             assert!(command_allowed(false, cmd));
         }
         assert!(command_allowed(true, "shell.visible"));
+        assert!(!frame_command_allowed(false, Some(0), 1, "sidebar.action"));
+        assert!(!frame_command_allowed(false, None, 1, "sidebar.action"));
+        assert!(frame_command_allowed(false, Some(1), 1, "sidebar.action"));
         assert!(command_allowed(true, "shell.requestAction"));
         assert!(!command_allowed(true, "shell.visibleRequests"));
     }

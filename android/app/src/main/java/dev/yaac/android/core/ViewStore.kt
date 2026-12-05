@@ -230,10 +230,33 @@ class ViewStore {
     }
 }
 
-internal fun controllerCommand(command: String, payload: JsonElement, staleFrame: Boolean): String {
+internal fun controllerCommand(command: String, payload: JsonElement, staleFrame: Boolean, revision: Long? = null): String {
     val fields = linkedMapOf("command" to JsonPrimitive(command), "payload" to payload)
     if (staleFrame) fields["startupStale"] = JsonPrimitive(true)
+    if (revision != null) fields["startupRevision"] = JsonPrimitive(revision)
     return JsonObject(fields).toString()
+}
+
+internal data class StartupFrame(val readOnly: Boolean, val revision: Long?) {
+    companion object {
+        fun from(shell: JsonElement?) = StartupFrame(
+            shell == null || shell["startupLoading"].flag() || shell["startupStale"].flag(),
+            shell["startupRevision"].long,
+        )
+    }
+}
+
+/** A key first pressed over a saved frame expires with its repeats and release. */
+internal class StartupKeys<K> {
+    private val blocked = mutableSetOf<K>()
+
+    fun consume(key: K, down: Boolean, readOnly: Boolean): Boolean =
+        if (down) {
+            if (readOnly) blocked.add(key)
+            key in blocked
+        } else {
+            blocked.remove(key) || readOnly
+        }
 }
 
 internal fun startupChat(shell: JsonElement?): Boolean =
@@ -263,14 +286,20 @@ class Controller(private val transport: FrameTransport, val store: ViewStore) {
     }
 
     internal fun sendBrowser(command: String, payload: org.json.JSONObject) {
-        if (!stopped) transport.send(org.json.JSONObject().put("command", command).put("payload", payload).toString())
+        if (!stopped) {
+            val frame = StartupFrame.from(store.view("shell"))
+            val body = FrameJson.parseToJsonElement(payload.toString())
+            transport.send(controllerCommand(command, body, frame.readOnly, frame.revision))
+        }
     }
 
-    fun send(command: String, payload: Any? = null, staleFrame: Boolean = false) {
+    internal fun send(command: String, payload: Any? = null, origin: StartupFrame? = null) {
         if (android.util.Log.isLoggable("yaac-cmd", android.util.Log.DEBUG)) android.util.Log.d("yaac-cmd", command)
         val body = toJson(payload)
-        val stale = staleFrame || store.view("shell")["startupStale"].flag()
+        val current = StartupFrame.from(store.view("shell"))
+        val frame = origin ?: current
+        val stale = frame.readOnly || current.readOnly
         if (command == "composer.edit" && !stale) store.rememberComposerEdit(body)
-        transport.send(controllerCommand(command, body, stale))
+        transport.send(controllerCommand(command, body, stale, frame.revision))
     }
 }

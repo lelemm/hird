@@ -1226,6 +1226,7 @@ struct Cc {
 pub(crate) struct YaacApp {
     painting_startup: bool,
     startup_handoff: Option<u64>,
+    startup_revision: u64,
     pub client: Client,
     pub browsers: crate::preview_controller::Browsers,
     pub preview_ui: crate::preview_ui::Renderer,
@@ -1638,6 +1639,7 @@ impl YaacApp {
         let mut app = Self {
             painting_startup: false,
             startup_handoff: None,
+            startup_revision: 0,
             client,
             demo,
             scenario,
@@ -1714,7 +1716,8 @@ impl YaacApp {
     /// The address of the hub on another machine this window dials (`host:port`), if any.
     pub(crate) fn hub_unreachable(&self) -> bool {
         #[cfg(feature = "hub")]
-        return self.hub.as_ref().is_some_and(|h| h.lost_since.is_some());
+        return matches!(self.client.state.hub.outcome, HelloOutcome::Rejected(_))
+            || self.hub.as_ref().is_some_and(|h| h.lost_since.is_some());
         #[cfg(not(feature = "hub"))]
         false
     }

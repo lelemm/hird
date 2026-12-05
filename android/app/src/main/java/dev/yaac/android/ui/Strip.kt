@@ -35,6 +35,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.yaac.android.core.flag
+import dev.yaac.android.core.StartupFrame
 import dev.yaac.android.core.get
 import dev.yaac.android.core.list
 import dev.yaac.android.core.objects
@@ -54,7 +55,8 @@ import kotlinx.serialization.json.JsonPrimitive
 fun StripScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) -> Unit) {
     val c = LocalYaac.current
     val type = LocalType.current
-    var card by remember { mutableStateOf<JsonObject?>(null) }
+    val startup = StartupFrame.from(shell)
+    var card by remember(startup) { mutableStateOf<JsonObject?>(null) }
     Column(Modifier.width(64.dp).fillMaxHeight().background(c.panel).statusBarsPadding().navigationBarsPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
         val needs = (shell["needs"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0
         if (needs > 0) Box(Modifier.clip(RoundedCornerShape(6.dp)).clickable { send("shell.needs", null) }.padding(6.dp)) { T("!$needs", type.ui, c.failure, weight = FontWeight.Bold) }
@@ -76,7 +78,7 @@ fun StripScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?)
                     T(header?.get("label").str.take(14), type.small.copy(fontStyle = if (header?.get("temporary").flag()) FontStyle.Italic else FontStyle.Normal), c.muted,
                         maxLines = 1, modifier = Modifier.padding(vertical = 6.dp).upward())
                 }
-                items(rows, key = { "r:" + it["id"].str }) { row -> StripIcon(row, onOpen = { send("sidebar.open", mapOf("id" to row["id"].str)) }, onHold = { card = row }) }
+                items(rows, key = { "r:" + it["id"].str }) { row -> StripIcon(row, onOpen = { send("sidebar.open", mapOf("id" to row["id"].str)) }, onHold = { if (!startup.readOnly) card = row }) }
             }
         }
         // The rate-limit bars, one per group, as small vertical meters.

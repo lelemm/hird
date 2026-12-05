@@ -133,10 +133,10 @@ fn wpf_project_header_turns_discovery_off_and_on_again() {
     let item = |app: &YaacApp| {
         let snapshot = view(app, &AttentionMap::compute(&app.client.state), 0);
         let section = snapshot["sections"].as_array().unwrap().iter().find(|s| s["id"] == group).cloned()?;
-        section["header"]["actions"].as_array().unwrap().iter().find(|a| a["id"] == "section.discovery").map(|a| a["label"].as_str().unwrap().to_owned())
+        section["header"]["actions"].as_array().unwrap().iter().find(|a| a["id"].as_str().is_some_and(|id| id.starts_with("section.discovery."))).map(|a| a["label"].as_str().unwrap().to_owned())
     };
     assert_eq!(item(&app).as_deref(), Some(DISABLE_DISCOVERY));
-    command(&mut app, &ctx, "sidebar.action", &json!({ "action": "section.discovery", "sectionId": group })).unwrap();
+    command(&mut app, &ctx, "sidebar.action", &json!({ "action": "section.discovery.disable", "sectionId": group })).unwrap();
     let sent = |app: &YaacApp| app.demo.as_ref().unwrap().requests().into_iter()
         .filter(|(_, method, _)| method == yaac_protocol::methods::names::PROJECT_SET_DISCOVERY)
         .map(|(_, _, params)| params["enabled"].as_bool().unwrap()).collect::<Vec<_>>();
@@ -145,7 +145,7 @@ fn wpf_project_header_turns_discovery_off_and_on_again() {
     assert_eq!(app.client.state.project(&project).unwrap().discovery, Some(false), "project/updated brought the state");
     // The header stays, even if every thread left it, and now offers to resume.
     assert_eq!(item(&app).as_deref(), Some(RESUME_DISCOVERY));
-    command(&mut app, &ctx, "sidebar.action", &json!({ "action": "section.discovery", "sectionId": group })).unwrap();
+    command(&mut app, &ctx, "sidebar.action", &json!({ "action": "section.discovery.enable", "sectionId": group })).unwrap();
     assert_eq!(sent(&app), [false, true]);
     app.pump_demo();
     assert_eq!(item(&app).as_deref(), Some(DISABLE_DISCOVERY));
@@ -371,6 +371,52 @@ fn wpf_sidebar_footer_update_action_requires_outdated_components() {
     assert_eq!(app.ui.settings_page, yaac_core::settings::Page::About);
 }
 
+#[cfg(test)]
+#[test]
+fn android_section_menu_cannot_act_on_new_rows_or_invert_a_changed_setting() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::demo_app(&ctx);
+    app.ui.platform = yaac_core::input::Platform::Android;
+    let key = yaac_core::demo::threads::fix();
+    let project = app.client.state.project_of(&key).unwrap().id.clone();
+    let group = sidebar::section_of(&app.client.state, app.ui.grouping, &key).unwrap();
+    let menu = |app: &YaacApp, id: &str| {
+        let view = view(app, &AttentionMap::compute(&app.client.state), 0);
+        let section = view["sections"].as_array().unwrap().iter().find(|s| s["id"] == group).unwrap();
+        section["header"]["actions"].as_array().unwrap().iter().filter_map(|a| a["id"].as_str())
+            .find(|action| action.starts_with(id)).unwrap().to_owned()
+    };
+    let archive = menu(&app, "section.archiveAll@");
+    let discover = menu(&app, "section.discovery.disable@");
+    let mut extra = app.client.state.summary(&key).unwrap().clone();
+    extra.id = "new-startup-test-row".into();
+    app.client.state.upsert_summary(&key.target, extra);
+    assert!(section_action(&mut app, "section.archiveAll", &json!({"sectionId": group, "action": archive})).is_none());
+
+    app.client.state.projects.iter_mut().find(|p| p.id == project).unwrap().discovery = Some(false);
+    assert!(section_action(&mut app, "section.discovery.disable", &json!({"sectionId": group, "action": discover})).is_none());
+    let enable = menu(&app, "section.discovery.enable@");
+    assert!(matches!(section_action(&mut app, "section.discovery.enable", &json!({"sectionId": group, "action": enable})),
+        Some(Action::ProjectDiscovery(id, true)) if id == project));
+}
+
+fn section_revision(state: &yaac_core::state::AppState, section: &Section) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    section.id.hash(&mut hash);
+    let mut keys = section.action_keys();
+    keys.sort_unstable();
+    keys.hash(&mut hash);
+    section.header.as_ref().and_then(|h| state.header_discovery(h))
+        .map(|(_, enabled, project)| (enabled, project)).hash(&mut hash);
+    format!("{:016x}", hash.finish())
+}
+
+fn section_action_needs_revision(id: &str) -> bool {
+    matches!(id, "section.dismissAll" | "section.archiveAll" | "section.deleteAll" | "section.keepAll"
+        | "section.muteAll" | "section.discovery.enable" | "section.discovery.disable")
+}
+
 pub(super) fn view(app: &YaacApp, map: &AttentionMap, selection_epoch: u64) -> Value {
     let grouping = app.ui.grouping;
     let ordering = app.ui.ordering;
@@ -395,10 +441,10 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, selection_epoch: u64) -> V
                     SectionKind::DiscoveredSessions => discovery::session_label(s.count, !s.collapsed),
                     _ => format!("{} {}", if s.collapsed { "Expand" } else { "Collapse" }, h.left),
                 };
-                json!({ "id": "section.toggle", "label": label, "detail": label, "enabled": true })
+                json!({ "id": "section.toggle", "label": label, "detail": label, "enabled": !stale })
             });
             let target = h.machine.as_ref().and_then(|name| state.targets.iter().find(|t| t.entry.name.as_str() == name)).map(|t| &t.entry.id);
-            let retry = h.retry.then(|| target.map(|t| action(&format!("target.retry:{t}"), "Retry", true))).flatten();
+            let retry = (!stale && h.retry).then(|| target.map(|t| action(&format!("target.retry:{t}"), "Retry", true))).flatten();
             let mut actions = Vec::new();
             if crate::sidebar::new_thread_in_section(app, s).is_some() {
                 actions.push(action("section.newThread", "New Thread", true));
@@ -421,7 +467,7 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, selection_epoch: u64) -> V
             }
             if desktop {
                 if let Some(sessions) = &metrics.sessions {
-                    actions.push(action("section.discovered", &sessions.accessible_name, true));
+                    actions.push(action("section.discovered", &sessions.accessible_name, !stale));
                 }
                 if let Some(scope) = discovery::OlderScope::from_header(state, h) {
                     if discovery::older_unsupported(state, &scope) {
@@ -435,14 +481,15 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, selection_epoch: u64) -> V
                 }
             }
             // A user project's thread discovery (P428), last.
-            if let Some((label, _, _)) = state.header_discovery(h) {
+            if let Some((label, enabled, _)) = state.header_discovery(h) {
                 if !actions.is_empty() {
                     actions.push(action("", "", false));
                 }
-                actions.push(action("section.discovery", label, true));
+                let id = if enabled { "section.discovery.enable" } else { "section.discovery.disable" };
+                actions.push(action(id, label, true));
             }
             let session_toggle = s.discovery.as_ref().filter(|session| session.count > 0)
-                .map(|session| action("section.sessions", &discovery::session_label(session.count, session.revealed), true));
+                .map(|session| action("section.sessions", &discovery::session_label(session.count, session.revealed), !stale));
             if rail && !desktop {
                 actions.extend(session_toggle);
             }
@@ -455,9 +502,19 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, selection_epoch: u64) -> V
                 _ => metrics.name.clone(),
             };
             let session_toggle = metrics.sessions.map(|sessions| json!({
-                "action": action("section.discovered", &sessions.accessible_name, true),
+                "action": action("section.discovered", &sessions.accessible_name, !stale),
                 "count": sessions.count, "revealed": sessions.revealed,
             }));
+            if stale {
+                actions.clear();
+            } else if !desktop {
+                let revision = section_revision(state, s);
+                for action in &mut actions {
+                    if let Some(id) = action["id"].as_str().filter(|id| section_action_needs_revision(id)) {
+                        action["id"] = json!(format!("{id}@{revision}"));
+                    }
+                }
+            }
             json!({
                 "label": label, "machine": h.machine, "plainHeading": matches!(s.kind, SectionKind::DiscoveredProjects | SectionKind::DiscoveredSessions), "connection": h.connection.as_ref().map(|(_, s)| s),
                 "tone": h.connection.as_ref().map(|(mark, _)| tone(*mark)), "temporary": h.temporary,
@@ -503,7 +560,7 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, selection_epoch: u64) -> V
                 "logo": logo.map(|(logo, _)| crate::logos::source(logo).0), "logoColor": color,
             })
         }).collect();
-        let drop = if moving::can_drag(grouping) && s.kind == SectionKind::Group {
+        let drop = if !stale && moving::can_drag(grouping) && s.kind == SectionKind::Group {
             let result = moving::drop_on(state, grouping, s, &picked);
             let allowed = picked.is_empty() || matches!(result, Drop::Move { .. });
             let detail = match result { Drop::Refused(reason) => Some(reason), _ => None };
@@ -512,7 +569,7 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, selection_epoch: u64) -> V
             None
         };
         let sessions = s.discovery.as_ref().filter(|session| session.count > 0).map(|session| json!({
-            "action": action("section.sessions", &discovery::session_label(session.count, session.revealed), true),
+            "action": action("section.sessions", &discovery::session_label(session.count, session.revealed), !stale),
             "captionAt": session.caption_at,
             "caption": discovery::DISCOVERED_CAPTION,
         }));
@@ -521,7 +578,7 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, selection_epoch: u64) -> V
                 OlderLine::Fetch => {
                     let reason = discovery::older_unavailable(state, &scope);
                     json!({"id": "section.olderFetch", "label": discovery::older_fetch_label(state, &scope),
-                        "enabled": reason.is_none(), "detail": reason})
+                        "enabled": !stale && reason.is_none(), "detail": reason})
                 }
                 OlderLine::Status(label, failed) => json!({"id": "status", "title": label,
                     "tone": if failed { "failed" } else { "" }}),
@@ -564,7 +621,7 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, selection_epoch: u64) -> V
         "searchError": find.and_then(|f| f.error.as_deref()),
         "searchEmpty": find.is_some_and(|f| f.results.is_empty() && !f.loading && f.error.is_none()),
         "searchMore": find.filter(|f| f.cursor.is_some() && !f.loading).map(|_| action("search.more", "More results", true)),
-        "newThread": action("new", "New", !state.targets.is_empty()),
+        "newThread": action("new", "New", !stale && !state.targets.is_empty()),
         "grouping": [
             check("group.machine", "Group by machine", grouping.machine),
             check("group.project", "Group by project", grouping.project),
@@ -652,7 +709,9 @@ pub(super) fn command(
         }
         _ => {}
     }
-    let id = string(p, "action");
+    let offered = string(p, "action");
+    let id = offered.split_once('@').map(|(id, _)| id)
+        .filter(|id| section_action_needs_revision(id)).unwrap_or(offered);
     let grouping = &mut app.ui.grouping;
     let ordering = &mut app.ui.ordering;
     let action = match id {
@@ -719,7 +778,7 @@ pub(super) fn command(
         | "section.deleteAll"
         | "section.keepAll"
         | "section.muteAll"
-        | "section.discovery" => section_action(app, id, p),
+        | "section.discovery.enable" | "section.discovery.disable" => section_action(app, id, p),
         _ => {
             let Some(&(op, _)) = MENU_ACTIONS.iter().find(|(_, menu_id)| *menu_id == id) else {
                 return Err(format!("Unavailable preview menu action {id}"));
@@ -756,6 +815,12 @@ fn section_action(app: &mut YaacApp, id: &str, p: &Value) -> Option<Action> {
     let section = crate::sidebar::sections_for_query(app, &attention, app.now(), query)
         .into_iter()
         .find(|s| s.id == string(p, "sectionId"))?;
+    if app.ui.platform == yaac_core::input::Platform::Android && section_action_needs_revision(id)
+        && string(p, "action").split_once('@').map(|(_, revision)| revision) != Some(section_revision(state, &section).as_str())
+    {
+        app.client.notice("This section changed. Open its menu again.");
+        return None;
+    }
     match id {
         "section.sessions" | "section.discovered" if section.discovery.as_ref().is_some_and(|d| d.count > 0) => {
             crate::sidebar::toggle_discovered_sessions(app, &section);
@@ -815,10 +880,10 @@ fn section_action(app: &mut YaacApp, id: &str, p: &Value) -> Option<Action> {
                 Action::OpenBulkMute(keys)
             });
         }
-        // What the item says now decides what it does, never a value from an older frame.
-        "section.discovery" => {
-            let (_, on, project) = state.header_discovery(section.header.as_ref()?)?;
-            return Some(Action::ProjectDiscovery(project, on));
+        "section.discovery.enable" | "section.discovery.disable" => {
+            let (_, offered, project) = state.header_discovery(section.header.as_ref()?)?;
+            let enabled = id == "section.discovery.enable";
+            return (offered == enabled).then_some(Action::ProjectDiscovery(project, enabled));
         }
         "section.toggle" if crate::sidebar::can_toggle_section(app, &section) => {
             crate::sidebar::toggle_section(app, &section);

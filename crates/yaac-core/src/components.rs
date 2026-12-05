@@ -51,6 +51,7 @@ pub fn components(state: &AppState, window_build: &str) -> Vec<Component> {
             out[0].status = ComponentStatus::Outdated(message.clone());
             Component { name: "Hub".into(), build: state.hub.build.clone(), status: ComponentStatus::Current }
         }
+        HelloOutcome::Rejected(message) => Component { name: "Hub".into(), build: None, status: ComponentStatus::Unknown(message.clone()) },
         HelloOutcome::Pending => Component { name: "Hub".into(), build: None, status: ComponentStatus::Unknown("not reached yet".into()) },
     };
     out.push(hub);
