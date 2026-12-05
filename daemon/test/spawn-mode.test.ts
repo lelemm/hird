@@ -170,6 +170,10 @@ test("a worker keeps its mode when its parent's changes later", async () => {
     const parent = await parentIn(d, c, "a-edits");
     assert.equal((await spawn(d, parent, {})).isError, false);
     const child = await childOf(d, parent);
+    // The worker's first result starts a turn in the idle parent.
+    await until(() => d.mesh.store.all().some(r => r.inbox && r.sender === child && r.recipient === parent &&
+      r.message.kind === "result" && r.inState === "consumed"), "the worker's result delivered to the parent");
+    await untilIdle(d, parent);
     await c.request("turn/start", { opId: "op-later", threadId: parent, mode: "a-bypass", input: text("/fake say now bypass") });
     await until(async () => (await modeOf(d, parent)) === "a-bypass", "the parent in its new mode");
     await untilIdle(d, parent);

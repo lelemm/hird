@@ -196,9 +196,7 @@ test("a raised request crosses both files before it is visible or answerable", a
   const c = await client(daemon);
   let release!: () => void;
   const held = new Promise<void>((finish) => { release = finish; });
-  let arrived!: () => void;
-  const barrier = new Promise<void>((found) => { arrived = found; });
-  const fsync = fs.fsync;
+  const sync = Persistence.prototype.syncOpenFile;
   let copyReady = false;
   let threadId = "";
   try {
@@ -208,25 +206,30 @@ test("a raised request crosses both files before it is visible or answerable", a
     await waitTurnDone(c, threadId, started.turnId);
     const rt = daemon.core.thread(threadId)!;
     await until(() => !rt.activeTurn);
+    await rt.journal!.drain();
     const events = path.join(rt.journal!.dir, "events.jsonl");
-    const inode = fs.statSync(events);
     const durableEvents = fs.readFileSync(events);
     const requestId = "held-durability";
     let heldOnce = false;
-    fs.fsync = ((fd: number, callback: Parameters<typeof fsync>[1]) => {
-      const stat = fs.fstatSync(fd);
-      if (heldOnce || stat.ino !== inode.ino || stat.dev !== inode.dev) return fsync(fd, callback);
-      heldOnce = true;
-      arrived();
-      void held.then(() => fsync(fd, callback));
-    }) as typeof fsync;
-    syncBuiltinESMExports();
+    Persistence.prototype.syncOpenFile = async function(fd, kind, directory) {
+      if (!heldOnce && kind === "journal/events.jsonl") {
+        const opened = fs.fstatSync(fd);
+        const owner = fs.statSync(events, { throwIfNoEntry: false });
+        // The finishing turn can also sync this journal. Hold the request's own batch.
+        if (owner && opened.ino === owner.ino && opened.dev === owner.dev &&
+            fs.readFileSync(events, "utf8").includes(`"id":"request:${requestId}"`)) {
+          heldOnce = true;
+          await held;
+        }
+      }
+      return sync.call(this, fd, kind, directory);
+    };
 
     const eventsBefore = rt.journal!.headSeq;
     const fake = fakeOf(daemon);
     fake.events.emit({ type: "requestRaised", thread: rt.record.native, requestId, turnId: started.turnId,
       request: { requestKind: "question", questions: [{ id: "q", text: "Continue?", options: [] }] } });
-    await barrier;
+    await until(() => heldOnce, "the raised request to reach its journal barrier");
     assert.match(fs.readFileSync(path.join(rt.dir, "requests.json"), "utf8"), /held-durability/);
     assert.equal(rt.requests.has(requestId), false);
     assert.equal(rt.journal!.headSeq, eventsBefore);
@@ -253,8 +256,7 @@ test("a raised request crosses both files before it is visible or answerable", a
       rows.findIndex(({ event }) => event.type === "itemCompleted" && event.item.id === "after-question"));
   } finally {
     release();
-    fs.fsync = fsync;
-    syncBuiltinESMExports();
+    Persistence.prototype.syncOpenFile = sync;
     await c.close();
     await daemon.stop("test cleanup");
   }
