@@ -50,6 +50,32 @@ class StartupSnapshotTest {
         assertFalse(FrameJson.parseToJsonElement(fresh)["startupStale"].flag())
     }
 
+    @Test fun mergeRealStartupTraceWhenRequested() {
+        // Optional timings from the Rust controller fixture, with no wall-clock assertions.
+        val path = System.getenv("YAAC_STARTUP_TRACE") ?: return
+        val traces = FrameJson.parseToJsonElement(java.io.File(path).readText())
+        for (kind in listOf("empty", "saved")) {
+            val merger = FrameMerger()
+            var previous = emptyList<List<String?>>()
+            val changes = mutableListOf<Long>()
+            for (entry in traces[kind].list) {
+                val started = System.nanoTime()
+                val update = merger.merge(entry["frame"].toString())
+                val sidebar = update?.views?.toMap()?.get("sidebar") ?: continue
+                val layout = sidebar["sections"].list.mapNotNull { section ->
+                    val rows = section["rows"].list.map { it["id"].text }
+                    if (rows.isEmpty()) null else listOf(section["id"].text) + rows
+                }
+                if (layout != previous && layout.isNotEmpty()) {
+                    changes += entry["micros"].long!! + (System.nanoTime() - started) / 1000
+                    previous = layout
+                }
+            }
+            assertTrue(changes.isNotEmpty())
+            println("Android startup $kind merged sidebar changes in µs $changes")
+        }
+    }
+
     @Test fun hubModeKeepsItsLocalCachePathSeparateFromDrafts() {
         val config = FrameJson.parseToJsonElement(controllerConfig(
             Connection("hub", hub = "127.0.0.1:17801"),

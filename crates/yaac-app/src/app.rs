@@ -1225,6 +1225,7 @@ struct Cc {
 /// The window.
 pub(crate) struct YaacApp {
     painting_startup: bool,
+    startup_handoff: Option<u64>,
     pub client: Client,
     pub browsers: crate::preview_controller::Browsers,
     pub preview_ui: crate::preview_ui::Renderer,
@@ -1636,6 +1637,7 @@ impl YaacApp {
         }
         let mut app = Self {
             painting_startup: false,
+            startup_handoff: None,
             client,
             demo,
             scenario,
@@ -3536,9 +3538,12 @@ impl YaacApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
         #[cfg(feature = "hub")]
-        self.hub_upkeep();
-        #[cfg(feature = "hub")]
-        self.startup_upkeep();
+        {
+            let showing_saved_shell = self.startup_frame_pending();
+            self.hub_upkeep();
+            self.startup_upkeep();
+            if showing_saved_shell && !self.startup_frame_pending() { self.startup_handoff(); }
+        }
         #[cfg(feature = "hub")]
         if let Some(desk) = &mut self.desk_hubs {
             desk.poll_saved_builds(ctx);
@@ -3801,7 +3806,7 @@ impl YaacApp {
         crate::ux_side::note_input(&ctx);
         let mut actions = Vec::new();
         // The Ultrafast consent is on the dialog host, which owns its keys.
-        if !self.startup_stale() && !self.startup_loading() && !self.images.is_open() {
+        if !self.startup_input_blocked() && !self.images.is_open() {
             self.keyboard(&ctx);
             self.run_shortcuts(&ctx, &mut actions);
             crate::preview_ui::fit_window(&ctx, self, window.width());
@@ -3850,7 +3855,7 @@ impl YaacApp {
             false
         } else {
             let drawer_open = self.ui.sidebar_drawer.is_some();
-            let startup_read_only = self.startup_stale() || self.startup_loading();
+            let startup_read_only = self.startup_input_blocked();
             let previewing = if drawer_open || startup_read_only {
                 ui.scope_builder(egui::UiBuilder::new().max_rect(window), |ui| {
                     ui.disable();
@@ -3871,7 +3876,7 @@ impl YaacApp {
         crate::input_queue::notice(&ctx, &p);
         if !self.startup_stale() { crate::titlebar::panes(ui, window, &caption, self); }
         crate::titlebar::buttons(ui, window, &caption, &p);
-        let update_action = if self.startup_stale() || self.startup_loading() { None } else {
+        let update_action = if self.startup_input_blocked() { None } else {
             update_caption.and_then(|item| crate::titlebar::update(ui, window, &caption, &p, item)).or(card_update)
         };
         match update_action {
@@ -3919,7 +3924,11 @@ impl YaacApp {
         if self.client.poll_create_pr() {
             ctx.request_repaint();
         }
-        self.apply(actions);
+        if self.startup_handoff == Some(ctx.cumulative_frame_nr()) {
+            // Refresh widget interactions after the current frame reaches the screen.
+            ctx.request_repaint();
+        }
+        if !self.startup_input_blocked() { self.apply(actions); }
         crate::input_queue::note_dialogs(&ctx, self.requested_dialogs());
         self.persist_prefs();
         #[cfg(all(windows, feature = "renderer-benchmark"))]

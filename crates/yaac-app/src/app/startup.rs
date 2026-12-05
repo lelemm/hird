@@ -123,6 +123,11 @@ impl YaacApp {
         self.painting_startup
     }
 
+    pub(super) fn startup_input_blocked(&self) -> bool {
+        self.startup_stale() || self.startup_loading()
+            || self.startup_handoff == Some(self.ctx.cumulative_frame_nr())
+    }
+
     pub(crate) fn startup_loading(&self) -> bool {
         #[cfg(feature = "hub")]
         if let Some(hub) = &self.hub { return hub.startup.loaded.is_some(); }
@@ -186,9 +191,18 @@ impl YaacApp {
         }
         if self.client.state.selected_thread().is_none_or(|key| self.client.startup_history_ready(key)) {
             startup.mirror = None;
-            self.md.clear();
-            self.ui.heights.clear();
         }
+    }
+
+    #[cfg(feature = "hub")]
+    pub(super) fn startup_handoff(&mut self) {
+        self.startup_handoff = Some(self.ctx.cumulative_frame_nr());
+        #[cfg(feature = "desktop")]
+        if let Ok(mut queue) = crate::input_queue::on(&self.ctx).lock() {
+            queue.expire_startup_input();
+        }
+        self.md.clear();
+        self.ui.heights.clear();
     }
 
     pub(crate) fn with_startup<R>(&mut self, paint: impl FnOnce(&mut Self) -> R) -> R {

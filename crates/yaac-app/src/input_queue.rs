@@ -250,6 +250,21 @@ impl InputQueue {
         }
     }
 
+    /// Drop commands captured over the saved startup frame, including a release or a
+    /// platform key repeat that will only arrive after the current view is presented.
+    #[cfg(feature = "desktop")]
+    pub(crate) fn expire_startup_input(&mut self) {
+        self.items.retain(|q| matches!(q.event, Event::PointerMoved(_) | Event::PointerGone | Event::WindowFocused(_)));
+        if std::mem::take(&mut self.held) {
+            self.swallow_release = true;
+        }
+        self.pressed_under.clear();
+        self.pressed = None;
+        for opening in self.held_keys.values_mut() {
+            *opening = Some(("saved startup shell".into(), 0));
+        }
+    }
+
     /// The dialog opening on top of the frame last returned for display: a batch captured
     /// now was made over it (its input belongs to it).
     pub(crate) fn presented(&self) -> Option<(String, u64)> {
@@ -700,3 +715,30 @@ pub(crate) fn notice(ctx: &egui::Context, p: &crate::theme::Palette) {
 }
 
 pub(crate) const PAUSE_NOTICE: &str = "Some input was skipped during the pause";
+
+#[cfg(all(test, feature = "desktop"))]
+#[test]
+fn a_press_or_held_key_from_the_saved_shell_does_not_reach_the_fresh_shell() {
+    let ctx = egui::Context::default();
+    let mut queue = InputQueue::default();
+    let pos = egui::pos2(40.0, 40.0);
+    let button = |pressed| Event::PointerButton {
+        pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
+    };
+    let enter = |pressed| Event::Key {
+        key: Key::Enter, physical_key: None, pressed, repeat: pressed, modifiers: Modifiers::NONE,
+    };
+    queue.push([(button(true), None), (enter(true), None)], Some(0.1), None, None, None);
+    assert!(queue.next(&ctx, Some(0.1)).is_some());
+    assert!(queue.held);
+
+    queue.expire_startup_input();
+    queue.push([(button(false), None), (enter(true), None)], Some(0.2), None, None, None);
+    assert!(queue.next(&ctx, Some(0.2)).is_none());
+    assert!(queue.is_empty());
+
+    queue.push([(enter(false), None), (button(true), None)], Some(0.3), None, None, None);
+    let _ = queue.next(&ctx, Some(0.3));
+    let (events, _) = queue.next(&ctx, Some(0.3)).unwrap();
+    assert_eq!(events, [button(true)]);
+}

@@ -352,6 +352,11 @@ mod tests {
         assert_eq!(displayed.transcripts[&key].items().len(), 1);
         assert!(displayed.transcripts[&key].position.is_none());
         assert!(!displayed.hub.attached);
+
+        state.transcripts.get_mut(&key).unwrap().history_away = true;
+        let mut while_reading_old = Snapshot::capture("localhost:1234".into(), &state, &prefs, Order::default(), true, 0);
+        while_reading_old.keep_newest_page(&restored);
+        assert_eq!(while_reading_old.display().transcripts[&key].items(), displayed.transcripts[&key].items());
     }
 
     #[test]

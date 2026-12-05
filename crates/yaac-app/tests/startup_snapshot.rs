@@ -103,13 +103,20 @@ fn until(controller: &ViewController, views: &mut Views, mut done: impl FnMut(&V
     }
 }
 
-fn observe(controller: &ViewController, started: Instant) -> Views {
+fn record(trace: &mut Vec<Value>, started: Instant, frame: &Value) {
+    if std::env::var_os("YAAC_STARTUP_TRACE").is_some() {
+        trace.push(json!({"micros": started.elapsed().as_micros() as u64, "frame": frame}));
+    }
+}
+
+fn observe(controller: &ViewController, started: Instant, trace: &mut Vec<Value>) -> Views {
     let deadline = started + Duration::from_secs(2);
     let mut views = Views::default();
     let mut layout = vec![];
     let mut first = None;
     let mut changes = Vec::new();
     while let Some(next) = frame(controller, deadline.saturating_duration_since(Instant::now())) {
+        record(trace, started, &next);
         views.take(&next);
         let current = views.layout();
         if layout != current {
@@ -133,9 +140,10 @@ fn android_startup_keeps_the_sidebar_and_reconciles_with_a_fresh_tail() {
     let hub = Fixture::start(&revision);
     let data = root.path().join("phone");
 
+    let mut baseline_trace = Vec::new();
     let began = Instant::now();
     let controller = start(&hub.address, data.clone());
-    let mut live = observe(&controller, began);
+    let mut live = observe(&controller, began, &mut baseline_trace);
     assert_eq!(live.count(), 120);
     command(&controller, "sidebar.open", json!({"id":"fixture/t120"}), false);
     command(&controller, "shell.startupSurface", json!({"chat":true}), false);
@@ -146,8 +154,13 @@ fn android_startup_keeps_the_sidebar_and_reconciles_with_a_fresh_tail() {
 
     let began = Instant::now();
     let controller = start(&hub.address, data);
+    let mut warm_trace = Vec::new();
     let mut cached = Views::default();
-    until(&controller, &mut cached, |v| v.shell["startupStale"] == true);
+    while cached.shell["startupStale"] != true {
+        let next = frame(&controller, Duration::from_secs(5)).expect("saved shell did not arrive");
+        record(&mut warm_trace, began, &next);
+        cached.take(&next);
+    }
     let first = began.elapsed();
     let old_order = cached.layout();
     assert_eq!(cached.count(), 120);
@@ -160,6 +173,7 @@ fn android_startup_keeps_the_sidebar_and_reconciles_with_a_fresh_tail() {
     let mut changes = vec![(first, 120)];
     let mut previous = old_order.clone();
     while let Some(next) = frame(&controller, end.saturating_duration_since(Instant::now())) {
+        record(&mut warm_trace, began, &next);
         cached.take(&next);
         let layout = cached.layout();
         if previous != layout {
@@ -169,6 +183,9 @@ fn android_startup_keeps_the_sidebar_and_reconciles_with_a_fresh_tail() {
         if Instant::now() >= end { break; }
     }
     println!("Android controller cached first meaningful: {first:?}; layout changes: {changes:?}");
+    if let Some(path) = std::env::var_os("YAAC_STARTUP_TRACE") {
+        std::fs::write(path, json!({"empty": baseline_trace, "saved": warm_trace}).to_string()).unwrap();
+    }
     until(&controller, &mut cached, |v| v.shell["startupStale"] == false);
     assert_eq!(cached.shell["threadId"], "fixture/t120");
     let new_order = cached.layout();
