@@ -118,8 +118,6 @@ private fun RunningCommands(strip: JsonObject?, type: YaacType, act: (ActionItem
     }
     for (r in strip["rows"].objects) {
         Row(Modifier.fillMaxWidth().padding(start = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(YIcon.Play, c.text, size = 13.dp)
-            Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 T(r["label"].str, type.mono.copy(fontSize = 15.sp), maxLines = 1)
                 r["detail"].text?.let { T(it, type.small, c.muted, maxLines = 1) }

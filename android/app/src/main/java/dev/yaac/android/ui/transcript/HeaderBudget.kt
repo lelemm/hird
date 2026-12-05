@@ -1,12 +1,10 @@
 package dev.yaac.android.ui.transcript
 
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import dev.yaac.android.core.flag
 import dev.yaac.android.core.get
 import dev.yaac.android.core.str
@@ -26,16 +24,15 @@ fun budgetReason(shell: JsonElement?): String? =
 
 /**
  * The header's budget state (T01, WPF `HeaderBudget`): why the orchestration is paused and
- * **Continue** (`header.action` `continue`). It sits outside the title's weighted column, so
- * the title truncates first and the reason stays visible.
+ * **Continue** (`header.action` `continue`) below the title and status.
  */
 @Composable
-fun HeaderBudget(shell: JsonElement?, send: (String, Any?) -> Unit) {
+fun HeaderBudget(shell: JsonElement?, send: (String, Any?) -> Unit, modifier: Modifier = Modifier) {
     val reason = budgetReason(shell) ?: return
     val c = LocalYaac.current
     val type = LocalType.current
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 4.dp)) {
-        T(reason, type.small, c.warning, maxLines = 2, modifier = Modifier.widthIn(max = 120.dp))
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = modifier.fillMaxWidth()) {
+        T(reason, type.small, c.warning, modifier = Modifier.weight(1f, fill = false))
         // Continue only where the controller can act on it (`budget`, header::command).
         if (shell["budget"].flag()) TextAction("Continue", style = type.small) { send("header.action", mapOf("id" to "continue", "threadId" to shell["threadId"].str)) }
     }

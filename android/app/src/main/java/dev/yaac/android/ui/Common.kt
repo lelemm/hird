@@ -109,8 +109,10 @@ fun StateMark(tone: String?, glyph: String? = null, size: Dp = 16.dp, fast: Bool
 fun NeedsButton(count: Int, onClick: () -> Unit) {
     if (count <= 0) return
     val c = LocalYaac.current
+    val metrics = LocalMetrics.current
     Row(
-        Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 8.dp),
+        Modifier.clip(RoundedCornerShape(metrics.controlRadius)).clickable(onClickLabel = "Next thread that needs you", onClick = onClick)
+            .heightIn(min = metrics.touch).padding(horizontal = metrics.s),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         T("!", LocalType.current.title, c.failure, weight = FontWeight.Bold)

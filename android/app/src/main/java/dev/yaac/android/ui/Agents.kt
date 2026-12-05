@@ -37,6 +37,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.ui.unit.Dp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.key
@@ -92,20 +93,20 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
 /**
- * The 44 dp pill on the right edge (A07): the clusters with their direction glyphs (↑ spawned by,
+ * The agents pill on the right edge (A07): the clusters with their direction glyphs (↑ spawned by,
  * ⑂ workers, ⇄ in contact), each agent's logo with the in-flight arrow, the red "!" on the one
  * that needs you, the unseen ring, finished agents dimmed, and "more (23) · 4 alive".
  * [onOpen] gets true when "more" was tapped: the sheet then opens at the first hidden agent.
  */
 @Composable
-fun AgentsPill(view: JsonElement?, onOpen: (atHidden: Boolean) -> Unit, modifier: Modifier = Modifier, onParent: ((String) -> Unit)? = null) {
-    if (!view["visible"].flag()) return
-    val entries = remember(view) { pillEntries(view) }
-    if (entries.isEmpty()) return
+internal fun AgentsPill(view: JsonElement?, entries: List<PillEntry>, width: Dp, onOpen: (atHidden: Boolean) -> Unit, modifier: Modifier = Modifier, onParent: ((String) -> Unit)? = null) {
     val c = LocalYaac.current
     val small = LocalType.current.small
+    val metrics = LocalMetrics.current
     Column(
-        modifier.width(44.dp).clip(RoundedCornerShape(10.dp)).background(c.raised).clickable { onOpen(false) }.padding(vertical = 6.dp),
+        modifier.width(width).clip(RoundedCornerShape(metrics.controlRadius)).background(c.raised)
+            .clickable(onClickLabel = "Related agents") { onOpen(false) }
+            .verticalScroll(rememberScrollState()).heightIn(min = metrics.touch).padding(vertical = metrics.xs),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         // Back to the parent, when there is one (the phone's quick way up the orchestration).

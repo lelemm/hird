@@ -16,16 +16,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -39,24 +37,21 @@ import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import dev.yaac.android.core.double
 import dev.yaac.android.core.flag
 import dev.yaac.android.core.get
 import dev.yaac.android.core.int
 import dev.yaac.android.core.obj
 import dev.yaac.android.core.objects
-import dev.yaac.android.core.list
 import dev.yaac.android.core.scalar
 import dev.yaac.android.core.str
 import dev.yaac.android.core.text
 import kotlinx.coroutines.launch
+import dev.yaac.android.ui.agents.pillEntries
 import dev.yaac.android.ui.transcript.timelineGestures
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -124,6 +119,9 @@ fun ThreadScreen(
     val timelineState = dev.yaac.android.ui.transcript.rememberTimelineState(threadId)
     val sideVisible = browser != null && side != null && !showsChat(browser, side)
     val chatVisible = !sideVisible || expanded && !browser["fullScreen"].flag()
+    val canAddSide = browser != null && browser["tabs"].objects.isEmpty()
+    val agentEntries = remember(agents) { if (agents["visible"].flag()) pillEntries(agents) else emptyList() }
+    val agentPillWidth = maxOf(metrics.touch, metrics.dp("agentsPill", "width", 44f))
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
     // The open visit's "Unread from here" clear, for the composer below the transcript.
@@ -137,22 +135,27 @@ fun ThreadScreen(
             pendingJump = id
             send("transcript.prompt", mapOf("id" to id, "threadId" to threadId))
         }
+        var follow by remember(threadId) { mutableStateOf(true) }
+        // Where the user left off (docs/07-ui.md#unread-from-here-on-android): placed once on return.
+        val unread = dev.yaac.android.ui.transcript.rememberUnread(transcript, rows, listState, { follow = false }, send)
+        unreadClear[0] = unread::clear
+        val historyAway = transcript["historyAway"].flag()
+        val atEnd by remember(listState) { derivedStateOf { !listState.canScrollForward } }
+        // Rows already seen: everything while the end is followed.
+        var seenCount by remember(threadId) { mutableStateOf(rows.size) }
+        if (follow && seenCount != rows.size) seenCount = rows.size
+        val page = transcript["page"]
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().timelineGestures(timelineState, { prompts }, jumpToPrompt) { strong ->
             haptics.performHapticFeedback(if (strong) androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress else androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
         }) {
             val height = maxHeight
-            var follow by remember(threadId) { mutableStateOf(true) }
-            // Where the user left off (docs/07-ui.md#unread-from-here-on-android): placed once on return.
-            val unread = dev.yaac.android.ui.transcript.rememberUnread(transcript, rows, listState, { follow = false }, send)
-            unreadClear[0] = unread::clear
             if (rows.isEmpty()) {
                 T(if (transcript["loading"].flag()) "Loading…" else transcript["emptyText"].str, type.ui, c.muted, modifier = Modifier.align(Alignment.Center))
             }
             // One selection over the whole transcript, so it runs across rows (T05).
             androidx.compose.foundation.text.selection.SelectionContainer { LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(
                 start = metrics.gutter,
-                end = if (agents["visible"].flag() && agents["pill"]["rowIds"].list.isNotEmpty())
-                    metrics.dp("agentsPill", "width", 44f) + metrics.s else metrics.gutter,
+                end = if (agentEntries.isNotEmpty()) agentPillWidth + metrics.m else metrics.gutter,
                 top = metrics.xs, bottom = metrics.m,
             )) {
                 itemsIndexed(rows, key = { index, row -> row["id"].text ?: "~row:$index" }, contentType = { _, row -> row["kind"].str }) { _, row ->
@@ -167,8 +170,6 @@ fun ThreadScreen(
                 hasOlderPage = transcript["page"]["older"].text != null, historyAway = transcript["historyAway"].flag(),
                 onPick = jumpToPrompt)
             // Follow the end while it is in view; page older and newer history at the edges.
-            val historyAway = transcript["historyAway"].flag()
-            val atEnd by remember(listState) { derivedStateOf { !listState.canScrollForward } }
             // Only the user's own scrolling changes whether the end is followed; new rows do not.
             val currentRows by androidx.compose.runtime.rememberUpdatedState(rows)
             val dragged = remember(listState) { booleanArrayOf(false) }
@@ -189,15 +190,11 @@ fun ThreadScreen(
             }
             dev.yaac.android.ui.transcript.KeepAnchor(transcript, rows, listState, follow, { follow = false }, send, hold = unread.busy, discard = unread.tookPlace) // T02
             val lastKey = rows.lastOrNull()?.hashCode()
-            // Rows already seen: everything while the end is followed.
-            var seenCount by remember(threadId) { mutableStateOf(rows.size) }
-            if (follow && seenCount != rows.size) seenCount = rows.size
             LaunchedEffect(threadId, rows.size, lastKey, unread.busy, historyAway) {
                 if (follow && !historyAway && !unread.busy && rows.isNotEmpty()) {
                     listState.scrollToItem(rows.size - 1, Int.MAX_VALUE / 2)
                 }
             }
-            val page = transcript["page"]
             val first by remember(listState) { derivedStateOf { listState.firstVisibleItemIndex } }
             var requestedOlder by remember(threadId) { mutableStateOf<String?>(null) }
             var requestedNewer by remember(threadId) { mutableStateOf<String?>(null) }
@@ -244,36 +241,41 @@ fun ThreadScreen(
                     } else listState.animateScrollToItem(i)
                 }
             }
-            if (rows.isNotEmpty() && (historyAway || !atEnd && !follow)) {
-                val jumpEnabled = !historyAway || !page["loading"].flag()
-                Row(Modifier.align(Alignment.BottomCenter).padding(bottom = metrics.s)
-                    .clip(RoundedCornerShape(metrics.l)).background(c.raised)
-                    .clickable(enabled = jumpEnabled) {
-                        scope.launch {
-                            unread.clear()
-                            follow = true
-                            if (historyAway) {
-                                send("transcript.page", mapOf("id" to "latest", "threadId" to threadId))
-                            } else listState.scrollToItem(rows.size - 1, Int.MAX_VALUE / 2)
-                        }
-                    }.padding(horizontal = metrics.m, vertical = metrics.s),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    val fresh = rows.size - seenCount
-                    val copy = transcript["latestCopy"]
-                    val label = when {
-                        historyAway -> copy["latest"].text ?: "Latest messages"
-                        fresh == 1 -> copy["one"].text ?: "1 new message"
-                        fresh > 1 -> "$fresh${copy["suffix"].text ?: " new messages"}"
-                        else -> copy["bottom"].text ?: "Jump to bottom"
-                    }
-                    val ink = if (jumpEnabled) c.text else c.unavailable
-                    T(label, type.ui, ink)
-                    Spacer(Modifier.width(metrics.xs))
-                    Icon(YIcon.ArrowDown, ink, size = metrics.icon)
-                }
+            if (agentEntries.isNotEmpty()) {
+                val fraction = (agents["pillPosition"].double ?: 0.5).toFloat().coerceIn(0.05f, 0.95f)
+                AgentsPill(agents, agentEntries, agentPillWidth,
+                    { hidden -> agentsAtHidden = hidden; agentsOpen = true },
+                    Modifier.align(Alignment.TopEnd).padding(end = metrics.s, top = height * fraction * 0.6f),
+                ) { parent -> openAgent(parent, parent = true, atHidden = false) }
             }
-            val fraction = (agents["pillPosition"].double ?: 0.5).toFloat().coerceIn(0.05f, 0.95f)
-            AgentsPill(agents, { hidden -> agentsAtHidden = hidden; agentsOpen = true }, Modifier.align(Alignment.TopEnd).padding(end = 6.dp).offset(y = height * fraction * 0.6f)) { parent -> openAgent(parent, parent = true, atHidden = false) }
+        }
+        if (rows.isNotEmpty() && (historyAway || !atEnd && !follow)) {
+            val jumpEnabled = !historyAway || !page["loading"].flag()
+            Row(Modifier.align(Alignment.CenterHorizontally).padding(bottom = metrics.xs)
+                .clip(RoundedCornerShape(metrics.l)).background(c.raised)
+                .clickable(enabled = jumpEnabled) {
+                    scope.launch {
+                        unread.clear()
+                        follow = true
+                        if (historyAway) {
+                            send("transcript.page", mapOf("id" to "latest", "threadId" to threadId))
+                        } else listState.scrollToItem(rows.size - 1, Int.MAX_VALUE / 2)
+                    }
+                }.heightIn(min = metrics.touch).padding(horizontal = metrics.m, vertical = metrics.xs),
+                verticalAlignment = Alignment.CenterVertically) {
+                val fresh = rows.size - seenCount
+                val copy = transcript["latestCopy"]
+                val label = when {
+                    historyAway -> copy["latest"].text ?: "Latest messages"
+                    fresh == 1 -> copy["one"].text ?: "1 new message"
+                    fresh > 1 -> "$fresh${copy["suffix"].text ?: " new messages"}"
+                    else -> copy["bottom"].text ?: "Jump to bottom"
+                }
+                val ink = if (jumpEnabled) c.text else c.unavailable
+                T(label, type.ui, ink)
+                Spacer(Modifier.width(metrics.xs))
+                Icon(YIcon.ArrowDown, ink, size = metrics.icon)
+            }
         }
     }
 
@@ -303,7 +305,7 @@ fun ThreadScreen(
 
     Column(Modifier.fillMaxSize().background(c.canvas).statusBarsPadding().imePadding()) {
         Header(shell, (if (backToAgents != null) returnToAgents else onBack).takeIf { showBack }, onNeeds, send, { headerSheet = true },
-            onAddSide = { addingSide = true }.takeIf { browser != null && browser["tabs"].objects.isEmpty() },
+            onAddSide = { addingSide = true }.takeIf { canAddSide && expanded },
             onCommander = {
                 val approval = if (chatVisible && selectedThread == threadId) listState.layoutInfo.visibleItemsInfo.firstNotNullOfOrNull { item ->
                     rowsById[item.key]?.takeIf {
@@ -342,6 +344,8 @@ fun ThreadScreen(
         val timelineAvailable = chatVisible && (prompts.size >= metrics.number("timeline", "minEntries", 2f).toInt() ||
             prompts.any { it["boundary"].flag() })
         val nav = listOfNotNull(
+            ActionItem("nav.addSide", "Open beside the chat", true, null, false, null, emptyList(), false)
+                .takeIf { canAddSide && !expanded },
             ActionItem("nav.timeline", timeline["label"].text ?: "Message timeline", true, null, false, null, emptyList(), false)
                 .takeIf { timelineAvailable },
             ActionItem("nav.forward", "Forward", shell["canForward"].flag(), null, false, null, emptyList(), false),
@@ -351,6 +355,10 @@ fun ThreadScreen(
         )
         ActionSheet(shell["title"].str, nav + ActionItem.list(selected?.get("actions")), { threadMenu = false }) { a ->
             when (a.id) {
+                "nav.addSide" -> {
+                    threadMenu = false
+                    addingSide = true
+                }
                 "nav.timeline" -> {
                     threadMenu = false
                     timelineState.pickerOpen = true
@@ -383,52 +391,55 @@ private fun ThreadTranscriptRow(
 private fun Header(shell: JsonElement?, onBack: (() -> Unit)?, onNeeds: () -> Unit, send: (String, Any?) -> Unit, onTitle: () -> Unit, onAddSide: (() -> Unit)? = null, onCommander: () -> Unit, onMenu: () -> Unit) {
     val c = LocalYaac.current
     val type = LocalType.current
-    Row(Modifier.fillMaxWidth().padding(start = 2.dp, end = 2.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (onBack != null) IconButton(YIcon.Back, "Back to the list", onClick = onBack) else Spacer(Modifier.width(12.dp))
-        // Which hub this thread is on, quietly, when the phone has several (P404). The wide
-        // layout shows it in the list beside.
-        if (onBack != null && dev.yaac.android.core.YaacRuntime.running.size > 1) { HubBadge(subtle = true); Spacer(Modifier.width(8.dp)) }
-        val mark = shell["mark"].text
-        if (shell["hasThread"].flag() && mark == null && shell["readOnly"].flag()) { Icon(YIcon.Lock, c.muted, size = 15.dp, strokeWidth = 1.8f); Spacer(Modifier.width(8.dp)) }
-        if (shell["hasThread"].flag() && mark != null) {
-            StateMark(mark, size = 16.dp, fast = shell["fast"].flag(), ultrafast = shell["ultrafast"].flag())
-            Spacer(Modifier.width(8.dp))
-        }
-        Column(Modifier.weight(1f).clip(RoundedCornerShape(6.dp)).clickable(onClickLabel = "Thread details", onClick = onTitle).padding(vertical = 2.dp)) {
-            T(shell["title"].str, type.title.copy(fontSize = 19.sp), maxLines = 1)
+    val metrics = LocalMetrics.current
+    val leadingSpace = if (onBack == null) metrics.m else metrics.touch
+    Row(Modifier.fillMaxWidth().padding(horizontal = metrics.xs), verticalAlignment = Alignment.Top) {
+        if (onBack != null) IconButton(YIcon.Back, "Back to the list", size = metrics.actionIcon, onClick = onBack)
+        else Spacer(Modifier.width(leadingSpace))
+        Column(Modifier.weight(1f).heightIn(min = metrics.touch)
+            .clip(RoundedCornerShape(metrics.controlRadius)).clickable(onClickLabel = "Thread details", onClick = onTitle)
+            .padding(vertical = metrics.xs), verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center) {
+            T(shell["title"].str, type.title, maxLines = 2)
+            val mark = shell["mark"].text
             val tag = shell["tag"].text
             val location = shell["location"].text
-            // State · breadcrumb on one line, the breadcrumb ellipsised first.
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                tag?.let { T(it, type.ui, toneColor(shell["tagTone"].text, c), maxLines = 1) }
-                if (tag != null && location != null) T(" · ", type.ui, c.muted)
-                location?.let { T(it, type.ui, c.muted, maxLines = 1, modifier = Modifier.weight(1f, fill = false)) }
+            val readOnly = shell["hasThread"].flag() && shell["readOnly"].flag()
+            if (tag != null || mark != null || readOnly) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (mark != null) {
+                        StateMark(mark, size = metrics.icon, fast = shell["fast"].flag(), ultrafast = shell["ultrafast"].flag())
+                        Spacer(Modifier.width(metrics.xs))
+                    } else if (readOnly) {
+                        Icon(YIcon.Lock, c.muted, size = metrics.icon, strokeWidth = 1.8f)
+                        Spacer(Modifier.width(metrics.xs))
+                    }
+                    tag?.let { T(it, type.ui, toneColor(shell["tagTone"].text, c), modifier = Modifier.weight(1f)) }
+                }
+            }
+            if (location != null || onBack != null && dev.yaac.android.core.YaacRuntime.running.size > 1) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (onBack != null && dev.yaac.android.core.YaacRuntime.running.size > 1) {
+                        HubBadge(subtle = true)
+                        if (location != null) Spacer(Modifier.width(metrics.xs))
+                    }
+                    location?.let { T(it, type.small, c.muted, maxLines = 2) }
+                }
             }
         }
         NeedsButton(shell["needs"].int ?: 0, onNeeds)
-        // The orchestration's budget is limiting it: the mark opens the agents sheet's budget line.
-        dev.yaac.android.ui.transcript.HeaderBudget(shell, send) // T01: the reason and Continue
-        if (onAddSide != null) IconButton(YIcon.CirclePlus, "Open beside the chat", strokeWidthIcon = 1.7f, onClick = onAddSide)
-        IconButton(YIcon.Command, "Commander") { onCommander() }
-        IconButton(YIcon.More, "Thread menu", strokeWidthIcon = 3f, onClick = onMenu)
+        if (onAddSide != null) IconButton(YIcon.CirclePlus, "Open beside the chat", size = metrics.actionIcon, strokeWidth = 1.7f, onClick = onAddSide)
+        IconButton(YIcon.Command, "Commander", size = metrics.actionIcon, onClick = onCommander)
+        IconButton(YIcon.More, "Thread menu", size = metrics.actionIcon, strokeWidth = 3f, onClick = onMenu)
     }
+    dev.yaac.android.ui.transcript.HeaderBudget(shell, send, Modifier.padding(start = leadingSpace + metrics.xs, end = metrics.s))
     shell["links"].objects.takeIf { it.isNotEmpty() }?.let { links ->
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 52.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = leadingSpace + metrics.xs, bottom = metrics.xs), verticalAlignment = Alignment.CenterVertically) {
             for (l in links) {
                 val id = l["id"].text
                 T(l["label"].str, type.small, if (id == null) c.muted else c.text, maxLines = 1,
                     modifier = if (id == null) Modifier.padding(end = 5.dp) else Modifier.clip(RoundedCornerShape(4.dp)).clickable { send("sidebar.open", mapOf("id" to id)) }.padding(horizontal = 4.dp, vertical = 2.dp))
             }
         }
-    }
-}
-
-@Composable
-private fun IconButton(icon: YIcon, description: String, strokeWidthIcon: Float, onClick: () -> Unit) {
-    val c = LocalYaac.current
-    Box(Modifier.padding(0.dp).clip(RoundedCornerShape(6.dp)).clickable(onClickLabel = description, onClick = onClick)
-        .semantics { contentDescription = description }.padding(11.dp), contentAlignment = Alignment.Center) {
-        Icon(icon, c.text, size = 22.dp, strokeWidth = strokeWidthIcon)
     }
 }
 
