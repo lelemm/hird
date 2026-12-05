@@ -39,7 +39,8 @@ class YaacMetrics(private val design: JsonElement?, val compact: Boolean) {
     val oneLine = if (compact) dp("phone", "one", 48f) else dp("row", "one", 32f)
     val twoLine = if (compact) dp("phone", "two", 56f) else dp("row", "two", 48f)
     val threeLine = if (compact) dp("phone", "three", 76f) else dp("row", "three", 68f)
-    val activity = if (compact) dp("phone", "activity", 36f) else dp("row", "activity", 28f)
+    val activityTouch = dp("phone", "activity", 36f)
+    val activity = if (compact) activityTouch else dp("row", "activity", 28f)
     val control = if (compact) dp("phone", "control", 44f) else dp("control", "height", 32f)
     val icon = dp("row", "icon", 16f)
     val actionIcon = if (compact) dp("phone", "actionIcon", 20f) else icon

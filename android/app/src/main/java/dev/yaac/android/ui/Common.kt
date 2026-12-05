@@ -137,12 +137,17 @@ fun PrimaryButton(label: String, enabled: Boolean = true, modifier: Modifier = M
             .clip(RoundedCornerShape(metrics.controlRadius)).background(c.accent.copy(alpha = a))
             .clickable(interactionSource = null, indication = indication, enabled = enabled, onClick = onClick).padding(horizontal = 18.dp, vertical = 9.dp),
         contentAlignment = Alignment.Center,
-    ) { T(label, LocalType.current.ui.copy(fontSize = 15.sp), c.onAccent.copy(alpha = if (enabled) 1f else 0.7f), weight = FontWeight.SemiBold, maxLines = 1) }
+    ) {
+        val style = LocalType.current.ui
+        val ink = if (enabled) c.onAccent else c.onAccent.copy(alpha = 0.7f)
+        T(label, if (composer) style.copy(fontSize = 15.sp) else style, ink, weight = FontWeight.Bold,
+            maxLines = if (composer) 1 else Int.MAX_VALUE)
+    }
 }
 
 /** A plain text button: no outline, no fill. */
 @Composable
-fun TextAction(label: String, enabled: Boolean = true, color: Color = LocalYaac.current.text, modifier: Modifier = Modifier, style: TextStyle = LocalType.current.ui.copy(fontSize = 15.sp), onClick: () -> Unit) {
+fun TextAction(label: String, enabled: Boolean = true, color: Color = LocalYaac.current.text, modifier: Modifier = Modifier, style: TextStyle = LocalType.current.ui, onClick: () -> Unit) {
     val metrics = LocalMetrics.current
     val composer = LocalComposerChrome.current
     Box(
@@ -150,7 +155,10 @@ fun TextAction(label: String, enabled: Boolean = true, color: Color = LocalYaac.
             .clip(RoundedCornerShape(metrics.controlRadius)).clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 9.dp),
         contentAlignment = Alignment.Center,
-    ) { T(label, style, color.copy(alpha = if (enabled) color.alpha else 0.45f), maxLines = 1) }
+    ) {
+        val ink = if (enabled) color else if (composer) color.copy(alpha = 0.45f) else LocalYaac.current.unavailable
+        T(label, style, ink, maxLines = if (composer) 1 else Int.MAX_VALUE)
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)

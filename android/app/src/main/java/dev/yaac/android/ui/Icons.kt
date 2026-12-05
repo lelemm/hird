@@ -3,9 +3,11 @@ package dev.yaac.android.ui
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -116,8 +118,13 @@ fun DesignIcon(name: String, tint: Color, modifier: Modifier = Modifier, size: D
     val glyph = remember(metrics, name) { metrics.glyph(name) } ?: return
     val glyphSize = with(LocalDensity.current) { size.toSp() }
     Box(modifier.size(size), contentAlignment = Alignment.Center) {
-        BasicText(glyph, style = TextStyle(color = tint, fontFamily = UiFont, fontSize = glyphSize, lineHeight = glyphSize),
-            maxLines = 1, softWrap = false)
+        DisableSelection {
+            BasicText(
+                glyph, Modifier.clearAndSetSemantics {},
+                style = TextStyle(color = tint, fontFamily = UiFont, fontSize = glyphSize, lineHeight = glyphSize),
+                maxLines = 1, softWrap = false,
+            )
+        }
     }
 }
 
