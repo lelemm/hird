@@ -1167,6 +1167,10 @@ Rules:
   to the host.
 - Removing a target deletes its rows.
 
+The egui and Android windows also keep a disposable per-hub display projection
+of their startup shell. It carries no replay positions and never replaces the
+hub's cache or the target journal. [Startup snapshot](02-architecture.md#startup-snapshot-p598)
+
 ### Drafts — durable
 
 Unsent composer text, its attachments, and the receipts of operations still in flight are

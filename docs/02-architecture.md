@@ -96,6 +96,31 @@ sections and the ordinary transcript delta. There is no startup transition anima
 Commands from the saved frame expire even if they arrive after the switch. Native request
 notifications use the live feed and its existing revision checks throughout.
 
+#### Startup measurements
+
+The synthetic attach fixture has 120 conversations in three projects. It staggers three
+index pages and changes two sidebar identities between the saved and current revisions.
+The first meaningful frame has at least one conversation row. The layout count includes
+that first populated layout and subsequent distinct populated layouts in the first two
+seconds.
+
+| Surface and method | First row before | First row from snapshot | Populated layouts before → after |
+| --- | ---: | ---: | ---: |
+| egui OpenGL on WSL Xvfb, median of three cold processes | 688 ms | 67 ms | 3 → 2 |
+| Android controller with its JVM frame merger, cold controller | 605 ms | 142 ms | 3 → 2 |
+
+For egui, the baseline is main at `d689740b`. The same 1200 × 800 viewport is sampled
+from the displayed X11 window. Its baseline also shows a project-only menu before the
+first thread page. The Android comparison replays timed, synthetic attach frames through
+the real Kotlin merger. It measures delivery and merging of the shell, without the
+Android process launch or Compose presentation. The empty-cache run exercises the
+baseline path in the same controller binary.
+
+The Android controller fixture can be run on demand with
+`cargo test -p yaac-app --no-default-features --features glow,hub --test startup_snapshot -- --ignored --nocapture`.
+Set `YAAC_STARTUP_TRACE` to a disposable file for that test and then for
+`./gradlew --offline :app:testDebugUnitTest` to include the Kotlin merge timings.
+
 ### Restarting the hub
 
 Both the Linux user service and the WSL system service use `KillMode=process` (P450).
