@@ -21,6 +21,7 @@ const LEASE: Duration = Duration::from_secs(15 * 60);
 const CHUNK_DEADLINE: Duration = Duration::from_secs(20);
 const MAX_SOURCE: u64 = 8 * 1024 * 1024;
 const PAGE: usize = 10;
+const MAX_ATTEMPTS: usize = 4;
 
 #[derive(Debug, Default)]
 pub(super) struct Runtime {
@@ -92,6 +93,9 @@ impl Core {
         }
         if !self.icon_feature(&p.generator.target, Capability::ProjectIconGenerate) {
             return Some(Err(err(ErrorCode::CapabilityMissing, "The selected target is not connected with icon generation support.")));
+        }
+        if self.icon_runtime.attempts.len() + self.icon_runtime.accepting.len() >= MAX_ATTEMPTS {
+            return Some(Err(err(ErrorCode::LimitExceeded, "Too many icon generations are in progress.")));
         }
         if self.icon_runtime.attempts.values().any(|a| a.target == p.generator.target) {
             return Some(Err(err(ErrorCode::LimitExceeded, "An icon generation is already running on this target.")));
@@ -245,6 +249,7 @@ impl Core {
             ProjectIconOperationStage::Starting | ProjectIconOperationStage::Generating => {
                 if !attempt.reading { self.icon_record(operation(p.op_id, p.stage.as_str(), None, None)); }
             }
+            ProjectIconOperationStage::Unknown(_) | ProjectIconOperationStage::Preparing => self.icon_finish(p.op_id, "failed", Some("Unexpected native generation state.".into())),
             _ => self.icon_finish(p.op_id, p.stage.as_str(), match (p.error_code, p.error_message) { (Some(code), Some(message)) => Some(format!("{code}: {message}")), (code, message) => message.or(code) }),
         }
     }
@@ -280,6 +285,7 @@ impl Core {
     pub(super) fn icon_cancel_attempt(&mut self, client: ClientKey, id: &RpcId, op_id: OpId, attempt: OpId) {
         // Invalidate before asking the target. A late result is always discarded.
         if self.icon_runtime.accepting.contains(&attempt) { self.icon_runtime.cancel_accepting.insert(attempt.clone()); }
+        self.icon_forget_pending(&attempt);
         if let Some(a) = self.icon_runtime.attempts.remove(&attempt) {
             let wire = ProjectIconCancelParams { op_id: op_id.clone(), attempt_id: attempt.clone() };
             if self.send::<methods::ProjectIconCancel>(&a.target, &wire, Pending::Ignore) { self.flush(&a.target); }
@@ -322,7 +328,14 @@ impl Core {
 
     fn icon_finish(&mut self, op: OpId, state: &str, error: Option<String>) {
         self.icon_runtime.attempts.remove(&op);
+        self.icon_forget_pending(&op);
         self.icon_record(operation(op, state, None, error));
+    }
+
+    fn icon_forget_pending(&mut self, op: &OpId) {
+        for conn in self.targets.values_mut().filter_map(|t| t.conn.as_mut()) {
+            conn.pending.retain(|_, pending| !matches!(pending, Pending::IconGeneration(Ask::Start(id) | Ask::Status(id) | Ask::Read { attempt: id, .. }) if id == op));
+        }
     }
 
     pub(super) fn icon_disconnected(&mut self, target: &TargetId) {
@@ -365,7 +378,11 @@ impl Core {
     }
 
     pub(super) fn icon_resolve(&mut self, source: &TargetId, generation: u64, id: RpcId, p: ProjectIconResolveParams) {
-        if !self.icon_feature(source, Capability::ProjectIconRead) || p.caller.target().as_ref() != Some(source) || p.caller.thread().is_none() {
+        if !self.icon_feature(source, Capability::ProjectIconRead) {
+            self.respond_peer(source, generation, id, names::PROJECT_ICON_RESOLVE, Err(err(ErrorCode::CapabilityMissing, "The target did not negotiate icon export.")));
+            return;
+        }
+        if p.caller.target().as_ref() != Some(source) || p.caller.thread().is_none() {
             self.respond_peer(source, generation, id, names::PROJECT_ICON_RESOLVE,
                 Err(err(ErrorCode::PolicyDenied, "Icon export requires a caller on this negotiated target.")));
             return;
@@ -422,7 +439,7 @@ impl Core {
         let source = source.clone();
         self.worker.submit(move |s| {
             let outcome = (|| {
-                s.project_icons.validate(&handle.expected).map_err(|_| err(ErrorCode::InvalidParams, "The project icon changed during export; resolve it again."))?;
+                s.project_icons.validate(&handle.expected).map_err(|_| err(ErrorCode::from_wire("icon_changed"), "The project icon changed during export; resolve it again."))?;
                 let r = s.project_icons.read(&a::HubProjectIconReadParams { icon_key: Some(handle.icon_key), asset_revision: Some(handle.expected.asset_revision),
                     staging_id: None, recovered_alternative_id: None, edge, offset: p.offset }).map_err(store_error)?;
                 let bytes = STANDARD.decode(r.bytes).map_err(|_| err(ErrorCode::InternalError, "Invalid stored icon bytes."))?;
