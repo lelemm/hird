@@ -107,8 +107,10 @@ def main():
         endpoint = str(args.unix)
     else:
         while True:
-            server = TcpServer(("127.0.0.1", 0), Attach)
+            server = TcpServer(("127.0.0.1", 0), Attach, bind_and_activate=False)
+            server.server_bind()
             if server.server_address[1] != 47380:
+                server.server_activate()
                 break
             server.server_close()
         endpoint = f"127.0.0.1:{server.server_address[1]}"
