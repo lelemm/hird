@@ -378,7 +378,7 @@ impl DemoHub {
         let mut inner = self.inner.borrow_mut();
         let Some(t) = inner.fleet.threads.get(key) else { return };
         let turn = t.active_turn.clone().unwrap_or_else(|| "orphan-turn".into());
-        let mut body = question("r-dismiss", vec![approach()]);
+        let mut body = question("r-dismiss", vec![q("next", None, "What should I do next?", &["Continue", "Pause"], false, true, false)]);
         if let ItemBody::Request(r) = &mut body {
             r.dismissible = Some(true);
             r.dismiss_stops_turn = Some(stops_turn);
