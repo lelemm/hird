@@ -686,7 +686,7 @@ export interface BrowserTypeParams {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type Capability = "channels" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "fileView" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "threadWake" | "threadFamilyRetention" | "threadFamilyDelete" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
+export type Capability = "channels" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "fileView" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "threadWake" | "threadFamilyRetention" | "threadFamilyDelete" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
 
 /**
  * Complete bundle staged on a target on demand.
@@ -4376,6 +4376,66 @@ export interface ProjectDeleteParams {
  */
 export type ProjectDiscovery = "enabled" | "disabled";
 
+export interface ProjectIconCancelParams {
+  attemptId: OpId;
+  opId: OpId;
+}
+
+export interface ProjectIconExportVariant {
+  height: number;
+  sha256: string;
+  size: number;
+  variant: string;
+  width: number;
+}
+
+export interface ProjectIconGenerateParams {
+  backendId?: string | null;
+  description: string;
+  instance: InstanceId;
+  model: ModelId;
+  opId: OpId;
+}
+
+export interface ProjectIconMatch {
+  id: ProjectId;
+  name: string;
+  target: TargetId;
+}
+
+export interface ProjectIconOperation {
+  errorCode?: string | null;
+  errorMessage?: string | null;
+  opId: OpId;
+  output?: ProjectIconOutput | null;
+  stage: ProjectIconOperationStage;
+  stagingId?: string | null;
+}
+
+/**
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type ProjectIconOperationStage = "starting" | "generating" | "preparing" | "ready" | "failed" | "cancelled" | "outcomeUnknown" | "expired";
+
+export interface ProjectIconOutput {
+  sha256: string;
+  size: number;
+  uploadId: string;
+}
+
+export interface ProjectIconReadParams {
+  caller: Address;
+  handle: string;
+  limit: number;
+  offset: number;
+  variant: string;
+}
+
+export interface ProjectIconReadResult {
+  dataBase64: string;
+  more: boolean;
+}
+
 /**
  * Repository identity for icon sharing, unrelated to sidebar grouping.
  */
@@ -4388,6 +4448,33 @@ export type ProjectIconRepoIdentity = {
 } | {
   state: "unavailable";
 };
+
+export interface ProjectIconResolveParams {
+  caller: Address;
+  cursor?: string | null;
+  project?: ProjectIconSelector | null;
+}
+
+export interface ProjectIconResolveResult {
+  cursor?: string | null;
+  errorCode?: string | null;
+  handle?: string | null;
+  matches: ProjectIconMatch[];
+  monogram?: string | null;
+  revision?: string | null;
+  total: number;
+  variants?: ProjectIconExportVariant[];
+}
+
+export interface ProjectIconSelector {
+  id?: ProjectId | null;
+  name?: string | null;
+  target?: TargetId | null;
+}
+
+export interface ProjectIconStatusParams {
+  opId: OpId;
+}
 
 /**
  * A project the user created on a target. Opaque, generated by `yaacd`.
@@ -4588,6 +4675,10 @@ export interface ProviderDescriptor {
    * Version of the process actually serving, not just the CLI on `PATH`.
    */
   harnessVersion?: string | null;
+  /**
+   * Default effective image-generation backend verified by the live adapter.
+   */
+  imageGenerationBackend?: string | null;
   /**
    * The instance.
    */
