@@ -338,7 +338,11 @@ asset or its monogram.
 
 Mutations carry an `opId`. The client allocates the id before sending **Generate** and
 uses it to reconcile a lost acknowledgement. Each file chunk also carries its offset.
-A repeated operation id denotes the same operation with the same input. After a lost
+A repeated operation id denotes the same operation with the same input. The hub keeps mutation
+receipts for fourteen days, bounded to 32,768 including file-chunk receipts; a full receipt store
+refuses new mutations rather than evicting unexpired uncertainty. Generation operation metadata
+includes the non-sensitive registration and expected revisions so fresh clients can recover it;
+no description or prompt is stored. After a lost
 reply the client reads operation status and current metadata. It never resubmits a
 generation or other uncertain mutation. A stale asset, binding or affected-member set
 yields a conflict. Reapplying requires a fresh review and explicit action. A late result may never change an icon under a different binding.
