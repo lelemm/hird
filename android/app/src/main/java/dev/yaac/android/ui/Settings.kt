@@ -261,7 +261,10 @@ internal fun SettingsRow(row: JsonObject, prefix: String, drafts: MutableMap<Str
         val width = maxWidth
         val cluster = (metrics.touch + metrics.xxl * 2) * rest.size + if (toggle == null) metrics.zero else metrics.touch
         val nameColumn = metrics.dp("settings", "nameColumnMin", 200f)
-        val inline = fields.isEmpty() && !form && width >= nameColumn + cluster
+        // A long action label (e.g. "Update YAAC on <pc> to build N") goes below the text:
+        // inline it would squeeze the name column to one character per line.
+        val longAction = rest.any { !it["iconOnly"].flag() && (it["label"].text?.length ?: 0) > 16 }
+        val inline = fields.isEmpty() && !form && !longAction && width >= nameColumn + cluster
         val inlineStatus = inline && width >= nameColumn * 2 + cluster
         val flow = if (form) Modifier.clip(RoundedCornerShape(metrics.cardRadius)).background(c.panel).padding(metrics.panelInset) else Modifier
         Column(flow.fillMaxWidth().padding(bottom = metrics.xs)) {
