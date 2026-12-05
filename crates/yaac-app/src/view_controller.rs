@@ -1471,6 +1471,13 @@ fn dispatch(
         cmd if cmd.starts_with("composer.") => return composer::command(app, cmd, payload),
         cmd if cmd.starts_with("transcript.") => return transcript::command(app, cmd, payload),
         "projectIcon.visible" => return settings::projects::visible(app, payload),
+        "projectIcon.demoFixture" => {
+            if app.demo.is_none() || app.ui.platform != yaac_core::input::Platform::Android {
+                return Err("This fixture is only available in the Android offline demo.".into());
+            }
+            crate::project_icons::demo_fixture(app);
+            None
+        }
         cmd if cmd.starts_with("settings.") => {
             return settings::command(app, settings_target, cmd, payload);
         }
