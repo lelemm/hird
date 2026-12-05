@@ -1389,7 +1389,8 @@ pub(crate) fn step_line(
     if let Some((l, _)) = &label_g {
         tail += space::M + l.size().x;
     }
-    let ink = if mark == StepMark::Failed { p.failed } else { ink2(p, st) };
+    // Only the mark is in the failed colour; the text stays muted (owner, 2026-12-05).
+    let ink = ink2(p, st);
     let room = (rect.right() - space::S - tail - x).max(row::SLOT);
     // One layout job keeps selection and copy intact. Leading space makes room for each
     // logo without inserting a character into the selected text.

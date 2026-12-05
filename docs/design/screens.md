@@ -346,8 +346,9 @@ and activity is quiet.**
   the full message with its *To* or *From* and its receipt, the list of workers. Expanded
   detail is still drawn in the muted style. The open line ends in **Hide** and collapses on
   a second click.
-- **Something that went wrong stays one line, but is not muted**: a failed command or a failed
-  delivery keeps the failed mark and colour, so it is noticed without being opened.
+- **Something that went wrong stays one line**: a failed command or a failed delivery shows
+  the failed mark in the failed colour, so it is noticed without being opened; its text stays
+  in the muted style (only the mark is red — the owner, 2026-12-05).
 - **What needs the user is never collapsed**: approvals, questions, the permission prompt, and
   the budget notice are full cards. They are the only cards in the transcript.
 - **In a thread an agent started**, the message that set its task is that thread's prompt, and
