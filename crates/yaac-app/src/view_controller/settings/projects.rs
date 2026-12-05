@@ -366,6 +366,13 @@ fn flow_row(app: &YaacApp, f: &Flow, snapshot: &Value) -> Value {
 pub(super) fn upkeep(app: &mut YaacApp) {
     if app.ui.platform != yaac_core::input::Platform::Android { return }
     if app.project_icons.tick(&mut app.client) { app.ctx.request_repaint(); }
+    // A demo's initial unsupported icon-list reply can arrive after the opt-in command.
+    // Restore only the explicitly requested synthetic fixture, never a real hub projection.
+    if app.demo.is_some() && app.ctx.data(|data| data.get_temp::<bool>(egui::Id::new("android.project-icons.fixture")).unwrap_or(false))
+        && app.client.state.project_icons.is_none() && !app.client.state.projects.is_empty() {
+        crate::project_icons::demo_fixture(app);
+        app.ctx.request_repaint();
+    }
     if app.project_icons.worker_pending() {
         app.ctx.request_repaint_after(std::time::Duration::from_millis(16));
     }
