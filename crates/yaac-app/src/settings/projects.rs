@@ -210,7 +210,7 @@ fn row(ui:&mut Ui,app:&mut YaacApp,p:&Palette,flow:&mut Flow,project:&Project,re
         format!("{} · Icon shared with {}{}",project.folder,first,if shared.len()>1{format!(" and {} more",shared.len()-1)}else{String::new()})
     }else{project.folder.clone()};
     let has_icon=icons::binding(state,&project.id).and_then(|b|state.project_icons.as_ref()?.states.get(&b.icon_key)).is_some_and(|state|matches!(state,ProjectIconState::Set{..}));
-    let icon_reason=if icons::binding(state,&project.id).is_none(){Some("Project icon metadata unavailable")}else if app.project_icons.busy(){Some("An icon operation is in progress")}else{None};
+    let icon_reason=if !state.hub.attached {Some("Connect to the hub first")} else if icons::binding(state,&project.id).is_none(){Some("Project icon metadata unavailable")}else if app.project_icons.busy(){Some("An icon operation is in progress")}else{None};
     let width=ui.available_width();
     let narrow=width<460.;
     let (rect,_)=ui.allocate_exact_size(vec2(width,if narrow{80.}else{48.}),Sense::hover());
