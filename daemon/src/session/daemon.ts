@@ -1,3 +1,4 @@
+import { importArchive, assertImported, claimPredecessor } from "./yaac-import.js";
 import { monitorLoad } from "../util/load.js";
 import { terminalUnavailableReason } from "./terminals.js";
 // `hirdd serve`: the persistent per-user daemon (docs/02-architecture.md#daemon-lifecycle).
@@ -137,6 +138,16 @@ export function readStartupError(home: string): string | undefined {
 
 export function defaultHome(env: NodeJS.ProcessEnv = process.env): string {
   return path.resolve(env.HIRD_HOME ?? path.join(os.homedir(), ".hird"));
+}
+
+export async function importYaac(home: string, source: string): Promise<void> {
+  const state = readStopState(path.join(source, "state.json"));
+  if (state?.stateFormat !== STATE_FORMAT || !state.clean || state.journalSeal !== 1)
+    throw new Error("YAAC export needs a clean format-2 journal seal");
+  ensureDir(home);
+  const rel = path.relative(fs.realpathSync(source), fs.realpathSync(home));
+  if (!(rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel))) throw new Error("import destination overlaps archive");
+  await withOfflineWriter(socketPathFor(home), path.join(home, "run"), () => importArchive(home, source));
 }
 
 /** Publish a required epoch reset without opening any provider, journal or mailbox. */
@@ -326,6 +337,7 @@ export class Daemon implements FrozenCoreHost {
   /** Extra request handlers by method name (for later packages, e.g. the mesh). */
   readonly extraMethods = new Map<string, MethodHandler>();
   private server: net.Server | null = null;
+  private hadMigrationHost = false;
   private releaseWriter?: () => Promise<void>;
   private channelServer: net.Server | null = null;
   /** The socket file this daemon bound (device and inode), to remove only that one on stop. */
@@ -445,6 +457,7 @@ export class Daemon implements FrozenCoreHost {
         socket.resume();
       });
     };
+    assertImported(config.home);
     const listener = config.noSocket ? null : await listenExclusive(socket, runDir, (socket) => {
       if (daemon) accept(daemon, socket);
       else {
@@ -455,7 +468,10 @@ export class Daemon implements FrozenCoreHost {
     }, config.writerWaitMs, config.onStartupSealing, config.sealWaitMs, config.onStartupWaitingForWriter);
     const server = listener?.server ?? null;
     const persistence = new Persistence((line) => daemon?.log(line));
+    let releasePredecessor: (() => Promise<void>) | undefined;
     try {
+      assertImported(config.home);
+      releasePredecessor = await claimPredecessor(config.home);
       const state = readStopState(stateFile);
       if (state && state.stateFormat > STATE_FORMAT) {
         throw new Error(`the state in ${config.home} was written by a newer hirdd (state format ${state.stateFormat}); daemons only move forward`);
@@ -484,7 +500,9 @@ export class Daemon implements FrozenCoreHost {
       daemon.restoreFence = state?.restoreFence;
       daemon.restoreLockRecoveredAt = restoreLockRecoveredAt;
       daemon.server = server;
-      daemon.releaseWriter = listener?.release;
+      daemon.releaseWriter = async () => {
+        try { await listener?.release(); } finally { await releasePredecessor?.(); }
+      };
       daemon.reportSealing = listener?.reportSealing;
       if (server && process.platform !== "win32") daemon.socketId = fileId(socket);
       await daemon.core.start();
@@ -537,7 +555,7 @@ export class Daemon implements FrozenCoreHost {
           if (server && reported) removeOwner(runDir);
         } finally {
           if (daemon) daemon.released = true;
-          await listener?.release();
+          try { await listener?.release(); } finally { await releasePredecessor?.(); }
         }
       }
       throw error;
@@ -606,6 +624,7 @@ export class Daemon implements FrozenCoreHost {
       this.disconnecting.add(pending);
       void pending.then(() => this.disconnecting.delete(pending));
       const wasHost = this.hosts.delete(conn);
+      if (wasHost) this.hadMigrationHost = true;
       // A connection that never initialized neither held the idle period nor ends it.
       if (wasHost) this.checkIdle();
     });
@@ -738,6 +757,10 @@ export class Daemon implements FrozenCoreHost {
     // Registered channels and initialized hosts keep the daemon alive. A liveness probe
     // or connection that never finishes its handshake does not restart the idle period.
     const idle = workIdle && !this.mesh.hasPendingWake && this.hosts.size === 0 && this.core.channels.connected === 0;
+    if (idle && this.connections.size === 0 && this.hadMigrationHost && fs.existsSync(path.join(this.config.home, "yaac-predecessor.json"))) {
+      void this.stop("migrated hub disconnected");
+      return;
+    }
     if (idle && !this.idleTimer && this.config.idleTimeoutMs > 0) {
       this.armIdle(this.config.idleTimeoutMs);
     } else if (!idle && this.idleTimer) {

@@ -544,6 +544,7 @@ jobs:
           cp "dist/setup/HIRD-Setup-$VERSION+$BUILD.exe" "$setup"
           cp dist/linux/hird-hub-linux-x86_64 dist/linux-desktop/hird-linux-x86_64.tar.gz dist/release/
           cp dist/stage/hird.exe dist/stage/hirdd.mjs dist/stage/hirdd-mcp.mjs dist/release/
+          tar -czf dist/release/hird-runtime-windows-x86_64.tar.gz -C dist/stage/runtime .
           apk="dist/release/hird-android-$VERSION-build.$BUILD.apk"
           cp "dist/android/hird-android-$VERSION-build.$BUILD.apk" "$apk"
           node scripts/make-manifest.mjs --version "$VERSION" --build "$BUILD" --tag "$TAG" \
@@ -551,6 +552,7 @@ jobs:
             "installer=$setup" app=dist/release/hird.exe \
             daemon=dist/release/hirdd.mjs daemon-mcp=dist/release/hirdd-mcp.mjs \
             "android=$apk" hub-linux-x86_64=dist/release/hird-hub-linux-x86_64 \
+            runtime-windows-x86_64=dist/release/hird-runtime-windows-x86_64.tar.gz \
             desktop-linux-x86_64=dist/release/hird-linux-x86_64.tar.gz
           cat dist/release/manifest.json
           (cd dist/release && sha256sum -- *)

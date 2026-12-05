@@ -166,6 +166,9 @@ fn run(config: HubConfig, only_if_wanted: bool) -> Result<HubExit, HubError> {
         LockError::Held(_) => HubError::AlreadyRunning(e),
         LockError::Io { .. } => HubError::Lock(e),
     })?;
+    if paths.data_dir.join(paths::IMPORT_PENDING).try_exists()? {
+        return Err(std::io::Error::other("YAAC import incomplete: resume hird import-yaac with the same export").into());
+    }
     // Under the lock: a hub that moved away never starts here again by itself.
     match paths::moved_tombstone(&paths) {
         Ok(Some(moved)) => return Err(HubError::Moved(moved)),

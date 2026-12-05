@@ -41,6 +41,45 @@ const STEP: Duration = Duration::from_secs(20);
 pub fn dispatch(args: &[String], build: &str) -> Option<ExitCode> {
     let rest = args.get(1..).unwrap_or_default();
     let code = match args.first().map(String::as_str)? {
+        "migration-version" if rest.is_empty() => { println!("{build}"); ExitCode::SUCCESS }
+        #[cfg(target_os = "linux")]
+        "migration-system-units" if rest.is_empty() => match crate::yaac_import::system_units() {
+            Ok(v) => { println!("{v}"); ExitCode::SUCCESS }, Err(e) => {eprintln!("{e}"); ExitCode::FAILURE}
+        },
+        #[cfg(windows)]
+        "migration-runtime" => match rest {
+            [archive] => match crate::yaac_import::install_windows_runtime(Path::new(archive)) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => { eprintln!("hird migration-runtime: {e}"); ExitCode::FAILURE }
+            },
+            _ => ExitCode::from(2),
+        },
+        "migration-service" => match rest {
+            [action, mode, enabled] if matches!(action.as_str(),"check"|"start"|"remove") && matches!(enabled.as_str(),"on"|"off") =>
+                match crate::yaac_import::service(action, mode, enabled == "on") {
+                    Ok(()) => ExitCode::SUCCESS, Err(e) => { eprintln!("{e}"); ExitCode::FAILURE }
+                },
+            _ => ExitCode::from(2),
+        },
+        "import-yaac" => match rest {
+            [dir] => match paths().and_then(|paths| crate::yaac_import::import(&paths, Path::new(dir)).map_err(|e| {
+                eprintln!("hird import-yaac: {e}"); ExitCode::FAILURE
+            })) { Ok(()) => ExitCode::SUCCESS, Err(code) => code },
+            _ => { eprintln!("usage: hird import-yaac <export/hub>"); ExitCode::from(2) }
+        },
+        "migration-health" | "migration-commit" => {
+            let result = HubPaths::from_env().map_err(|e| e.to_string()).and_then(|paths| {
+                let client = HubClient::connect(&paths.socket()).map_err(|e| e.to_string())?;
+                let hello = client.request_blocking(names::HELLO, json!({"build": build}), STEP).map_err(|e| e.message)?;
+                if args[0] == "migration-commit" {
+                    let [expected] = rest else {return Err("supply the original hub ID".into());};
+                    if hello["hubId"].as_str() != Some(expected) {return Err("different HIRD hub".into());}
+                    return client.request_blocking("hub/migration/commit",json!({"hubId":expected}),STEP).map_err(|e|e.message);
+                }
+                Ok(hello)
+            });
+            match result { Ok(hello) => { println!("{hello}"); ExitCode::SUCCESS }, Err(e) => { eprintln!("{e}"); ExitCode::FAILURE } }
+        }
         "quit" => quit(rest, build),
         "autostart" => autostart(rest),
         #[cfg(target_os = "linux")]

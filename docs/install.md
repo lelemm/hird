@@ -649,3 +649,5 @@ install Chromium, or set `HIRD_MERMAID_BROWSER` to its executable. Run
 The HIRD binary in the installer includes `hird.create-hird-theme`. The hub offers it in
 Settings → Skills on the first run. Skills added by the user and overrides of the bundled
 entry persist in the hub’s durable data across updates.
+
+The Windows x64 migration downloads `hird-runtime-windows-x86_64.tar.gz` from the same release as `hird.exe`. Its contents come from the exact runtime directory staged for Windows Setup, including the pinned Node executable and license, ConPTY and the Mermaid renderer.

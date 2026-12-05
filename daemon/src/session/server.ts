@@ -221,13 +221,21 @@ function previousSeal(owner: OwnerFile | undefined): SealProgress | undefined {
   return progress;
 }
 
-function claimAddress(runDir: string): string {
+function claimAddress(runDir: string, prefix = "hirdd"): string {
   const home = fs.realpathSync(path.dirname(runDir));
   const directory = fs.statSync(home, { bigint: true });
   const key = sha256Hex(`${directory.dev}/${directory.ino}`).slice(0, 32);
-  if (process.platform === "linux") return `\0hirdd-writer-${key}`;
-  if (process.platform === "win32") return `${PIPE_PREFIX}hirdd-writer-${key}`;
+  if (process.platform === "linux") return `\0${prefix}-writer-${key}`;
+  if (process.platform === "win32") return `${PIPE_PREFIX}${prefix}-writer-${key}`;
   return socketPathFor(home, {}).replace(/\.sock$/, ".lock");
+}
+
+/** Both brands must serialize access to the same migrated provider conversations. */
+export async function claimYaacHome(home: string): Promise<() => Promise<void>> {
+  if (!["linux", "win32"].includes(process.platform)) throw new Error("unsupported YAAC writer lock platform");
+  const server = net.createServer(socket => socket.destroy());
+  await bindPrivate(server, claimAddress(path.join(home, "run"), "yaacd"));
+  return () => closeServer(server);
 }
 
 function closeServer(server: net.Server): Promise<void> {
