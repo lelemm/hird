@@ -2931,8 +2931,8 @@ impl Core {
                 let Ok(result) = outcome.and_then(|w| self.decode_typed::<ProjectList>(id, w)) else { return };
                 let target = id.clone();
                 self.worker.submit(move |s| {
-                    if let Err(e) = s.cache.replace_projects(&target, &result.projects) { return Some(CoreEvent::StoreError(e.to_string())); }
                     if let Err(e) = s.project_icons.reconcile(&target,&result.projects) { return Some(CoreEvent::StoreError(e)); }
+                    if let Err(e) = s.cache.replace_projects(&target, &result.projects) { return Some(CoreEvent::StoreError(e.to_string())); }
                     Some(CoreEvent::ProjectIconsChanged { snapshot: s.project_icons.list(), notification: Some(Message::notification(ext::names::PROJECTS_CHANGED,json!({"target":target}))) })
                 });
             }
@@ -3074,8 +3074,8 @@ impl Core {
             Inbound::ProjectUpdated(p) => {
                 let target = id.clone();
                 self.worker.submit(move |s| {
-                    if let Err(e) = s.cache.replace_projects(&target, &p.projects) { return Some(CoreEvent::StoreError(e.to_string())); }
                     if let Err(e) = s.project_icons.reconcile(&target,&p.projects) { return Some(CoreEvent::StoreError(e)); }
+                    if let Err(e) = s.cache.replace_projects(&target, &p.projects) { return Some(CoreEvent::StoreError(e.to_string())); }
                     Some(CoreEvent::ProjectIconsChanged { snapshot: s.project_icons.list(), notification: Some(Self::routed_notification(&target,names::PROJECT_UPDATED,to_value(&p))) })
                 });
             }

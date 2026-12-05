@@ -17,10 +17,13 @@ const STORE: usize = 256 * MIB;
 const STAGING: usize = 64 * MIB;
 const CHUNK: usize = 8192;
 const LEASE: Duration = Duration::from_secs(900);
+const RECEIPT_RETENTION_MS:u64=14*24*60*60*1000;
+const MAX_RECEIPTS:u64=32768; // file chunks also have receipts (up to 1024 per upload)
 const EDGES: [u32; 11] = [12,16,20,24,32,40,48,64,128,256,512];
 
 fn err(e: impl std::fmt::Display) -> String { e.to_string() }
 fn digest(bytes: &[u8]) -> String { format!("{:x}", Sha256::digest(bytes)) }
+fn now_ms()->u64 {std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0,|d|d.as_millis().min(u64::MAX as u128) as u64)}
 fn json<T: serde::Serialize>(value: &T) -> Result<String,String> { serde_json::to_string(value).map_err(err) }
 
 #[derive(Debug)]
@@ -50,11 +53,25 @@ impl Store {
         let conn = Connection::open(file).map_err(err)?;
         crate::paths::make_private_file(file).map_err(err)?;
         let version:u32=conn.query_row("PRAGMA user_version",[],|r|r.get(0)).map_err(err)?;
-        if version>1 {return Err("A newer hub wrote this icon library; update before opening it.".into());}
-        conn.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;
-          CREATE TABLE IF NOT EXISTS metadata(id INTEGER PRIMARY KEY CHECK(id=1), snapshot TEXT NOT NULL, seq INTEGER NOT NULL);
-          CREATE TABLE IF NOT EXISTS blobs(digest TEXT PRIMARY KEY, bytes BLOB NOT NULL);
-          CREATE TABLE IF NOT EXISTS receipts(id TEXT PRIMARY KEY, input TEXT NOT NULL, result TEXT, error TEXT, stage TEXT); PRAGMA user_version=1;").map_err(err)?;
+        if version>2 {return Err("A newer hub wrote this icon library; update before opening it.".into());}
+        conn.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;").map_err(err)?;
+        if version==0 {
+            conn.execute_batch("BEGIN IMMEDIATE;
+              CREATE TABLE IF NOT EXISTS metadata(id INTEGER PRIMARY KEY CHECK(id=1), snapshot TEXT NOT NULL, seq INTEGER NOT NULL);
+              CREATE TABLE IF NOT EXISTS blobs(digest TEXT PRIMARY KEY, bytes BLOB NOT NULL);
+              CREATE TABLE IF NOT EXISTS receipts(id TEXT PRIMARY KEY, input TEXT NOT NULL, result TEXT, error TEXT, stage TEXT, created_ms INTEGER NOT NULL);
+              CREATE TABLE IF NOT EXISTS catalog_targets(target TEXT PRIMARY KEY);
+              CREATE INDEX IF NOT EXISTS receipts_created ON receipts(created_ms);
+              PRAGMA user_version=2; COMMIT;").map_err(err)?;
+        } else if version==1 {
+            // V1 was only an experiment; retain its known bindings and receipts.
+            conn.execute_batch("BEGIN IMMEDIATE;
+              ALTER TABLE receipts ADD COLUMN created_ms INTEGER NOT NULL DEFAULT 0;
+              CREATE TABLE catalog_targets(target TEXT PRIMARY KEY);
+              CREATE INDEX receipts_created ON receipts(created_ms);
+              PRAGMA user_version=2; COMMIT;").map_err(err)?;
+            conn.execute("UPDATE receipts SET created_ms=?1 WHERE created_ms=0",[now_ms()]).map_err(err)?;
+        }
         let row: Option<(String,u64)> = conn.query_row("SELECT snapshot,seq FROM metadata WHERE id=1", [], |r| Ok((r.get(0)?,r.get(1)?))).optional().map_err(err)?;
         let (data,seq) = match row { Some((s,n)) => (serde_json::from_str(&s).map_err(err)?,n), None => (Default::default(),0) };
         let directory = file.parent().unwrap_or(Path::new(".")).join("project-icon-staging");
@@ -68,12 +85,37 @@ impl Store {
                 op.state = "outcomeUnknown".into(); op.error = Some("The hub restarted; the candidate lease ended.".into()); op.staging_id=None; op.manifest=None;
             }
         }
+        if version==1 {
+            let targets:BTreeSet<_>=next.bindings.iter().map(|b|b.registration.target.as_str()).collect();
+            for target in targets {this.conn.execute("INSERT OR IGNORE INTO catalog_targets VALUES(?1)",[target]).map_err(err)?;}
+        }
         this.commit(next, &[])?;
+        this.prune_receipts()?;
         Ok(this)
     }
     fn revision(&mut self) -> String { self.seq += 1; format!("r{}",self.seq) }
     pub(crate) fn projects(&self, target:&TargetId)->Vec<Project> {
         self.data.bindings.iter().filter(|b|&b.registration.target==target).filter_map(|b|b.project.clone()).collect()
+    }
+    fn has_catalog(&self,target:&TargetId)->Result<bool,String>{
+        self.conn.query_row("SELECT EXISTS(SELECT 1 FROM catalog_targets WHERE target=?1)",[target.as_str()],|r|r.get(0)).map_err(err)
+    }
+    /// Seed the last-known registrations once, then always prefer the durable
+    /// catalog, including a confirmed empty list. A disposable cache can never revive it.
+    pub(crate) fn restore_target(&mut self,cache:&mut crate::cache::Cache,target:&TargetId)->Result<(),String>{
+        if !self.has_catalog(target)? {self.reconcile(target,&cache.projects(target).map_err(err)?)?;}
+        cache.replace_projects(target,&self.projects(target)).map_err(err)
+    }
+    fn prune_receipts(&self)->Result<(),String>{
+        self.conn.execute("DELETE FROM receipts WHERE created_ms<?1",[now_ms().saturating_sub(RECEIPT_RETENTION_MS)]).map_err(err)?;
+        Ok(())
+    }
+    fn insert_receipt(&self,id:&str,input:&str)->Result<(),String>{
+        self.prune_receipts()?;
+        let count:u64=self.conn.query_row("SELECT count(*) FROM receipts",[],|r|r.get(0)).map_err(err)?;
+        if count>=MAX_RECEIPTS{return Err("Project icon receipt storage is full; no mutation was attempted.".into());}
+        self.conn.execute("INSERT INTO receipts(id,input,created_ms) VALUES(?1,?2,?3)",params![id,input,now_ms()]).map_err(err)?;
+        Ok(())
     }
     pub(crate) fn list(&self) -> HubProjectIconListResult {
         let mut data=self.data.clone();
@@ -95,7 +137,7 @@ impl Store {
             return Ok(false);
         }
         if self.data.operations.iter().any(|op|op.op_id.as_str()==id) { return Err("Operation ID was already used.".into()); }
-        self.conn.execute("INSERT INTO receipts(id,input) VALUES(?1,?2)",params![id,input]).map_err(err)?;
+        self.insert_receipt(id,&input)?;
         Ok(true)
     }
     pub(crate) fn snapshot_into(&self, dest:&Path)->Result<(),String> { crate::transfer::vacuum_into(&self.conn,dest) }
@@ -103,6 +145,9 @@ impl Store {
     pub(crate) fn expire_candidates(&mut self)->bool { let now=Instant::now();let before=self.candidates.len();self.candidates.retain(|_,c| c.expires>now);before!=self.candidates.len() }
 
     fn commit(&mut self, next: HubProjectIconListResult, new_blobs: &[(String,Vec<u8>)]) -> Result<(),String> {
+        self.commit_catalog(next,new_blobs,None)
+    }
+    fn commit_catalog(&mut self, next:HubProjectIconListResult,new_blobs:&[(String,Vec<u8>)],target:Option<&TargetId>)->Result<(),String>{
         let mut kept = BTreeSet::new();
         for manifest in next.states.values().filter_map(|s| if let ProjectIconState::Set{manifest}=s {Some(manifest)} else {None})
             .chain(next.alternatives.iter().map(|a| &a.manifest)) {
@@ -118,6 +163,7 @@ impl Store {
         let size:u64=tx.query_row("SELECT COALESCE(SUM(length(bytes)),0) FROM blobs",[],|r|r.get(0)).map_err(err)?;
         if size>STORE as u64 {return Err("Project icon library is full.".into());}
         tx.execute("INSERT OR REPLACE INTO metadata VALUES(1,?1,?2)",params![json(&next)?,self.seq]).map_err(err)?;
+        if let Some(target)=target{tx.execute("INSERT OR IGNORE INTO catalog_targets VALUES(?1)",[target.as_str()]).map_err(err)?;}
         if let Some(id)=&self.mutation_receipt {tx.execute("UPDATE receipts SET result='{}' WHERE id=?1",[id]).map_err(err)?;}
         tx.commit().map_err(err)?;
         self.data=next;
@@ -178,21 +224,33 @@ impl Store {
         }
         // Independent registration keys cannot be reused; shared clear markers are retained.
         next.states.retain(|k,state| next.bindings.iter().any(|b|&b.icon_key==k) || (!k.starts_with("registration:") && matches!(state,ProjectIconState::Cleared{..})));
-        if next!=self.data { self.commit(next,&[])?; }
+        if next!=self.data || !self.has_catalog(target)? { self.commit_catalog(next,&[],Some(target))?; }
         Ok(())
     }
 
     pub(crate) fn validate(&self, expected:&ProjectIconExpectation)->Result<(),String> {
         self.binding(expected).map(|_|())
     }
+    fn same_asset_scope(a:&ProjectIconExpectation,b:&ProjectIconExpectation)->bool {
+        a.registration==b.registration && a.binding_revision==b.binding_revision && a.asset_revision==b.asset_revision
+    }
+    fn candidate_binding(&self,e:&ProjectIconExpectation)->Result<&ProjectIconBinding,String>{
+        self.data.bindings.iter().find(|b|b.registration==e.registration && b.binding_revision==e.binding_revision && self.data.states.get(&b.icon_key).is_some_and(|s|s.asset_revision()==e.asset_revision))
+            .ok_or_else(||"The project icon or binding changed. Review again.".into())
+    }
     fn binding(&self, e:&ProjectIconExpectation)->Result<&ProjectIconBinding,String> {
-        self.data.bindings.iter().find(|b|b.registration==e.registration && b.binding_revision==e.binding_revision && b.membership_revision==e.membership_revision && self.data.states.get(&b.icon_key).is_some_and(|s|s.asset_revision()==e.asset_revision))
-            .ok_or_else(||"The project icon or its shared registrations changed. Review again.".into())
+        let b=self.candidate_binding(e)?;
+        if b.membership_revision!=e.membership_revision{return Err("The shared registrations changed. Review again.".into());}
+        Ok(b)
     }
     fn temp(&self) -> Result<tempfile::NamedTempFile,String> { tempfile::NamedTempFile::new_in(&self.directory).map_err(err) }
     fn staged_size(&self)->usize { self.candidates.values().map(|c|c.length as usize+c.prepared.as_ref().map_or(0,|m|m.variants.iter().map(|v|v.byte_length as usize).sum())).sum() }
     fn begin(&mut self,p:HubProjectIconFileBeginParams)->Result<HubProjectIconFileBeginResult,String> {
-        self.sweep(); self.validate(&p.expected)?;
+        self.begin_candidate(p,true)
+    }
+    fn begin_candidate(&mut self,p:HubProjectIconFileBeginParams,exact_membership:bool)->Result<HubProjectIconFileBeginResult,String>{
+        self.sweep();
+        if exact_membership{self.validate(&p.expected)?;}else{self.candidate_binding(&p.expected)?;}
         if p.byte_length==0 || p.byte_length>INPUT as u64 || p.sha256.len()!=64 {return Err("Invalid image size or SHA-256.".into());}
         if self.candidates.len()>=64 || self.staged_size()+p.byte_length as usize>STAGING{return Err("Project icon staging is full.".into());}
         let id=self.revision();
@@ -213,7 +271,7 @@ impl Store {
     pub(crate) fn prepare_input(&mut self,id:&str)->Result<(Vec<u8>,String),String> {
         self.sweep();
         let c=self.candidates.get(id).ok_or("Candidate expired.")?;
-        self.validate(&c.expected)?;
+        self.candidate_binding(&c.expected)?;
         if c.received!=c.length{return Err("Incomplete icon file.".into());}
         let bytes=std::fs::read(c.file.path()).map_err(err)?;
         if digest(&bytes)!=c.sha{return Err("Icon file digest mismatch.".into());}
@@ -224,7 +282,7 @@ impl Store {
     pub(crate) fn prepare_output(&mut self,id:&str,result:Normalized)->Result<ProjectIconManifest,String> {
         self.sweep();
         let c=self.candidates.get(id).ok_or("Candidate expired.")?;
-        self.validate(&c.expected)?;
+        self.candidate_binding(&c.expected)?;
         if let Some(m)=&c.prepared{return Ok(m.clone());}
         let (manifest,blobs)=result?;
         if self.staged_size()+blobs.iter().map(|(_,b)|b.len()).sum::<usize>()>STAGING{return Err("Project icon staging is full.".into());}
@@ -240,7 +298,7 @@ impl Store {
         self.prepare_output(id,normalize(&bytes,revision))
     }
     pub(crate) fn stage_source(&mut self,expected:ProjectIconExpectation,bytes:Vec<u8>)->Result<String,String> {
-        let id=self.begin(HubProjectIconFileBeginParams{op_id:OpId::new("internal"),expected,byte_length:bytes.len() as u64,sha256:digest(&bytes)})?.staging_id;
+        let id=self.begin_candidate(HubProjectIconFileBeginParams{op_id:OpId::new("internal"),expected,byte_length:bytes.len() as u64,sha256:digest(&bytes)},false)?.staging_id;
         let result=(|| {
             let candidate=self.candidates.get_mut(&id).ok_or("Candidate expired.")?;
             candidate.file.write_all(&bytes).map_err(err)?;
@@ -274,7 +332,7 @@ impl Store {
         let (mut manifest,blobs)=match (&p.staging_id,&p.recovered_alternative_id) {
             (Some(id),None)=>{
                 let c=self.candidates.get(id).ok_or("Candidate expired.")?;
-                if c.expected!=p.expected {return Err("Candidate belongs to another revision.".into());}
+                if !Self::same_asset_scope(&c.expected,&p.expected) {return Err("Candidate belongs to another revision.".into());}
                 let manifest=c.prepared.clone().ok_or("Candidate not prepared.")?;
                 let blobs=c.variants.iter().map(|(d,f)|Ok((d.clone(),std::fs::read(f.path()).map_err(err)?))).collect::<Result<Vec<_>,String>>()?;
                 (manifest,blobs)
@@ -309,7 +367,7 @@ impl Store {
             },
             (None,None,Some(id),None)=> {
                 let c=self.candidates.get(id).ok_or("Candidate expired.")?;
-                self.validate(&c.expected)?;
+                self.candidate_binding(&c.expected)?;
                 (c.prepared.as_ref().ok_or("Candidate not prepared.")?,Some(c))
             }
             (None,None,None,Some(id))=>( &self.data.alternatives.iter().find(|a|&a.id==id).ok_or("Recovered icon unavailable.")?.manifest,None),
@@ -342,16 +400,23 @@ impl Store {
         let staging_id=stage.or_else(||result.as_ref().and_then(|r|r.get("stagingId")).and_then(Value::as_str).map(str::to_owned));
         let manifest=result.as_ref().and_then(|r|serde_json::from_value::<ProjectIconManifest>(r.clone()).ok());
         let state=if error.is_some(){"failed"}else if staging_id.as_ref().is_some_and(|s| !self.candidates.get(s).is_some_and(|c|c.expires>Instant::now())){"expired"}else if result.is_some(){"succeeded"}else{"outcomeUnknown"};
-        Some(ProjectIconOperation{op_id:id.clone(),state:state.into(),staging_id,error,manifest})
+        Some(ProjectIconOperation{op_id:id.clone(),state:state.into(),staging_id,error,manifest,expected:None})
     }
-    pub(crate) fn record_operation(&mut self,op:ProjectIconOperation)->Result<(),String>{self.save_operation(op)}
-    pub(crate) fn save_operation(&mut self,op:ProjectIconOperation)->Result<(),String>{
+    pub(crate) fn record_operation(&mut self,mut op:ProjectIconOperation)->Result<ProjectIconOperation,String>{
         let mut next=self.data.clone();
-        next.operations.retain(|o|o.op_id!=op.op_id);next.operations.push(op);
+        if op.expected.is_none(){op.expected=next.operations.iter().find(|prior|prior.op_id==op.op_id).and_then(|prior|prior.expected.clone());}
+        next.operations.retain(|o|o.op_id!=op.op_id);next.operations.push(op.clone());
         while next.operations.len()>1024{next.operations.remove(0);}
-        self.commit(next,&[])
+        self.commit(next,&[])?;
+        Ok(op)
     }
-    pub(crate) fn set_generator(&mut self,generator:Option<yaac_protocol::ProjectIconGenerator>)->Result<(),String>{let mut next=self.data.clone();next.generator=generator;self.commit(next,&[])}
+    pub(crate) fn set_generator(&mut self,id:&OpId,generator:Option<yaac_protocol::ProjectIconGenerator>)->Result<(),String>{
+        let mut next=self.data.clone();next.generator=generator;
+        self.mutation_receipt=Some(id.as_str().to_owned());
+        let outcome=self.commit(next,&[]);
+        self.mutation_receipt=None;
+        outcome
+    }
 
     pub(crate) fn request(&mut self,method:&str,value:Value)->Result<Value,String>{
         use yaac_protocol::attach::names::*;
@@ -370,7 +435,7 @@ impl Store {
             return match(result,error){(Some(r),_)=>serde_json::from_str(&r).map_err(err),(_,Some(e))=>Err(e),_=>Err("Operation outcome unknown; review current metadata.".into())};
         }
         if self.data.operations.iter().any(|op|op.op_id.as_str()==id) { return Err("Operation ID was already used.".into()); }
-        self.conn.execute("INSERT INTO receipts(id,input) VALUES(?1,?2)",params![id,input]).map_err(err)?;
+        self.insert_receipt(&id,&input)?;
         let stage=if matches!(method,PROJECT_ICON_FILE_CHUNK|PROJECT_ICON_FILE_END){value.get("stagingId").and_then(Value::as_str).map(str::to_owned)}else{None};
         if matches!(method,PROJECT_ICON_USE|PROJECT_ICON_REMOVE|PROJECT_ICON_DISMISS_ALTERNATIVE){self.mutation_receipt=Some(id.clone());}
         let result=(||{
@@ -390,7 +455,6 @@ impl Store {
             Ok(v)=>self.conn.execute("UPDATE receipts SET result=?2,stage=?3 WHERE id=?1",params![id,json(v)?,stage.or_else(||v.get("stagingId").and_then(Value::as_str).map(str::to_owned))]),
             Err(e)=>self.conn.execute("UPDATE receipts SET error=?2 WHERE id=?1",params![id,e]),
         }.map_err(err)?;
-        self.conn.execute("DELETE FROM receipts WHERE rowid IN (SELECT rowid FROM receipts WHERE result IS NOT NULL OR error IS NOT NULL ORDER BY rowid DESC LIMIT -1 OFFSET 4096)",[]).map_err(err)?;
         Ok(result?)
     }
 }
@@ -541,7 +605,7 @@ mod tests {
         let a=TargetId::new("a");s.reconcile(&a,&[project("p",None)]).unwrap();
         let (id,manifest)=s.stage_bytes(expected(&s,&a,"p"),source([1,2,3,255])).unwrap();
         let op=OpId::new("generated");
-        s.record_operation(ProjectIconOperation{op_id:op.clone(),state:"ready".into(),staging_id:Some(id.clone()),manifest:Some(manifest),error:None}).unwrap();
+        s.record_operation(ProjectIconOperation{op_id:op.clone(),state:"ready".into(),staging_id:Some(id.clone()),manifest:Some(manifest),error:None,expected:None}).unwrap();
         s.candidates.get_mut(&id).unwrap().expires=Instant::now()-Duration::from_secs(1);
         assert_eq!(s.status(&op).unwrap().state,"expired");
         assert_eq!(s.list().operations[0].state,"expired");

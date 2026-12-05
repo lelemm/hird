@@ -92,7 +92,7 @@ pub(crate) enum Event {
 }
 
 fn operation(op_id: OpId, state: &str, staging_id: Option<String>, error: Option<String>) -> a::ProjectIconOperation {
-    a::ProjectIconOperation { op_id, state: state.into(), staging_id, manifest: None, error }
+    a::ProjectIconOperation { op_id, state: state.into(), staging_id, manifest: None, error, expected: None }
 }
 
 fn store_error(e: String) -> ErrorObject { err(ErrorCode::InvalidParams, e) }
@@ -135,7 +135,7 @@ impl Core {
                     && provider.models.iter().any(|m| m.id == p.generator.model && !m.hidden)
                 });
                 if !available { return Err(err(ErrorCode::CapabilityMissing, "The selected live model no longer offers image generation.")); }
-                s.project_icons.record_operation(operation(p.op_id.clone(), "starting", None, None)).map_err(store_error)?;
+                s.project_icons.record_operation(a::ProjectIconOperation{expected:Some(p.expected.clone()),..operation(p.op_id.clone(), "starting", None, None)}).map_err(store_error)?;
                 Ok(true)
                 })();
                 let receipt=accepted.as_ref().map(|_|serde_json::json!({"opId":p.op_id})).map_err(|e:&ErrorObject|e.message.clone());
@@ -155,7 +155,7 @@ impl Core {
                 if !s.project_icons.reserve_external(&p.op_id, "hub/projectIcon/setGenerator", &p).map_err(store_error)? {
                     return s.project_icons.receipt_result(&p.op_id).map_err(store_error);
                 }
-                let outcome=s.project_icons.set_generator(p.generator).map(|()|serde_json::json!({}));
+                let outcome=s.project_icons.set_generator(&p.op_id,p.generator).map(|()|serde_json::json!({}));
                 s.project_icons.finish_external(&p.op_id,&outcome,None).map_err(store_error)?;
                 outcome.map_err(store_error)
             })();
@@ -205,8 +205,10 @@ impl Core {
                                 Ok(manifest)=>a::ProjectIconOperation{manifest:Some(manifest),..operation(op,"ready",Some(staging),None)},
                                 Err(e)=>{let _=s.project_icons.cancel(&staging);operation(op,"failed",None,Some(e))}
                             };
-                            if let Err(e)=s.project_icons.record_operation(progress.clone()){return Some(CoreEvent::StoreError(e));}
-                            Some(CoreEvent::Broadcast(super::Message::notification("hub/projectIcon/progress",to_value(&progress))))
+                            match s.project_icons.record_operation(progress) {
+                                Ok(progress)=>Some(CoreEvent::Broadcast(super::Message::notification("hub/projectIcon/progress",to_value(&progress)))),
+                                Err(e)=>Some(CoreEvent::StoreError(e)),
+                            }
                         }
                     }
                 });
@@ -425,8 +427,7 @@ impl Core {
                 };
                 if let Some(staging) = &current.staging_id { s.project_icons.cancel(staging).map_err(store_error)?; }
                 let progress = operation(attempt, "cancelled", None, None);
-                s.project_icons.record_operation(progress.clone()).map_err(store_error)?;
-                Ok(progress)
+                s.project_icons.record_operation(progress).map_err(store_error)
             })();
             let receipt=outcome.as_ref().map(to_value).map_err(|e:&ErrorObject|e.message.clone());
             if let Err(e)=s.project_icons.finish_external(&op_id,&receipt,None){
@@ -448,8 +449,8 @@ impl Core {
     fn icon_record(&self, progress: a::ProjectIconOperation) {
         self.worker.submit(move |s| {
             if s.project_icons.status(&progress.op_id).is_some_and(|p| !active(&p.state)) { return None; }
-            match s.project_icons.record_operation(progress.clone()) {
-                Ok(()) => Some(CoreEvent::Broadcast(super::Message::notification("hub/projectIcon/progress", to_value(&progress)))),
+            match s.project_icons.record_operation(progress) {
+                Ok(progress) => Some(CoreEvent::Broadcast(super::Message::notification("hub/projectIcon/progress", to_value(&progress)))),
                 Err(e) => Some(CoreEvent::StoreError(e)),
             }
         });

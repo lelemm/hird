@@ -254,14 +254,7 @@ fn run(config: HubConfig, only_if_wanted: bool) -> Result<HubExit, HubError> {
     let mut project_icons = project_icons::Store::open(&paths.data_dir.join("project-icons.sqlite")).map_err(HubError::ProjectIcons)?;
     let removed: std::collections::BTreeSet<_> = project_icons.list().bindings.into_iter().map(|b| b.registration.target).filter(|t| !known.contains(t)).collect();
     for target in removed { project_icons.reconcile(&target,&[]).map_err(HubError::ProjectIcons)?; }
-    for target in &known {
-        let registered = project_icons.projects(target);
-        if registered.is_empty() {
-            project_icons.reconcile(target,&cache.projects(target)?).map_err(HubError::ProjectIcons)?;
-        } else {
-            cache.replace_projects(target,&registered)?;
-        }
-    }
+    for target in &known { project_icons.restore_target(&mut cache,target).map_err(HubError::ProjectIcons)?; }
     cache.set_project_icon_hub_id(settings.hub_id.as_deref())?;
     cache.replace_project_icon_snapshot(project_icons.list())?;
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
