@@ -10073,11 +10073,18 @@ pub(crate) mod tests {
             });
         };
         frame(&mut app, vec![]);
-        crate::ux_side::request_scroll(&ctx, "strip.scroll", 560.0);
-        frame(&mut app, vec![]);
-        frame(&mut app, vec![]);
         let anchor = "sidebar.group.discovered-projects";
-        let hit = discovery_hit(&ctx, anchor);
+        // Project headers are now fixed 32-unit icon buttons (P482), not variable-height
+        // vertical labels. Find the aggregate in the scroll viewport rather than hard-code
+        // its old offset; require the entire target to be visible before keyboard activation.
+        let hit = (0..=1000).step_by(24).find_map(|offset| {
+            crate::ux_side::request_scroll(&ctx, "strip.scroll", offset as f32);
+            frame(&mut app, vec![]);
+            frame(&mut app, vec![]);
+            let list = crate::anchors::regions(&ctx).get("strip-list").copied()?;
+            let hit = crate::anchors::snapshot(&ctx).get(anchor)?.hit?;
+            (hit.top()>list.top() && hit.bottom()<list.bottom()).then_some(hit)
+        }).expect("the discovery aggregate can be scrolled fully into view");
         assert_eq!(hit.width(), 32.0);
         assert!(hit.height() > 32.0);
         assert_eq!(hit.left(), 8.0);

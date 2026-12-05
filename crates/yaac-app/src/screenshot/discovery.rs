@@ -281,7 +281,9 @@ pub(super) fn setup(app: &mut YaacApp, id: &str) {
         }
         "discovery@strip" => crate::ux_side::request_scroll(&app.ctx, "strip.scroll", 420.0),
         "discovery@min-aggregate-focus" => {
-            crate::ux_side::request_scroll(&app.ctx, "strip.scroll", 560.0);
+            // The compact project buttons changed the old fixed scroll offset. Let the
+            // focused aggregate reveal itself via the normal keyboard-focus scroll path.
+            app.ctx.memory_mut(|m|m.request_focus(egui::Id::unique("sidebar.group.discovered-projects")));
             crate::ux_side::set_forced(vec![(
                 "sidebar.group.discovered-projects".into(),
                 Interaction {
