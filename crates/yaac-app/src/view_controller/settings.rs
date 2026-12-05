@@ -22,6 +22,7 @@ mod appearance_surface;
 mod auxiliary;
 mod hubs;
 mod targets;
+pub(super) mod projects;
 
 const REPOSITORY: &str = "https://github.com/lelemm/yaac";
 
@@ -110,6 +111,7 @@ fn settings_target<'a>(app: &'a YaacApp, target: Option<&'a TargetId>) -> Option
 
 pub(super) fn upkeep(app: &mut YaacApp, target: Option<&TargetId>) {
     crate::settings::targets::poll_import(app);
+    projects::upkeep(app);
     let mut actions = Vec::new();
     if let Some(s) = &mut app.ui.set.ssh
         && let Phase::Ready(record) = &s.setup.phase
@@ -205,6 +207,7 @@ pub(super) fn view(app: &YaacApp, target: Option<&TargetId>) -> Value {
     let content = match page {
         Page::Targets if app.ui.platform != yaac_core::input::Platform::Android => targets::view(app),
         Page::Targets => targets(app),
+        Page::Projects => projects::view(app),
         Page::Providers => providers(app, target),
         Page::Skills => crate::catalog_settings::wpf_view(app),
         Page::Appearance if app.ui.platform != yaac_core::input::Platform::Android => appearance_surface::view(app),
@@ -1728,6 +1731,9 @@ pub(super) fn command(
     }
     let id = string(p, "id");
     let values = &p["values"];
+    if id.starts_with("projects.") {
+        return projects::command(app, id, values);
+    }
     if id.starts_with("catalog.") {
         return crate::catalog_settings::wpf_command(app, id, values);
     }

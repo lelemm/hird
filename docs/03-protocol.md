@@ -303,6 +303,97 @@ resolving a thread dialog replaces the request item with `itemUpdated`. The daem
 the layout and the values before acting. Replay and host-facing resolutions omit secret input
 values. See [16 — External dialogs](16-external-dialogs.md) for the layout and lifecycle.
 
+### Project icons
+
+**Proposed (P481, P484, P486–P489).** Rust types in `yaac-protocol` are the source for the
+wire definitions below. Attach types live in `yaac_protocol::attach`; daemon types live
+with `types::project` and `types::provider`. `ProjectRegistrationKey { target, projectId }`
+names a registration. The hub maps it to an opaque `ProjectIconKey` for the shared identity
+or the registration fallback. `ProjectIconBinding` holds those keys and the binding and
+membership revisions. `ProjectIconManifest` has the asset revision and digest, plus format,
+dimensions, byte size and SHA-256 for each variant. `ProjectIconState` distinguishes
+`neverSet`, `set` (with manifest) and `cleared`. Removing an icon creates a new persisted
+`cleared` revision even after the last binding is dropped. The hub does not reuse a
+deleted binding's or asset's revision token. Target project snapshots carry optional
+`ProjectIconRepoIdentity`: a normalised network origin and relative folder, a confirmed
+absence of shareable identity, or temporarily unavailable. An absent field means the
+daemon does not report it. The hub distinguishes that from verified absence when
+reconciling a previously known binding.
+
+| Attach method / notification | Types and behaviour |
+| --- | --- |
+| `hub/projectIcon/list` · `hub/projectIcon/changed` | `HubProjectIconListResult`, `HubProjectIconChangedParams`: bindings, icon states, recovered alternatives, and outstanding operation ids, with no image bytes. Each change batches affected bindings and their new icon state or removal. |
+| `hub/projectIcon/fileBegin`, `fileChunk`, `fileEnd` | `HubProjectIconFileBeginParams/Result`, `HubProjectIconFileChunkParams`, `HubProjectIconFileEndParams`: stage a candidate. Begin declares the registration key, expected binding, membership and asset revisions, byte length and digest. Chunks carry the staging id, offset and bounded base64 bytes in the bulk queue. End verifies and prepares the candidate. |
+| `hub/projectIcon/setGenerator` | `HubProjectIconSetGeneratorParams`: save or clear the generator selection in hub settings. |
+| `hub/projectIcon/generate` · `hub/projectIcon/status` · `hub/projectIcon/progress` | `HubProjectIconGenerateParams` start one attempt using the stated selection, registration key, expected binding, membership and asset revisions, and description. It acknowledges the operation id once the hub records acceptance. `HubProjectIconStatusParams` reads back `ProjectIconOperation` by operation id. `HubProjectIconProgressParams` publishes the same state to attached clients. |
+| `hub/projectIcon/cancel`, `use`, `remove` | `HubProjectIconCancelParams`, `HubProjectIconUseParams`, `HubProjectIconRemoveParams`: cancel an attempt or discard its candidate, promote a staged candidate, or clear a saved icon. Use and remove compare the expected binding, membership and asset revisions. Use accepts a staging id or a recovered alternative id. |
+| `hub/projectIcon/dismissAlternative` | `HubProjectIconDismissAlternativeParams`: explicitly release a recovered alternative by id after review. |
+| `hub/projectIcon/read` | `HubProjectIconReadParams/Result`: read a specified saved revision, a staged candidate, or a recovered preview by mutually exclusive selectors, variant and byte range. Capped bulk replies as for file chunks. |
+
+A recovered preview uses `HubProjectIconReadParams` with a `recoveredAlternativeId`.
+The hub checks that the attached Settings client may manage Projects in this hub and
+that the alternative still exists, including an orphan shown in Recovered icons.
+The ID is a selector, not a grant. The mesh resolve/read methods expose only an active
+asset or its monogram.
+
+Mutations carry an `opId`. The client allocates the id before sending **Generate** and
+uses it to reconcile a lost acknowledgement. Each file chunk also carries its offset.
+A repeated operation id denotes the same operation with the same input. The hub keeps mutation
+receipts for fourteen days, bounded to 32,768 including file-chunk receipts; a full receipt store
+refuses new mutations rather than evicting unexpired uncertainty. Generation operation metadata
+includes the non-sensitive registration and expected revisions so fresh clients can recover it;
+no description or prompt is stored. After a lost
+reply the client reads operation status and current metadata. It never resubmits a
+generation or other uncertain mutation. A stale asset, binding or affected-member set
+yields a conflict. Reapplying requires a fresh review and explicit action. A late result may never change an icon under a different binding.
+The attach protocol uses its existing hello gate and frozen core.
+
+| On the existing hub ⇄ target stream | Types and behaviour |
+| --- | --- |
+| `project/changeFolder` (hub → target) | `ProjectChangeFolderParams { opId, projectId, folder }` → `ProjectResult`, followed by the usual `project/updated` and any affected `thread/updated`. Create, rename, delete, discovery and listing keep their existing calls. |
+| `projectIcon/generate` · `projectIcon/cancel` (hub → target) | `ProjectIconGenerateParams`: operation id, provider instance, backend id when reported, model and description/instructions. `ProjectIconCancelParams`: its own operation id and the attempt id. |
+| `projectIcon/status` (hub → target) · `projectIcon/progress` (target → hub) | `ProjectIconStatusParams` / `ProjectIconProgressParams` carry operation status, ending with an upload reference and verified byte metadata on success. Bulk output is read through existing `upload/read` on the same connection using the icon-specific chunk budget below. `projectIcon/release` (`ProjectIconReleaseParams` with operation id) releases that temporary output after validation or discard. |
+| `projectIcon/resolve` · `projectIcon/read` (target → hub) | `ProjectIconResolveParams/Result` resolve an authorised selector to an icon state or a page of ambiguous registration matches. An active icon gets an expiring handle bound to the stamped caller, binding and asset revision. `ProjectIconReadParams/Result` page its bytes in bounded bulk replies. The daemon writes the file locally and verifies its digest before returning a path. |
+
+For icon bytes, each bulk frame is capped at **12 KiB encoded on the wire**, including
+base64, JSON-RPC metadata and the framing header. Use at most 8 KiB raw per JSON chunk
+and reduce it if the encoded frame would exceed the ceiling. Apply this to attach
+imports, previews and recovered reads, generated outputs fetched through `upload/read`,
+and mesh export on the existing stream. Request or issue at most one icon chunk at a
+time per connection direction. A reader requests the next range after consuming the
+previous reply. An importer waits for the chunk acknowledgement. The writer yields to
+pending control and interactive work at each frame boundary and keeps at most one icon
+frame submitted to the transport at a time per direction. At 1 Mbit/s, 32 KiB of raw bytes
+would occupy about 350 ms after base64 and before framing. The 12 KiB encoded limit occupies
+about 98 ms, leaving about 54 ms after one such frame in each direction for the
+250 ms p95 control budget. Verify the actual end-to-end result under contention. Do
+not change the chunk limits for other attachment flows.
+
+The project snapshot field and new daemon methods are additive. The target announces
+`projectChangeFolder`, `projectIconGenerate` and `projectIconRead` in initialize features.
+The hub offers `projectIconRead` through an optional `InitializeParams.clientFeatures`
+entry. The daemon exposes the reverse mesh tool only while both peers advertise support.
+The provider descriptor adds
+`Capability::ImageGeneration` for the live harness reported by its adapter. The protocol
+number and existing message meanings stay as they are. The dialect exposes the feature
+and keeps dispatch, bulk read and result application in named steps, for example
+`send_project_icon_generation` and `read_project_icon_chunk`. A peer without a feature
+returns the usual unavailable reason. A future incompatible change splits and overrides
+only the affected step in the outgoing dialect ([09](09-compatibility.md#making-an-incompatible-change)).
+No message carries a version field.
+
+The hub persists a small operation receipt before acknowledging and forwarding a
+generation. The target records whether it accepted the operation before opening the
+private session. Receipts carry ids, stage and terminal outcome, with no prompts or
+transcripts. Status queries reconcile a disconnected attempt; loss of a running attempt's
+state produces `outcome_unknown`. On cancellation the hub marks its result unusable
+regardless of whether the provider acknowledges interruption, and still reports any
+uncertainty. An outstanding temporary output, candidate or handle is reaped after a
+short lease (15 minutes) and removed early when consumed, discarded or superseded at the
+hub. Recovery alternatives are durable library entries and have no preview lease of their
+own. Reconnecting clients can see outstanding operation states until their receipts are
+pruned under the usual operation-retention rules.
+
 ### Uploads
 
 | Method | Purpose |

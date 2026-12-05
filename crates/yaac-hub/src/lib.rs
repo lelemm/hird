@@ -61,6 +61,7 @@ pub mod tailnet;
 pub mod transfer;
 mod transfer_routes;
 mod worker;
+mod project_icons;
 mod retention_journal;
 
 use std::time::Duration;
@@ -132,6 +133,8 @@ pub enum HubError {
     /// The relay queue (it is never dropped; a newer schema refuses to start).
     #[error(transparent)]
     Relay(#[from] relay::RelayError),
+    #[error("project icon library: {0}")]
+    ProjectIcons(String),
     /// The attach socket.
     #[error(transparent)]
     Listen(#[from] ListenError),
@@ -248,11 +251,17 @@ fn run(config: HubConfig, only_if_wanted: bool) -> Result<HubExit, HubError> {
     };
     let _ = cache.checkpoint();
 
+    let mut project_icons = project_icons::Store::open(&paths.data_dir.join("project-icons.sqlite")).map_err(HubError::ProjectIcons)?;
+    let removed: std::collections::BTreeSet<_> = project_icons.list().bindings.into_iter().map(|b| b.registration.target).filter(|t| !known.contains(t)).collect();
+    for target in removed { project_icons.reconcile(&target,&[]).map_err(HubError::ProjectIcons)?; }
+    for target in &known { project_icons.restore_target(&mut cache,target).map_err(HubError::ProjectIcons)?; }
+    cache.set_project_icon_hub_id(settings.hub_id.as_deref())?;
+    cache.replace_project_icon_snapshot(project_icons.list())?;
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     let reason = runtime.block_on(async move {
         let listener = server::Listener::bind(&paths.socket())?;
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let worker = worker::Worker::start(worker::Stores { cache, drafts, relay, retention }, tx.clone())?;
+        let worker = worker::Worker::start(worker::Stores { cache, drafts, relay, retention, project_icons }, tx.clone())?;
         let core_handles_signals = config.handle_signals;
         let tailnet = config.tailnet.clone();
         let tailscale_port = config.tailscale_port;

@@ -19,6 +19,7 @@ mod auxiliary;
 mod hubs;
 mod preferences;
 mod providers;
+mod projects;
 pub(crate) mod targets;
 
 pub(crate) use appearance::quiet_action as quiet_setting_action;
@@ -388,6 +389,7 @@ pub(crate) fn show(ui: &mut egui::Ui, full: egui::Rect, body_top: f32, title_rig
                 ui.set_min_width(width);
                 match app.ui.settings_page {
                     Page::Targets => targets::show(ui, app, actions),
+                    Page::Projects => projects::show(ui, app, actions),
                     Page::Providers => providers::show(ui, app, actions),
                     Page::Skills => crate::catalog_settings::show(ui, app),
                     Page::Appearance => appearance::show(ui, app, actions),

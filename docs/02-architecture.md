@@ -973,6 +973,75 @@ object on Windows, a distro shutdown on WSL. Each is specified and tested on its
 | Thread index, model lists, opened transcripts | **Host** cache (SQLite), written by the hub, read by the window | Speed only. Always safe to delete. |
 | The renderer choice and its start marker | **Host**, `<config>/display.json`, written by the window | Needed before the window exists, and must survive "clear cache" so a crashing renderer stays skipped. |
 
+### Project icon storage and footprint
+
+**Confirmed (owner, 2026-12-03), P477.** The hub owns icons and supplies a local cache.
+**Proposed (P484, P487).** Durable user-only `<data>/project-icons.sqlite` holds
+registration bindings by `(TargetId, ProjectId)`, revisioned manifests by shared repository
+identity and relative project path (or the registration fallback), PNG variants by digest,
+recoverable alternatives, explicit-clear markers and bounded operation receipts. It deduplicates identical blobs.
+The hub commits binding changes, members, manifests and references together. A move away from
+a shared icon can keep a second reference to the same blob without copying the bytes.
+
+Candidate input and output use private staging files and a short lease. A recoverable
+alternative survives independently of that lease and the disposable cache. It pins its bytes
+until explicitly chosen or dismissed. If the last registration leaves before a review, the
+alternative stays in the Settings recovery list with its source labels. It can be dismissed
+there or used from a registration that later joins the same identity. Explicitly removing a
+target drops its registration bindings only. Asset collection releases bytes only when no
+active manifest, recovered alternative or temporary lease references them. A connection
+drop keeps the bindings. **Clear cache** clears only the disposable data. The hub includes
+accepted manifests, bindings, clear markers, alternatives and receipts in the final consistent
+[hub transfer](15-hub-transfer.md) with target IDs intact.
+
+The hub normalises the full source to a metadata-free, oriented PNG with alpha. This
+**original** retains the native pixel dimensions after orientation and the original aspect
+ratio. The hub bounds both the decoded source and the normalised PNG (4,096 per edge,
+16 Mi pixels, 8 MiB encoded); if the normalised image exceeds the byte budget the
+preview explains the limit. Derived square PNGs are 12, 16, 20, 24, 32, 40, 48, 64, 128, 256 and 512 pixels.
+The larger variants support app packaging and are fetched on demand. The worker fits without crop into transparent padding and resizes in
+premultiplied alpha to avoid colour fringes. Each desktop placement uses the smallest
+sufficient 12–64 pixel variant for its slot and display scale, capped at 64. 512 is for
+export. For upscaling a small source the preview shows the result at display size.
+The store allows at most 9.5 MiB of image payload per icon (8 MiB original plus 1.5 MiB
+for variants), and caps distinct accepted and recovered blobs at 256 MiB across the hub.
+Private staging has a separate 64 MiB aggregate limit and a 15-minute lease per preview.
+Each target limits YAAC's in-flight icon staging to 32 MiB, including partial transfers.
+It reports a full store before replacing any current icon. A replacement is checked
+against its projected net cost. Reconciling identities reuses existing blobs and never
+discards an alternative to satisfy the limit.
+
+The hub writes registration-to-asset mappings and manifests to `<data>/cache.sqlite`.
+When introducing the library, the version-3 cache is migrated additively so that last-known
+offline project registrations remain available; the library records each seeded or authoritative
+target catalog even when empty, and subsequent cache resets rebuild mappings from the library.
+The durable catalog commits before the disposable project rows, so a stale cache cannot resurrect
+a removed registration after a crash.
+Its lazy, size-bounded UI variants are keyed by hub identity, resolved asset key, digest and
+edge. Several registrations share a cached variant. A local
+window opens the cache read-only and recovers missing entries through attach. A remote
+window or Android client fills a disposable per-hub icon cache using bounded attach reads.
+It has no direct access to the hub's file. The hub is authoritative on reconnect. A change event, newer manifest,
+registration rebinding or removal, hub switch or Clear cache invalidates the relevant cache
+view. An asset change updates every registration bound to it. Late worker results are
+discarded if the requested binding, asset key or revision changed. Keep up to 4 MiB
+of encoded UI PNGs per cache, evicting least recently used entries, and decode only visible
+icons and the open preview. At most 64 decoded UI images at 64 × 64 RGBA use 1 MiB of CPU buffers and 1 MiB of GPU
+textures in the worst case.
+An extra icon preview with all four variants at up to 2× costs under 36 KiB per side;
+dark and light previews reuse textures. Cold startup reads metadata and draws
+monograms until required images arrive. Idle windows wait for changes, and idle hubs
+keep no decoded project icons.
+
+One normalisation worker per hub bounds concurrent full-size decoding. One 16 Mi-pixel
+RGBA raster uses 64 MiB while processing, plus bounded encoder/decoder scratch and input
+buffers. Review measures the active peak as well as the existing under-20 MB idle hub,
+under-80 MB idle window, and under-300 ms startup budgets below. Reuse the compiled image
+crate, the worker pool and the bulk writer; the slice measures binary/bundle deltas
+against the actual pre-feature baselines and the 20 MB and 3 MB goals, and runs the
+same slow-link control latency check against 250 ms p95 using the encoded frame budget.
+Measure the worker's peak live raster and encoder-buffer copies. Cached assets and previews stay outside the window paint path.
+
 ## Security and privacy
 
 - `yaacd` never listens on TCP, and the hub listens on TCP only when the user turns on

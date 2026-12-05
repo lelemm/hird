@@ -21,6 +21,7 @@ use crate::load::{Histogram, QueueLoad};
 #[derive(Debug)]
 pub(crate) struct Stores {
     pub(crate) cache: Cache,
+    pub(crate) project_icons: crate::project_icons::Store,
     pub(crate) drafts: DraftStore,
     pub(crate) relay: RelayQueue,
     pub(crate) retention: Option<Result<crate::retention_journal::RetentionJournal, String>>,
@@ -63,6 +64,10 @@ impl Worker {
                 let started = Instant::now();
                 jobs_load.pop(started.duration_since(queued_at));
                 let event = job(&mut stores);
+                if matches!(&event, Some(CoreEvent::ProjectIconsChanged{..}|CoreEvent::ProjectIconsRemoved{..}))
+                    || matches!(&event, Some(CoreEvent::ReplyAndNotify{notify:yaac_protocol::rpc::Message::Notification{method,..},..}) if method=="hub/projectIcon/changed") {
+                    let _=stores.cache.replace_project_icon_snapshot(stores.project_icons.list());
+                }
                 if let Ok(mut execution) = service.lock() { execution.record(started.elapsed()); }
                 if let Some(event) = event {
                     // The core is gone only while the hub is shutting down.

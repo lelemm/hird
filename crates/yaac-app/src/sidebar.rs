@@ -1285,6 +1285,7 @@ fn header(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, rect: Rect, actions
     let name = view.name.as_str();
     let g = ux_side::GroupHead {
         name,
+        project_icon: h.project.is_some(),
         count: view.count,
         toggles: view.toggles,
         expanded: !view.folded,
@@ -1314,6 +1315,11 @@ fn header(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, rect: Rect, actions
         || ui.memory(|m| m.has_focus(eye_id) || m.has_focus(more_id));
     let mut painted = ux_side::group_head_with_eye(ui, &p, rect, st, &g, eye, more_hot);
     painted.whole.hit = group_hit;
+    if let Some(project) = h.project.as_deref().and_then(|id| app.client.state.project(id)) {
+        let a = ux::anatomy(rect, false, 0);
+        let icon = Rect::from_min_size(egui::pos2(a.text_x, rect.center().y - 8.0), egui::Vec2::splat(16.0));
+        crate::project_icons::paint_project(ui, app, icon, &project.id, &project.name);
+    }
     if let Some((hit, sessions)) = eye.zip(view.sessions.as_ref()) {
         let response = ux::interact(ui, hit, eye_id, Sense::click()).on_hover_text(&sessions.accessible_name);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &sessions.accessible_name));

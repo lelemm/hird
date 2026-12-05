@@ -67,6 +67,11 @@ const int = (description: string, minimum?: number, maximum?: number) => ({ type
 const states = ["idle", "running", "needsAttention", "failed", "waiting", "done"];
 
 const MESH_TOOLS: ToolDef[] = [
+  { name: "read_project_icon", description: "Read the active icon of your registered project or another exact project name or target/id. Copies verified PNG artwork to this target for use in app icon packaging. If a slow copy returns a transferId, poll using that id.", inputSchema: { type: "object", properties: {
+    project: { type: "object", properties: { target: str("Target id"), id: str("Project id"), name: str("Exact project name") }, additionalProperties: false },
+    size: { anyOf: [{ type: "integer", enum: [12,16,20,24,32,40,48,64,128,256,512] }, { type: "string", enum: ["original","all"] }] },
+    format: { type: "string", enum: ["png"] }, cursor: str("Next ambiguity page"), transferId: str("Poll an existing copy")
+  }, additionalProperties: false } },
   { name: "list_skills", description: "List the YAAC installation's skill catalog with descriptions and activation modes.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
   { name: "load_skill", description: "Stage a relevant automatic or explicitly requested catalog skill on this target, and return the local SKILL.md path. Read that file before doing the skill's work.", inputSchema: { type: "object", properties: { id: str("Exact catalog ID, including yaac. prefix.") }, required: ["id"], additionalProperties: false } },
   { name: "list_themes", description: "List the YAAC window's themes and current selection.", inputSchema: {type:"object",properties:{},additionalProperties:false} },
@@ -236,6 +241,12 @@ const MESH_TOOLS: ToolDef[] = [
 export const TOOLS: ToolDef[] = [...MESH_TOOLS, ...PR_TOOLS, ...BROWSER_TOOLS];
 
 export const TOOL_NAMES = new Set(TOOLS.map((t) => t.name));
+/** Private bridge query; not advertised as a mesh tool. */
+export const PROJECT_ICON_FEATURE_QUERY = "__yaac_project_icon_read_available";
+export function meshTools(projectIconRead: boolean): ToolDef[] {
+  return projectIconRead ? TOOLS : TOOLS.filter(t => t.name !== "read_project_icon");
+}
+
 
 /** A worker's parent, for its identity block: its address (from `spawnedBy`) and readable label. */
 export interface IdentityParent {

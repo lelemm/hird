@@ -1521,6 +1521,10 @@ fn selector(ui: &mut egui::Ui, p: &Palette, name: &str, value: &str, open: bool,
 /// current row, Up/Down wrap, Home/End, Enter/Space choose, Esc returns to the selector) shows
 /// as the hover fill. Returns the row picked.
 fn menu_rows(ui: &mut egui::Ui, p: &Palette, rows: &[(String, bool, Option<String>, bool, String)], scope: &mut crate::ux_side::MenuScope) -> Option<usize> {
+    menu_rows_with_projects(ui,p,rows,scope,None)
+}
+
+fn menu_rows_with_projects(ui: &mut egui::Ui, p: &Palette, rows: &[(String, bool, Option<String>, bool, String)], scope: &mut crate::ux_side::MenuScope, app: Option<&YaacApp>) -> Option<usize> {
     let p = &p.on_raised();
     let placed: Vec<(egui::Rect, egui::Response)> = rows
         .iter()
@@ -1534,7 +1538,11 @@ fn menu_rows(ui: &mut egui::Ui, p: &Palette, rows: &[(String, bool, Option<Strin
         st.focused = on && scope.by_keys();
         st.disabled = !enabled;
         let item = yaac_core::design::sheet::MenuItem { label: label.clone(), checked: *checked, trailing: trailing.clone() };
-        let painted = crate::ux::menu_item(ui, p, *rect, st, &item);
+        let project = app.and_then(|app| app.client.state.project(anchor.strip_prefix("project:")?).map(|project|(app,project)));
+        let painted = if let Some((app, project)) = project {
+            let art=crate::project_icons::menu_icon(ui.ctx(),app,project);
+            crate::ux::project_menu_item(ui,p,*rect,st,&item,&art)
+        } else { crate::ux::menu_item(ui, p, *rect, st, &item) };
         crate::anchors::record(ui.ctx(), format!("menu.item.{anchor}"), crate::anchors::Anchor { visual: *rect, hit: Some(*rect), text: painted.text });
         if (resp.clicked() || chosen) && *enabled {
             picked = Some(i);
@@ -1928,6 +1936,10 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut YaacApp, id: u64, title_ri
                     .as_ref()
                     .and_then(|pid| app.client.state.projects.iter().find(|x| &x.id == pid))
                     .map_or_else(|| "Choose a project".to_owned(), |x| x.name.clone());
+                if let Some(project)=d.project.as_deref().and_then(|id|app.client.state.project(id)) {
+                    let (rect,_)=ui.allocate_exact_size(egui::Vec2::splat(12.),egui::Sense::hover());
+                    crate::project_icons::paint_project(ui,app,rect,&project.id,&project.name);
+                }
                 let r = caption_selector(ui, &p, &project_label, app.ui.menu == Some(Menu::Project), true, "project");
                 if r.clicked() {
                     app.ui.toggle_menu(Menu::Project);
@@ -1948,7 +1960,7 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut YaacApp, id: u64, title_ri
                         crate::anchors::record(ui.ctx(), format!("menu.header.composer.project.{}", g.target), crate::anchors::Anchor { visual: hr, hit: None, text: Some(egui::Rect::from_min_size(hpos, hg.size())) });
                         ui.painter().galley(hpos, hg, p.text2);
                         let rows: Vec<_> = g.projects.iter().map(|x| (x.name.clone(), x.selected, None, true, format!("project:{}", x.id))).collect();
-                        if let Some(i) = menu_rows(ui, &p, &rows, &mut scope) {
+                        if let Some(i) = menu_rows_with_projects(ui, &p, &rows, &mut scope, Some(app)) {
                             actions.push(Action::DraftProject(id, g.projects[i].id.clone()));
                             ui.close();
                         }

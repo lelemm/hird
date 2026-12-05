@@ -1083,6 +1083,7 @@ impl Core {
         (t.phase, t.done, t.total) = (phases::HANDING_OVER, None, None);
         self.transfer_announce(true);
         self.refuse_unprepared_views();
+        self.icon_transfer_quiesce();
         self.finish_transfer_quiesce();
     }
 
@@ -1135,6 +1136,7 @@ impl Core {
                 stores.relay.snapshot_into(&fin.join("relay.sqlite"))?;
                 stores.drafts.snapshot_into(&fin.join("drafts.sqlite"))?;
                 stores.cache.snapshot_into(&fin.join("cache.sqlite"))?;
+                stores.project_icons.snapshot_into(&fin.join("project-icons.sqlite"))?;
                 let hub_json = fin.join("hub.json");
                 std::fs::write(&hub_json, json).map_err(|e| e.to_string())?;
                 crate::paths::make_private_file(&hub_json).map_err(|e| e.to_string())?;
@@ -1142,6 +1144,7 @@ impl Core {
                     staged("data/relay.sqlite", fin.join("relay.sqlite"))?,
                     staged("data/drafts.sqlite", fin.join("drafts.sqlite"))?,
                     staged("data/cache.sqlite", fin.join("cache.sqlite"))?,
+                    staged("data/project-icons.sqlite", fin.join("project-icons.sqlite"))?,
                 ];
                 match retention_file.try_exists() {
                     Ok(true) => {

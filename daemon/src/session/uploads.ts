@@ -108,7 +108,7 @@ export class UploadStore {
     fs.mkdirSync(path.dirname(top), { recursive: true });
     ensurePrivateDir(top);
     ensurePrivateDir(this.root);
-    for (const d of ["blobs", "meta", "threads", "partial"]) ensurePrivateDir(path.join(this.root, d));
+    for (const d of ["blobs", "meta", "threads", "partial", "icons"]) ensurePrivateDir(path.join(this.root, d));
   }
 
   private blobPath(sha: string): string {
@@ -353,7 +353,73 @@ export class UploadStore {
     return !!m && !!this.blobStat(this.blobPath(m.sha256));
   }
 
+  /** A generation output has its own leased file, not a shared attachment blob. */
+  storeProjectIcon(bytes: Buffer): UploadMeta {
+    this.prepare();
+    const uploadId = randomId("icon_", 16);
+    const sha256 = sha256Hex(bytes);
+    this.persistence.replaceSync(path.join(this.root, "icons", uploadId), "project icon temporary upload", bytes);
+    return { uploadId, sha256, size: bytes.length, name: "project-icon.png", mediaType: "image/png" };
+  }
+
+  private iconDirectory(): string | undefined {
+    const dir = path.join(this.root, "icons");
+    for (const part of [path.dirname(this.root), this.root, dir]) {
+      const stat = fs.lstatSync(part, { throwIfNoEntry: false });
+      if (!stat) return;
+      if (!stat.isDirectory() || stat.isSymbolicLink() ||
+          (typeof process.getuid === "function" && (stat.uid !== process.getuid() || (stat.mode & 0o077) !== 0)))
+        return; // Never follow a replaced temporary directory.
+    }
+    return dir;
+  }
+
+  reapProjectIcons(): void {
+    const dir = this.iconDirectory();
+    if (!dir) return;
+    let names: string[];
+    try { names = fs.readdirSync(dir); } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw e;
+    }
+    // On most starts the upload root has not been created.
+    for (const id of names) {
+      if (!/^icon_[A-Za-z0-9_-]{22}$/.test(id)) continue;
+      const stat = fs.lstatSync(path.join(dir, id), { throwIfNoEntry: false });
+      if (stat?.isFile() && Date.now() - stat.mtimeMs > 15 * 60_000) this.releaseProjectIcon(id);
+    }
+  }
+
+  releaseProjectIcon(uploadId: string): void {
+    const dir = this.iconDirectory();
+    if (dir && /^icon_[A-Za-z0-9_-]{22}$/.test(uploadId)) fs.rmSync(path.join(dir, uploadId), { force: true });
+  }
+
+  private readProjectIcon(uploadId: string, offset: number, maxBytes: number): UploadReadResult {
+    const dir = this.iconDirectory();
+    if (!dir || !/^icon_[A-Za-z0-9_-]{22}$/.test(uploadId)) return { present: false };
+    const file = path.join(dir, uploadId);
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (!stat?.isFile() || Date.now() - stat.mtimeMs > 15 * 60_000) {
+      this.releaseProjectIcon(uploadId);
+      return { present: false };
+    }
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset > stat.size || !Number.isSafeInteger(maxBytes) || maxBytes < 1)
+      throw new RpcError("invalid_params", "Invalid project icon read range.");
+    const n = Math.min(8192, maxBytes, stat.size - offset);
+    const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+    try {
+      const opened = fs.fstatSync(fd);
+      if (!opened.isFile() || opened.dev !== stat.dev || opened.ino !== stat.ino || opened.size !== stat.size)
+        throw new RpcError("upload_not_found", "Project icon output changed.");
+      const bytes = Buffer.alloc(n);
+      if (fs.readSync(fd, bytes, 0, n, offset) !== n) throw new RpcError("upload_not_found", "Project icon output changed.");
+      return { present: true, size: stat.size, mediaType: "image/png", dataBase64: bytes.toString("base64"), more: offset + n < stat.size };
+    } finally { fs.closeSync(fd); }
+  }
+
   read(uploadId: string, offset: number, maxBytes: number): UploadReadResult {
+    if (uploadId.startsWith("icon_")) return this.readProjectIcon(uploadId, offset, maxBytes);
     const m = this.meta(uploadId);
     const blob = m ? this.blobPath(m.sha256) : null;
     const stat = blob ? this.blobStat(blob) : undefined;

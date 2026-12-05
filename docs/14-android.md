@@ -125,6 +125,16 @@ while the activity is resumed, which uses more battery. Turning it off or leavin
 restores the normal screen timeout. The activity uses Android's window flag. One preference is
 stored on the phone and used across all hubs, including when switching between them.
 
+## Project icons in the thread list
+
+**Confirmed (owner, 2026-12-03), P476.** Android shows project icons in its thread list
+and thread headers in the same package. **Proposed (P482, P487).** Each project section gives its
+icon or monogram a 20 dp slot before the project name. The phone fetches bounded variants
+from its active hub, caches them by hub and resolved asset identity, and applies the same binding, revision
+and removal semantics as desktop. A missing asset draws the monogram in the same space.
+Switching hubs cannot reuse a different hub's icon. Thread list changes keep their scroll
+position. Settings → Projects on Android provides the same registrations, discovery and file-icon actions as desktop. Generation and preview are also included.
+
 ## The link (P393)
 
 The phone's link is often mobile data, so the attach carries only what is on screen:

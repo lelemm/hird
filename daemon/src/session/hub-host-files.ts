@@ -11,7 +11,7 @@ import { ensurePrivateDir } from "./uploads.js";
 
 export const HUB_BINARY = "bin/yaac";
 export const HUB_CONFIG = "config/hub.json";
-const DATABASES = ["data/cache.sqlite", "data/relay.sqlite", "data/drafts.sqlite", "data/housekeeping.sqlite"];
+const DATABASES = ["data/cache.sqlite", "data/relay.sqlite", "data/drafts.sqlite", "data/housekeeping.sqlite", "data/project-icons.sqlite"];
 const FILE_COMPONENT = "(?!\\.{1,2}(?:/|$))[A-Za-z0-9._@-]{1,255}";
 const KEY_FILE = new RegExp(`^data/(?:keys/${FILE_COMPONENT}|ssh/keys/${FILE_COMPONENT}/id_ed25519(?:\\.pub)?)(?![\\s\\S])`);
 const JUMP_PIN = /^data\/ssh\/keys\/jump-[0-9a-f]{64}\/known_hosts(?![\s\S])/;

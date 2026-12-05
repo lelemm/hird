@@ -422,20 +422,15 @@ A time in the past cannot be chosen.
 - **Collapsible into a vertical strip**, about 48 px wide: by a small button at the top of the
   sidebar, by **Ctrl+B**, or by dragging the edge below the minimum width. The same controls
   expand it again; the strip remembers the width it came from.
-- **The strip shows, from top to bottom:**
-  - the `YAAC` mark;
-  - a **+** button (new thread);
-  - the **‹ ›** history buttons, **side by side on one row** (D103);
-  - the **Needs-you button** under them (D117), only while something needs the user;
-  - then the list itself: each **project's name written vertically** (rotated a quarter turn,
-    reading bottom to top) as a quiet header — *Pinned* as a **pin icon** — followed by **one
-    harness logo per thread** in that project, in the same order as the full list, with the
-    thread's state as a **small badge on the logo's bottom-right corner** (running, waiting,
-    done, failed, idle); when the thread needs the user, the **red needs-you exclamation
-    replaces the badge**, and a thread whose turn ended unseen has a **cornflower ring**
-    around its logo (D114). A **hairline** follows each project's last thread. There is **no Needs-you
-    section** in the strip (D103).
-  - Settings at the bottom.
+- **The 48-unit strip shows, from top to bottom:**
+  - the YAAC mark and a column of 32-unit controls for expand, New, back and forward;
+  - the scrolling list, with 20-unit project icons in 32-unit buttons (a pin glyph for
+    *Pinned*) and 8 units between groups. The icon button toggles the group in place and its
+    context menu offers **New Thread**. The tooltip and accessible name give the project
+    name and any target or worktree needed to identify it. A thread shows its harness glyph, a state mark at the lower right and
+    a dot when unread;
+  - the Needs-you button when needed, **Usage and hub** with each glyph stacked over its
+    usage bar, and **Settings**.
 - **Hovering a thread icon** shows a floating card with everything its full row shows — title,
   time, branch and git counts, workers — and clicking the icon opens the thread. The open
   thread's icon has the selected-row tint behind it.
@@ -871,6 +866,29 @@ step.*
 - **WSL** — master switch on. Rows: `Ubuntu` · user "(default)" · on; `Ubuntu` · user `deploy`
   · on · note "second session to this distro"; `Debian` · off. An add row: distro dropdown,
   "User (optional)" field, **Add**.
+
+### Settings — Projects
+
+The shared page keeps one section per target. The 48-unit row begins with a 32-unit icon
+or monogram, then the name and folder caption. A short status takes its own slot, and
+**Icon…** or **Change icon…**, **⋯**, and the discovery toggle align on the right. The
+folder caption includes sharing when another registration uses the same repository icon.
+The section's **Add project…** opens an inline plate, as do **Rename…** and **Change folder…**.
+**Remove project…** and **Remove icon…** use the shared danger confirmation. The project
+removal names what is kept and opens on **Cancel**. The icon preview and removal
+confirmation list the other named registrations they affect. The recovery notice names
+both sources when two previously separate icons are brought into one shared identity.
+
+The icon flow has a file picker or a generation description plate, a progress state and a
+preview showing the real 12, 16, 20 and 32 slots on both themes. **Use icon** saves the
+preview. **Try again** brings back the description. The empty generator state gives a reason
+at the disabled action. The collapsed strip puts a 20 icon in a 32-unit project button,
+with the name on hover or focus, in the independently scrolling group list. Other
+placements use the [shared slot table](../07-ui.md#project-icon-placements). Capture the
+page at 1,280 × 800 and 960 × 720 in both themes, including a long name and path, an
+offline section, a monogram, a changed icon, a narrow stacked row, an open generation
+preview and the removal confirmation. Include a strip with enough projects to scroll
+and the project icon in the thread caption and pickers.
 
 ### 14 — SSH setup: confirm the server
 

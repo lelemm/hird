@@ -39,8 +39,18 @@ use yaac_protocol::{
 pub use apply::LiveState;
 
 /// The cache schema. Any change to the tables bumps it; a file with another number is
-/// dropped and rebuilt from the targets.
-pub const CACHE_SCHEMA: i64 = 3;
+/// generally dropped and rebuilt from the targets. V3 is migrated additively to preserve offline projects.
+pub const CACHE_SCHEMA: i64 = 4;
+
+const ICON_SCHEMA: &str = r"CREATE TABLE project_icon_variants (
+    icon_key TEXT NOT NULL,
+    digest TEXT NOT NULL,
+    edge INTEGER NOT NULL,
+    bytes BLOB NOT NULL,
+    last_used INTEGER NOT NULL,
+    PRIMARY KEY (icon_key,digest,edge)
+);
+";
 
 const SCHEMA: &str = r"
 CREATE TABLE targets (
@@ -238,7 +248,12 @@ impl Cache {
         let tables: i64 = conn.query_row("SELECT count(*) FROM sqlite_master WHERE type = 'table'", [], |r| r.get(0))?;
         if version == 0 && tables == 0 {
             conn.execute_batch(SCHEMA)?;
+            conn.execute_batch(ICON_SCHEMA)?;
             conn.pragma_update(None, "user_version", CACHE_SCHEMA)?;
+        } else if version == 3 && tables == 9 {
+            // Preserve the last known registrations (including offline ones) when
+            // introducing the icon library. This migration only adds a cache table.
+            conn.execute_batch(&format!("BEGIN IMMEDIATE; {ICON_SCHEMA} PRAGMA user_version={CACHE_SCHEMA}; COMMIT;"))?;
         } else if version != CACHE_SCHEMA {
             return Ok(None);
         }
@@ -476,8 +491,60 @@ impl Cache {
     /// "Clear cache": every row of every table (drafts live elsewhere and are not touched).
     pub fn clear(&mut self) -> Result<(), CacheError> {
         let tx = self.conn.transaction()?;
-        for table in ["targets", "providers", "threads", "sync_tokens", "thread_positions", "items", "projects", "discovery", "ui_state"] {
+        for table in ["targets", "providers", "threads", "sync_tokens", "thread_positions", "items", "projects", "discovery", "ui_state", "project_icon_variants"] {
             tx.execute(&format!("DELETE FROM {table}"), [])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Local icon cache scope; never reuse another install's metadata or blobs.
+    pub fn project_icon_hub_id(&self)->Result<Option<String>,CacheError>{
+        Ok(self.ui_state("projectIconHub")?.and_then(|v|v.as_str().map(str::to_owned)))
+    }
+
+    pub(crate) fn set_project_icon_hub_id(&mut self,id:Option<&str>)->Result<(),CacheError>{
+        if self.project_icon_hub_id()?.as_deref()!=id {
+            self.conn.execute("DELETE FROM project_icon_variants",[])?;
+            self.set_ui_state("projectIcons",&Value::Null)?;
+        }
+        self.set_ui_state("projectIconHub",&serde_json::to_value(id)?)?;
+        Ok(())
+    }
+
+    /// Disposable manifest snapshot; active operation leases are never served from disk.
+    pub fn project_icon_snapshot(&self) -> Result<Option<yaac_protocol::attach::HubProjectIconListResult>,CacheError> {
+        self.ui_state("projectIcons")?.map(serde_json::from_value).transpose().map_err(Into::into)
+    }
+
+    pub(crate) fn replace_project_icon_snapshot(&mut self,mut snapshot:yaac_protocol::attach::HubProjectIconListResult)->Result<(),CacheError>{
+        snapshot.operations.clear();
+        let current: Vec<(String,String,u32)>=snapshot.states.iter().flat_map(|(key,state)| {
+            let variants=match state {yaac_protocol::attach::ProjectIconState::Set{manifest}=>manifest.variants.as_slice(),_=>&[]};
+            variants.iter().filter_map(move |v|v.edge.map(|edge|(key.clone(),v.sha256.clone(),edge)))
+        }).collect();
+        let existing:Vec<(String,String,u32)>={
+            let mut q=self.conn.prepare("SELECT icon_key,digest,edge FROM project_icon_variants")?;
+            q.query_map([],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?.collect::<Result<Vec<_>,_>>()?
+        };
+        for (key,digest,edge) in existing {if !current.contains(&(key.clone(),digest.clone(),edge)){
+            self.conn.execute("DELETE FROM project_icon_variants WHERE icon_key=?1 AND digest=?2 AND edge=?3",params![key,digest,edge])?;
+        }}
+        self.set_ui_state("projectIcons",&serde_json::to_value(snapshot)?)?;
+        Ok(())
+    }
+
+    /// The digest and the requested edge come from the current authoritative manifest.
+    pub fn project_icon_variant(&self, key:&str,digest:&str,edge:u32)->Result<Option<Vec<u8>>,CacheError>{
+        self.conn.query_row("SELECT bytes FROM project_icon_variants WHERE icon_key=?1 AND digest=?2 AND edge=?3",
+            params![key,digest,edge],|r|r.get(0)).optional().map_err(Into::into)
+    }
+
+    pub(crate) fn cache_project_icon_variant(&mut self,key:&str,digest:&str,edge:u32,bytes:&[u8])->Result<(),CacheError>{
+        let tx=self.conn.transaction()?;
+        tx.execute("INSERT OR REPLACE INTO project_icon_variants VALUES(?1,?2,?3,?4,?5)",params![key,digest,edge,bytes,now_ms()])?;
+        while tx.query_row("SELECT COALESCE(SUM(length(bytes)),0) FROM project_icon_variants",[],|r|r.get::<_,u64>(0))?>4*1024*1024 {
+            tx.execute("DELETE FROM project_icon_variants WHERE rowid=(SELECT rowid FROM project_icon_variants ORDER BY last_used,rowid LIMIT 1)",[])?;
         }
         tx.commit()?;
         Ok(())
@@ -906,5 +973,35 @@ mod ack_checkpoint_tests {
         reader.conn.execute_batch("ROLLBACK").unwrap();
         assert!(cache.sync_ack_positions().unwrap());
         assert!(cache.holds_position(&target, &thread, second).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod project_icon_cache_tests {
+    use super::*;
+
+    #[test]
+    fn cache_migration_keeps_offline_project_rows_and_variants_are_disposable() {
+        let dir=tempfile::tempdir().unwrap();
+        let db=dir.path().join("cache.sqlite");
+        {
+            let conn=Connection::open(&db).unwrap();
+            conn.execute_batch(SCHEMA).unwrap();
+            conn.execute_batch("PRAGMA user_version=3; INSERT INTO projects VALUES('offline','[]');").unwrap();
+        }
+        let mut cache=Cache::open(&db).unwrap();
+        assert_eq!(cache.target_row_count(&TargetId::new("offline")).unwrap(),1);
+        let data=vec![1;1024*1024];
+        for i in 0..5 {
+            cache.cache_project_icon_variant("key",&format!("d{i}"),64,&data).unwrap();
+        }
+        let reader=Cache::open_read_only(&db).unwrap();
+        assert!(reader.project_icon_variant("key","d0",64).unwrap().is_none());
+        assert_eq!(reader.project_icon_variant("key","d4",64).unwrap(),Some(data));
+        cache.replace_project_icon_snapshot(Default::default()).unwrap();
+        assert!(reader.project_icon_snapshot().unwrap().is_some());
+        assert!(reader.project_icon_variant("key","d4",64).unwrap().is_none());
+        cache.clear().unwrap();
+        assert!(reader.project_icon_snapshot().unwrap().is_none());
     }
 }

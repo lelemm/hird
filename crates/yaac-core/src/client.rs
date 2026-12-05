@@ -191,6 +191,9 @@ enum Call {
     FeedRespond { open: attach::NotificationOpen, answered: bool },
     Explain(ThreadKey, ItemId, RequestId),
     Projects(TargetId),
+    ProjectIcon(RpcId),
+    ProjectIconStatus(RpcId, OpId),
+    ProjectIconList,
     ProjectCreate { target: TargetId, for_draft: Option<u64> },
     Find { query: String },
     SidebarOlder(OlderScope),
@@ -450,6 +453,7 @@ pub struct Client {
     /// Subscribe to the request feed on every attach (`subscribe_request_feed`).
     request_feed: bool,
     /// Preview proxy, forward and discovery results for the window.
+    project_icon_replies: Vec<(RpcId, Result<Value, String>)>,
     preview_replies: Vec<(RpcId, Result<Value, String>)>,
     troubleshoot_reply: Option<(RpcId, Result<yaac_protocol::TroubleshootResult, String>)>,
     catalog_reply: Option<(RpcId, Result<Value, String>)>,
@@ -581,6 +585,7 @@ impl Client {
             visible_requests: None,
             notification_open: Default::default(),
             request_feed: false,
+            project_icon_replies: Vec::new(),
             preview_replies: Vec::new(),
             troubleshoot_reply: None,
             catalog_reply: None,
@@ -671,6 +676,7 @@ impl Client {
         self.browser_revocations.extend(self.browser_hosts.keys().cloned());
         self.browser_hosts.clear();
         self.state.hub.reconnecting = true;
+        self.state.project_icons = None;
         self.state.hub.outcome = HelloOutcome::Pending;
         self.state.hub.index_pending.clear();
         self.state.hub.inbox_loaded = false;
@@ -1373,6 +1379,32 @@ impl Client {
 
     fn on_result(&mut self, call: Call, result: Value) {
         match call {
+            Call::ProjectIcon(id) => self.project_icon_replies.push((id, Ok(result))),
+            Call::ProjectIconStatus(id, op_id) => {
+                // Apply status on intake, not after pump: a progress notification following
+                // this response in the same pump is newer, even when it has the same stage.
+                let reply=match serde_json::from_value::<Option<attach::ProjectIconOperation>>(result.clone()) {
+                    Ok(Some(op)) if op.op_id==op_id => {
+                        if let Some(snapshot)=self.state.project_icons.as_mut() {
+                            if op.expected.is_some() || snapshot.operations.iter().any(|o|o.op_id==op_id) {
+                                snapshot.operations.retain(|o|o.op_id!=op_id);
+                                snapshot.operations.push(op);
+                            }
+                        }
+                        Ok(result)
+                    }
+                    Ok(None) => {
+                        if let Some(op)=self.state.project_icons.as_mut().and_then(|s|s.operations.iter_mut().find(|o|o.op_id==op_id)) {
+                            op.state="outcomeUnknown".into(); op.staging_id=None; op.manifest=None;
+                            op.error=Some("The hub no longer has a receipt. This attempt was not retried.".into());
+                        }
+                        Ok(result)
+                    }
+                    _=>Err("The hub returned an invalid operation receipt".into()),
+                };
+                self.project_icon_replies.push((id,reply));
+            }
+            Call::ProjectIconList => self.state.project_icons = serde_json::from_value(result).ok(),
             Call::FamilyArchiveReview(request_id) => {
                 if let Some(review) = self.family_archive_review.as_mut().filter(|r| r.request_id == request_id) {
                     review.result = Some(serde_json::from_value(result).map_err(|_| "The hub returned an invalid family review.".into()));
@@ -1451,6 +1483,7 @@ impl Client {
                 self.state.hub.host_name = hello.host_name;
                 self.state.hub.moved_from = hello.moved_from;
                 self.state.hub.build = Some(hello.build);
+                self.project_icons_list();
                 self.request(hub_names::SETTINGS_GET, json!({}), Call::HubSettings);
                 self.request(hub_names::VIEW_GET, json!({}), Call::View);
                 if self.request_feed {
@@ -2511,6 +2544,10 @@ impl Client {
             }
             Call::CatalogList => self.state.catalog_error = Some(error.message.clone()),
             Call::CatalogEdit(id) => self.catalog_reply = Some((id, Err(error.message.clone()))),
+            Call::ProjectIcon(id) | Call::ProjectIconStatus(id,_) => self.project_icon_replies.push((id, Err(if error.code == ErrorCode::OutcomeUnknown {
+                format!("Outcome unknown: {}",error.message)
+            } else {error.message.clone()}))),
+            Call::ProjectIconList => self.state.project_icons = None,
             Call::Preview(id) => self.preview_replies.push((id, Err(error.message.clone()))),
             Call::VoiceStart(key) => {
                 if self.dictation.as_ref().is_some_and(|d| d.key == key && d.stream.is_none()) {
@@ -2568,6 +2605,17 @@ impl Client {
     }
 
     fn on_notification(&mut self, method: &str, params: Value) {
+        if method == "hub/projectIcon/progress" {
+            if let (Some(snapshot), Ok(op)) = (&mut self.state.project_icons,serde_json::from_value::<attach::ProjectIconOperation>(params)) {
+                snapshot.operations.retain(|o|o.op_id!=op.op_id);
+                snapshot.operations.push(op);
+            }
+            return;
+        }
+        if method == attach::names::PROJECT_ICON_CHANGED {
+            if let Ok(snapshot) = serde_json::from_value(params) { self.state.project_icons = Some(snapshot); }
+            return;
+        }
         if method == attach::names::HOUSEKEEPING_RESULT {
             if let Ok(update) = serde_json::from_value::<attach::HubThreadFamilyUpdate>(params) {
                 self.apply_family_archive_status(&update.cleanup_id, update.result);
@@ -4058,6 +4106,39 @@ impl Client {
         let op = self.op_id();
         let params = json!({ "opId": op, "folder": folder, "name": name });
         self.routed(target, m::PROJECT_CREATE, params, Call::ProjectCreate { target: target.clone(), for_draft });
+    }
+
+    pub fn project_icons_list(&mut self) {
+        self.request(attach::names::PROJECT_ICON_LIST, json!({}), Call::ProjectIconList);
+    }
+
+    pub fn project_icon_request(&mut self, method: &str, params: &impl serde::Serialize) -> RpcId {
+        let params=json!(params);
+        let id=RpcId::Number(self.next_id);
+        let call=if method==attach::names::PROJECT_ICON_STATUS {
+            serde_json::from_value::<attach::HubProjectIconStatusParams>(params.clone()).ok()
+                .map(|p|Call::ProjectIconStatus(id.clone(),p.op_id))
+                .unwrap_or_else(||Call::ProjectIcon(id))
+        } else {Call::ProjectIcon(id)};
+        self.request(method,params,call)
+    }
+
+    pub fn project_registration_request(&mut self, target: &TargetId, method: &str, params: &impl serde::Serialize) -> RpcId {
+        let id = RpcId::Number(self.next_id);
+        self.routed(target, method, json!(params), Call::ProjectIcon(id.clone()));
+        id
+    }
+
+    pub fn take_project_icon_response(&mut self, id: RpcId) -> Option<Result<Value, String>> {
+        let index = self.project_icon_replies.iter().position(|(candidate, _)| *candidate == id)?;
+        Some(self.project_icon_replies.swap_remove(index).1)
+    }
+
+    pub fn change_project_folder(&mut self, project_id: &str, folder: &str) {
+        let Some(p) = self.state.projects.iter().find(|p| p.id == project_id).cloned() else { return };
+        let op = self.op_id();
+        self.routed(&p.target, m::PROJECT_CHANGE_FOLDER, json!({ "opId": op, "projectId": p.wire_id, "folder": folder }),
+            Call::TargetAction { target: p.target.clone(), action: "change project folder" });
     }
 
     /// Rename a project (`project/rename`); `project/updated` brings the new list.

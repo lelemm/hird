@@ -262,6 +262,8 @@ export class ClientSession implements SessionHandler, ClientLink {
         return core.projectCreate(p as never);
       case METHODS.PROJECT_RENAME:
         return core.projectRename(p as never);
+      case METHODS.PROJECT_CHANGE_FOLDER:
+        return core.projectChangeFolder(p as never);
       case METHODS.PROJECT_SET_DISCOVERY:
         return core.projectSetDiscovery(p as never);
       case METHODS.PROJECT_DELETE:

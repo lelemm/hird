@@ -243,7 +243,7 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
                     if (header != null) stickyHeader(key = "section:$sid") {
                         androidx.compose.runtime.key(startup) {
                             SectionHeader(header, section["collapsed"].flag(), outlined = dragAt != null && hoverSection == sid,
-                                enabled = !startup.readOnly,
+                                enabled = !startup.readOnly, send = send,
                                 onToggle = { ActionItem.of(header["toggle"])?.let { sectionAction(sid, it) } },
                                 onPrimary = { sectionAction(sid, it) },
                                 onHold = { if (!startup.readOnly) headerMenu = JsonObject(mapOf("sectionId" to JsonPrimitive(sid), "header" to header)) },
@@ -416,7 +416,7 @@ private fun SearchField(sidebar: JsonElement?, send: (String, Any?) -> Unit, mod
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun SectionHeader(header: JsonObject?, collapsed: Boolean, outlined: Boolean = false, enabled: Boolean = true, onToggle: () -> Unit, onPrimary: (ActionItem) -> Unit, onHold: () -> Unit) {
+private fun SectionHeader(header: JsonObject?, collapsed: Boolean, outlined: Boolean = false, enabled: Boolean = true, send: (String, Any?) -> Unit, onToggle: () -> Unit, onPrimary: (ActionItem) -> Unit, onHold: () -> Unit) {
     if (header == null) return
     val c = LocalYaac.current
     val type = LocalType.current
@@ -443,6 +443,7 @@ private fun SectionHeader(header: JsonObject?, collapsed: Boolean, outlined: Boo
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(metrics.xs),
         ) {
+            ProjectIcon(header["projectIcon"], 20.dp, send)
             T(header["label"].str, type.ui.copy(fontStyle = if (header["temporary"].flag()) FontStyle.Italic else FontStyle.Normal),
                 c.muted, maxLines = 1, modifier = Modifier.weight(1f))
             val machine = listOfNotNull(header["machine"].text, header["connection"].text).joinToString(" · ")

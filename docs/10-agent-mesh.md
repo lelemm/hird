@@ -197,6 +197,7 @@ separate `yaac_questions` MCP entry so it can wait with its own tool-call deadli
 | `notify_when_done` | Register "when my current turn ends, send my final answer to *that* thread". `yaacd` carries it out, so it still happens if the agent forgets or is cut off. |
 | `stop_thread` | Stop a worker **and everything it spawned**, and hold them stopped. Only for threads beneath the caller. Reports what actually happened. See [stopping workers](#stopping-workers). |
 | `stop_all` | Stop every worker beneath the caller, in one call. |
+| `read_project_icon` | Copy the project's native-aspect original and square PNG sizes to the caller's target. Defaults to the caller's project. For an app icon, feed those files into the app's icon build and let it package ICO, ICNS or other platform resources. See [reading a project icon](#reading-a-project-icon). |
 
 | `pr_list` · `pr_get` · `pr_create` · `pr_checks` · `pr_rerun_checks` · `pr_comments` · `pr_reply` | Pull requests of the caller's branch — see [pull requests](#pull-requests). |
 
@@ -257,6 +258,65 @@ How the owner's four examples map onto them:
 | "Spawn three Opus workers for these modules." | `list_models` → `spawn_thread` ×3 → `wait` |
 | "On devbox, thread *aaaa* is waiting for you. Tell it when you're done." | `notify_when_done { to: "devbox/…aaaa" }` — or `send_message` at the end |
 | "Run this migration across all my servers." | `list_targets` → `spawn_thread` on each → `wait` → `read_thread` |
+
+### Reading a project icon
+
+**Confirmed (owner, 2026-12-03), P488.** `read_project_icon` is read-only and can read
+any project the hub knows. It defaults to the caller's registered project, accepts an
+exact name or id for another project, and copies the files to the caller's target. The default delivery is the original with a
+set of PNG sizes. The consuming project packages ICO, ICNS and its
+platform-specific resources from that artwork (P491).
+
+**Proposed (P488).** The optional `project` selector is a stable `{ target, id }` or a
+case-folded exact `{ name, target? }` match. Omit target to search the hub's known
+registrations. Several matches that resolve to the same active icon identity return one
+copy, with the labelled registrations it matched. Matches of different icon identities,
+or multiple matches with no active icon, return an ambiguity error with up to ten labelled
+target/id candidates, a total count and an opaque cursor for the next page. The cursor
+is bound to the caller and exact-name selector. A changed candidate set invalidates it
+and the error asks the caller to start at the first page. The caller can resolve
+**use the YAAC icon** by
+passing `{ project: { name: "YAAC" } }`. Exact names and the candidate list cover this
+flow without a separate `list_projects` tool.
+
+The tool accepts `size: 12 | 16 | 20 | 24 | 32 | 40 | 48 | 64 | 128 | 256 | 512 |
+"original" | "all"` (default `all`) and `format: "png"` (default). The original is the
+metadata-free PNG at source dimensions after orientation, with its native aspect ratio.
+The listed sizes are square PNGs, in pixels. The result labels original and square
+variants and gives the selected project id, name and target, icon revision, and local
+absolute paths with format, dimensions, byte size and digest. A shared name match lists
+up to ten registrations in stable target/id order and provides the total. A resolved
+registration without artwork returns `{ kind: "monogram", text }` alongside the selection.
+A caller with only a temporary project gets `project_not_registered` if it omits the selector.
+
+`yaacd` checks its mesh ticket and stamps the caller. The hub authorises the registration
+and grants a bounded handle on the binding and current icon revision. The source
+registration's target can be offline or disabled. The hub serves its own stored artwork
+and needs only the caller's target connected for the copy. If that existing connection
+cannot reach the caller's daemon, or drops before a copy completes, the tool reports
+`caller_target_unavailable` with a reconnect reason. A connection where a peer lacks
+the negotiated feature returns `capability_missing`. Partial copies are discarded and no
+path is returned. An offline source target with no recognised registration still gives
+`project_not_found`. Permission to read an icon covers active artwork and matching
+metadata. Recovered alternatives and project files have their own access rules.
+
+The calling daemon fetches the bytes through [`projectIcon/resolve` and `projectIcon/read`](03-protocol.md#project-icons)
+on the single target stream and verifies the digest. It writes in the calling thread's
+private attachment folder, using the existing readable-folder rules. Result paths are
+temporary snapshots, managed like other temporary uploads and available until thread
+removal or system temp cleanup. Copy them into the project build when they need to
+outlive that. A binding or revision change during transfer returns an icon-changed error
+and permits a fresh read.
+
+To allow the full set on a slow link, a copy still running after 20 seconds returns
+`{ state: "transferring", transferId }`. A follow-up `read_project_icon { transferId }`
+polls that same caller-bound transfer and returns the final paths once all files
+verify. There is one outstanding export per caller and the transfer lease is 15 minutes.
+Polling never starts another copy.
+
+For an app icon, use the original when the build needs source artwork, or supply the
+appropriate square PNGs to its packaging step. Derive ICO, ICNS and platform-specific
+resources through the consuming project's build tooling.
 
 ### Pull requests
 

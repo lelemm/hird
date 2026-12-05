@@ -27,7 +27,18 @@ pub(super) fn fields(app: &YaacApp, map: &AttentionMap) -> Value {
         } else {
             ("", None)
         };
-        return json!({ "title": title, "location": location, "links": [], "banners": [] });
+        let project = if app.ui.platform == yaac_core::input::Platform::Android {
+            match state.selection {
+                Selection::NewThread(id) => state.new_threads.iter().find(|d|d.id == id).and_then(|d|d.project.as_deref()).and_then(|id|super::settings::projects::icon(app,id,12)),
+                _ => None,
+            }
+        } else { None };
+        let location_parts = if project.is_some() {
+            if let Selection::NewThread(id) = state.selection {
+                state.new_threads.iter().find(|d| d.id == id).and_then(|d| Some(vec![state.target_name(d.target.as_ref()?), state.project(d.project.as_deref()?)?.name.clone()]))
+            } else { None }
+        } else { None };
+        return json!({ "title": title, "location": location, "locationParts": location_parts, "projectIcon":project, "links": [], "banners": [] });
     };
     let Some(h) = header::header(state, map, key) else {
         return json!({});
@@ -102,8 +113,19 @@ pub(super) fn fields(app: &YaacApp, map: &AttentionMap) -> Value {
         Banner::WorkerFamily(text) => json!({ "label": text, "icon": "info", "tone": "info", "actions": [] }),
         Banner::StoreAway { text } => json!({ "label": text, "icon": "warning", "tone": "warning", "actions": [] }),
     }).collect::<Vec<_>>();
+    let mut breadcrumb = h.breadcrumb.clone();
+    let project_icon = if app.ui.platform == yaac_core::input::Platform::Android {
+        state.project_of(key).and_then(|project| {
+            // Older target summaries can omit ProjectRef but still resolve by folder.
+            // Keep the icon in front of the project, never in front of the branch.
+            if state.summary(key).is_some_and(|summary| summary.project.is_none()) {
+                breadcrumb.insert(1, project.name.clone());
+            }
+            super::settings::projects::icon(app, &project.id, 12)
+        })
+    } else { None };
     json!({
-        "title": h.title, "location": h.breadcrumb.join(" · "), "hasThread": true, "threadId": key.address(),
+        "title": h.title, "locationParts": breadcrumb, "projectIcon": project_icon, "location": breadcrumb.join(" · "), "hasThread": true, "threadId": key.address(),
         "stateLineRest": state_line.rest,
         "stateLineColor": tag_color,
         "budgetNote": format!(" · {} · ", header::BUDGET_REACHED),
@@ -145,4 +167,27 @@ pub(super) fn command(app: &mut YaacApp, p: &Value) {
     if let Some(action) = action {
         app.apply(vec![action]);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn android_legacy_project_breadcrumb_has_a_slot_before_the_branch() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::demo_app(&ctx);
+    app.ui.platform = yaac_core::input::Platform::Android;
+    let key = app.client.state.threads.keys()
+        .find(|key| app.client.state.project_of(key).is_some())
+        .expect("demo thread with a project").clone();
+    app.client.state.selection = Selection::Thread(key.clone());
+    let summary = &mut app.client.state.threads.get_mut(&key).unwrap().summary;
+    summary.project = None;
+    summary.branch = Some("legacy-branch".into());
+    summary.worktree = None;
+    let project = app.client.state.project_of(&key).expect("project resolved by folder");
+    let name = project.name.clone();
+    let map = AttentionMap::compute(&app.client.state);
+    let projected = fields(&app, &map);
+    assert_eq!(projected["locationParts"][1], json!(name));
+    assert_eq!(projected["locationParts"][2], json!("legacy-branch"));
+    assert_eq!(projected["projectIcon"]["name"], json!(name));
 }

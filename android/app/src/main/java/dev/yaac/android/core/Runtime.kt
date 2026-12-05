@@ -318,6 +318,11 @@ object YaacRuntime {
             BrowserHost.enable(ctl)
             runningCommands.sync { name, payload -> ctl.send(name, payload) }
         }
+        // Opt-in synthetic Fleet icon evidence. Never send the fixture command to a hub,
+        // even in a debug APK. The scenario alias uses the ordinary in-memory Fleet demo.
+        if (BuildConfig.DEBUG && native && c.mode == "demo" && c.scenario == "project-icons") {
+            ctl.send("projectIcon.demoFixture", null)
+        }
         // The foreground service is this client's tray (P375), so "Keep running in the
         // background" (trayOnClose) applies. Every hub starts hidden until it is selected.
         ctl.send("shell.ready", mapOf("tray" to true))
@@ -360,5 +365,5 @@ val LocalHubKey = androidx.compose.runtime.staticCompositionLocalOf { "" }
  */
 internal fun controllerConfig(c: Connection, dataDir: String?, hubId: String? = null, clientHostname: String? = null, startupDir: String? = null): String = when (c.mode) {
     "hub" -> jsonOf("mode" to "hub", "hubAddress" to c.hub, "dataDir" to dataDir, "expectedHubId" to hubId, "clientHostname" to clientHostname, "startupDir" to startupDir, "theme" to (c.theme ?: "system"), "customFonts" to false)
-    else -> jsonOf("mode" to "demo", "scenario" to c.scenario, "theme" to (c.theme ?: "dark"), "customFonts" to false)
+    else -> jsonOf("mode" to "demo", "scenario" to (if (BuildConfig.DEBUG && c.scenario == "project-icons") "fleet" else c.scenario), "theme" to (c.theme ?: "dark"), "customFonts" to false)
 }.toString()

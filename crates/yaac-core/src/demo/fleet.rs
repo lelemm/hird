@@ -212,6 +212,7 @@ pub(crate) fn codex(instance: &str, name: Option<&str>, status: ProviderStatus) 
         models_read_at: None,
         // The demo's Codex has a voice surface but no key for it: its threads dictate through
         // Claude (P392).
+        image_generation_backend: None,
         transcription: Some(yaac_protocol::TranscriptionOffer {
             format: None,
             unavailable: Some("Codex transcribes only with an OpenAI API key sign-in.".into()),
@@ -245,6 +246,7 @@ pub(crate) fn claude(status: ProviderStatus) -> ProviderDescriptor {
         revision: 1,
         backend_origin: None,
         models_read_at: None,
+        image_generation_backend: None,
         transcription: Some(yaac_protocol::TranscriptionOffer { format: Some(demo_voice_format()), unavailable: None }),
     }
 }
@@ -981,6 +983,8 @@ impl Fleet {
             folder: TargetPath::new(folder.trim_end_matches('/')),
             repo: None,
             cross_target_key: None,
+            icon_repo_identity: None,
+            folder_missing: None,
             created_at,
             discovery: Some(yaac_protocol::ProjectDiscovery::Enabled),
         };

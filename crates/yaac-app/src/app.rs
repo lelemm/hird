@@ -1283,6 +1283,7 @@ pub(crate) struct YaacApp {
     /// The in-app updater (D136): the title row's update item and Components' release row.
     pub updater: crate::updater::Updater,
     pub troubleshoot: crate::troubleshoot::Troubleshoot,
+    pub project_icons: crate::project_icons::ProjectIcons,
     pub catalog_settings: crate::catalog_settings::Settings,
     #[cfg(feature = "desktop")]
     pub(crate) desktop_call: crate::desktop_call::DesktopCall,
@@ -1684,6 +1685,7 @@ impl YaacApp {
             browser_agent: Default::default(),
             updater: launch.updater,
             troubleshoot: Default::default(),
+            project_icons: Default::default(),
             catalog_settings: Default::default(),
             voice: Default::default(),
             voice_call: Default::default(),
@@ -1719,6 +1721,8 @@ impl YaacApp {
         self.preview_ui = Default::default();
         self.browser_agent = Default::default();
         self.client = c;
+        self.project_icons=Default::default();
+        crate::project_icons::clear_textures(&self.ctx);
         self.demo = Some(h);
         self.scenario = scenario;
         self.md.clear();
@@ -2614,6 +2618,8 @@ impl YaacApp {
                 Action::ClearCache => {
                     self.clear_startup();
                     self.client.clear_cache();
+                    self.project_icons.clear_cache();
+                    crate::project_icons::clear_textures(&self.ctx);
                 }
                 Action::SelectHub(index) => {
                     #[cfg(feature = "hub")]
@@ -2872,6 +2878,8 @@ impl YaacApp {
             self.applied = None;
             let (conn, client, backend) = connect_hub(config, &self.ctx);
             self.client = client;
+            self.project_icons=Default::default();
+            crate::project_icons::clear_textures(&self.ctx);
             self.ui.sidebar_discovery = Default::default();
             self.saved_prefs.sidebar_discovery = Default::default();
             (conn, backend)
@@ -3739,6 +3747,14 @@ impl eframe::App for YaacApp {
         }
         self.client.enable_opening_history();
         self.upkeep(ctx);
+        #[cfg(feature="hub")]
+        self.project_icons.set_local_cache(self.hub.as_ref().filter(|h|!h.config.is_remote()).map(|h|h.config.paths.data_dir.join("cache.sqlite")));
+        crate::project_icons::queue_menu_icons(ctx,self);
+        if self.project_icons.tick(&mut self.client) { ctx.request_repaint(); }
+        if self.project_icons.worker_pending() { ctx.request_repaint_after(std::time::Duration::from_millis(16)); }
+        if let Some(at)=self.project_icons.preview.as_ref().and_then(|p|p.expires_at).filter(|at|*at>std::time::Instant::now()) {
+            ctx.request_repaint_after(at.saturating_duration_since(std::time::Instant::now()));
+        }
         if self.shell.hidden || !ctx.input(|i| i.focused) || ctx.input(|i| i.viewport().minimized == Some(true)) {
             self.client.set_visible_requests(Vec::new());
         }
@@ -7721,7 +7737,7 @@ pub(crate) mod tests {
         let draft = app.client.state.new_threads[0].id;
         let project = Project {
             id: format!("{}/{name}", key.target), wire_id: name.into(), name: "Move fixture".into(),
-            target: key.target.clone(), folder: target_folder.into(), discovery: None,
+            target: key.target.clone(), folder: target_folder.into(), discovery: None, change_folder_supported: false, folder_missing:None,
             repo: Some(RepoLocation { repo: repo.clone(), relative: "services".into(), checkout: Some("main".into()), root: initial.into() }),
         };
         app.client.state.projects.push(project.clone());
@@ -10057,11 +10073,18 @@ pub(crate) mod tests {
             });
         };
         frame(&mut app, vec![]);
-        crate::ux_side::request_scroll(&ctx, "strip.scroll", 560.0);
-        frame(&mut app, vec![]);
-        frame(&mut app, vec![]);
         let anchor = "sidebar.group.discovered-projects";
-        let hit = discovery_hit(&ctx, anchor);
+        // Project headers are now fixed 32-unit icon buttons (P482), not variable-height
+        // vertical labels. Find the aggregate in the scroll viewport rather than hard-code
+        // its old offset; require the entire target to be visible before keyboard activation.
+        let hit = (0..=1000).step_by(24).find_map(|offset| {
+            crate::ux_side::request_scroll(&ctx, "strip.scroll", offset as f32);
+            frame(&mut app, vec![]);
+            frame(&mut app, vec![]);
+            let list = crate::anchors::regions(&ctx).get("strip-list").copied()?;
+            let hit = crate::anchors::snapshot(&ctx).get(anchor)?.hit?;
+            (hit.top()>list.top() && hit.bottom()<list.bottom()).then_some(hit)
+        }).expect("the discovery aggregate can be scrolled fully into view");
         assert_eq!(hit.width(), 32.0);
         assert!(hit.height() > 32.0);
         assert_eq!(hit.left(), 8.0);

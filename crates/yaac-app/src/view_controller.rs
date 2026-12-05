@@ -555,7 +555,12 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
                     }
                     continue;
                 }
-                if !yaac_core::startup::frame_command_allowed(stale, frame["startupRevision"].as_u64(), app.startup_revision(), command) {
+                // The debug APK sends this offline-fixture lifecycle command before its
+                // first frame (so the renderer quite correctly stamps it startupStale).
+                // This exception is strictly local to the in-memory Android demo.
+                let demo_fixture = command == "projectIcon.demoFixture"
+                    && app.demo.is_some() && app.ui.platform == yaac_core::input::Platform::Android;
+                if !demo_fixture && !yaac_core::startup::frame_command_allowed(stale, frame["startupRevision"].as_u64(), app.startup_revision(), command) {
                     continue;
                 }
                 if command == "shell.threadVisible" {
@@ -1490,6 +1495,15 @@ fn dispatch(
         }
         cmd if cmd.starts_with("composer.") => return composer::command(app, cmd, payload),
         cmd if cmd.starts_with("transcript.") => return transcript::command(app, cmd, payload),
+        "projectIcon.visible" => return settings::projects::visible(app, payload),
+        "projectIcon.demoFixture" => {
+            if app.demo.is_none() || app.ui.platform != yaac_core::input::Platform::Android {
+                return Err("This fixture is only available in the Android offline demo.".into());
+            }
+            app.ctx.data_mut(|data| data.insert_temp(egui::Id::new("android.project-icons.fixture"), true));
+            crate::project_icons::demo_fixture(app);
+            None
+        }
         cmd if cmd.starts_with("settings.") => {
             return settings::command(app, settings_target, cmd, payload);
         }
@@ -1527,4 +1541,28 @@ fn selected_item(app: &YaacApp, id: &str) -> Option<ItemId> {
     let thread = selected_thread(app)?;
     app.client.state.transcripts.get(thread)?.item(&id)?;
     Some(id)
+}
+
+#[cfg(test)]
+#[test]
+fn early_android_offline_icon_fixture_survives_startup_stale_stamp() {
+    use crate::view_protocol::{Mode, Options, ViewController};
+    let controller = ViewController::start(Options {
+        mode: Mode::Demo(Scenario::Fleet), theme: "dark".into(), input: "touch".into(),
+        requests: false, platform: "android".into(), browser_host: false, custom_fonts: false,
+    }).unwrap();
+    controller.command(&json!({"command":"projectIcon.demoFixture","startupStale":true,"payload":null}).to_string()).unwrap();
+    fn actual_icon(value: &Value) -> bool {
+        match value {
+            Value::Object(obj) => obj.get("projectIcon").is_some_and(|icon| {
+                icon["revision"].is_string() && icon["variants"].as_object().is_some_and(|variants|!variants.is_empty())
+            }) || obj.values().any(actual_icon),
+            Value::Array(values) => values.iter().any(actual_icon),
+            _ => false,
+        }
+    }
+    let saw_fixture = std::iter::from_fn(|| controller.wait_frame(std::time::Duration::from_secs(30)))
+        .any(|frame| serde_json::from_str::<Value>(&frame).is_ok_and(|value|actual_icon(&value)));
+    controller.stop();
+    assert!(saw_fixture, "Android's first-frame stale stamp must not drop the explicit offline fixture");
 }

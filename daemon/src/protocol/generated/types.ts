@@ -686,7 +686,7 @@ export interface BrowserTypeParams {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type Capability = "channels" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "fileView" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "threadWake" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
+export type Capability = "channels" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "fileView" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "threadWake" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
 
 /**
  * Complete bundle staged on a target on demand.
@@ -4312,6 +4312,8 @@ export interface Project {
    * Its folder, absolute on the target.
    */
   folder: TargetPath;
+  folderMissing?: boolean | null;
+  iconRepoIdentity?: ProjectIconRepoIdentity | null;
   /**
    * Stable id.
    */
@@ -4325,6 +4327,15 @@ export interface Project {
    * is created, refreshed when the target starts).
    */
   repo?: RepoLocation | null;
+}
+
+/**
+ * Change the registered project folder without moving files or changing the registration id.
+ */
+export interface ProjectChangeFolderParams {
+  folder: TargetPath;
+  opId: OpId;
+  projectId: ProjectId;
 }
 
 /**
@@ -4367,6 +4378,144 @@ export interface ProjectDeleteParams {
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
 export type ProjectDiscovery = "enabled" | "disabled";
+
+/**
+ * Cancel or release an existing attempt using a distinct mutation operation id.
+ */
+export interface ProjectIconCancelParams {
+  attemptId: OpId;
+  opId: OpId;
+}
+
+/**
+ * A normalized PNG variant offered for export, with dimensions, length and SHA-256.
+ */
+export interface ProjectIconExportVariant {
+  height: number;
+  sha256: string;
+  size: number;
+  variant: string;
+  width: number;
+}
+
+/**
+ * Start one private native image-generation attempt; opId makes acceptance idempotent.
+ */
+export interface ProjectIconGenerateParams {
+  backendId?: string | null;
+  description: string;
+  instance: InstanceId;
+  model: ModelId;
+  opId: OpId;
+}
+
+/**
+ * A labelled registration matching the selector.
+ */
+export interface ProjectIconMatch {
+  id: ProjectId;
+  name: string;
+  target: TargetId;
+}
+
+/**
+ * Target-side operation receipt and progress; a ready attempt carries native output metadata.
+ */
+export interface ProjectIconOperation {
+  errorCode?: string | null;
+  errorMessage?: string | null;
+  opId: OpId;
+  output?: ProjectIconOutput | null;
+  stage: ProjectIconOperationStage;
+  stagingId?: string | null;
+}
+
+/**
+ * Target-side generation state, including terminal uncertainty and lease expiry.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type ProjectIconOperationStage = "starting" | "generating" | "preparing" | "ready" | "failed" | "cancelled" | "outcomeUnknown" | "expired";
+
+/**
+ * Verified native output staged privately on the generating daemon for bounded upload reads.
+ */
+export interface ProjectIconOutput {
+  sha256: string;
+  size: number;
+  uploadId: string;
+}
+
+/**
+ * Read a bounded byte range from a resolved icon variant as the authenticated caller.
+ */
+export interface ProjectIconReadParams {
+  caller: Address;
+  handle: string;
+  limit: number;
+  offset: number;
+  variant: string;
+}
+
+/**
+ * Base64 bytes from the requested icon variant and whether more remain.
+ */
+export interface ProjectIconReadResult {
+  dataBase64: string;
+  more: boolean;
+}
+
+/**
+ * Repository identity for icon sharing, unrelated to sidebar grouping.
+ */
+export type ProjectIconRepoIdentity = {
+  origin: string;
+  relativeFolder: string;
+  state: "known";
+} | {
+  state: "absent";
+} | {
+  state: "unavailable";
+};
+
+/**
+ * Resolve active artwork on the hub for the authenticated caller and optional filter/cursor.
+ */
+export interface ProjectIconResolveParams {
+  caller: Address;
+  cursor?: string | null;
+  project?: ProjectIconSelector | null;
+}
+
+/**
+ * Resolution result, ambiguity page, monogram or bounded caller-bound artwork handle.
+ */
+export interface ProjectIconResolveResult {
+  cursor?: string | null;
+  errorCode?: string | null;
+  handle?: string | null;
+  matches: ProjectIconMatch[];
+  monogram?: string | null;
+  revision?: string | null;
+  total: number;
+  variants?: ProjectIconExportVariant[];
+}
+
+/**
+ * Select a known registration by target and id, or exact name with optional target.
+ */
+export interface ProjectIconSelector {
+  id?: ProjectId | null;
+  name?: string | null;
+  target?: TargetId | null;
+}
+
+/**
+ * Read an existing generation receipt without retrying a turn.
+ */
+export interface ProjectIconStatusParams {
+  opId: OpId;
+}
 
 /**
  * A project the user created on a target. Opaque, generated by `yaacd`.
@@ -4567,6 +4716,10 @@ export interface ProviderDescriptor {
    * Version of the process actually serving, not just the CLI on `PATH`.
    */
   harnessVersion?: string | null;
+  /**
+   * Default effective image-generation backend verified by the live adapter.
+   */
+  imageGenerationBackend?: string | null;
   /**
    * The instance.
    */

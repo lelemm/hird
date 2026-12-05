@@ -84,6 +84,7 @@ mod settings;
 mod catalog_settings;
 mod troubleshoot;
 mod strip;
+pub(crate) mod project_icons;
 mod shell;
 #[cfg(test)]
 mod shell_continuity;

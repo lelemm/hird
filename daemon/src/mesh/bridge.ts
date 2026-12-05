@@ -17,7 +17,7 @@ import { connectDaemonSocket } from "../session/server.js";
 import { BRIDGE_MAGIC } from "./link.js";
 import { recordQuestionReceipt, type QuestionReceipt } from "./question-receipt.js";
 import { serveStdioMcp } from "./stdio-mcp.js";
-import { SERVER_INSTRUCTIONS, SERVER_NAME, TOOLS, TOOL_TIMEOUT_SECS } from "./tools.js";
+import { SERVER_INSTRUCTIONS, SERVER_NAME, TOOLS, TOOL_TIMEOUT_SECS, meshTools, PROJECT_ICON_FEATURE_QUERY } from "./tools.js";
 import { ASK_USER_QUESTIONS, QUESTION_INSTRUCTIONS, QUESTION_SERVER_NAME, QUESTION_TOOL } from "./user-questions.js";
 
 interface Pending {
@@ -237,6 +237,10 @@ export async function runBridge(env: NodeJS.ProcessEnv, selfArgs: string[]): Pro
     version: "1",
     instructions: questions ? QUESTION_INSTRUCTIONS : SERVER_INSTRUCTIONS,
     tools: questions ? [QUESTION_TOOL] : TOOLS,
+    ...(!questions ? { listTools: async () => {
+      const status = await link.call({ tool: PROJECT_ICON_FEATURE_QUERY, args: {}, meta: null, signal: AbortSignal.timeout(1000) }).catch(() => null);
+      return meshTools(status?.text === "yes" && !status.isError);
+    }} : {}),
     call: (call) => link.call(call),
     onClose: () => process.exit(0),
   });

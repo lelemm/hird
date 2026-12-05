@@ -87,8 +87,17 @@ import type {
   MeshUsageResult,
   ModelBestUseSetParams,
   PreviewPortsResult,
+  ProjectChangeFolderParams,
   ProjectCreateParams,
   ProjectDeleteParams,
+  ProjectIconCancelParams,
+  ProjectIconGenerateParams,
+  ProjectIconOperation,
+  ProjectIconReadParams,
+  ProjectIconReadResult,
+  ProjectIconResolveParams,
+  ProjectIconResolveResult,
+  ProjectIconStatusParams,
   ProjectListParams,
   ProjectListResult,
   ProjectRenameParams,
@@ -323,9 +332,16 @@ export const METHODS = {
   GIT_FILE_DIFF: "git/fileDiff",
   PROJECT_RESOLVE: "project/resolve",
   SKILLS_LIST: "skills/list",
+  PROJECT_ICON_GENERATE: "projectIcon/generate",
+  PROJECT_ICON_STATUS: "projectIcon/status",
+  PROJECT_ICON_CANCEL: "projectIcon/cancel",
+  PROJECT_ICON_RELEASE: "projectIcon/release",
+  PROJECT_ICON_RESOLVE: "projectIcon/resolve",
+  PROJECT_ICON_READ: "projectIcon/read",
   PROJECT_LIST: "project/list",
   PROJECT_CREATE: "project/create",
   PROJECT_RENAME: "project/rename",
+  PROJECT_CHANGE_FOLDER: "project/changeFolder",
   PROJECT_SET_DISCOVERY: "project/setDiscovery",
   PROJECT_DELETE: "project/delete",
   MESH_RELAY: "mesh/relay",
@@ -354,6 +370,7 @@ export const NOTIFICATIONS = {
   CHANNEL_REGISTERED: "channel/registered",
   CHANNEL_CLOSED: "channel/closed",
   DIALOG_RESULT: "dialog/result",
+  PROJECT_ICON_PROGRESS: "projectIcon/progress",
   PROJECT_UPDATED: "project/updated",
   DISCOVERY_UPDATED: "discovery/updated",
   TERMINAL_DETACH: "terminal/detach",
@@ -623,6 +640,18 @@ export interface RequestMap {
   "project/resolve": { params: ProjectResolveParams; result: ProjectResolveResult };
   /** The skills one instance offers for a working directory (under `skills`). */
   "skills/list": { params: SkillsListParams; result: SkillsListResult };
+  /**  */
+  "projectIcon/generate": { params: ProjectIconGenerateParams; result: ProjectIconOperation };
+  /**  */
+  "projectIcon/status": { params: ProjectIconStatusParams; result: ProjectIconOperation };
+  /**  */
+  "projectIcon/cancel": { params: ProjectIconCancelParams; result: ProjectIconOperation };
+  /**  */
+  "projectIcon/release": { params: ProjectIconCancelParams; result: Empty };
+  /**  */
+  "projectIcon/resolve": { params: ProjectIconResolveParams; result: ProjectIconResolveResult };
+  /**  */
+  "projectIcon/read": { params: ProjectIconReadParams; result: ProjectIconReadResult };
   /** The projects the user created on this target. */
   "project/list": { params: ProjectListParams; result: ProjectListResult };
   /** Create a project: a folder and a name. Moves every thread inside it under it. */
@@ -630,6 +659,8 @@ export interface RequestMap {
   /** Rename a project. */
   "project/rename": { params: ProjectRenameParams; result: ProjectResult };
   /** Turn thread discovery off or on for one project (P428). */
+  "project/changeFolder": { params: ProjectChangeFolderParams; result: ProjectResult };
+  /**  */
   "project/setDiscovery": { params: ProjectSetDiscoveryParams; result: ProjectResult };
   /** Delete a project; its folder and threads are untouched. */
   "project/delete": { params: ProjectDeleteParams; result: Empty };
@@ -681,6 +712,8 @@ export interface NotificationMap {
   "channel/closed": ChannelClosedParams;
   /** Terminal result of an integrator dialog. */
   "dialog/result": DialogResultParams;
+  /**  */
+  "projectIcon/progress": ProjectIconOperation;
   /** The project list changed (created, renamed, deleted); carries every project. */
   "project/updated": ProjectListResult;
   /** The discovery caps changed. */
@@ -837,9 +870,16 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "git/fileDiff": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
   "project/resolve": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "skills/list": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "projectIcon/generate": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "projectIcon/status": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "projectIcon/cancel": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "projectIcon/release": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "projectIcon/resolve": { direction: "daemonToHost", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "projectIcon/read": { direction: "daemonToHost", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
   "project/list": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "project/create": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "project/rename": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "project/changeFolder": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "project/setDiscovery": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "project/delete": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "mesh/relay": { direction: "daemonToHost", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
@@ -874,6 +914,7 @@ export const NOTIFICATION_INFO: { readonly [N in keyof NotificationMap]: Notific
   "channel/registered": { direction: "daemonToHost", class: "control" },
   "channel/closed": { direction: "daemonToHost", class: "control" },
   "dialog/result": { direction: "daemonToChannel", class: "control" },
+  "projectIcon/progress": { direction: "daemonToHost", class: "control" },
   "project/updated": { direction: "daemonToHost", class: "control" },
   "discovery/updated": { direction: "daemonToHost", class: "control" },
   "terminal/detach": { direction: "hostToDaemon", class: "control" },

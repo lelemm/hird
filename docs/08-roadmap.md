@@ -95,6 +95,19 @@ for Windows and Linux.
 
 *Exit:* the MVP scope in [01 Overview](01-overview.md#mvp-scope) is met and the budgets hold.
 
+## Projects and icons
+
+**P479/P602 (confirmed by owner, 2026-12-05).** One package includes hub library, protocol, Settings Projects and placements on egui and Android, generation and mesh read. Each slice has its own review:
+
+| Slice | Review checks |
+| --- | --- |
+| Protocol and hub storage | Additive features work against an older daemon. Change Folder preserves id, overrides and existing working directories. Remove leaves threads and files. Store operations survive lost receipts, Clear cache, stale revisions and transfer, without exposing assets from another hub. Check limits and bulk priority. Verify capability scope, scratch paths, permissions and same-stream delivery on native Windows and Linux targets, WSL and supported SSH target platforms before advertising generation there. Reuse fixture output for these checks where possible. Exercise joins, splits, submodule roots, rewritten fetch origins, ambiguous SSH paths, clear markers after reconnect or removal of the final member, attach-authorised recovery, and removal of only one shared member. Measure the encoded pace on a throttled connection and record peak staging and decoded memory. |
+| Shared descriptor and egui page | Create, rename, folder change, domain errors and removal use the Settings grammar. The keyboard reaches disabled reasons and the discovery toggle updates P428. Escape, focus return, narrow stacks and danger activation follow the shared host. A file previews and saves from both local and remote attach. |
+| Desktop placements | Header, strip, caption and pickers use the same revision and the right slot on both themes and scales. Check virtual scrolling and focus in the strip, merged sections, project removal, cache misses and no idle repaint. |
+| Generation flow | Verify preflight, capability loss and the chosen-model tool-unavailable failure, isolated no-transcript helper, true alpha and opaque previews, cancel/race/reconnect, rate limit/prompt disclosure, no replay on uncertain receipt and cleanup of harness artifacts. Run real generation against a selected eligible instance on demand only. Check repeated native output, the usage notice, and expired-preview recovery. |
+| Mesh tool | Resolve names, coalesce shared icon matches, page genuinely ambiguous matches and default to the caller's project. Verify mutually advertised support, caller and path permissions, caller loss during transfer, the offline source case, and the full original-plus-PNG export across targets. Exercise control traffic while bytes move. |
+| Android thread list | Full Projects settings and icon placements on the mobile thread list and thread headers. Check dp scaling, cache invalidation across hub/target changes and preservation of scroll position. |
+
 ## Testing strategy
 
 | Layer | How it is tested |

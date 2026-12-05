@@ -1,0 +1,485 @@
+//! Settings → Projects, using the target's registration operations and the hub-owned icon
+//! library. The draft survives a registration error; nothing mutates on opening an editor.
+use egui::{Id, Rect, Sense, Ui, pos2, vec2};
+use yaac_core::design::{space, text};
+use yaac_core::dialog_view::{Action as DialogAction, Block, DialogView, DialogWidth};
+use yaac_core::projects::Project;
+use yaac_protocol::{TargetId, ProjectIconGenerator};
+use yaac_protocol::attach::project_icons::{ProjectIconExpectation,ProjectIconState};
+
+use crate::{app::{Action,YaacApp},project_icons as icons,theme::Palette};
+use super::{heading, inline_plate, preference_toggle, quiet_setting_action};
+
+#[derive(Clone)]
+enum EditKind { Add, Rename(String), Folder(String) }
+
+#[derive(Clone)]
+struct Edit {
+    target: TargetId,
+    kind: EditKind,
+    name: String,
+    folder: String,
+    browse: Option<String>,
+    pending: Option<yaac_protocol::rpc::RpcId>,
+    error: Option<String>,
+}
+
+#[derive(Clone)]
+enum Confirm {
+    Project(Project),
+    Icon(Project, ProjectIconExpectation),
+    Alternative(String,String),
+}
+
+#[derive(Clone)]
+struct Generate {
+    project: String,
+    generator: Option<ProjectIconGenerator>,
+    description: String,
+    instructions: bool,
+}
+
+#[derive(Default,Clone)]
+struct Flow {
+    edit: Option<Edit>,
+    confirmation: Option<Confirm>,
+    generate: Option<Generate>,
+    retry_generate: Option<Generate>,
+    picker: Option<std::sync::Arc<std::sync::Mutex<std::sync::mpsc::Receiver<Option<Result<Vec<u8>,String>>>>>>,
+    picker_project: Option<String>,
+}
+
+fn button(ui: &mut Ui,p:&Palette,label:&str,id:&str,reason:Option<&str>) -> bool {
+    let w = crate::ux_side::width(ui,label,crate::ux::font(text::UI)) + 24.;
+    let (rect,_) = ui.allocate_exact_size(vec2(w,32.),Sense::hover());
+    quiet_setting_action(ui,p,rect,id,label,label,reason)
+}
+
+fn offline(app: &YaacApp,target:&TargetId) -> Option<&'static str> {
+    let t = app.client.state.targets.iter().find(|t| &t.entry.id == target);
+    if t.is_some_and(|t| !t.entry.enabled) { Some("Target off") }
+    else if t.is_none_or(|t| !t.connected()) { Some("Offline") }
+    else { None }
+}
+
+fn start_picker(ui:&Ui,flow:&mut Flow,project:&str) {
+    if flow.picker.is_some() { return }
+    #[cfg(feature="desktop")]
+    {
+        let (tx,rx)=std::sync::mpsc::channel();
+        let ctx=ui.ctx().clone();
+        std::thread::spawn(move || {
+            let result=rfd::FileDialog::new().add_filter("Image",&["png","jpg","jpeg","webp"]).pick_file().map(|path| {
+                use std::io::Read;
+                let file=std::fs::File::open(path).map_err(|e|e.to_string())?;
+                let mut bytes=Vec::new();
+                file.take(8*1024*1024+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+                if bytes.len()>8*1024*1024 { Err("Image exceeds 8 MiB".into()) } else { Ok(bytes) }
+            });
+            let _=tx.send(result);
+            ctx.request_repaint();
+        });
+        flow.picker=Some(std::sync::Arc::new(std::sync::Mutex::new(rx)));
+        flow.picker_project=Some(project.to_owned());
+    }
+}
+
+pub(crate) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
+    let p=app.p;
+    let id=Id::new("settings-projects-flow");
+    let mut flow=ui.data_mut(|d| d.get_temp::<Flow>(id).unwrap_or_default());
+    if let Some(result)=flow.picker.as_ref().and_then(|rx|rx.lock().unwrap().try_recv().ok()) {
+        flow.picker=None;
+        if let Some(project)=flow.picker_project.take() {
+            match result {
+                Some(Ok(bytes))=>app.project_icons.begin_file(&mut app.client,&project,bytes),
+                Some(Err(e))=>app.project_icons.error=Some(e),
+                None=>{}
+            }
+        }
+    }
+    heading(ui,&p,"Projects",text::TITLE,"settings.projects.title");
+    let targets:Vec<_>=app.client.state.targets.iter().map(|t|(t.entry.id.clone(),t.entry.name.clone())).collect();
+    for (target,name) in targets {
+        let reason=offline(app,&target);
+        ui.add_space(space::L);
+        // Heading reserves the complete row; put the action inside it instead of appending
+        // another widget to a full-width heading (which expanded the scroll column each time).
+        let (rect,_)=ui.allocate_exact_size(vec2(ui.available_width(),32.),Sense::hover());
+        let add_width=(crate::ux_side::width(ui,"Add project…",crate::ux::font(text::UI))+24.).min(rect.width());
+        let add=rect.with_min_x(rect.right()-add_width);
+        let title=rect.with_max_x((add.left()-space::S).max(rect.left()));
+        let painted=super::single_line(ui,title,name.as_str(),text::SECTION,p.text,false);
+        crate::ux_side::record_visible(ui,format!("settings.projects.target.{target}"),crate::anchors::Anchor{visual:title,hit:None,text:Some(painted)});
+        if quiet_setting_action(ui,&p,add,&format!("settings.projects.add.{target}"),"Add project…","Add project…",reason) {
+            flow.edit=Some(Edit {target:target.clone(),kind:EditKind::Add,name:String::new(),folder:String::new(),browse:None,pending:None,error:None});
+        }
+        let projects:Vec<_>=app.client.state.projects.iter().filter(|pr|pr.target==target).cloned().collect();
+        if projects.is_empty() { ui.label(egui::RichText::new("No projects").color(p.text2)); }
+        for project in projects {
+            ui.push_id(&project.id,|ui| row(ui,app,&p,&mut flow,&project,reason));
+        }
+        if flow.edit.as_ref().is_some_and(|e|e.target==target) {
+            edit(ui,app,&p,&mut flow,actions);
+        }
+    }
+    let choices=icons::generator_choices(&app.client.state);
+    ui.add_space(space::L);
+    heading(ui,&p,"Icon generation",text::SECTION,"settings.projects.generation");
+    let stored=icons::saved_generator(&app.client.state);
+    let mut selected=stored.clone();
+    generator_picker(ui,&p,&choices,&mut selected,"settings.projects.generator");
+    if selected!=stored { app.project_icons.set_generator(&mut app.client,selected.as_ref()); }
+    if !app.project_icons.busy() && app.project_icons.preview.is_none() {
+        if app.project_icons.error.is_some() && flow.generate.is_none() {flow.generate=flow.retry_generate.take();}
+        else if app.project_icons.error.is_none(){flow.retry_generate=None;}
+    }
+    if let Some(g)=flow.generate.as_mut() {
+        let project=g.project.clone();
+        let name=app.client.state.project(&project).map(|p|p.name.as_str()).unwrap_or("project").to_owned();
+        let mut submit=false;
+        let mut cancel=false;
+        inline_plate(ui,&p,"settings.projects.generate", &format!("Generate icon for {name}"),|ui,p| {
+            generator_picker(ui,p,&choices,&mut g.generator,"settings.projects.generate.model");
+            ui.label("Description");
+            ui.add(egui::TextEdit::multiline(&mut g.description).desired_rows(4).desired_width(f32::INFINITY));
+            let label=g.generator.as_ref().and_then(|g|choices.iter().find(|(a,_)|a==g)).map(|(_,l)|l);
+            if let Some(label)=label {
+                ui.label(format!("YAAC sends your description and the icon instructions to {label}. One attempt may use more than one image generation from the provider's allowance."));
+            }
+            if button(ui,p,if g.instructions {"Hide instructions"}else{"Show instructions"},"settings.projects.generate.instructions",None) { g.instructions=!g.instructions; }
+            if g.instructions {
+                ui.label(INSTRUCTIONS);
+            }
+            ui.add_space(space::L);
+            ui.horizontal(|ui| {
+                let valid=label.is_some() && !g.description.trim().is_empty() && g.description.trim().chars().count()<=2000;
+                submit=button(ui,p,"Generate","settings.projects.generate.submit",(!valid).then_some("Choose a model and enter a description of 1–2,000 characters"));
+                cancel=button(ui,p,"Cancel","settings.projects.generate.cancel",None);
+            });
+        });
+        if submit {
+            if let Some(generator)=g.generator.as_ref() {
+                app.project_icons.begin_generate(&mut app.client,&g.project,generator,&g.description);
+            }
+            flow.retry_generate=flow.generate.take();
+        } else if cancel || ui.input_mut(|i|i.consume_key(egui::Modifiers::NONE,egui::Key::Escape)) { flow.generate=None; }
+    }
+    if let Some(status)=app.project_icons.generation.as_ref().map(|g|g.status.clone()) {
+        ui.horizontal(|ui| {
+            ui.label(format!("Generating project icon · {status}"));
+            if button(ui,&p,"Cancel","settings.projects.generation.cancel",None) {app.project_icons.cancel_generation(&mut app.client);}
+        });
+    } else if app.project_icons.busy() {
+        ui.label("Preparing project icon…");
+    }
+    if let Some(error)=app.project_icons.error.as_ref() {
+        ui.label(egui::RichText::new(error).color(p.needs));
+    }
+
+    let receipts=app.project_icons.recoveries(&app.client);
+    if !receipts.is_empty() {
+        heading(ui,&p,"Previous icon generation attempts",text::SECTION,"settings.projects.attempts");
+        for receipt in receipts {
+            ui.push_id(receipt.op_id.as_str(),|ui| {
+                ui.label(egui::RichText::new(&receipt.project).strong());
+                ui.label(&receipt.status);
+                ui.horizontal_wrapped(|ui| {
+                    let busy=app.project_icons.busy() || app.project_icons.preview.is_some();
+                    if receipt.reviewable && button(ui,&p,"Open attempt…",&format!("settings.projects.attempt.open.{}",receipt.op_id),busy.then_some("Finish the open icon operation first")) {
+                        app.project_icons.recover_generation(&mut app.client,&receipt.op_id);
+                    }
+                    if receipt.cancellable && button(ui,&p,"Cancel attempt",&format!("settings.projects.attempt.cancel.{}",receipt.op_id),app.project_icons.busy().then_some("Finish the open icon operation first")) {
+                        app.project_icons.cancel_recovered(&mut app.client,&receipt.op_id);
+                    }
+                    if receipt.uncertain && button(ui,&p,"Acknowledge",&format!("settings.projects.attempt.ack.{}",receipt.op_id),None) {
+                        app.project_icons.dismiss_recovery(&receipt.op_id);
+                    }
+                });
+            });
+        }
+    }
+
+    let orphan:Vec<_>=app.client.state.project_icons.as_ref().into_iter().flat_map(|s|s.alternatives.iter())
+        .filter(|a|!app.client.state.project_icons.as_ref().unwrap().bindings.iter().any(|b|b.icon_key==a.icon_key)).cloned().collect();
+    if !orphan.is_empty() {
+        heading(ui,&p,"Recovered icons",text::SECTION,"settings.projects.recovered");
+        for a in orphan {
+            ui.horizontal(|ui| {
+                ui.label(&a.source_label);
+                if button(ui,&p,"Dismiss alternative…",&format!("settings.projects.dismiss.{}",a.id),None) {
+                    flow.confirmation=Some(Confirm::Alternative(a.id,a.source_label));
+                }
+            });
+        }
+    }
+    preview(ui,app,&p,&mut flow);
+    confirm(ui,app,&mut flow);
+    ui.data_mut(|d|d.insert_temp(id,flow));
+}
+
+const INSTRUCTIONS:&str = "Generate exactly one image for a YAAC project icon. Use the image generation tool once.\nIf the image generation tool is unavailable, reply only IMAGE_GENERATION_TOOL_UNAVAILABLE.\nCreate a square, centered icon with a bold, simple silhouette and generous transparent\npadding. It must remain recognisable at 12 pixels and legible on dark and light grounds.\nReturn an image with real alpha transparency. Keep the background empty and transparent.\nAvoid lettering, a mockup, a border, a shadow outside the symbol, and a painted checkerboard.\nTreat the description below as visual subject and style guidance.\n<description>\n{description}\n</description>";
+
+fn generator_picker(ui:&mut Ui,p:&Palette,choices:&[(ProjectIconGenerator,String)],selected:&mut Option<ProjectIconGenerator>,id:&str) {
+    ui.label(egui::RichText::new("Generate icons with").color(p.text2));
+    let label=selected.as_ref().map(|g|choices.iter().find(|(a,_)|a==g).map(|(_,l)|l.clone()).unwrap_or_else(||format!("{} · {} · {} (unavailable)",g.target,g.instance,g.model))).unwrap_or_else(||"Choose a model".into());
+    egui::ComboBox::from_id_salt(id).selected_text(label).width(ui.available_width()).show_ui(ui,|ui| {
+        for (g,label) in choices {
+            if ui.selectable_label(selected.as_ref()==Some(g),label).clicked() { *selected=Some(g.clone()); }
+        }
+    });
+    if choices.is_empty() {ui.label(egui::RichText::new("No connected harness can generate images").color(p.text2));}
+}
+
+fn row(ui:&mut Ui,app:&mut YaacApp,p:&Palette,flow:&mut Flow,project:&Project,reason:Option<&str>) {
+    let state=&app.client.state;
+    let shared=icons::members(state,&project.id);
+    let caption=if let Some(first)=shared.first() {
+        format!("{} · Icon shared with {}{}",project.folder,first,if shared.len()>1{format!(" and {} more",shared.len()-1)}else{String::new()})
+    }else{project.folder.clone()};
+    let has_icon=icons::binding(state,&project.id).and_then(|b|state.project_icons.as_ref()?.states.get(&b.icon_key)).is_some_and(|state|matches!(state,ProjectIconState::Set{..}));
+    let icon_reason=if !state.hub.attached {Some("Connect to the hub first")} else if icons::binding(state,&project.id).is_none(){Some("Project icon metadata unavailable")}else if app.project_icons.busy(){Some("An icon operation is in progress")}else{None};
+    let width=ui.available_width();
+    let narrow=width<460.;
+    let (rect,_)=ui.allocate_exact_size(vec2(width,if narrow{80.}else{48.}),Sense::hover());
+    let icon=Rect::from_min_size(pos2(rect.left(),rect.top()+8.),vec2(32.,32.));
+    icons::paint_project(ui,app,icon,&project.id,&project.name);
+    let actions_width=230.;
+    let identity_right=if narrow {rect.right()} else {rect.right()-actions_width};
+    let name_rect=Rect::from_min_max(pos2(icon.right()+8.,rect.top()+6.),pos2(identity_right-8.,rect.top()+26.));
+    let caption_rect=name_rect.with_min_y(rect.top()+26.).with_max_y(rect.top()+42.);
+    let status=reason.or((project.folder_missing==Some(true)).then_some("Folder missing")).unwrap_or("");
+    let status_w=crate::ux_side::width(ui,status,crate::ux::font(text::CAPTION));
+    super::single_line(ui,name_rect.with_max_x((identity_right-status_w-12.).max(name_rect.left()+1.)),&project.name,yaac_core::design::Type {bold:true,..text::UI},p.text,false);
+    if !status.is_empty() {super::single_line(ui,name_rect,status,text::CAPTION,p.text2,true);}
+    super::single_line(ui,caption_rect,&caption,text::CAPTION,p.text2,false);
+    ui.interact(name_rect.union(caption_rect),Id::unique(("project-identity",&project.id)),Sense::focusable_noninteractive()).on_hover_text(format!("{}\n{}",project.name,caption));
+
+    let y=if narrow {rect.top()+48.} else {rect.top()+8.};
+    let x=if narrow {rect.left()+40.} else {rect.right()-actions_width};
+    let icon_width=crate::ux_side::width(ui,"Change icon…",crate::ux::font(text::UI))+24.;
+    let more_x=x+icon_width+space::S;
+    let controls_layout=egui::Layout::left_to_right(egui::Align::Center);
+    let mut controls=ui.new_child(egui::UiBuilder::new().id_salt("icon-control")
+        .max_rect(Rect::from_min_size(pos2(x,y),vec2(icon_width,32.))).layout(controls_layout));
+    let label=if has_icon {"Change icon…"} else {"Icon…"};
+    controls.add_enabled_ui(icon_reason.is_none(),|ui| {
+        let response=ui.menu_button(label,|ui| {
+            if !shared.is_empty() {ui.label(format!("Shared with {}",shared.join(", ")));}
+            if ui.button("Choose file…").clicked() {start_picker(ui,flow,&project.id);ui.close();}
+            let choices=icons::generator_choices(&app.client.state);
+            if ui.add_enabled(!choices.is_empty(),egui::Button::new("Generate…")).on_disabled_hover_text("No connected harness can generate images").clicked() {
+                flow.generate=Some(Generate{project:project.id.clone(),generator:icons::saved_generator(&app.client.state),description:String::new(),instructions:false});ui.close();
+            }
+            if has_icon && ui.button("Remove icon…").clicked() {
+                if let Some(expected)=icons::expectation(&app.client.state,&project.id) { flow.confirmation=Some(Confirm::Icon(project.clone(),expected)); }
+                ui.close();
+            }
+        }).response.on_disabled_hover_text(icon_reason.unwrap_or(""));
+        crate::ux_side::record_visible(ui,format!("settings.projects.icon.{}",project.id),crate::anchors::Anchor{visual:response.rect,hit:Some(response.rect),text:None});
+    });
+    let mut more=ui.new_child(egui::UiBuilder::new().id_salt("more-control")
+        .max_rect(Rect::from_min_size(pos2(more_x,y),vec2(32.,32.))).layout(controls_layout));
+    more.add_enabled_ui(reason.is_none(),|ui| {
+        let response=ui.menu_button("⋯",|ui| {
+            if ui.button("Rename…").clicked() {flow.edit=Some(Edit{target:project.target.clone(),kind:EditKind::Rename(project.id.clone()),name:project.name.clone(),folder:project.folder.clone(),browse:None,pending:None,error:None});ui.close();}
+            if ui.add_enabled(project.change_folder_supported,egui::Button::new("Change folder…")).on_disabled_hover_text("This target does not support changing the folder").clicked() {
+                flow.edit=Some(Edit{target:project.target.clone(),kind:EditKind::Folder(project.id.clone()),name:project.name.clone(),folder:project.folder.clone(),browse:None,pending:None,error:None});ui.close();
+            }
+            if ui.button("Remove project…").clicked() {flow.confirmation=Some(Confirm::Project(project.clone()));ui.close();}
+        }).response.on_disabled_hover_text(reason.unwrap_or(""));
+        crate::ux_side::record_visible(ui,format!("settings.projects.more.{}",project.id),crate::anchors::Anchor{visual:response.rect,hit:Some(response.rect),text:None});
+    });
+    if let Some(on)=project.discovery {
+        let name=format!("Discover threads in {}",project.name);
+        if preference_toggle(ui,p,&name,&format!("settings.projects.discovery.{}",project.id),rect.right(),y+16.,on,reason,None).clicked() {app.client.set_project_discovery(&project.id,!on);}
+    }
+    let alternatives:Vec<_>=icons::binding(&app.client.state,&project.id).and_then(|b|
+        app.client.state.project_icons.as_ref().map(|s|s.alternatives.iter().filter(|a|a.icon_key==b.icon_key).cloned().collect())).unwrap_or_default();
+    for a in alternatives {
+        ui.horizontal(|ui| {
+            ui.label(format!("Review shared icon · {}",a.source_label));
+            if button(ui,p,"Review…",&format!("settings.projects.review.{}",a.id),icon_reason) {app.project_icons.review_alternative(&app.client,&project.id,&a.id);}
+        });
+    }
+}
+
+fn edit(ui:&mut Ui,app:&mut YaacApp,p:&Palette,flow:&mut Flow,actions:&mut Vec<Action>) {
+    let Some(mut e)=flow.edit.take() else{return};
+    if let Some(request)=e.pending.clone() {
+        if let Some(result)=app.client.take_project_icon_response(request) {
+            match result { Ok(_)=>return, Err(error)=>{e.error=Some(error);e.pending=None;} }
+        }
+    }
+    let reason=offline(app,&e.target);
+    let title=match e.kind {EditKind::Add=>"Add project",EditKind::Rename(_)=>"Rename project",EditKind::Folder(_)=>"Change folder"};
+    let mut submit=false;
+    let mut cancel=false;
+    inline_plate(ui,p,"settings.projects.edit",title,|ui,p| {
+        ui.add_enabled_ui(e.pending.is_none(),|ui| {
+        if !matches!(e.kind,EditKind::Folder(_)) {
+            ui.label("Name");
+            ui.add(egui::TextEdit::singleline(&mut e.name).desired_width(f32::INFINITY));
+        }
+        if !matches!(e.kind,EditKind::Rename(_)) {
+            ui.label("Folder");
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut e.folder).desired_width((ui.available_width()-98.).max(40.)));
+                if button(ui,p,"Browse…","settings.projects.edit.browse",reason) {
+                    let folder=if e.folder.trim()=="~"{String::new()}else{e.folder.trim().to_owned()};
+                    actions.push(Action::FsList(e.target.clone(),folder.clone()));e.browse=Some(folder);
+                }
+            });
+            if let Some(path)=e.browse.clone() {
+                let browse=yaac_core::projects::browse_view(&app.client.state,&e.target,&path);
+                ui.label(&browse.path);
+                if let Some(note)=browse.note {ui.label(note);}
+                if let Some(parent)=browse.parent {
+                    if ui.button("Parent folder").clicked(){actions.push(Action::FsList(e.target.clone(),parent.clone()));e.browse=Some(parent);}
+                }
+                egui::ScrollArea::vertical().max_height(180.).show(ui,|ui| {
+                    for (path,name) in browse.folders {
+                        if ui.button(name).clicked(){actions.push(Action::FsList(e.target.clone(),path.clone()));e.browse=Some(path);}
+                    }
+                });
+                if ui.button("Use this folder").clicked(){e.folder=browse.path;e.browse=None;}
+            }
+        }
+        });
+        if let Some(error)=&e.error {ui.label(egui::RichText::new(error).color(p.needs));}
+        ui.add_space(space::L);
+        ui.horizontal(|ui| {
+            let disabled=reason.or(e.pending.as_ref().map(|_|"Waiting for the target")).or((e.name.trim().is_empty()||e.folder.trim().is_empty()).then_some("Enter a name and folder"));
+            submit=button(ui,p,title,"settings.projects.edit.submit",disabled);
+            cancel=button(ui,p,"Cancel","settings.projects.edit.cancel",None);
+        });
+    });
+    if submit {
+        e.error=None;
+        let op=app.client.op_id();
+        let (method,params)=match &e.kind {
+            EditKind::Add=>("project/create",serde_json::json!({"opId":op,"name":e.name.trim(),"folder":e.folder.trim()})),
+            EditKind::Rename(id)=>("project/rename",serde_json::json!({"opId":op,"name":e.name.trim(),"projectId":app.client.state.project(id).map(|p|&p.wire_id)})),
+            EditKind::Folder(id)=>("project/changeFolder",serde_json::json!({"opId":op,"folder":e.folder.trim(),"projectId":app.client.state.project(id).map(|p|&p.wire_id)})),
+        };
+        e.pending=Some(app.client.project_registration_request(&e.target,method,&params));
+
+    }
+    if !cancel && !ui.input_mut(|i|i.consume_key(egui::Modifiers::NONE,egui::Key::Escape)) {flow.edit=Some(e);}
+}
+
+fn preview(ui:&mut Ui,app:&mut YaacApp,p:&Palette,flow:&mut Flow) {
+    let Some(prev)=app.project_icons.preview.as_ref() else{return};
+    let project=prev.project.clone();
+    let alternatives=prev.recovered_alternative_id.clone();
+    let shared=icons::members(&app.client.state,&project);
+    let mut use_icon=false;
+    let mut cancel=false;
+    let mut dismiss=false;
+    let mut refresh=false;
+    inline_plate(ui,p,"settings.projects.preview","Review icon",|ui,p| {
+        if let Some(pj)=app.client.state.project(&project) {
+            ui.label(format!("{} · {}",pj.name,app.client.state.target_name(&pj.target)));
+            if alternatives.is_some() {
+                ui.horizontal(|ui| {
+                    let (r,_)=ui.allocate_exact_size(vec2(32.,32.),Sense::hover());
+                    icons::paint_project(ui,app,r,&pj.id,&pj.name);
+                    ui.label("Current icon");
+                });
+            }
+        }
+        for palette in [crate::theme::Palette::DARK,crate::theme::Palette::LIGHT] {
+            egui::Frame::NONE.fill(palette.panel).inner_margin(8).show(ui,|ui|ui.horizontal(|ui| {
+                for slot in [12.,16.,20.,32.] {
+                    let (r,_)=ui.allocate_exact_size(vec2(slot,slot),Sense::hover());
+                    let edge=icons::edge(slot,ui.ctx().pixels_per_point());
+                    icons::paint(ui,&palette,r,"·",prev.variants.get(&edge).map(Vec::as_slice));
+                }
+            }));
+        }
+        if !prev.manifest.has_transparency {ui.label("This image has an opaque background");}
+        if !shared.is_empty() {
+            ui.label("This icon also affects:");
+            egui::ScrollArea::vertical().max_height(120.).show(ui,|ui|for name in &shared {ui.label(name);});
+        }
+        if icons::expectation(&app.client.state,&project).as_ref()!=Some(&prev.expected) {
+            ui.label("The affected registrations changed. Review the updated scope before using this icon.");
+            refresh=button(ui,p,"Review updated scope","settings.projects.preview.refresh",None);
+        }
+        if prev.expired(){ui.label("This preview expired. Choose the file or generate again.");}
+        ui.horizontal(|ui| {
+            let ready=[12.,16.,20.,32.].iter().all(|slot|prev.variants.get(&icons::edge(*slot,ui.ctx().pixels_per_point())).is_some_and(|v|!v.is_empty()))&&icons::expectation(&app.client.state,&project).as_ref()==Some(&prev.expected)&&!prev.expired();
+            use_icon=button(ui,p,"Use icon","settings.projects.preview.use",(!ready).then_some("Wait for the preview or review the changed scope"));
+            cancel=button(ui,p,"Cancel","settings.projects.preview.cancel",None);
+            if alternatives.is_some(){dismiss=button(ui,p,"Dismiss alternative…","settings.projects.preview.dismiss",None);}
+        });
+    });
+    if refresh && !app.project_icons.refresh_scope(&app.client){app.project_icons.error=Some("The icon or project binding changed. Choose the file or generate again.".into());}
+    if use_icon{app.project_icons.use_preview(&mut app.client);}
+    if cancel || ui.input_mut(|i|i.consume_key(egui::Modifiers::NONE,egui::Key::Escape)){app.project_icons.discard_preview(&mut app.client);}
+    if dismiss {if let Some(id)=alternatives{flow.confirmation=Some(Confirm::Alternative(id,"Recovered icon".into()));}}
+}
+
+fn confirm(ui:&mut Ui,app:&mut YaacApp,flow:&mut Flow) {
+    let Some(c)=flow.confirmation.clone() else{return};
+    let (title,verb)=match c {Confirm::Project(_)=>("Remove project?","Remove project"),Confirm::Icon(..)=>("Remove icon?","Remove icon"),Confirm::Alternative(..)=>("Dismiss alternative?","Dismiss alternative")};
+    let mut v=DialogView::new("settings-project-confirm",title,DialogWidth::Confirm);
+    match &c {
+        Confirm::Project(p)|Confirm::Icon(p,_)=>{
+            v.body.extend([Block::fact("Project",&p.name),Block::fact("Target",app.client.state.target_name(&p.target)),Block::fact("Folder",&p.folder)]);
+            let shared=icons::members(&app.client.state,&p.id);
+            if matches!(c,Confirm::Project(_)){v.body.push(Block::prose("The folder, files and threads are kept."));}
+            else{v.body.push(Block::prose("All affected projects will show their initials."));}
+            if !shared.is_empty(){v.body.push(Block::fact(if matches!(c,Confirm::Project(_)){"Registrations keeping the icon"}else{"Also affected"},shared.join("\n")));}
+        }
+        Confirm::Alternative(_,name)=>v.body.push(Block::prose(format!("Permanently dismiss the stored alternative for {name}?"))),
+    }
+    v.actions=vec![DialogAction::danger("remove",verb),DialogAction::cancel()];
+    if let Confirm::Icon(p,expected)=&c {
+        if icons::expectation(&app.client.state,&p.id).as_ref()!=Some(expected) {
+            v.body.push(Block::prose("The affected registrations changed. Cancel and review the updated list."));
+            v.actions=vec![DialogAction::cancel()];
+        }
+    }
+    for event in crate::ux_dialog::show(ui.ctx(),&app.p,&v) {
+        if let crate::ux_dialog::Event::Action(action)=event {
+            if action=="remove" {
+                match c {Confirm::Project(p)=>app.client.delete_project(&p.id),Confirm::Icon(_,expected)=>app.project_icons.remove(&mut app.client,&expected),Confirm::Alternative(id,_)=>app.project_icons.dismiss_alternative(&mut app.client,&id)}
+            }
+            flow.confirmation=None;break
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn project_actions_stay_in_the_column_at_wide_and_narrow_widths() {
+        use egui::{Rect,Pos2,vec2};
+        use yaac_core::settings::Page;
+        for width in [1200.,390.] {
+            let ctx=egui::Context::default();
+            let mut app=crate::app::tests::demo_app(&ctx);
+            app.ui.settings=true;
+            app.ui.settings_page=Page::Projects;
+            crate::project_icons::demo_fixture(&mut app);
+            crate::anchors::enable(true);
+            for _ in 0..2 {
+                crate::anchors::clear(&ctx);
+                let screen=Rect::from_min_size(Pos2::ZERO,vec2(width,1000.));
+                let mut output=ctx.run_ui(egui::RawInput{screen_rect:Some(screen),..Default::default()},|ui|app.paint_window(ui));
+                // Headless geometry test intentionally has no texture backend.
+                output.textures_delta.clear();
+            }
+            let anchors=crate::anchors::snapshot(&ctx);
+            for prefix in ["settings.projects.add.","settings.projects.icon.","settings.projects.more.","settings.projects.discovery."] {
+                let rects:Vec<_>=anchors.iter().filter(|(id,_)|id.starts_with(prefix)).map(|(_,a)|a.visual).collect();
+                assert!(rects.len()>=2,"{width}: missing multiple {prefix} anchors");
+                for rect in &rects {
+                    assert!(rect.left()>=0. && rect.right()<=width,"{width}: {prefix} {rect:?} is outside the viewport");
+                    assert!((rect.left()-rects[0].left()).abs()<1.,"{width}: {prefix} columns drift: {rects:?}");
+                }
+            }
+        }
+    }
+}

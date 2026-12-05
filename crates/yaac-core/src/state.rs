@@ -562,6 +562,7 @@ pub struct AppState {
     /// The projects of every target (`project/list`, `project/updated`), with window-unique
     /// ids (see [`crate::projects::Project`]).
     pub projects: Vec<crate::projects::Project>,
+    pub project_icons: Option<yaac_protocol::attach::HubProjectIconListResult>,
     /// `hub/threads/find` results for the sidebar search, when attached to a real hub.
     pub find: Option<FindState>,
     /// Ephemeral, per-folder pages from the target's `thread/older`.
