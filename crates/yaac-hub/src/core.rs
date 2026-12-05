@@ -3680,6 +3680,11 @@ impl Core {
         if method == names::PROJECT_CHANGE_FOLDER && !conn.session.features().is_some_and(|f| f.allows(&yaac_protocol::Capability::ProjectChangeFolder)) {
             return Some(Err(err(ErrorCode::CapabilityMissing, "This target does not support changing project folders.")));
         }
+        if method == names::REQUEST_DISMISS
+            && !conn.session.features().is_some_and(|f| f.allows(&yaac_protocol::Capability::RequestDismiss))
+        {
+            return Some(Err(err(ErrorCode::CapabilityMissing, "This target does not support dismissing questions.")));
+        }
         if method == names::THREAD_WAKE_STOP
             && !conn.session.features().is_some_and(|f| f.allows(&yaac_protocol::Capability::ThreadWake))
         {

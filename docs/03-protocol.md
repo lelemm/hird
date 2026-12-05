@@ -627,6 +627,32 @@ pick from a list) — use the same request item with `requestKind: "form"`. Unti
 implements forms, such a request is shown with its text and a note that it must be answered in
 the harness itself, rather than being dropped.
 
+### Dismiss a question or form (P600)
+
+`request/dismiss { opId, threadId, requestId, stopTurnId? }` is a new state-changing method,
+negotiated with the additive `requestDismiss` capability in `initialize`. No
+protocol-version bump. It does not accept approvals, mesh permissions, or
+integrator dialogs. Pending questions and forms carry `dismissible` on the item
+and when availability changes in `requestChanged`: omitted for older peers,
+false when the original request may still be live and no verified decline is
+available, true when a live decline, confirmed Stop, or local dismissal is available.
+`dismissStopsTurn: true` means the original per-request response has no decline path.
+The confirmation must explain that the asking turn will stop and supply its exact
+`stopTurnId`; consent for another turn never stops the current turn. The daemon
+journals the decision before using the ordinary Stop path. The combination
+`dismissible: false, dismissStopsTurn: true` means a user has already authorized
+Stop, so no answer can be submitted. This path settles the question only after
+a confirmed turn ending and never reissues Stop on reconnect.
+A missing connection alone does not prove a request is gone.
+
+After explicit user confirmation, the daemon rechecks the opening, ownership,
+and availability. It commits the user's dismissal to the journal before
+settling the ledger, removing an undelivered saved answer, and attempting any
+native decline. This applies the same way after a daemon crash: a journaled
+dismissal cannot restore an answer to the queue or re-send the decline.
+A provider error or lost acknowledgement does not cause a retry. Use the existing
+operation-status flow to check an uncertain call, not another dismissal.
+
 ### Request states
 
 A raised request is recorded in its recovery file, then committed in the journal, before it
@@ -641,8 +667,14 @@ A request item is always in exactly one of these states:
 | `pending` | Waiting for an answer. |
 | `submitted` | This UI answered; the harness has not confirmed yet. |
 | `resolved` | Answered. Records the answer and who gave it: this client, another YAAC client, **elsewhere** (for example in a terminal), or **`yaacd` automatically** — only a tool approval in a thread whose mode never asks (P342), with the mode and the harness's reason recorded. |
+| `dismissed` | The user explicitly chose not to answer a question or form. Records the client but no answer; shown as one transcript line and no longer counted in Needs you. |
 | `expired` | No longer answerable: the turn ended, was interrupted, or the agent's process stopped. The question text remains in the transcript. |
 | `unknown` | `yaacd` cannot tell whether the answer reached the harness (a crash between sending and confirmation). Shown as such; never re-sent automatically. |
+
+A verified ordinary native turn ending expires its still-pending requests, including
+questions and forms. Recovered questions and forms, saved mesh answers, and the
+existing deletion protections retain their recovery rules. An explicit Stop to
+dismiss settles as `dismissed` after the durable turn ending, not as `expired`.
 
 ### Tool approvals in a never-ask mode (P342)
 

@@ -129,42 +129,42 @@ sealed interface SheetEntry {
 
 /**
  * The sheet's rows, the docked order (A08b): *Siblings* (self marked), each cluster in its docked
- * order with inactive workers folded unless [unfolded] holds the cluster,
+ * order with inactive agents folded unless [unfolded] holds the section,
  * then *Spawned by* at the foot (WPF BuildDock and BuildDockParent).
  */
 fun sheetEntries(view: JsonElement?, unfolded: Set<String>): List<SheetEntry> {
     val out = mutableListOf<SheetEntry>()
-    val siblings = view["siblings"].objects
-    if (siblings.isNotEmpty()) {
-        out += SheetEntry.Heading("siblings", "Siblings (${siblings.size})")
-        siblings.forEach { out += SheetEntry.Agent("siblings", it["id"].str, it) }
-    }
-    var parent: JsonObject? = null
-    for (g in view["groups"].objects) {
-        val gid = g["id"].str
-        val rows = g["rows"].objects.associateBy { it["id"].str }
-        if (gid == "spawnedBy") { parent = parent ?: g["rows"].objects.firstOrNull(); continue }
-        if (rows.isEmpty()) continue
-        val docked = g["docked"]
+    fun section(gid: String, label: String, count: Int?, items: List<JsonObject>, docked: JsonElement?) {
+        val rows = items.associateBy { it["id"].str }
         val explicit = docked["rowIds"] is kotlinx.serialization.json.JsonArray
         val foldIds = docked["foldIds"].list.map { it.str }.filter { it in rows }.distinct()
         val order = (if (explicit) docked["rowIds"].list.map { it.str } else rows.keys.toList()).filter { it in rows && it !in foldIds }
-        if (order.isEmpty() && foldIds.isEmpty()) continue
-        val label = g["label"].text ?: clusterDefaults(gid).first
-        val count = docked["count"].int ?: g["count"].int
+        if (order.isEmpty() && foldIds.isEmpty()) return
         out += SheetEntry.Heading(gid, if (count != null) "$label ($count)" else label)
         order.forEach { out += SheetEntry.Agent(gid, it, rows.getValue(it)) }
         if (foldIds.isNotEmpty()) {
             val open = gid in unfolded
             val disclosure = docked["foldDisclosure"]
-            val label = if (open) {
+            val foldLabel = if (open) {
                 disclosure["open"].text ?: view["labels"]["showFewer"].text ?: "Show fewer"
             } else {
                 disclosure["closed"].text ?: "Show ${foldIds.size} inactive agents"
             }
-            out += SheetEntry.Fold(gid, label, open)
+            out += SheetEntry.Fold(gid, foldLabel, open)
             if (open) foldIds.forEach { out += SheetEntry.Agent(gid, it, rows.getValue(it)) }
         }
+    }
+    val siblings = view["siblings"].objects
+    section("siblings", view["labels"]["siblings"].text ?: "Siblings", siblings.size, siblings, view["siblingsDocked"])
+    var parent: JsonObject? = null
+    for (g in view["groups"].objects) {
+        val gid = g["id"].str
+        val rows = g["rows"].objects
+        if (gid == "spawnedBy") { parent = parent ?: rows.firstOrNull(); continue }
+        val docked = g["docked"]
+        val label = g["label"].text ?: clusterDefaults(gid).first
+        val count = docked["count"].int ?: g["count"].int
+        section(gid, label, count, rows, docked)
     }
     // *Spawned by* at the foot (BuildDockParent): the root, then the parent or "started by you".
     val root = view["root"].asObj()?.takeIf { it["title"].text != null }
@@ -178,7 +178,10 @@ fun sheetEntries(view: JsonElement?, unfolded: Set<String>): List<SheetEntry> {
 
 /** The group a hidden agent sits in when it is folded, so opening at it unfolds that group first. */
 fun foldedGroupOf(view: JsonElement?, id: String?): String? =
-    id?.let { view["groups"].objects.firstOrNull { g -> g["docked"]["foldIds"].list.any { it.str == id } }?.get("id").text }
+    id?.let {
+        if (view["siblingsDocked"]["foldIds"].list.any { it.str == id }) "siblings"
+        else view["groups"].objects.firstOrNull { g -> g["docked"]["foldIds"].list.any { it.str == id } }?.get("id").text
+    }
 
 /** The second line of a row: provider · model · target. */
 fun rowMeta(r: JsonObject): String = listOfNotNull(r["provider"].text, r["model"].text, r["target"].text).joinToString(" · ")

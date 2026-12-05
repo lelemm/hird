@@ -79,7 +79,11 @@ class NativeTransport(private val config: String) : FrameTransport {
  * Development: a desktop-built controller (`yaac --view-controller fleet dark`) bridged to TCP and
  * reached through `adb reverse`. Each connection is one controller. It reconnects after a drop.
  */
-class TcpTransport(private val host: String, private val port: Int) : FrameTransport {
+class TcpTransport(
+    private val host: String,
+    private val port: Int,
+    private val initialCommand: () -> String,
+) : FrameTransport {
     @Volatile private var running = false
     @Volatile private var socket: Socket? = null
     private val outbox = LinkedBlockingQueue<String>()
@@ -99,6 +103,8 @@ class TcpTransport(private val host: String, private val port: Int) : FrameTrans
                     outbox.clear() // never replay commands meant for an earlier controller
                     val reader = BufferedReader(InputStreamReader(s.getInputStream(), Charsets.UTF_8), 1 shl 16)
                     val out = OutputStreamWriter(s.getOutputStream(), Charsets.UTF_8)
+                    // Replay current UI state, not a queued click targeting an old connection.
+                    out.write(initialCommand()); out.write("\n"); out.flush()
                     writer.execute { drain(out) }
                     var first = true
                     while (running) {

@@ -488,6 +488,9 @@ test("codex: requestUserInput becomes a question (options, isOther, isSecret) an
     assert.equal(raised.request.requestKind, "question");
     assert.equal(raised.blocking, true);
     assert.equal(raised.turnId, fx.turn);
+    assert.equal(r.provider.questionDecline(THREAD_ID, raised.requestId), undefined);
+    assert.equal(r.provider.questionDismissStopsTurn(THREAD_ID, raised.requestId, fx.turn), true);
+    assert.equal(r.provider.questionDismissStopsTurn(THREAD_ID, raised.requestId, "other-turn"), false);
     const [q1, q2] = raised.request.questions;
     assert.equal(q1.id, "approach");
     assert.equal(q1.header, "Approach");
@@ -509,6 +512,34 @@ test("codex: requestUserInput becomes a question (options, isOther, isSecret) an
     await until(() => r.events.some((e) => e.type === "requestResolved"));
     const res = r.events.find((e) => e.type === "requestResolved") as any;
     assert.equal(res.by, "client");
+  } finally {
+    await r.done();
+  }
+});
+
+test("codex: native form decline sends no input and waits for the request acknowledgement", async () => {
+  const r = await rig();
+  try {
+    idleThread(r.fake);
+    r.fake.handlers.set("turn/start", () => ({ turn: { id: TURN_ID, status: "inProgress", items: [] } }));
+    await r.provider.startThread({ cwd: "/work/fixture" }, input("go"));
+    const id = 87;
+    r.fake.push({ id, method: "mcpServer/elicitation/request", params: {
+      threadId: THREAD_ID, turnId: TURN_ID, serverName: "fields", mode: "form",
+      message: "Request some fields", requestedSchema: { type: "object", properties: {} },
+    } });
+    await until(() => r.events.some(e => e.type === "requestRaised"));
+    const raised = r.events.find(e => e.type === "requestRaised")!;
+    assert.equal(raised.request.requestKind, "form");
+    assert.equal(r.provider.questionDismissStopsTurn(THREAD_ID, raised.requestId, TURN_ID), false);
+    let confirmed = false;
+    const result = r.provider.questionDecline(THREAD_ID, raised.requestId)!().then(() => { confirmed = true; });
+    await until(() => r.fake.replies.has(id));
+    assert.deepEqual(r.fake.replies.get(id), { action: "decline", content: null, _meta: null });
+    assert.equal(confirmed, false);
+    r.fake.push({ method: "serverRequest/resolved", params: { threadId: THREAD_ID, requestId: id } });
+    await result;
+    assert.equal(confirmed, true);
   } finally {
     await r.done();
   }

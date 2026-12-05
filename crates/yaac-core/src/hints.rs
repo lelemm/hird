@@ -40,6 +40,10 @@ impl RequestKindWord {
         }
     }
 
+    pub fn is_question_or_form(self) -> bool {
+        matches!(self, Self::Question | Self::Form)
+    }
+
     /// "approval", "question", …
     pub fn word(self) -> &'static str {
         match self {
@@ -55,7 +59,7 @@ impl RequestKindWord {
 
 /// Whether a request in this state still holds the agent and still concerns the user.
 /// `submitted` counts until the agent acknowledges it; `unknown` counts because the user must
-/// check it. `resolved` and `expired` do not.
+/// check it. `resolved`, `dismissed` and `expired` do not.
 pub fn request_is_open(state: &RequestState) -> bool {
     matches!(state, RequestState::Pending | RequestState::Submitted | RequestState::Unknown)
 }

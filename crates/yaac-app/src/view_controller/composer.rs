@@ -317,7 +317,7 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, insert: Option<&Value>) ->
             "actions": [action("largeFile", "Attach as file", true), action("largeText", "Paste as text", true), action("largeCancel", "Cancel", true)] }));
     }
     let mut v = json!({
-        "key": draft_key, "focus": app.ui.focus_composer,
+        "key": draft_key, "focus": app.ui.focus_composer && !(app.ui.platform == yaac_core::input::Platform::Android && app.startup_stale()),
         "sendKey": if app.ui.send_key == SendKey::CtrlEnter { "ctrlEnter" } else { "enter" },
         "attach": action("attach", "Attach files…", !app.files.picking),
         "drop": action("attachPaths", "Attach files", true),
@@ -386,6 +386,7 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, insert: Option<&Value>) ->
                 ComposerView::Shown {
                     placeholder,
                     dimmed_hint,
+                    question_hint,
                     stop,
                     chips: chip_views,
                     blocked,
@@ -429,7 +430,7 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, insert: Option<&Value>) ->
                     v["hint"] = json!(if editing {
                         Some("Editing a queued message")
                     } else {
-                        dimmed_hint.as_deref().or(blocked.as_deref())
+                        dimmed_hint.as_deref().or(blocked.as_deref()).or(question_hint.as_deref())
                     });
                     v["send"] = action("send", label, allowed);
                     v["sendNow"] = json!(
@@ -458,7 +459,7 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, insert: Option<&Value>) ->
                             // moment the user leaves it, before this view is redrawn (P346).
                             let mut view = shell_view(state, &key, mode);
                             view["run"] = action("send", mode.run_label, allowed && mode.ready);
-                            view["hint"] = json!(dimmed_hint.as_deref().or(blocked.as_deref()).unwrap_or(&mode.hint));
+                            view["hint"] = json!(dimmed_hint.as_deref().or(blocked.as_deref()).or(question_hint.as_deref()).unwrap_or(&mode.hint));
                             v["shell"] = view;
                         }
                     }
@@ -622,7 +623,7 @@ fn command_strip(app: &YaacApp, key: &ThreadKey) -> Value {
     if rows.is_empty() && log.is_none() {
         return Value::Null;
     }
-    let expanded = !app.ui.commands_collapsed.contains(key);
+    let expanded = app.ui.commands_expanded;
     let title = heading(rows.len(), expanded);
     let mut out = json!({ "title": title, "expanded": expanded });
     if !expanded {
@@ -719,7 +720,7 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
             return Ok(());
         }
         let command = if id == "toggleCommands" {
-            Some(Action::ToggleCommands(key.clone()))
+            Some(Action::ToggleCommands)
         } else if let Some(id) = id.strip_prefix("commandLogs:") {
             Some(Action::CommandLogs(key.clone(), id.to_owned()))
         } else {

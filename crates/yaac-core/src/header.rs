@@ -400,8 +400,10 @@ pub enum ComposerView {
     Shown {
         /// "Message Codex…".
         placeholder: String,
-        /// Dimmed with this hint while a request on this thread waits for the user.
+        /// An approval or other non-question request can dim an idle composer with this hint.
         dimmed_hint: Option<String>,
+        /// Informational; a question or form never disables the composer.
+        question_hint: Option<String>,
         /// A turn is running and can be stopped: Stop shows beside the send buttons.
         stop: bool,
         /// Input can be added to the running turn.
@@ -409,8 +411,7 @@ pub enum ComposerView {
         /// A turn is running: the primary button queues (D166).
         running: bool,
         /// The Send now button's hover text (whether it steers or interrupts; the label is
-        /// always "Send now"), when offered: a turn runs and the thread does not wait on the
-        /// user.
+        /// always "Send now"), when offered: a turn runs and no request blocks immediate sending.
         send_now: Option<&'static str>,
         /// A queued message is open for editing: the primary button saves it.
         editing: bool,
@@ -505,16 +506,24 @@ pub fn composer(state: &AppState, map: &AttentionMap, key: &ThreadKey) -> Compos
     let effective = transcript.and_then(|t| t.effective.as_ref());
     let caps = effective.map_or(&[][..], |e| e.capabilities.as_slice());
     let running = transcript.is_some_and(|t| t.active_turn.is_some());
-    let mut dimmed_hint = match map.of(key) {
-        Some(Attention::Request(RequestKindWord::Permission)) => Some("Answer above to continue".to_owned()),
-        Some(Attention::Request(kind)) => Some(format!("Answer the {} above to continue", kind.word())),
-        Some(Attention::Unspecified) => Some("Answer the request above to continue".to_owned()),
-        _ => None,
-    };
+    let mut dimmed_hint = crate::queue::composer_guard(state, key).map(|kind| {
+        if kind == RequestKindWord::Permission { "Answer above to continue".to_owned() }
+        else { format!("Answer the {} above to continue", kind.word()) }
+    });
     // While a turn runs, a message can still be queued behind the answer (D166).
     if running && let Some(h) = &mut dimmed_hint {
         h.push_str(" · a message sent now waits in the queue");
     }
+    let question_hint = match map.of(key) {
+        Some(Attention::Request(kind)) if kind.is_question_or_form() => {
+            Some(format!("Pending {} · {}", kind.word(), if running {
+                "Queue delivers when the running turn ends"
+            } else {
+                "You can still send a message"
+            }))
+        }
+        _ => None,
+    };
     let support = crate::attachments::thread_image_support(state, key);
     let chips = chips(state.drafts.get(key), &support, Some(&key.target));
     let blocked = if state.hub.reconnecting {
@@ -526,6 +535,7 @@ pub fn composer(state: &AppState, map: &AttentionMap, key: &ThreadKey) -> Compos
     ComposerView::Shown {
         placeholder: format!("Message {name}…"),
         dimmed_hint,
+        question_hint,
         stop: running && has_capability(caps, &Capability::Interrupt),
         steer: running && has_capability(caps, &Capability::Steer),
         running,

@@ -785,7 +785,7 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
             });
             None
         }
-        ComposerView::Shown { placeholder, dimmed_hint, stop, chips: chip_views, blocked, running, send_now, editing, shell, .. } => {
+        ComposerView::Shown { placeholder, dimmed_hint, question_hint, stop, chips: chip_views, blocked, running, send_now, editing, shell, .. } => {
             let running = running || compacting;
             // `!` mode (P346): not while a queued message is being edited.
             let shell = shell.filter(|_| !editing);
@@ -867,7 +867,7 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
                 // The hint: the queue's, an edit's, `!` mode's, or why sending waits.
                 let hint = if editing {
                     Some("Editing a queued message".to_owned())
-                } else if let Some(h) = &dimmed_hint {
+                } else if let Some(h) = dimmed_hint.as_ref().or(question_hint.as_ref()) {
                     Some(h.clone())
                 } else if let Some(sh) = &shell {
                     Some(sh.hint.clone())
@@ -1351,7 +1351,7 @@ pub(crate) fn running_commands(ui: &mut egui::Ui, app: &mut YaacApp, key: &Threa
         return;
     }
     let p = app.p;
-    let expanded = !app.ui.commands_collapsed.contains(key);
+    let expanded = app.ui.commands_expanded;
     let label = yaac_core::running_commands::heading(rows.len(), expanded);
     let b = ux::ButtonText { variant: Quiet, label: &label, hint: None };
     let id = egui::Id::unique(("running-commands-toggle", key));
@@ -1359,7 +1359,7 @@ pub(crate) fn running_commands(ui: &mut egui::Ui, app: &mut YaacApp, key: &Threa
     toggle.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, expanded, &label));
     ux_side::record_visible(ui, "composer.commands.toggle", ux::Painted::same(toggle.rect));
     if toggle.clicked() {
-        actions.push(Action::ToggleCommands(key.clone()));
+        actions.push(Action::ToggleCommands);
     }
     if !expanded {
         return;

@@ -354,13 +354,13 @@ pub fn frame_command_allowed(stale: bool, offered: Option<u64>, current: u64, co
 }
 
 /// Renderer commands originating from a cached frame may arrive after reconciliation.
-/// Only lifecycle and viewport reports are safe in either order.
+/// Lifecycle and viewport reports and other explicitly safe commands can run in either order.
 pub fn command_allowed(stale_frame: bool, command: &str) -> bool {
     !stale_frame || matches!(command,
         "shell.ready" | "shell.visible" | "shell.viewport" | "shell.windowGeometry"
         | "shell.systemTheme" | "shell.inputMode" | "shell.platform" | "shell.browserHost"
         | "shell.customFonts" | "shell.requestFeed" | "shell.requestOpen" | "shell.requestAction"
-        | "shell.startupSurface")
+        | "shell.startupSurface" | "shell.runningCommandsExpanded")
 }
 
 #[cfg(test)]
@@ -546,6 +546,8 @@ mod tests {
             assert!(command_allowed(false, cmd));
         }
         assert!(command_allowed(true, "shell.visible"));
+        assert!(frame_command_allowed(true, None, 1, "shell.runningCommandsExpanded"));
+        assert!(!frame_command_allowed(true, None, 1, "composer.action"));
         assert!(!frame_command_allowed(false, Some(0), 1, "sidebar.action"));
         assert!(!frame_command_allowed(false, None, 1, "sidebar.action"));
         assert!(frame_command_allowed(false, Some(1), 1, "sidebar.action"));

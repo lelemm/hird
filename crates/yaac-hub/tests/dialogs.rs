@@ -22,6 +22,8 @@ fn dialog(id: &str) -> RequestItem {
     ]}))
     .unwrap();
     RequestItem {
+        dismissible: None,
+        dismiss_stops_turn: None,
         request_id: RequestId::new(id),
         blocking: false,
         state: RequestState::Pending,

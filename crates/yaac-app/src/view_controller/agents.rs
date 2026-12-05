@@ -51,6 +51,30 @@ fn row(app: &YaacApp, row: &AgentRow, now: i64) -> Value {
     })
 }
 
+fn docked_section(list: &[&AgentRow], heading: impl Into<String>) -> Value {
+    let mut rows = Vec::new();
+    let mut folded = Vec::new();
+    let mut fold_label = None;
+    let mut fold_disclosure = None;
+    for entry in agents::docked_entries(list) {
+        match entry {
+            DockEntry::Row(r) => rows.push(row_id(r)),
+            DockEntry::Fold { rows, word } => {
+                fold_label = Some(agents::fold_label(rows.len(), word));
+                fold_disclosure = Some(json!({
+                    "closed": agents::fold_label(rows.len(), "inactive"),
+                    "open": agents::SHOW_FEWER,
+                }));
+                folded.extend(rows.into_iter().map(row_id));
+            }
+        }
+    }
+    json!({
+        "rowIds": rows, "foldIds": folded, "foldLabel": fold_label,
+        "foldDisclosure": fold_disclosure, "heading": heading.into(),
+    })
+}
+
 pub(super) fn view(app: &YaacApp, map: &AttentionMap, ctx: Option<&egui::Context>) -> Value {
     let Some(thread) = selected_thread(app) else {
         return json!({ "visible": false });
@@ -77,30 +101,13 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, ctx: Option<&egui::Context
                 Relation::Workers => ("workers", panel.direct_workers),
                 Relation::InContact => ("contacts", cluster.rows.len()),
             };
-            let mut rows = Vec::new();
-            let mut folded = Vec::new();
-            let mut fold_label = None;
-            let mut fold_disclosure = None;
-            let docked = docked_clusters.iter().find(|c| c.relation == cluster.relation);
-            for entry in docked.into_iter().flat_map(agents::docked_entries) {
-                match entry {
-                    DockEntry::Row(r) => rows.push(row_id(r)),
-                    DockEntry::Fold { rows, word } => {
-                        fold_label = Some(agents::fold_label(rows.len(), word));
-                        fold_disclosure = Some(json!({
-                            "closed": agents::fold_label(rows.len(), "inactive"),
-                            "open": agents::SHOW_FEWER,
-                        }));
-                        folded.extend(rows.into_iter().map(row_id));
-                    }
-                }
-            }
-            let docked_count = if cluster.relation == Relation::Workers { count } else { docked.map_or(0, |c| c.rows.len()) };
+            let docked_rows = docked_clusters.iter().find(|c| c.relation == cluster.relation)
+                .map_or(&[][..], |c| c.rows.as_slice());
+            let docked_count = if cluster.relation == Relation::Workers { count } else { docked_rows.len() };
             json!({
                 "id": id, "label": cluster.relation.heading(), "glyph": cluster.relation.glyph(), "count": count,
                 "rows": cluster.rows.iter().map(|r| row(app, r, now)).collect::<Vec<_>>(),
-                "docked": { "rowIds": rows, "foldIds": folded, "foldLabel": fold_label, "foldDisclosure": fold_disclosure,
-                    "heading": agents::section_heading(cluster.relation, docked_count) },
+                "docked": docked_section(docked_rows, agents::section_heading(cluster.relation, docked_count)),
             })
         })
         .collect();
@@ -162,6 +169,7 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, ctx: Option<&egui::Context
     let card_groups: Vec<_> = card_groups.into_iter().map(|(label, rows)| {
         json!({ "label": label, "rowIds": rows.into_iter().map(row_id).collect::<Vec<_>>() })
     }).collect();
+    let siblings = agents::sibling_rows(&panel);
     json!({
         "visible": !groups.is_empty() || budget.is_some() || matches!(panel.spawned_by, SpawnedBy::Agent(_)),
         "threadId": thread.address(), "mode": match app.ui.panel {
@@ -179,12 +187,47 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, ctx: Option<&egui::Context
             "move": agents::MOVE, "markRead": agents::MARK_READ, "siblings": agents::SIBLINGS,
             "showFewer": agents::SHOW_FEWER },
         "cardGroups": card_groups, "canMarkReadCard": can_mark_read_card,
-        "siblings": agents::sibling_rows(&panel).into_iter().map(|r| row(app, r, now)).collect::<Vec<_>>(),
+        "siblings": siblings.iter().map(|r| row(app, r, now)).collect::<Vec<_>>(),
+        "siblingsDocked": docked_section(&siblings, agents::SIBLINGS),
         "pills": pills, "pill": android_pill, "compact": compact, "title": agents::RELATED_AGENTS,
         "budgetPill": panel.budget.as_ref().is_some_and(|b| b.exhausted).then_some(json!({
             "glyph": yaac_core::design::icon::PAUSED, "tip": agents::BUDGET_PILL_TIP,
         })),
     })
+}
+
+#[test]
+fn android_siblings_fold_preserves_the_card_and_pill() {
+    use yaac_core::demo::{Scene, threads};
+
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::demo_app(&ctx);
+    app.ui.platform = yaac_core::input::Platform::Android;
+    if let Some(hub) = &app.demo {
+        hub.play(Scene::ManyAgents);
+        hub.drain();
+    }
+    app.pump_demo();
+    app.open(&threads::billing(), None);
+    app.client.state.apply_view(&json!({ "threads": [
+        { "target": "local", "threadId": "t-many-cx01", "unseen": true },
+    ] }));
+    let data = view(&app, &AttentionMap::compute(&app.client.state), None);
+    let ids = |value: &Value| value.as_array().unwrap().clone();
+    let card = ids(&data["cardGroups"][0]["rowIds"]);
+    let visible = ids(&data["siblingsDocked"]["rowIds"]);
+    let folded = ids(&data["siblingsDocked"]["foldIds"]);
+    let running = json!("local/t-many-cx00");
+    let unseen = json!("local/t-many-cx01");
+    assert_eq!(data["cardGroups"][0]["label"], agents::SIBLINGS);
+    assert!(visible.contains(&running));
+    assert!(visible.contains(&unseen));
+    assert!(folded.len() >= agents::DOCK_FOLD_MIN);
+    assert_eq!(data["siblingsDocked"]["foldDisclosure"], json!({
+        "closed": format!("Show {} inactive agents", folded.len()), "open": agents::SHOW_FEWER,
+    }));
+    assert_eq!(card, [visible, folded].concat(), "the fold keeps the card's order");
+    assert!(!ids(&data["pill"]["rowIds"]).contains(&running), "siblings are not pill rows");
 }
 
 #[cfg(test)]

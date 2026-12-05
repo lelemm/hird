@@ -313,6 +313,7 @@ interface LiveRequest {
   answered: RequestResponse | null;
   finishing?: boolean;
   deferred?: "resolved" | "expired";
+  declineReceipt?: (confirmed: boolean) => void;
 }
 
 type TerminalInput = Extract<ProviderEvent, { type: "turnCompleted" | "requestResolved" | "requestExpired" }>;
@@ -665,6 +666,7 @@ export class CodexProvider implements HarnessProvider {
   private onClosed(conn: CodexConnection): void {
     if (this.conn !== conn) return;
     this.conn = null;
+    for (const live of this.requests.values()) live.declineReceipt?.(false);
     this.commands.disconnect();
     const subscribed: NativeId[] = [];
     for (const st of this.threads.values()) {
@@ -1866,9 +1868,15 @@ export class CodexProvider implements HarnessProvider {
     if (existing) {
       if (existing.finishing) return;
       // The same request re-sent after a reconnect or a new subscription: same request, new id.
+      const reconnected = existing.gen !== this.gen;
       existing.rpcId = r.id;
       existing.gen = this.gen;
       existing.mapped = mapped;
+      if (reconnected && (mapped.decline || mapped.dismissStopsTurn)) {
+        const state = this.state(mapped.threadId);
+        this.emit({ type: "requestRaised", thread: mapped.threadId, turnId: mapped.turnId || state.ownTurn || state.foreignTurn || "",
+          requestId, request: mapped.request, blocking: mapped.blocking, mode: state.mode });
+      }
       return;
     }
     this.requests.set(requestId, { requestId, rpcId: r.id, gen: this.gen, mapped, answered: null });
@@ -1883,6 +1891,37 @@ export class CodexProvider implements HarnessProvider {
   hasPendingRequest(thread: NativeId, requestId: string): boolean {
     const live = this.requests.get(requestId);
     return live?.mapped.threadId === thread && live.gen === this.gen;
+  }
+
+  questionDismissStopsTurn(thread: NativeId, requestId: string, turn: TurnId): boolean {
+    const live = this.requests.get(requestId);
+    return !!this.conn?.isOpen && !!live && !live.finishing && live.gen === this.gen
+      && live.mapped.threadId === thread && live.mapped.turnId === turn && live.mapped.dismissStopsTurn === true;
+  }
+
+  questionDecline(thread: NativeId, requestId: string): (() => Promise<void>) | undefined {
+    const live = this.requests.get(requestId);
+    const conn = this.conn;
+    if (!live || live.finishing || live.mapped.threadId !== thread || live.gen !== this.gen
+      || !conn?.isOpen || !live.mapped.decline) return undefined;
+    const { rpcId, mapped } = live;
+    return async () => {
+      if (this.conn !== conn || !conn.isOpen || this.requests.get(requestId) !== live
+        || live.finishing || live.rpcId !== rpcId || live.mapped !== mapped || live.declineReceipt) {
+        throw new Error("The original Codex request closed or changed.");
+      }
+      if (this.ingressSource && !this.ingressSource.canAnswer()) throw new Error("Codex input storage is behind.");
+      const receipt = new Promise<boolean>(resolve => { live.declineReceipt = resolve; });
+      const timer = setTimeout(() => live.declineReceipt?.(false), 5000);
+      timer.unref();
+      try {
+        conn.reply(rpcId, mapped.decline!());
+        if (!await receipt) throw new Error("Codex did not confirm the decline.");
+      } finally {
+        clearTimeout(timer);
+        delete live.declineReceipt;
+      }
+    };
   }
 
   async respond(thread: NativeId, requestId: string, response: RequestResponse): Promise<void> {
@@ -1903,6 +1942,7 @@ export class CodexProvider implements HarnessProvider {
     const replay = live.deferred !== undefined;
     delete live.deferred;
     live.finishing = true;
+    live.declineReceipt?.(true); // confirmed by the server resolving the request or ending its turn
     const identity = { thread: live.mapped.threadId, requestId: live.requestId };
     const event: TerminalInput = state === "expired" ? { type: "requestExpired", ...identity } : {
       type: "requestResolved", ...identity, by: live.answered ? "client" : "elsewhere",

@@ -237,8 +237,10 @@ full, the receipt, **Result**, **Raw call**. A07c thirty agents, "more" in the p
   name and lowercase state with age on the first line, current activity on the second, and
   branch, git counts, PR, model and target in the caption line. An unseen row has a bold title
   and a 6 dp dot. Each row has a separate ⋮ touch target for the thread menu.
-- Dragging the sheet to full height shows the docked form. **Show N inactive agents** reveals
-  the folded workers and **Show fewer** closes them. The budget line stays at the top and
+- Dragging the sheet to full height shows the docked form. **Siblings** and **Workers**
+  each use **Show N inactive agents** and **Show fewer**. The controller sends the
+  rows for each fold in display order, using the egui dock's rule: at least four
+  trailing inactive rows, with alive or unread agents left visible. The budget line stays at the top and
   *Spawned by* is at the bottom when a parent exists. The
   sheet comes back at the height you left it at (the dock is remembered). **Open root** is
   there when the root's thread is known.
@@ -279,9 +281,13 @@ original card. A09c the copy after it was answered, with "confirmed — answered
 
 - The question card: options, multi-select, free text, a masked secret, **Submit answer**. A form
   or another request kind that the window cannot render tells you to answer it in the harness,
-  as the desktop does.
-- The outcomes: submitted, confirmed — answered by you, resolved elsewhere, expired, and
-  outcome unknown with **Check latest status** (never resend).
+  as the desktop does. An eligible question or form also shows **Don't answer** (P600).
+  It opens an inline confirmation explaining that the agent won't get an answer from you
+  and that YAAC will record the dismissal. When this requires stopping the current turn,
+  the confirmation explicitly says so. The composer remains usable throughout.
+- The outcomes: submitted, confirmed — answered by you, resolved elsewhere, expired,
+  outcome unknown with **Check latest status** (never resend), and the quiet
+  **Question dismissed by you** transcript line with no remaining card or Needs you entry.
 - **The permission card** (screen 25): "This agent wants to work with other agents", "It
   will:" with its lines, "Budget for this orchestration" with **Agent turns 100** and **Hours
   12**, and **Allow** (filled), **Deny**, **Always allow in this chat**.
@@ -292,7 +298,7 @@ original card. A09c the copy after it was answered, with "confirmed — answered
   the default. For a thread with workers, the scope confirmation names the workers that will
   be interrupted, with **Only this thread** as the default.
 
-**Frames:** A10a the question card. A10b the five outcomes stacked. A10c the permission card.
+**Frames:** A10a the question card. A10b the request outcomes stacked. A10c the permission card.
 A10d the budget notice. A10e the bypass confirmation. A10f the scope confirmation.
 
 ### A11 — The transcript in detail
@@ -327,13 +333,17 @@ messages, with the toolbar. A11f the timeline beside a long thread, with a dash 
 - The strip **Queued · 2 · sent when the turn ends**, each row with **Send now**, **Edit**, and ✕.
   Edit opens the message in the composer with **Save** and **Cancel edit**.
 - The collapsible **Running commands** strip: who ran it, the target, the age, **Logs** (a live
-  tail), and **Stop**.
+  tail), and **Stop**. It starts collapsed when the app starts. Tapping the heading opens or
+  closes it for every chat in this app instance, including across hubs. The choice stays
+  in memory only and does not affect other devices (P302 follow-up 1).
 - "3 new messages ↓" floats over the lower transcript when you have scrolled up. Only the
   button has a filled surface, outline and shadow, fixed at bottom center. End padding lets
   the last message and request actions scroll above it.
 - The buttons sit on their own row under the field (the desktop's rule below 500 points): **+**
   attach, **Queue** (filled), **Send now** (touch and hold says whether it joins the turn or
   interrupts it), **Stop**. The field grows to five lines, then scrolls.
+- Opening or returning to a thread does not focus the composer or raise the soft keyboard.
+  Tap the field or choose an explicit typing action (such as editing a queued message).
 - On a touch keyboard, Enter adds a line. The send key setting applies with a hardware keyboard.
 - Bubbles: "Sending…"; **not sent** with Edit and Retry; and **outcome unknown** with Edit and
   Dismiss.

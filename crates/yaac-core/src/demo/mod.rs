@@ -373,6 +373,22 @@ impl DemoHub {
         inner.set_state_now(key, ThreadState::NeedsAttention);
     }
 
+    /// A test question whose daemon can dismiss it, with or without an active turn.
+    pub fn ask_dismissible_question(&self, key: &ThreadKey, stops_turn: bool) {
+        let mut inner = self.inner.borrow_mut();
+        let Some(t) = inner.fleet.threads.get(key) else { return };
+        let turn = t.active_turn.clone().unwrap_or_else(|| "orphan-turn".into());
+        let mut body = question("r-dismiss", vec![q("next", None, "What should I do next?", &["Continue", "Pause"], false, true, false)]);
+        if let ItemBody::Request(r) = &mut body {
+            r.dismissible = Some(true);
+            r.dismiss_stops_turn = Some(stops_turn);
+        }
+        inner.emit_now(key, ThreadEvent::ItemStarted(ItemEvent {
+            item: item("dismiss-question", turn.as_str(), ItemStatus::InProgress, body),
+        }));
+        inner.set_state_now(key, ThreadState::NeedsAttention);
+    }
+
     /// Release everything scheduled.
     pub fn drain(&self) {
         while self.tick() {}
@@ -1125,6 +1141,7 @@ impl Inner {
                 self.ready.push_back(result(id, json!(b)));
             }
             m::REQUEST_RESPOND => self.respond(id, target, p),
+            m::REQUEST_DISMISS => self.dismiss_question(id, target, p),
             m::TURN_START => {
                 let Some(key) = thread(p, "threadId") else { return };
                 if !self.fleet.threads.contains_key(&key) {
@@ -1728,9 +1745,10 @@ impl Inner {
         self.stream_turn(key, &turn, entry.input);
     }
 
-    /// Whether a request on the thread waits for the user.
+    /// Whether a non-question request prevents sending into this turn.
     fn awaiting_user(&self, key: &ThreadKey) -> bool {
-        self.fleet.threads.get(key).is_some_and(|t| t.items.iter().any(|i| matches!(&i.body, ItemBody::Request(r) if crate::hints::request_is_open(&r.state))))
+        self.fleet.threads.get(key).is_some_and(|t| t.items.iter().any(|i| matches!(&i.body, ItemBody::Request(r) if crate::hints::request_is_open(&r.state)
+            && !crate::hints::RequestKindWord::of(&r.body).is_question_or_form())))
     }
 
     /// `turn/start` while a turn runs, as `yaacd` answers it (D166): refused without
@@ -1750,7 +1768,7 @@ impl Inner {
 
     fn deliver_now(&mut self, id: RpcId, key: &ThreadKey, running: &TurnId, input: Vec<InputPart>) {
         if self.awaiting_user(key) {
-            self.ready.push_back(error(id, ErrorCode::from("awaiting_user"), "the agent is waiting for an answer to its question or approval; a message can only be queued now"));
+            self.ready.push_back(error(id, ErrorCode::from("awaiting_user"), "the agent is waiting for an answer to a request; a message can only be queued now"));
             return;
         }
         let steer = self.fleet.threads.get(key).is_some_and(|t| yaac_protocol::has_capability(&t.effective.capabilities, &yaac_protocol::Capability::Steer));
@@ -1787,7 +1805,7 @@ impl Inner {
             }
             _ => {
                 if self.awaiting_user(key) {
-                    self.ready.push_back(error(id, ErrorCode::from("awaiting_user"), "the agent is waiting for an answer to its question or approval; a message can only be queued now"));
+                    self.ready.push_back(error(id, ErrorCode::from("awaiting_user"), "the agent is waiting for an answer to a request; a message can only be queued now"));
                     return;
                 }
                 self.emit_now(key, ThreadEvent::QueueChanged(QueueChangedEvent { change: QueueChange::Removed, entry: entry.clone(), turn_id: None }));
@@ -1864,6 +1882,47 @@ impl Inner {
         self.schedule(0, Pending::State(key.clone(), ThreadState::Idle));
     }
 
+    fn dismiss_question(&mut self, id: RpcId, target: &TargetId, p: &Value) {
+        let Ok(params) = serde_json::from_value::<yaac_protocol::RequestDismissParams>(p.clone()) else {
+            self.ready.push_back(error(id, ErrorCode::InvalidParams, "bad dismissal"));
+            return;
+        };
+        let key = ThreadKey::new(target.clone(), params.thread_id);
+        let Some(t) = self.fleet.threads.get(&key) else { return };
+        if t.control != Control::Free && t.control != Control::Mine {
+            self.ready.push_back(error(id, ErrorCode::ThreadInUse, "the thread is in use elsewhere"));
+            return;
+        }
+        let Some((item_id, stop_turn)) = t.items.iter().find_map(|item| match &item.body {
+            ItemBody::Request(r) if r.request_id == params.request_id
+                && crate::requests::question_dismissible(r) == Some(true) =>
+                Some((item.id.clone(), crate::requests::dismissal_stop_turn(r, &item.turn_id).cloned())),
+            _ => None,
+        }) else {
+            self.ready.push_back(error(id, ErrorCode::RequestNotPending, "the question can't be dismissed"));
+            return;
+        };
+        if stop_turn != params.stop_turn_id || (stop_turn.is_some() && stop_turn != t.active_turn) {
+            self.ready.push_back(error(id, ErrorCode::InvalidParams, "the stop was not confirmed for the current turn"));
+            return;
+        }
+        let busy = t.active_turn.is_some();
+        self.emit_now(&key, ThreadEvent::RequestChanged(RequestChangedEvent {
+            dismiss_stops_turn: None,
+            dismissible: None, item_id, request_id: params.request_id,
+            state: RequestState::Dismissed, resolution: None,
+        }));
+        if let Some(turn_id) = stop_turn {
+            self.emit_now(&key, ThreadEvent::TurnCompleted(TurnCompletedEvent {
+                turn_id, status: TurnStatus::Interrupted, usage: None, error: None, at: None,
+            }));
+            self.turn_settled(&key, ThreadState::Idle);
+        } else {
+            self.set_state_now(&key, if busy { ThreadState::Running } else { ThreadState::Idle });
+        }
+        self.ready.push_back(result(id, json!({})));
+    }
+
     fn respond(&mut self, id: RpcId, target: &TargetId, p: &Value) {
         let Some(key) = p.get("threadId").and_then(Value::as_str).map(|t| ThreadKey::new(target.clone(), t)) else { return };
         let request_id = p.get("requestId").and_then(Value::as_str).unwrap_or("").to_owned();
@@ -1901,6 +1960,8 @@ impl Inner {
         let denied = matches!(&response, RequestResponse::Approval(a) if a.decision.starts_with("deny"));
         let k2 = key.clone();
         self.schedule(3, Pending::Event(k2.clone(), ThreadEvent::RequestChanged(RequestChangedEvent {
+            dismiss_stops_turn: None,
+            dismissible: None,
             item_id: item_v.id.clone(),
             request_id: request_id.as_str().into(),
             state: RequestState::Resolved,
@@ -2192,6 +2253,8 @@ impl Inner {
                 let at = |o: i64| crate::time::timestamp(base + o);
                 // The approval of screen 01 was answered in a terminal on devbox.
                 self.emit_now(&fix, ThreadEvent::RequestChanged(RequestChangedEvent {
+                    dismiss_stops_turn: None,
+                    dismissible: None,
                     item_id: "f5".into(),
                     request_id: "r-fix".into(),
                     state: RequestState::Resolved,
@@ -2250,6 +2313,8 @@ impl Inner {
                     crate::permission::BudgetFields { agent_turns: 100, hours: 12 },
                 );
                 let req = ItemBody::Request(yaac_protocol::RequestItem {
+                    dismiss_stops_turn: None,
+                    dismissible: None,
                     request_id: "r-perm".into(),
                     blocking: true,
                     state: RequestState::Pending,

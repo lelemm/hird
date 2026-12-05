@@ -109,12 +109,14 @@ pub(crate) struct UiState {
     pub sidebar_discovery: yaac_core::sidebar_discovery::Prefs,
     pub search: String,
     pub muted_open: bool,
-    pub commands_collapsed: BTreeSet<ThreadKey>,
+    /// In-memory disclosure for this UI instance, shared by every chat.
+    pub commands_expanded: bool,
     pub chat_width: yaac_core::shell_layout::ChatWidth,
     pub pill_position: f32,
     pub pill_drag: Option<f32>,
     pub pill_wait_for_exit: bool,
     pub ultrafast_confirm: Option<DraftRef>,
+    pub question_dismiss_confirm: Option<(ThreadKey, RequestId, Option<yaac_protocol::TurnId>)>,
     pub workflow_stop_confirm: Option<(ThreadKey, ItemId)>,
     /// The Archived section is open.
     pub archived_open: bool,
@@ -159,6 +161,8 @@ pub(crate) struct UiState {
     pub card_to_hidden: bool,
     /// The docked panel's "N finished" folds that are open, by relation (D168).
     pub dock_folds_open: [bool; 3],
+    /// Siblings are outside the pill's relations and have their own dock disclosure.
+    pub dock_siblings_open: bool,
     /// Scroll the docked panel to its first fold once (screenshots).
     pub dock_to_fold: bool,
     /// Open the budget duration's time-limit menu once (screenshots, P352).
@@ -393,12 +397,13 @@ impl UiState {
             sidebar_discovery: Default::default(),
             search: String::new(),
             muted_open: false,
-            commands_collapsed: BTreeSet::new(),
+            commands_expanded: false,
             chat_width: Default::default(),
             pill_position: 0.5,
             pill_drag: None,
             pill_wait_for_exit: false,
             ultrafast_confirm: None,
+            question_dismiss_confirm: None,
             workflow_stop_confirm: None,
             archived_open: false,
             mute: None,
@@ -423,6 +428,7 @@ impl UiState {
             pill_quiet: None,
             card_to_hidden: false,
             dock_folds_open: [false; 3],
+            dock_siblings_open: false,
             dock_to_fold: false,
             open_budget_menu: false,
             menu: None,
@@ -665,6 +671,9 @@ pub(crate) enum Action {
     RespondInbox { target: TargetId, request: RequestId, answer: yaac_protocol::DialogAnswer },
     /// Ask a target what became of an inbox dialog whose answer may not have arrived.
     CheckInbox(TargetId),
+    DismissQuestionAsk(ThreadKey, RequestId),
+    DismissQuestionCancel(ThreadKey, RequestId),
+    DismissQuestionConfirm { viewing: ThreadKey, key: ThreadKey, request: RequestId, stop_turn_id: Option<yaac_protocol::TurnId> },
     Respond { viewing: ThreadKey, key: ThreadKey, request: RequestId, response: RequestResponse, summary: String },
     Send(ThreadKey),
     /// Send now while a turn runs: steered or interrupting (D166).
@@ -673,8 +682,8 @@ pub(crate) enum Action {
     QueueEdit(ThreadKey, String),
     /// Leave the edit without saving.
     QueueEditEnd(ThreadKey),
-    /// Cancel a queued message.
-    ToggleCommands(ThreadKey),
+    /// Toggle the running-command disclosure for this window.
+    ToggleCommands,
     CommandLogs(ThreadKey, String),
     CommandStop(ThreadKey, String),
     WorkflowStopAsk(ThreadKey, ItemId),
@@ -1722,6 +1731,7 @@ impl YaacApp {
             platform: self.ui.platform,
             layout_size: self.ui.layout_size,
             panel: self.ui.panel,
+            commands_expanded: self.ui.commands_expanded,
             ..UiState::new(self.ui.theme)
         };
         self.ssh = Box::new(ScriptedSsh::new(SshScript::Happy));
@@ -1809,6 +1819,10 @@ impl YaacApp {
 
     /// Open a thread without touching the history (Back and Forward use this).
     fn open_here(&mut self, key: &ThreadKey, item: Option<ItemId>) {
+        // A request to type belongs to the previous editor, not the thread being opened.
+        if self.ui.platform == yaac_core::input::Platform::Android {
+            self.ui.focus_composer = false;
+        }
         self.client.open(key);
         #[cfg(feature = "hub")]
         if let Some(hub) = &mut self.hub { hub.startup.changed(); }
@@ -1823,14 +1837,17 @@ impl YaacApp {
         if self.ui.scroll_to.is_none() {
             self.ui.scroll_end = true;
         }
-        self.ui.focus_card = self.pending_card(key);
+        self.ui.question_dismiss_confirm = None;
+        self.ui.focus_card = self.pending_card(key, false);
     }
 
     /// The caret goes to the open thread's composer (D149, P171) — only when it can be typed in:
     /// shown (not read-only, not on a stopped distro), not dimmed by a request waiting for an
-    /// answer, and no card has the keyboard.
+    /// answer, and no card has the keyboard. Android navigation must not raise the IME.
     fn type_here(&mut self) {
-        if self.ui.settings || self.ui.focus_card.is_some() {
+        if self.ui.settings || self.ui.focus_card.is_some()
+            || self.ui.platform == yaac_core::input::Platform::Android
+        {
             return;
         }
         let Some(key) = self.client.state.selected_thread().cloned() else { return };
@@ -1840,13 +1857,14 @@ impl YaacApp {
         }
     }
 
-    fn pending_card(&self, key: &ThreadKey) -> Option<ItemId> {
+    fn pending_card(&self, key: &ThreadKey, include_questions: bool) -> Option<ItemId> {
         if !self.client.state.may_answer(key) {
             return None;
         }
         let t = self.client.state.transcripts.get(key)?;
         t.items().iter().rev().find_map(|i| match &i.body {
-            yaac_protocol::ItemBody::Request(r) if r.state == yaac_protocol::RequestState::Pending => Some(i.id.clone()),
+            yaac_protocol::ItemBody::Request(r) if r.state == yaac_protocol::RequestState::Pending
+                && (include_questions || !yaac_core::hints::RequestKindWord::of(&r.body).is_question_or_form()) => Some(i.id.clone()),
             yaac_protocol::ItemBody::Notice(n)
                 if n.notice_kind == yaac_protocol::NoticeKind::BudgetExhausted
                     && yaac_core::agents::root_of(&self.client.state, key)
@@ -2168,10 +2186,37 @@ impl YaacApp {
                         self.client.browser_interaction(Some(&k));
                         self.open(&k, None);
                         self.browsers.select_chat(&k);
-                        self.pending_card(&k)
+                        self.pending_card(&k, true)
                     };
                     self.ui.scroll_to = item.clone();
                     self.ui.focus_card = item;
+                }
+                Action::DismissQuestionAsk(key, request) => {
+                    if self.client.state.may_answer(&key) && !self.client.state.hub.reconnecting
+                        && let Some(t) = self.client.state.transcripts.get(&key)
+                        && let Some(stop_turn_id) = t.items().iter().find_map(|item| match &item.body {
+                            yaac_protocol::ItemBody::Request(r) if r.request_id == request
+                                && yaac_core::requests::question_dismissible(r) == Some(true) && t.dismissal(r).is_none() =>
+                                Some(yaac_core::requests::dismissal_stop_turn(r, &item.turn_id).cloned()),
+                            _ => None,
+                        })
+                    {
+                        self.ui.question_dismiss_confirm = Some((key, request, stop_turn_id));
+                    }
+                }
+                Action::DismissQuestionCancel(key, request) => {
+                    if self.ui.question_dismiss_confirm.as_ref().is_some_and(|(k, id, _)| k == &key && id == &request) {
+                        self.ui.question_dismiss_confirm = None;
+                    }
+                }
+                Action::DismissQuestionConfirm { viewing, key, request, stop_turn_id } => {
+                    if self.ui.question_dismiss_confirm.as_ref().is_some_and(|(k, id, turn)|
+                        k == &key && id == &request && turn == &stop_turn_id)
+                    {
+                        self.ui.question_dismiss_confirm = None;
+                        self.client.browser_interaction(Some(&viewing));
+                        self.client.dismiss_question(&viewing, &key, &request, stop_turn_id);
+                    }
                 }
                 Action::Respond { viewing, key, request, response, summary } => {
                     self.client.browser_interaction(Some(&viewing));
@@ -2195,11 +2240,7 @@ impl YaacApp {
                     self.client.end_queue_edit(&k);
                     self.ui.focus_composer = true;
                 }
-                Action::ToggleCommands(key) => {
-                    if !self.ui.commands_collapsed.remove(&key) {
-                        self.ui.commands_collapsed.insert(key);
-                    }
-                }
+                Action::ToggleCommands => self.ui.commands_expanded = !self.ui.commands_expanded,
                 Action::CommandLogs(key, id) => self.client.toggle_command_log(&key, &id),
                 Action::CommandStop(key, id) => self.client.stop_command(&key, &id),
                 Action::WorkflowStopAsk(key, id) => {
@@ -2699,7 +2740,7 @@ impl YaacApp {
                     self.pump_demo();
                     if let Some(k) = self.client.state.selected_thread().cloned() {
                         self.ui.scroll_end = true;
-                        self.ui.focus_card = self.pending_card(&k);
+                        self.ui.focus_card = self.pending_card(&k, true);
                     }
                 }
                 Action::DemoReset => self.reset_demo(self.scenario),
@@ -3461,7 +3502,7 @@ impl YaacApp {
 
 impl YaacApp {
     pub(crate) fn tick_running_commands(&mut self, ctx: &egui::Context, key: &ThreadKey) {
-        if self.ui.commands_collapsed.contains(key) {
+        if !self.ui.commands_expanded {
             return;
         }
         let now = self.now();
@@ -7323,6 +7364,42 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn shell_keeps_the_composer_usable_while_confirming_a_question_dismissal() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let key = threads::parser();
+        app.open(&key, None);
+        app.pump_demo();
+        app.demo.as_ref().unwrap().ask_dismissible_question(&key, false);
+        app.pump_demo();
+        app.apply(vec![Action::Open(key.clone()), Action::TypeHere]);
+        assert!(app.ui.focus_composer, "a pending question does not take the keyboard");
+        app.client.state.drafts.entry(key).or_default().text = "Separate message".into();
+        crate::anchors::enable(true);
+        for _ in 0..6 { window_frame(&ctx, &mut app, egui::RawInput { screen_rect: screen(), ..Default::default() }); }
+        let activate = |app: &mut YaacApp, step: &str| {
+            let anchor = format!("transcript.card.r-dismiss.{step}");
+            let at = crate::anchors::snapshot(&ctx)[&anchor].hit.unwrap().center();
+            click_at(&ctx, app, at, egui::PointerButton::Primary, Modifiers::NONE);
+            for _ in 0..4 { window_frame(&ctx, app, egui::RawInput { screen_rect: screen(), ..Default::default() }); }
+        };
+        let dismissals = |app: &YaacApp| app.demo.as_ref().unwrap().requests().into_iter()
+            .filter(|(_, method, _)| method == yaac_protocol::methods::names::REQUEST_DISMISS).count();
+        assert!(crate::anchors::snapshot(&ctx)["composer.action.send"].hit.is_some());
+        activate(&mut app, "dismiss");
+        assert_eq!(dismissals(&app), 0);
+        activate(&mut app, "dismissCancel");
+        assert_eq!(dismissals(&app), 0);
+        activate(&mut app, "dismiss");
+        activate(&mut app, "dismissConfirm");
+        assert_eq!(dismissals(&app), 1);
+        // Headless window_frame paints only; production logic pumps the attached journal before paint.
+        app.pump_demo();
+        window_frame(&ctx, &mut app, egui::RawInput { screen_rect: screen(), ..Default::default() });
+        assert!(!crate::anchors::snapshot(&ctx).contains_key("transcript.card.r-dismiss"));
+    }
+
+    #[test]
     fn shell_question_choices_submit_the_exact_answers_only_after_required_fields() {
         use egui::{Event, Key, PointerButton};
         use yaac_protocol::{QuestionId, RequestId};
@@ -8063,6 +8140,8 @@ pub(crate) mod tests {
         let ctx = egui::Context::default();
         let mut app = demo_app(&ctx);
         crate::screenshot::setup(&mut app, "143@process");
+        // This regression exercises the space occupied by the expanded command rows.
+        app.apply(vec![Action::ToggleCommands]);
         crate::anchors::enable(true);
         let key = app.client.state.selected_thread().cloned().unwrap();
         let now = app.now();
@@ -8145,16 +8224,19 @@ pub(crate) mod tests {
         use serde_json::json;
         let ctx = egui::Context::default();
         let mut app = demo_app(&ctx);
+        let open_with_job = |app: &mut YaacApp, key: &ThreadKey, id: &str| {
+            app.open(key, None);
+            for _ in 0..6 { app.pump_demo(); }
+            app.client.state.targets.iter_mut().find(|t| t.entry.id == key.target).unwrap().commands_current = true;
+            app.client.state.threads.get_mut(key).unwrap().summary.running_commands = Some(
+                serde_json::from_value(json!([{
+                    "id": id, "command": "cargo test -p decoder", "canStop": true,
+                    "observedAt": "2026-11-23T12:00:00Z"
+                }])).unwrap(),
+            );
+        };
         let key = threads::fix();
-        app.open(&key, None);
-        for _ in 0..6 { app.pump_demo(); }
-        app.client.state.targets.iter_mut().find(|t| t.entry.id == key.target).unwrap().commands_current = true;
-        app.client.state.threads.get_mut(&key).unwrap().summary.running_commands = Some(
-            serde_json::from_value(json!([{
-                "id": "fixtures", "command": "cargo test -p decoder", "canStop": true,
-                "observedAt": "2026-11-23T12:00:00Z"
-            }])).unwrap(),
-        );
+        open_with_job(&mut app, &key, "fixtures");
         crate::anchors::enable(true);
         let frame = |app: &mut YaacApp| window_frame(&ctx, app, egui::RawInput { screen_rect: screen(), ..Default::default() });
         for _ in 0..3 { frame(&mut app); }
@@ -8167,12 +8249,11 @@ pub(crate) mod tests {
         let calls = |app: &YaacApp, method: &str| app.demo.as_ref().unwrap().requests().into_iter()
             .filter(|(_, name, _)| name == method).collect::<Vec<_>>();
 
-        assert!(!app.ui.commands_collapsed.contains(&key));
-        activate(&mut app, "toggle");
-        assert!(app.ui.commands_collapsed.contains(&key));
+        assert!(!app.ui.commands_expanded, "a new window starts collapsed");
         assert!(!crate::anchors::snapshot(&ctx).contains_key("composer.commands.fixtures.logs"));
         activate(&mut app, "toggle");
-        assert!(!app.ui.commands_collapsed.contains(&key));
+        assert!(app.ui.commands_expanded);
+        assert!(!demo_app(&egui::Context::default()).ui.commands_expanded, "another window starts collapsed");
 
         assert!(app.client.command_log.is_none());
         assert!(calls(&app, "command/logs").is_empty());
@@ -8194,6 +8275,16 @@ pub(crate) mod tests {
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].2["threadId"], key.thread.as_str());
         assert_eq!(requests[0].2["commandId"], "fixtures");
+
+        let second = threads::billing();
+        open_with_job(&mut app, &second, "other-job");
+        for _ in 0..3 { frame(&mut app); }
+        assert!(crate::anchors::snapshot(&ctx).contains_key("composer.commands.other-job.logs"));
+        activate(&mut app, "toggle");
+        assert!(!app.ui.commands_expanded);
+        open_with_job(&mut app, &key, "fixtures");
+        for _ in 0..3 { frame(&mut app); }
+        assert!(!crate::anchors::snapshot(&ctx).contains_key("composer.commands.fixtures.logs"));
     }
 
     #[test]

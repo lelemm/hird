@@ -85,6 +85,15 @@ class HubRuntime(val key: String, val hub: Hub?, val connection: Connection, val
 object YaacRuntime {
     private const val PREFS = "yaac.hubs"
 
+    // Unlike the hub controllers, this disclosure belongs to the whole Android UI.
+    private val runningCommands = RunningCommandsDisclosure(::broadcast)
+
+    internal fun toggleRunningCommands(controller: Controller, key: String?, origin: StartupFrame) {
+        if (this.controller !== controller || controller.store.stopped != null) return
+        val store = controller.store
+        runningCommands.toggle(key, origin, store.startupFrame, store.view("composer"))
+    }
+
     /** The saved hubs and the selected one (empty in the demo). */
     var hubs by mutableStateOf(HubList()); private set
     /** The running controllers by key, in the hubs list's order. */
@@ -266,6 +275,7 @@ object YaacRuntime {
 
     /** Quit: ends this client (never a hub). The activity and the service close themselves. */
     fun quit(context: Context) {
+        runningCommands.reset()
         if (running.isEmpty()) return
         stopAll(context)
         quitListeners.forEach { it() }
@@ -283,7 +293,7 @@ object YaacRuntime {
         val store = ViewStore()
         val native = c.mode != "tcp" && NativeController.packaged()
         val transport = when {
-            c.mode == "tcp" || !native -> TcpTransport(c.tcpHost ?: BuildConfig.DEV_HOST, c.tcpPort)
+            !native -> TcpTransport(c.tcpHost ?: BuildConfig.DEV_HOST, c.tcpPort, runningCommands::initialCommand)
             c.mode == "hub" -> NativeTransport(controllerConfig(c, dataDir(hub!!), hub.hubId, PlatformBridge.deviceName, startupDir(context, hub).absolutePath))
             // `crates/yaac-android`: demo runs a scenario without a hub.
             else -> NativeTransport(controllerConfig(c, null))
@@ -304,7 +314,10 @@ object YaacRuntime {
             }
         }
         ctl.start()
-        if (native) BrowserHost.enable(ctl)
+        if (native) {
+            BrowserHost.enable(ctl)
+            runningCommands.sync { name, payload -> ctl.send(name, payload) }
+        }
         // Opt-in synthetic Fleet icon evidence. Never send the fixture command to a hub,
         // even in a debug APK. The scenario alias uses the ordinary in-memory Fleet demo.
         if (BuildConfig.DEBUG && native && c.mode == "demo" && c.scenario == "project-icons") {

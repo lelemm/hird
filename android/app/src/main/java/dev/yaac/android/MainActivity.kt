@@ -173,8 +173,13 @@ class MainActivity : ComponentActivity() {
                         dev.yaac.android.ui.LocalCommanderApprovalFocus provides commanderApprovalFocus,
                     ) {
                         YaacApp(ctl.store, { name, payload, origin ->
-                            if (!origin.readOnly) dev.yaac.android.ui.pane.ComposerCaret.observe(name, payload)
-                            ctl.send(name, payload, origin)
+                            val action = payload as? Map<*, *>
+                            if (name == "composer.action" && action?.get("id") == "toggleCommands") {
+                                YaacRuntime.toggleRunningCommands(ctl, action["key"] as? String, origin)
+                            } else {
+                                if (!origin.readOnly) dev.yaac.android.ui.pane.ComposerCaret.observe(name, payload)
+                                ctl.send(name, payload, origin)
+                            }
                         }, openRequest, onHubs = ::openHubs, onRetry = ::retry, share = share,
                             keepScreenOn = keepScreenOn, onKeepScreenOnChange = ::changeKeepScreenOn)
                     }

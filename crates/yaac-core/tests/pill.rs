@@ -2,7 +2,7 @@
 //! docked panel's fold.
 
 use yaac_core::agents::{
-    AgentRow, AgentsPanel, DOCK_FOLD_MIN, DockEntry, Liveness, PILL_MAX, Rail, Relation, Role, SpawnedBy, card_groups, clusters, docked_entries, more_label, pill, pill_cap,
+    AgentRow, AgentsPanel, DOCK_FOLD_MIN, DockEntry, Liveness, PILL_MAX, Rail, Relation, Role, SpawnedBy, card_groups, clusters, docked_entries, more_label, pill, pill_cap, sibling_rows,
 };
 use yaac_core::attention::{Mark, ThreadDisplay};
 
@@ -177,7 +177,7 @@ fn related_agent_rows_use_activity_order_and_fold_only_the_inactive_tail() {
     assert_eq!(cl[0].rows[0].activity_age(8).as_deref(), Some("now"));
     let mut rows = Vec::new();
     let mut fold = None;
-    for entry in docked_entries(&cl[0]) {
+    for entry in docked_entries(&cl[0].rows) {
         match entry {
             DockEntry::Row(row) => rows.push(row.title.as_str()),
             DockEntry::Fold { rows, word } => fold = Some((titles(&rows), word)),
@@ -243,7 +243,7 @@ fn the_demo_orchestrator_with_thirty_agents() {
     assert_eq!(pl.clusters[0].rows[0].title, "index-rebuild", "needs you first");
     let clusters = clusters(&p);
     let workers = clusters.iter().find(|c| c.relation == Relation::Workers).unwrap();
-    let docked: Vec<_> = docked_entries(workers).into_iter().flat_map(|entry| match entry {
+    let docked: Vec<_> = docked_entries(&workers.rows).into_iter().flat_map(|entry| match entry {
         DockEntry::Row(row) => vec![row],
         DockEntry::Fold { rows, .. } => rows,
     }).collect();
@@ -278,17 +278,38 @@ fn the_card_and_dock_put_alive_agents_first_with_one_of_each_state() {
         ],
         Vec::new(),
     );
-    let expected = ["needs you", "running", "waiting", "done unread", "offline", "done read", "idle", "failed"];
-    assert_eq!(titles(&clusters(&p)[0].rows), expected);
-    let entries = docked_entries(&clusters(&p)[0]);
-    let shown: Vec<_> = entries.iter().filter_map(|e| match e { DockEntry::Row(r) => Some(r.title.as_str()), _ => None }).collect();
-    assert_eq!(shown, ["needs you", "running", "waiting", "done unread"]);
-    assert!(matches!(entries.last(), Some(DockEntry::Fold { rows, word: "inactive" }) if titles(rows) == ["offline", "done read", "idle", "failed"]));
     // The open thread keeps its place among siblings by the same tiers (P341).
     p.siblings = p.workers.clone();
     p.siblings[5].is_self = true;
+    let expected = ["needs you", "running", "waiting", "done unread", "offline", "done read", "idle", "failed"];
+    assert_eq!(titles(&clusters(&p)[0].rows), expected);
+    let entries = docked_entries(&clusters(&p)[0].rows);
+    let shown: Vec<_> = entries.iter().filter_map(|e| match e { DockEntry::Row(r) => Some(r.title.as_str()), _ => None }).collect();
+    assert_eq!(shown, ["needs you", "running", "waiting", "done unread"]);
+    assert!(matches!(entries.last(), Some(DockEntry::Fold { rows, word: "inactive" }) if titles(rows) == ["offline", "done read", "idle", "failed"]));
     assert_eq!(titles(&card_groups(&p)[0].1), expected);
     assert!(card_groups(&p)[0].1[1].is_self);
+    let siblings = sibling_rows(&p);
+    let folded = docked_entries(&siblings);
+    assert!(matches!(&folded[1], DockEntry::Row(row) if row.is_self));
+    assert_eq!(folded.len(), entries.len());
+    for (worker, sibling) in entries.iter().zip(&folded) {
+        match (worker, sibling) {
+            (DockEntry::Row(a), DockEntry::Row(b)) => assert_eq!(a.title, b.title),
+            (DockEntry::Fold { rows: a, word: w }, DockEntry::Fold { rows: b, word: v }) => {
+                assert_eq!(titles(a), titles(b));
+                assert_eq!(w, v);
+            }
+            _ => panic!("siblings and workers disagree on which rows fold"),
+        }
+    }
+    // Another unread completion leaves only three inactive rows, so the tail
+    // now stays fully visible in both sections.
+    p.siblings.iter_mut().find(|r| r.title == "done read").unwrap().display.unseen = true;
+    p.workers.iter_mut().find(|r| r.title == "done read").unwrap().display.unseen = true;
+    for ordered in [sibling_rows(&p), clusters(&p).remove(0).rows] {
+        assert_eq!(docked_entries(&ordered), ordered.iter().copied().map(DockEntry::Row).collect::<Vec<_>>());
+    }
 }
 
 /// D188: a thread whose turn ended while its harness subagents still work shows as waiting

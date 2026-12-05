@@ -775,6 +775,18 @@ fn android_marks_the_thread_showing_only_after_the_fresh_chat_is_presented() {
     assert!(presented_thread(&app, true, Some(&selected)).is_none(), "settings over chat");
 }
 
+#[cfg(test)]
+#[test]
+fn android_navigation_does_not_carry_composer_focus_to_a_thread() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::demo_app(&ctx);
+    app.ui.platform = yaac_core::input::Platform::Android;
+    let selected = selected_thread(&app).unwrap().clone();
+    app.ui.focus_composer = true;
+    app.apply(vec![Action::Open(selected), Action::TypeHere]);
+    assert!(!app.ui.focus_composer, "navigation discards the old focus request and does not create another");
+}
+
 fn view(
     app: &YaacApp,
     settings_target: Option<&yaac_protocol::TargetId>,
@@ -1254,6 +1266,14 @@ fn dispatch(
         },
         "shell.visible" => {
             app.shell.hidden = payload["hidden"] == true;
+            None
+        }
+        // Android has one UI above multiple hub controllers. It sends its current
+        // disclosure to each controller so the projected rows and log polling agree.
+        "shell.runningCommandsExpanded" => {
+            if let Some(expanded) = payload["expanded"].as_bool() {
+                app.ui.commands_expanded = expanded;
+            }
             None
         }
         "shell.ready" => {

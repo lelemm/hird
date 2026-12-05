@@ -411,6 +411,9 @@ A time in the past cannot be chosen.
 - It shrinks again as text is removed and returns to two lines after sending.
 - Attachment chips and the queued-message strip sit above the text and are not counted in the
   five lines.
+- The [**Running commands**](../07-ui.md#running-commands) strip also sits above the composer.
+  It starts collapsed in each new window; opening or closing it applies to all chats in
+  that window until it closes. The choice is never saved (P302 follow-up 1).
 
 ### Resizing and collapsing the sidebar
 
@@ -1699,6 +1702,10 @@ are alive.
   it, running and waiting before done. At the end of the list, **Show 17 inactive agents**
   reveals billing-service and 16 Codex subagents, one of them stopped. The same line reads
   **Show fewer** when open.
+- Open a worker with enough inactive siblings: in the egui dock, **Siblings** has its
+  own disclosure, independent of **Workers**. Both fold only a trailing run of four
+  or more inactive rows; alive or unread rows stay visible. Expanding preserves the
+  order and the selected thread's *self* marker.
 
 ### 133 — Thirty agents, more alive than the pill has room for
 

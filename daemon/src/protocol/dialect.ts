@@ -47,6 +47,7 @@ export class Dialect {
   private threadFamilyDelete = false;
   threadWake = false;
   projectIconRead = false;
+  requestDismiss = false;
 
   constructor(private readonly hash: string) {}
 
@@ -73,6 +74,7 @@ export class Dialect {
     if (!this.threadFamilyDelete) withheld.push("threadFamilyDelete");
     if (!this.threadWake) withheld.push("threadWake");
     if (!this.projectIconRead) withheld.push("projectIconRead");
+    if (!this.requestDismiss) withheld.push("requestDismiss");
     return withheld.length ? new FeatureSet(withheld) : FeatureSet.FULL;
   }
 
@@ -153,6 +155,10 @@ export class Dialect {
   protected encodeEventBody(event: ThreadEvent): unknown {
     const e = event as unknown as Json;
     if ("item" in e && e.item) return { ...e, item: this.encodeItem(e.item as Item) };
+    if (!this.requestDismiss && e.type === "requestChanged") {
+      const { dismissible: _, dismissStopsTurn: _stop, ...plain } = e;
+      return plain;
+    }
     if (e.type === "settingsChanged" && e.effective) {
       return { ...e, effective: this.encodeEffective(e.effective as ThreadEffective) };
     }
@@ -162,6 +168,10 @@ export class Dialect {
   // ── Shared encoders ────────────────────────────────────────────────────────────────────
 
   encodeItem(item: Item): unknown {
+    if (!this.requestDismiss && item.kind === "request" && item.dismissible !== undefined) {
+      const { dismissible: _, dismissStopsTurn: _stop, ...plain } = item;
+      return plain;
+    }
     if (item.kind === "userMessage" && item.sentFrom
       && (!this.messageSourceClient || (item.sentFrom.type === "device" && item.sentFrom.clientId !== this.messageSourceClient))) {
       const { sentFrom: _, ...plain } = item;

@@ -81,6 +81,9 @@ function verifyLegacyQuestions(dir: string): void {
   for (const request of requests) {
     if (!recoveryObject(request) || typeof request.requestId !== "string" || typeof request.requestKind !== "string"
       || typeof request.state !== "string") throw new RecoveryError(file, "invalid request record");
+    if (request.state === "dismissed" || (request.state === "pending" && request.dismissStop)) {
+      throw new RecoveryError(file, `legacy rollback cannot preserve request dismissal ${request.requestId}; recover or settle it with this build first`);
+    }
     if (request.requestKind !== "question") continue;
     const question = recoveryObject(request.meshQuestion) ? request.meshQuestion : undefined;
     const recovered = recoveryObject(request.recoveredQuestion) ? request.recoveredQuestion : undefined;
