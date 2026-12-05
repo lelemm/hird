@@ -23,6 +23,12 @@ mod discovery;
 
 /// Opt-in footer comparisons and native interaction proofs.
 const OPT_IN_SCREENS: &[(&str, &str)] = &[
+    ("project-icons-sidebar", "project-icons-sidebar"),
+    ("project-icons-strip", "project-icons-strip"),
+    ("project-icons-settings", "project-icons-settings"),
+    ("project-icons-sidebar@2x", "project-icons-sidebar-2x"),
+    ("project-icons-strip@2x", "project-icons-strip-2x"),
+    ("project-icons-settings@2x", "project-icons-settings-2x"),
     ("wake-active", "wake-active"),
     ("wake-ended", "wake-ended"),
     ("wake-divider", "wake-divider"),
@@ -666,7 +672,9 @@ fn pane_fixture(id: &str) -> bool {
 }
 
 fn scene_zoom(id: &str) -> f32 {
-    if id.starts_with("ux-states-") {
+    if id.starts_with("project-icons-") && id.ends_with("@2x") {
+        2.0
+    } else if id.starts_with("ux-states-") {
         SHEET_ZOOM
     } else if pane_fixture(id) {
         zoom_or(PANE_ZOOM)
@@ -1160,6 +1168,17 @@ fn wake_fixture(app: &mut YaacApp, scene: &str) {
 }
 
 pub(crate) fn setup(app: &mut YaacApp, id: &str) {
+    if let Some(icon_scene)=id.strip_prefix("project-icons-") {
+        let scene=icon_scene.trim_end_matches("@2x");
+        setup(app,if scene=="strip" {"35"} else {"03"});
+        app.ui.strip_hover_key=None;
+        if scene=="settings" {
+            app.ui.settings=true;
+            app.ui.settings_page=Page::Projects;
+        }
+        crate::project_icons::demo_fixture(app);
+        return;
+    }
     if matches!(id, "wake-active" | "wake-ended" | "wake-divider" | "wake-divider-ended" | "wake-divider-static") {
         setup(app, if id == "wake-active" { "143@process" } else { "03" });
         wake_fixture(app, id);
