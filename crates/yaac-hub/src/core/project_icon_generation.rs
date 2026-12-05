@@ -1,10 +1,10 @@
 //! Generation and authorised export of project icons, multiplexed over the existing
 //! target connection. The store owns durable receipts and validates revision expectations;
 //! the core owns only the in-flight attempts and short-lived, caller-bound read handles.
-use super::{Core, CoreEvent, ClientKey, Pending, RpcId, Target, Value, err, parse, to_value, new_id};
+use super::{Core, CoreEvent, ClientKey, Pending, RpcId, Value, err, parse, to_value, new_id};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 use yaac_protocol::attach as a;
 use yaac_protocol::methods::{self, names};
@@ -25,6 +25,8 @@ const PAGE: usize = 10;
 #[derive(Debug, Default)]
 pub(super) struct Runtime {
     attempts: HashMap<OpId, Attempt>,
+    accepting: HashSet<OpId>,
+    cancel_accepting: HashSet<OpId>,
     handles: HashMap<String, Handle>,
 }
 
@@ -38,7 +40,7 @@ struct Attempt {
 }
 
 #[derive(Debug, Clone)]
-struct Handle {
+pub(super) struct Handle {
     caller: Address,
     expected: a::ProjectIconExpectation,
     icon_key: a::ProjectIconKey,
@@ -48,6 +50,7 @@ struct Handle {
 #[derive(Debug)]
 pub(super) enum Ask {
     Start(OpId),
+    Status(OpId),
     Read { attempt: OpId, output: ProjectIconOutput, bytes: Vec<u8> },
 }
 
@@ -74,7 +77,7 @@ pub(super) enum Event {
 }
 
 fn operation(op_id: OpId, state: &str, staging_id: Option<String>, error: Option<String>) -> a::ProjectIconOperation {
-    a::ProjectIconOperation { op_id, state: state.into(), staging_id, error }
+    a::ProjectIconOperation { op_id, state: state.into(), staging_id, manifest: None, error }
 }
 
 fn store_error(e: String) -> ErrorObject { err(ErrorCode::InvalidParams, e) }
@@ -92,6 +95,9 @@ impl Core {
         }
         if self.icon_runtime.attempts.values().any(|a| a.target == p.generator.target) {
             return Some(Err(err(ErrorCode::LimitExceeded, "An icon generation is already running on this target.")));
+        }
+        if !self.icon_runtime.accepting.insert(p.op_id.clone()) {
+            return Some(Err(err(ErrorCode::InvalidParams, "This operation is already being accepted; read its status.")));
         }
         let id = id.clone();
         self.worker.submit(move |s| {
@@ -137,6 +143,8 @@ impl Core {
         match event {
             Event::Accepted { client, id, request, outcome } => {
                 let op = request.op_id.clone();
+                self.icon_runtime.accepting.remove(&op);
+                let cancelled = self.icon_runtime.cancel_accepting.remove(&op);
                 let target = request.generator.target;
                 match outcome {
                     Err(error) => self.reply(client, id, Err(error)),
@@ -144,6 +152,7 @@ impl Core {
                     Ok(true) => {
                         // Acceptance is durable before any turn may be started.
                         self.reply(client, id, Ok(serde_json::json!({ "opId": op })));
+                        if cancelled { return; }
                         if self.icon_runtime.attempts.values().any(|a| a.target == target)
                             || !self.icon_feature(&target, Capability::ProjectIconGenerate)
                             || self.transfer_quiesced()
@@ -190,6 +199,10 @@ impl Core {
                 Ok(p) if p.op_id == op => self.icon_progress(source, p),
                 Ok(_) => self.icon_finish(op, "failed", Some("Generation returned the wrong operation id.".into())),
                 Err(e) => self.icon_finish(op, "failed", Some(e.message)),
+            },
+            Ask::Status(op) => match outcome.and_then(|v| self.decode_typed::<methods::ProjectIconStatus>(source, v)) {
+                Ok(p) if p.op_id == op => self.icon_progress(source, p),
+                _ => self.icon_finish(op, "outcomeUnknown", Some("The target could not recover the generation receipt; it was not retried.".into())),
             },
             Ask::Read { attempt, output, mut bytes } => {
                 let Some(a) = self.icon_runtime.attempts.get_mut(&attempt) else { return };
@@ -254,7 +267,7 @@ impl Core {
         self.worker.submit(move |s| {
             if !s.project_icons.status(&op).is_some_and(|p| active(&p.state)) { return None; }
             let progress = match s.project_icons.stage_bytes(attempt.expected, bytes) {
-                Ok((id, _manifest)) => operation(op, "ready", Some(id), None),
+                Ok((id, manifest)) => a::ProjectIconOperation { manifest: Some(manifest), ..operation(op, "ready", Some(id), None) },
                 Err(e) => operation(op, "failed", None, Some(e)),
             };
             if let Err(e) = s.project_icons.record_operation(progress.clone()) {
@@ -266,6 +279,7 @@ impl Core {
 
     pub(super) fn icon_cancel_attempt(&mut self, client: ClientKey, id: &RpcId, op_id: OpId, attempt: OpId) {
         // Invalidate before asking the target. A late result is always discarded.
+        if self.icon_runtime.accepting.contains(&attempt) { self.icon_runtime.cancel_accepting.insert(attempt.clone()); }
         if let Some(a) = self.icon_runtime.attempts.remove(&attempt) {
             let wire = ProjectIconCancelParams { op_id: op_id.clone(), attempt_id: attempt.clone() };
             if self.send::<methods::ProjectIconCancel>(&a.target, &wire, Pending::Ignore) { self.flush(&a.target); }
@@ -313,8 +327,31 @@ impl Core {
 
     pub(super) fn icon_disconnected(&mut self, target: &TargetId) {
         let affected: Vec<_> = self.icon_runtime.attempts.iter().filter(|(_, a)| &a.target == target).map(|(op, _)| op.clone()).collect();
-        for op in affected { self.icon_finish(op, "outcomeUnknown", Some("The generating target disconnected; the operation was not retried.".into())); }
+        for op in affected {
+            if let Some(a) = self.icon_runtime.attempts.get_mut(&op) { a.reading = false; a.read_deadline = None; }
+            self.icon_record(operation(op, "generating", None, Some("The generating target disconnected. Status will be checked when it reconnects.".into())));
+        }
         self.icon_runtime.handles.retain(|_, h| h.caller.target().as_ref() != Some(target));
+    }
+
+    pub(super) fn icon_reconnected(&mut self, target: &TargetId) {
+        let ops: Vec<_> = self.icon_runtime.attempts.iter().filter(|(_, a)| &a.target == target).map(|(op, _)| op.clone()).collect();
+        for op in ops {
+            let p = yaac_protocol::ProjectIconStatusParams { op_id: op.clone() };
+            if self.icon_feature(target, Capability::ProjectIconGenerate) && self.send::<methods::ProjectIconStatus>(target, &p, Pending::IconGeneration(Ask::Status(op.clone()))) { self.flush(target); }
+            else { self.icon_finish(op, "outcomeUnknown", Some("The reconnected target could not report icon generation status.".into())); }
+        }
+    }
+
+    pub(super) fn icon_transfer_quiesce(&mut self) {
+        let ops: Vec<_> = self.icon_runtime.attempts.iter().map(|(op,a)| (op.clone(),a.target.clone())).collect();
+        for (op,target) in ops {
+            let p = ProjectIconCancelParams { op_id: OpId::new(new_id("icon-cancel-")), attempt_id: op.clone() };
+            if self.send::<methods::ProjectIconCancel>(&target, &p, Pending::Ignore) { self.flush(&target); }
+            self.icon_release(&target, &op);
+            self.icon_finish(op, "outcomeUnknown", Some("Generation interrupted by hub move.".into()));
+        }
+        self.icon_runtime.handles.clear();
     }
 
     pub(super) fn icon_tick(&mut self, now: Instant) {
@@ -392,7 +429,7 @@ impl Core {
                 let bytes = STANDARD.decode(r.bytes).map_err(|_| err(ErrorCode::InternalError, "Invalid stored icon bytes."))?;
                 if p.offset > r.total { return Err(err(ErrorCode::InvalidParams, "Icon offset is beyond the end.")); }
                 let bytes = &bytes[..bytes.len().min(p.limit as usize)];
-                Ok(to_value(&ProjectIconReadResult { data_base64: STANDARD.encode(bytes), more: p.offset + bytes.len() as u64 < r.total }))
+                Ok(to_value(&ProjectIconReadResult { data_base64: STANDARD.encode(bytes), more: p.offset + (bytes.len() as u64) < r.total }))
             })();
             Some(CoreEvent::IconGeneration(Event::Read { source, generation, id, outcome }))
         });
@@ -474,10 +511,10 @@ fn append(output: &ProjectIconOutput, bytes: &mut Vec<u8>, chunk: UploadReadResu
         return Err(err(ErrorCode::UploadMismatch, "Generated upload exceeds its declared size or chunk limit."));
     }
     bytes.extend_from_slice(&data);
-    if chunk.more != (bytes.len() as u64 < output.size) {
+    if chunk.more != ((bytes.len() as u64) < output.size) {
         return Err(err(ErrorCode::UploadMismatch, "Generated upload ended at the wrong length."));
     }
-    if !chunk.more && !format!("{:x}", Sha256::digest(&bytes)).eq_ignore_ascii_case(&output.sha256) {
+    if !chunk.more && !format!("{:x}", Sha256::digest(bytes.as_slice())).eq_ignore_ascii_case(&output.sha256) {
         return Err(err(ErrorCode::UploadMismatch, "Generated upload digest does not match."));
     }
     Ok(chunk.more)
