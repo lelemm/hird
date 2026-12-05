@@ -506,12 +506,10 @@ pub fn composer(state: &AppState, map: &AttentionMap, key: &ThreadKey) -> Compos
     let effective = transcript.and_then(|t| t.effective.as_ref());
     let caps = effective.map_or(&[][..], |e| e.capabilities.as_slice());
     let running = transcript.is_some_and(|t| t.active_turn.is_some());
-    let mut dimmed_hint = match map.of(key) {
-        Some(Attention::Request(kind)) if kind.is_question_or_form() => None,
-        Some(Attention::Request(RequestKindWord::Permission)) => Some("Answer above to continue".to_owned()),
-        Some(Attention::Request(kind)) => Some(format!("Answer the {} above to continue", kind.word())),
-        _ => None,
-    };
+    let mut dimmed_hint = crate::queue::composer_guard(state, key).map(|kind| {
+        if kind == RequestKindWord::Permission { "Answer above to continue".to_owned() }
+        else { format!("Answer the {} above to continue", kind.word()) }
+    });
     // While a turn runs, a message can still be queued behind the answer (D166).
     if running && let Some(h) = &mut dimmed_hint {
         h.push_str(" · a message sent now waits in the queue");

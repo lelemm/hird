@@ -2200,7 +2200,7 @@ impl YaacApp {
                     {
                         self.ui.question_dismiss_confirm = None;
                         self.client.browser_interaction(Some(&viewing));
-                        self.client.dismiss_question(&key, &request, stop_turn_id);
+                        self.client.dismiss_question(&viewing, &key, &request, stop_turn_id);
                     }
                 }
                 Action::Respond { viewing, key, request, response, summary } => {

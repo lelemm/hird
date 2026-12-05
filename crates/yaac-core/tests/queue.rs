@@ -198,6 +198,25 @@ fn a_pending_question_does_not_disable_or_divert_the_composer() {
 }
 
 #[test]
+fn a_pending_question_does_not_hide_a_simultaneous_approval_guard() {
+    use yaac_core::attention::Attention;
+    use yaac_core::hints::{RequestHint, RequestKindWord};
+    use yaac_protocol::RequestState;
+    let (mut c, hub, k) = running();
+    hub.ask_dismissible_question(&k, false);
+    settle(&mut c, &hub);
+    let turn = c.state.transcripts[&k].active_turn.clone().unwrap();
+    c.state.hints.get_mut(&k).unwrap().requests.insert("z-approval".into(), RequestHint {
+        kind: RequestKindWord::Approval, state: RequestState::Pending, turn,
+    });
+    let map = AttentionMap::compute(&c.state);
+    assert_eq!(map.of(&k), Some(Attention::Request(RequestKindWord::Question)));
+    let ComposerView::Shown { send_now, dimmed_hint, .. } = composer(&c.state, &map, &k) else { panic!() };
+    assert!(send_now.is_none());
+    assert!(dimmed_hint.is_some_and(|hint| hint.contains("approval")));
+}
+
+#[test]
 fn while_an_approval_waits_only_queue() {
     let (mut c, hub, k) = running();
     // An approval arrives in the running turn.

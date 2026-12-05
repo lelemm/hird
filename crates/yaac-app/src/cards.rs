@@ -255,15 +255,14 @@ fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &Threa
                 if let RequestBody::Dialog(d) = &r.body {
                     crate::dialog_ui::source(ui, &p, d, &target);
                 }
-                if let Some(dismissal) = t.dismissal(r) {
+                let waiting_for_stop = requests::dismissal_waiting_for_stop(r);
+                if let Some(dismissal) = t.dismissal(r).or(waiting_for_stop.then_some(requests::Dismissal::Sending)) {
                     body_summary(ui, v, r, perm.as_ref());
-                    match dismissal {
-                        requests::Dismissal::Sending => { ui.label(requests::DISMISS_PENDING); }
-                        requests::Dismissal::Unknown => {
-                            ui.label(requests::DISMISS_UNKNOWN);
-                            if card_button(ui, &p, false, requests::UNKNOWN_CHECK, None).clicked() {
-                                actions.push(Action::CheckLatest(key.clone()));
-                            }
+                    ui.label(dismissal.status(waiting_for_stop));
+                    if dismissal == requests::Dismissal::Unknown {
+                        if waiting_for_stop { ui.label(requests::DISMISS_STOP_PENDING); }
+                        if card_button(ui, &p, false, requests::UNKNOWN_CHECK, None).clicked() {
+                            actions.push(Action::CheckLatest(key.clone()));
                         }
                     }
                     return;

@@ -161,16 +161,18 @@ fn card(app: &YaacApp, viewing: &ThreadKey, key: &ThreadKey, transcript: &Transc
         return json!({ "kind": "activity", "icon": "done", "lead": requests::DISMISSED,
             "copyText": requests::DISMISSED, "tone": "muted" });
     }
-    if let Some(dismissal) = transcript.dismissal(request) {
-        let (status, tone, actions) = match dismissal {
-            requests::Dismissal::Sending => (requests::DISMISS_PENDING, "muted", vec![]),
-            requests::Dismissal::Unknown => (requests::DISMISS_UNKNOWN, "warning", vec![
-                sidebar_view::action("checkLatest", requests::UNKNOWN_CHECK, true),
-            ]),
+    let waiting_for_stop = requests::dismissal_waiting_for_stop(request);
+    if let Some(dismissal) = transcript.dismissal(request).or(waiting_for_stop.then_some(requests::Dismissal::Sending)) {
+        let status = dismissal.status(waiting_for_stop);
+        let (status, tone, actions) = if dismissal == requests::Dismissal::Unknown {
+            let status = if waiting_for_stop { format!("{status}\n{}", requests::DISMISS_STOP_PENDING) } else { status.to_owned() };
+            (status, "warning", vec![sidebar_view::action("checkLatest", requests::UNKNOWN_CHECK, true)])
+        } else {
+            (status.to_owned(), "muted", vec![])
         };
         return json!({ "kind": if matches!(&request.body, RequestBody::Form(_)) { "form" } else { "question" },
             "title": if matches!(&request.body, RequestBody::Form(_)) { "Form" } else { requests::QUESTION_TITLE },
-            "status": status, "tone": tone, "actions": actions,
+            "pending": true, "actionable": false, "status": status, "tone": tone, "actions": actions,
             "requestLocation": { "target":key.target, "threadId":key.thread, "requestId":request.request_id } });
     }
     let pending = matches!(status, CardState::Pending { actionable: true });
@@ -1732,15 +1734,9 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
             if !state.may_answer(&k) {
                 return unavailable(app);
             }
-            let Some(ItemBody::Request(r)) = state
-                .transcripts
-                .get(&k)
-                .and_then(|t| t.item(&item))
-                .map(|i| &i.body)
-            else {
-                return unavailable(app);
-            };
-            if r.state != RequestState::Pending {
+            let Some(t) = state.transcripts.get(&k) else { return unavailable(app) };
+            let Some(ItemBody::Request(r)) = t.item(&item).map(|i| &i.body) else { return unavailable(app) };
+            if r.state != RequestState::Pending || t.dismissal(r).is_some() || requests::dismissal_waiting_for_stop(r) {
                 return unavailable(app);
             }
             if let RequestBody::Dialog(d) = &r.body {
@@ -2036,9 +2032,24 @@ mod tests {
             .filter(|(_, method, _)| method == yaac_protocol::methods::names::REQUEST_DISMISS)
             .map(|(_, _, params)| params).collect::<Vec<_>>();
 
-        click(&mut app, "dismissQuestion");
         let mut md = super::super::markdown_view::MarkdownView::default();
         let map = AttentionMap::compute(&app.client.state);
+        // The daemon has already accepted a stop in another window: this window still shows
+        // the card until the turn ends, but must not offer its old answer or dismissal buttons.
+        let t = app.client.state.transcripts.get_mut(&key).unwrap();
+        let original = t.item(&"dismiss-question".into()).unwrap().clone();
+        let mut waiting = original.clone();
+        let ItemBody::Request(r) = &mut waiting.body else { panic!() };
+        r.dismissible = Some(false);
+        t.upsert(waiting, t.revision + 1);
+        let view = conversation(&app, &map, &mut md, &key, false);
+        let row = view["rows"].as_array().unwrap().iter().find(|row| row["id"] == "dismiss-question").unwrap();
+        assert_eq!(row["status"], requests::DISMISS_STOP_PENDING);
+        assert!(row["actions"].as_array().unwrap().is_empty());
+
+        let t = app.client.state.transcripts.get_mut(&key).unwrap();
+        t.upsert(original, t.revision + 1);
+        click(&mut app, "dismissQuestion");
         let view = conversation(&app, &map, &mut md, &key, false);
         let row = view["rows"].as_array().unwrap().iter().find(|row| row["id"] == "dismiss-question").unwrap();
         assert_eq!(row["dismissalConfirmation"], requests::DISMISS_STOP_CONFIRM);

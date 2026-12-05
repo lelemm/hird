@@ -512,12 +512,18 @@ fn pending<'a>(ctx: &Ctx<'a>) -> Vec<&'a yaac_protocol::Item> {
 
 /// The question the user can navigate to in this chat, including its worker cards.
 pub fn question_card(ctx: &Ctx<'_>) -> Option<ItemId> {
+    let key = ctx.thread?;
+    let answerable = |key: &ThreadKey, r: &yaac_protocol::RequestItem| {
+        matches!(&r.body, yaac_protocol::RequestBody::Question(_))
+            && !crate::requests::dismissal_waiting_for_stop(r)
+            && ctx.state.transcripts.get(key).is_some_and(|t| t.dismissal(r).is_none())
+    };
     let here = pending(ctx).into_iter().rev().find(|item| {
-        matches!(&item.body, ItemBody::Request(r) if matches!(r.body, yaac_protocol::RequestBody::Question(_)))
+        matches!(&item.body, ItemBody::Request(r) if answerable(key, r))
     });
     here.map(|item| item.id.clone()).or_else(|| {
-        crate::copies::pending(ctx.state, ctx.thread?).into_iter()
-            .find(|(worker, _, r)| ctx.state.may_answer(worker) && matches!(r.body, yaac_protocol::RequestBody::Question(_)))
+        crate::copies::pending(ctx.state, key).into_iter()
+            .find(|(worker, _, r)| ctx.state.may_answer(worker) && answerable(worker, r))
             .map(|(_, id, _)| id)
     })
 }

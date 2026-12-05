@@ -11,6 +11,7 @@ use yaac_protocol::{Capability, InputPart, QueuedMessage, has_capability};
 use crate::ThreadKey;
 use crate::attention::{Attention, own_attention};
 use crate::state::AppState;
+use crate::hints::RequestKindWord;
 
 /// The Send now button's label. What it does is said by its hover text ([`now_hint`]).
 pub const SEND_NOW: &str = "Send now";
@@ -84,15 +85,22 @@ pub fn awaiting_user(state: &AppState, key: &ThreadKey) -> bool {
     matches!(own_attention(state, key), Some(Attention::Request(_) | Attention::Unspecified))
 }
 
-/// Questions and forms don't prevent sending into the running turn. Other requests retain
-/// their existing guard. Inspect all known requests, not just the one in the sidebar.
-pub fn blocks_immediate_send(state: &AppState, key: &ThreadKey) -> bool {
+/// A known request that retains its existing composer guard. Look past questions/forms
+/// when several requests are waiting: the first one in the sidebar may not be an approval.
+pub fn composer_guard(state: &AppState, key: &ThreadKey) -> Option<RequestKindWord> {
     match own_attention(state, key) {
-        Some(Attention::Request(kind)) if kind.is_question_or_form() => state.hints.get(key).is_some_and(|hints|
-            hints.requests.values().any(|hint| !hint.kind.is_question_or_form() && crate::hints::request_is_open(&hint.state))),
-        Some(Attention::Request(_) | Attention::Unspecified) => true,
-        _ => false,
+        Some(Attention::Request(kind)) if !kind.is_question_or_form() => Some(kind),
+        Some(Attention::Request(_) | Attention::Unspecified) => state.hints.get(key)?.requests.values()
+            .find(|hint| !hint.kind.is_question_or_form() && crate::hints::request_is_open(&hint.state))
+            .map(|hint| hint.kind),
+        _ => None,
     }
+}
+
+/// Questions and forms do not prevent sending into the running turn. When the daemon
+/// has not told us what is waiting yet, the ordinary composer still sends/queues.
+pub fn blocks_immediate_send(state: &AppState, key: &ThreadKey) -> bool {
+    composer_guard(state, key).is_some() || matches!(own_attention(state, key), Some(Attention::Unspecified))
 }
 
 fn has(state: &AppState, key: &ThreadKey, cap: &Capability) -> bool {
