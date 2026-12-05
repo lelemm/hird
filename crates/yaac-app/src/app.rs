@@ -1348,6 +1348,7 @@ const REATTACH_FIRST: std::time::Duration = std::time::Duration::from_secs(1);
 #[cfg(feature = "hub")]
 const REATTACH_MAX: std::time::Duration = std::time::Duration::from_secs(30);
 
+#[cfg(feature = "hub")]
 fn hub_client(attach: &Arc<Mutex<HubAttach>>, config: &AttachConfig, ctx: &egui::Context) -> Client {
     use yaac_protocol::{MessageClientKind, MessageDevice};
     let kind = ctx.data(|d| d.get_temp(egui::Id::unique("message-client-kind"))).unwrap_or(MessageClientKind::Egui);

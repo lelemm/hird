@@ -21,6 +21,16 @@ fn described(id: &str, view: dialog_view::DialogView) -> Value {
     })
 }
 
+/// The shown and own names of a saved hub being renamed (desktop hub builds only).
+#[cfg(feature = "hub")]
+fn hub_rename_names(app: &crate::app::YaacApp, key: &str) -> Option<(String, String)> {
+    app.hub_rows().into_iter().find(|h| h.key == key).map(|h| (h.name, h.own_name))
+}
+#[cfg(not(feature = "hub"))]
+fn hub_rename_names(_: &crate::app::YaacApp, _: &str) -> Option<(String, String)> {
+    None
+}
+
 fn field(id: &str, label: &str, value: &str) -> Value {
     json!({ "id": id, "label": label, "value": value, "type": "text" })
 }
@@ -101,13 +111,13 @@ pub(super) fn view(app: &YaacApp) -> Value {
         described("rename", dialog_view::rename(title))
     } else if !(u.settings && u.settings_page == yaac_core::settings::Page::Hubs &&
         u.platform != yaac_core::input::Platform::Android)
-        && let Some(row) = u.hub_rename.as_ref().and_then(|(key, _)| app.hub_rows().into_iter().find(|h| h.key == *key))
+        && let Some((name, own_name)) = u.hub_rename.as_ref().and_then(|(key, _)| hub_rename_names(app, key))
     {
         let label = u.hub_rename.as_ref().map_or("", |(_, l)| l.as_str());
         form(
             "hubRename",
-            &format!("Rename {}", row.name),
-            &format!("The name this window shows for the hub. Leave it empty to use the hub's own name ({}).", row.own_name),
+            &format!("Rename {name}"),
+            &format!("The name this window shows for the hub. Leave it empty to use the hub's own name ({own_name})."),
             "Rename",
             vec![field("label", "Label", label)],
         )
