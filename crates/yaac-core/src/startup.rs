@@ -97,7 +97,12 @@ impl Snapshot {
                 title: s.title.clone(),
                 preview: String::new(),
                 cwd: s.cwd.clone(),
-                project: s.project.clone(),
+                project: s.project.as_ref().map(|project| yaac_protocol::ProjectRef {
+                    // The upstream identity can originate in a Git URL. Display groups use
+                    // their name and stable project id, with no remote URL.
+                    cross_target_key: None,
+                    ..project.clone()
+                }),
                 worktree: s.worktree.clone(),
                 repo: s.repo.clone(),
                 git: s.git.clone(),
@@ -123,7 +128,10 @@ impl Snapshot {
                 fast: s.fast,
                 ultrafast: s.ultrafast,
                 placement: s.placement.clone(),
-                subagent: s.subagent.clone(),
+                subagent: s.subagent.as_ref().map(|agent| yaac_protocol::HarnessSubagent {
+                    agent_id: None, agent_type: agent.agent_type.clone(), status: agent.status.clone(),
+                    read_only: None,
+                }),
                 unavailable: None,
                 permission_mode: None,
                 turn_active: s.turn_active,
@@ -317,6 +325,10 @@ mod tests {
         let key = ThreadKey::new("box", "one");
         state.selection = Selection::Thread(key.clone());
         state.view.insert(key.clone(), ViewPref { pinned: true, unseen: true, ..Default::default() });
+        state.threads.get_mut(&key).unwrap().summary.project = Some(serde_json::from_value(json!({
+            "kind": "user", "id": "p", "path": "/demo", "displayName": "Example",
+            "crossTargetKey": "example.test/repo?token=private-token"
+        })).unwrap());
         let mut transcript = Transcript::new();
         let message = |id: &str, text: &str| json!({
             "id": id, "turnId": "turn", "status": "completed", "kind": "userMessage",
