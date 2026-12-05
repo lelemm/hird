@@ -467,7 +467,9 @@ mod tests {
             for _ in 0..2 {
                 crate::anchors::clear(&ctx);
                 let screen=Rect::from_min_size(Pos2::ZERO,vec2(width,1000.));
-                let _=ctx.run_ui(egui::RawInput{screen_rect:Some(screen),..Default::default()},|ui|app.paint_window(ui));
+                let mut output=ctx.run_ui(egui::RawInput{screen_rect:Some(screen),..Default::default()},|ui|app.paint_window(ui));
+                // Headless geometry test intentionally has no texture backend.
+                output.textures_delta.clear();
             }
             let anchors=crate::anchors::snapshot(&ctx);
             for prefix in ["settings.projects.add.","settings.projects.icon.","settings.projects.more.","settings.projects.discovery."] {
