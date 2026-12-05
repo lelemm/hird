@@ -32,7 +32,9 @@ A UI may have **several saved hubs**, on different builds. Every attach route is
    Agents keep running through the hub's restart (P450). This works the same from every UI;
    no route is excluded.
 2. **The hub updated, then its `yaacd`s.** Once a hub runs a new build, each target's `yaacd`
-   updates **as soon as that target is idle**. It never interrupts a running turn. A busy target
+   updates **as soon as that target is idle**. It never interrupts a running turn. Durable pending
+   requests whose original turn is known to be gone do not delay handover; the successor
+   reloads them, including saved answers. A busy target
    shows "yaacd on &lt;target&gt; will update when idle", with **Update now** behind a confirmation.
    In egui the confirmation names the interrupted turns and starts on **Cancel**. Update now
    takes a click or Space on the focused button.

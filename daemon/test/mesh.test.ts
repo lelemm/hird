@@ -792,6 +792,7 @@ test("a permission prompt not answered in time leaves the prompt open and tells 
     await untilIdle(d, a);
     const req = [...d.core.thread(a)!.requests.values()].find((r) => r.requestKind === "meshPermission")!;
     assert.equal(req.state, "pending", "never lost, never timed out by YAAC");
+    assert.equal(d.core.busy(true).pendingRequests, 1, "a YAAC-owned permission remains live after the turn");
     await c.request("request/respond", { opId: opId(), threadId: a, requestId: req.requestId, response: { requestKind: "meshPermission", decision: "allow" } });
     const r = await call(d, a, "send_message", { to: addressOf(d, peer), text: "now" }).catch((e) => e);
     void r;

@@ -2133,17 +2133,34 @@ export class Core {
     for (const c of this.clients) c.notify(method, params);
   }
 
-  busy(): { runningTurns: number; pendingRequests: number; runningCommands: number } {
+  busy(forHandover = false): { runningTurns: number; pendingRequests: number; runningCommands: number } {
     let runningTurns = 0;
     let pendingRequests = this.channels.waiting + this.deletedQuestions.waiting;
     let runningCommands = this.terminals.list().length;
     for (const rt of this.threads.values()) {
       if (rt.deleted) continue;
       if (rt.activeTurn || rt.compactDriver) runningTurns++;
-      pendingRequests += Math.max(rt.pendingRequestCount(), Number(this.requestStorage.has(rt) || this.journalHasUnverifiedRequest(rt)));
+      const pending = forHandover
+        ? [...rt.requests.values()].filter(r => r.state === "pending" && !this.requestCanSurviveHandover(rt, r)).length
+        : rt.pendingRequestCount();
+      pendingRequests += Math.max(pending, Number(this.requestStorage.has(rt) || this.journalHasUnverifiedRequest(rt)));
       runningCommands += rt.runningCommands.length;
     }
     return { runningTurns, pendingRequests, runningCommands };
+  }
+
+  /** A durable orphan is still user work, but does not need this daemon to stay alive.
+   * Preserve unverified storage and any request with a live delivery channel. */
+  private requestCanSurviveHandover(rt: ThreadRuntime, rec: RequestRecord): boolean {
+    if (rt.requestLedgerUnknown || (rec.turnId && rt.activeTurn === rec.turnId)) return false;
+    // YAAC-owned permission prompts intentionally outlive their asking turn.
+    if (rec.requestKind === "meshPermission") return false;
+    if (this.isQuestion(rec)) return this.questionDismissal(rt, rec)?.kind === "local";
+    if (!rec.turnId) return false;
+    const provider = this.registry.get(rt.record.instance)?.provider;
+    if (provider?.hasPendingRequest?.(rt.record.native, rec.requestId)) return false;
+    return this.journalOf(rt).entries().some(({ event }) =>
+      event.type === "turnCompleted" && event.turnId === rec.turnId);
   }
 
   // ── Journal ────────────────────────────────────────────────────────────────────────────

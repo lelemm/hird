@@ -164,6 +164,7 @@ for (const route of ["completed turn", "reattached tool"] as const) {
     const { params, open, threadId, turnId, native, requestId, recordDir } = await meshCrash(t, true);
     let { d, c, rt, fake } = await open();
     assert.equal(rt.activeTurn, turnId);
+    assert.equal(d.core.busy(true).pendingRequests, 1, "a live asking turn still blocks handover");
     await assert.rejects(c.request("request/respond", params), {
       code: "question_pending", message: /Your answer is saved.*Waiting for the original question/,
     });
@@ -221,7 +222,7 @@ for (const route of ["completed turn", "reattached tool"] as const) {
 
 test("an ended mesh question keeps its saved answer pending when native lookup finds no session", async (t) => {
   const { params, open, threadId, native, requestId, recordDir } = await meshCrash(t, false);
-  let { c, rt, fake } = await open();
+  let { d, c, rt, fake } = await open();
   assert.equal(rt.activeTurn, null);
   assert.ok(await fake.lookupThread(native));
   // The store has changed, with no deletion notification for the daemon to trust.
@@ -235,6 +236,14 @@ test("an ended mesh question keeps its saved answer pending when native lookup f
   assert.equal(rt.userQueue.length, 0);
   assert.equal(fake.received.length, 0);
 
+  assert.equal(d.busy().pendingRequests, 1, "the inbox still counts the orphan");
+  await c.request("daemon/handover", { when: "idle" });
+  await c.waitClosed(10000);
+  ({ d, c, rt, fake } = await open());
+  assert.equal(rt.requests.get(requestId)?.state, "pending");
+  assert.deepEqual(rt.requests.get(requestId)?.meshQuestion?.answerIntent?.resolution.answer, params.response);
+  assert.equal((await kinds(c, threadId, "request"))[0]?.state, "pending");
+  await fake.remove(native);
   fake.events.emit({ type: "threadRemoved", thread: native });
   ({ c, rt, fake } = await open());
   await assert.rejects(c.request("request/respond", params), { code: "question_pending", message: /reported this session deleted/ });

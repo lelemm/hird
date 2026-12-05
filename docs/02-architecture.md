@@ -785,8 +785,12 @@ and will be updated once idle, and offers a button to update it immediately.
   installed on the target, whatever the connecting UI asked for. An older UI is then served by
   a newer daemon, which adapts to it.
 - **Upgrade happens at idle.** The UI installs its newer build alongside and asks the running
-  daemon to hand over when idle. With no running turn, live shell command, or pending request,
-  the old daemon exits; the next connection starts the new one, which migrates the on-disk state forward.
+  daemon to hand over when idle. With no running turn, live shell command, or pending request
+  that still needs this daemon, the old daemon exits. The next connection starts the new
+  one, which migrates the on-disk state forward. Durable orphaned requests whose turn is known
+  to have ended remain pending and are reloaded by the successor. Live requests, including
+  YAAC-owned mesh permission prompts that outlive a turn, and unverified request storage
+  still block handover.
 - **"Update now"** interrupts running turns — marked as interrupted by an update — and hands
   over at once.
 
