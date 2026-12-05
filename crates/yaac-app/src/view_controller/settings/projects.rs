@@ -76,7 +76,7 @@ pub(in crate::view_controller) fn icon(app: &YaacApp, id: &str, _logical_slot: u
             .map(|bytes| (edge.to_string(),json!(base64::engine::general_purpose::STANDARD.encode(bytes)))))
         .collect();
     Some(json!({ "name": project.name, "monogram":crate::project_icons::monogram(&project.name), "id": id,
-        "revision": revision, "variants":variants }))
+        "hub": app.client.state.hub.hub_id, "revision": revision, "variants":variants }))
 }
 
 fn snapshot(app: &YaacApp) -> Value {
@@ -195,7 +195,7 @@ pub(super) fn view(app: &YaacApp) -> Value {
                 json!({"kind":"danger","confirm":{"title":"Dismiss recovered icon?","text":"This permanently removes the recovered alternative.","ok":"Dismiss alternative"}}))]})).collect();
     if !recovered.is_empty() { sections.push(section("recovered-icons", "Recovered icons", recovered)); }
     if !snapshot.is_null() {
-        sections.push(section("generation", "Icon generation", vec![json!({"id":"generator","detail": if flow.pending_kind == "generator" {flow.error.clone()} else {None}, "fields":[generator_field(app, &generators)]})]));
+        sections.push(section("generation", "Icon generation", vec![json!({"id":"generator","detail": if flow.pending_kind == "generator" && flow.kind.is_empty() {flow.error.clone()} else {None}, "fields":[generator_field(app, &generators)]})]));
     }
     json!({ "sections": sections })
 }
@@ -386,7 +386,7 @@ pub(super) fn command(app: &mut YaacApp, id: &str, values: &Value) -> Result<(),
         return Err("This Projects flow has changed. Review the current action.".into());
     }
     if matches!(action_id,"add"|"rename"|"folder"|"remove"|"removeIcon"|"choose"|"generate"|"review")
-        && (app.project_icons.busy() || app.project_icons.preview.is_some() || f.pending.is_some() || f.picker.is_some()) {
+        && (app.project_icons.busy() || app.project_icons.preview.is_some() || f.pending.is_some() || f.picker.is_some() || !f.kind.is_empty()) {
         return Err("Finish or cancel the current Projects operation first.".into());
     }
     if f.pending.is_some() && !matches!(action_id,"discovery") { return Err("A Projects operation is pending.".into()); }
@@ -430,6 +430,7 @@ pub(super) fn command(app: &mut YaacApp, id: &str, values: &Value) -> Result<(),
             f.show_instructions = !f.show_instructions;
         }
         "setGenerator" => {
+            if app.project_icons.busy() { return Err("Finish the current icon operation first.".into()); }
             let selected: Value = serde_json::from_str(string(values,"generator")).map_err(|_|"Invalid generator.")?;
             if !selected.is_null() && !generator_choices(app).iter().any(|(g,_)| g == &selected) {
                 return Err("This generator is unavailable.".into());
@@ -437,6 +438,7 @@ pub(super) fn command(app: &mut YaacApp, id: &str, values: &Value) -> Result<(),
             let op_id = app.client.op_id();
             f.pending = Some(app.client.project_icon_request("hub/projectIcon/setGenerator",&json!({"opId":op_id,"generator":selected})));
             f.pending_kind = "generator".into();
+            f.error = None;
         }
         "generateStart" if f.kind == "generate" => {
             remember_fields(&mut f, values);
@@ -603,10 +605,10 @@ pub(super) fn command(app: &mut YaacApp, id: &str, values: &Value) -> Result<(),
 pub(in crate::view_controller) fn visible(app: &mut YaacApp, payload: &Value) -> Result<(), String> {
     if app.ui.platform != yaac_core::input::Platform::Android { return Ok(()) }
     let id = string(payload, "project");
-    let edge = payload["edge"].as_u64().unwrap_or(0) as u32;
+    let edge = payload["edge"].as_u64().and_then(|edge|u32::try_from(edge).ok()).unwrap_or(0);
     if !ICON_EDGES.contains(&edge) { return Err("Invalid icon size.".into()) }
     let projected = icon(app, id, edge).ok_or("Project unavailable.")?;
-    if projected["revision"] == payload["revision"] && projected["revision"].is_string() {
+    if projected["hub"] == payload["hub"] && projected["revision"] == payload["revision"] && projected["revision"].is_string() {
         let _ = app.project_icons.encoded(&app.client, id, edge);
     }
     Ok(())
@@ -629,5 +631,6 @@ fn generator_field(app: &YaacApp, choices: &[(Value,String)]) -> Value {
     if !selected.is_null() && !choices.iter().any(|(g,_)|g == &selected) {
         options.push(action(&selected.to_string(),&format!("Unavailable · {} on {}",selected["instance"].as_str().unwrap_or("model"),selected["target"].as_str().unwrap_or("target")),false));
     }
-    choice("generator","Generate icons with",Some(&selected.to_string()),"projects.setGenerator",options)
+    with(choice("generator","Generate icons with",Some(&selected.to_string()),"projects.setGenerator",options),
+        json!({"enabled": flow(app).pending.is_none() && !app.project_icons.busy()}))
 }

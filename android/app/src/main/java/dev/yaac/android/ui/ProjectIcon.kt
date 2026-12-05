@@ -36,9 +36,10 @@ internal fun ProjectIcon(icon: JsonElement?, size: Dp, send: (String, Any?) -> U
     val png = icon["variants"][edge.toString()].text
     val id = icon["id"].text
     val revision = icon["revision"].text
-    LaunchedEffect(id, revision, edge, png) {
+    val hub = icon["hub"].text
+    LaunchedEffect(hub, id, revision, edge, png) {
         if (png == null && id != null && revision != null) {
-            send("projectIcon.visible", mapOf("project" to id, "edge" to edge, "revision" to revision))
+            send("projectIcon.visible", mapOf("hub" to hub, "project" to id, "edge" to edge, "revision" to revision))
         }
     }
     val bitmap = remember(png) { decodePng(png) }

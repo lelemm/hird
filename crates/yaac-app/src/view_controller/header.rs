@@ -113,8 +113,19 @@ pub(super) fn fields(app: &YaacApp, map: &AttentionMap) -> Value {
         Banner::WorkerFamily(text) => json!({ "label": text, "icon": "info", "tone": "info", "actions": [] }),
         Banner::StoreAway { text } => json!({ "label": text, "icon": "warning", "tone": "warning", "actions": [] }),
     }).collect::<Vec<_>>();
+    let mut breadcrumb = h.breadcrumb.clone();
+    let project_icon = if app.ui.platform == yaac_core::input::Platform::Android {
+        state.project_of(key).and_then(|project| {
+            // Older target summaries can omit ProjectRef but still resolve by folder.
+            // Keep the icon in front of the project, never in front of the branch.
+            if state.summary(key).is_some_and(|summary| summary.project.is_none()) {
+                breadcrumb.insert(1, project.name.clone());
+            }
+            super::settings::projects::icon(app, &project.id, 12)
+        })
+    } else { None };
     json!({
-        "title": h.title, "locationParts": h.breadcrumb, "projectIcon": (app.ui.platform == yaac_core::input::Platform::Android).then(|| state.project_of(key).and_then(|project| super::settings::projects::icon(app, &project.id, 12))).flatten(), "location": h.breadcrumb.join(" · "), "hasThread": true, "threadId": key.address(),
+        "title": h.title, "locationParts": breadcrumb, "projectIcon": project_icon, "location": breadcrumb.join(" · "), "hasThread": true, "threadId": key.address(),
         "stateLineRest": state_line.rest,
         "stateLineColor": tag_color,
         "budgetNote": format!(" · {} · ", header::BUDGET_REACHED),

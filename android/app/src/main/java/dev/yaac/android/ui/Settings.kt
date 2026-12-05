@@ -58,6 +58,7 @@ import dev.yaac.android.core.scalar
 import dev.yaac.android.core.str
 import dev.yaac.android.core.text
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -342,7 +343,7 @@ private fun SettingsAction(a: JsonObject, fields: Map<String, String>?, send: (S
     var confirming by remember(id) { mutableStateOf<Pair<dev.yaac.android.core.ActionConfirm, Map<String, Any?>>?>(null) }
     fun values(extra: Map<String, Any?> = emptyMap()): Map<String, Any?> {
         val v = LinkedHashMap<String, Any?>()
-        a["values"].obj?.forEach { (k, x) -> v[k] = (x as? JsonPrimitive)?.let { p -> if (p.isString) p.content else p.content.toBooleanStrictOrNull() ?: p.content.toLongOrNull() ?: p.content } }
+        a["values"].obj?.forEach { (k, x) -> v[k] = (x.takeUnless { it == JsonNull } as? JsonPrimitive)?.let { p -> if (p.isString) p.content else p.content.toBooleanStrictOrNull() ?: p.content.toLongOrNull() ?: p.content } }
         if (a["submit"].flag() && fields != null) v.putAll(fields)
         v.putAll(extra)
         return v
