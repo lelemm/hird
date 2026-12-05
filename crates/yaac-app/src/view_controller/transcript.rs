@@ -364,6 +364,7 @@ fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
             let mut row = json!({ "kind": "user", "title": "You", "parts": parts, "attachments": attachments });
             let context_count = yaac_core::message::context(message).len();
             if context_count > 0 {
+                row["contextOnly"] = json!(yaac_core::message::context_only(message));
                 row["contextDisclosure"] = json!({
                     "closed": yaac_core::message::context_label(context_count),
                     "open": yaac_core::message::HIDE_CONTEXT,
@@ -399,7 +400,7 @@ fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
         ItemBody::Reasoning(_) => {
             let line = activity::line_of(&app.client.state, map, key, 0, item)?;
             let thought = activity::thought_text(item);
-            json!({ "kind": "activity", "lead": line.text, "message": thought,
+            json!({ "kind": "activity", "lead": line.text, "message": thought, "icon": line.in_progress.then_some("running"),
                 "defaultExpanded": thought.is_some(), "disclosureName": "thought", "copyText": line.text })
         }
         ItemBody::ToolCall(t) if t.workflow.is_some() && yaac_core::workflow::card(&app.client.state, key, item).is_some() => {
@@ -451,21 +452,11 @@ fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
                 action
             }).collect();
             let tail = line.meta.iter().chain(line.status.iter()).cloned().collect::<Vec<_>>().join(" · ");
-            let legacy = app.ui.platform == yaac_core::input::Platform::Android;
-            let mut parts = if legacy {
-                [(activity::RAW_INPUT, detail.raw_input), (activity::RAW_OUTPUT, detail.raw_output)]
-                    .into_iter().filter(|(_, text)| !text.is_empty())
-                    .map(|(label, text)| json!({ "kind": "code", "label": label, "text": text, "expanded": false }))
-                    .collect()
-            } else {
-                Vec::new()
-            };
+            let mut parts = Vec::new();
             tool_images(app, key, item, t, &mut parts);
             json!({ "kind": "call", "icon": icon, "lead": line.lead, "after": line.after,
                 "preview": line.preview, "tail": tail, "pills": pills, "tone": if failed { "error" } else { "muted" },
                 "heading": detail.heading, "message": detail.text, "result": detail.result, "receipt": detail.status,
-                "disclosureLabel": legacy.then_some(activity::RAW_CALL),
-                "disclosure": legacy.then(|| json!({ "closed": activity::RAW_CALL, "open": activity::HIDE_RAW_CALL })),
                 "parts": parts, "copyText": line.plain(),
             })
         }
@@ -488,7 +479,7 @@ fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
             tool_output_details(t, &mut parts);
             tool_images(app, key, item, t, &mut parts);
             json!({
-                "kind": "tool", "icon": line.failed.then_some("failed"),
+                "kind": "tool", "icon": line.failed.then_some("failed").or(line.in_progress.then_some("running")),
                 "lead": yaac_core::message::one_line(&line.text),
                 "tone": if line.failed { "error" } else { "muted" },
                 "parts": parts,
@@ -509,6 +500,7 @@ fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
             let icon = match line.mark {
                 yaac_core::activity::LineMark::Interrupted => "stop",
                 _ if line.failed => "error",
+                _ if matches!(n.notice_kind, yaac_protocol::NoticeKind::Warning | yaac_protocol::NoticeKind::RateLimit) => "warning",
                 _ => "info",
             };
             json!({ "kind": "activity", "icon": icon, "lead": line.text, "detail": activity::notice_detail(n),
@@ -536,7 +528,8 @@ fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
                 && let Some(ago) = yaac_core::time::ago(app.now(), &m.message.sent_at) {
                 receipt.push_str(&format!(" · {ago}"));
             }
-            json!({ "kind": "call", "icon": "mesh-out", "heading": "To", "message": m.message.text,
+            json!({ "kind": "call", "icon": if m.receipt.status == ReceiptStatus::Failed { "failed" } else { "mesh-out" },
+                "heading": "To", "message": m.message.text, "copyText": m.message.text,
                 "preview": yaac_core::message::one_line(&m.message.text), "pills": [peer_action(app, map, &m.to, gone)],
                 "tail": receipt, "receipt": receipt, "tone": if m.receipt.status == ReceiptStatus::Failed { "error" } else { "muted" } })
         }
@@ -547,7 +540,7 @@ fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
                 peer["anchor"] = json!(format!("transcript.agent.{}.from", item.id));
                 json!({ "kind": "task", "text": m.message.text, "taskPeer": peer })
             } else {
-                json!({ "kind": "call", "icon": "mesh-in", "heading": "From", "message": m.message.text,
+                json!({ "kind": "call", "icon": "mesh-in", "heading": "From", "message": m.message.text, "copyText": m.message.text,
                     "receipt": yaac_core::time::ago(app.now(), &m.message.sent_at).map(|ago| format!("Sent {ago}")),
                     "preview": yaac_core::message::one_line(&m.message.text), "pills": [peer_action(app, map, &m.from, false)] })
             }
@@ -635,7 +628,6 @@ fn tool_output_details(tool: &yaac_protocol::ToolCallItem, parts: &mut Vec<Value
 }
 
 fn raw_tool_view(app: &YaacApp, key: &ThreadKey, item: &Item) -> Option<Value> {
-    if app.ui.platform == yaac_core::input::Platform::Android { return None; }
     let ItemBody::ToolCall(tool) = &item.body else { return None };
     if !activity::has_raw_tool_payload(tool) { return None; }
     let open = app.ui.expansion.raw.contains(&(key.clone(), item.id.clone()));
@@ -649,7 +641,7 @@ fn raw_tool_view(app: &YaacApp, key: &ThreadKey, item: &Item) -> Option<Value> {
     Some(json!({
         "scope": activity::RAW_MENU, "id": activity::RAW_ACTION, "itemId": item.id, "open": open, "parts": parts,
         "truncation": open.then(|| activity::raw_truncation(tool)).flatten(),
-        "menu": [{ "id": activity::RAW_ACTION, "label": if open { activity::HIDE_RAW } else { activity::SHOW_RAW } }],
+        "menu": [sidebar_view::action(activity::RAW_ACTION, if open { activity::HIDE_RAW } else { activity::SHOW_RAW }, true)],
     }))
 }
 
@@ -739,6 +731,7 @@ struct Projection<'a> {
     transcript: &'a Transcript,
     markdown: &'a mut super::markdown_view::MarkdownView,
     rows: Vec<Value>,
+    step_counts: BTreeMap<TurnId, usize>,
     hidden_runs: Vec<(std::ops::RangeInclusive<usize>, String)>,
 }
 
@@ -760,12 +753,13 @@ impl Projection<'_> {
                     return;
                 };
                 if let Some(line) = line
-                    && let Some(holds) = activity::holds(item, line)
+                    && matches!(string(&row, "kind"), "activity" | "call" | "tool")
                     && (row["parts"].as_array().is_some_and(|parts| !parts.is_empty())
                         || row["pills"].as_array().is_some_and(|pills| !pills.is_empty())
-                        || ["detail", "message", "result", "receipt"].iter()
+                        || ["detail", "message", "result", "receipt", "heading"].iter()
                             .any(|field| row[*field].as_str().is_some_and(|text| !text.is_empty())))
                 {
+                    let holds = activity::holds(item, line).unwrap_or_else(|| activity::GENERIC_HOLDS.to_owned());
                     row["stepLabel"] = json!(activity::step_label(&holds, line.expanded));
                     row["holds"] = json!(holds);
                     row["activityOpen"] = json!(line.expanded);
@@ -871,9 +865,11 @@ impl Projection<'_> {
             }
             Block::Worked { turn, text, failed, error, expanded } => {
                 if let Some(first) = items.iter().find(|item| item.turn_id == turn) {
+                    let steps = self.step_counts.get(&turn).copied().unwrap_or_default();
+                    let text = turns::worked_label(&text, steps);
                     self.push(json!({ "id": format!("~worked:{turn}"), "actionId": first.id, "kind": "worked",
                         "icon": failed.then_some("failed"), "tone": if failed { "error" } else { "muted" }, "lead": text,
-                        "groupError": error, "groupOpen": expanded, "disclosureName": "turn work",
+                        "groupError": error, "groupOpen": expanded, "disclosureName": "turn work", "copyText": text,
                         "groupToggle": sidebar_view::action("toggleWorked", "Toggle turn work", true) }), &turn);
                 }
             }
@@ -1050,12 +1046,12 @@ fn conversation(app: &YaacApp, map: &AttentionMap, markdown: &mut super::markdow
         } else {
             activity::blocks(state, map, key, expansion)
         };
-        let blocks = turns::collapse(t, key, &blocks, &app.ui.worked, expansion, work_focus(app, key));
+        let (blocks, step_counts) = turns::collapse_with_step_counts(t, key, &blocks, &app.ui.worked, expansion, work_focus(app, key));
         let blocks = yaac_core::copies::with_copies(state, key, blocks);
         let timeline = (!preview).then(|| project_timeline(app, t, &blocks));
         let mut open_runs = activity::open_runs_for_projection(state, map, key, expansion, show_wakes);
         let mut projection = Projection {
-            app, map, key, transcript: t, markdown, rows: Vec::new(), hidden_runs: Vec::new(),
+            app, map, key, transcript: t, markdown, rows: Vec::new(), step_counts, hidden_runs: Vec::new(),
         };
         for block in blocks {
             projection.block(block, &mut open_runs);
@@ -2166,6 +2162,40 @@ mod tests {
         assert_eq!(row["parts"][4]["kind"], "image");
         assert_eq!(row["parts"][4]["action"]["id"], "openImage:0");
         assert_eq!(row["parts"][4]["request"]["id"], "previewImage:0");
+    }
+
+    #[test]
+    fn android_tool_frame_reveals_raw_only_after_the_menu_action() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        app.ui.platform = yaac_core::input::Platform::Android;
+        let key = yaac_core::demo::threads::parser();
+        app.apply(vec![Action::Open(key.clone())]);
+        let mut markdown = super::super::markdown_view::MarkdownView::default();
+        let map = AttentionMap::compute(&app.client.state);
+        command(&mut app, "transcript.action", &json!({ "id": "parser-1", "action": "toggleWorked" })).unwrap();
+
+        command(&mut app, "transcript.action", &json!({ "id": "parser-3", "action": "toggleRun" })).unwrap();
+
+        let mut raw = |app: &YaacApp| {
+            let frame = view(app, &map, &mut markdown);
+            let rows = frame["rows"].as_array().unwrap();
+            assert!(rows.iter().any(|row| row["kind"] == "worked" && string(row, "lead").contains(" step")));
+            let row = rows.iter().find(|row| row["id"] == "parser-3").unwrap();
+            assert_eq!(row["stepLabel"], "3 lines");
+            row["rawTool"].clone()
+        };
+        let initial = raw(&app);
+        assert_eq!(initial["menu"][0]["label"], "Show raw");
+        assert_eq!(initial["menu"][0]["enabled"], true);
+        assert!(initial["parts"].is_null());
+        let action = json!({ "id": initial["itemId"], "action": initial["menu"][0]["id"] });
+        command(&mut app, "transcript.action", &action).unwrap();
+        let open = raw(&app);
+        assert_eq!(open["menu"][0]["label"], "Hide raw");
+        assert!(open["parts"].as_array().unwrap().iter().any(|part| part["text"] == "a.frm\nb.frm\nc.frm"));
+        command(&mut app, "transcript.action", &action).unwrap();
+        assert_eq!(raw(&app), initial);
     }
 
     #[test]

@@ -289,9 +289,10 @@ A10d the budget notice. A10e the bypass confirmation. A10f the scope confirmatio
 
 *Covers: 76, 77, 83, 84, 85, 100–104; D148, D153, D156, D167, D179.*
 
-- `Worked for 26s ›` folds, one of them opened, a failed fold with its error, "Changed 3 files ·
-  show all", "Thought for 4s", an open reasoning row, and a failed command breaking the run with
-  its red cross. Also **Interrupted**.
+- `Worked for 26s · 3 steps` folds, one of them opened, a failed fold with its error,
+  "Changed 3 files · show all", "Thought for 4s", an open reasoning row, and a failed command
+  breaking the run with its red cross. Also **Interrupted**. Tap a step to open or hide its
+  details. Touch and hold for **Copy** and the raw tool data action when available.
 - A user message with **Pasted text · 42 lines** (collapsed, then opened, with its copy
   button), a command chip `/model opus`, and the **Context** disclosure.
 - Notice lines from Claude Code ("Subagent schema-check reported back").
@@ -299,8 +300,8 @@ A10d the budget notice. A10e the bypass confirmation. A10f the scope confirmatio
 - **Selecting text**: long-press starts the system selection, and the handles can be dragged
   across several items. The selection toolbar has **Copy**, which copies across items as the
   desktop does.
-- **A message's time**: a tap on a message shows its time in the line kept under it (the hover
-  time).
+- **A message’s time and source**: a tap shows its time and the shared **Sent from** details
+  when available.
 
 **Frames:** A11a folded turns with one opened. A11b the failed turn. A11c pasted text, command
 and Context, opened. A11d an open tool call, and hidden reasoning. A11e a selection across two

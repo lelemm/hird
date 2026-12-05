@@ -103,7 +103,6 @@ fun Composer(view: JsonElement?, send: (String, Any?) -> Unit, history: JsonElem
                 for (a in listOfNotNull(project, ActionItem.of(composer["worktree"]))) {
                     Row(Modifier.clip(RoundedCornerShape(5.dp)).clickable(enabled = a.enabled) { if (a.children.isNotEmpty()) open = a else act(a) }.heightIn(min = 40.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                         T(a.label, type.ui.copy(fontSize = 15.sp), maxLines = 1)
-                        if (a.children.isNotEmpty()) { Spacer(Modifier.width(3.dp)); Icon(YIcon.CaretDown, c.text, size = 11.dp) }
                     }
                 }
             }
@@ -121,11 +120,8 @@ fun Composer(view: JsonElement?, send: (String, Any?) -> Unit, history: JsonElem
 private fun RunningCommands(strip: JsonObject?, type: YaacType, act: (ActionItem) -> Unit) {
     strip ?: return
     val c = LocalYaac.current
-    val expanded = strip["expanded"].flag()
     Row(Modifier.fillMaxWidth().clickable { act(ActionItem("toggleCommands", "", true, null, false, null, emptyList(), false)) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(if (expanded) YIcon.ChevronDown else YIcon.ChevronRight, c.text, size = 16.dp)
-        Spacer(Modifier.width(8.dp))
-        T(strip["title"].str.trimStart('▾', '▸', ' '), type.ui.copy(fontSize = 15.sp), weight = FontWeight.SemiBold)
+        T(strip["title"].str, type.ui.copy(fontSize = 15.sp), weight = FontWeight.SemiBold)
     }
     for (r in strip["rows"].objects) {
         Row(Modifier.fillMaxWidth().padding(start = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
