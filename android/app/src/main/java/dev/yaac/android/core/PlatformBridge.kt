@@ -160,10 +160,10 @@ object PlatformBridge {
     /** Save `staged` (already written by the controller) where the user chooses. */
     @JvmStatic
     fun saveFile(name: String, filterName: String?, extensions: Array<String>, staged: String): Boolean {
-        val mime = mimeOf(name.substringAfterLast('.', ""))
+        val mime = ImportPickers.exportMime(name) { MimeTypeMap.getSingleton().getMimeTypeFromExtension(it) }
         val uri = launch(ActivityResultContracts.CreateDocument(mime), name) ?: return false
         val context = app ?: return false
-        val out: OutputStream = context.contentResolver.openOutputStream(uri, "wt") ?: return false
+        val out: OutputStream = context.contentResolver.openOutputStream(uri, "wt") ?: error("Could not open the selected document.")
         out.use { o -> File(staged).inputStream().use { it.copyTo(o) } }
         return true
     }

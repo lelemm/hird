@@ -584,6 +584,9 @@ private fun ThemeSwatches(cards: List<JsonObject>, send: (String, Any?) -> Unit)
                 }
             }
         }
+        card["exportAction"].obj?.let { action ->
+            SettingsAction(action, null, send, primary = false)
+        }
     }
 }
 

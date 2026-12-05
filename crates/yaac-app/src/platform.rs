@@ -226,6 +226,12 @@ pub(crate) fn save_with(
     filter: Option<Filter<'_>>,
     write: impl FnOnce(&std::path::Path) -> std::io::Result<()>,
 ) -> std::io::Result<bool> {
+    #[cfg(test)]
+    if let Some(h) = test_hooks() {
+        let staged = tempfile::Builder::new().prefix("yaac-save-").tempfile()?.into_temp_path();
+        write(&staged)?;
+        return h.save_file(name, filter, &staged);
+    }
     #[cfg(feature = "desktop")]
     {
         let Some(path) = native::save_file(name, filter) else { return Ok(false) };

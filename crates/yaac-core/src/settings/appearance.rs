@@ -15,6 +15,7 @@ pub const FONT_DEFAULT_ID: &str = "default";
 pub const THEME_NAME: &str = "Theme";
 pub const FONT_SIZE_NAME: &str = "Font size";
 pub const FONT_SIZE_CAPTION: &str = "Scales the whole window.";
+pub const EXPORT_THEME: &str = "Export theme…";
 pub const IMPORT_THEME: &str = "Import JSON…";
 pub const THEME_IMPORT_BUSY: &str = "A theme import is already in progress.";
 pub const IMPORT_FONT: &str = "Import font…";

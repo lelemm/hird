@@ -1101,7 +1101,7 @@ fn appearance(app: &YaacApp) -> Value {
             { "id": "font-error", "label": if app.fonts.importing() { Some("Sending the font to the hub…".to_owned()) } else { app.fonts.error.clone() } }
         ] },
         {"id":"custom-themes","title":"Custom themes","detail":app.theme_import.error,
-         "actions":[action("appearance.importTheme","Import JSON…",!app.theme_import.importing())],
+         "actions":[action("appearance.importTheme","Import JSON…",!app.theme_import.importing() && !app.theme_import.exporting())],
          "cards":app.ui.themes.entries.values().map(|t| {
             let mut card = app.theme_import.wpf_card(t, app.ui.theme == ThemeChoice::Custom && app.ui.themes.selected == t.name);
             // The phone cannot render the desktop's offscreen demo; it draws the preview itself
@@ -1109,6 +1109,8 @@ fn appearance(app: &YaacApp) -> Value {
             if app.ui.platform == yaac_core::input::Platform::Android {
                 card["palette"] = json!(crate::theme::Palette::custom(t).wpf_colors());
                 card["status"] = json!("");
+                card["exportAction"] = args(action("appearance.exportTheme", yaac_core::settings::appearance::EXPORT_THEME,
+                    !app.theme_import.importing() && !app.theme_import.exporting()), json!({"name": t.name}));
             }
             card
         }).collect::<Vec<_>>()}
@@ -2003,6 +2005,7 @@ pub(super) fn command(
             return Ok(());
         }
         "appearance.importTheme" => { app.import_theme(); return Ok(()); }
+        "appearance.exportTheme" => { return app.export_theme(string(values, "name")); }
         "appearance.selectTheme" => { app.select_theme(string(values,"name"))?; return Ok(()); }
         "appearance.theme" => Action::Theme(match string(values, "theme") {
             "custom" => ThemeChoice::Custom,
@@ -2611,6 +2614,24 @@ fn start_revoke(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn android_custom_themes_offer_export_with_the_exact_name() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        app.ui.platform = yaac_core::input::Platform::Android;
+        app.ui.settings_page = Page::Appearance;
+        let theme = yaac_core::themes::Theme::parse(br#"{"name":"Harbor","colors":{}}"#).unwrap();
+        std::sync::Arc::make_mut(&mut app.ui.themes).import(theme, false).unwrap();
+        let page = appearance(&app);
+        let cards = &page["sections"][3]["cards"];
+        assert_eq!(cards[0]["exportAction"]["id"], "appearance.exportTheme");
+        assert_eq!(cards[0]["exportAction"]["values"]["name"], "Harbor");
+        assert_eq!(cards[0]["exportAction"]["enabled"], true);
+        assert!(command(&mut app, &mut None, "settings.action",
+            &json!({"id":"appearance.exportTheme","values":{"name":"missing"}})).is_err());
+    }
+
 
     #[test]
     fn the_pcs_windows_target_is_listed_with_its_yaacd_and_update_now() {

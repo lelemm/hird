@@ -1320,6 +1320,14 @@ mod tests {
             );
         }
         assert_eq!(screen.app.ui.prefs().themes.selected, "Original palette");
+        // Export is its own hit target; it must not activate the neighbouring theme row.
+        struct CancelSave;
+        impl crate::platform::PlatformHooks for CancelSave {}
+        crate::platform::with_test_hooks(std::sync::Arc::new(CancelSave), || {
+            screen.click(Id::unique("settings.action.exportTheme.Fixture palette"));
+        });
+        assert_eq!(screen.app.ui.prefs().theme, ThemePref::System);
+        assert_eq!(screen.app.ui.prefs().themes.selected, "Original palette");
         screen.click(Id::unique("settings.row.theme.Fixture palette"));
         assert_eq!(screen.app.ui.prefs().theme, ThemePref::Custom);
         assert_eq!(screen.app.ui.prefs().themes.selected, "Fixture palette");
