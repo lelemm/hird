@@ -366,6 +366,9 @@ pub struct ProviderDescriptor {
     /// instance has no voice surface at all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcription: Option<super::TranscriptionOffer>,
+    /// Default effective image-generation backend verified by the live adapter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_generation_backend: Option<String>,
 }
 
 impl ProviderDescriptor {

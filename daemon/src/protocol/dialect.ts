@@ -46,6 +46,7 @@ export class Dialect {
   private threadFamilyRetention = false;
   private threadFamilyDelete = false;
   threadWake = false;
+  projectIconRead = false;
 
   constructor(private readonly hash: string) {}
 
@@ -71,6 +72,7 @@ export class Dialect {
     if (!this.threadFamilyRetention) withheld.push("threadFamilyRetention");
     if (!this.threadFamilyDelete) withheld.push("threadFamilyDelete");
     if (!this.threadWake) withheld.push("threadWake");
+    if (!this.projectIconRead) withheld.push("projectIconRead");
     return withheld.length ? new FeatureSet(withheld) : FeatureSet.FULL;
   }
 

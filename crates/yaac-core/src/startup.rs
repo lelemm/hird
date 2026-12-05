@@ -83,6 +83,7 @@ impl Snapshot {
                 revision: 0,
                 backend_origin: None,
                 models_read_at: None,
+                image_generation_backend: None,
                 transcription: None,
             }).collect();
             (entry, providers)
