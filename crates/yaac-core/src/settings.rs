@@ -26,6 +26,8 @@ pub enum Page {
     /// Targets (13).
     #[default]
     Targets,
+    /// Project registrations and icons.
+    Projects,
     /// Providers (17).
     Providers,
     /// The installation-owned skill catalog.
@@ -53,12 +55,13 @@ pub enum Page {
 
 impl Page {
     /// Every page, in navigation order.
-    pub const ALL: [Page; 13] = [Page::Targets, Page::Providers, Page::Skills, Page::Approvals, Page::Appearance, Page::Window, Page::Android, Page::Keyboard, Page::Terminal, Page::Notifications, Page::Hubs, Page::Advanced, Page::About];
+    pub const ALL: [Page; 14] = [Page::Targets, Page::Projects, Page::Providers, Page::Skills, Page::Approvals, Page::Appearance, Page::Window, Page::Android, Page::Keyboard, Page::Terminal, Page::Notifications, Page::Hubs, Page::Advanced, Page::About];
 
     /// The navigation label.
     pub fn label(self) -> &'static str {
         match self {
             Page::Targets => "Targets",
+            Page::Projects => "Projects",
             Page::Providers => "Providers",
             Page::Skills => "Skills",
             Page::Appearance => "Appearance",

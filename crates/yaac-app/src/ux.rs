@@ -1634,6 +1634,20 @@ pub(crate) fn menu_item(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, item:
     line_row(ui, p, rect, st, &LineRow { lead: Lead::Check(item.checked), label: &item.label, trailing: item.trailing.as_deref().map(|t| (t, None)), depth: 0 })
 }
 
+/// A project choice keeps the menu's usual check slot and adds a distinct artwork slot.
+pub(crate) fn project_menu_item(ui:&Ui,p:&Palette,rect:Rect,st:Interaction,item:&sheet::MenuItem,art:&crate::project_icons::MenuIcon)->Painted {
+    let painter=ui.painter();
+    row_back(painter,p,rect,st);
+    let a=anatomy(rect,true,0);
+    paint_lead(painter,p,a.lead,Lead::Check(item.checked),st);
+    let icon=Rect::from_center_size(pos2(a.text_x+8.,rect.center().y),Vec2::splat(16.));
+    crate::project_icons::paint_menu_icon(ui,p,icon,art);
+    let x=a.text_x+24.;
+    let lr=put(painter,elided(ui,&item.label,&font(text::UI),ink(p,st),a.right-x),x,a.line_top,text::UI.line,ink(p,st));
+    row_front(painter,p,rect,st);
+    Painted::same(rect).with_text(lr)
+}
+
 // ── The sidebar's top ────────────────────────────────────────────────────────────────────────
 
 /// The search field with Order and Group inside its end, and New beside it. Returns the

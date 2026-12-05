@@ -5537,6 +5537,7 @@ dependencies = [
  "tar",
  "tempfile",
  "tray-icon",
+ "unicode-segmentation",
  "ureq",
  "url",
  "yaac-code",
