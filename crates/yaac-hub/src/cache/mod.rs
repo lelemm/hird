@@ -951,3 +951,33 @@ mod ack_checkpoint_tests {
         assert!(cache.holds_position(&target, &thread, second).unwrap());
     }
 }
+
+#[cfg(test)]
+mod project_icon_cache_tests {
+    use super::*;
+
+    #[test]
+    fn cache_migration_keeps_offline_project_rows_and_variants_are_disposable() {
+        let dir=tempfile::tempdir().unwrap();
+        let db=dir.path().join("cache.sqlite");
+        {
+            let conn=Connection::open(&db).unwrap();
+            conn.execute_batch(SCHEMA).unwrap();
+            conn.execute_batch("PRAGMA user_version=3; INSERT INTO projects VALUES('offline','[]');").unwrap();
+        }
+        let mut cache=Cache::open(&db).unwrap();
+        assert_eq!(cache.target_row_count(&TargetId::new("offline")).unwrap(),1);
+        let data=vec![1;1024*1024];
+        for i in 0..5 {
+            cache.cache_project_icon_variant("key",&format!("d{i}"),64,&data).unwrap();
+        }
+        let reader=Cache::open_read_only(&db).unwrap();
+        assert!(reader.project_icon_variant("key","d0",64).unwrap().is_none());
+        assert_eq!(reader.project_icon_variant("key","d4",64).unwrap(),Some(data));
+        cache.replace_project_icon_snapshot(Default::default()).unwrap();
+        assert!(reader.project_icon_snapshot().unwrap().is_some());
+        assert!(reader.project_icon_variant("key","d4",64).unwrap().is_none());
+        cache.clear().unwrap();
+        assert!(reader.project_icon_snapshot().unwrap().is_none());
+    }
+}
