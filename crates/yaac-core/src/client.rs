@@ -192,6 +192,7 @@ enum Call {
     Explain(ThreadKey, ItemId, RequestId),
     Projects(TargetId),
     ProjectIcon(RpcId),
+    ProjectIconStatus(RpcId, OpId),
     ProjectIconList,
     ProjectCreate { target: TargetId, for_draft: Option<u64> },
     Find { query: String },
@@ -1379,6 +1380,30 @@ impl Client {
     fn on_result(&mut self, call: Call, result: Value) {
         match call {
             Call::ProjectIcon(id) => self.project_icon_replies.push((id, Ok(result))),
+            Call::ProjectIconStatus(id, op_id) => {
+                // Apply status on intake, not after pump: a progress notification following
+                // this response in the same pump is newer, even when it has the same stage.
+                let reply=match serde_json::from_value::<Option<attach::ProjectIconOperation>>(result.clone()) {
+                    Ok(Some(op)) if op.op_id==op_id => {
+                        if let Some(snapshot)=self.state.project_icons.as_mut() {
+                            if op.expected.is_some() || snapshot.operations.iter().any(|o|o.op_id==op_id) {
+                                snapshot.operations.retain(|o|o.op_id!=op_id);
+                                snapshot.operations.push(op);
+                            }
+                        }
+                        Ok(result)
+                    }
+                    Ok(None) => {
+                        if let Some(op)=self.state.project_icons.as_mut().and_then(|s|s.operations.iter_mut().find(|o|o.op_id==op_id)) {
+                            op.state="outcomeUnknown".into(); op.staging_id=None; op.manifest=None;
+                            op.error=Some("The hub no longer has a receipt. This attempt was not retried.".into());
+                        }
+                        Ok(result)
+                    }
+                    _=>Err("The hub returned an invalid operation receipt".into()),
+                };
+                self.project_icon_replies.push((id,reply));
+            }
             Call::ProjectIconList => self.state.project_icons = serde_json::from_value(result).ok(),
             Call::FamilyArchiveReview(request_id) => {
                 if let Some(review) = self.family_archive_review.as_mut().filter(|r| r.request_id == request_id) {
@@ -2516,7 +2541,7 @@ impl Client {
             }
             Call::CatalogList => self.state.catalog_error = Some(error.message.clone()),
             Call::CatalogEdit(id) => self.catalog_reply = Some((id, Err(error.message.clone()))),
-            Call::ProjectIcon(id) => self.project_icon_replies.push((id, Err(if error.code == ErrorCode::OutcomeUnknown {
+            Call::ProjectIcon(id) | Call::ProjectIconStatus(id,_) => self.project_icon_replies.push((id, Err(if error.code == ErrorCode::OutcomeUnknown {
                 format!("Outcome unknown: {}",error.message)
             } else {error.message.clone()}))),
             Call::ProjectIconList => self.state.project_icons = None,
@@ -4085,7 +4110,14 @@ impl Client {
     }
 
     pub fn project_icon_request(&mut self, method: &str, params: &impl serde::Serialize) -> RpcId {
-        self.request(method, json!(params), Call::ProjectIcon(RpcId::Number(self.next_id)))
+        let params=json!(params);
+        let id=RpcId::Number(self.next_id);
+        let call=if method==attach::names::PROJECT_ICON_STATUS {
+            serde_json::from_value::<attach::HubProjectIconStatusParams>(params.clone()).ok()
+                .map(|p|Call::ProjectIconStatus(id.clone(),p.op_id))
+                .unwrap_or_else(||Call::ProjectIcon(id))
+        } else {Call::ProjectIcon(id)};
+        self.request(method,params,call)
     }
 
     pub fn project_registration_request(&mut self, target: &TargetId, method: &str, params: &impl serde::Serialize) -> RpcId {
