@@ -254,12 +254,7 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
             }
         }
         }
-        sidebar["notice"].obj()?.let { notice ->
-            Row(Modifier.fillMaxWidth().background(c.input).padding(horizontal = 14.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                T(notice["label"].str, type.small, modifier = Modifier.weight(1f))
-                for (a in ActionItem.list(notice["actions"])) TextAction(a.label, a.enabled) { send("sidebar.action", mapOf("action" to a.id, "ids" to emptyList<String>())) }
-            }
-        }
+        SidebarNotice(sidebar, send)
         Footer(sidebar["footer"], send)
     }
 
