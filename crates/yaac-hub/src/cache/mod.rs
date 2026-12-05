@@ -253,8 +253,7 @@ impl Cache {
         } else if version == 3 && tables == 9 {
             // Preserve the last known registrations (including offline ones) when
             // introducing the icon library. This migration only adds a cache table.
-            conn.execute_batch(ICON_SCHEMA)?;
-            conn.pragma_update(None,"user_version",CACHE_SCHEMA)?;
+            conn.execute_batch(&format!("BEGIN IMMEDIATE; {ICON_SCHEMA} PRAGMA user_version={CACHE_SCHEMA}; COMMIT;"))?;
         } else if version != CACHE_SCHEMA {
             return Ok(None);
         }
