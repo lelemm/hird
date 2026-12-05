@@ -519,3 +519,84 @@ fn append(output: &ProjectIconOutput, bytes: &mut Vec<u8>, chunk: UploadReadResu
     }
     Ok(chunk.more)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yaac_protocol::{ProjectId, ThreadId};
+
+    fn key(n: u32) -> ProjectIconMatch {
+        ProjectIconMatch { target: TargetId::new(format!("target-{n}")), id: ProjectId::new(format!("project-{n}")), name: "Example".into() }
+    }
+
+    fn request() -> ProjectIconResolveParams {
+        ProjectIconResolveParams { caller: Address::new(&TargetId::new("caller"), &ThreadId::new("thread")),
+            project: Some(ProjectIconSelector { target: None, id: None, name: Some("Example".into()) }), cursor: None }
+    }
+
+    fn catalog(matches: &[ProjectIconMatch]) -> a::HubProjectIconListResult {
+        let mut catalog = a::HubProjectIconListResult::default();
+        let manifest = a::ProjectIconManifest { asset_revision: "rev".into(), digest: "digest".into(), has_transparency: false,
+            variants: vec![a::ProjectIconVariant { edge: None, width: 30, height: 20, byte_length: 7, sha256: "sha".into() }] };
+        catalog.states.insert("shared".into(), a::ProjectIconState::Set { manifest });
+        for m in matches {
+            catalog.bindings.push(a::ProjectIconBinding { registration: a::ProjectRegistrationKey {
+                target: m.target.clone(), project_id: m.id.clone() }, icon_key: "shared".into(),
+                binding_revision: "bind".into(), membership_revision: "members".into() });
+        }
+        catalog
+    }
+
+    #[test]
+    fn shared_matches_resolve_to_one_active_icon_and_bound_read_handle() {
+        let matches = vec![key(1), key(2)];
+        let catalog = catalog(&matches);
+        let p = request();
+        let (result, handle) = resolve(&catalog, &p, matches, Instant::now()).unwrap();
+        assert_eq!(result.total, 2);
+        assert_eq!(result.revision.as_deref(), Some("rev"));
+        let (id, handle) = handle.unwrap();
+        assert_eq!(result.handle.as_deref(), Some(id.as_str()));
+        assert_eq!(handle.caller, p.caller);
+        assert_eq!(handle.expected.asset_revision, "rev");
+        assert_eq!(result.variants[0].variant, "original");
+    }
+
+    #[test]
+    fn cleared_multiple_matches_are_ambiguous_and_cursor_is_caller_bound() {
+        let matches: Vec<_> = (0..12).map(key).collect();
+        let mut catalog = catalog(&matches);
+        catalog.states.insert("shared".into(), a::ProjectIconState::Cleared { asset_revision: "clear".into() });
+        let mut p = request();
+        let (first, handle) = resolve(&catalog, &p, matches.clone(), Instant::now()).unwrap();
+        assert!(handle.is_none());
+        assert_eq!(first.error_code.as_deref(), Some("project_ambiguous"));
+        assert_eq!(first.matches.len(), PAGE);
+        p.cursor = first.cursor;
+        let (next, _) = resolve(&catalog, &p, matches.clone(), Instant::now()).unwrap();
+        assert_eq!(next.matches.len(), 2);
+        assert!(next.cursor.is_none());
+        p.caller = Address::new(&TargetId::new("other"), &ThreadId::new("thread"));
+        assert!(resolve(&catalog, &p, matches, Instant::now()).is_err());
+    }
+
+    #[test]
+    fn unset_project_is_a_monogram_not_an_export() {
+        let (r, handle) = resolve(&a::HubProjectIconListResult::default(), &request(), vec![key(1)], Instant::now()).unwrap();
+        assert_eq!(r.monogram.as_deref(), Some("E"));
+        assert!(handle.is_none());
+    }
+
+    #[test]
+    fn generated_upload_checks_length_more_and_digest() {
+        let body = b"image bytes";
+        let output = ProjectIconOutput { upload_id: "upload".into(), size: body.len() as u64, sha256: format!("{:x}", Sha256::digest(body)) };
+        let chunk = |b: &[u8], more| UploadReadResult { present: true, data_base64: STANDARD.encode(b), size: output.size, media_type: None, more };
+        let mut bytes = Vec::new();
+        assert!(append(&output, &mut bytes, chunk(&body[..5], true)).unwrap());
+        assert!(!append(&output, &mut bytes, chunk(&body[5..], false)).unwrap());
+        assert_eq!(bytes, body);
+        assert!(append(&output, &mut Vec::new(), chunk(b"bad image!!", false)).is_err());
+        assert!(append(&output, &mut Vec::new(), chunk(b"", true)).is_err());
+    }
+}
