@@ -342,6 +342,8 @@ messages, with the toolbar. A11f the timeline beside a long thread, with a dash 
 - The buttons sit on their own row under the field (the desktop's rule below 500 points): **+**
   attach, **Queue** (filled), **Send now** (touch and hold says whether it joins the turn or
   interrupts it), **Stop**. The field grows to five lines, then scrolls.
+- Opening or returning to a thread does not focus the composer or raise the soft keyboard.
+  Tap the field or choose an explicit typing action (such as editing a queued message).
 - On a touch keyboard, Enter adds a line. The send key setting applies with a hardware keyboard.
 - Bubbles: "Sending…"; **not sent** with Edit and Retry; and **outcome unknown** with Edit and
   Dismiss.

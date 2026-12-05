@@ -1815,6 +1815,10 @@ impl YaacApp {
 
     /// Open a thread without touching the history (Back and Forward use this).
     fn open_here(&mut self, key: &ThreadKey, item: Option<ItemId>) {
+        // A request to type belongs to the previous editor, not the thread being opened.
+        if self.ui.platform == yaac_core::input::Platform::Android {
+            self.ui.focus_composer = false;
+        }
         self.client.open(key);
         #[cfg(feature = "hub")]
         if let Some(hub) = &mut self.hub { hub.startup.changed(); }
@@ -1835,9 +1839,11 @@ impl YaacApp {
 
     /// The caret goes to the open thread's composer (D149, P171) — only when it can be typed in:
     /// shown (not read-only, not on a stopped distro), not dimmed by a request waiting for an
-    /// answer, and no card has the keyboard.
+    /// answer, and no card has the keyboard. Android navigation must not raise the IME.
     fn type_here(&mut self) {
-        if self.ui.settings || self.ui.focus_card.is_some() {
+        if self.ui.settings || self.ui.focus_card.is_some()
+            || self.ui.platform == yaac_core::input::Platform::Android
+        {
             return;
         }
         let Some(key) = self.client.state.selected_thread().cloned() else { return };
