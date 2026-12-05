@@ -189,6 +189,9 @@ pub(super) fn view(app: &YaacApp) -> Value {
             "actions": [available(action(&format!("projects.add:{id}"), "Add project…", true), reason)]
         })));
     }
+    if !flow.kind.is_empty() && flow.target.as_ref().is_none_or(|target|app.client.state.target(target).is_none()) {
+        sections.push(section("project-operation","Project operation",vec![flow_row(app,&flow,&snapshot)]));
+    }
     let mut recovered: Vec<_> = snapshot["alternatives"].as_array().into_iter().flatten()
         .filter(|a| !snapshot["bindings"].as_array().into_iter().flatten().any(|b| b["iconKey"] == a["iconKey"]))
         .map(|a| json!({"id":a["id"],"label":a["sourceLabel"],"detail":"Recovered icon · registration removed",
@@ -199,6 +202,34 @@ pub(super) fn view(app: &YaacApp) -> Value {
         else if flow.pending.is_some() { recovered.push(json!({"id":"recovered-pending","detail":"Dismissing…"})); }
     }
     if !recovered.is_empty() { sections.push(section("recovered-icons", "Recovered icons", recovered)); }
+    let recovery_available = flow.kind.is_empty() && flow.pending.is_none()
+        && !app.project_icons.busy() && app.project_icons.preview.is_none();
+    let recovery_rows: Vec<_> = app.project_icons.recoveries(&app.client).into_iter().map(|recovery| {
+        let mut actions = Vec::new();
+        if recovery.reviewable {
+            actions.push(args(action("projects.recoverGeneration", "Review…", recovery_available),
+                json!({"operation":recovery.op_id})));
+        }
+        if recovery.cancellable {
+            actions.push(args(action("projects.cancelRecoveredGeneration", "Cancel attempt", recovery_available),
+                json!({"operation":recovery.op_id})));
+        }
+        if recovery.uncertain {
+            actions.push(args(action("projects.dismissRecovery", "Dismiss notice", recovery_available),
+                json!({"operation":recovery.op_id})));
+        }
+        json!({"id":format!("generation-recovery:{}",recovery.op_id),"label":recovery.project,
+            "detail":recovery.status,"actions":actions})
+    }).collect();
+    if !recovery_rows.is_empty() {
+        let mut recovery_rows = recovery_rows;
+        if flow.kind.is_empty() {
+            if let Some(error) = &app.project_icons.error {
+                recovery_rows.push(json!({"id":"generation-recovery-error","detail":error}));
+            }
+        }
+        sections.push(section("generation-recovery", "Recovered generation", recovery_rows));
+    }
     if !snapshot.is_null() {
         sections.push(section("generation", "Icon generation", vec![json!({"id":"generator","detail": if flow.pending_kind == "generator" && flow.kind.is_empty() {flow.error.clone()} else {None}, "fields":[generator_field(app, &generators)]})]));
     }
@@ -218,6 +249,7 @@ fn flow_row(app: &YaacApp, f: &Flow, snapshot: &Value) -> Value {
         "removeIcon" => "Remove icon",
         "choose" => "Choose icon",
         "generate" => "Generate icon",
+        "recover" => "Recovered generation",
         "review" => "Review shared icon",
         _ => "Project icon",
     };
@@ -240,7 +272,7 @@ fn flow_row(app: &YaacApp, f: &Flow, snapshot: &Value) -> Value {
         }
     }
     if let Some(p) = p {
-        if matches!(f.kind.as_str(), "remove" | "removeIcon" | "choose" | "generate" | "review") {
+        if matches!(f.kind.as_str(), "remove" | "removeIcon" | "choose" | "generate" | "review" | "recover") {
             detail.push_str(&format!("\n{} on {}\n{}", p.name, app.client.state.target_name(&p.target), p.folder));
             let others = members(app, snapshot, p);
             if !others.is_empty() { detail.push_str(&format!("\nShared with:\n{}", others.join("\n"))); }
@@ -248,7 +280,7 @@ fn flow_row(app: &YaacApp, f: &Flow, snapshot: &Value) -> Value {
     }
     let preview = app.project_icons.preview.as_ref().filter(|preview| f.project.as_deref() == Some(preview.project.as_str()));
     let mut previews = Vec::new();
-    if matches!(f.kind.as_str(), "choose" | "generate" | "review") {
+    if matches!(f.kind.as_str(), "choose" | "generate" | "review" | "recover") {
         if let Some(error) = &app.project_icons.error { detail.push_str(&format!("\n{error}")); }
         if let Some(preview) = preview {
             if !preview.manifest.has_transparency { detail.push_str("\nThis image has an opaque background."); }
@@ -271,7 +303,7 @@ fn flow_row(app: &YaacApp, f: &Flow, snapshot: &Value) -> Value {
                 actions.push(with(args(action("projects.dismissAlternative","Dismiss alternative…",!app.project_icons.busy()),json!({"alternative":f.alternative})),
                     json!({"kind":"danger","confirm":{"title":"Dismiss alternative?","text":"The current icon is kept. This permanently removes the recovered alternative.","ok":"Dismiss alternative"}})));
             } else {
-                actions.push(action("projects.discardPreview", if f.kind == "generate" {"Try again"} else {"Choose another file…"}, !app.project_icons.busy()));
+                actions.push(action("projects.discardPreview", match f.kind.as_str() {"generate"=>"Try again","recover"=>"Discard preview",_=>"Choose another file…"}, !app.project_icons.busy()));
             }
         } else if let Some(g) = app.project_icons.generation.as_ref() {
             detail.push_str(match g.status.as_str() {
@@ -318,11 +350,11 @@ fn flow_row(app: &YaacApp, f: &Flow, snapshot: &Value) -> Value {
             if f.show_instructions { detail.push_str("\n"); detail.push_str(INSTRUCTIONS); }
             actions.push(primary(submit(args(action("projects.generateStart","Generate",destination.is_some()),json!({"generator":selected.to_string()})),false)));
         }
-        "review" => {}
+        "review" | "recover" => {}
         _ => actions.push(primary(submit(action("projects.submit", "Save", true), false))),
     }
     }
-    actions.push(with(cancel("projects.cancel", "Cancel"),json!({"enabled":f.pending.is_none() && (!app.project_icons.busy() || app.project_icons.generation.is_some())})));
+    actions.push(with(cancel("projects.cancel", if f.kind == "recover" && preview.is_none() && !app.project_icons.busy() {"Close"} else {"Cancel"}),json!({"enabled":f.pending.is_none() && (!app.project_icons.busy() || app.project_icons.generation.is_some())})));
     for action in &mut actions {
         if action["values"].is_null() { action["values"] = json!({}); }
         action["values"]["flowSerial"] = json!(f.serial);
@@ -394,13 +426,13 @@ pub(super) fn command(app: &mut YaacApp, id: &str, values: &Value) -> Result<(),
     let mut f = flow(app);
     let (action_id, arg) = id.strip_prefix("projects.").unwrap_or(id).split_once(':').unwrap_or((id.strip_prefix("projects.").unwrap_or(id), ""));
     let state = &app.client.state;
-    if !state.hub.attached && !matches!(action_id,"cancel"|"instructions") {
+    if !state.hub.attached && !matches!(action_id,"cancel"|"instructions"|"dismissRecovery") {
         return Err("The hub is reconnecting. Wait for the current Projects view.".into());
     }
     if values["flowSerial"].as_u64().is_some_and(|serial| serial != f.serial) {
         return Err("This Projects flow has changed. Review the current action.".into());
     }
-    if matches!(action_id,"add"|"rename"|"folder"|"remove"|"removeIcon"|"choose"|"generate"|"review")
+    if matches!(action_id,"add"|"rename"|"folder"|"remove"|"removeIcon"|"choose"|"generate"|"review"|"recoverGeneration"|"cancelRecoveredGeneration"|"dismissRecovery")
         && (app.project_icons.busy() || app.project_icons.preview.is_some() || f.pending.is_some() || f.picker.is_some() || !f.kind.is_empty()) {
         return Err("Finish or cancel the current Projects operation first.".into());
     }
@@ -432,7 +464,7 @@ pub(super) fn command(app: &mut YaacApp, id: &str, values: &Value) -> Result<(),
                 app.project_icons.cancel_generation(&mut app.client);
                 return Ok(());
             }
-            if matches!(f.kind.as_str(),"choose"|"generate"|"review") && app.project_icons.busy() {
+            if matches!(f.kind.as_str(),"choose"|"generate"|"review"|"recover") && app.project_icons.busy() {
                 return Err("An icon operation is still in progress.".into());
             }
             if app.project_icons.preview.is_some() {
@@ -443,6 +475,28 @@ pub(super) fn command(app: &mut YaacApp, id: &str, values: &Value) -> Result<(),
         "instructions" => {
             remember_fields(&mut f, values);
             f.show_instructions = !f.show_instructions;
+        }
+        "recoverGeneration" | "cancelRecoveredGeneration" | "dismissRecovery" => {
+            let operation: yaac_protocol::OpId = serde_json::from_value(values["operation"].clone())
+                .map_err(|_|"Invalid generation receipt.")?;
+            let recovery = app.project_icons.recoveries(&app.client).into_iter()
+                .find(|r|r.op_id == operation).ok_or("This generation receipt is no longer available.")?;
+            match action_id {
+                "recoverGeneration" if recovery.reviewable => {
+                    let project = recovery.project_id.as_deref().and_then(|id|state.project(id))
+                        .ok_or("The registration is no longer available.")?;
+                    let target = project.target.clone();
+                    let project = project.id.clone();
+                    app.project_icons.recover_generation(&mut app.client,&operation);
+                    f = Flow {target:Some(target),project:Some(project),kind:"recover".into(),
+                        serial:f.serial+1,..Default::default()};
+                }
+                "cancelRecoveredGeneration" if recovery.cancellable => {
+                    app.project_icons.cancel_recovered(&mut app.client,&operation);
+                }
+                "dismissRecovery" if recovery.uncertain => { app.project_icons.dismiss_recovery(&operation); }
+                _ => return Err("The generation receipt changed. Review its current status.".into())
+            }
         }
         "setGenerator" => {
             if app.project_icons.busy() { return Err("Finish the current icon operation first.".into()); }
@@ -650,4 +704,41 @@ fn generator_field(app: &YaacApp, choices: &[(Value,String)]) -> Value {
     }
     with(choice("generator","Generate icons with",Some(&selected.to_string()),"projects.setGenerator",options),
         json!({"enabled": app.client.state.hub.attached && flow(app).pending.is_none() && !app.project_icons.busy()}))
+}
+
+#[cfg(test)]
+#[test]
+fn recovered_candidate_accepts_membership_only_scope_review_without_generation() {
+    use yaac_protocol::attach::project_icons::ProjectIconState;
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::demo_app(&ctx);
+    app.ui.platform = yaac_core::input::Platform::Android;
+    app.ui.settings = true;
+    app.ui.settings_page = Page::Projects;
+    crate::project_icons::demo_fixture(&mut app);
+    let project = app.client.state.projects.iter()
+        .find(|p|crate::project_icons::binding(&app.client.state,&p.id)
+            .is_some_and(|b|matches!(app.client.state.project_icons.as_ref().unwrap().states.get(&b.icon_key),Some(ProjectIconState::Set{..}))))
+        .expect("fixture project").clone();
+    let expected = crate::project_icons::expectation(&app.client.state,&project.id).unwrap();
+    let key = crate::project_icons::binding(&app.client.state,&project.id).unwrap().icon_key.clone();
+    let ProjectIconState::Set {manifest} = &app.client.state.project_icons.as_ref().unwrap().states[&key] else {panic!("fixture icon")};
+    app.project_icons.preview = Some(crate::project_icons::Preview {
+        project:project.id.clone(),expected:expected.clone(),staging_id:"recovered-stage".into(),
+        manifest:manifest.clone(),recovered_alternative_id:None,variants:Default::default(),expires_at:None,
+    });
+    let binding = app.client.state.project_icons.as_mut().unwrap().bindings.iter_mut()
+        .find(|b|b.registration == expected.registration).unwrap();
+    binding.membership_revision = "membership-reviewed".into();
+    let f = Flow {target:Some(project.target.clone()),project:Some(project.id.clone()),
+        kind:"recover".into(),serial:1,..Default::default()};
+    save(&app,f);
+    let refreshed = expectation(&snapshot(&app),&project).unwrap().to_string();
+    command(&mut app,"projects.refreshScope",&json!({"expected":refreshed,"flowSerial":1})).unwrap();
+    let candidate = app.project_icons.preview.as_ref().unwrap();
+    assert_eq!(candidate.staging_id,"recovered-stage");
+    assert_eq!(candidate.expected.membership_revision,"membership-reviewed");
+    assert_eq!(candidate.expected.asset_revision,expected.asset_revision);
+    assert_eq!(candidate.expected.binding_revision,expected.binding_revision);
+    assert!(app.project_icons.generation.is_none());
 }
