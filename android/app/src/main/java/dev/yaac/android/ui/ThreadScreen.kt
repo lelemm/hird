@@ -373,7 +373,7 @@ fun ThreadScreen(
                 && (chatVisible || action.id !in listOf("expand-all", "collapse-all"))
         }
         val related = ActionItem("nav.agents", agents["title"].text ?: "Related agents", true, null, false, null, emptyList(), false)
-            .takeIf { agents["visible"].flag() && agentEntries.isEmpty() }
+            .takeIf { agents["visible"].flag() && (!chatVisible || agentEntries.isEmpty()) }
         val addSide = ActionItem("nav.addSide", "Files, Terminal or Browser", true, null, false, null, emptyList(), false)
             .takeIf { canAddSide && !expanded }
         val actions = ActionItem.list(selected?.get("actions")) + threadCommands + listOfNotNull(addSide, related)
