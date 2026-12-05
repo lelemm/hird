@@ -11,6 +11,7 @@ import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.invalidateDraw
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.yaac.android.core.double
 import dev.yaac.android.core.get
@@ -26,6 +27,30 @@ class YaacMetrics(private val design: JsonElement?, val compact: Boolean) {
         design[group][name].double?.toFloat() ?: fallback
 
     fun dp(group: String, name: String, fallback: Float) = number(group, name, fallback).dp
+
+    val zero = Dp(0f)
+    val hairline = dp("line", "hairline", 1f)
+    val mediumWidth = dp("phone", "mediumWidth", 600f)
+    val expandedWidth = dp("phone", "expandedWidth", 840f)
+    val expandedListWidth = dp("phone", "expandedListWidth", 340f)
+    val startupStatusInset = dp("phone", "startupStatusInset", 60f)
+    val prDescriptionHeight = dp("phone", "prDescriptionHeight", 110f)
+    val fileMinWidth = dp("phone", "fileMinWidth", 400f)
+    val fileMaxWidth = dp("phone", "fileMaxWidth", 2400f)
+
+    private fun composerControl(name: String, fallback: Float) =
+        (design["phone"]["composerControls"][name].double?.toFloat() ?: fallback).dp
+
+    val composerButtonHeight = composerControl("buttonHeight", 40f)
+    val composerIconHit = composerControl("iconHit", 44f)
+    val composerButtonPadX = composerControl("buttonPadX", 18f)
+    val composerButtonPadY = composerControl("buttonPadY", 9f)
+    val composerMenuInset = composerControl("menuInset", 20f)
+    val composerMenuTitleGap = composerControl("menuTitleGap", 10f)
+    val composerMenuCheckSlot = composerControl("menuCheckSlot", 28f)
+    val composerMenuCheck = composerControl("menuCheck", 18f)
+    val modelCaret = composerControl("caret", 10f)
+    val modelCaretGap = composerControl("caretGap", 3f)
 
     val hair = dp("space", "hair", 2f)
     val xs = dp("space", "xs", 4f)

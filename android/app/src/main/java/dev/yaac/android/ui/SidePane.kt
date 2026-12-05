@@ -335,7 +335,7 @@ private fun SideTab(
     Row(Modifier.padding(end = metrics.xs).widthIn(min = min, max = max).heightIn(min = metrics.touch)
         .clip(RoundedCornerShape(metrics.controlRadius)).background(if (selected) c.canvas else c.panel)
         .tapAndHold(onClick, onHold).semantics { contentDescription = Tabs.describe(info, selected) }
-        .padding(start = metrics.s, end = if (onClose != null) 0.dp else metrics.s),
+        .padding(start = metrics.s, end = if (onClose != null) metrics.zero else metrics.s),
         horizontalArrangement = Arrangement.spacedBy(metrics.xs), verticalAlignment = Alignment.CenterVertically) {
         when (info.mark) {
             TabMark.Loading -> Icon(YIcon.Spinner, c.muted, size = metrics.icon)

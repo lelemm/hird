@@ -114,7 +114,7 @@ private fun RunningCommands(strip: JsonObject?, type: YaacType, act: (ActionItem
     strip ?: return
     val c = LocalYaac.current
     Row(Modifier.fillMaxWidth().clickable { act(ActionItem("toggleCommands", "", true, null, false, null, emptyList(), false)) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        T(strip["title"].str, type.ui.copy(fontSize = 15.sp), weight = FontWeight.SemiBold)
+        T(strip["title"].str, type.composerAction, weight = FontWeight.SemiBold)
     }
     for (r in strip["rows"].objects) {
         Row(Modifier.fillMaxWidth().padding(start = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -437,7 +437,11 @@ private fun ControlRow(composer: JsonObject, act: (ActionItem) -> Unit, logo: Pa
                     "fork" -> Icon(YIcon.Fork, c.text, size = 17.dp, strokeWidth = 1.7f)
                     else -> T(a.label, type.ui.copy(fontSize = 14.sp), ink, maxLines = 1)
                 }
-                if (a.children.isNotEmpty() && ctl["id"].str == "model") { Spacer(Modifier.width(3.dp)); Icon(YIcon.CaretDown, ink, size = 10.dp) }
+                if (a.children.isNotEmpty() && ctl["id"].str == "model") {
+                    val metrics = LocalMetrics.current
+                    Spacer(Modifier.width(metrics.modelCaretGap))
+                    Icon(YIcon.ModelCaret, ink, size = metrics.modelCaret)
+                }
             }
         }
         composer["contextPercent"].double?.let {

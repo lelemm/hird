@@ -263,7 +263,7 @@ fun AgentsSheet(view: JsonElement?, send: (String, Any?) -> Unit, onDismiss: () 
                 for (e in body) Entry(e)
             }
             if (foot.isNotEmpty()) {
-                Box(Modifier.fillMaxWidth().height(1.dp).background(c.rule))
+                Box(Modifier.fillMaxWidth().height(metrics.hairline).background(c.rule))
                 for (e in foot) Entry(e)
             }
         }

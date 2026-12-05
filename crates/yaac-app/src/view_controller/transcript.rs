@@ -1079,7 +1079,7 @@ fn pinned_wake(app: &YaacApp, key: &ThreadKey) -> Option<Value> {
     }
     let focus_token = app.ui.focus_wake.as_ref()
         .filter(|(thread, schedule_id)| thread == key && schedule_id == &schedule.id)
-        .map(|_| format!("{}:{id}", app.ui.wake_focus_serial));
+        .map(|_| format!("{}:{id}", app.ui.transcript_focus_serial));
     let mut row = json!({ "id": id, "kind": "wakeSchedule", "title": card.title,
         "status": timing, "actions": [stop], "focusToken": focus_token });
     publish_fallback(&mut row);
@@ -1168,8 +1168,8 @@ fn conversation(app: &YaacApp, map: &AttentionMap, markdown: &mut super::markdow
         transcript.and_then(|t| t.item(id).map(row_id)).or_else(|| yaac_core::copies::find(state, key, id).map(|c| c.id()))
     });
     let focus_token = focus.as_ref().map(|id| {
-        if app.ui.platform == yaac_core::input::Platform::Android && app.ui.wake_focus_serial != 0 {
-            format!("{}:{id}", app.ui.wake_focus_serial)
+        if app.ui.platform == yaac_core::input::Platform::Android && app.ui.transcript_focus_serial != 0 {
+            format!("{}:{id}", app.ui.transcript_focus_serial)
         } else { id.to_string() }
     });
     let anchor_token = restore.map(|a| format!("{}:{}", a.offset, a.item));
@@ -1372,6 +1372,9 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
                 yaac_core::timeline::markers(t, &prompts, &blocks).iter().any(|marker| marker.item == &id)
             });
         if indexed || local {
+            if app.ui.platform == yaac_core::input::Platform::Android {
+                app.ui.transcript_focus_serial += 1;
+            }
             app.ui.focus_wake = None;
             app.ui.focus_card = None;
             app.ui.scroll_to = Some(id.clone());
@@ -1434,7 +1437,7 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
         app.apply(vec![action]);
         if act == "openWakeSchedule" {
             app.ui.focus_card = None;
-            app.ui.wake_focus_serial += 1;
+            app.ui.transcript_focus_serial += 1;
         }
         return Ok(());
     }
@@ -1771,7 +1774,12 @@ mod tests {
         command(&mut app, "transcript.prompt", &json!({ "id": "compact-mid" })).unwrap();
         assert_eq!(view(&app, &map, &mut md)["focusId"], "compact-mid");
         command(&mut app, "transcript.prompt", &json!({ "id": "c-prompt-1" })).unwrap();
-        assert_eq!(view(&app, &map, &mut md)["focusId"], "c-prompt-1");
+        let first = view(&app, &map, &mut md);
+        assert_eq!(first["focusId"], "c-prompt-1");
+        command(&mut app, "transcript.prompt", &json!({ "id": "c-prompt-1" })).unwrap();
+        let repeated = view(&app, &map, &mut md);
+        assert_eq!(repeated["focusId"], first["focusId"]);
+        assert_ne!(repeated["focusToken"], first["focusToken"]);
     }
 
     #[test]

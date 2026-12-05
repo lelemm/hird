@@ -248,7 +248,7 @@ internal fun SettingsRow(row: JsonObject, prefix: String, drafts: MutableMap<Str
     }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val width = maxWidth
-        val cluster = (metrics.touch + metrics.xxl * 2) * rest.size + if (toggle == null) 0.dp else metrics.touch
+        val cluster = (metrics.touch + metrics.xxl * 2) * rest.size + if (toggle == null) metrics.zero else metrics.touch
         val inline = fields.isEmpty() && !form &&
             width >= metrics.dp("settings", "nameColumnMin", 200f) + cluster
         val flow = if (form) Modifier.clip(RoundedCornerShape(metrics.cardRadius)).background(c.panel).padding(metrics.panelInset) else Modifier

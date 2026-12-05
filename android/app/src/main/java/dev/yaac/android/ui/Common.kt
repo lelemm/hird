@@ -124,7 +124,7 @@ fun IconButton(icon: YIcon, description: String, tint: Color = LocalYaac.current
     val metrics = LocalMetrics.current
     val composer = LocalComposerChrome.current
     Box(
-        Modifier.size(if (composer) 44.dp else metrics.touch).clip(RoundedCornerShape(metrics.controlRadius)).clickable(enabled = enabled, onClickLabel = description, onClick = onClick)
+        Modifier.size(if (composer) metrics.composerIconHit else metrics.touch).clip(RoundedCornerShape(metrics.controlRadius)).clickable(enabled = enabled, onClickLabel = description, onClick = onClick)
             // Read by TalkBack (K04), and how tests find the icon.
             .semantics { contentDescription = description }
             .alpha(if (enabled) 1f else 0.4f),
@@ -143,27 +143,27 @@ fun PrimaryButton(label: String, enabled: Boolean = true, modifier: Modifier = M
     // software-rendered emulator.
     val a = if (enabled) 1f else 0.45f
     Box(
-        modifier.heightIn(min = if (composer) 40.dp else metrics.touch)
+        modifier.heightIn(min = if (composer) metrics.composerButtonHeight else metrics.touch)
             .clip(RoundedCornerShape(metrics.controlRadius)).background(c.accent.copy(alpha = a))
-            .clickable(interactionSource = null, indication = indication, enabled = enabled, onClick = onClick).padding(horizontal = if (composer) 18.dp else metrics.l, vertical = if (composer) 9.dp else metrics.xs),
+            .clickable(interactionSource = null, indication = indication, enabled = enabled, onClick = onClick).padding(horizontal = if (composer) metrics.composerButtonPadX else metrics.l, vertical = if (composer) metrics.composerButtonPadY else metrics.xs),
         contentAlignment = Alignment.Center,
     ) {
         val style = LocalType.current.ui
         val ink = if (enabled) c.onAccent else c.onAccent.copy(alpha = 0.7f)
-        T(label, if (composer) style.copy(fontSize = 15.sp) else style, ink, weight = FontWeight.Bold,
+        T(label, if (composer) LocalType.current.composerAction else style, ink, weight = FontWeight.Bold,
             maxLines = if (composer) 1 else Int.MAX_VALUE)
     }
 }
 
 /** A plain text button: no outline, no fill. */
 @Composable
-fun TextAction(label: String, enabled: Boolean = true, color: Color = LocalYaac.current.text, modifier: Modifier = Modifier, style: TextStyle = if (LocalComposerChrome.current) LocalType.current.ui.copy(fontSize = 15.sp) else LocalType.current.ui, onClick: () -> Unit) {
+fun TextAction(label: String, enabled: Boolean = true, color: Color = LocalYaac.current.text, modifier: Modifier = Modifier, style: TextStyle = if (LocalComposerChrome.current) LocalType.current.composerAction else LocalType.current.ui, onClick: () -> Unit) {
     val metrics = LocalMetrics.current
     val composer = LocalComposerChrome.current
     Box(
-        modifier.heightIn(min = if (composer) 40.dp else metrics.touch)
+        modifier.heightIn(min = if (composer) metrics.composerButtonHeight else metrics.touch)
             .clip(RoundedCornerShape(metrics.controlRadius)).clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = if (composer) 12.dp else metrics.m, vertical = if (composer) 9.dp else metrics.xs),
+            .padding(horizontal = metrics.m, vertical = if (composer) metrics.composerButtonPadY else metrics.xs),
         contentAlignment = Alignment.Center,
     ) {
         val ink = if (enabled) color else if (composer) color.copy(alpha = 0.45f) else LocalYaac.current.unavailable
@@ -208,7 +208,7 @@ internal fun YaacSheet(onDismiss: () -> Unit, content: @Composable ColumnScope.(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = c.raised, contentColor = c.text, tonalElevation = 0.dp, scrimColor = c.scrim,
+        containerColor = c.raised, contentColor = c.text, tonalElevation = metrics.zero, scrimColor = c.scrim,
         shape = RoundedCornerShape(topStart = metrics.sheetRadius, topEnd = metrics.sheetRadius),
         sheetMaxWidth = metrics.dp("commander", "width", 600f),
         content = content,
@@ -228,7 +228,7 @@ fun ActionSheet(title: String?, items: List<ActionItem>, onDismiss: () -> Unit, 
         LazyColumn(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = metrics.m)) {
             if (!title.isNullOrEmpty()) item {
                 T(title, LocalType.current.heading, modifier = Modifier
-                    .padding(horizontal = if (composer) 20.dp else metrics.panelInset, vertical = if (composer) 10.dp else metrics.s)
+                    .padding(horizontal = if (composer) metrics.composerMenuInset else metrics.panelInset, vertical = if (composer) metrics.composerMenuTitleGap else metrics.s)
                     .semantics { heading() })
             }
             items(rows) { (item, depth) ->
@@ -271,8 +271,8 @@ private fun MenuGroup(item: ActionItem, checked: Boolean, depth: Int) {
 private fun MenuCheck(checked: Boolean) {
     val metrics = LocalMetrics.current
     val composer = LocalComposerChrome.current
-    Box(Modifier.width(if (composer) 28.dp else metrics.icon + metrics.s)) {
-        if (checked) DesignIcon("check", LocalYaac.current.text, size = if (composer) 18.dp else metrics.icon)
+    Box(Modifier.width(if (composer) metrics.composerMenuCheckSlot else metrics.icon + metrics.s)) {
+        if (checked) DesignIcon("check", LocalYaac.current.text, size = if (composer) metrics.composerMenuCheck else metrics.icon)
     }
 }
 
@@ -286,9 +286,9 @@ private fun ActionMenuRow(item: ActionItem, showCheck: Boolean, depth: Int, onCl
     val c = LocalYaac.current
     val metrics = LocalMetrics.current
     val composer = LocalComposerChrome.current
-    val rowHeight = if (composer) 48.dp else if (item.detail == null) metrics.oneLine else metrics.twoLine
-    val inset = if (composer) 20.dp else metrics.panelInset
-    val pad = if (composer) 8.dp else metrics.xs
+    val rowHeight = if (composer) metrics.touch else if (item.detail == null) metrics.oneLine else metrics.twoLine
+    val inset = if (composer) metrics.composerMenuInset else metrics.panelInset
+    val pad = if (composer) metrics.s else metrics.xs
     Row(
         Modifier.fillMaxWidth().heightIn(min = maxOf(metrics.touch, rowHeight))
             .clickable(enabled = item.enabled, onClick = onClick)
@@ -304,7 +304,7 @@ private fun ActionMenuRow(item: ActionItem, showCheck: Boolean, depth: Int, onCl
                 else -> c.text
             }
             val type = LocalType.current.ui
-            T(item.label, if (composer) type.copy(fontSize = 15.sp) else type, color)
+            T(item.label, if (composer) LocalType.current.composerAction else type, color)
             item.detail?.let { T(it, LocalType.current.small, c.muted) }
         }
     }
@@ -487,7 +487,7 @@ private fun PullRequestForm(data: JsonObject, id: String, instance: String, valu
         Spacer(Modifier.height(metrics.m))
         T(label, type.small, c.muted)
         BasicTextField(value, set, enabled = !busy, singleLine = lines == 1, textStyle = type.ui.copy(color = c.text), cursorBrush = SolidColor(c.text),
-            modifier = Modifier.fillMaxWidth().padding(top = 4.dp).clip(RoundedCornerShape(metrics.controlRadius)).background(c.input).padding(metrics.m).heightIn(min = if (lines > 1) 110.dp else 0.dp))
+            modifier = Modifier.fillMaxWidth().padding(top = metrics.xs).clip(RoundedCornerShape(metrics.controlRadius)).background(c.input).padding(metrics.m).heightIn(min = if (lines > 1) metrics.prDescriptionHeight else metrics.zero))
     }
     Row(Modifier.fillMaxWidth().padding(top = metrics.s), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.heightIn(min = metrics.touch).clickable(enabled = !data["creating"].flag()) { values["draft"] = !(values["draft"] as? Boolean ?: false) }.padding(vertical = metrics.xs), verticalAlignment = Alignment.CenterVertically) {

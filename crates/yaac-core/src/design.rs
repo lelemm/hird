@@ -97,6 +97,12 @@ pub mod phone {
     use super::{Type, row, space, text};
 
     pub const MEDIUM_WIDTH: f32 = 600.0;
+    pub const EXPANDED_WIDTH: f32 = 840.0;
+    pub const EXPANDED_LIST_WIDTH: f32 = 340.0;
+    pub const STARTUP_STATUS_INSET: f32 = 60.0;
+    pub const PR_DESCRIPTION_HEIGHT: f32 = 110.0;
+    pub const FILE_MIN_WIDTH: f32 = 400.0;
+    pub const FILE_MAX_WIDTH: f32 = 2400.0;
     pub const TOUCH: f32 = 48.0;
     pub const ONE: f32 = TOUCH;
     pub const TWO: f32 = row::TWO + space::S;
@@ -113,6 +119,17 @@ pub mod phone {
     pub const COMPOSER_MESSAGE: Type = Type { size: 16.0, line: 23.0, ..text::MESSAGE };
     pub const COMPOSER_UI: Type = Type { line: 19.0, ..text::UI };
     pub const COMPOSER_MONO: Type = Type { line: 18.0, ..text::MONO };
+    pub const COMPOSER_ACTION_SIZE: f32 = 15.0;
+    pub const COMPOSER_BUTTON_HEIGHT: f32 = 40.0;
+    pub const COMPOSER_ICON_HIT: f32 = 44.0;
+    pub const COMPOSER_BUTTON_PAD_X: f32 = 18.0;
+    pub const COMPOSER_BUTTON_PAD_Y: f32 = 9.0;
+    pub const COMPOSER_MENU_INSET: f32 = 20.0;
+    pub const COMPOSER_MENU_TITLE_GAP: f32 = 10.0;
+    pub const COMPOSER_MENU_CHECK_SLOT: f32 = 28.0;
+    pub const COMPOSER_MENU_CHECK: f32 = 18.0;
+    pub const COMPOSER_CARET: f32 = 10.0;
+    pub const COMPOSER_CARET_GAP: f32 = 3.0;
 }
 
 /// Corner radii.
@@ -445,7 +462,11 @@ fn shadow_json(s: Shadow) -> Value {
 /// a renderer that finds no value for a key keeps its default.
 pub fn metrics() -> Value {
     let phone = json!({
-        "mediumWidth": phone::MEDIUM_WIDTH, "touch": phone::TOUCH, "one": phone::ONE,
+        "mediumWidth": phone::MEDIUM_WIDTH, "expandedWidth": phone::EXPANDED_WIDTH,
+        "expandedListWidth": phone::EXPANDED_LIST_WIDTH, "startupStatusInset": phone::STARTUP_STATUS_INSET,
+        "prDescriptionHeight": phone::PR_DESCRIPTION_HEIGHT,
+        "fileMinWidth": phone::FILE_MIN_WIDTH, "fileMaxWidth": phone::FILE_MAX_WIDTH,
+        "touch": phone::TOUCH, "one": phone::ONE,
         "two": phone::TWO, "three": phone::THREE, "activity": phone::ACTIVITY,
         "control": phone::CONTROL, "actionIcon": phone::ACTION_ICON,
         "sheetRadius": phone::SHEET_RADIUS, "chatGutter": phone::GUTTER,
@@ -454,6 +475,14 @@ pub fn metrics() -> Value {
         "composerType": {
             "message": type_json(phone::COMPOSER_MESSAGE),
             "ui": type_json(phone::COMPOSER_UI), "mono": type_json(phone::COMPOSER_MONO),
+            "actionSize": phone::COMPOSER_ACTION_SIZE,
+        },
+        "composerControls": {
+            "buttonHeight": phone::COMPOSER_BUTTON_HEIGHT, "iconHit": phone::COMPOSER_ICON_HIT,
+            "buttonPadX": phone::COMPOSER_BUTTON_PAD_X, "buttonPadY": phone::COMPOSER_BUTTON_PAD_Y,
+            "menuInset": phone::COMPOSER_MENU_INSET, "menuTitleGap": phone::COMPOSER_MENU_TITLE_GAP,
+            "menuCheckSlot": phone::COMPOSER_MENU_CHECK_SLOT, "menuCheck": phone::COMPOSER_MENU_CHECK,
+            "caret": phone::COMPOSER_CARET, "caretGap": phone::COMPOSER_CARET_GAP,
         },
     });
     let mut metrics = json!({

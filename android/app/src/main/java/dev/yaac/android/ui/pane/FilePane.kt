@@ -178,7 +178,7 @@ fun FilePane(view: JsonObject?, tab: JsonObject, threadId: String, tabId: Long?,
                         Row(Modifier.fillMaxWidth()) {
                             for ((half, line) in listOf("old" to p.left, "new" to p.right)) {
                                 val selected = selSide == half && sel?.let { i in it.first..it.last } == true
-                                Row(Modifier.weight(1f).background(if (selected) c.selected else lineBackground(line.kind, c)).heightIn(min = if (line.kind == LineKind.Fold) maxOf(metrics.touch, metrics.activity) else 0.dp).clickable { tapLine(i, line, half) }) {
+                                Row(Modifier.weight(1f).background(if (selected) c.selected else lineBackground(line.kind, c)).heightIn(min = if (line.kind == LineKind.Fold) maxOf(metrics.touch, metrics.activity) else metrics.zero).clickable { tapLine(i, line, half) }) {
                                     DisableSelection {
                                         val n = if (half == "old") line.old else line.new
                                         BasicText(if (n >= 0) (n + 1).toString().padStart(digits) else " ".repeat(digits), style = code.copy(color = c.muted), modifier = Modifier.padding(start = metrics.xs, end = metrics.xs))
@@ -195,12 +195,12 @@ fun FilePane(view: JsonObject?, tab: JsonObject, threadId: String, tabId: Long?,
             // Long lines scroll sideways together, as an editor's.
             Box(Modifier.fillMaxSize().horizontalScroll(rememberScrollState())) {
                 SelectionContainer {
-                    LazyColumn(Modifier.widthIn(min = 400.dp, max = 2400.dp).fillMaxSize(), state = listState, contentPadding = PaddingValues(bottom = metrics.xl)) {
+                    LazyColumn(Modifier.widthIn(min = metrics.fileMinWidth, max = metrics.fileMaxWidth).fillMaxSize(), state = listState, contentPadding = PaddingValues(bottom = metrics.xl)) {
                         items(lines.size) { i ->
                             val line = lines[i]
                             val selected = sel?.let { i in it.first..it.last } == true
                             Row(Modifier.fillMaxWidth().background(if (selected) c.selected else lineBackground(line.kind, c))
-                                .heightIn(min = if (line.kind == LineKind.Fold) maxOf(metrics.touch, metrics.activity) else 0.dp).clickable { tapLine(i, line, "unified") }.semantics { if (line.kind == LineKind.Fold) contentDescription = "${line.foldCount} unchanged lines, tap to show" }) {
+                                .heightIn(min = if (line.kind == LineKind.Fold) maxOf(metrics.touch, metrics.activity) else metrics.zero).clickable { tapLine(i, line, "unified") }.semantics { if (line.kind == LineKind.Fold) contentDescription = "${line.foldCount} unchanged lines, tap to show" }) {
                                 DisableSelection {
                                     val gutter = when {
                                         !model.isDiff -> (line.row + 1).toString().padStart(digits)

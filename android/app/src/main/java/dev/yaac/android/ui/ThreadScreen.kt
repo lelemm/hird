@@ -167,6 +167,7 @@ fun ThreadScreen(
                 hasOlderPage = transcript["page"]["older"].text != null, historyAway = transcript["historyAway"].flag(),
                 onPick = jumpToPrompt)
             // Follow the end while it is in view; page older and newer history at the edges.
+            val historyAway = transcript["historyAway"].flag()
             val atEnd by remember(listState) { derivedStateOf { !listState.canScrollForward } }
             // Only the user's own scrolling changes whether the end is followed; new rows do not.
             val currentRows by androidx.compose.runtime.rememberUpdatedState(rows)
@@ -191,8 +192,10 @@ fun ThreadScreen(
             // Rows already seen: everything while the end is followed.
             var seenCount by remember(threadId) { mutableStateOf(rows.size) }
             if (follow && seenCount != rows.size) seenCount = rows.size
-            LaunchedEffect(threadId, rows.size, lastKey, unread.busy) {
-                if (follow && !unread.busy && rows.isNotEmpty()) listState.scrollToItem(rows.size - 1, Int.MAX_VALUE / 2)
+            LaunchedEffect(threadId, rows.size, lastKey, unread.busy, historyAway) {
+                if (follow && !historyAway && !unread.busy && rows.isNotEmpty()) {
+                    listState.scrollToItem(rows.size - 1, Int.MAX_VALUE / 2)
+                }
             }
             val page = transcript["page"]
             val first by remember(listState) { derivedStateOf { listState.firstVisibleItemIndex } }
@@ -232,17 +235,30 @@ fun ThreadScreen(
                     } else listState.animateScrollToItem(i)
                 }
             }
-            if (!atEnd && !follow && rows.isNotEmpty()) {
-                Row(Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp).clip(RoundedCornerShape(16.dp)).background(c.raised)
-                    .clickable { scope.launch { unread.clear(); follow = true; listState.scrollToItem(rows.size - 1, Int.MAX_VALUE / 2) } }.padding(horizontal = 14.dp, vertical = 7.dp),
+            if (rows.isNotEmpty() && (historyAway || !atEnd && !follow)) {
+                Row(Modifier.align(Alignment.BottomCenter).padding(bottom = metrics.s)
+                    .clip(RoundedCornerShape(metrics.l)).background(c.raised)
+                    .clickable {
+                        scope.launch {
+                            unread.clear()
+                            follow = true
+                            if (historyAway) {
+                                send("transcript.page", mapOf("id" to "latest", "threadId" to threadId))
+                            } else listState.scrollToItem(rows.size - 1, Int.MAX_VALUE / 2)
+                        }
+                    }.padding(horizontal = metrics.m, vertical = metrics.s),
                     verticalAlignment = Alignment.CenterVertically) {
                     val fresh = rows.size - seenCount
-                    T(when {
-                        transcript["historyAway"].flag() -> "Jump to latest"
-                        fresh > 0 -> "$fresh new ${if (fresh == 1) "message" else "messages"}"
-                        else -> "Latest"
-                    }, type.ui)
-                    Spacer(Modifier.width(6.dp)); Icon(YIcon.ArrowDown, c.text, size = 15.dp)
+                    val copy = transcript["latestCopy"]
+                    val label = when {
+                        historyAway -> copy["latest"].text ?: "Latest messages"
+                        fresh == 1 -> copy["one"].text ?: "1 new message"
+                        fresh > 1 -> "$fresh${copy["suffix"].text ?: " new messages"}"
+                        else -> copy["bottom"].text ?: "Jump to bottom"
+                    }
+                    T(label, type.ui)
+                    Spacer(Modifier.width(metrics.xs))
+                    Icon(YIcon.ArrowDown, c.text, size = metrics.icon)
                 }
             }
             val fraction = (agents["pillPosition"].double ?: 0.5).toFloat().coerceIn(0.05f, 0.95f)

@@ -171,14 +171,14 @@ fun TerminalPane(threadId: String, tab: JsonObject, screen: TermScreen?, side: S
                         .padding(horizontal = metrics.s, vertical = metrics.s), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(width = metrics.dp("control", "toggleW", 32f), height = metrics.dp("control", "toggleH", 18f)).clip(RoundedCornerShape(metrics.s)).background(if (on) c.accent else c.rule).alpha(if (reason == null) 1f else .45f),
                             contentAlignment = if (on) Alignment.CenterEnd else Alignment.CenterStart) {
-                            Box(Modifier.padding(2.dp).size(metrics.m).clip(RoundedCornerShape(metrics.xs)).background(if (on) c.onAccent else c.muted))
+                            Box(Modifier.padding(metrics.hair).size(metrics.m).clip(RoundedCornerShape(metrics.xs)).background(if (on) c.onAccent else c.muted))
                         }
                     }
                 }
             }
         }
         if (tab.containsKey("sendCommands")) (tab["sendCommandsReason"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.let {
-            T(it, type.small, c.muted, modifier = Modifier.fillMaxWidth().background(c.canvas).padding(horizontal = metrics.m, vertical = 2.dp))
+            T(it, type.small, c.muted, modifier = Modifier.fillMaxWidth().background(c.canvas).padding(horizontal = metrics.m, vertical = metrics.hair))
         }
         if (searching) Row(Modifier.fillMaxWidth().background(c.panel).padding(horizontal = metrics.s), verticalAlignment = Alignment.CenterVertically) {
             val searchFocus = remember { FocusRequester() }

@@ -157,6 +157,7 @@ class YaacType(scale: Float, design: JsonElement? = null, compact: Boolean = tru
     private val composerType = design["phone"]["composerType"]
     val ui = if (composer) style(composerType["ui"], 14, 19, scale)
         else style(type["ui"], 14, 20, scale)
+    val composerAction = ui.copy(fontSize = (composerType["actionSize"].double?.toFloat() ?: 15f).sp)
     val small = style(type["caption"], 12, 16, scale)
     val prose = when {
         composer -> style(composerType["message"], 16, 23, scale)

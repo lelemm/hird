@@ -359,6 +359,7 @@ private fun YaacApp(
         }
         val states = remember { TranscriptStates() }
         val c = LocalYaac.current
+        val metrics = LocalMetrics.current
         val settingsView = store.view("settings")
         val settingsMode = settingsView["mode"].text
         val settingsCover = shell["settings"].flag() || settingsMode == "firstRun" || settingsMode == "updateNeeded"
@@ -382,17 +383,17 @@ private fun YaacApp(
                 }
                 androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
                     val wide = maxWidth
-                    if (wide >= 600.dp) {
+                    if (wide >= metrics.mediumWidth) {
                         // Medium and expanded width (A04): the list and the thread side by side, as the
                         // desktop does in a narrow window; one hairline between the regions.
                         if (shell["canBack"].flag()) BackHandler { send("shell.back", null) }
                         androidx.compose.foundation.layout.Row(Modifier.fillMaxSize()) {
                             // Expanded width shows the full list; medium width, the strip (desktop rule).
-                            if (wide >= 840.dp) Box(Modifier.width(340.dp).fillMaxHeight()) {
+                            if (wide >= metrics.expandedWidth) Box(Modifier.width(metrics.expandedListWidth).fillMaxHeight()) {
                                 ListScreen(store.view("sidebar"), shell, navigate, openThread = { }, onNeeds = { navigate("shell.needs", null) })
                             } else dev.yaac.android.ui.StripScreen(store.view("sidebar"), shell, navigate)
-                            Box(Modifier.width(1.dp).fillMaxHeight().background(c.rule))
-                            thread(Modifier.weight(1f).fillMaxHeight(), false, wide >= 840.dp)
+                            Box(Modifier.width(metrics.hairline).fillMaxHeight().background(c.rule))
+                            thread(Modifier.weight(1f).fillMaxHeight(), false, wide >= metrics.expandedWidth)
                         }
                     } else when (screen) {
                         Screen.List -> {
@@ -440,7 +441,7 @@ private fun YaacApp(
                 LaunchedEffect(shell) { dev.yaac.android.core.AppUpdates.observe(shell, BuildConfig.VERSION_NAME) }
                 if (conn?.mode == "hub") dev.yaac.android.ui.UpdateCardsOverlay(Modifier.align(Alignment.BottomCenter))
                 store.status?.let { s ->
-                    Box(Modifier.fillMaxWidth().statusBarsPadding().padding(top = 60.dp).align(Alignment.TopCenter), contentAlignment = Alignment.Center) {
+                    Box(Modifier.fillMaxWidth().statusBarsPadding().padding(top = metrics.startupStatusInset).align(Alignment.TopCenter), contentAlignment = Alignment.Center) {
                         T(s, LocalType.current.small, c.muted)
                     }
                 }
