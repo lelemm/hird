@@ -162,6 +162,16 @@ fn generation_label(state:&str)->&str {
         _=>state,
     }
 }
+fn generation_rank(state:&str)->u8 {
+    match state {"starting"=>0,"generating"=>1,"preparing"=>2,"ready"=>3,_=>4}
+}
+fn apply_generation_receipt(snapshot:&mut HubProjectIconListResult, op:ProjectIconOperation) {
+    if let Some(current)=snapshot.operations.iter_mut().find(|o|o.op_id==op.op_id) {
+        // A progress notification may overtake the status RPC response. Never roll a more
+        // advanced (in particular terminal) state back to an earlier one.
+        if generation_rank(&op.state)>=generation_rank(&current.state) {*current=op;}
+    } else {snapshot.operations.push(op);}
+}
 fn project_for_expectation<'a>(state:&'a AppState,expected:&ProjectIconExpectation)->Option<&'a yaac_core::projects::Project> {
     state.projects.iter().find(|p|p.target==expected.registration.target && p.wire_id==expected.registration.project_id.as_str())
 }
@@ -648,8 +658,7 @@ impl ProjectIcons {
                             match serde_json::from_value::<Option<ProjectIconOperation>>(value) {
                                 Ok(Some(op)) => {
                                     if let Some(snapshot)=client.state.project_icons.as_mut() {
-                                        snapshot.operations.retain(|p|p.op_id!=op.op_id);
-                                        snapshot.operations.push(op);
+                                        apply_generation_receipt(snapshot,op);
                                     }
                                 }
                                 _ => {
@@ -856,6 +865,50 @@ mod tests {
         assert!(g.reconcile && g.request.is_some());
         icons.tick(&mut client); // no response consumed yet, and stale ready list must not open a preview
         assert!(icons.preview.is_none());
+    }
+
+    #[test]
+    fn opening_saved_attempt_queries_status_and_opens_ready_candidate_without_generating() {
+        use yaac_protocol::rpc::Message;
+        use std::{cell::RefCell,rc::Rc};
+        #[derive(Default)]
+        struct Wire { sent:Vec<Message>, inbox:VecDeque<Message> }
+        struct Link(Rc<RefCell<Wire>>);
+        impl yaac_core::link::HubLink for Link {
+            fn send(&mut self,m:Message){self.0.borrow_mut().sent.push(m);}
+            fn poll(&mut self)->Option<Message>{self.0.borrow_mut().inbox.pop_front()}
+        }
+        let (mut icons,fixture,expected)=recovery_fixture();
+        let wire=Rc::new(RefCell::new(Wire::default()));
+        let mut client=Client::new(Box::new(Link(wire.clone())),crate::BUILD,yaac_protocol::ClientId::new("recovery-test"));
+        client.state=fixture.state;
+        icons.recover_generation(&mut client,&yaac_protocol::OpId::new("ready"));
+        let request=icons.generation.as_ref().unwrap().request.clone().unwrap();
+        {
+            let wire=wire.borrow();
+            assert!(wire.sent.iter().any(|m|matches!(m,Message::Request{method,params,..} if method=="hub/projectIcon/status" && params["opId"]=="ready")));
+            assert!(!wire.sent.iter().any(|m|matches!(m,Message::Request{method,..} if method=="hub/projectIcon/generate")));
+        }
+        let op=client.state.project_icons.as_ref().unwrap().operations.iter().find(|o|o.op_id.as_str()=="ready").unwrap().clone();
+        wire.borrow_mut().inbox.push_back(Message::Response{id:request,result:json!(op)});
+        client.pump();
+        icons.tick(&mut client);
+        let preview=icons.preview.as_ref().expect("ready receipt was verified by status");
+        assert_eq!(preview.expected,expected);
+        assert_eq!(preview.staging_id,"fixture-staging");
+        assert!(icons.generation.is_none());
+    }
+
+    #[test]
+    fn stale_status_cannot_roll_back_a_terminal_notification() {
+        let (_,client,_)=recovery_fixture();
+        let mut snapshot=client.state.project_icons.unwrap();
+        let mut old=snapshot.operations.iter().find(|o|o.op_id.as_str()=="ready").unwrap().clone();
+        let terminal=snapshot.operations.iter_mut().find(|o|o.op_id.as_str()=="ready").unwrap();
+        terminal.state="cancelled".into();
+        old.state="generating".into();
+        apply_generation_receipt(&mut snapshot,old);
+        assert_eq!(snapshot.operations.iter().find(|o|o.op_id.as_str()=="ready").unwrap().state,"cancelled");
     }
 
     #[test]
