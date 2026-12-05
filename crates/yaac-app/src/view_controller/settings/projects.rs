@@ -329,6 +329,13 @@ fn flow_row(app: &YaacApp, f: &Flow, snapshot: &Value) -> Value {
 pub(super) fn upkeep(app: &mut YaacApp) {
     if app.ui.platform != yaac_core::input::Platform::Android { return }
     if app.project_icons.tick(&mut app.client) { app.ctx.request_repaint(); }
+    if app.project_icons.worker_pending() {
+        app.ctx.request_repaint_after(std::time::Duration::from_millis(16));
+    }
+    if let Some(at) = app.project_icons.preview.as_ref().and_then(|p|p.expires_at)
+        .filter(|at| *at > std::time::Instant::now()) {
+        app.ctx.request_repaint_after(at.saturating_duration_since(std::time::Instant::now()));
+    }
     let mut f = flow(app);
     let mut changed = false;
     if f.icon_mutation && !app.project_icons.busy() {
