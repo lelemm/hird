@@ -672,8 +672,8 @@ fn pane_fixture(id: &str) -> bool {
 }
 
 fn scene_zoom(id: &str) -> f32 {
-    if id.starts_with("project-icons-") && id.ends_with("@2x") {
-        2.0
+    if id.starts_with("project-icons-") {
+        if id.ends_with("@2x") {2.0} else {1.0}
     } else if id.starts_with("ux-states-") {
         SHEET_ZOOM
     } else if pane_fixture(id) {
@@ -688,6 +688,9 @@ fn shell_e_min(id: &str) -> bool {
 }
 
 pub(crate) fn scene_size(id: &str) -> Option<[f32; 2]> {
+    if id.starts_with("project-icons-") {
+        return Some(if id.contains("-strip") {[1200.,650.]} else {[1200.,800.]});
+    }
     if let Some(size) = id.strip_prefix("narrow-").and_then(|rest| rest.split('-').next()) {
         if let Some((width, height)) = size.split_once('x') {
             return Some([width.parse().ok()?, height.parse().ok()?]);
@@ -789,7 +792,7 @@ impl Shots {
     #[cfg(feature = "wgpu")]
     pub(crate) fn offscreen_pixels(&self) -> [u32; 2] {
         let base = window_px();
-        self.jobs.iter().filter(|(id, _, _)| id.starts_with("feedback-") || id.starts_with("narrow-"))
+        self.jobs.iter().filter(|(id, _, _)| id.starts_with("feedback-") || id.starts_with("narrow-") || id.starts_with("project-icons-"))
             .filter_map(|(id, _, _)| scene_size(id).map(|size| (id, size)))
             .fold(base, |target, (id, size)| {
                 let scale = scene_zoom(id);
@@ -800,7 +803,7 @@ impl Shots {
     #[cfg(feature = "wgpu")]
     pub(crate) fn viewport_override(&self) -> Option<egui::Vec2> {
         let id = self.jobs.get(self.cur)?.0.as_ref();
-        (id.starts_with("pane-") || id.starts_with("term-") || id.starts_with("narrow-") || id.starts_with("feedback-") || matches!(id, "64@min" | "49@min-language" | "d-inbox-many@min" | "d-inbox-many28@min" | "d-inbox-long@min") || shell_e_min(id) || discovery::at_min(id))
+        (id.starts_with("pane-") || id.starts_with("term-") || id.starts_with("narrow-") || id.starts_with("feedback-") || id.starts_with("project-icons-") || matches!(id, "64@min" | "49@min-language" | "d-inbox-many@min" | "d-inbox-many28@min" | "d-inbox-long@min") || shell_e_min(id) || discovery::at_min(id))
             .then(|| scene_size(id).map(egui::Vec2::from)).flatten()
     }
 
