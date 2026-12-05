@@ -149,4 +149,3 @@ internal fun Fields(row: JsonObject, state: RowState) {
         }
     }
 }
-
