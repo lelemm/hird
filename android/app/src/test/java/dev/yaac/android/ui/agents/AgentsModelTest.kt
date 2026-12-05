@@ -115,6 +115,28 @@ class AgentsModelTest {
     }
 
     @Test
+    fun theSheetUsesTheControllerSiblingFoldIndependentlyOfWorkers() {
+        val v = json(
+            """{"siblings":[{"id":"me","self":true},{"id":"one"},{"id":"two"},{"id":"three"},{"id":"four"}],
+            "siblingsDocked":{"rowIds":["me"],"foldIds":["four","two","three","one"],
+              "foldDisclosure":{"closed":"Show 4 inactive agents","open":"Show fewer"}},
+            "groups":[{"id":"workers","label":"Workers","count":2,"rows":[{"id":"w1"},{"id":"w2"}],
+              "docked":{"rowIds":["w1"],"foldIds":["w2"]}}]}""",
+        )
+        assertEquals(
+            listOf("# Siblings (5)", "me", "Show 4 inactive agents", "# Workers (2)", "w1", "Show 1 inactive agents"),
+            shape(sheetEntries(v, emptySet())),
+        )
+        assertEquals(
+            listOf("# Siblings (5)", "me", "Show fewer", "four", "two", "three", "one", "# Workers (2)", "w1", "Show 1 inactive agents"),
+            shape(sheetEntries(v, setOf("siblings"))),
+        )
+        assertEquals("siblings", foldedGroupOf(v, "two"))
+        assertEquals("workers", foldedGroupOf(v, "w2"))
+        assertNull(foldedGroupOf(v, "me"))
+    }
+
+    @Test
     fun aRootWithoutAParentSaysStartedByYou() {
         val v = json("""{"groups":[{"id":"workers","rows":[{"id":"a"}]}],"root":{"id":null,"title":"Mine","canOpen":false}}""")
         val e = sheetEntries(v, emptySet())

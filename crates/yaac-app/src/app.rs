@@ -159,6 +159,8 @@ pub(crate) struct UiState {
     pub card_to_hidden: bool,
     /// The docked panel's "N finished" folds that are open, by relation (D168).
     pub dock_folds_open: [bool; 3],
+    /// Siblings are outside the pill's relations and have their own dock disclosure.
+    pub dock_siblings_open: bool,
     /// Scroll the docked panel to its first fold once (screenshots).
     pub dock_to_fold: bool,
     /// Open the budget duration's time-limit menu once (screenshots, P352).
@@ -423,6 +425,7 @@ impl UiState {
             pill_quiet: None,
             card_to_hidden: false,
             dock_folds_open: [false; 3],
+            dock_siblings_open: false,
             dock_to_fold: false,
             open_budget_menu: false,
             menu: None,

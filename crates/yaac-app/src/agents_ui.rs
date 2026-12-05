@@ -1087,29 +1087,24 @@ pub(crate) fn docked(ui: &mut egui::Ui, app: &mut YaacApp, panel: &AgentsPanel, 
             if let Some(root) = &sb.root {
                 caption_line(ui, &p, w, root);
             }
-            let siblings = sibling_rows(panel);
-            if !siblings.is_empty() {
-                section(ui, yaac_core::agents::SIBLINGS, "siblings", &mut first);
-                rows(ui, app, &siblings, &mut hovered);
-            }
-            for c in groups.iter().filter(|g| g.relation != Relation::SpawnedBy) {
-                let count = if c.relation == Relation::Workers { panel.direct_workers } else { c.rows.len() };
-                let id = match c.relation {
-                    Relation::Workers => "workers",
-                    Relation::InContact => "in-contact",
-                    Relation::SpawnedBy => "spawned-by",
-                };
-                section(ui, &yaac_core::agents::section_heading(c.relation, count), id, &mut first);
-                for e in docked_entries(c) {
-                    match e {
-                        DockEntry::Row(row) => rows(ui, app, &[row], &mut hovered),
+            let mut dock_rows = |ui: &mut egui::Ui, app: &mut YaacApp, list: &[&AgentRow], id: &str, relation: Option<Relation>, hovered: &mut Option<yaac_core::ThreadKey>| {
+                fn fold_open(app: &mut YaacApp, relation: Option<Relation>) -> &mut bool {
+                    match relation {
+                        Some(relation) => &mut app.ui.dock_folds_open[relation as usize],
+                        None => &mut app.ui.dock_siblings_open,
+                    }
+                }
+                for entry in docked_entries(list) {
+                    match entry {
+                        DockEntry::Row(row) => rows(ui, app, &[row], hovered),
                         DockEntry::Fold { rows: quiet, word } => {
-                            let i = c.relation as usize;
-                            let open = app.ui.dock_folds_open[i];
+                            let open = *fold_open(app, relation);
                             if open {
-                                rows(ui, app, &quiet, &mut hovered);
+                                rows(ui, app, &quiet, hovered);
                             }
-                            let label = if open { yaac_core::agents::SHOW_FEWER.to_owned() } else { yaac_core::agents::fold_label(quiet.len(), word) };
+                            let label = if open { yaac_core::agents::SHOW_FEWER.to_owned() } else {
+                                yaac_core::agents::fold_label(quiet.len(), if relation.is_none() { "inactive" } else { word })
+                            };
                             let (_, outer) = ui.allocate_space(vec2(w, rowm::ONE));
                             let r = outer.shrink2(vec2(inset, 0.0));
                             let anchor = format!("agents.fold.{id}");
@@ -1123,11 +1118,26 @@ pub(crate) fn docked(ui: &mut egui::Ui, app: &mut YaacApp, panel: &AgentsPanel, 
                                 resp.scroll_to_me(Some(egui::Align::BOTTOM));
                             }
                             if resp.clicked() {
-                                app.ui.dock_folds_open[i] = !open;
+                                *fold_open(app, relation) = !open;
                             }
                         }
                     }
                 }
+            };
+            let siblings = sibling_rows(panel);
+            if !siblings.is_empty() {
+                section(ui, yaac_core::agents::SIBLINGS, "siblings", &mut first);
+                dock_rows(ui, app, &siblings, "siblings", None, &mut hovered);
+            }
+            for c in groups.iter().filter(|g| g.relation != Relation::SpawnedBy) {
+                let count = if c.relation == Relation::Workers { panel.direct_workers } else { c.rows.len() };
+                let id = match c.relation {
+                    Relation::Workers => "workers",
+                    Relation::InContact => "in-contact",
+                    Relation::SpawnedBy => "spawned-by",
+                };
+                section(ui, &yaac_core::agents::section_heading(c.relation, count), id, &mut first);
+                dock_rows(ui, app, &c.rows, id, Some(c.relation), &mut hovered);
             }
             ui.add_space(space::S);
         })

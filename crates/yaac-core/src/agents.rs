@@ -438,7 +438,7 @@ pub fn card_groups(panel: &AgentsPanel) -> Vec<(&'static str, Vec<&AgentRow>)> {
     let siblings = sibling_rows(panel);
     let mut groups = Vec::new();
     if !siblings.is_empty() {
-        groups.push(("Siblings", siblings));
+        groups.push((SIBLINGS, siblings));
     }
     for cluster in docked_clusters(panel) {
         groups.push((cluster.relation.heading(), cluster.rows));
@@ -480,8 +480,7 @@ pub enum DockEntry<'a> {
 pub const DOCK_FOLD_MIN: usize = 4;
 
 /// Keep the list order when collapsing an inactive tail.
-pub fn docked_entries<'a>(cluster: &Cluster<'a>) -> Vec<DockEntry<'a>> {
-    let rows = &cluster.rows;
+pub fn docked_entries<'a>(rows: &[&'a AgentRow]) -> Vec<DockEntry<'a>> {
     let tail = rows.iter().rposition(|row| prominent(row)).map_or(0, |i| i + 1);
     if rows.len() - tail < DOCK_FOLD_MIN {
         return rows.iter().copied().map(DockEntry::Row).collect();

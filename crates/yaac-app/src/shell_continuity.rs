@@ -243,6 +243,26 @@ fn the_docks_fold_opens_and_closes() {
     assert_eq!(app.ui.dock_folds_open, before, "Enter closes it");
 }
 
+#[test]
+fn the_docks_siblings_fold_opens_independently_of_workers() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    if let Some(h) = &app.demo {
+        h.play(Scene::ManyAgents);
+        h.drain();
+    }
+    app.pump_demo();
+    app.apply(vec![Action::Open(threads::billing())]);
+    app.ui.panel = PanelMode::Docked;
+    app.ui.dock_to_fold = true;
+    settle(&ctx, &mut app);
+    let workers = app.ui.dock_folds_open;
+    assert!(!app.ui.dock_siblings_open);
+    click(&ctx, &mut app, hit(&ctx, "agents.fold.siblings").center(), PointerButton::Primary);
+    assert!(app.ui.dock_siblings_open);
+    assert_eq!(app.ui.dock_folds_open, workers);
+}
+
 /// A pull request's link opens the pull request.
 #[test]
 fn a_pull_request_link_opens_it() {

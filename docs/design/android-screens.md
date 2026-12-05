@@ -237,8 +237,10 @@ full, the receipt, **Result**, **Raw call**. A07c thirty agents, "more" in the p
   name and lowercase state with age on the first line, current activity on the second, and
   branch, git counts, PR, model and target in the caption line. An unseen row has a bold title
   and a 6 dp dot. Each row has a separate ⋮ touch target for the thread menu.
-- Dragging the sheet to full height shows the docked form. **Show N inactive agents** reveals
-  the folded workers and **Show fewer** closes them. The budget line stays at the top and
+- Dragging the sheet to full height shows the docked form. **Siblings** and **Workers**
+  each use **Show N inactive agents** and **Show fewer**. The controller sends the
+  rows for each fold in display order, using the egui dock's rule: at least four
+  trailing inactive rows, with alive or unread agents left visible. The budget line stays at the top and
   *Spawned by* is at the bottom when a parent exists. The
   sheet comes back at the height you left it at (the dock is remembered). **Open root** is
   there when the root's thread is known.
