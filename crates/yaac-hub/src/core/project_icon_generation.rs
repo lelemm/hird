@@ -87,8 +87,8 @@ fn active(state: &str) -> bool { matches!(state, "starting" | "generating" | "pr
 impl Core {
     pub(super) fn icon_generate(&mut self, client: ClientKey, id: &RpcId, input: Value) -> Option<Result<Value, ErrorObject>> {
         let p: a::HubProjectIconGenerateParams = match parse(input) { Ok(p) => p, Err(e) => return Some(Err(e)) };
-        if p.description.trim().is_empty() || p.description.len() > 4096 {
-            return Some(Err(err(ErrorCode::InvalidParams, "Describe the icon in at most 4096 bytes.")));
+        if p.description.trim().is_empty() || p.description.trim().chars().count() > 2000 {
+            return Some(Err(err(ErrorCode::InvalidParams, "Describe the icon in at most 2,000 characters.")));
         }
         if !self.icon_feature(&p.generator.target, Capability::ProjectIconGenerate) {
             return Some(Err(err(ErrorCode::CapabilityMissing, "The selected target is not connected with icon generation support.")));
@@ -110,7 +110,7 @@ impl Core {
                     provider.instance == p.generator.instance && provider.status == ProviderStatus::Ready
                     && provider.capabilities.contains(&Capability::ImageGeneration)
                     && provider.image_generation_backend == p.generator.backend_id
-                    && provider.models.iter().any(|m| m.id == p.generator.model)
+                    && provider.models.iter().any(|m| m.id == p.generator.model && !m.hidden)
                 });
                 if !available { return Err(err(ErrorCode::CapabilityMissing, "The selected live model no longer offers image generation.")); }
                 s.project_icons.record_operation(operation(p.op_id.clone(), "starting", None, None)).map_err(store_error)?;
@@ -245,7 +245,7 @@ impl Core {
             ProjectIconOperationStage::Starting | ProjectIconOperationStage::Generating => {
                 if !attempt.reading { self.icon_record(operation(p.op_id, p.stage.as_str(), None, None)); }
             }
-            _ => self.icon_finish(p.op_id, p.stage.as_str(), p.error_message.or(p.error_code)),
+            _ => self.icon_finish(p.op_id, p.stage.as_str(), match (p.error_code, p.error_message) { (Some(code), Some(message)) => Some(format!("{code}: {message}")), (code, message) => message.or(code) }),
         }
     }
 
