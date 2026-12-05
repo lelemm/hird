@@ -553,6 +553,7 @@ impl Handover {
 // ── The core ──────────────────────────────────────────────────────────────────────────────
 
 pub(crate) struct Core {
+    verifying_migration: bool,
     cfg: HubConfig,
     settings: Settings,
     worker: Worker,
@@ -713,6 +714,7 @@ impl Core {
             (key, state)
         }).collect();
         let mut core = Self {
+            verifying_migration: cfg.paths.data_dir.join(crate::paths::IMPORT_VERIFY).exists(),
             cfg,
             settings,
             worker,
@@ -1204,6 +1206,18 @@ impl Core {
             self.reply(client, id.clone(), result);
             self.host_update_report(client);
             return None;
+        }
+        if method == "hub/migration/commit" && matches!(hello, Hello::Attached)
+                && self.clients.get(&client).is_some_and(|c| !c.remote)
+                && self.settings.hub_id.as_deref().is_some_and(|id| Some(id) == params["hubId"].as_str()) {
+                if self.verifying_migration && let Err(e) = std::fs::remove_file(self.cfg.paths.data_dir.join(crate::paths::IMPORT_VERIFY)) {
+                    return Some(Err(err(ErrorCode::InternalError, e.to_string())));
+                }
+                self.verifying_migration = false;
+                return Some(Ok(json!({})));
+            }
+        if self.verifying_migration && method != attach::names::SHUTDOWN {
+            return Some(Err(err(ErrorCode::InvalidParams, "Verifying migration from YAAC. Reconnect after cutover.")));
         }
         if let Some(refused) = self.transfer_refuses(method) {
             return Some(Err(refused));

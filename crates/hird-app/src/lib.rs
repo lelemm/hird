@@ -30,6 +30,8 @@ pub mod hubmode;
 #[cfg(feature = "hub")]
 pub mod install;
 #[cfg(feature = "hub")]
+mod yaac_import;
+#[cfg(feature = "hub")]
 mod local_hub;
 #[cfg(feature = "hub")]
 mod ssh_hub;
@@ -196,7 +198,7 @@ pub fn run(args: &[String]) -> ExitCode {
     {
         if args.first().is_some_and(|a| a == "--help" || a == "-h") {
             #[cfg(feature = "hub")]
-            println!("hird hub [--activate|--retire|--reclaim|--load] | hird quit | hird autostart on|off|status|sync [--start] | hird wsl-hub --distro <name> | hird local-daemon | hird --version | hird --view-controller <fleet|fresh> <theme>");
+            println!("hird hub [--activate|--retire|--reclaim|--load] | hird import-yaac <export/hub> | hird quit | hird autostart on|off|status|sync [--start] | hird wsl-hub --distro <name> | hird local-daemon | hird --version | hird --view-controller <fleet|fresh> <theme>");
             #[cfg(not(feature = "hub"))]
             println!("hird --version | hird --view-controller <fleet|fresh> <theme>");
             return ExitCode::SUCCESS;
@@ -285,7 +287,7 @@ fn run_window(args: &[String]) -> ExitCode {
             }
             "--help" | "-h" => {
                 let wpf = if cfg!(all(windows, feature = "wpf-preview")) { "|windows-wpf" } else { "" };
-                println!("hird [--hub <host[:port]>] | hird hub [--activate|--retire|--reclaim|--load] | hird --version | hird quit [--wait-for <exe>] | hird autostart on|off|status|sync [--start] | hird remove-data | hird --demo [fleet|fresh] [--theme dark|light|system] [--host windows|linux] [--screenshots <dir> [--only 01,02] [--offscreen] [--zoom 1.25]] [--capture-ui <png> [--theme-file <json>]] [--renderer auto|dx12|vulkan|wgpu-gl|glow|software{wpf}] | hird --view-controller <fleet|fresh> <theme>");
+                println!("hird [--hub <host[:port]>] | hird hub [--activate|--retire|--reclaim|--load] | hird --version | hird import-yaac <export/hub> | hird quit [--wait-for <exe>] | hird autostart on|off|status|sync [--start] | hird remove-data | hird --demo [fleet|fresh] [--theme dark|light|system] [--host windows|linux] [--screenshots <dir> [--only 01,02] [--offscreen] [--zoom 1.25]] [--capture-ui <png> [--theme-file <json>]] [--renderer auto|dx12|vulkan|wgpu-gl|glow|software{wpf}] | hird --view-controller <fleet|fresh> <theme>");
                 return ExitCode::SUCCESS;
             }
             other => eprintln!("ignoring unknown argument {other}"),

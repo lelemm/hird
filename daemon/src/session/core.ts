@@ -1447,7 +1447,8 @@ export class Core {
   }
 
   private boundThread(legacyId: string): ThreadRuntime | undefined {
-    return [legacyId, createdThreadId(legacyId)].map(id => this.threads.get(id)).find(rt => rt && !rt.deleted);
+    const created = createdThreadId(legacyId);
+    return [legacyId, created, created.replace(/^hird-/, "yaac-")].map(id => this.threads.get(id)).find(rt => rt && !rt.deleted);
   }
 
   private async createThread(instance: Instance, native: NativeId, fields: Partial<ThreadRecord> & { cwd: string; originKind: ThreadRecord["originKind"] }, fresh: boolean, storeKey = instance.descriptor.store.key ?? null, opening = false): Promise<ThreadRuntime> {

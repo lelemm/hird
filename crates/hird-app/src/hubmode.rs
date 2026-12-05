@@ -115,9 +115,9 @@ pub fn run(build: &str, args: &[String]) -> ExitCode {
         }
     }
     #[cfg(target_os = "linux")]
-    if std::fs::read_to_string("/proc/self/cgroup").is_ok_and(|groups| {
-        groups.lines().any(|line| line.contains(":/user.slice/") && line.ends_with("/hird-hub.service"))
-    }) && let Err(e) = migrate_user_service() {
+    let kind = running_hub_kind();
+    #[cfg(target_os = "linux")]
+    if kind == hird_protocol::attach::HubKind::UserUnit && let Err(e) = migrate_user_service() {
         eprintln!("hird hub: {e}");
     }
     // A phone can update a Windows install, including when this PC's hub serves from WSL.
@@ -134,7 +134,7 @@ pub fn run(build: &str, args: &[String]) -> ExitCode {
     }
     #[cfg(target_os = "linux")]
     {
-        config.hub_kind = Some(linux_hub_kind(&std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default(), in_wsl()));
+        config.hub_kind = Some(kind);
     }
     #[cfg(target_os = "linux")]
     let wsl_installer = crate::wsl_host_update::WslHostInstaller::detect(&config.paths).map(std::sync::Arc::new);
@@ -190,6 +190,25 @@ pub fn run(build: &str, args: &[String]) -> ExitCode {
             eprintln!("hird hub: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// A child launched by an agent inherits its hub's cgroup. Only the service main PID
+/// owns the unit and may migrate or retire it.
+#[cfg(target_os = "linux")]
+fn running_hub_kind() -> hird_protocol::attach::HubKind {
+    use hird_protocol::attach::HubKind;
+    let kind = linux_hub_kind(&std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default(), in_wsl());
+    if kind == HubKind::Standalone { return kind; }
+    let mut ctl = std::process::Command::new("systemctl");
+    if kind == HubKind::UserUnit { ctl.arg("--user"); }
+    if ctl.args(["show", "--property=MainPID", "--value", "hird-hub.service"]).output().ok()
+        .filter(|out| out.status.success())
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .and_then(|pid| pid.trim().parse::<u32>().ok()) == Some(std::process::id()) {
+        kind
+    } else {
+        HubKind::Standalone
     }
 }
 

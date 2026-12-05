@@ -20,6 +20,11 @@ use std::path::{Path, PathBuf};
 /// The longest socket path accepted (`sun_path` is 108 bytes on Linux, 104 on macOS).
 pub const MAX_SOCKET_PATH: usize = 100;
 
+/// Fences startup while an offline YAAC import is incomplete.
+pub const IMPORT_VERIFY: &str = "yaac-import.verify";
+/// Incomplete offline import.
+pub const IMPORT_PENDING: &str = "yaac-import.pending";
+
 /// The hub's directories.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HubPaths {

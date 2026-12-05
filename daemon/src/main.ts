@@ -185,6 +185,15 @@ async function main(): Promise<void> {
       process.stdout.write(readLoadReport(defaultHome()));
       return;
     }
+    case "migration-version":
+      process.stdout.write(`${BUILD}\n`);
+      return;
+    case "import-yaac": {
+      if (args.length !== 1) throw new Error("usage: hirdd import-yaac <export/daemon>");
+      const { defaultHome, importYaac } = await import("./session/daemon.js");
+      await importYaac(defaultHome(), args[0]!);
+      return;
+    }
     case "restore": {
       const fence = args.length === 1 && args[0] === "--fence";
       const formatOne = args.length === 3 && args[0] === "--format-1" && args[1] === "--preserved-home";
