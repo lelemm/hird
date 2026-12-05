@@ -30,6 +30,7 @@ pub(super) struct Runtime {
     cancel_accepting: HashSet<OpId>,
     handles: HashMap<String, Handle>,
     next_sweep: Option<Instant>,
+    normalizing: bool,
 }
 
 #[derive(Debug)]
@@ -57,7 +58,16 @@ pub(super) enum Ask {
 }
 
 #[derive(Debug)]
+pub(crate) enum PrepareOwner {
+    File {client:ClientKey,id:RpcId,op:OpId},
+    Generation(OpId),
+}
+
+#[derive(Debug)]
 pub(crate) enum Event {
+    PrepareInput {owner:PrepareOwner,staging:String,input:Result<(Vec<u8>,String),String>},
+    Prepared {owner:PrepareOwner,staging:String,result:crate::project_icons::Normalized},
+    PrepareDuplicate {client:ClientKey,id:RpcId,outcome:Result<Value,String>},
     Accepted {
         client: ClientKey,
         id: RpcId,
@@ -152,6 +162,48 @@ impl Core {
 
     pub(super) fn icon_event(&mut self, event: Event) {
         match event {
+            Event::PrepareInput {owner,staging,input} => {
+                let tx=self.tx.clone();
+                match input {
+                    Ok((bytes,revision)) => {
+                        std::thread::spawn(move || {
+                            let result=crate::project_icons::normalize(&bytes,revision);
+                            let _=tx.send(CoreEvent::IconGeneration(Event::Prepared {owner,staging,result}));
+                        });
+                    }
+                    Err(e) => self.icon_event(Event::Prepared{owner,staging,result:Err(e)}),
+                }
+            }
+            Event::Prepared {owner,staging,result} => {
+                self.icon_runtime.normalizing=false;
+                let result=if self.transfer_quiesced(){Err("The hub is moving.".into())}else{result};
+                self.worker.submit(move |s| {
+                    match owner {
+                        PrepareOwner::File{client,id,op}=>{
+                            let outcome=s.project_icons.prepare_output(&staging,result).map(|manifest|to_value(&manifest));
+                            if let Err(e)=s.project_icons.finish_external(&op,&outcome,Some(&staging)){
+                                return Some(CoreEvent::Reply{client,id,outcome:Err(store_error(e))});
+                            }
+                            Some(CoreEvent::Reply{client,id,outcome:outcome.map_err(store_error)})
+                        }
+                        PrepareOwner::Generation(op)=>{
+                            if !s.project_icons.status(&op).is_some_and(|p|active(&p.state)) {
+                                let _=s.project_icons.cancel(&staging);return None;
+                            }
+                            let progress=match s.project_icons.prepare_output(&staging,result){
+                                Ok(manifest)=>a::ProjectIconOperation{manifest:Some(manifest),..operation(op,"ready",Some(staging),None)},
+                                Err(e)=>{let _=s.project_icons.cancel(&staging);operation(op,"failed",None,Some(e))}
+                            };
+                            if let Err(e)=s.project_icons.record_operation(progress.clone()){return Some(CoreEvent::StoreError(e));}
+                            Some(CoreEvent::Broadcast(super::Message::notification("hub/projectIcon/progress",to_value(&progress))))
+                        }
+                    }
+                });
+            }
+            Event::PrepareDuplicate{client,id,outcome}=>{
+                self.icon_runtime.normalizing=false;
+                self.reply(client,id,outcome.map_err(store_error));
+            }
             Event::Accepted { client, id, request, outcome } => {
                 let op = request.op_id.clone();
                 self.icon_runtime.accepting.remove(&op);
@@ -278,19 +330,41 @@ impl Core {
         }
     }
 
+    pub(super) fn icon_file_end(&mut self,client:ClientKey,id:&RpcId,p:a::HubProjectIconFileEndParams)->Option<Result<Value,ErrorObject>>{
+        if self.icon_runtime.normalizing {
+            return Some(Err(err(ErrorCode::LimitExceeded,"Another icon is being prepared; wait for it to finish.")));
+        }
+        self.icon_runtime.normalizing=true;
+        let id=id.clone();
+        self.worker.submit(move |s| {
+            match s.project_icons.reserve_external(&p.op_id,"hub/projectIcon/fileEnd",&p) {
+                Ok(true)=>{
+                    let input=s.project_icons.prepare_input(&p.staging_id);
+                    Some(CoreEvent::IconGeneration(Event::PrepareInput{
+                        owner:PrepareOwner::File{client,id,op:p.op_id},staging:p.staging_id,input
+                    }))
+                }
+                Ok(false)=>Some(CoreEvent::IconGeneration(Event::PrepareDuplicate{client,id,outcome:s.project_icons.receipt_result(&p.op_id)})),
+                Err(e)=>Some(CoreEvent::IconGeneration(Event::PrepareDuplicate{client,id,outcome:Err(e)})),
+            }
+        });
+        None
+    }
+
     fn icon_prepare(&mut self, source: &TargetId, op: OpId, bytes: Vec<u8>) {
         self.icon_release(source, &op);
         let Some(attempt) = self.icon_runtime.attempts.remove(&op) else { return };
+        if self.icon_runtime.normalizing {
+            self.icon_record(operation(op,"failed",None,Some("Another icon was being prepared.".into())));
+            return;
+        }
+        self.icon_runtime.normalizing=true;
         self.worker.submit(move |s| {
-            if !s.project_icons.status(&op).is_some_and(|p| active(&p.state)) { return None; }
-            let progress = match s.project_icons.stage_bytes(attempt.expected, bytes) {
-                Ok((id, manifest)) => a::ProjectIconOperation { manifest: Some(manifest), ..operation(op, "ready", Some(id), None) },
-                Err(e) => operation(op, "failed", None, Some(e)),
+            let (staging,input)=match s.project_icons.stage_source(attempt.expected,bytes) {
+                Ok(staging)=>{let input=s.project_icons.prepare_input(&staging);(staging,input)}
+                Err(e)=>(String::new(),Err(e)),
             };
-            if let Err(e) = s.project_icons.record_operation(progress.clone()) {
-                return Some(CoreEvent::StoreError(e));
-            }
-            Some(CoreEvent::Broadcast(super::Message::notification("hub/projectIcon/progress", to_value(&progress))))
+            Some(CoreEvent::IconGeneration(Event::PrepareInput{owner:PrepareOwner::Generation(op),staging,input}))
         });
     }
 

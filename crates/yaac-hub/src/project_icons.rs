@@ -88,7 +88,7 @@ impl Store {
     pub(crate) fn reserve_external(&mut self, id:&OpId, method:&str, input:&impl serde::Serialize)->Result<bool,String>{
         let id=id.as_str();
         if id.is_empty() || id.len()>256 { return Err("Invalid operation ID.".into()); }
-        let input=digest(json(&(method,input))?.as_bytes());
+        let input=digest(json(&(method,serde_json::to_value(input).map_err(err)?))?.as_bytes());
         let prior:Option<String>=self.conn.query_row("SELECT input FROM receipts WHERE id=?1",[id],|r|r.get(0)).optional().map_err(err)?;
         if let Some(prior)=prior {
             if prior!=input { return Err("Operation ID was used with different input.".into()); }
@@ -210,17 +210,23 @@ impl Store {
         c.file.write_all(&raw).map_err(err)?; c.received+=raw.len() as u64;
         Ok(())
     }
-    fn end(&mut self,id:&str)->Result<ProjectIconManifest,String> {
+    pub(crate) fn prepare_input(&mut self,id:&str)->Result<(Vec<u8>,String),String> {
         self.sweep();
         let c=self.candidates.get(id).ok_or("Candidate expired.")?;
         self.validate(&c.expected)?;
-        if let Some(m)=&c.prepared{return Ok(m.clone());}
         if c.received!=c.length{return Err("Incomplete icon file.".into());}
         let bytes=std::fs::read(c.file.path()).map_err(err)?;
         if digest(&bytes)!=c.sha{return Err("Icon file digest mismatch.".into());}
         let revision=self.revision();
         self.conn.execute("UPDATE metadata SET seq=?1 WHERE id=1",[self.seq]).map_err(err)?;
-        let (manifest,blobs)=normalize(&bytes,revision)?;
+        Ok((bytes,revision))
+    }
+    pub(crate) fn prepare_output(&mut self,id:&str,result:Normalized)->Result<ProjectIconManifest,String> {
+        self.sweep();
+        let c=self.candidates.get(id).ok_or("Candidate expired.")?;
+        self.validate(&c.expected)?;
+        if let Some(m)=&c.prepared{return Ok(m.clone());}
+        let (manifest,blobs)=result?;
         if self.staged_size()+blobs.iter().map(|(_,b)|b.len()).sum::<usize>()>STAGING{return Err("Project icon staging is full.".into());}
         let mut files=BTreeMap::new();
         for (sha,bytes) in blobs {let mut file=self.temp()?; file.write_all(&bytes).map_err(err)?; files.insert(sha,file);}
@@ -228,10 +234,35 @@ impl Store {
         c.variants=files; c.prepared=Some(manifest.clone()); c.expires=Instant::now()+LEASE;
         Ok(manifest)
     }
-    pub(crate) fn stage_bytes(&mut self,expected:ProjectIconExpectation,bytes:Vec<u8>)->Result<(String,ProjectIconManifest),String> {
+    fn end(&mut self,id:&str)->Result<ProjectIconManifest,String> {
+        if let Some(m)=self.candidates.get(id).and_then(|c|c.prepared.clone()){return Ok(m);}
+        let (bytes,revision)=self.prepare_input(id)?;
+        self.prepare_output(id,normalize(&bytes,revision))
+    }
+    pub(crate) fn stage_source(&mut self,expected:ProjectIconExpectation,bytes:Vec<u8>)->Result<String,String> {
         let id=self.begin(HubProjectIconFileBeginParams{op_id:OpId::new("internal"),expected,byte_length:bytes.len() as u64,sha256:digest(&bytes)})?.staging_id;
-        for (i,chunk) in bytes.chunks(CHUNK).enumerate(){self.chunk(HubProjectIconFileChunkParams{op_id:OpId::new("internal"),staging_id:id.clone(),offset:(i*CHUNK) as u64,bytes:STANDARD.encode(chunk)})?;}
+        let result=(|| {
+            for (i,chunk) in bytes.chunks(CHUNK).enumerate(){self.chunk(HubProjectIconFileChunkParams{op_id:OpId::new("internal"),staging_id:id.clone(),offset:(i*CHUNK) as u64,bytes:STANDARD.encode(chunk)})?;}
+            Ok(id.clone())
+        })();
+        if result.is_err(){self.candidates.remove(&id);}
+        result
+    }
+    #[cfg(test)]
+    pub(crate) fn stage_bytes(&mut self,expected:ProjectIconExpectation,bytes:Vec<u8>)->Result<(String,ProjectIconManifest),String> {
+        let id=self.stage_source(expected,bytes)?;
         match self.end(&id) { Ok(manifest)=>Ok((id,manifest)), Err(e)=>{self.candidates.remove(&id);Err(e)} }
+    }
+    pub(crate) fn finish_external(&mut self,id:&OpId,result:&Result<Value,String>,stage:Option<&str>)->Result<(),String>{
+        match result {
+            Ok(v)=>self.conn.execute("UPDATE receipts SET result=?2,stage=?3 WHERE id=?1",params![id.as_str(),json(v)?,stage]),
+            Err(e)=>self.conn.execute("UPDATE receipts SET error=?2 WHERE id=?1",params![id.as_str(),e]),
+        }.map_err(err)?;
+        Ok(())
+    }
+    pub(crate) fn receipt_result(&self,id:&OpId)->Result<Value,String>{
+        let (result,error):(Option<String>,Option<String>)=self.conn.query_row("SELECT result,error FROM receipts WHERE id=?1",[id.as_str()],|r|Ok((r.get(0)?,r.get(1)?))).map_err(err)?;
+        match(result,error){(Some(r),_)=>serde_json::from_str(&r).map_err(err),(_,Some(e))=>Err(e),_=>Err("Operation outcome unknown; review status.".into())}
     }
     pub(crate) fn cancel(&mut self,id:&str)->Result<(),String> {self.candidates.remove(id);Ok(())}
     fn use_icon(&mut self,p:HubProjectIconUseParams)->Result<(),String> {
@@ -367,7 +398,8 @@ impl Store {
     }
 }
 
-fn normalize(bytes:&[u8], revision:String)->Result<(ProjectIconManifest,Vec<(String,Vec<u8>)>),String>{
+pub(crate) type Normalized = Result<(ProjectIconManifest,Vec<(String,Vec<u8>)>),String>;
+pub(crate) fn normalize(bytes:&[u8], revision:String)->Normalized{
     if bytes.len()>INPUT{return Err("Image exceeds 8 MiB.".into());}
     let format=image::guess_format(bytes).map_err(err)?;
     if !matches!(format,ImageFormat::Png|ImageFormat::Jpeg|ImageFormat::WebP){return Err("Choose static PNG, JPEG or WebP.".into());}

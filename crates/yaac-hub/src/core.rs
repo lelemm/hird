@@ -1250,6 +1250,10 @@ impl Core {
             return Some(Err(err(ErrorCode::InvalidParams,"The hub is moving.")));
         }
         match method {
+            attach::names::PROJECT_ICON_FILE_END => {
+                let p=match parse(params){Ok(p)=>p,Err(e)=>return Some(Err(e))};
+                self.icon_file_end(client,id,p)
+            }
             attach::names::PROJECT_ICON_CANCEL if params.get("attemptId").is_some_and(|v| !v.is_null()) => {
                 let p: attach::HubProjectIconCancelParams = match parse(params) { Ok(p) => p, Err(e) => return Some(Err(e)) };
                 self.icon_cancel_attempt(client, id, p.op_id, p.attempt_id.expect("attemptId validated"));
