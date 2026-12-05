@@ -4,6 +4,9 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -25,9 +28,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
@@ -43,18 +48,26 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import dev.yaac.android.core.double
 import dev.yaac.android.core.flag
 import dev.yaac.android.core.get
 import dev.yaac.android.core.int
 import dev.yaac.android.core.list
 import dev.yaac.android.core.objects
+import dev.yaac.android.core.scalar
 import dev.yaac.android.core.str
 import dev.yaac.android.core.text
 import kotlinx.coroutines.FlowPreview
@@ -70,12 +83,12 @@ import kotlinx.serialization.json.JsonPrimitive
 fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) -> Unit, openThread: (String) -> Unit, onNeeds: () -> Unit) {
     val c = LocalYaac.current
     val type = LocalType.current
+    val metrics = LocalMetrics.current
     var sortSheet by remember { mutableStateOf(false) }
     var rowMenu by remember { mutableStateOf<JsonObject?>(null) }
     var headerMenu by remember { mutableStateOf<JsonObject?>(null) }
     var prOthers by remember { mutableStateOf<JsonObject?>(null) }
     var prMenu by remember { mutableStateOf<JsonObject?>(null) }
-    var usageTip by remember { mutableStateOf<String?>(null) }
     val clipboard = LocalClipboardManager.current
     val listState = rememberLazyListState()
     val sections = sidebar["sections"].objects
@@ -86,7 +99,15 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
     var rangeMode by remember { mutableStateOf(false) }
     var moveSheet by remember { mutableStateOf(false) }
     var selectionMenu by remember { mutableStateOf(false) }
-    val visibleIds = sections.filter { !it["collapsed"].flag() }.flatMap { it["rows"].objects }.map { it["id"].str }
+    val visibleIds = sections.flatMap { it["rows"].objects }.map { it["id"].str }
+    fun sectionAction(sectionId: String, action: ActionItem) {
+        if (!action.enabled) return
+        send("sidebar.action", mapOf("action" to action.id, "ids" to emptyList<String>(), "sectionId" to sectionId))
+        when {
+            action.id == "section.newThread" -> openThread("")
+            action.id.startsWith("section.olderOpen:") -> openThread(action.id.substringAfter(':'))
+        }
+    }
     fun select(next: List<String>) {
         val clean = next.distinct().filter { it in visibleIds }
         if (clean != selection) { selection = clean; send("sidebar.selection", mapOf("ids" to clean)) }
@@ -131,7 +152,6 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
     }
 
     // The controller refreshes pull requests for the rows on screen (`shell.prVisible`).
-    val currentSections by rememberUpdatedState(sections)
     LaunchedEffect(listState) {
         snapshotFlow { listState.layoutInfo.visibleItemsInfo.mapNotNull { (it.key as? String)?.removePrefix("row:")?.takeIf { _ -> (it.key as String).startsWith("row:") } } }
             .distinctUntilChanged().debounce(250).collect { ids -> send("shell.prVisible", mapOf("ids" to ids, "agentsVisible" to false)) }
@@ -143,20 +163,20 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
             onBulk = { a -> send("sidebar.action", mapOf("action" to a.id, "ids" to selection)) },
             onMove = { moveSheet = true }, onMore = { selectionMenu = true })
         // Top bar: hub badge · mark · Needs you · search · ⇅ · Commander · New.
-        else Row(Modifier.fillMaxWidth().height(56.dp).padding(start = 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        else Row(Modifier.fillMaxWidth().heightIn(min = metrics.twoLine.coerceAtLeast(metrics.touch)).padding(start = metrics.m, end = metrics.xs), verticalAlignment = Alignment.CenterVertically) {
             // In the demo, touch and hold the mark for the scenes (WPF's Scenes button).
             var scenes by remember { mutableStateOf(false) }
             val sceneList = shell["scenes"].objects
             // The selected hub's mark, attached to the YAAC mark, when there are several (P404).
-            if (dev.yaac.android.core.YaacRuntime.running.size > 1) { HubBadge(); Spacer(Modifier.width(6.dp)) }
-            T("YAAC", type.title.copy(fontSize = 19.sp), weight = FontWeight.Bold,
+            if (dev.yaac.android.core.YaacRuntime.running.size > 1) { HubBadge(); Spacer(Modifier.width(metrics.xs)) }
+            T("YAAC", type.title,
                 modifier = if (sceneList.isEmpty()) Modifier else Modifier.tapAndHold({}, { scenes = true }))
             if (scenes) ActionSheet("Demo scenes", sceneList.map { ActionItem("scene:" + it["id"].int, it["label"].str, true, null, false, null, emptyList(), false) }, { scenes = false }) { a ->
                 send("shell.scene", mapOf("id" to a.id.removePrefix("scene:").toInt()))
             }
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(metrics.xs))
             NeedsButton(shell["needs"].int ?: 0, onNeeds)
-            Spacer(Modifier.width(4.dp))
+            Spacer(Modifier.width(metrics.xs))
             SearchField(sidebar, send, Modifier.weight(1f), shell["focusSearch"].flag())
             IconButton(YIcon.Sort, "Grouping and order") { sortSheet = true }
             IconButton(YIcon.Command, "Commander") { send("commander.open", mapOf("card" to null, "threadId" to null)) }
@@ -173,7 +193,10 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
                 sidebar["searchError"].text?.let { s -> item("searchError") { T(s, type.small, c.failure, modifier = Modifier.padding(16.dp, 4.dp)) } }
                 if (sidebar["searchEmpty"].flag()) item("searchEmpty") { T("No threads found", type.ui, c.muted, modifier = Modifier.padding(16.dp, 10.dp)) }
                 items(sidebar["searchRows"].objects, key = { "row:" + it["id"].str }) { row ->
-                    ThreadRow(row, onOpen = { send("sidebar.open", mapOf("id" to row["id"].str)); openThread(row["id"].str) }, onHold = null, prAction = { _, _ -> }, prOthers = {}, prMenu = {})
+                    ThreadRow(row, onOpen = { send("sidebar.open", mapOf("id" to row["id"].str)); openThread(row["id"].str) },
+                        onHold = { rowMenu = row },
+                        prAction = { action, number -> send("pr.action", mapOf("id" to row["id"].str, "action" to action, "number" to number)) },
+                        prOthers = { prOthers = row }, prMenu = { prMenu = row })
                 }
                 ActionItem.of(sidebar["searchMore"])?.let { more ->
                     item("searchMore") { TextAction(more.label, more.enabled, modifier = Modifier.padding(horizontal = 6.dp)) { send("sidebar.searchMore", mapOf("query" to sidebar["search"].str)) } }
@@ -184,25 +207,33 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
                 for (section in sections) {
                     val sid = section["id"].str
                     val header = section["header"].obj()
-                    stickyHeader(key = "section:$sid") {
+                    if (header != null) stickyHeader(key = "section:$sid") {
                         SectionHeader(header, section["collapsed"].flag(), outlined = dragAt != null && hoverSection == sid,
-                            onToggle = { ActionItem.of(header?.get("toggle"))?.takeIf { it.enabled }?.let { send("sidebar.action", mapOf("action" to it.id, "ids" to emptyList<String>(), "sectionId" to sid)) } },
-                            onPrimary = { a -> send("sidebar.action", mapOf("action" to a.id, "ids" to emptyList<String>(), "sectionId" to sid)) },
-                            onHold = { if (header?.get("actions").list.isNotEmpty()) headerMenu = JsonObject(mapOf("sectionId" to JsonPrimitive(sid), "header" to (header ?: JsonObject(emptyMap())))) },
+                            onToggle = { ActionItem.of(header["toggle"])?.let { sectionAction(sid, it) } },
+                            onPrimary = { sectionAction(sid, it) },
+                            onHold = { headerMenu = JsonObject(mapOf("sectionId" to JsonPrimitive(sid), "header" to header)) },
                         )
                     }
-                    if (!section["collapsed"].flag()) {
-                        items(section["rows"].objects, key = { "row:" + it["id"].str }) { row ->
-                            val rid = row["id"].str
-                            ThreadRow(row,
-                                selected = rid in selection,
-                                drag = dragHandler,
-                                onMark = { toggle(rid) },
-                                onOpen = { if (selection.isNotEmpty()) toggle(rid) else { send("sidebar.open", mapOf("id" to rid)); openThread(rid) } },
-                                onHold = { rowMenu = row },
-                                prAction = { action, number -> send("pr.action", mapOf("id" to row["id"].str, "action" to action, "number" to number)) },
-                                prOthers = { prOthers = row }, prMenu = { prMenu = row })
+                    val rows = section["rows"].objects
+                    val sessions = section["sessions"]
+                    val captionAt = sessions["captionAt"].int
+                    items(rows.size, key = { "row:" + rows[it]["id"].str }) { index ->
+                        val row = rows[index]
+                        val rid = row["id"].str
+                        if (index == captionAt) sessions["caption"].text?.let {
+                            T(it, type.small, c.muted, modifier = Modifier.padding(horizontal = metrics.panelInset, vertical = metrics.xs))
                         }
+                        ThreadRow(row,
+                            selected = rid in selection,
+                            drag = dragHandler,
+                            onMark = { toggle(rid) },
+                            onOpen = { if (selection.isNotEmpty()) toggle(rid) else { send("sidebar.open", mapOf("id" to rid)); openThread(rid) } },
+                            onHold = { rowMenu = row },
+                            prAction = { action, number -> send("pr.action", mapOf("id" to rid, "action" to action, "number" to number)) },
+                            prOthers = { prOthers = row }, prMenu = { prMenu = row })
+                    }
+                    items(section["older"].objects, key = { "older:$sid:" + it["id"].str }) { older ->
+                        OlderSessionLine(older) { sectionAction(sid, it) }
                     }
                 }
             }
@@ -229,7 +260,7 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
                 for (a in ActionItem.list(notice["actions"])) TextAction(a.label, a.enabled) { send("sidebar.action", mapOf("action" to a.id, "ids" to emptyList<String>())) }
             }
         }
-        Footer(sidebar, shell, send, onUsage = { usageTip = it })
+        Footer(sidebar["footer"], send)
     }
 
     if (sortSheet) {
@@ -265,7 +296,8 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
         }
     }
     rowMenu?.let { row ->
-        ActionSheet(row["title"].str, ActionItem.list(row["actions"]), { rowMenu = null }) { a ->
+        val title = listOfNotNull(row["title"].text, row["detail"].text).joinToString("\n")
+        ActionSheet(title, ActionItem.list(row["actions"]), { rowMenu = null }) { a ->
             if (a.id == "copyId") clipboard.setText(AnnotatedString(row["copyId"].text ?: row["id"].str))
             else send("sidebar.action", mapOf("action" to a.id, "ids" to listOf(row["id"].str)))
         }
@@ -273,19 +305,31 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
     headerMenu?.let { m ->
         val header = m["header"].obj()
         ActionSheet(header?.get("label").str, ActionItem.list(header?.get("actions")), { headerMenu = null }) { a ->
-            send("sidebar.action", mapOf("action" to a.id, "ids" to emptyList<String>(), "sectionId" to m["sectionId"].str))
+            sectionAction(m["sectionId"].str, a)
         }
     }
-    prOthers?.let { row ->
-        val badge = row["badge"].obj()
-        val others = badge?.get("others").objects.map { ActionItem(it["number"].int.toString(), it["label"].str, it["enabled"].flag(), null, false, null, emptyList(), false) }
-        ActionSheet("Pull requests", others, { prOthers = null }) { a -> send("pr.action", mapOf("id" to row["id"].str, "action" to "openOther", "number" to a.id.toLongOrNull())) }
+    prOthers?.let { row -> ThreadPrSheet(row, showOthers = true, send) { prOthers = null } }
+    prMenu?.let { row -> ThreadPrSheet(row, showOthers = false, send) { prMenu = null } }
+}
+
+@Composable
+private fun OlderSessionLine(line: JsonObject, onAction: (ActionItem) -> Unit) {
+    val metrics = LocalMetrics.current
+    val c = LocalYaac.current
+    val caption = LocalType.current.small
+    if (line["id"].str == "status") {
+        T(line["title"].str, caption, if (line["tone"].str == "failed") c.failure else c.muted,
+            modifier = Modifier.padding(horizontal = metrics.panelInset, vertical = metrics.xs))
+        return
     }
-    prMenu?.let { row ->
-        val badge = row["badge"].obj()
-        ActionSheet(badge?.get("detail").text, ActionItem.list(badge?.get("actions")), { prMenu = null }) { a -> send("pr.action", mapOf("id" to row["id"].str, "action" to a.id, "number" to badge?.get("number").int)) }
+    val action = ActionItem.of(line) ?: return
+    Row(Modifier.fillMaxWidth().padding(horizontal = metrics.xs), verticalAlignment = Alignment.CenterVertically) {
+        MenuRow(action) { onAction(action) }
     }
-    usageTip?.let { tip -> ActionSheet(tip, emptyList(), { usageTip = null }) {} }
+    ActionItem.of(line["secondary"])?.let { secondary ->
+        TextAction(secondary.label, secondary.enabled, style = caption,
+            modifier = Modifier.padding(start = metrics.panelInset).heightIn(min = metrics.touch)) { onAction(secondary) }
+    }
 }
 
 fun JsonElement?.obj(): JsonObject? = this as? JsonObject
@@ -293,49 +337,108 @@ fun JsonElement?.obj(): JsonObject? = this as? JsonObject
 @Composable
 private fun SearchField(sidebar: JsonElement?, send: (String, Any?) -> Unit, modifier: Modifier, focusSearch: Boolean = false) {
     val c = LocalYaac.current
+    val metrics = LocalMetrics.current
     val enabled = sidebar["searchEnabled"].flag(true)
     var text by remember { mutableStateOf(sidebar["search"].str) }
     // Search threads (Commander, Ctrl+K): the controller asks for focus once, then hears it is done.
     val focus = remember { androidx.compose.ui.focus.FocusRequester() }
     LaunchedEffect(focusSearch) { if (focusSearch) { runCatching { focus.requestFocus() }; send("shell.focusSearchDone", null) } }
-    Row(modifier.height(38.dp).clip(RoundedCornerShape(6.dp)).background(c.input).padding(horizontal = 10.dp).alpha(if (enabled) 1f else 0.5f), verticalAlignment = Alignment.CenterVertically) {
-        Icon(YIcon.Search, c.muted, size = 17.dp)
-        Spacer(Modifier.width(8.dp))
+    Row(modifier.height(metrics.control).clip(RoundedCornerShape(metrics.controlRadius)).background(c.input).padding(start = metrics.s).alpha(if (enabled) 1f else 0.5f), verticalAlignment = Alignment.CenterVertically) {
+        DesignIcon("search", c.muted)
+        Spacer(Modifier.width(metrics.xs))
         Box(Modifier.weight(1f)) {
-            if (text.isEmpty()) T("Search", LocalType.current.ui.copy(fontSize = 15.sp), c.muted, maxLines = 1)
+            if (text.isEmpty()) T("Search", LocalType.current.ui, c.muted, maxLines = 1)
             BasicTextField(text, { v -> text = v; send("sidebar.search", mapOf("text" to v)) }, enabled = enabled, singleLine = true,
-                textStyle = LocalType.current.ui.copy(fontSize = 15.sp, color = c.text), cursorBrush = SolidColor(c.text), modifier = Modifier.fillMaxWidth().focusRequester(focus))
+                textStyle = LocalType.current.ui.copy(color = c.text), cursorBrush = SolidColor(c.text), modifier = Modifier.fillMaxWidth().focusRequester(focus))
         }
         if (text.isNotEmpty()) Box(Modifier.size(28.dp).clickable { text = ""; send("sidebar.search", mapOf("text" to "")) }, contentAlignment = Alignment.Center) { Icon(YIcon.Close, c.muted, size = 15.dp) }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SectionHeader(header: JsonObject?, collapsed: Boolean, outlined: Boolean = false, onToggle: () -> Unit, onPrimary: (ActionItem) -> Unit, onHold: () -> Unit) {
+    if (header == null) return
     val c = LocalYaac.current
     val type = LocalType.current
-    val label = header?.get("label").str
-    val collapsible = label.startsWith("Muted") || label.startsWith("Archived")
-    val temporary = header?.get("temporary").flag()
-    val offline = header?.get("tone").text == "offline"
+    val metrics = LocalMetrics.current
+    val toggle = ActionItem.of(header["toggle"])?.takeIf { it.enabled }
+    val hasMenu = header["actions"].list.isNotEmpty()
+    val headerTap = when {
+        toggle != null -> Modifier.combinedClickable(
+            onClickLabel = toggle.label, onLongClickLabel = "Group actions",
+            onClick = onToggle, onLongClick = onHold.takeIf { hasMenu },
+        ).semantics { stateDescription = if (collapsed) "Collapsed" else "Expanded" }
+        hasMenu -> Modifier.clickable(onClickLabel = "Group actions", onClick = onHold)
+        else -> Modifier
+    }
     Row(
-        Modifier.fillMaxWidth().background(c.panel).then(if (outlined) Modifier.border(2.dp, c.focus, RoundedCornerShape(6.dp)) else Modifier)
-            .tapAndHold(onToggle, onHold).heightIn(min = 44.dp).padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 2.dp),
+        Modifier.fillMaxWidth().background(c.panel)
+            .then(if (outlined) Modifier.border(metrics.hair, c.focus, RoundedCornerShape(metrics.controlRadius)) else Modifier),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (collapsible || collapsed) {
-            Icon(if (collapsed) YIcon.CaretRight else YIcon.CaretDown, c.text, size = 14.dp); Spacer(Modifier.width(10.dp))
-        }
-        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-            T(label, type.heading.copy(fontSize = 16.sp, fontStyle = if (temporary) FontStyle.Italic else FontStyle.Normal),
-                weight = if (collapsible) FontWeight.Normal else FontWeight.SemiBold, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
-            header?.get("connection").text?.let { conn ->
-                Spacer(Modifier.width(6.dp)); T("· $conn", type.ui.copy(fontSize = 15.sp), c.muted, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
+        Row(
+            Modifier.weight(1f).then(headerTap).semantics { heading() }
+                .heightIn(min = metrics.touch).padding(start = metrics.panelInset, end = metrics.xs),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(metrics.xs),
+        ) {
+            T(header["label"].str, type.ui.copy(fontStyle = if (header["temporary"].flag()) FontStyle.Italic else FontStyle.Normal),
+                c.muted, maxLines = 1, modifier = Modifier.weight(1f))
+            val machine = listOfNotNull(header["machine"].text, header["connection"].text).joinToString(" · ")
+            if (machine.isNotEmpty()) {
+                T(machine, type.small, c.muted, maxLines = 1, modifier = Modifier.widthIn(max = metrics.xxl * 4), align = TextAlign.End)
             }
-            if (header?.get("olderDaemon").flag()) { Spacer(Modifier.width(6.dp)); Icon(YIcon.Warning, c.warning, size = 15.dp) }
+            if (header["olderDaemon"].flag()) {
+                DesignIcon("warning", c.warning, Modifier.semantics { contentDescription = "Older daemon" })
+            }
         }
-        ActionItem.of(header?.get("primary"))?.let { a -> TextAction(a.label, a.enabled, style = type.small) { onPrimary(a) } }
-        header?.get("machine").text?.let { T(it, type.ui.copy(fontSize = 15.sp), if (offline) c.muted else c.text, maxLines = 1) }
+        ActionItem.of(header["primary"])?.let { a -> TextAction(a.label, a.enabled, style = type.small) { onPrimary(a) } }
+        if (hasMenu) ListIconAction("more-vertical", "Group actions", c.muted, onClick = onHold)
+    }
+}
+
+@Composable
+internal fun ListIconAction(icon: String, label: String, tint: Color = LocalYaac.current.muted, onClick: () -> Unit) {
+    val metrics = LocalMetrics.current
+    Box(
+        Modifier.size(metrics.touch).clip(RoundedCornerShape(metrics.controlRadius))
+            .clickable(role = Role.Button, onClickLabel = label, onClick = onClick)
+            .semantics { contentDescription = label },
+        contentAlignment = Alignment.Center,
+    ) {
+        DesignIcon(icon, tint, size = metrics.actionIcon)
+    }
+}
+
+@Composable
+internal fun UnseenSlot(unseen: Boolean) {
+    val metrics = LocalMetrics.current
+    Box(Modifier.width(metrics.unreadDot + metrics.xs)) {
+        if (unseen) Spacer(Modifier.size(metrics.unreadDot).background(LocalYaac.current.unread, CircleShape)
+            .semantics { contentDescription = "Unseen activity" })
+    }
+}
+
+/** Semantic state marks use the common icon table. Running keeps its speed-aware spinner. */
+@Composable
+internal fun ListStateMark(tone: String?, fast: Boolean = false, ultrafast: Boolean = false) {
+    val c = LocalYaac.current
+    val size = LocalMetrics.current.icon
+    val icon = when (tone) {
+        "needs", "needsYou" -> "needs-you"
+        "waiting", "background", "paused", "done", "failed" -> tone
+        "offline", "off" -> "disconnected"
+        else -> null
+    }
+    when {
+        tone == "running" -> StateMark(tone, size = size, fast = fast, ultrafast = ultrafast)
+        icon != null -> DesignIcon(icon, when (icon) {
+            "needs-you", "failed" -> c.failure
+            "done" -> c.success
+            else -> c.muted
+        }, size = size)
+        else -> Spacer(Modifier.size(size))
     }
 }
 
@@ -348,51 +451,70 @@ private fun ThreadRow(row: JsonObject, selected: Boolean = false, onMark: (() ->
     val tone = row["tone"].text
     val dim = row["muted"].flag() || tone == "offline" || tone == "off"
     val line2 = row["line2"].obj()
-    val shape = RoundedCornerShape(6.dp)
-    var m = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp).clip(shape)
-    if (selected) m = m.background(c.focus.copy(alpha = 0.18f)) else if (open) m = m.background(c.selected)
-    if (unseen) m = m.border(1.5.dp, c.unread, shape)
-    Row(m.tapAndHold(onOpen, onHold).height(IntrinsicSize.Min).heightIn(min = 56.dp).padding(end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+    val metrics = LocalMetrics.current
+    val shape = RoundedCornerShape(metrics.controlRadius)
+    var m = Modifier.fillMaxWidth().padding(horizontal = metrics.xs).clip(shape)
+    if (selected) m = m.background(c.selection) else if (open) m = m.background(c.selected)
+    val detail = row["detail"].text
+    val hasMeta = line2 != null || detail != null
+    val rowHeight = if (hasMeta) metrics.twoLine else metrics.oneLine
+    Row(
+        m.tapAndHold(onOpen, onHold)
+            .semantics {
+                val status = listOfNotNull(row["status"].text, detail, "Selected".takeIf { selected }).distinct()
+                if (status.isNotEmpty()) stateDescription = status.joinToString(" · ")
+            }
+            .height(IntrinsicSize.Min).heightIn(min = rowHeight.coerceAtLeast(metrics.touch)).padding(end = metrics.s),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         // The multi-selection bar on the left edge.
-        Box(Modifier.width(3.dp).fillMaxHeight().background(if (selected) c.focus else androidx.compose.ui.graphics.Color.Transparent))
-        Box(Modifier.width(44.dp).fillMaxHeight().then(if (onMark != null) Modifier.clickable(onClickLabel = if (selected) "Deselect" else "Select", onClick = onMark) else Modifier),
+        Box(Modifier.width(metrics.dp("line", "multi", 3f)).fillMaxHeight().background(if (selected) c.focus else Color.Transparent))
+        Box(Modifier.width(if (onMark != null) metrics.touch else metrics.xl).fillMaxHeight().then(if (onMark != null) Modifier.clickable(onClickLabel = if (selected) "Deselect" else "Select", onClick = onMark) else Modifier),
             contentAlignment = Alignment.Center) {
-            if (selected) Icon(YIcon.Check, c.text, size = 18.dp) else
-            StateMark(tone, row["glyph"].text, fast = row["fast"].flag(), ultrafast = row["ultrafast"].flag())
+            if (selected) DesignIcon("check", c.text) else
+                ListStateMark(tone, fast = row["fast"].flag(), ultrafast = row["ultrafast"].flag())
         }
-        Column(Modifier.weight(1f).padding(vertical = 6.dp).alpha(if (dim) 0.62f else 1f)) {
+        Column(Modifier.weight(1f).padding(vertical = metrics.xs)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                    T(row["title"].str, type.ui.copy(fontSize = 16.sp), if (dim) c.muted else c.text, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
+                    UnseenSlot(unseen)
+                    T(row["title"].str, if (unseen) type.rowTitle else type.ui, if (dim) c.muted else c.text,
+                        maxLines = 1, modifier = Modifier.weight(1f, fill = false))
                     // In use elsewhere (D140): watched, not sent to.
-                    if (row["readOnly"].flag()) { Spacer(Modifier.width(6.dp)); Icon(YIcon.Lock, c.muted, size = 13.dp, strokeWidth = 1.8f) }
-                    row["badge"].obj()?.let { badge -> Spacer(Modifier.width(8.dp)); PrBadge(badge, prAction, prOthers, prMenu) }
+                    if (row["readOnly"].flag()) { Spacer(Modifier.width(metrics.xs)); DesignIcon("lock", c.muted, Modifier.semantics { contentDescription = "Read-only" }) }
+                    row["badge"].obj()?.let { badge -> Spacer(Modifier.width(metrics.s)); PrBadge(badge, prAction, prOthers, prMenu) }
                 }
-                row["right"].text?.let { Spacer(Modifier.width(8.dp)); T(it, type.ui, c.text, maxLines = 1) }
+                row["right"].text?.takeIf { it.isNotBlank() }?.let { Spacer(Modifier.width(metrics.s)); T(it, type.small, c.muted, maxLines = 1, modifier = Modifier.weight(0.55f, fill = false)) }
             }
-            if (line2 != null && (line2["branch"].text != null || (line2["workers"].int ?: 0) > 0)) {
-                Spacer(Modifier.height(3.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
+            if (line2 != null) {
+                Row(Modifier.padding(start = metrics.unreadDot + metrics.xs), verticalAlignment = Alignment.CenterVertically) {
                     Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                         // The harness mark (its real logo in its colour), then the branch.
-                        line2["logo"].text?.let { Logo(it, parseColor(line2["logoColor"].text) ?: c.muted, size = 13.dp); Spacer(Modifier.width(6.dp)) }
+                        line2["logo"].text?.let { Logo(it, parseColor(line2["logoColor"].text) ?: c.muted, size = metrics.icon); Spacer(Modifier.width(metrics.xs)) }
                         line2["branch"].text?.let { branch ->
-                            Icon(YIcon.Branch, c.muted, size = 14.dp, strokeWidth = 2f)
-                            Spacer(Modifier.width(6.dp))
-                            T(branch, type.mono.copy(fontSize = 14.sp), c.text, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
+                            DesignIcon("branch", c.muted)
+                            Spacer(Modifier.width(metrics.xs))
+                            T(branch, type.small, c.muted, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
                         }
                         GitCounts(line2)
+                        if (line2["branch"].text == null) detail?.let {
+                            T(it, type.small, c.muted, maxLines = 1)
+                        }
                     }
                     val workers = line2["workers"].int ?: 0
-                    if (workers > 0) { Icon(YIcon.Users, c.muted, size = 15.dp); Spacer(Modifier.width(4.dp)); T(workers.toString(), type.ui, c.text) }
+                    if (workers > 0) {
+                        DesignIcon("people", c.muted, Modifier.semantics { contentDescription = "Workers" })
+                        Spacer(Modifier.width(metrics.xs))
+                        T(workers.toString(), type.small, c.muted)
+                    }
                 }
-            } else row["detail"].text?.let { T(it, type.small, c.muted, maxLines = 1) }
+            } else detail?.let { T(it, type.small, c.muted, maxLines = 1, modifier = Modifier.padding(start = metrics.unreadDot + metrics.xs)) }
         }
         // Selected rows carry a drag handle at the right edge (A03): drag onto a group to move.
         if (selected && drag != null && row["draggable"].flag(true)) {
             var origin by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
             val current by rememberUpdatedState(drag)
-            Box(Modifier.width(40.dp).fillMaxHeight()
+            Box(Modifier.width(metrics.touch).fillMaxHeight()
                 .onGloballyPositioned { origin = it.positionInRoot() }
                 .pointerInput(Unit) {
                     // The handle owns its touch from the first contact, so the row underneath
@@ -408,7 +530,7 @@ private fun ThreadRow(row: JsonObject, selected: Boolean = false, onMark: (() ->
                             current.move(origin + change.position)
                         }
                     }
-                }, contentAlignment = Alignment.Center) { Icon(YIcon.Grip, c.muted, size = 20.dp, strokeWidth = 3.5f) }
+                }, contentAlignment = Alignment.Center) { DesignIcon("grip", c.muted, size = metrics.actionIcon) }
         }
     }
 }
@@ -418,13 +540,42 @@ class DragHandler(val move: (androidx.compose.ui.geometry.Offset) -> Unit, val d
 
 
 @Composable
-fun GitCounts(line2: JsonObject) {
+internal fun GitCounts(git: JsonObject) {
     val c = LocalYaac.current
-    val type = LocalType.current.monoSmall.copy(fontSize = 13.sp)
-    fun n(k: String) = line2[k].int ?: 0
-    val parts = listOf(Triple("+", n("added"), c.success), Triple("~", n("modified"), c.warning), Triple("-", n("deleted"), c.failure),
-        Triple("↑", n("ahead"), c.muted), Triple("↓", n("behind"), c.muted))
-    for ((p, v, col) in parts) if (v > 0) { Spacer(Modifier.width(6.dp)); T("$p$v", type, col, maxLines = 1) }
+    val metrics = LocalMetrics.current
+    val caption = LocalType.current.small
+    for ((key, symbol, tint) in listOf(
+        Triple("added", "+", c.gitAdded),
+        Triple("modified", "~", c.gitModified),
+        Triple("deleted", "−", c.gitDeleted),
+        Triple("ahead", "↑", c.muted),
+        Triple("behind", "↓", c.muted),
+    )) {
+        val count = git[key].int ?: 0
+        if (count > 0) {
+            Spacer(Modifier.width(metrics.xs))
+            T("$symbol$count", caption, tint, maxLines = 1, modifier = Modifier.semantics {
+                contentDescription = "$count $key"
+            })
+        }
+    }
+}
+
+@Composable
+internal fun ThreadPrSheet(row: JsonObject, showOthers: Boolean, send: (String, Any?) -> Unit, onDismiss: () -> Unit) {
+    val badge = row["badge"].obj() ?: return
+    if (showOthers) {
+        val others = badge["others"].objects.map {
+            ActionItem(it["number"].scalar.orEmpty(), it["label"].str, it["enabled"].flag(), null, false, null, emptyList(), false)
+        }
+        ActionSheet("Pull requests", others, onDismiss) { action ->
+            send("pr.action", mapOf("id" to row["id"].str, "action" to "openOther", "number" to action.id.toLongOrNull()))
+        }
+    } else {
+        ActionSheet(badge["detail"].text, ActionItem.list(badge["actions"]), onDismiss) { action ->
+            send("pr.action", mapOf("id" to row["id"].str, "action" to action.id, "number" to badge["number"].int))
+        }
+    }
 }
 
 /** The PR badge (`PullRequestBadge`): tap opens, `+N` lists the others, hold gives its menu. */
@@ -443,41 +594,100 @@ fun PrBadge(badge: JsonObject, prAction: (String, Int?) -> Unit, prOthers: () ->
 }
 
 @Composable
-private fun Footer(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) -> Unit, onUsage: (String) -> Unit) {
+private fun Footer(footer: JsonElement?, send: (String, Any?) -> Unit) {
     val c = LocalYaac.current
     val type = LocalType.current
-    Row(
-        Modifier.fillMaxWidth().navigationBarsPadding().padding(8.dp).clip(RoundedCornerShape(8.dp)).background(c.raised).padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            for (group in sidebar["usage"].objects) {
-                val tint = parseColor(group["logoColor"].text) ?: c.text
-                val bars = group["bars"].objects
-                Row(Modifier.tapAndHold({ group["tooltip"].text?.let(onUsage) }, { group["tooltip"].text?.let(onUsage) }).alpha(if (group["stale"].flag()) 0.55f else 1f),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    group["logo"].text?.let { Logo(it, tint, size = 16.dp) }
-                    Spacer(Modifier.width(6.dp))
-                    T(group["label"].str.replaceFirstChar { it.uppercase() }, type.ui, maxLines = 1, modifier = Modifier.width(54.dp))
-                    // The phone shows the window that is closest to its limit; hold for the rest.
-                    val bar = bars.maxByOrNull { b -> b["segments"].list.sumOf { (it as? JsonPrimitive)?.content?.toDoubleOrNull() ?: 0.0 } } ?: return@Row
-                    SegmentBar(bar["segments"].list.map { (it as? JsonPrimitive)?.content?.toDoubleOrNull() ?: 0.0 }, bar["near"].flag())
-                    Spacer(Modifier.width(8.dp))
-                    T(bar["text"].str, type.small, c.text, maxLines = 1)
+    val metrics = LocalMetrics.current
+    var info by remember { mutableStateOf(false) }
+    var story by remember { mutableStateOf(false) }
+    var accountTip by remember { mutableStateOf<String?>(null) }
+    val accounts = footer["accounts"].objects
+    val settings = footer["settings"].text ?: "Settings"
+    val hubLabel = footer["hubLabel"].text
+    val statusLabel = footer["railHelp"].text ?: footer["label"].str
+    val actions = footer["actions"].objects
+    val storyItems = footer["story"].objects
+    Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = metrics.xs),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ListIconAction("gear", settings) { send("shell.settings", null) }
+            if (hubLabel != null) {
+                val reachable = footer["reachable"].flag()
+                val openInfo = { info = true }
+                Row(
+                    Modifier.heightIn(min = metrics.touch).clip(RoundedCornerShape(metrics.controlRadius))
+                        .tapAndHold(openInfo, openInfo).semantics { contentDescription = statusLabel }
+                        .padding(horizontal = metrics.xs),
+                    horizontalArrangement = Arrangement.spacedBy(metrics.xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    DesignIcon(if (reachable) "connected" else "disconnected", if (reachable) c.muted else c.failure)
+                    T(footer["compactCounts"].list.joinToString(" ") { it.str }, type.small, c.muted, maxLines = 1)
+                }
+            }
+            Row(
+                Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(metrics.xs),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                for (account in accounts) {
+                    val bar = account["tightest"].obj() ?: continue
+                    val label = account["label"].str.replaceFirstChar { it.titlecase() }
+                    val logo = account["logo"].text
+                    val openAccount = { accountTip = account["tooltip"].text ?: label }
+                    Row(
+                        Modifier.heightIn(min = metrics.touch).clip(RoundedCornerShape(metrics.controlRadius))
+                            .tapAndHold(openAccount, openAccount).semantics { contentDescription = label }
+                            .padding(horizontal = metrics.s),
+                        horizontalArrangement = Arrangement.spacedBy(metrics.xs),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (logo != null) Logo(logo, parseColor(account["logoColor"].text) ?: c.muted, size = metrics.icon)
+                        else T(label, type.small, c.muted, maxLines = 1)
+                        val ink = if (bar["near"].flag()) c.failure else parseColor(account["color"].text) ?: c.muted
+                        val opacity = account["opacity"].double?.toFloat() ?: 1f
+                        FooterUsageBar(bar["segments"].list, ink, opacity)
+                        T(bar["text"].str, type.small, if (bar["near"].flag()) c.failure else c.muted,
+                            maxLines = 1, modifier = Modifier.alpha(opacity))
+                    }
                 }
             }
         }
-        Box(Modifier.width(1.dp).height(36.dp).background(c.rule))
-        Row(Modifier.clip(RoundedCornerShape(6.dp)).clickable { send("shell.settings", null) }.padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(YIcon.Settings, c.text, size = 18.dp, strokeWidth = 1.7f)
+    }
+    if (info) {
+        val targets = footer["targets"].list.joinToString("\n") { it.str }
+        val entries = actions.mapNotNull { item -> ActionItem.of(item)?.copy(enabled = item["enabled"].flag(true)) }
+        ActionSheet(listOfNotNull(hubLabel, targets.takeIf { it.isNotBlank() }).joinToString("\n"), entries, { info = false }) {
+            if (actions.firstOrNull { item -> item["id"].str == it.id }?.get("opensStory").flag()) story = true
+            else send("sidebar.footerAction", mapOf("id" to it.id))
         }
-        Box(Modifier.width(1.dp).height(36.dp).background(c.rule))
-        val hub = shell["hub"].obj()
-        Row(Modifier.clip(RoundedCornerShape(6.dp)).tapAndHold({ sidebar["footer"]["detail"].text?.let(onUsage) }, { sidebar["footer"]["detail"].text?.let(onUsage) }).padding(start = 8.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Icon(YIcon.Hub, if (hub?.get("reachable").flag(true)) c.text else c.failure, size = 17.dp, strokeWidth = 1.7f)
-            Spacer(Modifier.width(6.dp))
-            T("↑${hub?.get("up").int ?: 0} ↓${hub?.get("down").int ?: 0}", type.ui, maxLines = 1)
+    }
+    if (story) {
+        val entries = storyItems.filter { it["command"].text != null }.mapNotNull { item -> ActionItem.of(item)?.copy(enabled = true) }
+        val title = storyItems.firstOrNull { it["type"].str == "header" }?.get("label").text
+        ActionSheet(title, entries, { story = false }) { action ->
+            val entry = storyItems.firstOrNull { it["id"].str == action.id }
+            entry?.get("command").text?.let { send(it, entry?.get("payload")) }
+        }
+    }
+    accountTip?.let { tip -> ActionSheet(tip, emptyList(), { accountTip = null }) {} }
+}
+
+@Composable
+private fun FooterUsageBar(segments: List<JsonElement>, ink: Color, opacity: Float) {
+    val c = LocalYaac.current
+    val metrics = LocalMetrics.current
+    val segment = metrics.dp("usage", "segment", 4f)
+    val gap = metrics.dp("usage", "segmentGap", 1f)
+    val shape = RoundedCornerShape(metrics.dp("usage", "segmentRadius", 1f))
+    Row(Modifier.alpha(opacity), horizontalArrangement = Arrangement.spacedBy(gap)) {
+        for (value in segments) {
+            val fraction = (value.double?.toFloat() ?: 0f).coerceIn(0f, 1f)
+            Box(Modifier.size(segment).clip(shape).background(c.rule)) {
+                Box(Modifier.fillMaxWidth(fraction).fillMaxHeight().background(ink))
+            }
         }
     }
 }
@@ -486,14 +696,15 @@ private fun Footer(sidebar: JsonElement?, shell: JsonElement?, send: (String, An
 @Composable
 private fun SelectionBar(count: Int, rangeMode: Boolean, bulk: List<ActionItem>, onClear: () -> Unit, onBulk: (ActionItem) -> Unit, onMove: () -> Unit, onMore: () -> Unit) {
     val type = LocalType.current
-    val c = LocalYaac.current
-    Row(Modifier.fillMaxWidth().height(56.dp).padding(start = 4.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(YIcon.Close, "Clear selection", onClick = onClear)
-        T(if (rangeMode) "Tap the range end" else "$count selected", type.title.copy(fontSize = 17.sp), maxLines = 1, modifier = Modifier.weight(1f))
+    val metrics = LocalMetrics.current
+    Row(Modifier.fillMaxWidth().heightIn(min = metrics.twoLine.coerceAtLeast(metrics.touch)), verticalAlignment = Alignment.CenterVertically) {
+        ListIconAction("close", "Clear selection", onClick = onClear)
+        T(if (rangeMode) "Tap the range end" else "$count selected", type.ui,
+            weight = FontWeight.Bold, maxLines = 1, modifier = Modifier.weight(1f))
         for (id in listOf("bulk.archive", "bulk.mute")) bulk.firstOrNull { it.id == id }?.let { a ->
-            TextAction(a.label.removeSuffix("…"), a.enabled, style = type.ui.copy(fontSize = 15.sp)) { onBulk(a) }
+            TextAction(a.label.removeSuffix("…"), a.enabled, style = type.ui) { onBulk(a) }
         }
-        TextAction("Move", style = type.ui.copy(fontSize = 15.sp), onClick = onMove)
-        IconButton(YIcon.More, "More", strokeWidth = 3f, onClick = onMore)
+        TextAction("Move", style = type.ui, onClick = onMove)
+        ListIconAction("more-vertical", "More selection actions", onClick = onMore)
     }
 }
