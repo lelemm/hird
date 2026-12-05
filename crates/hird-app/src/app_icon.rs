@@ -1,42 +1,20 @@
-//! The application icon, drawn in code so no image file is shipped: a rounded square in the
-//! brand colours with the interwoven H monogram. The window uses it at run time, and
-//! on Windows `build.rs` (which includes this file) writes it into the executable's resources
-//! so Explorer and the taskbar show it too.
+//! Desktop, tray and installer sizes rendered from installer/linux/hird.svg.
 
-/// The icon as straight RGBA, `size` × `size` pixels.
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "colour channels clamped to 0..=255")]
 pub(crate) fn rgba(size: u32) -> Vec<u8> {
-    const OBSIDIAN: [f32; 3] = [16.0, 24.0, 32.0];
-    const STEEL: [f32; 3] = [195.0, 205.0, 213.0];
-    const AURORA: [f32; 3] = [71.0, 220.0, 197.0];
-    let s = size as f32;
-    let mut out = Vec::with_capacity((size * size * 4) as usize);
-    let radius = 12.0 / 64.0;
-    for y in 0..size {
-        for x in 0..size {
-            let p = ((x as f32 + 0.5) / s, (y as f32 + 0.5) / s);
-            // Signed distance to the rounded square (negative inside).
-            let qx = (p.0 - 0.5).abs() - (0.5 - radius);
-            let qy = (p.1 - 0.5).abs() - (0.5 - radius);
-            let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - radius;
-            let px = 1.0 / s;
-            let cover = (0.5 - outside / px).clamp(0.0, 1.0);
-            // Mirror the two uprights and chevrons around the centre of a 64-unit grid.
-            let dx = (p.0 - 0.5).abs() * 64.0;
-            let dy = (p.1 - 0.5).abs() * 64.0;
-            let coverage = |distance: f32| (0.5 - distance * s / 64.0).clamp(0.0, 1.0);
-            let rail = coverage(((dx - 11.0).abs() - 3.0).max(dy - 16.0));
-            let diagonal = ((dx - (1.25 * dy - 4.0).abs()).abs() / 1.6008 - 2.0)
-                .max((dx + 0.8 * dy - 20.6) / 1.2806);
-            let ink = coverage(diagonal);
-            for c in 0..3 {
-                let base = OBSIDIAN[c] + (STEEL[c] - OBSIDIAN[c]) * rail;
-                out.push((base + (AURORA[c] - base) * ink).round() as u8);
-            }
-            out.push((cover * 255.0).round() as u8);
-        }
-    }
-    out
+    let bytes: &[u8] = match size {
+        16 => include_bytes!("../assets/icon/16.png"),
+        24 => include_bytes!("../assets/icon/24.png"),
+        32 => include_bytes!("../assets/icon/32.png"),
+        48 => include_bytes!("../assets/icon/48.png"),
+        64 => include_bytes!("../assets/icon/64.png"),
+        256 => include_bytes!("../assets/icon/256.png"),
+        _ => panic!("unsupported application icon size {size}"),
+    };
+    let mut reader = png::Decoder::new(bytes).read_info().expect("bundled application icon");
+    let mut pixels = vec![0; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut pixels).expect("bundled RGBA pixels");
+    debug_assert_eq!((info.width, info.height, info.color_type), (size, size, png::ColorType::Rgba));
+    pixels
 }
 
 /// The icon with a small red badge on its bottom-right corner: the tray's "some thread needs
