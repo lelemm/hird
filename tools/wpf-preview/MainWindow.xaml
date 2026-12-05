@@ -162,8 +162,8 @@
           </Grid.RowDefinitions>
           <StackPanel>
             <Grid Height="{DynamicResource Design.shell.titlebar}">
-              <TextBlock x:Name="RailWordmark" Text="Y" HorizontalAlignment="Center" VerticalAlignment="Center"
-                         FontWeight="Bold" FontSize="{DynamicResource Design.type.section.size}" />
+              <Image x:Name="RailWordmark" Source="Assets/hird.ico" Width="28" Height="28"
+                     HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.Name="HIRD" />
             </Grid>
             <Button x:Name="RailExpand" Style="{StaticResource CaptionButton}" Content="{DynamicResource Design.icons.sidebar-off}" Click="SidebarClicked"
                     AutomationProperties.Name="Expand sidebar" ToolTip="Expand the sidebar (Ctrl+B)" />

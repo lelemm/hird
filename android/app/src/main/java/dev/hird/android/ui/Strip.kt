@@ -33,7 +33,9 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
+import dev.hird.android.R
 import dev.hird.android.core.flag
 import dev.hird.android.core.StartupFrame
 import dev.hird.android.core.get
@@ -60,7 +62,7 @@ fun StripScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?)
     Column(Modifier.width(64.dp).fillMaxHeight().background(c.panel).statusBarsPadding().navigationBarsPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
         val needs = (shell["needs"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0
         if (needs > 0) Box(Modifier.clip(RoundedCornerShape(6.dp)).clickable { send("shell.needs", null) }.padding(6.dp)) { T("!$needs", type.ui, c.failure, weight = FontWeight.Bold) }
-        else T("Y", type.title.copy(fontSize = 20.sp), weight = FontWeight.Bold, modifier = Modifier.padding(6.dp))
+        else Image(painterResource(R.drawable.hird_monogram), contentDescription = "HIRD", modifier = Modifier.padding(4.dp).size(28.dp))
         // The selected hub's mark when there are several (P404).
         if (dev.hird.android.core.HirdRuntime.running.size > 1) Box(Modifier.padding(bottom = 4.dp)) { HubBadge() }
         IconButton(YIcon.Search, "Open thread list", size = LocalMetrics.current.actionIcon, onClick = openList)

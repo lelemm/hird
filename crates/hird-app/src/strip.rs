@@ -26,13 +26,18 @@ const CARD_W: f32 = 300.0;
 /// One provider's usage at the foot: its glyph over its bar.
 const USAGE_H: f32 = hird_core::design::usage::RAIL_ACCOUNT;
 
-pub(crate) fn mark(ui: &egui::Ui, p: &crate::theme::Palette, side: Rect) {
-    let cx = side.center().x;
-    // The mark, in the title-bar row.
-    // The same anchor ids as the full sidebar's (one id per control, whatever its form).
-    let g = ux_side::galley(ui, "Y", ux::font(text::SECTION), p.text);
-    let wm = ux_side::put(ui.painter(), g.clone(), cx - g.size().x / 2.0, side.top() + (crate::titlebar::HEIGHT - text::SECTION.line) / 2.0, text::SECTION.line, p.text);
-    crate::anchors::record(ui.ctx(), "sidebar.bar.wordmark", ux_side::passive(ux::Painted { visual: wm, hit: wm, text: Some(wm) }));
+pub(crate) fn mark(ui: &egui::Ui, side: Rect) {
+    let id = egui::Id::unique("sidebar.hird-monogram");
+    let texture = ui.ctx().data(|data| data.get_temp::<egui::TextureHandle>(id)).unwrap_or_else(|| {
+        let image = egui::ColorImage::from_rgba_unmultiplied([64, 64], &crate::app_icon::rgba(64));
+        let texture = ui.ctx().load_texture("HIRD monogram", image, egui::TextureOptions::LINEAR);
+        ui.ctx().data_mut(|data| data.insert_temp(id, texture.clone()));
+        texture
+    });
+    let centre = pos2(side.center().x, side.top() + crate::titlebar::HEIGHT / 2.0);
+    let rect = Rect::from_center_size(centre, vec2(28.0, 28.0));
+    ui.painter().image(texture.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), egui::Color32::WHITE);
+    crate::anchors::record(ui.ctx(), "sidebar.bar.wordmark", ux_side::passive(ux::Painted { visual: rect, hit: rect, text: None }));
 }
 
 /// Draw the strip in `side`.
@@ -54,7 +59,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now
         crate::anchors::record(ui.ctx(), anchor, painted);
         resp
     };
-    mark(ui, &p, side);
+    mark(ui, side);
     let mut y = body_top;
     let expand = button(ui, cell(y), "expand", &crate::commander::tip(app, "Expand the sidebar", Cmd::ToggleSidebar), icon::SIDEBAR_OFF);
     if expand.clicked() {

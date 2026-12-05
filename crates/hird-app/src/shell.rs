@@ -130,7 +130,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut HirdApp, full: egui::Rect, capti
     };
     app.client.set_showing(showing);
     let (notice, strip_agents) = if app.ui.sidebar_drawer.is_some() {
-        crate::strip::mark(ui, &p, side);
+        crate::strip::mark(ui, side);
         (None, None)
     } else if strip {
         crate::strip::show(ui, app, map, now, side, body_top, narrow, !full_browser, compact_in_strip, actions)

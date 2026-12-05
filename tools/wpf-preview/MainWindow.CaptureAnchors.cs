@@ -85,7 +85,7 @@ public partial class MainWindow
         }
         if (useRailControls)
         {
-            Surface("sidebar.bar.wordmark", RailWordmark, false, RailWordmark);
+            Surface("sidebar.bar.wordmark", RailWordmark);
             Surface("sidebar.bar.expand", RailExpand, true);
             Surface("sidebar.bar.search", RailSearch, true);
         }
