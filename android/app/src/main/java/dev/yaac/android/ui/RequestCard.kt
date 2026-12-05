@@ -2,13 +2,11 @@ package dev.yaac.android.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -16,16 +14,35 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
+import dev.yaac.android.core.double
 import dev.yaac.android.core.flag
 import dev.yaac.android.core.get
 import dev.yaac.android.core.list
@@ -34,112 +51,309 @@ import dev.yaac.android.core.obj
 import dev.yaac.android.core.scalar
 import dev.yaac.android.core.str
 import dev.yaac.android.core.text
+import kotlinx.coroutines.delay
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
-/** A request card: the faint fill and the 3 dp amber edge; its offered decisions stacked. */
+/** Shared request surface for both thread cards and the same cards reached through Needs you. */
 @Composable
 internal fun CardRow(row: JsonObject, state: RowState, submit: (ActionItem, Boolean) -> Unit) {
     val c = LocalYaac.current
     val type = LocalType.current
-    val workflow = row["kind"].str == "workflow"
+    val m = LocalMetrics.current
+    val kind = row["kind"].str
+    if (kind == "budget") {
+        val caption = listOfNotNull(row["text"].text?.takeIf(String::isNotBlank), row["status"].text)
+            .joinToString("\n")
+        NoticeBanner(row["title"].str, Modifier.padding(vertical = m.s), tone = row["tone"].text,
+            caption = caption, actions = ActionItem.list(row["actions"])) { submit(it, true) }
+        return
+    }
+    val workflow = kind == "workflow"
+    val approval = row["approval"].obj
     val questions = row["questions"].list
-    val unsupportedQuestions = row["kind"].str == "question" && row["pending"].flag()
-        && questions.any { it["id"].text == null || it["text"].text == null }
-    val edge = if (workflow || row["kind"].str == "artifact") c.rule else c.tone(row["tone"].text, c.warning)
-    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp).clip(RoundedCornerShape(6.dp)).background(c.card).height(IntrinsicSize.Min)) {
-        Box(Modifier.width(3.dp).fillMaxHeight().background(edge))
-        Column(Modifier.weight(1f).padding(horizontal = if (workflow) 10.dp else 14.dp, vertical = if (workflow) 8.dp else 12.dp)) {
-            // A worker's request mirrored here (P354): who asked, and Go to the original.
+    val pending = row["pending"].flag()
+    val unsupported = kind == "question" && pending
+        && (questions.isEmpty() || questions.any { !supportsRequestQuestion(it) })
+    val tone = approval["edge"].text ?: row["tone"].text
+    val edge = if (workflow || kind == "artifact") c.rule else c.tone(tone, c.rule)
+    Row(Modifier.fillMaxWidth().padding(vertical = m.s).clip(RoundedCornerShape(m.cardRadius))
+        .background(c.raised).height(IntrinsicSize.Min)) {
+        Box(Modifier.width(m.hair).fillMaxHeight().background(edge))
+        Column(
+            Modifier.weight(1f).padding(horizontal = m.cardPadX, vertical = m.cardPadY),
+            verticalArrangement = Arrangement.spacedBy(m.xs),
+        ) {
+            // A worker's request mirrored here (P354): who asked and how to open the original.
             row["taskPeer"].obj()?.let { peer ->
-                Row(Modifier.padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    T(peer["heading"].str, type.small, c.muted, modifier = Modifier.weight(1f), maxLines = 2)
-                    ActionItem.of(peer)?.takeIf { it.enabled }?.let { a -> TextAction(a.label, style = type.small) { submit(a, false) } }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(m.s)) {
+                    T(peer["heading"].str, type.small, c.muted, modifier = Modifier.weight(1f))
+                    ActionItem.of(peer)?.takeIf { it.label.isNotBlank() }?.let { action ->
+                        CardAction(action.label, action.enabled) { submit(action, false) }
+                    }
                 }
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                T(row["title"].str, type.title.copy(fontSize = 18.sp), modifier = Modifier.weight(1f))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(m.s)) {
+                val icon = if (approval != null && !pending) {
+                    row["statusIcon"].text ?: approval["icon"].text ?: "info"
+                } else approval["icon"].text ?: row["icon"].text ?: requestIcon(kind)
+                icon?.let { DesignIcon(it, if (pending) c.muted else c.tone(tone, c.muted)) }
+                T(approval["title"].text ?: row["title"].str, type.rowTitle, modifier = Modifier.weight(1f))
                 row["publishedAt"].text?.let { T(it, type.small, c.muted) }
             }
-            row["mermaidSource"].text?.let { Spacer(Modifier.height(6.dp)); MermaidBlock(it) }
-            row["text"].text?.let { text ->
-                Spacer(Modifier.height(6.dp))
-                val lines = text.split('\n', limit = 2)
-                // The first line of an approval's explanation is its label (P357), drawn muted.
-                if (lines.size == 2 && row["kind"].str == "approval" && row["markdown"].flag().not()) {
-                    T(lines[0], type.ui.copy(fontSize = 15.sp), c.muted); T(lines[1], type.ui.copy(fontSize = 15.sp))
-                } else Body(row, row["kind"].str, type.ui.copy(fontSize = 15.sp))
+            row["mermaidSource"].text?.let { MermaidBlock(it) }
+            if (approval != null) {
+                ApprovalDetails(approval, state, pending)
+            } else if (row["text"].text?.isNotEmpty() == true) {
+                Body(row, kind, type.prose)
             }
             if (workflow) {
-                T(row["workflowState"].str, type.small, c.muted, modifier = Modifier.padding(top = 3.dp))
+                T(row["workflowState"].str, type.small, c.muted)
                 for (phase in row["phases"].objects) {
-                    T(phase["label"].str, type.small, weight = FontWeight.SemiBold, modifier = Modifier.padding(top = 5.dp))
+                    T(phase["label"].str, type.small, weight = FontWeight.Bold, modifier = Modifier.padding(top = m.xs))
                     for (agent in phase["agents"].objects) {
                         T("${agent["label"].str} · ${agent["summary"].str}", type.small)
                     }
                 }
-                row["result"].text?.let { T(it, type.small, modifier = Modifier.padding(top = 6.dp)) }
+                row["result"].text?.let { T(it, type.small) }
             }
             Details(row, state, submit)
             Attachments(row, submit)
-            if (unsupportedQuestions) {
-                for (question in questions) question["text"].text?.let { T(it) }
-                T("Answer this request in the harness or in a compatible YAAC client.", type.small, c.muted)
+            if (unsupported) {
+                if (questions.none { it["text"].text != null }) {
+                    row["fallback"]["summary"].text?.takeUnless { it == row["title"].text }?.let { T(it, type.prose) }
+                }
+                for (question in questions) {
+                    question["header"].text?.let { T(it, type.ui, c.muted) }
+                    question["text"].text?.let { T(it, type.prose) }
+                    for (option in question["options"].list) {
+                        optionLabel(option)?.let { T(it, type.ui) }
+                        option["detail"].text?.let { T(it, type.small, c.muted) }
+                    }
+                }
+                T(row["answerElsewhere"].text ?: AnswerElsewhere, type.small, c.muted)
             } else DisableSelection { Questions(row, state); Fields(row, state) }
             row["dialog"].obj()?.let { d ->
-                Spacer(Modifier.height(4.dp))
-                DialogLayout(d, state.dialog) { id -> submit(ActionItem("dialog:$id", id, true, null, false, null, emptyList(), false), true) }
+                DialogLayout(d, state.dialog) { id ->
+                    submit(localNoticeAction("dialog:$id", id), true)
+                }
             }
-            row["status"].text?.let { Spacer(Modifier.height(6.dp)); T(it, type.small, c.tone(row["tone"].text, c.muted)) }
-            Spacer(Modifier.height(4.dp))
-            // Decisions on a request stack full width; an artifact's actions share one row.
+            // Approval outcomes already show their status as the title and their details below it.
+            if (approval == null || pending && row["tone"].text == "warning") {
+                row["status"].text?.let { status ->
+                    NoticeLine(if (approval == null) status else status.substringBefore('\n'), row["tone"].text,
+                        icon = row["statusIcon"].text)
+                }
+            }
             val actions = ActionItem.list(row["actions"]).map { action ->
-                if (unsupportedQuestions && action.id == "answerQuestions") action.copy(enabled = false) else action
+                if (unsupported && action.id == "answerQuestions") action.copy(enabled = false)
+                else action
             }
-            ActionButtons(actions, submit, stacked = !workflow && row["kind"].str != "artifact")
+            if (workflow || kind == "artifact") ActionButtons(actions, submit, stacked = false)
+            else RequestActions(actions) { submit(it, true) }
         }
     }
+}
+
+private const val AnswerElsewhere = "Answer this request in the harness or in a compatible YAAC client."
+
+internal fun supportsRequestQuestion(question: JsonElement): Boolean {
+    val options = question["options"]
+    return !question["id"].text.isNullOrBlank() && !question["text"].text.isNullOrBlank()
+        && (options == null || options is JsonArray && options.all { optionLabel(it) != null })
+}
+
+private fun optionLabel(option: JsonElement): String? = option["label"].text ?: option.text
+
+private fun requestIcon(kind: String): String? = when (kind) {
+    "approval" -> "terminal"
+    "question" -> "question"
+    "permission" -> "shield"
+    "form", "dialog" -> "comment"
+    else -> null
+}
+
+@Composable
+private fun ApprovalDetails(approval: JsonObject, state: RowState, pending: Boolean) {
+    val c = LocalYaac.current
+    val type = LocalType.current
+    val m = LocalMetrics.current
+    for (line in approval["lines"].objects) {
+        when (line["kind"].str) {
+            "command" -> ApprovalCommand(line, state)
+            "warning" -> line["text"].text?.let { NoticeLine(it, "warning") }
+            "metadata" -> {
+                val folder = line["folder"].text
+                val actor = line["actor"].text
+                Row(horizontalArrangement = Arrangement.spacedBy(m.s)) {
+                    if (folder != null) DesignIcon("folder", c.muted, size = m.m)
+                    T(listOfNotNull(folder, actor).joinToString(" "), type.small, c.muted)
+                }
+            }
+            "note" -> line["text"].text?.let { T(it, if (pending) type.ui else type.small, c.muted) }
+            else -> {
+                line["label"].text?.let { T(it, type.small, c.muted) }
+                line["text"].text?.let { T(it, if (line["kind"].str == "explanation") type.prose else type.ui) }
+            }
+        }
+    }
+    approval["place"].text?.let { T(it, type.small, c.muted) }
+}
+
+internal data class ApprovalExcerpt(val preview: String, val showAll: String, val showFewer: String) {
+    companion object {
+        fun read(line: JsonElement?): ApprovalExcerpt? {
+            val preview = line["fold"]["preview"].text ?: return null
+            val all = line["fold"]["all"].text?.takeIf(String::isNotBlank) ?: return null
+            val fewer = line["fold"]["fewer"].text?.takeIf(String::isNotBlank) ?: return null
+            return ApprovalExcerpt(preview, all, fewer)
+        }
+    }
+}
+
+@Composable
+private fun ApprovalCommand(line: JsonObject, state: RowState) {
+    val command = line["text"].text ?: return
+    val m = LocalMetrics.current
+    val c = LocalYaac.current
+    val excerpt = remember(line) { ApprovalExcerpt.read(line) }
+    val key = "approvalCommand"
+    val open = state.expanded[key] == true
+    val clipboard = LocalClipboardManager.current
+    var copied by remember(command) { mutableStateOf(false) }
+    val copiedMillis = ((line["copiedSeconds"].double ?: 1.5) * 1000).toLong()
+    LaunchedEffect(copied) {
+        if (copied) { delay(copiedMillis); copied = false }
+    }
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(m.controlRadius)).background(c.input)
+        .padding(start = m.m, end = m.m, top = m.s)) {
+        T(if (open) command else excerpt?.preview ?: command, LocalType.current.mono)
+        DisableSelection {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                excerpt?.let {
+                    CardAction(if (open) it.showFewer else it.showAll, true, Modifier.weight(1f)) {
+                        state.expanded[key] = !open
+                    }
+                }
+                val copy = line["copy"].text ?: "Copy"
+                CardAction(if (copied) line["copied"].text ?: "Copied" else copy, true) {
+                    clipboard.setText(AnnotatedString(command))
+                    copied = true
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RequestActions(actions: List<ActionItem>, onAction: (ActionItem) -> Unit) {
+    if (actions.isEmpty()) return
+    val c = LocalYaac.current
+    val m = LocalMetrics.current
+    var menu by remember { mutableStateOf<ActionItem?>(null) }
+    val primary = actions.firstOrNull { it.primary && !it.separator }
+    DisableSelection {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(m.hair)) {
+            for (action in listOfNotNull(primary) + actions.filter { it !== primary && !it.separator }) {
+                CardAction(action.label, action.enabled, primary = action === primary, fullWidth = true) {
+                    if (action.children.isNotEmpty()) menu = action else onAction(action)
+                }
+                action.detail?.let { T(it, LocalType.current.small, c.muted, modifier = Modifier.align(Alignment.CenterHorizontally)) }
+            }
+        }
+    }
+    menu?.let { ActionSheet(it.label, it.children, { menu = null }, onPick = onAction) }
 }
 
 @Composable
 internal fun Questions(row: JsonObject, state: RowState) {
     val c = LocalYaac.current
     val type = LocalType.current
+    val m = LocalMetrics.current
     for (q in row["questions"].objects) {
         val qid = q["id"].text ?: continue
-        q["header"].text?.let { T(it, type.ui, c.muted, weight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp)) }
-        T(q["text"].str, type.ui.copy(fontSize = 15.sp), modifier = Modifier.padding(top = 3.dp, bottom = 4.dp))
+        q["header"].text?.let { T(it, type.ui, c.muted, modifier = Modifier.padding(top = m.s)) }
+        T(q["text"].str, type.prose, modifier = Modifier.padding(vertical = m.xs))
         val multi = q["multiSelect"].flag()
         val options = q["options"].list
-        for (o in options) {
-            val label = o["label"].text ?: o.text ?: continue
-            val oid = o["id"].text ?: label
-            val enabled = o["enabled"].flag(true)
-            val checked = oid in state.selected[qid].orEmpty()
-            Row(Modifier.fillMaxWidth().clickable(enabled = enabled) {
-                val cur = state.selected[qid].orEmpty()
-                state.selected[qid] = if (multi) (if (checked) cur - oid else cur + oid) else setOf(oid)
-            }.heightIn(min = 40.dp).alpha(if (enabled) 1f else 0.5f), verticalAlignment = Alignment.CenterVertically) {
-                val shape = RoundedCornerShape(if (multi) 4.dp else 10.dp)
-                Box(Modifier.size(20.dp).clip(shape).border(1.5.dp, if (checked) c.text else c.muted, shape), contentAlignment = Alignment.Center) {
-                    if (checked) Box(Modifier.size(10.dp).clip(RoundedCornerShape(if (multi) 2.dp else 5.dp)).background(c.text))
+        Column(if (multi) Modifier else Modifier.selectableGroup()) {
+            for (option in options) {
+                val label = optionLabel(option) ?: continue
+                val oid = option["id"].text ?: label
+                val enabled = option["enabled"].flag(true)
+                val selected = state.selected[qid].orEmpty()
+                val checked = oid in selected
+                val pick = if (multi) {
+                    Modifier.toggleable(checked, enabled = enabled, role = Role.Checkbox) {
+                        state.selected[qid] = if (it) selected + oid else selected - oid
+                    }
+                } else Modifier.selectable(checked, enabled = enabled, role = Role.RadioButton) {
+                    state.selected[qid] = setOf(oid)
                 }
-                Spacer(Modifier.width(10.dp))
-                Column { T(label); o["detail"].text?.let { T(it, type.small, c.muted) } }
+                val ink = if (enabled) c.text else c.unavailable
+                val checkSize = m.dp("control", "check", 16f)
+                Row(Modifier.fillMaxWidth().heightIn(min = m.touch).clip(RoundedCornerShape(m.controlRadius))
+                    .then(pick).padding(vertical = m.xs),
+                    horizontalArrangement = Arrangement.spacedBy(m.s), verticalAlignment = Alignment.CenterVertically) {
+                    val shape = RoundedCornerShape(m.dp("control", "checkRadius", 4f))
+                    val box = if (multi) Modifier.border(m.hair / 2, if (checked) ink else c.muted, shape) else Modifier
+                    Box(Modifier.size(checkSize).then(box), contentAlignment = Alignment.Center) {
+                        if (checked) DesignIcon("check", ink, size = checkSize)
+                    }
+                    Column { T(label, color = ink); option["detail"].text?.let { T(it, type.small, c.muted) } }
+                }
             }
         }
         if (q["allowOther"].flag() || options.isEmpty()) {
-            T(if (options.isEmpty()) "Your answer" else "Something else", type.small, c.muted, modifier = Modifier.padding(top = 4.dp))
-            InputField(state.other[qid] ?: "", { state.other[qid] = it }, secret = q["secret"].flag(), multiline = true)
+            val label = q["answerLabel"].text ?: if (options.isEmpty()) "Your answer…" else "Something else…"
+            RequestAnswer(label, state.other[qid].orEmpty(), q["secret"].flag()) { state.other[qid] = it }
         }
     }
+}
+
+private val SecretAnswer = VisualTransformation { input ->
+    val masked = AnnotatedString(buildString(input.length) {
+        for (character in input.text) append(if (character == '\n') character else '•')
+    })
+    TransformedText(masked, OffsetMapping.Identity)
+}
+
+@Composable
+private fun RequestAnswer(label: String, value: String, secret: Boolean, onChange: (String) -> Unit) {
+    val c = LocalYaac.current
+    val m = LocalMetrics.current
+    val type = LocalType.current
+    BasicTextField(
+        value, onChange, singleLine = false, minLines = 1,
+        maxLines = m.number("control", "questionAnswerMaxRows", 5f).toInt(),
+        textStyle = type.ui.copy(color = c.text), cursorBrush = SolidColor(c.text),
+        visualTransformation = if (secret) SecretAnswer else VisualTransformation.None,
+        keyboardOptions = KeyboardOptions(keyboardType = if (secret) KeyboardType.Password else KeyboardType.Text,
+            imeAction = ImeAction.None),
+        modifier = Modifier.fillMaxWidth().padding(vertical = m.xs).semantics { contentDescription = label },
+        decorationBox = { editor ->
+            Box(Modifier.fillMaxWidth().heightIn(min = m.touch), contentAlignment = Alignment.CenterStart) {
+                Box(Modifier.fillMaxWidth().heightIn(min = m.control)
+                    .clip(RoundedCornerShape(m.controlRadius)).background(c.input)
+                    .padding(horizontal = m.dp("control", "inputPadX", 12f),
+                        vertical = if (m.compact) m.m else m.dp("control", "inputPadY", 6f)),
+                    contentAlignment = Alignment.CenterStart) {
+                    if (value.isEmpty()) T(label, type.ui, c.muted)
+                    editor()
+                }
+            }
+        },
+    )
 }
 
 @Composable
 internal fun Fields(row: JsonObject, state: RowState) {
     val c = LocalYaac.current
+    val m = LocalMetrics.current
     val fields = row["fields"].objects
     if (fields.isEmpty()) return
-    Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+    Row(Modifier.padding(top = m.s), horizontalArrangement = Arrangement.spacedBy(m.l)) {
         for (f in fields) {
             val fid = f["id"].text ?: continue
             Column(Modifier.weight(1f)) {
@@ -149,4 +363,3 @@ internal fun Fields(row: JsonObject, state: RowState) {
         }
     }
 }
-

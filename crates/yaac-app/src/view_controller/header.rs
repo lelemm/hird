@@ -85,20 +85,22 @@ pub(super) fn fields(app: &YaacApp, map: &AttentionMap) -> Value {
                 t.failure.as_ref().map(|why| format!("Not taken over: {why}"))
                     .or_else(|| (!t.enabled && !t.busy).then(|| t.tooltip.clone()))
             });
-            json!({ "label": text, "detail": detail, "failed": take_over.as_ref().is_some_and(|t| t.failure.is_some()), "actions": actions })
+            let failed = take_over.as_ref().is_some_and(|t| t.failure.is_some());
+            json!({ "label": text, "detail": detail, "failed": failed,
+                "tone": if failed { "error" } else { "warning" }, "icon": "lock", "actions": actions })
         }
         Banner::Subagent { text, reason, parent } => {
             let actions = parent.as_ref().and_then(|p| p.key.as_ref()).map(|k| {
                 sidebar_view::action(&format!("open:{}", k.address()), "Open parent", true)
             }).into_iter().collect::<Vec<_>>();
-            json!({ "label": text, "detail": reason, "actions": actions })
+            json!({ "label": text, "detail": reason, "icon": "info", "tone": "info", "actions": actions })
         }
         Banner::OlderDaemon { text, update_now } => {
             let actions = update_now.as_ref().map(|_| sidebar_view::action("update", "Update now", true)).into_iter().collect::<Vec<_>>();
-            json!({ "label": text, "actions": actions })
+            json!({ "label": text, "icon": "warning", "tone": "warning", "actions": actions })
         }
-        Banner::WorkerFamily(text) => json!({ "label": text, "actions": [] }),
-        Banner::StoreAway { text } => json!({ "label": text, "actions": [] }),
+        Banner::WorkerFamily(text) => json!({ "label": text, "icon": "info", "tone": "info", "actions": [] }),
+        Banner::StoreAway { text } => json!({ "label": text, "icon": "warning", "tone": "warning", "actions": [] }),
     }).collect::<Vec<_>>();
     json!({
         "title": h.title, "location": h.breadcrumb.join(" · "), "hasThread": true, "threadId": key.address(),
