@@ -314,6 +314,14 @@ The gutter also offers **Previous message** and **Next message** accessibility a
 Existing keyboard routes retain their behavior. The removed items are navigation
 conveniences. P597 still applies to public content, request states and actions.
 
+## Android list activity placement
+
+The owner chose a flush first line for every thread, with the age at the right edge. On the
+second line, the spinner, needs-you mark, failure mark or unread dot precedes the provider
+icon when present. A quiet thread starts its second line at the provider icon. The worker
+count remains right-aligned on that line. Selection still has the state mark and the row’s
+long-press action.
+
 ## Functional parity follow-up
 
 - **P589** An active wake schedule is pinned above Running commands and the composer, including with the keyboard open. The card shows the countdown, wake number and next local time when available. Its **Stop** action cancels the schedule even between turns. The “Woken by YAAC” divider links to the pinned card or to the outcome at the original call, including on an older page. When its schedule is unavailable, the divider is static.

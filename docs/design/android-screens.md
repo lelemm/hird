@@ -103,10 +103,12 @@ The top bars used throughout:
 
 ### A01 — The list
 
-Idle thread titles and **Show older** share an inset. The age uses its natural width at the
-trailing edge, and the worker count follows the branch and git figures on the second line.
+Every thread title and **Show older** share an inset. The first line contains the full-width
+title and the naturally sized age at the trailing edge. The second starts with the activity
+mark or unread dot when present, followed by the provider, branch and git information. The
+worker count aligns at the trailing edge. This is the owner’s correction after release 1090.
 Touch and hold a group heading for its actions. Adjacent empty groups fit on one row when
-space allows. Touch and hold an idle thread to select it for bulk actions.
+space allows. Touch a state mark or touch and hold a row to enter bulk selection.
 
 *Covers: Sidebar (07); 21, 35, 36, 44, 45, 60, 110; F-ids of the shell and fleet.*
 
@@ -329,7 +331,8 @@ messages, with the toolbar. A11f the timeline beside a long thread, with a dash 
 - The collapsible **Running commands** strip: who ran it, the target, the age, **Logs** (a live
   tail), and **Stop**.
 - "3 new messages ↓" floats over the lower transcript when you have scrolled up. Only the
-  button has a fill. End padding lets the last message and request actions scroll above it.
+  button has a filled surface, outline and shadow. It moves above a request card if there is
+  room. End padding lets the last message and request actions scroll above it.
 - The buttons sit on their own row under the field (the desktop's rule below 500 points): **+**
   attach, **Queue** (filled), **Send now** (touch and hold says whether it joins the turn or
   interrupts it), **Stop**. The field grows to five lines, then scrolls.
@@ -529,7 +532,8 @@ pinned Chat marked. A25e a JavaScript prompt.
 ### A27 — Settings
 
 Settings uses 16 sp body text and 14 sp secondary text at the default scale. Update details
-and status stack in narrow columns, and the Settings list scrolls inside the system insets.
+and status stack in narrow columns, and the Settings list scrolls inside the system insets
+with an additional bottom margin before the navigation bar.
 The in-page update cards are the only update surface while Settings is open.
 
 *Covers: 13, 13d, 17, 49, 67, 68; S01–S17, K02.* A list of pages: Targets, Providers,

@@ -6,6 +6,14 @@ import org.junit.Test
 
 class TimelineModelTest {
     @Test
+    fun floatingJumpKeepsClearOfAnApprovalWhenTheViewportHasRoom() {
+        assertEquals(452, jumpPillTop(500, 48, emptyList(), gap = 4))
+        assertEquals(308, jumpPillTop(500, 48, listOf(360..499), gap = 4))
+        assertEquals(148, jumpPillTop(500, 48, listOf(200..340, 360..499), gap = 4))
+        assertEquals(452, jumpPillTop(500, 48, listOf(0..499), gap = 4))
+    }
+
+    @Test
     fun accessibilityNavigationAdvancesEvenWhenTheViewportCannotScrollFarther() {
         val index = TimelineIndex(listOf(
             TimelineEntry("first", "first", "", null, false),
