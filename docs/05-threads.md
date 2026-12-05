@@ -816,6 +816,12 @@ repository identity across all targets known to the hub. Choosing a file, accept
 generated icon, replacing or removing the icon on any copy affects every registration
 that shares it. Separate hubs have separate libraries.
 
+**Migration (P601, orchestrator under owner delegation, 2026-12-05).** Existing registrations
+remain per target. The upgrade never merges, renames or moves projects or their threads. Compute
+repository identities lazily from existing registration folders. As no pre-upgrade icons exist,
+the first explicit icon choice on any copy supplies the shared icon. Unresolved identities
+retain registration-local icons; if later resolved, conflicting artwork is retained for review.
+
 **Proposed (P481).** The shared key combines the repository's normalised fetch
 `origin` and the project's path relative to the Git checkout root. Use `.` for the root
 and slash-separated, case-preserving components for a folder inside it. Use the actual

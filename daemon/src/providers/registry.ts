@@ -384,6 +384,7 @@ export class ProviderRegistry {
       ...(result.models.length > 0 || result.modelsComplete ? { modelsReadAt: result.modelsReadAt ?? new Date().toISOString() } : instance.descriptor.modelsReadAt ? { modelsReadAt: instance.descriptor.modelsReadAt } : {}),
       ...(result.backendOrigin ? { backendOrigin: result.backendOrigin } : {}),
       // Who can take dictation, for any composer (P392); a ready offer goes with its capability.
+      ...(result.imageGenerationBackend ? { imageGenerationBackend: result.imageGenerationBackend } : {}),
       ...(result.transcription ? { transcription: result.transcription } : {}),
     });
   }

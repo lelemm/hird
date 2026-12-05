@@ -1083,6 +1083,7 @@ impl Core {
         (t.phase, t.done, t.total) = (phases::HANDING_OVER, None, None);
         self.transfer_announce(true);
         self.refuse_unprepared_views();
+        self.icon_transfer_quiesce();
         self.finish_transfer_quiesce();
     }
 

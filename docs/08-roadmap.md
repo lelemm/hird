@@ -97,7 +97,7 @@ for Windows and Linux.
 
 ## Projects and icons
 
-**P479/P602 (orchestrator under owner delegation, 2026-12-05).** Phase 1: hub library, protocol, Settings Projects and placements on egui and Android. Phase 2 (only after phase 1 merges): generation and mesh read. Each slice has its own review:
+**P479/P602 (confirmed by owner, 2026-12-05).** One package includes hub library, protocol, Settings Projects and placements on egui and Android, generation and mesh read. Each slice has its own review:
 
 | Slice | Review checks |
 | --- | --- |
