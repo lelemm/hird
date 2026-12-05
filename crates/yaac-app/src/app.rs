@@ -1712,6 +1712,8 @@ impl YaacApp {
         self.preview_ui = Default::default();
         self.browser_agent = Default::default();
         self.client = c;
+        self.project_icons=Default::default();
+        crate::project_icons::clear_textures(&self.ctx);
         self.demo = Some(h);
         self.scenario = scenario;
         self.md.clear();
@@ -2835,6 +2837,8 @@ impl YaacApp {
             self.applied = None;
             let (conn, client, backend) = connect_hub(config, &self.ctx);
             self.client = client;
+            self.project_icons=Default::default();
+            crate::project_icons::clear_textures(&self.ctx);
             self.ui.sidebar_discovery = Default::default();
             self.saved_prefs.sidebar_discovery = Default::default();
             (conn, backend)
@@ -3702,6 +3706,8 @@ impl eframe::App for YaacApp {
         }
         self.client.enable_opening_history();
         self.upkeep(ctx);
+        #[cfg(feature="hub")]
+        self.project_icons.set_local_cache(self.hub.as_ref().filter(|h|!h.config.is_remote()).map(|h|h.config.paths.data_dir.join("cache.sqlite")));
         crate::project_icons::queue_menu_icons(ctx,self);
         if self.project_icons.tick(&mut self.client) { ctx.request_repaint(); }
         if self.project_icons.worker_pending() { ctx.request_repaint_after(std::time::Duration::from_millis(16)); }
