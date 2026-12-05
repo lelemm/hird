@@ -112,7 +112,8 @@ fun NeedsButton(count: Int, onClick: () -> Unit) {
     val metrics = LocalMetrics.current
     Row(
         Modifier.clip(RoundedCornerShape(metrics.controlRadius)).clickable(onClickLabel = "Next thread that needs you", onClick = onClick)
-            .heightIn(min = metrics.touch).padding(horizontal = metrics.s),
+            .heightIn(min = metrics.touch).widthIn(min = metrics.touch).padding(horizontal = metrics.s),
+        horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         T("!", LocalType.current.title, c.failure, weight = FontWeight.Bold)

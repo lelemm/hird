@@ -213,11 +213,12 @@ list.
   · done`, `↗ [billing-service · devbox] "…" · delivered`, `⧗ Waiting for [pill] [pill]`,
   `↙ [pill] reported back`), and mesh lines `→ CI integration · delivered`, `← billing-service ·
   Migration merged…`.
-- **The pill** floats on the right edge, the same 44 dp pill: the clusters, the arrows while a
-  message is in flight, the red exclamation on the worker that needs you, the unseen rings,
-  finished agents dimmed, and "more (23) · 4 alive". Dragging it moves it along the edge.
-- **The timeline**: the dash column at the left edge. Touch and hold a dash shows its prompt's
-  first line and time. Tap to jump directly, or open the prompt list when several share a dash.
+- **The pill** sits in a reserved lane on the right edge. It shows relation groups, arrows
+  while a message is in flight, the red exclamation on the worker that needs you, unseen
+  rings, dimmed finished agents, and "more (23) · 4 alive". Scroll the pill when the available
+  height is too short for all its entries.
+- **The timeline** uses dashes in the left gutter. Hold and scrub to preview a prompt, then
+  release on a dash to jump. The thread menu opens the full picker.
 
 **Frames:** A07a the orchestrator. A07b an agent call opened: the pills under **To**, the task in
 full, the receipt, **Result**, **Raw call**. A07c thirty agents, "more" in the pill.
@@ -321,7 +322,8 @@ messages, with the toolbar. A11f the timeline beside a long thread, with a dash 
   Edit opens the message in the composer with **Save** and **Cancel edit**.
 - The collapsible **Running commands** strip: who ran it, the target, the age, **Logs** (a live
   tail), and **Stop**.
-- "3 new messages ↓" above the composer when you have scrolled up.
+- "3 new messages ↓" below the transcript when you have scrolled up. It has its own row so
+  it leaves transcript content and actions unobstructed.
 - The buttons sit on their own row under the field (the desktop's rule below 500 points): **+**
   attach, **Queue** (filled), **Send now** (touch and hold says whether it joins the turn or
   interrupts it), **Stop**. The field grows to five lines, then scrolls.

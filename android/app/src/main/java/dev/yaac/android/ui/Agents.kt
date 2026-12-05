@@ -105,14 +105,15 @@ internal fun AgentsPill(view: JsonElement?, entries: List<PillEntry>, width: Dp,
     val metrics = LocalMetrics.current
     Column(
         modifier.width(width).clip(RoundedCornerShape(metrics.controlRadius)).background(c.raised)
-            .clickable(onClickLabel = "Related agents") { onOpen(false) }
+            .clickable(onClickLabel = "Open Related agents") { onOpen(false) }
+            .semantics { contentDescription = "Related agents" }
             .verticalScroll(rememberScrollState()).heightIn(min = metrics.touch).padding(vertical = metrics.xs),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         // Back to the parent, when there is one (the phone's quick way up the orchestration).
         val parent = remember(view) { dev.yaac.android.ui.agents.parentOf(view) }
         if (parent != null && onParent != null) {
-            Box(Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)).clickable { onParent(parent) }
+            Box(Modifier.size(metrics.touch).clip(RoundedCornerShape(metrics.controlRadius)).clickable { onParent(parent) }
                 .semantics { contentDescription = "Open the parent agent" }, contentAlignment = Alignment.Center) {
                 Icon(YIcon.ArrowUp, c.text, size = 18.dp)
             }
@@ -124,7 +125,8 @@ internal fun AgentsPill(view: JsonElement?, entries: List<PillEntry>, width: Dp,
             PillEntry.Rule -> Box(Modifier.padding(vertical = 4.dp).width(22.dp).height(1.dp).background(c.rule))
             is PillEntry.Cluster -> T(e.glyph, small.copy(fontSize = 11.sp), c.muted)
             is PillEntry.Agent -> PillAgent(e)
-            is PillEntry.More -> Box(Modifier.fillMaxWidth().clickable { onOpen(true) }.padding(vertical = 2.dp), contentAlignment = Alignment.Center) {
+            is PillEntry.More -> Box(Modifier.fillMaxWidth().clickable { onOpen(true) }
+                .heightIn(min = metrics.touch).padding(vertical = metrics.xs), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     for (line in e.lines) T(line, small.copy(fontSize = 10.sp, textAlign = TextAlign.Center), c.muted, maxLines = 1)
                 }
