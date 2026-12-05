@@ -106,8 +106,8 @@ export class ProjectIconGeneration {
     this.reserveReceipt();
     const { instance, provider } = this.core.registry.usable(p.instance);
     const d = instance.descriptor;
-    if (d.status !== "ready" || !d.capabilities.includes("imageGeneration") || !provider.generateProjectIcon ||
-        d.imageGenerationBackend !== p.backendId || !d.models.some(m => m.id === p.model && !m.hidden))
+    if (d.status !== "ready" || !d.capabilities?.includes("imageGeneration") || !provider.generateProjectIcon ||
+        d.imageGenerationBackend !== p.backendId || !d.models?.some(m => m.id === p.model && !m.hidden))
       throw new RpcError("image_generation_tool_unavailable", "The selected generator or model is unavailable.");
     const receipt: Receipt = { operation: { opId: op, stage: "starting" }, inputHash: hash, at: Date.now() };
     this.records[op] = receipt;
@@ -121,9 +121,9 @@ export class ProjectIconGeneration {
         await this.core.registry.probe(p.instance);
         const live = this.core.registry.usable(p.instance);
         if (live.provider !== provider || live.instance.descriptor.status !== "ready" ||
-            !live.instance.descriptor.capabilities.includes("imageGeneration") ||
+            !live.instance.descriptor.capabilities?.includes("imageGeneration") ||
             live.instance.descriptor.imageGenerationBackend !== p.backendId ||
-            !live.instance.descriptor.models.some(m => m.id === p.model && !m.hidden))
+            !live.instance.descriptor.models?.some(m => m.id === p.model && !m.hidden))
           throw new RpcError("image_generation_tool_unavailable", "The selected generator or model changed.");
         ctrl.signal.throwIfAborted();
         const bytes = await provider.generateProjectIcon!(p.model, p.backendId ?? undefined, description, ctrl.signal);
