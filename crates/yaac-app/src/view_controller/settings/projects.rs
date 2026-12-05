@@ -40,10 +40,11 @@ fn save(app: &YaacApp, mut flow: Flow) {
 }
 
 fn ready(app: &YaacApp, target: &TargetId) -> bool {
-    app.client.state.target(target).is_some_and(|t| t.connected() && t.entry.enabled)
+    app.client.state.hub.attached && app.client.state.target(target).is_some_and(|t| t.connected() && t.entry.enabled)
 }
 
 fn unavailable(app: &YaacApp, target: &TargetId) -> Option<&'static str> {
+    if !app.client.state.hub.attached { return Some("Hub reconnecting"); }
     app.client.state.target(target).map_or(Some("Target unavailable"), |t| {
         if !t.entry.enabled { Some("Target off") }
         else if !t.connected() { Some("Offline") }
@@ -147,7 +148,7 @@ pub(super) fn view(app: &YaacApp) -> Value {
             let b = binding(&snapshot, p);
             let has_icon = b.and_then(|b| b["iconKey"].as_str()).is_some_and(|key| snapshot["states"][key]["state"] == "set");
             let sharing = members(app, &snapshot, p);
-            let icon_reason = b.is_none().then_some("Icons unavailable on this hub");
+            let icon_reason = if !app.client.state.hub.attached { Some("Hub reconnecting") } else { b.is_none().then_some("Icons unavailable on this hub") };
             let folder_reason = reason.or_else(|| (!p.change_folder_supported).then_some("This target cannot change project folders"));
             let mut icon_actions = vec![
                 project_action("choose", "Choose file…", p, icon_reason),
@@ -188,11 +189,15 @@ pub(super) fn view(app: &YaacApp) -> Value {
             "actions": [available(action(&format!("projects.add:{id}"), "Add project…", true), reason)]
         })));
     }
-    let recovered: Vec<_> = snapshot["alternatives"].as_array().into_iter().flatten()
+    let mut recovered: Vec<_> = snapshot["alternatives"].as_array().into_iter().flatten()
         .filter(|a| !snapshot["bindings"].as_array().into_iter().flatten().any(|b| b["iconKey"] == a["iconKey"]))
         .map(|a| json!({"id":a["id"],"label":a["sourceLabel"],"detail":"Recovered icon · registration removed",
             "actions":[with(args(action("projects.dismissAlternative","Dismiss alternative…",true),json!({"alternative":a["id"]})),
                 json!({"kind":"danger","confirm":{"title":"Dismiss recovered icon?","text":"This permanently removes the recovered alternative.","ok":"Dismiss alternative"}}))]})).collect();
+    if flow.pending_kind == "dismiss" && flow.kind.is_empty() {
+        if let Some(error) = &flow.error { recovered.push(json!({"id":"recovered-error","detail":error})); }
+        else if flow.pending.is_some() { recovered.push(json!({"id":"recovered-pending","detail":"Dismissing…"})); }
+    }
     if !recovered.is_empty() { sections.push(section("recovered-icons", "Recovered icons", recovered)); }
     if !snapshot.is_null() {
         sections.push(section("generation", "Icon generation", vec![json!({"id":"generator","detail": if flow.pending_kind == "generator" && flow.kind.is_empty() {flow.error.clone()} else {None}, "fields":[generator_field(app, &generators)]})]));
@@ -389,6 +394,9 @@ pub(super) fn command(app: &mut YaacApp, id: &str, values: &Value) -> Result<(),
     let mut f = flow(app);
     let (action_id, arg) = id.strip_prefix("projects.").unwrap_or(id).split_once(':').unwrap_or((id.strip_prefix("projects.").unwrap_or(id), ""));
     let state = &app.client.state;
+    if !state.hub.attached && !matches!(action_id,"cancel"|"instructions") {
+        return Err("The hub is reconnecting. Wait for the current Projects view.".into());
+    }
     if values["flowSerial"].as_u64().is_some_and(|serial| serial != f.serial) {
         return Err("This Projects flow has changed. Review the current action.".into());
     }
@@ -492,12 +500,14 @@ pub(super) fn command(app: &mut YaacApp, id: &str, values: &Value) -> Result<(),
         "discardPreview" => app.project_icons.discard_preview(&mut app.client),
         "dismissAlternative" => {
             let alternative = string(values,"alternative");
+            if !f.kind.is_empty() && f.alternative.as_deref() != Some(alternative) { return Err("Finish the current Projects flow first.".into()); }
             if !snapshot(app)["alternatives"].as_array().into_iter().flatten().any(|a|a["id"] == alternative) {
                 return Err("Recovered alternative no longer exists.".into());
             }
             let op_id = app.client.op_id();
             f.pending = Some(app.client.project_icon_request("hub/projectIcon/dismissAlternative",&json!({"opId":op_id,"recoveredAlternativeId":alternative})));
             f.pending_kind = "dismiss".into();
+            f.error = None;
         }
         "browse" | "browsePath" => {
             remember_fields(&mut f, values);
@@ -639,5 +649,5 @@ fn generator_field(app: &YaacApp, choices: &[(Value,String)]) -> Value {
         options.push(action(&selected.to_string(),&format!("Unavailable · {} on {}",selected["instance"].as_str().unwrap_or("model"),selected["target"].as_str().unwrap_or("target")),false));
     }
     with(choice("generator","Generate icons with",Some(&selected.to_string()),"projects.setGenerator",options),
-        json!({"enabled": flow(app).pending.is_none() && !app.project_icons.busy()}))
+        json!({"enabled": app.client.state.hub.attached && flow(app).pending.is_none() && !app.project_icons.busy()}))
 }
