@@ -49,6 +49,7 @@ private val Tokens: List<Triple<String, Long, Long>> = listOf(
     Triple("YaacLink", 0xE6E8EC, 0x1A1D23),
     Triple("YaacSelected", 0x2A2E37, 0xE6E8EC),
     Triple("YaacHover", 0x242830, 0xECEEF1),
+    Triple("YaacAccentPressed", 0xB4B6BA, 0x515358),
     Triple("YaacPressed", 0x303540, 0xDDE1E7),
     Triple("YaacSelection", 0x3D4451, 0xCBD0D9),
     Triple("YaacUnavailable", 0x8891A0, 0x646E7C),
@@ -86,6 +87,7 @@ class YaacColors(val dark: Boolean, private val values: Map<String, Color>) {
     val muted get() = this["YaacMuted"]
     val accent get() = this["YaacAccent"]
     val onAccent get() = this["YaacOnAccent"]
+    val accentPressed get() = this["YaacAccentPressed"]
     val pressed get() = this["YaacPressed"]
     val selection get() = this["YaacSelection"]
     val unavailable get() = this["YaacUnavailable"]

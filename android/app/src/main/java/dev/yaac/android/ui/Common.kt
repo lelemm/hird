@@ -111,8 +111,10 @@ fun NeedsButton(count: Int, onClick: () -> Unit) {
 
 @Composable
 fun IconButton(icon: YIcon, description: String, tint: Color = LocalYaac.current.text, size: Dp = 22.dp, enabled: Boolean = true, strokeWidth: Float = 2f, onClick: () -> Unit) {
+    val metrics = LocalMetrics.current
+    val composer = LocalComposerChrome.current
     Box(
-        Modifier.size(44.dp).clip(RoundedCornerShape(6.dp)).clickable(enabled = enabled, onClickLabel = description, onClick = onClick)
+        Modifier.size(if (composer) 44.dp else metrics.touch).clip(RoundedCornerShape(metrics.controlRadius)).clickable(enabled = enabled, onClickLabel = description, onClick = onClick)
             // Read by TalkBack (K04), and how tests find the icon.
             .semantics { contentDescription = description }
             .alpha(if (enabled) 1f else 0.4f),
@@ -124,12 +126,16 @@ fun IconButton(icon: YIcon, description: String, tint: Color = LocalYaac.current
 @Composable
 fun PrimaryButton(label: String, enabled: Boolean = true, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val c = LocalYaac.current
+    val metrics = LocalMetrics.current
+    val composer = LocalComposerChrome.current
+    val indication = remember(c.accentPressed) { PressedFill(c.accentPressed) }
     // Dimmed by colour, not by a layer: a graphics layer around the button failed to draw on the
     // software-rendered emulator.
     val a = if (enabled) 1f else 0.45f
     Box(
-        modifier.heightIn(min = 40.dp).clip(RoundedCornerShape(6.dp)).background(c.accent.copy(alpha = a))
-            .clickable(enabled = enabled, onClick = onClick).padding(horizontal = 18.dp, vertical = 9.dp),
+        modifier.heightIn(min = if (composer) 40.dp else metrics.touch)
+            .clip(RoundedCornerShape(metrics.controlRadius)).background(c.accent.copy(alpha = a))
+            .clickable(interactionSource = null, indication = indication, enabled = enabled, onClick = onClick).padding(horizontal = 18.dp, vertical = 9.dp),
         contentAlignment = Alignment.Center,
     ) { T(label, LocalType.current.ui.copy(fontSize = 15.sp), c.onAccent.copy(alpha = if (enabled) 1f else 0.7f), weight = FontWeight.SemiBold, maxLines = 1) }
 }
@@ -137,8 +143,11 @@ fun PrimaryButton(label: String, enabled: Boolean = true, modifier: Modifier = M
 /** A plain text button: no outline, no fill. */
 @Composable
 fun TextAction(label: String, enabled: Boolean = true, color: Color = LocalYaac.current.text, modifier: Modifier = Modifier, style: TextStyle = LocalType.current.ui.copy(fontSize = 15.sp), onClick: () -> Unit) {
+    val metrics = LocalMetrics.current
+    val composer = LocalComposerChrome.current
     Box(
-        modifier.heightIn(min = 40.dp).clip(RoundedCornerShape(6.dp)).clickable(enabled = enabled, onClick = onClick)
+        modifier.heightIn(min = if (composer) 40.dp else metrics.touch)
+            .clip(RoundedCornerShape(metrics.controlRadius)).clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 9.dp),
         contentAlignment = Alignment.Center,
     ) { T(label, style, color.copy(alpha = if (enabled) color.alpha else 0.45f), maxLines = 1) }

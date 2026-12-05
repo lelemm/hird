@@ -20,6 +20,7 @@ macro_rules! icons {
 
 icons! {
     // Actions.
+    ADD_CIRCLE = '\u{F501}', "add-circle", "octicon";
     ADD = '\u{EA60}', "add", "codicon";
     COMMANDER = '\u{F4B5}', "commander", "octicon";
     GRIP = '\u{EB04}', "grip", "codicon";
@@ -48,7 +49,9 @@ icons! {
     UNMUTE = '\u{EAA2}', "unmute", "codicon";
     FORK = '\u{EA63}', "fork", "codicon";
     CLEAR = '\u{EABF}', "clear", "codicon";
+    STOP_FILLED = '\u{F04D}', "stop-filled", "font awesome";
     STOP = '\u{EAD7}', "stop", "codicon";
+    LOADING = '\u{EB19}', "loading", "codicon";
     PLAY = '\u{EB2C}', "play", "codicon";
     COLLAPSE_ALL = '\u{EAC5}', "collapse-all", "codicon";
     EXPAND_ALL = '\u{EB95}', "expand-all", "codicon";

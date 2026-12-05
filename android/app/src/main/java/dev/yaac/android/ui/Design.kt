@@ -15,6 +15,7 @@ import androidx.compose.ui.unit.dp
 import dev.yaac.android.core.double
 import dev.yaac.android.core.get
 import dev.yaac.android.core.int
+import dev.yaac.android.core.obj
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
 
@@ -51,8 +52,15 @@ class YaacMetrics(private val design: JsonElement?, val compact: Boolean) {
     val sheetRadius = dp("phone", "sheetRadius", 16f)
     val modalRadius = dp("radius", "modal", 12f)
 
-    fun glyph(name: String): String? = design["icons"][name].int?.let { String(Character.toChars(it)) }
+    private val glyphs = design["icons"].obj.orEmpty().mapNotNull { (name, value) ->
+        val codepoint = value.int?.takeIf { Character.isValidCodePoint(it) }
+        codepoint?.let { name to String(Character.toChars(it)) }
+    }.toMap()
+
+    fun glyph(name: String): String? = glyphs[name]
 }
+
+internal val LocalComposerChrome = staticCompositionLocalOf { false }
 
 val LocalMetrics = staticCompositionLocalOf { YaacMetrics(null, compact = true) }
 
