@@ -104,7 +104,8 @@ private fun ComposerContent(composer: JsonObject, send: (String, Any?) -> Unit, 
         }
 
         if (composer["showEditor"].flag(true)) {
-            Editor(composer, key, send, history)
+            // A different conversation must not inherit the previous editor's focus.
+            androidx.compose.runtime.key(key) { Editor(composer, key, send, history) }
         }
         ControlRow(composer, act, logo)
     }
@@ -201,8 +202,13 @@ private fun Editor(composer: JsonObject, key: String, send: (String, Any?) -> Un
         sendEdit(next, sel.min + text.length)
     }
     val focusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
-    val focusToken = composer["focus"].let { if (it.flag()) "true" else it.text }
-    LaunchedEffect(focusToken) { if (focusToken != null && editable) runCatching { focusRequester.requestFocus() } }
+    val focusRequested = composer["focus"].flag()
+    val focusRequests = remember { ComposerFocusRequests(newDraft = key.startsWith("new:")) }
+    LaunchedEffect(focusRequested, editable) {
+        val focus = focusRequests.update(focusRequested, editable)
+        if (focus) runCatching { focusRequester.requestFocus() }
+        if (focusRequested) send("shell.focusComposerDone", null)
+    }
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     val shape = RoundedCornerShape(8.dp)
@@ -252,6 +258,20 @@ private fun Editor(composer: JsonObject, key: String, send: (String, Any?) -> Un
     }
     if (shell) shellView?.get("hint").text?.let { T(it, type.small, c.muted, modifier = Modifier.padding(top = 4.dp, start = 4.dp)) }
     ButtonRow(composer, key, send, shell, value.text.isEmpty(), history, clear = { setText("", 0) }) { text -> setText(text, text.length) }
+}
+
+/** Focus is an edge-triggered command, not a property to restore when mounting an editor.
+ * Navigation can initially display the previous frame, including its already-issued request.
+ * Creating a new draft is an explicit typing action, so its initial request is allowed.
+ */
+internal class ComposerFocusRequests(private val newDraft: Boolean = false) {
+    private var previous: Boolean? = null
+
+    fun update(requested: Boolean, editable: Boolean): Boolean {
+        val focus = (previous == false || previous == null && newDraft) && requested && editable
+        previous = requested
+        return focus
+    }
 }
 
 /** Our edits not yet echoed by the controller, and the text it last confirmed. */

@@ -317,7 +317,7 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, insert: Option<&Value>) ->
             "actions": [action("largeFile", "Attach as file", true), action("largeText", "Paste as text", true), action("largeCancel", "Cancel", true)] }));
     }
     let mut v = json!({
-        "key": draft_key, "focus": app.ui.focus_composer,
+        "key": draft_key, "focus": app.ui.focus_composer && !(app.ui.platform == yaac_core::input::Platform::Android && app.startup_stale()),
         "sendKey": if app.ui.send_key == SendKey::CtrlEnter { "ctrlEnter" } else { "enter" },
         "attach": action("attach", "Attach files…", !app.files.picking),
         "drop": action("attachPaths", "Attach files", true),

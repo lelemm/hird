@@ -532,6 +532,9 @@ impl YaacApp {
     pub(super) fn startup_handoff(&mut self) {
         self.startup_handoff = Some(self.ctx.cumulative_frame_nr());
         self.startup_revision += 1;
+        if self.ui.platform == yaac_core::input::Platform::Android {
+            self.ui.focus_composer = false;
+        }
         #[cfg(feature = "desktop")]
         if let Ok(mut queue) = crate::input_queue::on(&self.ctx).lock() {
             queue.expire_startup_input();
