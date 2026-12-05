@@ -213,6 +213,8 @@ open_enum! {
         Interactive = "interactive",
         /// Started from HIRD (by a person or by an agent through the mesh). Always shown.
         Hird = "hird",
+        /// Historical protocol-v1 spelling.
+        Yaac = "yaac",
         /// Everything else (SDK, sub-agent, background worker). Hidden by default.
         Programmatic = "programmatic",
     }

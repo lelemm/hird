@@ -63,8 +63,8 @@ export class NegotiationError extends Error {
     const tooOld = this.tooOld();
     const advice =
       tooOld === "daemon"
-        ? "the daemon on this target is too old for this HIRD; update it"
-        : "this HIRD is too old for the daemon on this target; update HIRD";
+        ? "the daemon on this target is too old for this YAAC; update it"
+        : "this YAAC is too old for the daemon on this target; update YAAC";
     return {
       code: "protocol_unsupported",
       message: `no common protocol version: the daemon speaks ${d.min}–${d.max}, the client speaks ${c.min}–${c.max}; ${advice}`,

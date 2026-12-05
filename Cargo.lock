@@ -1826,6 +1826,150 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
+name = "hird-android"
+version = "0.1.0"
+dependencies = [
+ "hird-app",
+ "hird-core",
+ "jni 0.21.1",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "hird-app"
+version = "0.1.0"
+dependencies = [
+ "arboard",
+ "base64 0.22.1",
+ "chrono",
+ "cpal",
+ "eframe",
+ "egui",
+ "flate2",
+ "fontdb",
+ "hird-code",
+ "hird-core",
+ "hird-hub",
+ "hird-preview",
+ "hird-protocol",
+ "hird-term",
+ "hird-transport",
+ "hird-winsys",
+ "image",
+ "png 0.17.16",
+ "pollster",
+ "pulldown-cmark",
+ "raw-window-handle",
+ "rfd",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "tempfile",
+ "tray-icon",
+ "unicode-segmentation",
+ "ureq",
+ "url",
+ "zeno",
+]
+
+[[package]]
+name = "hird-code"
+version = "0.1.0"
+dependencies = [
+ "similar",
+ "syntect",
+ "two-face",
+]
+
+[[package]]
+name = "hird-core"
+version = "0.1.0"
+dependencies = [
+ "hird-protocol",
+ "serde",
+ "serde_json",
+ "unicode-ident",
+ "zeroize",
+]
+
+[[package]]
+name = "hird-hub"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "fontdb",
+ "fs4",
+ "hird-protocol",
+ "hird-transport",
+ "hird-winsys",
+ "image",
+ "notify-rust",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "socket2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
+name = "hird-preview"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "libloading",
+ "memmap2",
+ "rfd",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "hird-protocol"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "schemars",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "hird-term"
+version = "0.1.0"
+dependencies = [
+ "alacritty_terminal",
+ "portable-pty",
+]
+
+[[package]]
+name = "hird-transport"
+version = "0.1.0"
+dependencies = [
+ "sha2",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "hird-winsys"
+version = "0.1.0"
+dependencies = [
+ "tokio",
+ "windows 0.62.2",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "home"
 version = "0.5.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5500,150 +5644,6 @@ name = "xml-rs"
 version = "0.8.29"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
-
-[[package]]
-name = "hird-android"
-version = "0.1.0"
-dependencies = [
- "jni 0.21.1",
- "serde",
- "serde_json",
- "hird-app",
- "hird-core",
-]
-
-[[package]]
-name = "hird-app"
-version = "0.1.0"
-dependencies = [
- "arboard",
- "base64 0.22.1",
- "chrono",
- "cpal",
- "eframe",
- "egui",
- "flate2",
- "fontdb",
- "image",
- "png 0.17.16",
- "pollster",
- "pulldown-cmark",
- "raw-window-handle",
- "rfd",
- "rustix 1.1.6",
- "serde",
- "serde_json",
- "sha2",
- "tar",
- "tempfile",
- "tray-icon",
- "unicode-segmentation",
- "ureq",
- "url",
- "hird-code",
- "hird-core",
- "hird-hub",
- "hird-preview",
- "hird-protocol",
- "hird-term",
- "hird-transport",
- "hird-winsys",
- "zeno",
-]
-
-[[package]]
-name = "hird-code"
-version = "0.1.0"
-dependencies = [
- "similar",
- "syntect",
- "two-face",
-]
-
-[[package]]
-name = "hird-core"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "unicode-ident",
- "hird-protocol",
- "zeroize",
-]
-
-[[package]]
-name = "hird-hub"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "chrono",
- "fontdb",
- "fs4",
- "image",
- "notify-rust",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "socket2",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "hird-protocol",
- "hird-transport",
- "hird-winsys",
- "zeroize",
-]
-
-[[package]]
-name = "hird-preview"
-version = "0.1.0"
-dependencies = [
- "egui",
- "libloading",
- "memmap2",
- "rfd",
- "serde",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "hird-protocol"
-version = "0.1.0"
-dependencies = [
- "proptest",
- "schemars",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "hird-term"
-version = "0.1.0"
-dependencies = [
- "alacritty_terminal",
- "portable-pty",
-]
-
-[[package]]
-name = "hird-transport"
-version = "0.1.0"
-dependencies = [
- "sha2",
- "thiserror 2.0.21",
- "tokio",
-]
-
-[[package]]
-name = "hird-winsys"
-version = "0.1.0"
-dependencies = [
- "tokio",
- "windows 0.62.2",
- "windows-sys 0.61.2",
-]
 
 [[package]]
 name = "yoke"

@@ -4,7 +4,7 @@
 //!   `type` alias. Properties not in `required` are optional (`name?:`).
 //! * `anyOf`/`oneOf` become unions, `allOf` and "object with properties plus a union" (a
 //!   flattened field) become intersections.
-//! * Members marked `x-hird-unknown` are left out of unions: they stand for values a newer
+//! * Members marked `x-yaac-unknown` are left out of unions: they stand for values a newer
 //!   peer may send. Such types say so in their doc comment; code must still accept and keep
 //!   values outside the union at run time.
 
@@ -50,7 +50,7 @@ fn is_open(schema: &Value) -> bool {
 }
 
 fn is_unknown(schema: &Value) -> bool {
-    schema.get("x-hird-unknown").and_then(Value::as_bool) == Some(true)
+    schema.get("x-yaac-unknown").and_then(Value::as_bool) == Some(true)
 }
 
 fn is_plain_object(schema: &Value) -> bool {
@@ -215,8 +215,8 @@ fn constants_file(schema: &Value, schema_hash: &str) -> String {
     let (min, max, version) = super::version_numbers();
     let mut out = String::from(HEADER);
     out.push_str("//\n// Protocol constants and the method catalogue.\n\n");
-    let methods = schema.get("x-hird-methods").and_then(Value::as_array).cloned().unwrap_or_default();
-    let notifications = schema.get("x-hird-notifications").and_then(Value::as_array).cloned().unwrap_or_default();
+    let methods = schema.get("x-yaac-methods").and_then(Value::as_array).cloned().unwrap_or_default();
+    let notifications = schema.get("x-yaac-notifications").and_then(Value::as_array).cloned().unwrap_or_default();
 
     // Imports for the request/notification maps.
     let mut imported: Vec<String> = Vec::new();
@@ -243,7 +243,7 @@ fn constants_file(schema: &Value, schema_hash: &str) -> String {
         "/** The protocol version this build speaks natively. Only the dialect module may read it. */\nexport const PROTOCOL_VERSION = {version} as const;\n/** Oldest protocol version this build supports (the last 3 besides its own). */\nexport const PROTOCOL_MIN = {min} as const;\n/** Newest protocol version this build supports. */\nexport const PROTOCOL_MAX = {max} as const;\n/** `schemaHash` for PROTOCOL_VERSION: hash of its frozen baseline, protocol/schema/v{version}.json. */\nexport const SCHEMA_HASH = {} as const;\n",
         serde_json::to_string(schema_hash).unwrap_or_default()
     );
-    let frame = &schema["x-hird-frame"];
+    let frame = &schema["x-yaac-frame"];
     let _ = writeln!(
         out,
         "/** Hard limit on a frame's length field (kind byte + payload). */\nexport const MAX_FRAME_LEN = {} as const;\n/** Frame kind of a JSON message. */\nexport const FRAME_KIND_MESSAGE = {} as const;\n/** Frame kind of a data frame (`u32 LE stream` + bytes). */\nexport const FRAME_KIND_DATA = {} as const;\n/** Initial (and smallest) data chunk. */\nexport const DATA_CHUNK_MIN = {} as const;\n/** Largest data chunk. */\nexport const DATA_CHUNK_MAX = {} as const;\n",

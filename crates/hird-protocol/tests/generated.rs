@@ -56,17 +56,17 @@ fn the_compatibility_check_catches_incompatible_changes() {
     let baseline = json!({
         "$defs": {
             "A": { "type": "object", "properties": { "x": { "type": "string" }, "y": { "type": "integer" } }, "required": ["x"] },
-            "E": { "anyOf": [{ "type": "string", "enum": ["a", "b"] }, { "type": "string", "x-hird-unknown": true }] },
+            "E": { "anyOf": [{ "type": "string", "enum": ["a", "b"] }, { "type": "string", "x-yaac-unknown": true }] },
             "Gone": { "type": "string" }
         },
-        "x-hird-methods": [{ "name": "m", "params": { "$ref": "#/$defs/A" }, "result": { "$ref": "#/$defs/A" }, "direction": "hostToDaemon" }]
+        "x-yaac-methods": [{ "name": "m", "params": { "$ref": "#/$defs/A" }, "result": { "$ref": "#/$defs/A" }, "direction": "hostToDaemon" }]
     });
     // Additive: a new optional field, a new enum value, a new definition, a new method.
     let mut additive = baseline.clone();
     additive["$defs"]["A"]["properties"]["z"] = json!({ "type": "boolean" });
     additive["$defs"]["E"]["anyOf"][0]["enum"] = json!(["a", "b", "c"]);
     additive["$defs"]["New"] = json!({ "type": "string" });
-    additive["x-hird-methods"].as_array_mut().unwrap().push(json!({ "name": "n" }));
+    additive["x-yaac-methods"].as_array_mut().unwrap().push(json!({ "name": "n" }));
     assert_eq!(compat::check(&baseline, &additive), Vec::<String>::new());
 
     let cases: Vec<(&str, Box<dyn Fn(&mut Value)>)> = vec![
@@ -76,8 +76,8 @@ fn the_compatibility_check_catches_incompatible_changes() {
         ("no longer required", Box::new(|v| v["$defs"]["A"]["required"] = json!([]))),
         ("type changed", Box::new(|v| v["$defs"]["A"]["properties"]["x"]["type"] = json!("integer"))),
         ("enum value", Box::new(|v| v["$defs"]["E"]["anyOf"][0]["enum"] = json!(["a"]))),
-        ("removed", Box::new(|v| v["x-hird-methods"] = json!([]))),
-        ("params changed", Box::new(|v| v["x-hird-methods"][0]["params"] = json!({ "$ref": "#/$defs/Gone" }))),
+        ("removed", Box::new(|v| v["x-yaac-methods"] = json!([]))),
+        ("params changed", Box::new(|v| v["x-yaac-methods"][0]["params"] = json!({ "$ref": "#/$defs/Gone" }))),
     ];
     for (expected, change) in cases {
         let mut current = baseline.clone();

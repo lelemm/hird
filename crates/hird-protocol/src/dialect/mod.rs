@@ -238,8 +238,8 @@ impl NegotiationError {
     pub fn to_error_object(&self) -> ErrorObject {
         let (daemon, client) = (self.local, self.remote);
         let (too_old, advice) = match self.older_side() {
-            OlderSide::Local => ("daemon", "the daemon on this target is too old for this HIRD; update it"),
-            OlderSide::Remote => ("client", "this HIRD is too old for the daemon on this target; update HIRD"),
+            OlderSide::Local => ("daemon", "the daemon on this target is too old for this YAAC; update it"),
+            OlderSide::Remote => ("client", "this YAAC is too old for the daemon on this target; update YAAC"),
         };
         let message = format!(
             "no common protocol version: the daemon speaks {}–{}, the client speaks {}–{}; {advice}",

@@ -24,7 +24,7 @@ pub fn check(baseline: &Value, current: &Value) -> Vec<String> {
             Some(cur) => schema(base, cur, &format!("$defs/{name}"), &mut errors),
         }
     }
-    for list in ["x-hird-methods", "x-hird-notifications"] {
+    for list in ["x-yaac-methods", "x-yaac-notifications"] {
         catalogue(baseline.get(list), current.get(list), list, &mut errors);
     }
     errors

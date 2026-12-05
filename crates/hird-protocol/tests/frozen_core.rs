@@ -34,7 +34,7 @@ fn frame(message: &Message) -> Vec<u8> {
 /// The exchange, as `(direction, note, frame bytes)`; `>` is host → daemon.
 fn exchange() -> Vec<(char, &'static str, Vec<u8>)> {
     let client = ClientInfo {
-        name: "hird".into(),
+        name: "yaac".into(),
         version: "9.0.0".into(),
         host: Some("laptop".into()),
         id: Some(ClientId::new("c_fixture")),
@@ -76,7 +76,7 @@ fn exchange() -> Vec<(char, &'static str, Vec<u8>)> {
 
 fn render(exchange: &[(char, &str, Vec<u8>)]) -> String {
     let mut text = String::from(
-        "# HIRD frozen core, protocol v1. Never edit; every build must reproduce these bytes.\n# One frame per line: direction (> host to daemon, < daemon to host), hex bytes. '#' lines are notes.\n",
+        "# YAAC frozen core, protocol v1. Never edit; every build must reproduce these bytes.\n# One frame per line: direction (> host to daemon, < daemon to host), hex bytes. '#' lines are notes.\n",
     );
     for (dir, note, bytes) in exchange {
         text.push_str(&format!("# {note}\n{dir} {}\n", hex(bytes)));

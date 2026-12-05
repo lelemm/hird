@@ -6,7 +6,7 @@
 //! * [`open_union!`] — an internally tagged union (`{"type": "text", …}`) whose unknown tags are
 //!   preserved as the raw JSON object, so they round-trip byte-for-byte in meaning.
 //!
-//! The JSON Schema these macros emit marks the fallback with the `x-hird-unknown` keyword. The
+//! The JSON Schema these macros emit marks the fallback with the `x-yaac-unknown` keyword. The
 //! TypeScript generator leaves such members out of the generated unions (they cannot be typed),
 //! and documents that a newer peer may send them.
 
@@ -173,7 +173,7 @@ macro_rules! open_enum {
                 let mut schema = ::schemars::json_schema!({
                     "anyOf": [
                         { "type": "string", "enum": [$($wire),+] },
-                        { "type": "string", "x-hird-unknown": true }
+                        { "type": "string", "x-yaac-unknown": true }
                     ]
                 });
                 if !description.is_empty() {
@@ -320,7 +320,7 @@ macro_rules! open_union {
                     "type": "object",
                     "properties": { $tag: { "type": "string" } },
                     "required": [$tag],
-                    "x-hird-unknown": true
+                    "x-yaac-unknown": true
                 }));
                 let mut schema = ::schemars::json_schema!({ "anyOf": members });
                 if !description.is_empty() {

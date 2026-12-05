@@ -2,7 +2,7 @@
 //!
 //! * [`current_schema`] builds the JSON Schema of the protocol from the Rust types: every
 //!   definition reachable from the method catalogue, plus the catalogue itself
-//!   (`x-hird-methods`, `x-hird-notifications`).
+//!   (`x-yaac-methods`, `x-yaac-notifications`).
 //! * `protocol/schema/v<n>.json` is the **frozen baseline** of version *n*: written once, when
 //!   the version is introduced (`hird-protocol-gen --freeze`), never edited afterwards.
 //!   [`SCHEMA_HASH_V1`] is computed by `build.rs` from that file. Later additive changes
@@ -106,17 +106,17 @@ pub fn current_schema() -> Value {
     json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": format!("HIRD protocol v{version}"),
-        "description": "The HIRD wire protocol (host ⇄ hirdd). Generated from the Rust types in crates/hird-protocol; never edit by hand. Members marked x-hird-unknown stand for values a newer peer may send: they must be preserved, never rejected.",
-        "x-hird-protocol-version": version,
-        "x-hird-frame": {
+        "description": "The HIRD wire protocol (host ⇄ hirdd). Generated from the Rust types in crates/hird-protocol; never edit by hand. Members marked x-yaac-unknown stand for values a newer peer may send: they must be preserved, never rejected.",
+        "x-yaac-protocol-version": version,
+        "x-yaac-frame": {
             "lengthPrefix": "u32 little-endian; counts the kind byte and the payload",
             "maxFrameLen": frame::MAX_FRAME_LEN,
             "kinds": { "message": frame::KIND_MESSAGE, "data": frame::KIND_DATA },
             "dataChunkMin": schedule::CHUNK_MIN,
             "dataChunkMax": schedule::CHUNK_MAX,
         },
-        "x-hird-methods": methods,
-        "x-hird-notifications": notifications,
+        "x-yaac-methods": methods,
+        "x-yaac-notifications": notifications,
         "$defs": defs,
     })
 }

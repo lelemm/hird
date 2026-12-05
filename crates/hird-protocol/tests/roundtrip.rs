@@ -2,7 +2,7 @@
 //!
 //! Instances are generated from the protocol's own JSON Schema, so every params and result
 //! type of every method — and everything nested in them — is exercised without a hand-written
-//! sample per type. The generator also picks the schema's `x-hird-unknown` members: unknown
+//! sample per type. The generator also picks the schema's `x-yaac-unknown` members: unknown
 //! enum strings (capabilities included) and unknown union variants (item kinds included),
 //! which must come back exactly as sent. With `extras`, every plain object additionally gets
 //! fields this build does not know, which must be ignored.
@@ -83,7 +83,7 @@ impl<'a> Gen<'a> {
         if let Some(Value::Array(values)) = map.get("enum") {
             return values[self.below(values.len() as u64) as usize].clone();
         }
-        if map.get("x-hird-unknown").and_then(Value::as_bool) == Some(true) {
+        if map.get("x-yaac-unknown").and_then(Value::as_bool) == Some(true) {
             return self.unknown(map);
         }
         let mut parts: Vec<Value> = Vec::new();
@@ -105,7 +105,7 @@ impl<'a> Gen<'a> {
         merge(parts)
     }
 
-    /// A value for an `x-hird-unknown` member: something this build does not know.
+    /// A value for an `x-yaac-unknown` member: something this build does not know.
     fn unknown(&mut self, map: &Map<String, Value>) -> Value {
         self.unknown_seen += 1;
         if map.get("type").and_then(Value::as_str) == Some("string") {
@@ -248,7 +248,7 @@ fn run(extras: bool) {
         assert_eq!(roundtrip(output.clone()).unwrap(), output, "{label} (seed {seed}) is not stable");
         cases += 1;
     };
-    let methods = schema["x-hird-methods"].as_array().unwrap();
+    let methods = schema["x-yaac-methods"].as_array().unwrap();
     for (info, wire) in REQUESTS.iter().zip(methods) {
         assert_eq!(wire["name"], info.name);
         for seed in 0..ITERATIONS {
@@ -256,7 +256,7 @@ fn run(extras: bool) {
             check(&format!("{} result", info.name), seed, &wire["result"], info.roundtrip_result);
         }
     }
-    let notifications = schema["x-hird-notifications"].as_array().unwrap();
+    let notifications = schema["x-yaac-notifications"].as_array().unwrap();
     for (info, wire) in NOTIFICATIONS.iter().zip(notifications) {
         for seed in 0..ITERATIONS {
             check(&format!("{} params", info.name), seed, &wire["params"], info.roundtrip_params);

@@ -4137,7 +4137,7 @@ export type OpId = string;
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type OriginKind = "interactive" | "hird" | "programmatic";
+export type OriginKind = "interactive" | "hird" | "yaac" | "programmatic";
 
 /**
  * An opaque page cursor. Bound to the snapshot that produced it.
