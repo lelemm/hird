@@ -759,6 +759,7 @@ pub(crate) fn demo_fixture(app:&mut crate::app::YaacApp) {
         (40,include_bytes!("../assets/project-icon-fixture/40.png")),
         (48,include_bytes!("../assets/project-icon-fixture/48.png")),
         (64,include_bytes!("../assets/project-icon-fixture/64.png")),
+        (128,include_bytes!("../assets/project-icon-fixture/128.png")),
     ];
     if app.demo.is_none(){return}
     let mut snapshot=HubProjectIconListResult::default();
