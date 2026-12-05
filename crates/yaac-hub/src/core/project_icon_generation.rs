@@ -63,6 +63,7 @@ pub(super) enum Event {
         request: a::HubProjectIconGenerateParams,
         outcome: Result<bool, ErrorObject>,
     },
+    CancelReserved { client: ClientKey, id: RpcId, op_id: OpId, attempt: OpId, outcome: Result<bool, ErrorObject> },
     Resolve {
         source: TargetId,
         generation: u64,
@@ -107,7 +108,7 @@ impl Core {
         self.worker.submit(move |s| {
             let outcome = (|| {
                 // A duplicate acknowledges the recorded operation, never starts another turn.
-                if s.project_icons.status(&p.op_id).is_some() { return Ok(false); }
+                if !s.project_icons.reserve_external(&p.op_id, "hub/projectIcon/generate", &p).map_err(store_error)? { return Ok(false); }
                 s.project_icons.validate(&p.expected).map_err(store_error)?;
                 let providers = s.cache.providers(&p.generator.target).map_err(|e| err(ErrorCode::InternalError, e.to_string()))?;
                 let available = providers.iter().any(|provider| {
@@ -129,8 +130,13 @@ impl Core {
         let p: a::HubProjectIconSetGeneratorParams = match parse(input) { Ok(p) => p, Err(e) => return Some(Err(e)) };
         let id = id.clone();
         self.worker.submit(move |s| {
-            let outcome = s.project_icons.set_generator(p.generator.map(|g| to_value(&g))).map_err(store_error)
-                .map(|()| serde_json::json!({}));
+            let outcome = (|| {
+                if s.project_icons.reserve_external(&p.op_id, "hub/projectIcon/setGenerator", &p).map_err(store_error)? {
+                    s.project_icons.set_generator(p.generator).map_err(store_error)?;
+                    s.project_icons.record_operation(operation(p.op_id, "succeeded", None, None)).map_err(store_error)?;
+                }
+                Ok(serde_json::json!({}))
+            })();
             Some(CoreEvent::ReplyAndNotify { client, id, outcome, notify: super::Message::notification(
                 "hub/projectIcon/changed", to_value(&s.project_icons.list()),
             ) })
@@ -176,6 +182,11 @@ impl Core {
                     }
                 }
             }
+            Event::CancelReserved {client,id,op_id,attempt,outcome} => match outcome {
+                Ok(true) => self.icon_cancel_reserved(client,&id,op_id,attempt),
+                Ok(false) => self.reply(client,id,Ok(serde_json::json!({}))),
+                Err(e) => self.reply(client,id,Err(e)),
+            },
             Event::Resolve { source, generation, id, outcome } => {
                 let result = outcome.map(|(result, handle)| {
                     if let Some((id, handle)) = handle {
@@ -283,6 +294,13 @@ impl Core {
     }
 
     pub(super) fn icon_cancel_attempt(&mut self, client: ClientKey, id: &RpcId, op_id: OpId, attempt: OpId) {
+        let id=id.clone();
+        self.worker.submit(move |s| {
+            let outcome=s.project_icons.reserve_external(&op_id,"hub/projectIcon/cancel",&attempt).map_err(store_error);
+            Some(CoreEvent::IconGeneration(Event::CancelReserved{client,id,op_id,attempt,outcome}))
+        });
+    }
+    fn icon_cancel_reserved(&mut self,client:ClientKey,id:&RpcId,op_id:OpId,attempt:OpId) {
         // Invalidate before asking the target. A late result is always discarded.
         if self.icon_runtime.accepting.contains(&attempt) { self.icon_runtime.cancel_accepting.insert(attempt.clone()); }
         self.icon_forget_pending(&attempt);

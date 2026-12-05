@@ -1216,6 +1216,11 @@ impl Core {
             }
         }
         match method {
+            attach::names::PROJECT_ICON_CANCEL if params.get("attemptId").is_some_and(|v| !v.is_null()) => {
+                let p: attach::HubProjectIconCancelParams = match parse(params) { Ok(p) => p, Err(e) => return Some(Err(e)) };
+                self.icon_cancel_attempt(client, id, p.op_id, p.attempt_id.expect("attemptId validated"));
+                None
+            }
             "hub/projectIcon/generate" => self.icon_generate(client, id, params),
             "hub/projectIcon/setGenerator" => self.icon_set_generator(client, id, params),
             ext::names::LOCAL_RETIRE => {

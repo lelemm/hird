@@ -76,7 +76,7 @@ pub struct HubProjectIconListResult {
     pub alternatives: Vec<ProjectIconAlternative>,
     pub operations: Vec<ProjectIconOperation>,
     #[serde(default)]
-    pub generator: Option<serde_json::Value>,
+    pub generator: Option<crate::ProjectIconGenerator>,
 }
 pub type HubProjectIconChangedParams = HubProjectIconListResult;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,3 +105,7 @@ params!(HubProjectIconCancelParams { op_id: OpId, staging_id: Option<String>, at
 params!(HubProjectIconStatusParams { op_id: OpId });
 params!(HubProjectIconReadParams { icon_key: Option<String>, asset_revision: Option<String>, staging_id: Option<String>, recovered_alternative_id: Option<String>, edge: Option<u32>, offset: u64 });
 params!(HubProjectIconReadResult { bytes: String, total: u64 });
+
+pub type ProjectIconProgress = ProjectIconOperation;
+params!(HubProjectIconGenerateParams { op_id: OpId, expected: ProjectIconExpectation, generator: crate::ProjectIconGenerator, description: String });
+params!(HubProjectIconSetGeneratorParams { op_id: OpId, generator: Option<crate::ProjectIconGenerator> });

@@ -75,7 +75,29 @@ impl Store {
     pub(crate) fn projects(&self, target:&TargetId)->Vec<Project> {
         self.data.bindings.iter().filter(|b|&b.registration.target==target).filter_map(|b|b.project.clone()).collect()
     }
-    pub(crate) fn list(&self) -> HubProjectIconListResult { self.data.clone() }
+    pub(crate) fn list(&self) -> HubProjectIconListResult {
+        let mut data=self.data.clone();
+        for op in &mut data.operations { self.expire_ready(op); }
+        data
+    }
+    fn expire_ready(&self, op:&mut ProjectIconOperation) {
+        if op.state=="ready" && !op.staging_id.as_ref().is_some_and(|id|self.candidates.get(id).is_some_and(|c|c.expires>Instant::now())) {
+            op.state="expired".into(); op.staging_id=None; op.manifest=None;
+        }
+    }
+    pub(crate) fn reserve_external(&mut self, id:&OpId, method:&str, input:&impl serde::Serialize)->Result<bool,String>{
+        let id=id.as_str();
+        if id.is_empty() || id.len()>256 { return Err("Invalid operation ID.".into()); }
+        let input=digest(json(&(method,input))?.as_bytes());
+        let prior:Option<String>=self.conn.query_row("SELECT input FROM receipts WHERE id=?1",[id],|r|r.get(0)).optional().map_err(err)?;
+        if let Some(prior)=prior {
+            if prior!=input { return Err("Operation ID was used with different input.".into()); }
+            return Ok(false);
+        }
+        if self.data.operations.iter().any(|op|op.op_id.as_str()==id) { return Err("Operation ID was already used.".into()); }
+        self.conn.execute("INSERT INTO receipts(id,input) VALUES(?1,?2)",params![id,input]).map_err(err)?;
+        Ok(true)
+    }
     pub(crate) fn snapshot_into(&self, dest:&Path)->Result<(),String> { crate::transfer::vacuum_into(&self.conn,dest) }
     fn sweep(&mut self) { let now=Instant::now(); self.candidates.retain(|_,c| c.expires>now); }
 
@@ -171,7 +193,7 @@ impl Store {
     fn begin(&mut self,p:HubProjectIconFileBeginParams)->Result<HubProjectIconFileBeginResult,String> {
         self.sweep(); self.validate(&p.expected)?;
         if p.byte_length==0 || p.byte_length>INPUT as u64 || p.sha256.len()!=64 {return Err("Invalid image size or SHA-256.".into());}
-        if self.staged_size()+p.byte_length as usize>STAGING{return Err("Project icon staging is full.".into());}
+        if self.candidates.len()>=64 || self.staged_size()+p.byte_length as usize>STAGING{return Err("Project icon staging is full.".into());}
         let id=self.revision();
         self.conn.execute("UPDATE metadata SET seq=?1 WHERE id=1",[self.seq]).map_err(err)?;
         let c=Candidate{expected:p.expected,length:p.byte_length,sha:p.sha256,file:self.temp()?,received:0,prepared:None,variants:BTreeMap::new(),expires:Instant::now()+LEASE};
@@ -208,8 +230,7 @@ impl Store {
     pub(crate) fn stage_bytes(&mut self,expected:ProjectIconExpectation,bytes:Vec<u8>)->Result<(String,ProjectIconManifest),String> {
         let id=self.begin(HubProjectIconFileBeginParams{op_id:OpId::new("internal"),expected,byte_length:bytes.len() as u64,sha256:digest(&bytes)})?.staging_id;
         for (i,chunk) in bytes.chunks(CHUNK).enumerate(){self.chunk(HubProjectIconFileChunkParams{op_id:OpId::new("internal"),staging_id:id.clone(),offset:(i*CHUNK) as u64,bytes:STANDARD.encode(chunk)})?;}
-        let manifest=self.end(&id)?;
-        Ok((id,manifest))
+        match self.end(&id) { Ok(manifest)=>Ok((id,manifest)), Err(e)=>{self.candidates.remove(&id);Err(e)} }
     }
     pub(crate) fn cancel(&mut self,id:&str)->Result<(),String> {self.candidates.remove(id);Ok(())}
     fn use_icon(&mut self,p:HubProjectIconUseParams)->Result<(),String> {
@@ -271,12 +292,12 @@ impl Store {
     }
 
     pub(crate) fn status(&self,id:&OpId)->Option<ProjectIconOperation>{
-        if let Some(op)=self.data.operations.iter().find(|o|&o.op_id==id){return Some(op.clone());}
+        if let Some(op)=self.data.operations.iter().find(|o|&o.op_id==id){let mut op=op.clone();self.expire_ready(&mut op);return Some(op);}
         let (result,error,stage): (Option<String>,Option<String>,Option<String>)=self.conn.query_row("SELECT result,error,stage FROM receipts WHERE id=?1",[id.as_str()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).ok()?;
         let result=result.and_then(|r|serde_json::from_str::<Value>(&r).ok());
         let staging_id=stage.or_else(||result.as_ref().and_then(|r|r.get("stagingId")).and_then(Value::as_str).map(str::to_owned));
         let manifest=result.as_ref().and_then(|r|serde_json::from_value::<ProjectIconManifest>(r.clone()).ok());
-        let state=if error.is_some(){"failed"}else if staging_id.as_ref().is_some_and(|s| !self.candidates.contains_key(s)){"expired"}else if result.is_some(){"succeeded"}else{"outcomeUnknown"};
+        let state=if error.is_some(){"failed"}else if staging_id.as_ref().is_some_and(|s| !self.candidates.get(s).is_some_and(|c|c.expires>Instant::now())){"expired"}else if result.is_some(){"succeeded"}else{"outcomeUnknown"};
         Some(ProjectIconOperation{op_id:id.clone(),state:state.into(),staging_id,error,manifest})
     }
     pub(crate) fn begin_operation(&mut self,id:&OpId)->Result<bool,String>{
@@ -290,8 +311,8 @@ impl Store {
         while next.operations.len()>1024{next.operations.remove(0);}
         self.commit(next,&[])
     }
-    pub(crate) fn set_generator(&mut self,generator:Option<Value>)->Result<(),String>{let mut next=self.data.clone();next.generator=generator;self.commit(next,&[])}
-    pub(crate) fn generator(&self)->Option<Value>{self.data.generator.clone()}
+    pub(crate) fn set_generator(&mut self,generator:Option<yaac_protocol::ProjectIconGenerator>)->Result<(),String>{let mut next=self.data.clone();next.generator=generator;self.commit(next,&[])}
+    pub(crate) fn generator(&self)->Option<yaac_protocol::ProjectIconGenerator>{self.data.generator.clone()}
 
     pub(crate) fn request(&mut self,method:&str,value:Value)->Result<Value,String>{
         use yaac_protocol::attach::names::*;
@@ -309,6 +330,7 @@ impl Store {
             if old!=input{return Err("Operation ID was used with different input.".into());}
             return match(result,error){(Some(r),_)=>serde_json::from_str(&r).map_err(err),(_,Some(e))=>Err(e),_=>Err("Operation outcome unknown; review current metadata.".into())};
         }
+        if self.data.operations.iter().any(|op|op.op_id.as_str()==id) { return Err("Operation ID was already used.".into()); }
         self.conn.execute("INSERT INTO receipts(id,input) VALUES(?1,?2)",params![id,input]).map_err(err)?;
         let stage=if matches!(method,PROJECT_ICON_FILE_CHUNK|PROJECT_ICON_FILE_END){value.get("stagingId").and_then(Value::as_str).map(str::to_owned)}else{None};
         if matches!(method,PROJECT_ICON_USE|PROJECT_ICON_REMOVE|PROJECT_ICON_DISMISS_ALTERNATIVE){self.mutation_receipt=Some(id.clone());}
