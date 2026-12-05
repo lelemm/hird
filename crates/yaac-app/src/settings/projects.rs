@@ -109,7 +109,7 @@ pub(crate) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
         let add_width=(crate::ux_side::width(ui,"Add project…",crate::ux::font(text::UI))+24.).min(rect.width());
         let add=rect.with_min_x(rect.right()-add_width);
         let title=rect.with_max_x((add.left()-space::S).max(rect.left()));
-        let painted=super::single_line(ui,title,&name,text::SECTION,p.text,false);
+        let painted=super::single_line(ui,title,name.as_str(),text::SECTION,p.text,false);
         crate::ux_side::record_visible(ui,format!("settings.projects.target.{target}"),crate::anchors::Anchor{visual:title,hit:None,text:Some(painted)});
         if quiet_setting_action(ui,&p,add,&format!("settings.projects.add.{target}"),"Add project…","Add project…",reason) {
             flow.edit=Some(Edit {target:target.clone(),kind:EditKind::Add,name:String::new(),folder:String::new(),browse:None,pending:None,error:None});
