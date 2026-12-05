@@ -111,6 +111,7 @@ pub(crate) enum CoreEvent {
     Reply { client: ClientKey, id: RpcId, outcome: Result<Value, ErrorObject> },
     ProjectIconsChanged { snapshot: attach::HubProjectIconListResult, notification: Option<Message> },
     ProjectIconRead { client: ClientKey, id: RpcId, outcome: Result<Value, ErrorObject> },
+    ProjectIconChunk { client: ClientKey, id: RpcId, outcome: Result<Value, ErrorObject> },
     FamilyStarted(Box<retention::StartResult>),
     FamilyFinished { cleanup: String, release: bool, deleted: bool },
     FamilyProgress(yaac_protocol::attach::HubThreadFamilyUpdate),
@@ -232,6 +233,8 @@ enum Hello {
 struct Client {
     tx: crate::attach_writer::Sender,
     hello: Hello,
+    icon_read_pending: bool,
+    icon_chunk_pending: bool,
     /// Attached over Tailscale (admitted as this host's login), not the local socket.
     remote: bool,
     view_lease: Option<String>,
@@ -855,6 +858,8 @@ impl Core {
                     Client {
                         tx,
                         hello: Hello::None,
+                        icon_read_pending: false,
+                        icon_chunk_pending: false,
                         remote,
                         view_lease: None,
                         message_device: None,
@@ -898,7 +903,12 @@ impl Core {
                 self.broadcast(&Message::notification(attach::names::PROJECT_ICON_CHANGED, to_value(&snapshot)));
                 if let Some(n) = notification { self.broadcast(&n); }
             }
+            CoreEvent::ProjectIconChunk {client,id,outcome} => {
+                if let Some(c)=self.clients.get_mut(&client){c.icon_chunk_pending=false;}
+                self.reply(client,id,outcome);
+            }
             CoreEvent::ProjectIconRead { client, id, outcome } => {
+                if let Some(c)=self.clients.get_mut(&client){c.icon_read_pending=false;}
                 match outcome {
                     Ok(result) => {
                         let response = Message::Response { id: id.clone(), result };
@@ -1050,7 +1060,7 @@ impl Core {
         }
     }
 
-    fn project_icon_request(&self, client: ClientKey, id: &RpcId, method: &str, params: Value) {
+    fn project_icon_request(&mut self, client: ClientKey, id: &RpcId, method: &str, params: Value) {
         let id = id.clone();
         let method = method.to_owned();
         if method == attach::names::PROJECT_ICON_FILE_CHUNK {
@@ -1060,9 +1070,30 @@ impl Core {
                 return;
             }
         }
+        if let Some(c)=self.clients.get_mut(&client) {
+            let pending=match method.as_str() {
+                attach::names::PROJECT_ICON_READ=>Some(&mut c.icon_read_pending),
+                attach::names::PROJECT_ICON_FILE_CHUNK=>Some(&mut c.icon_chunk_pending),
+                _=>None,
+            };
+            if let Some(pending)=pending {
+                if *pending {
+                    self.reply(client,id,Err(err(ErrorCode::LimitExceeded,"One icon chunk per direction may be outstanding.")));
+                    return;
+                }
+                *pending=true;
+            }
+        }
         self.worker.submit(move |s| {
+            let read = if method == attach::names::PROJECT_ICON_READ { serde_json::from_value::<attach::HubProjectIconReadParams>(params.clone()).ok() } else { None };
             let outcome = s.project_icons.request(&method, params).map_err(|e| err(ErrorCode::InvalidParams,e));
-            if method == attach::names::PROJECT_ICON_READ { return Some(CoreEvent::ProjectIconRead { client, id, outcome }); }
+            if method == attach::names::PROJECT_ICON_READ {
+                if outcome.is_ok() { if let Some(p)=read { if let Some((key,digest,edge,bytes))=s.project_icons.ui_variant(&p) {
+                    let _=s.cache.cache_project_icon_variant(&key,&digest,edge,&bytes);
+                }}}
+                return Some(CoreEvent::ProjectIconRead { client, id, outcome });
+            }
+            if method == attach::names::PROJECT_ICON_FILE_CHUNK {return Some(CoreEvent::ProjectIconChunk{client,id,outcome});}
             if matches!(method.as_str(), attach::names::PROJECT_ICON_USE | attach::names::PROJECT_ICON_REMOVE | attach::names::PROJECT_ICON_DISMISS_ALTERNATIVE) {
                 return Some(CoreEvent::ReplyAndNotify { client,id,outcome,notify:Message::notification(attach::names::PROJECT_ICON_CHANGED,to_value(&s.project_icons.list())) });
             }
@@ -1214,6 +1245,9 @@ impl Core {
             (Hello::WindowOutdated, _) => {
                 return Some(Err(hub_err(ext::codes::WINDOW_OUTDATED, "this window is older than the running hub; update YAAC")));
             }
+        }
+        if method.starts_with("hub/projectIcon/") && self.transfer_quiesced() && !matches!(method,attach::names::PROJECT_ICON_LIST|attach::names::PROJECT_ICON_READ|attach::names::PROJECT_ICON_STATUS) {
+            return Some(Err(err(ErrorCode::InvalidParams,"The hub is moving.")));
         }
         match method {
             attach::names::PROJECT_ICON_CANCEL if params.get("attemptId").is_some_and(|v| !v.is_null()) => {
@@ -1794,6 +1828,7 @@ impl Core {
         self.worker.submit(move |stores| {
             let outcome = (|| {
                 stores.cache.clear()?;
+                stores.cache.replace_project_icon_snapshot(stores.project_icons.list())?;
                 let targets: BTreeSet<_> = stores.project_icons.list().bindings.into_iter().map(|b| b.registration.target).collect();
                 for target in targets { stores.cache.replace_projects(&target,&stores.project_icons.projects(&target))?; }
                 Ok(json!({}))

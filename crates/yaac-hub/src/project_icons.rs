@@ -99,7 +99,8 @@ impl Store {
         Ok(true)
     }
     pub(crate) fn snapshot_into(&self, dest:&Path)->Result<(),String> { crate::transfer::vacuum_into(&self.conn,dest) }
-    fn sweep(&mut self) { let now=Instant::now(); self.candidates.retain(|_,c| c.expires>now); }
+    fn sweep(&mut self) { self.expire_candidates(); }
+    pub(crate) fn expire_candidates(&mut self)->bool { let now=Instant::now();let before=self.candidates.len();self.candidates.retain(|_,c| c.expires>now);before!=self.candidates.len() }
 
     fn commit(&mut self, next: HubProjectIconListResult, new_blobs: &[(String,Vec<u8>)]) -> Result<(),String> {
         let mut kept = BTreeSet::new();
@@ -291,6 +292,16 @@ impl Store {
         Ok(HubProjectIconReadResult{bytes:STANDARD.encode(raw),total:v.byte_length})
     }
 
+    pub(crate) fn ui_variant(&self,p:&HubProjectIconReadParams)->Option<(String,String,u32,Vec<u8>)>{
+        if p.offset!=0 {return None;}
+        let key=p.icon_key.as_ref()?;
+        let edge=p.edge.filter(|n|*n<=64)?;
+        let ProjectIconState::Set{manifest}=self.data.states.get(key)? else{return None;};
+        if p.asset_revision.as_ref()!=Some(&manifest.asset_revision) {return None;}
+        let variant=manifest.variants.iter().find(|v|v.edge==Some(edge))?;
+        let bytes=self.conn.query_row("SELECT bytes FROM blobs WHERE digest=?1",[&variant.sha256],|r|r.get(0)).ok()?;
+        Some((key.clone(),variant.sha256.clone(),edge,bytes))
+    }
     pub(crate) fn status(&self,id:&OpId)->Option<ProjectIconOperation>{
         if let Some(op)=self.data.operations.iter().find(|o|&o.op_id==id){let mut op=op.clone();self.expire_ready(&mut op);return Some(op);}
         let (result,error,stage): (Option<String>,Option<String>,Option<String>)=self.conn.query_row("SELECT result,error,stage FROM receipts WHERE id=?1",[id.as_str()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).ok()?;
@@ -351,7 +362,7 @@ impl Store {
             Ok(v)=>self.conn.execute("UPDATE receipts SET result=?2,stage=?3 WHERE id=?1",params![id,json(v)?,stage.or_else(||v.get("stagingId").and_then(Value::as_str).map(str::to_owned))]),
             Err(e)=>self.conn.execute("UPDATE receipts SET error=?2 WHERE id=?1",params![id,e]),
         }.map_err(err)?;
-        self.conn.execute("DELETE FROM receipts WHERE rowid IN (SELECT rowid FROM receipts ORDER BY rowid DESC LIMIT -1 OFFSET 4096)",[]).map_err(err)?;
+        self.conn.execute("DELETE FROM receipts WHERE rowid IN (SELECT rowid FROM receipts WHERE result IS NOT NULL OR error IS NOT NULL ORDER BY rowid DESC LIMIT -1 OFFSET 4096)",[]).map_err(err)?;
         Ok(result?)
     }
 }

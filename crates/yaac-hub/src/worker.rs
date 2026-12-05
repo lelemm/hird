@@ -64,6 +64,10 @@ impl Worker {
                 let started = Instant::now();
                 jobs_load.pop(started.duration_since(queued_at));
                 let event = job(&mut stores);
+                if matches!(&event, Some(CoreEvent::ProjectIconsChanged{..}|CoreEvent::ProjectIconsRemoved{..}))
+                    || matches!(&event, Some(CoreEvent::ReplyAndNotify{notify:yaac_protocol::rpc::Message::Notification{method,..},..}) if method=="hub/projectIcon/changed") {
+                    let _=stores.cache.replace_project_icon_snapshot(stores.project_icons.list());
+                }
                 if let Ok(mut execution) = service.lock() { execution.record(started.elapsed()); }
                 if let Some(event) = event {
                     // The core is gone only while the hub is shutting down.

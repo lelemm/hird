@@ -107,9 +107,9 @@ fn a_cache_of_the_previous_schema_is_dropped_and_rebuilt() {
     let path = dir.path().join("cache.sqlite");
     {
         let conn = rusqlite::Connection::open(&path).unwrap();
-        conn.execute_batch("CREATE TABLE threads (x TEXT); PRAGMA user_version = 2;").unwrap();
+        conn.execute_batch("CREATE TABLE threads (x TEXT); PRAGMA user_version = 3;").unwrap();
     }
-    assert_eq!(CACHE_SCHEMA, 3);
+    assert_eq!(CACHE_SCHEMA, 4);
     let mut cache = Cache::open(&path).unwrap();
     let t = TargetId::new("x");
     cache.replace_projects(&t, &[project("pj_1", "P")]).unwrap();

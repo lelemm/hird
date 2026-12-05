@@ -29,6 +29,7 @@ pub(super) struct Runtime {
     accepting: HashSet<OpId>,
     cancel_accepting: HashSet<OpId>,
     handles: HashMap<String, Handle>,
+    next_sweep: Option<Instant>,
 }
 
 #[derive(Debug)]
@@ -56,7 +57,7 @@ pub(super) enum Ask {
 }
 
 #[derive(Debug)]
-pub(super) enum Event {
+pub(crate) enum Event {
     Accepted {
         client: ClientKey,
         id: RpcId,
@@ -386,6 +387,14 @@ impl Core {
     }
 
     pub(super) fn icon_tick(&mut self, now: Instant) {
+        if self.icon_runtime.next_sweep.is_none_or(|next|next<=now) {
+            self.icon_runtime.next_sweep=Some(now+Duration::from_secs(60));
+            self.worker.submit(|s| {
+                if s.project_icons.expire_candidates() {
+                    Some(CoreEvent::ProjectIconsChanged {snapshot:s.project_icons.list(),notification:None})
+                } else {None}
+            });
+        }
         let expired: Vec<_> = self.icon_runtime.attempts.iter().filter(|(_, a)| a.expires <= now || a.read_deadline.is_some_and(|d| d <= now))
             .map(|(op, a)| (op.clone(), a.target.clone())).collect();
         for (op, target) in expired {
@@ -575,7 +584,7 @@ mod tests {
         catalog.states.insert("shared".into(), a::ProjectIconState::Set { manifest });
         for m in matches {
             catalog.bindings.push(a::ProjectIconBinding { registration: a::ProjectRegistrationKey {
-                target: m.target.clone(), project_id: m.id.clone() }, project_name: m.name.clone(), icon_key: "shared".into(),
+                target: m.target.clone(), project_id: m.id.clone() }, project_name: m.name.clone(), project: None, icon_key: "shared".into(),
                 binding_revision: "bind".into(), membership_revision: "members".into() });
         }
         catalog
