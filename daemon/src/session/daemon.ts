@@ -21,6 +21,7 @@ import { ensureDir, syncDirectory, writeAtomic, writeJsonAtomic } from "../util/
 import { natural, recoveryBytes, RecoveryError, recoveryJson, recoveryObject } from "../util/recovery.js";
 import { Persistence } from "../util/persist.js";
 import { Core } from "./core.js";
+import { ProjectIconGeneration } from "./project-icon-generation.js";
 import { ClientSession, DEFAULT_CLIENT_OPTIONS, type ClientOptions, type MethodHandler } from "./client.js";
 import { DEFAULT_JOURNAL_OPTIONS, type JournalOptions } from "./journal.js";
 import { channelPathFor, listenChannels, listenExclusive, removePipeKey, sniffConnection, socketPathFor, withOfflineWriter, type SealProgress } from "./server.js";
@@ -317,6 +318,7 @@ export class Daemon implements FrozenCoreHost {
   readonly core: Core;
   /** The agent mesh (WP7). */
   readonly mesh: Mesh;
+  readonly projectIconGeneration: ProjectIconGeneration;
   /** Pull requests (D119–D121). */
   readonly forge: Forge;
   readonly rateLimits: RateLimits;
@@ -398,6 +400,8 @@ export class Daemon implements FrozenCoreHost {
       this.hubHost = new HubHost(config.env, () => this.core.uploads.allocateStream(), (l) => this.log(l), config.hubHost);
     }
     this.core.activity.on(() => this.checkIdle());
+    this.projectIconGeneration = new ProjectIconGeneration(config.home, this.core, persistence);
+    for (const [method, handler] of this.projectIconGeneration.methods()) this.extraMethods.set(method, handler);
     // The agent mesh (WP7): its tools, mailbox, and the daemon side of the hub's relay.
     this.mesh = new Mesh(this.core, { ...config.mesh, log: (l) => this.log(l), socketPath: this.socketPath, home: config.home, env: config.env }, meshStore);
     for (const [method, handler] of this.mesh.methods()) this.extraMethods.set(method, handler);
@@ -518,6 +522,7 @@ export class Daemon implements FrozenCoreHost {
       server?.close();
       daemon?.core.stopAdmission();
       daemon?.mesh.stopDispatching();
+      await daemon?.projectIconGeneration.close();
       daemon?.forge.close();
       daemon?.rateLimits.close();
       try {
@@ -722,7 +727,7 @@ export class Daemon implements FrozenCoreHost {
   private checkIdle(): void {
     if (this.stopping) return;
     const b = this.core.busy();
-    const workIdle = b.runningTurns === 0 && b.pendingRequests === 0 && b.runningCommands === 0 && !this.hubHost?.launching;
+    const workIdle = b.runningTurns === 0 && b.pendingRequests === 0 && b.runningCommands === 0 && !this.hubHost?.launching && !this.projectIconGeneration.busy;
     if (this.handoverPending && workIdle) {
       // Attached clients do not hold a hand-over back.
       void this.stop("handover idle", false);
@@ -810,6 +815,7 @@ export class Daemon implements FrozenCoreHost {
       await this.mesh.drainDispatches();
       const meshSealed = await this.mesh.close();
       phaseFinished("mesh close");
+      await this.projectIconGeneration.close();
       this.forge.close();
       this.rateLimits.close();
       const journals = await this.core.close((done, total) => {

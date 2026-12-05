@@ -64,6 +64,7 @@ import { NO_TIME_LIMIT, SPAWN_RESULT, TURN_REPORT, type MessageRecord, type Root
 import { TransactionalMeshStore, type MeshEdit, type ReadOnly } from "./transaction-store.js";
 import { chooseWorkerMode, ModeRefused, neverAsks, tierLabel, type ParentMode } from "./modes.js";
 import { answersByQuestion, ASK_USER_QUESTIONS, parseQuestions } from "./user-questions.js";
+import { ProjectIconExports } from "./project-icons.js";
 import { identityBlock, type IdentityParent, TOOLS, TOOL_TIMEOUT_SECS, WAIT_MAX_SECS } from "./tools.js";
 
 // Longer than the hub’s live read deadline, shorter than the MCP bridge deadline.
@@ -216,6 +217,7 @@ function looksLikeId(q: string): boolean {
 export class Mesh implements CoreMeshHooks {
   readonly store: TransactionalMeshStore;
   private hub: ClientSession | null = null;
+  private readonly projectIconExports = new ProjectIconExports();
   private readonly catalog = new Catalog(async (id, timeoutMs = 10_000) => {
     const hub = this.hub;
     if (!hub || hub.isClosed) throw new RpcError("not_initialized", "The hub is not reachable.");
@@ -690,6 +692,11 @@ export class Mesh implements CoreMeshHooks {
           // The in-process consumer gets the result before we acknowledge it.
           setImmediate(result.handoff.acknowledge);
           return reply;
+        }
+        case "read_project_icon": {
+          const result = await this.projectIconExports.read(this.addressOf(rt.id), this.hub,
+            () => this.core.uploads.threadDir(rt.uploadsKey), a);
+          return { text: JSON.stringify(result), isError: result.state === "error" };
         }
         case "list_skills": {
           const skills = await this.catalog.list();

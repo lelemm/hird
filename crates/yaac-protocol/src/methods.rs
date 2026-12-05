@@ -554,6 +554,19 @@ catalogue! {
         SkillsList = "skills/list" as SKILLS_LIST:
             t::SkillsListParams => t::SkillsListResult, HostToDaemon, request Control, response Control;
 
+        ProjectIconGenerate = "projectIcon/generate" as PROJECT_ICON_GENERATE:
+            t::ProjectIconGenerateParams => t::ProjectIconOperation, HostToDaemon, request Control, response Control, op;
+        ProjectIconStatus = "projectIcon/status" as PROJECT_ICON_STATUS:
+            t::ProjectIconStatusParams => t::ProjectIconOperation, HostToDaemon, request Control, response Control;
+        ProjectIconCancel = "projectIcon/cancel" as PROJECT_ICON_CANCEL:
+            t::ProjectIconCancelParams => t::ProjectIconOperation, HostToDaemon, request Control, response Control, op;
+        ProjectIconRelease = "projectIcon/release" as PROJECT_ICON_RELEASE:
+            t::ProjectIconReleaseParams => t::Empty, HostToDaemon, request Control, response Control, op;
+        ProjectIconResolve = "projectIcon/resolve" as PROJECT_ICON_RESOLVE:
+            t::ProjectIconResolveParams => t::ProjectIconResolveResult, DaemonToHost, request Control, response Control;
+        ProjectIconRead = "projectIcon/read" as PROJECT_ICON_READ:
+            t::ProjectIconReadParams => t::ProjectIconReadResult, DaemonToHost, request Control, response Bulk;
+
         // ── Projects ───────────────────────────────────────────────────────────────────
         /// The projects the user created on this target.
         ProjectList = "project/list" as PROJECT_LIST:
@@ -645,6 +658,8 @@ catalogue! {
         /// Terminal result of an integrator dialog.
         DialogResult = "dialog/result" as DIALOG_RESULT:
             t::DialogResultParams, DaemonToChannel, Control;
+        ProjectIconProgress = "projectIcon/progress" as PROJECT_ICON_PROGRESS:
+            t::ProjectIconProgressParams, DaemonToHost, Control;
         /// The project list changed (created, renamed, deleted); carries every project.
         ProjectUpdated = "project/updated" as PROJECT_UPDATED:
             t::ProjectListResult, DaemonToHost, Control;

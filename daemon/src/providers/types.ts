@@ -160,6 +160,7 @@ export interface ProbeResult {
    * not. Absent: no voice surface at all.
    */
   transcription?: TranscriptionOffer | null;
+  imageGenerationBackend?: string;
 }
 
 export interface StartThreadParams {
@@ -454,6 +455,7 @@ export interface TurnProbeScope {
 }
 
 export interface HarnessProvider {
+  generateProjectIcon?(model: string, backendId: string | undefined, description: string, signal: AbortSignal): Promise<Buffer>;
   /** A one-shot text explanation with no durable harness conversation. */
   troubleshoot?(model: string, command: string, options: { cwd: string; effort: string; instructions: string }, signal: AbortSignal): Promise<string | null>;
   /** One private, tool-free text completion, kept outside the conversation index. */
