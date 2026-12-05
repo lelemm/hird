@@ -44,7 +44,7 @@ function validFact(fact: unknown): fact is ProviderEvent {
     case "usageUpdated":
       return true;
     case "runningCommands":
-      return Array.isArray(fact.commands);
+      return Array.isArray(fact.commands) && (fact.confirmed === undefined || typeof fact.confirmed === "boolean");
     case "controlChanged":
       return recoveryObject(fact.control);
     case "settingsChanged":
@@ -364,6 +364,13 @@ export class ProviderIngress {
     } finally {
       this.callbacks.delete(id);
     }
+  }
+
+  /** Wait for the provider facts admitted before startup inventory reconciliation returned. */
+  async settleAdmitted(): Promise<void> {
+    await Promise.allSettled([...this.admittedFlushes]);
+    await Promise.allSettled([...this.admittedWrites]);
+    await this.drain();
   }
 
   stopAdmission(): void {

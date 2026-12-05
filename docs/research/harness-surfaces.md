@@ -898,6 +898,29 @@ a successful SDK result as confirmation of `/compact`.
   source also shows the inventory includes live processes during initial output
   collection, before they have yielded.
 
+### Re-querying background shells after a daemon handover (verified 2026-12-05)
+
+- Generated the experimental TypeScript schemas from CLI 0.172.0 and the managed
+  executable 0.174.0; both expose the paginated `thread/loaded/list` and
+  `thread/backgroundTerminals/list` (requires `threadId`), with terminal
+  `itemId`, `processId`, `command`, `cwd` and optional process statistics.
+- In a **private** 0.174.0 Unix WebSocket app-server, a disposable CODEX_HOME and a loopback,
+  synthetic Responses API launched `sleep 25` via `exec_command` with
+  `yield_time_ms: 1000`. After `turn/completed`, closed the first WebSocket,
+  initialized a second without resuming the thread, and observed the same
+  thread and terminal ids in both inventories. A repeat with `sleep 4` and a
+  five-second client gap returned an empty terminal inventory on the second
+  client. A query for an unknown thread returned RPC -32600,
+  `thread not found: <threadId>` (not method-not-found). No live installed
+  daemon was stopped, updated or restarted.
+- Inspected Claude Code 2.1.332's CLI help and the installed SDK declarations:
+  `background_tasks_changed` is the query-local level signal, `stopTask` and
+  `get_task_output` are query-scoped; `claude attach` attaches to a managed
+  background *session*, not a local SDK Bash task. A successor cannot attach
+  to the old SDK query. When the existing orphan-process watch confirms exit,
+  the old query's remembered commands can be cleared; until then keep them
+  as last observations without a stop handle.
+
 ### Changing permissions during an active turn (P356, 2026-11-25)
 
 The Claude Agent SDK 0.3.329 accepted `Query.setPermissionMode` between two

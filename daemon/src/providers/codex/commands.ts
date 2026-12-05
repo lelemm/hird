@@ -1,6 +1,6 @@
 // The app-server's terminal inventory is the liveness source. Item notifications provide
 // output and the originating turn when this connection receives them.
-import { randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import type { CommandLogsResult, RunningCommand } from "../../protocol/generated/types.js";
 import type { ProviderEvent } from "../types.js";
 import { CodexRpcError, type CodexConnection } from "./rpc.js";
@@ -34,14 +34,16 @@ const OUTPUT_LIMIT = 8 * 1024;
 export class CodexCommands {
   private conn: CodexConnection | null = null;
   private timer?: NodeJS.Timeout;
+  private polling?: Promise<boolean>;
   private discoverAt = 0;
   private canStop = true;
   private dirty = new Set<string>();
+  private recovered = new Set<string>();
   private polls = new Map<string, symbol>();
   private running = new Map<string, RunningTerminal[]>();
   private executions = new Map<string, Execution>();
 
-  constructor(private readonly emit: (event: ProviderEvent) => void) {}
+  constructor(private readonly emit: (event: ProviderEvent) => boolean) {}
 
   connect(conn: CodexConnection) {
     this.disconnect();
@@ -57,8 +59,31 @@ export class CodexCommands {
     this.discoverAt = 0;
     this.dirty.clear();
     this.polls.clear();
-    for (const thread of this.running.keys()) this.publish(thread, []);
+    this.polling = undefined;
+    const last = [...this.running];
+    this.running.clear();
+    for (const [thread, commands] of last) {
+      this.recovered.add(thread);
+      this.emit({ type: "runningCommands", thread, commands: commands.map(c => ({ ...c.view, canStop: false })), confirmed: false });
+    }
     this.executions.clear();
+  }
+
+  remember(threads: string[]) {
+    for (const thread of threads) this.recovered.add(thread);
+  }
+
+  /** Query remembered owners even when there is no active turn or subscription. */
+  async recover(threads: string[]): Promise<void> {
+    this.remember(threads);
+    const conn = this.conn;
+    if (!conn) return;
+    await this.polling;
+    if (this.conn !== conn) return;
+    this.discoverAt = 0;
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    if (await this.poll(conn)) this.schedule(conn);
   }
 
   /** Track output even before a process first appears in the background list. */
@@ -142,7 +167,7 @@ export class CodexCommands {
   }
 
   private schedule(conn: CodexConnection) {
-    if (this.conn !== conn) return;
+    if (this.conn !== conn || this.timer) return;
     this.timer = setTimeout(() => {
       this.timer = undefined;
       void this.poll(conn).then((supported) => { if (supported) this.schedule(conn); });
@@ -165,8 +190,16 @@ export class CodexCommands {
     return result;
   }
 
-  private async poll(conn: CodexConnection): Promise<boolean> {
-    const watch = new Set([...this.running.keys(), ...this.dirty]);
+  private poll(conn: CodexConnection): Promise<boolean> {
+    if (this.polling) return this.polling;
+    const work = this.pollOnce(conn).finally(() => {
+      if (this.polling === work) this.polling = undefined;
+    });
+    return this.polling = work;
+  }
+
+  private async pollOnce(conn: CodexConnection): Promise<boolean> {
+    const watch = new Set([...this.running.keys(), ...this.dirty, ...this.recovered]);
     this.dirty.clear();
     if (Date.now() >= this.discoverAt) {
       this.discoverAt = Date.now() + DISCOVER_MS;
@@ -187,10 +220,24 @@ export class CodexCommands {
           // Only a list requested after the turn completed can confirm it outlived the turn.
           const settled = new Set([...this.executions.values()].filter((e) => e.thread === thread && e.turnSettled));
           const listed = await this.pages<Terminal>(conn, LIST, { threadId: thread });
-          if (this.conn === conn && this.polls.get(thread) === poll) this.replace(thread, listed, settled);
+          if (this.conn === conn && this.polls.get(thread) === poll) {
+            if (!listed.every(c => typeof c?.itemId === "string" && typeof c.processId === "string" && typeof c.command === "string")) {
+              throw new Error("Invalid background terminal inventory");
+            }
+            if (this.replace(thread, listed, settled, this.recovered.has(thread))) this.recovered.delete(thread);
+          }
         } catch (error) {
-          if (this.conn === conn && this.polls.get(thread) === poll) this.publish(thread, []);
-          if (error instanceof CodexRpcError && error.code === -32601) return false;
+          if (this.conn !== conn || this.polls.get(thread) !== poll) return true;
+          if (error instanceof CodexRpcError && error.method === LIST && error.code === -32600
+            && error.message === `thread not found: ${thread}`) {
+            // Verified against the installed server: this means there is no
+            // thread inventory in this server, not that a read timed out.
+            if (this.publish(thread, [], this.recovered.has(thread))) this.recovered.delete(thread);
+          } else {
+            // Other failed reads are not evidence that a command ended.
+            if (error instanceof CodexRpcError && error.code === -32601) return false;
+            this.dirty.add(thread);
+          }
         } finally {
           if (this.polls.get(thread) === poll) this.polls.delete(thread);
         }
@@ -201,14 +248,14 @@ export class CodexCommands {
     return this.conn === conn;
   }
 
-  private replace(thread: string, listed: Terminal[], settled: Set<Execution>) {
+  private replace(thread: string, listed: Terminal[], settled: Set<Execution>, force: boolean): boolean {
     const previous = this.running.get(thread) ?? [];
     const commands = listed.filter((c) => typeof c?.itemId === "string" && typeof c.processId === "string" && typeof c.command === "string")
       .map(({ itemId, processId, command }) => {
         const entry = this.executions.get(this.key(thread, itemId));
         const known = previous.find((p) => p.processId === processId && p.itemId === itemId);
         const view: RunningCommand = {
-          id: known?.view.id ?? randomUUID(), command, observedAt: known?.view.observedAt ?? new Date().toISOString(), canStop: this.canStop,
+          id: known?.view.id ?? createHash("sha256").update(JSON.stringify([thread, itemId, processId])).digest("hex"), command, observedAt: known?.view.observedAt ?? new Date().toISOString(), canStop: this.canStop,
         };
         if (entry?.startedHere && settled.has(entry) && !entry.announced) {
           entry.announced = true;
@@ -218,16 +265,22 @@ export class CodexCommands {
         }
         return { itemId, processId, command, view };
       });
-    this.publish(thread, commands);
+    return this.publish(thread, commands, force);
   }
 
-  private publish(thread: string, commands: RunningTerminal[]) {
+  private publish(thread: string, commands: RunningTerminal[], force = false): boolean {
     const prev = this.running.get(thread);
     if (commands.length) this.running.set(thread, commands);
     else this.running.delete(thread);
-    if (!prev && !commands.length) return;
-    if (JSON.stringify(prev) !== JSON.stringify(commands)) {
-      this.emit({ type: "runningCommands", thread, commands: commands.map((c) => c.view) });
+    if (!force && !prev && !commands.length) return true;
+    if (force || JSON.stringify(prev) !== JSON.stringify(commands)) {
+      if (!this.emit({ type: "runningCommands", thread, commands: commands.map((c) => c.view) })) {
+        // A rejected empty snapshot must not forget which owner to retry on
+        // the connection the provider opens when storage recovers.
+        this.recovered.add(thread);
+        return false;
+      }
     }
+    return true;
   }
 }

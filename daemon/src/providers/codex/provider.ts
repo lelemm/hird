@@ -2366,6 +2366,13 @@ export class CodexProvider implements HarnessProvider {
     }
   }
 
+  async recoverCommands(owners: { thread: NativeId }[]): Promise<void> {
+    const threads = owners.map(owner => owner.thread);
+    this.commands.remember(threads);
+    await this.ensure();
+    await this.commands.recover(threads);
+  }
+
   async commandLogs(native: NativeId, id: string) {
     return this.commands.logs(native, id);
   }

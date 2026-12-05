@@ -29,7 +29,7 @@ import { Journal, type JournalOptions } from "./journal.js";
 import type { Projection } from "./items.js";
 import { sha256Hex } from "../util/fsx.js";
 import { Persistence } from "../util/persist.js";
-import { recoveryJson, RecoveryError, recoveryObject } from "../util/recovery.js";
+import { natural, recoveryJson, RecoveryError, recoveryObject } from "../util/recovery.js";
 import { PendingLedger } from "./pending-ledger.js";
 
 /** The immutable binding plus what YAAC itself knows about a thread (`thread.json`). */
@@ -184,6 +184,9 @@ export interface RuntimeFile {
   /** Last known context-window and token usage. */
   context?: ContextUsage | null;
   tokens?: TokenUsage | null;
+  runningCommands?: RunningCommand[];
+  commandController?: NativeId;
+  commandInventoryPosition?: number;
 }
 
 export interface Driver {
@@ -357,6 +360,9 @@ export class ThreadRuntime {
   projectionLoading: Promise<Projection> | null = null;
   activeTurn: TurnId | null = null;
   runningCommands: RunningCommand[] = [];
+  recoveringCommands = false;
+  legacyCommandInventory = false;
+  commandInventoryPosition?: number;
   /** A harness subagent's commands can run in its parent's harness process. */
   commandController: NativeId | undefined;
   turnOrigin: TurnOrigin | null = null;
@@ -467,7 +473,7 @@ export class ThreadRuntime {
 
   async saveRuntime(): Promise<void> {
     if (this.deleted) return;
-    const r: RuntimeFile = { activeTurn: this.activeTurn, driver: this.driver, turnOrigin: this.turnOrigin, lastStatus: this.lastStatus, context: this.context, tokens: this.tokens };
+    const r: RuntimeFile = { activeTurn: this.activeTurn, driver: this.driver, turnOrigin: this.turnOrigin, lastStatus: this.lastStatus, context: this.context, tokens: this.tokens, runningCommands: this.legacyCommandInventory ? undefined : this.runningCommands, commandController: this.commandController, commandInventoryPosition: this.commandInventoryPosition };
     await this.persistence.replace(path.join(this.dir, "runtime.json"), "thread/runtime.json", JSON.stringify(r));
   }
 
@@ -475,7 +481,12 @@ export class ThreadRuntime {
     const file = path.join(this.dir, "runtime.json");
     const runtime = recoveryJson<RuntimeFile>(file);
     if (runtime !== undefined && (!recoveryObject(runtime) || [runtime.activeTurn, runtime.turnOrigin, runtime.lastStatus]
-      .some((value) => value !== null && value !== undefined && typeof value !== "string"))) {
+      .some((value) => value !== null && value !== undefined && typeof value !== "string")
+      || (runtime.commandInventoryPosition !== undefined && !natural(runtime.commandInventoryPosition))
+      || (runtime.commandController !== undefined && typeof runtime.commandController !== "string")
+      || (runtime.runningCommands !== undefined && (!Array.isArray(runtime.runningCommands)
+        || runtime.runningCommands.some(c => !recoveryObject(c) || typeof c.id !== "string"
+          || typeof c.command !== "string" || typeof c.observedAt !== "string" || typeof c.canStop !== "boolean"))))) {
       throw new RecoveryError(file, "invalid thread runtime");
     }
     return runtime;
