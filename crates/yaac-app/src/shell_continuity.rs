@@ -2493,19 +2493,49 @@ fn shell_tool_raw_payload_opens_only_from_the_row_context_menu() {
 fn shell_focused_question_choice_clears_the_jump_button_in_the_narrow_split() {
     let ctx = egui::Context::default();
     let mut app = narrow_fixture(&ctx, "05@choices");
+    let choice = "transcript.card.r-q1.question.approach.option.2";
+    let fully_visible = || {
+        let snapshot = anchors::snapshot(&ctx);
+        let viewport = snapshot["thread.transcript"].visual;
+        snapshot.get(choice).and_then(|option| option.hit).is_some_and(|hit| {
+            hit.height() >= yaac_core::design::row::ONE
+                && hit.top() > viewport.top() && hit.bottom() < viewport.bottom()
+                && hit.bottom() <= snapshot["composer.editor"].visual.top()
+                && snapshot.get("transcript.jump").is_none_or(|jump| hit.bottom() <= jump.visual.top())
+        })
+    };
+    // The focused fixture can open above or below a given choice as its card is
+    // measured. Browse both ways as with a normal wheel, without a forced offset.
+    let mut wheeled = false;
+    for direction in [1.0, -1.0] {
+        for _ in 0..64 {
+            if wheeled && fully_visible() {
+                narrow_frame(&ctx, &mut app, vec![Event::PointerGone]);
+                for _ in 0..12 { narrow_frame(&ctx, &mut app, vec![]); }
+                if fully_visible() { break; }
+            }
+            wheeled = true;
+            let view = anchors::snapshot(&ctx)["thread.transcript"].visual;
+            let pos = Pos2::new(view.left() + 16.0, view.center().y);
+            narrow_frame(&ctx, &mut app, vec![Event::PointerMoved(pos), Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, direction * 24.0), modifiers: Modifiers::NONE,
+                phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel,
+            }]);
+        }
+        if fully_visible() { break; }
+    }
+    assert!(fully_visible(), "wheel cannot reveal {choice}; final anchor {:?}, present choices {:?}",
+        app.ui.history.current().and_then(|entry| entry.anchor.as_ref()),
+        anchors::snapshot(&ctx).keys().filter(|key| key.contains("r-q1.question.approach")).collect::<Vec<_>>());
     let snapshot = anchors::snapshot(&ctx);
-    let option = snapshot["transcript.card.r-q1.question.approach.option.2"];
+    let option = snapshot[choice];
     if let Some(jump) = snapshot.get("transcript.jump") {
         assert!(!jump.visual.intersect(option.hit.unwrap()).is_positive());
         assert!(!jump.visual.intersect(option.text.unwrap()).is_positive());
     }
     let draft = (threads::fix(), "r-q1".into());
     assert_eq!(app.ui.questions[&draft].selected["approach"], ["Rewrite the reader".to_owned()].into_iter().collect());
-    let pos = option.hit.unwrap().center();
-    narrow_frame(&ctx, &mut app, vec![Event::PointerMoved(pos)]);
-    for pressed in [true, false] {
-        narrow_frame(&ctx, &mut app, vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
-    }
+    narrow_click(&ctx, &mut app, option.hit.unwrap().center());
     assert_eq!(app.ui.questions[&draft].selected["approach"], ["Add a compatibility shim".to_owned()].into_iter().collect());
 }
 
