@@ -411,6 +411,9 @@ A time in the past cannot be chosen.
 - It shrinks again as text is removed and returns to two lines after sending.
 - Attachment chips and the queued-message strip sit above the text and are not counted in the
   five lines.
+- The [**Running commands**](../07-ui.md#running-commands) strip also sits above the composer.
+  It starts collapsed in each new window; opening or closing it applies to all chats in
+  that window until it closes. The choice is never saved (P302 follow-up 1).
 
 ### Resizing and collapsing the sidebar
 

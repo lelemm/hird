@@ -1256,6 +1256,14 @@ fn dispatch(
             app.shell.hidden = payload["hidden"] == true;
             None
         }
+        // Android has one UI above multiple hub controllers. It sends its current
+        // disclosure to each controller so the projected rows and log polling agree.
+        "shell.runningCommandsExpanded" => {
+            if let Some(expanded) = payload["expanded"].as_bool() {
+                app.ui.commands_expanded = expanded;
+            }
+            None
+        }
         "shell.ready" => {
             app.shell.external_tray = payload["tray"] == true;
             None

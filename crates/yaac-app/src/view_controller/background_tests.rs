@@ -83,3 +83,59 @@ fn the_background_mark_reaches_the_sidebar_header_and_agents_rows() {
     rows(&f["sidebar"], &key.address().to_string(), "tone", &mut sidebar);
     assert!(sidebar.iter().all(|r| r["tone"] == "idle" && r["detail"].is_null()));
 }
+
+#[test]
+fn running_commands_disclosure_follows_the_ui_across_chats() {
+    use serde_json::json;
+    use yaac_core::attachments::DraftRef;
+
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::demo_app(&ctx);
+    let first = threads::fix();
+    let second = threads::billing();
+    let show = |app: &mut YaacApp, key: &ThreadKey, command_id: &str| {
+        app.apply(vec![Action::Open(key.clone())]);
+        app.client.pump();
+        set(app, key, ThreadState::Idle, Some(vec![RunningCommand {
+            id: command_id.into(),
+            command: "npm run dev".into(),
+            observed_at: Timestamp::new("2026-11-23T12:00:00Z"),
+            can_stop: true,
+            controller: None,
+        }]));
+        frame(app)["composer"]["runningCommands"].clone()
+    };
+
+    let strip = show(&mut app, &first, "first");
+    assert_eq!(strip["expanded"], false);
+    assert_eq!(strip["title"], "Show running commands · 1");
+    assert!(strip.get("rows").is_none());
+
+    let toggle = |app: &mut YaacApp, key: &ThreadKey| {
+        composer::command(app, "composer.action", &json!({
+            "key": DraftRef::Thread(key.clone()).store_key(),
+            "id": "toggleCommands"
+        })).unwrap();
+    };
+    toggle(&mut app, &first);
+    let strip = show(&mut app, &second, "second");
+    assert_eq!(strip["expanded"], true);
+    assert_eq!(strip["title"], "Hide running commands · 1");
+    assert_eq!(strip["rows"][0]["id"], "second");
+
+    toggle(&mut app, &first); // An action targeted at an older composer's key still expires.
+    assert!(app.ui.commands_expanded);
+    toggle(&mut app, &second);
+    assert_eq!(show(&mut app, &first, "first")["expanded"], false);
+
+    // Android sends an explicit state to each attached controller, including a fresh one.
+    app.ui.platform = yaac_core::input::Platform::Android;
+    let state = "shell.runningCommandsExpanded";
+    for expanded in [true, true, false] {
+        let payload = json!({ "expanded": expanded });
+        dispatch(&mut app, &ctx, &mut None, state, &payload).unwrap();
+        assert_eq!(frame(&app)["composer"]["runningCommands"]["expanded"], expanded);
+    }
+    let mut fresh = crate::app::tests::demo_app(&egui::Context::default());
+    assert_eq!(show(&mut fresh, &first, "first")["expanded"], false);
+}

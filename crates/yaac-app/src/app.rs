@@ -109,7 +109,8 @@ pub(crate) struct UiState {
     pub sidebar_discovery: yaac_core::sidebar_discovery::Prefs,
     pub search: String,
     pub muted_open: bool,
-    pub commands_collapsed: BTreeSet<ThreadKey>,
+    /// In-memory disclosure for this UI instance, shared by every chat.
+    pub commands_expanded: bool,
     pub chat_width: yaac_core::shell_layout::ChatWidth,
     pub pill_position: f32,
     pub pill_drag: Option<f32>,
@@ -393,7 +394,7 @@ impl UiState {
             sidebar_discovery: Default::default(),
             search: String::new(),
             muted_open: false,
-            commands_collapsed: BTreeSet::new(),
+            commands_expanded: false,
             chat_width: Default::default(),
             pill_position: 0.5,
             pill_drag: None,
@@ -673,8 +674,8 @@ pub(crate) enum Action {
     QueueEdit(ThreadKey, String),
     /// Leave the edit without saving.
     QueueEditEnd(ThreadKey),
-    /// Cancel a queued message.
-    ToggleCommands(ThreadKey),
+    /// Toggle the running-command disclosure for this window.
+    ToggleCommands,
     CommandLogs(ThreadKey, String),
     CommandStop(ThreadKey, String),
     WorkflowStopAsk(ThreadKey, ItemId),
@@ -1718,6 +1719,7 @@ impl YaacApp {
             platform: self.ui.platform,
             layout_size: self.ui.layout_size,
             panel: self.ui.panel,
+            commands_expanded: self.ui.commands_expanded,
             ..UiState::new(self.ui.theme)
         };
         self.ssh = Box::new(ScriptedSsh::new(SshScript::Happy));
@@ -2191,11 +2193,7 @@ impl YaacApp {
                     self.client.end_queue_edit(&k);
                     self.ui.focus_composer = true;
                 }
-                Action::ToggleCommands(key) => {
-                    if !self.ui.commands_collapsed.remove(&key) {
-                        self.ui.commands_collapsed.insert(key);
-                    }
-                }
+                Action::ToggleCommands => self.ui.commands_expanded = !self.ui.commands_expanded,
                 Action::CommandLogs(key, id) => self.client.toggle_command_log(&key, &id),
                 Action::CommandStop(key, id) => self.client.stop_command(&key, &id),
                 Action::WorkflowStopAsk(key, id) => {
@@ -3453,7 +3451,7 @@ impl YaacApp {
 
 impl YaacApp {
     pub(crate) fn tick_running_commands(&mut self, ctx: &egui::Context, key: &ThreadKey) {
-        if self.ui.commands_collapsed.contains(key) {
+        if !self.ui.commands_expanded {
             return;
         }
         let now = self.now();
@@ -8047,6 +8045,8 @@ pub(crate) mod tests {
         let ctx = egui::Context::default();
         let mut app = demo_app(&ctx);
         crate::screenshot::setup(&mut app, "143@process");
+        // This regression exercises the space occupied by the expanded command rows.
+        app.apply(vec![Action::ToggleCommands]);
         crate::anchors::enable(true);
         let key = app.client.state.selected_thread().cloned().unwrap();
         let now = app.now();
@@ -8129,16 +8129,19 @@ pub(crate) mod tests {
         use serde_json::json;
         let ctx = egui::Context::default();
         let mut app = demo_app(&ctx);
+        let open_with_job = |app: &mut YaacApp, key: &ThreadKey, id: &str| {
+            app.open(key, None);
+            for _ in 0..6 { app.pump_demo(); }
+            app.client.state.targets.iter_mut().find(|t| t.entry.id == key.target).unwrap().commands_current = true;
+            app.client.state.threads.get_mut(key).unwrap().summary.running_commands = Some(
+                serde_json::from_value(json!([{
+                    "id": id, "command": "cargo test -p decoder", "canStop": true,
+                    "observedAt": "2026-11-23T12:00:00Z"
+                }])).unwrap(),
+            );
+        };
         let key = threads::fix();
-        app.open(&key, None);
-        for _ in 0..6 { app.pump_demo(); }
-        app.client.state.targets.iter_mut().find(|t| t.entry.id == key.target).unwrap().commands_current = true;
-        app.client.state.threads.get_mut(&key).unwrap().summary.running_commands = Some(
-            serde_json::from_value(json!([{
-                "id": "fixtures", "command": "cargo test -p decoder", "canStop": true,
-                "observedAt": "2026-11-23T12:00:00Z"
-            }])).unwrap(),
-        );
+        open_with_job(&mut app, &key, "fixtures");
         crate::anchors::enable(true);
         let frame = |app: &mut YaacApp| window_frame(&ctx, app, egui::RawInput { screen_rect: screen(), ..Default::default() });
         for _ in 0..3 { frame(&mut app); }
@@ -8151,12 +8154,11 @@ pub(crate) mod tests {
         let calls = |app: &YaacApp, method: &str| app.demo.as_ref().unwrap().requests().into_iter()
             .filter(|(_, name, _)| name == method).collect::<Vec<_>>();
 
-        assert!(!app.ui.commands_collapsed.contains(&key));
-        activate(&mut app, "toggle");
-        assert!(app.ui.commands_collapsed.contains(&key));
+        assert!(!app.ui.commands_expanded, "a new window starts collapsed");
         assert!(!crate::anchors::snapshot(&ctx).contains_key("composer.commands.fixtures.logs"));
         activate(&mut app, "toggle");
-        assert!(!app.ui.commands_collapsed.contains(&key));
+        assert!(app.ui.commands_expanded);
+        assert!(!demo_app(&egui::Context::default()).ui.commands_expanded, "another window starts collapsed");
 
         assert!(app.client.command_log.is_none());
         assert!(calls(&app, "command/logs").is_empty());
@@ -8178,6 +8180,16 @@ pub(crate) mod tests {
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].2["threadId"], key.thread.as_str());
         assert_eq!(requests[0].2["commandId"], "fixtures");
+
+        let second = threads::billing();
+        open_with_job(&mut app, &second, "other-job");
+        for _ in 0..3 { frame(&mut app); }
+        assert!(crate::anchors::snapshot(&ctx).contains_key("composer.commands.other-job.logs"));
+        activate(&mut app, "toggle");
+        assert!(!app.ui.commands_expanded);
+        open_with_job(&mut app, &key, "fixtures");
+        for _ in 0..3 { frame(&mut app); }
+        assert!(!crate::anchors::snapshot(&ctx).contains_key("composer.commands.fixtures.logs"));
     }
 
     #[test]

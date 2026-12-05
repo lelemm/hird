@@ -1351,7 +1351,7 @@ pub(crate) fn running_commands(ui: &mut egui::Ui, app: &mut YaacApp, key: &Threa
         return;
     }
     let p = app.p;
-    let expanded = !app.ui.commands_collapsed.contains(key);
+    let expanded = app.ui.commands_expanded;
     let label = yaac_core::running_commands::heading(rows.len(), expanded);
     let b = ux::ButtonText { variant: Quiet, label: &label, hint: None };
     let id = egui::Id::unique(("running-commands-toggle", key));
@@ -1359,7 +1359,7 @@ pub(crate) fn running_commands(ui: &mut egui::Ui, app: &mut YaacApp, key: &Threa
     toggle.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, expanded, &label));
     ux_side::record_visible(ui, "composer.commands.toggle", ux::Painted::same(toggle.rect));
     if toggle.clicked() {
-        actions.push(Action::ToggleCommands(key.clone()));
+        actions.push(Action::ToggleCommands);
     }
     if !expanded {
         return;

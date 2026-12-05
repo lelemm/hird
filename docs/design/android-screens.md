@@ -327,7 +327,9 @@ messages, with the toolbar. A11f the timeline beside a long thread, with a dash 
 - The strip **Queued · 2 · sent when the turn ends**, each row with **Send now**, **Edit**, and ✕.
   Edit opens the message in the composer with **Save** and **Cancel edit**.
 - The collapsible **Running commands** strip: who ran it, the target, the age, **Logs** (a live
-  tail), and **Stop**.
+  tail), and **Stop**. It starts collapsed when the app starts. Tapping the heading opens or
+  closes it for every chat in this app instance, including across hubs. The choice stays
+  in memory only and does not affect other devices (P302 follow-up 1).
 - "3 new messages ↓" floats over the lower transcript when you have scrolled up. Only the
   button has a filled surface, outline and shadow, fixed at bottom center. End padding lets
   the last message and request actions scroll above it.
