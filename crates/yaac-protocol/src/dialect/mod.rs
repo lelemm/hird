@@ -330,11 +330,12 @@ pub struct FeatureSet {
     missing_thread_family_delete: bool,
     missing_message_source: bool,
     missing_thread_wake: bool,
+    missing_project_change_folder: bool,
 }
 
 impl FeatureSet {
     /// Every feature present.
-    pub const FULL: FeatureSet = FeatureSet { withheld: &[], missing_port_forward: false, missing_file_view: false, missing_terminal: false, missing_budget_time_limit: false, missing_transcription: false, missing_voice_call: false, missing_voice_call_language: false, missing_hub_host: false, missing_channels: false, missing_thread_family_retention: false, missing_thread_family_delete: false, missing_message_source: false, missing_thread_wake: false };
+    pub const FULL: FeatureSet = FeatureSet { withheld: &[], missing_port_forward: false, missing_file_view: false, missing_terminal: false, missing_budget_time_limit: false, missing_transcription: false, missing_voice_call: false, missing_voice_call_language: false, missing_hub_host: false, missing_channels: false, missing_thread_family_retention: false, missing_thread_family_delete: false, missing_message_source: false, missing_thread_wake: false, missing_project_change_folder: false };
 
     /// A version that lacks the wire support for `withheld`.
     pub const fn withholding(withheld: &'static [Capability]) -> Self {
@@ -353,6 +354,7 @@ impl FeatureSet {
         self.missing_channels = !features.contains(&Capability::Channels);
         self.missing_thread_family_retention = !features.contains(&Capability::ThreadFamilyRetention);
         self.missing_thread_wake = !features.contains(&Capability::ThreadWake);
+        self.missing_project_change_folder = !features.contains(&Capability::ProjectChangeFolder);
         self.missing_message_source = !features.contains(&Capability::MessageSource);
         self.missing_thread_family_delete = !features.contains(&Capability::ThreadFamilyDelete);
         self
@@ -400,6 +402,7 @@ impl FeatureSet {
             || self.missing_channels && *capability == Capability::Channels
             || self.missing_thread_family_retention && *capability == Capability::ThreadFamilyRetention
             || self.missing_thread_wake && *capability == Capability::ThreadWake
+            || self.missing_project_change_folder && *capability == Capability::ProjectChangeFolder
             || self.missing_message_source && *capability == Capability::MessageSource
             || self.missing_thread_family_delete && *capability == Capability::ThreadFamilyDelete
             || (self.missing_voice_call || self.missing_voice_call_language) && *capability == Capability::VoiceCallLanguage)

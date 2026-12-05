@@ -39,6 +39,10 @@ pub struct Project {
     /// Whether its `yaacd` discovers threads YAAC did not start in it (P428); `None` from a
     /// `yaacd` that cannot change it, which then has no menu item for it.
     pub discovery: Option<bool>,
+    #[serde(default)]
+    pub change_folder_supported: bool,
+    #[serde(default)]
+    pub folder_missing: Option<bool>,
 }
 
 /// The project header's item that turns thread discovery off (P428).
@@ -72,6 +76,8 @@ impl Project {
             target: target.clone(),
             folder: p.folder.to_string(),
             repo: p.repo.as_ref().map(RepoLocation::from_wire),
+            change_folder_supported: p.icon_repo_identity.is_some(),
+            folder_missing: p.folder_missing,
             discovery: match p.discovery {
                 Some(yaac_protocol::ProjectDiscovery::Enabled) => Some(true),
                 Some(yaac_protocol::ProjectDiscovery::Disabled) => Some(false),
@@ -230,6 +236,8 @@ mod tests {
             folder: folder.to_owned(),
             repo: repo.map(|(r, rel)| RepoLocation { repo: r.to_owned(), relative: rel.to_owned(), checkout: None, root: String::new() }),
             discovery: Some(true),
+            change_folder_supported: true,
+            folder_missing: None,
         }
     }
 

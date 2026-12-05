@@ -21,6 +21,7 @@ use crate::load::{Histogram, QueueLoad};
 #[derive(Debug)]
 pub(crate) struct Stores {
     pub(crate) cache: Cache,
+    pub(crate) project_icons: crate::project_icons::Store,
     pub(crate) drafts: DraftStore,
     pub(crate) relay: RelayQueue,
     pub(crate) retention: Option<Result<crate::retention_journal::RetentionJournal, String>>,

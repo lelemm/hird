@@ -108,6 +108,8 @@ pub(crate) enum CoreEvent {
     Rebuilt { target: TargetId, thread: ThreadId, position: JournalPosition },
     /// Answer a window's request.
     Reply { client: ClientKey, id: RpcId, outcome: Result<Value, ErrorObject> },
+    ProjectIconsChanged { snapshot: attach::HubProjectIconListResult, notification: Option<Message> },
+    ProjectIconRead { client: ClientKey, id: RpcId, outcome: Result<Value, ErrorObject> },
     FamilyStarted(Box<retention::StartResult>),
     FamilyFinished { cleanup: String, release: bool, deleted: bool },
     FamilyProgress(yaac_protocol::attach::HubThreadFamilyUpdate),
@@ -146,6 +148,7 @@ pub(crate) enum CoreEvent {
     },
     /// Receipts owed to sources (one that just connected, or that just became due).
     Receipts { receipts: Vec<(TargetId, MessageId, Receipt)>, in_flight: u64 },
+    ProjectIconsRemoved { snapshot: attach::HubProjectIconListResult, receipts: Vec<(TargetId,MessageId,Receipt)>, in_flight:u64 },
     /// Undelivered-message notices to hand to their senders' targets now.
     Notices { deliveries: Vec<(TargetId, MeshMessage)>, in_flight: u64 },
     /// The cached index of every target, for `hub/threads/find`.
@@ -886,6 +889,21 @@ impl Core {
             CoreEvent::AckCheckpoint(result) => self.on_ack_checkpoint(result),
             CoreEvent::Rebuilt { target, thread, position } => self.on_rebuilt(&target, &thread, position),
             CoreEvent::Reply { client, id, outcome } => self.reply(client, id, outcome),
+            CoreEvent::ProjectIconsChanged { snapshot, notification } => {
+                self.broadcast(&Message::notification(attach::names::PROJECT_ICON_CHANGED, to_value(&snapshot)));
+                if let Some(n) = notification { self.broadcast(&n); }
+            }
+            CoreEvent::ProjectIconRead { client, id, outcome } => {
+                match outcome {
+                    Ok(result) => {
+                        let response = Message::Response { id: id.clone(), result };
+                        if response.to_json().len()+5>12*1024 {
+                            self.reply(client,id,Err(err(ErrorCode::LimitExceeded,"Icon frame exceeds 12 KiB")));
+                        } else if let Some(c)=self.clients.get(&client){let _=c.tx.bulk_reply(response);}
+                    }
+                    Err(e) => self.reply(client, id, Err(e)),
+                }
+            },
             CoreEvent::ReplyAndNotify { client, id, outcome, notify } => {
                 if outcome.is_ok() {
                     self.broadcast(&notify);
@@ -924,6 +942,11 @@ impl Core {
                     Err(e) => Err(err(ErrorCode::InternalError, e)),
                 };
                 self.respond_peer(&dest, generation, peer_id, names::MESH_DELIVERY_RECEIPT, result);
+            }
+            CoreEvent::ProjectIconsRemoved { snapshot, receipts, in_flight } => {
+                self.broadcast(&Message::notification(attach::names::PROJECT_ICON_CHANGED,to_value(&snapshot)));
+                self.in_flight = in_flight;
+                for (source,message_id,receipt) in receipts { self.send_receipt(&source,message_id,receipt); }
             }
             CoreEvent::Receipts { receipts, in_flight } => {
                 self.in_flight = in_flight;
@@ -1019,6 +1042,26 @@ impl Core {
         if let Some(c) = self.clients.get(&client) {
             let _ = c.tx.send(message);
         }
+    }
+
+    fn project_icon_request(&self, client: ClientKey, id: &RpcId, method: &str, params: Value) {
+        let id = id.clone();
+        let method = method.to_owned();
+        if method == attach::names::PROJECT_ICON_FILE_CHUNK {
+            let frame = Message::request(id.clone(), &method, params.clone()).to_json();
+            if frame.len()+5 > 12*1024 {
+                self.reply(client,id,Err(err(ErrorCode::LimitExceeded,"Icon frame exceeds 12 KiB")));
+                return;
+            }
+        }
+        self.worker.submit(move |s| {
+            let outcome = s.project_icons.request(&method, params).map_err(|e| err(ErrorCode::InvalidParams,e));
+            if method == attach::names::PROJECT_ICON_READ { return Some(CoreEvent::ProjectIconRead { client, id, outcome }); }
+            if matches!(method.as_str(), attach::names::PROJECT_ICON_USE | attach::names::PROJECT_ICON_REMOVE | attach::names::PROJECT_ICON_DISMISS_ALTERNATIVE) {
+                return Some(CoreEvent::ReplyAndNotify { client,id,outcome,notify:Message::notification(attach::names::PROJECT_ICON_CHANGED,to_value(&s.project_icons.list())) });
+            }
+            Some(CoreEvent::Reply{client,id,outcome})
+        });
     }
 
     fn reply(&self, client: ClientKey, id: RpcId, outcome: Result<Value, ErrorObject>) {
@@ -1191,6 +1234,13 @@ impl Core {
                     let choice = crate::autostart::save_local_hub_choice(&paths, false);
                     Some(CoreEvent::RetireReady { client, id, choice })
                 });
+                None
+            }
+            method if method.starts_with("hub/projectIcon/") && !matches!(method, "hub/projectIcon/generate" | "hub/projectIcon/setGenerator") => {
+                if self.transfer_quiesced() && !matches!(method, attach::names::PROJECT_ICON_LIST | attach::names::PROJECT_ICON_READ | attach::names::PROJECT_ICON_STATUS) {
+                    return Some(Err(err(ErrorCode::InvalidParams, "The hub is moving.")));
+                }
+                self.project_icon_request(client, id, method, params);
                 None
             }
             attach::names::TARGETS_LIST => Some(Ok(to_value(&TargetsListResult { targets: self.entries() }))),
@@ -1729,7 +1779,12 @@ impl Core {
         // Every open subscription is now ahead of an empty cache: each is re-opened with no
         // position (a reset), once the cache is empty (the worker runs jobs in order).
         self.worker.submit(move |stores| {
-            let outcome = stores.cache.clear().map(|()| json!({})).map_err(|e| err(ErrorCode::InternalError, e.to_string()));
+            let outcome = (|| {
+                stores.cache.clear()?;
+                let targets: BTreeSet<_> = stores.project_icons.list().bindings.into_iter().map(|b| b.registration.target).collect();
+                for target in targets { stores.cache.replace_projects(&target,&stores.project_icons.projects(&target))?; }
+                Ok(json!({}))
+            })().map_err(|e: crate::cache::CacheError| err(ErrorCode::InternalError, e.to_string()));
             Some(CoreEvent::Reply { client, id, outcome })
         });
         let ready: Vec<TargetId> = self.targets.iter().filter(|(_, t)| t.conn.as_ref().is_some_and(|c| c.ready)).map(|(id, _)| id.clone()).collect();
@@ -2176,6 +2231,9 @@ impl Core {
         self.kept.remove(&id);
         self.limits_forget(&id);
         self.worker.submit(move |stores| {
+            if let Err(e) = stores.project_icons.reconcile(&id, &[]) {
+                return Some(CoreEvent::StoreError(e));
+            }
             if let Err(e) = stores.cache.remove_target(&id) {
                 return Some(CoreEvent::StoreError(e.to_string()));
             }
@@ -2185,7 +2243,7 @@ impl Core {
             // Messages that were waiting for it fail; their senders are told.
             let receipts = stores.relay.fail_for_removed(&id).unwrap_or_default();
             let in_flight = stores.relay.in_flight().unwrap_or(0);
-            Some(CoreEvent::Receipts { receipts, in_flight })
+            Some(CoreEvent::ProjectIconsRemoved { snapshot: stores.project_icons.list(), receipts, in_flight })
         });
         self.targets_changed();
         Ok(json!({}))
@@ -2814,9 +2872,10 @@ impl Core {
             Pending::ProjectList => {
                 let Ok(result) = outcome.and_then(|w| self.decode_typed::<ProjectList>(id, w)) else { return };
                 let target = id.clone();
-                self.worker.submit(move |s| match s.cache.replace_projects(&target, &result.projects) {
-                    Ok(()) => Some(CoreEvent::Broadcast(Message::notification(ext::names::PROJECTS_CHANGED, json!({ "target": target })))),
-                    Err(e) => Some(CoreEvent::StoreError(e.to_string())),
+                self.worker.submit(move |s| {
+                    if let Err(e) = s.cache.replace_projects(&target, &result.projects) { return Some(CoreEvent::StoreError(e.to_string())); }
+                    if let Err(e) = s.project_icons.reconcile(&target,&result.projects) { return Some(CoreEvent::StoreError(e)); }
+                    Some(CoreEvent::ProjectIconsChanged { snapshot: s.project_icons.list(), notification: Some(Message::notification(ext::names::PROJECTS_CHANGED,json!({"target":target}))) })
                 });
             }
             Pending::Discovery => {
@@ -2954,9 +3013,10 @@ impl Core {
             }
             Inbound::ProjectUpdated(p) => {
                 let target = id.clone();
-                self.worker.submit(move |s| match s.cache.replace_projects(&target, &p.projects) {
-                    Ok(()) => Some(CoreEvent::Broadcast(Self::routed_notification(&target, names::PROJECT_UPDATED, to_value(&p)))),
-                    Err(e) => Some(CoreEvent::StoreError(e.to_string())),
+                self.worker.submit(move |s| {
+                    if let Err(e) = s.cache.replace_projects(&target, &p.projects) { return Some(CoreEvent::StoreError(e.to_string())); }
+                    if let Err(e) = s.project_icons.reconcile(&target,&p.projects) { return Some(CoreEvent::StoreError(e)); }
+                    Some(CoreEvent::ProjectIconsChanged { snapshot: s.project_icons.list(), notification: Some(Self::routed_notification(&target,names::PROJECT_UPDATED,to_value(&p))) })
                 });
             }
             Inbound::StreamCredit(p) => {
@@ -3556,6 +3616,9 @@ impl Core {
             && !conn.session.features().is_some_and(|f| f.allows(&yaac_protocol::Capability::FileView))
         {
             return Some(Err(file_view_missing()));
+        }
+        if method == names::PROJECT_CHANGE_FOLDER && !conn.session.features().is_some_and(|f| f.allows(&yaac_protocol::Capability::ProjectChangeFolder)) {
+            return Some(Err(err(ErrorCode::CapabilityMissing, "This target does not support changing project folders.")));
         }
         if method == names::THREAD_WAKE_STOP
             && !conn.session.features().is_some_and(|f| f.allows(&yaac_protocol::Capability::ThreadWake))

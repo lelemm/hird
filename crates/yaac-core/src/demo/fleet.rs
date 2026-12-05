@@ -974,6 +974,8 @@ impl Fleet {
             folder: TargetPath::new(folder.trim_end_matches('/')),
             repo: None,
             cross_target_key: None,
+            icon_repo_identity: None,
+            folder_missing: None,
             created_at,
             discovery: Some(yaac_protocol::ProjectDiscovery::Enabled),
         };

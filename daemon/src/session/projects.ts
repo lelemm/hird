@@ -2,7 +2,8 @@
 // `projects.json`, and the rule that puts a thread in a project.
 
 import * as path from "node:path";
-import type { Project, ProjectRef, RepoLocation } from "../protocol/generated/types.js";
+import * as fs from "node:fs";
+import type { Project, ProjectRef, RepoLocation, ProjectIconRepoIdentity } from "../protocol/generated/types.js";
 import { RpcError } from "../protocol/rpc.js";
 import { nowIso, randomId } from "../util/fsx.js";
 import type { Persistence } from "../util/persist.js";
@@ -80,7 +81,10 @@ export function userProjectRef(p: Project): ProjectRef {
 
 /** A project as clients see it: discovery on unless the file says off (P428). */
 function wire(p: Project): Project {
-  return { ...p, discovery: p.discovery === "disabled" ? "disabled" : "enabled" };
+  let folderMissing: boolean | undefined;
+  try { folderMissing = !fs.statSync(p.folder).isDirectory(); }
+  catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT" || (e as NodeJS.ErrnoException).code === "ENOTDIR") folderMissing = true; }
+  return { ...p, folderMissing, discovery: p.discovery === "disabled" ? "disabled" : "enabled" };
 }
 
 interface StoreFile {
@@ -131,11 +135,12 @@ export class ProjectStore {
     return p;
   }
 
-  create(folder: string, name: string, repo: RepoLocation | null, crossTargetKey: string | null): Promise<Project> {
+  create(folder: string, name: string, repo: RepoLocation | null, crossTargetKey: string | null, iconRepoIdentity?: ProjectIconRepoIdentity): Promise<Project> {
     return this.update((draft) => {
       const p: Project = { id: randomId("pj_", 9), name, folder: path.resolve(folder), createdAt: nowIso() };
       if (repo) p.repo = repo;
       if (crossTargetKey) p.crossTargetKey = crossTargetKey;
+      if (iconRepoIdentity) p.iconRepoIdentity = iconRepoIdentity;
       draft.projects.push(p);
       return { changed: true, value: wire(p) };
     });
@@ -149,10 +154,30 @@ export class ProjectStore {
     });
   }
 
-  setRepo(id: string, repo: RepoLocation | null): Promise<boolean> {
+  changeFolder(id: string, folder: string, repo: RepoLocation | null, key: string | null, identity: ProjectIconRepoIdentity): Promise<Project> {
+    return this.update(draft => {
+      const p = this.require(id, draft);
+      p.folder = folder;
+      if (repo) p.repo = repo; else delete p.repo;
+      if (key) p.crossTargetKey = key; else delete p.crossTargetKey;
+      p.iconRepoIdentity = identity;
+      return { changed: true, value: wire(p) };
+    });
+  }
+
+  setIconIdentity(id: string, identity: ProjectIconRepoIdentity, expectedFolder?: string): Promise<boolean> {
+    return this.update(draft => {
+      const p = draft.projects.find(p => p.id === id);
+      if (!p || expectedFolder !== undefined && p.folder !== expectedFolder || JSON.stringify(p.iconRepoIdentity) === JSON.stringify(identity)) return { changed: false, value: false };
+      p.iconRepoIdentity = identity;
+      return { changed: true, value: true };
+    });
+  }
+
+  setRepo(id: string, repo: RepoLocation | null, expectedFolder?: string): Promise<boolean> {
     return this.update((draft) => {
       const p = draft.projects.find((project) => project.id === id);
-      if (!p || JSON.stringify(p.repo ?? null) === JSON.stringify(repo)) return { changed: false, value: false };
+      if (!p || expectedFolder !== undefined && p.folder !== expectedFolder || JSON.stringify(p.repo ?? null) === JSON.stringify(repo)) return { changed: false, value: false };
       if (repo) p.repo = repo;
       else delete p.repo;
       return { changed: true, value: true };
