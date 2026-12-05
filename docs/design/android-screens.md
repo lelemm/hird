@@ -72,7 +72,7 @@ same rules at these widths.
 │    ⑂ main  +2 ~1      3     │     │ [queued strip] [running cmds] │
 │ …                           │     │ ┌ composer ──────────────────┐│
 │ ⚙  ⇡4 ⇣1   [limits]         │     │ └ [+]        [Queue] [Send] ┘│
-└─────────────────────────────┘     │ model ▾ effort ▾ ⚡ mode ▾ … │
+└─────────────────────────────┘     │ model ▾ effort ⚡ mode … │
                                     └───────────────────────────────┘
 ```
 
@@ -190,8 +190,8 @@ its row card.
   from one to five lines before it scrolls.
 - **The composer stays usable**: you can type, and **Queue** is the only send button, with the
   hint "Queued until the turn ends".
-- The control row is one line of text selectors that scrolls sideways: `Codex · work ▸
-  gpt-6.2-sol ▾ · high ▾ · ask ▾ · agents: ask ▾ · 38% · Fork`.
+- The control row scrolls sideways. The model keeps its caret. The other controls use their
+  labels and icons.
 
 **Frames:** A05a the screen. A05b the card with the command expanded and the danger mark.
 
@@ -384,7 +384,7 @@ only"). The footer line: "Agents keep running when you close this window."
 ### A16 — A new thread
 
 *Covers: 08, 09, 29; D107.* ＋ New opens a draft: "New thread", "Describe what you want done.",
-the draft bar `Project: api — local ▾`, the model sheet as in screen 08, markdown styled as you
+the draft bar `Project: api — local`, the model sheet as in screen 08, markdown styled as you
 type, **Send**. The initial draft has no project or checkout selected. A16a shows the draft after the owner chooses api on local. A group’s New thread can prefill these values. The control row starts with **Project** and **Worktree**, and the project picker
 ends with **New project…**, which opens the create-project sheet with the folder prefilled. Then
 the first message, sent (screen 09).
