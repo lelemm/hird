@@ -113,7 +113,7 @@ impl WpfFrontend {
     fn run_with_theme(mut self, mut launch: crate::Launch, capture_theme: Option<crate::theme_capture::ThemeInput>) -> io::Result<()> {
         launch.tray = false;
         launch.shell.external_tray = self.tray;
-        let result = serve(launch, self.commands, io::BufWriter::new(self.views), capture_theme);
+        let result = serve(launch, self.commands, io::BufWriter::new(self.views), capture_theme, false);
         if result.as_ref().is_err_and(|error| error.kind() != io::ErrorKind::BrokenPipe) {
             let _ = self.child.kill();
         }
@@ -143,7 +143,7 @@ pub(super) fn stdio_main(scenario: Option<&str>, theme: Option<&str>, scene: Opt
     };
     let launch = demo_launch(scenario, theme);
     let commands = Connection::new(io::BufReader::new(io::stdin()));
-    match serve_scene(launch, commands, io::stdout().lock(), None, scene) {
+    match serve_scene(launch, commands, io::stdout().lock(), None, scene, false) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(error) => {
@@ -224,11 +224,11 @@ pub(super) fn capture_wpf(theme: crate::theme_capture::ThemeInput, output: &std:
 
 /// Runs the window controller until the input closes or the window quits. Each view frame is
 /// written to `stdout` as one line of JSON and flushed.
-pub(crate) fn serve(launch: crate::Launch, commands: Connection, stdout: impl Write, capture_theme: Option<crate::theme_capture::ThemeInput>) -> io::Result<()> {
-    serve_scene(launch, commands, stdout, capture_theme, None)
+pub(crate) fn serve(launch: crate::Launch, commands: Connection, stdout: impl Write, capture_theme: Option<crate::theme_capture::ThemeInput>, startup_cache: bool) -> io::Result<()> {
+    serve_scene(launch, commands, stdout, capture_theme, None, startup_cache)
 }
 
-fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Write, capture_theme: Option<crate::theme_capture::ThemeInput>, scene: Option<&str>) -> io::Result<()> {
+fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Write, capture_theme: Option<crate::theme_capture::ThemeInput>, scene: Option<&str>, startup_cache: bool) -> io::Result<()> {
     let Connection { sender, receiver } = commands;
     let browser_dirty = Arc::new(AtomicBool::new(false));
     let wake_browser = {
@@ -241,6 +241,8 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
         }
     };
     let ctx = egui::Context::default();
+    // An embedder opts in once it can tag a click with its originating startup frame.
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("disable-startup-cache"), !startup_cache));
     let deadline = Arc::new(Mutex::new(None::<Instant>));
     let repaint = deadline.clone();
     ctx.set_request_repaint_callback(move |request| {
@@ -425,15 +427,16 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
                     app.browsers.fit_window(&thread, one_view, focused);
                 }
             }
-            let current = view(
-                &app,
+            let current = app.with_startup(|app| view(
+                app,
                 selected_settings_target.as_ref(),
                 insert.as_ref().map(|(_, v)| v),
                 selection_epoch,
                 &mut markdown,
                 &mut preview_markdown,
-                (window_shown && !app.ui.settings && agent_rows_visible).then_some(&ctx),
-            );
+                (window_shown && !app.ui.settings && agent_rows_visible && !app.startup_stale()).then_some(&ctx),
+            ));
+            app.save_startup(false);
             let mut changes: Map<String, Value> = current
                 .iter()
                 .filter(|(key, value)| previous.get(*key) != Some(*value))
@@ -447,6 +450,13 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
                 composer_history = Some(app.ui.composer_history.clone());
                 let view = if composer_history_loading { Value::Null } else { json!(app.ui.composer_history.as_ref()) };
                 changes.insert("composerMessageHistory".into(), view);
+            }
+            if previous.get("shell").is_some_and(|shell| shell["startupStale"] == true)
+                && current.get("shell").is_some_and(|shell| shell["startupStale"] == false)
+                && let Some(view) = changes.get_mut("sidebar")
+                && let Some(old) = previous.get("sidebar")
+            {
+                sidebar_view::startup_diff(old, view);
             }
             if let Some(view) = changes.get_mut("transcript")
                 && let Some(old) = previous.get("transcript")
@@ -528,6 +538,13 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
             Ok(Input::Command(frame)) => {
                 let command = string(&frame, "command");
                 let payload = &frame["payload"];
+                let stale = app.startup_frame_pending() || app.startup_loading() || frame["startupStale"] == true;
+                if !yaac_core::startup::command_allowed(stale, command) { continue; }
+                if command == "shell.startupSurface" {
+                    app.startup_surface(payload["chat"] == true);
+                    once = true;
+                    continue;
+                }
                 if command == "commander.pick" && let Some(request) = payload["request"].as_u64() {
                     let action = navigation::command(&mut app, &ctx, command, payload).map_err(io::Error::other)?;
                     commander_reply = Some(json!({ "request": request, "action": action }));
@@ -665,6 +682,7 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
     })();
     app.client.flush_drafts();
     app.keep_device_drafts(true);
+    app.finish_startup();
     result
 }
 
@@ -733,7 +751,7 @@ fn view(
     let choosing_hub = false;
     let back = navigation::places(app, false);
     let forward = navigation::places(app, true);
-    let needs = sidebar::needs_you(state, &attention, app.now()).len();
+    let needs = app.needs_count(&attention, app.now());
     let sidebar_navigation: Vec<_> = yaac_core::sidebar::navigation_entries(!back.is_empty(), !forward.is_empty(), needs)
         .into_iter().map(|entry| json!({
             "id": entry.id, "label": entry.label,
@@ -744,6 +762,9 @@ fn view(
     let daemons = yaac_core::update::daemon_offers(state);
     let mut shell = json!({
         "settings": app.ui.settings,
+        "startupStale": app.startup_stale(),
+        "startupChat": app.startup_chat(),
+        "startupLoading": app.startup_loading(),
         "focusSearch": app.ui.focus_search,
         "demo": app.demo.is_some(), "trayOnClose": app.ui.tray_on_close,
         "scenes": Scene::ALL.into_iter().enumerate().map(|(id, s)| json!({ "id": id, "label": s.label() })).collect::<Vec<_>>(),

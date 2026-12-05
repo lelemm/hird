@@ -9,7 +9,7 @@
 use yaac_protocol::TargetId;
 
 /// Where a folder sits inside a git repository.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RepoLocation {
     /// The repository (its shared git directory), on that machine.
     pub repo: String,
@@ -22,7 +22,7 @@ pub struct RepoLocation {
 }
 
 /// A project the user created.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Project {
     /// Unique across targets in this window: `<target>/<id>`.
     pub id: String,

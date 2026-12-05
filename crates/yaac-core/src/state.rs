@@ -610,7 +610,7 @@ pub struct AppState {
 }
 
 /// One thread's view preferences.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ViewPref {
     /// Pinned to the top of the list.
     pub pinned: bool,

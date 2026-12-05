@@ -77,6 +77,7 @@ pub mod skills;
 pub mod permission;
 pub mod projects;
 pub mod queue;
+pub mod startup;
 pub mod state;
 pub mod strip;
 pub mod thread_menu;

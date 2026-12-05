@@ -74,7 +74,7 @@ fn hub(root: &Path, host: &str, theme: &str) -> Hub {
 
 fn controller(hub: &Hub, data_dir: PathBuf) -> ViewController {
     ViewController::start(Options {
-        mode: Mode::Hub { address: hub.address.clone(), data_dir, expected_hub_id: None, client_hostname: None },
+        mode: Mode::Hub { address: hub.address.clone(), data_dir, startup_dir: None, expected_hub_id: None, client_hostname: None },
         theme: "dark".into(),
         input: "touch".into(),
         requests: true,

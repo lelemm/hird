@@ -905,6 +905,7 @@ pub(crate) mod hub_views;
 mod wsl_hub;
 #[cfg(feature = "hub")]
 pub(crate) mod local_choice;
+mod startup;
 
 /// The attachment to a real hub.
 #[cfg(feature = "hub")]
@@ -914,6 +915,7 @@ pub(crate) struct HubConn {
     shutdown_sent: bool,
     restarted: bool,
     prefs_loaded: bool,
+    startup: startup::Startup,
     /// A remote hub's stored choices were asked for (`hub/uiState/get`).
     prefs_asked: bool,
     /// A remote hub's connection was lost: when to attach again, and the wait after that one.
@@ -1010,7 +1012,7 @@ impl DeskHubs {
     /// Saved hubs on a local hub that is never attached (renderer tests).
     pub(crate) fn for_test(saved: hubs::SavedHubs) -> Self {
         let paths = yaac_hub::HubPaths { config_dir: "c".into(), data_dir: "d".into(), runtime_dir: "r".into() };
-        let local = AttachConfig { paths, exe: std::path::PathBuf::new(), autostart: None, start_timeout: std::time::Duration::from_secs(1), remote: None, bridge: None, expected_hub_id: None, client_hostname: None };
+        let local = AttachConfig { paths, exe: std::path::PathBuf::new(), autostart: None, start_timeout: std::time::Duration::from_secs(1), remote: None, bridge: None, expected_hub_id: None, client_hostname: None, startup_dir: None };
         Self { saved, build_probes: None, next_build_probe: None, local, moved_here: None, startup_move: None, add_error: None, reclaiming: None, wsl_update: None, wsl_ops: None, wsl_build: crate::BUILD, wsl_checked: false, wsl_tried: false, wsl_note: None,
             local_ops: None, local_job: None, local_error: None, usage: None, usage_rx: None, local_update: None }
     }
@@ -1152,8 +1154,9 @@ fn hub_connection(config: AttachConfig, ctx: &egui::Context) -> (HubConn, crate:
     let attach = Arc::new(Mutex::new(link));
     let ssh = std::rc::Rc::new(std::cell::RefCell::new(crate::ssh_hub::SshBridge::new(ctx.clone())));
     let backend = crate::ssh_hub::HubSsh(ssh.clone());
+    let startup = startup::Startup::new(&config, ctx);
     let conn = HubConn {
-        attach, config, shutdown_sent: false, restarted: false, prefs_loaded: false, prefs_asked: false,
+        startup, attach, config, shutdown_sent: false, restarted: false, prefs_loaded: false, prefs_asked: false,
         next_reattach: None, reattach_delay: REATTACH_FIRST, ssh, device_drafts: None, moved_followed: false, lost_since: None, follow_probe: None,
     };
     (conn, backend)
@@ -1221,6 +1224,7 @@ struct Cc {
 
 /// The window.
 pub(crate) struct YaacApp {
+    painting_startup: bool,
     pub client: Client,
     pub browsers: crate::preview_controller::Browsers,
     pub preview_ui: crate::preview_ui::Renderer,
@@ -1631,6 +1635,7 @@ impl YaacApp {
             shell.install_tray(&cc.egui_ctx);
         }
         let mut app = Self {
+            painting_startup: false,
             client,
             demo,
             scenario,
@@ -1734,6 +1739,8 @@ impl YaacApp {
     pub(crate) fn open(&mut self, key: &ThreadKey, item: Option<ItemId>) {
         let anchor = item.clone().map(|item| Anchor { item, offset: 0.0 });
         self.open_here(key, item);
+        #[cfg(feature = "hub")]
+        if let Some(hub) = &mut self.hub { hub.startup.changed(); }
         self.ui.history.visit(Place::Thread(key.clone()), anchor);
     }
 
@@ -1886,6 +1893,8 @@ impl YaacApp {
                 yaac_core::activity::rebase_open_runs(&self.client.state, &map, &key, &mut self.ui.expansion);
             }
         }
+        #[cfg(feature = "hub")]
+        if any && let Some(hub) = &mut self.hub { hub.startup.changed(); }
         any
     }
 
@@ -2070,6 +2079,7 @@ impl YaacApp {
     }
 
     pub(crate) fn close_thread_views(&mut self) {
+        self.save_startup(true);
         #[cfg(feature = "hub")]
         if self.hub.as_ref().is_some_and(|hub| {
             hub.attach.lock().is_ok_and(|attach| attach.status() == LinkStatus::Connected)
@@ -2083,6 +2093,7 @@ impl YaacApp {
     }
 
     pub(crate) fn apply(&mut self, actions: Vec<Action>) {
+        if self.startup_stale() { return; }
         #[cfg(all(target_os = "linux", feature = "desktop"))]
         if matches!(self.updater.phase, crate::updater::Phase::Installing(_)) {
             return;
@@ -2543,7 +2554,10 @@ impl YaacApp {
                         });
                     }
                 }
-                Action::ClearCache => self.client.clear_cache(),
+                Action::ClearCache => {
+                    self.clear_startup();
+                    self.client.clear_cache();
+                }
                 Action::SelectHub(index) => {
                     #[cfg(feature = "hub")]
                     if self.desk_hubs.as_mut().is_some_and(|d| d.saved.select(index)) {
@@ -3208,18 +3222,24 @@ impl YaacApp {
     /// Send changed window-side choices to the hub (attached only; the demo keeps them in
     /// memory).
     pub(crate) fn persist_prefs(&mut self) {
+        if self.startup_stale() { return; }
         let mut now = self.ui.prefs();
         now.diff_side_by_side = self.browsers.side_by_side;
         if now == self.saved_prefs {
             return;
         }
         #[cfg(feature = "hub")]
-        if let Some(h) = &self.hub {
+        if let Some(h) = &mut self.hub {
             // Until the hub's stored choices arrive, a change here stays pending: it is not
             // folded into `saved_prefs`, so `apply_stored_prefs` keeps it over the stored value
             // and it is sent once they are in.
             if !h.prefs_loaded {
                 return;
+            }
+            if now.grouping == self.saved_prefs.grouping && now.ordering == self.saved_prefs.ordering {
+                h.startup.changed();
+            } else {
+                h.startup.ordering_changed();
             }
             for k in now.changed(&self.saved_prefs) {
                 if k != yaac_core::prefs::keys::COMPOSER_HISTORY {
@@ -3518,6 +3538,8 @@ impl YaacApp {
         #[cfg(feature = "hub")]
         self.hub_upkeep();
         #[cfg(feature = "hub")]
+        self.startup_upkeep();
+        #[cfg(feature = "hub")]
         if let Some(desk) = &mut self.desk_hubs {
             desk.poll_saved_builds(ctx);
         }
@@ -3699,8 +3721,11 @@ impl eframe::App for YaacApp {
         let started = std::time::Instant::now();
         self.ui.history_viewport_drawn = None;
         self.ui.history_page_action = None;
-        self.paint_window(ui);
-        self.finish_history_pass(ui.ctx());
+        self.with_startup(|app| {
+            app.paint_window(ui);
+            app.finish_history_pass(ui.ctx());
+        });
+        self.save_startup(false);
         self.client.observe_frame(started.elapsed());
     }
 }
@@ -3722,7 +3747,7 @@ impl YaacApp {
 
     pub(crate) fn paint_window(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        crate::icons::set_spinner_window_hidden(&ctx, self.shell.hidden);
+        crate::icons::set_spinner_window_hidden(&ctx, self.shell.hidden || self.startup_stale());
         let p = self.palette_for(&ctx);
         if self.applied != Some(p) {
             ctx.set_theme(if p.dark { egui::Theme::Dark } else { egui::Theme::Light });
@@ -3776,7 +3801,7 @@ impl YaacApp {
         crate::ux_side::note_input(&ctx);
         let mut actions = Vec::new();
         // The Ultrafast consent is on the dialog host, which owns its keys.
-        if !self.images.is_open() {
+        if !self.startup_stale() && !self.startup_loading() && !self.images.is_open() {
             self.keyboard(&ctx);
             self.run_shortcuts(&ctx, &mut actions);
             crate::preview_ui::fit_window(&ctx, self, window.width());
@@ -3790,7 +3815,7 @@ impl YaacApp {
         // content's widgets in it come later and win; the buttons are drawn last, on top.
 
         #[cfg(all(target_os = "linux", feature = "desktop", feature = "hub"))]
-        self.poll_local_update();
+        if !self.startup_stale() { self.poll_local_update(); }
         let update_caption = self.updater.caption();
         let caption = crate::titlebar::layout(window, self, update_caption.is_some());
         crate::titlebar::drag_area(ui, window, &caption);
@@ -3825,7 +3850,8 @@ impl YaacApp {
             false
         } else {
             let drawer_open = self.ui.sidebar_drawer.is_some();
-            let previewing = if drawer_open {
+            let startup_read_only = self.startup_stale() || self.startup_loading();
+            let previewing = if drawer_open || startup_read_only {
                 ui.scope_builder(egui::UiBuilder::new().max_rect(window), |ui| {
                     ui.disable();
                     ui.set_opacity(1.0);
@@ -3834,7 +3860,7 @@ impl YaacApp {
             } else {
                 crate::shell::show(ui, self, window, &caption, &map, now, &mut actions)
             };
-            if drawer_open {
+            if drawer_open && !startup_read_only {
                 crate::sidebar::show_drawer(ui, self, rest, &map, now, &mut actions);
             }
             previewing
@@ -3843,9 +3869,12 @@ impl YaacApp {
             crate::shell::window_error_notice(&ctx, self, window, &mut actions);
         }
         crate::input_queue::notice(&ctx, &p);
-        crate::titlebar::panes(ui, window, &caption, self);
+        if !self.startup_stale() { crate::titlebar::panes(ui, window, &caption, self); }
         crate::titlebar::buttons(ui, window, &caption, &p);
-        match update_caption.and_then(|item| crate::titlebar::update(ui, window, &caption, &p, item)).or(card_update) {
+        let update_action = if self.startup_stale() || self.startup_loading() { None } else {
+            update_caption.and_then(|item| crate::titlebar::update(ui, window, &caption, &p, item)).or(card_update)
+        };
+        match update_action {
             Some(crate::updater::CaptionAction::Download) => self.updater.download(),
             // The installer closes the window and the hub itself (`yaac quit`), so quitting
             // here only saves it the wait; it starts YAAC again when done (`/RELAUNCH`).

@@ -3070,6 +3070,25 @@ impl Client {
         self.state.remove_thread(key);
     }
 
+    /// All index pages, visible project names, and view flags from this attach have settled.
+    pub fn startup_index_ready(&self) -> bool {
+        self.state.hub.attached && self.state.hub.index_pending.is_empty()
+            && !self.pending.values().any(|call| matches!(call, Call::View | Call::Projects(_) | Call::Providers(_)))
+    }
+
+    /// Restore navigation without marking a thread or one of its requests seen.
+    pub fn restore_startup_thread(&mut self, key: &ThreadKey) {
+        self.state.selection = Selection::Thread(key.clone());
+        self.watch_transcript(key);
+    }
+
+    /// The current transcript landed or its attempt has settled with an error.
+    pub fn startup_history_ready(&self, key: &ThreadKey) -> bool {
+        self.state.transcripts.get(key).is_none_or(|t| t.position.is_some())
+            || !self.pending.values().any(|call| matches!(call, Call::Subscribe(thread) if thread == key)
+                || call.view_read_key() == Some(key))
+    }
+
     /// Open a thread: select it, keep its transcript, subscribe if it is not loaded.
     pub fn open(&mut self, key: &ThreadKey) {
         self.state.selection = Selection::Thread(key.clone());

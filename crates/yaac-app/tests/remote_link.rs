@@ -255,7 +255,7 @@ fn the_phone_link_typing_and_streaming() {
     let hub_address = proxy(socket.clone(), counts.clone(), open.clone());
     let phone_dir = dir.path().join("phone");
     let options = Options {
-        mode: Mode::Hub { address: hub_address, data_dir: phone_dir.clone(), expected_hub_id: None, client_hostname: None },
+        mode: Mode::Hub { address: hub_address, data_dir: phone_dir.clone(), startup_dir: None, expected_hub_id: None, client_hostname: None },
         theme: "dark".into(),
         input: "touch".into(),
         requests: true,
@@ -422,7 +422,7 @@ fn the_phone_link_typing_and_streaming() {
 
     let new_counts = Arc::new(Counts::default());
     let address = proxy(socket, new_counts.clone(), Arc::default());
-    let options = Options { mode: Mode::Hub { address, data_dir: dir.path().join("new-phone"), expected_hub_id: None, client_hostname: None }, ..options };
+    let options = Options { mode: Mode::Hub { address, data_dir: dir.path().join("new-phone"), startup_dir: None, expected_hub_id: None, client_hostname: None }, ..options };
     let started = Instant::now();
     let mut fresh = Frames { controller: ViewController::start(options).unwrap(), composer: Value::Null, seen: Vec::new() };
     fresh.command("shell.visible", json!({ "shown": true }));

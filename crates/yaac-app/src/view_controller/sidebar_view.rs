@@ -863,3 +863,25 @@ pub(super) fn usage_surface(payload: &Value) -> Option<[f32; 4]> {
     };
     Some(yaac_core::sidebar::usage_surface(window, anchor, point(&payload["contentHeight"])?, payload["compact"] == true))
 }
+
+/// Reuse unchanged section objects at the startup handoff. Ordinary frames and older
+/// embedders retain the whole sidebar view contract.
+pub(super) fn startup_diff(previous: &Value, current: &mut Value) {
+    let Some(view) = current.as_object_mut() else { return };
+    let mut changes = serde_json::Map::new();
+    for field in ["sections", "railSections"] {
+        let (Some(old), Some(new)) = (previous[field].as_array(), view.get(field).and_then(Value::as_array)) else { continue };
+        let old_ids: Vec<_> = old.iter().map(|s| s["id"].as_str()).collect();
+        let new_ids: Vec<_> = new.iter().map(|s| s["id"].as_str()).collect();
+        if old_ids.iter().chain(&new_ids).any(Option::is_none) { continue; }
+        let old_by_id: std::collections::HashMap<_, _> = old_ids.iter().copied().zip(old).collect();
+        let changed: Vec<_> = new.iter().zip(&new_ids)
+            .filter(|(section, id)| old_by_id.get(id).copied() != Some(*section))
+            .collect();
+        let mut patch = json!({ "changed": changed.into_iter().map(|(section, _)| section).collect::<Vec<_>>() });
+        if old_ids != new_ids { patch["order"] = json!(new_ids); }
+        changes.insert(field.to_owned(), patch);
+        view.remove(field);
+    }
+    if !changes.is_empty() { view.insert("sectionChanges".into(), Value::Object(changes)); }
+}

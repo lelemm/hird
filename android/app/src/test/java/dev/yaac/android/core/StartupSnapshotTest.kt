@@ -1,0 +1,62 @@
+package dev.yaac.android.core
+
+import kotlinx.serialization.json.JsonNull
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class StartupSnapshotTest {
+    @Test fun aCachedShellOpensItsChatAndAcceptsTheFreshTailAsADelta() {
+        val merger = FrameMerger()
+        val first = merger.merge("""{"views":{
+            "shell":{"startupStale":true,"startupChat":true,"threadId":"desk/chat"},
+            "sidebar":{"sections":[{"id":"project","rows":[{"id":"desk/chat"}]}]},
+            "transcript":{"threadId":"desk/chat","rows":[{"id":"item","text":"Saved"}]}
+        }}""")!!.views.toMap()
+        assertTrue(startupChat(first["shell"]))
+        assertTrue(first["shell"]["startupStale"].flag())
+
+        val refresh = merger.merge("""{"views":{
+            "shell":{"startupStale":false,"startupChat":true,"threadId":"desk/chat"},
+            "transcript":{"threadId":"desk/chat","rowChanges":{"rows":[{"id":"item","text":"Current"}]}}
+        }}""")!!.views.toMap()
+        assertTrue(startupChat(refresh["shell"]))
+        assertFalse(refresh.containsKey("sidebar"))
+        assertEquals("Current", refresh["transcript"]["rows"].list.single()["text"].text)
+        assertFalse(startupChat(FrameJson.parseToJsonElement("""{"startupChat":true}""")))
+    }
+
+    @Test fun sidebarHandoffKeepsUnchangedSectionsAndAppliesExplicitOrder() {
+        val merger = FrameMerger()
+        val saved = merger.merge("""{"views":{"sidebar":{"sections":[
+            {"id":"pinned","rows":[{"id":"desk/a"}]},
+            {"id":"obsolete","rows":[]},
+            {"id":"project","rows":[{"id":"desk/b"}]}
+        ]}}}""")!!.views.toMap()["sidebar"]
+        val current = merger.merge("""{"views":{"sidebar":{"sectionChanges":{"sections":{
+            "changed":[{"id":"project","rows":[{"id":"desk/c"}]}],"order":["pinned","project"]
+        }}}}}""")!!.views.toMap()["sidebar"]
+
+        assertTrue(saved["sections"].list.first() === current["sections"].list.first())
+        assertEquals(listOf("pinned", "project"), current["sections"].list.map { it["id"].text })
+        assertEquals("desk/c", current["sections"].list.last()["rows"].list.single()["id"].text)
+    }
+
+    @Test fun aClickFromTheCachedFrameCarriesItsOriginAfterTheFreshFrame() {
+        val stale = controllerCommand("sidebar.rowAction", JsonNull, staleFrame = true)
+        val fresh = controllerCommand("sidebar.rowAction", JsonNull, staleFrame = false)
+        assertTrue(FrameJson.parseToJsonElement(stale)["startupStale"].flag())
+        assertFalse(FrameJson.parseToJsonElement(fresh)["startupStale"].flag())
+    }
+
+    @Test fun hubModeKeepsItsLocalCachePathSeparateFromDrafts() {
+        val config = FrameJson.parseToJsonElement(controllerConfig(
+            Connection("hub", hub = "127.0.0.1:17801"),
+            "/files/hubs/one", "hub-one", startupDir = "/cache/startup/one",
+        ))
+        assertEquals("/files/hubs/one", config["dataDir"].text)
+        assertEquals("/cache/startup/one", config["startupDir"].text)
+        assertEquals("hub-one", config["expectedHubId"].text)
+    }
+}

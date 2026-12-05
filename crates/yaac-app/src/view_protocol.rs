@@ -31,7 +31,7 @@ pub enum Mode {
     /// A hub on another machine at `address` (`host:port`, its Tailscale attach listener).
     /// `data_dir` holds this client's own files.
     #[cfg(feature = "hub")]
-    Hub { address: String, data_dir: std::path::PathBuf, expected_hub_id: Option<String>, client_hostname: Option<String> },
+    Hub { address: String, data_dir: std::path::PathBuf, startup_dir: Option<std::path::PathBuf>, expected_hub_id: Option<String>, client_hostname: Option<String> },
 }
 
 /// How the controller starts.
@@ -95,7 +95,7 @@ fn launch(options: Options) -> crate::Launch {
     match options.mode {
         Mode::Demo(scenario) => crate::view_controller::demo_launch(scenario, theme),
         #[cfg(feature = "hub")]
-        Mode::Hub { address, data_dir, expected_hub_id, client_hostname } => {
+        Mode::Hub { address, data_dir, startup_dir, expected_hub_id, client_hostname } => {
             let paths = yaac_hub::HubPaths {
                 config_dir: data_dir.join("config"),
                 data_dir: data_dir.clone(),
@@ -103,6 +103,7 @@ fn launch(options: Options) -> crate::Launch {
             };
             let mut attach = crate::attach::AttachConfig::remote(address, paths);
             attach.expected_hub_id = expected_hub_id;
+            attach.startup_dir = startup_dir;
             attach.client_hostname = client_hostname;
             crate::Launch {
                 demo: None,
@@ -157,7 +158,8 @@ impl ViewController {
         let (sink, frames) = FrameSink::new();
         let thread = std::thread::Builder::new().name("yaac-view-controller".into()).spawn(move || {
             let mut sink = sink;
-            let ended = crate::view_controller::serve(launch(options), connection, &mut sink, None);
+            let startup_cache = options.platform == "android";
+            let ended = crate::view_controller::serve(launch(options), connection, &mut sink, None, startup_cache);
             let error = match ended {
                 Err(e) if e.kind() != io::ErrorKind::BrokenPipe => Some(e.to_string()),
                 _ => None,
@@ -250,7 +252,7 @@ mod tests {
         // An input that ends at once: the loop writes its first frame, then sees the close.
         let commands = Connection::new(io::BufReader::new(io::empty()));
         let mut out = Vec::new();
-        crate::view_controller::serve(launch, commands, &mut out, None).unwrap();
+        crate::view_controller::serve(launch, commands, &mut out, None, false).unwrap();
         let first = out.split(|&b| b == b'\n').next().unwrap();
         serde_json::from_slice(first).unwrap()
     }

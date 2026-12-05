@@ -376,7 +376,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn local(dir: &std::path::Path) -> AttachConfig {
-        AttachConfig { paths: yaac_hub::HubPaths::under(dir), exe: PathBuf::new(), autostart: None, start_timeout: Duration::from_millis(200), remote: None, bridge: None, expected_hub_id: None, client_hostname: None }
+        AttachConfig { paths: yaac_hub::HubPaths::under(dir), exe: PathBuf::new(), autostart: None, start_timeout: Duration::from_millis(200), remote: None, bridge: None, expected_hub_id: None, client_hostname: None, startup_dir: None }
     }
 
     pub(crate) fn window(config: AttachConfig) -> YaacApp {

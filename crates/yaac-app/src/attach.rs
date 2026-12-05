@@ -58,6 +58,7 @@ pub struct AttachConfig {
     pub expected_hub_id: Option<String>,
     /// User-visible device name supplied by the Android embedder.
     pub client_hostname: Option<String>,
+    pub startup_dir: Option<PathBuf>,
 }
 
 /// A command whose standard streams reach a hub that moved to one of this PC's targets.
@@ -107,18 +108,18 @@ impl AttachConfig {
         // (P455), else XDG autostart.
         let service = if cfg!(target_os = "linux") { yaac_hub::hub_service::LocalService::from_env(&paths) } else { None };
         let autostart = Autostart::from_env(exe.clone()).ok().map(|a| a.with_service(service));
-        Ok(Self { paths, exe, autostart, start_timeout: Duration::from_secs(8), remote: None, bridge: None, expected_hub_id: None, client_hostname: None })
+        Ok(Self { paths, exe, autostart, start_timeout: Duration::from_secs(8), remote: None, bridge: None, expected_hub_id: None, client_hostname: None, startup_dir: None })
     }
 
     /// A hub on another machine at `address` (`host:port`); `paths` holds this client's files.
     pub fn remote(address: String, paths: HubPaths) -> Self {
-        Self { paths, exe: PathBuf::new(), autostart: None, start_timeout: Duration::from_secs(10), remote: Some(address), bridge: None, expected_hub_id: None, client_hostname: None }
+        Self { paths, exe: PathBuf::new(), autostart: None, start_timeout: Duration::from_secs(10), remote: Some(address), bridge: None, expected_hub_id: None, client_hostname: None, startup_dir: None }
     }
 
     /// A hub that moved to one of this PC's targets, through `bridge`; `paths` holds this
     /// client's files.
     pub fn bridged(bridge: Bridge, paths: HubPaths) -> Self {
-        Self { paths, exe: PathBuf::new(), autostart: None, start_timeout: Duration::from_secs(25), remote: None, bridge: Some(bridge), expected_hub_id: None, client_hostname: None }
+        Self { paths, exe: PathBuf::new(), autostart: None, start_timeout: Duration::from_secs(25), remote: None, bridge: Some(bridge), expected_hub_id: None, client_hostname: None, startup_dir: None }
     }
 
     /// Whether the hub is not this PC's local one (never started or replaced by this client).
@@ -172,7 +173,7 @@ mod tests {
         assert_eq!(machine_name("100.64.0.7:47380"), "100.64.0.7");
         assert_eq!(machine_name("[fd7a:115c::1]:47380"), "fd7a:115c::1");
         assert_eq!(machine_name("desk"), "desk");
-        let local = AttachConfig { paths, exe: PathBuf::new(), autostart: None, start_timeout: Duration::from_secs(1), remote: None, bridge: None, expected_hub_id: None, client_hostname: None };
+        let local = AttachConfig { paths, exe: PathBuf::new(), autostart: None, start_timeout: Duration::from_secs(1), remote: None, bridge: None, expected_hub_id: None, client_hostname: None, startup_dir: None };
         assert!(local.mismatch_text().is_none());
     }
 

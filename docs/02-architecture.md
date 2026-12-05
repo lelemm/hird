@@ -28,7 +28,7 @@ The host runs up to two processes from one binary:
   closed, so agents on different machines can go on working together
   ([10 Agent mesh](10-agent-mesh.md#the-hub)).
 - **`yaac`** — the window. It attaches to the hub over a user-only local socket, reads the
-  cache for an instant first frame, and paints. It can also attach over Tailscale. On Windows,
+  cache for window preferences, and paints. It can also attach over Tailscale. On Windows,
   closing hides the window in the system tray by default (D127, [07](07-ui.md#the-tray)).
   The Linux window closes normally. The hub continues running.
 
@@ -70,6 +70,31 @@ worker pool, so one slow disk operation cannot stall every target at once.
 The window and the hub are always the same build: a newer window restarts an older hub, which
 is safe because the hub holds no work of its own — turns live in `yaacd` on the targets and
 are journaled there.
+
+### Startup snapshot (P598)
+
+A returning egui or Android window reads a small, versioned shell snapshot from its own
+storage for the selected hub. The cache worker reads it independently of the attach and
+atomically replaces it after a current shell has been painted. Android stores it in the
+app's cache directory, one slot per saved hub. A missing, incompatible, oversized or
+unreadable file takes the ordinary attach path.
+
+The saved view includes project groups, the visible ordering, pin and unread flags,
+attention counts, the last selected conversation and its recent conversational text. The
+cached tail is capped at 40 items and 128 KiB of text. The full file is capped at 8 MiB.
+Only the display projection of targets and providers is stored. The file excludes
+credentials and account metadata, request bodies and answers, tool data, attachments,
+drafts and journal positions. The hub's cache remains hub-owned.
+
+A saved frame is read-only. The real controller attaches through the ordinary protocol
+and applies replies and notifications in the background. Once the index, projects, view
+preferences and the selected conversation's initial load settle, the controller publishes
+the current shell together. A removed row disappears and a new row follows existing rows
+in its section. The surviving sections and rows retain their saved relative positions
+until the ordering or grouping choice changes. Android receives the changed sidebar
+sections and the ordinary transcript delta. There is no startup transition animation.
+Commands from the saved frame expire even if they arrive after the switch. Native request
+notifications use the live feed and its existing revision checks throughout.
 
 ### Restarting the hub
 

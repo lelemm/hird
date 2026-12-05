@@ -137,6 +137,14 @@ Echo of a key in the controller: about 3 ms at the 90th percentile, independent 
 Typing 59 keys: 0 bytes on the link (about 1.4 KB before P393). Idle: 0 bytes. Streaming a
 400-word answer in the open thread: about 19 KB down.
 
+## Startup
+
+A returning phone shows the selected hub's last saved list or conversation while it connects.
+**Updating…** marks the read-only view. The phone keeps the order of surviving groups and
+threads as the live index arrives, then replaces changed sections together. If the hub is
+unreachable, Retry and Hubs remain available over the saved view. Pending requests and their
+actions come from the current hub connection. [Startup snapshot](02-architecture.md#startup-snapshot-p598)
+
 ## Several hubs (P405)
 
 The phone can be attached to **several hubs at once**: the home PC and the work PC, say. Each

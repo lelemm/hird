@@ -80,6 +80,7 @@ impl Profile {
             bridge: None,
             expected_hub_id: None,
             client_hostname: None,
+            startup_dir: None,
         }
     }
 

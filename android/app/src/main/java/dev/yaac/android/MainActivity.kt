@@ -25,6 +25,7 @@ import androidx.compose.runtime.LaunchedEffect
 import dev.yaac.android.core.flag
 import dev.yaac.android.core.get
 import dev.yaac.android.core.list
+import dev.yaac.android.core.startupChat
 import dev.yaac.android.core.str
 import dev.yaac.android.core.text
 import dev.yaac.android.ui.CommanderSheet
@@ -33,10 +34,13 @@ import dev.yaac.android.ui.obj
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ClipboardManager
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
@@ -126,7 +130,10 @@ class MainActivity : ComponentActivity() {
                         dev.yaac.android.core.LocalHubKey provides sel.localKey,
                         dev.yaac.android.ui.LocalOpenHubs provides ::openHubs,
                     ) {
-                        YaacApp(ctl.store, { name, payload -> dev.yaac.android.ui.pane.ComposerCaret.observe(name, payload); ctl.send(name, payload) }, openRequest, onHubs = ::openHubs, onRetry = ::retry, share = share,
+                        YaacApp(ctl.store, { name, payload, stale ->
+                            if (!stale) dev.yaac.android.ui.pane.ComposerCaret.observe(name, payload)
+                            ctl.send(name, payload, stale)
+                        }, openRequest, onHubs = ::openHubs, onRetry = ::retry, share = share,
                             keepScreenOn = keepScreenOn, onKeepScreenOnChange = ::changeKeepScreenOn)
                     }
                 }
@@ -279,7 +286,7 @@ private enum class Screen { List, Thread }
 @Composable
 private fun YaacApp(
     store: ViewStore,
-    send: (String, Any?) -> Unit,
+    dispatch: (String, Any?, Boolean) -> Unit,
     openRequest: androidx.compose.runtime.MutableState<String?>,
     onHubs: () -> Unit,
     onRetry: () -> Unit,
@@ -288,9 +295,13 @@ private fun YaacApp(
     onKeepScreenOnChange: (Boolean) -> Unit,
 ) {
     val shell = store.view("shell")
+    val stale = shell["startupStale"].flag()
+    val waiting = shell["startupLoading"].flag()
+    val send: (String, Any?) -> Unit = { command, payload -> dispatch(command, payload, stale || waiting) }
     YaacTheme(shell) {
         val clipboard: ClipboardManager = LocalClipboardManager.current
-        val side = remember(store) { dev.yaac.android.ui.SidePaneState(send) }
+        val sendNow by rememberUpdatedState(send)
+        val side = remember(store) { dev.yaac.android.ui.SidePaneState { command, payload -> sendNow(command, payload) } }
         side.shortcuts(store.view("shortcuts"))
         side.composerKey = store.view("composer")["key"].text
         var viewer by remember { mutableStateOf<kotlinx.serialization.json.JsonObject?>(null) }
@@ -309,12 +320,17 @@ private fun YaacApp(
                 is FrameEffect.TerminalNotice -> side.notice = fx.text
             }
         }
-        var screen by rememberSaveable { mutableStateOf(Screen.List) }
+        var chosenScreen by rememberSaveable { mutableStateOf<Screen?>(null) }
+        val screen = chosenScreen ?: if (startupChat(shell)) Screen.Thread else Screen.List
+        LaunchedEffect(screen, stale, shell["startupLoading"], shell != null) {
+            if (shell != null && !stale && !shell["startupLoading"].flag())
+                send("shell.startupSurface", mapOf("chat" to (screen == Screen.Thread)))
+        }
         // The compact agent list is an Android destination, independent of controller history.
         var listEntryThread by rememberSaveable { mutableStateOf<String?>(null) }
         val showList = {
             listEntryThread = null
-            screen = Screen.List
+            chosenScreen = Screen.List
         }
         // A command that navigates (Needs you, a Commander pick, a link) shows the thread it opens.
         var openOnChange by remember { mutableStateOf(false) }
@@ -324,7 +340,7 @@ private fun YaacApp(
         val opened = threadId ?: draftKey
         var lastOpened by remember { mutableStateOf(opened) }
         LaunchedEffect(opened) {
-            if (opened != lastOpened && openOnChange && opened != null) { screen = Screen.Thread; openOnChange = false }
+            if (opened != lastOpened && openOnChange && opened != null) { chosenScreen = Screen.Thread; openOnChange = false }
             lastOpened = opened
         }
         // A navigating command opens what it opens soon, or not at all (Start a thread may first
@@ -332,13 +348,13 @@ private fun YaacApp(
         LaunchedEffect(openOnChange) { if (openOnChange) { kotlinx.coroutines.delay(20_000); openOnChange = false } }
         val navigate: (String, Any?) -> Unit = { cmd, payload ->
             val starts = cmd == "settings.action" && (payload as? Map<*, *>)?.get("id") == "first.start"
-            if (cmd == "commander.pick" || cmd == "shell.needs" || starts) openOnChange = true
+            if (!stale && (cmd == "commander.pick" || cmd == "shell.needs" || starts)) openOnChange = true
             send(cmd, payload)
         }
         LaunchedEffect(openRequest.value) {
             if (openRequest.value != null) {
                 listEntryThread = null
-                screen = Screen.Thread
+                chosenScreen = Screen.Thread
                 openRequest.value = null
             }
         }
@@ -378,8 +394,10 @@ private fun YaacApp(
                     }
                 } else when (screen) {
                     Screen.List -> ListScreen(store.view("sidebar"), shell, navigate, openThread = { id ->
-                        listEntryThread = id.takeIf { it.isNotEmpty() }
-                        screen = Screen.Thread
+                        if (!stale && !waiting) {
+                            listEntryThread = id.takeIf { it.isNotEmpty() }
+                            chosenScreen = Screen.Thread
+                        }
                     }, onNeeds = { navigate("shell.needs", null) })
                     Screen.Thread -> {
                         // Stop at this visit's entry from the agent list, even with older chats in history.
@@ -398,17 +416,27 @@ private fun YaacApp(
             // On a phone the WSL cards and the status notice sit over the list; the thread shows
             // the status as a banner and the stopped distro in its composer.
             if (screen == Screen.List) ShellNotices(shell, send)
+            if (stale || waiting) {
+                // The saved list offers no local menus. Rust also checks command origins
+                // because an accessibility action or callback can outlive this frame.
+                Box(Modifier.matchParentSize().pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                    }
+                })
+            }
             // Attached to a hub that does not answer (or refused the hello, e.g. another build):
             // say which hub, why, and offer Retry and Hubs….
             val conn = YaacRuntime.connection
             // A build mismatch is not "not connected": the card at the bottom explains it.
-            if (conn?.mode == "hub" && shell != null && !shell["hub"]["reachable"].flag(true) && !shell["hub"]["mismatch"].flag())
+            if (conn?.mode == "hub" && shell != null && !shell["hub"]["reachable"].flag(true) && !shell["hub"]["mismatch"].flag()
+                && !waiting && (!stale || shell["hub"]["unreachable"].flag()))
                 HubDown(YaacRuntime.selected?.let { if (YaacRuntime.running.size > 1 || it.saved?.label != null) it.fullName else conn.hub } ?: "", shell["status"]["text"].text, onRetry, onHubs)
             // Builds that differ, across every saved hub (docs/17-updates.md): this phone to the
             // newest hub's build, each older hub to this phone's, yaacd waiting for idle.
             LaunchedEffect(shell) { dev.yaac.android.core.AppUpdates.observe(shell, BuildConfig.VERSION_NAME) }
             if (conn?.mode == "hub") dev.yaac.android.ui.UpdateCardsOverlay(Modifier.align(Alignment.BottomCenter))
-            store.status?.let { s ->
+            (if (stale && !shell["hub"]["unreachable"].flag()) "Updating…" else store.status)?.let { s ->
                 Box(Modifier.fillMaxWidth().statusBarsPadding().padding(top = 60.dp).align(Alignment.TopCenter), contentAlignment = Alignment.Center) {
                     T(s, LocalType.current.small, c.muted)
                 }
@@ -431,7 +459,7 @@ private fun YaacApp(
                     dev.yaac.android.core.shareCommands(composerKey!!, draftText, sh).forEach { (cmd, payload) -> send(cmd, payload) }
                     share.value = null
                     listEntryThread = null
-                    screen = Screen.Thread
+                    chosenScreen = Screen.Thread
                 }
             }
         }

@@ -277,7 +277,7 @@ mod tests {
         let login = root.path().join("autostart");
         let exe = std::env::current_exe().unwrap();
         let autostart = Some(Autostart::new(login, &exe));
-        (root, AttachConfig { paths, exe, autostart, start_timeout: STEP, remote: None, bridge: None, expected_hub_id: None, client_hostname: None })
+        (root, AttachConfig { paths, exe, autostart, start_timeout: STEP, remote: None, bridge: None, expected_hub_id: None, client_hostname: None, startup_dir: None })
     }
 
     #[test]

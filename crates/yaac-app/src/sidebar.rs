@@ -6,7 +6,7 @@ use egui::{self, Rect, Sense, pos2, vec2};
 use yaac_core::attention::{AttentionMap, Mark};
 use yaac_core::commands::Cmd;
 use yaac_core::design::{Interaction, control, icon, radius, row, space, text};
-use yaac_core::sidebar::{FooterAction, HUB_HEADING, NeedsCycle, SETTINGS_LABEL, STATUS_LABEL, Section, SectionKind, USAGE_HEADING, footer_actions, footer_targets, hub_footer, needs_you, sections};
+use yaac_core::sidebar::{FooterAction, HUB_HEADING, NeedsCycle, SETTINGS_LABEL, STATUS_LABEL, Section, SectionKind, USAGE_HEADING, footer_actions, footer_targets, hub_footer, sections};
 use yaac_core::sidebar_discovery::{self, OlderLine, OlderScope};
 use yaac_core::thread_menu::{MenuAction, MenuEntry, thread_menu};
 use yaac_core::state::Selection;
@@ -145,7 +145,7 @@ pub(crate) fn new_thread_in_section(app: &YaacApp, section: &Section) -> Option<
 pub(crate) fn sections_for_query(app: &YaacApp, map: &AttentionMap, now: i64, query: &str) -> Vec<Section> {
     let open = yaac_core::sidebar::Open { muted: app.ui.muted_open, archived: app.ui.archived_open };
     let sections = sections(&app.client.state, map, app.ui.grouping, app.ui.ordering, query, open, now, app.zone);
-    sidebar_discovery::project(
+    let mut sections = sidebar_discovery::project(
         sections,
         &app.client.state,
         map,
@@ -154,7 +154,9 @@ pub(crate) fn sections_for_query(app: &YaacApp, map: &AttentionMap, now: i64, qu
         &app.ui.sidebar_discovery,
         &app.ui.collapsed_groups,
         !query.trim().is_empty(),
-    )
+    );
+    if query.trim().is_empty() { app.apply_startup_order(&mut sections); }
+    sections
 }
 
 fn is_collapsible_group(section: &Section) -> bool {
@@ -457,7 +459,7 @@ fn top_bar(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now: i64, b
     if resp.on_hover_text(crate::commander::tip(app, "New thread", Cmd::NewThread)).clicked() {
         actions.push(Action::NewThread);
     }
-    let needs = needs_you(&app.client.state, map, now).len();
+    let needs = app.needs_count(map, now);
     let needs_w = if needs > 0 { ux_side::needs_width(ui, needs) } else { 0.0 };
     if x + row::ICON_HIT * 2.0 + needs_w + space::S <= new.left() {
         crate::nav::button(ui, app, ux_side::icon_hit(x, cy), false, actions);
@@ -1014,7 +1016,11 @@ fn status(ui: &mut egui::Ui, app: &mut YaacApp, now: i64, room: Rect, actions: &
     let st = ux_side::or(ux_side::state(&resp, "sidebar.footer.status"), Interaction { open, ..Interaction::default() });
     let painted = ux_side::usage_cluster(ui, &p, rect, st, &usage, hub, &plan);
     crate::anchors::record(ui.ctx(), "sidebar.footer.status", painted);
-    let resp = resp.on_hover_text(STATUS_LABEL);
+    let resp = if app.startup_stale() {
+        resp.on_disabled_hover_text("Showing saved threads while updating")
+    } else {
+        resp.on_hover_text(STATUS_LABEL)
+    };
     let demo = show_status_popover(ui, app, &panel, &resp, None, actions);
     if demo {
         open_demo(ui.ctx(), app);

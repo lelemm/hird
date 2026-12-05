@@ -80,13 +80,32 @@ class FrameMerger {
         // The native controller's last frame: `{"stopped": {"error": …}}`.
         val stopped = (frame["stopped"] as? JsonObject)?.let { it["error"].text ?: "" }
         (frame["views"] as? JsonObject)?.forEach { (name, value) ->
-            val next = if (name == "transcript") transcript(value) else value.takeUnless { it is JsonNull }
+            val next = when (name) {
+                "transcript" -> transcript(value)
+                "sidebar" -> sidebar(value)
+                else -> value.takeUnless { it is JsonNull }
+            }
             // Unchanged views are dropped here, on the transport's thread, so the UI thread
             // never compares large trees (invariant 7).
             if (!last.containsKey(name) || last[name] != next) { last[name] = next; updates += name to next }
         }
         if (updates.isEmpty() && fx.isEmpty() && stopped == null) return null
         return FrameUpdate(updates, fx, stopped)
+    }
+
+    private fun sidebar(view: JsonElement): JsonElement? {
+        val value = view as? JsonObject ?: return null
+        val patches = value["sectionChanges"] as? JsonObject ?: return value
+        val previous = last["sidebar"]
+        val merged = LinkedHashMap(value)
+        merged.remove("sectionChanges")
+        for ((field, patch) in patches) {
+            val sections = previous[field].list.associateByTo(LinkedHashMap()) { it["id"].text }
+            for (section in patch["changed"].list) section["id"].text?.let { sections[it] = section }
+            val order = (patch["order"] as? JsonArray)?.mapNotNull { it.text } ?: sections.keys
+            merged[field] = JsonArray(order.mapNotNull(sections::get))
+        }
+        return JsonObject(merged)
     }
 
     private fun transcript(view: JsonElement): JsonElement? {
@@ -185,6 +204,15 @@ class ViewStore {
     }
 }
 
+internal fun controllerCommand(command: String, payload: JsonElement, staleFrame: Boolean): String {
+    val fields = linkedMapOf("command" to JsonPrimitive(command), "payload" to payload)
+    if (staleFrame) fields["startupStale"] = JsonPrimitive(true)
+    return JsonObject(fields).toString()
+}
+
+internal fun startupChat(shell: JsonElement?): Boolean =
+    shell["startupChat"].flag() && shell["threadId"].text != null
+
 /** Sends the commands WPF sends: `{"command": name, "payload": …}`. */
 class Controller(private val transport: FrameTransport, val store: ViewStore) {
     private val main = Handler(Looper.getMainLooper())
@@ -212,11 +240,11 @@ class Controller(private val transport: FrameTransport, val store: ViewStore) {
         if (!stopped) transport.send(org.json.JSONObject().put("command", command).put("payload", payload).toString())
     }
 
-    fun send(command: String, payload: Any? = null) {
+    fun send(command: String, payload: Any? = null, staleFrame: Boolean = false) {
         if (android.util.Log.isLoggable("yaac-cmd", android.util.Log.DEBUG)) android.util.Log.d("yaac-cmd", command)
         val body = toJson(payload)
-        if (command == "composer.edit") store.rememberComposerEdit(body)
-        val line = JsonObject(mapOf("command" to JsonPrimitive(command), "payload" to body))
-        transport.send(line.toString())
+        val stale = staleFrame || store.view("shell")["startupStale"].flag()
+        if (command == "composer.edit" && !stale) store.rememberComposerEdit(body)
+        transport.send(controllerCommand(command, body, stale))
     }
 }
