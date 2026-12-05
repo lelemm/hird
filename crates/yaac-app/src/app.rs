@@ -259,6 +259,9 @@ pub(crate) struct UiState {
     pub(crate) skills: crate::skills_ui::Picker,
     /// The same picker over the WPF composer.
     pub(crate) wpf_skills: crate::skills_ui::WpfSkills,
+    /// Last renderer stop receipts (composer key, local token), not hub acknowledgements.
+    pub(crate) voice_stop_token: Option<(String, String)>,
+    pub(crate) turn_stop_token: Option<(String, String)>,
     pub(crate) wpf_text: std::cell::RefCell<crate::view_controller::TextUpdates>,
     pub settings: bool,
     pub settings_page: Page,
@@ -473,6 +476,8 @@ impl UiState {
             ime_composing: false,
             skills: Default::default(),
             wpf_skills: Default::default(),
+            voice_stop_token: None,
+            turn_stop_token: None,
             wpf_text: Default::default(),
             settings: false,
             settings_page: Page::Targets,

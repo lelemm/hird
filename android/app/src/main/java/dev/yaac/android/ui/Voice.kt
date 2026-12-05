@@ -54,45 +54,87 @@ class VoiceUi(private val key: String, send: (String, Any?) -> Unit, private val
     internal fun updateSender(send: (String, Any?) -> Unit) {
         this.send = send
     }
-    var recorder: VoiceRecorder? = null
+    var recorder by mutableStateOf<VoiceRecorder?>(null)
+        private set
+    @Volatile private var sessionToken = java.util.UUID.randomUUID().toString()
+    var stopToken by mutableStateOf<String?>(null)
+        private set
+
+    fun displayState(state: String, acknowledged: String?): String = when {
+        stopToken != null && stopToken != acknowledged -> "stopping"
+        recorder != null && state in setOf("idle", "error") -> "starting"
+        else -> state
+    }
     var level by mutableFloatStateOf(0f)
     /** A failure on this phone (permission, microphone) in words; the controller has its own. */
     var localError by mutableStateOf<String?>(null)
 
-    fun record(rate: Int) {
+    // Serialize generation changes with worker callbacks only through the nonblocking
+    // command enqueue; an old recording cannot enqueue audio or cancel after a new start.
+    @Synchronized private fun sendForSession(token: String, command: String, payload: Map<String, Any?>) {
+        if (sessionToken == token) send(command, payload)
+    }
+
+    @Synchronized fun record(rate: Int) {
+        if (recorder != null || stopToken != null) return
         localError = null
+        stopToken = null
+        val token = java.util.UUID.randomUUID().toString()
+        sessionToken = token
         // The same language as a call: this phone's choice or locale (core/VoiceLanguage.kt).
         send("composer.voiceStart", language()?.let { mapOf("key" to key, "language" to it) } ?: mapOf("key" to key))
         val handler = android.os.Handler(android.os.Looper.getMainLooper())
         recorder = VoiceRecorder(
             rate,
-            onChunk = { pcm -> send("composer.voiceAudio", mapOf("key" to key, "pcm" to pcm)) },
-            onLevel = { v -> handler.post { level = v } },
+            onChunk = { pcm -> sendForSession(token, "composer.voiceAudio", mapOf("key" to key, "pcm" to pcm)) },
+            onLevel = { v -> handler.post { if (sessionToken == token && recorder != null) level = v } },
             onError = { why ->
-                send("composer.voiceCancel", mapOf("key" to key))
-                handler.post { localError = why; recorder = null; level = 0f }
+                sendForSession(token, "composer.voiceCancel", mapOf("key" to key))
+                handler.post {
+                    if (sessionToken == token) {
+                        localError = why; recorder = null; stopToken = null; level = 0f
+                    }
+                }
             },
-            onStopped = { send("composer.voiceStop", mapOf("key" to key)) },
+            onStopped = { sendForSession(token, "composer.voiceStop", mapOf("key" to key, "stopToken" to token)) },
         ).also { it.start() }
     }
 
     /** Stop recording; the last audio goes, then `composer.voiceStop`. */
-    fun stop() {
+    @Synchronized fun stop() {
+        if (stopToken != null) return
         val r = recorder
-        if (r == null) send("composer.voiceStop", mapOf("key" to key)) else r.stop()
+        if (r == null) sessionToken = java.util.UUID.randomUUID().toString()
+        stopToken = sessionToken
         recorder = null
         level = 0f
+        if (r == null) send("composer.voiceStop", mapOf("key" to key, "stopToken" to sessionToken)) else r.stop()
+    }
+
+    /** Only the matching command acknowledgement can retire this pending stop. */
+    fun acknowledge(token: String?) {
+        if (token != null && token == stopToken) stopToken = null
+    }
+
+    @Synchronized fun unconfirmed(token: String) {
+        if (token != stopToken) return
+        stopToken = null
+        sessionToken = java.util.UUID.randomUUID().toString()
+        localError = "Could not confirm that dictation stopped."
     }
 
     /** The controller ended the dictation (stopped, failed, cancelled elsewhere): stop recording. */
-    fun drop() {
+    @Synchronized fun drop() {
+        if (recorder != null) sessionToken = java.util.UUID.randomUUID().toString()
         recorder?.cancel()
         recorder = null
         level = 0f
     }
 
     /** Drop the dictation and its words (the cancel mark, or the composer going away). */
-    fun cancel() {
+    @Synchronized fun cancel() {
+        sessionToken = java.util.UUID.randomUUID().toString()
+        stopToken = null
         recorder?.cancel()
         recorder = null
         level = 0f
@@ -135,10 +177,11 @@ fun voiceTap(state: String, recording: Boolean): VoiceTap = when (state) {
 
 /** The mic in the composer's button row, left of × and history. Shown only with `voice`. */
 @Composable
-fun VoiceButton(voice: JsonObject, ui: VoiceUi, enabled: Boolean) {
+fun VoiceButton(voice: JsonObject, ui: VoiceUi, enabled: Boolean, acknowledged: String?) {
     val c = LocalYaac.current
     val context = LocalContext.current
-    val state = voice["state"].str
+    val rawState = voice["state"].str
+    val state = ui.displayState(rawState, acknowledged)
     val rate = voice["format"]["sampleRate"].int ?: 16_000
     val active = state == "starting" || state == "listening"
     // Disabled by the controller: no transcriber anywhere, another composer dictating, a call.
@@ -147,11 +190,20 @@ fun VoiceButton(voice: JsonObject, ui: VoiceUi, enabled: Boolean) {
         if (granted) ui.record(rate) else ui.localError = "YAAC needs the microphone to take dictation. Allow it in the app's settings."
     }
     // The dictation is over on the controller's side (ended, failed, cancelled): stop recording.
-    LaunchedEffect(state) { if (!active && state != "stopping") ui.drop() }
+    LaunchedEffect(rawState) { if (rawState !in setOf("starting", "listening", "stopping")) ui.drop() }
+    // A rejected/stale command may have no acknowledgement. Let the user know, never retry it.
+    LaunchedEffect(ui.stopToken, acknowledged) {
+        val token = ui.stopToken ?: return@LaunchedEffect
+        if (token == acknowledged) ui.acknowledge(token)
+        else {
+            kotlinx.coroutines.delay(15_000)
+            ui.unconfirmed(token)
+        }
+    }
     // Leaving the thread drops the dictation (docs/07-ui.md#voice-input).
     DisposableEffect(ui) { onDispose { if (ui.recorder != null) ui.cancel() } }
     val tap = {
-        when (voiceTap(state, ui.recorder != null)) {
+        when (voiceTap(ui.displayState(rawState, acknowledged), ui.recorder != null)) {
             VoiceTap.Start -> {
                 val granted = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
                 if (granted) ui.record(rate) else permission.launch(Manifest.permission.RECORD_AUDIO)
@@ -188,16 +240,16 @@ fun VoiceButton(voice: JsonObject, ui: VoiceUi, enabled: Boolean) {
 
 /** Under the button row while dictating: the elapsed time (the words are in the field), or why it failed. */
 @Composable
-fun VoiceStatus(voice: JsonObject, ui: VoiceUi) {
+fun VoiceStatus(voice: JsonObject, ui: VoiceUi, acknowledged: String?) {
     val c = LocalYaac.current
     val type = LocalType.current
     val error = ui.localError ?: voice["error"].text
-    val state = voice["state"].str
+    val state = ui.displayState(voice["state"].str, acknowledged)
     // The controller's line names who transcribes ("Dictating with Claude on wsl: Ubuntu… 0:12").
     val line = when (state) {
         "starting" -> voice["status"].text ?: "Starting dictation…"
         "listening" -> voice["status"].text?.takeIf { voice["partial"].text == null } ?: listOfNotNull("Listening…", voice["time"].text).joinToString(" ")
-        "stopping" -> "Finishing…"
+        "stopping" -> "Transcribing…"
         else -> null
     }
     when {

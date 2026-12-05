@@ -21,6 +21,7 @@ import dev.yaac.android.notify.CallService
  */
 object CallManager {
     var phase by mutableStateOf(CallPhase.Idle); private set
+    var closing by mutableStateOf(false); private set
     var error by mutableStateOf<String?>(null); private set
     /** [SystemClock.elapsedRealtime] when the call became active. */
     var startedAt by mutableStateOf<Long?>(null); private set
@@ -52,7 +53,7 @@ object CallManager {
 
     /** Starts a call with the thread whose composer is [key]. RECORD_AUDIO must be granted. */
     fun start(context: Context, key: String, title: String) {
-        if (phase.live) return
+        if (phase.live || closing) return
         val rt = YaacRuntime.selected ?: return
         val ctl = rt.controller
         app = context.applicationContext
@@ -104,6 +105,8 @@ object CallManager {
     }
 
     private fun apply(effects: List<CallEffect>) {
+        // Publish the terminal phase before sending End or releasing local audio resources.
+        if (!machine.phase.live) sync()
         for (fx in effects) when (fx) {
             CallEffect.CreateOffer -> open()
             is CallEffect.SendStart -> controller?.send(CallWire.START, CallWire.startPayload(fx.key, fx.sdp, app?.let(VoiceLanguage::current)))
@@ -131,10 +134,24 @@ object CallManager {
 
     private fun close() {
         peer?.close(); peer = null
-        audio?.release(); audio = null
+        val oldAudio = audio
+        audio = null
         output = null
         controller?.store?.listeners?.remove(frames)
-        app?.let { it.stopService(Intent(it, CallService::class.java)) }
+        val context = app
+        // AudioManager and service shutdown can wait on Android system services. Do not
+        // acquire audio for the next call/dictation until this old release completes.
+        closing = true
+        Thread({
+            val release = runCatching { oldAudio?.release() }
+            val service = runCatching { context?.let { it.stopService(Intent(it, CallService::class.java)) } }
+            main.post {
+                closing = false
+                (release.exceptionOrNull() ?: service.exceptionOrNull())?.let {
+                    error = "Could not release call audio: ${it.message}"
+                }
+            }
+        }, "yaac-call-release").apply { isDaemon = true; start() }
     }
 
     private fun sync() {

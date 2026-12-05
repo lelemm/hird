@@ -96,10 +96,11 @@ fun CallButton(composer: JsonObject, key: String, editable: Boolean) {
         if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) CallManager.start(context, key, title)
         else permission.launch(Manifest.permission.RECORD_AUDIO)
     }
-    val enabled = ours || (editable && frame.enabled && !elsewhere)
+    val enabled = ours || (editable && frame.enabled && !elsewhere && !CallManager.closing)
     val description = when {
         ours -> "End the call"
         elsewhere -> "Another call is running"
+        CallManager.closing -> "Ending the call"
         !frame.enabled -> frame.detail ?: "Call this thread"
         else -> "Call this thread: talk, and the agent works here"
     }
