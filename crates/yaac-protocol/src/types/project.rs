@@ -130,6 +130,7 @@ pub enum ProjectIconRepoIdentity {
     Unavailable,
 }
 
+/// Change the registered project folder without moving files or changing the registration id.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectChangeFolderParams {
