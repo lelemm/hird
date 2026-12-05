@@ -411,7 +411,10 @@ check exits explicitly with success in that case.
 
 The hub waits for Windows Setup to report completion. It checks the staged Linux binary
 again, preserves the previous binary, records the swap and exits for systemd. The service's
-rollback checker runs independently of the replacement. A failed WSL step leaves the
+rollback checker runs independently of the replacement. Its terminal service record settles
+the matching WSL step in `windows-update.json`, even after a restart, preserving the
+original outcome time. This step describes the WSL hub binary. The target's `yaacd`
+has its own handover and connection status. A failed WSL step leaves the
 completed Windows installation in place and gives the client a recovery action. The Windows
 window relaunches after the hub releases its socket. Neither route needs Windows elevation.
 

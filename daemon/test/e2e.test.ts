@@ -55,6 +55,52 @@ class StdioClient {
 
 const init = { protocol: { min: 1, max: 1 }, client: { name: "yaac-e2e", version: "0.0.0", id: "c_e2e", host: "e2e" } };
 
+test("the stdio bridge waits beyond its ordinary deadline for a legacy handover", async (t) => {
+  const home = tmpHome("yaacd-legacy-handover-");
+  const run = path.join(home, "run");
+  const pidFile = path.join(run, "yaacd.pid");
+  fs.mkdirSync(run);
+  // Simulate the old process closing its listener before releasing its journal files.
+  // Using this test process's PID lets it remain alive after removing the legacy marker.
+  fs.writeFileSync(pidFile, `${process.pid}\n`);
+  const child = spawn(process.execPath, ["--no-turbofan", BUNDLE, "connect"], {
+    env: { ...process.env, YAAC_HOME: home, YAAC_SOCKET: "", YAAC_FAKE_PROVIDER: "1",
+      YAAC_CODEX_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0", YAAC_IDLE_TIMEOUT_MS: "1000" },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  const c = new StdioClient(child);
+  let stderr = "";
+  child.stderr!.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; });
+  t.after(async () => {
+    // The fake predecessor is this process; never signal it.
+    if (fs.existsSync(pidFile) && Number(fs.readFileSync(pidFile, "utf8")) === process.pid) {
+      fs.unlinkSync(pidFile);
+    }
+    if (!c.exited) {
+      child.stdin!.end();
+      await until(() => c.exited, "bridge exit", 10_000);
+    }
+    if (fs.existsSync(pidFile)) {
+      const pid = Number(fs.readFileSync(pidFile, "utf8"));
+      assert.notEqual(pid, process.pid);
+      try { process.kill(pid, "SIGTERM"); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+      await until(() => !fs.existsSync(pidFile), "test daemon claim release");
+    }
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  await until(() => stderr.includes("yaacd startup waiting for previous writer"), "legacy writer wait");
+  // Exceed the ordinary 15-second bridge startup window, then finish the old writer.
+  await new Promise((resolve) => setTimeout(resolve, 16_000));
+  assert.equal(c.exited, false, stderr);
+  assert.equal(Number(fs.readFileSync(pidFile, "utf8")), process.pid);
+  fs.unlinkSync(pidFile);
+  const hello = await c.request("initialize", init);
+  assert.equal(hello.daemon.stateFormat, STATE_FORMAT);
+  assert.notEqual(Number(fs.readFileSync(pidFile, "utf8")), process.pid);
+  await c.close();
+});
+
 test("yaacd connect over stdio: starts the daemon, initializes, and completes a turn", async (t) => {
   assert.ok(fs.existsSync(BUNDLE), "npm run build first");
   const home = tmpHome("yaacd-e2e-");

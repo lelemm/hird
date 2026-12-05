@@ -167,7 +167,7 @@ function publishOwner(runDir: string): (progress: SealProgress) => void {
 }
 
 /** An older daemon may have closed its listener while it still owns the files. */
-async function waitForLegacyWriter(runDir: string, deadline: number): Promise<void> {
+async function waitForLegacyWriter(runDir: string, deadline: number, onWaiting?: () => void): Promise<void> {
   const pidFile = path.join(runDir, "yaacd.pid");
   const bytes = recoveryBytes(pidFile);
   if (!bytes) return;
@@ -184,6 +184,7 @@ async function waitForLegacyWriter(runDir: string, deadline: number): Promise<vo
   // Holding the claim proves that the previous claim-aware process has released its
   // ownership, even if Windows or Linux has already assigned its PID to someone else.
   if (owner?.pid === pid && owner.identity === pidIdentity(pidFile)) return;
+  let lastReport = -Infinity;
   for (;;) {
     const presence = inspectProcessPresence(pid);
     if (presence.state === "gone") return;
@@ -191,25 +192,33 @@ async function waitForLegacyWriter(runDir: string, deadline: number): Promise<vo
     // Legacy writers remove the PID after their final write. Their process may linger.
     if (!recoveryBytes(pidFile)) return;
     if (Date.now() >= deadline) throw new WriterBusy(`yaacd PID ${pid} still owns ${path.dirname(runDir)} and has not finished stopping`);
+    if (Date.now() - lastReport >= 1000) {
+      onWaiting?.();
+      lastReport = Date.now();
+    }
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
 }
 
-function previousSeal(runDir: string): SealProgress | undefined {
+function previousOwner(runDir: string): OwnerFile | undefined {
   const owner = recoveryJson<OwnerFile>(path.join(runDir, "owner.json"));
-  const progress = owner?.sealing;
-  if (!owner || !progress || !Number.isSafeInteger(owner.pid) || owner.pid <= 0 ||
-      !Number.isSafeInteger(progress.done) || !Number.isSafeInteger(progress.total) ||
-      progress.total <= 0 || progress.done < 0 || progress.done > progress.total) return undefined;
+  if (!owner || !Number.isSafeInteger(owner.pid) || owner.pid <= 0 || typeof owner.identity !== "string") return undefined;
   const pidFile = path.join(runDir, "yaacd.pid");
   const pid = recoveryBytes(pidFile)?.toString("ascii").trim();
   if (pid !== String(owner.pid) || inspectProcessPresence(owner.pid).state !== "alive") return undefined;
   try {
-    return owner.identity === pidIdentity(pidFile) ? progress : undefined;
+    return owner.identity === pidIdentity(pidFile) ? owner : undefined;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
   }
+}
+
+function previousSeal(owner: OwnerFile | undefined): SealProgress | undefined {
+  const progress = owner?.sealing;
+  if (!progress || !Number.isSafeInteger(progress.done) || !Number.isSafeInteger(progress.total) ||
+      progress.total <= 0 || progress.done < 0 || progress.done > progress.total) return undefined;
+  return progress;
 }
 
 function claimAddress(runDir: string): string {
@@ -226,7 +235,8 @@ function closeServer(server: net.Server): Promise<void> {
 }
 
 /** Holds a kernel-owned address for the state's whole lifetime, with no traffic protocol. */
-async function claimWriter(runDir: string, waitMs: number, onSealing?: (progress: SealProgress) => void, sealWaitMs = UPGRADE_SEAL_WAIT_MS): Promise<net.Server> {
+async function claimWriter(runDir: string, waitMs: number, onSealing?: (progress: SealProgress) => void, sealWaitMs = UPGRADE_SEAL_WAIT_MS,
+  onWaitingForWriter?: () => void): Promise<net.Server> {
   const address = claimAddress(runDir);
   const file = !address.startsWith("\0") && process.platform !== "win32";
   const began = performance.now();
@@ -242,7 +252,8 @@ async function claimWriter(runDir: string, waitMs: number, onSealing?: (progress
     } catch (error) {
       if (!(error instanceof AlreadyServing) && (error as NodeJS.ErrnoException).code !== "EADDRINUSE") throw error;
       const now = performance.now();
-      const sealing = waitMs > 0 ? previousSeal(runDir) : undefined;
+      const owner = waitMs > 0 ? previousOwner(runDir) : undefined;
+      const sealing = previousSeal(owner);
       if (sealing) {
         const estimate = 12_000 + (sealing.total - sealing.done) * 60;
         deadline = Math.max(deadline, began + Math.min(sealWaitMs, estimate));
@@ -251,8 +262,15 @@ async function claimWriter(runDir: string, waitMs: number, onSealing?: (progress
           onSealing?.(sealing);
           lastReport = now;
         }
-      } else if (now >= deadline) {
-        throw new WriterBusy(`yaacd still owns ${path.dirname(runDir)} and has not finished stopping`);
+      } else {
+        // The serving socket was closed, and the owner identity is still live. This
+        // includes claim-aware builds that have not begun sealing their journals yet.
+        if (owner) deadline = Math.max(deadline, began + sealWaitMs);
+        if (now >= deadline) throw new WriterBusy(`yaacd still owns ${path.dirname(runDir)} and has not finished stopping`);
+        if (owner && now - lastReport >= 1000) {
+          onWaitingForWriter?.();
+          lastReport = now;
+        }
       }
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
@@ -336,6 +354,7 @@ export async function withOfflineWriter<T>(socket: string, runDir: string, apply
 export async function listenExclusive(
   socket: string, runDir: string, onConnection: (s: net.Socket) => void, waitMs = PREVIOUS_EXIT_WAIT_MS,
   onSealing?: (progress: SealProgress) => void, sealWaitMs = UPGRADE_SEAL_WAIT_MS,
+  onWaitingForWriter?: () => void,
 ): Promise<{ server: net.Server; release: () => Promise<void>; reportSealing: (progress: SealProgress) => void; recoveredRestoreLock: boolean }> {
   const windows = process.platform === "win32";
   ensurePrivateDir(path.dirname(runDir));
@@ -344,11 +363,19 @@ export async function listenExclusive(
   if (await isServing(socket)) throw new AlreadyServing(`a yaacd is already serving on ${socket}`);
   // The kernel claim serializes current builds during the wait. Do not hold the legacy
   // startup lock across a multi-second seal, which can outlive its stale-lock threshold.
-  const claim = await claimWriter(runDir, waitMs, onSealing, sealWaitMs);
+  const began = Date.now();
+  const claim = await claimWriter(runDir, waitMs, onSealing, sealWaitMs, onWaitingForWriter);
   try {
+    // Pre-claim builds can take just as long to close their journals but cannot report
+    // progress. Wait for the known PID before acquiring the legacy startup lock, whose
+    // stale threshold is shorter than this wait.
+    if (waitMs > 0) {
+      await waitForLegacyWriter(runDir, began + Math.max(waitMs, sealWaitMs), onWaitingForWriter);
+    }
     return await withStartupLock(runDir, async (recoveredRestoreLock) => {
       if (await isServing(socket)) throw new AlreadyServing(`a yaacd is already serving on ${socket}`);
-      await waitForLegacyWriter(runDir, Date.now() + waitMs);
+      // An old build could have started between the wait and taking the lock.
+      await waitForLegacyWriter(runDir, Date.now());
       if (!windows) await removeStaleSocket(socket);
       const key = windows ? pipeKey(socket, true) : undefined;
       const server = key

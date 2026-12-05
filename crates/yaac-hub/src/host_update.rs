@@ -10,7 +10,7 @@
 //! does not support it. Tests supply a fake.
 //!
 //! Every method of a [`HostInstaller`] blocks; the hub calls them on a thread of its own,
-//! never on its I/O thread.
+//! never on its I/O thread. Record recovery is done at startup under the hub lock.
 
 /// Reads and reconciles a platform's last durable outcome. Called off the I/O thread.
 pub type ReportSource = dyn Fn() -> Option<yaac_protocol::attach::HostUpdateProgress> + Send + Sync;
@@ -33,6 +33,9 @@ impl std::fmt::Debug for HostRelease {
 
 /// Finds, downloads, verifies and starts YAAC's installer on this computer.
 pub trait HostInstaller: Send + Sync {
+    /// Recover any completed platform outcome before accepting new requests.
+    fn recover_record(&self) {}
+
     /// This update replaces both the Windows install and the running WSL hub. The hub must
     /// pause its Windows interop targets before install and exit for systemd after success.
     fn updates_wsl_hub(&self) -> bool { false }

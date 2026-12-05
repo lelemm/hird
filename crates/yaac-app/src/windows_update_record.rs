@@ -103,6 +103,36 @@ impl Record {
         }
     }
 
+    /// Finish the WSL hub step using the service's durable health-check result.
+    /// The target's yaacd is updated separately, through the ordinary handover.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn settle_wsl_service(dir: &Path) -> std::io::Result<()> {
+        use yaac_hub::service_update::{State, read_record};
+
+        let Some(mut record) = Self::read(dir) else { return Ok(()) };
+        let Some(service) = read_record(dir)? else { return Ok(()) };
+        if record.wsl != Some(Outcome::Running) || record.windows != Some(Outcome::Done)
+            || record.op != service.op_id || record.build != service.to
+        {
+            return Ok(());
+        }
+        match service.state {
+            State::Succeeded => {
+                record.wsl = Some(Outcome::Done);
+                record.message = None;
+            }
+            State::RolledBack | State::Failed => {
+                record.wsl = Some(Outcome::Failed);
+                let why = service.message.as_deref().unwrap_or("The WSL hub update did not succeed.");
+                record.message = Some(format!("Windows Setup finished. {why} Choose Update again to recover the WSL hub."));
+            }
+            State::Restarting | State::Checking => return Ok(()),
+        }
+        // Preserve the time of the result even if we only learn it on a later start.
+        record.at_ms = service.at_ms;
+        record.write(dir)
+    }
+
     pub(crate) fn recent(&self) -> bool {
         now_ms().saturating_sub(self.at_ms) < REPORT_FOR.as_millis() as i64
     }
@@ -293,6 +323,48 @@ mod tests {
         assert_eq!(expired.op_id, record.op);
         assert!(expired.message.is_none());
         assert_eq!(record.native_report("0.1.0+1080").phase, CLEARED);
+    }
+
+    #[test]
+    fn the_wsl_hub_step_settles_only_from_its_own_terminal_service_record() {
+        use yaac_hub::service_update::{self, Scope, State};
+
+        for (state, expected) in [
+            (State::Checking, Outcome::Running),
+            (State::Succeeded, Outcome::Done),
+            (State::RolledBack, Outcome::Failed),
+            (State::Failed, Outcome::Failed),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path();
+            let mut r = Record::new(OpId::new("wsl"), "0.1.0+1090");
+            r.set(path, Step::Windows, Outcome::Done, None).unwrap();
+            r.set(path, Step::Wsl, Outcome::Running, None).unwrap();
+            let mut service = service_update::Record {
+                op_id: OpId::new("unrelated"), from: "0.1.0+1087".into(), to: r.build.clone(),
+                scope: Scope::System, unit: "yaac-hub.service".into(),
+                state, at_ms: r.at_ms + 1, message: Some("service diagnostic".into()),
+            };
+            service_update::write_record(path, &service).unwrap();
+            Record::settle_wsl_service(path).unwrap();
+            assert_eq!(Record::read(path).unwrap().wsl, Some(Outcome::Running));
+            service.op_id = r.op.clone();
+            service_update::write_record(path, &service).unwrap();
+            Record::settle_wsl_service(path).unwrap();
+            let saved = Record::read(path).unwrap();
+            assert_eq!(saved.wsl, Some(expected));
+            assert_eq!(saved.windows, Some(Outcome::Done));
+            if expected == Outcome::Failed {
+                let message = saved.message.unwrap();
+                assert!(message.contains("service diagnostic"));
+                assert!(message.contains("Choose Update again"));
+            } else {
+                assert!(saved.message.is_none());
+            }
+            if expected != Outcome::Running {
+                assert_eq!(saved.at_ms, service.at_ms);
+            }
+        }
     }
 
     #[test]

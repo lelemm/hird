@@ -177,6 +177,10 @@ fn run(config: HubConfig, only_if_wanted: bool) -> Result<HubExit, HubError> {
         }
     }
 
+    if let Some(installer) = &config.host_installer {
+        installer.recover_record();
+    }
+
     let settings_file = paths.settings_file();
     let mut settings = match Settings::load(&settings_file)? {
         Some(settings) => settings,

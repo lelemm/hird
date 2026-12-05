@@ -70,6 +70,7 @@ export interface DaemonConfig {
   /** Called once the daemon has stopped. The CLI exits the process here. */
   onExit?: (reason: string) => void;
   onStartupSealing?: (progress: SealProgress) => void;
+  onStartupWaitingForWriter?: () => void;
   /** Tests may shorten the kernel-claim and inherited-seal waits. */
   writerWaitMs?: number;
   sealWaitMs?: number;
@@ -447,7 +448,7 @@ export class Daemon implements FrozenCoreHost {
         socket.on("error", () => {});
         socket.once("close", () => waiting.delete(socket));
       }
-    }, config.writerWaitMs, config.onStartupSealing, config.sealWaitMs);
+    }, config.writerWaitMs, config.onStartupSealing, config.sealWaitMs, config.onStartupWaitingForWriter);
     const server = listener?.server ?? null;
     const persistence = new Persistence((line) => daemon?.log(line));
     try {
@@ -759,6 +760,12 @@ export class Daemon implements FrozenCoreHost {
     if (this.stopping) return this.stopping;
     this.stopping = (async () => {
       this.log(`stopping: ${reason}`);
+      let phaseStarted = performance.now();
+      const phaseFinished = (phase: string) => {
+        const now = performance.now();
+        this.log(`stop: ${phase} took ${Math.round(now - phaseStarted)} ms`);
+        phaseStarted = now;
+      };
       this.core.stopAdmission();
       this.mesh.stopDispatching();
       const connections = [...this.connections];
@@ -773,6 +780,7 @@ export class Daemon implements FrozenCoreHost {
           interrupted = false;
           this.log(`stop: update interruption failed: ${(error as Error).message}`);
         }
+        phaseFinished("turn interruption");
       }
       await Promise.all([...this.localLinks].map((socket) => new Promise<void>((resolve) => {
         socket.once("close", resolve);
@@ -795,10 +803,13 @@ export class Daemon implements FrozenCoreHost {
       await Promise.all(connections.map((connection) => connection.waitForRequests()));
       await Promise.all(this.disconnecting);
       await this.hubHost?.waitForLaunch();
+      phaseFinished("connection and request drain");
       await this.mesh.drainDispatches();
       await this.core.quiesce();
+      phaseFinished("session save and provider quiescence");
       await this.mesh.drainDispatches();
       const meshSealed = await this.mesh.close();
+      phaseFinished("mesh close");
       this.forge.close();
       this.rateLimits.close();
       const journals = await this.core.close((done, total) => {
@@ -810,6 +821,7 @@ export class Daemon implements FrozenCoreHost {
         }
         void this.dumpLoad(this.load.lines(), false, true);
       });
+      phaseFinished("journal close");
       // Closing a Unix listener can remove its socket before the state is flushed.
       // Keep the PID and exclusive claim until the service publishes its final marker.
       if (!this.server || this.ownsPidFile()) {
@@ -827,6 +839,7 @@ export class Daemon implements FrozenCoreHost {
           },
         });
         await this.dumpLoad(this.load.lines(), true);
+        phaseFinished("state publish");
         if (this.server) {
           if (process.platform === "win32") removePipeKey(this.socketPath);
           else if (this.ownsSocket()) fs.rmSync(this.socketPath, { force: true });

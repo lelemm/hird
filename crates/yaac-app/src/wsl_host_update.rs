@@ -32,6 +32,7 @@ pub(crate) struct WslHostInstaller {
     settings_file: PathBuf,
     run: Arc<Runner>,
     relaunch: Mutex<Option<(String, String)>>,
+    record_writer: Mutex<()>,
 }
 
 // Passing None is reserved for Setup. Once it has started, keep the Windows target paused
@@ -78,6 +79,7 @@ impl WslHostInstaller {
             settings_file,
             run: Arc::new(run),
             relaunch: Mutex::new(None),
+            record_writer: Mutex::new(()),
         })
     }
 
@@ -192,6 +194,13 @@ impl WslHostInstaller {
         self.bin.parent().expect("bin is in the WSL data directory")
     }
 
+    pub(crate) fn settle_service_record(&self) {
+        let Ok(_writer) = self.record_writer.try_lock() else { return };
+        if let Err(e) = Record::settle_wsl_service(self.data_dir()) {
+            eprintln!("yaac hub: cannot settle the Windows update record: {e}");
+        }
+    }
+
     pub(crate) fn report(&self, own: &str) -> Option<yaac_protocol::attach::HostUpdateProgress> {
         let record = Record::read(self.data_dir())?;
         if !record.recent() {
@@ -226,6 +235,7 @@ impl WslHostInstaller {
         detail: &WslRelease,
         op: &OpId,
     ) -> Result<(), String> {
+        let _writer = self.record_writer.lock().map_err(|_| "the Windows update record writer failed")?;
         let dir = self.data_dir();
         let exe = &prepared.windows_yaac;
         let mut record = Record::new(op.clone(), &release.build);
@@ -316,6 +326,10 @@ impl WslHostInstaller {
 }
 
 impl HostInstaller for WslHostInstaller {
+    fn recover_record(&self) {
+        self.settle_service_record();
+    }
+
     fn updates_wsl_hub(&self) -> bool {
         true
     }
@@ -774,6 +788,7 @@ mod tests {
                 settings_file,
                 run,
                 relaunch: Mutex::new(None),
+            record_writer: Mutex::new(()),
             };
             Self {
                 _root: root,

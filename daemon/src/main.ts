@@ -23,6 +23,7 @@ declare const __YAAC_BUILD__: string | undefined;
 export const BUILD: string = typeof __YAAC_BUILD__ === "string" ? __YAAC_BUILD__ : "0.1.0+dev";
 const STARTUP_BLOCKED = "yaacd startup blocked: ";
 const STARTUP_SEALING = "yaacd startup sealing: ";
+const STARTUP_PREVIOUS_WRITER = "yaacd startup waiting for previous writer";
 
 function flag(args: string[], name: string): string | undefined {
   const i = args.indexOf(name);
@@ -48,6 +49,7 @@ async function serve(args: string[]): Promise<void> {
       // How often a parent asks other targets for its workers' states (default 10 s).
       ...(env.YAAC_MESH_WORKER_POLL_MS && /^\d+$/.test(env.YAAC_MESH_WORKER_POLL_MS) ? { mesh: { workerPollMs: Number(env.YAAC_MESH_WORKER_POLL_MS) } } : {}),
       onStartupSealing: ({ done, total }) => { process.stderr.write(`${STARTUP_SEALING}${done}/${total}\n`); },
+      onStartupWaitingForWriter: () => { process.stderr.write(`${STARTUP_PREVIOUS_WRITER}\n`); },
       onExit: () => process.exit(0),
     });
   } catch (e) {
@@ -80,7 +82,8 @@ async function connect(channel?: { name: string; description?: string }): Promis
   };
   let childError = "";
   let lastSeal: import("./session/server.js").SealProgress | undefined;
-  let lastSealAt = -Infinity;
+  let lastWriterProgressAt = -Infinity;
+  let previousWriterWaited = false;
   const blocked = (): string | undefined => childError.split("\n")
     .slice(0, -1)
     .find((line) => line.startsWith(STARTUP_BLOCKED))?.slice(STARTUP_BLOCKED.length);
@@ -99,11 +102,16 @@ async function connect(channel?: { name: string; description?: string }): Promis
       const lines = (partial + text).split("\n");
       partial = lines.pop()!.slice(-1024);
       for (const line of lines) {
+        if (line === STARTUP_PREVIOUS_WRITER) {
+          previousWriterWaited = true;
+          process.stderr.write(`${line}\n`);
+          continue;
+        }
         if (!line.startsWith(STARTUP_SEALING)) continue;
         const progress = /^(\d{1,9})\/(\d{1,9})$/.exec(line.slice(STARTUP_SEALING.length));
         if (!progress) continue;
         lastSeal = { done: Number(progress[1]), total: Number(progress[2]) };
-        lastSealAt = performance.now();
+        lastWriterProgressAt = performance.now();
         process.stderr.write(`${line}\n`);
       }
     });
@@ -112,14 +120,15 @@ async function connect(channel?: { name: string; description?: string }): Promis
     const began = performance.now();
     const timeRemains = () => {
       const now = performance.now();
-      return now - began < 15_000 || (now - began < 39_000 && now - lastSealAt < 4000);
+      return now - began < 15_000 || (now - began < 39_000 && (previousWriterWaited || now - lastWriterProgressAt < 4000));
     };
     while (!sock && !blocked() && timeRemains()) {
       await new Promise((r) => setTimeout(r, 50));
       sock = await dial(socket);
     }
     if (!sock) {
-      const error = blocked() ?? (lastSeal && sealingRefusal(lastSeal)) ?? startupError();
+      const error = blocked() ?? (lastSeal && sealingRefusal(lastSeal)) ?? startupError() ??
+        (previousWriterWaited ? "yaacd did not finish starting after waiting for the previous writer; connect again to check its state" : undefined);
       const line = error ? `${STARTUP_BLOCKED}${error}` : `yaacd ${channel ? "channel" : "connect"}: no daemon is serving on ${socket}`;
       process.stderr.write(`${line}\n`, () => process.exit(1));
       return;

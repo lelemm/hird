@@ -358,19 +358,22 @@ impl Guard {
 
 /// The checking thread: says hello to the hub's own `socket` with `build` until it answers
 /// with that build, or [`CHECK_WITHIN`] passes (`within` in tests). On a timeout it rolls back
-/// and calls `exit` (the process exits with [`RESTART_EXIT`]).
-pub fn spawn_check(guard: Guard, socket: PathBuf, build: String, within: Duration, exit: impl FnOnce(Checked) + Send + 'static) -> std::io::Result<std::thread::JoinHandle<()>> {
+/// (the process exits with [`RESTART_EXIT`]). Calls `finished` after settling its record.
+pub fn spawn_check(guard: Guard, socket: PathBuf, build: String, within: Duration, finished: impl FnOnce(Checked) + Send + 'static) -> std::io::Result<std::thread::JoinHandle<()>> {
     std::thread::Builder::new().name("yaac-hub-update-check".into()).spawn(move || {
         let deadline = std::time::Instant::now() + within;
         while guard.pending() {
             if answers(&socket, &build) {
-                guard.succeed();
+                let checked = guard.succeed();
+                if checked != Checked::Settled {
+                    finished(checked);
+                }
                 return;
             }
             if std::time::Instant::now() >= deadline {
                 let checked = guard.fail(&format!("did not answer within {} seconds", within.as_secs()));
                 if checked != Checked::Settled {
-                    exit(checked);
+                    finished(checked);
                 }
                 return;
             }
