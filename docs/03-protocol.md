@@ -952,7 +952,9 @@ agree on the highest version both know, and **the newer side adapts** to it:
 - `initialize` must be the first message; no other method is valid before it succeeds, except
   the two frozen daemon-management calls.
 - A newer UI keeps working against an older daemon, warns that the target will be updated when
-  idle, and offers to update it now. It never forces a busy daemon out.
+  idle, and offers to update it now. It never forces a busy daemon out. Pending requests
+  whose original turn is known to be gone do not block idle handover; they remain pending
+  in durable storage and are restored by the successor.
 - Each side supports the **last 3 protocol versions** besides its own. Outside that window the
   answer is `protocol_unsupported`, with a specific message about which side to update.
 - Most changes never bump the version at all: fields, methods, events, and capabilities are

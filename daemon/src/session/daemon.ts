@@ -723,7 +723,9 @@ export class Daemon implements FrozenCoreHost {
     if (this.stopping) return;
     const b = this.core.busy();
     const workIdle = b.runningTurns === 0 && b.pendingRequests === 0 && b.runningCommands === 0 && !this.hubHost?.launching;
-    if (this.handoverPending && workIdle) {
+    const handoverIdle = this.handoverPending && b.runningTurns === 0 && b.runningCommands === 0
+      && !this.hubHost?.launching && this.core.busy(true).pendingRequests === 0;
+    if (handoverIdle) {
       // Attached clients do not hold a hand-over back.
       void this.stop("handover idle", false);
       return;
