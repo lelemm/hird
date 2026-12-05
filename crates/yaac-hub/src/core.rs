@@ -2595,6 +2595,7 @@ impl Core {
         }
         let generation = conn.generation;
         let terminal = conn.session.features().is_some_and(|f| f.allows(&yaac_protocol::Capability::Terminal));
+        let file_bytes = conn.session.features().is_some_and(|f| f.allows(&yaac_protocol::Capability::FileBytes));
         let file_view = conn.session.features().is_some_and(|f| f.allows(&yaac_protocol::Capability::FileView));
         let budget_time_limit = conn.session.features().is_some_and(|f| f.allows(&yaac_protocol::Capability::BudgetTimeLimit));
         let port_forward = self.preview_check(id).is_ok();
@@ -2610,6 +2611,7 @@ impl Core {
                 can_update,
                 port_forward,
                 file_view,
+                file_bytes,
                 terminal,
                 budget_time_limit,
                 terminal_unavailable_reason: info.terminal_unavailable_reason.clone(),
@@ -3676,6 +3678,9 @@ impl Core {
             && !conn.session.features().is_some_and(|f| f.allows(&yaac_protocol::Capability::FileView))
         {
             return Some(Err(file_view_missing()));
+        }
+        if method == names::FS_READ_BYTES && !conn.session.features().is_some_and(|f| f.allows(&yaac_protocol::Capability::FileBytes)) {
+            return Some(Err(err(ErrorCode::CapabilityMissing, "Target cannot read binary files")));
         }
         if method == names::PROJECT_CHANGE_FOLDER && !conn.session.features().is_some_and(|f| f.allows(&yaac_protocol::Capability::ProjectChangeFolder)) {
             return Some(Err(err(ErrorCode::CapabilityMissing, "This target does not support changing project folders.")));

@@ -897,7 +897,7 @@ mod tests {
             schema_hash_matches: true,
             can_update: false,
             port_forward: true,
-            file_view: true,
+            file_view: true, file_bytes: true,
             terminal: true,
             budget_time_limit: false,
             terminal_unavailable_reason: None,

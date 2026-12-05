@@ -40,6 +40,8 @@ import type {
   ForgePrsResult,
   FsListParams,
   FsListResult,
+  FsReadBytesParams,
+  FsReadBytesResult,
   FsReadParams,
   FsReadResult,
   FsSearchParams,
@@ -329,6 +331,7 @@ export const METHODS = {
   FS_SEARCH: "fs/search",
   FS_TREE: "fs/tree",
   FS_READ: "fs/read",
+  FS_READ_BYTES: "fs/readBytes",
   GIT_FILE_DIFF: "git/fileDiff",
   PROJECT_RESOLVE: "project/resolve",
   SKILLS_LIST: "skills/list",
@@ -634,6 +637,8 @@ export interface RequestMap {
   "fs/tree": { params: FsTreeParams; result: FsTreeResult };
   /** Read a file inside a worktree. */
   "fs/read": { params: FsReadParams; result: FsReadResult };
+  /** Read a bounded binary page inside a worktree. */
+  "fs/readBytes": { params: FsReadBytesParams; result: FsReadBytesResult };
   /** Read both sides of a worktree file's diff against HEAD. */
   "git/fileDiff": { params: GitFileDiffParams; result: GitFileDiffResult };
   /** The git identity of a directory. */
@@ -867,6 +872,7 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "fs/search": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "fs/tree": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "fs/read": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
+  "fs/readBytes": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
   "git/fileDiff": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
   "project/resolve": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "skills/list": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },

@@ -10,6 +10,8 @@ use unicode_segmentation::UnicodeSegmentation;
 use yaac_core::{client::Client, state::AppState};
 use yaac_protocol::{rpc::RpcId, attach::project_icons::*};
 
+pub mod target_browser;
+
 type Asset = (String, String, String, u32); // hub, icon key, revision, edge
 const CACHE_BYTES: usize = 4 * 1024 * 1024;
 const CHUNK: usize = 8192;
@@ -102,6 +104,7 @@ enum Upload {
 
 #[derive(Default)]
 pub struct ProjectIcons {
+    pub browser: Option<target_browser::Browser>,
     encoded: HashMap<Asset, Vec<u8>>,
     lru: Mutex<VecDeque<Asset>>,
     wanted: Mutex<VecDeque<(Asset, String, usize)>>,
@@ -463,6 +466,13 @@ impl ProjectIcons {
             changed=true;
         }
         self.attached=attached;
+        if let Some(mut browser)=self.browser.take() {
+            match browser.tick(client) {
+                Some(Ok(Some(bytes))) => { self.begin_file(client,&browser.project,bytes); changed=true; }
+                Some(Ok(None)) | Some(Err(_)) => {self.browser=Some(browser);changed=true;}
+                None=>self.browser=Some(browser),
+            }
+        }
         if let Some(request)=self.retired_read.clone() {
             if client.take_project_icon_response(request).is_some() { self.retired_read=None; changed=true; }
         }

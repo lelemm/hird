@@ -2171,7 +2171,7 @@ impl Inner {
         let users = k(USERS);
         for t in &mut self.fleet.targets {
             if t.id == users.target {
-                t.state.daemon = Some(DaemonSummary { build: "demo".to_owned(), older: false, schema_hash_matches: true, can_update: false, port_forward: true, file_view: true, terminal: true, budget_time_limit: false, terminal_unavailable_reason: None });
+                t.state.daemon = Some(DaemonSummary { build: "demo".to_owned(), older: false, schema_hash_matches: true, can_update: false, port_forward: true, file_view: true, file_bytes: true, terminal: true, budget_time_limit: false, terminal_unavailable_reason: None });
             }
         }
         self.targets_changed();
@@ -2225,7 +2225,7 @@ impl Inner {
         t.state = ConnectionState {
             status,
             detail: detail.map(str::to_owned),
-            daemon: older.map(|b| DaemonSummary { build: b.to_owned(), older: true, schema_hash_matches: true, can_update: true, port_forward: false, file_view: false, terminal: false, budget_time_limit: false, terminal_unavailable_reason: None }),
+            daemon: older.map(|b| DaemonSummary { build: b.to_owned(), older: true, schema_hash_matches: true, can_update: true, port_forward: false, file_view: false, file_bytes: false, terminal: false, budget_time_limit: false, terminal_unavailable_reason: None }),
             update: None,
         };
         if let Some(e) = enabled {
@@ -2383,7 +2383,7 @@ impl Inner {
                 }
                 // This yaacd can change the time limit (Capability::BudgetTimeLimit).
                 if let Some(t) = self.fleet.targets.iter_mut().find(|t| Some(&t.id) == root.target().as_ref()) {
-                    t.state.daemon = Some(DaemonSummary { build: "demo".to_owned(), older: false, schema_hash_matches: true, can_update: false, port_forward: false, file_view: false, terminal: false, budget_time_limit: true, terminal_unavailable_reason: None });
+                    t.state.daemon = Some(DaemonSummary { build: "demo".to_owned(), older: false, schema_hash_matches: true, can_update: false, port_forward: false, file_view: false, file_bytes: false, terminal: false, budget_time_limit: true, terminal_unavailable_reason: None });
                 }
                 self.targets_changed();
                 // What the root's target says when its budget changes (D164).

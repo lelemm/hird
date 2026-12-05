@@ -549,7 +549,7 @@ mod tests {
             can_update: false,
             schema_hash_matches: true,
             port_forward: true,
-            file_view: true,
+            file_view: true, file_bytes: true,
             terminal: false,
             budget_time_limit: false,
             terminal_unavailable_reason: None,

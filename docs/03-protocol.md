@@ -355,6 +355,13 @@ The attach protocol uses its existing hello gate and frozen core.
 | `projectIcon/status` (hub → target) · `projectIcon/progress` (target → hub) | `ProjectIconStatusParams` / `ProjectIconProgressParams` carry operation status, ending with an upload reference and verified byte metadata on success. Bulk output is read through existing `upload/read` on the same connection using the icon-specific chunk budget below. `projectIcon/release` (`ProjectIconReleaseParams` with operation id) releases that temporary output after validation or discard. |
 | `projectIcon/resolve` · `projectIcon/read` (target → hub) | `ProjectIconResolveParams/Result` resolve an authorised selector to an icon state or a page of ambiguous registration matches. An active icon gets an expiring handle bound to the stamped caller, binding and asset revision. `ProjectIconReadParams/Result` page its bytes in bounded bulk replies. The daemon writes the file locally and verifies its digest before returning a path. |
 
+P605 reuses the confined `fs/tree` listing and adds `fs/readBytes { root, path, offset }`
+→ `{ size, etag, offset, bytes }` (base64), capability-gated by `fileBytes` on
+the target and projected in its daemon summary. The file is limited to 8 MiB; the
+reader opens the confined regular file and reads at most 8 KiB at the requested
+offset. The controller checks size, revision and offset on every page and requests
+the next only after receiving the previous one. No new connection is opened.
+
 For icon bytes, each bulk frame is capped at **12 KiB encoded on the wire**, including
 base64, JSON-RPC metadata and the framing header. Use at most 8 KiB raw per JSON chunk
 and reduce it if the encoded frame would exceed the ceiling. Apply this to attach

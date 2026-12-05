@@ -826,6 +826,9 @@ pub struct DaemonSummary {
     /// Whether the daemon supports the worktree browser and file diffs.
     #[serde(default)]
     pub file_view: bool,
+    /// Bounded binary file reads.
+    #[serde(default)]
+    pub file_bytes: bool,
     /// Target supports interactive PTYs.
     #[serde(default)]
     pub terminal: bool,

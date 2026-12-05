@@ -7,7 +7,7 @@ import * as path from "node:path";
 import { promisify } from "node:util";
 import { MAX_FRAME_LEN } from "../protocol/generated/constants.js";
 import type {
-  FsReadParams, FsReadResult, FsTreeEntry, FsTreeParams, FsTreeResult,
+  FsReadParams, FsReadResult, FsReadBytesParams, FsReadBytesResult, FsTreeEntry, FsTreeParams, FsTreeResult,
   GitFileDiffParams, GitFileDiffResult, GitFileStatus,
 } from "../protocol/generated/types.js";
 import { RpcError } from "../protocol/rpc.js";
@@ -441,5 +441,25 @@ export function gitFileDiff(params: GitFileDiffParams): Promise<GitFileDiffResul
       if (page.next !== undefined) result.nextNewOffset = page.next;
     }
     return result;
+  });
+}
+
+/** A single paced page: no whole-file read, and the same confinement as fs/read. */
+export function fsReadBytes(params: FsReadBytesParams): Promise<FsReadBytesResult> {
+  return schedule(async () => {
+    const offset = byteOffset(params.offset) ?? 0;
+    const loc = await locate(params.root, params.path);
+    if (!loc.stat?.isFile()) throw invalid("path is not a regular file");
+    const { file, before } = await openConfined(loc, 0);
+    try {
+      const size = Number(before.size);
+      if (!before.isFile() || size <= 0 || size > 8 * 1024 * 1024 || offset >= size)
+        throw invalid("invalid image size or offset");
+      const chunk = Buffer.alloc(Math.min(8192, size - offset));
+      const { bytesRead } = await file.read(chunk, 0, chunk.length, offset);
+      if (bytesRead !== chunk.length || identity(await file.stat({ bigint: true })) !== identity(before))
+        throw new RpcError("file_changed", "the file changed while it was being read");
+      return { size, etag: identity(before), offset, bytes: chunk.toString("base64") };
+    } finally { await file.close(); }
   });
 }

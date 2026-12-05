@@ -23,6 +23,7 @@ struct Flow {
     alternative: Option<String>,
     pending: Option<yaac_protocol::rpc::RpcId>,
     icon_mutation: bool,
+    dialog_closed: bool,
     pending_kind: String,
 }
 
@@ -133,13 +134,8 @@ fn expectation(snapshot: &Value, p: &Project) -> Option<Value> {
 pub(super) fn view(app: &YaacApp) -> Value {
     let flow = flow(app);
     let snapshot = snapshot(app);
-    let mut sections = Vec::new();
     let generators = generator_choices(app);
-    let missing_model = app.client.state.targets.iter().filter(|t|t.connected() && t.providers_fresh && t.entry.enabled)
-        .flat_map(|t|t.providers.iter()).find(|p|p.status == yaac_protocol::ProviderStatus::Ready && p.capabilities.contains(&yaac_protocol::Capability::ImageGeneration));
-    let generator_reason = if generators.is_empty() {
-        Some(missing_model.map_or("No connected harness can generate images".to_owned(), |p|format!("Enable a model for {}",p.display_name)))
-    } else { None };
+    let mut sections = Vec::new();
     for target in &app.client.state.targets {
         let id = &target.entry.id;
         let reason = unavailable(app, id);
@@ -150,13 +146,8 @@ pub(super) fn view(app: &YaacApp) -> Value {
             let sharing = members(app, &snapshot, p);
             let icon_reason = if !app.client.state.hub.attached { Some("Hub reconnecting") } else { b.is_none().then_some("Icons unavailable on this hub") };
             let folder_reason = reason.or_else(|| (!p.change_folder_supported).then_some("This target cannot change project folders"));
-            let mut icon_actions = vec![
-                project_action("choose", "Choose file…", p, icon_reason),
-                project_action("generate", "Generate…", p, icon_reason.or(generator_reason.as_deref())),
-            ];
-            if has_icon { icon_actions.push(project_action("removeIcon", "Remove icon…", p, icon_reason)); }
             let mut actions = vec![
-                with(project_action("icon", if has_icon { "Change icon…" } else { "Icon…" }, p, icon_reason), json!({ "children": icon_actions, "menuTitle": caption(p.name.clone(), &sharing) })),
+                project_action("icon", if has_icon { "Change icon…" } else { "Icon…" }, p, icon_reason),
                 with(action("projectMenu", "⋯", true), json!({ "children": [
                     project_action("rename", "Rename…", p, reason),
                     project_action("folder", "Change folder…", p, folder_reason),
@@ -183,14 +174,14 @@ pub(super) fn view(app: &YaacApp) -> Value {
         }
         if rows.is_empty() { rows.push(json!({ "id": "empty", "detail": "No projects" })); }
         if flow.target.as_ref() == Some(id) && !flow.kind.is_empty() {
-            rows.push(flow_row(app, &flow, &snapshot));
+            if !icon_flow(&flow) {rows.push(flow_row(app, &flow, &snapshot));}
         }
         sections.push(with(section(&format!("projects:{id}"), target.entry.name.as_str(), rows), json!({
             "actions": [available(action(&format!("projects.add:{id}"), "Add project…", true), reason)]
         })));
     }
     if !flow.kind.is_empty() && flow.target.as_ref().is_none_or(|target|app.client.state.target(target).is_none()) {
-        sections.push(section("project-operation","Project operation",vec![flow_row(app,&flow,&snapshot)]));
+        if !icon_flow(&flow) {sections.push(section("project-operation","Project operation",vec![flow_row(app,&flow,&snapshot)]));}
     }
     let mut recovered: Vec<_> = snapshot["alternatives"].as_array().into_iter().flatten()
         .filter(|a| !snapshot["bindings"].as_array().into_iter().flatten().any(|b| b["iconKey"] == a["iconKey"]))
@@ -233,9 +224,13 @@ pub(super) fn view(app: &YaacApp) -> Value {
     if !snapshot.is_null() {
         sections.push(section("generation", "Icon generation", vec![json!({"id":"generator","detail": if flow.pending_kind == "generator" && flow.kind.is_empty() {flow.error.clone()} else {None}, "fields":[generator_field(app, &generators)]})]));
     }
-    json!({ "sections": sections })
+    if icon_flow(&flow) && flow.dialog_closed {
+        sections.push(with(section("open-icon","Project icon",vec![]),json!({"actions":[action("projects.reopenIcon","Open icon dialog…",true)]})));
+    }
+    json!({ "sections": sections, "projectIconDialog": (icon_flow(&flow) && !flow.dialog_closed).then(||flow_row(app,&flow,&snapshot)) })
 }
 
+fn icon_flow(f:&Flow)->bool {matches!(f.kind.as_str(),"icon"|"choose"|"chooseTarget"|"generate"|"review"|"recover"|"removeIcon")}
 fn flow_row(app: &YaacApp, f: &Flow, snapshot: &Value) -> Value {
     let p = f.project.as_deref().and_then(|id| app.client.state.project(id));
     let mut fields = Vec::new();
@@ -247,7 +242,8 @@ fn flow_row(app: &YaacApp, f: &Flow, snapshot: &Value) -> Value {
         "folder" => "Change folder",
         "remove" => "Remove project",
         "removeIcon" => "Remove icon",
-        "choose" => "Choose icon",
+        "icon" => "Project icon",
+        "choose" | "chooseTarget" => "Choose icon",
         "generate" => "Generate icon",
         "recover" => "Recovered generation",
         "review" => "Review shared icon",
@@ -272,7 +268,7 @@ fn flow_row(app: &YaacApp, f: &Flow, snapshot: &Value) -> Value {
         }
     }
     if let Some(p) = p {
-        if matches!(f.kind.as_str(), "remove" | "removeIcon" | "choose" | "generate" | "review" | "recover") {
+        if matches!(f.kind.as_str(), "icon" | "remove" | "removeIcon" | "choose" | "chooseTarget" | "generate" | "review" | "recover") {
             detail.push_str(&format!("\n{} on {}\n{}", p.name, app.client.state.target_name(&p.target), p.folder));
             let others = members(app, snapshot, p);
             if !others.is_empty() { detail.push_str(&format!("\nShared with:\n{}", others.join("\n"))); }
@@ -280,7 +276,7 @@ fn flow_row(app: &YaacApp, f: &Flow, snapshot: &Value) -> Value {
     }
     let preview = app.project_icons.preview.as_ref().filter(|preview| f.project.as_deref() == Some(preview.project.as_str()));
     let mut previews = Vec::new();
-    if matches!(f.kind.as_str(), "choose" | "generate" | "review" | "recover") {
+    if matches!(f.kind.as_str(), "choose" | "chooseTarget" | "generate" | "review" | "recover") {
         if let Some(error) = &app.project_icons.error { detail.push_str(&format!("\n{error}")); }
         if let Some(preview) = preview {
             if !preview.manifest.has_transparency { detail.push_str("\nThis image has an opaque background."); }
@@ -331,6 +327,26 @@ fn flow_row(app: &YaacApp, f: &Flow, snapshot: &Value) -> Value {
                     json!({"kind":"danger","confirm":{"title":"Remove icon?","text":detail,"ok":"Remove icon"}})));
             }
         }
+        "icon" => {
+            if let Some(p)=p {
+                let choices=generator_choices(app);
+                actions.push(action("projects.sourceDevice","Choose a file…",true));
+                if !p.folder.trim().is_empty() {actions.push(available(action("projects.sourceTarget","Choose from the project folder…",true),crate::project_icons::target_browser::reason(&app.client.state,&p.id)));}
+                actions.push(available(action("projects.sourceGenerate","Generate…",true),choices.is_empty().then_some("No connected harness can generate images")));
+                if binding(snapshot,p).and_then(|b|b["iconKey"].as_str()).is_some_and(|key|snapshot["states"][key]["state"]=="set") {actions.push(action("projects.sourceRemove","Remove icon…",true));}
+            }
+        }
+        "chooseTarget" => {
+            if let Some(b)=app.project_icons.browser.as_ref().filter(|b|Some(b.project.as_str())==f.project.as_deref()) {
+                detail.push_str(&format!("\n/{}",b.path.join("/")));
+                if let Some(note)=&b.note {detail.push_str(&format!("\n{note}"));}
+                if !b.path.is_empty() {actions.push(action("projects.targetEntry:..","Parent folder",b.pending.is_none()));}
+                for e in b.entries.iter().filter(|e|e.directory || e.size.is_some_and(|s|s>0 && s<=8*1024*1024)) {
+                    let label=if e.directory {format!("{}/",e.name)}else{format!("{} · {} bytes",e.name,e.size.unwrap_or(0))};
+                    actions.push(action(&format!("projects.targetEntry:{}",e.name),&label,b.pending.is_none() && (e.directory || e.size.is_some_and(|s|s>0 && s<=8*1024*1024))));
+                }
+            } else { actions.push(action("projects.targetBrowse","Choose from the project folder…",p.is_some_and(|p|crate::project_icons::target_browser::reason(&app.client.state,&p.id).is_none()))); }
+        }
         "choose" => {
             detail.push_str("\nChoose PNG, JPEG or static WebP, up to 8 MiB.");
             actions.push(action("projects.pick", "Choose file…", f.picker.is_none()));
@@ -354,13 +370,24 @@ fn flow_row(app: &YaacApp, f: &Flow, snapshot: &Value) -> Value {
         _ => actions.push(primary(submit(action("projects.submit", "Save", true), false))),
     }
     }
-    actions.push(with(cancel("projects.cancel", if f.kind == "recover" && preview.is_none() && !app.project_icons.busy() {"Close"} else {"Cancel"}),json!({"enabled":f.pending.is_none() && (!app.project_icons.busy() || app.project_icons.generation.is_some())})));
+    if preview.is_none() && !app.project_icons.busy() && matches!(f.kind.as_str(),"choose"|"chooseTarget"|"generate"|"removeIcon") {
+        actions.push(action("projects.sourceBack","Back",f.picker.is_none() && app.project_icons.browser.as_ref().is_none_or(|b|b.pending.is_none())));
+    }
+    actions.push(with(cancel("projects.cancel", if f.kind == "recover" && preview.is_none() && !app.project_icons.busy() {"Close"} else {"Cancel"}),json!({"enabled":f.pending.is_none() && (!app.project_icons.busy() || app.project_icons.generation.is_some()) && app.project_icons.browser.as_ref().is_none_or(|b|b.pending.is_none())})));
     for action in &mut actions {
         if action["values"].is_null() { action["values"] = json!({}); }
         action["values"]["flowSerial"] = json!(f.serial);
     }
+    let mut browser_entries=Vec::new();
+    if f.kind=="chooseTarget" {
+        actions.retain(|a|{
+            if a["id"].as_str().is_some_and(|id|id.starts_with("projects.targetEntry:")) {
+                browser_entries.push(a.clone());false
+            } else {true}
+        });
+    }
     let active = (f.kind == "review").then(||f.project.as_deref().and_then(|id|icon(app,id,32))).flatten();
-    json!({"id":format!("flow:{}",f.serial),"layout":"form","label":title,"detail":detail.trim(),"fields":fields,"actions":actions,"projectPreviews":previews,"activeProjectIcon":active})
+    json!({"id":format!("flow:{}",f.serial),"layout":"form","label":title,"detail":detail.trim(),"fields":fields,"actions":actions,"projectPreviews":previews,"activeProjectIcon":active,"browserEntries":browser_entries})
 }
 
 pub(super) fn upkeep(app: &mut YaacApp) {
@@ -433,13 +460,13 @@ pub(super) fn command(app: &mut YaacApp, id: &str, values: &Value) -> Result<(),
     let mut f = flow(app);
     let (action_id, arg) = id.strip_prefix("projects.").unwrap_or(id).split_once(':').unwrap_or((id.strip_prefix("projects.").unwrap_or(id), ""));
     let state = &app.client.state;
-    if !state.hub.attached && !matches!(action_id,"cancel"|"instructions"|"dismissRecovery") {
+    if !state.hub.attached && !matches!(action_id,"cancel"|"instructions"|"dismissRecovery"|"closeIcon"|"reopenIcon") {
         return Err("The hub is reconnecting. Wait for the current Projects view.".into());
     }
     if values["flowSerial"].as_u64().is_some_and(|serial| serial != f.serial) {
         return Err("This Projects flow has changed. Review the current action.".into());
     }
-    if matches!(action_id,"add"|"rename"|"folder"|"remove"|"removeIcon"|"choose"|"generate"|"review"|"recoverGeneration"|"cancelRecoveredGeneration"|"dismissRecovery")
+    if matches!(action_id,"add"|"rename"|"folder"|"remove"|"removeIcon"|"icon"|"choose"|"chooseTarget"|"generate"|"review"|"recoverGeneration"|"cancelRecoveredGeneration"|"dismissRecovery")
         && (app.project_icons.busy() || app.project_icons.preview.is_some() || f.pending.is_some() || f.picker.is_some() || !f.kind.is_empty()) {
         return Err("Finish or cancel the current Projects operation first.".into());
     }
@@ -451,27 +478,59 @@ pub(super) fn command(app: &mut YaacApp, id: &str, values: &Value) -> Result<(),
             app.project_icons.error = None;
             f = Flow { target: Some(target), kind: "add".into(), serial: f.serial + 1, ..Default::default() };
         }
-        "rename" | "folder" | "remove" | "removeIcon" | "choose" | "generate" => {
+        "rename" | "folder" | "remove" | "removeIcon" | "icon" | "choose" | "chooseTarget" | "generate" => {
             let p = state.project(arg).ok_or("Project not found.")?;
             if action_id == "folder" && !p.change_folder_supported { return Err("This target cannot change project folders.".into()); }
-            if matches!(action_id, "choose" | "generate") && app.project_icons.busy() { return Err("An icon operation is already in progress.".into()); }
+            if matches!(action_id, "choose" | "chooseTarget" | "generate") && app.project_icons.busy() { return Err("An icon operation is already in progress.".into()); }
             if matches!(action_id, "rename" | "folder" | "remove") && !ready(app, &p.target) {
                 return Err("Target offline.".into());
             }
             app.project_icons.error = None;
             f = Flow { target: Some(p.target.clone()), project: Some(p.id.clone()), kind: action_id.into(), name: p.name.clone(), folder: p.folder.clone(), serial: f.serial + 1, ..Default::default() };
+            if action_id=="chooseTarget" {app.project_icons.browser=Some(crate::project_icons::target_browser::Browser::open(&mut app.client,arg)?);}
         }
         "discovery" => {
             let p = state.project(string(values, "project")).ok_or("Project not found.")?;
             if !ready(app, &p.target) { return Err("Target offline.".into()); }
             app.client.set_project_discovery(&p.id.clone(), values["checked"].as_bool().ok_or("Missing toggle value.")?);
         }
+        "sourceDevice" | "sourceTarget" | "sourceGenerate" | "sourceRemove" if f.kind=="icon" => {
+            let id=f.project.as_deref().ok_or("No project")?;
+            f.kind=match action_id {
+                "sourceDevice"=>"choose",
+                "sourceTarget"=>{app.project_icons.browser=Some(crate::project_icons::target_browser::Browser::open(&mut app.client,id)?);"chooseTarget"},
+                "sourceGenerate"=>"generate",
+                _=>"removeIcon",
+            }.into();
+            f.serial+=1;
+        }
+        "sourceBack" if matches!(f.kind.as_str(),"choose"|"chooseTarget"|"generate"|"removeIcon") => {
+            if f.picker.is_some() || app.project_icons.busy() || app.project_icons.preview.is_some() || app.project_icons.browser.as_ref().is_some_and(|b|b.pending.is_some()) {return Err("Wait for the current operation".into());}
+            app.project_icons.browser=None;
+            f.kind="icon".into();f.serial+=1;
+        }
+        "targetBrowse" if f.kind=="chooseTarget" && app.project_icons.browser.is_none() => {
+            app.project_icons.browser=Some(crate::project_icons::target_browser::Browser::open(&mut app.client,f.project.as_deref().ok_or("No project")?)?);
+        }
+        "targetEntry" if f.kind=="chooseTarget" => {
+            app.project_icons.browser.as_mut().ok_or("Browser closed")?.select(&mut app.client,arg)?;
+            f.serial+=1;
+        }
+        "reopenIcon" => {f.dialog_closed=false;}
+        "closeIcon" => {
+            if !app.project_icons.busy() && app.project_icons.preview.is_none() && f.picker.is_none() && app.project_icons.browser.as_ref().is_none_or(|b|b.pending.is_none()) {
+                app.project_icons.browser=None;
+                f=Flow{serial:f.serial+1,..Default::default()};
+            } else {f.dialog_closed=true;}
+        }
         "cancel" => {
+            if app.project_icons.browser.as_ref().is_some_and(|b|b.pending.is_some()) {return Err("Wait for the current page".into());}
+            app.project_icons.browser=None;
             if app.project_icons.generation.is_some() {
                 app.project_icons.cancel_generation(&mut app.client);
                 return Ok(());
             }
-            if matches!(f.kind.as_str(),"choose"|"generate"|"review"|"recover") && app.project_icons.busy() {
+            if matches!(f.kind.as_str(),"choose"|"chooseTarget"|"generate"|"review"|"recover") && app.project_icons.busy() {
                 return Err("An icon operation is still in progress.".into());
             }
             if app.project_icons.preview.is_some() {
@@ -748,4 +807,36 @@ fn recovered_candidate_accepts_membership_only_scope_review_without_generation()
     assert_eq!(candidate.expected.asset_revision,expected.asset_revision);
     assert_eq!(candidate.expected.binding_revision,expected.binding_revision);
     assert!(app.project_icons.generation.is_none());
+}
+
+/// Synthetic browser for Android capture, available only in the offline demo.
+pub(in crate::view_controller) fn demo_browser(app:&mut YaacApp) {
+    if app.demo.is_none(){return}
+    if let Some(p)=app.client.state.projects.first() {
+        let f=Flow{target:Some(p.target.clone()),project:Some(p.id.clone()),kind:"chooseTarget".into(),serial:1,..Default::default()};
+        app.project_icons.browser=Some(crate::project_icons::target_browser::Browser::fixture(p));
+        app.ui.settings=true;app.ui.settings_page=Page::Projects;
+        save(app,f);
+    }
+}
+#[cfg(test)]
+#[test]
+fn target_icon_browser_is_modal_and_offline_source_has_reason() {
+    let ctx=egui::Context::default();
+    let mut app=crate::app::tests::demo_app(&ctx);
+    app.ui.platform=yaac_core::input::Platform::Android;
+    app.ui.settings=true;app.ui.settings_page=Page::Projects;
+    crate::project_icons::demo_fixture(&mut app);
+    let p=app.client.state.projects.iter().find(|p|!p.folder.is_empty()).unwrap().clone();
+    app.client.state.hub.attached=true;
+    let target=app.client.state.targets.iter_mut().find(|t|t.entry.id==p.target).unwrap();
+    target.entry.state.status=yaac_protocol::attach::ConnectionStatus::Offline;
+    let flow=Flow{target:Some(p.target.clone()),project:Some(p.id.clone()),kind:"icon".into(),serial:1,..Default::default()};
+    save(&app,flow);
+    let v=view(&app);
+    let action=v["projectIconDialog"]["actions"].as_array().unwrap().iter().find(|a|a["id"]=="projects.sourceTarget").unwrap();
+    assert_eq!(action["enabled"],false);
+    assert!(action["detail"].as_str().is_some_and(|s|!s.is_empty()));
+    assert!(!v["sections"].to_string().contains("flow:1"));
+    assert!(command(&mut app,"projects.sourceTarget",&json!({"flowSerial":1})).is_err());
 }
