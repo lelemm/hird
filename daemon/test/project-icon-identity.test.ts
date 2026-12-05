@@ -16,3 +16,34 @@ test("generic endpoints preserve path, transport, explicit SSH login and port", 
     assert.equal(iconOrigin(url), null, url);
   }
 });
+
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
+import { gitRunner } from "../src/session/git.js";
+import { iconRepoIdentity } from "../src/session/project-icon-identity.js";
+
+test("repository identity distinguishes folders, effective fetch remotes and missing origins", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "yaac-icon-identity-"));
+  const git = gitRunner({ ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" });
+  const run = async (args: string[]) => {
+    const result = await git(root, args);
+    assert.equal(result.ok, true, result.stderr);
+  };
+  try {
+    await run(["init"]);
+    const nested = path.join(root, "packages", "App");
+    await fs.mkdir(nested, { recursive: true });
+    assert.deepEqual(await iconRepoIdentity(git, nested), { state: "absent" });
+    await run(["config", "url.https://github.com/.insteadOf", "company:"]);
+    await run(["remote", "add", "origin", "company:Org/Repo.git"]);
+    assert.deepEqual(await iconRepoIdentity(git, nested), { state: "known", origin: "github.com/Org/Repo", relativeFolder: "packages/App" });
+    assert.deepEqual(await iconRepoIdentity(git, root), { state: "known", origin: "github.com/Org/Repo", relativeFolder: "." });
+    await run(["remote", "set-url", "--add", "origin", "git@github.com:Org/Repo.git"]);
+    assert.equal((await iconRepoIdentity(git, root)).state, "known");
+    await run(["remote", "set-url", "--add", "origin", "https://github.com/Fork/Repo"]);
+    assert.deepEqual(await iconRepoIdentity(git, root), { state: "absent" });
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
