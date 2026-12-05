@@ -4329,6 +4329,9 @@ export interface Project {
   repo?: RepoLocation | null;
 }
 
+/**
+ * Change the registered project folder without moving files or changing the registration id.
+ */
 export interface ProjectChangeFolderParams {
   folder: TargetPath;
   opId: OpId;
@@ -4376,11 +4379,17 @@ export interface ProjectDeleteParams {
  */
 export type ProjectDiscovery = "enabled" | "disabled";
 
+/**
+ * Cancel or release an existing attempt using a distinct mutation operation id.
+ */
 export interface ProjectIconCancelParams {
   attemptId: OpId;
   opId: OpId;
 }
 
+/**
+ * A normalized PNG variant offered for export, with dimensions, length and SHA-256.
+ */
 export interface ProjectIconExportVariant {
   height: number;
   sha256: string;
@@ -4389,6 +4398,9 @@ export interface ProjectIconExportVariant {
   width: number;
 }
 
+/**
+ * Start one private native image-generation attempt; opId makes acceptance idempotent.
+ */
 export interface ProjectIconGenerateParams {
   backendId?: string | null;
   description: string;
@@ -4397,12 +4409,18 @@ export interface ProjectIconGenerateParams {
   opId: OpId;
 }
 
+/**
+ * A labelled registration matching the selector.
+ */
 export interface ProjectIconMatch {
   id: ProjectId;
   name: string;
   target: TargetId;
 }
 
+/**
+ * Target-side operation receipt and progress; a ready attempt carries native output metadata.
+ */
 export interface ProjectIconOperation {
   errorCode?: string | null;
   errorMessage?: string | null;
@@ -4413,16 +4431,24 @@ export interface ProjectIconOperation {
 }
 
 /**
+ * Target-side generation state, including terminal uncertainty and lease expiry.
+ *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
 export type ProjectIconOperationStage = "starting" | "generating" | "preparing" | "ready" | "failed" | "cancelled" | "outcomeUnknown" | "expired";
 
+/**
+ * Verified native output staged privately on the generating daemon for bounded upload reads.
+ */
 export interface ProjectIconOutput {
   sha256: string;
   size: number;
   uploadId: string;
 }
 
+/**
+ * Read a bounded byte range from a resolved icon variant as the authenticated caller.
+ */
 export interface ProjectIconReadParams {
   caller: Address;
   handle: string;
@@ -4431,6 +4457,9 @@ export interface ProjectIconReadParams {
   variant: string;
 }
 
+/**
+ * Base64 bytes from the requested icon variant and whether more remain.
+ */
 export interface ProjectIconReadResult {
   dataBase64: string;
   more: boolean;
@@ -4449,12 +4478,18 @@ export type ProjectIconRepoIdentity = {
   state: "unavailable";
 };
 
+/**
+ * Resolve active artwork on the hub for the authenticated caller and optional filter/cursor.
+ */
 export interface ProjectIconResolveParams {
   caller: Address;
   cursor?: string | null;
   project?: ProjectIconSelector | null;
 }
 
+/**
+ * Resolution result, ambiguity page, monogram or bounded caller-bound artwork handle.
+ */
 export interface ProjectIconResolveResult {
   cursor?: string | null;
   errorCode?: string | null;
@@ -4466,12 +4501,18 @@ export interface ProjectIconResolveResult {
   variants?: ProjectIconExportVariant[];
 }
 
+/**
+ * Select a known registration by target and id, or exact name with optional target.
+ */
 export interface ProjectIconSelector {
   id?: ProjectId | null;
   name?: string | null;
   target?: TargetId | null;
 }
 
+/**
+ * Read an existing generation receipt without retrying a turn.
+ */
 export interface ProjectIconStatusParams {
   opId: OpId;
 }
