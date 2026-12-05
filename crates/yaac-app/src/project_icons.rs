@@ -125,6 +125,7 @@ pub struct ProjectIcons {
     mutation_status: bool,
     mutation_clears_preview: bool,
     pub generation: Option<Generation>,
+    generation_preview: Option<(yaac_protocol::OpId,String)>,
     dismissed_recoveries: HashSet<yaac_protocol::OpId>,
 }
 
@@ -161,16 +162,6 @@ fn generation_label(state:&str)->&str {
         "outcomeUnknown"=>"Outcome unknown — this attempt was not retried",
         _=>state,
     }
-}
-fn generation_rank(state:&str)->u8 {
-    match state {"starting"=>0,"generating"=>1,"preparing"=>2,"ready"=>3,_=>4}
-}
-fn apply_generation_receipt(snapshot:&mut HubProjectIconListResult, op:ProjectIconOperation) {
-    if let Some(current)=snapshot.operations.iter_mut().find(|o|o.op_id==op.op_id) {
-        // A progress notification may overtake the status RPC response. Never roll a more
-        // advanced (in particular terminal) state back to an earlier one.
-        if generation_rank(&op.state)>=generation_rank(&current.state) {*current=op;}
-    } else {snapshot.operations.push(op);}
 }
 fn project_for_expectation<'a>(state:&'a AppState,expected:&ProjectIconExpectation)->Option<&'a yaac_core::projects::Project> {
     state.projects.iter().find(|p|p.target==expected.registration.target && p.wire_id==expected.registration.project_id.as_str())
@@ -391,11 +382,19 @@ impl ProjectIcons {
         true
     }
 
+    fn generation_preview_invalid(&self,client:&Client)->bool {
+        let Some((id,staging))=self.generation_preview.as_ref() else{return false};
+        if self.preview.as_ref().is_none_or(|p|&p.staging_id!=staging) {return false}
+        client.state.hub.attached && client.state.project_icons.as_ref().is_some_and(|s| {
+            !s.operations.iter().any(|op|&op.op_id==id && op.state=="ready" && op.staging_id.as_ref()==Some(staging))
+        })
+    }
+
     pub fn use_preview(&mut self, client: &mut Client) {
         if !client.state.hub.attached {self.error=Some("Connect to the hub first".into());return}
         let Some(p) = &self.preview else { return };
         if self.busy() { return }
-        if p.expired(){self.error=Some("This preview expired. Choose the file or generate again.".into());return}
+        if p.expired() || self.generation_preview_invalid(client) {self.error=Some("This preview expired. Choose the file or generate again.".into());return}
         let Some(current) = expectation(&client.state, &p.project) else { return };
         if serde_json::to_value(&current).ok() != serde_json::to_value(&p.expected).ok() {
             self.error = Some("The project or affected registrations changed. Review the current scope and choose the file again.".into()); return
@@ -655,22 +654,11 @@ impl ProjectIcons {
                         Err(err) => { g.reconcile=false; self.error=Some(err); definitive_failure=true; }
                         Ok(value) if g.reconcile => {
                             g.reconcile=false;
-                            match serde_json::from_value::<Option<ProjectIconOperation>>(value) {
-                                Ok(Some(op)) => {
-                                    if let Some(snapshot)=client.state.project_icons.as_mut() {
-                                        apply_generation_receipt(snapshot,op);
-                                    }
-                                }
-                                _ => {
-                                    let message="Outcome unknown: generation receipt unavailable. Do not retry automatically.";
-                                    self.error=Some(message.into());
-                                    if let Some(op)=client.state.project_icons.as_mut().and_then(|s|s.operations.iter_mut().find(|o|o.op_id==g.op_id)) {
-                                        op.state="outcomeUnknown".into();
-                                        op.staging_id=None; op.manifest=None;
-                                        op.error=Some(message.into());
-                                    }
-                                    definitive_failure=true;
-                                },
+                            // Client already applied the status in wire order. The raw reply is
+                            // just an acknowledgement; newer progress must remain authoritative.
+                            if value.is_null() && !client.state.project_icons.as_ref().is_some_and(|s|s.operations.iter().any(|o|o.op_id==g.op_id)) {
+                                self.error=Some("Outcome unknown: generation receipt unavailable. Do not retry automatically.".into());
+                                definitive_failure=true;
                             }
                         }
                         Ok(_) => {}
@@ -689,6 +677,7 @@ impl ProjectIcons {
                     if matching_project(&client.state,&g.expected).is_none() {
                         self.error=Some("The project binding or saved icon changed. This candidate cannot be used.".into());
                     } else if let (Some(staging), Some(manifest)) = (&op.staging_id,&op.manifest) {
+                        self.generation_preview=Some((g.op_id.clone(),staging.clone()));
                         self.preview = Some(Preview {project:g.project,expected:g.expected,staging_id:staging.clone(),manifest:manifest.clone(),recovered_alternative_id:None,variants:HashMap::new(),expires_at:lease()});
                     } else { self.error = Some("The generation completed without a preview".into()); }
                     changed = true;
@@ -700,6 +689,16 @@ impl ProjectIcons {
                 None if !g.reconcile && g.request.is_none() && self.error.is_some() => { changed=true; }
                 None => { self.generation=Some(g); }
             }
+        }
+        if self.generation_preview_invalid(client) {
+            self.generation_preview=None;
+            self.retire_preview_read();
+            if let Some(p)=self.preview.as_mut() {
+                p.expires_at=Some(std::time::Instant::now());
+                p.variants.clear();
+            }
+            self.error=Some("This generation preview is no longer available. Review current settings before generating again.".into());
+            changed=true;
         }
         if let Some(p) = self.preview.as_mut() {
             if let Some((edge, request, mut bytes)) = self.preview_read.take() {
@@ -867,21 +866,26 @@ mod tests {
         assert!(icons.preview.is_none());
     }
 
+    #[derive(Default)]
+    struct RecoveryWire { sent:Vec<yaac_protocol::rpc::Message>, inbox:VecDeque<yaac_protocol::rpc::Message> }
+    type SharedWire=std::rc::Rc<std::cell::RefCell<RecoveryWire>>;
+    struct RecoveryLink(SharedWire);
+    impl yaac_core::link::HubLink for RecoveryLink {
+        fn send(&mut self,m:yaac_protocol::rpc::Message){self.0.borrow_mut().sent.push(m);}
+        fn poll(&mut self)->Option<yaac_protocol::rpc::Message>{self.0.borrow_mut().inbox.pop_front()}
+    }
+    fn recorded_recovery()->(ProjectIcons,Client,ProjectIconExpectation,SharedWire) {
+        let (icons,fixture,expected)=recovery_fixture();
+        let wire=SharedWire::default();
+        let mut client=Client::new(Box::new(RecoveryLink(wire.clone())),crate::BUILD,yaac_protocol::ClientId::new("recovery-test"));
+        client.state=fixture.state;
+        (icons,client,expected,wire)
+    }
+
     #[test]
     fn opening_saved_attempt_queries_status_and_opens_ready_candidate_without_generating() {
         use yaac_protocol::rpc::Message;
-        use std::{cell::RefCell,rc::Rc};
-        #[derive(Default)]
-        struct Wire { sent:Vec<Message>, inbox:VecDeque<Message> }
-        struct Link(Rc<RefCell<Wire>>);
-        impl yaac_core::link::HubLink for Link {
-            fn send(&mut self,m:Message){self.0.borrow_mut().sent.push(m);}
-            fn poll(&mut self)->Option<Message>{self.0.borrow_mut().inbox.pop_front()}
-        }
-        let (mut icons,fixture,expected)=recovery_fixture();
-        let wire=Rc::new(RefCell::new(Wire::default()));
-        let mut client=Client::new(Box::new(Link(wire.clone())),crate::BUILD,yaac_protocol::ClientId::new("recovery-test"));
-        client.state=fixture.state;
+        let (mut icons,mut client,expected,wire)=recorded_recovery();
         icons.recover_generation(&mut client,&yaac_protocol::OpId::new("ready"));
         let request=icons.generation.as_ref().unwrap().request.clone().unwrap();
         {
@@ -897,18 +901,37 @@ mod tests {
         assert_eq!(preview.expected,expected);
         assert_eq!(preview.staging_id,"fixture-staging");
         assert!(icons.generation.is_none());
+
+        // A terminal receipt arriving while the restored preview is open invalidates its
+        // lease immediately instead of trusting a freshly started client-side timer.
+        let mut expired=op;
+        expired.state="expired".into(); expired.staging_id=None; expired.manifest=None;
+        wire.borrow_mut().inbox.push_back(Message::notification("hub/projectIcon/progress",json!(expired)));
+        client.pump();
+        icons.tick(&mut client);
+        assert!(icons.preview.as_ref().unwrap().expired());
+        assert!(icons.preview.as_ref().unwrap().variants.is_empty());
     }
 
     #[test]
-    fn stale_status_cannot_roll_back_a_terminal_notification() {
-        let (_,client,_)=recovery_fixture();
-        let mut snapshot=client.state.project_icons.unwrap();
-        let mut old=snapshot.operations.iter().find(|o|o.op_id.as_str()=="ready").unwrap().clone();
-        let terminal=snapshot.operations.iter_mut().find(|o|o.op_id.as_str()=="ready").unwrap();
-        terminal.state="cancelled".into();
-        old.state="generating".into();
-        apply_generation_receipt(&mut snapshot,old);
-        assert_eq!(snapshot.operations.iter().find(|o|o.op_id.as_str()=="ready").unwrap().state,"cancelled");
+    fn later_progress_in_same_pump_wins_over_status_in_either_direction() {
+        use yaac_protocol::rpc::Message;
+        for (older,newer) in [("generating","ready"),("ready","cancelled"),("ready","generating"),("generating","cancelled"),("ready","expired")] {
+            let (mut icons,mut client,_,wire)=recorded_recovery();
+            icons.recover_generation(&mut client,&yaac_protocol::OpId::new("ready"));
+            let request=icons.generation.as_ref().unwrap().request.clone().unwrap();
+            let mut op=client.state.project_icons.as_ref().unwrap().operations.iter().find(|o|o.op_id.as_str()=="ready").unwrap().clone();
+            op.state=older.into();
+            wire.borrow_mut().inbox.push_back(Message::Response{id:request,result:json!(op)});
+            op.state=newer.into();
+            if newer!="ready" {op.staging_id=None;op.manifest=None;}
+            wire.borrow_mut().inbox.push_back(Message::notification("hub/projectIcon/progress",json!(op)));
+            client.pump();
+            icons.tick(&mut client);
+            assert_eq!(client.state.project_icons.as_ref().unwrap().operations.iter().find(|o|o.op_id.as_str()=="ready").unwrap().state,newer);
+            assert_eq!(icons.preview.is_some(),newer=="ready");
+            assert_eq!(icons.generation.is_some(),newer=="generating");
+        }
     }
 
     #[test]
