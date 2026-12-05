@@ -94,18 +94,3 @@ internal object TimelineModel {
         TimelineEdge.Later -> (start + capacity).coerceAtMost(count - capacity)
     }
 }
-
-/** Move the filled jump pill above a protected request when room permits. */
-internal fun jumpPillTop(viewportHeight: Int, pillHeight: Int, protectedRows: List<IntRange>, gap: Int): Int {
-    val desired = (viewportHeight - pillHeight).coerceAtLeast(0)
-    var top = desired
-    for (row in protectedRows.sortedByDescending { it.first }) {
-        if (row.first < top + pillHeight && row.last >= top) {
-            val above = row.first - pillHeight - gap
-            // A viewport occupied entirely by a tall card still needs a jump route.
-            if (above < 0) return desired
-            top = above
-        }
-    }
-    return top
-}

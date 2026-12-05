@@ -14,7 +14,7 @@ Each checkbox is a Windows interaction or observable state for the Android scree
 - [x] **F03** Flat sticky machine/project/worktree headers with independent grouping switches, remembered collapse, count, and header actions even when collapsed. [07-ui.md § sidebar](../07-ui.md#sidebar) · Mockup frame A01a, A01b — Android: sticky headers, collapse, header menu by touch and hold, ⇅ grouping sheet (A01a-dark, A01b)
 - [x] **F04** Two-line rows show state, harness, relative time, title, branch, added/modified/deleted files, ahead/behind and direct-worker count. Preserve marks as text narrows. Non-git rows collapse to one line. [07-ui.md § sidebar](../07-ui.md#sidebar) · Mockup frame A01a — Android: two-line rows with harness logo, branch, counts, workers, read-only lock (A01a-dark, A01a-light)
 - [ ] **F05** Pinned projects, temporary discovered folders, muted and archived sections. Blocked muted threads resurface until answered. Archive clears pin and mute. [07-ui.md § sidebar](../07-ui.md#sidebar) · Mockup frame A01a, A02b — Android: built, not yet verified (pinned/temporary/muted/archived sections; check a blocked muted thread resurfacing and Archive clearing pin/mute)
-- [x] **F06** Select the open thread separately from keyboard focus and bulk selection. Children normally live in their parent’s panel. Orphan workers can surface in the fleet. [07-ui.md § sidebar](../07-ui.md#sidebar) · Mockup frame A01a, A03a — Android: open thread separate from the mark-tap selection (A03a)
+- [x] **F06** Select the open thread separately from keyboard focus and bulk selection. Children normally live in their parent’s panel. Orphan workers can surface in the fleet. [07-ui.md § sidebar](../07-ui.md#sidebar) · Mockup frame A01a, A03a — Android: open thread separate from the long-press selection (A03a)
 - [x] **F07** Group ordering by last message or natural title ascending/descending. Independently float needs-you and unseen. Hold reorder during interaction. [07-ui.md § sidebar](../07-ui.md#sidebar) · Mockup frame A01b — Android: ⇅ sheet with grouping, ordering, needs-you/unseen first (A01b)
 - [ ] **F08** Search collapsed groups and archived items. Fuzzy title/native ID search, more results, older per-project pages and per-target older search. Offline cache search. [07-ui.md § sidebar](../07-ui.md#sidebar) · Mockup frame A01d — Android: built, not yet verified (search and More results; check archived/collapsed hits and per-target older search on a real hub)
 - [x] **F09** Needs-you button cycles unresolved requests by recency, including hidden workers. Focus the visible ancestor copy or open its origin. [07-ui.md § sidebar](../07-ui.md#sidebar) · Mockup frame A09a, A09b — Android: verified: Needs you cycles Fix frame decoder and the hidden worker index-rebuild
@@ -30,7 +30,7 @@ Each checkbox is a Windows interaction or observable state for the Android scree
 
 ## Selection and moving threads
 
-- [x] **SEL01** **Desktop** Add/remove individual rows, extend range across groups, select all visible, clear. Keep selection on reorder and prune filtered rows. [07-ui.md § sidebar](../07-ui.md#sidebar) · Mockup frame A03a — Android: mark tap adds/removes, Select range/all/clear in the selection menu (A03a)
+- [x] **SEL01** **Desktop** Add/remove individual rows, extend range across groups, select all visible, clear. Keep selection on reorder and prune filtered rows. [07-ui.md § sidebar](../07-ui.md#sidebar) · Mockup frame A03a — Android: hold a row and choose Select thread, Select range/all/clear in the selection menu (A03a)
 - [x] **SEL02** Selection bar and context menu. Archive, mute, unmute, move or clear selected. Group and pinned header actions apply to listed rows. [07-ui.md § sidebar](../07-ui.md#sidebar) · Mockup frame A03a, A02b — Android: selection bar and its menu, bulk actions (A03a)
 - [x] **SEL03** Bulk archive eligibility, one confirmation with skipped reasons, per-thread failures/unknown outcomes. Bulk mute uses one duration dialog. [07-ui.md § sidebar](../07-ui.md#sidebar) · Mockup frame A03b, A02d — Android: bulk Archive with one confirmation and skip reasons (A03b)
 - [x] **SEL04** Pick same-machine project and worktree. Explain whether the underlying cwd changes next turn or only sidebar placement changes. [07-ui.md § sidebar](../07-ui.md#sidebar) · Mockup frame A03f, A03g — Android: Move sheet with refused reasons and the Move dialog (A03-move-targets, A03f)
@@ -292,7 +292,7 @@ the full list with search, grouping, project menus and pull-request badges.
 | Settings, Settings page, Graphics, Theme, Zoom in/out/reset | Open Settings from the thread list or strip. Use **Window** for Graphics and **Appearance** for theme and font size. |
 | New thread, New thread in this project | Tap **New** in the list or use the project’s **New Thread** action. Commander retains its current-project command for hardware-keyboard users. |
 | Rename, Copy thread ID, Pin, Mute, Archive, Delete, Dismiss, Fork, Take over, Move | Touch and hold a list row or open the thread menu. The header details include Copy thread ID, and the read-only banner offers Take over. |
-| Dismiss all in this temporary project, Move/Archive/Mute selected, Clear selection | Open the temporary project’s menu, or select rows by their state marks and use the selection bar and its menu. |
+| Dismiss all in this temporary project, Move/Archive/Mute selected, Clear selection | Open the temporary project’s menu, or select rows through their long-press menus and use the selection bar and its menu. |
 | Check for the latest, Continue (budget), Expand/Collapse all tool lines, Copy message | Use **Thread menu → Check for the latest**, **Expand all tool lines**, **Collapse all tool lines**, or **Copy last agent message**. The read-only/unknown request and budget surfaces also provide recovery and Continue where available. |
 | Focus composer, Send/Queue, Send now, New line, Stop, Attach, Paste, Model, Effort, Mode, Agents, Fast | Tap the field or composer controls. The Android keyboard inserts a new line; its selection menu pastes. |
 | Allow once, Allow for this thread, Deny, Answer the question | Use the request card’s decisions or answer form, including requests reached from Needs you. |
@@ -319,8 +319,7 @@ conveniences. P597 still applies to public content, request states and actions.
 The owner chose a flush first line for every thread, with the age at the right edge. On the
 second line, the spinner, needs-you mark, failure mark or unread dot precedes the provider
 icon when present. A quiet thread starts its second line at the provider icon. The worker
-count remains right-aligned on that line. Selection still has the state mark and the row’s
-long-press action.
+count remains right-aligned on that line. Open the row by tapping it, or hold it and choose **Select thread**. The compact mark is decorative; the row is the touch target.
 
 ## Functional parity follow-up
 

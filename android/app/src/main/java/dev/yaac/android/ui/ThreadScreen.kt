@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -51,7 +50,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.IntOffset
 import dev.yaac.android.core.StartupFrame
 import dev.yaac.android.core.double
 import dev.yaac.android.core.flag
@@ -194,25 +192,7 @@ fun ThreadScreen(
             if (showJump) {
                 val jumpEnabled = !historyAway || !page["loading"].flag()
                 val jumpShape = RoundedCornerShape(metrics.touch / 2)
-                // Keep the transcript visible on either side of the floating surface. Protect
-                // any request card underneath it when a clear slot higher up is available.
-                val jumpShift by remember(listState, density, metrics) {
-                    derivedStateOf {
-                        val layout = listState.layoutInfo
-                        val heightPx = with(density) { jumpHeight.roundToPx() }
-                        val protected = layout.visibleItemsInfo.mapNotNull { item ->
-                            val kind = visibleRowsById[item.key]?.get("kind").text ?: return@mapNotNull null
-                            if (!isTranscriptCard(kind) && kind != "request") return@mapNotNull null
-                            val top = item.offset - layout.viewportStartOffset
-                            top until top + item.size
-                        }
-                        val desired = (layout.viewportSize.height - heightPx).coerceAtLeast(0)
-                        val safe = dev.yaac.android.ui.transcript.jumpPillTop(layout.viewportSize.height, heightPx,
-                            protected, with(density) { metrics.xs.roundToPx() })
-                        safe - desired
-                    }
-                }
-                Row(Modifier.align(Alignment.BottomCenter).offset { IntOffset(0, jumpShift) }
+                Row(Modifier.align(Alignment.BottomCenter)
                     .onSizeChanged { jumpHeight = with(density) { it.height.toDp() } }.padding(bottom = metrics.xs)
                     .shadow(metrics.xs, jumpShape, clip = false)
                     .clip(jumpShape).background(c.raised)

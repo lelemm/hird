@@ -97,7 +97,7 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
     val listState = rememberLazyListState()
     val sections = sidebar["sections"].objects
 
-    // Selection (A03): a tap on a row's state mark adds or removes it (Ctrl+click); once there is
+    // Selection (A03): touch and hold a row, then choose Select thread; once there is
     // a selection, a tap anywhere on a row does. The controller learns it through sidebar.selection.
     var selection by remember { mutableStateOf(listOf<String>()) }
     var rangeMode by remember { mutableStateOf(false) }
@@ -263,7 +263,6 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
                             ThreadRow(row,
                                 selected = rid in selection,
                                 drag = dragHandler.takeUnless { startup.readOnly },
-                                onMark = if (startup.readOnly) null else { { toggle(rid) } },
                                 onOpen = { if (!startup.readOnly && selection.isNotEmpty()) toggle(rid) else { send("sidebar.open", mapOf("id" to rid)); openThread(rid) } },
                                 onHold = if (startup.readOnly) null else { { rowMenu = row } },
                                 prAction = { action, number -> send("pr.action", mapOf("id" to rid, "action" to action, "number" to number)) },
@@ -503,7 +502,7 @@ internal fun ListStateMark(tone: String?, fast: Boolean = false, ultrafast: Bool
 }
 
 @Composable
-private fun ThreadRow(row: JsonObject, selected: Boolean = false, onMark: (() -> Unit)? = null, drag: DragHandler? = null, onOpen: () -> Unit, onHold: (() -> Unit)?, prAction: (String, Int?) -> Unit, prOthers: () -> Unit, prMenu: () -> Unit) {
+private fun ThreadRow(row: JsonObject, selected: Boolean = false, drag: DragHandler? = null, onOpen: () -> Unit, onHold: (() -> Unit)?, prAction: (String, Int?) -> Unit, prOthers: () -> Unit, prMenu: () -> Unit) {
     val c = LocalYaac.current
     val type = LocalType.current
     val open = row["selected"].flag()
@@ -545,13 +544,9 @@ private fun ThreadRow(row: JsonObject, selected: Boolean = false, onMark: (() ->
             if (hasMeta) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(metrics.s), verticalAlignment = Alignment.CenterVertically) {
                     Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                        // A mark takes space on this line only. The row and its selection
-                        // menu keep their touch surfaces independently of the glyph size.
+                        // The row owns its touch target; its compact state glyph is decorative.
                         if (hasMark || unseen) {
-                            val select = if (onMark == null) Modifier else Modifier.clickable(
-                                role = Role.Button, onClickLabel = if (selected) "Deselect" else "Select", onClick = onMark,
-                            )
-                            Row(Modifier.then(select).heightIn(min = metrics.icon), verticalAlignment = Alignment.CenterVertically,
+                            Row(Modifier.heightIn(min = metrics.icon), verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(metrics.xs)) {
                                 if (selected) DesignIcon("check", c.text)
                                 else if (hasMark) ListStateMark(tone, fast = row["fast"].flag(), ultrafast = row["ultrafast"].flag())
