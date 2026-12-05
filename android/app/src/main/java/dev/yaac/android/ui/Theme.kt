@@ -144,7 +144,7 @@ val UiFont = FontFamily(
 val MonoFont = FontFamily(Font(R.font.yaac_mono, FontWeight.Normal))
 
 @Immutable
-class YaacType(scale: Float, design: JsonElement? = null, compact: Boolean = true, composer: Boolean = false) {
+class YaacType(private val scale: Float, private val design: JsonElement? = null, private val compact: Boolean = true, composer: Boolean = false, settings: Boolean = false) {
     private fun style(value: JsonElement?, size: Int, line: Int, scale: Float,
         family: FontFamily = UiFont, bold: Boolean = false) = TextStyle(
         fontFamily = family,
@@ -155,21 +155,38 @@ class YaacType(scale: Float, design: JsonElement? = null, compact: Boolean = tru
 
     private val type = design["type"]
     private val composerType = design["phone"]["composerType"]
-    val ui = if (composer) style(composerType["ui"], 14, 19, scale)
-        else style(type["ui"], 14, 20, scale)
+    private val settingsType = design["settings"]
+    val ui = when {
+        settings -> style(settingsType["androidBody"], 16, 24, scale)
+        composer -> style(composerType["ui"], 14, 19, scale)
+        else -> style(type["ui"], 14, 20, scale)
+    }
     val composerAction = ui.copy(fontSize = (composerType["actionSize"].double?.toFloat() ?: 15f).sp)
-    val small = style(type["caption"], 12, 16, scale)
+    val small = if (settings) style(settingsType["androidDetail"], 14, 20, scale)
+        else style(type["caption"], 12, 16, scale)
     val prose = when {
+        settings -> ui
         composer -> style(composerType["message"], 16, 23, scale)
         compact -> style(design["phone"]["message"], 16, 24, scale)
         else -> style(type["message"], 15, 22, scale)
     }
-    val rowTitle = style(type["rowTitle"], 14, 20, scale, bold = true)
+    val rowTitle = if (settings) ui.copy(fontWeight = FontWeight.Bold)
+        else style(type["rowTitle"], 14, 20, scale, bold = true)
     val title = style(type["title"], 20, 28, scale, bold = true)
     val heading = style(type["section"], 16, 24, scale, bold = true)
     val mono = if (composer) style(composerType["mono"], 13, 18, scale, MonoFont)
         else style(type["mono"], 13, 20, scale, MonoFont)
-    val monoSmall = style(type["caption"], 12, 16, scale, MonoFont)
+    val monoSmall = if (settings) small.copy(fontFamily = MonoFont)
+        else style(type["caption"], 12, 16, scale, MonoFont)
+
+    internal fun forSettings() = YaacType(scale, design, compact, settings = true)
+}
+
+@Composable
+internal fun SettingsTypography(content: @Composable () -> Unit) {
+    val type = LocalType.current
+    val settings = remember(type) { type.forSettings() }
+    CompositionLocalProvider(LocalType provides settings, content = content)
 }
 
 val LocalType = staticCompositionLocalOf { YaacType(1f) }

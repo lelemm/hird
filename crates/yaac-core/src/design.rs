@@ -295,6 +295,7 @@ pub mod control {
 /// The window's frame.
 pub mod settings {
     pub const NAV_WIDTH: f32 = 220.0;
+    pub const UPDATE_OVERLAY_MAX: f32 = 460.0;
     pub const NAV_CONTENT_EDGE: f32 = 20.0;
     pub const NAME_COLUMN_MIN: f32 = 200.0;
     pub const FACT_NAME_MAX_SHARE: f32 = 0.40;
@@ -556,6 +557,7 @@ pub fn metrics() -> Value {
             "logHeight": crate::running_commands::LOG_HEIGHT,
             "rowHeight": crate::running_commands::ROW_HEIGHT },
         "settings": { "navWidth": settings::NAV_WIDTH, "navContentEdge": settings::NAV_CONTENT_EDGE,
+            "androidBody": type_json(phone::MESSAGE), "androidDetail": type_json(text::UI), "updateOverlayMax": settings::UPDATE_OVERLAY_MAX,
             "nameColumnMin": settings::NAME_COLUMN_MIN, "factNameMaxShare": settings::FACT_NAME_MAX_SHARE, "choiceMax": settings::CHOICE_MAX,
             "choiceHitPad": settings::CHOICE_HIT_PAD,
             "choiceLabelMargin": settings::CHOICE_NAME_GAP - settings::CHOICE_HIT_PAD,

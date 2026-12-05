@@ -97,10 +97,16 @@ The top bars used throughout:
 - **List:** the YAAC mark · the Needs-you button "(!) 2" · the search field (searches threads only)
   · ⇅ (grouping and order) · ＋ New. At medium width the strip’s **Open thread list** control
   presents this list with search and grouping.
-- **Thread:** ← · title, state and location · the Needs-you button · ⋮ (the thread menu, including
-  Forward, history, the message timeline and the tool-line controls).
+- **Thread:** ← · title, state and location · the Needs-you button · ⋮ (thread actions, the
+  tool-line controls, and **Files, Terminal or Browser** when no side tab is open on a phone).
+  Android Back handles navigation. The left gutter handles the timeline.
 
 ### A01 — The list
+
+Idle thread titles and **Show older** share an inset. The age uses its natural width at the
+trailing edge, and the worker count follows the branch and git figures on the second line.
+Touch and hold a group heading for its actions. Adjacent empty groups fit on one row when
+space allows. Touch and hold an idle thread to select it for bulk actions.
 
 *Covers: Sidebar (07); 21, 35, 36, 44, 45, 60, 110; F-ids of the shell and fleet.*
 
@@ -213,12 +219,12 @@ list.
   · done`, `↗ [billing-service · devbox] "…" · delivered`, `⧗ Waiting for [pill] [pill]`,
   `↙ [pill] reported back`), and mesh lines `→ CI integration · delivered`, `← billing-service ·
   Migration merged…`.
-- **The pill** sits in a reserved lane on the right edge. It shows relation groups, arrows
-  while a message is in flight, the red exclamation on the worker that needs you, unseen
-  rings, dimmed finished agents, and "more (23) · 4 alive". Scroll the pill when the available
-  height is too short for all its entries.
+- **The pill** sits in a reserved lane on the right edge. It groups active and failed agents
+  and unread completions. It shows running spinners, waiting and failure marks, needs-you
+  marks, unread rings, and message direction. The overflow counts agents eligible for the rail.
+  Related agents still lists the completed and inactive agents. Scroll the pill when it is short.
 - **The timeline** uses dashes in the left gutter. Hold and scrub to preview a prompt, then
-  release on a dash to jump. The thread menu opens the full picker.
+  release on a dash to jump.
 
 **Frames:** A07a the orchestrator. A07b an agent call opened: the pills under **To**, the task in
 full, the receipt, **Result**, **Raw call**. A07c thirty agents, "more" in the pill.
@@ -308,7 +314,7 @@ A10d the budget notice. A10e the bypass confirmation. A10f the scope confirmatio
   when available.
 - **Message timeline**: dashes sit in the gutter with a longer dash for a visible prompt.
   Hold and scrub to see the prompt and time. Drag into an edge to page, then release on a
-  mark to jump. The thread menu offers the full timeline as a list.
+  mark to jump.
 
 **Frames:** A11a folded turns with one opened. A11b the failed turn. A11c pasted text, command
 and Context, opened. A11d an open tool call, and hidden reasoning. A11e a selection across two
@@ -322,8 +328,8 @@ messages, with the toolbar. A11f the timeline beside a long thread, with a dash 
   Edit opens the message in the composer with **Save** and **Cancel edit**.
 - The collapsible **Running commands** strip: who ran it, the target, the age, **Logs** (a live
   tail), and **Stop**.
-- "3 new messages ↓" below the transcript when you have scrolled up. It has its own row so
-  it leaves transcript content and actions unobstructed.
+- "3 new messages ↓" floats over the lower transcript when you have scrolled up. Only the
+  button has a fill. End padding lets the last message and request actions scroll above it.
 - The buttons sit on their own row under the field (the desktop's rule below 500 points): **+**
   attach, **Queue** (filled), **Send now** (touch and hold says whether it joins the turn or
   interrupts it), **Stop**. The field grows to five lines, then scrolls.
@@ -521,6 +527,10 @@ pinned Chat marked. A25e a JavaScript prompt.
 **Frames:** A26a the image viewer. A26b the artifact cards. A26c the mermaid preview.
 
 ### A27 — Settings
+
+Settings uses 16 sp body text and 14 sp secondary text at the default scale. Update details
+and status stack in narrow columns, and the Settings list scrolls inside the system insets.
+The in-page update cards are the only update surface while Settings is open.
 
 *Covers: 13, 13d, 17, 49, 67, 68; S01–S17, K02.* A list of pages: Targets, Providers,
 Appearance, Window, Terminal, Keyboard, Approvals, Notifications, Skills, Advanced, About. Each

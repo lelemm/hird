@@ -27,8 +27,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import dev.yaac.android.core.AppUpdates
@@ -72,48 +72,61 @@ fun CheckLatestOnce() {
 }
 
 private var latestAsked = false
+private var installWhenReady by mutableStateOf(false)
 
 /**
  * The cards over the list and the update page, at the bottom. **Later** hides them until what
  * is offered changes; a download in progress or ready is never hidden.
  */
 @Composable
-fun UpdateCardsOverlay(modifier: Modifier = Modifier) {
+fun UpdateCardsOverlay(modifier: Modifier = Modifier, visible: Boolean = true) {
     CheckLatestOnce()
+    PhoneInstallOnReady()
     val cards = rememberUpdateCards()
     val busy = AppUpdates.state !is State.Idle
     val signature = UpdateCards.signature(cards)
     var hidden by rememberSaveable { mutableStateOf<String?>(null) }
-    if (cards.isEmpty() && !busy) return
+    if (!visible || cards.isEmpty() && !busy) return
     if (hidden == signature && !busy) return
-    val c = LocalYaac.current
-    val type = LocalType.current
-    Column(modifier.fillMaxWidth().navigationBarsPadding().padding(12.dp).heightIn(max = 460.dp).clip(RoundedCornerShape(8.dp))
-        .background(c.raised).verticalScroll(rememberScrollState()).padding(16.dp)) {
-        UpdateCardList(cards, phoneCardAlways = busy)
-        if (!busy) TextAction("Later", modifier = Modifier.padding(top = 4.dp)) { hidden = signature }
+    SettingsTypography {
+        val c = LocalYaac.current
+        val metrics = LocalMetrics.current
+        Column(modifier.fillMaxWidth().navigationBarsPadding().padding(metrics.m).heightIn(max = metrics.dp("settings", "updateOverlayMax", 460f))
+            .clip(RoundedCornerShape(metrics.cardRadius)).background(c.raised)
+            .verticalScroll(rememberScrollState()).padding(metrics.panelInset)) {
+            UpdateCardList(cards, phoneCardAlways = busy)
+            if (!busy) TextAction("Later", modifier = Modifier.padding(top = metrics.xs)) { hidden = signature }
+        }
     }
 }
 
 /** Settings: Check for updates, then the same cards. */
 @Composable
-fun UpdatesRow() {
+fun UpdatesRow(required: Boolean = false, inset: Dp = LocalMetrics.current.dp("settings", "navContentEdge", 20f)) {
     val c = LocalYaac.current
     val type = LocalType.current
     val cards = rememberUpdateCards()
-    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
-        Row(Modifier.fillMaxWidth().clickable { AppUpdates.checkLatest() }.heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
+    val metrics = LocalMetrics.current
+    Column(Modifier.fillMaxWidth().padding(horizontal = inset)) {
+        Row(Modifier.fillMaxWidth().clickable {
+            val ownBuild = AppUpdates.ownBuild?.number
+            val hubBuild = AppUpdates.hubBuild?.number
+            if (required && ownBuild != null && hubBuild != null && hubBuild > ownBuild && cards.none { it is Card.Phone }) {
+                AppUpdates.check(forHub = true)
+            } else AppUpdates.checkLatest()
+        }.heightIn(min = metrics.twoLine)
+            .padding(vertical = metrics.xs), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                T("Check for updates", type.ui.copy(fontSize = 16.sp))
+                T("Check for updates", type.ui)
                 val hubs = YaacRuntime.ordered.filter { it.hub != null }
                 val builds = hubs.mapNotNull { rt -> rt.store.view("shell")["hub"]["build"].text?.let { if (hubs.size > 1) "${rt.name} $it" else "hub $it" } }
                 T((listOf("This app ${AppUpdates.ownBuild ?: "?"}") + builds).joinToString(" · ")
                     + (AppUpdates.latestBuild?.let { " · latest $it" } ?: ""), type.small, c.muted)
             }
         }
-        if (cards.isEmpty() && AppUpdates.state is State.Idle)
-            T("Everything is on the same build.", type.small, c.muted)
-        else UpdateCardList(cards, phoneCardAlways = AppUpdates.state !is State.Idle)
+        if (cards.isNotEmpty() || AppUpdates.state !is State.Idle) {
+            UpdateCardList(cards, phoneCardAlways = AppUpdates.state !is State.Idle)
+        } else if (!required) T("Everything is on the same build.", type.small, c.muted)
         Box(Modifier.height(12.dp))
     }
 }
@@ -130,7 +143,7 @@ private fun UpdateCardList(cards: List<Card>, phoneCardAlways: Boolean) {
         val rt = YaacRuntime.running[card.key] ?: continue
         val drafts = remember(card.key) { mutableStateMapOf<String, String>() }
         Column(Modifier.fillMaxWidth().padding(top = 12.dp)) {
-            T("Update YAAC on ${card.name}", type.ui.copy(fontSize = 15.sp))
+            T("Update YAAC on ${card.name}", type.ui)
             val row = card.row
             // The hub controller's own row: the button with its confirmation, then each step
             // the hub reports, or the reason it refused (an unsupported host says why).
@@ -149,10 +162,39 @@ private fun PhoneCard(card: Card.Phone, hubCount: Int) {
     val type = LocalType.current
     val c = LocalYaac.current
     Column(Modifier.fillMaxWidth()) {
-        T(UpdateCards.phoneTitle(card), type.ui.copy(fontSize = 15.sp))
+        T(UpdateCards.phoneTitle(card), type.ui)
         T(UpdateCards.phoneDetail(card, AppUpdates.ownBuild, hubCount), type.small, c.muted, modifier = Modifier.padding(top = 2.dp))
         Box(Modifier.padding(top = 8.dp)) { PhoneProgress(card) }
     }
+}
+
+/** Keep the user's install request alive when Settings replaces the floating card. */
+@Composable
+private fun PhoneInstallOnReady() {
+    val context = LocalContext.current
+    val canInstall = rememberCanInstall()
+    val state = AppUpdates.state
+    LaunchedEffect(state, canInstall, installWhenReady) {
+        if (installWhenReady && canInstall && state is State.Ready && context is Activity) {
+            installWhenReady = false
+            AppUpdates.install(context, state)
+        }
+    }
+}
+
+@Composable
+private fun rememberCanInstall(): Boolean {
+    val context = LocalContext.current
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    var canInstall by remember(context) { mutableStateOf(AppUpdates.canInstall(context)) }
+    DisposableEffect(context, lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) canInstall = AppUpdates.canInstall(context)
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    return canInstall
 }
 
 /**
@@ -165,22 +207,8 @@ private fun PhoneProgress(card: Card.Phone?) {
     val c = LocalYaac.current
     val type = LocalType.current
     val context = LocalContext.current
-    var installWhenReady by rememberSaveable { mutableStateOf(false) }
-    var canInstall by remember { mutableStateOf(AppUpdates.canInstall(context)) }
-    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
-    DisposableEffect(lifecycle) {
-        val observer = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_RESUME) canInstall = AppUpdates.canInstall(context) }
-        lifecycle.addObserver(observer)
-        onDispose { lifecycle.removeObserver(observer) }
-    }
+    val canInstall = rememberCanInstall()
     val s = AppUpdates.state
-    // The tap that started the download also installs: once ready and allowed, open the installer.
-    LaunchedEffect(s, canInstall, installWhenReady) {
-        if (installWhenReady && canInstall && s is State.Ready) {
-            installWhenReady = false
-            (context as? Activity)?.let { AppUpdates.install(it, s) }
-        }
-    }
     val start = { b: String -> installWhenReady = true; AppUpdates.downloadUpdate(context.applicationContext, b) }
     when (s) {
         State.Idle -> card?.let { PrimaryButton("Update") { start(it.build.toString()) } }

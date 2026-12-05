@@ -125,6 +125,17 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, ctx: Option<&egui::Context
             "more": more, "firstHiddenId": first_hidden,
         })
     }).collect();
+    let android_pill = (app.ui.platform == yaac_core::input::Platform::Android).then(|| {
+        let pill = agents::activity_pill(&panel, agents::PILL_MAX);
+        let first_hidden = agents::clusters(&panel).into_iter().flat_map(|group| group.rows)
+            .find(|row| agents::activity_pill_row(row) && !pill.shows(row))
+            .map(row_id);
+        json!({
+            "rowIds": pill.clusters.iter().flat_map(|group| group.rows.iter()).map(|row| row_id(row)).collect::<Vec<_>>(),
+            "hidden": pill.more.hidden, "alive": pill.more.alive, "needsYou": pill.more.needs_you,
+            "firstHiddenId": first_hidden,
+        })
+    });
     let compact = agents::compact_trigger(&panel);
     let spawned_by = yaac_core::row_view::spawned_by(&panel);
     let budget = panel.budget.as_ref().map(|b| {
@@ -169,7 +180,7 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, ctx: Option<&egui::Context
             "showFewer": agents::SHOW_FEWER },
         "cardGroups": card_groups, "canMarkReadCard": can_mark_read_card,
         "siblings": agents::sibling_rows(&panel).into_iter().map(|r| row(app, r, now)).collect::<Vec<_>>(),
-        "pills": pills, "compact": compact, "title": agents::RELATED_AGENTS,
+        "pills": pills, "pill": android_pill, "compact": compact, "title": agents::RELATED_AGENTS,
         "budgetPill": panel.budget.as_ref().is_some_and(|b| b.exhausted).then_some(json!({
             "glyph": yaac_core::design::icon::PAUSED, "tip": agents::BUDGET_PILL_TIP,
         })),

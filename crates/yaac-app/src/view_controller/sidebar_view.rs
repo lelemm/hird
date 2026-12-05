@@ -630,8 +630,11 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, selection_epoch: u64) -> V
                     "secondary": action(&format!("section.olderPin:{}", key.address()), "Pin thread", true),
                 }),
             }).collect::<Vec<_>>()).unwrap_or_default();
+        let empty_group = !desktop && s.kind == SectionKind::Group && s.count == 0 && !s.collapsed
+            && s.discovery.is_none() && older.is_empty()
+            && s.header.as_ref().is_some_and(|h| !h.temporary && h.connection.is_none() && !h.retry && !h.older_daemon);
         json!({ "id": s.id, "header": header, "rows": rows, "collapsed": s.collapsed, "drop": drop,
-            "sessions": sessions, "older": older })
+            "sessions": sessions, "older": older, "emptyGroup": empty_group })
     };
     let groups: Vec<_> = sections.iter().map(|s| group(s, false)).collect();
     let rail_groups = crate::sidebar::sections_for_query(app, map, now, "").iter()

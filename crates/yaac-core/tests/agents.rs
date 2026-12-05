@@ -167,6 +167,26 @@ fn the_panel_state_machine_and_the_pill() {
     assert!(!p.in_flight());
 }
 
+#[test]
+fn the_android_rail_keeps_live_failed_and_unread_done_agents_only() {
+    use yaac_core::agents::{PILL_MAX, activity_pill};
+    let (c, _) = boot();
+    let map = AttentionMap::compute(&c.state);
+    let mut panel = agents_panel(&c.state, &map, &threads::orchestrator()).unwrap();
+    panel.workers.iter_mut().find(|r| r.title == "billing-service").unwrap().display.unseen = true;
+    panel.contacts.iter_mut().find(|r| r.title == "Release notes").unwrap().display.mark = Mark::Failed;
+    let read = panel.workers.iter().find(|r| r.title == "users-service").unwrap();
+    let all = activity_pill(&panel, PILL_MAX);
+    assert!(!all.shows(read));
+    for name in ["index-rebuild", "search-service", "CI integration", "Release notes", "billing-service"] {
+        assert!(all.shows(panel.all().find(|r| r.title == name).unwrap()), "{name}");
+    }
+    assert_eq!(all.icons(), 5);
+    let compact = activity_pill(&panel, 3);
+    assert_eq!((compact.icons(), compact.more.hidden, compact.more.alive), (3, 2, 0));
+    assert!(panel.all().any(|r| std::ptr::eq(r, read)));
+}
+
 fn line(turns_used: u32, since: u64, limit: Option<u64>, exhausted: bool) -> BudgetLine {
     BudgetLine {
         turns_used,

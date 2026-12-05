@@ -3,20 +3,17 @@ package dev.yaac.android.ui.transcript
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -46,8 +43,11 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import dev.yaac.android.core.double
 import dev.yaac.android.core.flag
 import dev.yaac.android.core.get
@@ -74,9 +74,9 @@ internal data class TimelineFrame(
 }
 
 class TimelineState {
-    var pickerOpen by mutableStateOf(false)
     internal var active by mutableStateOf<String?>(null)
     internal var manualStart by mutableStateOf<TimelineAnchor?>(null)
+    internal var accessibilityCursor by mutableStateOf<String?>(null)
     internal var fingerY by mutableFloatStateOf(0f)
     internal var height by mutableFloatStateOf(0f)
     internal var frame: TimelineFrame? = null
@@ -177,7 +177,7 @@ fun TimelineOverlay(
     listState: LazyListState? = null,
     hasOlderPage: Boolean = false,
     historyAway: Boolean = false,
-    onPick: ((String) -> Unit)? = null,
+    onPick: (String) -> Unit,
 ) {
     val c = LocalYaac.current
     val m = LocalMetrics.current
@@ -218,14 +218,20 @@ fun TimelineOverlay(
     val label = timeline["label"].text ?: "Message timeline"
     val selected = state.active?.let(index::get)
     BackHandler(enabled = state.active != null) { state.cancel() }
-    if (state.pickerOpen && onPick != null) {
-        val initial = frame?.restingStart ?: 0
-        TimelinePicker(label, index.entries, initial, onDismiss = { state.pickerOpen = false }) { id ->
-            state.pickerOpen = false
-            onPick(id)
-        }
-    }
     if (frame == null) return
+
+    // The same gutter navigates by adjacent prompt for a screen reader's custom actions.
+    // It has no separate visible entry, and ordinary pointer input stays with the scrub gesture.
+    val visible = first ?: if (atEnd) index.entries.lastIndex else frame.restingStart
+    val previous = index.adjacentPrompt(state.accessibilityCursor, visible, later = false)
+    val next = index.adjacentPrompt(state.accessibilityCursor, visible, later = true)
+    Box(Modifier.width(m.gutter).fillMaxHeight().semantics {
+        contentDescription = label
+        customActions = listOfNotNull(
+            previous?.let { prompt -> CustomAccessibilityAction("Previous message") { onPick(prompt.id); true } },
+            next?.let { prompt -> CustomAccessibilityAction("Next message") { onPick(prompt.id); true } },
+        )
+    })
 
     val start = frame.windowStart(state.manualStart)
     val end = start + frame.geometry.capacity
@@ -307,29 +313,6 @@ private fun TimelinePreview(entry: TimelineEntry, counts: List<String>, fingerY:
         layout(constraints.maxWidth, constraints.maxHeight) {
             val y = (fingerY.roundToInt() - card.height / 2).coerceIn(0, constraints.maxHeight - card.height)
             card.place(left, y)
-        }
-    }
-}
-
-@Composable
-private fun TimelinePicker(
-    label: String, entries: List<TimelineEntry>, initial: Int, onDismiss: () -> Unit, onPick: (String) -> Unit,
-) {
-    val c = LocalYaac.current
-    val type = LocalType.current
-    val m = LocalMetrics.current
-    Dialog(onDismissRequest = onDismiss) {
-        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(m.modalRadius)).background(c.raised)) {
-            T(label, type.heading, modifier = Modifier.padding(horizontal = m.l, vertical = m.m))
-            LazyColumn(Modifier.weight(1f, fill = false), state = rememberLazyListState(initial)) {
-                items(entries, key = { it.id }) { entry ->
-                    Column(Modifier.fillMaxWidth().heightIn(min = m.touch).clickable { onPick(entry.id) }
-                        .padding(horizontal = m.l, vertical = m.s)) {
-                        T(entry.title.ifBlank { label }, type.ui)
-                        entry.stamp?.let { T(it, type.small, c.muted) }
-                    }
-                }
-            }
         }
     }
 }
