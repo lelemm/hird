@@ -1006,9 +1006,21 @@ fn project_timeline(app: &YaacApp, transcript: &yaac_core::transcript::Transcrip
         .map_or(0.0, |(_, height)| height - 2.0 * tl::END_INSET);
     let layout = tl::marker_layout(&markers, height);
     let stamps: Vec<_> = markers.iter().map(|marker| marker.at.map(|at| yaac_core::time::message_time(app.now(), at, app.zone))).collect();
+    let android = app.ui.platform == yaac_core::input::Platform::Android;
     let entries: Vec<_> = markers.iter().zip(&stamps).map(|(marker, stamp)| {
-        json!({ "id": marker.item, "title": marker.title, "stamp": stamp, "boundary": marker.prompt.is_none() })
+        let mut entry = json!({ "id": marker.item, "title": marker.title, "stamp": stamp, "boundary": marker.prompt.is_none() });
+        if android && let Some(item) = transcript.item(marker.item) {
+            entry["rowId"] = json!(row_id(item));
+        }
+        entry
     }).collect();
+    if android {
+        // Android owns the viewport and input. Send the full chronological index and the
+        // fixed-pitch window spec so scrubbing stays local to the display frame.
+        return json!({ "label": tl::LABEL, "entries": entries, "windowPitch": tl::WINDOW_PITCH,
+            "pageLabels": { "earlierPrompts": tl::EARLIER_PROMPTS, "laterPrompts": tl::LATER_PROMPTS,
+                "earlierMarks": tl::EARLIER_MARKS, "laterMarks": tl::LATER_MARKS } });
+    }
     let geometry = tl::cells(&layout, height);
     let cells: Vec<_> = geometry.iter().map(|cell| {
         let mut group = vec![json!({ "type": "header", "label": tl::group_title(&markers[cell.prompts.clone()]) })];
@@ -1343,9 +1355,20 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
     }
     if name == "transcript.prompt" {
         let id = ItemId::new(string(p, "id"));
-        if app.client.state.transcripts.get(&k).and_then(|t| t.prompts.as_ref())
-            .is_some_and(|prompts| prompts.iter().any(|p| p.item_id == id))
-        {
+        let indexed = app.client.state.transcripts.get(&k).and_then(|t| t.prompts.as_ref())
+            .is_some_and(|prompts| prompts.iter().any(|p| p.item_id == id));
+        let local = !indexed && app.ui.platform == yaac_core::input::Platform::Android
+            && app.client.state.transcripts.get(&k).is_some_and(|t| {
+                if t.item(&id).is_none() {
+                    return false;
+                }
+                let state = &app.client.state;
+                let map = AttentionMap::compute(state);
+                let blocks = activity::blocks_with_wakes(state, &map, &k, &app.ui.expansion);
+                let prompts = yaac_core::timeline::entries(t, &blocks);
+                yaac_core::timeline::markers(t, &prompts, &blocks).iter().any(|marker| marker.item == &id)
+            });
+        if indexed || local {
             app.ui.focus_wake = None;
             app.ui.focus_card = None;
             app.ui.scroll_to = Some(id.clone());
@@ -1719,6 +1742,27 @@ pub(super) fn diff(old: &Value, new: &mut Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn android_timeline_projects_and_opens_loaded_compaction_boundaries() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        crate::screenshot::setup(&mut app, "feedback-960-compaction");
+        app.ui.platform = yaac_core::input::Platform::Android;
+        let mut md = super::super::markdown_view::MarkdownView::default();
+        let map = AttentionMap::compute(&app.client.state);
+        let projection = view(&app, &map, &mut md);
+        let marks = projection["timeline"]["entries"].as_array().unwrap();
+        let ids: Vec<_> = marks.iter().map(|mark| string(mark, "id")).collect();
+        assert_eq!(ids, ["c-prompt-1", "compact-between", "c-prompt-2", "compact-mid"]);
+        assert_eq!(marks[3]["rowId"], "compact-mid");
+        assert_eq!(marks[3]["boundary"], true);
+
+        command(&mut app, "transcript.prompt", &json!({ "id": "compact-mid" })).unwrap();
+        assert_eq!(view(&app, &map, &mut md)["focusId"], "compact-mid");
+        command(&mut app, "transcript.prompt", &json!({ "id": "c-prompt-1" })).unwrap();
+        assert_eq!(view(&app, &map, &mut md)["focusId"], "c-prompt-1");
+    }
 
     #[test]
     fn android_projects_wake_control_without_a_live_turn_and_preserves_delivery_and_outcome() {

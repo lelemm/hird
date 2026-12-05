@@ -1,68 +1,87 @@
 package dev.yaac.android.ui.transcript
 
-import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/**
- * The scrub timeline (A11f, the phone's form of the desktop's prompt dashes): hidden until a
- * finger is held still at the transcript's left edge, then scrubbed up and down.
- * Pure: the composable feeds it positions in pixels.
- */
-object TimelineModel {
-    /** How long a finger must stay still at the edge before the timeline opens. */
+/** Fixed-pitch P591 geometry, using the shared rail metrics in local pixels. */
+internal data class TimelineGeometry(
+    val height: Float,
+    val inset: Float,
+    val pitch: Float,
+    val band: Float,
+    val capacity: Int,
+) {
+    private val firstY = (height - pitch * (capacity - 1)) / 2f
+
+    fun yOf(slot: Int): Float = firstY + slot * pitch
+    fun slotAt(y: Float): Int = ((y - firstY) / pitch).roundToInt().coerceIn(0, capacity - 1)
+
+    fun edgeAt(y: Float): TimelineEdge? = when {
+        band <= 0f -> null
+        y < inset + band -> TimelineEdge.Earlier
+        y >= height - inset - band -> TimelineEdge.Later
+        else -> null
+    }
+}
+
+internal enum class TimelineEdge { Earlier, Later }
+
+internal data class TimelineAnchor(val id: String, val index: Int)
+
+internal data class TimelineEntry(
+    val id: String,
+    val rowId: String,
+    val title: String,
+    val stamp: String?,
+    val boundary: Boolean,
+)
+
+internal class TimelineIndex(val entries: List<TimelineEntry>) {
+    private val ids = entries.mapIndexed { i, entry -> entry.id to i }.toMap()
+    val loadedRows = entries.mapIndexed { i, entry -> entry.rowId to i }.toMap()
+    private val promptCounts = IntArray(entries.size + 1).apply {
+        entries.forEachIndexed { i, entry -> this[i + 1] = this[i] + if (entry.boundary) 0 else 1 }
+    }
+
+    operator fun get(id: String): TimelineEntry? = ids[id]?.let(entries::get)
+    fun anchorAt(i: Int) = TimelineAnchor(entries[i].id, i)
+    fun position(anchor: TimelineAnchor?): Int = anchor?.let { ids[it.id] ?: it.index } ?: 0
+    fun countPrompts(start: Int, end: Int): Int = promptCounts[end] - promptCounts[start]
+}
+
+internal object TimelineModel {
     const val HOLD_MS = 500L
 
-    /** Whether a touch that went down at [x] (px) starts in the edge zone of [edgePx]. */
-    fun inEdge(x: Float, edgePx: Float): Boolean = x in 0f..edgePx
-
-    /**
-     * The prompt under a finger at [y] (px) on a track running from [top] to [top] + [height].
-     * Prompts are spread evenly, oldest at the top; outside the track, the nearest end.
-     */
-    fun indexAt(y: Float, top: Float, height: Float, count: Int): Int {
-        if (count <= 0) return -1
-        if (count == 1 || height <= 0f) return 0
-        val t = ((y - top) / height).coerceIn(0f, 1f)
-        return (t * (count - 1)).roundToInt()
+    fun geometry(
+        count: Int, height: Float, inset: Float, pitch: Float, pageBand: Float,
+    ): TimelineGeometry? {
+        val usable = height - 2 * inset
+        if (count == 0 || usable <= 0f) return null
+        val band = if (count * pitch > usable) minOf(pageBand, usable / 3f) else 0f
+        val capacity = ((usable - 2 * band) / pitch).toInt().coerceIn(1, count)
+        return TimelineGeometry(height, inset, pitch, band, capacity)
     }
 
-    /** The centre (px) of prompt [index]'s dash on the same track. */
-    fun yOf(index: Int, top: Float, height: Float, count: Int): Float =
-        if (count <= 1) top + height / 2 else top + height * index / (count - 1)
-
-    /**
-     * How much a dash grows (0 = resting, 1 = the one under the finger): a smooth falloff
-     * over [reach] neighbours, so the dashes swell around the finger as it moves.
-     */
-    fun swell(index: Int, active: Int, reach: Int = 3): Float {
-        if (active < 0) return 0f
-        val d = abs(index - active)
-        if (d > reach) return 0f
-        val x = 1f - d.toFloat() / (reach + 1)
-        return x * x
+    /** Match core's follow mode: retain the start until the visible prompt span needs a shift. */
+    fun follow(
+        count: Int, capacity: Int, previous: Int?, visible: IntRange?,
+        atStart: Boolean, atEnd: Boolean,
+    ): Int {
+        val lastStart = count - capacity
+        val preferred = when {
+            atEnd -> lastStart
+            atStart -> 0
+            previous != null -> previous
+            visible != null -> visible.first - (capacity - (visible.last - visible.first + 1)).coerceAtLeast(0) / 2
+            else -> 0
+        }
+        if (visible == null) return preferred.coerceIn(0, lastStart)
+        val high = minOf(visible.first, lastStart)
+        val low = (visible.last + 1 - capacity).coerceIn(0, high)
+        return preferred.coerceIn(low, high)
     }
 
-    /** [swell] around a fractional position, for the animated ripple. */
-    fun swellAt(index: Int, position: Float, reach: Int = 3): Float {
-        if (position < 0f) return 0f
-        val d = abs(index - position)
-        if (d > reach + 1) return 0f
-        val x = (1f - d / (reach + 1)).coerceAtLeast(0f)
-        return x * x
-    }
-
-    /**
-     * Which dashes to draw when there are more prompts than fit at [minGapPx]: every prompt's
-     * index when they fit, otherwise an even sample that always keeps the first, the last and
-     * the active one.
-     */
-    fun visibleDashes(count: Int, height: Float, minGapPx: Float, active: Int): List<Int> {
-        if (count <= 0) return emptyList()
-        val fit = if (minGapPx <= 0f) count else (height / minGapPx).toInt().coerceAtLeast(2)
-        if (count <= fit) return (0 until count).toList()
-        val picked = sortedSetOf(0, count - 1)
-        for (k in 0 until fit) picked += ((count - 1).toFloat() * k / (fit - 1)).roundToInt()
-        if (active in 0 until count) picked += active
-        return picked.toList()
+    fun page(start: Int, count: Int, capacity: Int, edge: TimelineEdge): Int = when (edge) {
+        TimelineEdge.Earlier -> (start - capacity).coerceAtLeast(0)
+        TimelineEdge.Later -> (start + capacity).coerceAtMost(count - capacity)
     }
 }
