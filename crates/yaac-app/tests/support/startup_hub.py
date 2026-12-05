@@ -68,6 +68,10 @@ class Attach(socketserver.StreamRequestHandler):
                      [i for i in range(120, 0, -1) if not (1 <= i <= 4 or 41 <= i <= 44)])
             ids = pages[page] if page < len(pages) else []
             rows = [summary(i, changed) for i in ids if not (changed and i == 118)]
+            if self.server.large_history and page == 2:
+                archived = summary(122, changed)
+                archived["archived"] = True
+                rows.append(archived)
             if changed and page == 2:
                 new = summary(1, False)
                 new.update(id="t121", title="Conversation 121")
@@ -78,9 +82,20 @@ class Attach(socketserver.StreamRequestHandler):
                                         backend="daemon", store={}, status="ready", revision=1)])
         if method == "project/list":
             return dict(projects=PROJECTS)
+        if method in ("thread/subscribe", "thread/read") and self.server.request_log is not None:
+            with self.server.request_log.open("a") as log:
+                log.write(f"{method} {params['threadId']}\n")
         if method == "thread/subscribe":
             return dict(mode="reset", epoch=1, headSeq=2, control="free")
         if method == "thread/read":
+            if self.server.large_history:
+                thread = params["threadId"]
+                items = [
+                    dict(id=f"msg-{i}", turnId=f"turn-{i}", kind="agentMessage", status="completed",
+                         text=f"{thread} saved message {i}: " + ("Synthetic conversation text. " * 13))
+                    for i in range(120, 0, -1)
+                ]
+                return dict(position=dict(epoch=1, seq=120), items=items)
             time.sleep(.18)
             return dict(position=dict(epoch=1, seq=2), items=[
                 dict(id="a1", turnId="turn-a", kind="agentMessage", status="completed",
@@ -103,6 +118,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--unix", type=Path)
     parser.add_argument("--revision-file", type=Path)
+    parser.add_argument("--large-history", action="store_true")
+    parser.add_argument("--request-log", type=Path)
     args = parser.parse_args()
     if args.unix is not None:
         server = UnixServer(str(args.unix), Attach)
@@ -118,6 +135,8 @@ def main():
         endpoint = f"127.0.0.1:{server.server_address[1]}"
     with server:
         server.revision_file = args.revision_file
+        server.large_history = args.large_history
+        server.request_log = args.request_log
         print(endpoint, flush=True)
         server.serve_forever()
 

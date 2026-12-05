@@ -60,6 +60,17 @@ class StartupSnapshotTest {
         assertFalse(FrameJson.parseToJsonElement(fresh)["startupStale"].flag())
     }
 
+    @Test fun cachedThreadsUseOnlyTheReadOnlyPreviewCommand() {
+        assertEquals("sidebar.preview", startupPreviewCommand(true, "sidebar.open"))
+        assertEquals(null, startupPreviewCommand(true, "sidebar.action"))
+        assertEquals(null, startupPreviewCommand(false, "sidebar.open"))
+        val command = controllerCommand(startupPreviewCommand(true, "sidebar.open")!!, JsonNull, true, 0)
+        val frame = FrameJson.parseToJsonElement(command)
+        assertEquals("sidebar.preview", frame["command"].text)
+        assertTrue(frame["startupStale"].flag())
+        assertEquals(0L, frame["startupRevision"].long)
+    }
+
     @Test fun sharesWaitForFreshChoicesAndKeepArrivalOrder() {
         val first = PendingShare(Share("first", listOf("/cache/shared/one")))
         val second = PendingShare(Share("second", emptyList()))

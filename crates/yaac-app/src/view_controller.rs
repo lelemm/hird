@@ -539,6 +539,14 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
                 let command = string(&frame, "command");
                 let payload = &frame["payload"];
                 let stale = app.startup_frame_pending() || app.startup_loading() || frame["startupStale"] == true;
+                if command == "sidebar.preview" {
+                    if frame["startupStale"] == true && frame["startupRevision"].as_u64() == Some(app.startup_revision())
+                        && let Some(key) = ThreadKey::from_address(&Address(string(payload, "id").to_owned()))
+                    {
+                        once |= app.preview_startup_thread(&key);
+                    }
+                    continue;
+                }
                 if !yaac_core::startup::frame_command_allowed(stale, frame["startupRevision"].as_u64(), app.startup_revision(), command) {
                     continue;
                 }

@@ -79,18 +79,31 @@ atomically replaces it after a current shell has been painted. Android stores it
 app's cache directory, one slot per saved hub. A missing, incompatible, oversized or
 unreadable file takes the ordinary attach path.
 
-The saved view includes project groups, the visible ordering, pin and unread flags,
-attention counts, the last selected conversation and its recent conversational text. The
-cached tail is capped at 12 items and 16 KiB of text. The full file is capped at 8 MiB.
+The saved shell includes every non-archived conversation in the known index, project
+groups, their visible ordering, pin and unread flags, attention counts, and the last
+selected conversation. The selected conversation's newest page is stored with the
+shell. The other pages use separate files, loaded only when the reader opens that
+conversation. Once the current shell is ready, the client fills missing pages and
+refreshes changed ones a page at a time through the attach protocol. Live
+conversation views manage subscriptions and seen status separately. Files for removed or archived
+conversations expire when the reconciled shell is saved.
+
+The saved page takes ordinary user and agent text from the newest history window
+under the P596 initial limits of 120 items and 64 KiB of text per conversation. The shell has a separate 32 MiB
+limit.
 The snapshot stores display metadata, thread titles and a limited portion of ordinary
 user and agent message text of the kind already stored in the hub's local transcript
 cache. A title or message can contain sensitive text pasted by the user. The projection
 omits connection credentials, account metadata, structured request bodies and answers,
 tool data, attachments, drafts and journal positions. On Unix the snapshot file has
-mode 0600, and Android stores it inside the app-private cache directory. The hub's
+mode 0600, and Android stores it inside the app-private cache directory. Windows
+stores it in the user's local application data directory by default. On Windows,
+any override via `YAAC_DATA_DIR` must point to a directory private to that user. The hub's
 cache remains hub-owned.
 
-A saved frame is read-only. The real controller attaches through the ordinary protocol
+A saved frame allows switching between saved conversations. That navigation stays
+local until the selection can be checked against the current index. All actions
+that change hub state wait for a fresh view. The real controller attaches through the ordinary protocol
 and applies replies and notifications in the background. The controller publishes the
 current shell together once the index, projects, view preferences, inbox and initial
 conversation load are ready. A removed row disappears and a new row follows existing rows
@@ -104,13 +117,33 @@ notifications use the live feed and its existing revision checks throughout.
 
 #### Startup measurements
 
+The expanded cache was tested with 120 non-archived conversations, each with a
+120-item newest page. The cached pages occupy 7.03 MB in total. The first frame
+reads the shell and its selected page. The other bodies stay on disk until opened.
+
+| Current startup check | First row without cache | First row from cache | Populated layouts in the first 2 s |
+| --- | ---: | ---: | ---: |
+| egui OpenGL on WSL Xvfb, median of three cold processes | 706 ms | 104 ms | 3 → 2 |
+| Android native controller on WSL, two messages per page | 602–604 ms | 35–42 ms | 3 → 2 |
+
+The egui measurement excludes a project-only frame in the baseline. At handoff
+the cached row order was preserved apart from the removed row. Text brightened
+as the live controls became available, with the same rows and positions. The
+native controller measurement observes serialized frames before Compose. In the
+full 120-page test its first saved shell arrived after 36–37 ms, and an unopened
+saved page was emitted about 155 ms after selection, before the refreshed index
+arrived. The fixture confirmed that warming those pages issued only history reads.
+
+The earlier startup measurements below used the same delayed index without the
+full set of conversation pages.
+
 The synthetic attach fixture has 120 conversations in three projects. It staggers three
 index pages and changes two sidebar identities between the saved and current revisions.
 The first meaningful frame has at least one conversation row. The layout count includes
 that first populated layout and subsequent distinct populated layouts in the first two
 seconds.
 
-| Surface and method | First row before | First row from snapshot | Populated layouts before → after |
+| Earlier surface and method | First row before | First row from snapshot | Populated layouts before → after |
 | --- | ---: | ---: | ---: |
 | egui OpenGL on WSL Xvfb, median of three cold processes | 688 ms | 67 ms | 3 → 2 |
 | Android controller with its JVM frame merger, cold controller | 614 ms | 101 ms in the controlled run | 4 → 2 |

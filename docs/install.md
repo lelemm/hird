@@ -208,7 +208,9 @@ See [Windows software OpenGL](02-architecture.md#windows-software-opengl-p595).
 The installer writes nothing else. YAAC's own data stays where YAAC keeps it
 ([02](02-architecture.md#where-state-lives)): settings, `local-hub.json` and `display.json` in `%APPDATA%\yaac`,
 the cache, drafts, relay queue, runtime cache, and YAAC's generated SSH keys and confirmed host
-keys in `%LOCALAPPDATA%\yaac` (`YAAC_CONFIG_DIR` and `YAAC_DATA_DIR` move them).
+keys in `%LOCALAPPDATA%\yaac` (`YAAC_CONFIG_DIR` and `YAAC_DATA_DIR` move them). The startup
+snapshot contains conversation text. A `YAAC_DATA_DIR` override must point to a folder
+private to your Windows user.
 
 The setup is not code-signed. Windows SmartScreen therefore says *"Windows protected your PC"*
 with *Unknown publisher* on the first run of a downloaded copy; *More info → Run anyway*

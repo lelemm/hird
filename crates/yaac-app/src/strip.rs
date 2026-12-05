@@ -110,7 +110,8 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
     let secs = crate::sidebar::sections_for_query(app, map, now, "");
     app.ui.header_menu_drawn = false;
     let mut hovered: Option<(yaac_core::ThreadKey, Rect)> = None;
-    ui.scope_builder(egui::UiBuilder::new().max_rect(list).id_salt("strip-list"), |ui| {
+    let saved = app.startup_stale();
+    YaacApp::saved_scroll_ui(ui, saved, list, "strip-list", |ui| {
         ui.set_clip_rect(list);
         let mut scroll = egui::ScrollArea::vertical().id_salt("strip-scroll").animated(false).auto_shrink([false, false])
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
@@ -118,6 +119,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
             scroll = scroll.vertical_scroll_offset(offset);
         }
         scroll.show(ui, |ui| {
+            if saved { ui.disable(); ui.set_opacity(1.0); }
             ui.spacing_mut().item_spacing.y = 0.0;
             for (i, s) in secs.iter().enumerate() {
                 if i > 0 {
@@ -136,6 +138,10 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
                     st.unread = r.display.unseen;
                     thread_cell(ui, app, c, st, r);
                     ux_side::record_visible(ui, anchor, ux::Painted { visual: c, hit: c, text: None });
+                    if app.startup_stale() {
+                        YaacApp::saved_row_input(ui, c, &r.key, &r.title);
+                        continue;
+                    }
                     if resp.hovered() {
                         hovered = Some((r.key.clone(), c));
                     }

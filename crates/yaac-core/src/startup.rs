@@ -13,12 +13,12 @@ use crate::prefs::{UiPrefs, keys};
 use crate::projects::Project;
 use crate::sidebar::{Section, SectionKind};
 use crate::state::{AppState, Selection, ViewPref};
-use crate::transcript::Transcript;
+use crate::transcript::{PAGE_BYTES, PAGE_ITEMS, Transcript};
 
-const VERSION: u32 = 2;
-pub const MAX_BYTES: usize = 8 * 1024 * 1024;
-const TAIL_BYTES: usize = 16 * 1024;
-const TAIL_ITEMS: usize = 12;
+const VERSION: u32 = 3;
+const PAGE_VERSION: u32 = 1;
+pub const MAX_PAGE_BYTES: usize = 8 * PAGE_BYTES + 1024;
+pub const MAX_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -38,7 +38,7 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    pub fn capture(scope: String, state: &AppState, prefs: &UiPrefs, order: Order, chat: bool, now: i64) -> Self {
+    pub fn capture(scope: String, state: &AppState, prefs: &UiPrefs, mut order: Order, chat: bool, now: i64) -> Self {
         let prefs = [keys::GROUPING, keys::ORDERING, keys::COLLAPSED, keys::COLLAPSED_GROUPS,
             keys::SIDEBAR_DISCOVERY, keys::THEME, keys::FONT_SIZE, keys::SIDEBAR, keys::AGENTS_DOCKED,
             keys::AGENTS_WIDTH, keys::PILL_POSITION, keys::TRAY_ON_CLOSE]
@@ -88,7 +88,7 @@ impl Snapshot {
             (entry, providers)
         }).collect();
         let attention = crate::attention::AttentionMap::compute(state);
-        let threads = state.threads.iter().map(|(key, record)| {
+        let threads = state.threads.iter().filter(|(_, record)| !record.summary.archived).map(|(key, record)| {
             let s = &record.summary;
             let summary = ThreadSummary {
                 id: s.id.clone(),
@@ -141,10 +141,14 @@ impl Snapshot {
             };
             (key.target.clone(), summary, state.view.get(key).cloned().unwrap_or_default())
         }).collect();
-        let selected = state.selected_thread();
+        for (_, addresses) in &mut order.0 {
+            addresses.retain(|address| ThreadKey::from_address(address)
+                .and_then(|key| state.threads.get(&key)).is_some_and(|record| !record.summary.archived));
+        }
+        let selected = state.selected_thread().filter(|key| state.threads.get(*key).is_some_and(|record| !record.summary.archived));
         let tail = selected.and_then(|key| state.transcripts.get(key))
             .filter(|t| t.is_loaded() && t.newer_cursor.is_none() && !t.history_away)
-            .map(transcript_tail);
+            .map(|t| transcript_tail(t.items().iter().rev()));
         Self {
             version: VERSION, scope, hub_id: state.hub.hub_id.clone(),
             host_name: state.hub.host_name.clone(), targets, threads, projects: state.projects.clone(),
@@ -171,6 +175,12 @@ impl Snapshot {
             self.tail.clone_from(&previous.tail);
         }
     }
+
+    pub fn thread_keys(&self) -> impl Iterator<Item = ThreadKey> + '_ {
+        self.threads.iter().map(|(target, summary, _)| ThreadKey::new(target.clone(), summary.id.clone()))
+    }
+
+    pub fn has_selected_page(&self) -> bool { self.tail.is_some() }
 
     pub fn selected(&self) -> Option<ThreadKey> {
         self.selected.as_ref().and_then(ThreadKey::from_address)
@@ -201,10 +211,43 @@ impl Snapshot {
     }
 }
 
-fn transcript_tail(transcript: &Transcript) -> Vec<Item> {
-    let mut left = TAIL_BYTES;
+/// A sidecar contains only the ordinary message text of one page. Its scope is
+/// checked again after decoding, so a copied file cannot label a different chat.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SavedPage {
+    version: u32,
+    hub: String,
+    address: Address,
+    items: Vec<Item>,
+}
+
+impl SavedPage {
+    pub fn from_read(hub: String, key: &ThreadKey, newest_first: &[Item]) -> Self {
+        Self { version: PAGE_VERSION, hub, address: key.address(), items: transcript_tail(newest_first.iter()) }
+    }
+
+    pub fn encode(&self) -> Option<Vec<u8>> {
+        let bytes = serde_json::to_vec(self).ok()?;
+        (bytes.len() <= MAX_PAGE_BYTES).then_some(bytes)
+    }
+
+    pub fn decode(bytes: &[u8], hub: &str, key: &ThreadKey) -> Option<Self> {
+        if bytes.len() > MAX_PAGE_BYTES { return None; }
+        let page: Self = serde_json::from_slice(bytes).ok()?;
+        (page.version == PAGE_VERSION && page.hub == hub && page.address == key.address()).then_some(page)
+    }
+
+    pub fn show(self, state: &mut AppState, key: &ThreadKey) {
+        let mut transcript = Transcript::new();
+        transcript.replace_all(self.items, 1);
+        state.transcripts.insert(key.clone(), transcript);
+    }
+}
+
+fn transcript_tail<'a>(newest_first: impl Iterator<Item = &'a Item>) -> Vec<Item> {
+    let mut left = PAGE_BYTES;
     let mut items = Vec::new();
-    for item in transcript.items().iter().rev().take(TAIL_ITEMS) {
+    for item in newest_first.take(PAGE_ITEMS) {
         if item.id.as_str().starts_with("pending:") { continue; }
         // Display text only. Tool arguments and results, attachments, unpublished inputs,
         // request bodies and answers (including secret answers) never enter this file.
@@ -454,7 +497,7 @@ mod tests {
     }
 
     #[test]
-    fn cached_free_text_is_bounded_to_a_short_latest_tail() {
+    fn cached_conversation_keeps_the_newest_page_within_the_text_budget() {
         let mut state = fixture();
         let key = ThreadKey::new("box", "one");
         state.selection = Selection::Thread(key.clone());
@@ -463,16 +506,29 @@ mod tests {
             "id": format!("msg-{i}"), "turnId": "turn", "status": "completed",
             "kind": "agentMessage", "text": text
         })).unwrap();
-        let mut items: Vec<_> = (0..TAIL_ITEMS + 1).map(|i| message(i, format!("ordinary chat {i}"))).collect();
-        items.push(message(TAIL_ITEMS + 1, "X".repeat(TAIL_BYTES + 1)));
-        transcript.replace_all(items, 1);
+        transcript.replace_all((0..=PAGE_ITEMS).map(|i| message(i, "a".repeat(200))).collect(), 1);
         transcript.position = Some(yaac_protocol::JournalPosition { epoch: yaac_protocol::Epoch(1), seq: yaac_protocol::Seq(2) });
-        state.transcripts.insert(key, transcript);
-        let snapshot = Snapshot::capture("local".into(), &state, &UiPrefs::default(), Order::default(), false, 0);
-        let text = String::from_utf8(snapshot.encode().unwrap()).unwrap();
-        assert!(!text.contains("ordinary chat 0"));
-        assert!(text.contains("ordinary chat 12"));
-        assert!(!text.contains(&"X".repeat(TAIL_BYTES)));
+        state.transcripts.insert(key.clone(), transcript);
+        let capture = |state: &AppState| Snapshot::capture("local".into(), state, &UiPrefs::default(), Order::default(), false, 0);
+
+        let snapshot = capture(&state);
+        let bytes = snapshot.encode().unwrap();
+        let restored = Snapshot::decode(&bytes, "local", None).unwrap().display();
+        let items = restored.transcripts[&key].items();
+        assert_eq!(items.len(), PAGE_ITEMS);
+        assert_eq!(items.first().unwrap().id.as_str(), "msg-1");
+        assert_eq!(items.last().unwrap().id.as_str(), format!("msg-{PAGE_ITEMS}"));
+
+        let size = 1024;
+        let mut items: Vec<_> = (0..PAGE_ITEMS).map(|i| message(i, "a".repeat(size))).collect();
+        items.push(message(PAGE_ITEMS, "X".repeat(PAGE_BYTES + 1)));
+        state.transcripts.get_mut(&key).unwrap().replace_all(items, 1);
+        let snapshot = capture(&state);
+        let restored = snapshot.display();
+        let items = restored.transcripts[&key].items();
+        assert_eq!(items.len(), PAGE_BYTES / size);
+        assert_eq!(items.last().unwrap().id.as_str(), format!("msg-{}", PAGE_ITEMS - 1));
+        assert!(!String::from_utf8(snapshot.encode().unwrap()).unwrap().contains(&"X".repeat(PAGE_BYTES)));
     }
 
     #[test]

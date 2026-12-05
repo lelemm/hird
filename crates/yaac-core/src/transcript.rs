@@ -10,6 +10,11 @@ use yaac_protocol::{
 /// The target's next history read can supply updates evicted from this buffer.
 const MAX_HELD_UPDATES: usize = 128;
 
+/// Normal interactive history page limits (P596). The opening snapshot uses the
+/// same item limit and caps the text it retains at the same byte budget.
+pub(crate) const PAGE_ITEMS: usize = 120;
+pub(crate) const PAGE_BYTES: usize = 64 * 1024;
+
 /// Label at the loaded edge of an opening history window.
 pub const PARTIAL_HEAD_LABEL: &str = "Earlier in this turn…";
 

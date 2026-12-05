@@ -17,10 +17,14 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn start(revision: &Path) -> Self {
+    fn start(revision: &Path) -> Self { Self::start_with_history(revision, None) }
+
+    fn start_with_history(revision: &Path, request_log: Option<&Path>) -> Self {
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/startup_hub.py");
-        let mut child = Command::new("python3").arg(script).arg("--revision-file").arg(revision)
-            .stdout(Stdio::piped()).spawn().unwrap();
+        let mut process = Command::new("python3");
+        process.arg(script).arg("--revision-file").arg(revision);
+        if let Some(log) = request_log { process.arg("--large-history").arg("--request-log").arg(log); }
+        let mut child = process.stdout(Stdio::piped()).spawn().unwrap();
         let mut address = String::new();
         BufReader::new(child.stdout.take().unwrap()).read_line(&mut address).unwrap();
         assert!(address.starts_with("127.0.0.1:"));
@@ -201,5 +205,71 @@ fn android_startup_keeps_the_sidebar_and_reconciles_with_a_fresh_tail() {
         assert_ne!(v.shell["threadId"], "fixture/t99", "a stale click escaped the controller");
         v.shell["threadId"] == "fixture/t100"
     });
+    controller.stop();
+}
+
+#[test]
+#[ignore = "full history cache measurement against the synthetic attach fixture"]
+fn unopened_chats_are_cached_off_the_attach_path_and_can_be_previewed() {
+    use tempfile::tempdir;
+    let root = tempdir().unwrap();
+    let revision = root.path().join("new-revision");
+    let log = root.path().join("requests");
+    let hub = Fixture::start_with_history(&revision, Some(&log));
+    let data = root.path().join("phone");
+    let controller = start(&hub.address, data.clone());
+    let mut live = Views::default();
+    until(&controller, &mut live, |view| view.shell["startupReady"] == true);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let pages = data.join("startup-shell.pages");
+    let page_bytes = loop {
+        let files: Vec<_> = std::fs::read_dir(&pages).into_iter().flatten().flatten()
+            .filter(|file| file.path().extension().is_some_and(|ext| ext == "json"))
+            .collect();
+        if files.len() == 120 {
+            break files.iter().map(|file| file.metadata().unwrap().len()).sum::<u64>();
+        }
+        assert!(Instant::now() < deadline, "saved {} of 120 pages", files.len());
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    controller.stop();
+    let requests = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(requests.lines().count(), 120);
+    assert!(requests.lines().all(|line| line.starts_with("thread/read ") && line != "thread/read t122"));
+
+    let began = Instant::now();
+    let controller = start(&hub.address, data.clone());
+    let mut saved = Views::default();
+    until(&controller, &mut saved, |view| view.shell["startupStale"] == true);
+    let shell_loaded = began.elapsed();
+    assert_eq!(saved.count(), 120);
+    let tapped = Instant::now();
+    command(&controller, "sidebar.preview", json!({ "id": "fixture/t37" }), true, 0);
+    until(&controller, &mut saved, |view| {
+        assert_eq!(view.shell["startupStale"], true, "unopened page waited for attach");
+        view.transcript["rows"].to_string().contains("t37 saved message 120")
+    });
+    assert_eq!(saved.shell["threadId"], "fixture/t37");
+    assert!(saved.transcript["rows"].to_string().contains("t37 saved message 1"));
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), requests, "preview touched the live attach");
+    println!("120 saved pages ({page_bytes} bytes total), first saved shell in {shell_loaded:?}, unopened saved page in {:?} after selection", tapped.elapsed());
+    until(&controller, &mut saved, |view| view.shell["startupStale"] == false);
+    command(&controller, "sidebar.preview", json!({ "id": "fixture/t42" }), true, 0);
+    std::thread::sleep(Duration::from_millis(350));
+    controller.stop();
+    let new_requests = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(&new_requests[requests.len()..], "thread/subscribe t37\nthread/read t37\n");
+
+    // The shell can lack an inline page if it was saved while reading older history.
+    // The next launch still shows the sidecar, without waiting for the hub.
+    let path = data.join("startup-shell.json");
+    let mut saved_shell: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    saved_shell["tail"] = Value::Null;
+    std::fs::write(&path, serde_json::to_vec(&saved_shell).unwrap()).unwrap();
+    let controller = start(&hub.address, data);
+    let mut reopened = Views::default();
+    until(&controller, &mut reopened, |view| view.transcript["rows"].to_string().contains("t37 saved message 120"));
+    assert_eq!(reopened.shell["startupStale"], true);
+    assert_eq!(reopened.shell["threadId"], "fixture/t37");
     controller.stop();
 }

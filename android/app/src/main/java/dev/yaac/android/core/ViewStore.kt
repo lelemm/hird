@@ -263,6 +263,9 @@ internal class StartupKeys<K> {
         }
 }
 
+internal fun startupPreviewCommand(stale: Boolean, command: String): String? =
+    "sidebar.preview".takeIf { stale && command == "sidebar.open" }
+
 internal fun startupChat(shell: JsonElement?): Boolean =
     shell["startupChat"].flag() && shell["threadId"].text != null
 

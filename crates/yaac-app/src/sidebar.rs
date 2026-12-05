@@ -584,9 +584,11 @@ fn list(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now: i64, area
     let tint = ui.painter_at(area);
     let drop_fill = tint.add(egui::Shape::Noop);
     let older_reveal = app.ui.sidebar_older_reveal.take();
-    let shown = ui.scope_builder(egui::UiBuilder::new().max_rect(area).id_salt("sidebar-list-scope"), |ui| {
+    let saved = app.startup_stale();
+    let shown = YaacApp::saved_scroll_ui(ui, saved, area, "sidebar-list-scope", |ui| {
         ui.set_clip_rect(area);
         sa.show_viewport(ui, |ui, view| {
+            if saved { ui.disable(); ui.set_opacity(1.0); }
             ui.set_height(total);
             let origin = ui.max_rect().top();
             let left = ui.max_rect().left() + INSET;
@@ -654,7 +656,7 @@ fn list(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now: i64, area
                 }
             }
         })
-    }).inner;
+    });
     app.ui.list_rect = Some(shown.inner_rect);
     ux_side::scrollbar(ui, &p, area, &shown, "sidebar.scroll");
     // Keep the zones inside the list's visible area.
@@ -1799,6 +1801,10 @@ pub(crate) fn row(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, r: usize, r
     ux_side::record_visible(ui, anchor, painted.row);
     mark_tip(ui, &app.client.state, &row.key, &row.display, painted.lead);
     let key = row.key.clone();
+    if app.startup_stale() {
+        YaacApp::saved_row_input(ui, painted.row.hit, &key, &view.title);
+        return;
+    }
     if let (Some(b), Some(pr)) = (&badge, painted.pr) {
         crate::pr_ui::link(ui, app, &key, b, pr, painted.pr_more, "side", actions);
     }

@@ -139,8 +139,10 @@ Typing 59 keys: 0 bytes on the link (about 1.4 KB before P393). Idle: 0 bytes. S
 
 ## Startup
 
-A returning phone shows the selected hub's last saved list or conversation while it connects.
-**Updating…** marks the read-only view. The phone keeps the order of surviving groups and
+A returning phone shows the selected hub's last saved list or the newest saved conversation
+page while it connects. The private cache can contain text pasted into titles or messages.
+**Updating…** marks the read-only view. Selecting a saved conversation opens its local
+page if available. The client fills missing pages in the background after attaching. The phone keeps the order of surviving groups and
 threads as the live index arrives, then replaces changed sections together. If the hub is
 unreachable, Retry and Hubs remain available over the saved view. If the address answers
 as a different hub or refuses the hello, the app discards the saved view and shows the

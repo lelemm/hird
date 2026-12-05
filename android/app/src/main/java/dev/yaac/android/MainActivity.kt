@@ -30,6 +30,7 @@ import dev.yaac.android.core.StartupFrame
 import dev.yaac.android.core.StartupKeys
 import dev.yaac.android.core.nextShare
 import dev.yaac.android.core.startupChat
+import dev.yaac.android.core.startupPreviewCommand
 import dev.yaac.android.core.str
 import dev.yaac.android.core.text
 import dev.yaac.android.ui.CommanderSheet
@@ -360,8 +361,18 @@ private fun YaacApp(
         LaunchedEffect(openOnChange) { if (openOnChange) { kotlinx.coroutines.delay(20_000); openOnChange = false } }
         val navigate: (String, Any?) -> Unit = { cmd, payload ->
             val starts = cmd == "settings.action" && (payload as? Map<*, *>)?.get("id") == "first.start"
-            if (!stale && (cmd == "commander.pick" || cmd == "shell.needs" || starts)) openOnChange = true
-            send(cmd, payload)
+            val previewCommand = startupPreviewCommand(stale, cmd)
+            if (previewCommand != null) {
+                val id = (payload as? Map<*, *>)?.get("id") as? String
+                if (!id.isNullOrBlank()) {
+                    listEntryThread = id
+                    if (threadId == id) chosenScreen = Screen.Thread else openOnChange = true
+                    send(previewCommand, payload)
+                }
+            } else if (!origin.readOnly) {
+                if (cmd == "commander.pick" || cmd == "shell.needs" || starts) openOnChange = true
+                send(cmd, payload)
+            }
         }
         LaunchedEffect(openRequest.value) {
             if (openRequest.value != null) {
@@ -385,14 +396,20 @@ private fun YaacApp(
             .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.navigationBars.only(sides))
             .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.displayCutout.only(sides))) {
             val thread: @Composable (Modifier, Boolean, Boolean) -> Unit = { m, compact, expanded ->
-                Box(m.then(input.threadRegion(threadId.takeUnless { settingsCover }, send))) {
+                val threadSemantics = if (origin.readOnly) Modifier.clearAndSetSemantics {} else Modifier
+                Box(m.then(threadSemantics).then(input.threadRegion(threadId.takeUnless { settingsCover }, send))) {
                     androidx.compose.runtime.CompositionLocalProvider(dev.yaac.android.ui.LocalBrowserInput provides input) {
                         ThreadScreen(shell, store.view("transcript"), store.view("composer"), store.view("agents"), store.view("sidebar"), store.view("composerMessageHistory"), states, navigate, browser = store.view("browser"), side = side,
                             onBack = showList, onNeeds = { navigate("shell.needs", null) }, showBack = compact, expanded = expanded)
                     }
+                    if (origin.readOnly) Box(Modifier.matchParentSize().pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                        }
+                    })
                 }
             }
-            val shellSemantics = if (origin.readOnly) Modifier.clearAndSetSemantics {} else Modifier
+            val shellSemantics = if (waiting) Modifier.clearAndSetSemantics {} else Modifier
             androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize().then(shellSemantics)) {
                 val wide = maxWidth
                 val visibleThread = threadId.takeIf {
@@ -427,7 +444,7 @@ private fun YaacApp(
                     Screen.Thread -> {
                         // Stop at this visit's entry from the agent list, even with older chats in history.
                         BackHandler {
-                            if (backGoesToAgentList(threadId, listEntryThread, shell["canBack"].flag())) showList()
+                            if (stale || backGoesToAgentList(threadId, listEntryThread, shell["canBack"].flag())) showList()
                             else send("shell.back", null)
                         }
                         thread(Modifier.fillMaxSize(), true, false)
@@ -441,9 +458,8 @@ private fun YaacApp(
             // On a phone the WSL cards and the status notice sit over the list; the thread shows
             // the status as a banner and the stopped distro in its composer.
             if (screen == Screen.List) ShellNotices(shell, send)
-            if (stale || waiting) {
-                // The saved list offers no local menus. Rust also checks command origins
-                // because an accessibility action or callback can outlive this frame.
+            if (waiting) {
+                // Only saved row navigation is offered once the snapshot arrives.
                 Box(Modifier.matchParentSize().pointerInput(Unit) {
                     awaitPointerEventScope {
                         while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }

@@ -63,7 +63,7 @@ fun StripScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?)
         else T("Y", type.title.copy(fontSize = 20.sp), weight = FontWeight.Bold, modifier = Modifier.padding(6.dp))
         // The selected hub's mark when there are several (P404).
         if (dev.yaac.android.core.YaacRuntime.running.size > 1) Box(Modifier.padding(bottom = 4.dp)) { HubBadge() }
-        IconButton(YIcon.Plus, "New") { send("sidebar.new", null) }
+        IconButton(YIcon.Plus, "New", enabled = !startup.readOnly) { send("sidebar.new", null) }
         Row {
             Box(Modifier.size(30.dp).clip(RoundedCornerShape(6.dp)).clickable(enabled = shell["canBack"].flag()) { send("shell.back", null) }.alpha(if (shell["canBack"].flag()) 1f else 0.35f), contentAlignment = Alignment.Center) { Icon(YIcon.Back, c.text, size = 16.dp) }
             Box(Modifier.size(30.dp).clip(RoundedCornerShape(6.dp)).clickable(enabled = shell["canForward"].flag()) { send("shell.forward", null) }.alpha(if (shell["canForward"].flag()) 1f else 0.35f), contentAlignment = Alignment.Center) { Icon(YIcon.Back, c.text, size = 16.dp, modifier = Modifier.rotate(180f)) }
@@ -78,7 +78,11 @@ fun StripScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?)
                     T(header?.get("label").str.take(14), type.small.copy(fontStyle = if (header?.get("temporary").flag()) FontStyle.Italic else FontStyle.Normal), c.muted,
                         maxLines = 1, modifier = Modifier.padding(vertical = 6.dp).upward())
                 }
-                items(rows, key = { "r:" + it["id"].str }) { row -> StripIcon(row, onOpen = { send("sidebar.open", mapOf("id" to row["id"].str)) }, onHold = { if (!startup.readOnly) card = row }) }
+                items(rows, key = { "r:" + it["id"].str }) { row ->
+                    androidx.compose.runtime.key(startup) {
+                        StripIcon(row, onOpen = { send("sidebar.open", mapOf("id" to row["id"].str)) }, onHold = { if (!startup.readOnly) card = row })
+                    }
+                }
             }
         }
         // The rate-limit bars, one per group, as small vertical meters.
@@ -92,7 +96,7 @@ fun StripScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?)
                 }
             }
         }
-        IconButton(YIcon.Settings, "Settings", size = 18.dp, strokeWidth = 1.7f) { send("shell.settings", null) }
+        IconButton(YIcon.Settings, "Settings", enabled = !startup.readOnly, size = 18.dp, strokeWidth = 1.7f) { send("shell.settings", null) }
     }
     card?.let { row ->
         ActionSheet(row["title"].str, listOf(ActionItem("open", "Open", true, listOfNotNull(row["status"].text, row["right"].text, row["line2"]["branch"].text).joinToString(" · "), false, null, emptyList(), false)) +

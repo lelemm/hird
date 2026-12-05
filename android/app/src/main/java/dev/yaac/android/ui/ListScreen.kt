@@ -142,7 +142,7 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
     }
 
     Column(Modifier.fillMaxSize().background(c.panel).statusBarsPadding()) {
-        if (selection.isNotEmpty()) SelectionBar(selection.size, rangeMode, ActionItem.list(sidebar["bulkActions"]),
+        if (!startup.readOnly && selection.isNotEmpty()) SelectionBar(selection.size, rangeMode, ActionItem.list(sidebar["bulkActions"]),
             onClear = { rangeMode = false; select(emptyList()) },
             onBulk = { a -> send("sidebar.action", mapOf("action" to a.id, "ids" to selection)) },
             onMove = { moveSheet = true }, onMore = { selectionMenu = true })
@@ -161,11 +161,11 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
             Spacer(Modifier.width(6.dp))
             NeedsButton(shell["needs"].int ?: 0, onNeeds)
             Spacer(Modifier.width(4.dp))
-            SearchField(sidebar, send, Modifier.weight(1f), shell["focusSearch"].flag())
-            IconButton(YIcon.Sort, "Grouping and order") { sortSheet = true }
-            IconButton(YIcon.Command, "Commander") { send("commander.open", mapOf("card" to null, "threadId" to null)) }
+            SearchField(sidebar, send, Modifier.weight(1f), shell["focusSearch"].flag() && !startup.readOnly, startup.readOnly)
+            IconButton(YIcon.Sort, "Grouping and order", enabled = !startup.readOnly) { sortSheet = true }
+            IconButton(YIcon.Command, "Commander", enabled = !startup.readOnly) { send("commander.open", mapOf("card" to null, "threadId" to null)) }
             val newThread = ActionItem.of(sidebar["newThread"])
-            IconButton(YIcon.Plus, newThread?.label ?: "New", enabled = newThread?.enabled == true) { send("sidebar.new", null); openThread("") }
+            IconButton(YIcon.Plus, newThread?.label ?: "New", enabled = !startup.readOnly && newThread?.enabled == true) { send("sidebar.new", null); openThread("") }
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(c.rule))
 
@@ -177,7 +177,9 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
                 sidebar["searchError"].text?.let { s -> item("searchError") { T(s, type.small, c.failure, modifier = Modifier.padding(16.dp, 4.dp)) } }
                 if (sidebar["searchEmpty"].flag()) item("searchEmpty") { T("No threads found", type.ui, c.muted, modifier = Modifier.padding(16.dp, 10.dp)) }
                 items(sidebar["searchRows"].objects, key = { "row:" + it["id"].str }) { row ->
-                    ThreadRow(row, onOpen = { send("sidebar.open", mapOf("id" to row["id"].str)); openThread(row["id"].str) }, onHold = null, prAction = { _, _ -> }, prOthers = {}, prMenu = {})
+                    androidx.compose.runtime.key(startup) {
+                        ThreadRow(row, onOpen = { send("sidebar.open", mapOf("id" to row["id"].str)); openThread(row["id"].str) }, onHold = null, prAction = { _, _ -> }, prOthers = {}, prMenu = {})
+                    }
                 }
                 ActionItem.of(sidebar["searchMore"])?.let { more ->
                     item("searchMore") { TextAction(more.label, more.enabled, modifier = Modifier.padding(horizontal = 6.dp)) { send("sidebar.searchMore", mapOf("query" to sidebar["search"].str)) } }
@@ -190,6 +192,7 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
                     val header = section["header"].obj()
                     stickyHeader(key = "section:$sid") {
                         SectionHeader(header, section["collapsed"].flag(), outlined = dragAt != null && hoverSection == sid,
+                            enabled = !startup.readOnly,
                             onToggle = { ActionItem.of(header?.get("toggle"))?.takeIf { it.enabled }?.let { send("sidebar.action", mapOf("action" to it.id, "ids" to emptyList<String>(), "sectionId" to sid)) } },
                             onPrimary = { a -> send("sidebar.action", mapOf("action" to a.id, "ids" to emptyList<String>(), "sectionId" to sid)) },
                             onHold = { if (!startup.readOnly && header?.get("actions").list.isNotEmpty()) headerMenu = JsonObject(mapOf("sectionId" to JsonPrimitive(sid), "header" to (header ?: JsonObject(emptyMap())))) },
@@ -198,14 +201,16 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
                     if (!section["collapsed"].flag()) {
                         items(section["rows"].objects, key = { "row:" + it["id"].str }) { row ->
                             val rid = row["id"].str
-                            ThreadRow(row,
-                                selected = rid in selection,
-                                drag = dragHandler,
-                                onMark = { toggle(rid) },
-                                onOpen = { if (selection.isNotEmpty()) toggle(rid) else { send("sidebar.open", mapOf("id" to rid)); openThread(rid) } },
-                                onHold = { if (!startup.readOnly) rowMenu = row },
-                                prAction = { action, number -> send("pr.action", mapOf("id" to row["id"].str, "action" to action, "number" to number)) },
-                                prOthers = { prOthers = row }, prMenu = { prMenu = row })
+                            androidx.compose.runtime.key(startup) {
+                                ThreadRow(row,
+                                    selected = rid in selection,
+                                    drag = dragHandler.takeUnless { startup.readOnly },
+                                    onMark = if (startup.readOnly) null else { { toggle(rid) } },
+                                    onOpen = { if (!startup.readOnly && selection.isNotEmpty()) toggle(rid) else { send("sidebar.open", mapOf("id" to rid)); openThread(rid) } },
+                                    onHold = if (startup.readOnly) null else { { rowMenu = row } },
+                                    prAction = { action, number -> send("pr.action", mapOf("id" to row["id"].str, "action" to action, "number" to number)) },
+                                    prOthers = { if (!startup.readOnly) prOthers = row }, prMenu = { if (!startup.readOnly) prMenu = row })
+                            }
                         }
                     }
                 }
@@ -233,7 +238,7 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
                 for (a in ActionItem.list(notice["actions"])) TextAction(a.label, a.enabled) { send("sidebar.action", mapOf("action" to a.id, "ids" to emptyList<String>())) }
             }
         }
-        Footer(sidebar, shell, send, onUsage = { usageTip = it })
+        Footer(sidebar, shell, send, onUsage = { if (!startup.readOnly) usageTip = it })
     }
 
     if (sortSheet) {
@@ -295,9 +300,9 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
 fun JsonElement?.obj(): JsonObject? = this as? JsonObject
 
 @Composable
-private fun SearchField(sidebar: JsonElement?, send: (String, Any?) -> Unit, modifier: Modifier, focusSearch: Boolean = false) {
+private fun SearchField(sidebar: JsonElement?, send: (String, Any?) -> Unit, modifier: Modifier, focusSearch: Boolean = false, readOnly: Boolean = false) {
     val c = LocalYaac.current
-    val enabled = sidebar["searchEnabled"].flag(true)
+    val enabled = !readOnly && sidebar["searchEnabled"].flag(true)
     var text by remember { mutableStateOf(sidebar["search"].str) }
     // Search threads (Commander, Ctrl+K): the controller asks for focus once, then hears it is done.
     val focus = remember { androidx.compose.ui.focus.FocusRequester() }
@@ -315,7 +320,7 @@ private fun SearchField(sidebar: JsonElement?, send: (String, Any?) -> Unit, mod
 }
 
 @Composable
-private fun SectionHeader(header: JsonObject?, collapsed: Boolean, outlined: Boolean = false, onToggle: () -> Unit, onPrimary: (ActionItem) -> Unit, onHold: () -> Unit) {
+private fun SectionHeader(header: JsonObject?, collapsed: Boolean, outlined: Boolean = false, enabled: Boolean = true, onToggle: () -> Unit, onPrimary: (ActionItem) -> Unit, onHold: () -> Unit) {
     val c = LocalYaac.current
     val type = LocalType.current
     val label = header?.get("label").str
@@ -324,7 +329,7 @@ private fun SectionHeader(header: JsonObject?, collapsed: Boolean, outlined: Boo
     val offline = header?.get("tone").text == "offline"
     Row(
         Modifier.fillMaxWidth().background(c.panel).then(if (outlined) Modifier.border(2.dp, c.focus, RoundedCornerShape(6.dp)) else Modifier)
-            .tapAndHold(onToggle, onHold).heightIn(min = 44.dp).padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 2.dp),
+            .then(if (enabled) Modifier.tapAndHold(onToggle, onHold) else Modifier).heightIn(min = 44.dp).padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (collapsible || collapsed) {

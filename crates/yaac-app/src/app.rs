@@ -3733,6 +3733,9 @@ impl eframe::App for YaacApp {
             app.paint_window(ui);
             app.finish_history_pass(ui.ctx());
         });
+        if let Some(key) = ui.ctx().data_mut(|data| data.remove_temp::<Option<ThreadKey>>(egui::Id::unique("startup-preview")).flatten()) {
+            self.preview_startup_thread(&key);
+        }
         self.save_startup(false);
         self.client.observe_frame(started.elapsed());
     }

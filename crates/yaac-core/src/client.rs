@@ -23,6 +23,7 @@ use crate::link::HubLink;
 use crate::mode_confirm::{ModePick, ModeTarget};
 use crate::sidebar_discovery::{OlderError, OlderScope, older_unavailable};
 use crate::state::{AppState, Draft, ForkPreviewState, FsListingState, HelloOutcome, HostUpdate, HostUpdatePhase, HubTransferPhase, NewThreadDraft, Selection};
+use crate::transcript::{PAGE_BYTES, PAGE_ITEMS};
 
 /// Hub-side attach methods this client uses beyond `yaac_protocol::attach` (the hub's own
 /// additions; the names are the hub's, repeated here because this crate cannot depend on it).
@@ -138,6 +139,7 @@ enum Call {
     Sync { target: TargetId, connected: bool, live: BTreeSet<ThreadId> },
     Subscribe(ThreadKey),
     Read(ThreadKey),
+    ReadStartupPage(ThreadKey, String),
     ReadAround(ThreadKey, ItemId),
     ReadOlder(ThreadKey, String, bool),
     ReadNewer(ThreadKey, String),
@@ -407,6 +409,7 @@ pub struct Client {
     build: String,
     expected_hub_id: Option<String>,
     warm: Vec<ThreadKey>,
+    startup_page: Option<(ThreadKey, Option<crate::startup::SavedPage>)>,
     /// Errors that have not been dismissed.
     pub errors: Vec<ClientError>,
     dismissed_conditions: HashSet<NoticeCondition>,
@@ -552,6 +555,7 @@ impl Client {
             build: build.into(),
             expected_hub_id: None,
             warm: Vec::new(),
+            startup_page: None,
             errors: Vec::new(),
             dismissed_conditions: HashSet::new(),
             seen_connected_targets: HashSet::new(),
@@ -1667,6 +1671,11 @@ impl Client {
                 self.on_history_page(read, None, HashMap::new(), result);
             }
             Call::HistoryTail { read, page, covered } => self.on_history_page(*read, Some(*page), covered, result),
+            Call::ReadStartupPage(key, hub) => {
+                let page = serde_json::from_value::<ThreadReadResult>(result).ok()
+                    .map(|page| crate::startup::SavedPage::from_read(hub, &key, &page.items));
+                self.startup_page = Some((key, page));
+            }
             Call::Budget | Call::BudgetStatus(_) => {
                 if let Ok(b) = serde_json::from_value::<MeshBudgetResult>(result) {
                     self.state.apply_budget(b);
@@ -2377,6 +2386,7 @@ impl Client {
                     format!("Live view unavailable: {}", error.message), NoticeTone::Warning);
                 self.read_page(&key, None);
             }
+            Call::ReadStartupPage(key, _) => self.startup_page = Some((key, None)),
             Call::Subscribe(key) | Call::Read(key) | Call::ReadAround(key, _) => {
                 let rev = self.state.next_stamp();
                 if let Some(t) = self.state.transcripts.get_mut(&key) {
@@ -2804,8 +2814,8 @@ impl Client {
         let copy = cursor.is_none() && self.state.copies.following.contains(key);
         let retry_cut = cursor.as_deref().is_some_and(|cursor| !cursor.starts_with("history-newer:"))
             && self.state.transcripts.get(key).is_some_and(|t| t.partial_head.is_some());
-        let max_items = if copy || retry_cut { 1 } else { 120 };
-        let mut params = json!({ "threadId": key.thread, "maxBytes": 65_536, "maxItems": max_items, "wholeTurns": true });
+        let max_items = if copy || retry_cut { 1 } else { PAGE_ITEMS };
+        let mut params = json!({ "threadId": key.thread, "maxBytes": PAGE_BYTES, "maxItems": max_items, "wholeTurns": true });
         let call = if let Some(cursor) = cursor {
             params["cursor"] = json!(cursor);
             if cursor.starts_with("history-newer:") { Call::ReadNewer(key.clone(), cursor) } else { Call::ReadOlder(key.clone(), cursor, false) }
@@ -2816,7 +2826,7 @@ impl Client {
     }
 
     fn read_opening_buffer(&mut self, key: &ThreadKey, cursor: String) {
-        let max_items = if self.state.transcripts[key].partial_head.is_some() { 1 } else { 120 };
+        let max_items = if self.state.transcripts[key].partial_head.is_some() { 1 } else { PAGE_ITEMS };
         let params = json!({ "threadId": key.thread, "cursor": cursor, "maxItems": max_items, "wholeTurns": true });
         self.routed(&key.target, m::THREAD_READ, params, Call::ReadOlder(key.clone(), cursor, true));
     }
@@ -3088,6 +3098,22 @@ impl Client {
     pub fn startup_index_ready(&self) -> bool {
         self.state.hub.attached && self.state.hub.inbox_loaded && self.state.hub.index_pending.is_empty()
             && !self.pending.values().any(|call| matches!(call, Call::View | Call::Projects(_) | Call::Providers(_)))
+    }
+
+    /// Read a single opening page for the local startup cache. This never selects,
+    /// subscribes or publishes presence, and only one background read is in flight.
+    pub fn read_startup_page(&mut self, key: &ThreadKey) -> bool {
+        if !self.state.hub.attached || self.state.hub.reconnecting
+            || self.pending.values().any(|call| matches!(call, Call::ReadStartupPage(..)))
+        { return false; }
+        let Some(hub) = self.state.hub.hub_id.clone() else { return false };
+        let params = json!({ "threadId": key.thread, "maxBytes": PAGE_BYTES, "maxItems": PAGE_ITEMS, "wholeTurns": true });
+        self.routed(&key.target, m::THREAD_READ, params, Call::ReadStartupPage(key.clone(), hub));
+        true
+    }
+
+    pub fn take_startup_page(&mut self) -> Option<(ThreadKey, Option<crate::startup::SavedPage>)> {
+        self.startup_page.take()
     }
 
     /// Restore navigation without marking a thread or one of its requests seen.
