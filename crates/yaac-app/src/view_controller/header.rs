@@ -27,7 +27,18 @@ pub(super) fn fields(app: &YaacApp, map: &AttentionMap) -> Value {
         } else {
             ("", None)
         };
-        return json!({ "title": title, "location": location, "links": [], "banners": [] });
+        let project = if app.ui.platform == yaac_core::input::Platform::Android {
+            match state.selection {
+                Selection::NewThread(id) => state.new_threads.iter().find(|d|d.id == id).and_then(|d|d.project.as_deref()).and_then(|id|super::settings::projects::icon(app,id,12)),
+                _ => None,
+            }
+        } else { None };
+        let location_parts = if project.is_some() {
+            if let Selection::NewThread(id) = state.selection {
+                state.new_threads.iter().find(|d| d.id == id).and_then(|d| Some(vec![state.target_name(d.target.as_ref()?), state.project(d.project.as_deref()?)?.name.clone()]))
+            } else { None }
+        } else { None };
+        return json!({ "title": title, "location": location, "locationParts": location_parts, "projectIcon":project, "links": [], "banners": [] });
     };
     let Some(h) = header::header(state, map, key) else {
         return json!({});
@@ -103,7 +114,7 @@ pub(super) fn fields(app: &YaacApp, map: &AttentionMap) -> Value {
         Banner::StoreAway { text } => json!({ "label": text, "icon": "warning", "tone": "warning", "actions": [] }),
     }).collect::<Vec<_>>();
     json!({
-        "title": h.title, "location": h.breadcrumb.join(" · "), "hasThread": true, "threadId": key.address(),
+        "title": h.title, "locationParts": h.breadcrumb, "projectIcon": (app.ui.platform == yaac_core::input::Platform::Android).then(|| state.project_of(key).and_then(|project| super::settings::projects::icon(app, &project.id, 12))).flatten(), "location": h.breadcrumb.join(" · "), "hasThread": true, "threadId": key.address(),
         "stateLineRest": state_line.rest,
         "stateLineColor": tag_color,
         "budgetNote": format!(" · {} · ", header::BUDGET_REACHED),

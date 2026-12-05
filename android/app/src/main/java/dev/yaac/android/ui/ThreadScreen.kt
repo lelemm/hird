@@ -54,6 +54,7 @@ import dev.yaac.android.core.StartupFrame
 import dev.yaac.android.core.double
 import dev.yaac.android.core.flag
 import dev.yaac.android.core.get
+import dev.yaac.android.core.list
 import dev.yaac.android.core.int
 import dev.yaac.android.core.obj
 import dev.yaac.android.core.objects
@@ -438,7 +439,15 @@ private fun Header(shell: JsonElement?, onBack: (() -> Unit)?, onNeeds: () -> Un
                         HubBadge(subtle = true)
                         if (location != null) Spacer(Modifier.width(metrics.xs))
                     }
-                    location?.let { T(it, type.small, c.muted, maxLines = 2) }
+                    val parts = shell["locationParts"].list.mapNotNull { it.text }
+                    if (shell["projectIcon"]["name"].text != null && parts.size >= 2) {
+                        T(parts.first() + " · ", type.small, c.muted, maxLines = 1, modifier = Modifier.widthIn(max = 112.dp))
+                        ProjectIcon(shell["projectIcon"], 12.dp, send)
+                        Spacer(Modifier.width(4.dp))
+                        T(parts.drop(1).joinToString(" · "), type.small, c.muted, maxLines = 2)
+                    } else {
+                        location?.let { T(it, type.small, c.muted, maxLines = 2) }
+                    }
                 }
             }
         }
