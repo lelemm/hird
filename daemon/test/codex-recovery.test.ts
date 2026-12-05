@@ -18,7 +18,7 @@ const native = "same-native-thread";
 const turn = "active-turn";
 const options = {
   factories: [codexProviderFactory],
-  env: { YAAC_FAKE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0" },
+  env: { HIRD_FAKE_PROVIDER: "0", HIRD_CODEX_PROVIDER: "0", HIRD_CLAUDE_PROVIDER: "0" },
 };
 
 test("Codex request ingress survives a kill before or after its journal barrier", async () => {

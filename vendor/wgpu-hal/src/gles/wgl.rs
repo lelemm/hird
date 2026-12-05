@@ -123,7 +123,7 @@ impl<'a> Drop for AdapterContextLock<'a> {
     }
 }
 
-// Wgpu's WGL backend retains the system driver. YAAC's app-local Mesa selection
+// Wgpu's WGL backend retains the system driver. HIRD's app-local Mesa selection
 // is only used by glow/glutin, and the executable has no WGL import table entries.
 struct SystemWgl {
     library: libloading::os::windows::Library,

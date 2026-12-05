@@ -59,7 +59,7 @@ export class VoiceSessions {
     open: (events: DictationEvents) => Dictation,
   ): Promise<VoiceStartResult> {
     if (format.format !== "pcm16le" || !(format.sampleRate > 0) || !(format.channels > 0)) {
-      throw new RpcError("capability_missing", "the transcriber reports no audio format yaacd can carry");
+      throw new RpcError("capability_missing", "the transcriber reports no audio format hirdd can carry");
     }
     for (const a of this.byStream.values()) {
       if (threadId !== undefined && a.threadId === threadId) throw new RpcError("limit_exceeded", "a dictation is already running in this thread");

@@ -6,7 +6,7 @@ using System.Windows.Media;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 
-namespace Yaac.WpfPreview;
+namespace Hird.WpfPreview;
 
 public sealed class RunningSpinner : ContentControl
 {
@@ -36,7 +36,7 @@ public sealed class RunningSpinner : ContentControl
     public bool Ultrafast { get => (bool)GetValue(UltrafastProperty); set => SetValue(UltrafastProperty, value); }
 
     internal static Brush Ink(bool fast, bool ultrafast) =>
-        Palette.Brush(ultrafast ? "YaacUltrafast" : fast ? "YaacFast" : "YaacText");
+        Palette.Brush(ultrafast ? "HirdUltrafast" : fast ? "HirdFast" : "HirdText");
 
     public RunningSpinner()
     {

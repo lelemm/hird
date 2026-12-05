@@ -4,7 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 public partial class SettingsView
 {
@@ -32,7 +32,7 @@ public partial class SettingsView
             var backTop = (Metric("shell.titlebar") - Metric("control.height")) / 2;
             WideSettingsContent.Margin = new Thickness(inset, backTop, inset - Navigation.BorderThickness.Right, inset);
             WideSettingsBack.Margin = new Thickness(0, 0, 0, backTop + Metric("space.s"));
-            WideBackGlyph.FontFamily = YaacFonts.Icons;
+            WideBackGlyph.FontFamily = HirdFonts.Icons;
         }
         if (!compact && CompactSettingsHeader.Visibility == Visibility.Visible)
             DismissSettingsMenu();
@@ -61,7 +61,7 @@ public partial class SettingsView
         var gap = DesignResources.Number("space.s");
         var height = DesignResources.Number("control.height");
         var inset = DesignResources.Number("settings.navContentEdge") - DesignResources.Number("row.padX");
-        CompactBackGlyph.FontFamily = YaacFonts.Icons;
+        CompactBackGlyph.FontFamily = HirdFonts.Icons;
         CompactSettingsBack.Width = Math.Max(0, Math.Min(nav - 2 * inset, width - 2 * inset));
         var room = Math.Max(0, width - 2 * DesignResources.Number("space.xl"));
         var needsWidth = CompactSettingsNeeds.Visibility == Visibility.Visible ? CompactSettingsNeeds.MinWidth : 0;
@@ -135,8 +135,8 @@ public partial class SettingsView
         var menu = new ListBox
         {
             Padding = new Thickness(padding),
-            Style = (Style)FindResource("YaacSettingsMenuList"),
-            ItemContainerStyle = (Style)FindResource("YaacSettingsMenuItem"),
+            Style = (Style)FindResource("HirdSettingsMenuList"),
+            ItemContainerStyle = (Style)FindResource("HirdSettingsMenuItem"),
             BorderThickness = new Thickness(0),
             Background = Brushes.Transparent,
         };
@@ -158,7 +158,7 @@ public partial class SettingsView
                 DockPanel.SetDock(value, Dock.Right);
                 content.Children.Add(value);
             }
-            var check = new TextBlock { FontFamily = YaacFonts.Icons };
+            var check = new TextBlock { FontFamily = HirdFonts.Icons };
             check.SetResourceReference(WidthProperty, "Design.row.slot");
             check.SetResourceReference(MarginProperty, "Design.row.gap.right");
             if (entry.Checked) check.SetResourceReference(TextBlock.TextProperty, "Design.icons.check");

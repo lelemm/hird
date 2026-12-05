@@ -5,7 +5,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 public sealed class AgentsTemplates : DataTemplateSelector
 {
@@ -103,10 +103,10 @@ internal sealed record AgentsData
     public string Flow { get; init; } = "";
     public string Initial { get; init; } = "?";
     public Geometry? Logo { get; init; }
-    public Brush LogoColor { get; init; } = Palette.Brush("YaacText");
+    public Brush LogoColor { get; init; } = Palette.Brush("HirdText");
     public string Mark { get; init; } = "";
     public string MarkLabel { get; init; } = "";
-    public Brush MarkColor { get; init; } = Palette.Brush("YaacMuted");
+    public Brush MarkColor { get; init; } = Palette.Brush("HirdMuted");
     public bool Fast { get; init; }
     public bool Ultrafast { get; init; }
     public bool HasSpeed => Fast || Ultrafast;
@@ -141,10 +141,10 @@ internal sealed record AgentsGroup(string Id, string Label, string Glyph, int? C
 internal sealed record AgentsRow(string Id, string CommandId, string Raw, AgentsData Data,
     IReadOnlyList<AgentsAction> Actions)
 {
-    private static Brush Muted => Palette.Brush("YaacMuted");
-    private static Brush Red => Palette.Brush("YaacFailure");
-    private static Brush Green => Palette.Brush("YaacSuccess");
-    private static Brush Yellow => Palette.Brush("YaacWarning");
+    private static Brush Muted => Palette.Brush("HirdMuted");
+    private static Brush Red => Palette.Brush("HirdFailure");
+    private static Brush Green => Palette.Brush("HirdSuccess");
+    private static Brush Yellow => Palette.Brush("HirdWarning");
 
     public static AgentsRow Read(string identity, string id, string raw, JsonElement row)
     {
@@ -256,14 +256,14 @@ internal sealed record AgentsRow(string Id, string CommandId, string Raw, Agents
     internal static Brush ReadColor(string color)
     {
         if (color == "")
-            return Palette.Brush("YaacText");
+            return Palette.Brush("HirdText");
         try
         {
             return Solid(color);
         }
         catch (FormatException)
         {
-            return Palette.Brush("YaacText");
+            return Palette.Brush("HirdText");
         }
     }
 }

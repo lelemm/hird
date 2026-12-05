@@ -20,5 +20,5 @@ uses System32 OpenGL and now resolves the five WGL entry points from the
 library it already loads. This removes the remaining PE imports while
 preserving the D132 hardware renderer and explicit OpenGL (wgpu) choice.
 
-The application supplies the timing policy from `yaac_core::display::software_gl`.
+The application supplies the timing policy from `hird_core::display::software_gl`.
 The workspace patches these dependency versions in `Cargo.toml`.

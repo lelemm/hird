@@ -7,7 +7,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 public sealed class PullRequestBadgeState
 {
@@ -141,11 +141,11 @@ public partial class PullRequestBadge : UserControl
 
         bool muted = badge.Hint is "merged" or "closed";
         Number.Text = badge.Number.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        Number.SetResourceReference(TextBlock.ForegroundProperty, muted ? "YaacMuted" : "YaacText");
+        Number.SetResourceReference(TextBlock.ForegroundProperty, muted ? "HirdMuted" : "HirdText");
         Number.TextDecorations = badge.Hint == "closed" ? TextDecorations.Strikethrough : null;
         Outline.StrokeDashArray = badge.Hint == "draft" ? Dashes : null;
         Outline.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty,
-            badge.Hint == "draft" ? "YaacMuted" : "YaacRule");
+            badge.Hint == "draft" ? "HirdMuted" : "HirdRule");
         Mark.Data = badge.Hint == "merged" ? MergeMark : badge.Checks switch
         {
             "failing" => FailingMark,
@@ -258,7 +258,7 @@ public partial class PullRequestBadge : UserControl
                 ToolTip = other.Label,
                 Content = new TextBlock { Text = other.Label, TextTrimming = TextTrimming.CharacterEllipsis }
             };
-            link.SetResourceReference(Control.FontFamilyProperty, YaacFonts.UiResource);
+            link.SetResourceReference(Control.FontFamilyProperty, HirdFonts.UiResource);
             AutomationProperties.SetName(link, other.Label);
             link.Click += (_, e) =>
             {

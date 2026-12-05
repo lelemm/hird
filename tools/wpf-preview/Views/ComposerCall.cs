@@ -2,7 +2,7 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Media;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 public partial class ComposerView
 {
@@ -21,7 +21,7 @@ public partial class ComposerView
             status += $" · {clock}";
         CallButton.ToolTip = reason.Length == 0 ? "Start voice call" : reason;
         var message = new[] { consent, error, status }.FirstOrDefault(text => text.Length > 0) ?? "";
-        CallMessage.Foreground = (Brush)FindResource(error.Length > 0 ? "YaacFailure" : "YaacMuted");
+        CallMessage.Foreground = (Brush)FindResource(error.Length > 0 ? "HirdFailure" : "HirdMuted");
         DisplayText(CallMessage, message);
 
         CallConfirm.Visibility = CallCancel.Visibility = VisibleWhen(consent.Length > 0);

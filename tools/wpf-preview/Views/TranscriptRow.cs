@@ -1,7 +1,7 @@
 using System.Text.Json;
 using System.Windows.Media;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 internal static class TranscriptJson
 {
@@ -42,17 +42,17 @@ internal static class TranscriptJson
 
 internal static class TranscriptColors
 {
-    public static Brush Text => Palette.Brush("YaacText");
-    public static Brush Muted => Palette.Brush("YaacMuted");
-    public static Brush Rule => Palette.Brush("YaacRule");
-    public static Brush Panel => Palette.Brush("YaacCard");
-    public static Brush Raised => Palette.Brush("YaacRaised");
-    public static Brush User => Palette.Brush("YaacUser");
-    public static Brush Code => Palette.Brush("YaacInput");
-    public static Brush Warning => Palette.Brush("YaacWarning");
-    public static Brush Error => Palette.Brush("YaacFailure");
-    public static Brush Success => Palette.Brush("YaacSuccess");
-    public static Brush Link => Palette.Brush("YaacLink");
+    public static Brush Text => Palette.Brush("HirdText");
+    public static Brush Muted => Palette.Brush("HirdMuted");
+    public static Brush Rule => Palette.Brush("HirdRule");
+    public static Brush Panel => Palette.Brush("HirdCard");
+    public static Brush Raised => Palette.Brush("HirdRaised");
+    public static Brush User => Palette.Brush("HirdUser");
+    public static Brush Code => Palette.Brush("HirdInput");
+    public static Brush Warning => Palette.Brush("HirdWarning");
+    public static Brush Error => Palette.Brush("HirdFailure");
+    public static Brush Success => Palette.Brush("HirdSuccess");
+    public static Brush Link => Palette.Brush("HirdLink");
 
     public static Brush Tone(string name, Brush fallback) => name switch
     {

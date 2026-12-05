@@ -1,14 +1,14 @@
-# 03 — The YAAC protocol (host ⇄ `yaacd`)
+# 03 — The HIRD protocol (host ⇄ `hirdd`)
 
 One protocol, one stream per target. On the host its peer is the [hub](02-architecture.md#processes);
 the window reaches targets through the hub, which carries this same protocol to a named target.
 Where this doc says "the UI", read "the host side". This doc defines the shape; exact field lists live in the
-`yaac-protocol` crate once it exists, and that crate is the source of truth.
+`hird-protocol` crate once it exists, and that crate is the source of truth.
 
-**Decided:** this is YAAC's own protocol. It borrows vocabulary from the Agent Client Protocol
+**Decided:** this is HIRD's own protocol. It borrows vocabulary from the Agent Client Protocol
 (ACP) and from the Codex app-server, but it is not wire-compatible with either, because it must
 do three things neither defines: multiplex many provider instances over one stream, replay
-losslessly after a disconnect, and carry binary uploads. ACP enters YAAC later as a *provider*
+losslessly after a disconnect, and carry binary uploads. ACP enters HIRD later as a *provider*
 ([04 Providers](04-providers.md#adding-a-provider)).
 
 ## Design rules
@@ -17,11 +17,11 @@ losslessly after a disconnect, and carry binary uploads. ACP enters YAAC later a
    stream. No message may block another for long.
 2. **Resumable and lossless.** Any connection can drop at any byte. Work continues on the
    target, and after reconnecting the UI receives everything it missed.
-3. **Provider-neutral.** The UI never sees a Codex or Claude type. `yaacd` normalises both into
+3. **Provider-neutral.** The UI never sees a Codex or Claude type. `hirdd` normalises both into
    one item model.
 4. **Forward-compatible.** Unknown fields are ignored. Unknown enum values (capabilities, item
    kinds) are preserved and rendered generically, never treated as errors.
-5. **Typed once.** Rust types are the source of truth; TypeScript bindings for `yaacd` are
+5. **Typed once.** Rust types are the source of truth; TypeScript bindings for `hirdd` are
    generated from them and checked in CI. Older protocol versions are **not** kept as copies of
    those types ([09 Compatibility](09-compatibility.md)).
 6. **No blind retries.** Anything that could start paid work or change a thread carries an
@@ -100,9 +100,9 @@ JSON-RPC 2.0 shapes:
 These are JSON-RPC 2.0 *shapes*; the `"jsonrpc": "2.0"` member is omitted, and an error's
 `code` is a string, not a number. Both are deliberate and part of the frozen core.
 
-The host sends requests; `yaacd` sends responses and notifications. The one exception is the
+The host sends requests; `hirdd` sends responses and notifications. The one exception is the
 agent mesh: a target must be able to hand the host a message for another target without being
-asked, so `mesh/relay`, `mesh/deliveryReceipt`, and `mesh/query` are requests that `yaacd` originates and the host
+asked, so `mesh/relay`, `mesh/deliveryReceipt`, and `mesh/query` are requests that `hirdd` originates and the host
 answers, with their own id space. Things a harness asks the
 user — approve this command, answer this question — are **not** modelled as daemon-to-UI
 requests. They are items in the thread, answered with `request/respond`
@@ -119,11 +119,11 @@ requests. They are items in the thread, answered with `request/respond`
 | `daemon/handover` | Ask the daemon to step aside for a newer build — `when: "idle"` or `when: "now"`. Part of the frozen core. |
 | `ping` | Liveness and latency. |
 | `diagnostics/get` | Redacted daemon and provider diagnostics, for the "what is wrong with this target" view. Never contains message content. |
-| `diagnostics/troubleshoot` | On a provider advertising `troubleshoot`, use a temporary public YAAC checkout and an ephemeral model call to return a developer report and source revision. The input is a symptom, the window build and renderer, and the live instance, model and effort IDs. The connection does not create a YAAC thread. |
+| `diagnostics/troubleshoot` | On a provider advertising `troubleshoot`, use a temporary public HIRD checkout and an ephemeral model call to return a developer report and source revision. The input is a symptom, the window build and renderer, and the live instance, model and effort IDs. The connection does not create a HIRD thread. |
 | `catalog/skills` (daemon → host) | Read hub-owned skill metadata or one bundle by catalog ID, over the daemon’s existing connection. Window changes use the `hub/catalog/` attach methods with operation IDs and an expected revision. |
 
 An accepted `daemon/handover` starts shutdown. If the adapter cannot confirm disposal,
-`yaacd load` reports an unverified stop and the next session recovers journals and
+`hirdd load` reports an unverified stop and the next session recovers journals and
 provider ingress before serving replay.
 After `providerInstance/update` changes a store, observations already accepted by the
 daemon still belong to their original store. A request from the old store cannot be
@@ -142,7 +142,7 @@ transfer `opId` throughout the attempt.
 | Message | Purpose |
 | --- | --- |
 | `hubHost/probe {}` | Returns `{ os, arch, tailscale: { running, login?, ips }, portFree, hubRunning, hubBuild?, wsl?, lastTransfer? }`. WSL daemons report `wsl: { distro, service }`, using `WSL_DISTRO_NAME` or `WSL` when only the kernel marker is available. `service` is `{ systemd, user, uid, dataDir, environment }`: whether systemd is the system manager (`/run/systemd/system`), the daemon's own user, and the profile directories and `PATH` as `KEY=value` entries. The PC builds the hub's system unit from it (P416, [15](15-hub-transfer.md#into-this-pcs-wsl-p416)). The probe uses the target's own `tailscale status --json` and checks port availability on its Tailscale IPs. On Windows, a successful `hub-info` supplies the installed `hubBuild` and `hubRunning`. |
-| `hubHost/install { opId, url, sha256, size }` | On Linux, downloads the release binary over HTTPS, verifies size and SHA-256, and returns its executable staged `{ path }` under `transfer-<opId>/bin/yaac` in the YAAC data directory. Windows transfers use the installed YAAC executable and reject this request. |
+| `hubHost/install { opId, url, sha256, size }` | On Linux, downloads the release binary over HTTPS, verifies size and SHA-256, and returns its executable staged `{ path }` under `transfer-<opId>/bin/hird` in the HIRD data directory. Windows transfers use the installed HIRD executable and reject this request. |
 | `hubHost/progress { opId, done, total }` | Daemon notification with download progress in bytes. |
 | `hubHost/put { opId, name, size, sha256 }` | Opens a file stream and returns `{ stream, credit }`. Send bytes in data frames on that stream. The daemon grants additional byte credit via `stream/credit` and verifies size and SHA-256 before publishing the staged file. |
 | `hubHost/putComplete { stream, message? }` | Daemon notification after staging and verification. A message indicates failure. Wait for this outcome before advancing. |
@@ -150,28 +150,28 @@ transfer `opId` throughout the attempt.
 | `hubHost/abort { opId }` | Disarms the hand-over and discards staging. Returns `{}`. |
 
 The accepted paths are `config/hub.json`, `data/{cache,relay,drafts}.sqlite`,
-and YAAC-managed key files under `data/keys/<file>` or `data/ssh/keys/<server>/id_ed25519[.pub]`.
-Linux daemons also accept `bin/yaac`.
+and HIRD-managed key files under `data/keys/<file>` or `data/ssh/keys/<server>/id_ed25519[.pub]`.
+Linux daemons also accept `bin/hird`.
 `data/ssh/known_hosts` carries the host keys already trusted by the old hub.
 The daemon discards incomplete files when the transfer is aborted or the connection closes.
 
-Linux uses the hub's XDG profile and, with `startHub: true`, starts `yaac-hub.service` when a
+Linux uses the hub's XDG profile and, with `startHub: true`, starts `hird-hub.service` when a
 systemd user manager is available. The unit uses `KillMode=process` (P450), so its local
-daemon and running agents survive a hub restart. Otherwise Linux uses YAAC's autostart command or starts the hub
-detached with output in `hub.log`. Windows gets its profile directories from `%YAAC_EXE% hub-info`
+daemon and running agents survive a hub restart. Otherwise Linux uses HIRD's autostart command or starts the hub
+detached with output in `hub.log`. Windows gets its profile directories from `%HIRD_EXE% hub-info`
 and stages files under the reported `dataDir`. After promotion, it deletes `dataDir/moved.json`
 so the hub can start on that PC again. With `startHub: true`, it calls
-`%YAAC_EXE% autostart sync --start` to sync the `YAAC hub` Run entry and start the hub when
-`hub.always` is enabled. If the command prints `off`, the daemon starts `%YAAC_EXE% hub` detached.
+`%HIRD_EXE% autostart sync --start` to sync the `HIRD hub` Run entry and start the hub when
+`hub.always` is enabled. If the command prints `off`, the daemon starts `%HIRD_EXE% hub` detached.
 
 With `startHub: false`, daemon actions end at file placement. The daemon atomically records
 `{ opId, status, message? }` in `transfer-<opId>.result` in the hub data directory and returns
 the latest record as `lastTransfer`. The status is `started` after the daemon starts the hub, `placed`
-after placement (P416: the PC's `yaac wsl-hub install` waits for it), or `failed` with a message.
+after placement (P416: the PC's `hird wsl-hub install` waits for it), or `failed` with a message.
 
-A WSL hub can reach its PC's Windows `yaacd` through Windows interop. The attach protocol
+A WSL hub can reach its PC's Windows `hirdd` through Windows interop. The attach protocol
 represents this target transport as `{ kind: "windowsInterop", exe }`, where `exe` is the
-WSL-side path of the installed Windows YAAC executable.
+WSL-side path of the installed Windows HIRD executable.
 
 [Hub transfer](15-hub-transfer.md#how-it-works-p409)
 
@@ -182,7 +182,7 @@ A target advertising `terminal` accepts `terminal/shells`, `open`, `attach`, `re
 attach returns a fresh connection-local duplex stream and its initial input credit. Host
 output credit is granted with `stream/credit` after opening the stream. Output and keystrokes
 use raw data frames on the interactive lane. The notifications are `terminal/title` and
-`terminal/exited` from the daemon and `terminal/detach` from the host. [Terminal protocol](13-terminal.md#methods-yaac-protocol-additive-feature-terminal)
+`terminal/exited` from the daemon and `terminal/detach` from the host. [Terminal protocol](13-terminal.md#methods-hird-protocol-additive-feature-terminal)
 
 ### Voice input
 
@@ -242,7 +242,7 @@ hangs up its call, and a dropped target ends it with an error.
 | --- | --- |
 | `thread/sync` | Incremental thread index ([below](#the-thread-index)). |
 | `discovery/caps` | Read the target's discovery configuration. An update with `opId` can set `autoDiscover` independently of cap enforcement. A daemon that supports the switch includes `autoDiscover` in its result and in `discovery/updated`. |
-| `project/setDiscovery` | `{ opId, projectId, enabled }` → `{ project }`: thread discovery off or back on for one project (P428, [05](05-threads.md#discovery-off-for-one-project-p428)). Kept in the target's `projects.json`; every project in `project/list` and `project/updated` carries `discovery: "enabled" \| "disabled"`. A project without the field comes from a `yaacd` that cannot change it, and the window offers nothing. |
+| `project/setDiscovery` | `{ opId, projectId, enabled }` → `{ project }`: thread discovery off or back on for one project (P428, [05](05-threads.md#discovery-off-for-one-project-p428)). Kept in the target's `projects.json`; every project in `project/list` and `project/updated` carries `discovery: "enabled" \| "disabled"`. A project without the field comes from a `hirdd` that cannot change it, and the window offers nothing. |
 | `thread/start` | Create a thread **and send its first message**, as one operation: instance, working directory, model, effort, mode, `fast` (D125), input. Returns the thread id and the first turn id. There is no separate "create empty thread" call: an abandoned draft should leave nothing behind, and one operation is one thing to make idempotent. |
 | `thread/read` | A page of items, newest first, with its journal position and attachment presence. Interactive reads set `maxItems`. The first page includes the compact, ordered `prompts` index and outstanding requests outside the page in `requiredItems`. Pending cards remain in a full read and in a bounded read’s `requiredItems` after their openings have been trimmed, using a verified journal checkpoint if the request ledger is unreadable. If the body cannot be verified, the thread still needs attention and the read shows an unreadable request with its original ID when known. `around` opens a window at a particular item. `cursor` and `newerCursor` identify the adjacent pages independently of live appends. Interactive reads can set `wholeTurns` to extend the item limit through the boundary turn. If the byte limit cuts it, `continuesTurn` signals that the adjacent page continues the boundary turn in the requested direction. A fresh egui open can display the cut and follow the older cursor in the background. Explicit item seeks and ordinary paging collect the boundary turn before displaying the new page. |
 | `item/read` | A further byte range of one large item's output. |
@@ -251,16 +251,16 @@ hangs up its call, and a dropped target ends it with an error.
 | `thread/fork` | Create a new thread from an existing one, on any instance and model, with its first message ([05 Threads](05-threads.md#fork)). The result's `forkKind` says which mechanism was used. A handoff can only be made this way; `thread/forkOnly` (no first message) is native only. |
 | `thread/rename` · `archive` | Gated by capability. |
 | `thread/compact` | `{ opId, threadId }` → `{}` once the harness confirms context compaction. Requires `compact`, an idle thread without a pending request, and writer ownership. Queued messages wait. The journal retains prior messages and records the native compaction notice. |
-| `thread/delete` | `{ opId, threadId, alsoInHarness }` (D110). Removes YAAC's record and journal after any requested native delete succeeds. `alsoInHarness: true` (only under `threadDelete`) asks the harness to delete its session first. A failed native request can leave a partially removed native footprint. The planned family operation requires independent read-back. Absent means `false`. Without it, discovery leaves the session out until it is looked up by id. Followed by `thread/removed`. |
+| `thread/delete` | `{ opId, threadId, alsoInHarness }` (D110). Removes HIRD's record and journal after any requested native delete succeeds. `alsoInHarness: true` (only under `threadDelete`) asks the harness to delete its session first. A failed native request can leave a partially removed native footprint. The planned family operation requires independent read-back. Absent means `false`. Without it, discovery leaves the session out until it is looked up by id. Followed by `thread/removed`. |
 | `thread/move` | `{ opId, threadId, project?, worktree? }` → `{ thread, workingDirectory? }` (D144). Lists the thread under another project of the **same target** (and optionally a checkout of its repository, by root); without `project` the placement is forgotten. `ThreadSummary.placement` carries it. Under the provider's `threadMoveWorkingDirectory` the agent's folder follows from its next turn, and `workingDirectory` names it; otherwise only the placement changes. Refused for an archived thread and one in use elsewhere (`thread_in_use`). Offered under `threadMove`. Followed by `thread/updated`. |
 | `thread/wakeStop` | `{ opId, threadId, wakeId }` → `{}` under `threadWake`. Cancels the named schedule, including a queued wake. If it has ended or been replaced, the request succeeds without affecting any newer schedule. The optional `ThreadSummary.wake` reports the schedule ID, remaining and total counts, its queued state, and the next deadline when known. |
-| → `thread/updated` · `thread/removed` | Index changes pushed while connected, including for threads created outside YAAC. |
+| → `thread/updated` · `thread/removed` | Index changes pushed while connected, including for threads created outside HIRD. |
 
 ### Turns
 
 | Method | Purpose |
 | --- | --- |
-| `command/logs` | `{ threadId, commandId }` → `{ output?, truncated }`. Reads a bounded output tail for a live command on its owner. Absent output means the harness has provided none to YAAC. |
+| `command/logs` | `{ threadId, commandId }` → `{ output?, truncated }`. Reads a bounded output tail for a live command on its owner. Absent output means the harness has provided none to HIRD. |
 | `command/stop` | `{ opId, threadId, commandId }` → `{}`. Stops one command on its owner when supported and allowed by writer control. Liveness changes arrive through the index. |
 | `workflow/stop` | `{ opId, threadId, itemId }` → `{}`. With `workflowCards`, stops the live workflow launched by this tool item when allowed by writer control. The same item receives the terminal state. |
 | `turn/start` | Send a user message to an existing thread with optional `model`, `effort`, `mode`, `fast`, and `ultrafast` overrides. Speed is validated against the model. It persists for later turns and is reported by `ThreadSummary.fast` and `ThreadSummary.ultrafast`. An explicit Fast or Standard selection clears Ultrafast. Returns the turn id. Rejected with `thread_in_use` when the thread is being driven elsewhere. |
@@ -274,7 +274,7 @@ hangs up its call, and a dropped target ends it with an error.
 **Confirmed (P417–P420).** A daemon with local channels advertises `channels` in
 `initialize.features`. The hub uses its existing target connection. Local integrators use
 the [dedicated local channel endpoint](16-external-dialogs.md#connecting), with newline-delimited
-JSON-RPC 2.0 messages. Channel errors carry integer codes and the YAAC reason in `error.data.reason`.
+JSON-RPC 2.0 messages. Channel errors carry integer codes and the HIRD reason in `error.data.reason`.
 
 | Direction | Method | Payload and result |
 | --- | --- | --- |
@@ -305,8 +305,8 @@ values. See [16 — External dialogs](16-external-dialogs.md) for the layout and
 
 ### Project icons
 
-**Proposed (P481, P484, P486–P489).** Rust types in `yaac-protocol` are the source for the
-wire definitions below. Attach types live in `yaac_protocol::attach`; daemon types live
+**Proposed (P481, P484, P486–P489).** Rust types in `hird-protocol` are the source for the
+wire definitions below. Attach types live in `hird_protocol::attach`; daemon types live
 with `types::project` and `types::provider`. `ProjectRegistrationKey { target, projectId }`
 names a registration. The hub maps it to an opaque `ProjectIconKey` for the shared identity
 or the registration fallback. `ProjectIconBinding` holds those keys and the binding and
@@ -412,7 +412,7 @@ pruned under the usual operation-retention rules.
 
 ### Agent mesh
 
-Agents reach each other through tools `yaacd` serves to the harness, not through this
+Agents reach each other through tools `hirdd` serves to the harness, not through this
 protocol. What crosses this protocol is the part that needs the host: delivery between targets,
 and keeping the UI informed. The catalogue (`mesh/relay`, `mesh/deliver`, `mesh/deliveryReceipt`, `mesh/query`,
 `mesh/roster`, `mesh/policy`) and its guarantees are in
@@ -430,7 +430,7 @@ export keeps its message link with delivery disabled.
 ### Tunnels and ports
 
 `tunnel/open`, `tunnel/close`, and `preview/ports` forward a TCP port on the target over this
-connection for the web preview. Shapes and rules are in [11 Web preview](11-preview.md#tunnel-yaac-protocol).
+connection for the web preview. Shapes and rules are in [11 Web preview](11-preview.md#tunnel-hird-protocol).
 All of it is additive.
 
 ### Later additions
@@ -443,14 +443,14 @@ thread search — are listed with their exact names in
 ### Pull requests
 
 D119–D121: the pull requests of a thread's branch. **All forge work runs on the target**, in
-`yaacd`, with the target's own `gh` (GitHub) or `az` (Azure DevOps) and their logins; the host
-only opens the URLs it is given. Everything is keyed by thread: `yaacd` knows its checkout and
-branch. All additive; a `yaacd` without them answers `method_not_found` and the window shows no
+`hirdd`, with the target's own `gh` (GitHub) or `az` (Azure DevOps) and their logins; the host
+only opens the URLs it is given. Everything is keyed by thread: `hirdd` knows its checkout and
+branch. All additive; a `hirdd` without them answers `method_not_found` and the window shows no
 badge.
 
 | Method / notification | Purpose |
 | --- | --- |
-| `forge/prs` | `{ threadId, refresh? }` → `{ root, branch?, access, defaultBranch?, prs, at?, error? }`. `access` is `{ repo?, capabilities, reason? }`: `repo` (kind, host, slug, web URL, `fromFork`) is absent when the remote is not on a supported forge; `capabilities` (`prList`, `prGet`, `prCreate`, `prChecks`, `prRerun`, `prComments`, `prReply`) are empty with a `reason` when the CLI is missing or signed out. `prs`: number, title, state (`open` · `merged` · `closed`), draft, URL, head, base, combined checks (`none` · `pending` · `passing` · `failing`). Answered from `yaacd`'s cache while fresh; `refresh` asks the forge (rate-limited). |
+| `forge/prs` | `{ threadId, refresh? }` → `{ root, branch?, access, defaultBranch?, prs, at?, error? }`. `access` is `{ repo?, capabilities, reason? }`: `repo` (kind, host, slug, web URL, `fromFork`) is absent when the remote is not on a supported forge; `capabilities` (`prList`, `prGet`, `prCreate`, `prChecks`, `prRerun`, `prComments`, `prReply`) are empty with a `reason` when the CLI is missing or signed out. `prs`: number, title, state (`open` · `merged` · `closed`), draft, URL, head, base, combined checks (`none` · `pending` · `passing` · `failing`). Answered from `hirdd`'s cache while fresh; `refresh` asks the forge (rate-limited). |
 | `forge/prepare` | `{ threadId, base? }` → what the Create PR modal needs: `access`, `branch`, `defaultBranch`, the remote's `branches`, `base`, a `title` and `body` prefilled from the branch's commits, and `push` (`upstream`, `ahead`, `uncommitted`). |
 | `forge/pr/create` | `{ opId, threadId, base, title, body, draft }` → `{ pr, pushed }`. Pushes first (`git push -u`) when the branch has no upstream or unpushed commits; uncommitted changes are never pushed. A create whose outcome cannot be told is `outcome_unknown`, never re-sent. |
 | `forge/pr/get` | `{ threadId, number }` → `{ pr, body, reviewers, checks }`. |
@@ -508,11 +508,11 @@ See [12 Files and diffs](12-files.md#target-methods) for containment, limits, an
 A `skill` part accompanies a text part that names the skill (`$plan`); only the `inlineSkills`
 capability sends one. A provider without it ignores the part — the text says it all.
 
-The UI chooses between `image` and `file` from the thread's effective capabilities; `yaacd`
+The UI chooses between `image` and `file` from the thread's effective capabilities; `hirdd`
 re-checks and rejects an `image` part the model cannot read. The reasoning is in
 [06 Attachments](06-attachments.md).
 
-A text part `yaacd` read from a harness (history or the live stream) may carry a **role** — what
+A text part `hirdd` read from a harness (history or the live stream) may carry a **role** — what
 the text is when it is not what the user typed — and a **label** (D141, P120). The provider has
 already taken the harness's markup off ([harness surfaces](research/harness-surfaces.md#markup-inside-messages)):
 
@@ -558,7 +558,7 @@ methods and only when the target negotiated `messageSource` in `initialize`. The
 device-reported metadata. The target associates it with the hub login from the negotiated
 connection, journals the `userMessage.sentFrom` alongside its input, and retains it through
 queue edits, promotion, and restart. Android uses the device name from system Settings when
-available. The provider marks live native input as `outsideYaac` when it can identify an external human
+available. The provider marks live native input as `outsideHird` when it can identify an external human
 prompt. The user role alone is insufficient evidence because it also carries agent and harness input.
 For Codex this requires a native client input ID on a foreign turn. For Claude Code it requires
 the SDK's explicit human origin on a non-metadata prompt in the main conversation.
@@ -571,11 +571,11 @@ Every item has an `id`, a `turnId`, and a `status` (`inProgress`, `completed`, `
 ## Requests: approvals and questions
 
 Harnesses stop and ask the user for two kinds of thing, and each harness does it its own way.
-YAAC normalises both into `request` items.
+HIRD normalises both into `request` items.
 
 **The guarantee (decided): a question or approval is never lost.** The moment a harness asks,
-`yaacd` writes the request into the thread's journal — before any UI has seen it. It then
-survives the UI being closed, the connection dropping, and `yaacd` restarting. It is delivered
+`hirdd` writes the request into the thread's journal — before any UI has seen it. It then
+survives the UI being closed, the connection dropping, and `hirdd` restarting. It is delivered
 on reconnect, raises the thread's *needs attention* state in the sidebar, and stays visible in
 the transcript forever, with its answer.
 
@@ -598,7 +598,7 @@ approval response or journal side effects.
 
 ### Questions
 
-For a YAAC mesh question, `request/respond` can return `question_pending` once the
+For a HIRD mesh question, `request/respond` can return `question_pending` once the
 answer is durably saved and waiting for its tool connection or a verified follow-up
 turn. The card stays pending. Checking the same operation ID reads or reconciles the
 saved answer. It does not submit a new one. If the original tool may already
@@ -628,7 +628,7 @@ Normalised:
       "secret": false } ] }   // answer must be masked and never cached on the host
 ```
 
-The answer maps each question id to the chosen labels and/or free text. `yaacd` converts it to
+The answer maps each question id to the chosen labels and/or free text. `hirdd` converts it to
 the form the harness wants. A provider that can ask questions declares the `UserQuestions`
 capability; one that can ask for approval declares `Approvals`
 ([04 Providers](04-providers.md#capabilities)).
@@ -677,10 +677,10 @@ A request item is always in exactly one of these states:
 | --- | --- |
 | `pending` | Waiting for an answer. |
 | `submitted` | This UI answered; the harness has not confirmed yet. |
-| `resolved` | Answered. Records the answer and who gave it: this client, another YAAC client, **elsewhere** (for example in a terminal), or **`yaacd` automatically** — only a tool approval in a thread whose mode never asks (P342), with the mode and the harness's reason recorded. |
+| `resolved` | Answered. Records the answer and who gave it: this client, another HIRD client, **elsewhere** (for example in a terminal), or **`hirdd` automatically** — only a tool approval in a thread whose mode never asks (P342), with the mode and the harness's reason recorded. |
 | `dismissed` | The user explicitly chose not to answer a question or form. Records the client but no answer; shown as one transcript line and no longer counted in Needs you. |
 | `expired` | No longer answerable: the turn ended, was interrupted, or the agent's process stopped. The question text remains in the transcript. |
-| `unknown` | `yaacd` cannot tell whether the answer reached the harness (a crash between sending and confirmation). Shown as such; never re-sent automatically. |
+| `unknown` | `hirdd` cannot tell whether the answer reached the harness (a crash between sending and confirmation). Shown as such; never re-sent automatically. |
 
 A verified ordinary native turn ending expires its still-pending requests, including
 questions and forms. Recovered questions and forms, saved mesh answers, and the
@@ -690,7 +690,7 @@ dismiss settles as `dismissed` after the durable turn ending, not as `expired`.
 ### Tool approvals in a never-ask mode (P342)
 
 A harness can still ask for a tool approval while the thread is in its never-ask mode — Claude
-Code keeps some checks in `bypassPermissions`. `yaacd` answers those itself; nothing else.
+Code keeps some checks in `bypassPermissions`. `hirdd` answers those itself; nothing else.
 
 - **Which requests:** only `requestKind: "approval"` raised while the thread's mode — as the
   provider says the harness was in when it asked — is in the Full access tier (`tier:
@@ -706,23 +706,23 @@ Code keeps some checks in `bypassPermissions`. `yaacd` answers those itself; not
 - **The answer:** the narrowest grant offered — the first `allow` decision, else
   `allowSession`; never `allowAlways`.
 - **Journaled first:** the request record is written to disk pending, then as `submitted` by
-  `yaacd`, before the answer is handed over; the item enters the transcript already in that
+  `hirdd`, before the answer is handed over; the item enters the transcript already in that
   state (no window shows it waiting) and becomes `resolved` on the harness's confirmation.
-  If yaacd establishes before hand-over that no answer was sent, the request can return to
+  If hirdd establishes before hand-over that no answer was sent, the request can return to
   `pending` for the user. This includes an automatic answer that was still waiting on its
   journal barrier when the daemon stopped or detached that provider. A lost reply or a crash
   after hand-over leaves the answer `unknown` until the harness confirms it. A confirmation
   wins over a late transport error. The same
   request never sends a second answer after an uncertain hand-over.
-- **On the wire:** `resolution.by` is `"yaacd"` and `resolution.automatic` names the mode:
+- **On the wire:** `resolution.by` is `"hirdd"` and `resolution.automatic` names the mode:
 
 ```jsonc
-"resolution": { "by": "yaacd", "answer": { "requestKind": "approval", "decision": "allow" },
+"resolution": { "by": "hirdd", "answer": { "requestKind": "approval", "decision": "allow" },
                 "automatic": { "mode": "bypassPermissions", "modeName": "Bypass permissions" } }
 ```
 
   The same resolution is already on the `submitted` item. Both fields are additive: an older
-  window decodes `yaacd` as an unknown answerer and shows the request as resolved elsewhere.
+  window decodes `hirdd` as an unknown answerer and shows the request as resolved elsewhere.
 
 **The harness's reason.** Every approval carries `reason` when the harness gives one, shown on
 the card and on the automatic line:
@@ -738,7 +738,7 @@ or `rm` (the SDK warns `CLAUDE_SDK_CAN_USE_TOOL_SHADOWED`); in `default` each as
 `decisionReason` "What 'setsid' starts can't be checked before it runs", the others with only
 `blockedPath` and `suggestions` (a path outside the working folders). `description` is the
 model's own Bash `description` input. The same holds for a query opened in `default` and moved
-into bypass with `setPermissionMode` (how YAAC switches) and for a subagent's Bash under bypass.
+into bypass with `setPermissionMode` (how HIRD switches) and for a subagent's Bash under bypass.
 Under bypass only a `permissions.ask` rule reached `canUseTool`, with `decisionReasonType:
 "rule"`, no `matchedAskRule` and no reason text. Codex fields: `codex app-server generate-ts`,
 CLI 0.170.0.
@@ -753,7 +753,7 @@ Two facts about harness behaviour shape this:
 
 ## Thread control: who may act
 
-**Decided:** if a thread is being used somewhere else, YAAC shows it live but does not let the
+**Decided:** if a thread is being used somewhere else, HIRD shows it live but does not let the
 user interact with it.
 
 Each thread summary and each `thread/subscribe` result carries a control state:
@@ -762,7 +762,7 @@ Each thread summary and each `thread/subscribe` result carries a control state:
 | --- | --- | --- |
 | `free` | Nobody is driving it. | Composer enabled. |
 | `mine` | This client started the running turn. | Composer enabled; Stop, steer, and requests are available. |
-| `otherClient` | Another YAAC client attached to the same `yaacd` is driving it. | Read-only, live. "In use on *<host>*". |
+| `otherClient` | Another HIRD client attached to the same `hirdd` is driving it. | Read-only, live. "In use on *<host>*". |
 | `external` | Another program on the target has it — a terminal session, another app. | Read-only. "In use in another program". |
 
 In the read-only states the composer is disabled, and requests are displayed but cannot be
@@ -779,7 +779,7 @@ result carry that reason as `takeOverBlocked`, so the UI can disable **Take over
 `thread/takeOver { opId, threadId, interrupt: true }` is **Interrupt and take over** (P387): the
 holder's running turn is interrupted first, then the takeover proceeds; sent only after the
 user confirms. How "in use elsewhere" is detected is per provider
-([05 Threads](05-threads.md#in-use-elsewhere)); `yaacd` re-checks a thread shown `external` every
+([05 Threads](05-threads.md#in-use-elsewhere)); `hirdd` re-checks a thread shown `external` every
 few seconds (P386), and `thread/checkControl { threadId }` (under `threadCheckControl`, no
 operation id) asks again at once, the answer arriving as `controlChanged` (P388).
 
@@ -803,7 +803,7 @@ Live updates arrive as `thread/event` notifications:
 | `settingsChanged` | The model, effort, or mode **the harness actually applied** changed. |
 | `usageUpdated` | Token and context usage. |
 
-`yaacd` coalesces deltas *before* assigning sequence numbers — flushing on a short timer or a
+`hirdd` coalesces deltas *before* assigning sequence numbers — flushing on a short timer or a
 size threshold — so a fast-talking model does not become thousands of tiny frames, and every
 client sees the same numbering.
 
@@ -834,7 +834,7 @@ success. Neither peer repeats a native call to settle uncertainty.
 
 **Decided:** nothing a thread produces is lost because the host was away.
 
-`yaacd` appends every event of every thread to a per-thread **journal** on disk, whether or not
+`hirdd` appends every event of every thread to a per-thread **journal** on disk, whether or not
 a client is attached. A journal position is a pair:
 
 - **`epoch`** identifies one continuous journal. It changes only if the journal has to be
@@ -863,7 +863,7 @@ When a Codex turn needs recovery, the daemon reads from the thread’s verified 
 It can read more pages or retry an unavailable page in the background. The original turn
 stays open until the daemon can journal its recovered items and ending in order.
 Codex recovery retains independently identified external input and uses the original
-client input identity to suppress the duplicate echo of a YAAC turn opening.
+client input identity to suppress the duplicate echo of a HIRD turn opening.
 The daemon records the provider source identity with an ingress-backed journal event.
 Replay can then recognize that event if the daemon stopped before checkpointing ingress
 application. This identity is local to the storage format. Clients still receive the
@@ -873,7 +873,7 @@ still present at the provider.
 
 ```
 UI:     thread/subscribe { threadId, epoch: 3, afterSeq: 398 }
-yaacd:  { mode: "replay", epoch: 3, fromSeq: 399, headSeq: 431, control: "free" }
+hirdd:  { mode: "replay", epoch: 3, fromSeq: 399, headSeq: 431, control: "free" }
             → events 399 … 431, then live events
    or   { mode: "reset",  epoch: 4, headSeq: 12,  control: "free" }
             → rebuild from thread/read, then live events
@@ -886,7 +886,7 @@ yaacd:  { mode: "replay", epoch: 3, fromSeq: 399, headSeq: 431, control: "free" 
   for snapshot reconstruction and declares its history incomplete. Replay can resume after
   the last gap.
 - **A reset has no gap.** `thread/read` returns the snapshot together with the exact position
-  it is valid at, and its page cursor stays bound to that snapshot. `yaacd` then delivers events
+  it is valid at, and its page cursor stays bound to that snapshot. `hirdd` then delivers events
   strictly after that position. Events that arrive while the UI is still paging are neither
   lost nor applied twice.
 - **Durable events publish in sequence.** Each journal assigns positions in arrival order.
@@ -908,7 +908,7 @@ yaacd:  { mode: "replay", epoch: 3, fromSeq: 399, headSeq: 431, control: "free" 
 - A turn opening waits for its runtime snapshot and journal barriers. After a durable
   ending, recovery can reconcile an older runtime snapshot from the journal.
 
-- `thread/ack { threadId, epoch, seq }` tells `yaacd` how far this client has durably got.
+- `thread/ack { threadId, epoch, seq }` tells `hirdd` how far this client has durably got.
   The hub checks changed positions every five seconds and when a window releases a thread
   or detaches. Its store worker verifies the saved positions after a complete SQLite WAL
   checkpoint, then the hub sends those acknowledgements on the same connection. If the
@@ -937,7 +937,7 @@ yaacd:  { mode: "replay", epoch: 3, fromSeq: 399, headSeq: 431, control: "free" 
   transcript.
 - **Rewrites never cost a turn (P426).** Compaction and trimming rewrite the events file: a
   temporary file, then a rename over it. Windows refuses to replace a file while any handle to
-  it is open (libuv's rename has no POSIX semantics), so `yaacd` closes its own append handle
+  it is open (libuv's rename has no POSIX semantics), so `hirdd` closes its own append handle
   for the swap and retries a held file briefly (about 150 ms). It opens a fallback append file
   first. If the primary file cannot be reopened, new events are fsynced to the fallback and
   replayed in sequence across both files. The daemon retries merging them back into the primary
@@ -968,16 +968,16 @@ A failed inventory read is not an ending; confirmed
 absences remove the commands and leave a transcript notice for commands that ended across the gap. The window derives a parent's
 cross-target list from the worker links in its indexes.
 
-`yaacd` keeps its own index of every thread on the target and a change counter. The sync token
-is a position in that counter — it is YAAC's, not any harness's.
+`hirdd` keeps its own index of every thread on the target and a change counter. The sync token
+is a position in that counter — it is HIRD's, not any harness's.
 
 ```
 UI:     thread/sync { token: "idx3:8841" }
-yaacd:  { changed: [ …summaries… ], removed: [ …ids… ], token: "idx3:8912", more: false }
+hirdd:  { changed: [ …summaries… ], removed: [ …ids… ], token: "idx3:8912", more: false }
 ```
 
 - An empty token means a full listing, paged. A surviving thread with a pending request is listed
-  and can be read by its YAAC id even while its native metadata is unavailable.
+  and can be read by its HIRD id even while its native metadata is unavailable.
   The local fallback preserves the existing visibility rules for a completed Delete.
 - To a connected target, `maxBytes` limits the encoded summaries in a page. The reply also
   includes its envelope and any removed IDs, and a single oversized summary can use a page
@@ -988,9 +988,9 @@ yaacd:  { changed: [ …summaries… ], removed: [ …ids… ], token: "idx3:891
 - The target reuses a cached generation only when the clean-stop marker verifies its index
   file and identity. Otherwise it rebuilds the listing from the thread records and pending
   work before serving sync. This also runs with providers offline. A thread with a
-  pending request stays in the listing and can be read by its YAAC id even when the
+  pending request stays in the listing and can be read by its HIRD id even when the
   provider has not supplied its title, folder or other native metadata.
-- `yaacd` builds the index by scanning each instance's listing and listening for its change
+- `hirdd` builds the index by scanning each instance's listing and listening for its change
   notices. A scan that fails or is incomplete **never removes threads**: the affected instance
   is marked stale, and its threads stay. A thread is removed only when the harness positively
   reports it gone.
@@ -1002,9 +1002,9 @@ If the harness accepted a new conversation but the daemon cannot publish its rec
 directory names, or initial runtime and journal records, `thread/start` reports
 `outcome_unknown` under the original operation ID. A successful opening
 and an index row both depend on the durable record. A deletion notification from the
-harness is recorded as unavailable while YAAC retains the local transcript for review.
+harness is recorded as unavailable while HIRD retains the local transcript for review.
 A pending provider request can stop `thread/familyCommitDelete` after native removal.
-YAAC keeps the affected local history and does not complete the Delete receipt.
+HIRD keeps the affected local history and does not complete the Delete receipt.
 Queue admission and edits wait for the queue snapshot and its journal change. An
 automatic dispatch or `turn/queuePromote` waits for a durable handoff marker before
 sending input. An interrupted handoff remains uncertain on recovery. The target
@@ -1017,7 +1017,7 @@ directory entry must cross its publication barrier before a new effect can run.
 - Every state-changing request — `thread/start`, `turn/start`, `turn/steer`, `thread/fork`,
   `request/respond`, `inbox/respond` — carries a client-generated `opId`. A local integrator
   uses `requestId` for the lifetime of its channel. Reopening an accepted ID is refused.
-- `yaacd` records each `opId` and its outcome on disk before acting and after. Re-sending an
+- `hirdd` records each `opId` and its outcome on disk before acting and after. Re-sending an
   `opId` returns the recorded outcome instead of acting again.
 - A successful outcome follows publication of the effect and any snapshot names it depends
   on. If the target cannot confirm publication after a rename, the outcome is uncertain.
@@ -1026,14 +1026,14 @@ directory entry must cross its publication barrier before a new effect can run.
 - A request received after the daemon closes admission gets a stopping refusal if its
   connection can still carry the reply. Accepted work can finish after a disconnect; its
   outcome remains available under the same `opId`.
-- If `yaacd` crashed between handing the operation to the harness and recording the result, it
+- If `hirdd` crashed between handing the operation to the harness and recording the result, it
   first tries to reconcile from harness evidence (did a thread or turn appear?). If it cannot
   tell, the outcome is **`outcome_unknown`**: shown to the user, never retried automatically.
   One ambiguous send the user must look at is better than a duplicated paid turn.
 
 ## Backpressure
 
-`yaacd` holds a bounded outbound queue per client. If a client falls behind, pending deltas for
+`hirdd` holds a bounded outbound queue per client. If a client falls behind, pending deltas for
 an item collapse into one `itemUpdated` snapshot whose `throughSeq` names the last sequence
 number it replaces. The client advances its position to `throughSeq`. A slow link costs
 smoothness, never correctness, and never unbounded memory on the target.
@@ -1047,11 +1047,11 @@ The two sides do not have to be the same version. Each states the range it can s
 agree on the highest version both know, and **the newer side adapts** to it:
 
 ```jsonc
-// UI → yaacd
+// UI → hirdd
 { "id": 1, "method": "initialize",
-  "params": { "protocol": { "min": 5, "max": 8 }, "client": { "name": "yaac", "version": "0.9.0", "host": "laptop" } } }
+  "params": { "protocol": { "min": 5, "max": 8 }, "client": { "name": "hird", "version": "0.9.0", "host": "laptop" } } }
 
-// yaacd → UI
+// hirdd → UI
 { "id": 1,
   "result": { "protocol": { "min": 3, "max": 6, "agreed": 6 }, "schemaHash": "9f2c41d0",
               "daemon": { "build": "0.7.2+a1b2c3", "stateFormat": 4 }, "target": { … } } }

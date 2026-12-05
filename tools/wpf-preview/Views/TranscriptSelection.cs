@@ -6,7 +6,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 /// <summary>A transcript range whose endpoints survive row virtualization.</summary>
 internal sealed class TranscriptSelection

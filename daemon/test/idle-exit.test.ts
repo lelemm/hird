@@ -1,4 +1,4 @@
-// Idle exit (docs/02-architecture.md#staying-small): `yaacd serve` exits by itself once no
+// Idle exit (docs/02-architecture.md#staying-small): `hirdd serve` exits by itself once no
 // host is attached, no turn is running and no request is pending, for the idle period — and
 // never earlier, never losing what it journaled.
 //
@@ -22,7 +22,7 @@ import type { UploadBeginResult } from "../src/protocol/generated/types.js";
 import { FAKE, TestClient, client, fakeOf, opId, readAll, sleep, startDaemon, startThread, text, tmpHome, until } from "./helpers.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const BUNDLE = path.resolve(here, "../../yaacd.mjs");
+const BUNDLE = path.resolve(here, "../../hirdd.mjs");
 
 const IDLE_MS = 1000;
 /** How late an exit may be on a slow, loaded machine. */
@@ -62,12 +62,12 @@ class Served {
     const child = spawn(process.execPath, ["--no-turbofan", BUNDLE, "serve"], {
       env: {
         ...process.env,
-        YAAC_HOME: path.join(home, ".yaac"),
-        YAAC_SOCKET: path.join(home, "d.sock"),
-        YAAC_FAKE_PROVIDER: "1",
-        YAAC_CODEX_PROVIDER: "0",
-        YAAC_CLAUDE_PROVIDER: "0",
-        YAAC_IDLE_TIMEOUT_MS: String(idleMs),
+        HIRD_HOME: path.join(home, ".hird"),
+        HIRD_SOCKET: path.join(home, "d.sock"),
+        HIRD_FAKE_PROVIDER: "1",
+        HIRD_CODEX_PROVIDER: "0",
+        HIRD_CLAUDE_PROVIDER: "0",
+        HIRD_IDLE_TIMEOUT_MS: String(idleMs),
         TMPDIR: path.join(home, "tmp"),
         ...extraEnv,
       },
@@ -105,14 +105,14 @@ class Served {
 
   log(): string {
     try {
-      return fs.readFileSync(path.join(this.home, ".yaac", "logs", "yaacd.log"), "utf8");
+      return fs.readFileSync(path.join(this.home, ".hird", "logs", "hirdd.log"), "utf8");
     } catch {
       return "";
     }
   }
 
   stateClean(): boolean {
-    return JSON.parse(fs.readFileSync(path.join(this.home, ".yaac", "state.json"), "utf8")).clean === true;
+    return JSON.parse(fs.readFileSync(path.join(this.home, ".hird", "state.json"), "utf8")).clean === true;
   }
 }
 
@@ -304,7 +304,7 @@ describe("Native daemon idle exit", { concurrency: 3 }, () => {
       const t0 = performance.now();
       c.socket.destroy();
       await s.exited(t0, IDLE_MS + SLACK_MS, "the idle exit with mail in the outbox");
-      const store = fs.readFileSync(path.join(s.home, ".yaac", "mesh", "transactions-v2", "changes-1.jsonl"), "utf8");
+      const store = fs.readFileSync(path.join(s.home, ".hird", "mesh", "transactions-v2", "changes-1.jsonl"), "utf8");
       assert.match(store, /hello over there/, "the message is on disk");
       assert.match(store, /relayPending/, "still waiting to be relayed");
     });
@@ -374,14 +374,14 @@ test("idle exit: a provider that never finishes disposing releases the home with
   }
 });
 
-test("idle exit: with a Codex daemon connection open, yaacd exits and leaves the Codex daemon running", async () => {
+test("idle exit: with a Codex daemon connection open, hirdd exits and leaves the Codex daemon running", async () => {
   const home = tmpHome("yidle-");
   const fake = await FakeCodex.start(path.join(home, "codex.sock"));
   fake.handlers.set("account/read", () => ({ account: { type: "apiKey" }, requiresOpenaiAuth: true }));
   fake.handlers.set("model/list", () => ({ data: [], nextCursor: null }));
   fake.handlers.set("thread/list", () => ({ data: [], nextCursor: null }));
   let exited = "";
-  const d = await startDaemon(home, { idleTimeoutMs: 500, factories: [codexProviderFactory], env: { YAAC_FAKE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0" }, onExit: (r) => (exited = r) });
+  const d = await startDaemon(home, { idleTimeoutMs: 500, factories: [codexProviderFactory], env: { HIRD_FAKE_PROVIDER: "0", HIRD_CODEX_PROVIDER: "0" }, onExit: (r) => (exited = r) });
   try {
     const c = await client(d);
     const added: any = await c.request("providerInstance/add", { opId: opId(), kind: "codex", endpoint: { socket: fake.socket } });
@@ -392,7 +392,7 @@ test("idle exit: with a Codex daemon connection open, yaacd exits and leaves the
     await until(() => exited, "the idle stop with Codex connected", 500 + SLACK_MS);
     assert.ok(performance.now() - t0 >= 450);
     assert.equal(exited, "idle");
-    assert.ok(await canConnect(fake.socket), "the Codex daemon is never stopped by yaacd");
+    assert.ok(await canConnect(fake.socket), "the Codex daemon is never stopped by hirdd");
   } finally {
     await d.stop("test");
     await fake.close();
@@ -415,7 +415,7 @@ test("idle exit waits for a reported producer after the originating turn ends", 
     await until(() => !thread.activeTurn, "producer's turn to end");
     await c.close();
     await sleep(450);
-    assert.equal(exited, "", "the live producer keeps yaacd running");
+    assert.equal(exited, "", "the live producer keeps hirdd running");
     provider.events.emit({ type: "runningCommands", thread: thread.record.native, commands: [] });
     await until(() => exited === "idle", "idle exit after producer ends", 300 + SLACK_MS);
   } finally {

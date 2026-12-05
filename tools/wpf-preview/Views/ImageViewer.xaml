@@ -1,9 +1,9 @@
-<UserControl x:Class="Yaac.WpfPreview.Views.ImageViewer"
+<UserControl x:Class="Hird.WpfPreview.Views.ImageViewer"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              KeyboardNavigation.TabNavigation="Cycle">
   <Grid Background="#77000000">
-    <Border Margin="24,48,24,24" Padding="12" CornerRadius="8" Background="{DynamicResource YaacCard}">
+    <Border Margin="24,48,24,24" Padding="12" CornerRadius="8" Background="{DynamicResource HirdCard}">
       <Grid>
         <Grid.RowDefinitions>
           <RowDefinition Height="Auto" />
@@ -19,7 +19,7 @@
           <TextBlock x:Name="ImageName" Margin="3,0,12,0" VerticalAlignment="Center"
                      FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
         </DockPanel>
-        <Grid Grid.Row="1" Background="{DynamicResource YaacInput}" ClipToBounds="True">
+        <Grid Grid.Row="1" Background="{DynamicResource HirdInput}" ClipToBounds="True">
           <Canvas x:Name="Viewport" Background="Transparent" ClipToBounds="True"
                   SizeChanged="ViewportResized" MouseWheel="ViewportWheel"
                   MouseLeftButtonDown="PanStarted" MouseMove="PanMoved"

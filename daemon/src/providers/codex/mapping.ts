@@ -1,5 +1,5 @@
 import { hookGroupId } from "../hook-notices.js";
-// Translation from Codex app-server shapes to the YAAC item model and contract types.
+// Translation from Codex app-server shapes to the HIRD item model and contract types.
 // Models, efforts, and modalities are copied from what the harness reports.
 
 import type {
@@ -41,7 +41,7 @@ export function isoFromSeconds(s: unknown): string {
 
 // ── Models ─────────────────────────────────────────────────────────────────────────────────
 
-/** The id YAAC stores and sends back: the model slug Codex reports (`model`), else `id`. */
+/** The id HIRD stores and sends back: the model slug Codex reports (`model`), else `id`. */
 export function modelId(m: Model): string {
   return typeof m.model === "string" && m.model.length > 0 ? m.model : m.id;
 }
@@ -133,8 +133,8 @@ export function threadInfo(t: Thread, archived: boolean, status?: SubagentStatus
   return info;
 }
 
-/** Why YAAC does not send to a Codex sub-agent (D151, P192). */
-export const CODEX_SUBAGENT_READ_ONLY = "YAAC does not send to a Codex sub-agent: the agent that spawned it is its only writer. Message that agent instead.";
+/** Why HIRD does not send to a Codex sub-agent (D151, P192). */
+export const CODEX_SUBAGENT_READ_ONLY = "HIRD does not send to a Codex sub-agent: the agent that spawned it is its only writer. Message that agent instead.";
 
 /**
  * A sub-agent spawned by another thread (`source.subagent.thread_spawn`, daemon 0.171.0):
@@ -252,7 +252,7 @@ export function skillRead(it: Record<string, unknown>, status: ItemStatus, skill
 }
 
 /**
- * One Codex thread item → one YAAC item. Never drops anything: what has no YAAC kind becomes
+ * One Codex thread item → one HIRD item. Never drops anything: what has no HIRD kind becomes
  * a `toolCall` of type `other` (or a `notice` where it is out-of-band information).
  * `final` is the status to assume when Codex gives none (completed for history).
  */
@@ -328,7 +328,7 @@ export function mapItem(raw: ThreadItem, turnId: string, final: ItemStatus, skil
         output,
         ...(images.length ? { images } : {}),
       } as Item;
-      // YAAC's own mesh tools (D150): read as communication with another agent.
+      // HIRD's own mesh tools (D150): read as communication with another agent.
       if (str(it.server) === MESH_SERVER) {
         const skill = it.tool === "load_skill" ? catalogSkillId(obj(it.arguments).id) : null;
         if (skill && status === "completed" && !it.error && obj(it.result).isError !== true) {
@@ -416,7 +416,7 @@ export function mapItem(raw: ThreadItem, turnId: string, final: ItemStatus, skil
   }
 }
 
-/** Older YAAC builds journaled the Codex item as an unstructured tool call. */
+/** Older HIRD builds journaled the Codex item as an unstructured tool call. */
 export function restoreGeneratedImage(item: Item, store: StoreToolImage): Item {
   if (item.kind !== "toolCall" || item.tool !== "other" || item.title !== "imageGeneration") return item;
   const raw = obj(item.input);
@@ -454,7 +454,7 @@ export function usageDelta(now: ThreadTokenUsage | undefined, before: ThreadToke
 
 // ── Requests ───────────────────────────────────────────────────────────────────────────────
 
-/** A raised request plus what is needed to turn a YAAC answer into the Codex response. */
+/** A raised request plus what is needed to turn a HIRD answer into the Codex response. */
 export interface MappedRequest {
   request: RaisedRequest;
   /**
@@ -465,7 +465,7 @@ export interface MappedRequest {
   threadId: string;
   turnId: string;
   blocking: boolean;
-  /** Turns a YAAC answer into the JSON the server request expects. */
+  /** Turns a HIRD answer into the JSON the server request expects. */
   encode(answer: RequestResponse): unknown;
   decline?(): unknown;
   dismissStopsTurn?: true;
@@ -552,7 +552,7 @@ function questionsOf(rawQs: unknown): Question[] {
 }
 
 /**
- * A Codex server request → a YAAC request, or null when the method is not something the user
+ * A Codex server request → a HIRD request, or null when the method is not something the user
  * answers (the caller replies to those itself).
  */
 export function mapServerRequest(method: string, params: unknown): MappedRequest | null {

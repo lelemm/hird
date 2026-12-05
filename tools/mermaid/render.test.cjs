@@ -17,7 +17,7 @@ function run(source, theme = 'light') {
   assert.doesNotMatch(svg,/<(?:text|tspan|foreignObject|script|style|image)\b/);
   return svg;
 }
-test('flowchart labels, arrows and the two YAAC backgrounds', () => {
+test('flowchart labels, arrows and the two HIRD backgrounds', () => {
   const source = 'flowchart LR\n A["Ação<br/>München"] -->|été| B["東京"]';
   for (const [theme,background] of [['dark','#16181d'],['light','#ffffff']]) {
     const svg = run(source,theme);

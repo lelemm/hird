@@ -69,7 +69,7 @@ test("a turn whose harness process is gone: stop_thread ends it with the reason,
     const w = await childOf(d, a);
     const turn = await until(() => d.core.thread(w)!.activeTurn, "the worker's turn");
     await until(async () => (await fakeOf(d).runningTurn(native(d, w))) === null, "its process to be gone");
-    assert.equal(d.core.thread(w)!.activeTurn, turn, "YAAC still thinks it runs: nothing said it ended");
+    assert.equal(d.core.thread(w)!.activeTurn, turn, "HIRD still thinks it runs: nothing said it ended");
     const r = await call(d, a, "stop_thread", { thread: addressOf(d, w) });
     assert.equal(r.isError, false, r.text);
     assert.match(r.text, /stopped — its harness was no longer running the turn/);

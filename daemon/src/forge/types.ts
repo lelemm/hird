@@ -40,7 +40,7 @@ export interface HttpClient {
   (req: { method: string; url: string; token: string; body?: unknown; timeoutMs?: number }): Promise<HttpResponse>;
 }
 
-/** HTTPS from yaacd itself (on the target), with a bearer token. */
+/** HTTPS from hirdd itself (on the target), with a bearer token. */
 export const fetchHttp: HttpClient = async (req) => {
   const res = await fetch(req.url, {
     method: req.method,

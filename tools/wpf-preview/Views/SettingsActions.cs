@@ -8,7 +8,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Data;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 public partial class SettingsView
 {
@@ -144,7 +144,7 @@ public partial class SettingsView
         public void UseSettingsPanelPrimary()
         {
             if (kind != "primary") return;
-            ((Button)control).Style = (Style)owner.FindResource("YaacSettingsPanelPrimary");
+            ((Button)control).Style = (Style)owner.FindResource("HirdSettingsPanelPrimary");
             if (control.Content is TextBlock caption)
                 caption.ClearValue(TextBlock.ForegroundProperty);
         }
@@ -182,7 +182,7 @@ public partial class SettingsView
                 var hintWidth = owner.SettingsTextWidth(keyHint, "caption");
                 if (keyHint == "Enter")
                 {
-                    hint.FontFamily = YaacFonts.Icons;
+                    hint.FontFamily = HirdFonts.Icons;
                     hint.SetResourceReference(TextBlock.TextProperty, "Design.icons.return");
                     hintWidth = Metric("type.caption.size");
                     hint.Width = hintWidth;
@@ -209,7 +209,7 @@ public partial class SettingsView
             {
                 control = new CheckBox
                 {
-                    Style = (Style)owner.FindResource("YaacSwitch"),
+                    Style = (Style)owner.FindResource("HirdSwitch"),
                     VerticalContentAlignment = VerticalAlignment.Center,
                     MinHeight = 28
                 };
@@ -218,14 +218,14 @@ public partial class SettingsView
             {
                 var button = new Button { Padding = new Thickness(10, 4, 10, 4), MinHeight = 28 };
                 if (kind == "primary")
-                    button.Style = (Style)owner.FindResource("YaacPrimaryButton");
+                    button.Style = (Style)owner.FindResource("HirdPrimaryButton");
                 else if (kind is "quiet" or "danger" or "disclosure")
                 {
-                    button.Style = (Style)owner.FindResource("YaacQuietButton");
-                    if (kind == "danger") button.SetResourceReference(Control.ForegroundProperty, "YaacFailure");
+                    button.Style = (Style)owner.FindResource("HirdQuietButton");
+                    if (kind == "danger") button.SetResourceReference(Control.ForegroundProperty, "HirdFailure");
                 }
                 else if (kind == "link")
-                    button.Style = (Style)owner.FindResource("YaacLinkButton");
+                    button.Style = (Style)owner.FindResource("HirdLinkButton");
                 else if (kind == "menu")
                 {
                     button.ContextMenu = DropdownPlacement.CreateMenu(button);

@@ -1,6 +1,6 @@
 # 17 — Updates across every UI and hub
 
-**Confirmed by the owner (P454, 2026-11-30).** This page is the single target for how YAAC
+**Confirmed by the owner (P454, 2026-11-30).** This page is the single target for how HIRD
 updates itself. Where [install.md](install.md), [14](14-android.md) or
 [15](15-hub-transfer.md) describe one platform's mechanics, they follow this page.
 
@@ -21,7 +21,7 @@ A UI may have **several saved hubs**, on different builds. Every attach route is
 
 ## The rules
 
-1. **The UI is newer than a hub.** The UI offers **Update YAAC on &lt;pc&gt;** for that hub, over
+1. **The UI is newer than a hub.** The UI offers **Update HIRD on &lt;pc&gt;** for that hub, over
    whatever route it is attached by. The hub updates itself to the UI's exact build, using
    the mechanism for its host:
    - **Windows:** Setup.
@@ -31,11 +31,11 @@ A UI may have **several saved hubs**, on different builds. Every attach route is
 
    Agents keep running through the hub's restart (P450). This works the same from every UI;
    no route is excluded.
-2. **The hub updated, then its `yaacd`s.** Once a hub runs a new build, each target's `yaacd`
+2. **The hub updated, then its `hirdd`s.** Once a hub runs a new build, each target's `hirdd`
    updates **as soon as that target is idle**. It never interrupts a running turn. Durable pending
    requests whose original turn is known to be gone do not delay handover; the successor
    reloads them, including saved answers. A busy target
-   shows "yaacd on &lt;target&gt; will update when idle", with **Update now** behind a confirmation.
+   shows "hirdd on &lt;target&gt; will update when idle", with **Update now** behind a confirmation.
    In egui the confirmation names the interrupted turns and starts on **Cancel**. Update now
    takes a click or Space on the focused button.
 3. **A hub is newer than the UI.** On attach, the UI offers to update **itself** to that hub's
@@ -47,10 +47,10 @@ A UI may have **several saved hubs**, on different builds. Every attach route is
    This holds with one hub or many. With several hubs on different builds, the UI goes to the
    **newest** hub's build, never older than any hub. Each older hub then falls under rule 1.
 4. **Everything is on the same build, and GitHub has a newer release.** The UI offers
-   **Update YAAC** to that release. After it restarts it is newer than its hubs, so rule 1
+   **Update HIRD** to that release. After it restarts it is newer than its hubs, so rule 1
    offers each hub's update, one click each, with a confirmation if agents are running.
    - **Windows:** the installer updates the window AND a native hub on the same PC together,
-     because they are the same `yaac.exe`. A hub in WSL or elsewhere still goes through rule 1.
+     because they are the same `hird.exe`. A hub in WSL or elsewhere still goes through rule 1.
 5. **Same checks everywhere.**
    - **Exact build:** one resolver finds a build by its id, whatever the tag form
      (`v<version>` or `v<version>-build.<id>`).
@@ -66,13 +66,13 @@ A UI may have **several saved hubs**, on different builds. Every attach route is
    - **Windows:** the installer.
    - **Linux:** the tarball ships `install.sh`/`uninstall.sh`, per user, no root
      ([install](install.md#install-from-zero)). `install.sh` checks the archive against
-     `manifest.json` when it is beside it. It installs `~/.local/bin/yaac`, the `.desktop` (with
+     `manifest.json` when it is beside it. It installs `~/.local/bin/hird`, the `.desktop` (with
      the binary's absolute `Exec`, no arguments) and the icon, and records them in
-     `$XDG_DATA_HOME/yaac/installed-files`. Run again, it upgrades, and the P436 updater keeps
+     `$XDG_DATA_HOME/hird/installed-files`. Run again, it upgrades, and the P436 updater keeps
      updating the same paths. The hub unit is the app's: on an upgrade `install.sh` runs
-     `yaac autostart sync`, and `uninstall.sh` runs `yaac hub --retire` and `yaac autostart off`.
-     Only if the app cannot do that does it remove YAAC's unit files itself. `uninstall.sh`
-     removes only the listed files. Removing YAAC keeps data unless the user asks otherwise:
+     `hird autostart sync`, and `uninstall.sh` runs `hird hub --retire` and `hird autostart off`.
+     Only if the app cannot do that does it remove HIRD's unit files itself. `uninstall.sh`
+     removes only the listed files. Removing HIRD keeps data unless the user asks otherwise:
      `--purge`, confirmed. Hubs on other computers are not touched. CI runs both scripts in a
      temporary `HOME`.
    - **Uninstalling on Windows with the hub moved into WSL** offers to remove that WSL hub
@@ -81,7 +81,7 @@ A UI may have **several saved hubs**, on different builds. Every attach route is
 
 ## Coordinator contract
 
-`yaac_core::update` owns the build comparison and exact release lookup. The lookup returns the
+`hird_core::update` owns the build comparison and exact release lookup. The lookup returns the
 release and its validated manifest for a complete `<version>+<id>` label. Installers select their
 platform component from that manifest and check the file's size and SHA-256 again immediately
 before installation. The hub installers keep using the shared `updater::find_manifest` or
@@ -101,7 +101,7 @@ when hello reports a mismatch. Unsupported hosts return a reason.
 
 An update warning is active for up to 30 minutes after its outcome was recorded. The hub
 re-reads the record when a client connects. Windows and WSL hubs also recheck active warnings
-while clients are connected. On Windows with a WSL hub, it uses the installed `yaac.exe` version and the
+while clients are connected. On Windows with a WSL hub, it uses the installed `hird.exe` version and the
 running WSL hub build. If both reach or exceed the requested build, the open About view shows
 the verified outcome in place of the failure. If only the WSL hub reaches it, About says
 Windows is still pending. Expiration clears the warning for that operation. Reconciliation
@@ -153,8 +153,8 @@ card could name the build to install. Every client now keeps it (`refused_client
 ## Linux hub host (P455)
 
 **Confirmed by the owner, 2026-11-30 (P455; it implements rules 1, 5 and 6 above for a hub on Linux).** Code:
-`crates/yaac-hub/src/hub_service.rs`, `crates/yaac-hub/src/autostart.rs`,
-`crates/yaac-app/src/local_hub.rs`, `crates/yaac-app/src/linux_hub_update.rs`.
+`crates/hird-hub/src/hub_service.rs`, `crates/hird-hub/src/autostart.rs`,
+`crates/hird-app/src/local_hub.rs`, `crates/hird-app/src/linux_hub_update.rs`.
 
 ### What runs the hub
 
@@ -175,39 +175,39 @@ A Windows hub sets `windows`.
 ### On this computer, on Linux
 
 **On this computer** and **Run a hub on this computer** run the hub as the `systemd --user`
-unit `~/.config/systemd/user/yaac-hub.service`. This is the unit name that transferred hubs
+unit `~/.config/systemd/user/hird-hub.service`. This is the unit name that transferred hubs
 use (P450/P453):
-- `ExecStart=<data>/bin/yaac hub --if-wanted` with the profile's directories, `HOME` and
+- `ExecStart=<data>/bin/hird hub --if-wanted` with the profile's directories, `HOME` and
   `PATH`.
 - `Type=exec`, `KillMode=process`, `Restart=on-failure`, `RestartSec=2`.
 - The rollback checker's hooks (below).
 - `WantedBy=default.target`.
 
-`<data>/bin/yaac` is a copy of the window's binary, made when the unit is first installed. The
+`<data>/bin/hird` is a copy of the window's binary, made when the unit is first installed. The
 hub updates that copy itself through P453. The window's own binary is never what the service
 runs, so window and hub update independently.
 
 - **Start at login** enables or disables the unit. With it off, the unit stays installed and
   the window starts it on demand. The hub still exits when idle, cleanly, and is not
   restarted.
-- **A newer window meets an older stopped hub.** It puts its own build at `bin/yaac` before
+- **A newer window meets an older stopped hub.** It puts its own build at `bin/hird` before
   starting the unit. It never does this to a hub that is newer, and never while an update of
-  `bin/yaac` is waiting for its check.
+  `bin/hird` is waiting for its check.
 - **Fallback:** only when `systemctl --user show-environment` fails (no user manager) does
-  YAAC use the XDG entry `~/.config/autostart/yaac-hub.desktop` and start the hub as a
+  HIRD use the XDG entry `~/.config/autostart/hird-hub.desktop` and start the hub as a
   detached child, as before.
-- **Scratch profiles:** a profile set with `YAAC_CONFIG_DIR`/`YAAC_DATA_DIR`/`YAAC_RUNTIME_DIR`
+- **Scratch profiles:** a profile set with `HIRD_CONFIG_DIR`/`HIRD_DATA_DIR`/`HIRD_RUNTIME_DIR`
   other than the defaults also uses the fallback. It never takes over the user's one
-  `yaac-hub.service`.
+  `hird-hub.service`.
 - **Migration.** An existing XDG-started local hub moves to the unit on its next start
-  (`yaac autostart sync`, the installer, or the window starting it). The unit is installed,
+  (`hird autostart sync`, the installer, or the window starting it). The unit is installed,
   enabled if the XDG entry was there, and the XDG entry is removed.
 - **Remove This PC** stops the hub (`hub/local/retire`). It then disables and deletes:
   - the unit and its rollback unit;
-  - YAAC's drop-ins (`60-yaac-rollback.conf`, `90-yaac-keep-agents.conf`).
+  - HIRD's drop-ins (`60-hird-rollback.conf`, `90-hird-keep-agents.conf`).
 
-  The data directory stays, `bin/yaac` included.
-- **`yaac autostart off`** only disables the unit at login.
+  The data directory stays, `bin/hird` included.
+- **`hird autostart off`** only disables the unit at login.
 
 ### A Linux window and the hub on the same computer
 
@@ -225,19 +225,19 @@ runs, so window and hub update independently.
 
 ### Rollback that does not depend on the new build
 
-Every hub unit YAAC writes carries the checker. That is the local hub's user unit and the WSL
-hub's system unit; a user unit `yaacd` wrote before this build gets the
-`yaac-hub.service.d/60-yaac-rollback.conf` drop-in from the hub before its next update. The
-checker is `<data>/bin/yaac-hub-guard`, a POSIX `sh` script that the **old** build writes just
+Every hub unit HIRD writes carries the checker. That is the local hub's user unit and the WSL
+hub's system unit; a user unit `hirdd` wrote before this build gets the
+`hird-hub.service.d/60-hird-rollback.conf` drop-in from the hub before its next update. The
+checker is `<data>/bin/hird-hub-guard`, a POSIX `sh` script that the **old** build writes just
 before the swap. It reads only `hub-update.json` (`state`, `opId`), renames
-`bin/yaac.prev` back over `bin/yaac`, and writes what it did to `<data>/hub-update.guard`. It
+`bin/hird.prev` back over `bin/hird`, and writes what it did to `<data>/hub-update.guard`. It
 never runs the new binary. Its hooks:
 
 | Hook | Covers |
 | --- | --- |
-| `ExecStartPre=-…guard pre` | counts the new build's starts. A second start while the record is still `restarting`/`checking` restores `yaac.prev`: the binary never exec'd, or it crashed before its self-check. |
-| `ExecStartPost=-…guard post` | the record has not settled 150 s after the start, which is longer than the build's own 120 s check: restore `yaac.prev` and `SIGKILL` the main process, so the unit restarts on the old build. This covers a hang. `TimeoutStartSec=300` covers the wait. |
-| `OnFailure=yaac-hub-rollback.service` | the unit failed, including systemd's start limit. The checker runs as `ExecCondition` (as the hub's user); when it rolled back, the unit is `reset-failed` and started again. Only those two fixed `systemctl` commands run with the manager's rights (`+`). On systemd 255 `OnFailure=` also fires on a failure that is about to auto-restart, so this hook usually acts first. |
+| `ExecStartPre=-…guard pre` | counts the new build's starts. A second start while the record is still `restarting`/`checking` restores `hird.prev`: the binary never exec'd, or it crashed before its self-check. |
+| `ExecStartPost=-…guard post` | the record has not settled 150 s after the start, which is longer than the build's own 120 s check: restore `hird.prev` and `SIGKILL` the main process, so the unit restarts on the old build. This covers a hang. `TimeoutStartSec=300` covers the wait. |
+| `OnFailure=hird-hub-rollback.service` | the unit failed, including systemd's start limit. The checker runs as `ExecCondition` (as the hub's user); when it rolled back, the unit is `reset-failed` and started again. Only those two fixed `systemctl` commands run with the manager's rights (`+`). On systemd 255 `OnFailure=` also fires on a failure that is about to auto-restart, so this hook usually acts first. |
 
 The old build, back, turns the checker's note into the record's `rolledBack` with why. Every
 client then hears it as `hub/update/progress {phase: failed}` for 30 minutes (P453). Nothing is
@@ -245,12 +245,12 @@ retried.
 
 **Before the swap**, the hub also checks that the unit's **effective** `KillMode` is
 `process`, both before downloading and right before the swap. Otherwise it refuses and names
-the fix (`yaac hub-service-migrate` for a user unit). This covers user and system units.
+the fix (`hird hub-service-migrate` for a user unit). This covers user and system units.
 
 A WSL system unit installed before this build gets the checker from a root session.
 `hub_service::add_guard_script` adds the drop-in and the rollback unit. Without it, such a unit
 keeps only the new build's own check.
 
-Live test: `crates/yaac-app/tests/hub_update_rollback.rs` (`--ignored`). It uses a scratch user
-unit, a temporary HOME, and a "new" `bin/yaac` that never execs, crashes, hangs, or hits the
+Live test: `crates/hird-app/tests/hub_update_rollback.rs` (`--ignored`). It uses a scratch user
+unit, a temporary HOME, and a "new" `bin/hird` that never execs, crashes, hangs, or hits the
 start limit; each time the previous build comes back, answers, and records `rolledBack`.

@@ -11,7 +11,7 @@ const OTHER = "pi_worker";
 
 for (const accept of [true, false]) {
   test(`local worker launch hook ${accept ? "receives both identities" : "can withhold the first prompt"}`, async () => {
-    const home = tmpHome("yaac-worker-hook-");
+    const home = tmpHome("hird-worker-hook-");
     writeJsonAtomic(path.join(home, "instances.json"), {
       instances: [
         { id: FAKE, kind: "fake", enabled: true, backend: "auto", implicit: true },
@@ -24,7 +24,7 @@ for (const accept of [true, false]) {
       args: ["-e", `
         const fs = require("node:fs");
         const event = JSON.parse(fs.readFileSync(0, "utf8"));
-        if (process.env.YAAC_PRIVATE_FIXTURE) process.exit(99);
+        if (process.env.HIRD_PRIVATE_FIXTURE) process.exit(99);
         fs.writeFileSync(process.argv[1], JSON.stringify(event));
         if (process.argv[2] === "false" && event.event === "worker.beforeFirstPrompt") {
           process.stderr.write("Private diagnostic");
@@ -34,8 +34,8 @@ for (const accept of [true, false]) {
       `, receipt, String(accept)],
     });
     const daemon = await startDaemon(home, { env: {
-      YAAC_FAKE_PROVIDER: "1", YAAC_CODEX_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0",
-      YAAC_PRIVATE_FIXTURE: "synthetic-canary",
+      HIRD_FAKE_PROVIDER: "1", HIRD_CODEX_PROVIDER: "0", HIRD_CLAUDE_PROVIDER: "0",
+      HIRD_PRIVATE_FIXTURE: "synthetic-canary",
     } });
     const conn = await client(daemon);
     try {
@@ -50,13 +50,13 @@ for (const accept of [true, false]) {
       });
       const result = await spawn();
       const event = JSON.parse(fs.readFileSync(receipt, "utf8")) as WorkerLaunchEvent;
-      assert.deepEqual(event.parent, { harness: "fake", instanceId: FAKE, yaacThreadId: threadId, nativeThreadId: parent.record.native });
+      assert.deepEqual(event.parent, { harness: "fake", instanceId: FAKE, hirdThreadId: threadId, nativeThreadId: parent.record.native });
       assert.equal(event.event, "worker.beforeFirstPrompt");
       assert.equal(result.isError, !accept);
       if (accept) {
         const childId = await childOf(daemon, threadId);
         const child = daemon.core.thread(childId)!;
-        assert.deepEqual(event.child, { harness: "fake", instanceId: OTHER, yaacThreadId: childId, nativeThreadId: child.record.native });
+        assert.deepEqual(event.child, { harness: "fake", instanceId: OTHER, hirdThreadId: childId, nativeThreadId: child.record.native });
       } else {
         assert.match(result.text, /The configured policy refused this worker/);
         assert.doesNotMatch(result.text, /Private diagnostic/);
@@ -82,7 +82,7 @@ for (const accept of [true, false]) {
 }
 
 test("the thread launch hook can withhold the first UI prompt and return a public reason", async (t) => {
-  const home = tmpHome("yaac-thread-hook-");
+  const home = tmpHome("hird-thread-hook-");
   writeJsonAtomic(path.join(home, "worker-launch-hook.json"), {
     command: process.execPath,
     events: ["thread.beforeFirstPrompt"],
@@ -114,7 +114,7 @@ test("the thread launch hook can withhold the first UI prompt and return a publi
 });
 
 test("native forks and handoffs run the thread launch hook once, including an idle fork", async (t) => {
-  const home = tmpHome("yaac-fork-hook-");
+  const home = tmpHome("hird-fork-hook-");
   writeJsonAtomic(path.join(home, "instances.json"), {
     instances: [{ id: OTHER, kind: "fake", enabled: true, backend: "auto", env: { FAKE_SEED: "0" } }],
   });
@@ -163,7 +163,7 @@ test("native forks and handoffs run the thread launch hook once, including an id
     const { record } = daemon.core.thread(id)!;
     assert.deepEqual(events()[index], {
       event: "thread.beforeFirstPrompt",
-      thread: { harness: "fake", instanceId: record.instance, yaacThreadId: id, nativeThreadId: record.native },
+      thread: { harness: "fake", instanceId: record.instance, hirdThreadId: id, nativeThreadId: record.native },
     });
   }
   await conn.request("turn/start", { opId: opId(), threadId: idle.threadId, input: text("/fake say first prompt after idle fork") });

@@ -28,12 +28,12 @@
     </queries>
 
     <application
-        android:label="YAAC"
+        android:label="HIRD"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
         android:supportsRtl="true"
         android:usesCleartextTraffic="true"
-        android:theme="@style/Theme.Yaac">
+        android:theme="@style/Theme.Hird">
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -54,12 +54,12 @@
         </activity>
         <!-- Keep running in the background (A21): the tray of the desktop client. -->
         <service
-            android:name=".notify.YaacService"
+            android:name=".notify.HirdService"
             android:exported="false"
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Keeps the attach to the user's YAAC hub open so agent requests reach the user while no window is open" />
+                android:value="Keeps the attach to the user's HIRD hub open so agent requests reach the user while no window is open" />
         </service>
         <!-- A voice call (notify/CallService.kt): holds the microphone with the screen off. -->
         <service
@@ -70,12 +70,12 @@
         <!-- Files the controller hands to other apps (PlatformBridge, A2). -->
         <provider
             android:name="androidx.core.content.FileProvider"
-            android:authorities="${applicationId}.yaac.files"
+            android:authorities="${applicationId}.hird.files"
             android:exported="false"
             android:grantUriPermissions="true">
             <meta-data
                 android:name="android.support.FILE_PROVIDER_PATHS"
-                android:resource="@xml/yaac_bridge_paths" />
+                android:resource="@xml/hird_bridge_paths" />
         </provider>
     </application>
 </manifest>

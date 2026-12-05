@@ -7,7 +7,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 public partial class BrowserView : UserControl
 {
@@ -334,9 +334,9 @@ public partial class BrowserView : UserControl
                 AddressIcon.Content = new RunningSpinner { Width = 16, Height = 16 };
             else
             {
-                var glyph = new TextBlock { FontFamily = YaacFonts.Icons, HorizontalAlignment = HorizontalAlignment.Center };
+                var glyph = new TextBlock { FontFamily = HirdFonts.Icons, HorizontalAlignment = HorizontalAlignment.Center };
                 glyph.SetResourceReference(TextBlock.FontSizeProperty, "Design.row.icon");
-                glyph.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
+                glyph.SetResourceReference(TextBlock.ForegroundProperty, "HirdMuted");
                 glyph.SetResourceReference(TextBlock.TextProperty, artifact ? "Design.icons.file" : "Design.icons.globe");
                 AddressIcon.Content = glyph;
             }
@@ -382,7 +382,7 @@ public partial class BrowserView : UserControl
             if (!previous.TryGetValue(id, out var control))
             {
                 control = new CheckBox();
-                control.SetResourceReference(StyleProperty, "YaacDialogCheck");
+                control.SetResourceReference(StyleProperty, "HirdDialogCheck");
                 control.SetResourceReference(MarginProperty, "Design.space.s.right");
                 control.Click += (_, _) =>
                 {
@@ -449,13 +449,13 @@ public partial class BrowserView : UserControl
         var label = Text(tool, "label");
         if (AutomationProperties.GetAutomationId(button) == id && AutomationProperties.GetName(button) == label) return true;
         var shortcut = tool.Value("shortcut").OptionalText();
-        var glyph = new TextBlock { Text = Text(tool, "glyph"), FontFamily = YaacFonts.Icons };
+        var glyph = new TextBlock { Text = Text(tool, "glyph"), FontFamily = HirdFonts.Icons };
         glyph.SetResourceReference(TextBlock.FontSizeProperty, "Design.row.icon");
         button.Content = glyph;
         button.Padding = new Thickness(0);
         button.SetResourceReference(WidthProperty, "Design.row.iconHit");
         button.SetResourceReference(HeightProperty, "Design.row.iconHit");
-        button.SetResourceReference(StyleProperty, "YaacQuietButton");
+        button.SetResourceReference(StyleProperty, "HirdQuietButton");
         button.ToolTip = shortcut is null ? label : $"{label} ({shortcut})";
         AutomationProperties.SetName(button, label);
         AutomationProperties.SetAutomationId(button, id);
@@ -639,7 +639,7 @@ public partial class BrowserView : UserControl
         AddressHint.Visibility = AddressField.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         DiscoverySpinner.Visibility = discovering ? Visibility.Visible : Visibility.Collapsed;
         ServerInfo.Text = error.Length > 0 ? error : Text(list, "empty");
-        ServerInfo.SetResourceReference(TextBlock.ForegroundProperty, error.Length > 0 ? "YaacFailure" : "YaacMuted");
+        ServerInfo.SetResourceReference(TextBlock.ForegroundProperty, error.Length > 0 ? "HirdFailure" : "HirdMuted");
         ServerMessages.Visibility = ServerInfoRow.Visibility = empty || error.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         AutomationProperties.SetAutomationId(ServerInfoRow, error.Length > 0 ? "pane.browser.servers.error" : "pane.browser.servers.empty");
         ServerStart.Text = Text(list, "start");
@@ -650,10 +650,10 @@ public partial class BrowserView : UserControl
         {
             var detail = Text(port, "detail");
             var row = new DockPanel { VerticalAlignment = VerticalAlignment.Center };
-            var globe = new TextBlock { FontFamily = YaacFonts.Icons, TextAlignment = TextAlignment.Center,
+            var globe = new TextBlock { FontFamily = HirdFonts.Icons, TextAlignment = TextAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Top, Height = DesignResources.Number("type.ui.line") };
             globe.SetResourceReference(TextBlock.TextProperty, "Design.icons.globe");
-            globe.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
+            globe.SetResourceReference(TextBlock.ForegroundProperty, "HirdMuted");
             globe.SetResourceReference(TextBlock.FontSizeProperty, "Design.row.icon");
             globe.SetResourceReference(WidthProperty, "Design.row.slot");
             globe.SetResourceReference(MarginProperty, "Design.row.gap.right");
@@ -663,7 +663,7 @@ public partial class BrowserView : UserControl
             if (detail.Length > 0)
             {
                 var caption = ServerLine("ServerDetail", detail, "caption");
-                caption.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
+                caption.SetResourceReference(TextBlock.ForegroundProperty, "HirdMuted");
                 lines.Children.Add(caption);
             }
             row.Children.Add(lines);
@@ -694,7 +694,7 @@ public partial class BrowserView : UserControl
     private Button QuietButton(object label, string description)
     {
         var button = new Button { Content = label, Padding = new Thickness(6, 2, 6, 2), ToolTip = description };
-        button.SetResourceReference(StyleProperty, "YaacQuietButton");
+        button.SetResourceReference(StyleProperty, "HirdQuietButton");
         AutomationProperties.SetName(button, description);
         return button;
     }
@@ -734,7 +734,7 @@ public partial class BrowserView : UserControl
         }
     }
 
-    private double LayoutScale => (TryFindResource("YaacUiScale") as ScaleTransform)?.ScaleX ?? 1;
+    private double LayoutScale => (TryFindResource("HirdUiScale") as ScaleTransform)?.ScaleX ?? 1;
 
     internal void UpdateViewport()
     {

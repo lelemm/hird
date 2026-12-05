@@ -6,9 +6,9 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
-using Yaac.WpfPreview.Views;
+using Hird.WpfPreview.Views;
 
-namespace Yaac.WpfPreview;
+namespace Hird.WpfPreview;
 
 public partial class MainWindow
 {
@@ -43,8 +43,8 @@ public partial class MainWindow
         var pad = DesignResources.Number("menu.pad");
         var menu = new ListBox
         {
-            Style = (Style)FindResource("YaacVerticalList"),
-            ItemContainerStyle = itemStyle ?? (Style)FindResource("YaacNavigationItem"),
+            Style = (Style)FindResource("HirdVerticalList"),
+            ItemContainerStyle = itemStyle ?? (Style)FindResource("HirdNavigationItem"),
             Padding = new Thickness(pad),
             BorderThickness = new Thickness(0),
             Background = Brushes.Transparent,
@@ -84,7 +84,7 @@ public partial class MainWindow
                     var check = DialogText("");
                     check.SetResourceReference(WidthProperty, "Design.row.slot");
                     check.SetResourceReference(MarginProperty, "Design.row.gap.right");
-                    check.FontFamily = YaacFonts.Icons;
+                    check.FontFamily = HirdFonts.Icons;
                     if (Flag(entry, "checked")) check.SetResourceReference(TextBlock.TextProperty, "Design.icons.check");
                     row.Children.Add(check);
                 }
@@ -99,7 +99,7 @@ public partial class MainWindow
                 }
                 var label = DialogText(name);
                 label.Name = "DialogMenuLabel";
-                if (Flag(entry, "danger")) label.SetResourceReference(TextBlock.ForegroundProperty, "YaacFailure");
+                if (Flag(entry, "danger")) label.SetResourceReference(TextBlock.ForegroundProperty, "HirdFailure");
                 label.TextWrapping = TextWrapping.NoWrap;
                 label.TextTrimming = TextTrimming.CharacterEllipsis;
                 first.Children.Add(label);
@@ -158,7 +158,7 @@ public partial class MainWindow
         {
             SelectionMode = CalendarSelectionMode.SingleDate,
             FirstDayOfWeek = DayOfWeek.Monday,
-            Background = Palette.Brush("YaacRaised"),
+            Background = Palette.Brush("HirdRaised"),
         };
         if (DateTime.TryParseExact(earliest, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var start))
             calendar.DisplayDateStart = start;

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=HIRD
+Comment=Work with coding agents
+Exec=hird
+Icon=hird
+Terminal=false
+Categories=Development;
+StartupNotify=true
+StartupWMClass=hird

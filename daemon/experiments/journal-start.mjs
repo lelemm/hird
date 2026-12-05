@@ -12,8 +12,8 @@ const { startDaemon, TestClient, until } = await import(pathToFileURL(path.join(
 const { threadDirName } = await import(pathToFileURL(path.join(compiled, "src/session/thread.js")).href);
 const { fsio } = await import(pathToFileURL(path.join(compiled, "src/util/fsx.js")).href);
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "ys-"));
-const providersOff = { YAAC_FAKE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0" };
-const pidFile = path.join(home, "run", "yaacd.pid");
+const providersOff = { HIRD_FAKE_PROVIDER: "0", HIRD_CODEX_PROVIDER: "0", HIRD_CLAUDE_PROVIDER: "0" };
+const pidFile = path.join(home, "run", "hirdd.pid");
 let daemon;
 let bridge;
 let successorPid;
@@ -32,7 +32,7 @@ try {
     fs.mkdirSync(path.join(dir, "journal"), { recursive: true });
     fs.writeFileSync(path.join(dir, "thread.json"), serialize({
       id, instance: "pi_fake", storeKey: null, kind: "fake", native: "n" + counter,
-      cwd: "", createdAt: at, updatedAt: at, originKind: "yaac",
+      cwd: "", createdAt: at, updatedAt: at, originKind: "hird",
     }));
     fs.writeFileSync(path.join(dir, "journal", "events.jsonl"), events);
     fs.writeFileSync(path.join(dir, "journal", "meta.json"), meta);
@@ -74,7 +74,7 @@ try {
         await new Promise((resolve) => setTimeout(resolve, 2000));
         const arrived = performance.now();
         bridge = spawn(process.execPath, ["--no-turbofan", path.join(compiled, "src/main.js"), "connect"], {
-          env: { ...process.env, ...providersOff, YAAC_HOME: home, YAAC_SOCKET: socket }, stdio: ["pipe", "pipe", "pipe"],
+          env: { ...process.env, ...providersOff, HIRD_HOME: home, HIRD_SOCKET: socket }, stdio: ["pipe", "pipe", "pipe"],
         });
         const bridgeExit = once(bridge, "exit");
         let stderr = "";
@@ -97,10 +97,10 @@ try {
           await Promise.race([initialize, bridgeExit.then(() => { throw new Error(stderr); })]);
           const initialized = performance.now();
           const acquired = await claimed;
-          const progress = [...stderr.matchAll(/^yaacd startup sealing:/gm)].length;
+          const progress = [...stderr.matchAll(/^hirdd startup sealing:/gm)].length;
           console.log(JSON.stringify({ revision, handover: true, arrivingAtMs: +(arrived - stopping).toFixed(1),
             waitToInitializeMs: +(initialized - arrived).toFixed(1), claimToInitializeMs: +Math.max(0, initialized - acquired).toFixed(1),
-            progressSamples: progress, startupRefused: stderr.includes("yaacd startup blocked:") }));
+            progressSamples: progress, startupRefused: stderr.includes("hirdd startup blocked:") }));
         } finally {
           await wire.close();
           if (successorPid) {

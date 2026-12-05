@@ -5,7 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Media;
 
-namespace Yaac.WpfPreview;
+namespace Hird.WpfPreview;
 
 public partial class MainWindow
 {
@@ -27,11 +27,11 @@ public partial class MainWindow
 
     private static Brush MarkColor(string tone) => Palette.Brush(tone switch
     {
-        "needsYou" or "failed" => "YaacFailure",
-        "paused" => "YaacWarning",
-        "done" => "YaacSuccess",
-        "running" => "YaacText",
-        _ => "YaacMuted",
+        "needsYou" or "failed" => "HirdFailure",
+        "paused" => "HirdWarning",
+        "done" => "HirdSuccess",
+        "running" => "HirdText",
+        _ => "HirdMuted",
     });
 
     private void RenderHeader(JsonElement shell)
@@ -54,7 +54,7 @@ public partial class MainWindow
         var icon = MarkIcon(mark);
         if (icon.Length == 0 && Flag(shell, "readOnly")) icon = "lock";
         ThreadMark.Text = icon.Length > 0 && TryFindResource("Design.icons." + icon) is string glyph ? glyph : "";
-        ThreadMark.FontFamily = YaacFonts.Icons;
+        ThreadMark.FontFamily = HirdFonts.Icons;
         ThreadMark.Foreground = MarkColor(mark);
         var markTip = Text(shell, "markTip");
         ThreadMarkSlot.ToolTip = markTip.Length == 0 ? null : markTip;
@@ -82,7 +82,7 @@ public partial class MainWindow
                     HeaderLinks.Children.Add(new TextBlock
                     {
                         Text = label, Margin = new Thickness(0, 0, 5, 0),
-                        VerticalAlignment = VerticalAlignment.Center, Foreground = Palette.Brush("YaacMuted"),
+                        VerticalAlignment = VerticalAlignment.Center, Foreground = Palette.Brush("HirdMuted"),
                     });
                 }
                 else
@@ -116,14 +116,14 @@ public partial class MainWindow
                     Content = Text(action, "label"), ToolTip = Text(action, "detail"), IsEnabled = Flag(action, "enabled"),
                     Margin = new Thickness(5, 0, 0, 0),
                 };
-                if (Flag(action, "primary")) button.Style = (Style)FindResource("YaacPrimaryButton");
+                if (Flag(action, "primary")) button.Style = (Style)FindResource("HirdPrimaryButton");
                 ToolTipService.SetShowOnDisabled(button, true);
                 button.Click += (_, _) => Send("header.action", new { id, threadId = headerKey });
                 if (Flag(action, "busy"))
                     buttons.Children.Add(new RunningSpinner
                     {
                         Width = 14, Height = 14, VerticalAlignment = VerticalAlignment.Center,
-                        Foreground = Palette.Brush("YaacMuted"), Margin = new Thickness(6, 0, 0, 0),
+                        Foreground = Palette.Brush("HirdMuted"), Margin = new Thickness(6, 0, 0, 0),
                     });
                 buttons.Children.Add(button);
             }
@@ -133,11 +133,11 @@ public partial class MainWindow
         text.Children.Add(new TextBlock { Text = Text(entry, "label"), TextWrapping = TextWrapping.Wrap });
         if (Text(entry, "detail") is { Length: > 0 } detail)
             text.Children.Add(new TextBlock { Text = detail, TextWrapping = TextWrapping.Wrap,
-                Foreground = Palette.Brush(Flag(entry, "failed") ? "YaacFailure" : "YaacMuted") });
+                Foreground = Palette.Brush(Flag(entry, "failed") ? "HirdFailure" : "HirdMuted") });
         row.Children.Add(text);
         HeaderBanners.Children.Add(new Border
         {
-            CornerRadius = new CornerRadius(6), Background = Palette.Brush("YaacInput"),
+            CornerRadius = new CornerRadius(6), Background = Palette.Brush("HirdInput"),
             Margin = new Thickness(0, 5, 0, 0), Child = row,
         });
     }
@@ -160,7 +160,7 @@ public partial class MainWindow
             body.Children.Add(start);
             var card = new Border { Tag = id, CornerRadius = new CornerRadius(6), Padding = new Thickness(12),
                 Margin = new Thickness(0, 5, 0, 0), Child = body };
-            card.SetResourceReference(Border.BackgroundProperty, "YaacRaised");
+            card.SetResourceReference(Border.BackgroundProperty, "HirdRaised");
             WslNotifications.Children.Add(card);
         }
     }

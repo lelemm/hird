@@ -11,7 +11,7 @@
 //   `thread/realtime/started` and `thread/realtime/sdp { threadId, sdp }` (the answer) and joins
 //   the call through a sideband websocket. WebRTC needs a conversational session, v1 or v3;
 //   the TUI uses v3.
-// - Media runs between the host's peer and OpenAI over RTP: no audio reaches yaacd.
+// - Media runs between the host's peer and OpenAI over RTP: no audio reaches hirdd.
 // - The realtime model's delegations start or steer turns in this same thread. The provider
 //   treats turns that start while the call runs as the user's own (the call is the user's).
 // - `model` and `voice` stay unset: Codex picks them (invariant 3).

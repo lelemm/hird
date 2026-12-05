@@ -1,14 +1,14 @@
 #!/usr/bin/env node
-// Writes a release's manifest.json: what the release holds, for YAAC's in-app updater
+// Writes a release's manifest.json: what the release holds, for HIRD's in-app updater
 // (docs/install.md#the-manifest).
 //
 //   node scripts/make-manifest.mjs --version 0.1.0 --build 1005 --tag v0.1.0 \
-//        --repo lelemm/yaac --out dist/release/manifest.json \
-//        installer=dist/release/YAAC-Setup-0.1.0-build.1005.exe app=dist/release/yaac.exe \
-//        daemon=dist/release/yaacd.mjs daemon-mcp=dist/release/yaacd-mcp.mjs \
-//        android=dist/release/yaac-android-0.1.0-build.1005.apk \
-//        hub-linux-x86_64=dist/release/yaac-hub-linux-x86_64 \
-//        desktop-linux-x86_64=dist/release/yaac-linux-x86_64.tar.gz
+//        --repo lelemm/hird --out dist/release/manifest.json \
+//        installer=dist/release/HIRD-Setup-0.1.0-build.1005.exe app=dist/release/hird.exe \
+//        daemon=dist/release/hirdd.mjs daemon-mcp=dist/release/hirdd-mcp.mjs \
+//        android=dist/release/hird-android-0.1.0-build.1005.apk \
+//        hub-linux-x86_64=dist/release/hird-hub-linux-x86_64 \
+//        desktop-linux-x86_64=dist/release/hird-linux-x86_64.tar.gz
 //
 // Each artefact is `<component>=<path>`; its name in the release is the file's base name, its
 // download URL https://github.com/<repo>/releases/download/<tag>/<name>. `--released` (an ISO

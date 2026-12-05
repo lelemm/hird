@@ -7,7 +7,7 @@ interface ClaudeCredentials {
 }
 
 /**
- * Read the access token from Claude Code's own credential source. YAAC never copies, writes,
+ * Read the access token from Claude Code's own credential source. HIRD never copies, writes,
  * refreshes, or logs it; callers should retain it only for the WebSocket handshake.
  */
 export async function claudeAccessToken(env: NodeJS.ProcessEnv): Promise<string | null> {

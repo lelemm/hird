@@ -1,4 +1,4 @@
-YAAC Windows software OpenGL renderer
+HIRD Windows software OpenGL renderer
 ====================================
 
 This directory redistributes the x64 WGL opengl32.dll from the build-mesa

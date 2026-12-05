@@ -46,7 +46,7 @@ test("a thread in use elsewhere: turn/start, turn/steer, and request/respond are
   await daemon.stop("test");
 });
 
-test("another YAAC client drives the turn: read-only until it ends, then free", async () => {
+test("another HIRD client drives the turn: read-only until it ends, then free", async () => {
   const home = tmpHome();
   const daemon = await startDaemon(home);
   const a = await client(daemon, "c_a", "host-a");

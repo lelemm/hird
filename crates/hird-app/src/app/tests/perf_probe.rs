@@ -1,0 +1,143 @@
+//! Frame cost by scenario (invariant 7), for the review: run with
+//! `cargo test --release -p hird-app --lib perf_probe -- --ignored --nocapture`.
+
+use super::*;
+
+fn pending(_ctx: &egui::Context) -> bool {
+    !crate::input_queue::on(_ctx).lock().expect("the input queue").is_empty()
+}
+
+struct Meter {
+    ctx: egui::Context,
+    app: HirdApp,
+    t: f64,
+    frames: usize,
+    passes: usize,
+    busy: std::time::Duration,
+    worst: std::time::Duration,
+}
+
+impl Meter {
+    fn new() -> Self {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        app.apply(vec![Action::Open(threads::fix())]);
+        let mut m = Self { ctx, app, t: 10.0, frames: 0, passes: 0, busy: std::time::Duration::ZERO, worst: std::time::Duration::ZERO };
+        for _ in 0..60 {
+            m.frame(vec![]);
+        }
+        m.reset();
+        m
+    }
+
+    fn reset(&mut self) {
+        self.frames = 0;
+        self.passes = 0;
+        self.busy = std::time::Duration::ZERO;
+        self.worst = std::time::Duration::ZERO;
+    }
+
+    fn frame(&mut self, events: Vec<egui::Event>) {
+        self.t += 1.0 / 60.0;
+        let mut raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), time: Some(self.t), events, ..Default::default() };
+        let start = std::time::Instant::now();
+        eframe::App::raw_input_hook(&mut self.app, &self.ctx, &mut raw);
+        let mut frame = eframe::Frame::_new_kittest();
+        let app = &mut self.app;
+        let mut out = self.ctx.run_ui(raw, |ui| eframe::App::ui(app, ui, &mut frame));
+        let took = start.elapsed();
+        self.passes += out.platform_output.num_completed_passes;
+        out.textures_delta.clear();
+        self.frames += 1;
+        self.busy += took;
+        self.worst = self.worst.max(took);
+    }
+
+    /// One batch, then the frames the window runs until its input is all delivered.
+    fn batch(&mut self, events: Vec<egui::Event>) {
+        self.frame(events);
+        let mut n = 0;
+        while pending(&self.ctx) && n < 64 {
+            self.frame(vec![]);
+            n += 1;
+        }
+    }
+
+    fn report(&self, name: &str, batches: usize) {
+        println!(
+            "| {name} | {batches} | {} | {} | {:.2} | {:.2} | {:.2} |",
+            self.frames,
+            self.passes,
+            self.passes as f64 / self.frames.max(1) as f64,
+            self.busy.as_secs_f64() * 1000.0 / self.frames.max(1) as f64,
+            self.worst.as_secs_f64() * 1000.0
+        );
+    }
+}
+
+fn composer_at(m: &Meter) -> egui::Pos2 {
+    m.ctx.read_response(crate::composer::composer_id(&DraftRef::Thread(threads::fix()))).map(|r| r.rect.center()).expect("the composer")
+}
+
+#[test]
+#[ignore = "a measurement: run in release with --ignored --nocapture"]
+fn perf_probe() {
+    println!("| Scenario | Input batches | Frames | Passes | Passes per frame | Mean ms per frame | Worst ms |");
+    println!("| --- | --- | --- | --- | --- | --- | --- |");
+    let mut m = Meter::new();
+    for _ in 0..300 {
+        m.batch(vec![]);
+    }
+    m.report("idle", 0);
+
+    let mut m = Meter::new();
+    let at = composer_at(&m);
+    m.batch(vec![egui::Event::PointerMoved(at), egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE }]);
+    m.batch(vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE }]);
+    for _ in 0..30 {
+        m.batch(vec![]);
+    }
+    m.reset();
+    let key = |pressed| egui::Event::Key { key: egui::Key::A, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+    for _ in 0..100 {
+        m.batch(vec![key(true), egui::Event::Text("a".into()), key(false)]);
+    }
+    m.report("typing (a letter a frame)", 100);
+
+    let mut m = Meter::new();
+    let at = composer_at(&m);
+    for _ in 0..30 {
+        m.batch(vec![egui::Event::PointerMoved(at), egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE }]);
+        m.batch(vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE }]);
+        for _ in 0..20 {
+            m.frame(vec![]);
+        }
+    }
+    let idle = 30 * 20;
+    m.report(&format!("a click (press, release a frame apart; plus {idle} idle frames)"), 60);
+
+    let mut m = Meter::new();
+    let at = composer_at(&m);
+    for _ in 0..30 {
+        m.batch(vec![
+            egui::Event::PointerMoved(at),
+            egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+            egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
+            egui::Event::Text("x".into()),
+        ]);
+        for _ in 0..20 {
+            m.frame(vec![]);
+        }
+    }
+    m.report(&format!("click-and-type in one batch (plus {idle} idle frames)"), 30);
+
+    let mut m = Meter::new();
+    let over = m.ctx.read_response(crate::composer::composer_id(&DraftRef::Thread(threads::fix()))).map(|r| r.rect.center_top() - egui::vec2(0.0, 200.0)).expect("the composer");
+    m.batch(vec![egui::Event::PointerMoved(over)]);
+    m.reset();
+    for i in 0..100 {
+        let dy = if (i / 25) % 2 == 0 { 40.0 } else { -40.0 };
+        m.batch(vec![egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, dy), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: egui::Modifiers::NONE }]);
+    }
+    m.report("wheel over the transcript (a notch a frame)", 100);
+}

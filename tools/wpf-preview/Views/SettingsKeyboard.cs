@@ -6,7 +6,7 @@ using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Media;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 public partial class SettingsView
 {
@@ -20,7 +20,7 @@ public partial class SettingsView
 
     private double SettingsTextWidth(string value, string role, bool bold = false, bool shortcutSymbols = false)
     {
-        var font = new Typeface(YaacFonts.Ui, FontStyles.Normal, bold ? FontWeights.Bold : FontWeights.Normal, FontStretches.Normal);
+        var font = new Typeface(HirdFonts.Ui, FontStyles.Normal, bold ? FontWeights.Bold : FontWeights.Normal, FontStretches.Normal);
         var runs = shortcutSymbols ? KeyboardShortcutRuns(value).ToArray() : [];
         if (shortcutSymbols) value = string.Concat(runs.Select(run => run.Text));
         var line = new FormattedText(value, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, font,
@@ -41,7 +41,7 @@ public partial class SettingsView
         {
             if (Application.Current.TryFindResource("Design.symbols." + label[index]) is not string glyph) continue;
             if (index > start) yield return (label[start..index], null);
-            yield return (glyph, YaacFonts.Icons);
+            yield return (glyph, HirdFonts.Icons);
             start = index + 1;
         }
         if (start < label.Length) yield return (label[start..], null);
@@ -241,7 +241,7 @@ public partial class SettingsView
             terminalLabel.TextAlignment = TextAlignment.Right;
             terminalLabel.HorizontalAlignment = HorizontalAlignment.Right;
             terminalLabel.VerticalAlignment = VerticalAlignment.Top;
-            terminal = new CheckBox { Style = (Style)owner.FindResource("YaacSwitch"),
+            terminal = new CheckBox { Style = (Style)owner.FindResource("HirdSwitch"),
                 HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top };
             var inset = Metric("space.xs");
             terminal.Width = Metric("control.toggleW") + 2 * inset;
@@ -334,8 +334,8 @@ public partial class SettingsView
             AutomationProperties.SetName(shortcut, $"Shortcut for {name.Text}: {label}");
             if (armed)
             {
-                shortcut.SetResourceReference(BackgroundProperty, "YaacHover");
-                shortcut.SetResourceReference(BorderBrushProperty, "YaacAccent");
+                shortcut.SetResourceReference(BackgroundProperty, "HirdHover");
+                shortcut.SetResourceReference(BorderBrushProperty, "HirdAccent");
             }
             else
             {
@@ -350,7 +350,7 @@ public partial class SettingsView
     {
         var button = new Button
         {
-            Style = (Style)FindResource("YaacQuietButton"),
+            Style = (Style)FindResource("HirdQuietButton"),
             HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Top,
             HorizontalContentAlignment = HorizontalAlignment.Left,
@@ -382,7 +382,7 @@ public partial class SettingsView
                 text.Inlines.Add(run);
             }
         }
-        text.SetResourceReference(TextBlock.ForegroundProperty, normal ? "YaacText" : "YaacMuted");
+        text.SetResourceReference(TextBlock.ForegroundProperty, normal ? "HirdText" : "HirdMuted");
         AutomationProperties.SetName(button, label);
         Describe(button, normal ? "" : disabled);
     }

@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "yaac-android"
+rootProject.name = "hird-android"
 include(":app")

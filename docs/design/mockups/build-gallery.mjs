@@ -24,7 +24,7 @@ const secShots = shots.map(f => { const n = f.slice(0, 2);
 <div class="pair">${fig('../screenshots/' + f, 'Real app — dark')}${fig('../screenshots/' + f.replace('-dark', '-light'), 'Real app — light')}</div></section>`; }).join('\n');
 const nav = v5.map(f => `<a href="#r${f.slice(0, 2)}">${f.slice(0, 2)} ${esc(titles[f.slice(0, 2)] || '')}</a>`).join('');
 fs.writeFileSync('index.html', `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>YAAC mockups</title><style>
+<title>HIRD mockups</title><style>
 :root{--bg:#f5f6f8;--fg:#1a1d23;--mut:#5b6472;--card:#fff;--bd:#dadde3;--ac:#2f4ac0}
 @media(prefers-color-scheme:dark){:root{--bg:#16181d;--fg:#e6e8ec;--mut:#9aa2af;--card:#1b1e24;--bd:#2e333d;--ac:#8fa8ff}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif}
@@ -38,7 +38,7 @@ section p{margin:0 0 12px;color:var(--mut);max-width:90ch}
 figure{margin:0;background:var(--card);border-radius:6px;overflow:hidden}
 img{display:block;width:100%;height:auto}figcaption{padding:6px 10px;font-size:12px;color:var(--mut)}
 details{margin-top:12px}summary{cursor:pointer;color:var(--ac);font-size:13px;margin-bottom:10px}
-</style></head><body><header><h1>YAAC — screen mockups, revision 5</h1>
+</style></head><body><header><h1>HIRD — screen mockups, revision 5</h1>
 <p>Your revision: a flat sidebar list under sticky headers, no outlines, the conversation first, and the agents panel as a pill. ${v5.length} screens rendered so far, each in dark and light. Click an image for full size; open "Before" under a screen to compare.</p></header>
 <nav>${nav}</nav>
 <div class="band" style="margin-top:0;border-top:0"><h1>The real app</h1><p>Screenshots taken from the actual window, running on scripted demo data. ${shots.length} screens.</p></div>

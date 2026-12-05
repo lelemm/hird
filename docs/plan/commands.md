@@ -68,7 +68,7 @@ Keys marked **new** are proposals; existing ones are kept. "—" means no defaul
 | Fork… | Open the fork dialog (native or handoff). | Ctrl+Shift+F **new** |
 | Take over | Continue here a thread another program holds (D140); that program is not stopped. Enabled only when its harness can hand it over. | —  |
 
-| Move to project… / Move selected… | List the thread (or the selected rows) under another project or worktree **of the same machine** (D144). *Move to project…* continues with the machine's projects and their known worktrees, then opens the Move dialog with that choice; it says whether the agent's folder follows (`threadMoveWorkingDirectory`) or only where YAAC lists it changes. Disabled with the reason when the thread is archived, in use elsewhere, or its machine is not connected. | — / — |
+| Move to project… / Move selected… | List the thread (or the selected rows) under another project or worktree **of the same machine** (D144). *Move to project…* continues with the machine's projects and their known worktrees, then opens the Move dialog with that choice; it says whether the agent's folder follows (`threadMoveWorkingDirectory`) or only where HIRD lists it changes. Disabled with the reason when the thread is archived, in use elsewhere, or its machine is not connected. | — / — |
 | Check for the latest | Re-read a thread used elsewhere. | — |
 | Continue (budget) | Resume an orchestration paused on its budget. | — |
 | Archive selected… / Mute selected… / Clear selection | The rows selected in the sidebar (D138): Archive asks once for all and says which are skipped and why; Mute opens the Mute dialog once and applies it to all. Enabled only with a selection. | — / — / Esc in the list |
@@ -149,7 +149,7 @@ Keys marked **new** are proposals; existing ones are kept. "—" means no defaul
 | Command | Does | Key |
 | --- | --- | --- |
 | Hide to the tray | D127 (when on). | Ctrl+W **new** |
-| Quit YAAC | Closes the window (the hub keeps running). | Ctrl+Q **new** |
+| Quit HIRD | Closes the window (the hub keeps running). | Ctrl+Q **new** |
 | Renderer… | Settings → Display (D128). | — |
 
 ## Default key conflicts
@@ -157,12 +157,12 @@ Keys marked **new** are proposals; existing ones are kept. "—" means no defaul
 - **Ctrl+Space** is also the input-method switch on some Windows keyboard layouts (Chinese,
   Japanese, Korean) and the completion key in many editors. It is the owner's choice and is
   rebindable; if the OS swallows it, Settings → Keyboard shows the binding as not received.
-- **Ctrl+W / Ctrl+Q / Ctrl+P / Ctrl+L** are common browser/editor keys; YAAC is its own window,
+- **Ctrl+W / Ctrl+Q / Ctrl+P / Ctrl+L** are common browser/editor keys; HIRD is its own window,
   so they do not collide while it has focus.
 
 ## As built
 
-The table lives in `yaac-core` (`commands::COMMANDS`): stable id, name, explanation, aliases,
+The table lives in `hird-core` (`commands::COMMANDS`): stable id, name, explanation, aliases,
 group, default keys, scope, and the choice it continues with. The Commander, Settings →
 Keyboard and the window's one keyboard dispatcher all read it. A test checks that every row of
 the catalogue above is in the table and every command is in the catalogue.
@@ -183,7 +183,7 @@ the catalogue above is in the table and every command is in the catalogue.
   target…*, *Refresh providers and models…* (P82).
 - *Add an SSH target…* opens Settings → Targets with the SSH form; *Add WSL…* and *Start a WSL
   distribution…* exist only on Windows (hidden elsewhere); *Renderer…* opens Settings → Window.
-- *Quit YAAC* asks first when the tray is not in use; *Hide to the tray* is disabled where there
+- *Quit HIRD* asks first when the tray is not in use; *Hide to the tray* is disabled where there
   is no tray icon (Linux) (P79).
 - **Keys in the sidebar list** (D138, P96): with focus in the list (a row was clicked last),
   **Esc** clears the selection, **Ctrl+A** selects every listed row and **Shift+↑ / Shift+↓**

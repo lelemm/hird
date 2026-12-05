@@ -1,4 +1,4 @@
-// The harness home (P300): a typed `home` on an instance's configuration, mapped by yaacd to the
+// The harness home (P300): a typed `home` on an instance's configuration, mapped by hirdd to the
 // kind's own variable (Codex: CODEX_HOME, Claude Code: CLAUDE_CONFIG_DIR), offered under the
 // `configurableHome` capability. Precedence: `home`, then the variable in the instance's `env`,
 // then the daemon's environment (P297's `.bashrc` values on WSL), then the harness default. A
@@ -24,12 +24,12 @@ test("each kind maps the home to its own variable; Codex's socket follows it", (
   assert.equal(claudeProviderFactory.home?.variable, "CLAUDE_CONFIG_DIR");
   assert.equal(codexProviderFactory.home?.defaultHome({ HOME: "/home/me" }), path.join("/home/me", ".codex"));
   assert.equal(claudeProviderFactory.home?.defaultHome({ HOME: "/home/me" }), path.join("/home/me", ".claude"));
-  // The daemon yaacd connects to (or starts) is the one under the new home.
+  // The daemon hirdd connects to (or starts) is the one under the new home.
   const plan = planEndpoint({ env: { CODEX_HOME: "/home/me/harnessess/.codex" }, baseEnv: { HOME: "/home/me" } });
   assert.equal(plan.socket, path.join("/home/me/harnessess/.codex", "app-server-control", "app-server-control.sock"));
   assert.equal(plan.env.CODEX_HOME, "/home/me/harnessess/.codex");
   // Codex's store is its real home: a symlink to the same folder is the same store.
-  const dir = tmpHome("yaac-codexhome-");
+  const dir = tmpHome("hird-codexhome-");
   fs.mkdirSync(path.join(dir, "real"));
   fs.symlinkSync(path.join(dir, "real"), path.join(dir, "link"));
   assert.equal(codexProviderFactory.home?.storeKey(path.join(dir, "link")), codexProviderFactory.home?.storeKey(path.join(dir, "real")));
@@ -55,12 +55,12 @@ function capturing(seen: ProviderContext[]): ProviderFactory {
 }
 
 test("precedence: home, then the instance's env, then the daemon's environment, then the default", async () => {
-  const dir = tmpHome("yaac-home-");
+  const dir = tmpHome("hird-home-");
   const [a, b] = [path.join(dir, "a"), path.join(dir, "b")];
   fs.mkdirSync(a);
   fs.mkdirSync(b);
   const seen: ProviderContext[] = [];
-  const reg = new ProviderRegistry(path.join(dir, "yaac"), { HOME: dir, CAP_HOME: "/from/bashrc" }, () => {});
+  const reg = new ProviderRegistry(path.join(dir, "hird"), { HOME: dir, CAP_HOME: "/from/bashrc" }, () => {});
   reg.registerKind(capturing(seen));
   reg.load();
   const withHome = await reg.add({ opId: "op1", kind: "cap", enabled: true, backend: "auto", env: { CAP_HOME: b }, home: a });
@@ -77,7 +77,7 @@ test("precedence: home, then the instance's env, then the daemon's environment, 
   assert.equal(reg.configuredHome(withEnv), b);
   const fromProcess = await reg.add({ opId: "op3", kind: "cap", enabled: true, backend: "auto", name: "p" });
   assert.equal(reg.configuredHome(fromProcess), "/from/bashrc");
-  const reg2 = new ProviderRegistry(path.join(dir, "yaac2"), { HOME: dir }, () => {});
+  const reg2 = new ProviderRegistry(path.join(dir, "hird2"), { HOME: dir }, () => {});
   reg2.registerKind(capturing([]));
   reg2.load();
   const plain = await reg2.add({ opId: "op4", kind: "cap", enabled: true, backend: "auto", name: "d" });

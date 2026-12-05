@@ -28,7 +28,7 @@ async function until(pred: () => boolean, ms = 8000): Promise<void> {
 }
 
 async function rig(opts: { account?: string; realtime?: boolean; start?: () => unknown } = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "yaac-cxc-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hird-cxc-"));
   const fake = await FakeCodex.start(path.join(dir, "s.sock"));
   const provider = new CodexProvider(
     { config: { id: "pi_codex_test", kind: "codex", enabled: true, backend: "auto" }, stateDir: path.join(dir, "state"), home: dir, env: {}, log: () => {} },

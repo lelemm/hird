@@ -11,7 +11,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using Microsoft.Win32;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 public partial class SettingsView
 {
@@ -171,7 +171,7 @@ public partial class SettingsView
                     {
                         Root.MaxWidth = double.PositiveInfinity;
                         Root.Margin = new Thickness();
-                        text.Style = (Style)owner.FindResource("YaacSettingsPanelInput");
+                        text.Style = (Style)owner.FindResource("HirdSettingsPanelInput");
                         text.VerticalContentAlignment = VerticalAlignment.Stretch;
                         text.SetResourceReference(Control.FontSizeProperty, "Design.type.ui.size");
                         var x = Metric("control.inputPadX");
@@ -345,7 +345,7 @@ public partial class SettingsView
                 Padding = new Thickness(8, 4, 8, 4),
             };
             text.TextChanged += (_, _) => Edited();
-            text.SetResourceReference(Control.FontFamilyProperty, YaacFonts.CodeResource);
+            text.SetResourceReference(Control.FontFamilyProperty, HirdFonts.CodeResource);
             var browse = browseButton = new Button
             {
                 Content = "Browse…",
@@ -456,7 +456,7 @@ public partial class SettingsView
 
         private Button CreateSelector()
         {
-            var button = new Button { Style = (Style)owner.FindResource("YaacQuietButton"),
+            var button = new Button { Style = (Style)owner.FindResource("HirdQuietButton"),
                 HorizontalContentAlignment = HorizontalAlignment.Right };
             button.SetResourceReference(HeightProperty, "Design.control.height");
             button.SetResourceReference(MaxWidthProperty, "Design.settings.choiceMax");
@@ -537,7 +537,7 @@ public partial class SettingsView
                     option.ToolTip ??= new TextBlock
                     {
                         Text = fontSample,
-                        FontFamily = YaacFonts.Preview(item.Value("fontPreview"), codeFont),
+                        FontFamily = HirdFonts.Preview(item.Value("fontPreview"), codeFont),
                         FontSize = 15,
                         Margin = new Thickness(5, 3, 5, 3),
                     };
@@ -546,7 +546,7 @@ public partial class SettingsView
                 else
                     Describe(option, notes);
                 if (selector is not null && fontSample.Length > 0)
-                    option.Tag = YaacFonts.Preview(item.Value("fontPreview"), codeFont);
+                    option.Tag = HirdFonts.Preview(item.Value("fontPreview"), codeFont);
                 option.IsEnabled = Flag(item, "enabled", true);
                 AutomationProperties.SetName(option, optionLabel);
                 AutomationProperties.SetAutomationId(option, Str(item, "anchor"));
@@ -591,7 +591,7 @@ public partial class SettingsView
             Root.Margin = new Thickness(0, layout.GetProperty("fieldGap").GetDouble(), 0, 0);
             label.FontWeight = FontWeights.Normal;
             label.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.caption.size");
-            label.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
+            label.SetResourceReference(TextBlock.ForegroundProperty, "HirdMuted");
             label.Margin = new Thickness(0, 0, 0, layout.GetProperty("labelGap").GetDouble());
 
             if (selector is not null)
@@ -620,7 +620,7 @@ public partial class SettingsView
                 var padY = field.GetProperty("padY").GetDouble();
                 body.HorizontalContentAlignment = HorizontalAlignment.Stretch;
                 input.Width = double.NaN;
-                text.Style = (Style)owner.FindResource("YaacSettingsPanelInput");
+                text.Style = (Style)owner.FindResource("HirdSettingsPanelInput");
                 text.Height = field.GetProperty("height").GetDouble();
                 text.Padding = new Thickness(padX, padY, padX, padY);
                 text.SetResourceReference(Control.FontSizeProperty, "Design.type.ui.size");
@@ -661,7 +661,7 @@ public partial class SettingsView
                 RelativeSource = new RelativeSource(RelativeSourceMode.FindAncestor, typeof(WrapPanel), 1),
             });
             label.FontWeight = FontWeights.Normal;
-            label.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
+            label.SetResourceReference(TextBlock.ForegroundProperty, "HirdMuted");
             label.Margin = new Thickness(0, 0, 0, Metric("settings.providerForm.labelGap"));
             if (selector is not null)
             {
@@ -693,7 +693,7 @@ public partial class SettingsView
                 Root.Margin = new Thickness(0, Metric("settings.providerForm.fieldGap"), 0, 0);
                 body.HorizontalContentAlignment = HorizontalAlignment.Stretch;
                 input.Width = double.NaN;
-                text.Style = (Style)owner.FindResource("YaacSettingsPanelInput");
+                text.Style = (Style)owner.FindResource("HirdSettingsPanelInput");
                 text.Height = Metric("settings.providerForm.fieldHeight");
                 var pad = Metric("settings.providerForm.inputPadX");
                 text.Padding = new Thickness(pad, 0, pad, 0);
@@ -722,7 +722,7 @@ public partial class SettingsView
             label.LineHeight = Metric("type.caption.line");
             label.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
             label.Margin = new Thickness(0, 0, 0, Metric("space.labelGap"));
-            label.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
+            label.SetResourceReference(TextBlock.ForegroundProperty, "HirdMuted");
             detail.Margin = new Thickness(0, Metric("space.labelGap"), 0, 0);
             if (first && selector is not null)
             {
@@ -748,7 +748,7 @@ public partial class SettingsView
                 radios.HorizontalAlignment = HorizontalAlignment.Left;
                 foreach (var option in options.Values.OfType<RadioButton>())
                 {
-                    option.Style = (Style)owner.FindResource("YaacSettingsSignInMethod");
+                    option.Style = (Style)owner.FindResource("HirdSettingsSignInMethod");
                     var caption = AutomationProperties.GetName(option);
                     option.Content = PreferenceText(caption, "ui");
                     ((TextBlock)option.Content).Name = "SettingName";
@@ -760,7 +760,7 @@ public partial class SettingsView
 
             if ((revealButton ?? browseButton) is Button button)
             {
-                button.Style = (Style)owner.FindResource("YaacQuietButton");
+                button.Style = (Style)owner.FindResource("HirdQuietButton");
                 button.Padding = new Thickness(Metric("control.padX"), 0, Metric("control.padX"), 0);
                 button.Margin = new Thickness(columnGap, 0, 0, 0);
                 button.Height = Metric("control.height");
@@ -777,7 +777,7 @@ public partial class SettingsView
             label.LineHeight = Metric("type.caption.line");
             label.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
             label.Margin = new Thickness(0, 0, 0, Metric("space.labelGap"));
-            label.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
+            label.SetResourceReference(TextBlock.ForegroundProperty, "HirdMuted");
             detail.Margin = new Thickness(0, Metric("space.labelGap"), 0, 0);
             var input = (FrameworkElement?)secret ?? text;
             if (input?.Parent is Grid grid) grid.Width = width;
@@ -799,9 +799,9 @@ public partial class SettingsView
             Root.Margin = new Thickness(0, gap, 0, 0);
             label.FontWeight = FontWeights.Normal;
             label.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.caption.size");
-            label.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
+            label.SetResourceReference(TextBlock.ForegroundProperty, "HirdMuted");
             label.SetResourceReference(MarginProperty, "Design.space.labelGap.bottom");
-            text.Style = (Style)owner.FindResource("YaacSettingsPanelInput");
+            text.Style = (Style)owner.FindResource("HirdSettingsPanelInput");
             text.SetResourceReference(HeightProperty, "Design.control.height");
             text.SetResourceReference(Control.FontSizeProperty, "Design.type.ui.size");
             text.SetResourceReference(Control.PaddingProperty, "Design.control.inputPadX.horizontal");

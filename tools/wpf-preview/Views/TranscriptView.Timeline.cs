@@ -6,7 +6,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 public sealed class TimelineRail : Canvas
 {
@@ -125,7 +125,7 @@ public partial class TranscriptView
                     Opacity = DesignResources.Number("timeline.mutedBoundary"),
                 };
                 hollow.SetResourceReference(Border.BorderThicknessProperty, "Design.line.hairline.thickness");
-                hollow.SetResourceReference(Border.BorderBrushProperty, "YaacMuted");
+                hollow.SetResourceReference(Border.BorderBrushProperty, "HirdMuted");
                 AutomationProperties.SetAutomationId(hollow, "timeline.compaction." + railEntries[index].Id);
                 Canvas.SetLeft(hollow, boundaryX);
                 Canvas.SetTop(hollow, y - hollow.Height / 2);
@@ -227,7 +227,7 @@ public partial class TranscriptView
             SetTimelineCursor(index);
             ScrollToPrompt(railEntries[index]);
         }, leadingCheck: false, onClose: () => railGroupOpen = false, fixedWidth: true, anchor: anchor,
-            itemStyle: (Style)FindResource("YaacSettingsMenuItem"));
+            itemStyle: (Style)FindResource("HirdSettingsMenuItem"));
     }
 
     private void UpdateTimeline()
@@ -266,7 +266,7 @@ public partial class TranscriptView
         foreach (var cell in railCells)
         {
             if (cursor >= cell.First && cursor < cell.End)
-                cell.Ring.SetResourceReference(Border.BorderBrushProperty, "YaacFocus");
+                cell.Ring.SetResourceReference(Border.BorderBrushProperty, "HirdFocus");
             else cell.Ring.ClearValue(Border.BorderBrushProperty);
         }
         for (var i = 0; i < railDashes.Length; i++)
@@ -278,7 +278,7 @@ public partial class TranscriptView
             mark.Width = DesignResources.Number(lit ? "timeline.dashLit" : "timeline.dash");
             mark.Height = DesignResources.Number(active ? "line.focus" : "timeline.markStroke");
             mark.Opacity = lit ? 1 : DesignResources.Number("timeline.mutedDash");
-            mark.SetResourceReference(Border.BackgroundProperty, active ? "YaacFocus" : lit ? "YaacText" : "YaacMuted");
+            mark.SetResourceReference(Border.BackgroundProperty, active ? "HirdFocus" : lit ? "HirdText" : "HirdMuted");
             Canvas.SetTop(mark, dash.Y - mark.Height / 2);
         }
     }
@@ -314,13 +314,13 @@ public partial class TranscriptView
         var label = railEntries[boundary ? dash.Boundary ?? dash.First : dash.First].Title;
         var detail = forcedDetail ?? (boundary ? dash.BoundaryDetail : dash.Detail);
         var body = new StackPanel();
-        body.Children.Add(TimelineCardLine(label, "ui", "YaacText"));
-        if (detail.Length > 0) body.Children.Add(TimelineCardLine(detail, "caption", "YaacMuted"));
+        body.Children.Add(TimelineCardLine(label, "ui", "HirdText"));
+        if (detail.Length > 0) body.Children.Add(TimelineCardLine(detail, "caption", "HirdMuted"));
         var plate = new FloatingPlate { Child = body };
         plate.SetResourceReference(Border.PaddingProperty, "Design.space.m.thickness");
-        plate.SetResourceReference(Border.BackgroundProperty, "YaacRaised");
+        plate.SetResourceReference(Border.BackgroundProperty, "HirdRaised");
         plate.SetResourceReference(Border.CornerRadiusProperty, "Design.radius.card.corners");
-        plate.SetResourceReference(FloatingPlate.ShadowInkProperty, "YaacMenuShadow");
+        plate.SetResourceReference(FloatingPlate.ShadowInkProperty, "HirdMenuShadow");
         plate.SetResourceReference(FloatingPlate.ShadowOffsetProperty, "Design.depth.menu.y");
         plate.SetResourceReference(FloatingPlate.ShadowFeatherProperty, "Design.depth.menu.blur");
         AutomationProperties.SetAutomationId(plate, "timeline.tooltip");

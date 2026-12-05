@@ -1,8 +1,8 @@
-<UserControl x:Class="Yaac.WpfPreview.Views.TranscriptView"
+<UserControl x:Class="Hird.WpfPreview.Views.TranscriptView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:local="clr-namespace:Yaac.WpfPreview.Views"
-             xmlns:preview="clr-namespace:Yaac.WpfPreview"
+             xmlns:local="clr-namespace:Hird.WpfPreview.Views"
+             xmlns:preview="clr-namespace:Hird.WpfPreview"
              Focusable="False" UseLayoutRounding="True">
   <UserControl.Resources>
     <Style x:Key="TranscriptContainer" TargetType="ListBoxItem">
@@ -27,9 +27,9 @@
         </Setter.Value>
       </Setter>
     </Style>
-    <Style x:Key="LatestPill" TargetType="Button" BasedOn="{StaticResource YaacButtonBase}">
-      <Setter Property="Background" Value="{DynamicResource YaacRaised}" />
-      <Setter Property="Foreground" Value="{DynamicResource YaacText}" />
+    <Style x:Key="LatestPill" TargetType="Button" BasedOn="{StaticResource HirdButtonBase}">
+      <Setter Property="Background" Value="{DynamicResource HirdRaised}" />
+      <Setter Property="Foreground" Value="{DynamicResource HirdText}" />
       <Setter Property="FontSize" Value="{DynamicResource Design.type.caption.size}" />
       <Setter Property="MinHeight" Value="0" />
       <Setter Property="Height" Value="{DynamicResource Design.control.heightSmall}" />
@@ -39,23 +39,23 @@
         <Setter.Value>
           <ControlTemplate TargetType="Button">
             <preview:FloatingPlate x:Name="Pill" Background="{TemplateBinding Background}"
-                    ShadowInk="{DynamicResource YaacMenuShadow}" ShadowOffset="{DynamicResource Design.depth.menu.y}"
+                    ShadowInk="{DynamicResource HirdMenuShadow}" ShadowOffset="{DynamicResource Design.depth.menu.y}"
                     ShadowFeather="{DynamicResource Design.depth.menu.blur}"
                     CornerRadius="{DynamicResource Design.timeline.jumpRadius.corners}">
               <Grid>
                 <ContentPresenter Margin="{TemplateBinding Padding}"
                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
                 <Border x:Name="FocusRing" IsHitTestVisible="False" Visibility="Collapsed"
-                        BorderBrush="{DynamicResource YaacFocus}" BorderThickness="{DynamicResource Design.line.focus.thickness}"
+                        BorderBrush="{DynamicResource HirdFocus}" BorderThickness="{DynamicResource Design.line.focus.thickness}"
                         CornerRadius="{DynamicResource Design.timeline.jumpRadius.corners}" />
               </Grid>
             </preview:FloatingPlate>
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="Pill" Property="Background" Value="{DynamicResource YaacRaisedHover}" />
+                <Setter TargetName="Pill" Property="Background" Value="{DynamicResource HirdRaisedHover}" />
               </Trigger>
               <Trigger Property="IsPressed" Value="True">
-                <Setter TargetName="Pill" Property="Background" Value="{DynamicResource YaacRaisedPressed}" />
+                <Setter TargetName="Pill" Property="Background" Value="{DynamicResource HirdRaisedPressed}" />
               </Trigger>
               <Trigger Property="IsKeyboardFocused" Value="True">
                 <Setter TargetName="FocusRing" Property="Visibility" Value="Visible" />
@@ -78,7 +78,7 @@
     </Canvas>
     <Canvas x:Name="TimelineCards" Grid.ColumnSpan="2" Panel.ZIndex="3" IsHitTestVisible="False" />
     <ListBox x:Name="Rows" Grid.Column="1" IsTabStop="False" FocusVisualStyle="{x:Null}"
-             Style="{StaticResource YaacVerticalList}"
+             Style="{StaticResource HirdVerticalList}"
              Background="Transparent" BorderThickness="0" Padding="0,0,28,16"
              Margin="{DynamicResource Design.space.l.top}"
              ItemContainerStyle="{StaticResource TranscriptContainer}"
@@ -104,13 +104,13 @@
     </ListBox>
     <TextBlock x:Name="Empty" Grid.Column="1" Margin="16,24,44,0"
                HorizontalAlignment="Center" VerticalAlignment="Top" TextWrapping="Wrap"
-               Foreground="{DynamicResource YaacMuted}" IsHitTestVisible="False" />
+               Foreground="{DynamicResource HirdMuted}" IsHitTestVisible="False" />
     <Canvas x:Name="JumpOverlay" Grid.ColumnSpan="2" Panel.ZIndex="2" ClipToBounds="True">
       <Button x:Name="Latest" Style="{StaticResource LatestPill}" Click="LatestClicked" Visibility="Collapsed"
               AutomationProperties.AutomationId="transcript.jump">
         <StackPanel Orientation="Horizontal">
           <TextBlock x:Name="LatestLabel" />
-          <TextBlock x:Name="LatestHint" Foreground="{DynamicResource YaacMuted}"
+          <TextBlock x:Name="LatestHint" Foreground="{DynamicResource HirdMuted}"
                      Margin="{DynamicResource Design.space.s.left}" />
         </StackPanel>
       </Button>

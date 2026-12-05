@@ -2,7 +2,7 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
 
-namespace Yaac.WpfPreview;
+namespace Hird.WpfPreview;
 
 internal static class WindowInsets
 {

@@ -60,7 +60,7 @@ test("Claude voice_stream sends the CLI headers, query, binary PCM and exact con
     env: {
       CLAUDE_CODE_ENTRYPOINT: "sdk-ts",
       CLAUDE_AGENT_SDK_VERSION: "0.3.329",
-      CLAUDE_AGENT_SDK_CLIENT_APP: "yaac",
+      CLAUDE_AGENT_SDK_CLIENT_APP: "hird",
       CLAUDE_CODE_VOICE_FORWARD_INTERIMS_TYPED: "1",
     },
     keyterms: ["alpha,beta", "alpha beta", "café"],
@@ -80,7 +80,7 @@ test("Claude voice_stream sends the CLI headers, query, binary PCM and exact con
   assert.equal(headers.Authorization, "Bearer oauth-token-for-tests");
   assert.equal(headers["x-app"], "cli");
   assert.equal(headers["anthropic-client-platform"], "claude_code_sdk");
-  assert.equal(headers["User-Agent"], "claude-cli/2.1.330 (external, sdk-ts, agent-sdk/0.3.329, client-app/yaac)");
+  assert.equal(headers["User-Agent"], "claude-cli/2.1.330 (external, sdk-ts, agent-sdk/0.3.329, client-app/hird)");
   assert.equal(headers["x-config-keyterms"], "alpha beta,caf");
   assert.deepEqual(controls, ['{"type":"KeepAlive"}', '{"type":"CloseStream"}']);
   assert.deepEqual(audio, [Buffer.from([1, 0, 2, 0])]);

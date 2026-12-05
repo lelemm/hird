@@ -1,10 +1,10 @@
-# YAAC documentation
+# HIRD documentation
 
 Read in order the first time; each doc stands alone afterwards.
 
 1. [Overview](01-overview.md) — what we are building and what we are not
 2. [Architecture](02-architecture.md) — processes, connections, lifecycle
-3. [Protocol](03-protocol.md) — the UI ⇄ `yaacd` wire protocol
+3. [Protocol](03-protocol.md) — the UI ⇄ `hirdd` wire protocol
 4. [Providers](04-providers.md) — the provider contract and capability model
 5. [Threads](05-threads.md) — identity, fork, grouping, cache
 6. [Attachments](06-attachments.md) — files and images
@@ -20,7 +20,7 @@ Read in order the first time; each doc stands alone afterwards.
 15. [Hub transfer](15-hub-transfer.md) — *Confirmed*: move the hub to another target and switch between saved hubs on desktop
 16. [External dialogs](16-external-dialogs.md) — *Confirmed*: a local channel for apps to request user input
 17. [Updates](17-updates.md) — *Confirmed*: one update experience for every UI and hub
-18. [Installing YAAC](install.md) — Linux desktop and hub, and the Windows per-user setup
+18. [Installing HIRD](install.md) — Linux desktop and hub, and the Windows per-user setup
 
 Reference:
 

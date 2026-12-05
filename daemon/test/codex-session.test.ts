@@ -1,4 +1,4 @@
-// The Codex provider under the real session layer: a yaacd with the Codex factory, an
+// The Codex provider under the real session layer: a hirdd with the Codex factory, an
 // instance pointed at a fake app-server replaying the recorded turn, and a protocol client.
 
 import { execFile } from "node:child_process";
@@ -13,9 +13,9 @@ import { client, opId, readAll, startDaemon, text, tmpHome, until } from "./help
 import { FakeCodex, fixture, type Msg, type Step } from "./fixtures/codex/fake-codex.js";
 
 test("a journaled question with missing native metadata remains readable after an offline restart", { skip: process.platform === "win32" }, async (t) => {
-  const home = tmpHome("yaac-index-question-");
+  const home = tmpHome("hird-index-question-");
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
-  const env = { YAAC_FAKE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0" };
+  const env = { HIRD_FAKE_PROVIDER: "0", HIRD_CODEX_PROVIDER: "0", HIRD_CLAUDE_PROVIDER: "0" };
   const child = `
     import fs from "node:fs";
     import path from "node:path";
@@ -61,7 +61,7 @@ test("a journaled question with missing native metadata remains readable after a
 });
 
 test("Codex Stop hook repetitions survive a turn with no attached client and an offline restart", async (t) => {
-  const home = tmpHome("yaac-hook-journal-");
+  const home = tmpHome("hird-hook-journal-");
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const { cases } = fixture<{ cases: Array<{ name: string; status: string; stream: Msg[] }> }>("hooks-0.174.0.json");
   const { stream } = cases.find(({ name, status }) => name === "Stop hook blocked" && status === "completed")!;
@@ -76,7 +76,7 @@ test("Codex Stop hook repetitions survive a turn with no attached client and an 
   fake.handlers.set("thread/items/list", () => ({ data: [], nextCursor: null }));
   fake.handlers.set("thread/start", () => ({ thread }));
   fake.handlers.set("turn/start", () => ({ turn }));
-  const env = { YAAC_FAKE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0" };
+  const env = { HIRD_FAKE_PROVIDER: "0", HIRD_CODEX_PROVIDER: "0", HIRD_CLAUDE_PROVIDER: "0" };
   const daemon = await startDaemon(home, { factories: [codexProviderFactory], env });
   let threadId: string;
   try {
@@ -114,7 +114,7 @@ test("Codex Stop hook repetitions survive a turn with no attached client and an 
 
 for (const scenario of ["steer after history recovery", "steer while history is pending", "Stop grouping after restart"] as const) {
   test(`Codex hooks: ${scenario}`, async (t) => {
-    const home = tmpHome("yaac-hook-reconnect-");
+    const home = tmpHome("hird-hook-reconnect-");
     t.after(() => fs.rmSync(home, { recursive: true, force: true }));
     const fake = await FakeCodex.start(path.join(home, "codex.sock"));
     t.after(() => fake.close());
@@ -157,7 +157,7 @@ for (const scenario of ["steer after history recovery", "steer while history is 
       active = true;
       return { turn };
     });
-    const options = { factories: [codexProviderFactory], env: { YAAC_FAKE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0" } };
+    const options = { factories: [codexProviderFactory], env: { HIRD_FAKE_PROVIDER: "0", HIRD_CODEX_PROVIDER: "0", HIRD_CLAUDE_PROVIDER: "0" } };
     let daemon = await startDaemon(home, options);
     let host = await client(daemon);
     try {
@@ -227,7 +227,7 @@ for (const scenario of ["steer after history recovery", "steer while history is 
 }
 
 test("command approval is delivered immediately and updated from an ephemeral Codex turn", async () => {
-  const home = tmpHome("yaac-approval-explanation-");
+  const home = tmpHome("hird-approval-explanation-");
   const fake = await FakeCodex.start(path.join(home, "codex.sock"));
   const model = "fixture-explanation-model";
   const command = "printf 'hello\\n'";
@@ -244,7 +244,7 @@ test("command approval is delivered immediately and updated from an ephemeral Co
   });
   fake.handlers.set("turn/start", (params) => ({ turn: { id: `${params.threadId}-turn` } }));
   fake.handlers.set("thread/unsubscribe", () => ({ status: "unsubscribed" }));
-  const daemon = await startDaemon(home, { factories: [codexProviderFactory], env: { YAAC_FAKE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0" } });
+  const daemon = await startDaemon(home, { factories: [codexProviderFactory], env: { HIRD_FAKE_PROVIDER: "0", HIRD_CODEX_PROVIDER: "0" } });
   try {
     const c = await client(daemon);
     const { instance } = await c.request("providerInstance/add", {
@@ -274,7 +274,7 @@ test("command approval is delivered immediately and updated from an ephemeral Co
       turn: { id: `${explanationId}-turn`, status: "completed" },
     } });
     assert.deepEqual(await explaining, { text: "Prints hello followed by a newline." });
-    assert.equal(daemon.core.allThreads().length, 1, "the ephemeral turn never becomes a YAAC thread");
+    assert.equal(daemon.core.allThreads().length, 1, "the ephemeral turn never becomes a HIRD thread");
     assert.equal(fake.replies.has(123), false, "only the user answers the original request");
   } finally {
     await daemon.stop("test");
@@ -283,7 +283,7 @@ test("command approval is delivered immediately and updated from an ephemeral Co
 });
 
 test("the first user prompt titles only the visible chat through an ephemeral low-effort turn", async () => {
-  const home = tmpHome("yaac-title-");
+  const home = tmpHome("hird-title-");
   const fake = await FakeCodex.start(path.join(home, "codex.sock"));
   const titleModel = "catalog-terra-id";
   const mainThread = "visible-chat";
@@ -302,7 +302,7 @@ test("the first user prompt titles only the visible chat through an ephemeral lo
   });
   fake.handlers.set("turn/start", (params) => ({ turn: { id: `${params.threadId}-turn` } }));
   fake.handlers.set("thread/unsubscribe", () => ({ status: "unsubscribed" }));
-  const daemon = await startDaemon(home, { factories: [codexProviderFactory], env: { YAAC_CODEX_PROVIDER: "0" } });
+  const daemon = await startDaemon(home, { factories: [codexProviderFactory], env: { HIRD_CODEX_PROVIDER: "0" } });
   try {
     const c = await client(daemon);
     const { instance } = await c.request("providerInstance/add", { opId: opId(), kind: "codex", endpoint: { socket: fake.socket } });
@@ -334,14 +334,14 @@ test("the first user prompt titles only the visible chat through an ephemeral lo
 });
 
 test("codex + session layer: a recorded turn with an approval, journaled and answered over the protocol", async () => {
-  const home = tmpHome("yaac-cxs-");
+  const home = tmpHome("hird-cxs-");
   const fake = await FakeCodex.start(path.join(home, "codex.sock"));
   fake.handlers.set("account/read", () => ({ account: { type: "apiKey" }, requiresOpenaiAuth: true }));
   fake.handlers.set("model/list", () => ({ data: [], nextCursor: null }));
   fake.handlers.set("thread/list", () => ({ data: [], nextCursor: null }));
   fake.handlers.set("thread/read", (p) => ({ thread: { id: p.threadId, status: { type: "idle" }, cwd: home } }));
   // No implicit instance: this test must never reach the real Codex.
-  const daemon = await startDaemon(home, { factories: [codexProviderFactory], env: { YAAC_FAKE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0" } });
+  const daemon = await startDaemon(home, { factories: [codexProviderFactory], env: { HIRD_FAKE_PROVIDER: "0", HIRD_CODEX_PROVIDER: "0" } });
   try {
     const c = await client(daemon);
     const steps = fixture<{ steps: Step[] }>("turn-approval.json").steps;
@@ -356,7 +356,7 @@ test("codex + session layer: a recorded turn with an approval, journaled and ans
     assert.equal(desc.backend, "daemon");
 
     const work = fs.mkdtempSync(path.join(home, "w-"));
-    const started: any = await c.request("thread/start", { opId: opId(), instance: added.id, cwd: work, input: text("Run the shell command `echo yaac-fixture` and then reply with just the word done.") });
+    const started: any = await c.request("thread/start", { opId: opId(), instance: added.id, cwd: work, input: text("Run the shell command `echo hird-fixture` and then reply with just the word done.") });
     assert.equal(started.turnId, "01a1fa3e-0086-76e0-b64c-b654bc53bcb8");
     await c.request("thread/subscribe", { threadId: started.threadId, epoch: 1, afterSeq: 0 });
     const req = await c.waitEvent((e) => e.event.type === "itemStarted" && (e.event as any).item.kind === "request", "the approval");
@@ -374,7 +374,7 @@ test("codex + session layer: a recorded turn with an approval, journaled and ans
     // thread/read pages are newest first (docs/03-protocol.md); put them in conversation order.
     const items = (await readAll(c, started.threadId)).flatMap((p) => p.items).reverse();
     const kinds = items.map((i) => i.kind);
-    // yaacd's own record of the user's message, once; the joined input from another client; the rest from Codex.
+    // hirdd's own record of the user's message, once; the joined input from another client; the rest from Codex.
     assert.equal(items.filter((i) => i.kind === "userMessage").length, 2);
     for (const k of ["reasoning", "agentMessage", "toolCall", "request"]) assert.ok(kinds.includes(k as any), `has ${k}`);
     const cmd = items.find((i) => i.kind === "toolCall") as any;
@@ -391,7 +391,7 @@ test("codex + session layer: a recorded turn with an approval, journaled and ans
 });
 
 test("Codex tool images are journaled as references and read from the daemon's configured upload store", async () => {
-  const home = tmpHome("yaac-cxi-");
+  const home = tmpHome("hird-cxi-");
   const imagePath = path.join(home, "pixel.png");
   const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+XBBkAAAAASUVORK5CYII=";
   const image = Buffer.from(data, "base64");
@@ -508,10 +508,10 @@ test("Codex tool images are journaled as references and read from the daemon's c
 });
 
 test("codex + session layer: threads archived in Codex are listed and marked archived; archive and unarchive go to Codex and nothing leaves the index (P131)", async () => {
-  const home = tmpHome("yaac-cxa-");
+  const home = tmpHome("hird-cxa-");
   const fake = await FakeCodex.start(path.join(home, "codex.sock"));
   const now = Math.floor(Date.now() / 1000);
-  // Codex's own store: one active conversation, one archived in Codex before YAAC saw it.
+  // Codex's own store: one active conversation, one archived in Codex before HIRD saw it.
   const store = new Map<string, { thread: any; archived: boolean }>([
     ["cx-active", { thread: { id: "cx-active", name: "Active", preview: "a", cwd: home, createdAt: now - 60, updatedAt: now - 60, source: "vscode", status: { type: "notLoaded" } }, archived: false }],
     ["cx-archived", { thread: { id: "cx-archived", name: "Archived", preview: "b", cwd: home, createdAt: now - 120, updatedAt: now - 120, source: "cli", status: { type: "notLoaded" } }, archived: true }],
@@ -538,7 +538,7 @@ test("codex + session layer: threads archived in Codex are listed and marked arc
     store.get(p.threadId)!.archived = false;
     return { thread: store.get(p.threadId)!.thread };
   });
-  const daemon = await startDaemon(home, { factories: [codexProviderFactory], env: { YAAC_FAKE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0" } });
+  const daemon = await startDaemon(home, { factories: [codexProviderFactory], env: { HIRD_FAKE_PROVIDER: "0", HIRD_CODEX_PROVIDER: "0" } });
   try {
     const c = await client(daemon);
     const added: any = await c.request("providerInstance/add", { opId: opId(), kind: "codex", endpoint: { socket: fake.socket } });
@@ -558,16 +558,16 @@ test("codex + session layer: threads archived in Codex are listed and marked arc
 
     let all = await rows();
     assert.equal(row(all, "cx-active")?.archived, false);
-    assert.equal(row(all, "cx-archived")?.archived, true, "archived in Codex: listed, in YAAC's Archived section");
+    assert.equal(row(all, "cx-archived")?.archived, true, "archived in Codex: listed, in HIRD's Archived section");
     assert.ok(fake.requests("thread/list").some((q) => q.params.archived === true), "the archived listing is asked for");
 
-    // Archive from YAAC: Codex's own archive; a rescan keeps it, archived.
+    // Archive from HIRD: Codex's own archive; a rescan keeps it, archived.
     await c.request("thread/archive", { opId: opId(), threadId: row(all, "cx-active").id });
     assert.equal(fake.requests("thread/archive").length, 1);
     all = await rows();
     assert.equal(row(all, "cx-active")?.archived, true);
 
-    // Unarchive from YAAC: Codex's own unarchive, for both.
+    // Unarchive from HIRD: Codex's own unarchive, for both.
     for (const n of ["cx-active", "cx-archived"]) await c.request("thread/unarchive", { opId: opId(), threadId: row(all, n).id });
     assert.deepEqual(fake.requests("thread/unarchive").map((q) => q.params.threadId), ["cx-active", "cx-archived"]);
     all = await rows();
@@ -582,7 +582,7 @@ test("codex + session layer: threads archived in Codex are listed and marked arc
 });
 
 test("codex + session layer: early foreign events are journaled before a sub-agent is filed under its parent", async () => {
-  const home = tmpHome("yaac-cxm-");
+  const home = tmpHome("hird-cxm-");
   const fake = await FakeCodex.start(path.join(home, "codex.sock"));
   const cwd = fs.mkdtempSync(path.join(home, "project-"));
   const createdAt = Math.floor(Date.now() / 1000) - 120;
@@ -602,7 +602,7 @@ test("codex + session layer: early foreign events are journaled before a sub-age
   fake.handlers.set("thread/list", (p) => ({ data: p.archived ? [] : listing, nextCursor: null }));
   fake.handlers.set("thread/read", (p) => p.threadId === child.id ? readChild : { thread: p.threadId === ordinary.id ? ordinary : parent });
   fake.handlers.set("thread/items/list", () => ({ data: [], nextCursor: null }));
-  const daemon = await startDaemon(home, { factories: [codexProviderFactory], env: { YAAC_FAKE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0" } });
+  const daemon = await startDaemon(home, { factories: [codexProviderFactory], env: { HIRD_FAKE_PROVIDER: "0", HIRD_CODEX_PROVIDER: "0" } });
   try {
     const c = await client(daemon);
     const { instance } = await c.request("providerInstance/add", { opId: opId(), kind: "codex", endpoint: { socket: fake.socket } });
@@ -677,9 +677,9 @@ test("codex + session layer: early foreign events are journaled before a sub-age
 });
 
 test("an unavailable Codex turn probe at startup preserves the running turn and its approval", async () => {
-  const home = tmpHome("yaac-cx-probe-");
+  const home = tmpHome("hird-cx-probe-");
   const fake = await FakeCodex.start(path.join(home, "codex.sock"));
-  const config = { factories: [codexProviderFactory], env: { YAAC_FAKE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0" } };
+  const config = { factories: [codexProviderFactory], env: { HIRD_FAKE_PROVIDER: "0", HIRD_CODEX_PROVIDER: "0" } };
   const thread = { id: "thread-with-approval", cwd: home, status: { type: "idle" } };
   fake.handlers.set("account/read", () => ({ account: { type: "apiKey" } }));
   fake.handlers.set("model/list", () => ({ data: [] }));
@@ -714,9 +714,9 @@ test("an unavailable Codex turn probe at startup preserves the running turn and 
 });
 
 test("a queued Codex turn whose start reply is lost is shown as uncertain and never sent again after restart", async () => {
-  const home = tmpHome("yaac-cx-queue-");
+  const home = tmpHome("hird-cx-queue-");
   const fake = await FakeCodex.start(path.join(home, "codex.sock"));
-  const config = { factories: [codexProviderFactory], env: { YAAC_FAKE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0" } };
+  const config = { factories: [codexProviderFactory], env: { HIRD_FAKE_PROVIDER: "0", HIRD_CODEX_PROVIDER: "0" } };
   const thread = { id: "queue-thread", cwd: home, status: { type: "idle" } };
   fake.handlers.set("account/read", () => ({ account: { type: "apiKey" } }));
   fake.handlers.set("model/list", () => ({ data: [] }));

@@ -27,8 +27,8 @@ const PORT = 47380;
 const WSL_INTEROP_MARKER = "/proc/sys/fs/binfmt_misc/WSLInterop";
 /** Present when systemd is the system manager (`sd_booted()`). */
 const SYSTEMD_MARKER = "/run/systemd/system";
-/** What the hub's services (`systemd --user` here, the system unit in WSL) take from `yaacd`'s environment. */
-const SERVICE_ENV = ["HOME", "YAAC_CONFIG_DIR", "YAAC_DATA_DIR", "YAAC_RUNTIME_DIR", "YAAC_HOME", "PATH"] as const;
+/** What the hub's services (`systemd --user` here, the system unit in WSL) take from `hirdd`'s environment. */
+const SERVICE_ENV = ["HOME", "HIRD_CONFIG_DIR", "HIRD_DATA_DIR", "HIRD_RUNTIME_DIR", "HIRD_HOME", "PATH"] as const;
 const BINARY_DOWNLOAD_MS = 5 * 60_000;
 const WAIT_FOR_PUT_MS = 30_000;
 const WINDOWS_TAILSCALE = "C:\\Program Files\\Tailscale\\tailscale.exe";
@@ -151,10 +151,10 @@ export class HubHost {
   }
 
   /**
-   * What the PC needs to run a moved hub in this distro as a system service (P416). `yaacd`
+   * What the PC needs to run a moved hub in this distro as a system service (P416). `hirdd`
    * never has root: the PC installs the unit through `wsl.exe -u root` once this connection
-   * has closed. The profile directories are written out, so the service, `yaac hub-bridge` in
-   * a WSL session and this `yaacd` all agree on them.
+   * has closed. The profile directories are written out, so the service, `hird hub-bridge` in
+   * a WSL session and this `hirdd` all agree on them.
    */
   private wslService(paths: ReturnType<typeof hubPaths>): HubHostWslService {
     const { username: user, uid } = os.userInfo();
@@ -165,7 +165,7 @@ export class HubHost {
   }
 
   private serviceEnvironment(paths: ReturnType<typeof hubPaths>): string[] {
-    const env: NodeJS.ProcessEnv = { ...this.env, HOME: paths.home, YAAC_CONFIG_DIR: paths.config, YAAC_DATA_DIR: paths.data, YAAC_RUNTIME_DIR: paths.runtime };
+    const env: NodeJS.ProcessEnv = { ...this.env, HOME: paths.home, HIRD_CONFIG_DIR: paths.config, HIRD_DATA_DIR: paths.data, HIRD_RUNTIME_DIR: paths.runtime };
     return SERVICE_ENV.flatMap((key) => env[key] ? [`${key}=${env[key]}`] : []);
   }
 
@@ -198,7 +198,7 @@ export class HubHost {
   }
 
   private async readWindowsHubInfo(): Promise<WindowsHubInfo | undefined> {
-    const exe = this.env.YAAC_EXE;
+    const exe = this.env.HIRD_EXE;
     if (!exe) return undefined;
     const result = await run(exe, ["hub-info"], { env: this.env, timeoutMs: 4000 });
     if (result.code !== 0) return undefined;
@@ -223,7 +223,7 @@ export class HubHost {
           const pid = fs.readFileSync(lock, "utf8").trim();
           if (/^[1-9][0-9]*$/.test(pid)) {
             const [program, mode] = fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
-            if (path.basename(program) === "yaac" && mode === "hub") return true;
+            if (path.basename(program) === "hird" && mode === "hub") return true;
           }
         } catch { /* stale lock */ }
       }
@@ -341,7 +341,7 @@ export class HubHost {
   }
 
   async install(owner: ConnectionView, { opId, url: raw, size, sha256 }: HubHostInstallParams): Promise<HubHostInstallResult> {
-    if (!this.linuxPaths) throw new RpcError("hub_transfer_failed", "Windows transfers use the installed YAAC executable");
+    if (!this.linuxPaths) throw new RpcError("hub_transfer_failed", "Windows transfers use the installed HIRD executable");
     validateTransferFile(HUB_BINARY, size, sha256);
     const url = this.downloadUrl(raw);
     validateTransferId(opId);
@@ -421,7 +421,7 @@ export class HubHost {
       "-o", "StrictHostKeyChecking=yes", "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", "GlobalKnownHostsFile=none",
       "-o", `UserKnownHostsFile="${pin}"`, "-o", "ConnectTimeout=5", "-i", key, "-l", user, "--", host, command,
     ], { env: this.env, timeoutMs: 20_000, maxBytes: 16_384 });
-    if (result.code !== 0 || !result.stdout.split(/\r?\n/).includes("yaac-route-ok")) {
+    if (result.code !== 0 || !result.stdout.split(/\r?\n/).includes("hird-route-ok")) {
       throw new RpcError("hub_transfer_failed", result.stderr.trim().slice(0, 500) || result.failure || "The SSH hop did not answer.");
     }
     return {};
@@ -431,13 +431,13 @@ export class HubHost {
     validateTransferFile(name, size, sha256);
     validateTransferId(opId);
     if (this.platform === "win32") {
-      if (name === HUB_BINARY) throw new RpcError("hub_transfer_failed", "Windows transfers use the installed YAAC executable");
+      if (name === HUB_BINARY) throw new RpcError("hub_transfer_failed", "Windows transfers use the installed HIRD executable");
       if (name.split("/").some((part) => /\.$|^(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(?:\.|$)/i.test(part))) {
         throw new RpcError("invalid_params", "invalid Windows hub transfer file name");
       }
     }
     const paths = this.transfers.get(opId)?.paths ?? this.linuxPaths ?? (await this.windowsHubInfo())?.paths;
-    if (!paths) throw new RpcError("hub_transfer_failed", "could not read hub-info from the installed Windows YAAC (YAAC_EXE)");
+    if (!paths) throw new RpcError("hub_transfer_failed", "could not read hub-info from the installed Windows HIRD (HIRD_EXE)");
     const transfer = this.staging(owner, opId, paths);
     const stream = this.allocateStream();
     const window = new ReceiveWindow(stream, Math.min(UPLOAD_WINDOW, size));
@@ -575,32 +575,32 @@ export class HubHost {
 
   private async launchWindows(transfer: Transfer): Promise<void> {
     const info = await this.windowsHubInfo();
-    if (!info) throw new Error("could not read hub-info from the installed Windows YAAC (YAAC_EXE)");
+    if (!info) throw new Error("could not read hub-info from the installed Windows HIRD (HIRD_EXE)");
     if (info.running) throw new Error("a hub is already running on the target");
     const { paths } = transfer;
     if (info.paths.config !== paths.config || info.paths.data !== paths.data || info.paths.runtime !== paths.runtime) {
-      throw new Error("the Windows YAAC hub directories changed during transfer");
+      throw new Error("the Windows HIRD hub directories changed during transfer");
     }
     promoteHubFiles(transfer.root, transfer.files, paths, { windows: true });
     if (!transfer.startHub) return;
     const start = await run(info.exe, ["autostart", "sync", "--start"], { env: this.env, timeoutMs: 10_000 });
-    checkRun("yaac autostart sync --start", start);
+    checkRun("hird autostart sync --start", start);
     if (start.stdout.trim() === "off") await this.spawnHub(info.exe, this.env);
   }
 
   private async launchLinux(transfer: Transfer, paths: ReturnType<typeof hubPaths>): Promise<void> {
     if (await this.linuxHubRunning(paths)) throw new Error("a hub is already running on the target");
     const bin = path.join(paths.data, HUB_BINARY);
-    const env: NodeJS.ProcessEnv = { ...this.env, HOME: paths.home, YAAC_CONFIG_DIR: paths.config, YAAC_DATA_DIR: paths.data, YAAC_RUNTIME_DIR: paths.runtime };
+    const env: NodeJS.ProcessEnv = { ...this.env, HOME: paths.home, HIRD_CONFIG_DIR: paths.config, HIRD_DATA_DIR: paths.data, HIRD_RUNTIME_DIR: paths.runtime };
     const options = { env, timeoutMs: 10_000 };
     const systemd = transfer.startHub && (await run("systemctl", ["--user", "show-environment"], options)).code === 0;
-    const serviceName = "yaac-hub.service";
+    const serviceName = "hird-hub.service";
     const logfile = path.join(paths.data, "hub.log");
     const service = systemd ? {
       autostart: paths.autostart,
       file: path.join(paths.configHome, "systemd", "user", serviceName),
       content: [
-        "[Unit]", "Description=YAAC hub", "[Service]", "Type=exec", "KillMode=process",
+        "[Unit]", "Description=HIRD hub", "[Service]", "Type=exec", "KillMode=process",
         ...this.serviceEnvironment(paths).map((entry) => `Environment=${unitValue(entry)}`),
         `ExecStart=:${unitValue(bin)} hub`,
         "[Install]", "WantedBy=default.target", "",
@@ -614,7 +614,7 @@ export class HubHost {
       const status = await run(bin, ["autostart", "status"], options);
       if (status.code === 0 && /^(on|off)$/.test(status.stdout.trim())) {
         const start = await run(bin, ["autostart", "sync", "--start"], options);
-        checkRun("yaac autostart sync --start", start);
+        checkRun("hird autostart sync --start", start);
         // `sync --start` only starts a hub whose config enables start at login.
         if (start.stdout.trim() === "off") await this.spawnHub(bin, env, logfile);
       } else {

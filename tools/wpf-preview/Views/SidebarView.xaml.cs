@@ -9,11 +9,11 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 public partial class SidebarView : UserControl
 {
-    private const string DragFormat = "Yaac.WpfPreview.SidebarThreads";
+    private const string DragFormat = "Hird.WpfPreview.SidebarThreads";
     private static double HeaderHeight => DesignResources.Number("row.one");
     private readonly ObservableCollection<SidebarItem> items = [];
     private readonly Dictionary<(SidebarItemKind, string), SidebarItem> models = [];
@@ -158,9 +158,9 @@ public partial class SidebarView : UserControl
         if (hubs.ValueKind != JsonValueKind.Object)
             return;
         var menu = new ContextMenu { PlacementTarget = HubBadge, Placement = PlacementMode.Bottom };
-        if (TryFindResource("YaacContextMenu") is Style menuStyle)
+        if (TryFindResource("HirdContextMenu") is Style menuStyle)
             menu.Style = menuStyle;
-        var itemStyle = TryFindResource("YaacMenuItem") as Style;
+        var itemStyle = TryFindResource("HirdMenuItem") as Style;
         foreach (var hub in hubs.Get("list").Items())
         {
             var index = hub.Get("index").GetInt32();

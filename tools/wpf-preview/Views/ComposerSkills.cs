@@ -5,7 +5,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 // The skill picker over the composer (`/` at the start of a message, `$` inside one). The
 // controller decides everything: when it opens, which rows, and what a pick inserts in place
@@ -77,7 +77,7 @@ public partial class ComposerView
             {
                 Text = row.Hint.Length > 0 ? $"{row.Label} {row.Hint}" : row.Label,
                 FontWeight = FontWeights.SemiBold,
-                Foreground = (Brush)FindResource("YaacText"),
+                Foreground = (Brush)FindResource("HirdText"),
                 TextTrimming = TextTrimming.CharacterEllipsis,
             };
             var detail = new TextBlock
@@ -107,7 +107,7 @@ public partial class ComposerView
                 Padding = new Thickness(8, 3, 8, 3),
                 CornerRadius = new CornerRadius(4),
                 Focusable = false,
-                Background = index == skillSelected ? (Brush)FindResource("YaacSelected") : Brushes.Transparent,
+                Background = index == skillSelected ? (Brush)FindResource("HirdSelected") : Brushes.Transparent,
                 Cursor = Cursors.Hand,
             };
             System.Windows.Automation.AutomationProperties.SetName(item, $"{row.Label}. {row.Detail}");
@@ -130,7 +130,7 @@ public partial class ComposerView
         for (var i = 0; i < SkillRows.Children.Count; i++)
         {
             if (SkillRows.Children[i] is Border border)
-                border.Background = i == index ? (Brush)FindResource("YaacSelected") : Brushes.Transparent;
+                border.Background = i == index ? (Brush)FindResource("HirdSelected") : Brushes.Transparent;
         }
         if (SkillRows.Children[index] is FrameworkElement chosen)
             chosen.BringIntoView();

@@ -2,8 +2,8 @@
 // tool call item (D150, docs/10-agent-mesh.md#agent-calls-in-the-transcript).
 //
 // Three families, verified against the installed tools (docs/research/harness-surfaces.md):
-//   - YAAC's own mesh tools (the `yaac` MCP server), from either harness. Their results are
-//     text `yaacd` itself wrote (src/mesh/mesh.ts); the phrases read here are that text's.
+//   - HIRD's own mesh tools (the `hird` MCP server), from either harness. Their results are
+//     text `hirdd` itself wrote (src/mesh/mesh.ts); the phrases read here are that text's.
 //   - Claude Code's sub-agent tools: `Agent` (formerly `Task`), `SendMessage`, `TaskStop` of
 //     an agent, `SubagentHandback`.
 //   - Codex's `collabAgentToolCall` items (spawnAgent, sendInput, sendMessage, followupTask,
@@ -19,7 +19,7 @@ const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? 
 const obj = (v: unknown): Json => (v && typeof v === "object" && !Array.isArray(v) ? (v as Json) : {});
 const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 
-/** The name of YAAC's MCP server, as both harnesses see it (src/mesh/tools.ts). */
+/** The name of HIRD's MCP server, as both harnesses see it (src/mesh/tools.ts). */
 export const MESH_SERVER = SERVER_NAME;
 
 function firstLine(text: string): string {
@@ -69,7 +69,7 @@ export function agentCallTitle(c: AgentCall, harnessOwn: boolean): string {
   }
 }
 
-// ── YAAC's own mesh tools ────────────────────────────────────────────────────────────────
+// ── HIRD's own mesh tools ────────────────────────────────────────────────────────────────
 
 const MESH_KIND: Record<string, AgentCallKind> = {
   spawn_thread: "spawn",
@@ -94,7 +94,7 @@ function waitMessages(text: string): { from: string; label: string; id: string; 
     body.length = 0;
   };
   for (const l of lines) {
-    const m = /^--- (result|message|notice from YAAC) (?:from|about) (.*) \(address (\S+), id (\S+)\):$/.exec(l);
+    const m = /^--- (result|message|notice from HIRD) (?:from|about) (.*) \(address (\S+), id (\S+)\):$/.exec(l);
     if (m) {
       flush();
       cur = { kind: m[1]!, label: m[2]!, from: m[3]!, id: m[4]!, text: "" };
@@ -112,7 +112,7 @@ function waitMessages(text: string): { from: string; label: string; id: string; 
 }
 
 /**
- * A call of one of YAAC's own mesh tools. `result` is the text `yaacd` returned (null while
+ * A call of one of HIRD's own mesh tools. `result` is the text `hirdd` returned (null while
  * the call runs). Null for the tools that are not communication (`whoami`, `list_models`,
  * the pull-request tools).
  */
@@ -209,7 +209,7 @@ export function meshAgentCall(tool: string, args: Json, result: string | null, i
   return clean(call);
 }
 
-/** `mcp__yaac__send_message` → `send_message`; null for any other tool. */
+/** `mcp__hird__send_message` → `send_message`; null for any other tool. */
 export function meshToolOf(claudeName: string): string | null {
   const prefix = `mcp__${MESH_SERVER}__`;
   return claudeName.startsWith(prefix) ? claudeName.slice(prefix.length) : null;

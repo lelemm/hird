@@ -8,7 +8,7 @@
 //                                the last roster. Written atomically.
 //
 // Deduplication by message id happens in the same synchronous step that stores a message:
-// `put` refuses an id it already has, and yaacd is single-threaded, so there is no window
+// `put` refuses an id it already has, and hirdd is single-threaded, so there is no window
 // between the check and the write.
 
 import * as fs from "node:fs";
@@ -79,7 +79,7 @@ export interface ThreadMesh {
   /** The root of the turn now running (or last run). */
   currentRoot?: Address | null;
   notify: Array<{ to: Address; turnId: TurnId }>;
-  /** Given the one-time YAAC introduction. */
+  /** Given the one-time HIRD introduction. */
   introduced?: boolean;
   /** `meshSpawn` items, by the turn that spawned. */
   spawnItems?: Record<string, { itemId: string; threads: SpawnedThread[] }>;
@@ -145,7 +145,7 @@ export interface StateFile {
   noTimeLimitDefault?: boolean;
 }
 
-/** `wallClockSecs` meaning "no time limit" (P351); MeshBudget::NO_TIME_LIMIT in yaac-protocol. */
+/** `wallClockSecs` meaning "no time limit" (P351); MeshBudget::NO_TIME_LIMIT in hird-protocol. */
 export const NO_TIME_LIMIT = 4294967295;
 /** The time limit every budget had by default before P351. */
 const OLD_DEFAULT_WALL_CLOCK = 12 * 3600;

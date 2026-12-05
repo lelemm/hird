@@ -16,7 +16,7 @@ function loadPty(): typeof import("@lydell/node-pty") {
   const platform = process.platform + "-" + process.arch;
   const windows = process.platform === "win32";
   if (windows && Number(release().split(".")[2]) < 17763) throw new Error("ConPTY requires Windows 10 build 17763 or later");
-  const runtime = windows ? dirname(process.execPath) : join(process.env.YAAC_HOME || join(homedir(), ".yaac"), "runtime");
+  const runtime = windows ? dirname(process.execPath) : join(process.env.HIRD_HOME || join(homedir(), ".hird"), "runtime");
   const staged = join(runtime, "pty-" + VERSION, "lib", "index.js");
   let entry = staged;
   if (!existsSync(entry)) {
@@ -108,7 +108,7 @@ export class Terminals {
     const cwd = resolve(p.cwd);
     const terminal = randomUUID();
     const pty = native.spawn(shell.path, shellArgs(shell.path), { cwd, cols, rows, name: "xterm-256color", encoding: null,
-      env: { ...process.env, TERM: "xterm-256color", COLORTERM: "truecolor", TERM_PROGRAM: "YAAC" } });
+      env: { ...process.env, TERM: "xterm-256color", COLORTERM: "truecolor", TERM_PROGRAM: "HIRD" } });
     const info = { terminal, cwd, shell: shell.path, title: shell.name, ...(typeof p.threadId === "string" ? { threadId: p.threadId } : {}) };
     const batch = new TerminalOutput(data => this.output(t, data));
     const t: Running = { info, pty, attachments: new Set(), history: Buffer.allocUnsafe(HISTORY), written: 0, batch, oscTail: "", paused: false, awaitingEcho: false };

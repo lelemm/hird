@@ -1,6 +1,6 @@
 // Voice input (docs/plan/voice.md), the part every harness shares.
 //
-// The host records the microphone and streams raw audio on a data stream; yaacd hands it to an
+// The host records the microphone and streams raw audio on a data stream; hirdd hands it to an
 // instance that transcribes (any one, P392 — not necessarily the composer thread's), whose own
 // speech-to-text turns it into words. A provider implements
 // `HarnessProvider.startDictation` with a `Dictation`; `VoiceSessions` (./sessions.ts) owns the
@@ -10,7 +10,7 @@ import type { VoiceFormat } from "../protocol/generated/types.js";
 
 export type { VoiceFormat };
 
-/** What a dictation reports. yaacd forwards each call to the host that started it. */
+/** What a dictation reports. hirdd forwards each call to the host that started it. */
 export interface DictationEvents {
   /**
    * The whole transcript so far (finished words, then the current guess). It replaces the
@@ -45,7 +45,7 @@ export interface Dictation {
   readonly accepted?: Promise<void>;
   /**
    * Audio in the instance's `transcription.format`, in order. Resolves when the harness has taken
-   * these bytes (yaacd then returns their credit to the host), or when the dictation is over.
+   * these bytes (hirdd then returns their credit to the host), or when the dictation is over.
    */
   audio(pcm: Buffer): Promise<void>;
   /** No more audio: the final transcript and `ended` follow. */
@@ -61,9 +61,9 @@ export interface DictationOptions {
 
 // ── Voice calls (docs/plan/voice-call.md) ─────────────────────────────────────────────────────
 // A speech-to-speech conversation with a thread. The host is the WebRTC peer: only its SDP
-// offer, the service's answer, and transcript text pass through yaacd; never audio.
+// offer, the service's answer, and transcript text pass through hirdd; never audio.
 
-/** What a call reports. yaacd forwards each one to the host that started it. */
+/** What a call reports. hirdd forwards each one to the host that started it. */
 export interface VoiceCallEvents {
   /** The service's SDP answer (once). */
   answer(sdp: string): void;

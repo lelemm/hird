@@ -7,7 +7,7 @@ using System.Windows.Documents;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 /// <summary>
 /// An external dialog (docs/16-external-dialogs.md): its controls are built at runtime from the
@@ -27,7 +27,7 @@ internal sealed partial class DialogLayoutView : StackPanel
     private readonly List<(Control Control, string Id)> hostedEditors = [];
     private bool enabled;
     private JsonElement problems;
-    private string newerYaac = "This part of the dialog needs a newer YAAC";
+    private string newerHird = "This part of the dialog needs a newer HIRD";
 
     public DialogLayoutView(Dictionary<string, object?> values, MainWindow? owner = null)
     {
@@ -63,7 +63,7 @@ internal sealed partial class DialogLayoutView : StackPanel
     {
         if (hosted)
         {
-            var signature = string.Join('', new[] { "layout", "fields", "enabled", "newerYaac" }
+            var signature = string.Join('', new[] { "layout", "fields", "enabled", "newerHird" }
                 .Select(key => dialog.Value(key) is { ValueKind: not JsonValueKind.Undefined } value ? value.GetRawText() : ""));
             if (signature == hostedSignature)
             {
@@ -84,12 +84,12 @@ internal sealed partial class DialogLayoutView : StackPanel
         shown = dialog.Snapshot();
         enabled = shown.Value("enabled").Flag();
         problems = shown.Value("problems");
-        newerYaac = dialog.Value("newerYaac").OptionalText() ?? newerYaac;
+        newerHird = dialog.Value("newerHird").OptionalText() ?? newerHird;
         Children.Clear();
         FirstHostedInput = null;
         if (hosted)
         {
-            var whole = HostedLabel("", "caption", "YaacFailure");
+            var whole = HostedLabel("", "caption", "HirdFailure");
             hostedProblems.Add((whole, ""));
             Children.Add(whole);
         }
@@ -121,7 +121,7 @@ internal sealed partial class DialogLayoutView : StackPanel
             return;
         }
         if (Field(node).Value("caption").OptionalText() is not { } text) return;
-        var caption = Anchored(HostedLabel(text, "caption", "YaacMuted"), "label." + node.Value("id").Text());
+        var caption = Anchored(HostedLabel(text, "caption", "HirdMuted"), "label." + node.Value("id").Text());
         caption.SetResourceReference(MarginProperty, "Design.space.labelGap.bottom");
         into.Add(caption);
     }
@@ -130,16 +130,16 @@ internal sealed partial class DialogLayoutView : StackPanel
     {
         var id = node.Value("id").Text();
         if (node.Value("help").OptionalText() is { } help)
-            Add(help, "help", "YaacMuted", TranscriptColors.Muted);
+            Add(help, "help", "HirdMuted", TranscriptColors.Muted);
         if (hosted)
         {
-            var problem = Anchored(HostedLabel("", "caption", "YaacFailure"), "problem." + id);
+            var problem = Anchored(HostedLabel("", "caption", "HirdFailure"), "problem." + id);
             problem.SetResourceReference(MarginProperty, "Design.space.labelGap.top");
             hostedProblems.Add((problem, id));
             into.Add(problem);
         }
         else if (problems.Value(id).OptionalText() is { } problem)
-            Add(problem, "problem", "YaacFailure", TranscriptColors.Error);
+            Add(problem, "problem", "HirdFailure", TranscriptColors.Error);
 
         void Add(string text, string kind, string ink, Brush brush)
         {
@@ -245,23 +245,23 @@ internal sealed partial class DialogLayoutView : StackPanel
                 if (hosted)
                 {
                     var role = style switch { "heading" => "section", "caption" => "caption", "code" => "mono", _ => "ui" };
-                    var line = HostedLabel(text, role, style == "caption" || tone == "muted" ? "YaacMuted" : "YaacText");
+                    var line = HostedLabel(text, role, style == "caption" || tone == "muted" ? "HirdMuted" : "HirdText");
                     if (style == "code")
                     {
-                        line.SetResourceReference(TextBlock.FontFamilyProperty, YaacFonts.CodeResource);
+                        line.SetResourceReference(TextBlock.FontFamilyProperty, HirdFonts.CodeResource);
                         var plate = new Border { Child = line };
                         plate.SetResourceReference(Border.PaddingProperty, "Design.space.m.thickness");
                         plate.SetResourceReference(Border.CornerRadiusProperty, "Design.radius.card.corners");
-                        plate.SetResourceReference(Border.BackgroundProperty, "YaacCode");
+                        plate.SetResourceReference(Border.BackgroundProperty, "HirdCode");
                         into.Add(plate);
                     }
                     else if (style is not ("heading" or "caption") && tone is "warning" or "error" or "success")
                     {
                         var (icon, ink) = tone switch
                         {
-                            "warning" => ("warning", "YaacWarning"),
-                            "error" => ("error", "YaacFailure"),
-                            _ => ("check", "YaacSuccess"),
+                            "warning" => ("warning", "HirdWarning"),
+                            "error" => ("error", "HirdFailure"),
+                            _ => ("check", "HirdSuccess"),
                         };
                         into.Add(GlyphLine(icon, ink, line));
                     }
@@ -411,7 +411,7 @@ internal sealed partial class DialogLayoutView : StackPanel
                     : new CheckBox { Content = Label(node.Value("label").Text()), IsChecked = values[id] is true, IsEnabled = On(node) };
                 if (!hosted && type == "toggle")
                 {
-                    box.Style = (Style)FindResource("YaacSwitch");
+                    box.Style = (Style)FindResource("HirdSwitch");
                     box.HorizontalAlignment = HorizontalAlignment.Left;
                     box.MinHeight = box.Height = 24;
                 }
@@ -458,10 +458,10 @@ internal sealed partial class DialogLayoutView : StackPanel
                     var value = option.Value("value").Text();
                     var content = new StackPanel();
                     var label = option.Value("label").Text();
-                    content.Children.Add(hosted ? HostedLabel(label, ink: On(node) ? "YaacText" : "YaacUnavailable") : Label(label));
+                    content.Children.Add(hosted ? HostedLabel(label, ink: On(node) ? "HirdText" : "HirdUnavailable") : Label(label));
                     var detail = option.Value("detail").OptionalText();
                     if (detail is not null)
-                        content.Children.Add(hosted ? HostedLabel(detail, "caption", "YaacMuted") : Label(detail, color: TranscriptColors.Muted, size: 12));
+                        content.Children.Add(hosted ? HostedLabel(detail, "caption", "HirdMuted") : Label(detail, color: TranscriptColors.Muted, size: 12));
                     var radio = new RadioButton { GroupName = group, Content = content, IsChecked = value == current, IsEnabled = On(node) };
                     if (hosted)
                     {
@@ -519,7 +519,7 @@ internal sealed partial class DialogLayoutView : StackPanel
                     FontWeight = kind == "primary" ? FontWeights.SemiBold : FontWeights.Normal,
                 };
                 if (kind == "primary")
-                    button.Style = (Style)FindResource("YaacPrimaryButton");
+                    button.Style = (Style)FindResource("HirdPrimaryButton");
                 else if (kind == "danger")
                     button.Foreground = TranscriptColors.Error;
                 button.Click += (_, _) => Pressed?.Invoke(id);
@@ -527,7 +527,7 @@ internal sealed partial class DialogLayoutView : StackPanel
                 break;
             }
             default:
-                into.Add(new TextBlock { Text = newerYaac, FontStyle = FontStyles.Italic, Foreground = TranscriptColors.Muted, TextWrapping = TextWrapping.Wrap });
+                into.Add(new TextBlock { Text = newerHird, FontStyle = FontStyles.Italic, Foreground = TranscriptColors.Muted, TextWrapping = TextWrapping.Wrap });
                 break;
         }
     }

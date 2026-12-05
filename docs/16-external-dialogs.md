@@ -1,18 +1,18 @@
 # 16 — External dialogs: a channel for integrator apps
 
 **Confirmed** (P417–P422). The owner requested external dialogs. A plugin system is not
-needed yet; this is the first, narrow way for another program to reach the user through YAAC.
+needed yet; this is the first, narrow way for another program to reach the user through HIRD.
 
 ## What it is
 
-An **integrator app** — any program on any target — connects to the `yaacd` of its own target and
+An **integrator app** — any program on any target — connects to the `hirdd` of its own target and
 registers a **channel**. A channel can open a **dialog** with a title and runtime layout. The
 connected UIs (Windows, Android) show its content, inputs, and buttons while the integrator
 waits for an answer.
 
 ```
-integrator app → yaacd on its target → hub → every attached UI
-integrator app ← yaacd on its target ← hub ← the UI that answered
+integrator app → hirdd on its target → hub → every attached UI
+integrator app ← hirdd on its target ← hub ← the UI that answered
 ```
 
 ## Connecting
@@ -22,8 +22,8 @@ encoded as UTF-8. Each connection starts with `channel/register`.
 
 | OS | Address |
 | --- | --- |
-| Linux, WSL, macOS | `~/.yaac/run/channel.sock` |
-| Windows | `\\.\pipe\yaac-channel-<USERNAME>` |
+| Linux, WSL, macOS | `~/.hird/run/channel.sock` |
+| Windows | `\\.\pipe\hird-channel-<USERNAME>` |
 
 On Unix the socket accepts only channel connections. It has mode `0600` and lives inside the
 daemon's private run directory. A daemon configured with a different home places `run/channel.sock`
@@ -50,7 +50,7 @@ See [the example integrator](../examples/dialog-demo.mjs) for a runtime-defined 
   `{ accepted: true, placement: "thread" | "inbox", threadId? }` after journaling (invariant 8).
   The integrator supplies `requestId` as the operation ID, unique within its channel. A repeated
   ID is refused with `duplicate_request`. Supply either `threadId` or `nativeThreadId`, or
-  omit both. If the daemon resolves a thread, the result gives its YAAC thread ID and the
+  omit both. If the daemon resolves a thread, the result gives its HIRD thread ID and the
   dialog appears in that thread and in Needs you. Otherwise it appears under the target in
   Needs you and the result has `placement: "inbox"`. An ambiguous native ID goes to the inbox
   just like an unknown one.
@@ -70,15 +70,15 @@ See [the example integrator](../examples/dialog-demo.mjs) for a runtime-defined 
 For a Claude Code command hook, read the JSON on stdin and pass its `session_id` as
 `nativeThreadId` (verified against the installed Claude Code 2.1.332). For Codex pass the
 conversation's `Thread.id`. Codex's `sessionId` identifies a session tree. If the integrator
-already has the YAAC thread ID, use `threadId` by itself. A native ID is used only when it
-identifies exactly one YAAC thread.
+already has the HIRD thread ID, use `threadId` by itself. A native ID is used only when it
+identifies exactly one HIRD thread.
 [Claude Code hook input fields](https://code.claude.com/docs/en/hooks#common-input-fields).
 
-An integrator can also learn `yaacThreadId` from YAAC's own launch hook. Use `thread.yaacThreadId`
-for `thread.beforeFirstPrompt` or `child.yaacThreadId` for `worker.beforeFirstPrompt`.
+An integrator can also learn `hirdThreadId` from HIRD's own launch hook. Use `thread.hirdThreadId`
+for `thread.beforeFirstPrompt` or `child.hirdThreadId` for `worker.beforeFirstPrompt`.
 Enable `thread.beforeFirstPrompt` in the launch config to receive the thread event.
 A dialog opened before the new thread is registered follows the usual inbox placement.
-[YAAC launch hook](10-agent-mesh.md#launch-hook).
+[HIRD launch hook](10-agent-mesh.md#launch-hook).
 
 ## Runtime layout (P420)
 
@@ -109,7 +109,7 @@ Every input carries `id`, `label?`, `help?`, `required?`, and `disabled?`. Optio
 `value`, `label`, and optional `detail`. A submit button validates enabled required inputs.
 A button with `submit: false` skips those requirements. Both validate any supplied values and
 the button's own `requires` list. Unknown nodes render a muted “This part of the dialog needs
-a newer YAAC” line. An enabled unknown required input prevents submission, and a button
+a newer HIRD” line. An enabled unknown required input prevents submission, and a button
 that names an unknown input in `requires` is unavailable with that reason. Secret inputs
 cannot have defaults and their answers stay out of journals and caches.
 
@@ -121,17 +121,17 @@ within the protocol's message limit.
 
 ## How it travels (P418)
 
-- **`yaacd`** turns `dialog/open` into an ordinary **request** with a new body kind **`dialog`**
+- **`hirdd`** turns `dialog/open` into an ordinary **request** with a new body kind **`dialog`**
   (`RequestBody::Dialog`), raised in the thread when the supplied ID resolves uniquely, or in a
   target-level **inbox** (a pseudo-scope the hub lists under Needs you). It is journaled before it
   is acknowledged, survives the host being away, and is never auto-answered or timed out
   (invariant 8). The request carries `source: { channelId, name }` so every UI says where it comes
   from; it is never shown as coming from an agent or from the user (invariant 13).
-- **The hub** keeps the channel registry (`channelId` → `targetId`, name, connected) from `yaacd`'s
+- **The hub** keeps the channel registry (`channelId` → `targetId`, name, connected) from `hirdd`'s
   `channel/registered|closed` notifications, and each target's inbox from `inbox/list` (read when
   a connection with `channels` is ready) and `inbox/updated`, **in memory only** — never in the
   cache file. It routes the answer back over that target's one connection (invariant 1) — the
-  answer path of every other request, so it reaches the `yaacd` that raised it. No new
+  answer path of every other request, so it reaches the `hirdd` that raised it. No new
   connection, no side channel. Secret input values are dropped from any recorded dialog answer
   before it reaches the cache.
 - **Needs attention, as any request.** A thread dialog moves its thread to `needsAttention`, so
@@ -164,7 +164,7 @@ within the protocol's message limit.
 - **Restart and deletion.** A disconnected channel can be resumed after a daemon restart.
   Deleting a thread moves its pending dialogs into the target inbox.
 
-Channel errors use JSON-RPC 2.0 integer codes. `error.data.reason` gives the stable YAAC reason
+Channel errors use JSON-RPC 2.0 integer codes. `error.data.reason` gives the stable HIRD reason
 such as `duplicate_request`, `channel_busy`, or `request_not_found`.
 
 | Code | Meaning |
@@ -175,12 +175,12 @@ such as `duplicate_request`, `channel_busy`, or `request_not_found`.
 | `-32602` | Invalid method parameters |
 | `-32000` | Application error |
 
-## Contracts (names; types in `yaac-protocol`)
+## Contracts (names; types in `hird-protocol`)
 
-Integrator ⇄ `yaacd` (a channel connection): `channel/register`, `dialog/open`, `dialog/status`, `dialog/close`,
+Integrator ⇄ `hirdd` (a channel connection): `channel/register`, `dialog/open`, `dialog/status`, `dialog/close`,
 notification `dialog/result`.
 
-`yaacd` ⇄ hub (daemon protocol): capability `channels`; notifications `channel/registered
+`hirdd` ⇄ hub (daemon protocol): capability `channels`; notifications `channel/registered
 {channelId, name, description?}`, `channel/closed {channelId}`; dialogs ride the existing request
 events with `RequestBody::Dialog(DialogRequest { title, layout, source, channelOpen })`
 and `RequestResponse::Dialog(DialogAnswer { action?, values, cancelled })`. The daemon assigns

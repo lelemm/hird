@@ -6,9 +6,9 @@ to the thread by starting or steering ordinary turns. This is a **separate featu
 dictation** ([voice.md](voice.md)): dictation puts words in the composer and never acts; a
 call acts in the thread.
 
-This file is the **shared contract** between yaacd, the hub, `yaac-core`, the window
+This file is the **shared contract** between hirdd, the hub, `hird-core`, the window
 controller and the renderers (Android first). The Rust types in
-`crates/yaac-protocol/src/types/voice_call.rs` are its source of truth; the TypeScript in
+`crates/hird-protocol/src/types/voice_call.rs` are its source of truth; the TypeScript in
 `daemon/src/protocol/generated/` is generated from them, never hand-edited.
 
 ## What Codex does (verified, codex-cli 0.172.0)
@@ -26,16 +26,16 @@ Read from `codex app-server generate-ts --experimental` and the tagged source `r
   `thread/realtime/sdp { threadId, sdp }` (the answer), and joins the call through a
   server-side sideband websocket.
 - **Media flows between the client's peer and OpenAI over RTP.** No audio passes through
-  Codex, yaacd, the hub or the window controller.
+  Codex, hirdd, the hub or the window controller.
 - WebRTC needs a conversational session, version v1 or v3 (v2 is refused). The TUI uses v3
-  (with `existingCall` because it creates the call itself; YAAC hands Codex the offer
+  (with `existingCall` because it creates the call itself; HIRD hands Codex the offer
   instead, which Codex's own tests cover for v3). The realtime model answers aloud and its
   delegations start or steer a turn **in that thread**.
 - Each delegation is the turn's input, a user-role message that is wholly
   `<realtime_delegation>` (`core/src/context/realtime_delegation.rs`): `<input>` (what the
   model passed on), an optional `<transcript_delta>` (`user: …` / `assistant: …` lines), and
   on hang-up `<source>transcript_tail_flush</source>` with Codex's fixed note as the input.
-  It is the call speaking, not the user: `yaacd` shows it as a notice, "From the voice call:
+  It is the call speaking, not the user: `hirdd` shows it as a notice, "From the voice call:
   «…»" or "Voice call ended · transcript handed to the agent", with the input and the
   speaker-labelled excerpt as its body — never a user bubble or the tags, live or in history
   ([07](../07-ui.md#thread-view), P407).
@@ -70,9 +70,9 @@ TUI's `/voice` sets no language (`tui/src/realtime_call.rs` sends `prompt: None`
   posts with the offer (`session.initial_items`, codex-api
   `realtime_websocket/methods_frameless_bidi::session_json`; covered by
   `sends_backend_frameless_session_call_to_realtime_calls` in `realtime_call.rs`), **beside**
-  its own `instructions`. `existingCall` refuses it; a `webrtc` offer (YAAC's path) takes it.
+  its own `instructions`. `existingCall` refuses it; a `webrtc` offer (HIRD's path) takes it.
 
-So yaacd sends one `developer` initial item, nothing else:
+So hirdd sends one `developer` initial item, nothing else:
 
 > Speak with the user in Brazilian Portuguese (pt-BR), unless they ask for another language.
 > Keep code identifiers, file names and commands exactly as they are.
@@ -81,11 +81,11 @@ The name is the tag's English name (`Intl.DisplayNames`; the tag itself where th
 Codex's prompt, the backing model's instructions, the model and the voice are untouched.
 
 **Protocol.** `VoiceCallStartParams.language?` — a BCP-47 tag (2–3 letter language, optional
-subtags, at most 35 characters; anything else is `invalid_params`). Additive: `yaacd` announces
+subtags, at most 35 characters; anything else is `invalid_params`). Additive: `hirdd` announces
 the feature `voiceCallLanguage`, and the Codex provider puts the capability `voiceCallLanguage`
 beside `voiceCall` on the instance and the thread. The window sends `language` only where the
-thread's effective capabilities contain it (so an older `yaacd` never sees the field), and the
-hub's dialect folds the capability away when the daemon lacks the feature. `yaacd` drops a
+thread's effective capabilities contain it (so an older `hirdd` never sees the field), and the
+hub's dialect folds the capability away when the daemon lacks the feature. `hirdd` drops a
 language the thread's harness cannot take; the call still runs.
 
 **Which language.** First match wins:
@@ -100,7 +100,7 @@ language the thread's harness cannot take; the call still runs.
    none);
 4. none: the harness's own default.
 
-Settings lists common languages by their own names (`yaac_core::voice_language::CHOICES`; the
+Settings lists common languages by their own names (`hird_core::voice_language::CHOICES`; the
 phone has the same list) plus *Same as this device (…)*. The same language goes to dictation
 ([voice.md § Language](voice.md#language)).
 
@@ -116,8 +116,8 @@ message.
 
 ## Rules that do not bend
 
-- **No audio touches YAAC.** Only SDP text and transcript text cross the wire. Nothing about
-  the call's media is logged; transcripts are not journaled by YAAC (Codex records what it
+- **No audio touches HIRD.** Only SDP text and transcript text cross the wire. Nothing about
+  the call's media is logged; transcripts are not journaled by HIRD (Codex records what it
   records in its own thread).
 - **One connection per target** (invariant 1): signalling is JSON-RPC on the existing stream.
   The media connection is the client's own, to OpenAI — not a connection to a target.
@@ -133,13 +133,13 @@ message.
 
 | Where | Name | Meaning |
 | --- | --- | --- |
-| `initialize` → `features` | `voiceCall` | This `yaacd` implements `voiceCall/*`. Without it the hub's dialect folds `voiceCall` out of every capability set. |
+| `initialize` → `features` | `voiceCall` | This `hirdd` implements `voiceCall/*`. Without it the hub's dialect folds `voiceCall` out of every capability set. |
 | `ProviderDescriptor.capabilities` | `voiceCall` | The harness has the realtime WebRTC surface (Codex: the app-server answers `thread/realtime/listVoices`). Any sign-in type. |
-| `ThreadEffective.capabilities` | `voiceCall` | This thread can start a call now. No format: media does not pass through YAAC. |
+| `ThreadEffective.capabilities` | `voiceCall` | This thread can start a call now. No format: media does not pass through HIRD. |
 | `initialize` → `features` | `voiceCallLanguage` | `voiceCall/start` takes `language`. Without it the dialect folds `voiceCallLanguage` away. |
 | `ProviderDescriptor` / `ThreadEffective.capabilities` | `voiceCallLanguage` | The harness can be told the call's language (Codex: a v3 `initialItems` developer item). |
 
-## Methods (yaacd ⇄ host, additive feature `voiceCall`)
+## Methods (hirdd ⇄ host, additive feature `voiceCall`)
 
 | Method | Direction | Params → Result |
 | --- | --- | --- |
@@ -149,13 +149,13 @@ message.
 | `voiceCall/state` | daemon → host | `VoiceCallStateParams { callId, state, error? }`. `state`: `connecting` (start accepted, waiting for the answer) → `active` (answer sent) → `ended`. `ended` is always the last message for a call; `error` is words for the user, absent after a normal end. |
 | `voiceCall/transcript` | daemon → host | `VoiceCallTranscriptParams { callId, role, text, final }`. `role`: `user` \| `assistant`. `text` is the **whole** current utterance of that role and **replaces** the previous `text` for that role; `final: true` closes the utterance, and the next message for the role starts a new one. |
 
-`callId` is an opaque string chosen by yaacd, unique on its target.
+`callId` is an opaque string chosen by hirdd, unique on its target.
 
 `voiceCall/start` errors: `capability_missing`, `thread_not_found`, `thread_in_use` (read-only
 here, invariant 9), `limit_exceeded` (a call is already running on this thread — one per
 thread), `provider_unavailable` (Codex refused: message carries its words), `needs_auth`.
 
-yaacd ends a call by itself (`voiceCall/state ended` with `error`) when Codex reports an error
+hirdd ends a call by itself (`voiceCall/state ended` with `error`) when Codex reports an error
 or closes the session, when its connection to Codex drops, and — without telling anyone, since
 nobody is left — when the host connection that started it drops. Turns the call already
 started keep running (invariant 8).
@@ -234,14 +234,14 @@ active in a window, that window offers no dictation (the microphone is the call'
 
 ## Implementation notes
 
-- yaacd: `daemon/src/voice/calls.ts` (registry: call id, one per thread, result before any
+- hirdd: `daemon/src/voice/calls.ts` (registry: call id, one per thread, result before any
   notification, `ended` last, hang-up on a dropped connection) and
   `daemon/src/providers/codex/voice-call.ts` (the Codex driver). Turns that start while a call
   is live are recorded as the user's own ([04](../04-providers.md#voice-call-codex)).
-- Hub: `crates/yaac-hub/src/core/voice_call.rs`; the result and the notifications share the
+- Hub: `crates/hird-hub/src/core/voice_call.rs`; the result and the notifications share the
   window's terminal lane, so the result arrives first.
-- `yaac-core`: `voice_call.rs` and `Client::voice_call_start / voice_call_end / voice_call /
-  take_voice_call_outcome`. Controller: `crates/yaac-app/src/voice_call.rs` (`start` returns
+- `hird-core`: `voice_call.rs` and `Client::voice_call_start / voice_call_end / voice_call /
+  take_voice_call_outcome`. Controller: `crates/hird-app/src/voice_call.rs` (`start` returns
   the refusal, which also shows as `call.error`). No dictation while a call runs in the window,
   and no call while dictating (the microphone is one).
 - The demo hub scripts a call (connecting, answer, active, one line each way, ended on
@@ -251,7 +251,7 @@ active in a window, that window offers no dictation (the microphone is the call'
 ## Flow
 
 ```
-renderer           controller/yaac-core        hub              yaacd                 Codex app-server
+renderer           controller/hird-core        hub              hirdd                 Codex app-server
 createOffer ──callStart{key,sdpOffer}──▶ hub/voiceCall/start ─▶ voiceCall/start ─▶ thread/realtime/start{webrtc,sdp,v3}
                                                                   ◀── {} ─────────────
                  ◀──── {callId} ◀────────── {callId} ◀────────
@@ -259,7 +259,7 @@ createOffer ──callStart{key,sdpOffer}──▶ hub/voiceCall/start ─▶ vo
                                                                   ◀── realtime/started, realtime/sdp
                  ◀── answer{sdpAnswer} ◀──── voiceCall/answer ◀──
 setRemoteDescription                         state active
-⇄ RTP audio with OpenAI (not through YAAC) ⇄
+⇄ RTP audio with OpenAI (not through HIRD) ⇄
                  ◀── transcript ◀──────────── voiceCall/transcript ◀── realtime/transcript/{delta,done}
                                              (turns the model starts arrive as ordinary thread events)
 callEnd ───────▶ hub/voiceCall/end ───────▶ voiceCall/end ──────▶ thread/realtime/stop

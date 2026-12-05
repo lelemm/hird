@@ -185,14 +185,14 @@ test("rate limits (Claude): reads account and usage from an open query, tolerati
 // ── End to end: provider/rateLimits through a daemon ─────────────────────────────────────
 
 test("rate limits: provider/rateLimits answers, notifies on an update, and holds refreshes", async () => {
-  const home = fs.realpathSync(tmpHome("yaac-limits-"));
+  const home = fs.realpathSync(tmpHome("hird-limits-"));
   const fake = await FakeCodex.start(path.join(home, "codex.sock"));
   let used = 30;
   fake.handlers.set("account/read", () => CODEX_ACCOUNT);
   fake.handlers.set("account/rateLimits/read", () => codexRead(used));
   fake.handlers.set("model/list", () => ({ data: [{ id: "m", model: "m", displayName: "M", isDefault: true }], nextCursor: null }));
   fake.handlers.set("thread/list", () => ({ data: [], nextCursor: null }));
-  const daemon = await startDaemon(home, { factories: [codexProviderFactory], env: { YAAC_FAKE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0" } });
+  const daemon = await startDaemon(home, { factories: [codexProviderFactory], env: { HIRD_FAKE_PROVIDER: "0", HIRD_CODEX_PROVIDER: "0" } });
   const c = await client(daemon);
   try {
     const added: any = await c.request("providerInstance/add", { opId: opId(), kind: "codex", endpoint: { socket: fake.socket } });

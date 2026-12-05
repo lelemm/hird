@@ -4,7 +4,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 
-namespace Yaac.WpfPreview;
+namespace Hird.WpfPreview;
 
 /// <summary>A dialog in the window's visual tree. The controller retains pending decisions.</summary>
 internal sealed class ModalSurface : FloatingPlate
@@ -26,8 +26,8 @@ internal sealed class ModalSurface : FloatingPlate
         SetResourceReference(MarginProperty, "Design.depth.dialogMargin.thickness");
         SetResourceReference(PaddingProperty, "Design.depth.dialogPad.thickness");
         SetResourceReference(CornerRadiusProperty, "Design.radius.modal.corners");
-        SetResourceReference(BackgroundProperty, "YaacRaised");
-        SetResourceReference(ShadowInkProperty, "YaacDialogShadow");
+        SetResourceReference(BackgroundProperty, "HirdRaised");
+        SetResourceReference(ShadowInkProperty, "HirdDialogShadow");
         SetResourceReference(ShadowOffsetProperty, "Design.depth.dialog.y");
         SetResourceReference(ShadowFeatherProperty, "Design.depth.dialog.blur");
         HorizontalAlignment = HorizontalAlignment.Stretch;

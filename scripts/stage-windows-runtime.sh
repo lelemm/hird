@@ -17,14 +17,14 @@ fetch() {
   mv "$dest/$file.part" "$dest/$file"
 }
 
-# Keep this release in sync with PINNED_NODE in crates/yaac-transport/src/runtime.rs.
+# Keep this release in sync with PINNED_NODE in crates/hird-transport/src/runtime.rs.
 # node.exe's checksum is from the release's signed SHASUMS256.txt.
 version=22.22.3
 fetch node.exe "https://nodejs.org/dist/v$version/win-x64/node.exe" 780f44f2c53c108bae261ada21a525b4bfe733c020ac85e41bfe94479090ac9b
 fetch LICENSE-Node.js.txt "https://raw.githubusercontent.com/nodejs/node/v$version/LICENSE" c738ae413cf561f174e34f6961f8ca458aae2369a73640dda6234c629b98bcc4
 
 # Stage the locked ConPTY package beside node.exe (also when the local daemon
-# bundle is copied into its per-build folder under YAAC_HOME).
+# bundle is copied into its per-build folder under HIRD_HOME).
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 node "$root/daemon/scripts/stage-pty.mjs"
 mkdir -p "$dest/pty-1.2.0-beta.18"

@@ -1,9 +1,9 @@
-// The Claude Code processes a yaacd started, kept on disk (P385).
+// The Claude Code processes a hirdd started, kept on disk (P385).
 //
-// yaacd runs one Claude Code process per live thread (through the Agent SDK). If yaacd dies
+// hirdd runs one Claude Code process per live thread (through the Agent SDK). If hirdd dies
 // without closing them (a crash, a SIGKILL), a process that was mid-turn keeps running — its
 // parent is gone, but it finishes its turn and writes its session before it sees its input end.
-// The next yaacd must know that process is its own: `claude agents` lists it as a live session
+// The next hirdd must know that process is its own: `claude agents` lists it as a live session
 // holding the thread, and without this file it would be taken for another program (the thread
 // read-only, Take over refused while it is busy). The file names each process by pid *and*
 // start time, so a pid the system reused for something else is never taken as ours.
@@ -14,7 +14,7 @@ import { Persistence } from "../../util/persist.js";
 import { inspectProcessPresence } from "../../util/process-inspection.js";
 import { recoveryJson, recoveryObject, RecoveryError } from "../../util/recovery.js";
 
-/** One Claude Code process yaacd started. */
+/** One Claude Code process hirdd started. */
 export interface ChildEntry {
   pid: number;
   /** When the process started, as the system tells it (`/proc/<pid>/stat` field 22 on Linux). */
@@ -23,11 +23,11 @@ export interface ChildEntry {
   native: string;
   /** The turn it was running, or null while idle. */
   turnId: string | null;
-  /** When yaacd recorded it (ISO). */
+  /** When hirdd recorded it (ISO). */
   at: string;
 }
 
-/** How yaacd looks at and signals processes. Tests pass a fake process table. */
+/** How hirdd looks at and signals processes. Tests pass a fake process table. */
 export interface ProcessTable {
   /** The start time or definite absence. Inspection failures throw. */
   startTime(pid: number): string | null;
@@ -94,7 +94,7 @@ export class ChildrenFile {
   ) {}
 
   /**
-   * Reads what a previous yaacd left. Entries whose process still runs with the same start
+   * Reads what a previous hirdd left. Entries whose process still runs with the same start
    * time are returned (its orphans) and kept; the rest are dropped.
    */
   load(): ChildEntry[] {

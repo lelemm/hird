@@ -1,10 +1,10 @@
-// Folder trust (D147, docs/05-threads.md#folder-trust): when YAAC starts a thread in a folder
+// Folder trust (D147, docs/05-threads.md#folder-trust): when HIRD starts a thread in a folder
 // of a user's project, the harness is told that folder is trusted — under the instance's
-// `folderTrust` capability and its "Trust folders YAAC works in" switch — so the harness's own
+// `folderTrust` capability and its "Trust folders HIRD works in" switch — so the harness's own
 // interface does not ask about it later.
 //
 // Each folder is handled once per instance and harness store: the outcome (marked, already
-// trusted, left as the user set it, failed) is kept in `folder-trust.json` under the yaacd
+// trusted, left as the user set it, failed) is kept in `folder-trust.json` under the hirdd
 // home, and a folder with an outcome is never asked about again. That is what keeps a failure
 // from being retried (invariant 10) and a folder the user later untrusted in the harness from
 // being marked again.
@@ -105,8 +105,8 @@ export class FolderTrust {
       case "failed":
         this.log(`marking a folder trusted in ${instance.config.id} failed: ${r.reason}`);
         return r.uncertain
-          ? `${harness} did not answer whether it marked ${dir} as trusted (${r.reason}). YAAC will not ask again; ${harness} may ask about this folder itself.`
-          : `Could not mark ${dir} as trusted in ${harness}: ${r.reason}. YAAC will not try again; ${harness} may ask about this folder itself.`;
+          ? `${harness} did not answer whether it marked ${dir} as trusted (${r.reason}). HIRD will not ask again; ${harness} may ask about this folder itself.`
+          : `Could not mark ${dir} as trusted in ${harness}: ${r.reason}. HIRD will not try again; ${harness} may ask about this folder itself.`;
     }
   }
 }

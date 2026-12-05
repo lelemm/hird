@@ -1,5 +1,5 @@
-// P342: a tool approval in a thread whose mode never asks is approved by yaacd itself —
-// journaled first, recorded `by: yaacd` with the mode — while questions, forms and every
+// P342: a tool approval in a thread whose mode never asks is approved by hirdd itself —
+// journaled first, recorded `by: hirdd` with the mode — while questions, forms and every
 // prompt in an asking mode still reach the user. Driven through the fake provider (the rule
 // lives in the session core) and through Codex's fake app-server.
 
@@ -57,7 +57,7 @@ test("an automatic approval waits for the committed request prefix before reachi
     Persistence.prototype.syncOpenFile = async function(fd, kind, dir) {
       const current = fs.fstatSync(fd);
       const inode = fs.statSync(log, { throwIfNoEntry: false });
-      if (!once && inode?.ino === current.ino && inode.dev === current.dev && fs.readFileSync(log, "utf8").includes('"by":"yaacd"')) {
+      if (!once && inode?.ino === current.ino && inode.dev === current.dev && fs.readFileSync(log, "utf8").includes('"by":"hirdd"')) {
         once = true;
         await held;
       }
@@ -96,7 +96,7 @@ test("a snapshot-only automatic approval recovers pending without sending an ans
     fs.writeFileSync(path.join(rt.dir, "requests.json"), JSON.stringify([{
       requestId, itemId: `request:${requestId}`, turnId, requestKind: "approval", state: "submitted", secretQuestions: [], automatic,
       raised: { request: { requestKind: "approval", action: "command", command: "preview checksum", reason: "fixture", decisions: [] }, blocking: true, at },
-      resolution: { by: "yaacd", automatic, answer: { requestKind: "approval", decision: "allow" }, at },
+      resolution: { by: "hirdd", automatic, answer: { requestKind: "approval", decision: "allow" }, at },
     }]));
     daemon = await startDaemon(home);
     connection = await client(daemon);
@@ -133,7 +133,7 @@ test("stopping during the automatic approval barrier keeps the request without c
     Persistence.prototype.syncOpenFile = async function(fd, kind, dir) {
       const stat = fs.fstatSync(fd);
       const inode = fs.statSync(log, { throwIfNoEntry: false });
-      if (!intercept && stat.ino === inode?.ino && stat.dev === inode.dev && fs.readFileSync(log, "utf8").includes('"by":"yaacd"')) {
+      if (!intercept && stat.ino === inode?.ino && stat.dev === inode.dev && fs.readFileSync(log, "utf8").includes('"by":"hirdd"')) {
         intercept = true;
         await held;
       }
@@ -225,7 +225,7 @@ for (const automatic of [false, true]) {
 
         const [item] = await requestsOf(observer, threadId);
         assert.equal(item.state, "resolved");
-        assert.equal(item.resolution.by, automatic ? "yaacd" : "client");
+        assert.equal(item.resolution.by, automatic ? "hirdd" : "client");
         const states = journal.entries().flatMap(({ event }) => event.type === "requestChanged" && event.requestId === requestId ? [event.state] : []);
         assert.deepEqual(states, [...(automatic ? [] : ["submitted"]), ...(order === "reject first" ? ["unknown"] : []), "resolved"]);
         await assert.rejects(observer.request("request/respond", { ...answer, opId: opId() }), { code: "request_not_pending" });
@@ -242,7 +242,7 @@ for (const automatic of [false, true]) {
   }
 }
 
-test("P342: a tool approval in a never-ask mode is journaled, then approved by yaacd with the mode and the reason", async () => {
+test("P342: a tool approval in a never-ask mode is journaled, then approved by hirdd with the mode and the reason", async () => {
   const { d, c, done } = await setup();
   try {
     const { threadId, turnId } = await startThread(c, "/fake approve rm -rf build", { mode: "f-bypass" });
@@ -254,24 +254,24 @@ test("P342: a tool approval in a never-ask mode is journaled, then approved by y
     assert.ok(items.some((i) => i.kind === "toolCall" && (i as any).status === "completed"), "the command ran");
     const [req] = await requestsOf(c, threadId);
     assert.equal(req.state, "resolved");
-    assert.equal(req.resolution.by, "yaacd");
+    assert.equal(req.resolution.by, "hirdd");
     assert.deepEqual(req.resolution.automatic, { mode: "f-bypass", modeName: "Fake bypass" });
     assert.deepEqual(req.resolution.answer, { requestKind: "approval", decision: "allow" });
     assert.equal(req.reason, "The fake agent wants to run a command.", "the harness's reason stays on the item");
     assert.equal(req.command, "rm -rf build");
     // Journaled before the answer was handed over: it enters the transcript already submitted
-    // by yaacd (never shown as waiting for the user), and the harness's confirmation resolves it.
+    // by hirdd (never shown as waiting for the user), and the harness's confirmation resolves it.
     const rt = d.core.threadByNative(FAKE, (await d.core.requireThread(threadId)).record.native)!;
     const entries = rt.journal!.entries().map((e) => e.event as any);
     const raisedAt = entries.findIndex((e) => e.type === "itemStarted" && e.item.kind === "request");
     assert.equal(entries[raisedAt].item.state, "submitted");
-    assert.equal(entries[raisedAt].item.resolution.by, "yaacd");
+    assert.equal(entries[raisedAt].item.resolution.by, "hirdd");
     const changes = entries.filter((e) => e.type === "requestChanged").map((e) => e.state);
     assert.deepEqual(changes, ["resolved"]);
     assert.ok(entries.findIndex((e) => e.type === "requestChanged") > raisedAt);
     assert.ok(!c.events(threadId).some((e) => e.event.type === "itemStarted" && (e.event as any).item.kind === "request" && (e.event as any).item.state === "pending"), "no window ever saw it pending");
     const onDisk = JSON.parse(fs.readFileSync(path.join(rt.dir, "requests.json"), "utf8"));
-    assert.match(JSON.stringify(onDisk), /"by":"yaacd"/);
+    assert.match(JSON.stringify(onDisk), /"by":"hirdd"/);
     // It never needed the user.
     assert.equal(d.busy().pendingRequests, 0);
     const sync: any = await c.request("thread/sync", {});
@@ -317,12 +317,12 @@ test("P342: an asking mode still asks, and a mode switch mid-thread changes the 
     await c.request("request/respond", { opId: opId(), threadId, requestId: reqs[0].requestId, response: { requestKind: "approval", decision: "allow" } });
     await waitTurnDone(c, threadId, turnId);
 
-    // Into the never-ask mode: approved by yaacd.
+    // Into the never-ask mode: approved by hirdd.
     const t2: any = await c.request("turn/start", { opId: opId(), threadId, input: text("/fake approve make deploy"), mode: "f-bypass" });
     await waitTurnDone(c, threadId, t2.turnId);
     reqs = await requestsOf(c, threadId);
     assert.equal(reqs.length, 2);
-    assert.equal(reqs.find((r) => r.turnId === t2.turnId).resolution.by, "yaacd");
+    assert.equal(reqs.find((r) => r.turnId === t2.turnId).resolution.by, "hirdd");
 
     // Back to asking: the prompt reaches the user again.
     const t3: any = await c.request("turn/start", { opId: opId(), threadId, input: text("/fake approve make deploy"), mode: "f-ask" });
@@ -349,7 +349,7 @@ test("P342 with Codex: full access approves a command itself; an asking mode lea
   fake.handlers.set("thread/start", () => ({ thread }));
   fake.handlers.set("thread/read", () => ({ thread }));
   fake.handlers.set("turn/start", () => ({ turn: { id: `turn-${++turnN}`, status: "inProgress" } }));
-  const daemon = await startDaemon(home, { factories: [codexProviderFactory], env: { YAAC_FAKE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0" } });
+  const daemon = await startDaemon(home, { factories: [codexProviderFactory], env: { HIRD_FAKE_PROVIDER: "0", HIRD_CODEX_PROVIDER: "0" } });
   let release!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; });
   let finishing = false;
@@ -369,12 +369,12 @@ test("P342 with Codex: full access approves a command itself; an asking mode lea
     const approval = (id: number, turn: string, itemId: string) =>
       fake.push({ id, method: "item/commandExecution/requestApproval", params: { kind: "command", threadId: thread.id, turnId: turn, itemId, startedAtMs: 0, environmentId: null, command: "nohup sleep 30 &", reason: "starts a background process", availableDecisions: ["accept", "acceptForSession", "decline", "cancel"] } });
     approval(31, "turn-1", "exec-a");
-    await until(() => fake.replies.has(31), "yaacd to answer Codex");
+    await until(() => fake.replies.has(31), "hirdd to answer Codex");
     assert.deepEqual(fake.replies.get(31), { decision: "accept" });
     fake.push({ method: "serverRequest/resolved", params: { threadId: thread.id, requestId: 31 } });
     await until(() => c.events(threadId).some((e) => e.event.type === "requestChanged" && (e.event as any).state === "resolved"), "resolved");
     const resolved = c.events(threadId).find((e) => (e.event as any).state === "resolved")!.event as any;
-    assert.equal(resolved.resolution.by, "yaacd");
+    assert.equal(resolved.resolution.by, "hirdd");
     assert.equal(resolved.resolution.automatic.mode, "codex:full-access");
     assert.equal(resolved.resolution.automatic.modeName, "Full access");
     const [req] = await requestsOf(c, threadId);
@@ -424,7 +424,7 @@ test("P342: in a never-ask thread, an approval the user's own ask rule forced an
   }
 });
 
-test("P356 applies an idle mode once, refuses an unconfirmed interruption and resumes with a YAAC notice", async () => {
+test("P356 applies an idle mode once, refuses an unconfirmed interruption and resumes with a HIRD notice", async () => {
   const { d, c, done } = await setup();
   try {
     const { threadId, turnId } = await startThread(c, "/fake stall", { mode: "f-ask" });
@@ -438,9 +438,9 @@ test("P356 applies an idle mode once, refuses an unconfirmed interruption and re
     const rt = await d.core.requireThread(threadId);
     assert.equal(rt.record.selectedMode, "f-bypass");
     const events = rt.journal!.entries().map(e => e.event);
-    assert.equal(events.filter(e => e.type === "turnStarted" && e.origin === "yaac").length, 1);
+    assert.equal(events.filter(e => e.type === "turnStarted" && e.origin === "hird").length, 1);
     assert.ok(events.some(e => e.type === "itemCompleted" && e.item.kind === "notice" && e.item.text.includes("from Coordinator by you")));
-    assert.ok(events.some(e => e.type === "itemCompleted" && e.item.kind === "notice" && e.item.text.includes("[YAAC notice]")));
+    assert.ok(events.some(e => e.type === "itemCompleted" && e.item.kind === "notice" && e.item.text.includes("[HIRD notice]")));
     await until(() => !rt.activeTurn, "the resumed turn to finish");
     await c.request("thread/setMode", { ...params, opId: opId(), mode: MODES[0] });
     assert.equal(rt.activeTurn, null);
@@ -458,7 +458,7 @@ test("P356 resolves an eligible existing approval when the user selects never-as
     await c.request("thread/setMode", { threadId, opId: opId(), sourceTarget: "local", sourceInstance: FAKE,
       sourceTitle: "Coordinator", mode: MODES[1], allowInterrupt: true });
     const [request] = await requestsOf(c, threadId);
-    assert.equal(request.resolution.by, "yaacd");
+    assert.equal(request.resolution.by, "hirdd");
     assert.equal(request.resolution.automatic.mode, "f-bypass");
   } finally {
     await done();

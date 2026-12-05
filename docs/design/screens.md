@@ -1,6 +1,6 @@
 # Screens
 
-The brief for YAAC's screens: what each one is for, what is on it, and what it must make easy.
+The brief for HIRD's screens: what each one is for, what is on it, and what it must make easy.
 Mockups generated from this brief are in [`mockups/`](mockups/); the review of them is in
 [`review.md`](review.md). The behaviour behind each screen is specified in
 [07 UI](../07-ui.md) and [10 Agent mesh](../10-agent-mesh.md).
@@ -106,7 +106,7 @@ it (1.30 and 1.25 : 1).
 
 - **Anything the user must read is primary or secondary text** — including the *reason* a
   control is unavailable ("not signed in on local", "Native fork is only available within the
-  same provider and store", "YAAC installed nothing on this server").
+  same provider and store", "HIRD installed nothing on this server").
 - **An unavailable control is never shown by faint text alone.** It has no fill, a dashed
   border, the unavailable-control text colour (still 4.5 : 1), and its reason beside it.
 - The one filled button on a screen is solid in the primary-button colour — near-white on
@@ -176,12 +176,12 @@ one after the other.
 ```
 
 - **The window has no system title bar** (D104). Its **top row is the title bar**, about
-  42 px tall, like a browser's tab strip: over the sidebar it holds `YAAC`, ‹ ›, **New** and the
+  42 px tall, like a browser's tab strip: over the sidebar it holds `HIRD`, ‹ ›, **New** and the
   collapse button (over the collapsed strip, the strip's mark); over the thread, the thread's
   state mark, title and tag (the breadcrumb stays on the line below); at the far right,
   minimize, maximize (restore while maximized; the icon changes) and close, which turns the
   failed colour on hover. Just left of minimize, only while there is one, the **update item**
-  (D136): a monochrome download icon ("YAAC <version>+<id> is available · Download"), a mini
+  (D136): a monochrome download icon ("HIRD <version>+<id> is available · Download"), a mini
   progress bar while it downloads, then a restart icon ("Restart to update").
   Every empty part of the row, and the title itself, drags the window;
   a double click maximizes or restores it; a press on a control in the row never moves the
@@ -201,9 +201,9 @@ sidebar is a single scrolling list of thread rows, divided by section headers. I
 closer to a mail client's message list than to a file explorer.
 
 - **A section header** is one quiet line, in small secondary text, naming the group: the
-  project on the left — `yaac` — and the machine on the right — `devbox`. (The branch is on
+  project on the left — `hird` — and the machine on the right — `devbox`. (The branch is on
   each row, so by default sections are per project; ticking *Worktree* in the grouping menu
-  splits them further, and the header then reads `yaac · feature/protocol`.) A connection mark appears beside the machine only when it is *not* connected.
+  splits them further, and the header then reads `hird · feature/protocol`.) A connection mark appears beside the machine only when it is *not* connected.
   Headers are **sticky**: as the list scrolls, the header of the group being read stays pinned
   at the top until the next one pushes it away. A header has no fill and no rule; it is set
   apart by extra space above it.
@@ -293,20 +293,20 @@ closer to a mail client's message list than to a file explorer.
   the session from Claude"** (the harness's display name), checked by default, shown only when
   the harness can delete its own sessions (the `threadDelete` capability); a line in secondary
   text says what will happen; **Cancel  Esc** is the focused default and **Delete** is the one
-  filled button, in the failed colour. Without the checkbox (or unchecked) YAAC forgets the
+  filled button, in the failed colour. Without the checkbox (or unchecked) HIRD forgets the
   thread and its history, and the harness keeps its session. If the target's answer is lost,
   the window says the outcome is unknown and never asks again by itself.
 
 Unless a screen says otherwise, the sidebar shows exactly this:
 
-- `YAAC`, with the back and forward buttons beside it, then the Needs-you button with "2"; a
+- `HIRD`, with the back and forward buttons beside it, then the Needs-you button with "2"; a
   search field with the ordering and grouping buttons at its right end; a **New** button.
 - **Pinned · 1**
   - running mark · Migrate auth module — orchestrator · "now" / line 2: branch `main` · 1 added · 3 modified, and a
     people icon with "3"
 - **api** — `local`
   - done mark · users-service · "12m" / line 2: branch `auth/users` · 4 added · 7 modified · 1 deleted · 3 not pushed
-- **yaac** — `devbox` (the thread that needs the user floats to the top)
+- **hird** — `devbox` (the thread that needs the user floats to the top)
   - needs-you mark · Fix frame decoder · "2m" / line 2: branch `feature/protocol` · 2 added · 5 modified · 2 not pushed
   - idle mark · Explain the handshake · "2h" / line 2: branch `feature/protocol` (clean)
 - **api** — `devbox`
@@ -333,7 +333,7 @@ and activity is quiet.**
   started, waiting — appears in **muted activity lines**. Expandable lines generally start
   collapsed. Reasoning with text starts open. For example:
   - `Thought for 4s`
-  - `Ran cargo test -p yaac-protocol — passed`
+  - `Ran cargo test -p hird-protocol — passed`
   - `Edited 6 files`
   - `Started 3 workers · 2 of 3 finished`
   - `← billing-service · Migration merged. 14 tests pass. One flaky test…`
@@ -424,7 +424,7 @@ A time in the past cannot be chosen.
   sidebar, by **Ctrl+B**, or by dragging the edge below the minimum width. The same controls
   expand it again; the strip remembers the width it came from.
 - **The 48-unit strip shows, from top to bottom:**
-  - the YAAC mark and a column of 32-unit controls for expand, New, back and forward;
+  - the HIRD mark and a column of 32-unit controls for expand, New, back and forward;
   - the scrolling list, with 20-unit project icons in 32-unit buttons (a pin glyph for
     *Pinned*) and 8 units between groups. The icon button toggles the group in place and its
     context menu offers **New Thread**. The tooltip and accessible name give the project
@@ -441,7 +441,7 @@ A time in the past cannot be chosen.
 
 ### Going back and forward
 
-Following a link from one chat to another must be undoable. Beside the `YAAC` title at the top
+Following a link from one chat to another must be undoable. Beside the `HIRD` title at the top
 of the sidebar sit two small icon buttons, **back** (‹) and **forward** (›), which work like a
 browser's:
 
@@ -596,7 +596,7 @@ One story, so screens agree with each other.
 | index-rebuild | Claude · opus-5.5 | gpu-box · search · main | **needs you** — worker of search-service |
 | CI integration | Codex · gpt-6.2-sol | devbox · api · main | waiting — a contact, not a worker |
 | Release notes | Codex · gpt-6.2-sol | staging | unreachable — staging is offline |
-| **Fix frame decoder** | Codex · work · gpt-6.2-sol | devbox · yaac · feature/protocol | **needs you** — unrelated to the migration |
+| **Fix frame decoder** | Codex · work · gpt-6.2-sol | devbox · hird · feature/protocol | **needs you** — unrelated to the migration |
 
 ## Screens
 
@@ -608,14 +608,14 @@ Each screen is drawn in dark and in light.
 
 - Sidebar as standard; **Fix frame decoder** selected.
 - Header: needs-you mark, "Fix frame decoder", a tag "Needs you — approval", breadcrumb
-  `devbox · yaac · feature/protocol`. No "Running" anywhere.
+  `devbox · hird · feature/protocol`. No "Running" anywhere.
 - Transcript: user message "Why does decode() drop the last frame?" with an attachment chip
   `decoder-log.txt`; two muted activity lines, tight together — "Thought for 4s" and
-  "Ran cargo test -p yaac-protocol — passed"; then the agent's prose at full size: "The length
+  "Ran cargo test -p hird-protocol — passed"; then the agent's prose at full size: "The length
   prefix counts the kind byte, so the reader stops one byte early."; a six-line Rust code
   block.
 - **Approval card** (amber left edge, focus ring on the first button): title "Run command",
-  `cargo fix --allow-dirty` in monospace, the directory `/home/dev/yaac`, and the buttons the
+  `cargo fix --allow-dirty` in monospace, the directory `/home/dev/hird`, and the buttons the
   harness offers: **Allow once  ⏎**, **Allow for this thread**, **Deny  Esc**.
 - Composer: placeholder "Message Codex…", dimmed, hint "Answer the approval above to continue".
 - Control row: `Codex · work gpt-6.2-sol` · `effort high` · `mode ask` ·
@@ -624,7 +624,7 @@ Each screen is drawn in dark and in light.
 
 ### 02 — The orchestrator: agents talking to agents
 
-*The reason YAAC exists. Must make it obvious who is talking to whom, and how far along
+*The reason HIRD exists. Must make it obvious who is talking to whom, and how far along
 everyone is, without opening five windows.*
 
 - Sidebar as standard; **Migrate auth module — orchestrator** selected.
@@ -706,13 +706,13 @@ labelled with its state:
 
 1. **Pending** — a question card: chip "Approach", "Which fix do you want?", radio options
    "Patch the decoder", "Rewrite the reader", "Add a compatibility shim", a "Something else…"
-   text field; a second question chip "Scope" with checkboxes `yaac-protocol`,
-   `yaac-transport`, `yaac-core`; buttons **Send answers  ⏎** and a quiet text link
+   text field; a second question chip "Scope" with checkboxes `hird-protocol`,
+   `hird-transport`, `hird-core`; buttons **Send answers  ⏎** and a quiet text link
    "Answer in my own words".
-2. **Submitted** — the same card collapsed: "You chose: Patch the decoder · yaac-protocol",
+2. **Submitted** — the same card collapsed: "You chose: Patch the decoder · hird-protocol",
    a spinner mark, "Sent — waiting for the agent to confirm". A second small example beside
    it for a secret question: "You answered: ••••••••" — masked here too.
-3. **Confirmed** — a done mark: "**Answered by you** · Patch the decoder · yaac-protocol ·
+3. **Confirmed** — a done mark: "**Answered by you** · Patch the decoder · hird-protocol ·
    confirmed 12s ago". This is the normal end of a request. Beside it, the secret example:
    "Answered by you · •••••••• · confirmed".
 4. **Resolved elsewhere** — "Allowed in another program on devbox · 2m ago". No buttons.
@@ -724,7 +724,7 @@ labelled with its state:
    open**: if none remain on this thread its header returns to "Running", its row leaves
    *Needs you*, the composer is enabled again, and each ancestor and the agents rail drop the
    needs-you mark unless another descendant still needs the user.
-6. **Outcome unknown** — an amber note: "YAAC lost contact while sending your answer. It may
+6. **Outcome unknown** — an amber note: "HIRD lost contact while sending your answer. It may
    or may not have arrived." One button: **Check latest status**. Beneath, in secondary text:
    "Your answer will not be sent again." No retry button.
 
@@ -738,9 +738,9 @@ waiting work is found. The number is left unused so the other screens keep their
 *Nothing is configured. Must get to a first message in under a minute, with one obvious next
 step.*
 
-- Main shell with an **empty** sidebar (just `YAAC`, a disabled search field, and Settings /
+- Main shell with an **empty** sidebar (just `HIRD`, a disabled search field, and Settings /
   the connection icon in the footer). No composer. No agents panel.
-- Centre: "YAAC", the sentence "Run your coding agents on any machine, and let them work
+- Centre: "HIRD", the sentence "Run your coding agents on any machine, and let them work
   together.", and three cards:
   - **This computer** — "Codex — ready" with a check; "Claude — not signed in" with a warning
     mark, the hint "Run `claude` in a terminal to sign in" (the command in monospace, no
@@ -756,7 +756,7 @@ step.*
 *Must make three choices feel like one: which machine, which folder, which model.*
 
 - **This is the first thread ever, straight from screen 07.** The sidebar is that of a fresh
-  install: `YAAC`, search, **New**, the three toggle chips, **no Needs-you section**, and a
+  install: `HIRD`, search, **New**, the three toggle chips, **no Needs-you section**, and a
   tree with only `local — connected`; the draft is not listed (D107). Footer: Settings, the
   connection icon and "↑ 1".
 - Header: "New thread", with the target **local** and the project selector **api** in the
@@ -834,7 +834,7 @@ step.*
 
 *The outcome of 11.*
 
-- Sidebar: under `devbox › yaac › feature/protocol`, a new selected row:
+- Sidebar: under `devbox › hird › feature/protocol`, a new selected row:
   idle mark · **Fix frame decoder (fork)** · a small fork mark.
 - Header: "Fix frame decoder (fork)", breadcrumb, and a link line:
   "Forked from **Fix frame decoder** ↗ at turn 12 · handoff".
@@ -846,24 +846,24 @@ step.*
 
 ### 13 — Settings: targets
 
-*Must show, per machine, whether YAAC can reach it and what YAAC changed there.*
+*Must show, per machine, whether HIRD can reach it and what HIRD changed there.*
 
 - The settings shell: "← Back to threads" top-left; left navigation **Targets** (selected),
   Providers, Appearance, Window, Advanced.
 - Page title "Targets". Buttons top-right: **Add SSH server**, **Import from SSH config**.
 - **Local** — "This computer" — enabled switch.
 - **SSH** — rows, each with a state line and its own actions:
-  - `devbox` — done mark — "Ready — set up by YAAC on 2026-11-20" — switch on — buttons
+  - `devbox` — done mark — "Ready — set up by HIRD on 2026-11-20" — switch on — buttons
     **Revoke**, **Remove**.
   - `gpu-box` — done mark — "Ready — access was already in place" — switch on — **Revoke**
-    disabled with the visible note "YAAC installed nothing on this server" — **Remove**.
-  - `staging` — offline mark — "Offline — last seen 3h ago · set up by YAAC on 2026-11-02" —
+    disabled with the visible note "HIRD installed nothing on this server" — **Remove**.
+  - `staging` — offline mark — "Offline — last seen 3h ago · set up by HIRD on 2026-11-02" —
     switch on — **Retry**, **Revoke**, **Remove**. Revoke stays available while offline,
-    because YAAC installed a key there; it leads to "Could not revoke" on screen 16 if the
+    because HIRD installed a key there; it leads to "Could not revoke" on screen 16 if the
     server still cannot be reached.
   - `legacy` — dashed mark — "Not set up" — **Set up…**, **Remove**.
 - A one-line legend: "Disable keeps the connection but stops using it. Remove forgets it.
-  Revoke removes the key YAAC installed on the server."
+  Revoke removes the key HIRD installed on the server."
 - **WSL** — master switch on. Rows: `Ubuntu` · user "(default)" · on; `Ubuntu` · user `deploy`
   · on · note "second session to this distro"; `Debian` · off. An add row: distro dropdown,
   "User (optional)" field, **Add**.
@@ -912,12 +912,12 @@ and the project icon in the thread caption and pickers.
   "Reached legacy.example.com" done; "Server confirmed" done;
   "Password-less login — not available yet" (hollow mark);
   "Signed in with your password" done;
-  "Installed YAAC's key for deploy" done;
+  "Installed HIRD's key for deploy" done;
   "Verified: signed in with the key alone" done.
-- A result block with a done mark: "**Ready.** YAAC can now connect to legacy without a
+- A result block with a done mark: "**Ready.** HIRD can now connect to legacy without a
   password. Your password was not saved."
-- Beneath, in secondary text: "YAAC added one line to `~/.ssh/authorized_keys` on the server,
-  marked `yaac:laptop:legacy`. Revoke removes exactly that line."
+- Beneath, in secondary text: "HIRD added one line to `~/.ssh/authorized_keys` on the server,
+  marked `hird:laptop:legacy`. Revoke removes exactly that line."
 - Buttons: **Done  ⏎**, and a quiet **Revoke**.
 - (Above the result, greyed as completed: the choice "Password / Key file" with Password
   selected.)
@@ -929,22 +929,22 @@ both are honest.*
 
 Three panels in the settings shell:
 
-- "Could not finish" — steps "Signed in with your password" done; "Installed YAAC's key for
+- "Could not finish" — steps "Signed in with your password" done; "Installed HIRD's key for
   deploy" done; "Verified: signed in with the key alone" **failed** — "This server does not
   accept key logins." Then, with a done mark: "Removed the key again — confirmed: nothing of
-  YAAC's is left on the server." Buttons: **Try again** (returns to the sign-in step, screen
+  HIRD's is left on the server." Buttons: **Try again** (returns to the sign-in step, screen
   22) and **Close**.
-- "Revoked" — the row for `devbox` reads dashed mark — "Not set up — YAAC's key was removed on
-  2026-11-20" — button **Set up…**. A note: "Only YAAC's own key was removed. Your other keys
+- "Revoked" — the row for `devbox` reads dashed mark — "Not set up — HIRD's key was removed on
+  2026-11-20" — button **Set up…**. A note: "Only HIRD's own key was removed. Your other keys
   were not touched."
-- "Could not revoke" — a warning mark: "**staging could not be reached**, so YAAC's key is
-  still on that server." Then: "YAAC has kept its copy of the key so it can finish this later."
+- "Could not revoke" — a warning mark: "**staging could not be reached**, so HIRD's key is
+  still on that server." Then: "HIRD has kept its copy of the key so it can finish this later."
   A monospace box titled "To remove it by hand, delete this line from
   `~/.ssh/authorized_keys` on staging:" containing the **complete** installed line, wrapped,
   never abbreviated:
-  `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFq4mW1nJt0Xc8uPz3yKb7Vd2Lh9sRgE5oTa6QwNiYk3 yaac:laptop:staging`,
+  `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFq4mW1nJt0Xc8uPz3yKb7Vd2Lh9sRgE5oTa6QwNiYk3 hird:laptop:staging`,
   with a **Copy** button that copies the whole line. Buttons: **Try again**, and
-  **I removed it myself** — which records that the user confirmed it, deletes YAAC's local
+  **I removed it myself** — which records that the user confirmed it, deletes HIRD's local
   copy of the key, and returns the row to "Not set up — removed by hand on 2026-11-20".
 
 ### 17 — Settings: providers
@@ -956,10 +956,10 @@ Three panels in the settings shell:
   - **Codex** — done mark — "Ready" · "daemon 0.171" · "found running" · "12 models" ·
     **Refresh**.
   - **Codex · work** — done mark — "Ready" · "daemon 0.171" · socket
-    `/run/user/1000/codex-work/control.sock` · "started by YAAC" · **Edit**, **Remove**.
+    `/run/user/1000/codex-work/control.sock` · "started by HIRD" · **Edit**, **Remove**.
   - **Claude** — done mark — "Ready" · "2.1.329" · "SDK" · "account: work@example.com".
-  - Each instance row ends with a small switch: "Offer YAAC tools to sessions started outside
-    YAAC" — off — with the hint "edits this harness's own configuration".
+  - Each instance row ends with a small switch: "Offer HIRD tools to sessions started outside
+    HIRD" — off — with the hint "edits this harness's own configuration".
   - Under each Codex row (instances that report `configurableHome`, P300), in small monospace:
     "Home · /home/me/.codex (default)" with **Change**. Claude here does not report it and
     has no such line.
@@ -999,7 +999,7 @@ Main shell with **Fix frame decoder** open, plus:
 
 - Sidebar: `devbox` carries a small warning mark; `staging` reads "offline · retrying in 20s"
   with a **Retry** link (in both themes); `wsl: Ubuntu` reads "not running".
-- A banner under the header: "devbox is running an older YAAC daemon (0.7). It will be updated
+- A banner under the header: "devbox is running an older HIRD daemon (0.7). It will be updated
   when idle." with **Update now**.
 - In the transcript, an attachment chip in an older message, greyed, with a broken-file mark:
   "screenshot.png — no longer on the target".
@@ -1048,13 +1048,13 @@ you is still one keystroke off.*
 - Settings shell, Targets, the "Add SSH server" panel for `legacy`.
 - Step list: "Reached legacy.example.com" done; "Server confirmed" done;
   "Tried signing in without a password — not available" with a hollow mark; then the current
-  step, "Sign in once so YAAC can set up password-less access".
+  step, "Sign in once so HIRD can set up password-less access".
 - A choice: **Password** (selected) / **Key file**. A password field, masked, with a
-  show/hide control; beneath it in secondary text: "Used once. YAAC does not save it."
+  show/hide control; beneath it in secondary text: "Used once. HIRD does not save it."
 - Beneath, as the unselected alternative: a "Key file" chooser and "Passphrase, if the key has
   one", in the unavailable-control style.
 - Buttons: **Cancel  Esc**, **Connect  ⏎**.
-- A one-line preview of what happens next: "YAAC will sign in, install its own key for
+- A one-line preview of what happens next: "HIRD will sign in, install its own key for
   deploy, and check that the key works."
 
 ### 23 — The queued message arrives, and one that never will
@@ -1173,7 +1173,7 @@ stopping anything.*
 
 ### 29 — Creating a project from a discovered folder
 
-*A thread was found in a folder YAAC knows nothing about. Must turn that folder — or, more
+*A thread was found in a folder HIRD knows nothing about. Must turn that folder — or, more
 often, one of its parents — into a named project in a few seconds.*
 
 - Main shell. In the sidebar, the temporary project *~/scratch/spike-7* is highlighted, as the
@@ -1326,9 +1326,9 @@ the list.*
   open it again; its menu has Quit. The hub keeps running either way." (On Linux the switch is
   off and disabled, and the note says the tray icon is available on Windows.)
 - **Display** — "Renderer" and a dropdown showing the choice (*Automatic*); its list has the
-  renderers this build offers. Under it, "A change applies when YAAC starts again. If the
-  renderer cannot start, YAAC falls back to software rendering and says so here." — after a
-  change, "Applies when YAAC starts again." in the primary colour instead.
+  renderers this build offers. Under it, "A change applies when HIRD starts again. If the
+  renderer cannot start, HIRD falls back to software rendering and says so here." — after a
+  change, "Applies when HIRD starts again." in the primary colour instead.
 - The in-use line: "In use: OpenGL (glow)", or with a fallback, in the primary colour, "In use:
   Direct3D 12 (WARP, software) · fell back because Direct3D 12 failed to start: …". When a
   renderer did not finish starting last time: "Vulkan is skipped until you try it again." and
@@ -1386,12 +1386,12 @@ the list.*
 
 ### 68 — Settings: About
 
-*Which YAAC this is, and whether anything needs updating (D135–D137).*
+*Which HIRD this is, and whether anything needs updating (D135–D137).*
 
-- Left navigation with **About** selected, last. "YAAC 0.1.0" in the title size; under it, in the
+- Left navigation with **About** selected, last. "HIRD 0.1.0" in the title size; under it, in the
   secondary colour, "Build 1001 · 0.1.0+1001" (or *Development build (dev.…)* for a build made
   without the build scripts). **Releases · Source** link to GitHub.
-- **Components**: Window, Hub, `yaacd` on each enabled target, and *YAAC (latest release)*, each
+- **Components**: Window, Hub, `hirdd` on each enabled target, and *HIRD (latest release)*, each
   with its build and "up to date", "needs updating · …" in the failed colour, or why it is not
   known ("not connected (offline)", "connected; its build is not reported yet").
 
@@ -1451,7 +1451,7 @@ the list.*
 - As 10, after **Take over**: no banner, no "Read-only" tag, the composer enabled. At the end of
   the transcript the notice "Taken over from a terminal session · the other program is still
   open and will not see these messages" (D140, P110). The approval the harness re-surfaces to
-  `yaacd` is answerable here now.
+  `hirdd` is answerable here now.
 
 ### 76 — A pasted log, a command, and notices from Claude Code
 
@@ -1483,7 +1483,7 @@ the list.*
   frame decoder”": **Machine** "devbox · a thread stays on its machine" (shown, never chosen);
   The **Project** text selector starts on the first other project (**api**). Its menu lists
   the machine's projects with each folder in monospace. **Worktree · optional**, the same dropdown: the project's
-  own checkout first ("main · the project's own"), then the checkouts YAAC knows there; for a
+  own checkout first ("main · the project's own"), then the checkouts HIRD knows there; for a
   project outside git it reads "None", disabled, with "This project is not in git." under it.
 - An information mark and the sentence: "The agent will work in /home/dev/api from its next
   turn. A running turn finishes where it is." A filled **Move  ⏎** and **Cancel  Esc**.
@@ -1491,23 +1491,23 @@ the list.*
 ### 79 — Moving a thread whose folder stays
 
 - As 78 for **billing-service** (Claude Code: no `threadMoveWorkingDirectory`), preselected to
-  **yaac**: "Only where YAAC lists it changes; the agent keeps working in /home/dev/api." A
+  **hird**: "Only where HIRD lists it changes; the agent keeps working in /home/dev/api." A
   selection gets one sentence for both kinds ("1 agent will work in … from its next turn. For
-  1, only where YAAC lists it changes; it keeps its folder.") and a secondary line for those
+  1, only where HIRD lists it changes; it keeps its folder.") and a secondary line for those
   left out ("1 of 3 cannot be moved (in use elsewhere); it stays where it is"). With nothing
   movable — in use elsewhere, archived, machines mixed — it gives the reason and only **Close**.
 
 ### 80 — Dragging a row onto another project
 
-- **billing-service** dragged over the **yaac · devbox** group: the whole group (header and
+- **billing-service** dragged over the **hird · devbox** group: the whole group (header and
   rows) outlined in the 2 px focus colour, with room between the outline and the header text;
   beside the pointer a small raised card with a hairline: the thread's title in semibold and
-  "Move to yaac" in secondary text ("Move to api…" with an ellipsis when dropping will ask
+  "Move to hird" in secondary text ("Move to api…" with an ellipsis when dropping will ask
   first). Rows do not reorder while dragging (D116). Releasing moves it at once (78).
 
 ### 81 — A drop that is refused
 
-- **search-service** (on gpu-box) dragged over devbox's **yaac** group: no outline, the
+- **search-service** (on gpu-box) dragged over devbox's **hird** group: no outline, the
   not-allowed cursor, and the card's second line in the failed red with a not-allowed mark: "A
   thread cannot move to another machine". Other refusals read the same way: "This folder is
   not a project yet; create a project for it first", "This group holds several projects; drop
@@ -1515,7 +1515,7 @@ the list.*
 
 ### 82 — After a move: Undo
 
-- The bar under the list, on the faint fill: "Moved 2 threads to yaac", **Undo** in semibold
+- The bar under the list, on the faint fill: "Moved 2 threads to hird", **Undo** in semibold
   near the right end, and a cross that dismisses it. Shown after a move that needed no
   confirmation (no working directory changed); Undo puts each thread back where it was
   listed. A move that changed a folder was confirmed first and has no Undo; a refusal is
@@ -1544,7 +1544,7 @@ the list.*
 
 ### 90 — Agents talking to agents (the orchestrator)
 
-D150. The orchestrator's second turn, as `yaacd` reads its `yaac` tool calls:
+D150. The orchestrator's second turn, as `hirdd` reads its `hird` tool calls:
 
 - `⑂ Started [◎ Update check every 10 minutes] · gpt-6.2-sol · medium · running` — the worker
   as a **pill**: the harness logo, the thread's title; its state word is the worker's own,
@@ -1572,7 +1572,7 @@ D150. The orchestrator's second turn, as `yaacd` reads its `yaac` tool calls:
 
 - `⑂ Subagent [✳ Fix the cache test] · opus · medium · background` — Claude Code's `Agent`
   tool: the pill is the subagent's description with the harness logo; not clickable until
-  YAAC keeps a thread for that subagent (D151), then it opens it.
+  HIRD keeps a thread for that subagent (D151), then it opens it.
 - `↻ Resumed subagent [✳ a59f490b] "Daemon handover: the socket moved to…"` — the
   `SendMessage` call the owner saw as raw JSON: a subagent with no name shows its short id.
 - `⑂ Subagent [✳ Count the flaky tests] · finished` — a foreground subagent whose answer came
@@ -1587,9 +1587,9 @@ D150. The orchestrator's second turn, as `yaacd` reads its `yaac` tool calls:
 
 ### 95 — A harness's own subagents under their parent (search-service)
 
-- D151. search-service (Claude Code on gpu-box) has one YAAC worker, index-rebuild, and two
+- D151. search-service (Claude Code on gpu-box) has one HIRD worker, index-rebuild, and two
   subagents Claude Code started itself (demo scene *Claude Code's own subagents*). The docked
-  **Related agents** lists all three under **Workers (3)**: index-rebuild ("YAAC worker ·
+  **Related agents** lists all three under **Workers (3)**: index-rebuild ("HIRD worker ·
   Claude · opus-5.5 · gpu-box", needs you), *Check the index schema* (done, "Claude subagent ·
   general-purpose") and *Map the reindex script* (running, "Claude subagent · Explore").
 - The sidebar has no row for either subagent; search-service's line counts 3 workers.

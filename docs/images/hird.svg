@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="108" viewBox="0 0 360 108" role="img" aria-label="HIRD">
+  <rect width="360" height="108" rx="12" fill="#101820"/>
+  <g transform="translate(0,-10) scale(2)"><path fill="#C3CDD5" d="M18 16h6v32h-6z M40 16h6v32h-6z"/>
+  <path fill="none" stroke="#47DCC5" stroke-width="4" d="M21 20L36 32L21 44 M43 20L28 32L43 44"/></g>
+  <text x="120" y="70" fill="#F0F4F8" font-family="sans-serif" font-weight="600" font-size="48" letter-spacing="8">HIRD</text>
+</svg>

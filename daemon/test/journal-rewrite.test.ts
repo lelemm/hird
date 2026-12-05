@@ -334,7 +334,7 @@ test("an offline restore fence is idempotent and resets an unchanged journal bef
     const { threadId } = await startThread(c, "/fake say seed");
     await until(() => !daemon.core.thread(threadId)?.activeTurn);
     const { epoch, headSeq: seq } = daemon.core.thread(threadId)!.journal!;
-    await assert.rejects(fenceRestoredHome(home), /yaacd PID \d+ still owns/);
+    await assert.rejects(fenceRestoredHome(home), /hirdd PID \d+ still owns/);
     assert.equal(state().restoreFence, undefined);
     await c.close();
     await daemon.stop("restore without inode changes");
@@ -378,7 +378,7 @@ test("a killed offline restore leaves a tagged lock the next writer can clear", 
   `);
   const command = new URL("../src/main.js", import.meta.url);
   const killed = spawnSync(process.execPath, ["--no-turbofan", "--import", preload, command.pathname, "restore", "--fence"], {
-    env: { ...process.env, YAAC_HOME: home, YAAC_SOCKET: path.join(home, "run", "yaacd.sock") }, encoding: "utf8", timeout: 30_000,
+    env: { ...process.env, HIRD_HOME: home, HIRD_SOCKET: path.join(home, "run", "hirdd.sock") }, encoding: "utf8", timeout: 30_000,
   });
   assert.equal(killed.signal, "SIGKILL", killed.stderr);
   const lock = path.join(home, "run", "startup.lock");
@@ -447,7 +447,7 @@ test("a killed inherited seal resumes data barriers for only the unsealed replay
     delete meta.sealedInodes;
     fs.writeFileSync(file, JSON.stringify(meta));
   }
-  const env = { YAAC_FAKE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0" };
+  const env = { HIRD_FAKE_PROVIDER: "0", HIRD_CODEX_PROVIDER: "0", HIRD_CLAUDE_PROVIDER: "0" };
   const child = spawnSync(process.execPath, ["--no-turbofan", "--no-maglev", "--input-type=module", "-e", `
     import fs from 'node:fs';
     import { startDaemon } from ${JSON.stringify(new URL("./helpers.js", import.meta.url).href)};
@@ -550,7 +550,7 @@ function journalIn(dir: string, extra: Partial<JournalOptions> = {}): Journal {
 }
 
 test("a held maintenance swap completes the turn and preserves a later question, ack and trim", async () => {
-  const home = tmpHome("yaac-journal-maintenance-");
+  const home = tmpHome("hird-journal-maintenance-");
   const daemon = await startDaemon(home, { coalesceMs: 0, coalesceBytes: 1 });
   const c = await client(daemon);
   let enter!: () => void;
@@ -611,7 +611,7 @@ test("a held maintenance swap completes the turn and preserves a later question,
 });
 
 test("maintenance retains a newly arrived slower lease before selecting the replacement name", async () => {
-  const dir = tmpHome("yaac-journal-lease-");
+  const dir = tmpHome("hird-journal-lease-");
   const persistence = new Persistence(() => {});
   const journal = journalIn(dir, { persistence });
   journal.enableMaintenance(() => {});
@@ -654,7 +654,7 @@ test("maintenance retains a newly arrived slower lease before selecting the repl
 });
 
 test("the ceiling schedules a committed trim even while the turn remains active", async () => {
-  const dir = tmpHome("yaac-journal-active-ceiling-");
+  const dir = tmpHome("hird-journal-active-ceiling-");
   const persistence = new Persistence(() => {});
   const journal = journalIn(dir, { persistence, ceilingBytes: 1024 });
   let scheduled = false;
@@ -680,7 +680,7 @@ test("the ceiling schedules a committed trim even while the turn remains active"
 
 for (const cut of ["before rename", "after rename", "directory rollback"] as const) {
   test(`a journal maintenance crash leaves complete replay ${cut}`, { skip: process.platform === "win32" }, async () => {
-    const dir = tmpHome("yaac-journal-held-swap-");
+    const dir = tmpHome("hird-journal-held-swap-");
     const original = journalIn(dir);
     fill(original);
     assert.equal(original.close(), true);
@@ -867,7 +867,7 @@ test("a turn completes (thread record and index updated) when the journal cannot
 });
 
 test("a question and its turn completion reach the client during an append reopen failure", async () => {
-  const home = tmpHome("yaac-journal-");
+  const home = tmpHome("hird-journal-");
   const daemon = await startDaemon(home, { coalesceMs: 0, coalesceBytes: 1, journal: { rewriteRetryMs: 60_000 } });
   const c = await client(daemon);
   try {

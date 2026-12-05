@@ -14,7 +14,7 @@ Verified on WSL Ubuntu, 2026-11-25. Typing `! printf tui-marker` and pressing En
 }
 ```
 
-**Recommendation for YAAC.** Expose a provider capability for user shell commands. On explicit composer submission, the Codex adapter should send the command string after the leading bang to `thread/shellCommand` on the loaded thread over the existing daemon connection. Preserve quoting and shell operators. Surface that the command has full access on the target. Journal normal item events, render `source: "userShell"` as user-initiated, and let Codex maintain model history. The empty acknowledgement carries no item ID. Correlate notifications by thread, turn and item ID. Apply YAAC's normal writer ownership and uncertain-outcome rules. A lost acknowledgement can follow a command that already ran.
+**Recommendation for HIRD.** Expose a provider capability for user shell commands. On explicit composer submission, the Codex adapter should send the command string after the leading bang to `thread/shellCommand` on the loaded thread over the existing daemon connection. Preserve quoting and shell operators. Surface that the command has full access on the target. Journal normal item events, render `source: "userShell"` as user-initiated, and let Codex maintain model history. The empty acknowledgement carries no item ID. Correlate notifications by thread, turn and item ID. Apply HIRD's normal writer ownership and uncertain-outcome rules. A lost acknowledgement can follow a command that already ran.
 
 ## Observed behavior
 
@@ -74,7 +74,7 @@ For a second command, these are the actual request, acknowledgement, first delta
       "pluginId": null,
       "scriptPath": null,
       "command": "/bin/bash -lc \"printf 'one\\\\n'; sleep .2; printf 'two\\\\n' >&2; exit 7\"",
-      "cwd": "/tmp/yaac-shell.HlR9H5o1/repo",
+      "cwd": "/tmp/hird-shell.HlR9H5o1/repo",
       "processId": null,
       "source": "userShell",
       "status": "failed",
@@ -164,7 +164,7 @@ This is the actual input element from the local Responses endpoint. JSON newline
 
 The installed standalone package contains native executables and resources. No matching Rust TUI source was located in the installed packages or home-tree filename search. The TUI request above was observed across the transport. The timeout error log identifies the core module as `codex_core::tasks::user_shell`. The internal Rust Op variant name was not established. Windows shell selection, multibyte output boundaries, exact truncation algorithms across model configurations, and races with interrupt or simultaneous shell requests remain unverified.
 
-For a daemon lacking this method, the proposed compatibility behavior is to leave the capability unavailable. Running a shell in yaacd and injecting markup would require recreating shell selection, environment, timeout, streaming, turn membership, replay and harness provenance. Sending that markup via `turn/start` would additionally invoke the model. Neither emulation is needed on the two examined versions.
+For a daemon lacking this method, the proposed compatibility behavior is to leave the capability unavailable. Running a shell in hirdd and injecting markup would require recreating shell selection, environment, timeout, streaming, turn membership, replay and harness provenance. Sending that markup via `turn/start` would additionally invoke the model. Neither emulation is needed on the two examined versions.
 
 ## How to re-verify
 
@@ -174,7 +174,7 @@ For a daemon lacking this method, the proposed compatibility behavior is to leav
 4. To reproduce the model and concurrency check, record the fixture provider's POST bodies. Start a normal `turn/start` with a single text input after the shell-only turns. Hold the first POST open, issue a new shell command, and wait for its item completion. Respond with HTTP 200 `text/event-stream` containing `response.created` and `response.completed` events (same response ID, empty output). Capture the following POST too. Inspect `input[]` entries with role `user` and content beginning with `<user_shell_command>`.
 5. To check the composer itself, connect the installed TUI using `codex --remote ws://127.0.0.1:PORT` from an isolated terminal and home. In this test a loopback WebSocket recorder forwarded text frames to the private stdio process and replies back to the TUI. Type the bang command, press Enter and inspect the outgoing frame. Close only the private clients and processes afterward.
 
-## Commands already executed in a YAAC terminal
+## Commands already executed in a HIRD terminal
 
 **Use `thread/inject_items` to append the PTY result.** This spelling, including the underscore, appears in the default generated `ClientRequest.ts` for both 0.170.0 and 0.172.0. The 0.172.0 private server accepted it with ordinary client capabilities. Camel-case `thread/injectItems` returned -32600 (unknown method). The params take `threadId` and `items: Array<JsonValue>`, documented as raw Responses API items for model-visible history. The method returned `{"id":4,"result":{}}`.
 
@@ -220,18 +220,18 @@ After closing the private process, starting a fresh one on the same temporary ho
 }
 ```
 
-Codex supplied the message ID. The role, content type, delimiters, and literal text match the model-facing format of the native example above. Format measured duration in seconds with four fractional digits. Preserve output newlines: the formatter adds a newline before `</result>`, so output that already ends in a newline leaves a blank line. The PTY supplies its combined output stream. YAAC owns capture and truncation for this path. The small fixture verifies text fidelity, not automatic replication of the native shell formatter's output budget.
+Codex supplied the message ID. The role, content type, delimiters, and literal text match the model-facing format of the native example above. Format measured duration in seconds with four fractional digits. Preserve output newlines: the formatter adds a newline before `</result>`, so output that already ends in a newline leaves a blank line. The PTY supplies its combined output stream. HIRD owns capture and truncation for this path. The small fixture verifies text fidelity, not automatic replication of the native shell formatter's output budget.
 
 | Property | Observed with private 0.172.0 app-server |
 | --- | --- |
 | Rollout | A durable `response_item` with a user-role message and generated ID. Its internal `content_item_kinds` was `["unknown"]`. Native execution recorded `["shell.user_command"]` with harness provenance and a separate completed command event. Omit internal metadata from the client request. |
 | Transcript | Before any ordinary turn, `thread/read(includeTurns:true)` returned an empty turns list even though the injected message had been persisted. After two ordinary turns the only items in those turns were their user prompts. Injection created no renderable `commandExecution` item. |
-| Active turn | An injection acknowledged while the fixture held an outstanding model request open appeared in a follow-up request **within that same turn**, then again on the next ordinary turn. For strictly next-turn delivery, YAAC must buffer while the model is active and coordinate the append with the next turn submission. |
+| Active turn | An injection acknowledged while the fixture held an outstanding model request open appeared in a follow-up request **within that same turn**, then again on the next ordinary turn. For strictly next-turn delivery, HIRD must buffer while the model is active and coordinate the append with the next turn submission. |
 | Compaction | On this short resumed thread, explicit `thread/compact/start` sent both injected messages to the fixture summarizer. The fixture returned “fixture summary”, omitting both markers. The next normal model input contained the summary and neither original shell record. This establishes eligibility for compaction, not a retention guarantee across providers or context lengths. |
 
-**Proposed YAAC behavior.** On shell-integration command completion in an opted-in terminal, journal the terminal record with its destination thread and submit one user-role input message as above over the existing daemon connection. Serialize completed records in terminal order and coordinate with ordinary sends. Keep the journal for display and reconnect, since the Codex turn view lacks the PTY entries. An empty acknowledgement has no record ID or idempotency key. Treat a lost reply as an uncertain write. Attribute the command to the terminal in YAAC's UI. The native execution method remains appropriate only for a command that still needs to run.
+**Proposed HIRD behavior.** On shell-integration command completion in an opted-in terminal, journal the terminal record with its destination thread and submit one user-role input message as above over the existing daemon connection. Serialize completed records in terminal order and coordinate with ordinary sends. Keep the journal for display and reconnect, since the Codex turn view lacks the PTY entries. An empty acknowledgement has no record ID or idempotency key. Treat a lost reply as an uncertain write. Attribute the command to the terminal in HIRD's UI. The native execution method remains appropriate only for a command that still needs to run.
 
-**Fallback if a target lacks injection (design inference).** YAAC could hold records in its own durable queue and prefix the next explicit user submission with their formatted text. Until that submission, Codex resume, other clients and compaction cannot see them. Afterward they share the ordinary prompt's message/turn attribution, and compaction can summarize them. The direct append preserves independent model-visible messages and their order before the prompt.
+**Fallback if a target lacks injection (design inference).** HIRD could hold records in its own durable queue and prefix the next explicit user submission with their formatted text. Until that submission, Codex resume, other clients and compaction cannot see them. Afterward they share the ordinary prompt's message/turn attribution, and compaction can summarize them. The direct append preserves independent model-visible messages and their order before the prompt.
 
 **Re-verify** using the private setup above. Search for the literal `thread/inject_items` in each default binding. Submit the captured request with a fresh thread ID and a marker filename absent from its cwd. Check marker absence, rollout, emitted events, and the turn list. Close only the private process, resume on a fresh private server with the same home, and capture the next POST. Repeat with a second marker while that POST is held open. For the compaction check, return a synthetic assistant summary from the loopback provider during `thread/compact/start`, wait for completion, and compare the compaction input with the following ordinary POST.
 
@@ -255,9 +255,9 @@ model requests (above). The faithful way to have the agent answer it is **`turn/
 | `thread/read` afterwards | T1: `[commandExecution source=userShell]`; T2: `[agentMessage]` — no `userMessage` item in T2 |
 
 So the conversation the harness stores is the `!` record followed by the model's answer, with
-nothing invented by YAAC. Sending the same `turn/start` while T1 is still running would join
-T1 (see "Running turn" above) and could sample before the command finished, so YAAC waits for
-T1's `turn/completed` first. YAAC shows T1 and T2 as **one** turn (the YAAC turn id is T1's):
+nothing invented by HIRD. Sending the same `turn/start` while T1 is still running would join
+T1 (see "Running turn" above) and could sample before the command finished, so HIRD waits for
+T1's `turn/completed` first. HIRD shows T1 and T2 as **one** turn (the HIRD turn id is T1's):
 the provider holds T1's completion, starts T2 at once, and reports T2's items and completion
 under T1. If the command was stopped (`turn/interrupt` on T1 → `interrupted`), or T1 failed,
 no answer turn is started.

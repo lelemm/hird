@@ -2,7 +2,7 @@
  "provenance": "Recorded from Codex app-server daemon 0.171.0 on 2026-11-20 (one throwaway thread in a temporary directory, since deleted). Redacted: paths, account, model ids/names/efforts replaced with invented placeholders. Steps marked synthetic were added by hand from the generated protocol types.",
  "description": "thread/fork of a thread with one completed turn; the thread/started broadcast for the fork; and the source's turns (itemsView full).",
  "initialize": {
-  "userAgent": "yaacd/0.171.0 (redacted)",
+  "userAgent": "hirdd/0.171.0 (redacted)",
   "codexHome": "/home/user/.codex",
   "platformFamily": "unix",
   "platformOs": "linux"
@@ -24,7 +24,7 @@
    "forkedFromId": "01a1fa3e-0061-7e63-844f-8fa25836991b",
    "attachedToThreadId": null,
    "parentThreadId": null,
-   "preview": "Run the shell command `echo yaac-fixture` and then reply with just the word done.",
+   "preview": "Run the shell command `echo hird-fixture` and then reply with just the word done.",
    "ephemeral": false,
    "section": null,
    "sectionEnteredAt": null,
@@ -42,7 +42,7 @@
    "path": "/home/user/.codex/sessions/2026/11/20/rollout-2026-11-20T15-35-37-01a1fa3e-1e0d-7842-9cb8-8dda74f65c6b.jsonl",
    "cwd": "/work/fixture",
    "cliVersion": "0.171.0",
-   "originator": "yaac_capture",
+   "originator": "hird_capture",
    "source": "vscode",
    "canAcceptDirectInput": true,
    "threadSource": null,
@@ -91,7 +91,7 @@
     "forkedFromId": "01a1fa3e-0061-7e63-844f-8fa25836991b",
     "attachedToThreadId": null,
     "parentThreadId": null,
-    "preview": "Run the shell command `echo yaac-fixture` and then reply with just the word done.",
+    "preview": "Run the shell command `echo hird-fixture` and then reply with just the word done.",
     "ephemeral": false,
     "section": null,
     "sectionEnteredAt": null,
@@ -109,7 +109,7 @@
     "path": "/home/user/.codex/sessions/2026/11/20/rollout-2026-11-20T15-35-37-01a1fa3e-1e0d-7842-9cb8-8dda74f65c6b.jsonl",
     "cwd": "/work/fixture",
     "cliVersion": "0.171.0",
-    "originator": "yaac_capture",
+    "originator": "hird_capture",
     "source": "vscode",
     "canAcceptDirectInput": true,
     "threadSource": null,
@@ -135,7 +135,7 @@
       "content": [
        {
         "type": "text",
-        "text": "Run the shell command `echo yaac-fixture` and then reply with just the word done.",
+        "text": "Run the shell command `echo hird-fixture` and then reply with just the word done.",
         "text_elements": []
        }
       ],
@@ -173,7 +173,7 @@
       "id": "exec-00db85f8-863f-471e-843f-e7d5e5acba6e",
       "pluginId": null,
       "scriptPath": null,
-      "command": "/bin/bash -lc 'echo yaac-fixture'",
+      "command": "/bin/bash -lc 'echo hird-fixture'",
       "cwd": "/work/fixture",
       "processId": "37278",
       "source": "unifiedExecStartup",
@@ -181,10 +181,10 @@
       "commandActions": [
        {
         "type": "unknown",
-        "command": "echo yaac-fixture"
+        "command": "echo hird-fixture"
        }
       ],
-      "aggregatedOutput": "yaac-fixture\n",
+      "aggregatedOutput": "hird-fixture\n",
       "exitCode": 0,
       "durationMs": 0,
       "startedAtMs": 1795199732797,

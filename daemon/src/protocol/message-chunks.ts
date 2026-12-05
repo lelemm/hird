@@ -1,4 +1,4 @@
-// Optional oversized JSON messages, mirrored by yaac-protocol/src/message_chunks.rs.
+// Optional oversized JSON messages, mirrored by hird-protocol/src/message_chunks.rs.
 import { encodeDataFrame, encodeMessageFrame, FrameError, MAX_FRAME_LEN, type Frame } from "./frame.js";
 
 const STREAM = 0;

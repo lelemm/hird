@@ -1,4 +1,4 @@
-// Run on a target where yaacd is already serving.
+// Run on a target where hirdd is already serving.
 // Pass a socket path explicitly to use a non-default daemon home on Unix.
 import { connect } from "node:net";
 import { homedir, userInfo } from "node:os";
@@ -6,8 +6,8 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 
 const address = process.argv[2] ?? (process.platform === "win32"
-  ? String.raw`\\.\pipe\yaac-channel-${userInfo().username}`
-  : join(homedir(), ".yaac", "run", "channel.sock"));
+  ? String.raw`\\.\pipe\hird-channel-${userInfo().username}`
+  : join(homedir(), ".hird", "run", "channel.sock"));
 const channel = connect(address);
 const lines = createInterface({ input: channel });
 const requestId = "pick-a-team";

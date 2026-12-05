@@ -14,7 +14,7 @@ Status: **Confirmed** (P331–P337), asked for on 2026-11-25.
 | Linux (WSL, SSH), macOS | The target user's **login shell** from the password database (`$SHELL` as a fallback), started as a login, interactive shell so the user's rc files, prompt and aliases load; if it is missing, `bash`, then `sh`. |
 
 - The shell starts in the thread's worktree folder. `TERM=xterm-256color`, `COLORTERM=truecolor`,
-  `TERM_PROGRAM=YAAC`, and the user's own environment otherwise.
+  `TERM_PROGRAM=HIRD`, and the user's own environment otherwise.
 - The **+** menu's **Terminal** opens the default shell. Its submenu lists the other shells
   found on that target (Windows: PowerShell 7, Windows PowerShell, Command Prompt, and Git Bash
   when installed; Linux/macOS: the shells in `/etc/shells` that exist), each **once**: paths that name the same
@@ -27,24 +27,24 @@ Status: **Confirmed** (P331–P337), asked for on 2026-11-25.
 ## Architecture
 
 ```
-keys ─▶ window (yaac-term: alacritty_terminal grid) ─▶ hub ─▶ target connection ─▶ yaacd ─▶ node-pty ─▶ shell
-screen ◀─ grid renderer (egui mesh / WPF GlyphRun) ◀─ hub ◀─ (interactive lane, raw data frames) ◀─ yaacd ◀─┘
+keys ─▶ window (hird-term: alacritty_terminal grid) ─▶ hub ─▶ target connection ─▶ hirdd ─▶ node-pty ─▶ shell
+screen ◀─ grid renderer (egui mesh / WPF GlyphRun) ◀─ hub ◀─ (interactive lane, raw data frames) ◀─ hirdd ◀─┘
 ```
 
-### On the target — `yaacd`
+### On the target — `hirdd`
 
 - **`node-pty`** (MIT; what VS Code uses for remote terminals): Unix PTYs and Windows ConPTY.
-  Prebuilt native binaries for every target platform YAAC supports (linux-x64, linux-arm64,
-  darwin-x64, darwin-arm64, win32-x64) are shipped beside the Node runtime YAAC already
+  Prebuilt native binaries for every target platform HIRD supports (linux-x64, linux-arm64,
+  darwin-x64, darwin-arm64, win32-x64) are shipped beside the Node runtime HIRD already
   installs; no compiler is needed on the target. A target without a working build reports no
   `terminal` feature, and the + menu shows Terminal disabled with the reason.
-- Terminals belong to `yaacd`, not to the window: they **keep running when the window closes**
+- Terminals belong to `hirdd`, not to the window: they **keep running when the window closes**
   or the connection drops, like a turn. Each keeps a scrollback ring of the last 2 MiB of
   output on the target; reattaching replays it, then streams live.
 - A terminal ends when its shell exits (the tab shows "Process exited with code N" and a
   **Restart** button) or when the user closes the tab (the shell is sent SIGHUP / closed).
 
-### Methods (YAAC protocol, additive, feature `terminal`)
+### Methods (HIRD protocol, additive, feature `terminal`)
 
 | Method | Purpose |
 | --- | --- |
@@ -55,7 +55,7 @@ screen ◀─ grid renderer (egui mesh / WPF GlyphRun) ◀─ hub ◀─ (intera
 | `terminal/resize` | `{ terminal, cols, rows }`. |
 | `terminal/close` | `{ terminal }`: ends the shell. |
 | `terminal/list` | The target's running terminals: id, cwd, shell, title, the thread it was opened from, and the user's `name` if it has one. |
-| `terminal/rename` | `{ terminal, name? }` (P343): the user's name for the terminal; absent or empty goes back to the automatic title. An older `yaacd` answers *method not found*: the hub reports `capability_missing` without turning the terminal feature off, and the window keeps the name itself. |
+| `terminal/rename` | `{ terminal, name? }` (P343): the user's name for the terminal; absent or empty goes back to the automatic title. An older `hirdd` answers *method not found*: the hub reports `capability_missing` without turning the terminal feature off, and the window keeps the name itself. |
 | → `terminal/exited` | `{ terminal, code }`. |
 | → `terminal/title` | `{ terminal, title }` from the shell's OSC 0/2 title. |
 | → `terminal/renamed` | `{ terminal, name? }` to every connection attached to it, so every window shows the new name. |
@@ -72,7 +72,7 @@ Windows installer stages the ConPTY package beside node.exe and the local connec
 both to the versioned private runtime before connecting. The hub embeds the four small
 Unix archives and sends the matching one over stage 0 when missing, including when the target
 already has a suitable Node. Stage 0 checks SHA-256 and installs atomically under
-`$YAAC_HOME/runtime/pty-1.2.0-beta.18`. The JavaScript bundle keeps the native module
+`$HIRD_HOME/runtime/pty-1.2.0-beta.18`. The JavaScript bundle keeps the native module
 external. A load error is carried by `initialize.terminalUnavailableReason` and the hub
 target summary. [Package source and licensing](https://github.com/lydell/node-pty)
 
@@ -108,19 +108,19 @@ a keystroke for hundreds of milliseconds on a slow link.
   The first output after input flushes immediately for echo latency.
 - **Credit** for terminal output is 1 MiB, so fast output never waits a round trip for credit;
   the window always reads the stream (it never stops granting credit while the tab is open,
-  hidden or not), so a flood is limited by the link, not by YAAC.
-- **Budget, checked by a benchmark** (`cargo test -p yaac-hub --test terminal -- --ignored`, run
+  hidden or not), so a flood is limited by the link, not by HIRD.
+- **Budget, checked by a benchmark** (`cargo test -p hird-hub --test terminal -- --ignored`, run
   on demand on a real machine, not in CI, whose runners are too variable for timing gates). Keystroke-to-echo over a loopback target adds **at most 5 ms**
-  to the network round trip (p99), measured end to end through window, hub and `yaacd`.
-  Throughput: `cat` of a 100 MB file through YAAC finishes within 1.5× of the **raw PTY floor**
+  to the network round trip (p99), measured end to end through window, hub and `hirdd`.
+  Throughput: `cat` of a 100 MB file through HIRD finishes within 1.5× of the **raw PTY floor**
   (the same `cat` through `node-pty` read by a local process, no protocol) and at no less than
   50 MB/s on loopback; the UI's frame time stays under 16 ms meanwhile. (Comparing with a raw
-  socket copy measured the kernel's PTY, not YAAC.)
+  socket copy measured the kernel's PTY, not HIRD.)
 - Later: predictive local echo for high-latency links (as VS Code and mosh do).
 
 ## In the window
 
-### Emulator — `yaac-term`
+### Emulator — `hird-term`
 
 A renderer-neutral crate around **`alacritty_terminal`** 0.26 (Apache-2.0; Alacritty's own
 parser and grid, also used by Zed): it parses output off the UI thread, keeps the grid and
@@ -152,7 +152,7 @@ Ctrl+click), and resize with reflow.
   VT cannot carry exactly (Ctrl+Space, Ctrl+Backspace, Ctrl and Alt combinations, the editing
   and function keys) are then sent as Windows key events, so PSReadLine sees what Windows
   Terminal would give it. Plain text stays UTF-8.
-- **Fixtures**: `crates/yaac-term/fixtures` holds output recorded from bash, vim, less, htop and
+- **Fixtures**: `crates/hird-term/fixtures` holds output recorded from bash, vim, less, htop and
   PowerShell/PSReadLine at 69 × 28 (see its README); the tests replay them, and both front ends
   draw them for their screenshots.
 
@@ -176,7 +176,7 @@ Both front ends draw the same grid, cell for cell, with the same colours and fon
   box-drawing and block characters drawn as shapes so they join perfectly, bold as bold,
   wide characters (CJK, emoji) taking two cells. The cursor blinks only while the tab has
   focus, and only for 30 s after the last keystroke (no endless repaints, invariant 7).
-- Colours: a 16-colour scheme per YAAC theme (light and dark), plus 256-colour and truecolor.
+- Colours: a 16-colour scheme per HIRD theme (light and dark), plus 256-colour and truecolor.
 - If the WPF renderer cannot hold the frame budget, the fallback is Windows Terminal's WPF
   control for WPF only — kept in reserve, not built now.
 
@@ -185,7 +185,7 @@ Both front ends draw the same grid, cell for cell, with the same colours and fon
 Release build, this repository's profile (`opt-level = "s"`, fat LTO), a 16-core laptop under
 WSL2; numbers from the tests that hold them:
 
-- **Parser** (`yaac-term`, `tests::throughput`): 100 MB of coloured output parsed at
+- **Parser** (`hird-term`, `tests::throughput`): 100 MB of coloured output parsed at
   **120 MB/s**; a one-character echo plus its snapshot on a 200 × 60 grid: **4.6 µs**.
 - **Flood** (`terminal_ui::tests::flood`): 100 MB streamed through the emulator and the egui
   renderer (grid, mesh, tessellation; 1100 × 700 points) as fast as it parses, 2 MiB per frame:
@@ -227,7 +227,7 @@ While a WPF tab title is being edited, the tab strip retains its text field acro
 shell title changes. Enter sends `terminal.rename` with the thread, strip, tab and
 entered name to the shared controller. Escape and clicking away discard the edit.
 
-A Windows Release fixture fed 100,000,000 ANSI bytes through `yaac-term` at
+A Windows Release fixture fed 100,000,000 ANSI bytes through `hird-term` at
 120 × 40. The projection sent 30 frames totalling 153,313 bytes. Rebuilding
 the damaged row visuals took 0.25 ms at p50 and 4.32 ms at p99 and maximum.
 For 120 single-row typing echoes, the time from receiving a complete pipe line
@@ -247,7 +247,7 @@ grid 4,610 times, sending 100,012,843 bytes. Each redraw in that workload used
   focus, or choose **Rename** in the tab's right-click menu. The title becomes a text field in
   place (all text selected); Enter keeps it, Esc or clicking away without changes cancels, and
   an empty name goes back to the automatic title. A name the user gave wins over the shell's
-  OSC title until it is cleared. The name belongs to the terminal in `yaacd`
+  OSC title until it is cleared. The name belongs to the terminal in `hirdd`
   (`terminal/rename`), so it survives the window closing, a reattach, and shows the same in
   every window and in `terminal/list`. The same for terminals in the side pane and in the
   panel under the composer, egui and WPF.
@@ -310,7 +310,7 @@ the chat column, under the composer — like an editor's integrated terminal (P3
   Commander) opens the panel; pressing it again closes it. Opening it with no terminal yet
   starts one with the default shell. Opening focuses the active terminal; closing returns focus
   to the composer. Closing the panel only hides it: its terminals keep running (they live in
-  `yaacd`) and are there again when it reopens.
+  `hirdd`) and are there again when it reopens.
 - In egui's one-view layout, the panel's sessions appear as tabs and retain their running
   terminals. Widening restores the panel.
 - **Tabs**: the same tab strip as the side pane — same height, tab shape, icons, close **×**,
@@ -355,18 +355,18 @@ harness's own `!` does, and **then the agent answers** (a model turn starts with
 
 The window offers it on a thread whose effective capabilities include **`userShellCommand`**
 and sends it as `turn/shellCommand { opId, threadId, command, delivery }`
-([03](03-protocol.md#turns)); how the command runs is the provider's business inside `yaacd`,
+([03](03-protocol.md#turns)); how the command runs is the provider's business inside `hirdd`,
 never the UI's (invariant 4):
 
 | Provider | How |
 | --- | --- |
-| Codex (native; codex-cli ≥ 0.170.0, verified on 0.170.0 and 0.172.0) | `thread/shellCommand` on the existing daemon connection: Codex runs it (its shell, the thread's cwd, no sandbox), emits its `commandExecution` item (`source: userShell`) in a shell-only turn, and records the `<user_shell_command>` record itself. When that turn completes, `yaacd` sends **`turn/start` with `input: []`**: the model's input then ends with the record and nothing invented (verified, [research](research/user-shell-commands-codex.md#making-the-model-answer-a--command-p344)). Both Codex turns are reported as **one** YAAC turn (the shell turn's id); stopped or failed, no answer is asked for. |
-| Claude Code (emulated) | `yaacd` runs it in the session's folder with the target user's shell (`$SHELL -c`, `cmd /d /s /c` on Windows; timeout 120 s, then exit 124 and a note; Stop kills its process group, exit 130), streaming its output live. It then pushes **one** SDK user message in Claude Code's own markup — `<bash-input>cmd</bash-input>` (as typed) and `<bash-stdout>…</bash-stdout><bash-stderr>…</bash-stderr><bash-exit-code>N</bash-exit-code>` (ANSI stripped, carriage returns resolved, XML-escaped, each stream capped at 30 000 characters with `[output truncated: N more characters not shown]`) as **separate text blocks** — with `shouldQuery: true`, so the model answers in the same turn, as the CLI's `!` does by default. Its uuid is derived from the operation id (the CLI skips a uuid it has seen). The turn ends with the answer's `result`; a `result` with `num_turns: 0` (a context-only append) does not end it. Stopped while running: the record is still appended, context only (`shouldQuery: false`, `priority: "later"`), and no answer is asked for. |
+| Codex (native; codex-cli ≥ 0.170.0, verified on 0.170.0 and 0.172.0) | `thread/shellCommand` on the existing daemon connection: Codex runs it (its shell, the thread's cwd, no sandbox), emits its `commandExecution` item (`source: userShell`) in a shell-only turn, and records the `<user_shell_command>` record itself. When that turn completes, `hirdd` sends **`turn/start` with `input: []`**: the model's input then ends with the record and nothing invented (verified, [research](research/user-shell-commands-codex.md#making-the-model-answer-a--command-p344)). Both Codex turns are reported as **one** HIRD turn (the shell turn's id); stopped or failed, no answer is asked for. |
+| Claude Code (emulated) | `hirdd` runs it in the session's folder with the target user's shell (`$SHELL -c`, `cmd /d /s /c` on Windows; timeout 120 s, then exit 124 and a note; Stop kills its process group, exit 130), streaming its output live. It then pushes **one** SDK user message in Claude Code's own markup — `<bash-input>cmd</bash-input>` (as typed) and `<bash-stdout>…</bash-stdout><bash-stderr>…</bash-stderr><bash-exit-code>N</bash-exit-code>` (ANSI stripped, carriage returns resolved, XML-escaped, each stream capped at 30 000 characters with `[output truncated: N more characters not shown]`) as **separate text blocks** — with `shouldQuery: true`, so the model answers in the same turn, as the CLI's `!` does by default. Its uuid is derived from the operation id (the CLI skips a uuid it has seen). The turn ends with the answer's `result`; a `result` with `num_turns: 0` (a context-only append) does not end it. Stopped while running: the record is still appended, context only (`shouldQuery: false`, `priority: "later"`), and no answer is asked for. |
 
 - **Only from that thread's own composer**, typed by the user: `turn/shellCommand` is a
-  host→daemon request, and nothing else in `yaacd` calls a provider's `shellCommand`. A message
+  host→daemon request, and nothing else in `hirdd` calls a provider's `shellCommand`. A message
   from another agent that starts with `!` is plain text, and so is `turn/start` with a leading
-  `!`; no `yaac` tool runs a command.
+  `!`; no `hird` tool runs a command.
 - Sent while a turn runs it waits in the queue like any message (D166; `delivery: queue`, the
   entry's `shellCommand` set) and runs when the turn ends. There is no *now* for a command:
   Send now on a `!` draft queues too, and *Send now* on a queued command waits for the turn's
@@ -419,7 +419,7 @@ A toggle in a terminal tab's toolbar (an icon; off by default; the tab shows a s
 it is on). While on, every command the user finishes in that terminal is **appended to the
 thread's context without starting a turn** — the agent sees it with the user's next message.
 
-- **Shell integration** marks each command's start, end and exit code: YAAC injects the
+- **Shell integration** marks each command's start, end and exit code: HIRD injects the
   standard prompt markers (OSC 633/133, as VS Code and Windows Terminal do) into bash, zsh and
   PowerShell when it starts the shell; a shell without them shows the toggle disabled with the
   reason.

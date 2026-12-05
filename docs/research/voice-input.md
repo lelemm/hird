@@ -1,6 +1,6 @@
 # Voice input through the harnesses
 
-Can YAAC send recorded audio to Codex or Claude Code and get back text, using the voice feature
+Can HIRD send recorded audio to Codex or Claude Code and get back text, using the voice feature
 that each harness already has, so that we do not build our own speech-to-text? Checked on
 **2026-11-27**. Everything under "Verified" was read from the installed tools on this machine
 (WSL Ubuntu). Nothing was called at runtime: no realtime session was opened and no `dictate`
@@ -16,11 +16,11 @@ request was sent. The research was read-only.
 **Short answer.**
 
 - **Codex:** yes, but only experimentally. The app-server has a `thread/realtime/*` family that
-  takes PCM audio and streams back transcripts. YAAC already opts into experimental methods.
+  takes PCM audio and streams back transcripts. HIRD already opts into experimental methods.
   This feature is a voice *conversation* with a realtime model, though, not plain dictation.
 - **Claude Code:** the CLI has a real dictation request, control subtype `dictate`. It is
   marked `@internal` and is gated to first-party hosts ("in a public build only for the VS Code
-  extension, behind a flag"). The Agent SDK does not expose it. **YAAC should not depend on it.**
+  extension, behind a flag"). The Agent SDK does not expose it. **HIRD should not depend on it.**
 - **Recommendation:** use the platform's own speech recognizer in the client (Android
   `SpeechRecognizer`, Windows speech). Treat Codex realtime as an optional extra that the
   target reports as a capability.
@@ -75,7 +75,7 @@ Server → client notifications: `thread/realtime/started` (`realtimeSessionId`,
 `thread/realtime/closed`.
 
 **Opting in.** `InitializeCapabilities.experimentalApi` controls these methods ("Opt into
-receiving experimental API methods and fields"). YAAC already sends
+receiving experimental API methods and fields"). HIRD already sends
 `{ experimentalApi: true }` (`daemon/src/providers/codex/provider.ts:420`).
 
 **Audio as a turn input.** `UserInput` (v2) also has `{type:"audio", url|fileId}` and
@@ -105,8 +105,8 @@ in `~/.codex/models_cache.json` lists `audio` today; all list `['text','image']`
   to OpenAI's Realtime service, through the ChatGPT backend for ChatGPT sign-ins (or
   `api.openai.com` for API keys), and uses whatever auth the thread's model provider uses.
   `gpt-4o-mini-transcribe` looks like the default model for transcribing input audio. That is
-  fine for Codex, but YAAC must not copy it, because of invariant 3.
-- **Using realtime as dictation.** YAAC could get dictation out of `thread/realtime/*` like
+  fine for Codex, but HIRD must not copy it, because of invariant 3.
+- **Using realtime as dictation.** HIRD could get dictation out of `thread/realtime/*` like
   this:
   1. `start` with `outputModality:"text"` and `clientManagedHandoffs:true`, so that Codex
      does not start turns on its own.
@@ -132,7 +132,7 @@ The tagged source (`rust-v0.172.0`) settles the open question above: Codex has a
 **transcription** session type, with no tools, no responses, and nothing added to the thread.
 It is chosen by the thread's config `realtime.type`, not by a `start` parameter, and works only
 on the v2 websocket wire, which needs API-key auth. `clientManagedHandoffs` does **not** stop a
-conversational session from starting turns. YAAC therefore runs each dictation on a private
+conversational session from starting turns. HIRD therefore runs each dictation on a private
 ephemeral helper thread started with that override. Details:
 [harness surfaces](harness-surfaces.md#realtime-voice-verified-2026-11-27) and
 [04](../04-providers.md#voice-input-codex).
@@ -210,7 +210,7 @@ voice API. The only matches are the settings fields listed above.
   vocabulary (KeepAlive, CloseStream, linear16, endpointing, utterance_end) is Deepgram-style.
   Only a claude.ai subscription sign-in can use it. It does not work with an API key, Bedrock,
   Vertex or a gateway.
-- **Could YAAC send `dictate`?** In principle `yaacd` launches the CLI over stdin, so the
+- **Could HIRD send `dictate`?** In principle `hirdd` launches the CLI over stdin, so the
   "launched the CLI" condition might hold. But the request is `@internal`, it is flag-gated to
   first-party hosts in public builds, and it is not part of the SDK's public surface. Sending
   it means writing raw control requests past the SDK and hoping the gate is open. It could
@@ -219,7 +219,7 @@ voice API. The only matches are the settings fields listed above.
 The owner chose to use `dictate` anyway (P382). The "flag" turned out to be two things: the
 VS Code host entrypoint (`CLAUDE_CODE_ENTRYPOINT=claude-vscode`) and a server-side GrowthBook
 feature, `tengu_binary_reef`, that defaults to off and has no local override in the public
-build. The feature is off for this machine's account, so a probe is refused today. `yaacd`
+build. The feature is off for this machine's account, so a probe is refused today. `hirdd`
 therefore offers Claude voice input only when a network-free `dictate {op:"cancel"}` is
 answered, and runs it in a separate dictation-only process so that no thread gets the VS Code
 entrypoint. Details: [harness surfaces](harness-surfaces.md#claude-code-dictation-verified-2026-11-27)
@@ -236,28 +236,28 @@ Two shortcuts are possible:
 - Impersonate `x-app: cli`.
 
 Either one would use private endpoints with another product's credentials and client identity.
-That is likely outside both providers' terms. It breaks the spirit of invariant 12 (YAAC does
+That is likely outside both providers' terms. It breaks the spirit of invariant 12 (HIRD does
 not take over the user's secrets) and breaks without warning. **Do not do this.** The Codex
 `thread/realtime/*` route is different: it is a published app-server method that Codex itself
-carries out with its own credentials, so YAAC never touches a token.
+carries out with its own credentials, so HIRD never touches a token.
 
 ### Follow-up: direct Claude fallback chosen (2026-11-27)
 
 The owner subsequently chose the first shortcut specifically for Claude voice input (P390),
 after `dictate` proved gated off for the current account, and explicitly rejected a separate
-YAAC token vault. `yaacd` dynamically reads the current access token from Claude Code's own
+HIRD token vault. `hirdd` dynamically reads the current access token from Claude Code's own
 source for each connection and does not store, copy or refresh it. `dictate` remains preferred.
 This is a narrow exception to the recommendation above: the endpoint, credential use and
 `x-app: cli` identity are private and may change or be refused without notice.
 
 ## Alternatives
 
-| Option | Pros | Cons | Fit with YAAC |
+| Option | Pros | Cons | Fit with HIRD |
 | --- | --- | --- | --- |
 | **Android `SpeechRecognizer`** (on-device where the device offers it, `EXTRA_PREFER_OFFLINE`; or the system IME's voice key) | No key, no cost, low latency, works with any harness and target. The IME route needs zero code. | Quality and languages vary by device. Some devices send audio to Google. | Best fit. The text is produced on the client and sent as an ordinary prompt; nothing about models touches the target. |
 | **Windows speech** (`Windows.Media.SpeechRecognition` WinRT, or Win+H voice typing in any text box) | Built in. Win+H already works in the WPF composer at no cost. | WinRT dictation needs online speech enabled for good quality. The API surface is old. | Good fit. It is client-side only. |
 | **Codex `thread/realtime/*`** | Uses the user's own Codex sign-in through the daemon. Gives a transcript and could also give a "talk to the agent" mode. | EXPERIMENTAL and churning. It is a conversation, not dictation. Codex threads only. Costs usage. | Acceptable as an **optional, capability-gated** feature: the target advertises e.g. `VoiceInput: realtime`, and the UI branches on the capability, never on `kind`. Leave `model` unset so Codex picks it (invariant 3). Requests go through the dialect layer. |
-| **OpenAI / Anthropic public transcription APIs with the user's own key** | Good quality, documented, stable. | Needs a key YAAC would have to store, which is in tension with "never store a password" (and a key is close to one). Costs money. Model ids must not be hardcoded. | Possible later, as a user-configured provider. List the models from the API at runtime, never from source. Low priority. |
+| **OpenAI / Anthropic public transcription APIs with the user's own key** | Good quality, documented, stable. | Needs a key HIRD would have to store, which is in tension with "never store a password" (and a key is close to one). Costs money. Model ids must not be hardcoded. | Possible later, as a user-configured provider. List the models from the API at runtime, never from source. Low priority. |
 | Claude `dictate` control request | Same service as `/voice`. | `@internal` and flag-gated. | Do not use. |
 
 ## How to re-verify

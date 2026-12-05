@@ -7,7 +7,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 public partial class BrowserView
 {
@@ -137,7 +137,7 @@ public partial class BrowserView
                 terminalBells[termId] = bells;
                 if (bells > previous)
                 {
-                    var flash = new Border { Background = Palette.Brush("YaacWarning"), CornerRadius = new CornerRadius(4) };
+                    var flash = new Border { Background = Palette.Brush("HirdWarning"), CornerRadius = new CornerRadius(4) };
                     icon.Children.Add(flash);
                     flash.BeginAnimation(OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation(
                         .85, 0, TimeSpan.FromMilliseconds(280)));
@@ -145,23 +145,23 @@ public partial class BrowserView
                 if (!selected && Flag(tab, "unread"))
                     icon.Children.Add(new Border { Width = 6, Height = 6, CornerRadius = new CornerRadius(3),
                         HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom,
-                        Background = Palette.Brush("YaacUnread") });
+                        Background = Palette.Brush("HirdUnread") });
             }
             if (id is null && chatMarked)
                 icon.Children.Add(new Border { Width = 9, Height = 9, CornerRadius = new CornerRadius(5),
                     Child = chatTone == "running" ? new RunningSpinner() : null,
                     HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom,
-                    Background = Palette.Brush(chatTone == "needsYou" ? "YaacFailure" : chatTone == "running" ? "YaacPanel" : "YaacUnread") });
+                    Background = Palette.Brush(chatTone == "needsYou" ? "HirdFailure" : chatTone == "running" ? "HirdPanel" : "HirdUnread") });
             if (Text(tab, "agentLogo") is { Length: > 0 } path)
             {
                 var mark = Logo(path, Text(tab, "agentLogoColor"));
                 icon.Children.Add(new Border { Child = mark, Width = 10, Height = 10,
-                    Background = Palette.Brush("YaacPanel"), HorizontalAlignment = HorizontalAlignment.Right,
+                    Background = Palette.Brush("HirdPanel"), HorizontalAlignment = HorizontalAlignment.Right,
                     VerticalAlignment = VerticalAlignment.Bottom });
             }
             label.Children.Add(icon);
             var caption = new TextBlock { Name = "PaneTabLabel", Text = title, TextTrimming = TextTrimming.CharacterEllipsis,
-                Foreground = Palette.Brush(selected ? "YaacText" : "YaacMuted"), VerticalAlignment = VerticalAlignment.Center,
+                Foreground = Palette.Brush(selected ? "HirdText" : "HirdMuted"), VerticalAlignment = VerticalAlignment.Center,
                 FontWeight = selected ? FontWeights.Bold : FontWeights.Normal };
             label.Children.Add(caption);
             var pick = QuietButton(label, title);
@@ -249,8 +249,8 @@ public partial class BrowserView
             void Update()
             {
                 close.Visibility = selected ? Visibility.Visible : Visibility.Collapsed;
-                close.Background = Palette.Brush(selected ? "YaacCanvas" : "YaacHover");
-                row.Background = selected ? Palette.Brush("YaacCanvas") : row.IsMouseOver ? Palette.Brush("YaacHover") : Brushes.Transparent;
+                close.Background = Palette.Brush(selected ? "HirdCanvas" : "HirdHover");
+                row.Background = selected ? Palette.Brush("HirdCanvas") : row.IsMouseOver ? Palette.Brush("HirdHover") : Brushes.Transparent;
             }
             row.MouseEnter += (_, _) => Update();
             row.MouseLeave += (_, _) => Update();
@@ -310,14 +310,14 @@ public partial class BrowserView
     private static FrameworkElement Logo(string data, string color) => new System.Windows.Shapes.Path
     {
         Data = Geometry.Parse(data), Stretch = Stretch.Uniform,
-        Fill = color.Length > 0 ? new SolidColorBrush((Color)ColorConverter.ConvertFromString(color)) : Palette.Brush("YaacText"),
+        Fill = color.Length > 0 ? new SolidColorBrush((Color)ColorConverter.ConvertFromString(color)) : Palette.Brush("HirdText"),
     };
 
     private static FrameworkElement GitMark(string mark)
     {
         if (mark.Length == 0) mark = "M";
-        var ink = Palette.Brush(mark switch { "A" or "U" => "YaacSuccess", "D" or "!" => "YaacFailure",
-            "R" => "YaacUnread", _ => "YaacWarning" });
+        var ink = Palette.Brush(mark switch { "A" or "U" => "HirdSuccess", "D" or "!" => "HirdFailure",
+            "R" => "HirdUnread", _ => "HirdWarning" });
         return new Border { CornerRadius = new CornerRadius(3), BorderBrush = ink, BorderThickness = new Thickness(1),
             Child = new TextBlock { Text = mark, Foreground = ink, FontSize = 10, FontWeight = FontWeights.Bold,
                 HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } };

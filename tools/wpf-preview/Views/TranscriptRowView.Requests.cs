@@ -6,7 +6,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 public sealed partial class TranscriptRowView
 {
@@ -23,7 +23,7 @@ public sealed partial class TranscriptRowView
         plate.Padding = new Thickness(x, y, x, y);
         plate.BorderThickness = new Thickness();
         plate.SetResourceReference(Border.CornerRadiusProperty, "Design.transcript.taskRadius.corners");
-        plate.SetResourceReference(Border.BackgroundProperty, "YaacInput");
+        plate.SetResourceReference(Border.BackgroundProperty, "HirdInput");
         senderHeader.SetResourceReference(MarginProperty, "Design.space.xs.bottom");
     }
 
@@ -48,7 +48,7 @@ public sealed partial class TranscriptRowView
 
     private void StyleApprovalFrame(JsonElement data)
     {
-        plate.SetResourceReference(Border.BackgroundProperty, "YaacRaised");
+        plate.SetResourceReference(Border.BackgroundProperty, "HirdRaised");
         plate.SetResourceReference(Border.CornerRadiusProperty, "Design.radius.card.corners");
         plate.SetResourceReference(Border.PaddingProperty, "Design.space.l.thickness");
         plate.BorderThickness = new Thickness();
@@ -187,7 +187,7 @@ public sealed partial class TranscriptRowView
         KeyboardNavigation.SetTabNavigation(command, KeyboardNavigationMode.Local);
         KeyboardNavigation.SetTabIndex(copy, 1);
         command.SetResourceReference(Border.CornerRadiusProperty, "Design.radius.control.corners");
-        command.SetResourceReference(Border.BackgroundProperty, "YaacCode");
+        command.SetResourceReference(Border.BackgroundProperty, "HirdCode");
         var x = DesignResources.Number("space.m");
         command.Padding = new Thickness(x, copyMargin, copyMargin, copyMargin);
         AutomationProperties.SetAutomationId(command, anchor + ".command");
@@ -277,7 +277,7 @@ public sealed partial class TranscriptRowView
     {
         var button = new Button
         {
-            Style = (Style)Application.Current.FindResource(primary ? "YaacPrimaryButton" : "YaacQuietButton"),
+            Style = (Style)Application.Current.FindResource(primary ? "HirdPrimaryButton" : "HirdQuietButton"),
             Content = RequestLabel(label, small ? "caption" : "ui",
                 small ? TranscriptColors.Muted : TranscriptColors.Text),
             VerticalAlignment = VerticalAlignment.Center,
@@ -286,7 +286,7 @@ public sealed partial class TranscriptRowView
         text.Name = "ApprovalButtonLabel";
         if (primary)
         {
-            text.SetResourceReference(TextBlock.ForegroundProperty, "YaacOnAccent");
+            text.SetResourceReference(TextBlock.ForegroundProperty, "HirdOnAccent");
             text.FontWeight = button.FontWeight;
         }
         button.SetResourceReference(Control.FontSizeProperty, small ? "Design.type.caption.size" : "Design.type.ui.size");
@@ -305,13 +305,13 @@ public sealed partial class TranscriptRowView
         label.SetResourceReference(TextBlock.LineHeightProperty, "Design.type." + role + ".line");
         label.SetResourceReference(TextBlock.FontWeightProperty, "Design.type." + role + ".bold");
         label.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
-        if (role == "mono") label.SetResourceReference(TextBlock.FontFamilyProperty, YaacFonts.CodeResource);
+        if (role == "mono") label.SetResourceReference(TextBlock.FontFamilyProperty, HirdFonts.CodeResource);
         return label;
     }
 
     private static TextBlock RequestGlyph(string icon, string size, Brush color)
     {
-        var glyph = new TextBlock { FontFamily = YaacFonts.Icons, Foreground = color,
+        var glyph = new TextBlock { FontFamily = HirdFonts.Icons, Foreground = color,
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         glyph.SetResourceReference(TextBlock.TextProperty, "Design.icons." + icon);
         glyph.SetResourceReference(TextBlock.FontSizeProperty, "Design." + size);

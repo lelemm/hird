@@ -7,7 +7,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 public partial class AgentsView : UserControl
 {
@@ -366,7 +366,7 @@ public partial class AgentsView : UserControl
         string reached = budget.StringField("reached");
         // The limit that ran out in the failure colour, the other one quiet.
         string ranOut = budget.StringField("ranOut");
-        Brush Ink(string limit) => (Brush)FindResource(ranOut == limit || ranOut == "unknown" ? "YaacFailure" : "YaacMuted");
+        Brush Ink(string limit) => (Brush)FindResource(ranOut == limit || ranOut == "unknown" ? "HirdFailure" : "HirdMuted");
         string timeTip = $"Right-click: {_timeMenu.StringField("title").TrimEnd('…')}";
         foreach (var (turns, time) in new[] { (CardBudgetTurns, CardBudgetTime), (DockBudgetTurns, DockBudgetTime) })
         {
@@ -467,7 +467,7 @@ public partial class AgentsView : UserControl
         if (_budgetPill.ValueKind == JsonValueKind.Object)
             result.Add(Entry("pill", "pillLabel", "budget", new() {
                 Title = _budgetPill.StringField("glyph"), Tooltip = _budgetPill.StringField("tip"),
-                Height = DesignResources.Number("agentsPill.budget"), MarkColor = Palette.Brush("YaacFailure"),
+                Height = DesignResources.Number("agentsPill.budget"), MarkColor = Palette.Brush("HirdFailure"),
             }, used));
 
         var displayed = layout.Ids("rowIds").Select((id, index) => (id, index))

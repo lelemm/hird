@@ -140,7 +140,7 @@ export class Wakes {
 
   private checkHandoff(id: string, wake: Schedule | undefined): void {
     if (wake?.handoff && !wake.turnId && this.dispatches.has(id)) {
-      throw new RpcError("wake_handoff_in_progress", "YAAC has handed this wake to the harness and is waiting for it to confirm the turn.");
+      throw new RpcError("wake_handoff_in_progress", "HIRD has handed this wake to the harness and is waiting for it to confirm the turn.");
     }
   }
 
@@ -329,7 +329,7 @@ export class Wakes {
     await this.core.journalMeshNotice(rt, {
       id: `${itemId(wake)}:uncertain`, turnId: "", status: "completed", kind: "notice",
       noticeKind: "warning",
-      text: "YAAC could not confirm whether the scheduled wake reached the harness. The wake schedule ended.",
+      text: "HIRD could not confirm whether the scheduled wake reached the harness. The wake schedule ended.",
       details: { type: "wakeUncertain", scheduleId: wake.id },
     });
     if (this.schedules.get(rt.id) === wake) this.end(rt, "uncertain");
@@ -341,10 +341,10 @@ export class Wakes {
     const text = `Scheduled wake ${k} of ${wake.total} requested by this thread.`;
     const item: WakeNotice = {
       id: itemId(wake), turnId: "", status: "completed", kind: "notice", noticeKind: "wake",
-      text: `YAAC: ${text}`,
+      text: `HIRD: ${text}`,
       details: { type: "wakeDelivery", scheduleId: wake.id, ordinal: k, total: wake.total },
     };
-    const source: MeshInputMessage = { id: item.id, from: "yaac", fromLabel: "YAAC", kind: "notice", wake: true, text };
+    const source: MeshInputMessage = { id: item.id, from: "hird", fromLabel: "HIRD", kind: "notice", wake: true, text };
     const intent = { ...wake, handoff: true as const };
     const handle = this.core.enqueueAgentInput(id, {
       input: [{ type: "text", text: scheduledWakeFrame(item.id, item.text) }],
@@ -381,7 +381,7 @@ export class Wakes {
       if (error.code === "outcome_unknown") await this.uncertain(rt, intent);
       else if (error.code === "policy_denied") {
         await this.core.journalMeshNotice(rt, { ...item, id: `${item.id}:refused`, noticeKind: "warning",
-          text: `YAAC ended the wake schedule after the harness refused delivery: ${error.message}` });
+          text: `HIRD ended the wake schedule after the harness refused delivery: ${error.message}` });
         if (this.schedules.get(id) === intent) this.stop(rt);
       } else this.save(id, wake);
     }).finally(() => {

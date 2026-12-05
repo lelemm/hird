@@ -13,9 +13,9 @@ Commands, with temporary paths shortened:
 codex --version
 codex app-server daemon version
 codex features list | rg 'image_generation'
-~/.codex/packages/app-server-daemon/current/bin/codex app-server generate-json-schema --out /tmp/yaac-project-icons/schema
-~/.codex/packages/app-server-daemon/current/bin/codex app-server generate-ts --experimental --out /tmp/yaac-project-icons/ts-exp
-rg -n 'imageGeneration|image_generation' /tmp/yaac-project-icons/ts-exp
+~/.codex/packages/app-server-daemon/current/bin/codex app-server generate-json-schema --out /tmp/hird-project-icons/schema
+~/.codex/packages/app-server-daemon/current/bin/codex app-server generate-ts --experimental --out /tmp/hird-project-icons/ts-exp
+rg -n 'imageGeneration|image_generation' /tmp/hird-project-icons/ts-exp
 ```
 
 ```text
@@ -62,7 +62,7 @@ This is the substantive request sequence:
 
 1. `config/read { cwd }` to get the configured server names. Start with
    `thread/start { cwd, model, ephemeral: true, environments: [], approvalPolicy: "never",
-   sandbox: "read-only", threadSource: "yaac.project-icon-research", … }`. The model value
+   sandbox: "read-only", threadSource: "hird.project-icon-research", … }`. The model value
    is `gpt-6.1-terra` from `model/list` for this experiment. Use fixed base/developer
    instructions (“Use the native image generation tool once and finish. Use no other tool.”),
    disable MCP servers and unrelated tool features like the existing explanation helper, set
@@ -95,7 +95,7 @@ unsubscribed; removed probe image
 The completed item carried `savedPath`, `result`, `generationId`, `revisedPrompt`,
 `transparentBackground`, status, and timestamps. Readable local output is sufficient
 for the current adapter. The schema also describes inline results and opaque file IDs.
-YAAC already handles recognizable inline image bytes in the transcript adapter, but
+HIRD already handles recognizable inline image bytes in the transcript adapter, but
 this run only verified the local-file route. The generated schema has no dedicated
 image call or image-file-id download RPC. An unrecognized result is an error. A natural
 language request for true alpha worked on this run. Neither 1,254 px nor the timing is
@@ -121,8 +121,8 @@ target. No daemon was started, stopped or restarted in the experiment.
 claude --version
 claude --help | rg 'tools|persist|output-format|input-format'
 claude mcp list
-curl -fsSL https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk/-/claude-agent-sdk-0.3.329.tgz -o /tmp/yaac-project-icons/claude-sdk.tgz
-tar -xzOf /tmp/yaac-project-icons/claude-sdk.tgz package/sdk.d.ts | rg -n 'persistSession|type ModelInfo|supportedModels|initializationResult'
+curl -fsSL https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk/-/claude-agent-sdk-0.3.329.tgz -o /tmp/hird-project-icons/claude-sdk.tgz
+tar -xzOf /tmp/hird-project-icons/claude-sdk.tgz package/sdk.d.ts | rg -n 'persistSession|type ModelInfo|supportedModels|initializationResult'
 ```
 
 ```text
@@ -148,20 +148,20 @@ native surface, leaving external MCP plugins and scripts outside the capability.
 The no-persistence mode is available for private Claude helpers. It does not provide an
 image-generation backend for this feature.
 
-## YAAC's existing image pipeline
+## HIRD's existing image pipeline
 
 ```sh
 rg -n 'imageGeneration|restoreGeneratedImage' daemon/src/providers/codex/mapping.ts
-rg -n 'resize|decode_preview_png' crates/yaac-app/src/images.rs crates/yaac-hub/src/core/upload_preview.rs
-rg -n 'image =|name = "image"' crates/{yaac-app,yaac-hub}/Cargo.toml Cargo.lock
-rg -n 'cache.sqlite|CREATE TABLE projects' crates/yaac-hub/src/{paths.rs,cache/mod.rs}
+rg -n 'resize|decode_preview_png' crates/hird-app/src/images.rs crates/hird-hub/src/core/upload_preview.rs
+rg -n 'image =|name = "image"' crates/{hird-app,hird-hub}/Cargo.toml Cargo.lock
+rg -n 'cache.sqlite|CREATE TABLE projects' crates/hird-hub/src/{paths.rs,cache/mod.rs}
 ```
 
 | Surface | Found |
 | --- | --- |
 | Target | `mapping.ts` and `tool-images.ts` snapshot a generated saved path or inline bytes to the private temp upload store. The existing generation mapping creates a transcript item. The helper can reuse byte validation/storage with no transcript item. |
 | Hub | `core/upload_preview.rs` reads `upload/read` in bounded chunks, decodes on a worker, resizes with Triangle and returns PNG in the attach bulk queue. It already links `image 0.25.10` with PNG, JPEG, GIF and WebP. |
-| Editors | `yaac-app/src/images.rs` decodes off-thread, supports PNG previews for WPF, textures for egui, and a fitted image viewer. Keep the icon's exact-size sample in the Settings flow and reuse the decoding and image transport paths. |
+| Editors | `hird-app/src/images.rs` decodes off-thread, supports PNG previews for WPF, textures for egui, and a fitted image viewer. Keep the icon's exact-size sample in the Settings flow and reuse the decoding and image transport paths. |
 | Cache | `<data>/cache.sqlite` is hub-written; `projects(target_id, projects)` stores a target's project snapshot as JSON. It has no project image table. The separate durable library keeps Clear cache safe. |
 | Cost | The existing crate supports RGBA and premultiplied-alpha resizing can use it with explicit premultiply/unpremultiply. PNG export needs no new dependency. ICO/ICNS are outside this proposed export, so no native icon encoder is linked. |
 

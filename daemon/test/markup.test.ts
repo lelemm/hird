@@ -296,13 +296,13 @@ test("codex: realtime_delegation markup inside other text is not a handoff", () 
   assert.equal(item.kind, "userMessage");
 });
 
-// ── YAAC's own wrappers ──────────────────────────────────────────────────────────────────
+// ── HIRD's own wrappers ──────────────────────────────────────────────────────────────────
 
-test("yaac: a turn that is a mesh delivery is a notice from YAAC, not a user message", () => {
+test("hird: a turn that is a mesh delivery is a notice from HIRD, not a user message", () => {
   const framed = frameMessages([{ id: "m1", kind: "message", from: "addr:1", fromLabel: "Builder · Codex", text: "[Task from me]\nreview the PR", task: true }]);
   const item = userItem({ id: "user:1", turnId: "1" }, [textPart(framed)], CLAUDE_MARKUP);
   assert.equal(item.kind, "notice");
-  assert.equal((item as { text: string }).text, "Task from Builder · Codex · via YAAC");
+  assert.equal((item as { text: string }).text, "Task from Builder · Codex · via HIRD");
   assert.equal((item as { body: string }).body, "Task from Builder · Codex:\n[Task from me]\nreview the PR");
   const two = frameMessages(
     [
@@ -312,29 +312,29 @@ test("yaac: a turn that is a mesh delivery is a notice from YAAC, not a user mes
     "You are thread X.",
   );
   const f = meshFrames(two)!;
-  assert.equal(f.text, "2 agent messages · via YAAC");
-  assert.match(f.body, /^YAAC introduction:\nYou are thread X\.\n\nMessage from A:\nhi\n\nResult from B:\ndone$/);
+  assert.equal(f.text, "2 agent messages · via HIRD");
+  assert.match(f.body, /^HIRD introduction:\nYou are thread X\.\n\nMessage from A:\nhi\n\nResult from B:\ndone$/);
   assert.equal(meshFrames("[Task from me] typed by a person"), null);
 });
 
-test("yaac: the handoff preamble is a context part; the user's text follows; the fork transcript leaves it out", () => {
+test("hird: the handoff preamble is a context part; the user's text follows; the fork transcript leaves it out", () => {
   const text = `${preamble("/state/t.md", { target: "devbox", threadId: "th_1" }, false)}continue the refactor`;
   const item = userItem({ id: "user:2", turnId: "2" }, [textPart(text)], CODEX_MARKUP);
   const parts = (item as { parts: InputPart[] }).parts;
   assert.equal(parts.length, 2);
   assert.equal((parts[0] as { role?: string; label?: string }).role, "context");
-  assert.equal((parts[0] as { label?: string }).label, "YAAC handoff note");
+  assert.equal((parts[0] as { label?: string }).label, "HIRD handoff note");
   assert.deepEqual(parts[1], T("continue the refactor"));
   const md = renderTranscript([item, { ...(promptItem("u3", "3", '<pasted_content id="1">\nlog\n</pasted_content id="1">\nwhy', { kind: "human" }) as Item) }], { title: "t", provider: "p", target: "x", threadId: "th" }, { upload: () => null, exists: () => true });
-  assert.doesNotMatch(md.markdown, /YAAC handoff|pasted_content/);
+  assert.doesNotMatch(md.markdown, /HIRD handoff|pasted_content/);
   assert.match(md.markdown, /continue the refactor/);
   assert.match(md.markdown, /log\n\nwhy/);
 });
 
-test("yaac: the skill catalog YAAC appends is a hidden context part, never the user's text (P441)", async () => {
-  const skills = [{ id: "yaac.create-yaac-theme", description: "Create a <custom> theme", revision: "1", automatic: true, bundled: true }];
+test("hird: the skill catalog HIRD appends is a hidden context part, never the user's text (P441)", async () => {
+  const skills = [{ id: "hird.create-hird-theme", description: "Create a <custom> theme", revision: "1", automatic: true, bundled: true }];
   const block = await new Catalog(async () => ({ skills })).instructions("t", "make it blue", true);
-  assert.match(block, /^\n\n<yaac_skill_catalog>/);
+  assert.match(block, /^\n\n<hird_skill_catalog>/);
   const sent = `make it blue${block}`;
 
   // Live and from history, for either harness: the user's words, then the catalog hidden.
@@ -346,17 +346,17 @@ test("yaac: the skill catalog YAAC appends is a hidden context part, never the u
     assert.deepEqual(parts[0], T("make it blue"));
     assert.equal(parts.length, 2);
     assert.equal(parts[1]!.role, "context");
-    assert.equal(parts[1]!.label, "YAAC skill catalog");
-    assert.match(parts[1]!.text, /yaac\.create-yaac-theme/);
-    assert.doesNotMatch(parts[1]!.text, /<\/?yaac_skill_catalog>/);
+    assert.equal(parts[1]!.label, "HIRD skill catalog");
+    assert.match(parts[1]!.text, /hird\.create-hird-theme/);
+    assert.doesNotMatch(parts[1]!.text, /<\/?hird_skill_catalog>/);
   }
 
-  // A mesh delivery with the catalog after it is still a notice from YAAC.
+  // A mesh delivery with the catalog after it is still a notice from HIRD.
   const framed = frameMessages([{ id: "m1", kind: "message", from: "a:1", fromLabel: "Lead · Claude", text: "do the thing", task: true }]);
   const delivered = userItem({ id: "u3", turnId: "3" }, [textPart(`${framed}${block}`)], CODEX_MARKUP);
   assert.equal(delivered.kind, "notice");
-  assert.equal((delivered as { text: string }).text, "Task from Lead · Claude · via YAAC");
-  assert.doesNotMatch((delivered as { body: string }).body, /yaac_skill_catalog/);
+  assert.equal((delivered as { text: string }).text, "Task from Lead · Claude · via HIRD");
+  assert.doesNotMatch((delivered as { body: string }).body, /hird_skill_catalog/);
 
   // An image-only turn: the catalog alone is no user text.
   const image = { type: "image", uploadId: "up1" } as InputPart;
@@ -365,9 +365,9 @@ test("yaac: the skill catalog YAAC appends is a hidden context part, never the u
 
   // Previews and titles leave it out; the tag in the user's own text stays text.
   assert.equal(previewText(sent), "make it blue");
-  const typed = "what is <yaac_skill_catalog>x</yaac_skill_catalog>?";
+  const typed = "what is <hird_skill_catalog>x</hird_skill_catalog>?";
   assert.equal(skillCatalog(typed), null);
-  assert.equal(skillCatalog("<yaac_skill_catalog>\nnot ours\n</yaac_skill_catalog>"), null, "only YAAC's own block");
+  assert.equal(skillCatalog("<hird_skill_catalog>\nnot ours\n</hird_skill_catalog>"), null, "only HIRD's own block");
 });
 
 test("one line: line breaks and control characters become spaces", () => {

@@ -168,7 +168,7 @@ export class ProjectIconGeneration {
       rec.operation.stage = "cancelled";
       if (active) {
         rec.operation.errorCode = "outcome_unknown";
-        rec.operation.errorMessage = "Cancelled for YAAC; the provider may still have accepted the generation.";
+        rec.operation.errorMessage = "Cancelled for HIRD; the provider may still have accepted the generation.";
       }
     } else if (output) {
       delete rec.operation.output;

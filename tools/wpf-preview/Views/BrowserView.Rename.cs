@@ -5,7 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 public partial class BrowserView
 {
@@ -32,7 +32,7 @@ public partial class BrowserView
         EndRename(false, false);
         var editor = new TextBox { Text = title.Label.Text, Margin = new Thickness(24, 3, 1, 3),
             MinWidth = 0, MinHeight = 0, Padding = new Thickness(3, 0, 3, 0),
-            Foreground = Palette.Brush("YaacText"), Template = (ControlTemplate)Resources["TerminalTitleField"] };
+            Foreground = Palette.Brush("HirdText"), Template = (ControlTemplate)Resources["TerminalTitleField"] };
         AutomationProperties.SetName(editor, "Terminal tab name");
         var window = Window.GetWindow(this);
         rename = new(thread, title, editor, window);

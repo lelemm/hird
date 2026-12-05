@@ -3,7 +3,7 @@
 Everything here was added to the protocol **additively** — no version bump, the frozen v1
 baseline untouched — to carry the owner's later decisions. It is the reference for removing the
 `SEAM` placeholders in the window crates and for the mesh package. The Rust types in
-`crates/yaac-protocol` remain the source of truth; if this list and the code disagree, the code
+`crates/hird-protocol` remain the source of truth; if this list and the code disagree, the code
 is right.
 
 ## `ThreadSummary`
@@ -96,7 +96,7 @@ is right.
 
 - `thread/move { opId, threadId, project?, worktree? }` → `{ thread, workingDirectory? }`.
 - `ThreadSummary.placement { project, worktree?, worktreeName? }`.
-- Capabilities `threadMove` (yaacd's own) and `threadMoveWorkingDirectory` (per provider);
+- Capabilities `threadMove` (hirdd's own) and `threadMoveWorkingDirectory` (per provider);
   notice kind `moved`.
 
 ## Not on the wire yet

@@ -1,6 +1,6 @@
-// On-demand scaling probe: N fake workers streaming on one yaacd, one host client.
+// On-demand scaling probe: N fake workers streaming on one hirdd, one host client.
 //
-//   role=daemon (default): starts yaacd in-process, spawns the client as a child process, and
+//   role=daemon (default): starts hirdd in-process, spawns the client as a child process, and
 //     measures its own event-loop delay, CPU, fsyncs and the outbound backlog.
 //   role=client: creates N threads, subscribes to SUBS of them, optionally acks like the hub
 //     (every ACK_MS), and probes `ping` and `turn/interrupt` latency while they stream.
@@ -74,7 +74,7 @@ async function daemonRole(): Promise<void> {
     daemon = await Daemon.start({
       home,
       build: "0.1.0+exp",
-      env: { YAAC_FAKE_PROVIDER: "1", YAAC_CODEX_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0", FAKE_PACE_MS: String(PACE_MS) },
+      env: { HIRD_FAKE_PROVIDER: "1", HIRD_CODEX_PROVIDER: "0", HIRD_CLAUDE_PROVIDER: "0", FAKE_PACE_MS: String(PACE_MS) },
       idleTimeoutMs: 0,
       tempDir: path.join(home, "tmp"),
     });

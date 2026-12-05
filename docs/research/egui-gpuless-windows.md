@@ -1,4 +1,4 @@
-# YAAC on Windows without GPU passthrough
+# HIRD on Windows without GPU passthrough
 
 ## Recommendation
 
@@ -58,9 +58,9 @@ The capture runs exercised the console display path. Windows 365 uses an RDP dis
 
 ## Scope and controls
 
-The spike is based on `c6731c79` and uses the Windows GNU release build with the usual desktop features. The benchmark code lives only in this worktree. The libvirt domain `windows11-pro` has 8 vCPUs, 12 GiB RAM, an emulated VGA adapter with 16 MiB video memory and a SPICE console. The domain XML shows no GPU passthrough. The capture account uses the `yaac-capture` overlay and Windows session 2. Results from that desktop measure host-side application costs. Windows 365 client-visible latency, encoder CPU and network traffic require an RDP capture.
+The spike is based on `c6731c79` and uses the Windows GNU release build with the usual desktop features. The benchmark code lives only in this worktree. The libvirt domain `windows11-pro` has 8 vCPUs, 12 GiB RAM, an emulated VGA adapter with 16 MiB video memory and a SPICE console. The domain XML shows no GPU passthrough. The capture account uses the `hird-capture` overlay and Windows session 2. Results from that desktop measure host-side application costs. Windows 365 client-visible latency, encoder CPU and network traffic require an RDP capture.
 
-The executable starts the fleet demo against YAAC's in-memory synthetic hub, loads the long parser conversation and settles for 3 seconds. Each phase runs for 5 seconds, with 1 second between phases. Idle receives no scripted input. Typing schedules 50 ASCII characters through the actual egui editor path. Scrolling schedules 150 wheel steps of three lines upward, with the pointer over the transcript. Streaming starts a demo turn and releases fixed deltas on YAAC's normal demo timer. The process uses dedicated config, data and runtime directories and exits by itself.
+The executable starts the fleet demo against HIRD's in-memory synthetic hub, loads the long parser conversation and settles for 3 seconds. Each phase runs for 5 seconds, with 1 second between phases. Idle receives no scripted input. Typing schedules 50 ASCII characters through the actual egui editor path. Scrolling schedules 150 wheel steps of three lines upward, with the pointer over the transcript. Streaming starts a demo turn and releases fixed deltas on HIRD's normal demo timer. The process uses dedicated config, data and runtime directories and exits by itself.
 
 `cpuMs` is process user plus kernel CPU, including worker threads. One fully used vCPU is 100% by the formula `100 × cpuMs / wallMs`, or 12.5% of the eight-vCPU guest. `frames` counts eframe raw-input callbacks and approximates root frame attempts. It does not count actual DXGI presents. `repaintRequests` counts every egui request including duplicate and delayed requests. `proof` indicates typed draft length, frames displaced from the transcript end, or busy streaming passes. `firstUiMs` starts immediately before window setup and ends after the first application paint callback. It includes adapter creation and excludes presentation, encoding and display scanout.
 
@@ -154,22 +154,22 @@ The following rows show elapsed wall milliseconds per present call for instrumen
 | text-light stream | 1.31 | 0.13 | 0.22 | 145.06 | 0.34 | 0.10 | 30 | 23696 |
 <!-- END STAGE TIMINGS -->
 
-At 960×600, idle consumed 17.22 CPU-seconds in five elapsed seconds. That is an average of 3.44 busy vCPU equivalents, or about 43% of total guest capacity. One UI thread can supply at most five CPU-seconds in that interval. At least 12.2 CPU-seconds therefore came from other threads in the YAAC process. The synchronous UI pass used 1.20 wall-ms per present, tessellation 0.13 ms, resource updates and command encoding 0.19 ms, queue submit 0.30 ms and the Present call 0.08 ms. Idle uploaded zero texture bytes. Swap-chain image acquisition spent 135.28 wall-ms per present. The same wait accounts for the bulk of elapsed time during typing, scrolling and streaming. The DX12 HAL waits on a frame-latency object before acquiring a back buffer in its default mode. Whole-process CPU and the acquisition wait indicate asynchronous rendering or presentation work. ETW stacks would identify which worker modules consume the CPU.
+At 960×600, idle consumed 17.22 CPU-seconds in five elapsed seconds. That is an average of 3.44 busy vCPU equivalents, or about 43% of total guest capacity. One UI thread can supply at most five CPU-seconds in that interval. At least 12.2 CPU-seconds therefore came from other threads in the HIRD process. The synchronous UI pass used 1.20 wall-ms per present, tessellation 0.13 ms, resource updates and command encoding 0.19 ms, queue submit 0.30 ms and the Present call 0.08 ms. Idle uploaded zero texture bytes. Swap-chain image acquisition spent 135.28 wall-ms per present. The same wait accounts for the bulk of elapsed time during typing, scrolling and streaming. The DX12 HAL waits on a frame-latency object before acquiring a back buffer in its default mode. Whole-process CPU and the acquisition wait indicate asynchronous rendering or presentation work. ETW stacks would identify which worker modules consume the CPU.
 
 The matrix sampled one textured quad and the clear-only floor. Other shader, blending, atlas and swap-chain variants are staged in the experiment source but have no measured rows. A 720×600 start reduces pixels by 25% and lowers idle CPU from 344% to 277% of one vCPU at the same 6 fps. Frame acquisition costs and CPU are still high. At 960×600, using a short conversation instead of the long parser history kept idle CPU around 343% and typing around 363%, with the same frame rate. The short fixture stayed at the transcript end when wheeled, so it supplies no meaningful long-scroll comparison. The spaced stream was verified at roughly 20 timer ticks per five seconds on WARP, with app frame attempts around 6 fps.
 
-Historical paired chat opening, using the same 11 pages and 654,516 bytes of transcript data across both processes, took 348.4 ms wall and 312.5 ms UI-thread CPU on Windows WPF, versus 100.0 ms wall and 34.6 ms UI-thread CPU on Arch egui. The 34.6 ms result measures CPU time. The owner's 280 ms WPF figure is a separate prior observation. These numbers characterize the layout/opening path and are unsuitable as Windows egui repaint costs. [Archived Windows measurement](../yaac-capture-control/proof/performance/baseline-c94192a6/windows.jsonl) · [Archived Arch measurement](../yaac-capture-control/proof/performance/baseline-c94192a6/arch.jsonl)
+Historical paired chat opening, using the same 11 pages and 654,516 bytes of transcript data across both processes, took 348.4 ms wall and 312.5 ms UI-thread CPU on Windows WPF, versus 100.0 ms wall and 34.6 ms UI-thread CPU on Arch egui. The 34.6 ms result measures CPU time. The owner's 280 ms WPF figure is a separate prior observation. These numbers characterize the layout/opening path and are unsuitable as Windows egui repaint costs. [Archived Windows measurement](../hird-capture-control/proof/performance/baseline-c94192a6/windows.jsonl) · [Archived Arch measurement](../hird-capture-control/proof/performance/baseline-c94192a6/arch.jsonl)
 
 D132 records a prior Windows Auto result of about 3.5% of one core while animating and about 59 MB private memory. The decision log entry does not identify a software-only render adapter or establish that load for Windows 365. [Renderer decision log](docs/decisions.md)
 
 ## Where to look for CPU
 
-- **Renderer selection.** Windows Auto resolves to wgpu GL (D132). Its GLES backend loads `libEGL.dll` and can use ANGLE if the DLL and compatible adapter are available. Explicit Software confines wgpu to DX12 and requires a CPU adapter. A successful DX12 selection of Microsoft Basic Render Driver means WARP. The desktop display adapter reported by Windows and the D3D render adapter are separate. Glow asks glutin to prefer WGL with EGL as a fallback. Linux lavapipe requires a Vulkan loader and CPU ICD. Windows Vulkan needs the Vulkan loader and an appropriate ICD. Lavapipe is available as a Windows CPU ICD through Mesa builds and can be selected per process with `VK_DRIVER_FILES`. The approved queue ships only the fixture executable. [Mesa Windows distribution](https://github.com/pal1000/mesa-dist-win) · [Mesa ICD selection](https://docs.mesa3d.org/install.html) [YAAC selection](crates/yaac-core/src/display.rs) · [Microsoft WARP guide](https://learn.microsoft.com/en-us/windows/win32/direct3darticles/directx-warp)
+- **Renderer selection.** Windows Auto resolves to wgpu GL (D132). Its GLES backend loads `libEGL.dll` and can use ANGLE if the DLL and compatible adapter are available. Explicit Software confines wgpu to DX12 and requires a CPU adapter. A successful DX12 selection of Microsoft Basic Render Driver means WARP. The desktop display adapter reported by Windows and the D3D render adapter are separate. Glow asks glutin to prefer WGL with EGL as a fallback. Linux lavapipe requires a Vulkan loader and CPU ICD. Windows Vulkan needs the Vulkan loader and an appropriate ICD. Lavapipe is available as a Windows CPU ICD through Mesa builds and can be selected per process with `VK_DRIVER_FILES`. The approved queue ships only the fixture executable. [Mesa Windows distribution](https://github.com/pal1000/mesa-dist-win) · [Mesa ICD selection](https://docs.mesa3d.org/install.html) [HIRD selection](crates/hird-core/src/display.rs) · [Microsoft WARP guide](https://learn.microsoft.com/en-us/windows/win32/direct3darticles/directx-warp)
 - **Repaints.** The regular spinner requests a frame every 33 ms whenever visible, even on a running thread in the sidebar while the user does nothing. Streaming schedules 35 ms demo ticks. Egui can also paint while coasting after a wheel gesture. The `--cap` experiment suppresses spinner-only wakeups during idle and schedules spinner wakeups at 15 Hz during active phases. Input and streaming retain their existing cadence. This tests one source of wakeups.
 - **Area, color and uploads.** MSAA is already zero in eframe 0.37 `NativeOptions::default`. The wgpu painter clears the full color target and issues scissored draws for the visible meshes. Glow also clears and swaps its framebuffer. Scissors clip widgets and do not preserve the last frame outside the changed area. Wgpu uploads texture deltas and updates geometry buffers on rendered frames. Large or frequently changing surfaces could raise the cost, although a static glyph atlas does not imply a full texture upload every frame. Use a settled same-layout area comparison and ETW CPU stacks to separate layout/tessellation, driver work, uploads and DWM. Startup dimensions are reported before window fitting, so the compact setting can be clamped upward to 720×600 DIP.
 - **Present and remoting.** Wgpu HAL 30.0.2 on DX12 creates `FLIP_DISCARD` swap chains and calls `Present`. The wgpu surface API here accepts no dirty rectangles. DXGI `Present1` supports damage and scroll metadata, with corresponding preservation requirements. Saving software raster CPU also requires leaving unchanged pixels alone or reusing cached content. A dirty present by itself mainly targets composition and transport. The current glow integration swaps the whole surface and offers no damage control. [DXGI present API](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_2/nf-dxgi1_2-idxgiswapchain1-present1) · [DXGI damage and scroll rules](https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/dxgi-1-2-presentation-improvements)
 
-Older RDP paths include GDI drawing orders and caches. The modern graphics extension also supports surface updates and negotiated AVC codecs. D2D, WPF and egui drawing typically execute in the guest and yield composited surfaces. Native APIs do not automatically send DirectWrite operations to the client. UI invalidation, cached text layouts, composition damage, encoder rules and the session's display adapter all matter. Microsoft documents a policy for accelerating WPF over RDP when a GPU is available, along with separate AVD policies for rendering and encoding. P299's YAAC WPF path uses software rendering. [RDP GDI acceleration](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpegdi) · [Graphics pipeline capability negotiation](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpegfx/31c6e2b1-335b-4a75-9454-bb2309958c21) · [WPF configuration](https://learn.microsoft.com/en-us/dotnet/core/runtime-config/wpf) · [AVD render and encode policies](https://learn.microsoft.com/en-us/azure/virtual-desktop/graphics-enable-gpu-acceleration)
+Older RDP paths include GDI drawing orders and caches. The modern graphics extension also supports surface updates and negotiated AVC codecs. D2D, WPF and egui drawing typically execute in the guest and yield composited surfaces. Native APIs do not automatically send DirectWrite operations to the client. UI invalidation, cached text layouts, composition damage, encoder rules and the session's display adapter all matter. Microsoft documents a policy for accelerating WPF over RDP when a GPU is available, along with separate AVD policies for rendering and encoding. P299's HIRD WPF path uses software rendering. [RDP GDI acceleration](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpegdi) · [Graphics pipeline capability negotiation](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpegfx/31c6e2b1-335b-4a75-9454-bb2309958c21) · [WPF configuration](https://learn.microsoft.com/en-us/dotnet/core/runtime-config/wpf) · [AVD render and encode policies](https://learn.microsoft.com/en-us/azure/virtual-desktop/graphics-enable-gpu-acceleration)
 
 ## Options
 
@@ -193,23 +193,23 @@ free -g
 df -h .
 vmstat 1 3
 export PATH="$HOME/.cargo/bin:$PATH"
-export CARGO_TARGET_DIR="$HOME/yaac-exp/.wt/target-shared"
+export CARGO_TARGET_DIR="$HOME/hird-exp/.wt/target-shared"
 export CARGO_PROFILE_RELEASE_INCREMENTAL=true CARGO_PROFILE_RELEASE_LTO=off
-export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 YAAC_BUILD_ID=91088
+export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 HIRD_BUILD_ID=91088
 python spike-support/stage-diagnostics.py
-flock --close "$HOME/yaac-exp/.wt/build.lock" \
+flock --close "$HOME/hird-exp/.wt/build.lock" \
   cargo --config "$PWD/spike-support/patch.toml" build --offline -j4 --release --locked --target x86_64-pc-windows-gnu \
-    -p yaac-app --features preview
+    -p hird-app --features preview
 mkdir -p dist/spike
-cp "$CARGO_TARGET_DIR/x86_64-pc-windows-gnu/release/yaac.exe" dist/spike/yaac.exe
-sha256sum dist/spike/yaac.exe
+cp "$CARGO_TARGET_DIR/x86_64-pc-windows-gnu/release/hird.exe" dist/spike/hird.exe
+sha256sum dist/spike/hird.exe
 ```
 
 For each renderer or flag combination use a new output directory. The capture channel applies its existing lock, host-key pinning, overlay and session checks.
 
 ```bash
-control="$HOME/yaac-exp/.wt/yaac-capture-control/control.py"
-binary="$PWD/dist/spike/yaac.exe"
+control="$HOME/hird-exp/.wt/hird-capture-control/control.py"
+binary="$PWD/dist/spike/hird.exe"
 digest=$(sha256sum "$binary" | cut -d' ' -f1)
 "$control" egui-spike --binary "$binary" --sha256 "$digest" \
   --renderer auto --output "$PWD/results/auto"
@@ -231,12 +231,12 @@ job-local storage and removes that job root after collection.
 bash spike-support/run-mesa-build.sh
 archive="$PWD/mesa-llvmpipe-x64-26.3.1.7z"
 curl -fL -o "$archive" https://github.com/mmozeiko/build-mesa/releases/download/26.3.1/mesa-llvmpipe-x64-26.3.1.7z
-digest=$(sha256sum "$PWD/dist/spike-mesa-cap/yaac.exe" | cut -d' ' -f1)
-"$control" egui-spike-mesa --binary "$PWD/dist/spike-mesa-cap/yaac.exe" \
+digest=$(sha256sum "$PWD/dist/spike-mesa-cap/hird.exe" | cut -d' ' -f1)
+"$control" egui-spike-mesa --binary "$PWD/dist/spike-mesa-cap/hird.exe" \
   --sha256 "$digest" --renderer glow --mesa-archive "$archive" \
   --output "$PWD/results/mesa-repeat"
 ```
 
-Set `YAAC_SPIKE_LATENCY_CHECK=1` when running the capped build script to enable
+Set `HIRD_SPIKE_LATENCY_CHECK=1` when running the capped build script to enable
 the 51-event dispatch assertion. The figure is a verified upper bound. The
 fixture exits with an error when any sample exceeds it.

@@ -1,13 +1,13 @@
-// The `yaac` MCP server, and the link between the `yaacd mcp` bridge and the daemon
+// The `hird` MCP server, and the link between the `hirdd mcp` bridge and the daemon
 // (docs/10-agent-mesh.md#attaching-the-mcp-server).
 //
 // One server definition serves every harness:
 // - older Claude Code versions use an SDK-hosted server, one instance per thread;
-// - current Claude Code and Codex launch `yaacd mcp` per thread. Its tool calls are forwarded
+// - current Claude Code and Codex launch `hirdd mcp` per thread. Its tool calls are forwarded
 //   to the daemon over its own Unix socket, carrying the thread's attachment ticket.
 //
 // The bridge link on the socket: the bridge writes the 4-byte magic `YMCP` (never the start of
-// a valid YAAC frame: as a length it exceeds the frame limit), then newline-delimited JSON:
+// a valid HIRD frame: as a length it exceeds the frame limit), then newline-delimited JSON:
 //
 //   bridge → daemon   {"t":"hello","ticket":"…"}
 //                     {"t":"call","id":1,"tool":"send_message","args":{…},"meta":{…}}
@@ -26,7 +26,7 @@ export { BRIDGE_MAGIC, readable };
 
 export type ToolCaller = (call: MeshToolCall) => Promise<MeshToolResult>;
 
-/** A fresh `yaac` MCP server whose tool calls go to `call`. */
+/** A fresh `hird` MCP server whose tool calls go to `call`. */
 export function createMeshServer(call: ToolCaller, version = "1", iconAvailable = () => false): McpServer {
   const mcp = new McpServer({ name: SERVER_NAME, version }, { instructions: SERVER_INSTRUCTIONS });
   const server = mcp.server;
@@ -34,7 +34,7 @@ export function createMeshServer(call: ToolCaller, version = "1", iconAvailable 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: meshTools(iconAvailable()).map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })) }));
   server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
     const name = req.params.name;
-    if (!TOOL_NAMES.has(name)) return { content: [{ type: "text" as const, text: `There is no yaac tool named ${name}.` }], isError: true };
+    if (!TOOL_NAMES.has(name)) return { content: [{ type: "text" as const, text: `There is no hird tool named ${name}.` }], isError: true };
     const args = (req.params.arguments ?? {}) as Record<string, unknown>;
     const meta = (req.params._meta ?? null) as Record<string, unknown> | null;
     let result: MeshToolResult;
@@ -101,7 +101,7 @@ export function serveBridge(socket: Socket, handle: (ticket: string, call: MeshT
       if (msg.t === "call" && typeof msg.id === "number" && typeof msg.tool === "string") {
         const id = msg.id;
         if (!ticket) {
-          write({ t: "result", id, text: "This yaac tool connection has no attachment ticket.", isError: true });
+          write({ t: "result", id, text: "This hird tool connection has no attachment ticket.", isError: true });
           continue;
         }
         const abort = new AbortController();
@@ -121,7 +121,7 @@ export function serveBridge(socket: Socket, handle: (ticket: string, call: MeshT
             const begun = await questionHandoff.begin?.();
             if (socket.destroyed || abort.signal.aborted) return;
             if (!begun) {
-              write({ t: "result", id, text: "The answer is saved in YAAC. Its delivery is still pending.", isError: true });
+              write({ t: "result", id, text: "The answer is saved in HIRD. Its delivery is still pending.", isError: true });
               return;
             }
             if (questionReceipts) {

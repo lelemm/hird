@@ -8,7 +8,7 @@ using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 internal sealed partial class DialogLayoutView
 {
@@ -16,7 +16,7 @@ internal sealed partial class DialogLayoutView
 
     private JsonElement Field(JsonElement node) => shown.Value("fields").Value(node.Value("id").Text());
 
-    private static TextBlock HostedLabel(string text, string role = "ui", string ink = "YaacText")
+    private static TextBlock HostedLabel(string text, string role = "ui", string ink = "HirdText")
     {
         var label = Label(text);
         label.SetResourceReference(TextBlock.FontSizeProperty, $"Design.type.{role}.size");
@@ -55,7 +55,7 @@ internal sealed partial class DialogLayoutView
     {
         var field = Field(node);
         var lines = field.Number("lines", 1);
-        var hint = HostedLabel(field.Value("hint").Text(), ink: "YaacMuted");
+        var hint = HostedLabel(field.Value("hint").Text(), ink: "HirdMuted");
         hint.Name = "InboxHint";
         hint.IsHitTestVisible = false;
         hint.VerticalAlignment = lines > 1 ? VerticalAlignment.Top : VerticalAlignment.Center;
@@ -104,7 +104,7 @@ internal sealed partial class DialogLayoutView
         editor.Padding = new Thickness(Math.Max(0, padX - nativeMargin.Left), padY,
             Math.Max(0, padX - nativeMargin.Right), lines > 1 ? padY : 0);
         editor.SetResourceReference(Control.FontSizeProperty, "Design.type.ui.size");
-        editor.SetResourceReference(Control.ForegroundProperty, editor.IsEnabled ? "YaacText" : "YaacUnavailable");
+        editor.SetResourceReference(Control.ForegroundProperty, editor.IsEnabled ? "HirdText" : "HirdUnavailable");
         FieldName(editor, node, id);
         var height = field.Value("height");
         var plate = new Grid { Height = height.ValueKind == JsonValueKind.Number ? height.GetDouble() : Metric("control.height"), ClipToBounds = true };
@@ -135,7 +135,7 @@ internal sealed partial class DialogLayoutView
         }).ToArray();
         var active = On(node);
         var label = HostedLabel(options.FirstOrDefault(option => option.Value == current)?.Label ?? hint,
-            ink: active ? "YaacText" : "YaacUnavailable");
+            ink: active ? "HirdText" : "HirdUnavailable");
         label.Name = "InboxLabel";
         label.TextTrimming = TextTrimming.CharacterEllipsis;
         label.TextWrapping = TextWrapping.NoWrap;
@@ -185,7 +185,7 @@ internal sealed partial class DialogLayoutView
         var box = new CheckBox
         {
             Style = (Style)FindResource("InboxFlag"), Tag = toggle ? "toggle" : "checkbox",
-            Content = HostedLabel(label, ink: active ? "YaacText" : "YaacUnavailable"),
+            Content = HostedLabel(label, ink: active ? "HirdText" : "HirdUnavailable"),
             IsChecked = on, IsEnabled = active,
             Padding = new Thickness(0, Metric("line.focus"), Metric("space.xs"), Metric("line.focus")),
         };
@@ -210,7 +210,7 @@ internal sealed partial class DialogLayoutView
             Padding = new Thickness(Metric("space.xs"), 0, Metric("space.xs"), 0),
         };
         readout.SetResourceReference(Control.FontSizeProperty, "Design.type.ui.size");
-        readout.SetResourceReference(Control.ForegroundProperty, readout.IsEnabled ? "YaacText" : "YaacUnavailable");
+        readout.SetResourceReference(Control.ForegroundProperty, readout.IsEnabled ? "HirdText" : "HirdUnavailable");
         AutomationProperties.SetName(readout, (node.Value("label").OptionalText() ?? id) + " value");
         slider.ValueChanged += (_, e) =>
         {
@@ -278,7 +278,7 @@ internal sealed partial class DialogLayoutView
     private static TextBlock Glyph(string icon, string ink)
     {
         var glyph = HostedLabel("", ink: ink);
-        glyph.FontFamily = YaacFonts.Icons;
+        glyph.FontFamily = HirdFonts.Icons;
         glyph.SetResourceReference(TextBlock.TextProperty, "Design.icons." + icon);
         glyph.SetResourceReference(TextBlock.FontSizeProperty, "Design.row.icon");
         glyph.SetResourceReference(WidthProperty, "Design.row.slot");
@@ -300,12 +300,12 @@ internal sealed partial class DialogLayoutView
     {
         var url = node.Value("src").Text();
         var alt = node.Value("alt").Text();
-        var text = HostedLabel(alt, ink: "YaacMuted");
+        var text = HostedLabel(alt, ink: "HirdMuted");
         if (Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps)
         {
             text.Inlines.Clear();
             var link = new Hyperlink(new Run(alt)) { ToolTip = url, TextDecorations = null };
-            link.SetResourceReference(TextElement.ForegroundProperty, "YaacLink");
+            link.SetResourceReference(TextElement.ForegroundProperty, "HirdLink");
             link.Click += async (_, _) =>
             {
                 try
@@ -320,7 +320,7 @@ internal sealed partial class DialogLayoutView
             };
             text.Inlines.Add(link);
         }
-        var row = GlyphLine("image", "YaacMuted", text);
+        var row = GlyphLine("image", "HirdMuted", text);
         row.SetResourceReference(MinHeightProperty, "Design.inbox.interactiveHeight");
         return row;
     }
@@ -333,7 +333,7 @@ internal sealed partial class DialogLayoutView
         grid.SetResourceReference(HeightProperty, "Design.type.ui.line");
         grid.ColumnDefinitions.Add(new ColumnDefinition());
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var label = HostedLabel(node.Value("caption").Text(), "caption", "YaacMuted");
+        var label = HostedLabel(node.Value("caption").Text(), "caption", "HirdMuted");
         label.VerticalAlignment = VerticalAlignment.Center;
         label.SetResourceReference(MarginProperty, "Design.space.s.left");
         Grid.SetColumn(label, 1);
@@ -342,14 +342,14 @@ internal sealed partial class DialogLayoutView
         track.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Math.Clamp(fraction, 0, 1), GridUnitType.Star) });
         track.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1 - Math.Clamp(fraction, 0, 1), GridUnitType.Star) });
         var rest = new Border();
-        rest.SetResourceReference(Border.BackgroundProperty, "YaacPressed");
+        rest.SetResourceReference(Border.BackgroundProperty, "HirdPressed");
         rest.SetResourceReference(Border.CornerRadiusProperty, "Design.space.hair.corners");
         Grid.SetColumnSpan(rest, 2);
         track.Children.Add(rest);
         if (determinate)
         {
             var fill = new Border();
-            fill.SetResourceReference(Border.BackgroundProperty, "YaacText");
+            fill.SetResourceReference(Border.BackgroundProperty, "HirdText");
             fill.SetResourceReference(Border.CornerRadiusProperty, "Design.space.hair.corners");
             track.Children.Add(fill);
         }

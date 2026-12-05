@@ -1,32 +1,32 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-                    xmlns:local="clr-namespace:Yaac.WpfPreview">
-  <Style x:Key="YaacDropdownSurface" TargetType="Border">
-    <Setter Property="Background" Value="{DynamicResource YaacRaised}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource YaacRule}" />
+                    xmlns:local="clr-namespace:Hird.WpfPreview">
+  <Style x:Key="HirdDropdownSurface" TargetType="Border">
+    <Setter Property="Background" Value="{DynamicResource HirdRaised}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource HirdRule}" />
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="CornerRadius" Value="6" />
     <Setter Property="Padding" Value="3" />
     <Setter Property="SnapsToDevicePixels" Value="True" />
   </Style>
 
-  <Style x:Key="YaacDropdownScroll" TargetType="ScrollViewer">
+  <Style x:Key="HirdDropdownScroll" TargetType="ScrollViewer">
     <Setter Property="HorizontalScrollBarVisibility" Value="Disabled" />
     <Setter Property="VerticalScrollBarVisibility" Value="Auto" />
     <Setter Property="Focusable" Value="False" />
   </Style>
 
-  <Style x:Key="YaacContextMenu" TargetType="ContextMenu">
+  <Style x:Key="HirdContextMenu" TargetType="ContextMenu">
     <Setter Property="OverridesDefaultStyle" Value="True" />
-    <Setter Property="FontFamily" Value="{DynamicResource YaacUiFont}" />
-    <Setter Property="Foreground" Value="{DynamicResource YaacText}" />
+    <Setter Property="FontFamily" Value="{DynamicResource HirdUiFont}" />
+    <Setter Property="Foreground" Value="{DynamicResource HirdText}" />
     <Setter Property="MinWidth" Value="140" />
     <Setter Property="MaxHeight" Value="360" />
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="ContextMenu">
-          <Border Style="{StaticResource YaacDropdownSurface}">
-            <ScrollViewer Style="{StaticResource YaacDropdownScroll}">
+          <Border Style="{StaticResource HirdDropdownSurface}">
+            <ScrollViewer Style="{StaticResource HirdDropdownScroll}">
               <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle"
                               KeyboardNavigation.TabNavigation="Cycle" />
             </ScrollViewer>
@@ -41,13 +41,13 @@
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="Separator">
-          <Border Height="1" Margin="5,3" Background="{DynamicResource YaacRule}" />
+          <Border Height="1" Margin="5,3" Background="{DynamicResource HirdRule}" />
         </ControlTemplate>
       </Setter.Value>
     </Setter>
   </Style>
 
-  <Style x:Key="YaacDropdownPointer" TargetType="Control">
+  <Style x:Key="HirdDropdownPointer" TargetType="Control">
     <Setter Property="Cursor" Value="Hand" />
     <Style.Triggers>
       <Trigger Property="IsEnabled" Value="False">
@@ -56,9 +56,9 @@
     </Style.Triggers>
   </Style>
 
-  <Style x:Key="YaacMenuItem" TargetType="MenuItem" BasedOn="{StaticResource YaacDropdownPointer}">
+  <Style x:Key="HirdMenuItem" TargetType="MenuItem" BasedOn="{StaticResource HirdDropdownPointer}">
     <Setter Property="OverridesDefaultStyle" Value="True" />
-    <Setter Property="Foreground" Value="{DynamicResource YaacText}" />
+    <Setter Property="Foreground" Value="{DynamicResource HirdText}" />
     <Setter Property="Padding" Value="7,4" />
     <Setter Property="MinHeight" Value="25" />
     <Setter Property="FocusVisualStyle" Value="{x:Null}" />
@@ -83,7 +83,7 @@
                 <ContentPresenter Grid.Column="2" ContentSource="Header" VerticalAlignment="Center"
                                   RecognizesAccessKey="True" TextElement.Foreground="{TemplateBinding Foreground}" />
                 <TextBlock x:Name="Gesture" Grid.Column="3" Text="{TemplateBinding InputGestureText}"
-                           Margin="12,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource YaacMuted}" />
+                           Margin="12,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource HirdMuted}" />
                 <Path x:Name="Arrow" Grid.Column="4" Visibility="Collapsed" Margin="12,0,1,0"
                       VerticalAlignment="Center" Data="M 0,0 L 4,4 L 0,8" StrokeThickness="1.5"
                       Stroke="{TemplateBinding Foreground}" />
@@ -93,8 +93,8 @@
                    IsOpen="{TemplateBinding IsSubmenuOpen}" Placement="Custom"
                    PlacementTarget="{Binding RelativeSource={RelativeSource TemplatedParent}}"
                    CustomPopupPlacementCallback="{x:Static local:DropdownPlacement.Beside}">
-              <Border MinWidth="140" MaxHeight="360" Style="{StaticResource YaacDropdownSurface}">
-                <ScrollViewer Style="{StaticResource YaacDropdownScroll}">
+              <Border MinWidth="140" MaxHeight="360" Style="{StaticResource HirdDropdownSurface}">
+                <ScrollViewer Style="{StaticResource HirdDropdownScroll}">
                   <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle"
                                   KeyboardNavigation.TabNavigation="Cycle" />
                 </ScrollViewer>
@@ -116,13 +116,13 @@
               <Setter TargetName="Check" Property="Visibility" Value="Visible" />
             </Trigger>
             <Trigger Property="IsHighlighted" Value="True">
-              <Setter TargetName="Row" Property="Background" Value="{DynamicResource YaacSelected}" />
+              <Setter TargetName="Row" Property="Background" Value="{DynamicResource HirdSelected}" />
             </Trigger>
             <Trigger Property="IsSubmenuOpen" Value="True">
-              <Setter TargetName="Row" Property="Background" Value="{DynamicResource YaacSelected}" />
+              <Setter TargetName="Row" Property="Background" Value="{DynamicResource HirdSelected}" />
             </Trigger>
             <Trigger Property="IsEnabled" Value="False">
-              <Setter Property="Foreground" Value="{DynamicResource YaacMuted}" />
+              <Setter Property="Foreground" Value="{DynamicResource HirdMuted}" />
               <Setter TargetName="Row" Property="Background" Value="Transparent" />
             </Trigger>
           </ControlTemplate.Triggers>
@@ -131,11 +131,11 @@
     </Setter>
   </Style>
 
-  <Style x:Key="YaacChoice" TargetType="ComboBox">
+  <Style x:Key="HirdChoice" TargetType="ComboBox">
     <Setter Property="OverridesDefaultStyle" Value="True" />
-    <Setter Property="Foreground" Value="{DynamicResource YaacText}" />
-    <Setter Property="Background" Value="{DynamicResource YaacInput}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource YaacRule}" />
+    <Setter Property="Foreground" Value="{DynamicResource HirdText}" />
+    <Setter Property="Background" Value="{DynamicResource HirdInput}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource HirdRule}" />
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="Padding" Value="9,4" />
     <Setter Property="MinHeight" Value="29" />
@@ -159,7 +159,7 @@
               </DockPanel>
             </Border>
             <ToggleButton Focusable="False" ClickMode="Press" OverridesDefaultStyle="True"
-                          Style="{StaticResource YaacDropdownPointer}" ForceCursor="True"
+                          Style="{StaticResource HirdDropdownPointer}" ForceCursor="True"
                           IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
               <ToggleButton.Template>
                 <ControlTemplate TargetType="ToggleButton">
@@ -171,9 +171,9 @@
                    PlacementTarget="{Binding RelativeSource={RelativeSource TemplatedParent}}"
                    IsOpen="{TemplateBinding IsDropDownOpen}"
                    CustomPopupPlacementCallback="{x:Static local:DropdownPlacement.Below}">
-              <Border Style="{StaticResource YaacDropdownSurface}" MinWidth="{TemplateBinding ActualWidth}"
+              <Border Style="{StaticResource HirdDropdownSurface}" MinWidth="{TemplateBinding ActualWidth}"
                       MaxHeight="{TemplateBinding MaxDropDownHeight}">
-                <ScrollViewer Style="{StaticResource YaacDropdownScroll}">
+                <ScrollViewer Style="{StaticResource HirdDropdownScroll}">
                   <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained" />
                 </ScrollViewer>
               </Border>
@@ -181,14 +181,14 @@
           </Grid>
           <ControlTemplate.Triggers>
             <Trigger Property="IsMouseOver" Value="True">
-              <Setter TargetName="Field" Property="Background" Value="{DynamicResource YaacSelected}" />
+              <Setter TargetName="Field" Property="Background" Value="{DynamicResource HirdSelected}" />
             </Trigger>
             <Trigger Property="IsKeyboardFocusWithin" Value="True">
-              <Setter TargetName="Field" Property="BorderBrush" Value="{DynamicResource YaacAccent}" />
+              <Setter TargetName="Field" Property="BorderBrush" Value="{DynamicResource HirdAccent}" />
             </Trigger>
             <Trigger Property="IsEnabled" Value="False">
-              <Setter Property="Foreground" Value="{DynamicResource YaacMuted}" />
-              <Setter TargetName="Field" Property="Background" Value="{DynamicResource YaacInput}" />
+              <Setter Property="Foreground" Value="{DynamicResource HirdMuted}" />
+              <Setter TargetName="Field" Property="Background" Value="{DynamicResource HirdInput}" />
             </Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
@@ -196,9 +196,9 @@
     </Setter>
   </Style>
 
-  <Style x:Key="YaacChoiceItem" TargetType="ComboBoxItem" BasedOn="{StaticResource YaacDropdownPointer}">
+  <Style x:Key="HirdChoiceItem" TargetType="ComboBoxItem" BasedOn="{StaticResource HirdDropdownPointer}">
     <Setter Property="OverridesDefaultStyle" Value="True" />
-    <Setter Property="Foreground" Value="{DynamicResource YaacText}" />
+    <Setter Property="Foreground" Value="{DynamicResource HirdText}" />
     <Setter Property="Padding" Value="7,4" />
     <Setter Property="FocusVisualStyle" Value="{x:Null}" />
     <Setter Property="ToolTipService.ShowOnDisabled" Value="True" />
@@ -219,13 +219,13 @@
               <Setter TargetName="Check" Property="Visibility" Value="Visible" />
             </Trigger>
             <Trigger Property="IsHighlighted" Value="True">
-              <Setter TargetName="Row" Property="Background" Value="{DynamicResource YaacSelected}" />
+              <Setter TargetName="Row" Property="Background" Value="{DynamicResource HirdSelected}" />
             </Trigger>
             <Trigger Property="IsKeyboardFocused" Value="True">
-              <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource YaacAccent}" />
+              <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource HirdAccent}" />
             </Trigger>
             <Trigger Property="IsEnabled" Value="False">
-              <Setter Property="Foreground" Value="{DynamicResource YaacMuted}" />
+              <Setter Property="Foreground" Value="{DynamicResource HirdMuted}" />
               <Setter TargetName="Row" Property="Background" Value="Transparent" />
             </Trigger>
           </ControlTemplate.Triggers>

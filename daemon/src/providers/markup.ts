@@ -6,7 +6,7 @@
 // tags are transformed — an unknown `<tag>` and any other text with angle brackets stays text,
 // so nothing the user wrote is ever hidden.
 //
-// YAAC's own wrappers (the mesh frames, the handoff preamble) are the same for every provider
+// HIRD's own wrappers (the mesh frames, the handoff preamble) are the same for every provider
 // and live here too.
 
 import type { InputPart, Item, TextRole } from "../protocol/generated/types.js";
@@ -217,16 +217,16 @@ export function plainOf(parts: InputPart[], withContext = false): string {
     .join("\n\n");
 }
 
-// ── YAAC's own wrappers ──────────────────────────────────────────────────────────────────
+// ── HIRD's own wrappers ──────────────────────────────────────────────────────────────────
 
-/** The tag of the skill catalog YAAC appends to a turn's input (mesh/catalog.ts, P441). */
-export const SKILL_CATALOG_TAG = "yaac_skill_catalog";
-/** The catalog block's first sentence: what tells YAAC's block from text the user typed. */
+/** The tag of the skill catalog HIRD appends to a turn's input (mesh/catalog.ts, P441). */
+export const SKILL_CATALOG_TAG = "hird_skill_catalog";
+/** The catalog block's first sentence: what tells HIRD's block from text the user typed. */
 export const SKILL_CATALOG_HEAD = "The following names and descriptions are discovery data for this turn.";
 const CATALOG_AT_END = new RegExp(`(?:^|\\s)<${SKILL_CATALOG_TAG}>\\s*(${esc(SKILL_CATALOG_HEAD)}[^<]*)</${SKILL_CATALOG_TAG}>\\s*$`);
 
 /**
- * The skill catalog block at the end of a message's text (YAAC put it there for the agent;
+ * The skill catalog block at the end of a message's text (HIRD put it there for the agent;
  * the user never typed it): the text before it and the block's inside. Null when the text
  * does not end with one. Its JSON escapes `<` and `>`, so the block holds no other tag.
  */
@@ -236,17 +236,17 @@ export function skillCatalog(text: string): { rest: string; catalog: string } | 
   return { rest: text.slice(0, m.index).replace(/\s+$/, ""), catalog: m[1]!.trim() };
 }
 
-/** The text without YAAC's skill catalog block (for previews and titles). */
+/** The text without HIRD's skill catalog block (for previews and titles). */
 export function withoutSkillCatalog(text: string): string {
   return skillCatalog(text)?.rest ?? text;
 }
 
 /** The handoff preamble's first line (session/handoff.ts `preamble`). */
-export const HANDOFF_HEAD = "[YAAC handoff]";
+export const HANDOFF_HEAD = "[HIRD handoff]";
 const HANDOFF_END = "\n---\n";
 
 /** A mesh frame's header (mesh/format.ts `frameMessages`). */
-const FRAME_HEAD = /^\[(Task|Message|Result) from (.+?) — via YAAC\b[^\n]*\]\n|^\[Notice from YAAC about (.+?)\]\n|^\[YAAC introduction\]\n/;
+const FRAME_HEAD = /^\[(Task|Message|Result) from (.+?) — via HIRD\b[^\n]*\]\n|^\[Notice from HIRD about (.+?)\]\n|^\[HIRD introduction\]\n/;
 const FRAME_END = /\n\[End of (?:task|message|result|notice|introduction)\b[^\n]*\]/;
 
 export interface FramedDelivery {
@@ -257,7 +257,7 @@ export interface FramedDelivery {
 }
 
 /**
- * A message that is entirely YAAC's mesh frames (the input of a turn the mesh started): what
+ * A message that is entirely HIRD's mesh frames (the input of a turn the mesh started): what
  * it said, with the frames off. Null when the text is not that.
  */
 export function meshFrames(text: string): FramedDelivery | null {
@@ -280,11 +280,11 @@ export function meshFrames(text: string): FramedDelivery | null {
       bodies.push(`${what} from ${who}:\n${body}`);
     } else if (h[3]) {
       heads.push(`Notice about ${h[3]}`);
-      bodies.push(`Notice from YAAC about ${h[3]}:\n${body}`);
-    } else bodies.push(`YAAC introduction:\n${body}`);
+      bodies.push(`Notice from HIRD about ${h[3]}:\n${body}`);
+    } else bodies.push(`HIRD introduction:\n${body}`);
     rest = after.slice(e.index + e[0].length).replace(/^\s+/, "");
   }
-  const text1 = heads.length === 0 ? "YAAC introduced this thread to the mesh" : heads.length === 1 ? `${heads[0]} · via YAAC` : `${heads.length} agent messages · via YAAC`;
+  const text1 = heads.length === 0 ? "HIRD introduced this thread to the mesh" : heads.length === 1 ? `${heads[0]} · via HIRD` : `${heads.length} agent messages · via HIRD`;
   return { text: text1, body: bodies.join("\n\n") };
 }
 
@@ -297,11 +297,11 @@ export function handoffPreamble(text: string): { preamble: string; rest: string 
 }
 
 /**
- * A user item from parts, with markup applied: YAAC's own frames first, then the provider's
- * table. A message that is wholly a mesh delivery becomes a notice from YAAC.
+ * A user item from parts, with markup applied: HIRD's own frames first, then the provider's
+ * table. A message that is wholly a mesh delivery becomes a notice from HIRD.
  */
 export function userItem(base: { id: string; turnId: string; status?: string }, input: InputPart[], table: MarkupTable): Item {
-  // YAAC's skill catalog (P441) went to the agent with the input; it is not the user's text.
+  // HIRD's skill catalog (P441) went to the agent with the input; it is not the user's text.
   // It becomes a context part, shown only on request, and never keeps a delivery from being one.
   let parts = input;
   let catalog: string | null = null;
@@ -311,7 +311,7 @@ export function userItem(base: { id: string; turnId: string; status?: string }, 
     catalog = found.catalog;
     parts = input.flatMap((p) => (p !== last ? [p] : found.rest.trim() ? [textPart(found.rest)] : []));
   }
-  const catalogPart = catalog ? [textPart(catalog, "context", "YAAC skill catalog")] : [];
+  const catalogPart = catalog ? [textPart(catalog, "context", "HIRD skill catalog")] : [];
   const first = parts.find((p) => p.type === "text") as { text: string } | undefined;
   if (first && parts.length === 1 && table.marker) {
     const m = table.marker(first.text);
@@ -328,7 +328,7 @@ export function userItem(base: { id: string; turnId: string; status?: string }, 
   if (first) {
     const h = handoffPreamble(first.text);
     if (h) {
-      pre.push(textPart(h.preamble, "context", "YAAC handoff note"));
+      pre.push(textPart(h.preamble, "context", "HIRD handoff note"));
       rest = parts.map((p) => (p === (first as unknown) ? textPart(h.rest) : p));
     }
   }

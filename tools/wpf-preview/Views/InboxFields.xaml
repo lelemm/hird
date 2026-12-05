@@ -2,7 +2,7 @@
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
   <ControlTemplate x:Key="InboxEditor" TargetType="Control">
     <Grid>
-      <Border x:Name="Plate" Background="{DynamicResource YaacInput}" CornerRadius="{DynamicResource Design.radius.control.corners}" />
+      <Border x:Name="Plate" Background="{DynamicResource HirdInput}" CornerRadius="{DynamicResource Design.radius.control.corners}" />
       <ScrollViewer x:Name="PART_ContentHost" Focusable="False" Padding="{TemplateBinding Padding}"
                     VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
       <Border x:Name="Edge" IsHitTestVisible="False" CornerRadius="{DynamicResource Design.radius.control.corners}"
@@ -10,18 +10,18 @@
     </Grid>
     <ControlTemplate.Triggers>
       <Trigger Property="IsMouseOver" Value="True">
-        <Setter TargetName="Plate" Property="Background" Value="{DynamicResource YaacHover}" />
+        <Setter TargetName="Plate" Property="Background" Value="{DynamicResource HirdHover}" />
       </Trigger>
       <Trigger Property="IsKeyboardFocusWithin" Value="True">
-        <Setter TargetName="Plate" Property="Background" Value="{DynamicResource YaacInput}" />
+        <Setter TargetName="Plate" Property="Background" Value="{DynamicResource HirdInput}" />
         <Setter TargetName="Edge" Property="BorderThickness" Value="{DynamicResource Design.line.focus.thickness}" />
-        <Setter TargetName="Edge" Property="BorderBrush" Value="{DynamicResource YaacFocus}" />
+        <Setter TargetName="Edge" Property="BorderBrush" Value="{DynamicResource HirdFocus}" />
       </Trigger>
       <Trigger Property="Tag" Value="invalid">
-        <Setter TargetName="Edge" Property="BorderBrush" Value="{DynamicResource YaacFailure}" />
+        <Setter TargetName="Edge" Property="BorderBrush" Value="{DynamicResource HirdFailure}" />
       </Trigger>
       <Trigger Property="IsEnabled" Value="False">
-        <Setter Property="Foreground" Value="{DynamicResource YaacUnavailable}" />
+        <Setter Property="Foreground" Value="{DynamicResource HirdUnavailable}" />
       </Trigger>
     </ControlTemplate.Triggers>
   </ControlTemplate>
@@ -42,14 +42,14 @@
           </Grid>
           <ControlTemplate.Triggers>
             <Trigger Property="IsKeyboardFocused" Value="True">
-              <Setter TargetName="Plate" Property="Background" Value="{DynamicResource YaacInput}" />
-              <Setter TargetName="Edge" Property="BorderBrush" Value="{DynamicResource YaacFocus}" />
+              <Setter TargetName="Plate" Property="Background" Value="{DynamicResource HirdInput}" />
+              <Setter TargetName="Edge" Property="BorderBrush" Value="{DynamicResource HirdFocus}" />
             </Trigger>
             <Trigger Property="IsMouseOver" Value="True">
-              <Setter TargetName="Plate" Property="Background" Value="{DynamicResource YaacHover}" />
+              <Setter TargetName="Plate" Property="Background" Value="{DynamicResource HirdHover}" />
             </Trigger>
             <Trigger Property="Tag" Value="open">
-              <Setter TargetName="Plate" Property="Background" Value="{DynamicResource YaacSelected}" />
+              <Setter TargetName="Plate" Property="Background" Value="{DynamicResource HirdSelected}" />
             </Trigger>
             <Trigger Property="IsEnabled" Value="False">
               <Setter Property="Cursor" Value="Arrow" />
@@ -75,7 +75,7 @@
                 <ColumnDefinition Width="{DynamicResource Design.row.gap.grid}" />
                 <ColumnDefinition Width="*" />
               </Grid.ColumnDefinitions>
-              <TextBlock x:Name="Check" Visibility="Hidden" FontFamily="{DynamicResource YaacIconFont}"
+              <TextBlock x:Name="Check" Visibility="Hidden" FontFamily="{DynamicResource HirdIconFont}"
                          FontSize="{DynamicResource Design.row.icon}" Text="{DynamicResource Design.icons.check}"
                          Foreground="{TemplateBinding Foreground}" TextAlignment="Center" VerticalAlignment="Top"
                          Margin="{DynamicResource Design.row.padY.top}" Height="{DynamicResource Design.type.ui.line}" />
@@ -86,11 +86,11 @@
           </Grid>
           <ControlTemplate.Triggers>
             <Trigger Property="IsChecked" Value="True"><Setter TargetName="Check" Property="Visibility" Value="Visible" /></Trigger>
-            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Plate" Property="Background" Value="{DynamicResource YaacHover}" /></Trigger>
-            <Trigger Property="IsPressed" Value="True"><Setter TargetName="Plate" Property="Background" Value="{DynamicResource YaacPressed}" /></Trigger>
-            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Edge" Property="BorderBrush" Value="{DynamicResource YaacFocus}" /></Trigger>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Plate" Property="Background" Value="{DynamicResource HirdHover}" /></Trigger>
+            <Trigger Property="IsPressed" Value="True"><Setter TargetName="Plate" Property="Background" Value="{DynamicResource HirdPressed}" /></Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Edge" Property="BorderBrush" Value="{DynamicResource HirdFocus}" /></Trigger>
             <Trigger Property="IsEnabled" Value="False">
-              <Setter Property="Foreground" Value="{DynamicResource YaacUnavailable}" />
+              <Setter Property="Foreground" Value="{DynamicResource HirdUnavailable}" />
               <Setter TargetName="Plate" Property="Background" Value="Transparent" />
               <Setter Property="Cursor" Value="Arrow" />
             </Trigger>
@@ -116,17 +116,17 @@
             <Grid Height="{DynamicResource Design.inbox.checkHeight}" VerticalAlignment="Top"
                   Margin="{DynamicResource Design.space.xs.left}">
               <Border x:Name="Face" Width="{DynamicResource Design.control.check}" Height="{DynamicResource Design.control.check}"
-                      CornerRadius="{DynamicResource Design.control.checkRadius.corners}" Background="{DynamicResource YaacPressed}"
+                      CornerRadius="{DynamicResource Design.control.checkRadius.corners}" Background="{DynamicResource HirdPressed}"
                       HorizontalAlignment="Left" VerticalAlignment="Center">
-                <TextBlock x:Name="Check" Visibility="Hidden" FontFamily="{DynamicResource YaacIconFont}"
+                <TextBlock x:Name="Check" Visibility="Hidden" FontFamily="{DynamicResource HirdIconFont}"
                            FontSize="{DynamicResource Design.row.icon}" Text="{DynamicResource Design.icons.check}"
-                           Foreground="{DynamicResource YaacOnAccent}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                           Foreground="{DynamicResource HirdOnAccent}" HorizontalAlignment="Center" VerticalAlignment="Center" />
               </Border>
               <Border x:Name="Track" Visibility="Collapsed" Width="{DynamicResource Design.control.toggleW}" Height="{DynamicResource Design.control.toggleH}"
-                      CornerRadius="{DynamicResource Design.inbox.toggleRadius.corners}" Background="{DynamicResource YaacPressed}"
+                      CornerRadius="{DynamicResource Design.inbox.toggleRadius.corners}" Background="{DynamicResource HirdPressed}"
                       HorizontalAlignment="Left" VerticalAlignment="Center">
                 <Ellipse x:Name="Knob" Width="{DynamicResource Design.inbox.toggleKnob}" Height="{DynamicResource Design.inbox.toggleKnob}"
-                         Fill="{DynamicResource YaacMuted}" Margin="{DynamicResource Design.space.hair.horizontal}" HorizontalAlignment="Left" />
+                         Fill="{DynamicResource HirdMuted}" Margin="{DynamicResource Design.space.hair.horizontal}" HorizontalAlignment="Left" />
               </Border>
             </Grid>
             <ContentPresenter Grid.Column="1" Margin="{TemplateBinding Padding}" />
@@ -140,17 +140,17 @@
               <Setter TargetName="Track" Property="Visibility" Value="Visible" />
             </Trigger>
             <Trigger Property="IsMouseOver" Value="True">
-              <Setter TargetName="Face" Property="Background" Value="{DynamicResource YaacSelectedHover}" />
-              <Setter TargetName="Track" Property="Background" Value="{DynamicResource YaacSelectedHover}" />
+              <Setter TargetName="Face" Property="Background" Value="{DynamicResource HirdSelectedHover}" />
+              <Setter TargetName="Track" Property="Background" Value="{DynamicResource HirdSelectedHover}" />
             </Trigger>
             <Trigger Property="IsChecked" Value="True">
-              <Setter TargetName="Face" Property="Background" Value="{DynamicResource YaacAccent}" />
-              <Setter TargetName="Track" Property="Background" Value="{DynamicResource YaacAccent}" />
-              <Setter TargetName="Knob" Property="Fill" Value="{DynamicResource YaacOnAccent}" />
+              <Setter TargetName="Face" Property="Background" Value="{DynamicResource HirdAccent}" />
+              <Setter TargetName="Track" Property="Background" Value="{DynamicResource HirdAccent}" />
+              <Setter TargetName="Knob" Property="Fill" Value="{DynamicResource HirdOnAccent}" />
               <Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right" />
               <Setter TargetName="Check" Property="Visibility" Value="Visible" />
             </Trigger>
-            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Edge" Property="BorderBrush" Value="{DynamicResource YaacFocus}" /></Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Edge" Property="BorderBrush" Value="{DynamicResource HirdFocus}" /></Trigger>
             <Trigger Property="IsEnabled" Value="False">
               <Setter TargetName="Face" Property="Opacity" Value="{DynamicResource Design.control.disabledOpacity}" />
               <Setter TargetName="Track" Property="Opacity" Value="{DynamicResource Design.control.disabledOpacity}" />
@@ -170,7 +170,7 @@
         <ControlTemplate TargetType="Slider">
           <Grid Background="Transparent">
             <Border Height="{DynamicResource Design.inbox.sliderRail}" CornerRadius="{DynamicResource Design.radius.control.corners}"
-                    Background="{DynamicResource YaacPressed}" />
+                    Background="{DynamicResource HirdPressed}" />
             <Track x:Name="PART_Track">
               <Track.DecreaseRepeatButton>
                 <RepeatButton Command="{x:Static Slider.DecreaseLarge}" Focusable="False">
@@ -182,14 +182,14 @@
                   <Thumb.Template>
                     <ControlTemplate TargetType="Thumb">
                       <Border x:Name="ThumbFace" CornerRadius="{DynamicResource Design.inbox.sliderThumbRadius.corners}"
-                              Background="{DynamicResource YaacPressed}" BorderBrush="{DynamicResource YaacText}"
+                              Background="{DynamicResource HirdPressed}" BorderBrush="{DynamicResource HirdText}"
                               BorderThickness="{DynamicResource Design.line.hairline.thickness}" />
                       <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
-                          <Setter TargetName="ThumbFace" Property="Background" Value="{DynamicResource YaacHover}" />
+                          <Setter TargetName="ThumbFace" Property="Background" Value="{DynamicResource HirdHover}" />
                         </Trigger>
                         <Trigger Property="IsDragging" Value="True">
-                          <Setter TargetName="ThumbFace" Property="Background" Value="{DynamicResource YaacAccent}" />
+                          <Setter TargetName="ThumbFace" Property="Background" Value="{DynamicResource HirdAccent}" />
                         </Trigger>
                       </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -206,7 +206,7 @@
                     BorderThickness="{DynamicResource Design.line.focus.thickness}" />
           </Grid>
           <ControlTemplate.Triggers>
-            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Edge" Property="BorderBrush" Value="{DynamicResource YaacFocus}" /></Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Edge" Property="BorderBrush" Value="{DynamicResource HirdFocus}" /></Trigger>
             <Trigger Property="IsEnabled" Value="False"><Setter TargetName="PART_Track" Property="Opacity" Value="{DynamicResource Design.control.disabledOpacity}" /></Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>

@@ -109,9 +109,9 @@ function filesContain(dir: string, secret: string): boolean {
 }
 
 test("the Windows pipe name is fixed for the OS account across daemon homes", () => {
-  assert.equal(channelPathFor("C:/OtherHome", "win32", "Example User"), String.raw`\\.\pipe\yaac-channel-Example User`);
+  assert.equal(channelPathFor("C:/OtherHome", "win32", "Example User"), String.raw`\\.\pipe\hird-channel-Example User`);
   assert.equal(channelPathFor("C:/FirstHome", "win32", "Example User"), channelPathFor("D:/SecondHome", "win32", "Example User"));
-  assert.equal(channelPathFor("/home/account/.yaac", "linux"), path.join("/home/account/.yaac", "run", "channel.sock"));
+  assert.equal(channelPathFor("/home/account/.hird", "linux"), path.join("/home/account/.hird", "run", "channel.sock"));
 });
 
 test("the Unix channel socket is private, separate, and a second listener cannot take it", { skip: process.platform === "win32" }, async (t) => {
@@ -220,7 +220,7 @@ test("a Claude hook's native session ID resolves through the provider instance i
   const { daemon, host } = await setup(t, [claude]);
   const initial = await host.request<ThreadSyncResult>("thread/sync");
   const thread = initial.changed!.find((row) => row.nativeId === sessionId)!;
-  assert.notEqual(thread.id, sessionId, "the hook ID is not the YAAC thread ID");
+  assert.notEqual(thread.id, sessionId, "the hook ID is not the HIRD thread ID");
   const { peer } = await direct(channelPathFor(daemon.config.home));
   await peer.call("channel/register", { name: "Claude hook" });
   assert.deepEqual(await peer.call<DialogOpenResult>("dialog/open", { ...dialog("unique"), nativeThreadId: sessionId }), {
@@ -420,22 +420,22 @@ test("layout validation rejects unsafe defaults, duplicate IDs, excessive depth,
   assert.equal(filesContain(home, SECRET), false);
 });
 
-test("yaacd channel registers over stdio and receives a dialog result", async (t) => {
+test("hirdd channel registers over stdio and receives a dialog result", async (t) => {
   const home = tmpHome();
-  const bundle = fileURLToPath(new URL("../../yaacd.mjs", import.meta.url));
+  const bundle = fileURLToPath(new URL("../../hirdd.mjs", import.meta.url));
   const bridge = spawn(process.execPath, ["--no-turbofan", bundle, "channel", "--name", "CLI integrator", "--description", "Built bundle"], {
-    env: { ...process.env, YAAC_HOME: home, YAAC_FAKE_PROVIDER: "1", YAAC_CODEX_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0", YAAC_IDLE_TIMEOUT_MS: "3000" },
+    env: { ...process.env, HIRD_HOME: home, HIRD_FAKE_PROVIDER: "1", HIRD_CODEX_PROVIDER: "0", HIRD_CLAUDE_PROVIDER: "0", HIRD_IDLE_TIMEOUT_MS: "3000" },
     stdio: ["pipe", "pipe", "inherit"],
   });
   const peer = new ChannelPeer(bridge.stdout, bridge.stdin);
-  const pid = path.join(home, "run", "yaacd.pid");
+  const pid = path.join(home, "run", "hirdd.pid");
   t.after(async () => {
     bridge.stdin.end();
     if (fs.existsSync(pid)) process.kill(Number(fs.readFileSync(pid, "utf8")), "SIGTERM");
     await until(() => !fs.existsSync(pid), "daemon exit");
     fs.rmSync(home, { recursive: true, force: true });
   });
-  const { channelId } = await peer.response<{ channelId: string }>("yaacd-channel-register");
+  const { channelId } = await peer.response<{ channelId: string }>("hirdd-channel-register");
   const host = await connectHost(socketPathFor(home));
   assert.ok(host.messages.some((m) => m.type === "response" && (m.result as { features?: string[] }).features?.includes("channels")));
   await peer.call("dialog/open", dialog("cli"));

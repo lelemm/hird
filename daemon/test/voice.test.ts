@@ -151,7 +151,7 @@ after(() => {
   for (const d of tmpDirs) fs.rmSync(d, { recursive: true, force: true });
 });
 function tmp(): string {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), "yaac-voice-test-"));
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "hird-voice-test-"));
   tmpDirs.push(d);
   return d;
 }

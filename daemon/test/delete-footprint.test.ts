@@ -6,7 +6,7 @@ import { captureDeleteFootprint, classifyDelete } from "../src/providers/delete-
 import { tmpHome } from "./helpers.js";
 
 test("native Delete read-back separates an intact session, its remaining companions, and complete removal", (t) => {
-  const home = tmpHome("yaac-delete-footprint-");
+  const home = tmpHome("hird-delete-footprint-");
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const store = path.join(home, "store");
   const transcript = path.join(store, "session.jsonl");
@@ -30,7 +30,7 @@ test("native Delete read-back separates an intact session, its remaining compani
 });
 
 test("native Delete read-back refuses a redirected directory and records newly appearing companions", (t) => {
-  const home = tmpHome("yaac-delete-companion-");
+  const home = tmpHome("hird-delete-companion-");
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const store = path.join(home, "store");
   const project = path.join(store, "project");

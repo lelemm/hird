@@ -5,13 +5,13 @@ import type { ProviderRegistry } from "../src/providers/registry.js";
 
 test("developer handoff retains source references and removes common private details", () => {
   const symptom = [
-    "/home/alice/private.txt failed in crates/yaac-core/src/client.rs:71",
+    "/home/alice/private.txt failed in crates/hird-core/src/client.rs:71",
     '"C:\\Users\\Alice Person\\private.txt" while connecting to https://private.example/path',
     "alice@example.com at 192.168.4.7 and 2001:db8::1, token=private-secret",
-    "yaac-12345678-1234-1234-1234-123456789abc",
+    "hird-12345678-1234-1234-1234-123456789abc",
   ].join("\n");
   assert.equal(redactTroubleshooting(symptom), [
-    "[local path] failed in crates/yaac-core/src/client.rs:71",
+    "[local path] failed in crates/hird-core/src/client.rs:71",
     "[local path] while connecting to [URL]",
     "[email] at [IP] and [IP], [credential]",
     "[ID]",

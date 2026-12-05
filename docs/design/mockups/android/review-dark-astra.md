@@ -31,7 +31,7 @@ Approval and notification actions read clearly. Files and Terminal repeatedly lo
 | [A03e](A03e-dark.png) | FIX | Show the moved rows under api and retain the Undo action above the footer. |
 | [A03f](A03f-dark.png) | FIX | Remove borders from the Project and Worktree fields. Leave the folder-following explanation visible. |
 | [A03g](A03g-dark.png) | FIX | Keep the actual working folder in the explanation and use borderless controls. |
-| [A04a](A04a-dark.png) | FIX | Replace the miniature generic approval app with YAAC’s medium-width strip and real thread. |
+| [A04a](A04a-dark.png) | FIX | Replace the miniature generic approval app with HIRD’s medium-width strip and real thread. |
 | [A04b](A04b-dark.png) | FIX | Anchor the two-line held-row card to the harness icon and retain the real landscape thread. |
 | [A05a](A05a-dark.png) | PASS | Approval choices, reason, Queue and the waiting hint read together. |
 | [A05b](A05b-dark.png) | FIX | Differentiate the expanded command and its deterministic danger label. Make the explanation agree with the actual command. |
@@ -67,7 +67,7 @@ Approval and notification actions read clearly. Files and Terminal repeatedly lo
 | [A13c](A13c-dark.png) | FIX | Use neutral command-mode text and keep Queue run on the normal action row. |
 | [A13d](A13d-dark.png) | FIX | Clearly disable sending during upload. Give separate choices for unknown image support and explain file fallback. |
 | [A13e](A13e-dark.png) | PASS | All three large-paste actions are visible. |
-| [A13f](A13f-dark.png) | FIX | Replace repeated launcher icons and YAAC labels with thread titles, targets, state and provider marks in the destination list. |
+| [A13f](A13f-dark.png) | FIX | Replace repeated launcher icons and HIRD labels with thread titles, targets, state and provider marks in the destination list. |
 | [A14a](A14a-dark.png) | FIX | Show the instance and account, available effort range and unavailable reason in the model list. |
 | [A14b](A14b-dark.png) | FIX | Remove the fabricated 38% price estimate and show the actual Ultrafast confirmation. |
 | [A14c](A14c-dark.png) | FIX | Keep high as effort and replace ask with Full access only in the mode position. |
@@ -81,14 +81,14 @@ Approval and notification actions read clearly. Files and Terminal repeatedly lo
 | [A17d](A17d-dark.png) | PASS | A harness-managed worker is read-only and offers Open parent. |
 | [A18a](A18a-dark.png) | FIX | Remove invented network providers, sites and models. Use fleet instance/account destinations and an explicit Native selection. |
 | [A18b](A18b-dark.png) | FIX | Label the Handoff destination. Explain what the destination receives; retain size, cutoff, preview and input. |
-| [A18c](A18c-dark.png) | FIX | Carry through the chosen destination, title, breadcrumb and full YAAC composer after the fork. |
+| [A18c](A18c-dark.png) | FIX | Carry through the chosen destination, title, breadcrumb and full HIRD composer after the fork. |
 | [A19a](A19a-dark.png) | FIX | Keep the source branch and destination clear; add the outcome-unknown recovery specified by the brief where applicable. |
 | [A20a](A20a-dark.png) | FIX | Remove the invented mesh receipt statistics. Show queue delivery and failure as quiet notices. |
 | [A20b](A20b-dark.png) | FIX | Use Ubuntu as the WSL target, leave the cached transcript readable and replace composer with Start it. |
 | [A20c](A20c-dark.png) | FIX | Keep Update now as the action and remove the prominent amber border around the banner. |
 | [A21a](A21a-dark.png) | PASS | The single notification offers Open, Allow once and Deny. |
 | [A21b](A21b-dark.png) | PASS | The summary shows three pending requests and a single Open. |
-| [A21c](A21c-dark.png) | PASS | The ongoing notification has Quit and the launcher uses the YAAC mark. |
+| [A21c](A21c-dark.png) | PASS | The ongoing notification has Quit and the launcher uses the HIRD mark. |
 | [A22a](A22a-dark.png) | FIX | Use the Commander search and catalogue hierarchy without decorative leading icons. |
 | [A22b](A22b-dark.png) | FIX | The filtered result offers one Fork command. Remove the extra overflow menu. |
 | [A22c](A22c-dark.png) | FIX | List the available model for the current harness at this Commander step. |
@@ -105,11 +105,11 @@ Approval and notification actions read clearly. Files and Terminal repeatedly lo
 | [A25a](A25a-dark.png) | FIX | Keep the thread header and make the selected browser tab distinct from its web content. |
 | [A25b](A25b-dark.png) | FIX | Show the process/project for each discovered port inside the normal tab shell. |
 | [A25c](A25c-dark.png) | FIX | Give the pinned Chat tab a clear unread mark and active browser tab a Restore action. |
-| [A25d](A25d-dark.png) | FIX | Restyle DevTools with neutral YAAC selection, while keeping the element picker and Styles. |
-| [A25e](A25e-dark.png) | FIX | Draw the JS prompt in YAAC’s theme. Preserve origin, input, Cancel and OK. |
+| [A25d](A25d-dark.png) | FIX | Restyle DevTools with neutral HIRD selection, while keeping the element picker and Styles. |
+| [A25e](A25e-dark.png) | FIX | Draw the JS prompt in HIRD’s theme. Preserve origin, input, Cancel and OK. |
 | [A26a](A26a-dark.png) | PASS | The viewer shows the image, zoom level, Reset and Close. |
 | [A26b](A26b-dark.png) | FIX | Use the actual harness logo in its attribution; remove the literal words “Claude mark”. |
-| [A26c](A26c-dark.png) | FIX | Keep diagram export actions above a rendered diagram, using YAAC neutral controls. |
+| [A26c](A26c-dark.png) | FIX | Keep diagram export actions above a rendered diagram, using HIRD neutral controls. |
 | [A27a](A27a-dark.png) | PASS | All eleven Settings pages are present and Back to threads is clear. |
 | [A27b](A27b-dark.png) | FIX | Make add/edit/remove and the WSL second-session note discoverable alongside target state. |
 | [A27c](A27c-dark.png) | FIX | Display the instance version, source and availability, and a route to add/edit/remove. |
@@ -231,7 +231,7 @@ The generation pass ran for 106 IDs. Four images stayed in place. For A01d I res
 | [A24e](A24e-dark.png) | FIX | Remove the contradictory ‘running’ activity above the exit-0 card and restore Claude · opus-5.5. |
 | [A25a](A25a-dark.png) | PASS | The browser keeps search-service, its tab, address and navigation together. |
 | [A25b](A25b-dark.png) | PASS | The target’s ports, processes and project paths appear in the new tab. |
-| [A25c](A25c-dark.png) | FIX | Restore the thread shell above the pinned Chat and keep full-screen tabs inside it, without a hamburger or generic YAAC bar. |
+| [A25c](A25c-dark.png) | FIX | Restore the thread shell above the pinned Chat and keep full-screen tabs inside it, without a hamburger or generic HIRD bar. |
 | [A25d](A25d-dark.png) | PASS | Full-height DevTools retains the tab identity and uses a neutral DOM selection. |
 | [A25e](A25e-dark.png) | FIX | The dialog is now dark. Restore the owning browser tab and thread identity behind it. |
 | [A26a](A26a-dark.png) | PASS | The full-screen image exposes zoom, Reset and Close. |

@@ -170,7 +170,7 @@ for (const testCase of [
       }) as typeof readFile;
       syncBuiltinESMExports();
     }
-    daemon = await startDaemon(home, { env: { YAAC_FAKE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0" } });
+    daemon = await startDaemon(home, { env: { HIRD_FAKE_PROVIDER: "0", HIRD_CODEX_PROVIDER: "0", HIRD_CLAUDE_PROVIDER: "0" } });
     sender = await client(daemon);
     fresh = await featureReader();
     assert.equal(daemon.core.thread(threadId)?.requestLedgerUnknown, blockLedger);
@@ -511,7 +511,7 @@ test("an approval and a question asked while no client is attached are delivered
   await a.close();
   await until(() => daemon.busy().pendingRequests === 1, "the approval to be pending");
   await sleep(300);
-  assert.equal(daemon.busy().pendingRequests, 1, "never answered or timed out by yaacd");
+  assert.equal(daemon.busy().pendingRequests, 1, "never answered or timed out by hirdd");
 
   const b = await client(daemon, "c_host", "laptop");
   const sync: any = await b.request("thread/sync", {});
@@ -571,7 +571,7 @@ test("resolved elsewhere: someone else answered, and answering it now is request
   await daemon.stop("test");
 });
 
-test("resolved by another YAAC client (on a turn no client drives)", async () => {
+test("resolved by another HIRD client (on a turn no client drives)", async () => {
   const home = tmpHome();
   const daemon = await startDaemon(home);
   const a = await client(daemon, "c_a", "host-a");
@@ -639,7 +639,7 @@ test("expired: the harness dropped it, or the turn was interrupted", async (t) =
   await assert.rejects(c.request("request/dismiss", { opId: opId(), threadId: t2.threadId, requestId: q.requestId }), { code: "request_not_pending" });
 });
 
-test("unknown: yaacd stopped between handing over an answer and its confirmation", async () => {
+test("unknown: hirdd stopped between handing over an answer and its confirmation", async () => {
   const home = tmpHome();
   const daemon = await startDaemon(home);
   const c = await client(daemon);
@@ -693,14 +693,14 @@ test("a secret answer reaches the harness but is never journaled or sent back in
   assert.ok(!received.includes(SECRET), "nothing the host received (and could cache) contains it");
   await c.close();
   await daemon.stop("test");
-  // Nothing yaacd wrote under its home contains it.
+  // Nothing hirdd wrote under its home contains it.
   const hits = grepTree(home, SECRET);
   assert.deepEqual(hits, []);
 });
 
 for (const state of ["waiting", "ended", "secret"] as const) {
   test(`a question from a daemon crash stays pending with its native turn ${state}`, async (t) => {
-    const home = tmpHome("yaac-question-crash-");
+    const home = tmpHome("hird-question-crash-");
     let close = async () => {};
     t.after(async () => {
       await close();
@@ -811,7 +811,7 @@ for (const state of ["waiting", "ended", "secret"] as const) {
 }
 
 test("a crash after queueing a recovered answer hands it over once under the original op id", async (t) => {
-  const home = tmpHome("yaac-question-handoff-");
+  const home = tmpHome("hird-question-handoff-");
   let close = async () => {};
   t.after(async () => {
     await close();

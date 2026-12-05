@@ -135,7 +135,7 @@ function input(t: string): ProviderInput {
 }
 
 test("codex: Fast and Ultrafast use the advertised per-turn service tier", async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "yaac-cx-fast-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hird-cx-fast-"));
   const fake = await FakeCodex.start(path.join(dir, "s.sock"));
   const provider = new CodexProvider(
     { config: { id: "pi_codex_fast", kind: "codex", enabled: true, backend: "auto" }, stateDir: path.join(dir, "state"), home: dir, env: {}, log: () => {} },

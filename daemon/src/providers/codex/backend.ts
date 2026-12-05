@@ -2,7 +2,7 @@
 // 1. use the daemon that is running; 2. otherwise start it with `codex app-server daemon start`
 // (under the instance's CODEX_HOME), then use it. An explicit socket is connect-only.
 //
-// yaacd starts a Codex daemon; it never stops, restarts, or updates one. Nothing in this file
+// hirdd starts a Codex daemon; it never stops, restarts, or updates one. Nothing in this file
 // runs `daemon stop`, `restart`, `update`, or `bootstrap`.
 
 import { execFile, spawn } from "node:child_process";
@@ -57,7 +57,7 @@ export function planEndpoint(opts: { socket?: string | null; env?: Record<string
 }
 
 /** The name of the instance-configuration (or process) variable that names the program. */
-export const CODEX_EXECUTABLE_VAR = "YAAC_CODEX_EXECUTABLE";
+export const CODEX_EXECUTABLE_VAR = "HIRD_CODEX_EXECUTABLE";
 
 function isExecutableFile(p: string): boolean {
   try {
@@ -71,7 +71,7 @@ function isExecutableFile(p: string): boolean {
 
 /**
  * Finds the installed `codex`: an explicit override, then `PATH`, then where Codex's own
- * installer puts it (`~/.local/bin`, and the standalone package under `CODEX_HOME`). `yaacd`
+ * installer puts it (`~/.local/bin`, and the standalone package under `CODEX_HOME`). `hirdd`
  * is often started by a non-login shell (`wsl.exe`, `ssh host cmd`) whose `PATH` leaves out
  * `~/.local/bin`, so `PATH` alone is not enough (P130). Returns the path as found, not its real
  * path: the launcher symlink is what Codex's updater repoints. Null when there is none.
@@ -181,7 +181,7 @@ export async function connectBackend(plan: EndpointPlan, opts: ConnectOptions): 
 
   // Is Codex installed, and new enough to have the daemon?
   const bin = nativeBin ?? plan.codexBin ?? findCodexExecutable(plan.env);
-  const notInstalled = { ok: false as const, status: "notInstalled" as const, message: "No Codex CLI was found on this target. Install the Codex CLI or set YAAC_CODEX_EXECUTABLE." };
+  const notInstalled = { ok: false as const, status: "notInstalled" as const, message: "No Codex CLI was found on this target. Install the Codex CLI or set HIRD_CODEX_EXECUTABLE." };
   if (!bin) return notInstalled;
   const env = withBinOnPath(plan.env, bin);
   const version = await opts.exec(bin, ["--version"], env, 20_000);
@@ -190,7 +190,7 @@ export async function connectBackend(plan: EndpointPlan, opts: ConnectOptions): 
   const found = (version.stdout || version.stderr).trim().split("\n")[0] ?? "";
   const daemonHelp = await opts.exec(bin, ["app-server", "daemon", "--help"], env, 20_000);
   if (daemonHelp.code !== 0) {
-    return { ok: false, status: "tooOld", message: `Codex is too old for YAAC · update Codex on this target (found ${found || "an unknown version"}, which has no app-server daemon)` };
+    return { ok: false, status: "tooOld", message: `Codex is too old for HIRD · update Codex on this target (found ${found || "an unknown version"}, which has no app-server daemon)` };
   }
 
   opts.log("no Codex daemon is running; starting one with `codex app-server daemon start`");

@@ -15,7 +15,7 @@ import { applyDelta } from "../src/session/items.js";
 
 export const FAKE = "pi_fake";
 
-export function tmpHome(prefix = "yaacd-test-"): string {
+export function tmpHome(prefix = "hirdd-test-"): string {
   // Short paths: Unix socket paths are limited in length.
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
@@ -24,7 +24,7 @@ export async function startDaemon(home: string, extra: Partial<DaemonConfig> = {
   return Daemon.start({
     home,
     build: "0.1.0+test",
-    env: { YAAC_FAKE_PROVIDER: "1", YAAC_CODEX_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0", ...(extra.env ?? {}) },
+    env: { HIRD_FAKE_PROVIDER: "1", HIRD_CODEX_PROVIDER: "0", HIRD_CLAUDE_PROVIDER: "0", ...(extra.env ?? {}) },
     idleTimeoutMs: 0,
     tempDir: path.join(home, "tmp"),
     coalesceMs: 5,
@@ -147,7 +147,7 @@ export class TestClient {
 
   async initialize(id = "c_test", host = "test-host", messageChunks = false, clientFeatures: string[] = []): Promise<any> {
     const result = await this.request("initialize", { protocol: { min: 1, max: 1 },
-      client: { name: "yaac-test", version: "0.0.0", id, host }, ...(messageChunks ? { messageChunks } : {}), ...(clientFeatures.length ? { clientFeatures } : {}) });
+      client: { name: "hird-test", version: "0.0.0", id, host }, ...(messageChunks ? { messageChunks } : {}), ...(clientFeatures.length ? { clientFeatures } : {}) });
     if (messageChunks && result.messageChunks === true) this.messageChunks = new MessageChunks();
     return result;
   }

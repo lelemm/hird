@@ -4,7 +4,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 public partial class SettingsView
 {
@@ -113,7 +113,7 @@ public partial class SettingsView
                         value.TextAlignment = TextAlignment.Right;
                         var textHeight = Metric("type.ui.line") + (caption.Length == 0 ? 0 : Metric("type.caption.line"));
                         value.Margin = new Thickness(Metric("space.l"), (nameHeight - textHeight) / 2, 0, 0);
-                        value.SetResourceReference(ForegroundProperty, "YaacMuted");
+                        value.SetResourceReference(ForegroundProperty, "HirdMuted");
                     }
                     else
                     {
@@ -154,7 +154,7 @@ public partial class SettingsView
         switch (kind)
         {
             case "toggle":
-                var toggle = new CheckBox { Style = (Style)FindResource("YaacSwitch"),
+                var toggle = new CheckBox { Style = (Style)FindResource("HirdSwitch"),
                     IsChecked = Flag(control, "on"), IsEnabled = control.Value("disabled").OptionalText() is null,
                     ToolTip = control.Value("disabled").OptionalText() };
                 var inset = 2 * DesignResources.Number("space.xs");
@@ -169,7 +169,7 @@ public partial class SettingsView
                 var pad = Metric("settings.choiceHitPad");
                 var label = PreferenceText(Str(control, "label"), "ui");
                 label.Name = "SettingName";
-                var choice = new Button { Content = label, Style = (Style)FindResource("YaacQuietButton"),
+                var choice = new Button { Content = label, Style = (Style)FindResource("HirdQuietButton"),
                     HorizontalContentAlignment = HorizontalAlignment.Right, Padding = new Thickness(pad, 0, pad, 0),
                     Margin = new Thickness(0, 0, -pad, 0), MaxWidth = Metric("settings.choiceMax") + 2 * pad };
                 choice.SetResourceReference(HeightProperty, "Design.control.height");
@@ -192,7 +192,7 @@ public partial class SettingsView
                 var label = PreferenceText(Str(control, "label"), "ui");
                 label.Name = "SettingName";
                 var action = new Button { Content = label,
-                    Style = (Style)FindResource("YaacQuietButton"), Padding = new Thickness(pad, 0, pad, 0),
+                    Style = (Style)FindResource("HirdQuietButton"), Padding = new Thickness(pad, 0, pad, 0),
                     Margin = new Thickness(0, 0, -pad, 0) };
                 action.SetResourceReference(HeightProperty, "Design.control.height");
                 action.Click += (_, _) => SendAction(command.Action);
@@ -213,7 +213,7 @@ public partial class SettingsView
             VerticalAlignment = VerticalAlignment.Center, LineStackingStrategy = LineStackingStrategy.BlockLineHeight };
         text.SetResourceReference(TextBlock.FontSizeProperty, "Design.type." + role + ".size");
         text.SetResourceReference(TextBlock.LineHeightProperty, "Design.type." + role + ".line");
-        text.SetResourceReference(TextBlock.ForegroundProperty, role == "caption" ? "YaacMuted" : "YaacText");
+        text.SetResourceReference(TextBlock.ForegroundProperty, role == "caption" ? "HirdMuted" : "HirdText");
         return text;
     }
 }

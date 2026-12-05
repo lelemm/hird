@@ -13,16 +13,16 @@ test("parseUmask reads what `umask` prints and refuses anything else", () => {
   }
 });
 
-test("restoreUserUmask applies YAAC_USER_UMASK and leaves the umask alone without it", { skip: process.platform === "win32" }, () => {
+test("restoreUserUmask applies HIRD_USER_UMASK and leaves the umask alone without it", { skip: process.platform === "win32" }, () => {
   const before = process.umask();
   try {
     process.umask(0o077);
-    assert.equal(restoreUserUmask({ YAAC_USER_UMASK: "0022" }), 0o022);
+    assert.equal(restoreUserUmask({ HIRD_USER_UMASK: "0022" }), 0o022);
     assert.equal(process.umask(), 0o022);
     process.umask(0o077);
     assert.equal(restoreUserUmask({}), undefined);
     assert.equal(process.umask(), 0o077, "no variable: unchanged");
-    assert.equal(restoreUserUmask({ YAAC_USER_UMASK: "garbage" }), undefined);
+    assert.equal(restoreUserUmask({ HIRD_USER_UMASK: "garbage" }), undefined);
     assert.equal(process.umask(), 0o077, "invalid: unchanged");
   } finally {
     process.umask(before);

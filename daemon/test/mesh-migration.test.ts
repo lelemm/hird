@@ -439,7 +439,7 @@ function legacyThread(home: string, id: string): string {
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, "thread.json"), JSON.stringify({
     id, native: `native-${id}`, instance: "pi_fake", kind: "fake", storeKey: null, cwd: home,
-    originKind: "yaac", createdAt: "2026-12-03T00:00:00Z", updatedAt: "2026-12-03T00:00:00Z",
+    originKind: "hird", createdAt: "2026-12-03T00:00:00Z", updatedAt: "2026-12-03T00:00:00Z",
   }));
   return dir;
 }

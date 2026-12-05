@@ -1,0 +1,114 @@
+[package]
+name = "hird-app"
+description = "The `hird` binary: the window (egui), and `hird hub` (headless)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "hird_app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "hird"
+path = "src/main.rs"
+
+[features]
+default = ["desktop", "glow", "wgpu", "hub"]
+# The desktop window and what it asks of a desktop OS: eframe and winit, the file dialogs
+# (rfd), the system clipboard (arboard), the system font scan, the updater's HTTPS client
+# (ureq). Without it the crate builds only the window controller that the WPF and
+# Android front ends drive (`view_protocol`); each missing piece is a hook in `platform`.
+# Android and the headless Linux hub build it with `default-features = false, features = ["hub"]`.
+desktop = ["dep:eframe", "dep:rfd", "dep:arboard", "dep:ureq", "dep:cpal", "dep:flate2", "dep:rustix", "dep:tar", "fontdb/fontconfig"]
+# The real hub: `hird hub` and attaching to it. Without it the binary runs only `--demo`
+# (a window-only build for UI work).
+hub = ["dep:hird-hub", "dep:ureq"]
+# Offline Windows capture only. The normal renderer-selection path remains in use.
+renderer-benchmark = ["preview", "glow", "wgpu", "hird-core/renderer-benchmark", "hird-winsys/renderer-benchmark"]
+preview = ["desktop", "dep:hird-preview"]
+# Development only: launch the WPF frontend beside hird.exe. The controller it shares
+# with Android is available independently of this feature.
+wpf-preview = ["desktop"]
+# Both renderers are built in and chosen at start (D128, docs/02-architecture.md#the-renderer):
+# OpenGL through glow, the default (smaller and lighter);
+glow = ["desktop", "eframe/glow"]
+# wgpu on Direct3D 12, Vulkan or OpenGL, and the software adapters (WARP on Windows) that
+# the window falls back to when the chosen renderer cannot start.
+wgpu = ["desktop", "eframe/wgpu", "dep:pollster"]
+
+[dependencies]
+tempfile = "3.10"
+hird-code = { path = "../hird-code" }
+hird-term = { path = "../hird-term" }
+hird-preview = { path = "../hird-preview", optional = true }
+hird-core = { path = "../hird-core" }
+hird-protocol = { path = "../hird-protocol" }
+hird-hub = { path = "../hird-hub", optional = true }
+serde.workspace = true
+serde_json.workspace = true
+url = "2.5"
+# `clipboard`: the system clipboard for copy and plain-text paste (egui-winit's arboard and,
+# on Wayland, smithay-clipboard).
+eframe = { version = "0.37.0", default-features = false, features = ["default_fonts", "accesskit", "wayland", "x11", "clipboard"], optional = true }
+# The UI library itself (pure Rust; eframe re-exports this same crate). The controller runs
+# egui's `Context` without a window, so it is needed in every build.
+egui = { version = "0.37.0", default-features = false, features = ["default_fonts"] }
+pulldown-cmark = { version = "0.13.0", default-features = false }
+png = "0.17"
+# The host's local UTC offset (D91: every time shown is in the local zone). Only the `clock`
+# feature: chrono plus iana-time-zone; no serde, no formatting tables.
+chrono = { version = "0.4.42", default-features = false, features = ["clock"] }
+# Rasterises the two harness logos (SVG path data) into alpha masks; no dependencies.
+zeno = { version = "0.3.3", default-features = false, features = ["eval", "std"] }
+# Attachments (docs/06-attachments.md), all used on worker threads only:
+# the system file picker (Windows: the common item dialog; Linux: the XDG desktop portal over
+# D-Bus, no GTK);
+rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"], optional = true }
+# the clipboard's file list (`CF_HDROP`; `text/uri-list` on X11 and Wayland), image and text;
+arboard = { version = "3.7.0", default-features = false, features = ["image-data", "wayland-data-control"], optional = true }
+# thumbnails decoded at display size (the formats the MVP sends as images);
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+# clipboard bytes go to the hub's draft store in base64 chunks.
+base64 = "0.22"
+# The in-app updater (D136, `updater`, worker threads only): one HTTPS client for GitHub's
+# latest release and the installer download. rustls on ring with the webpki root store, so it
+# cross-compiles to x86_64-pc-windows-gnu with no OpenSSL and no system TLS; no gzip, cookies,
+# or JSON features (serde_json parses).
+ureq = { version = "3.5.0", default-features = false, features = ["rustls"], optional = true }
+# The installer's SHA-256, checked against the release manifest (already used by the hub).
+sha2 = "0.10"
+unicode-segmentation = "1.13"
+pollster = { version = "1.0.3", optional = true }
+# Font discovery and import (`fonts`). Pure Rust; only the desktop scans the system's fonts.
+fontdb = { version = "0.24", default-features = false, features = ["fs", "memmap"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The desktop microphone uses ALSA on Linux.
+cpal = { version = "0.17.3", default-features = false, optional = true }
+# The desktop updater reads the release archive and checks install permissions without elevation.
+flate2 = { version = "1.1", optional = true }
+rustix = { version = "1.1", features = ["fs"], optional = true }
+tar = { version = "0.4", default-features = false, optional = true }
+
+[target.'cfg(windows)'.dependencies]
+hird-winsys = { path = "../hird-winsys" }
+raw-window-handle = "0.6"
+# The notification-area icon and its menu (D127). Windows only: no Linux backend is built
+# (its GTK one would pull in GTK; see docs/07-ui.md#the-tray).
+tray-icon = { version = "0.26.1", default-features = false }
+# The microphone for voice input in the controller (`voice_capture`, its own thread): WASAPI.
+# Android records in its own renderer.
+cpal = { version = "0.17.3", default-features = false, optional = true }
+
+[build-dependencies]
+# The Windows icon resource's 256 px image (build.rs).
+png = "0.17"
+
+[dev-dependencies]
+hird-transport = { path = "../hird-transport" }
+
+[lints]
+workspace = true

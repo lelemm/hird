@@ -1,5 +1,5 @@
 {
-  "name": "yaac-mermaid",
+  "name": "hird-mermaid",
   "private": true,
   "dependencies": {
     "@resvg/resvg-wasm": "2.6.2",

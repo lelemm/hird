@@ -1,4 +1,4 @@
-// A real temporary git worktree and an isolated yaacd. No harness or live daemon.
+// A real temporary git worktree and an isolated hirdd. No harness or live daemon.
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -11,7 +11,7 @@ import { startDaemon, TestClient, tmpHome } from "./helpers.js";
 const LIMIT = 4 * 1024 * 1024;
 
 function fixture(t: TestContext): string {
-  const root = tmpHome("yaac-files-");
+  const root = tmpHome("hird-files-");
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   return root;
 }
@@ -190,7 +190,7 @@ test("tree truncates after 5,000 sorted children outside a repository", async t 
 });
 
 test("daemon advertises Files and reconstructs bounded UTF-8 pages over the wire", async t => {
-  const home = tmpHome("yaacd-files-");
+  const home = tmpHome("hirdd-files-");
   const root = fixture(t);
   init(root);
   const file = path.join(root, "page.txt");

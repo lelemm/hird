@@ -15,8 +15,8 @@ for (const name of process.argv.slice(2)) {
     format: "esm",
     logLevel: "warning",
     banner: {
-      js: ['import { createRequire as __yaacCreateRequire } from "node:module";', "const require = __yaacCreateRequire(import.meta.url);"].join("\n"),
+      js: ['import { createRequire as __hirdCreateRequire } from "node:module";', "const require = __hirdCreateRequire(import.meta.url);"].join("\n"),
     },
-    define: { __YAAC_BUILD__: JSON.stringify("0.1.0+exp") },
+    define: { __HIRD_BUILD__: JSON.stringify("0.1.0+exp") },
   });
 }

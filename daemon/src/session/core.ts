@@ -144,8 +144,8 @@ const REQUEST_STORAGE_RETRY_MS = 500;
 /** How long a `now` delivery waits for an interrupted turn to end before giving up. */
 const NOW_INTERRUPT_WAIT_MS = 5000;
 /** A running turn whose harness has no such turn (its process is gone), as it is ended. */
-const LOST_TURN = "the harness is not running this turn: its process ended without saying so. YAAC ended the turn; nothing was sent again";
-const LOST_TURN_STOPPED = "its harness was no longer running the turn (its process had ended), so YAAC ended it";
+const LOST_TURN = "the harness is not running this turn: its process ended without saying so. HIRD ended the turn; nothing was sent again";
+const LOST_TURN_STOPPED = "its harness was no longer running the turn (its process had ended), so HIRD ended it";
 /** Summaries of older conversations handed out by `thread/older`, so their ids work. */
 const OLDER_MEMO_MAX = 5000;
 const DEFAULT_CAPS: DiscoveryCaps = { autoDiscover: true, enabled: true, maxAgeDays: 30, maxThreads: 50 };
@@ -275,8 +275,8 @@ export interface CoreMeshHooks {
 }
 
 /**
- * Capabilities a harness's own sub-agent (D151) never has in YAAC while it is read-only:
- * everything that would make YAAC a second writer, or change it in the harness.
+ * Capabilities a harness's own sub-agent (D151) never has in HIRD while it is read-only:
+ * everything that would make HIRD a second writer, or change it in the harness.
  */
 const SUBAGENT_WRITES: ReadonlySet<Capability> = new Set<Capability>([
   "voiceCall",
@@ -305,7 +305,7 @@ const SUBAGENT_WRITES: ReadonlySet<Capability> = new Set<Capability>([
 
 const METADATA_PENDING = "Codex thread metadata is not available yet.";
 
-/** The thread state a sub-agent's harness status stands for while YAAC runs no turn of it. */
+/** The thread state a sub-agent's harness status stands for while HIRD runs no turn of it. */
 function subagentState(status: string | undefined): ThreadSummary["state"] | null {
   if (status === "running") return "running";
   if (status === "completed") return "done";
@@ -344,7 +344,7 @@ function controlFor(holder: Holder, clientKey: string): { control: ThreadSummary
   if (holder.driver) {
     return holder.driver === clientKey
       ? { control: "mine", controlHolder: null }
-      : { control: "otherClient", controlHolder: holder.driverHost ?? "another YAAC client" };
+      : { control: "otherClient", controlHolder: holder.driverHost ?? "another HIRD client" };
   }
   return { control: "free", controlHolder: null };
 }
@@ -370,7 +370,7 @@ function sleepMs(ms: number): Promise<void> {
  * directory (D144). Only the harness receives it; the transcript shows the message as sent.
  */
 export function movedNote(from: string, to: string): string {
-  return `[YAAC] Your working directory is now ${to}. It was ${from}; paths earlier in this conversation refer to that folder.\n\n---\n\n`;
+  return `[HIRD] Your working directory is now ${to}. It was ${from}; paths earlier in this conversation refer to that folder.\n\n---\n\n`;
 }
 
 /**
@@ -421,7 +421,7 @@ function createdThreadId(legacyId: string): string {
   const hash = legacyId.slice(2);
   // A UUIDv8 derived from the same immutable binding as the legacy id.
   const variant = ((Number.parseInt(hash[16]!, 16) & 3) | 8).toString(16);
-  return `yaac-${hash.slice(0, 8)}-${hash.slice(8, 12)}-8${hash.slice(13, 16)}-${variant}${hash.slice(17, 20)}-${hash.slice(20)}`;
+  return `hird-${hash.slice(0, 8)}-${hash.slice(8, 12)}-8${hash.slice(13, 16)}-${variant}${hash.slice(17, 20)}-${hash.slice(20)}`;
 }
 
 function rpc(code: string, message: string, data?: unknown): RpcError {
@@ -490,7 +490,7 @@ export class Core {
   readonly clients = new Set<ClientLink>();
   /** Fires when running turns or pending requests change (idle tracking, hand-over). */
   readonly activity = new Emitter<void>();
-  /** Fires with a thread id whenever a thread becomes held by yaacd and idle. */
+  /** Fires with a thread id whenever a thread becomes held by hirdd and idle. */
   readonly heldAndIdle = new Emitter<string>();
   /** Fires with a checkout root whenever its git status changed (a commit, a push; the forge refreshes on it). */
   readonly gitChanged = new Emitter<string>();
@@ -544,7 +544,7 @@ export class Core {
   private olderMemo = new Map<string, { instance: string; store: string | null | undefined; info: NativeThreadInfo }>();
   private caps: DiscoveryCaps;
   private readonly capsFile: string;
-  /** Harness sessions the user deleted from YAAC only (D110): discovery leaves them out. */
+  /** Harness sessions the user deleted from HIRD only (D110): discovery leaves them out. */
   private readonly forgottenFile: string;
   private readonly standaloneDeleted = new Set<string>();
   private forgotten: Set<string>;
@@ -758,7 +758,7 @@ export class Core {
     if (readOnly) rt.external = { external: true, holder: "the agent that started it", takeOverBlocked: readOnly };
   }
 
-  /** The parent conversation of a harness sub-agent, when YAAC knows it. */
+  /** The parent conversation of a harness sub-agent, when HIRD knows it. */
   private subagentParent(rt: ThreadRuntime, record = rt.record): ThreadRuntime | undefined {
     const parent = record.nativeParent;
     if (!parent) return undefined;
@@ -794,7 +794,7 @@ export class Core {
 
   /**
    * The read-only reason of a harness sub-agent, as the provider stated it. Every sub-agent
-   * is read-only unless its provider says it can be continued from YAAC (no harness can yet).
+   * is read-only unless its provider says it can be continued from HIRD (no harness can yet).
    */
   private subagentReadOnly(rt: ThreadRuntime): string | null {
     const sub = rt.record.subagent;
@@ -832,7 +832,7 @@ export class Core {
       const ending = () => turn ? journal.entries().findLast(({ event }) => event.type === "turnCompleted" && event.turnId === turn)?.event : undefined;
       let end = ending();
       const knownOwn = turn && journal.entries().some(({ event }) => event.type === "turnStarted" && event.turnId === turn &&
-        (event.origin === "user" || event.origin === "mesh" || event.origin === "yaac")) ? turn : undefined;
+        (event.origin === "user" || event.origin === "mesh" || event.origin === "hird")) ? turn : undefined;
       // Without positive ownership evidence, leave a cold Codex turn unclassified. A
       // native id on a different store can name a completely different conversation.
       const canProbe = rt.record.kind !== "codex" || knownOwn !== undefined;
@@ -874,7 +874,7 @@ export class Core {
         r.state === "pending" && r.dismissStop && endings.has(r.dismissStop.turnId) ? [r.dismissStop.turnId] : []));
       for (const turnId of endingDismissals) await this.settleStoppedQuestionDismissals(rt, turnId);
       if (turn && rt.activeTurn === turn && running !== turn && !ended) {
-        this.noticeItem(rt, "warning", "YAAC could not verify whether the previous turn is still running. It remains open.");
+        this.noticeItem(rt, "warning", "HIRD could not verify whether the previous turn is still running. It remains open.");
       }
       for (const r of rt.requests.values()) {
         if (r.state === "resolved" && (r.meshQuestion?.answerOp || r.recoveredQuestion?.followup)) {
@@ -920,7 +920,7 @@ export class Core {
             await this.appendDurable(rt, { type: "itemStarted", item: this.raisedRequestItem(r) });
           }
         }
-        // An answer handed over but not confirmed: yaacd cannot tell whether it arrived.
+        // An answer handed over but not confirmed: hirdd cannot tell whether it arrived.
         if (r.state === "submitted") await this.setRequestState(rt, r, "unknown", null);
         else if (r.state === "pending" && this.isQuestion(r)) {
           // The turn ending during downtime does not answer its question.
@@ -934,18 +934,18 @@ export class Core {
           await this.setRequestState(rt, r, "expired", null);
         }
       }
-      // A queued message handed over when the previous daemon stopped: yaacd cannot tell
+      // A queued message handed over when the previous daemon stopped: hirdd cannot tell
       // whether the harness took it. It is shown, never re-sent.
       if (!rt.queueLedgerUnknown) {
         for (const q of rt.userQueue.filter((q) => q.dispatching)) {
-          await this.uncertainQueued(rt, q, "yaacd stopped during delivery.");
+          await this.uncertainQueued(rt, q, "hirdd stopped during delivery.");
         }
       }
       if (rt.activeTurn && !ended) await rt.saveRuntime();
       if (rt.activeTurn && ended) {
         const turnId = rt.activeTurn;
         const status = end?.type === "turnCompleted" ? end.status : "interrupted";
-        const error = end?.type === "turnCompleted" ? end.error ?? null : "yaacd stopped while the turn was running";
+        const error = end?.type === "turnCompleted" ? end.error ?? null : "hirdd stopped while the turn was running";
         const at = end?.type === "turnCompleted" && end.at ? end.at : new Date().toISOString();
         if (!end) await this.appendDurable(rt, { type: "turnCompleted", turnId, status, error, at });
         await this.settleStoppedQuestionDismissals(rt, turnId);
@@ -963,7 +963,7 @@ export class Core {
       for (const r of rt.requests.values()) await this.enqueueQuestionFollowup(rt, r);
       if (rt.record.standaloneDeleteIntent) {
         // Only read the original native scope. No startup path can execute
-        // Delete or remove YAAC history for an interrupted singleton.
+        // Delete or remove HIRD history for an interrupted singleton.
         const observed = await this.readStandaloneDelete(rt).catch((error) => {
           this.opts.log(`Could not reconcile standalone Delete for ${rt.id}: ${(error as Error).message}`);
           return undefined;
@@ -1000,7 +1000,7 @@ export class Core {
   /**
    * Builds the index from one instance's listing, under the discovery caps
    * (docs/05-threads.md#discovery-is-capped-by-age-and-by-number): the harness is asked newest
-   * first and stops early; a conversation YAAC did not create is indexed only within both caps,
+   * first and stops early; a conversation HIRD did not create is indexed only within both caps,
    * unless something keeps it. An index that holds more than the caps is trimmed by the same
    * rules. A failed or partial scan removes and trims nothing. A conversation in a project
    * whose thread discovery is off (P428) is never within the caps, and does not use them up.
@@ -1038,7 +1038,7 @@ export class Core {
       complete = false;
     }
     if (!current()) return;
-    // Which of the listed conversations are within the caps (yaacd applies them itself too).
+    // Which of the listed conversations are within the caps (hirdd applies them itself too).
     const keptNow = (info: NativeThreadInfo) => {
       const rt = this.threadByNative(id, info.native);
       return !!rt && this.neverCut(rt);
@@ -1127,14 +1127,14 @@ export class Core {
   }
 
   /**
-   * Never cut by the discovery caps: started by YAAC or an agent; kept by the host
-   * (`thread/keep`: pinned or muted there) or archived from YAAC; active now; part of a live
+   * Never cut by the discovery caps: started by HIRD or an agent; kept by the host
+   * (`thread/keep`: pinned or muted there) or archived from HIRD; active now; part of a live
    * orchestration.
    */
   neverCut(rt: ThreadRuntime): boolean {
     const r = rt.committedRecord;
     return (
-      r.originKind === "yaac" ||
+      r.originKind === "hird" ||
       !!r.spawnedBy ||
       this.kept.has(rt.id) ||
       this.requestProtectedByDelete(rt.id) ||
@@ -1171,14 +1171,14 @@ export class Core {
   }
 
   /**
-   * P428: a conversation YAAC did not start, in a project whose thread discovery is off, that
+   * P428: a conversation HIRD did not start, in a project whose thread discovery is off, that
    * the user did not move there (D144) or bring in by id. A harness sub-agent (D151) follows
    * its parent: out of the index when its parent is. What `neverCut` keeps is decided before.
    */
   private discoveryOff(rt: ThreadRuntime, depth = 0): boolean {
     if (this.projects.discoveryOff().length === 0) return false;
     const r = rt.committedRecord;
-    if (r.originKind === "yaac" || r.spawnedBy || r.placement || r.broughtIn) return false;
+    if (r.originKind === "hird" || r.spawnedBy || r.placement || r.broughtIn) return false;
     const parent = depth < 8 ? this.subagentParent(rt, r) : undefined;
     if (parent && parent !== rt) return !parent.deleted && !this.listed(parent, depth + 1);
     return this.folderDiscoveryOff(r.cwd, r.repo ?? null);
@@ -1245,7 +1245,7 @@ export class Core {
   }
 
   /**
-   * `thread/lookup`: by YAAC thread id or the harness's own id. Misses in the index ask each
+   * `thread/lookup`: by HIRD thread id or the harness's own id. Misses in the index ask each
    * harness directly, and what is found is brought into the index.
    */
   async lookup(client: ClientLink, p: ThreadLookupParams): Promise<ThreadLookupResult> {
@@ -1369,7 +1369,7 @@ export class Core {
       kind: instance.config.kind,
       native: info.native,
       cwd: info.cwd,
-      originKind: info.originKind === "yaac" ? "programmatic" : info.originKind,
+      originKind: info.originKind === "hird" ? "programmatic" : info.originKind,
       title: info.title ?? null,
       preview: info.preview ?? null,
       model: info.model ?? null,
@@ -1469,7 +1469,7 @@ export class Core {
       await creating;
       return this.createThread(instance, native, fields, fresh, storeKey, opening);
     }
-    const id = fields.originKind === "yaac" ? createdThreadId(legacyId) : legacyId;
+    const id = fields.originKind === "hird" ? createdThreadId(legacyId) : legacyId;
     const now = nowIso();
     const record: ThreadRecord = {
       id,
@@ -1522,7 +1522,7 @@ export class Core {
       try { await record(); }
       finally { this.finishPendingStart(instance, rt); }
     } catch (error) {
-      throw rpc("outcome_unknown", `the harness started the conversation but YAAC could not record the result: ${(error as Error).message}`);
+      throw rpc("outcome_unknown", `the harness started the conversation but HIRD could not record the result: ${(error as Error).message}`);
     }
   }
 
@@ -1664,7 +1664,7 @@ export class Core {
   }
 
   /**
-   * `project/setDiscovery` (P428): off, conversations YAAC did not start in the project leave
+   * `project/setDiscovery` (P428): off, conversations HIRD did not start in the project leave
    * the index unless something keeps them (`neverCut`, open, moved there, brought in by id) —
    * nothing is deleted from the harness; on, they come back. Either way a scan follows: it
    * files what discovery cut as capped and fills the number cap, or brings the project's
@@ -1703,7 +1703,7 @@ export class Core {
     });
   }
 
-  /** `thread/update`: YAAC's own flags of a thread. Stored on the target; pushed as `thread/updated`. */
+  /** `thread/update`: HIRD's own flags of a thread. Stored on the target; pushed as `thread/updated`. */
   async threadUpdate(client: ClientLink, p: ThreadUpdateParams): Promise<ThreadUpdateResult> {
     return this.ops.run("thread/update", p.opId, async () => {
       const rt = await this.findThread(p.threadId);
@@ -1723,7 +1723,7 @@ export class Core {
   }
 
   /**
-   * `thread/move` (D144): where YAAC lists a thread — a project on this target and, when it is
+   * `thread/move` (D144): where HIRD lists a thread — a project on this target and, when it is
    * in git, one checkout of its repository — and, under the provider's
    * `threadMoveWorkingDirectory`, the folder the agent works in from its next turn: the
    * project's folder, or the same place in the chosen checkout. Without the capability only
@@ -1747,7 +1747,7 @@ export class Core {
           await rt.saveRecord();
           this.updateIndex(rt);
           const back = this.summaryOf(rt).project?.displayName ?? rt.record.cwd;
-          this.noticeItem(rt, "moved", `Moved back to ${back} in YAAC · working directory unchanged`);
+          this.noticeItem(rt, "moved", `Moved back to ${back} in HIRD · working directory unchanged`);
         }
         return { thread: this.summaryFor(rt, client.key) };
       }
@@ -1803,7 +1803,7 @@ export class Core {
       this.noticeItem(
         rt,
         "moved",
-        workingDirectory ? `Moved to ${where} · working directory now ${workingDirectory}${running}` : `Moved to ${where} in YAAC · working directory unchanged`,
+        workingDirectory ? `Moved to ${where} · working directory now ${workingDirectory}${running}` : `Moved to ${where} in HIRD · working directory unchanged`,
       );
       // The agent works in a project's folder from its next turn: that folder, like a new thread's.
       const inst = this.registry.get(rt.record.instance);
@@ -1830,7 +1830,7 @@ export class Core {
         info.native,
         {
           cwd: info.cwd,
-          originKind: info.originKind === "yaac" ? "programmatic" : info.originKind,
+          originKind: info.originKind === "hird" ? "programmatic" : info.originKind,
           title: info.title ?? null,
           preview: info.preview ?? null,
           model: info.model ?? null,
@@ -1843,15 +1843,15 @@ export class Core {
         false, store,
       );
     } else {
-      // Keep YAAC's working directory for threads it started or explicitly moved.
+      // Keep HIRD's working directory for threads it started or explicitly moved.
       const r = rt.record;
       if (this.needsMetadata(rt)) {
         r.metadataPending = false;
         r.createdAt = info.createdAt;
         if (metadataWasPending) r.capped = isCapped;
-        if (r.originKind !== "yaac") r.originKind = info.originKind === "yaac" ? "programmatic" : info.originKind;
+        if (r.originKind !== "hird") r.originKind = info.originKind === "hird" ? "programmatic" : info.originKind;
       }
-      if (r.originKind !== "yaac" && info.cwd && !r.cwdMoved && !r.placement && info.cwd !== r.cwd) {
+      if (r.originKind !== "hird" && info.cwd && !r.cwdMoved && !r.placement && info.cwd !== r.cwd) {
         r.cwd = info.cwd;
         r.repo = null;
         r.repoResolved = false;
@@ -1878,7 +1878,7 @@ export class Core {
         if (r.nativeParent !== info.parent) r.nativeParentThreadId = undefined;
         r.nativeParent = info.parent;
         r.subagent = { ...info.subagent };
-        if (r.originKind !== "yaac") r.originKind = info.originKind === "yaac" ? "programmatic" : info.originKind;
+        if (r.originKind !== "hird") r.originKind = info.originKind === "hird" ? "programmatic" : info.originKind;
         await rt.saveRecord();
         this.linkSubagent(rt);
       }
@@ -2074,9 +2074,9 @@ export class Core {
 
   private nativeDeleteUnavailable(rt: ThreadRuntime, record = rt.record): string | null {
     switch (record.nativeDeleteInterrupted) {
-      case "removed": return "The session was deleted in the harness. YAAC kept its history.";
-      case "reported": return "The harness reported this session deleted. YAAC kept its history.";
-      case "unverified": return "YAAC could not verify whether the session is still available in the harness.";
+      case "removed": return "The session was deleted in the harness. HIRD kept its history.";
+      case "reported": return "The harness reported this session deleted. HIRD kept its history.";
+      case "unverified": return "HIRD could not verify whether the session is still available in the harness.";
       default: return null;
     }
   }
@@ -2229,7 +2229,7 @@ export class Core {
    * Preserve unverified storage and any request with a live delivery channel. */
   private requestCanSurviveHandover(rt: ThreadRuntime, rec: RequestRecord): boolean {
     if (rt.requestLedgerUnknown || (rec.turnId && rt.activeTurn === rec.turnId)) return false;
-    // YAAC-owned permission prompts intentionally outlive their asking turn.
+    // HIRD-owned permission prompts intentionally outlive their asking turn.
     if (rec.requestKind === "meshPermission") return false;
     if (this.isQuestion(rec)) return this.questionDismissal(rt, rec)?.kind === "local";
     if (!rec.turnId) return false;
@@ -2624,7 +2624,7 @@ export class Core {
           }
           // Native tool history identifies the original call even when its card was trimmed.
           if (nativeHistoryNeeded && item.kind === "toolCall" && item.tool === "mcp"
-              && (item.title === "yaac.wake_me_in" || item.title === "yaac: wake_me_in")) {
+              && (item.title === "hird.wake_me_in" || item.title === "hird: wake_me_in")) {
             const id = /Wake schedule ID: ([0-9a-f-]+)/.exec(item.output ?? "")?.[1];
             const schedule = id ? scheduleById.get(`wake-schedule:${id}`) : undefined;
             if (schedule?.turnId === item.turnId && !p.has(schedule.id)) p.upsert(schedule, item.id);
@@ -2673,7 +2673,7 @@ export class Core {
           const existing = p.get(item.id);
           if (existing?.kind === "meshSent" && item.kind === "meshSent") existing.receipt = item.receipt;
         }
-        // Requests: yaacd's own records are the authority on their state.
+        // Requests: hirdd's own records are the authority on their state.
         for (const r of rt.requests.values()) {
           if (missingBodies.has(r.itemId)) continue;
           const item = p.get(r.itemId) as (Item & { state?: string; resolution?: unknown }) | undefined;
@@ -2922,7 +2922,7 @@ export class Core {
       await this.refreshExternal(rt);
       await this.reconcileWorkflows(rt);
     }
-    // A harness sub-agent (D151) YAAC is not streaming is read again from the harness when it
+    // A harness sub-agent (D151) HIRD is not streaming is read again from the harness when it
     // is opened, as its parent may have moved it on since (a session in a terminal).
     if (!readOnly && rt.record.subagent && !rt.activeTurn && !rt.projectionLoading) rt.projection = null;
     const effective = readOnly ? undefined : await this.computeEffective(rt);
@@ -3003,7 +3003,7 @@ export class Core {
       const method = needs[c];
       return !method || typeof provider[method] === "function";
     });
-    // `threadMove` is yaacd's own (D144): any thread can be placed under another project.
+    // `threadMove` is hirdd's own (D144): any thread can be placed under another project.
     if (!eff.capabilities.includes("threadMove")) eff.capabilities.push("threadMove");
     // So is the in-use re-check (P388).
     if (!eff.capabilities.includes("threadCheckControl")) eff.capabilities.push("threadCheckControl");
@@ -3056,7 +3056,7 @@ export class Core {
 
   /**
    * `voiceCall/start` (docs/plan/voice-call.md): a speech-to-speech call with the thread from
-   * the host's SDP offer. The call acts in the thread, so it is refused where YAAC is not the
+   * the host's SDP offer. The call acts in the thread, so it is refused where HIRD is not the
    * thread's writer (invariant 9). Answer, state and transcripts go back to `view` only.
    */
   async voiceCallStart(view: ConnectionView, p: { opId?: unknown; threadId?: unknown; sdpOffer?: unknown; language?: unknown }) {
@@ -3096,7 +3096,7 @@ export class Core {
   /** Asks the provider who holds the thread. Only a positive `external` makes it read-only. */
   async refreshExternal(rt: ThreadRuntime, fresh = false): Promise<ExternalControl> {
     // A read-only harness sub-agent (D151) is held by the agent that started it: positive
-    // evidence of another writer, and nothing YAAC can take over.
+    // evidence of another writer, and nothing HIRD can take over.
     const readOnly = this.subagentReadOnly(rt);
     if (readOnly) {
       const sub: ExternalControl = { external: true, holder: "the agent that started it", takeOverBlocked: readOnly };
@@ -3161,7 +3161,7 @@ export class Core {
 
   /**
    * "Interrupt and take over" (P387): the holder's running turn is interrupted, on the user's
-   * confirmed request, then yaacd waits (bounded) for the harness to report it idle or gone.
+   * confirmed request, then hirdd waits (bounded) for the harness to report it idle or gone.
    * What it finds then is returned; a holder still busy refuses the takeover, and the request
    * is never sent again on its own (invariant 10).
    */
@@ -3249,7 +3249,7 @@ export class Core {
     if (rt.record.metadataPending && !answeringRequest) fail(METADATA_PENDING, null);
     const driver = rt.driver ?? rt.compactDriver;
     if (driver && (!client || driver.key !== client.key)) {
-      fail(`this thread is being driven from ${driver.host ?? "another YAAC client"}; it can only be watched`, driver.host);
+      fail(`this thread is being driven from ${driver.host ?? "another HIRD client"}; it can only be watched`, driver.host);
     }
   }
 
@@ -3285,7 +3285,7 @@ export class Core {
     }
   }
 
-  /** The model a thread's turns run on, as far as yaacd knows (null: the harness default). */
+  /** The model a thread's turns run on, as far as hirdd knows (null: the harness default). */
   private modelOf(rt: ThreadRuntime, record = rt.record): ModelId | null {
     return rt.effective?.applied?.model ?? record.model ?? null;
   }
@@ -3381,7 +3381,7 @@ export class Core {
         throw new NotActed(e as RpcError);
       }
       const { instance, provider } = usable;
-      // A thread started from YAAC starts in the root of its project's folder (D65).
+      // A thread started from HIRD starts in the root of its project's folder (D65).
       let cwd = p.cwd;
       if (p.project !== undefined && p.project !== null) {
         const project = this.projects.get(p.project);
@@ -3425,7 +3425,7 @@ export class Core {
         started.thread,
         {
           cwd,
-          originKind: "yaac",
+          originKind: "hird",
           title: (firstText?.text ?? "").split("\n")[0]!.slice(0, 80) || "New thread",
           preview: (firstText?.text ?? "").slice(0, 120),
           model: advertisedModel,
@@ -3482,7 +3482,7 @@ export class Core {
     }
   }
 
-  /** Journals the start of a turn yaacd asked for: `turnStarted`, then the user's message. */
+  /** Journals the start of a turn hirdd asked for: `turnStarted`, then the user's message. */
   private async turnBegan(rt: ThreadRuntime, turnId: TurnId, origin: TurnOrigin, parts: InputPart[], driver: Driver | null, items?: Item[], opId?: string, admission?: InputAdmission): Promise<void> {
     const began = this.turnBegins.get(rt);
     if (began?.turnId === turnId) return began.committed;
@@ -3566,7 +3566,7 @@ export class Core {
           if (!r.approval || r.state !== "pending") continue;
           const auto = this.automaticApproval(rt, r.approval, mode.id, null);
           if (!auto) continue;
-          await this.setRequestState(rt, r, "submitted", { by: "yaacd", answer: auto.answer, automatic: auto.automatic, at: nowIso() }, { automatic: auto.automatic }, true);
+          await this.setRequestState(rt, r, "submitted", { by: "hirdd", answer: auto.answer, automatic: auto.automatic, at: nowIso() }, { automatic: auto.automatic }, true);
           const refusal = await this.dispatchAutomatic(rt, r, auto.answer, provider);
           if (refusal) throw refusal;
         }
@@ -3588,13 +3588,13 @@ export class Core {
         this.append(rt, { type: "itemCompleted", item: notice(`Mode changed to ${mode.displayName} from ${p.sourceTitle} by you`, turn ?? "", "changed") });
         this.updateIndex(rt);
         if (resume) {
-          const text = "[YAAC notice] Your permission mode changed. Continue where you left off.";
+          const text = "[HIRD notice] Your permission mode changed. Continue where you left off.";
           rt.claimed = ownsClaim = false;
           try {
-            await this.submit(rt, { origin: "yaac", parts: [{ type: "text", text }], overrides: { mode: mode.id },
+            await this.submit(rt, { origin: "hird", parts: [{ type: "text", text }], overrides: { mode: mode.id },
               driver: { key: client.key, host: client.host }, journalItems: [notice(text, "", "resume")] }, "now");
           } catch (e) {
-            throw rpc("outcome_unknown", `Mode changed, but YAAC could not confirm the continuation: ${(e as Error).message}`);
+            throw rpc("outcome_unknown", `Mode changed, but HIRD could not confirm the continuation: ${(e as Error).message}`);
           }
         }
         return {};
@@ -3843,7 +3843,7 @@ export class Core {
       try { await rt.saveQueue(prospective, [entry]); }
       catch (error) {
         if (error instanceof PendingWriteUncertain) {
-          throw rpc("outcome_unknown", "YAAC could not confirm whether this message was queued. Check the original operation before sending again.", { opId, threadId: rt.id, queueAdmission: true });
+          throw rpc("outcome_unknown", "HIRD could not confirm whether this message was queued. Check the original operation before sending again.", { opId, threadId: rt.id, queueAdmission: true });
         }
         throw rpc("queue_not_saved", `Could not save this queued message: ${(error as Error).message}`);
       }
@@ -3852,7 +3852,7 @@ export class Core {
         this.mesh?.userMessageQueued?.(rt);
       }
       catch {
-        throw rpc("outcome_unknown", "The message was saved, but YAAC could not confirm its delivery. Check the original operation before sending again.", { opId, threadId: rt.id, queueAdmission: true });
+        throw rpc("outcome_unknown", "The message was saved, but HIRD could not confirm its delivery. Check the original operation before sending again.", { opId, threadId: rt.id, queueAdmission: true });
       }
       return entry;
     });
@@ -3866,12 +3866,12 @@ export class Core {
   }
 
   private queuedEntry(rt: ThreadRuntime, queueId: unknown): QueuedEntry {
-    if (rt.queueLedgerUnknown) throw notActed("pending_work_unknown", "YAAC is holding queued messages until it can read and reconcile their ledger.");
+    if (rt.queueLedgerUnknown) throw notActed("pending_work_unknown", "HIRD is holding queued messages until it can read and reconcile their ledger.");
     const e = rt.userQueue.find((q) => q.queueId === queueId);
     if (!e) throw notActed("queue_entry_not_found", `no queued message ${String(queueId)} in this thread (it may have been delivered)`);
     if (e.dispatching) throw notActed("queue_entry_not_found", "that message is being delivered now");
     if (this.answerHandoffPending(rt, e)) {
-      throw notActed("pending_work_unknown", "YAAC is still saving the recovered answer. The message cannot be changed yet.");
+      throw notActed("pending_work_unknown", "HIRD is still saving the recovered answer. The message cannot be changed yet.");
     }
     return e;
   }
@@ -4000,7 +4000,7 @@ export class Core {
           throw error;
         }
         await this.uncertainQueued(rt, entry, (error as Error).message);
-        throw rpc("outcome_unknown", "YAAC could not verify the queued message handoff. The operation will not be repeated automatically.");
+        throw rpc("outcome_unknown", "HIRD could not verify the queued message handoff. The operation will not be repeated automatically.");
       } finally {
         this.queueDeliveries.delete(rt);
         if (rt.canDispatch()) this.afterIdle(rt);
@@ -4059,7 +4059,7 @@ export class Core {
         writes.push(this.appendDurable(rt, { type: "itemCompleted", item }));
       }
       try { await Promise.all(writes); }
-      catch (error) { throw rpc("outcome_unknown", `The harness took the input but YAAC could not publish its transcript: ${error}`); }
+      catch (error) { throw rpc("outcome_unknown", `The harness took the input but HIRD could not publish its transcript: ${error}`); }
       await extra.onStarted?.(turn, "steered");
       return { turnId: turn, outcome: "steered" as TurnStartOutcome };
     }
@@ -4224,7 +4224,7 @@ export class Core {
   }
 
   /**
-   * Folder trust (D147): before YAAC starts a conversation in `cwd`, marks that folder trusted
+   * Folder trust (D147): before HIRD starts a conversation in `cwd`, marks that folder trusted
    * in the instance's harness — only when the folder belongs to a project the user created (by
    * the same rule that lists threads under projects), and once per folder (`FolderTrust`).
    * Resolves to the notice for the new thread, or null. Never throws: the thread starts anyway.
@@ -4284,7 +4284,7 @@ export class Core {
   /**
    * Stops a thread and holds it. The outcome is real: `stopped` (its turn ended),
    * `wasNotRunning`, or `didNotRespond` (the turn had not ended after `waitMs`; then, where
-   * yaacd owns the harness process, it attempts to end it).
+   * hirdd owns the harness process, it attempts to end it).
    */
   async stopAndHold(rt: ThreadRuntime, hold: ThreadHold, waitMs: number): Promise<{ outcome: "stopped" | "wasNotRunning" | "didNotRespond"; detail?: string }> {
     await this.setHold(rt, hold);
@@ -4312,9 +4312,9 @@ export class Core {
         this.noticeItem(rt, "stopped", `Stopped by ${hold.label}.`);
         return { outcome: "didNotRespond", detail: "its turn ended after force Stop" };
       }
-      return { outcome: "didNotRespond", detail: "YAAC could not confirm that the turn ended and the thread remains held" };
+      return { outcome: "didNotRespond", detail: "HIRD could not confirm that the turn ended and the thread remains held" };
     }
-    return { outcome: "didNotRespond", detail: "YAAC does not own this shared harness process. It could not confirm that the turn ended, and the thread remains held" };
+    return { outcome: "didNotRespond", detail: "HIRD does not own this shared harness process. It could not confirm that the turn ended, and the thread remains held" };
   }
 
   /**
@@ -4358,7 +4358,7 @@ export class Core {
   /**
    * Everything that can start work passes through here, one at a time per thread. "now": the
    * work must be dispatchable at once (a client's message), or it is rejected. "queue": it
-   * waits until the thread is held by yaacd and idle (agent-originated input).
+   * waits until the thread is held by hirdd and idle (agent-originated input).
    */
   private submit(rt: ThreadRuntime, work: Omit<Work, "resolve" | "reject">, mode: "now" | "queue"): Promise<TurnId> {
     return new Promise<TurnId>((resolve, reject) => {
@@ -4388,7 +4388,7 @@ export class Core {
     if (incomplete) {
       this.reconcilingQueues.add(rt);
       this.trackProviderEvent("reconciling queued delivery", this.uncertainQueued(rt, incomplete,
-        "YAAC recovered the queue without an acknowledgement for this delivery.")
+        "HIRD recovered the queue without an acknowledgement for this delivery.")
         .finally(() => { this.reconcilingQueues.delete(rt); }).then(() => this.pump(rt)));
       return;
     }
@@ -4532,7 +4532,7 @@ export class Core {
 
   /**
    * Queues agent-originated input for a thread. It is dispatched as a new turn (origin
-   * `mesh`, never presented as the user) once the thread is idle and held by yaacd — never
+   * `mesh`, never presented as the user) once the thread is idle and held by hirdd — never
    * spliced into a running turn, never handed to a thread another program has open.
    */
   enqueueAgentInput(threadId: string, dispatch: AgentDispatch): DispatchHandle {
@@ -4568,7 +4568,7 @@ export class Core {
     };
   }
 
-  /** Whether the thread is idle and provably held by yaacd (asks the harness now). */
+  /** Whether the thread is idle and provably held by hirdd (asks the harness now). */
   async isHeldAndIdle(threadId: string): Promise<boolean> {
     const rt = await this.requireThread(threadId);
     await this.refreshExternal(rt);
@@ -4589,7 +4589,7 @@ export class Core {
     return rt && !rt.deleted && !this.removedNativeBinding(rt) ? rt : undefined;
   }
 
-  /** A hook knows the native conversation key but may not know its YAAC thread id. */
+  /** A hook knows the native conversation key but may not know its HIRD thread id. */
   private threadForDialog(native: NativeId | undefined): ThreadRuntime | undefined {
     if (!native) return undefined;
     const matches = new Set(this.registry.all().flatMap(({ config }) => this.threadByNative(config.id, native) ?? []));
@@ -4608,7 +4608,7 @@ export class Core {
     return this.threadOpenings.get(rt)?.wait;
   }
 
-  /** Journals an item yaacd itself produced (mesh items), through the provider-item path. */
+  /** Journals an item hirdd itself produced (mesh items), through the provider-item path. */
   injectItem(threadId: string, type: "itemStarted" | "itemUpdated" | "itemCompleted", item: Item): void {
     const rt = this.requireLoadedThread(threadId);
     if (this.onProviderEvent(rt.record.instance, { type, thread: rt.record.native, item },
@@ -4725,7 +4725,7 @@ export class Core {
     return item?.kind === "agentMessage" ? item.text : "";
   }
 
-  /** Raises yaacd's own request (`meshPermission`): journaled durably, listed like any request. */
+  /** Raises hirdd's own request (`meshPermission`): journaled durably, listed like any request. */
   async raiseMeshRequest(threadId: string, requestId: string, request: RaisedRequest): Promise<void> {
     const rt = await this.requireThread(threadId);
     await this.recordProviderRequest(rt, { type: "requestRaised", thread: rt.record.native, turnId: rt.activeTurn ?? "", requestId, request, blocking: true });
@@ -4738,7 +4738,7 @@ export class Core {
     if (signal?.aborted) return Promise.resolve(null);
     let rec = rt.requests.get(requestId);
     if (!rec) {
-      if (!body) throw rpc("request_not_found", "YAAC could not confirm that this question was recorded.");
+      if (!body) throw rpc("request_not_found", "HIRD could not confirm that this question was recorded.");
       if (!rt.activeTurn) throw rpc("turn_not_running", "Ask the user from a running turn.");
       rec = {
         requestId, itemId: `request:${requestId}`, turnId: rt.activeTurn,
@@ -4755,14 +4755,14 @@ export class Core {
     }
     if (signal?.aborted) return null;
     const question = rec.meshQuestion;
-    if (!question) throw rpc("request_not_found", "This is not a YAAC question.");
+    if (!question) throw rpc("request_not_found", "This is not a HIRD question.");
     if (rec.state === "expired" || rec.state === "dismissed") return Promise.resolve(null);
     if (question.detached) {
       const message = rec.state === "resolved"
         ? "The user answered after the tool call ended. Their answer is sent as their next message."
         : question.answerIntent?.liveOffered
-          ? "The original tool may have received the answer. YAAC will not send it again without confirmation."
-          : "The question stays open in YAAC. Its answer will be sent as the user's next message.";
+          ? "The original tool may have received the answer. HIRD will not send it again without confirmation."
+          : "The question stays open in HIRD. Its answer will be sent as the user's next message.";
       throw rpc("question_pending", message);
     }
     if (rec.state !== "pending") {
@@ -4896,8 +4896,8 @@ export class Core {
     const answer = intent?.resolution.answer;
     if (!question || !intent || !answer || rec.state !== "pending") return "The question is no longer pending.";
     const saved = "Your answer is saved, and the question is still pending.";
-    const storage = `${saved} YAAC is recovering pending-work storage.`;
-    const closing = `${saved} YAAC is shutting down.`;
+    const storage = `${saved} HIRD is recovering pending-work storage.`;
+    const closing = `${saved} HIRD is shutting down.`;
     if (this.closingRequestStorage) return closing;
     const receiptId = { thread: threadDirName(rt.id), answer: sha256Hex(JSON.stringify([rec.requestId, intent.opId])) };
     const settleReceived = async () => {
@@ -4909,7 +4909,7 @@ export class Core {
         return await this.commitMeshAnswer(rt, rec, "live") ? null : storage;
       } catch (error) {
         this.opts.log(`thread ${rt.id}: could not read the live answer receipt: ${(error as Error).message}`);
-        return `${saved} YAAC could not verify whether the original tool received it.`;
+        return `${saved} HIRD could not verify whether the original tool received it.`;
       }
     };
     if (intent.liveOffered) {
@@ -4946,11 +4946,11 @@ export class Core {
       if (await within(receipt, NOW_INTERRUPT_WAIT_MS)) return rec.resolution ? null : storage;
       if (this.closingRequestStorage) return closing;
       const settled = await settleReceived();
-      return settled === undefined ? `${saved} YAAC has not received the original tool's acknowledgement.` : settled;
+      return settled === undefined ? `${saved} HIRD has not received the original tool's acknowledgement.` : settled;
     }
 
     if (intent.liveOffered) {
-      return `${saved} The original tool may have received the answer. YAAC will not send it in a new turn without confirmation.`;
+      return `${saved} The original tool may have received the answer. HIRD will not send it in a new turn without confirmation.`;
     }
 
     // Ending the tool normally (for example its deadline) allows the ordinary
@@ -4968,16 +4968,16 @@ export class Core {
       return storage;
     }
     const provider = this.registry.get(rt.record.instance)?.provider;
-    if (!provider?.lookupThread) return `${saved} YAAC could not verify the original harness session.`;
+    if (!provider?.lookupThread) return `${saved} HIRD could not verify the original harness session.`;
     const lookup = provider.lookupThread(rt.record.native).catch(() => null);
     const current = await within(lookup, NOW_INTERRUPT_WAIT_MS) ? await lookup : null;
-    if (current?.native !== rt.record.native) return `${saved} YAAC could not verify the original harness session.`;
+    if (current?.native !== rt.record.native) return `${saved} HIRD could not verify the original harness session.`;
     await this.refreshExternal(rt);
     // Another trigger can complete the same answer during the provider read.
     if (rec.state !== "pending") return rec.resolution ? null : "The question is no longer pending.";
     if (this.closingRequestStorage) return closing;
     if (rec.meshQuestion?.answerIntent?.liveOffered) {
-      return `${saved} The original tool may have received the answer. YAAC will not send it in a new turn without confirmation.`;
+      return `${saved} The original tool may have received the answer. HIRD will not send it in a new turn without confirmation.`;
     }
     if (this.questionWaiters.has(rec) && !rec.meshQuestion?.detached && rt.activeTurn === rec.turnId) {
       return `${saved} The original question reconnected.`;
@@ -4985,7 +4985,7 @@ export class Core {
     const changed = unavailable();
     if (changed) return `${saved} ${changed}`;
     if (provider !== this.registry.get(rt.record.instance)?.provider) {
-      return `${saved} YAAC could not verify the original harness session.`;
+      return `${saved} HIRD could not verify the original harness session.`;
     }
     if (rt.requestLedgerUnknown || rt.queueLedgerUnknown || this.requestStorage.has(rt)) return storage;
     if (this.retentionFencesThread(rt.id)) return `${saved} The thread is reserved by a retention operation.`;
@@ -5122,7 +5122,7 @@ export class Core {
   }
 
   /**
-   * Whether yaacd answers this request itself (P342), and with what: only a tool approval, only
+   * Whether hirdd answers this request itself (P342), and with what: only a tool approval, only
    * while the thread's mode — as the provider says the harness was in when it asked — is in the
    * `fullAccess` tier (P437; a mode without a tier: one the provider marks `skipsApprovals`),
    * never one the user's own rule forced, never in a thread another program holds. Questions, forms, logins and mesh permissions always reach the user.
@@ -5142,8 +5142,8 @@ export class Core {
   }
 
   /**
-   * Hands yaacd's own answer to a tool approval to the harness (P342); the request is already
-   * journaled `submitted` by yaacd. The harness's confirmation records it resolved `by: yaacd`.
+   * Hands hirdd's own answer to a tool approval to the harness (P342); the request is already
+   * journaled `submitted` by hirdd. The harness's confirmation records it resolved `by: hirdd`.
    * An answer that may have reached the harness remains uncertain until it confirms.
    */
   private approveAutomatically(rt: ThreadRuntime, rec: RequestRecord, answer: RequestResponse, source?: HarnessProvider | null): void {
@@ -5186,7 +5186,7 @@ export class Core {
     return rec.state === "resolved";
   }
 
-  /** Records the answer to a request yaacd raised itself. */
+  /** Records the answer to a request hirdd raised itself. */
   resolveOwnRequest(rt: ThreadRuntime, rec: RequestRecord, answer: RequestResponse, client: ClientLink | null,
     changes?: Partial<RequestRecord>, permission?: Omit<MeshPermissionDecision, "resolution">): Promise<void> {
     const resolution: RequestResolution = { by: client ? "client" : "elsewhere", at: nowIso(), answer };
@@ -5257,7 +5257,7 @@ export class Core {
       started.thread,
       {
         cwd: p.cwd,
-        originKind: "yaac",
+        originKind: "hird",
         title: p.title,
         preview: "",
         model: advertisedModel,
@@ -5294,7 +5294,7 @@ export class Core {
       const sessionId = await source.workerSessionId(parent.record.native);
       parentRef = {
         harness: parent.record.kind, instanceId: parent.record.instance,
-        yaacThreadId: parent.id, nativeThreadId: parent.record.native,
+        hirdThreadId: parent.id, nativeThreadId: parent.record.native,
         ...(sessionId === parent.record.native ? {} : { sessionId }),
       };
     } else if (!provider.workerSessionId) {
@@ -5306,7 +5306,7 @@ export class Core {
         const legacyId = threadIdFor(instance.config.kind, storeKey, instance.config.id, nativeThreadId);
         const thread: LaunchIdentity = {
           harness: instance.config.kind, instanceId: instance.config.id,
-          yaacThreadId: this.boundThread(legacyId)?.id ?? createdThreadId(legacyId),
+          hirdThreadId: this.boundThread(legacyId)?.id ?? createdThreadId(legacyId),
           nativeThreadId,
           ...(sessionId === nativeThreadId ? {} : { sessionId }),
         };
@@ -5373,7 +5373,7 @@ export class Core {
     while (rt.activeTurn === turn && Date.now() < deadline) await sleepMs(50);
     if (this.closing || rt.activeTurn !== turn) return;
     await this.endLostTurn(rt, turn, NOW_INTERRUPT_WAIT_MS).catch(() => false);
-    if (!this.closing && rt.activeTurn === turn && !rt.deleted) this.noticeItem(rt, "warning", "YAAC could not confirm that the turn ended after Stop. It remains open.");
+    if (!this.closing && rt.activeTurn === turn && !rt.deleted) this.noticeItem(rt, "warning", "HIRD could not confirm that the turn ended after Stop. It remains open.");
   }
 
   private steeredMessage(turnId: TurnId, parts: InputPart[], opId?: string, source?: MessageSource): Item {
@@ -5411,7 +5411,7 @@ export class Core {
           this.appendDurable(rt, { type: "itemCompleted", item }),
         ]);
       } catch (error) {
-        throw rpc("outcome_unknown", `The harness took the input but YAAC could not publish its transcript: ${error}`);
+        throw rpc("outcome_unknown", `The harness took the input but HIRD could not publish its transcript: ${error}`);
       }
       return {};
     });
@@ -5469,7 +5469,7 @@ export class Core {
     if (existing) return existing;
     const repair: NonNullable<ReturnType<typeof this.requestStorage.get>> = {};
     this.requestStorage.set(rt, repair);
-    this.requestStorageNotice(rt, "Request storage is stalled. YAAC will keep the request and retry saving it.");
+    this.requestStorageNotice(rt, "Request storage is stalled. HIRD will keep the request and retry saving it.");
     for (const read of this.projectionReaders.get(rt) ?? []) read();
     this.scheduleRequestStorageRetry();
     return repair;
@@ -5576,7 +5576,7 @@ export class Core {
     const entries = this.journalOf(rt).entries();
     const opened = entries.findIndex(({ event }) => event.type === "itemStarted" && event.item.id === rec.itemId);
     const ended = entries.some(({ event }) => event.type === "turnCompleted" && event.turnId === rec.turnId);
-    // A later top-level turn proves that a YAAC tool bound to the old turn
+    // A later top-level turn proves that a HIRD tool bound to the old turn
     // cannot reconnect, even if that turn's completion did not reach the log.
     const superseded = rec.meshQuestion && opened >= 0 && rt.activeTurn !== rec.turnId
       && entries.some(({ event }, at) => at > opened && event.type === "turnStarted" && event.turnId !== rec.turnId);
@@ -5622,7 +5622,7 @@ export class Core {
     const journal = this.journalOf(rt);
     const journalItem = journal.itemStateAt(rec.itemId, journal.headSeq);
     const opening = journalItem ?? this.requestCardFromLedger(rec);
-    if (opening?.kind !== "request") throw notActed("pending_work_unknown", "YAAC could not read the saved question.");
+    if (opening?.kind !== "request") throw notActed("pending_work_unknown", "HIRD could not read the saved question.");
     const event: ThreadEvent = !journalItem || journal.hasRetainedRequest(rec.itemId)
       ? { type: "itemCompleted", item: { ...opening, state: "dismissed", status: "completed", dismissible: undefined, dismissStopsTurn: undefined, resolution } }
       : { type: "requestChanged", requestId: rec.requestId, itemId: rec.itemId, state: "dismissed", resolution };
@@ -5666,20 +5666,20 @@ export class Core {
       const plan = await this.editRequests(rt, async () => {
         if (writer) this.checkWriter(writer, client, true, true);
         if (rt.requestLedgerUnknown || this.requestStorage.has(rt)) {
-          throw notActed("pending_work_unknown", "YAAC is recovering the saved request. Try again after storage recovers.");
+          throw notActed("pending_work_unknown", "HIRD is recovering the saved request. Try again after storage recovers.");
         }
         const rec = rt.requests.get(p.requestId);
         if (!rec || !this.isQuestion(rec) || rec.state !== "pending" || rec.dismissStop) {
           throw notActed("request_not_pending", "This question or form is no longer awaiting a decision.");
         }
         const available = this.questionDismissal(rt, rec);
-        if (!available) throw notActed("capability_missing", "The original question may still be active but YAAC cannot decline it there.");
+        if (!available) throw notActed("capability_missing", "The original question may still be active but HIRD cannot decline it there.");
         if (available.kind === "stop" && p.stopTurnId !== available.turnId) {
           throw notActed("turn_mismatch", "Dismissing this question would stop its turn. Confirm that before continuing.");
         }
         if (rec.meshQuestion?.answerIntent && (this.meshAnswerWork.has(rec) || rt.queueLedgerUnknown
           || rt.userQueue.some(entry => entry.queueId === `q_${rec.requestId}`))) {
-          throw notActed("question_pending", "YAAC is checking the saved answer's handoff. No dismissal was sent.");
+          throw notActed("question_pending", "HIRD is checking the saved answer's handoff. No dismissal was sent.");
         }
         const intent = rec.meshQuestion?.answerIntent;
         if (intent?.liveOffered && (this.acknowledgedQuestionAnswers.has(rec) || hasQuestionReceipt(this.opts.home, {
@@ -5704,7 +5704,7 @@ export class Core {
           }
         } catch (error) {
           if (error instanceof NotActed) throw error;
-          throw rpc("outcome_unknown", "YAAC could not verify that the dismissal was recorded. It will not send it again.", identity);
+          throw rpc("outcome_unknown", "HIRD could not verify that the dismissal was recorded. It will not send it again.", identity);
         }
         return { available, rec, stopAlreadyRequested };
       });
@@ -5723,7 +5723,7 @@ export class Core {
         const deadline = Date.now() + NOW_INTERRUPT_WAIT_MS;
         while (rec.state === "pending" && Date.now() < deadline) await sleepMs(25);
         if (rec.state !== "dismissed") {
-          throw rpc("outcome_unknown", "YAAC recorded that you declined, but could not confirm that the asking turn stopped. It will not stop the turn again automatically.", identity);
+          throw rpc("outcome_unknown", "HIRD recorded that you declined, but could not confirm that the asking turn stopped. It will not stop the turn again automatically.", identity);
         }
       } else if (available.kind === "decline") {
         try { declineReceipt = Promise.resolve(available.send()).then(() => true, () => false); }
@@ -5734,7 +5734,7 @@ export class Core {
       if (!rt.pendingRequestCount()) this.mesh?.holdReleased?.(rt);
       if (rt.canDispatch()) this.afterIdle(rt);
       if (declineReceipt && !await declineReceipt) {
-        throw rpc("outcome_unknown", "Your dismissal was recorded. YAAC could not confirm delivery to the harness and will not send it again.", identity);
+        throw rpc("outcome_unknown", "Your dismissal was recorded. HIRD could not confirm delivery to the harness and will not send it again.", identity);
       }
       return {};
     });
@@ -5755,14 +5755,14 @@ export class Core {
       const rt = await this.findThread(p.threadId);
       if (!rt || rt.deleted) throw notActed("thread_not_found", `no thread ${String(p.threadId)} on this target`);
       if (this.requestStorage.has(rt)) {
-        throw notActed("pending_work_unknown", "YAAC is recovering request storage. Answer after storage recovers.");
+        throw notActed("pending_work_unknown", "HIRD is recovering request storage. Answer after storage recovers.");
       }
       if (rt.requestLedgerUnknown) {
         await this.editRequests(rt, async () => { rt.retryRequestLedger(); });
       }
       const rec = rt.requests.get(p.requestId);
       if (!rec) {
-        if (rt.requestLedgerUnknown) throw notActed("pending_work_unknown", "YAAC is recovering request storage. Answer after storage recovers.");
+        if (rt.requestLedgerUnknown) throw notActed("pending_work_unknown", "HIRD is recovering request storage. Answer after storage recovers.");
         throw notActed("request_not_found", `no request ${String(p.requestId)} in this thread`);
       }
       // A read-only harness sub-agent's request (D162) is answered by whoever may write to its
@@ -5777,7 +5777,7 @@ export class Core {
       if (!this.requestCardFromLedger(rec)) {
         const journal = this.journalOf(rt);
         if (journal.itemStateAt(rec.itemId, journal.headSeq)?.kind !== "request") {
-          throw notActed("pending_work_unknown", "YAAC could not read this saved request. Check its status before answering.");
+          throw notActed("pending_work_unknown", "HIRD could not read this saved request. Check its status before answering.");
         }
       }
       if (!p.response || p.response.requestKind !== rec.requestKind) {
@@ -5792,7 +5792,7 @@ export class Core {
         }
       }
       if (rec.requestKind === "meshPermission") {
-        // yaacd's own request: answered by the mesh, never by the harness.
+        // hirdd's own request: answered by the mesh, never by the harness.
         if (!this.mesh) throw notActed("capability_missing", "the agent mesh is not available");
         await this.mesh.respond(rt, rec, p.response, client);
         return {};
@@ -5806,16 +5806,16 @@ export class Core {
         await this.editRequests(rt, async () => {
           if (rec.state !== "pending" || !rec.meshQuestion) throw notActed("request_not_pending", `the request is ${rec.state}`);
           if (rec.meshQuestion.answerIntent) {
-            throw notActed("question_pending", "An answer is already saved for this question. YAAC is waiting to deliver it.");
+            throw notActed("question_pending", "An answer is already saved for this question. HIRD is waiting to deliver it.");
           }
           if (rt.requestLedgerUnknown || this.requestStorage.has(rt)) {
-            throw notActed("pending_work_unknown", "YAAC is recovering request storage. Answer after storage recovers.");
+            throw notActed("pending_work_unknown", "HIRD is recovering request storage. Answer after storage recovers.");
           }
           const meshQuestion = { ...rec.meshQuestion, answerIntent: { opId: p.opId, resolution } };
           const submittedBy = { key: client.key, host: client.host, ...(source ? { source } : {}) };
           try { await this.saveObservedRequest(rt, { ...rec, meshQuestion, submittedBy }); }
           catch {
-            throw rpc("outcome_unknown", "YAAC could not confirm that your answer was saved. Check the original operation before sending again.", identity);
+            throw rpc("outcome_unknown", "HIRD could not confirm that your answer was saved. Check the original operation before sending again.", identity);
           }
           Object.assign(rec, { meshQuestion, submittedBy });
         });
@@ -5830,8 +5830,8 @@ export class Core {
       if (rt.record.nativeDeleteInterrupted || verifiedRemoved) {
         const detail = verifiedRemoved || rt.record.nativeDeleteInterrupted === "removed" ? "The harness session was removed."
           : rt.record.nativeDeleteInterrupted === "reported" ? "The harness reported this session deleted."
-            : "YAAC could not verify that the harness session is still available.";
-        throw notActed("provider_unavailable", `${detail} The request is preserved in YAAC's history.`);
+            : "HIRD could not verify that the harness session is still available.";
+        throw notActed("provider_unavailable", `${detail} The request is preserved in HIRD's history.`);
       }
       let provider: HarnessProvider;
       try {
@@ -5840,7 +5840,7 @@ export class Core {
         throw new NotActed(e as RpcError);
       }
       if (this.requestStorage.has(rt) || (rec.recoveredQuestion && rt.requestLedgerUnknown)) {
-        throw notActed("pending_work_unknown", "YAAC is recovering request storage. Answer after storage recovers.");
+        throw notActed("pending_work_unknown", "HIRD is recovering request storage. Answer after storage recovers.");
       }
       if (rec.recoveredQuestion) {
         const pendingInHarness = () => provider.hasPendingRequest?.(rt.record.native, rec.requestId);
@@ -5861,7 +5861,7 @@ export class Core {
           return {};
         }
         if (live === false) {
-          throw notActed("provider_unavailable", "The harness has not made this question available to YAAC again. It is still pending.");
+          throw notActed("provider_unavailable", "The harness has not made this question available to HIRD again. It is still pending.");
         }
       }
       // Journaled (without the answer) before it is handed over.
@@ -5910,7 +5910,7 @@ export class Core {
       const lookup = provider.lookupThread(rt.record.native).catch(() => null);
       const current = await within(lookup, NOW_INTERRUPT_WAIT_MS) ? await lookup : null;
       if (!current || current.native !== rt.record.native) {
-        throw notActed("provider_unavailable", "YAAC could not verify the original harness session. The question is still pending.");
+        throw notActed("provider_unavailable", "HIRD could not verify the original harness session. The question is still pending.");
       }
     }
     const journal = this.journalOf(rt);
@@ -5918,14 +5918,14 @@ export class Core {
       ?? (await this.ensureProjection(rt)).get(rec.itemId);
     if (rec.state !== "pending") throw notActed("request_not_pending", `the request is ${rec.state}`, { state: rec.state });
     if (rt.deleted || rt.record.nativeDeleteInterrupted || this.storeAway(rt) || this.registry.get(rt.record.instance)?.provider !== provider) {
-      throw notActed("provider_unavailable", "YAAC could not verify the harness session. The question is still pending.");
+      throw notActed("provider_unavailable", "HIRD could not verify the harness session. The question is still pending.");
     }
     if (rt.requestLedgerUnknown || rt.queueLedgerUnknown || this.requestStorage.has(rt)) {
-      throw notActed("pending_work_unknown", "YAAC is recovering pending work. Answer after storage recovers.");
+      throw notActed("pending_work_unknown", "HIRD is recovering pending work. Answer after storage recovers.");
     }
     this.checkWriter(rt, client, true);
     if (item?.kind !== "request" || item.requestKind !== "question") {
-      throw notActed("provider_unavailable", "YAAC could not recover the original question. It is still pending.");
+      throw notActed("provider_unavailable", "HIRD could not recover the original question. It is still pending.");
     }
     const body: QuestionRequest = { questions: item.questions };
     let answer: RequestResponse;
@@ -5944,7 +5944,7 @@ export class Core {
       this.watchRequestStorage(rt);
     }
     if (!rec.recoveredQuestion?.followup?.queued) {
-      throw rpc("outcome_unknown", "YAAC could not yet confirm the recovered answer was queued. Check the original operation before sending again.", { opId: p.opId });
+      throw rpc("outcome_unknown", "HIRD could not yet confirm the recovered answer was queued. Check the original operation before sending again.", { opId: p.opId });
     }
   }
 
@@ -5972,7 +5972,7 @@ export class Core {
     if (unavailable) {
       // Its history is in a store the instance does not lead to now (P10, P300).
     } else if (!srcInst?.provider || !(srcInst.descriptor.capabilities ?? []).includes("threadRead")) {
-      unavailable = "this thread's provider cannot read its history back, so YAAC will not fork it";
+      unavailable = "this thread's provider cannot read its history back, so HIRD will not fork it";
     } else if (!fs.existsSync(src.record.cwd)) {
       unavailable = `the working directory ${src.record.cwd} no longer exists on this target`;
     } else {
@@ -6161,7 +6161,7 @@ export class Core {
         native,
         {
           cwd: src.record.cwd,
-          originKind: "yaac",
+          originKind: "hird",
           forkedFrom: src.id,
           ...(linkedChildren && { linkedChildren }),
           title: `${src.record.titleOverride ?? src.record.generatedTitle ?? src.record.title ?? "Thread"} (fork)`,
@@ -6184,7 +6184,7 @@ export class Core {
 
   /**
    * A handoff fork: the transcript is rendered from the harness's store and written to
-   * `~/.yaac/handoffs/` before anything is sent; the destination conversation is created with
+   * `~/.hird/handoffs/` before anything is sent; the destination conversation is created with
    * the fixed preamble in front of the user's first message; the new thread journals the
    * `handoff` item (the frozen transcript) before its first turn.
    */
@@ -6229,13 +6229,13 @@ export class Core {
       started.thread,
       {
         cwd: src.record.cwd,
-        originKind: "yaac",
+        originKind: "hird",
         forkedFrom: src.id,
         ...(linkedChildren && { linkedChildren }),
         handoffTranscript: file,
         title,
         // The harness titles the conversation from its first message, which starts with the
-        // preamble: YAAC names it after its source instead.
+        // preamble: HIRD names it after its source instead.
         titleOverride: title,
         preview: (firstText?.text ?? "").slice(0, 120),
         model: advertisedModel,
@@ -6318,7 +6318,7 @@ export class Core {
   private retentionWorkBlockers(rt: ThreadRuntime, unsettledSenders: ReadonlySet<string>): Array<{ code: string; detail: string }> {
     const blockers: Array<{ code: string; detail: string }> = [];
     if (rt.requestLedgerUnknown || rt.queueLedgerUnknown || this.requestStorage.has(rt) || this.requestWrites.has(rt) || this.queueWrites.has(rt)) {
-      blockers.push({ code: "pending_work_unknown", detail: "YAAC could not reconcile this thread's pending-work ledger." });
+      blockers.push({ code: "pending_work_unknown", detail: "HIRD could not reconcile this thread's pending-work ledger." });
     }
     if (this.arrivingRequests.has(rt) || this.providerIngress?.hasPendingRequest(rt.record.instance, rt.record.storeKey, rt.record.native)
       || [...rt.requests.values()].some(({ state }) => state !== "resolved" && state !== "expired" && state !== "dismissed")
@@ -6447,7 +6447,7 @@ export class Core {
       if (!rt) return;
       if (hooks.deleteWork(member.address) !== member.work || rt.record.instance !== member.instance
         || rt.record.native !== member.observation.info.native || rt.record.storeKey !== member.storeKey) {
-        throw rpc("outcome_unknown", "A reviewed thread changed before its YAAC history could be removed.");
+        throw rpc("outcome_unknown", "A reviewed thread changed before its HIRD history could be removed.");
       }
     };
     for (const entry of entries) check(entry);
@@ -6455,7 +6455,7 @@ export class Core {
   }
 
   releaseFamily(command: HousekeepingCommandRef): void {
-    if (this.admissionStopped) throw rpc("internal_error", "yaacd is stopping");
+    if (this.admissionStopped) throw rpc("internal_error", "hirdd is stopping");
     for (const address of this.retention.release(command)) {
       const rt = this.thread(address.slice(address.indexOf("/") + 1));
       if (!rt) continue;
@@ -6465,7 +6465,7 @@ export class Core {
   }
 
   private trackFamilyWork<T>(run: () => Promise<T>): Promise<T> {
-    if (this.admissionStopped) return Promise.reject(rpc("internal_error", "yaacd is stopping"));
+    if (this.admissionStopped) return Promise.reject(rpc("internal_error", "hirdd is stopping"));
     const work = Promise.resolve().then(run).finally(() => this.familyWork.delete(work));
     this.familyWork.add(work);
     return work;
@@ -6662,7 +6662,7 @@ export class Core {
         rt.record.protectedArchive = stopReason ? true : undefined;
         await rt.saveRecord();
         this.updateIndex(rt);
-        if (stopReason) throw rpc("retention_stopped", `${stopReason} The harness archived the session. YAAC kept it visible.`);
+        if (stopReason) throw rpc("retention_stopped", `${stopReason} The harness archived the session. HIRD kept it visible.`);
         return {};
       });
     });
@@ -6697,7 +6697,7 @@ export class Core {
   private async requireRetentionSingleton(rt: ThreadRuntime, action: "archive" | "restore" | "delete",
     evidence?: Map<string, NativeDeleteMember>): Promise<void> {
     const root = this.mesh?.addressOf?.(rt.id);
-    if (!root) throw notActed("family_confirmation_required", "YAAC could not verify that this thread has no workers.");
+    if (!root) throw notActed("family_confirmation_required", "HIRD could not verify that this thread has no workers.");
     const reviewed = await this.familyForecast({ root, action }, undefined, evidence);
     const blocker = reviewed.blockers[0] ?? reviewed.members.flatMap((member) => member.blockers)[0];
     if (blocker) throw notActed(blocker.code, blocker.detail);
@@ -6763,7 +6763,7 @@ export class Core {
 
   /**
    * `thread/delete` (D110). The native call precedes local removal. If work
-   * arrives inside that call, reconcile the native outcome and keep the YAAC
+   * arrives inside that call, reconcile the native outcome and keep the HIRD
    * journal. Local-only deletion leaves the native session undiscovered.
    */
   async threadDelete(client: ClientLink, p: { opId: string; threadId: string; alsoInHarness?: boolean }): Promise<void> {
@@ -6816,15 +6816,15 @@ export class Core {
             await this.saveStandaloneDeleteObservation(rt, disposition);
             const native = observed?.detail ?? observationError ?? (disposition === "removed" ? "The harness session was removed."
               : disposition === "unchanged" ? nativeError ?? "The harness session is still present."
-                : "YAAC could not verify complete removal of the harness session.");
-            const message = [workBlocker, native, "YAAC kept the thread and its history."].filter(Boolean).join(" ");
+                : "HIRD could not verify complete removal of the harness session.");
+            const message = [workBlocker, native, "HIRD kept the thread and its history."].filter(Boolean).join(" ");
             this.noticeItem(rt, "warning", message);
             this.updateIndex(rt);
             throw rpc(workBlocker || disposition === "unchanged" ? "retention_stopped" : "outcome_unknown", message);
           }
           verifyNativeRemoval = () => {
             if ([...rt.requests.values()].some(request => !earlierRequests.has(request))) {
-              throw rpc("outcome_unknown", "A request arrived while the harness was deleting this thread. YAAC kept the thread and its history.");
+              throw rpc("outcome_unknown", "A request arrived while the harness was deleting this thread. HIRD kept the thread and its history.");
             }
             this.recordStandaloneRemoval(instance, store, nativeId);
           };
@@ -6834,7 +6834,7 @@ export class Core {
             try { this.assertRetentionWorkSettled(rt); }
             catch (error) {
               const message = error instanceof NotActed ? error.error.message : (error as Error).message;
-              throw rpc("outcome_unknown", `${message} YAAC kept the thread and its history.`);
+              throw rpc("outcome_unknown", `${message} HIRD kept the thread and its history.`);
             }
             verifyNativeRemoval();
           } else {
@@ -6887,7 +6887,7 @@ export class Core {
       this.saveForgotten(this.forgotten, deleted);
       this.standaloneDeleted.add(key);
     } catch (error) {
-      throw rpc("outcome_unknown", `The harness removed the session but YAAC could not record the removal: ${(error as Error).message}`);
+      throw rpc("outcome_unknown", `The harness removed the session but HIRD could not record the removal: ${(error as Error).message}`);
     }
   }
 
@@ -6914,7 +6914,7 @@ export class Core {
     await rt.journal?.drain();
     await rt.drainRecord(() => {
       // The final check, admission cutoff and local removal form one event-loop step.
-      if (rt.journal?.hasUncommittedEntries) throw rpc("pending_work_unknown", "YAAC kept the thread while its journal has uncommitted work.");
+      if (rt.journal?.hasUncommittedEntries) throw rpc("pending_work_unknown", "HIRD kept the thread while its journal has uncommitted work.");
       verify?.();
       this.opts.persistence.assertWritable("thread removal");
       rt.deleted = true;
@@ -7199,7 +7199,7 @@ export class Core {
     if (!rt) {
       // An observation alone does not import new external sessions when discovery is off.
       if (ev.type === "threadObserved" && this.caps.autoDiscover === false) return;
-      // A conversation the user deleted from YAAC only stays out.
+      // A conversation the user deleted from HIRD only stays out.
       if (this.isForgotten(instanceId, ev.thread)) {
         if (ev.type !== "requestRaised") {
           if ("persisted" in ev) ev.persisted?.();
@@ -7275,7 +7275,7 @@ export class Core {
         if (admission?.ingress && this.journalOf(rt).hasIngress(admission.ingress.id)) return;
         const item = clone(ev.item);
         // A provider has to identify an outside human prompt explicitly.
-        if (item.kind === "userMessage" && (item.sentFrom?.type !== "outsideYaac" || rt.record.subagent)) delete item.sentFrom;
+        if (item.kind === "userMessage" && (item.sentFrom?.type !== "outsideHird" || rt.record.subagent)) delete item.sentFrom;
         const final = ev.type === "itemCompleted";
         const confirm = "persisted" in ev ? ev.persisted : undefined;
         if (item.kind === "notice") {
@@ -7349,7 +7349,7 @@ export class Core {
         }
         const resolution: RequestResolution = { by: "elsewhere", at: nowIso() };
         if (ev.by === "client" && rec.automatic) {
-          resolution.by = "yaacd";
+          resolution.by = "hirdd";
           resolution.automatic = rec.automatic;
         } else if (ev.by === "client" && rec.submittedBy) {
           resolution.by = "client";
@@ -7428,7 +7428,7 @@ export class Core {
   private unreadableRequestCard(checkpointId: string, request?: RequestRecord): Item {
     const id = request?.itemId ?? this.unreadableRequestCardId(checkpointId);
     return { id, turnId: request?.turnId ?? "", status: "inProgress", kind: "request", requestKind: "question", state: "unknown",
-      requestId: request?.requestId ?? id, questions: [{ id: "unreadable", text: "YAAC could not read this saved request." }] };
+      requestId: request?.requestId ?? id, questions: [{ id: "unreadable", text: "HIRD could not read this saved request." }] };
   }
 
   private raisedRequestItem(rec: RequestRecord): Item {
@@ -7464,9 +7464,9 @@ export class Core {
         auto = this.automaticApproval(rt, req, ev.mode ?? null, ev.userRule ?? null);
       }
       if (auto) {
-        // Persist the admission and the intended automatic answer before it can leave YAAC.
+        // Persist the admission and the intended automatic answer before it can leave HIRD.
         const submitted: RequestRecord = { ...rec, automatic: auto.automatic, state: "submitted",
-          resolution: { by: "yaacd", automatic: auto.automatic, answer: auto.answer, at: nowIso() } };
+          resolution: { by: "hirdd", automatic: auto.automatic, answer: auto.answer, at: nowIso() } };
         try {
           await rt.saveRequests(submitted);
           Object.assign(rec, submitted);
@@ -7550,7 +7550,7 @@ export class Core {
         await this.endMeshQuestion(rt, r, ev.status === "interrupted" && !r.recoveredPending);
         continue;
       }
-      // A mesh permission prompt is yaacd's own, not the harness's: it outlives the turn.
+      // A mesh permission prompt is hirdd's own, not the harness's: it outlives the turn.
       if (r.requestKind === "meshPermission") continue;
       if (r.state === "pending" && r.dismissStop) continue; // settle the explicit dismissal after the durable turn ending
       if (r.state === "pending" && (r.recoveredQuestion || (this.isQuestion(r) && r.recoveredPending))) {
@@ -7564,7 +7564,7 @@ export class Core {
     }
     const status = rt.interruptReason === "update" && ev.status === "interrupted" ? "interruptedByUpdate" : ev.status;
     if (status === "interruptedByUpdate") {
-      const notice: Item = { id: `notice:update:${ev.turnId}`, turnId: ev.turnId, status: "completed", kind: "notice", noticeKind: "interruptedByUpdate", text: "This turn was interrupted because yaacd was updated." };
+      const notice: Item = { id: `notice:update:${ev.turnId}`, turnId: ev.turnId, status: "completed", kind: "notice", noticeKind: "interruptedByUpdate", text: "This turn was interrupted because hirdd was updated." };
       this.append(rt, { type: "itemStarted", item: notice });
       this.append(rt, { type: "itemCompleted", item: notice });
     }

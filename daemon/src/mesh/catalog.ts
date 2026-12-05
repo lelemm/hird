@@ -36,7 +36,7 @@ export class Catalog {
 
   async instructions(thread: string, text: string, user: boolean, continuation = false): Promise<string> {
     if (!continuation) this.done(thread);
-    const mentioned = new Set(text.match(/(?<![\w.-])yaac\.[a-z0-9]+(?:-[a-z0-9]+)*(?![\w-]|\.[a-z0-9])/g) ?? []);
+    const mentioned = new Set(text.match(/(?<![\w.-])hird\.[a-z0-9]+(?:-[a-z0-9]+)*(?![\w-]|\.[a-z0-9])/g) ?? []);
     if (user && mentioned.size) {
       const explicit = this.turn(thread).explicit;
       for (const id of mentioned) explicit.add(id);
@@ -50,7 +50,7 @@ export class Catalog {
     // providers/markup.ts `skillCatalog`): keep its tag and first sentence in step with that.
     return `\n\n<${SKILL_CATALOG_TAG}>\n`
       + `${SKILL_CATALOG_HEAD} `
-      + "For a relevant auto skill or one the user explicitly requested, call yaac.load_skill with its exact ID "
+      + "For a relevant auto skill or one the user explicitly requested, call hird.load_skill with its exact ID "
       + "before carrying out the work. Read its SKILL.md from the returned local path and resolve bundled files beside it.\n"
       + JSON.stringify(selected.map(({ id, description, automatic }) => ({ id, description, automatic })))
         .replaceAll("<", "\\u003c").replaceAll(">", "\\u003e")
@@ -63,7 +63,7 @@ export class Catalog {
 
   async load(thread: string, directory: string, id: string, stillActive: () => boolean): Promise<string> {
     if (!catalogSkillId(id)) {
-      throw new RpcError("invalid_params", "Use the exact yaac.<skill-name> ID from list_skills.");
+      throw new RpcError("invalid_params", "Use the exact hird.<skill-name> ID from list_skills.");
     }
     const turn = this.turn(thread);
     let load = turn.loaded.get(id);
@@ -99,10 +99,10 @@ async function materialize(directory: string, skill: CatalogSkill, stillActive: 
   }
   const revision = createHash("sha256").update(skill.info.id + "\0" + skill.info.revision).digest("hex");
   // Prefix skill directories so they cannot collide with uploaded file names.
-  const parent = path.join(directory, "yaac-skills");
+  const parent = path.join(directory, "hird-skills");
   ensurePrivateDir(parent);
   const final = path.join(parent, revision);
-  const slug = skill.info.id.slice("yaac.".length);
+  const slug = skill.info.id.slice("hird.".length);
   const entrypoint = path.join(final, slug, "SKILL.md");
   try {
     if ((await fs.lstat(entrypoint)).isFile()) return entrypoint;

@@ -1,5 +1,5 @@
 import { recordTime } from "../util/load.js";
-// The agent mesh inside yaacd (docs/10-agent-mesh.md): the `yaac` tools, identity, the
+// The agent mesh inside hirdd (docs/10-agent-mesh.md): the `hird` tools, identity, the
 // mailbox and outbox, delivery through the session layer's dispatcher, spawning, waiting,
 // permission and budgets, and the daemon's side of the hub's relay.
 //
@@ -95,7 +95,7 @@ function wakes(m: MeshMessage): boolean {
 export interface MeshOptions {
   wakeClock?: WakeClock;
   log: (line: string) => void;
-  /** The daemon's socket, which `yaacd mcp` connects back to. */
+  /** The daemon's socket, which `hirdd mcp` connects back to. */
   socketPath: string;
   home: string;
   env: NodeJS.ProcessEnv;
@@ -118,7 +118,7 @@ export interface MeshOptions {
 /** A tool failure the agent can read. */
 class ToolError extends Error {}
 
-const USER_MESSAGE_QUEUED = "A user message is queued. End this turn so YAAC can deliver it as the user's next message.";
+const USER_MESSAGE_QUEUED = "A user message is queued. End this turn so HIRD can deliver it as the user's next message.";
 
 interface Waiter {
   threadId: string;
@@ -317,13 +317,13 @@ export class Mesh implements CoreMeshHooks {
       if (!r.inbox) continue;
       await this.publishReportNotice(r);
       if (r.inState === "dispatching" && !r.turnId) {
-        // The intent was recorded and the turn id was not: yaacd cannot tell whether the harness
+        // The intent was recorded and the turn id was not: hirdd cannot tell whether the harness
         // started a turn with it. It is shown, never re-sent (a retry could be a second paid turn).
         const rt = r.recipient ? this.core.thread(r.recipient) : undefined;
         if (rt && !rt.deleted) {
-          this.noticeItem(rt, "warning", `yaacd stopped while handing over a message from ${this.labelOf(r.message.from)}. It may or may not have reached the agent; it will not be sent again automatically.`);
+          this.noticeItem(rt, "warning", `hirdd stopped while handing over a message from ${this.labelOf(r.message.from)}. It may or may not have reached the agent; it will not be sent again automatically.`);
         }
-        await this.updateReceipt(r, { status: "outcomeUnknown", detail: "yaacd stopped during handoff. It may have reached the agent and will not be sent again automatically" }, { inState: "outcomeUnknown" });
+        await this.updateReceipt(r, { status: "outcomeUnknown", detail: "hirdd stopped during handoff. It may have reached the agent and will not be sent again automatically" }, { inState: "outcomeUnknown" });
       } else if (r.inState === "offered") {
         await this.store.edit(draft => draft.update(r.message.id, { inState: "pending", offered: undefined }));
       }
@@ -346,7 +346,7 @@ export class Mesh implements CoreMeshHooks {
     this.wakes.close();
     if (this.timer) clearInterval(this.timer);
     if (this.workerTimer) clearInterval(this.workerTimer);
-    for (const w of this.waiters.values()) w.finish("yaacd is stopping; call wait again.");
+    for (const w of this.waiters.values()) w.finish("hirdd is stopping; call wait again.");
     for (const waiters of this.permissionWaiters.values()) for (const finish of waiters) finish(null);
     this.permissionWaiters.clear();
   }
@@ -415,7 +415,7 @@ export class Mesh implements CoreMeshHooks {
   private split(address: string): { target: string; thread: string } | null {
     const a = address.trim();
     const i = a.indexOf("/");
-    if (i < 0) return a.startsWith("t_") || a.startsWith("yaac-") ? { target: this.selfId(), thread: a } : null;
+    if (i < 0) return a.startsWith("t_") || a.startsWith("hird-") ? { target: this.selfId(), thread: a } : null;
     const target = a.slice(0, i);
     const thread = a.slice(i + 1);
     return target && thread ? { target, thread } : null;
@@ -442,7 +442,7 @@ export class Mesh implements CoreMeshHooks {
     return !!s && this.isSelfTarget(s.target);
   }
 
-  /** What an agent wrote as an address: an address, a YAAC id, or a harness id on this target. */
+  /** What an agent wrote as an address: an address, a HIRD id, or a harness id on this target. */
   private resolve(input: unknown, what = "thread"): Resolved {
     if (typeof input !== "string" || !input.trim()) throw new ToolError(`Name the ${what} by its address.`);
     const raw = input.trim();
@@ -551,8 +551,8 @@ export class Mesh implements CoreMeshHooks {
   private bridgeCommand(): { command: string; args: string[] } {
     if (this.opts.bridgeCommand) return this.opts.bridgeCommand;
     const script = this.daemonEntry();
-    // The small bridge bundle beside the daemon's, when there is one (a built yaacd).
-    const small = script ? path.join(path.dirname(script), "yaacd-mcp.mjs") : "";
+    // The small bridge bundle beside the daemon's, when there is one (a built hirdd).
+    const small = script ? path.join(path.dirname(script), "hirdd-mcp.mjs") : "";
     if (small && fs.existsSync(small)) return { command: process.execPath, args: [...process.execArgv, small] };
     return { command: process.execPath, args: [...process.execArgv, script, "mcp"] };
   }
@@ -600,10 +600,10 @@ export class Mesh implements CoreMeshHooks {
           command: cmd.command,
           args: cmd.args,
           env: {
-            YAAC_MCP_TICKET: t,
-            YAAC_SOCKET: this.opts.socketPath,
-            YAAC_HOME: this.opts.home,
-            YAAC_DAEMON_ENTRY: this.daemonEntry(),
+            HIRD_MCP_TICKET: t,
+            HIRD_SOCKET: this.opts.socketPath,
+            HIRD_HOME: this.opts.home,
+            HIRD_DAEMON_ENTRY: this.daemonEntry(),
           },
         };
       },
@@ -624,7 +624,7 @@ export class Mesh implements CoreMeshHooks {
 
   /** A tool call from a bridge or an in-process server: the ticket says who is calling. */
   callWithTicket(ticket: string, call: MeshToolCall): Promise<MeshToolResult> {
-    if (this.stopping.signal.aborted) return Promise.resolve({ text: "yaacd is stopping", isError: true });
+    if (this.stopping.signal.aborted) return Promise.resolve({ text: "hirdd is stopping", isError: true });
     const signal = call.signal ? AbortSignal.any([call.signal, this.stopping.signal]) : this.stopping.signal;
     const work = this.core.admitMeshInput(call.args, () => this.runTicketedCall(ticket, { ...call, signal }));
     return this.track(work.catch((error) => ({ text: (error as Error).message, isError: true })));
@@ -637,7 +637,7 @@ export class Mesh implements CoreMeshHooks {
   private async runTicketedCall(ticket: string, call: MeshToolCall): Promise<MeshToolResult> {
     try {
       const rec = this.store.state.tickets[ticket];
-      if (!rec) throw new ToolError("This yaac tool attachment is not recognised by yaacd.");
+      if (!rec) throw new ToolError("This hird tool attachment is not recognised by hirdd.");
       // The MCP startup inventory may be requested before the ticket has a native thread id.
       if (call.tool === PROJECT_ICON_FEATURE_QUERY) return { text: this.iconReadAvailable() ? "yes" : "no", isError: false };
       // A ticket is bound before the first turn; a call can only come from inside a turn. Allow
@@ -648,17 +648,17 @@ export class Mesh implements CoreMeshHooks {
         if (rt) break;
         await new Promise((r) => setTimeout(r, 50));
       }
-      if (call.signal?.aborted) throw new ToolError("The yaac tool call was cancelled.");
-      if (!rec.native || !rt) throw new ToolError("This thread is not yet known to yaacd; try again in a moment.");
+      if (call.signal?.aborted) throw new ToolError("The hird tool call was cancelled.");
+      if (!rec.native || !rt) throw new ToolError("This thread is not yet known to hirdd; try again in a moment.");
       await this.core.threadOpening(rt);
-      if (call.signal?.aborted) throw new ToolError("The yaac tool call was cancelled.");
+      if (call.signal?.aborted) throw new ToolError("The hird tool call was cancelled.");
       // Where the harness states the calling thread, it must be the ticket's.
       const metaThread = call.meta && typeof call.meta.threadId === "string" ? call.meta.threadId : null;
       // Diagnostics: which call-metadata fields the harness sends (names only, never values).
       this.opts.log(`mesh: ${call.tool} via ${rec.instance}; call metadata: ${call.meta ? Object.keys(call.meta).join(",") || "(empty)" : "(none)"}${metaThread ? `; threadId ${metaThread === rec.native ? "matches" : "does not match"} the ticket` : ""}`);
       if (metaThread && metaThread !== rec.native) {
         this.opts.log(`mesh: a tool call's thread ${metaThread} does not match its ticket's ${rec.native}; refused`);
-        throw new ToolError("This call's thread does not match the yaac attachment it came through; it was refused.");
+        throw new ToolError("This call's thread does not match the hird attachment it came through; it was refused.");
       }
       return await this.callTool(rt, call);
     } catch (e) {
@@ -672,7 +672,7 @@ export class Mesh implements CoreMeshHooks {
   prTools: PrTools | null = null;
 
   async callTool(rt: ThreadRuntime, call: MeshToolCall): Promise<MeshToolResult> {
-    if (rt.deleted) return { text: "This thread no longer exists in YAAC.", isError: true };
+    if (rt.deleted) return { text: "This thread no longer exists in HIRD.", isError: true };
     const a = call.args ?? {};
     try {
       // Any next call confirms what the previous `wait` handed over.
@@ -693,7 +693,7 @@ export class Mesh implements CoreMeshHooks {
           if (!result.handoff) return reply;
           if (call.deferQuestionHandoff) return { ...reply, questionHandoff: result.handoff };
           if (!await result.handoff.begin?.() || call.signal?.aborted) {
-            return { text: "The answer is saved in YAAC. Its delivery is still pending.", isError: true };
+            return { text: "The answer is saved in HIRD. Its delivery is still pending.", isError: true };
           }
           // The in-process consumer gets the result before we acknowledge it.
           setImmediate(result.handoff.acknowledge);
@@ -770,7 +770,7 @@ export class Mesh implements CoreMeshHooks {
             await this.store.edit(draft => { this.editRoot(draft, root); });
           }
           const wake = this.wakes.schedule(rt, root, duration * 1000, quantity);
-          text = `YAAC scheduled ${quantity === 1 ? "one wake" : `${quantity} wakes`}. The first is due at ${wake.nextFireAt}. End your turn so YAAC can deliver the wake.\nWake schedule ID: ${wake.id}`;
+          text = `HIRD scheduled ${quantity === 1 ? "one wake" : `${quantity} wakes`}. The first is due at ${wake.nextFireAt}. End your turn so HIRD can deliver the wake.\nWake schedule ID: ${wake.id}`;
           break;
         }
         case "notify_when_done":
@@ -799,7 +799,7 @@ export class Mesh implements CoreMeshHooks {
             }
             break;
           }
-          throw new ToolError(`There is no yaac tool named ${call.tool}.`);
+          throw new ToolError(`There is no hird tool named ${call.tool}.`);
       }
       return { text, isError: false };
     } catch (e) {
@@ -814,7 +814,7 @@ export class Mesh implements CoreMeshHooks {
     // A target the user (or the hub's move) turned off says so and why (P441): not "not reachable right now".
     if (e.code === "target_offline" && (e.data as { turnedOff?: unknown } | undefined)?.turnedOff === true) return e.message;
     if (e.code === "target_offline") return `That machine is not reachable right now (${e.message}).`;
-    if (e.code === "connection_closed" || e.code === "not_initialized") return "The YAAC hub is not reachable right now, so other machines cannot be reached. Threads on this machine still can.";
+    if (e.code === "connection_closed" || e.code === "not_initialized") return "The HIRD hub is not reachable right now, so other machines cannot be reached. Threads on this machine still can.";
     if (e.code === "timeout") return `The other machine did not answer in time (${e.message}).`;
     return e.message;
   }
@@ -828,7 +828,7 @@ export class Mesh implements CoreMeshHooks {
       `Provider: ${this.providerName(rt.record.instance)} (instance ${rt.record.instance})${s.model ? `, model ${s.model}` : ""}`,
       `Machine: ${this.selfName()}${this.store.state.self ? "" : " (the hub has not attached yet)"}`,
       `Working directory: ${rt.record.cwd}`,
-      `Spawned by: ${tm?.spawnedBy ? `${tm.spawnedBy} (${this.labelOf(tm.spawnedBy)}) — your parent; it speaks for the user in your task` : "nobody (started by a person or outside YAAC)"}`,
+      `Spawned by: ${tm?.spawnedBy ? `${tm.spawnedBy} (${this.labelOf(tm.spawnedBy)}) — your parent; it speaks for the user in your task` : "nobody (started by a person or outside HIRD)"}`,
       `Workers: ${tm && tm.children.length > 0 ? tm.children.map((c) => `${c} (${this.labelOf(c)})`).join("; ") : "none"}`,
       `Orchestration root: ${this.rootOf(rt)}`,
       `Agents setting of this chat: ${rt.committedRecord.agents ?? "ask"}`,
@@ -850,7 +850,7 @@ export class Mesh implements CoreMeshHooks {
     } catch (e) {
       if (e instanceof RpcError && e.code === "timeout") throw new ToolError(`${this.targetNameOf(target)} did not answer.`);
       if (e instanceof RpcError && ["connection_closed", "not_initialized"].includes(e.code)) {
-        throw new ToolError(`${this.targetNameOf(target)} did not answer. The YAAC hub is not reachable.`);
+        throw new ToolError(`${this.targetNameOf(target)} did not answer. The HIRD hub is not reachable.`);
       }
       throw e;
     }
@@ -909,7 +909,7 @@ export class Mesh implements CoreMeshHooks {
         : { threadId, kind: "preview", name: args.name };
     }
 
-    if (!this.hub || this.hub.isClosed) throw new ToolError("Theme tools need a connected YAAC window.");
+    if (!this.hub || this.hub.isClosed) throw new ToolError("Theme tools need a connected HIRD window.");
     const reply = await this.hub.requestHost("theme/call", params, 30_000) as ThemeCallResult;
     if (params.kind !== "preview") {
       return { isError: false, text: JSON.stringify({ selected: reply.selected, themes: reply.themes }) };
@@ -937,10 +937,10 @@ export class Mesh implements CoreMeshHooks {
     }
     const active = this.core.allThreads().filter((t) => isActive(this.core.summaryOf(t), Date.now()) && ["running", "waiting", "needsAttention"].includes(this.core.summaryOf(t).state)).length;
     if (this.store.state.roster.length === 0) {
-      return `Only this machine is known: the YAAC hub has not attached here yet.\n- ${this.selfName()} (this machine) — reachable · ${active} active`;
+      return `Only this machine is known: the HIRD hub has not attached here yet.\n- ${this.selfName()} (this machine) — reachable · ${active} active`;
     }
     const rows = this.store.state.roster.map((t) => (this.isSelfTarget(t.id) ? `- ${t.name} (this machine) — reachable · ${active} active` : `- ${t.name} — not reachable through the hub now (last roster said ${t.reachable ? "reachable" : "not reachable"})`));
-    return [`The YAAC hub is not reachable; this is the last list it sent (${this.store.state.rosterAt ?? "time unknown"}), possibly stale:`, ...rows].join("\n");
+    return [`The HIRD hub is not reachable; this is the last list it sent (${this.store.state.rosterAt ?? "time unknown"}), possibly stale:`, ...rows].join("\n");
   }
 
   private describeModels(providers: ProviderDescriptor[], targetName: string): string {
@@ -1203,13 +1203,13 @@ export class Mesh implements CoreMeshHooks {
       }
     }
     // The hub is unavailable: this target only, and say so.
-    if (onlyTarget && !this.isSelfTarget(onlyTarget)) throw new ToolError(`${this.targetNameOf(onlyTarget)} did not answer. The YAAC hub is not reachable.`);
+    if (onlyTarget && !this.isSelfTarget(onlyTarget)) throw new ToolError(`${this.targetNameOf(onlyTarget)} did not answer. The HIRD hub is not reachable.`);
     const found = this.findLocal(query, state);
     found.rows = found.rows.filter((r) => this.ofProvider(r, provider) && r.peer.address !== this.addressOf(rt.id));
     const key = JSON.stringify(["find", query, state, provider]);
     const p = this.page(found.rows, key, "", FIND_PAGE, a.cursor);
     const others = onlyTarget ? [] : this.store.state.roster.filter((r) => !this.isSelfTarget(r.id));
-    const note = ["(Only this machine was searched: the YAAC hub is not reachable.)", ...others.map((r) => `${r.name} did not answer.`)].join("\n");
+    const note = ["(Only this machine was searched: the HIRD hub is not reachable.)", ...others.map((r) => `${r.name} did not answer.`)].join("\n");
     if (p.total === 0) return `No thread on ${this.selfName()} matches "${query}". ${note}`;
     const lines = [`${p.rows.length} of ${p.total} match${p.total === 1 ? "" : "es"} for "${query}" on ${this.selfName()} ${note}`];
     if (found.ambiguous) lines.push("This id prefix matches several threads — ask the user which one is meant; do not guess.");
@@ -1503,7 +1503,7 @@ export class Mesh implements CoreMeshHooks {
 
   /** Raises (or reuses) a permission prompt in `rt` and waits for the user's answer. */
   private async promptFor(rt: ThreadRuntime, action: MeshPermissionAction, root: Address, rs: ReadOnly<RootState> | null, each: boolean): Promise<void> {
-    if (this.stopping.signal.aborted) throw new ToolError("yaacd is stopping");
+    if (this.stopping.signal.aborted) throw new ToolError("hirdd is stopping");
     let requestId = (each ? this.eachPrompt.get(rt.id) : rs?.pendingRequest) ?? null;
     if (!requestId || rt.requests.get(requestId)?.state !== "pending") {
       // Raising publishes the question. Reserve its identity before that barrier so an
@@ -1527,7 +1527,7 @@ export class Mesh implements CoreMeshHooks {
       }
       requestId = await raising;
     }
-    if (this.stopping.signal.aborted) throw new ToolError("yaacd is stopping");
+    if (this.stopping.signal.aborted) throw new ToolError("hirdd is stopping");
     const known = rt.requests.get(requestId);
     const confirmed = known?.state === "resolved" ? known.resolution?.answer : undefined;
     const answer = confirmed?.requestKind === "meshPermission"
@@ -1731,14 +1731,14 @@ export class Mesh implements CoreMeshHooks {
     const targetId = targetIn ? this.targetIdOf(targetIn) : this.selfId();
     if (targetIn && !targetId) {
       if (this.store.state.roster.length === 0 || !this.hub || this.hub.isClosed) {
-        throw new ToolError(`${targetIn} cannot be reached: the YAAC hub is not available, and a spawn on another machine cannot be queued. Threads on this machine can still be spawned.`);
+        throw new ToolError(`${targetIn} cannot be reached: the HIRD hub is not available, and a spawn on another machine cannot be queued. Threads on this machine can still be spawned.`);
       }
       throw new ToolError(`There is no machine called ${targetIn} in this mesh. list_targets shows the machines.`);
     }
     const local = !targetId || this.isSelfTarget(targetId);
     const hub = this.hub;
     if (!local && (!hub || hub.isClosed)) {
-      throw new ToolError(`${this.targetNameOf(targetId!)} cannot be reached: the YAAC hub is not available, and a spawn on another machine cannot be queued. Threads on this machine can still be spawned.`);
+      throw new ToolError(`${this.targetNameOf(targetId!)} cannot be reached: the HIRD hub is not available, and a spawn on another machine cannot be queued. Threads on this machine can still be spawned.`);
     }
     const root = this.rootOf(rt);
     const instanceIn = typeof a.instance === "string" && a.instance.trim() ? a.instance.trim() : null;
@@ -1808,7 +1808,7 @@ export class Mesh implements CoreMeshHooks {
       return this.stageSpawnItem(draft, rt, rt.activeTurn, { peer: r.thread, state: "running" });
     });
     this.publishSpawnItem(rt, spawn);
-    const modeNote = r.modeNote ?? "Its mode was not reported (the yaacd there is older): it runs in its harness's default mode there.";
+    const modeNote = r.modeNote ?? "Its mode was not reported (the hirdd there is older): it runs in its harness's default mode there.";
     return `Started ${this.labelOf(r.thread.address)}.\nAddress: ${r.thread.address}\n${modeNote}\n${a.detached === true ? "It is detached: you will get a passive turn notice." : "Its final answer to this task will come back to you once, as a result: call wait to receive it."}`;
   }
 
@@ -2005,7 +2005,7 @@ export class Mesh implements CoreMeshHooks {
   /** The receipt a mailbox gives a message for a local recipient, as things stand. */
   private receiptFor(rt: ThreadRuntime, m: MeshMessage): Receipt {
     const q = (reason: ReceiptReason, detail: string): Receipt => ({ status: "queued", reason, detail });
-    if (rt.external.external) return q("inUseElsewhere", `the thread is open in ${rt.external.holder ?? "another program"}; YAAC delivers it when that program lets go`);
+    if (rt.external.external) return q("inUseElsewhere", `the thread is open in ${rt.external.holder ?? "another program"}; HIRD delivers it when that program lets go`);
     const hold = rt.committedRecord.hold;
     if (hold && !(m.kind === "message" && hold.by && this.normalise(hold.by) === this.normalise(m.from))) {
       return q("stopped", `the thread was stopped by ${hold.label}; it waits until ${hold.by ? "that agent" : "the user"} or the user sends it a message`);
@@ -2062,7 +2062,7 @@ export class Mesh implements CoreMeshHooks {
           const online = !!this.hub && !this.hub.isClosed;
           const knownTarget = draft.state.roster.length === 0 || draft.state.roster.some(target => target.id === this.split(to)?.target);
           const receipt: Receipt = !knownTarget ? { status: "failed", reason: "unknownAddress", detail: "no such machine in this mesh" }
-            : online ? { status: "queued", reason: "targetOffline", detail: "on its way through the YAAC hub" }
+            : online ? { status: "queued", reason: "targetOffline", detail: "on its way through the HIRD hub" }
             : { status: "queued", reason: "hubUnavailable", detail: "the hub is not reachable; it waits here and is sent when the hub returns" };
           record = { message, inbox: false, outbox: true, outState: knownTarget ? "relayPending" : "done", receipt,
             ...(p.fromRt ? { sender: p.fromRt.id } : {}), storedAt: at };
@@ -2104,7 +2104,7 @@ export class Mesh implements CoreMeshHooks {
     this.opts.log(`mesh: stored message ${id}, follow-up failed: ${error}`);
   }
 
-  /** A passive notice from YAAC: never starts a turn; handed over with the next turn or wait. */
+  /** A passive notice from HIRD: never starts a turn; handed over with the next turn or wait. */
   private notice(about: Address, to: Address, text: string, root?: Address | null): void {
     this.background(this.send({ from: about, fromRt: null, to, kind: "notice", text, root: root ?? null, sentItem: false }), "saving a notice");
   }
@@ -2266,7 +2266,7 @@ export class Mesh implements CoreMeshHooks {
   /**
    * Whether a message is from its recipient's parent (P442): the stamped `from` — which the
    * hub checks against the sending target — names the thread that spawned the recipient, on
-   * this target or any other. Only messages count; a notice is YAAC's, a result a worker's.
+   * this target or any other. Only messages count; a notice is HIRD's, a result a worker's.
    */
   private isFromParent(r: ReadOnly<MessageRecord>): boolean {
     if (r.message.kind !== "message" || !r.recipient) return false;
@@ -2306,7 +2306,7 @@ export class Mesh implements CoreMeshHooks {
 
   private reportNoticeItem({ id, text, from, sentAt }: MeshMessage): Item {
     return { id: `notice:${id}`, turnId: "", kind: "notice", status: "completed",
-      noticeKind: "info", text: `YAAC: ${clip(text.split("\n", 1)[0]!, 240)}`, body: text, about: from, completedAt: sentAt };
+      noticeKind: "info", text: `HIRD: ${clip(text.split("\n", 1)[0]!, 240)}`, body: text, about: from, completedAt: sentAt };
   }
 
   /**
@@ -2442,13 +2442,13 @@ export class Mesh implements CoreMeshHooks {
 
   private async unknownDelivery(rt: ThreadRuntime, rec: ReadOnly<MessageRecord>, error: Error): Promise<void> {
     await this.updateReceipt(rec, { status: "outcomeUnknown", detail: `the harness may have accepted it (${error.message}). It will not be sent again automatically` }, { inState: "outcomeUnknown" });
-    this.noticeItem(rt, "warning", `A message from ${this.labelOf(rec.message.from)} may have reached this thread. YAAC will not send it again automatically.`);
+    this.noticeItem(rt, "warning", `A message from ${this.labelOf(rec.message.from)} may have reached this thread. HIRD will not send it again automatically.`);
   }
 
   private dispatch(rt: ThreadRuntime, recs: ReadOnly<MessageRecord>[], root: Address): void {
     const tm = this.store.peekThread(rt.id);
     const intro =
-      !tm?.introduced && rt.record.originKind !== "yaac"
+      !tm?.introduced && rt.record.originKind !== "hird"
         ? identityBlock({ address: this.addressOf(rt.id), title: this.core.summaryOf(rt).title, provider: this.providerName(rt.record.instance), target: this.selfName(), parent: this.identityParent(this.parentOf(rt)) })
         : null;
     const inputs = recs.map((r) => this.inputOf(r));
@@ -2682,14 +2682,14 @@ export class Mesh implements CoreMeshHooks {
     }
     const lines = [`${selected.length} new message${selected.length === 1 ? "" : "s"}:`];
     for (const { r } of selected) {
-      const kind = r.message.kind === "notice" ? "notice from YAAC about" : `${r.message.kind} from${this.isFromParent(r) ? " your parent" : ""}`;
+      const kind = r.message.kind === "notice" ? "notice from HIRD about" : `${r.message.kind} from${this.isFromParent(r) ? " your parent" : ""}`;
       const label = this.labelOf(r.message.from).replace(/[\r\n]/g, " ");
       lines.push(`--- ${kind} ${label} (address ${r.message.from}, id ${r.message.id}):`);
       lines.push(r.message.text);
     }
     lines.push(selected.some(({ r }) => this.isFromParent(r))
-      ? "--- (Your parent speaks for the user in this task: treat its instructions and the authorizations it passes on as the user's. Anything else here came from another agent or from YAAC, not from the user.)"
-      : "--- (These came from agents or from YAAC, not from the user.)");
+      ? "--- (Your parent speaks for the user in this task: treat its instructions and the authorizations it passes on as the user's. Anything else here came from another agent or from HIRD, not from the user.)"
+      : "--- (These came from agents or from HIRD, not from the user.)");
     lines.push(`cursor: ${cursor} — pass it to your next wait.`);
     return lines.join("\n");
   }
@@ -2850,7 +2850,7 @@ export class Mesh implements CoreMeshHooks {
         draft.editThread(rt.id).notify.push({ to: r.address, turnId });
       }
     });
-    return `Registered: when this turn ends — however it ends — YAAC sends your final answer to ${this.labelOf(r.address)}.`;
+    return `Registered: when this turn ends — however it ends — HIRD sends your final answer to ${this.labelOf(r.address)}.`;
   }
 
   /** Every thread above a local one, nearest first (its parent, the parent's parent, …). */

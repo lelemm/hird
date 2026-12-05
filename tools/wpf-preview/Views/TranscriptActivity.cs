@@ -5,7 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 internal sealed class TranscriptActivity : StackPanel
 {
@@ -67,7 +67,7 @@ internal sealed class TranscriptActivity : StackPanel
         };
         disclosure = new Button
         {
-            Style = (Style)FindResource("YaacTranscriptChevron"),
+            Style = (Style)FindResource("HirdTranscriptChevron"),
             Width = 22,
         };
         disclosure.Click += (_, _) => Toggle();
@@ -105,7 +105,7 @@ internal sealed class TranscriptActivity : StackPanel
         expanded.Children.Add(details);
         rest = new Button
         {
-            Style = (Style)FindResource("YaacQuietButton"),
+            Style = (Style)FindResource("HirdQuietButton"),
             HorizontalAlignment = HorizontalAlignment.Left,
             Foreground = TranscriptColors.Link,
             FontSize = 12,
@@ -282,8 +282,8 @@ internal sealed class TranscriptActivity : StackPanel
     private void UpdateMark()
     {
         var active = canExpand && (line.IsMouseOver || disclosure.IsKeyboardFocusWithin || IsExpanded);
-        line.Background = current.Value("highlighted").Flag() ? Palette.Brush("YaacSelected")
-            : active ? Palette.Brush("YaacHover") : Brushes.Transparent;
+        line.Background = current.Value("highlighted").Flag() ? Palette.Brush("HirdSelected")
+            : active ? Palette.Brush("HirdHover") : Brushes.Transparent;
         var symbol = groupToggle.Value("enabled").Flag() && mark != "×"
             ? groupOpen ? "⌄" : "›"
             : !call && mark == "•" && active ? IsExpanded ? "⌄" : "›" : mark;
@@ -298,7 +298,7 @@ internal sealed class TranscriptActivity : StackPanel
         {
             var label = Label(glyph, ink);
             label.Margin = new Thickness(0);
-            label.SetResourceReference(TextBlock.FontFamilyProperty, "YaacIconFont");
+            label.SetResourceReference(TextBlock.FontFamilyProperty, "HirdIconFont");
             label.SetResourceReference(TextBlock.FontSizeProperty, "Design.row.icon");
             return label;
         }
@@ -364,7 +364,7 @@ internal sealed class TranscriptActivity : StackPanel
         {
             var waiting = new TextBlock
             {
-                FontFamily = YaacFonts.Icons, FontSize = size, Foreground = TranscriptColors.Muted,
+                FontFamily = HirdFonts.Icons, FontSize = size, Foreground = TranscriptColors.Muted,
                 VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center,
             };
             waiting.SetResourceReference(TextBlock.TextProperty, "Design.icons.waiting");
@@ -403,7 +403,7 @@ internal sealed class TranscriptActivity : StackPanel
         }
         var button = new Button
         {
-            Style = (Style)Application.Current.FindResource("YaacQuietButton"), Content = face, Padding = new Thickness(0),
+            Style = (Style)Application.Current.FindResource("HirdQuietButton"), Content = face, Padding = new Thickness(0),
             MinHeight = 0, ToolTip = target is null ? title : $"{title} · {target}", Cursor = Cursors.Hand,
         };
         void Underline() => text.TextDecorations = button.IsMouseOver || button.IsKeyboardFocused

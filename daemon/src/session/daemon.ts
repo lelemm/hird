@@ -1,6 +1,6 @@
 import { monitorLoad } from "../util/load.js";
 import { terminalUnavailableReason } from "./terminals.js";
-// `yaacd serve`: the persistent per-user daemon (docs/02-architecture.md#daemon-lifecycle).
+// `hirdd serve`: the persistent per-user daemon (docs/02-architecture.md#daemon-lifecycle).
 //
 // It keeps running turns going and journaling while no host is attached, and exits by itself
 // only when idle — no client attached, no turn running, no request pending — for the idle
@@ -136,7 +136,7 @@ export function readStartupError(home: string): string | undefined {
 }
 
 export function defaultHome(env: NodeJS.ProcessEnv = process.env): string {
-  return path.resolve(env.YAAC_HOME ?? path.join(os.homedir(), ".yaac"));
+  return path.resolve(env.HIRD_HOME ?? path.join(os.homedir(), ".hird"));
 }
 
 /** Publish a required epoch reset without opening any provider, journal or mailbox. */
@@ -146,7 +146,7 @@ export function fenceRestoredHome(home: string, env: NodeJS.ProcessEnv = process
   return withOfflineWriter(socketPathFor(home, env), path.join(home, "run"), (recoveredRestoreLock) => {
     const state = readStopState(file);
     if (!state) throw new RecoveryError(file, "restore fencing requires an existing stop marker");
-    if (state.stateFormat > STATE_FORMAT) throw new Error(`state format ${state.stateFormat} requires a newer yaacd`);
+    if (state.stateFormat > STATE_FORMAT) throw new Error(`state format ${state.stateFormat} requires a newer hirdd`);
     const pending = state.restoreFence && !state.restoreFence.appliedAt;
     if (!pending || recoveredRestoreLock) {
       const now = new Date().toISOString();
@@ -211,11 +211,11 @@ export async function restoreFormatOne(home: string, preserved: string, env: Nod
     if (state.legacyJournalGap || state.legacyPendingWork) {
       throw new Error("mesh rollback cannot certify the legacy reader while a replay gap or pending recovery ledger remains");
     }
-    const preservedSocket = socketPathFor(preserved, { ...env, YAAC_SOCKET: undefined });
+    const preservedSocket = socketPathFor(preserved, { ...env, HIRD_SOCKET: undefined });
     return withOfflineWriter(preservedSocket, path.join(preserved, "run"), async () => {
       const saved = recoveryBytes(path.join(preserved, "state.json"));
       if (!saved?.equals(recoveryBytes(stateFile)!)) throw new Error("the preserved home's marker differs from the stopped format-2 home");
-      const owner = new Persistence((message) => process.stderr.write(`yaacd restore: ${message}\n`));
+      const owner = new Persistence((message) => process.stderr.write(`hirdd restore: ${message}\n`));
       try {
         const stats = await prepareLegacyRollback(home, preserved, state.meshMigration!, owner);
         const preparedAt = new Date().toISOString();
@@ -243,7 +243,7 @@ export async function restoreFormatOne(home: string, preserved: string, env: Nod
 export function readLoadReport(home: string): string {
   let sample = "";
   try {
-    sample = fs.readFileSync(path.join(home, "logs", "yaacd-load.txt"), "utf8")
+    sample = fs.readFileSync(path.join(home, "logs", "hirdd-load.txt"), "utf8")
       .split("\n").filter((line) => !line.startsWith("mesh downgrade:")).join("\n");
   } catch {
     // The marker can be inspected even if diagnostics could not be written.
@@ -278,7 +278,7 @@ export function readLoadReport(home: string): string {
     if (restoreLock) restore += "restore lock: pending verification of the exclusive writer claim\n";
     else if (state?.restoreLockRecoveredAt) restore += `restore lock: cleared after an interrupted offline fence at ${state.restoreLockRecoveredAt}\n`;
     const stopped = state?.clean === true && error === undefined && !restoreLock
-      && !recoveryBytes(path.join(home, "run", "yaacd.pid"));
+      && !recoveryBytes(path.join(home, "run", "hirdd.pid"));
     formatTwoClean = stopped && state?.stateFormat === STATE_FORMAT;
     stoppedSafely = stopped && state?.stateFormat === LEGACY_STATE_FORMAT
       && state.legacyCheckpoint === true && state.journalSeal === 1;
@@ -368,7 +368,7 @@ export class Daemon implements FrozenCoreHost {
   ) {
     ensureDir(config.home);
     ensureDir(path.join(config.home, "logs"));
-    this.logFile = path.join(config.home, "logs", "yaacd.log");
+    this.logFile = path.join(config.home, "logs", "hirdd.log");
     this.socketPath = config.socketPath ?? socketPathFor(config.home, config.env);
     this.clientOptions = { ...DEFAULT_CLIENT_OPTIONS, ...config.client };
     this.core = new Core({
@@ -458,7 +458,7 @@ export class Daemon implements FrozenCoreHost {
     try {
       const state = readStopState(stateFile);
       if (state && state.stateFormat > STATE_FORMAT) {
-        throw new Error(`the state in ${config.home} was written by a newer yaacd (state format ${state.stateFormat}); daemons only move forward`);
+        throw new Error(`the state in ${config.home} was written by a newer hirdd (state format ${state.stateFormat}); daemons only move forward`);
       }
       const restoreLockRecoveredAt = listener?.recoveredRestoreLock ? new Date().toISOString() : state?.restoreLockRecoveredAt;
       let meshMigration = state?.meshMigration;
@@ -703,9 +703,9 @@ export class Daemon implements FrozenCoreHost {
       while (this.loadDumpPending) await this.loadDumpPending;
     } else if (this.loadDumpPending || this.stopping) return;
     if (this.released) return;
-    const dump = path.join(this.config.home, "logs", "yaacd-load.txt");
+    const dump = path.join(this.config.home, "logs", "hirdd-load.txt");
     const index = path.join(this.config.home, "index.json");
-    const context = ["historical load sample; run yaacd load to inspect the current downgrade marker", ...this.loadContext()];
+    const context = ["historical load sample; run hirdd load to inspect the current downgrade marker", ...this.loadContext()];
     const tmp = `${dump}.${process.pid}.tmp`;
     this.loadDumpPending = (async () => {
       try {
@@ -870,7 +870,7 @@ export class Daemon implements FrozenCoreHost {
 
   private ownsPidFile(): boolean {
     try {
-      return fs.readFileSync(path.join(this.config.home, "run", "yaacd.pid"), "utf8").trim() === String(process.pid);
+      return fs.readFileSync(path.join(this.config.home, "run", "hirdd.pid"), "utf8").trim() === String(process.pid);
     } catch {
       return false;
     }
@@ -888,7 +888,7 @@ export class Daemon implements FrozenCoreHost {
 }
 
 function removeOwner(runDir: string): void {
-  fs.rmSync(path.join(runDir, "yaacd.pid"), { force: true });
+  fs.rmSync(path.join(runDir, "hirdd.pid"), { force: true });
   fs.rmSync(path.join(runDir, "owner.json"), { force: true });
 }
 

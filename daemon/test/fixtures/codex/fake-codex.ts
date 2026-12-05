@@ -83,7 +83,7 @@ export class FakeCodex {
     });
     const wss = new WebSocketServer({ server });
     const fake = new FakeCodex(socket, server, wss);
-    fake.handlers.set("initialize", () => init ?? { userAgent: "yaacd/0.171.0 (redacted)", codexHome: "/home/user/.codex", platformFamily: "unix", platformOs: "linux" });
+    fake.handlers.set("initialize", () => init ?? { userAgent: "hirdd/0.171.0 (redacted)", codexHome: "/home/user/.codex", platformFamily: "unix", platformOs: "linux" });
     // The user's config.toml, as codex-cli 0.170.0 answers for it: `config/read` gives the
     // effective config and, with `includeLayers`, the user layer's version; `config/value/write`
     // upserts (deep merge) or replaces at a dotted key path and refuses a stale

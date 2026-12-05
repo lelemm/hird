@@ -24,7 +24,7 @@ Rules, the same in egui and WPF (P330):
 - **Icons, not words**, for every toolbar action that has a common icon; the hover text names
   the action and its shortcut. Words only where no icon is clear (the diff mode switch).
   Buttons are quiet: no outline, a faint fill on hover, the selected fill while pressed, the
-  same as the app's other icon buttons (`widgets::icon_button` in egui, `YaacQuietButton` in
+  same as the app's other icon buttons (`widgets::icon_button` in egui, `HirdQuietButton` in
   WPF). Disabled icons use the unavailable colour.
 - **One row of tabs, then one row of toolbar**, never wrapping. Narrow panes shrink tabs and
   let the address field shrink; nothing moves to a second line.
@@ -181,7 +181,7 @@ chip. The draft keeps the excerpt alongside a compact inline reference. The wind
   languages) — pure Rust, nothing extra to compile for the Windows build.
 - The language is chosen from the file name and extension, then the first line (shebang,
   modeline); an unknown language is shown plain.
-- The shared Rust crate `yaac-code` loads the syntax set once on the first background job.
+- The shared Rust crate `hird-code` loads the syntax set once on the first background job.
   Colouring runs once per loaded text. It yields **spans** with line-relative UTF-8 byte ranges
   and theme classes for both renderers, like the composer's Markdown styling (P317). The egui
   window draws them in its own viewer. WPF converts the ranges to UTF-16 for AvalonEdit.
@@ -199,7 +199,7 @@ chip. The draft keeps the excerpt alongside a compact inline reference. The wind
 WPF hosts the existing chat column, including its transcript, composer and floating agents list,
 under the pinned Chat tab in full screen. Restore returns the column to the splitter. The Files tab uses a virtualized,
 recycling `TreeView` with lazy folder children from the Rust controller. File and Diff tabs use
-read-only AvalonEdit (MIT). A document transformer applies YAAC's light and dark palette to the
+read-only AvalonEdit (MIT). A document transformer applies HIRD's light and dark palette to the
 Rust syntax spans and changed-word ranges. Diff gutters show the original line numbers and
 change signs. Both editors in side-by-side mode have aligned rows and share a vertical scroll
 position. Clicking a folded row expands it, and its gutter control collapses it again.
@@ -242,5 +242,5 @@ and discard the accumulated text if it changes.
 
 ## Later
 
-- Language servers on the target (hover, go to definition, references), through `yaacd`.
+- Language servers on the target (hover, go to definition, references), through `hirdd`.
 - Editing, staging and reverting from the Diff tab.

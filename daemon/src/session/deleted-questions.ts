@@ -44,7 +44,7 @@ function labelOf(question: QuestionRequest["questions"][number]): string {
 function layout(record: DeletedQuestion): DialogNode {
   const children: DialogNode[] = [];
   if (record.phase === "unknown") {
-    children.push({ type: "text", text: "YAAC could not confirm delivery. The answer will not be sent again." });
+    children.push({ type: "text", text: "HIRD could not confirm delivery. The answer will not be sent again." });
   }
   const { request } = record;
   if (request.requestKind === "approval") {
@@ -294,13 +294,13 @@ export class DeletedQuestions {
       if (!record || !isOpen(record)) throw new RpcError("request_not_pending", "This question has already been settled.");
       const { answer } = parseAnswer(raw, layout(record));
       if (!record.recoveryOwner && (this.storageUnavailable.has(this.dir) || this.storageUnavailable.has(this.recoveryDir))) {
-        throw new RpcError("pending_work_unknown", "YAAC is recovering this request's storage. Try again after storage recovers.");
+        throw new RpcError("pending_work_unknown", "HIRD is recovering this request's storage. Try again after storage recovers.");
       }
       if (answer.cancelled) {
         await this.save(id, { ...record, phase: "dismissed" });
         return undefined;
       }
-      if (record.phase !== "pending") throw new RpcError("request_not_pending", "YAAC has already offered this answer.");
+      if (record.phase !== "pending") throw new RpcError("request_not_pending", "HIRD has already offered this answer.");
       const { source } = record;
       const provider = providerFor(source);
       if (!provider || provider.hasPendingRequest?.(source.native, source.requestId) !== true) {
@@ -325,7 +325,7 @@ export class DeletedQuestions {
         return false;
       });
       if (settled) return;
-      throw new RpcError("outcome_unknown", `YAAC could not confirm delivery of the answer: ${(error as Error).message}`);
+      throw new RpcError("outcome_unknown", `HIRD could not confirm delivery of the answer: ${(error as Error).message}`);
     }
   }
 

@@ -9,7 +9,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 internal sealed class TranscriptText : ContentControl
 {
@@ -340,7 +340,7 @@ internal sealed class TranscriptText : ContentControl
             {
                 var editor = plain ??= CreatePlain();
                 Content = editor;
-                editor.SetResourceReference(Control.FontFamilyProperty, YaacFonts.UiResource);
+                editor.SetResourceReference(Control.FontFamilyProperty, HirdFonts.UiResource);
                 if (value.StartsWith(editor.Text, StringComparison.Ordinal) && editor.Text.Length > 0)
                     editor.AppendText(value[editor.Text.Length..]);
                 else
@@ -367,7 +367,7 @@ internal sealed class TranscriptText : ContentControl
         box.IsReadOnly = true;
         box.IsInactiveSelectionHighlightEnabled = true;
         box.IsReadOnlyCaretVisible = false;
-        box.Template = (ControlTemplate)FindResource("YaacTranscriptText");
+        box.Template = (ControlTemplate)FindResource("HirdTranscriptText");
         box.FocusVisualStyle = null;
         box.BorderThickness = new Thickness(0);
         box.Background = Brushes.Transparent;
@@ -524,11 +524,11 @@ internal sealed class TranscriptText : ContentControl
         var button = new Button
         {
             Content = "Copy",
-            Style = (Style)Application.Current.FindResource("YaacQuietButton"),
+            Style = (Style)Application.Current.FindResource("HirdQuietButton"),
             ToolTip = copyLabel,
             FontSize = 11,
         };
-        button.SetResourceReference(Control.FontFamilyProperty, YaacFonts.UiResource);
+        button.SetResourceReference(Control.FontFamilyProperty, HirdFonts.UiResource);
         AutomationProperties.SetName(button, copyLabel);
         var reset = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.5) };
         reset.Tick += (_, _) =>
@@ -554,7 +554,7 @@ internal sealed class TranscriptText : ContentControl
             LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
             Tag = copyText,
         };
-        paragraph.SetResourceReference(TextElement.FontFamilyProperty, YaacFonts.CodeResource);
+        paragraph.SetResourceReference(TextElement.FontFamilyProperty, HirdFonts.CodeResource);
         var copy = new Floater { HorizontalAlignment = HorizontalAlignment.Right, Width = 58, Padding = new Thickness(0) };
         copy.Blocks.Add(new BlockUIContainer(button) { Margin = new Thickness(0) });
         paragraph.Inlines.Add(copy);
@@ -618,7 +618,7 @@ internal sealed class TranscriptText : ContentControl
     private static Span InlineCode(Run text)
     {
         var background = TranscriptColors.Code;
-        text.SetResourceReference(TextElement.FontFamilyProperty, YaacFonts.CodeResource);
+        text.SetResourceReference(TextElement.FontFamilyProperty, HirdFonts.CodeResource);
         text.Foreground = TranscriptColors.Text;
         text.Background = background;
 
@@ -627,7 +627,7 @@ internal sealed class TranscriptText : ContentControl
         Run Padding()
         {
             var padding = new Run("\u202f") { Background = background, Tag = CodePadding };
-            padding.SetResourceReference(TextElement.FontFamilyProperty, YaacFonts.UiResource);
+            padding.SetResourceReference(TextElement.FontFamilyProperty, HirdFonts.UiResource);
             return padding;
         }
         var code = new Span();

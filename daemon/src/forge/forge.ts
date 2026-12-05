@@ -1,4 +1,4 @@
-// Pull requests for threads (D119–D121): the forge service of yaacd.
+// Pull requests for threads (D119–D121): the forge service of hirdd.
 //
 // Everything runs here, on the target: `git` for the branch and pushing, the target's own
 // `gh` (GitHub) or `az` (Azure DevOps) for the forge. The host only opens URLs.
@@ -433,7 +433,7 @@ export class Forge {
         .then((l) => l.find((x) => x.state === "open" && x.title === req.title))
         .catch(() => undefined);
       if (!found) {
-        throw new RpcError("outcome_unknown", "YAAC could not tell whether the pull request was created (the forge did not answer in time). It will not be created again automatically; check the branch's pull requests.", { pushed });
+        throw new RpcError("outcome_unknown", "HIRD could not tell whether the pull request was created (the forge did not answer in time). It will not be created again automatically; check the branch's pull requests.", { pushed });
       }
       pr = found;
     }

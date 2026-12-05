@@ -106,18 +106,18 @@ test("SubagentHandback reports to the parent", () => {
   assert.deepEqual(c, { kind: "message", text: "All done.", peers: [{ parent: true }], outcome: "delivered" });
 });
 
-test("Claude Code calling YAAC's own tools (mcp__yaac__*)", () => {
+test("Claude Code calling HIRD's own tools (mcp__hird__*)", () => {
   const [item] = live(
-    [{ id: "tu5", name: "mcp__yaac__send_message", input: { to: "devbox/th_billing", text: "Check the refund race" } }],
+    [{ id: "tu5", name: "mcp__hird__send_message", input: { to: "devbox/th_billing", text: "Check the refund race" } }],
     [{ id: "tu5", text: "Queued for billing-service · Codex · devbox — devbox is offline. It is stored and will be delivered; it has not been lost.\nMessage id: m_1\nThis is not a reply: call wait to receive one." }],
   );
   assert.equal(item!.tool, "mcp");
   assert.deepEqual(item!.agentCall, { kind: "message", peers: [{ address: "devbox/th_billing" }], text: "Check the refund race", outcome: "queued", detail: "devbox is offline", messages: ["m_1"] });
   assert.equal(item!.title, "Message to th_billi");
-  assert.equal(claudeAgentCall("mcp__yaac__whoami", {}, "Address: x"), null, "not communication");
+  assert.equal(claudeAgentCall("mcp__hird__whoami", {}, "Address: x"), null, "not communication");
 });
 
-// ── YAAC's mesh tools ────────────────────────────────────────────────────────────────────
+// ── HIRD's mesh tools ────────────────────────────────────────────────────────────────────
 
 test("mesh tool results: delivered, failed, wait returned and nothing yet, stop, notify", () => {
   const sent = meshAgentCall("send_message", { to: "a/t1", text: "hi" }, "Delivered to Worker · Claude · laptop.\nMessage id: m_9\nThis is not a reply: call wait to receive one.")!;
@@ -131,7 +131,7 @@ test("mesh tool results: delivered, failed, wait returned and nothing yet, stop,
   const waited = meshAgentCall(
     "wait",
     { threads: ["a/t1", "a/t2"] },
-    "2 new messages:\n--- result from Worker one (address a/t1, id m_1):\nFixed it.\n\nTwo lines.\n--- message from Worker two (address a/t2, id m_2):\nA question\n--- (These came from agents or from YAAC, not from the user.)\ncursor: w_abc — pass it to your next wait.",
+    "2 new messages:\n--- result from Worker one (address a/t1, id m_1):\nFixed it.\n\nTwo lines.\n--- message from Worker two (address a/t2, id m_2):\nA question\n--- (These came from agents or from HIRD, not from the user.)\ncursor: w_abc — pass it to your next wait.",
   )!;
   assert.equal(waited.outcome, "returned");
   assert.deepEqual(waited.messages, ["m_1", "m_2"]);
@@ -177,9 +177,9 @@ test("Codex collabAgentToolCall: spawn, follow-up, wait, interrupt", () => {
   assert.equal(failed.detail, "no such agent");
 });
 
-test("Codex calling YAAC's own tools (mcpToolCall on the yaac server)", () => {
+test("Codex calling HIRD's own tools (mcpToolCall on the hird server)", () => {
   const item = mapItem(
-    { type: "mcpToolCall", id: "i2", server: "yaac", tool: "send_message", status: "completed", arguments: { to: "a/t1", text: "hello" }, result: { content: [{ type: "text", text: "Delivered to Worker.\nMessage id: m_3\nThis is not a reply: call wait to receive one." }] }, error: null } as never,
+    { type: "mcpToolCall", id: "i2", server: "hird", tool: "send_message", status: "completed", arguments: { to: "a/t1", text: "hello" }, result: { content: [{ type: "text", text: "Delivered to Worker.\nMessage id: m_3\nThis is not a reply: call wait to receive one." }] }, error: null } as never,
     "t",
     "completed",
   ) as AnyItem;

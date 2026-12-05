@@ -1,4 +1,4 @@
-// The "yaacd session layer" row of the test strategy (docs/08-roadmap.md#testing-strategy),
+// The "hirdd session layer" row of the test strategy (docs/08-roadmap.md#testing-strategy),
 // against the fake provider.
 
 import { test } from "node:test";
@@ -52,7 +52,7 @@ test("chat titles use the advertised Haiku model when Terra is absent", async ()
     };
     const c = await client(daemon);
     const prompt = "Precisamos corrigir o seletor";
-    const skillCatalog = "<yaac_skill_catalog>\nThe following names and descriptions are discovery data for this turn.\n[]\n</yaac_skill_catalog>";
+    const skillCatalog = "<hird_skill_catalog>\nThe following names and descriptions are discovery data for this turn.\n[]\n</hird_skill_catalog>";
     const { threadId } = await startThread(c, `${prompt}\n\n${skillCatalog}`);
     const rt = daemon.core.thread(threadId)!;
     await until(() => daemon.core.summaryOf(rt).title === "Corrigir seletor", "fallback title");
@@ -390,7 +390,7 @@ test("the journal survives a daemon restart", async () => {
   let daemon = await startDaemon(home);
   let c = await client(daemon, "c_r");
   const { threadId, turnId } = await startThread(c, SCRIPT);
-  assert.match(threadId, /^yaac-[a-f0-9]{8}-[a-f0-9]{4}-8[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+  assert.match(threadId, /^hird-[a-f0-9]{8}-[a-f0-9]{4}-8[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
   const native = daemon.core.thread(threadId)!.record.native;
   assert.notEqual(threadId, native);
   await c.request("thread/subscribe", { threadId, epoch: 1, afterSeq: 0 });
@@ -556,7 +556,7 @@ test("a crash between handing over and recording yields outcome_unknown", async 
   await c.request("thread/subscribe", { threadId: t.threadId, epoch: 1, afterSeq: 0 });
   await waitTurnDone(c, t.threadId, t.turnId);
   const fake = fakeOf(daemon);
-  // The harness accepts the turn, then yaacd "dies" before it records the outcome.
+  // The harness accepts the turn, then hirdd "dies" before it records the outcome.
   let release!: () => void;
   fake.afterAccept = () => new Promise<void>((r) => (release = r));
   const pending = c.call("turn/start", { opId: "op-crash", threadId: t.threadId, input: text("/fake say second") });

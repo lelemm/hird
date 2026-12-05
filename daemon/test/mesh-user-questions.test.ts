@@ -34,7 +34,7 @@ function ask(d: Daemon, threadId: string, signal?: AbortSignal) {
 }
 
 test("questions wait for a human in full access, journal first and record an operation only once", async () => {
-  const home = tmpHome("yaac-question-");
+  const home = tmpHome("hird-question-");
   fs.writeFileSync(path.join(home, "instances.json"), JSON.stringify({ instances: [
     { id: FAKE, kind: "fake", enabled: true, backend: "auto", implicit: true, env: {
       FAKE_MODES: JSON.stringify([{ id: "free", displayName: "Free", tier: "fullAccess", skipsApprovals: true, isDefault: true }]),
@@ -75,7 +75,7 @@ test("questions wait for a human in full access, journal first and record an ope
 });
 
 test("the fallback follows the provider's native question capability and a stopped turn cancels", async () => {
-  const home = tmpHome("yaac-question-");
+  const home = tmpHome("hird-question-");
   const d = await startDaemon(home);
   const c = await client(d);
   try {
@@ -101,7 +101,7 @@ test("the fallback follows the provider's native question capability and a stopp
 });
 
 test("after cancellation of the MCP call, the question stays open and its answer is the next user message", async () => {
-  const home = tmpHome("yaac-question-");
+  const home = tmpHome("hird-question-");
   const d = await startDaemon(home);
   const c = await client(d);
   try {
@@ -132,7 +132,7 @@ test("after cancellation of the MCP call, the question stays open and its answer
 const crashFixture = fileURLToPath(new URL("./fixtures/mesh-question-crash.js", import.meta.url));
 
 async function meshCrash(t: TestContext, surviving: boolean, cut = "question", exitCode = 90) {
-  const home = tmpHome("yaac-mesh-crash-");
+  const home = tmpHome("hird-mesh-crash-");
   let close = async () => {};
   t.after(async () => {
     await close();
@@ -346,7 +346,7 @@ async function dismissalClient(d: Daemon, id = "c_test", host = "test-host") {
 }
 
 test("a live mesh question is dismissed exactly once across clients; a composer message does not dismiss it", async t => {
-  const home = tmpHome("yaac-dismiss-live-");
+  const home = tmpHome("hird-dismiss-live-");
   const d = await startDaemon(home);
   const c = await dismissalClient(d);
   const old = await client(d, "c_old");
@@ -418,7 +418,7 @@ test("dismissal of an orphaned saved answer is journal-first and cannot deliver 
 });
 
 test("a provider form uses the live decline only after it was journaled; approvals cannot use dismissal", async t => {
-  const home = tmpHome("yaac-dismiss-form-");
+  const home = tmpHome("hird-dismiss-form-");
   const d = await startDaemon(home);
   const c = await dismissalClient(d);
   t.after(async () => {
@@ -461,7 +461,7 @@ test("a provider form uses the live decline only after it was journaled; approva
 });
 
 test("a failing native decline never replays or reopens the journaled dismissal", async t => {
-  const home = tmpHome("yaac-dismiss-unknown-");
+  const home = tmpHome("hird-dismiss-unknown-");
   const d = await startDaemon(home);
   const c = await dismissalClient(d);
   t.after(async () => {
@@ -488,7 +488,7 @@ test("a failing native decline never replays or reopens the journaled dismissal"
 });
 
 test("stopping to dismiss requires consent to the exact turn, journals first and settles only after completion", async t => {
-  const home = tmpHome("yaac-dismiss-stop-");
+  const home = tmpHome("hird-dismiss-stop-");
   const d = await startDaemon(home);
   const c = await dismissalClient(d);
   let unblock!: () => void;

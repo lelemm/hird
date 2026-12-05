@@ -1,9 +1,9 @@
-# YAAC for Android
+# HIRD for Android
 
 The Android client ([docs/14-android.md](../docs/14-android.md), plan in
 [docs/plan/android.md](../docs/plan/android.md), work package A3). It is a thin view over the
-YAAC window controller, the same one the Windows WPF renderer drives
-(`crates/yaac-app/src/view_controller.rs`). The controller sends JSON view frames and receives JSON commands
+HIRD window controller, the same one the Windows WPF renderer drives
+(`crates/hird-app/src/view_controller.rs`). The controller sends JSON view frames and receives JSON commands
 (`{"command": "...", "payload": {...}}`). This app draws the frames with Jetpack Compose and
 sends the commands WPF sends. The reference for every view is its counterpart in
 `tools/wpf-preview`.
@@ -15,12 +15,12 @@ cd android
 ./gradlew assembleDebug          # app/build/outputs/apk/debug/app-debug.apk
 ```
 
-`versionCode` is the build id (`YAAC_BUILD_ID`, 1 locally) and `versionName` is
+`versionCode` is the build id (`HIRD_BUILD_ID`, 1 locally) and `versionName` is
 `<workspace version>+<id>` (`+dev` locally), so a release's APK always says the same build as the
 hub it attaches to.
 
 Gradle 9.4.1 (wrapper), AGP 9.2.1 with its built-in Kotlin, the Compose compiler plugin 2.3.10,
-Compose 1.10, Material 3 1.4 (used only for sheets and dialogs, restyled to YAAC tokens).
+Compose 1.10, Material 3 1.4 (used only for sheets and dialogs, restyled to HIRD tokens).
 Voice calls use libwebrtc M150 as published by the webrtc-sdk project
 (`io.github.webrtc-sdk:android:150.7871.09`, BSD-3, no transitive dependencies): it tracks
 upstream WebRTC releases (the older `io.getstream:stream-webrtc-android` was last published in
@@ -31,7 +31,7 @@ x86_64 is built into debug APKs for the emulator.
 
 ## Connecting
 
-On first launch the app asks **Connect to your YAAC hub**: the hub's Tailscale name (MagicDNS)
+On first launch the app asks **Connect to your HIRD hub**: the hub's Tailscale name (MagicDNS)
 or 100.x address, port 47380 unless `host:port` is given, or **Try the demo**. Intent extras
 override the saved choice (`--es hubAddress` adds and selects a hub). When the selected hub does
 not answer or refuses the hello (another build), the list shows which hub and why, with **Retry**
@@ -42,46 +42,46 @@ same two actions.
 pages) lists the saved hubs (name, address, connection, a check on the one shown) with Retry and
 Remove, and **Add a hub** (the connection screen with an optional label and Cancel; the demo is
 offered only on first launch, and stays a mode of its own: Hubs… then offers Leave the demo). The
-list (address, label, a stable slot) and the selection are in SharedPreferences (`yaac.hubs`);
+list (address, label, a stable slot) and the selection are in SharedPreferences (`hird.hubs`);
 an install from before P406 brings its one hub in as the first, keeping the app's root data
 directory, so its drafts survive; later hubs use `files/hubs/<slot>` (each controller needs its
-own). Every hub has its own controller and `ViewStore`, all attached while YAAC runs; the window
+own). Every hub has its own controller and `ViewStore`, all attached while HIRD runs; the window
 shows the selected one, and its theme, settings and prefs are that hub's own. The others are sent
 `shell.visible` hidden, so their hubs stream no open thread and the transcript cache stays small,
 but each still costs an attach, a controller (some MB of native memory) and the radio waking for
 its frames — the price of its notifications. With two or more hubs a **badge** (the hub's
 initial, from `shell.hub.name`, else the label, else the host; initials that collide take a second
-letter, then a number) sits left of the YAAC mark, and quietly (outlined) after ← in the thread's
+letter, then a number) sits left of the HIRD mark, and quietly (outlined) after ← in the thread's
 top bar and at the top of the strip; a tap opens a drop-down of the hubs and **Hubs…**. A hub's
 left-off marks are kept per hub. Remove ends the attach (never the hub), deletes its data
 directory, and its notifications go.
 The phone and the hub must be the same build (`hub/hello`): install the APK of the same release
-as the PC's YAAC (see Releases and updates).
+as the PC's HIRD (see Releases and updates).
 
 ## Releases and updates
 
 **Releases.** `.github/workflows/release.yml` builds the APK in its `android` job, after the
-build id is chosen: `cargo ndk -t arm64-v8a -t x86_64 build --release -p yaac-android` with the
-same `YAAC_BUILD_ID` as `yaac.exe`, then `./gradlew assembleRelease`. The release carries it as
-`yaac-android-<version>-build.<id>.apk` (asset names keep to GitHub's safe characters, as the
-installer's do; release 1048's hand-built `yaac-android-0.1.0+1048.apk` is also recognised) and
+build id is chosen: `cargo ndk -t arm64-v8a -t x86_64 build --release -p hird-android` with the
+same `HIRD_BUILD_ID` as `hird.exe`, then `./gradlew assembleRelease`. The release carries it as
+`hird-android-<version>-build.<id>.apk` (asset names keep to GitHub's safe characters, as the
+installer's do; release 1048's hand-built `hird-android-0.1.0+1048.apk` is also recognised) and
 `manifest.json` lists it as component `android` with its SHA-256. R8 is off: the JNI entry points
 and the frames are reached by name.
 
-**Signing.** Releases are signed with the YAAC release key (RSA 4096, alias `yaac`, certificate
+**Signing.** Releases are signed with the HIRD release key (RSA 4096, alias `hird`, certificate
 SHA-256 `EA:C4:F7:C7:14:5A:33:FE:9F:DB:01:FE:8D:44:D0:73:19:9D:AF:99:2E:60:63:47:25:79:18:57:04:B6:06:A7`),
 from the repository secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
 `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. The keystore is never in the repository; the
 owner keeps its one backup outside it. Losing it means no later APK can update the installed
-app in place. Gradle signs a release only when all four of `YAAC_ANDROID_KEYSTORE` (a path),
-`YAAC_ANDROID_KEYSTORE_PASSWORD`, `YAAC_ANDROID_KEY_ALIAS` and `YAAC_ANDROID_KEY_PASSWORD` are set
-(or the Gradle properties `yaac.android.keystore`, `…keystorePassword`, `…keyAlias`,
+app in place. Gradle signs a release only when all four of `HIRD_ANDROID_KEYSTORE` (a path),
+`HIRD_ANDROID_KEYSTORE_PASSWORD`, `HIRD_ANDROID_KEY_ALIAS` and `HIRD_ANDROID_KEY_PASSWORD` are set
+(or the Gradle properties `hird.android.keystore`, `…keystorePassword`, `…keyAlias`,
 `…keyPassword`); otherwise `assembleRelease` is unsigned, and debug builds use the debug key as
 before.
 
 **Switching from a debug-signed app.** Builds up to 1048 (and every local `assembleDebug`) are
 signed with a debug key. Android refuses to update an app with one signed by another key, so
-before installing the first release-signed APK, uninstall YAAC from the phone once (the saved
+before installing the first release-signed APK, uninstall HIRD from the phone once (the saved
 hub and settings go with it; the hub keeps everything else). Later releases update in place.
 
 **Updating** ([docs/17-updates.md](../docs/17-updates.md)). The pieces:
@@ -96,20 +96,20 @@ refusal, which the refused controller keeps. `UpdateCards.observations` hands
 `[{id: slot, name, build}]` to `NativeController.updateOffers(own, hubs, latestBuild)`.
 `latestBuild` comes from `AppUpdates.checkLatest()`, run once per start and on **Settings →
 Check for updates**. The answer `{ui, hubs}` becomes:
-- **the phone card**, *Update YAAC on this phone to build N*. Its one tap runs
+- **the phone card**, *Update HIRD on this phone to build N*. Its one tap runs
   `AppUpdates.downloadUpdate(build)`: the exact build's release, then the APK to
   `cache/updates/` with a progress bar, checked against `manifest.json`. The system installer
   then opens by itself (`ACTION_VIEW` through the FileProvider, `REQUEST_INSTALL_PACKAGES`). If
-  YAAC may not install apps yet, the card says so. **Allow installing** opens Android's setting,
+  HIRD may not install apps yet, the card says so. **Allow installing** opens Android's setting,
   and the installer opens once the user comes back with it allowed.
 - **a hub card** for each hub with an `offer`, which is that hub controller's own
   `shell.hub.pcUpdate` row: the button with its confirmation, each step, or the refusal's reason.
   A row with an outcome stays after the offer goes, so the user sees how it ended.
-- **a yaacd row** for each `shell.updates.daemons` entry. **Update now** sends
+- **a hirdd row** for each `shell.updates.daemons` entry. **Update now** sends
   `updates.daemonNow {id}` to that hub's controller, after a confirmation when
   `requiresConfirmation` is set.
 
-The cards sit at the bottom of the window, over the list or the *Update YAAC* page, and again in
+The cards sit at the bottom of the window, over the list or the *Update HIRD* page, and again in
 Settings. **Later** hides them until the offer changes. Nothing is downloaded, installed or
 requested without a tap, and a failure is shown, never retried.
 
@@ -117,16 +117,16 @@ requested without a tap, and a failure is shown, never retried.
 
 The UI does not know which transport carries the frames (`core/Transport.kt`).
 
-- **In-process (production).** `dev.yaac.android.core.NativeController` loads
-  `libyaac_android.so` from `app/src/main/jniLibs/<abi>/` (built by A2 from
-  `crates/yaac-android`) and calls `start(configJson)`, `command(handle, json)`,
+- **In-process (production).** `dev.hird.android.core.NativeController` loads
+  `libhird_android.so` from `app/src/main/jniLibs/<abi>/` (built by A2 from
+  `crates/hird-android`) and calls `start(configJson)`, `command(handle, json)`,
   `waitFrame(handle, timeoutMs)` and `stop(handle)`. It is used whenever the library is packaged.
 - **Dev TCP.** Without the library, the app connects to `127.0.0.1:47100`. Run a desktop-built
   controller behind a TCP bridge, one controller per connection, and forward the port:
 
   ```sh
-  ~/.cargo/bin/cargo build -p yaac-app
-  socat TCP-LISTEN:47100,reuseaddr,fork EXEC:"target/debug/yaac --view-controller fleet dark"
+  ~/.cargo/bin/cargo build -p hird-app
+  socat TCP-LISTEN:47100,reuseaddr,fork EXEC:"target/debug/hird --view-controller fleet dark"
   adb reverse tcp:47100 tcp:47100
   ```
 
@@ -150,12 +150,12 @@ The UI does not know which transport carries the frames (`core/Transport.kt`).
 | `ui/agents/AgentsModel.kt` | The agents frame as plain values (pill entries, sheet order and folds, budget, time-limit menu, row under a held finger), unit-tested in `AgentsModelTest`. |
 | `ui/Common.kt` | Marks, buttons, action sheets (context menus), `shell.dialog`. |
 | `ui/Commander.kt` | The Commander (`shell.commander`) and the header sheet (A06). |
-| `core/Runtime.kt` | `Connection` (hub, demo or dev TCP) and `YaacRuntime`: one `HubRuntime` (controller + store) per saved hub, or the demo alone, outliving the activity; the selection, visibility, add/remove/retry (P406). |
+| `core/Runtime.kt` | `Connection` (hub, demo or dev TCP) and `HirdRuntime`: one `HubRuntime` (controller + store) per saved hub, or the demo alone, outliving the activity; the selection, visibility, add/remove/retry (P406). |
 | `core/Hubs.kt` | The pure part of several hubs, unit-tested in `HubsTest`: the hubs list (add, remove, select, encode, migrate), names and initials, connection state, namespaced notification ids, the ongoing summary. |
 | `ui/Hubs.kt` | The hub badge and its drop-down, and Settings → Hubs…. |
 | `ui/Connect.kt` | The connection screen (first launch, Add a hub) and the failed-connection screen. |
 | `ui/Strip.kt` | The strip at medium width (A04). |
-| `notify/Notifier.kt`, `notify/YaacService.kt` | A21: the foreground service ("Keep running in the background", `shell.trayOnClose`) with the ongoing "YAAC · N need you" and Quit; one sticky high-importance notification per thread that needs you, withdrawn when answered anywhere, summarised from two up. Every hub's controller is followed (P406): ids, groups and summaries are per hub, the hub's name is the subtext when there are several, Open and Allow once / Deny carry the hub and go to it (opening switches the window to it), and the ongoing notification sums the hubs with a line per hub. |
+| `notify/Notifier.kt`, `notify/HirdService.kt` | A21: the foreground service ("Keep running in the background", `shell.trayOnClose`) with the ongoing "HIRD · N need you" and Quit; one sticky high-importance notification per thread that needs you, withdrawn when answered anywhere, summarised from two up. Every hub's controller is followed (P406): ids, groups and summaries are per hub, the hub's name is the subtext when there are several, Open and Allow once / Deny carry the hub and go to it (opening switches the window to it), and the ongoing notification sums the hubs with a line per hub. |
 | `core/Updates.kt`, `core/UpdateCards.kt`, `core/AppUpdates.kt`, `ui/Updates.kt` | Releases and updates: build labels and APK selection, the update cards from the coordinator's offers (both unit-tested), the download and the installer, the cards and Settings → Check for updates. |
 | `core/PlatformBridge.kt` | A2's platform hooks (pickers, clipboard, URLs); `init` runs before the controller starts. |
 | `ui/SidePane.kt` | The side pane (A23, A24): its state (file documents in chunks, terminal screens, `filesChange`, paste confirmation, `terminalReadPaste`, notices), the tab strip (pinned Chat, icons, marks, overflow, full screen, Rename), the Files tree. |
@@ -166,7 +166,7 @@ The UI does not know which transport carries the frames (`core/Transport.kt`).
 
 ## Behaviour notes
 
-- **Back.** The system Back walks YAAC's history (`shell.back`) while `shell.canBack` holds,
+- **Back.** The system Back walks HIRD's history (`shell.back`) while `shell.canBack` holds,
   then returns to the list. The ← in the thread's top bar goes straight to the list. Forward and
   the Back/Forward history lists are in the thread's ⋮ menu (`shell.forward`, `shell.history`).
 - **Unread from here (P402).** Leaving a thread (another thread, the list, the app to the
@@ -187,7 +187,7 @@ The UI does not know which transport carries the frames (`core/Transport.kt`).
 - **The composer's text.** The field is the source of truth while typing. As in WPF's
   `UpdateText`, the controller's `text` is ignored when it is an echo of one of our own edits
   and adopted otherwise (sent, cleared, a queued message opened for editing).
-- **The controller belongs to the process** (`YaacRuntime`), not to the activity. Closing the
+- **The controller belongs to the process** (`HirdRuntime`), not to the activity. Closing the
   window keeps it, and its attach, alive while Keep running in the background is on; Quit (in
   the ongoing notification) ends the client, never the hub. The native controller starts on the
   frame thread, and the library is loaded there too (invariant 7).
@@ -237,7 +237,7 @@ The UI does not know which transport carries the frames (`core/Transport.kt`).
   first), a tap focuses the keyboard. With a hardware keyboard every key reaches the shell except
   bindings marked Works in the terminal (`shortcuts` → `shell.shortcut`). The phone shows only the
   side pane's terminals, not the panel under the composer.
-- **Demo scenes.** In the demo, touch and hold the YAAC mark for `shell.scenes`.
+- **Demo scenes.** In the demo, touch and hold the HIRD mark for `shell.scenes`.
 
 ## Checking shared metrics
 
@@ -247,13 +247,13 @@ takes its design metrics from the controller and uses named local values before 
 
 ## Testing on the emulator
 
-Without KVM the emulator runs in software (`ANDROID_I_WANT_MY_TCG=yes emulator -avd yaac-a3
+Without KVM the emulator runs in software (`ANDROID_I_WANT_MY_TCG=yes emulator -avd hird-a3
 -no-window -gpu swiftshader_indirect -accel off`); it boots in about ten minutes. `adb shell input
 text` drops keys on it when typing fast, so type in short bursts. `adb shell setprop
-log.tag.yaac-cmd DEBUG` logs the name of every command the app sends (`yaac-frames` logs
+log.tag.hird-cmd DEBUG` logs the name of every command the app sends (`hird-frames` logs
 which views each frame changed).
 
-Changes made to the shared AVD `yaac-a3` (`emulator-5554`) for testing, to undo with the values
+Changes made to the shared AVD `hird-a3` (`emulator-5554`) for testing, to undo with the values
 in brackets if the emulator is used for anything else:
 
 - `hide_error_dialogs` was set to `1` for a while and is back to `0`: with it on, Android kills
@@ -262,7 +262,7 @@ in brackets if the emulator is used for anything else:
 - `adb root` [`adb unroot`]: to read `/data/anr` traces.
 - `window_animation_scale`, `transition_animation_scale`, `animator_duration_scale` set to `0`
   [`1`]: faster, deterministic screenshots.
-- `POST_NOTIFICATIONS` granted to `dev.yaac.android` with `pm grant`.
+- `POST_NOTIFICATIONS` granted to `dev.hird.android` with `pm grant`.
 
-The fonts in `res/font` are copies of `crates/yaac-app/assets/fonts` (Ubuntu Sans Nerd Font
+The fonts in `res/font` are copies of `crates/hird-app/assets/fonts` (Ubuntu Sans Nerd Font
 Propo, CaskaydiaCove Nerd Font Mono; licences beside the originals).

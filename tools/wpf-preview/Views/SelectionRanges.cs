@@ -1,10 +1,10 @@
 using System.Globalization;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 /// <summary>
 /// What a double or triple click selects in the transcript. A port of
-/// <c>yaac_core::selection::{word_at, block_at}</c> (whose tests cover it): keep the two the same.
+/// <c>hird_core::selection::{word_at, block_at}</c> (whose tests cover it): keep the two the same.
 /// Indices are UTF-16 code units here, characters there.
 /// </summary>
 internal static class SelectionRanges

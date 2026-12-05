@@ -1,7 +1,7 @@
 # 04 — Providers
 
-A **provider kind** is a harness YAAC can drive (`codex`, `claude`). A **provider instance** is
-one configured endpoint of that kind on a target. Providers run inside `yaacd`; the Rust side
+A **provider kind** is a harness HIRD can drive (`codex`, `claude`). A **provider instance** is
+one configured endpoint of that kind on a target. Providers run inside `hirdd`; the Rust side
 sees them only through the contract below.
 
 ## Kinds, instances, backends
@@ -19,9 +19,9 @@ backend            daemon           daemon              sdk
 - **Several instances of one kind may exist on a target** (decided). The motivating case: more
   than one Codex daemon on the same machine, each on its own socket. Each instance has an
   optional user-given **name** so they can be told apart in the model picker and the sidebar.
-- **Every target has implicit default instances.** With no configuration, `yaacd` probes for
+- **Every target has implicit default instances.** With no configuration, `hirdd` probes for
   each kind at its standard location. Users add instances only for the non-default cases.
-- **Still one connection.** Instances are a target-side concept. `yaacd` holds the N local
+- **Still one connection.** Instances are a target-side concept. `hirdd` holds the N local
   sockets; the host holds one stream.
 
 ### Instance configuration
@@ -34,12 +34,12 @@ backend            daemon           daemon              sdk
   "enabled": true,
   "backend": "auto",            // auto | daemon | sdk
   "endpoint": { "socket": "/run/user/1000/codex-work/control.sock" },  // optional
-  "env": { "YAAC_CODEX_EXECUTABLE": "/opt/codex/bin/codex" },          // optional
+  "env": { "HIRD_CODEX_EXECUTABLE": "/opt/codex/bin/codex" },          // optional
   "home": "/home/me/.codex-work"                                       // optional (P300)
 }
 ```
 
-Instance configuration is stored **on the target** by `yaacd` and edited from the UI through
+Instance configuration is stored **on the target** by `hirdd` and edited from the UI through
 `providerInstance/*`. It describes things that exist on that machine, and any host connecting to
 the target should see the same instances.
 
@@ -47,11 +47,11 @@ the target should see the same instances.
 
 **Confirmed (P300).** Where a harness keeps its configuration, sessions and sign-in is the
 instance's **harness home**: a typed `home` in its configuration, offered under the
-`configurableHome` capability. `yaacd` reports that capability for every instance of a kind
+`configurableHome` capability. `hirdd` reports that capability for every instance of a kind
 that has a home (Codex, Claude Code), whatever the instance's status — it is most needed when
 the instance says it is not signed in because it is looking in the wrong folder.
 
-- `yaacd` maps `home` to the kind's own variable: Codex `CODEX_HOME`, Claude Code
+- `hirdd` maps `home` to the kind's own variable: Codex `CODEX_HOME`, Claude Code
   `CLAUDE_CONFIG_DIR`. The window never writes those variables; it sets `home`.
 - **Precedence:** `home`; then that variable in the instance's `env`; then the daemon's
   environment (on WSL this carries the `.bashrc` exports of
@@ -63,8 +63,8 @@ the instance says it is not signed in because it is looking in the wrong folder.
   Editing an implicit default instance stores its configuration on the target.
 - When the harness does not report its home (not signed in, unreachable), the descriptor's
   `store.home` is the home the instance is configured to use, so Settings can show it.
-- For Codex, after a change `yaacd` connects to the daemon under the new home, starting one if
-  none runs there. The daemon under the old home keeps running; `yaacd` never stops one.
+- For Codex, after a change `hirdd` connects to the daemon under the new home, starting one if
+  none runs there. The daemon under the old home keeps running; `hirdd` never stops one.
 - Claude Code's live queries receive the instance's environment. When the instance uses a
   different home from the daemon, its SDK session operations run in a worker with that
   home's `CLAUDE_CONFIG_DIR`. Concurrent instances can read and edit their own sessions.
@@ -75,9 +75,9 @@ A socket selects *which process to talk to*. It does not say *which conversation
 owns*. For Codex those are separate: the session store, configuration, and sign-in come from
 the daemon's home directory, and two sockets may share one home or use two different ones.
 
-So when `yaacd` probes an instance it records the instance's **store identity** — for Codex,
+So when `hirdd` probes an instance it records the instance's **store identity** — for Codex,
 the home directory and account the server reports in its `initialize` reply. That identity is
-what tells YAAC:
+what tells HIRD:
 
 - whether two instances are looking at the same conversations (same store) or different ones;
 - whether a thread can be forked natively to another instance (only within one store);
@@ -118,16 +118,16 @@ separate directory.
 Rules:
 
 - **Decided — Codex runs on its daemon, and only on its daemon.** There is no SDK fallback.
-  YAAC requires a Codex version that has the app-server daemon. An older Codex shows as *Codex
-  is too old for YAAC — update Codex on this target*, with the version found.
-- **Decided — if no Codex daemon is running, `yaacd` starts it** with
+  HIRD requires a Codex version that has the app-server daemon. An older Codex shows as *Codex
+  is too old for HIRD — update Codex on this target*, with the version found.
+- **Decided — if no Codex daemon is running, `hirdd` starts it** with
   `codex app-server daemon start` (under the instance's `CODEX_HOME` when it has one), so other
-  Codex clients on that machine share it too. The `codex` it runs is `YAAC_CODEX_EXECUTABLE`
+  Codex clients on that machine share it too. The `codex` it runs is `HIRD_CODEX_EXECUTABLE`
   when the instance or process sets it, else the first found on `PATH`, in `~/.local/bin`, or
   in `$CODEX_HOME/packages/standalone/current/bin` — where Codex's installer puts it, and which
   a non-login `PATH` leaves out; a folder found off `PATH` is added to the end of the `PATH` it
-  runs with (P130). `yaacd` **starts** the daemon; it never stops,
-  restarts, or updates it — those can interrupt work that is not YAAC's.
+  runs with (P130). `hirdd` **starts** the daemon; it never stops,
+  restarts, or updates it — those can interrupt work that is not HIRD's.
 - On Windows, discovery also checks per-user npm and WinGet locations and the Codex and
   Claude desktop applications' bundled CLIs. An existing native Codex daemon is reached
   through `codex app-server proxy` over its control socket. A desktop CLI without the full
@@ -144,7 +144,7 @@ differ and Claude gains a daemon backend when one is supported.
 
 ## The contract
 
-What the UI knows about an instance. These are wire types, so they live in `yaac-protocol`:
+What the UI knows about an instance. These are wire types, so they live in `hird-protocol`:
 
 ```rust
 pub struct ProviderDescriptor {
@@ -178,7 +178,7 @@ pub struct ModelInfo {
 pub struct EffortId(pub String);            // open: "low", "high", "xhigh", "ultra", …
 ```
 
-What a provider implements inside `yaacd` — the TypeScript side:
+What a provider implements inside `hirdd` — the TypeScript side:
 
 ```ts
 interface HarnessProvider {
@@ -215,9 +215,9 @@ interface HarnessProvider {
 
 `NativeId` is whatever the harness uses to resume that exact conversation
 ([05 Threads](05-threads.md#identity)). A provider's whole job is translation: harness-native
-calls and events on one side, the [YAAC item model](03-protocol.md#the-item-model) on the other.
+calls and events on one side, the [HIRD item model](03-protocol.md#the-item-model) on the other.
 
-A provider takes part in a **handoff fork** without any fork-specific code: `yaacd` reads the
+A provider takes part in a **handoff fork** without any fork-specific code: `hirdd` reads the
 source with `readThread`, renders the transcript itself, and creates the destination with an
 ordinary `startThread` whose input carries the preamble in its `text` and the transcript's
 folder in `readable` — folders the harness must be able to read for the conversation's whole
@@ -236,7 +236,7 @@ read them as ordinary notices. Hook completion does not consume an approval or q
   turn with blocked or stopped prompts is marked failed if none was admitted. A native
   user item or model activity confirms admission. A `turn/steer` acknowledgement confirms
   queuing, even if the original prompt's hook is still running. When native history
-  recovery is pending, YAAC classifies the terminal event when it is ready to commit.
+  recovery is pending, HIRD classifies the terminal event when it is ready to commit.
   Model-facing Stop feedback is covered by a matching journaled notice. Feedback with
   no matching notice remains visible.
 - Claude's live SDK query requests `includeHookEvents` and reads `system/hook_response`.
@@ -255,14 +255,14 @@ for the observed payloads and outcomes.
 ### Running shell processes
 
 Providers publish the currently observed processes by owning thread, separately from turn events.
-Live commands keep yaacd running when its last client disconnects and defer idle handover.
+Live commands keep hirdd running when its last client disconnects and defer idle handover.
 Claude Code uses the non-ambient `local_bash` entries in `background_tasks_changed`, joins the
 Bash input by tool-use id, and attributes known `parent_task_id` entries to their subagent.
-The live query's `stopTask` stops one task. YAAC reads a bounded tail of the output file that
+The live query's `stopTask` stops one task. HIRD reads a bounded tail of the output file that
 Claude reports for that Bash result.
 
 Codex checks `thread/backgroundTerminals/list` on loaded threads. This also lists commands
-during the initial wait, so YAAC records a background launch only when a list requested
+during the initial wait, so HIRD records a background launch only when a list requested
 after the originating turn completes still includes the process. Live output comes from
 `item/commandExecution/outputDelta` when the existing subscription receives it. A process
 discovered without a live output stream can still be listed. Stops use
@@ -271,7 +271,7 @@ discovered without a live output stream can still be listed. Stops use
 ## Capabilities
 
 The `compact` capability runs manual context compaction in the existing conversation.
-Codex uses `thread/compact/start`; its empty reply acknowledges the request, and YAAC
+Codex uses `thread/compact/start`; its empty reply acknowledges the request, and HIRD
 waits for the native `contextCompaction` item or the older `thread/compacted` notification.
 Claude Code receives `/compact` through its existing SDK query and confirms it through a
 manual `compact_boundary` followed by a successful result.
@@ -290,7 +290,7 @@ pub enum Capability {
     ThreadRename,
     ThreadArchive,
     ThreadDelete,        // the harness can delete its own sessions (`thread/delete { alsoInHarness }`, D110)
-    ThreadMove,          // yaacd can list the thread under another project (`thread/move`, D144); yaacd's own
+    ThreadMove,          // hirdd can list the thread under another project (`thread/move`, D144); hirdd's own
     ThreadMoveWorkingDirectory, // the harness can change a conversation's folder from its next turn (D144)
     FolderTrust,         // the harness can be told a folder is trusted, through a supported interface (D147)
     FollowExternal,      // can show live updates of a thread someone else is driving
@@ -333,7 +333,7 @@ pub enum Capability {
     ModelList,           // can enumerate models
 
     // ── Working with other agents ───────────────────────────────────────────
-    MeshTools,           // can be given the `yaac` tools: message, spawn, and wait for other agents
+    MeshTools,           // can be given the `hird` tools: message, spawn, and wait for other agents
 
     // ── Agent features surfaced in the UI ───────────────────────────────────
     Plan,                // task list updates
@@ -356,10 +356,10 @@ An older UI that meets a newer capability keeps it as `Unknown` and moves on.
 ### Asking the user is a capability
 
 **Decided.** Both harnesses can stop and ask the user for information, each in its own way.
-YAAC supports both, and questions must never be lost.
+HIRD supports both, and questions must never be lost.
 
 - `UserQuestions` — the provider can ask structured questions. Codex does it with
-  `item/tool/requestUserInput`; Claude Code with its `AskUserQuestion` tool. `yaacd` normalises
+  `item/tool/requestUserInput`; Claude Code with its `AskUserQuestion` tool. `hirdd` normalises
   both into one question shape ([protocol](03-protocol.md#questions)).
 - `Approvals` — the provider asks before acting.
 - `UserForms` — typed fields, as used by MCP elicitation. Recognised from day one, rendered
@@ -372,14 +372,14 @@ ask questions in that thread.
 
 ### Talking to other agents is a capability
 
-**Decided.** The main purpose of YAAC is that agents in different harnesses can reach each
+**Decided.** The main purpose of HIRD is that agents in different harnesses can reach each
 other ([10 Agent mesh](10-agent-mesh.md)). A provider that declares `MeshTools` accepts, per
-thread, an MCP server from `yaacd` plus a short identity block in its instructions. Both MVP
+thread, an MCP server from `hirdd` plus a short identity block in its instructions. Both MVP
 providers declare it. How each harness is given the server is the provider's business:
 
-| Harness | How the `yaac` MCP server is attached | How the identity block is added |
+| Harness | How the `hird` MCP server is attached | How the identity block is added |
 | --- | --- | --- |
-| Codex | An MCP server entry in that thread's configuration, launching the `yaacd mcp` bridge | `developerInstructions` on `thread/start` |
+| Codex | An MCP server entry in that thread's configuration, launching the `hirdd mcp` bridge | `developerInstructions` on `thread/start` |
 | Claude Code | An in-process MCP server (`type: "sdk"`) on that thread's `query()` | an appended system prompt |
 
 A provider must also be able to **start a turn from a message that did not come from the
@@ -390,7 +390,7 @@ ordinary turn whose input is the framed message.
 
 What a thread can do depends on four things: the instance and its backend, the selected model,
 the account and its policy, and the thread's current state. Three of those four are only known
-on the target. So the UI does not combine flags itself — `yaacd` computes the **effective
+on the target. So the UI does not combine flags itself — `hirdd` computes the **effective
 capabilities of a thread** and sends them with the thread's settings, updating them when the
 model changes.
 
@@ -448,7 +448,7 @@ from what its harness documents for the mode:
 **The owner's request:** one *Full access* tier that means bypass permissions on Claude Code, so
 that a worker on another harness is started at the same security level, whatever that is called
 there. Each `ModeInfo` also carries an optional, open **`tier`** — `readOnly` < `ask` < `auto` <
-`fullAccess` — declared by the provider adapter in `yaacd` for its own harness's modes:
+`fullAccess` — declared by the provider adapter in `hirdd` for its own harness's modes:
 
 - `readOnly` — it changes nothing (it plans, reads and answers).
 - `ask` — anything that changes something asks first (beyond what the user's own rules allow).
@@ -460,17 +460,17 @@ there. Each `ModeInfo` also carries an optional, open **`tier`** — `readOnly` 
   mode without a tier falls back to.
 
 The tier is coarser than `autonomy`, which stays: the mesh uses it to choose between two modes
-of the same tier, and as the whole rule when a mode has no tier (an older `yaacd`, or an
+of the same tier, and as the whole rule when a mode has no tier (an older `hirdd`, or an
 adapter that cannot place a mode). Absent or unknown is never compared. The window names a mode
 by its tier, with the harness's name as the detail ([07](07-ui.md#the-control-row-under-the-composer)).
 A thread keeps its selected mode id; only how it is named and matched changes. The field is
-additive (no protocol version): an older `yaacd` sends no tier and the window shows the
+additive (no protocol version): an older `hirdd` sends no tier and the window shows the
 harness's names as before.
 
 | Harness | Mode (id, "name") → `tier` | Evidence (installed tools, 2026-11-29) |
 | --- | --- | --- |
 | Claude Code | `plan` "Plan only" → `readOnly`; `default` "Ask before acting", `dontAsk` "Don't ask" → `ask`; `acceptEdits` "Accept edits", `auto` "Auto" → `auto`; `bypassPermissions` "Bypass permissions" → `fullAccess` | `PermissionMode` in the Agent SDK's `sdk.d.ts` 0.3.329: "'default' - Standard behavior, prompts for dangerous operations. 'acceptEdits' - Auto-accept file edit operations. 'bypassPermissions' - Bypass all permission checks … 'plan' - Planning mode, no actual tool execution. 'dontAsk' - Don't prompt for permissions, deny if not pre-approved. 'auto' - Use a model classifier to approve/deny permission prompts." The bundled Claude Code 2.1.329 `--help` lists the same `--permission-mode` choices (`manual` is its alias for `default`). `dontAsk` never acts on anything the user has not allowed, so it is `ask`, not `fullAccess`. |
-| Codex | `codex:read-only` "Read only" → `ask`; `codex:auto` "Auto" → `auto`; `codex:full-access` "Full access" → `fullAccess` | codex-cli 0.172.0: `--sandbox` takes `read-only`, `workspace-write`, `danger-full-access`; `--ask-for-approval` `on-request`, `never`. Its preset texts: Read Only "Codex can read files in the current workspace. Approval is required to edit files or access the internet." (it asks: `ask`, not `readOnly`); Auto "Codex can read and edit files in the current workspace, and run commands. Approval is required to access the internet or edit other files."; Full Access "Codex can edit files outside this workspace and access the internet without asking for approval." Codex's *Approve for me* (auto-review) is not offered by `yaacd`. |
+| Codex | `codex:read-only` "Read only" → `ask`; `codex:auto` "Auto" → `auto`; `codex:full-access` "Full access" → `fullAccess` | codex-cli 0.172.0: `--sandbox` takes `read-only`, `workspace-write`, `danger-full-access`; `--ask-for-approval` `on-request`, `never`. Its preset texts: Read Only "Codex can read files in the current workspace. Approval is required to edit files or access the internet." (it asks: `ask`, not `readOnly`); Auto "Codex can read and edit files in the current workspace, and run commands. Approval is required to access the internet or edit other files."; Full Access "Codex can edit files outside this workspace and access the internet without asking for approval." Codex's *Approve for me* (auto-review) is not offered by `hirdd`. |
 | Fake | `fake-ask` → `ask`; `fake-auto` → `auto`; or whatever `FAKE_MODES` says | — |
 
 Codex has no `readOnly` tier: a parent in Claude Code's Plan only gets a Codex worker in Codex's
@@ -478,7 +478,7 @@ default mode, with a note, as before ([10](10-agent-mesh.md#the-workers-permissi
 
 **Codex reports the mode a thread is really in (P152).** `thread/start`, `thread/resume` and
 `thread/fork` answer with the thread's `approvalPolicy`, `approvalsReviewer` and `sandbox`
-(verified with `codex app-server generate-ts`, codex-cli 0.170.0). A thread YAAC started with
+(verified with `codex app-server generate-ts`, codex-cli 0.170.0). A thread HIRD started with
 no mode follows the user's own Codex configuration; when those settings are exactly a preset's
 (reviewer `user`, same policy, same sandbox type and network access), `applied.mode` is that
 preset — so a thread on a full-access configuration is marked as one. Anything else (a
@@ -487,18 +487,18 @@ no preset: `applied.mode` stays empty, and the mesh treats the thread's mode as 
 
 ### Moving a thread is a capability
 
-**Decided (D144); Proposed (P101).** Where YAAC lists a thread is YAAC's own placement
+**Decided (D144); Proposed (P101).** Where HIRD lists a thread is HIRD's own placement
 ([05](05-threads.md#moving-a-thread-to-another-project)); `threadMove` says the target's
-`yaacd` can keep one, and `yaacd` adds it to every instance itself — an older `yaacd` lacks
+`hirdd` can keep one, and `hirdd` adds it to every instance itself — an older `hirdd` lacks
 it, and Move is then offered disabled. Whether the *agent* moves too is the provider's
-**`threadMoveWorkingDirectory`**, reported at runtime: with it, `yaacd` sets `cwd` in
+**`threadMoveWorkingDirectory`**, reported at runtime: with it, `hirdd` sets `cwd` in
 `TurnOverrides` on every turn after a move, and the provider applies it, also when it resumes
 the conversation.
 
 | Harness | `threadMoveWorkingDirectory` | How |
 | --- | --- | --- |
 | Codex | yes | `turn/start.cwd` ("override the working directory for this turn and subsequent turns") and `thread/resume.cwd`; verified on codex-cli 0.170.0. Codex's own `threadSection/*` are labels, not folders, and are not used. |
-| Claude Code | no | The Agent SDK (0.3.329) has no way to change a session's folder; sessions are stored per project folder and `forkSession` takes no target folder. A move is YAAC's placement only. |
+| Claude Code | no | The Agent SDK (0.3.329) has no way to change a session's folder; sessions are stored per project folder and `forkSession` takes no target folder. A move is HIRD's placement only. |
 | Fake | yes, unless `FAKE_MOVE_CWD=0` | Records the folder it was handed (`received[].cwd`). |
 
 ### Trusting a folder is a capability
@@ -508,12 +508,12 @@ its harness can be told, through an interface the harness supports, that a folde
 it then implements `trustFolder(folder)`: read the harness's configuration first, write only
 when it has no word on the folder, never downgrade or remove, and report `marked`, `trusted`,
 `declined` (the user set something else there) or `failed` (with `uncertain` when no answer
-came). `yaacd` decides when to call it ([05](05-threads.md#folder-trust)); the instance's
+came). `hirdd` decides when to call it ([05](05-threads.md#folder-trust)); the instance's
 `trustFolders` switch (absent = on) turns it off. A harness's files are never edited by hand.
 
 | Harness | `folderTrust` | How |
 | --- | --- | --- |
-| Codex | yes | `config/read { includeLayers: true }` → `config.projects["<folder>"].trust_level`; if absent, `config/value/write { keyPath: "projects", value: { "<folder>": { trust_level: "trusted" } }, mergeStrategy: "upsert", expectedVersion: <user layer's version> }` over the connection `yaacd` already has. Verified on codex-cli 0.170.0. |
+| Codex | yes | `config/read { includeLayers: true }` → `config.projects["<folder>"].trust_level`; if absent, `config/value/write { keyPath: "projects", value: { "<folder>": { trust_level: "trusted" } }, mergeStrategy: "upsert", expectedVersion: <user layer's version> }` over the connection `hirdd` already has. Verified on codex-cli 0.170.0. |
 | Claude Code | no | Trust is `projects["<folder>"].hasTrustDialogAccepted` in `~/.claude.json`. The only programmatic way to set it is the Agent SDK's `workspaceTrust` option, which is not in the SDK's published types and is marked `@internal` in the CLI (2.1.330 / SDK 0.3.329) — not a supported interface, so it is not used. |
 | Fake | no | |
 
@@ -526,12 +526,12 @@ kind:
 - **`skills`** — the instance can list its skills for a folder (`skills/list`,
   [03](03-protocol.md#skills)), and the user runs one with `/name` at the start of a message.
 - **`inlineSkills`** — a skill can also be named anywhere in a message, as `$name`, and
-  `yaacd` hands the harness a structured reference beside the text (the message's `skill` input
+  `hirdd` hands the harness a structured reference beside the text (the message's `skill` input
   part).
 
 | Harness | `skills` | `inlineSkills` | How |
 | --- | --- | --- | --- |
-| Claude Code | yes | no | `yaacd` reads the folders Claude Code uses: `<CLAUDE_CONFIG_DIR>/skills/*/SKILL.md` and `commands/*.md` (the user's), and `.claude/skills`, `.claude/commands` of the folder and each parent up to the git root (the project's); a nearer one hides a farther one of the same name, `user-invocable: false` hides a skill. The harness's own list (the stream's `system init` carries names only) has no descriptions or paths. The user's `/name` is sent as text; Claude Code runs it. Plugin skills are not listed (P312). |
+| Claude Code | yes | no | `hirdd` reads the folders Claude Code uses: `<CLAUDE_CONFIG_DIR>/skills/*/SKILL.md` and `commands/*.md` (the user's), and `.claude/skills`, `.claude/commands` of the folder and each parent up to the git root (the project's); a nearer one hides a farther one of the same name, `user-invocable: false` hides a skill. The harness's own list (the stream's `system init` carries names only) has no descriptions or paths. The user's `/name` is sent as text; Claude Code runs it. Plugin skills are not listed (P312). |
 | Codex | yes | yes | App-server `skills/list { cwds: [cwd], forceReload }` → `data[].skills[]` (`name`, `description` / `shortDescription` / `interface.shortDescription`, `path`, `scope`, `enabled`); disabled skills are left out. `turn/start` input takes `{ "type": "skill", "name", "path" }` next to the text item (codex-cli 0.170.0 schema). |
 | Fake | no | no | |
 
@@ -541,7 +541,7 @@ kind:
 Code) or `$name ` (Codex) and, under `inlineSkills`, the sent message carries a `skill` part for
 every `$name` that is a listed skill. A trigger the provider does not support keeps the text and
 shows a tooltip naming the provider ("Claude Code cannot name a skill inside a message. Start
-the message with /name to use a skill."). The shared logic is `yaac_core::skills`; both windows
+the message with /name to use a skill."). The shared logic is `hird_core::skills`; both windows
 (egui and WPF) draw it. The picker also takes built-in commands from its caller: `/compact`
 appears under the `compact` capability.
 
@@ -556,8 +556,8 @@ harness confirmed it, never from the request alone:
   `skills/list` of the instance nothing is recognised (P313). No direct "skill used" signal
   exists in the schema, so this is the only evidence.
 
-- YAAC catalog: a successful `yaac.load_skill` result shows **Skill loaded** with the
-  qualified `yaac.<name>` ID in either renderer. This records staging on the target. The
+- HIRD catalog: a successful `hird.load_skill` result shows **Skill loaded** with the
+  qualified `hird.<name>` ID in either renderer. This records staging on the target. The
   harness reads the loaded file separately.
 
 ### Transcription is an instance's service
@@ -571,13 +571,13 @@ harness wants, never assumed by a client — or, when it has a voice surface tha
 `{ unavailable: "<why, for the user>" }`. It is **never a thread capability**: a dictation only
 fills a composer, so the instance serves every composer on every target (a Codex thread can
 dictate through Claude, a new-thread draft through either). `HarnessProvider.startDictation`
-takes no thread and never runs on one. `yaacd` lists `transcription` in `initialize`'s
+takes no thread and never runs on one. `hirdd` lists `transcription` in `initialize`'s
 `features` once it implements the instance-addressed `voice/*`. The protocol is in
 [plan/voice.md](plan/voice.md).
 
 | Harness | Surface | Notes |
 | --- | --- | --- |
-| Claude Code | `dictate` control request first; direct `/api/ws/speech_to_text/voice_stream` fallback using Claude Code's current OAuth access token | Both are private surfaces. 16 kHz mono 16-bit. `dictate` is feature-probed; the fallback is offered when the CLI's own token source is readable. YAAC keeps no copy. See [Claude voice input](#voice-input-claude). |
+| Claude Code | `dictate` control request first; direct `/api/ws/speech_to_text/voice_stream` fallback using Claude Code's current OAuth access token | Both are private surfaces. 16 kHz mono 16-bit. `dictate` is feature-probed; the fallback is offered when the CLI's own token source is readable. HIRD keeps no copy. See [Claude voice input](#voice-input-claude). |
 | Codex | app-server `thread/realtime/*` (experimental), in a **transcription** session on a private ephemeral thread | 24 kHz mono 16-bit; API-key sign-in only (0.172.0); no `model` (Codex picks it); user-role `transcript/delta` / `done` become the transcript. Never runs on the user's thread, so it cannot start a turn there. See [Codex voice input](#voice-input-codex). |
 | Fake | scripted (`FAKE_TRANSCRIBE=ready\|refused`) | Off by default; `ready` hears `word1 word2 …` (tests). |
 
@@ -591,7 +591,7 @@ with none left the microphone is disabled with the reason; nothing else changes.
 the sub-agents its harness runs itself as conversations of their own: a `NativeThreadInfo` with
 `parent` (the parent's native id) and `subagent { agentId, agentType, status, readOnly }`, both
 in its listing (not counted towards the listing's `max`) and as `threadChanged` events while
-they start, run and end; `readThread` and `lookupThread` take their native ids. `yaacd` files
+they start, run and end; `readThread` and `lookupThread` take their native ids. `hirdd` files
 them under the parent ([05](05-threads.md#harness-sub-agents)).
 
 | Harness | `subagentThreads` | How |
@@ -611,7 +611,7 @@ successful read or discovery fills in the existing record.
 **Decided (D161); Proposed (P230–P233).** A provider reports **`rateLimits`** when its harness
 says which account it runs as and how much of that account's plan limits is used. It then
 implements `rateLimits({ refresh })`, returning its last report — `{ account, windows, at }` —
-and emits `rateLimitsChanged` whenever the harness reports new values. `yaacd` serves
+and emits `rateLimitsChanged` whenever the harness reports new values. `hirdd` serves
 `provider/rateLimits` and `provider/rateLimits/updated` from these
 ([03](03-protocol.md#rate-limits)); the hub groups them by account across targets and the window
 shows them at the bottom of the sidebar ([07](07-ui.md#the-rate-limit-panel)).
@@ -628,7 +628,7 @@ whole percent; nothing names a model except a scope the harness labels itself.
 | Claude Code | `accountInfo()` → `email`, `organization`, `subscriptionType` (the label, e.g. "Claude Ultra"); keyed over email and organization. A sign-in other than `apiProvider: "firstParty"` (Bedrock, Vertex, …) has no plan limits and no account. | The SDK's usage report, `usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true })`: the server's `rate_limits.limits[]` rows (`kind` `session` → `5h`, `weekly_all` → `weekly`, `weekly_scoped` with its `scope` display name; `percent` 0–100; `resets_at` ISO 8601), else the named buckets (`five_hour`, `seven_day`, …). During turns, the stream's `rate_limit_event` (`rateLimitType`, `utilization` as a 0–1 fraction, `resetsAt` in Unix seconds) updates the window it names. The usage call is experimental by the SDK's own word: it is optional, and without it the stream alone keeps the windows. | On the probe's query (no prompt is sent), from every turn's stream, and on a refresh — then with a short read-only query of its own, only after 15 minutes without news. |
 | Fake | — | — | — |
 
-No polling: `yaacd` reads a harness again only when asked to refresh, and at most every five
+No polling: `hirdd` reads a harness again only when asked to refresh, and at most every five
 minutes per instance; the window asks only while it shows the panel
 ([07](07-ui.md#the-rate-limit-panel)).
 
@@ -639,12 +639,12 @@ higher cost. Whether a model has it is a **model-level capability**, `fastMode`,
 descriptor (`ModelInfo.capabilities`), as each provider reads it from its harness at runtime —
 never from a list in source. Unknown is not yes: a model whose harness says nothing is not
 offered fast mode. A thread's effective capabilities include `fastMode` while its model has it
-(`yaacd` adds it from the descriptor; providers only report it per model).
+(`hirdd` adds it from the descriptor; providers only report it per model).
 
-Fast mode is a **setting of the thread**, kept by `yaacd` in the thread's record: `turn/start`
+Fast mode is a **setting of the thread**, kept by `hirdd` in the thread's record: `turn/start`
 and `thread/start` carry `fast` (absent: unchanged); it sticks for later turns, like `model`,
 and is reported as `ThreadSummary.fast` — which therefore also says the running turn was
-started in fast mode. `yaacd` resolves it for every turn it starts (a client's `fast`, else the
+started in fast mode. `hirdd` resolves it for every turn it starts (a client's `fast`, else the
 thread's setting) and hands the provider `fast: true` only when the turn's model has
 `fastMode`; a turn on a model without it runs at standard speed and the setting goes off.
 `fast: true` for a model without it is refused (`invalid_params`). A queued message keeps its
@@ -687,7 +687,7 @@ the signal is absent, unknown or false, the instance is unavailable for this flo
 [research](research/project-icons.md#codex-live-daemon) records the runtime signal and its
 scope on the installed harnesses. Exact plan eligibility can still fail at execution.
 
-`yaacd` rechecks the selected instance, model and capability before sending a prompt.
+`hirdd` rechecks the selected instance, model and capability before sending a prompt.
 It opens a private ephemeral helper in an isolated empty directory on that target, with
 no project access, extra tools, MCP servers or hooks. It verifies ephemeral mode and
 the requested turn model where the harness supplies these checks, then sends only the
@@ -696,7 +696,7 @@ set it to one. Otherwise the prompt requests one call and the harness controls t
 execution. Accept the first completed native image with verified bytes, ignore later
 images for the preview, and clean up their attempt-owned output too. This limits accepted
 artwork, while the provider may count multiple calls against its allowance. A path in assistant prose, a URL or a file id without a supported local
-retrieval path produces an error. It suppresses the helper from discovery and the YAAC
+retrieval path produces an error. It suppresses the helper from discovery and the HIRD
 registry and keeps no transcript. Cancellation interrupts the turn where supported and
 unsubscribes the helper. If it has to start the harness daemon it leaves that daemon running.
 
@@ -714,13 +714,13 @@ target with an eligible instance selected.
 
 ## Models are never hardcoded
 
-**Decided.** No model id, model name, effort level, or model-to-capability table appears in YAAC
-source code — not in the UI, not in `yaacd`.
+**Decided.** No model id, model name, effort level, or model-to-capability table appears in HIRD
+source code — not in the UI, not in `hirdd`.
 
 - Models come from the harness at probe time: Codex `model/list` (every page of it), Claude
   `supportedModels()`.
 - Effort levels are whatever each model reports, in the order reported. They are opaque strings
-  to YAAC (`EffortId`). Codex and Claude do not use the same set, and both sets have grown.
+  to HIRD (`EffortId`). Codex and Claude do not use the same set, and both sets have grown.
 - Per-model capabilities come from the same listing wherever the harness provides them (Codex
   reports `inputModalities` per model). Where it does not, the answer is `Unknown`.
 
@@ -733,13 +733,13 @@ authority:
 1. **On startup:** render from cache; mark the data as unconfirmed.
 2. **On connect:** `provider/list` returns fresh descriptors. The cache entry is replaced
    whenever the `revision` differs. This happens on **every** connect, unconditionally.
-3. **While connected:** `yaacd` re-probes on a timer, on harness-version change, on account
+3. **While connected:** `hirdd` re-probes on a timer, on harness-version change, on account
    change, and on `provider/refresh`; it pushes `provider/updated` when anything differs.
 4. **A cached model that is gone** from the fresh list is not silently replaced. A thread that
    was using it shows the model as unavailable and asks for a new choice before the next send.
    (A model is only declared gone after a *complete* listing, never after a partial page.)
 5. **A model unknown to the cache** can never be blocked by it: the cache does not validate
-   anything. `yaacd` validates the model against the live descriptor at send time.
+   anything. `hirdd` validates the model against the live descriptor at send time.
 
 ### When a provider cannot list models
 
@@ -754,12 +754,12 @@ Verified against `codex-cli` 0.170.0 and a running daemon at 0.171.0. Details:
 
 ### Daemon backend
 
-`yaacd` connects to the daemon's control socket — the default one, or the path configured on
+`hirdd` connects to the daemon's control socket — the default one, or the path configured on
 the instance — and speaks the Codex app-server JSON-RPC protocol over it.
 
 Facts that shape the adapter:
 
-- **The control socket speaks WebSocket**, not line-delimited JSON. `yaacd` opens a WebSocket
+- **The control socket speaks WebSocket**, not line-delimited JSON. `hirdd` opens a WebSocket
   over the Unix socket directly. (`codex app-server proxy` only relays bytes; it does not
   translate.) A private `stdio://` server, by contrast, uses JSON lines.
 - **The handshake** is `initialize` (with client info), then an `initialized` notification. The
@@ -772,8 +772,8 @@ Facts that shape the adapter:
 - **Each client connection is independent and shares one runtime.** `thread/start`,
   `thread/resume`, and `thread/fork` subscribe the calling connection to that thread's events.
   `thread/list` and `thread/read` do not. There is no "resume from sequence N" in Codex — which
-  is why YAAC keeps [its own journal](03-protocol.md#journal-and-replay).
-- **A thread with no subscribers may be unloaded once idle.** `yaacd` stays subscribed to every
+  is why HIRD keeps [its own journal](03-protocol.md#journal-and-replay).
+- **A thread with no subscribers may be unloaded once idle.** `hirdd` stays subscribed to every
   thread with a running turn, whether or not a UI is attached.
 - **Requests go to every subscribed connection; the first answer wins.** A request can also be
   cleared by a turn ending. See [request states](03-protocol.md#request-states).
@@ -783,14 +783,14 @@ Facts that shape the adapter:
 - **Per-turn `model` and `effort` stick** — they apply to that turn and those after it. That is
   the native form of model switching.
 - **`turn/start` on a busy thread joins the running turn** rather than queuing a new one, and
-  returns that turn's id. A successful call therefore does not mean a new turn began. YAAC
-  never relies on Codex to queue: `yaacd` holds its own per-thread queue and sends only when
+  returns that turn's id. A successful call therefore does not mean a new turn began. HIRD
+  never relies on Codex to queue: `hirdd` holds its own per-thread queue and sends only when
   the thread is idle and held ([10 Agent mesh](10-agent-mesh.md#one-dispatcher-per-thread)).
 - **`turn/interrupt` needs the turn id; `turn/steer` needs the expected turn id.**
 - **`thread/revert` changes conversation history only.** It does not restore files — hence two
   separate rewind capabilities.
 
-| YAAC | Codex app-server |
+| HIRD | Codex app-server |
 | --- | --- |
 | probe | `initialize` + `initialized`, `model/list` (paged, `includeHidden`), `account/read` |
 | thread index | `thread/list` (cursor, `sourceKinds`, `archived`), `thread/started`, `thread/name/updated`, `thread/archived`, `thread/deleted`, `thread/status/changed` |
@@ -808,14 +808,14 @@ Facts that shape the adapter:
 This backend supports essentially the whole capability list.
 
 The protocol types come from Codex itself (`codex app-server generate-ts`). Because the daemon
-can be newer than the types `yaacd` was built with, the adapter tolerates unknown fields,
+can be newer than the types `hirdd` was built with, the adapter tolerates unknown fields,
 methods, and notifications rather than failing on them.
 
 ### Voice input (Codex)
 
 **Confirmed (P382).** Verified against codex-cli 0.172.0 (the `--experimental` schema and the
 `rust-v0.172.0` source; details in [harness surfaces](research/harness-surfaces.md#realtime-voice-verified-2026-11-27)).
-`yaacd` drives Codex's experimental `thread/realtime/*` family, but **not on the user's
+`hirdd` drives Codex's experimental `thread/realtime/*` family, but **not on the user's
 thread**:
 
 - A realtime session is either *conversational* or *transcription*, and the choice is the
@@ -827,7 +827,7 @@ thread**:
 - A transcription session has no instructions, tools, or responses. It only transcribes the
   input audio.
 - So each dictation starts a **private helper thread**: `thread/start` with `ephemeral: true`
-  (never written to disk), `threadSource: "yaac.voice-input"`, cwd the instance's state
+  (never written to disk), `threadSource: "hird.voice-input"`, cwd the instance's state
   directory, `approvalPolicy: "never"`, `sandbox: "read-only"`, the user's MCP servers off,
   and the config overrides `realtime.type = "transcription"`, `realtime.version = "v2"` (Codex
   turns any other version back into conversational), `realtime.transport = "websocket"`. Then
@@ -838,7 +838,7 @@ thread**:
 - Audio is `appendAudio` with base64 PCM16 mono at **24 kHz**: Codex's fixed realtime rate,
   reported as the instance's `transcription.format`. Chunks are at most one second long. Codex
   never commits the input buffer, so the server's turn detection ends each utterance on
-  silence. On `voice/stop`, `yaacd` appends 0.8 s of silence and waits until the transcript has
+  silence. On `voice/stop`, `hirdd` appends 0.8 s of silence and waits until the transcript has
   not moved for 1.5 s, or 6 s at most. Then it sends the final transcript and `voice/ended`.
 - `thread/realtime/transcript/delta` and `/done` with `role: "user"` build the transcript:
   finished parts, then the current part's deltas. If the helper session produces anything
@@ -848,14 +848,14 @@ thread**:
   requires API key auth"). A ChatGPT sign-in only gets WebRTC, which Codex allows only for
   conversational sessions. `transcription` is therefore reported only when the daemon answers
   `thread/realtime/listVoices` (feature detection, not a version check) **and** the account is
-  `apiKey` or `OPENAI_API_KEY` is in the environment `yaacd` gives the daemon; otherwise the
+  `apiKey` or `OPENAI_API_KEY` is in the environment `hirdd` gives the daemon; otherwise the
   descriptor says `unavailable: "Codex transcribes only with an OpenAI API key sign-in."` (and
   a Codex thread dictates through another transcriber, P392). A refusal still reaches the user
   as `voice/ended` with that reason.
 - **No Codex voice with a ChatGPT sign-in (P389).** The WebRTC transport a ChatGPT sign-in
   gets needs the client to run a WebRTC peer (ICE, DTLS, SRTP, Opus), and the session it allows
   is always conversational: the model speaks after every pause and can delegate turns. Neither
-  fits dictation, so `yaacd` does not offer *dictation* there. A ChatGPT sign-in gets the
+  fits dictation, so `hirdd` does not offer *dictation* there. A ChatGPT sign-in gets the
   separate voice call instead (below).
 - **Caveats.** The family is EXPERIMENTAL and changes between releases. Transcription is done by
   OpenAI's realtime service with the user's key and **is billed to it**. The `language` hint is
@@ -870,19 +870,19 @@ codex-cli 0.172.0 (the `--experimental` schema; `rust-v0.172.0`
 `tui/src/realtime_call.rs`):
 
 - **The renderer is the media peer.** It sends a complete SDP offer (microphone track, the
-  `oai-events` data channel); `yaacd` hands it to `thread/realtime/start { threadId,
+  `oai-events` data channel); `hirdd` hands it to `thread/realtime/start { threadId,
   outputModality: "audio", transport: { type: "webrtc", sdp }, version: "v3" }` **on the
   user's own thread**, with no `model` and no `voice` (invariant 3). Codex creates the call with
   its own sign-in (a ChatGPT sign-in works), answers `{}`, and emits `thread/realtime/sdp`
   (relayed as `voiceCall/answer`). Audio travels by RTP between the renderer and OpenAI; none of
-  it reaches YAAC. The TUI uses v3 too (with `existingCall`, since it negotiates the call
+  it reaches HIRD. The TUI uses v3 too (with `existingCall`, since it negotiates the call
   itself); WebRTC refuses v2.
 - **Offered** (`voiceCall`, instance and thread) whenever the daemon answers
   `thread/realtime/listVoices` (feature detection), whatever the sign-in.
 - **Before the start** the thread is resumed if this connection is not subscribed; a turn
   running there from another client refuses the call (`thread_in_use`). The session layer also
   refuses while the thread is shown in use elsewhere (invariant 9).
-- **Turns the call starts are the user's.** While a call is live, a `turn/started` that YAAC
+- **Turns the call starts are the user's.** While a call is live, a `turn/started` that HIRD
   did not send is recorded as the user's own turn (origin `user`), not as another client's, so
   the thread does not turn read-only; its items, approvals and questions flow as for any turn
   (invariant 8). The cost of this rule: a turn another Codex client starts in the same thread
@@ -902,7 +902,7 @@ codex-cli 0.172.0 (the `--experimental` schema; `rust-v0.172.0`
 **Decided.** The Codex SDK is a thin wrapper around `codex exec`: it cannot list threads, read
 history, fork, list models, ask for approval interactively, or ask the user a question. A
 fallback that loses all of that would be a second, much poorer product to design, test, and
-explain. YAAC relies on a Codex version with the daemon instead, and `yaacd` does not include
+explain. HIRD relies on a Codex version with the daemon instead, and `hirdd` does not include
 the Codex SDK at all.
 
 ## Claude
@@ -913,9 +913,9 @@ Verified against Claude Code 2.1.329 and `@anthropic-ai/claude-agent-sdk` 0.3.32
 ### SDK backend
 
 **Decided:** in the MVP Claude runs on the SDK backend only, as a single instance per target.
-One `query()` in streaming-input mode per active thread; the SDK runs the Claude Code process as a child of `yaacd`.
+One `query()` in streaming-input mode per active thread; the SDK runs the Claude Code process as a child of `hirdd`.
 
-| YAAC | Claude Agent SDK |
+| HIRD | Claude Agent SDK |
 | --- | --- |
 | probe | `supportedModels()`, `accountInfo()`, `supportedCommands()` on a query |
 | thread index | `listSessions()` (across projects, worktree-aware), `getSessionInfo()` |
@@ -928,7 +928,7 @@ One `query()` in streaming-input mode per active thread; the SDK runs the Claude
 | questions | the `AskUserQuestion` tool arriving through `canUseTool` → question `request` items; `onUserDialog` for other dialog kinds |
 | model / effort / mode switch | `setModel()`, `applyFlagSettings({ effortLevel })`, `setPermissionMode()` — bypass included: every query is opened with `allowDangerouslySkipPermissions` (not as root) |
 | background work | the `background_tasks_changed` system message: the full set of background subagents, shells and workflows in the process |
-| images | image content blocks in the user message (`yaacd` reads the uploaded file) |
+| images | image content blocks in the user message (`hirdd` reads the uploaded file) |
 | attachments readable | the thread's attachment folder (`ProviderInput.uploadsDir`, created before the first open) is passed in `additionalDirectories` from the first open on, with a handoff fork's transcript folder (`ProviderInput.readable`); both are kept for the session's whole life, so a later attachment never re-opens the query |
 | in use elsewhere | `claude agents --json` lists live sessions with their session ids |
 | rename / archive / delete | `renameSession()`, `archiveSession()`, `deleteSession(sessionId, { dir? })` (verified in the installed Agent SDK 0.3.329) |
@@ -937,7 +937,7 @@ One `query()` in streaming-input mode per active thread; the SDK runs the Claude
 Notes:
 
 - Each active Claude thread is a live process on the target, and a measured one is not small:
-  **about 229 MB while idle**. `yaacd` closes a thread's process after five idle minutes and
+  **about 229 MB while idle**. `hirdd` closes a thread's process after five idle minutes and
   resumes it on demand, and keeps at most four alive at once (least recently used closed
   first). Both limits are configurable. This eviction is central to the target-side memory
   budget.
@@ -963,9 +963,9 @@ Notes:
   asks while its parent is idle; before, that opened an external turn on the parent which
   stayed open until Claude Code's next result, and the user's next message to the
   orchestrator was refused. A request carrying `canUseTool`'s `agentID` (the hook's
-  `agent_id`) of a subagent YAAC shows is raised on **that subagent's thread**, in its running
+  `agent_id`) of a subagent HIRD shows is raised on **that subagent's thread**, in its running
   turn (P240); it ends only when the subagent's run ends or Claude Code withdraws it, never
-  with a parent turn. Any other request — no `agentID` while no turn runs, a subagent YAAC
+  with a parent turn. Any other request — no `agentID` while no turn runs, a subagent HIRD
   does not show, an MCP form — stays on the parent **bound to no turn** (`turnId` empty,
   P241): no turn is opened for it, the composer stays usable, and a message the user sends
   goes into the live query as a new turn while the request stays pending (verified on 2.1.330:
@@ -977,7 +977,7 @@ Notes:
   confirmation before switching to it ([07 UI](07-ui.md#the-control-row-under-the-composer)).
   Each carries its `autonomy` ([above](#modes-and-how-permissive-they-are)) and its `tier`
   ([P437](#permission-tiers-p437-confirmed)); bypass is the only `fullAccess` one.
-- The Claude process is a child of `yaacd`. If `yaacd` dies, so does a turn in progress, and
+- The Claude process is a child of `hirdd`. If `hirdd` dies, so does a turn in progress, and
   any request it was waiting on becomes `expired` — still visible, with its full text.
 - `supportedModels()` reports effort levels per model but has no image-input flag. The Claude
   provider reports image input as `Supported` at the provider level. That is a statement about
@@ -996,7 +996,7 @@ and respawn.
 The daemon backend therefore remains a declared slot in the contract with no implementation, to
 be filled when a supported interface exists. Sessions the Claude daemon supervises are still
 listed. One that is currently running there is [in use elsewhere](05-threads.md#in-use-elsewhere)
-and so read-only in YAAC; once it is idle it can be continued through the SDK.
+and so read-only in HIRD; once it is idle it can be continued through the SDK.
 
 ## Adding a provider
 
@@ -1008,7 +1008,7 @@ and so read-only in YAAC; once it is idle it can be continued through the SDK.
 
 No Rust change is required unless the provider needs a capability that does not exist yet.
 
-**Decided:** ACP comes to YAAC as a provider, after the MVP — one generic adapter that can drive
+**Decided:** ACP comes to HIRD as a provider, after the MVP — one generic adapter that can drive
 any agent speaking the Agent Client Protocol. It is also the best test of whether this contract
 is really provider-neutral.
 
@@ -1033,7 +1033,7 @@ available when a refresh fails. Models with no recommendation yet show **No guid
 
 **Confirmed (P382, P384, P390).** Verified against Claude Code 2.1.330 and the Agent SDK 0.3.329
 ([harness surfaces](research/harness-surfaces.md#claude-code-dictation-verified-2026-11-27)).
-`yaacd` uses Claude Code's host dictation, the `@internal` control request `dictate`, which
+`hirdd` uses Claude Code's host dictation, the `@internal` control request `dictate`, which
 sends the audio to the same speech-to-text service as `/voice`, with the CLI's own claude.ai
 sign-in. Claude Code handles authentication for that route.
 
@@ -1047,23 +1047,23 @@ sign-in. Claude Code handles authentication for that route.
   given to a thread's query. Each dictation runs in a **dictation-only Claude Code process**,
   started through the SDK with `CLAUDE_CODE_ENTRYPOINT=claude-vscode`: no prompt, `tools: []`,
   no MCP servers (`strictMcpConfig`), hooks off, `persistSession: false`. It is a child of
-  `yaacd`, like every Claude process, on the target, so the host still has only its one
+  `hirdd`, like every Claude process, on the target, so the host still has only its one
   connection (invariant 1). One process is kept warm for 90 s after a dictation (or after the
   probe) and then closed. A dictation holds its process alone (Claude Code runs one dictation
   per process).
-- **Capability.** At each probe, in parallel with the model list, `yaacd` sends
+- **Capability.** At each probe, in parallel with the model list, `hirdd` sends
   `dictate {op:"cancel"}` to a dictation process. That request needs no network and no audio.
   This route enables `transcription` (format `pcm16le`, 16000 Hz, mono, 120 seconds) when it is
   answered **and** the account is Anthropic's own (`accountInfo().apiProvider` absent or
   `firstParty`). This is feature detection, not a version check. Sign-in, policy, and
-  nonessential-traffic settings are checked by Claude Code at `start`. `YAAC_CLAUDE_VOICE=0`
+  nonessential-traffic settings are checked by Claude Code at `start`. `HIRD_CLAUDE_VOICE=0`
   disables both Claude voice routes.
 - **A dictation.** `voice/start` sends `dictate {op:"start", language?}` and answers once Claude
   Code accepts. A refusal is the start's error: `not_signed_in` → `needs_auth`, any other reason
   → `provider_unavailable`, with the reason in words. Audio from the data stream is batched
   (≥ 100 ms, or after 100 ms) into `dictate {op:"audio", pcm}` requests, one at a time, each at
   most 2 s and whole samples. Credit returns to the host as each batch is handed over. Every
-  reply carries `text` (finished words) and `interim` (the current guess). `yaacd` sends
+  reply carries `text` (finished words) and `interim` (the current guess). `hirdd` sends
   `voice/transcript` with both joined whenever they change. `voice/stop` flushes the rest and
   sends `stop`, whose reply holds all the words: the final transcript, then `voice/ended`.
   `voice/cancel` sends `cancel`. Claude Code ends a dictation itself after two minutes of
@@ -1079,10 +1079,10 @@ sign-in. Claude Code handles authentication for that route.
 
 When that probe fails, a direct fallback is used:
 
-- **Credential and capability.** `yaacd` dynamically reads the current access token from the
+- **Credential and capability.** `hirdd` dynamically reads the current access token from the
   same source as the local Claude CLI: `CLAUDE_CODE_OAUTH_TOKEN`, or Claude Code's own
   `.credentials.json` under its secure-storage/config directory. It first asks `claude auth
-  status` to check the CLI login; refresh and login management remain outside YAAC. YAAC has no token setting,
+  status` to check the CLI login; refresh and login management remain outside HIRD. HIRD has no token setting,
   vault, persisted copy, refresh token or refresh implementation; the value exists only for
   the WebSocket handshake and is never returned or logged. A readable token makes `transcription`
   available even when `dictate` is gated off. `dictate` always wins when both exist. With
@@ -1092,7 +1092,7 @@ When that probe fails, a direct fallback is used:
   `/api/ws/speech_to_text/voice_stream` with its 2.1.330 query (`linear16`, 16000 Hz, mono,
   endpointing 300 ms, utterance end 1000 ms, normalized language and conversation engine).
   The explicit `CLAUDE_CODE_VOICE_FORWARD_INTERIMS_TYPED` switch adds
-  `forward_interims=typed`. YAAC does not query Claude Code's private flag service.
+  `forward_interims=typed`. HIRD does not query Claude Code's private flag service.
   PCM is raw binary. Text frames are exactly `{type:"KeepAlive"}` (immediately, then every
   8 s) and `{type:"CloseStream"}`. `TranscriptInterim` and `TranscriptText` replace the
   current hypothesis; `TranscriptEndpoint` commits it. Stop retains the pending words and
@@ -1102,7 +1102,7 @@ When that probe fails, a direct fallback is used:
   entrypoint and Agent SDK/client-app suffixes in `User-Agent`, the same
   `anthropic-client-platform` mapping, and sanitized/deduplicated `x-config-keyterms` only
   when terms are supplied. The fallback currently supplies no project keyterms.
-- **Risk.** This endpoint and identity are private and may disappear or reject YAAC.
+- **Risk.** This endpoint and identity are private and may disappear or reject HIRD.
   Anthropic's [credential-use policy](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use)
   restricts third-party handling of Claude.ai session tokens. Support for a
   `claude setup-token` credential on this voice endpoint has not been verified. Tests use a

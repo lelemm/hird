@@ -91,7 +91,7 @@ async function recordReadBack(hooks: FamilyArchiveHooks, selected: readonly Thre
     };
     if (protect) outcome.nativeArchived = true;
     if (stopReason) {
-      outcome.reason = protect ? `${stopReason} The harness archived the session. YAAC kept it visible.` : stopReason;
+      outcome.reason = protect ? `${stopReason} The harness archived the session. HIRD kept it visible.` : stopReason;
     } else if (outcome.disposition === "failed") outcome.reason = nativeError ?? "The harness did not make the requested change.";
     if (outcome.disposition !== "failed") {
       try { await hooks.publish(member, protect); }
@@ -265,7 +265,7 @@ async function deleteReadBack(hooks: FamilyArchiveHooks, selected: DeleteEvidenc
           throw new Error("Work arrived while the harness was deleting this member.");
         }
       } catch (error) {
-        member.reason = [member.reason, (error as Error).message, "YAAC kept the reviewed thread histories."].filter(Boolean).join(" ");
+        member.reason = [member.reason, (error as Error).message, "HIRD kept the reviewed thread histories."].filter(Boolean).join(" ");
         stopReason ??= member.reason;
       }
     } catch (error) {

@@ -4,7 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
 
-namespace Yaac.WpfPreview;
+namespace Hird.WpfPreview;
 
 internal sealed class Controller : IDisposable
 {
@@ -30,7 +30,7 @@ internal sealed class Controller : IDisposable
         start.ArgumentList.Add("--view-controller");
         start.ArgumentList.Add(scenario);
         start.ArgumentList.Add(theme);
-        process = Process.Start(start) ?? throw new InvalidOperationException("The YAAC controller could not start.");
+        process = Process.Start(start) ?? throw new InvalidOperationException("The HIRD controller could not start.");
         views = process.StandardOutput;
         output = process.StandardInput;
     }
@@ -64,7 +64,7 @@ internal sealed class Controller : IDisposable
             var first = await Task.WhenAny(read, write).ConfigureAwait(false);
             await first.ConfigureAwait(false);
             if (!token.IsCancellationRequested)
-                throw new IOException("The YAAC controller closed the connection.");
+                throw new IOException("The HIRD controller closed the connection.");
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {

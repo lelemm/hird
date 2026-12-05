@@ -6,9 +6,9 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
-using Yaac.WpfPreview.Views;
+using Hird.WpfPreview.Views;
 
-namespace Yaac.WpfPreview;
+namespace Hird.WpfPreview;
 
 public partial class MainWindow
 {
@@ -76,15 +76,15 @@ public partial class MainWindow
     private Button DialogAction(string label, string kind)
     {
         var button = new Button { Content = label, Style = (Style)FindResource(kind is "primary" or "danger"
-            ? "YaacPrimaryButton" : "YaacQuietButton") };
+            ? "HirdPrimaryButton" : "HirdQuietButton") };
         button.SetResourceReference(MinHeightProperty, "Design.control.height");
         button.SetResourceReference(PaddingProperty, "Design.control.padX.horizontal");
         button.SetResourceReference(MarginProperty, "Design.space.s.right");
         if (kind is "primary" or "danger") button.FontWeight = FontWeights.Bold;
         if (kind == "danger")
         {
-            button.SetResourceReference(BackgroundProperty, "YaacFailure");
-            button.SetResourceReference(ForegroundProperty, "YaacCanvas");
+            button.SetResourceReference(BackgroundProperty, "HirdFailure");
+            button.SetResourceReference(ForegroundProperty, "HirdCanvas");
         }
         return button;
     }
@@ -115,7 +115,7 @@ public partial class MainWindow
             {
                 if (hint.Length > enter.Length)
                     shortcut.Inlines.Add(new System.Windows.Documents.Run(hint[..^enter.Length]));
-                shortcut.Inlines.Add(new System.Windows.Documents.Run(glyph) { FontFamily = YaacFonts.Icons });
+                shortcut.Inlines.Add(new System.Windows.Documents.Run(glyph) { FontFamily = HirdFonts.Icons });
             }
             else shortcut.Text = hint;
             shortcut.Visibility = hint.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
@@ -255,7 +255,7 @@ public partial class MainWindow
             form.Children.Add(dialogError);
             content.Children.Add(new ScrollViewer { Content = form, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false,
-                Template = (ControlTemplate)FindResource("YaacVerticalViewport") });
+                Template = (ControlTemplate)FindResource("HirdVerticalViewport") });
             content.Children.Add(buttons);
             dialog.Content = content;
             var surface = dialog;
@@ -356,7 +356,7 @@ public partial class MainWindow
         var hint = Text(data, "hint");
         dialogHint!.Text = hint.Length == 0 ? blocked : blocked.Length == 0 ? hint : $"{hint}\n{blocked}";
         dialogHint.Visibility = dialogHint.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-        dialogHint.SetResourceReference(TextBlock.ForegroundProperty, blocked.Length == 0 ? "YaacMuted" : "YaacFailure");
+        dialogHint.SetResourceReference(TextBlock.ForegroundProperty, blocked.Length == 0 ? "HirdMuted" : "HirdFailure");
         RenderDialogExtras(data, id, instance);
         if (!data.TryGetProperty("fields", out var fields)) return;
         var signature = string.Join("\n", fields.EnumerateArray().Select(field => Flag(field, "live")
@@ -505,7 +505,7 @@ public partial class MainWindow
         if (DateTime.TryParseExact(earliest, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var start))
             calendar.DisplayDateStart = start;
         var frame = new Border { Child = calendar, Padding = new Thickness(5), CornerRadius = new CornerRadius(5) };
-        frame.SetResourceReference(Border.BackgroundProperty, "YaacRaised");
+        frame.SetResourceReference(Border.BackgroundProperty, "HirdRaised");
         var popup = new Popup { Child = frame, PlacementTarget = pick, Placement = PlacementMode.Custom,
             CustomPopupPlacementCallback = DropdownPlacement.Below, AllowsTransparency = true, StaysOpen = false };
         bool showing = false;

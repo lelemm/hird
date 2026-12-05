@@ -1,4 +1,4 @@
-// Local IPC and the start-up lock: at most one serving yaacd per user
+// Local IPC and the start-up lock: at most one serving hirdd per user
 // (docs/02-architecture.md#one-serving-daemon-per-user).
 
 import * as fs from "node:fs";
@@ -16,7 +16,7 @@ import { ensurePrivateDir } from "./uploads.js";
 /** Unix socket paths are limited to about 104 bytes on some systems. */
 const MAX_SOCKET_PATH = 100;
 const PIPE_PREFIX = "\\\\.\\pipe\\";
-const PSK_ID = "yaacd";
+const PSK_ID = "hirdd";
 const PSK_TLS = { minVersion: "TLSv1.2", maxVersion: "TLSv1.2", ciphers: "PSK-AES256-GCM-SHA384" } as const;
 
 /** Distinguish the framed host protocol from the MCP bridge. */
@@ -47,32 +47,32 @@ export function sniffConnection(socket: net.Socket): Promise<"host" | "bridge" |
 /** Where the daemon of `home` listens: a Windows pipe or a private Unix socket. */
 export function socketPathFor(home: string, env: NodeJS.ProcessEnv = process.env): string {
   if (process.platform === "win32") {
-    if (env.YAAC_SOCKET?.startsWith(PIPE_PREFIX)) return env.YAAC_SOCKET;
-    return `${PIPE_PREFIX}yaacd-${sha256Hex(path.resolve(home).toLowerCase()).slice(0, 32)}`;
+    if (env.HIRD_SOCKET?.startsWith(PIPE_PREFIX)) return env.HIRD_SOCKET;
+    return `${PIPE_PREFIX}hirdd-${sha256Hex(path.resolve(home).toLowerCase()).slice(0, 32)}`;
   }
-  if (env.YAAC_SOCKET) return path.resolve(env.YAAC_SOCKET);
-  const preferred = path.join(home, "run", "yaacd.sock");
+  if (env.HIRD_SOCKET) return path.resolve(env.HIRD_SOCKET);
+  const preferred = path.join(home, "run", "hirdd.sock");
   if (Buffer.byteLength(preferred) <= MAX_SOCKET_PATH) return preferred;
   const uid = typeof process.getuid === "function" ? process.getuid() : os.userInfo().username;
-  return path.join(os.tmpdir(), `yaac-run-${uid}`, `${sha256Hex(path.resolve(home)).slice(0, 16)}.sock`);
+  return path.join(os.tmpdir(), `hird-run-${uid}`, `${sha256Hex(path.resolve(home)).slice(0, 16)}.sock`);
 }
 
-/** Stable integrator endpoint. The Windows name belongs to the OS account, independent of YAAC_HOME. */
+/** Stable integrator endpoint. The Windows name belongs to the OS account, independent of HIRD_HOME. */
 export function channelPathFor(home: string, platform = process.platform, username?: string): string {
-  if (platform === "win32") return `${PIPE_PREFIX}yaac-channel-${username ?? os.userInfo().username}`;
+  if (platform === "win32") return `${PIPE_PREFIX}hird-channel-${username ?? os.userInfo().username}`;
   return path.join(home, "run", "channel.sock");
 }
 
 function pipeKeyFile(socket: string): string {
-  // Use the OS account's profile, even when YAAC_HOME was placed on a shared drive.
-  return path.join(os.userInfo().homedir, ".yaac", "pipe-keys", sha256Hex(socket.toLowerCase()));
+  // Use the OS account's profile, even when HIRD_HOME was placed on a shared drive.
+  return path.join(os.userInfo().homedir, ".hird", "pipe-keys", sha256Hex(socket.toLowerCase()));
 }
 
 function pipeKey(socket: string, create: boolean): Buffer | undefined {
   const file = pipeKeyFile(socket);
   try {
     const key = fs.readFileSync(file);
-    if (key.length !== 32) throw new Error(`invalid yaacd pipe key at ${file}`);
+    if (key.length !== 32) throw new Error(`invalid hirdd pipe key at ${file}`);
     return key;
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
@@ -148,7 +148,7 @@ interface OwnerFile {
 }
 
 export function sealingRefusal({ done, total }: SealProgress): string {
-  return `yaacd on ${os.hostname()} is finishing a one-time upgrade seal, ${done} of ${total} journals; connect again in a moment`;
+  return `hirdd on ${os.hostname()} is finishing a one-time upgrade seal, ${done} of ${total} journals; connect again in a moment`;
 }
 
 function pidIdentity(pidFile: string): string {
@@ -158,7 +158,7 @@ function pidIdentity(pidFile: string): string {
 
 /** The numeric PID remains readable by older builds and scripts. */
 function publishOwner(runDir: string): (progress: SealProgress) => void {
-  const pidFile = path.join(runDir, "yaacd.pid");
+  const pidFile = path.join(runDir, "hirdd.pid");
   const ownerFile = path.join(runDir, "owner.json");
   writeAtomic(pidFile, `${process.pid}\n`);
   const owner = { pid: process.pid, identity: pidIdentity(pidFile) };
@@ -168,7 +168,7 @@ function publishOwner(runDir: string): (progress: SealProgress) => void {
 
 /** An older daemon may have closed its listener while it still owns the files. */
 async function waitForLegacyWriter(runDir: string, deadline: number, onWaiting?: () => void): Promise<void> {
-  const pidFile = path.join(runDir, "yaacd.pid");
+  const pidFile = path.join(runDir, "hirdd.pid");
   const bytes = recoveryBytes(pidFile);
   if (!bytes) return;
   const text = bytes.toString("ascii").trim();
@@ -188,10 +188,10 @@ async function waitForLegacyWriter(runDir: string, deadline: number, onWaiting?:
   for (;;) {
     const presence = inspectProcessPresence(pid);
     if (presence.state === "gone") return;
-    if (presence.state === "unknown") throw new WriterBusy(`cannot verify whether previous yaacd PID ${pid} released ${path.dirname(runDir)}: ${presence.error}`);
+    if (presence.state === "unknown") throw new WriterBusy(`cannot verify whether previous hirdd PID ${pid} released ${path.dirname(runDir)}: ${presence.error}`);
     // Legacy writers remove the PID after their final write. Their process may linger.
     if (!recoveryBytes(pidFile)) return;
-    if (Date.now() >= deadline) throw new WriterBusy(`yaacd PID ${pid} still owns ${path.dirname(runDir)} and has not finished stopping`);
+    if (Date.now() >= deadline) throw new WriterBusy(`hirdd PID ${pid} still owns ${path.dirname(runDir)} and has not finished stopping`);
     if (Date.now() - lastReport >= 1000) {
       onWaiting?.();
       lastReport = Date.now();
@@ -203,7 +203,7 @@ async function waitForLegacyWriter(runDir: string, deadline: number, onWaiting?:
 function previousOwner(runDir: string): OwnerFile | undefined {
   const owner = recoveryJson<OwnerFile>(path.join(runDir, "owner.json"));
   if (!owner || !Number.isSafeInteger(owner.pid) || owner.pid <= 0 || typeof owner.identity !== "string") return undefined;
-  const pidFile = path.join(runDir, "yaacd.pid");
+  const pidFile = path.join(runDir, "hirdd.pid");
   const pid = recoveryBytes(pidFile)?.toString("ascii").trim();
   if (pid !== String(owner.pid) || inspectProcessPresence(owner.pid).state !== "alive") return undefined;
   try {
@@ -225,8 +225,8 @@ function claimAddress(runDir: string): string {
   const home = fs.realpathSync(path.dirname(runDir));
   const directory = fs.statSync(home, { bigint: true });
   const key = sha256Hex(`${directory.dev}/${directory.ino}`).slice(0, 32);
-  if (process.platform === "linux") return `\0yaacd-writer-${key}`;
-  if (process.platform === "win32") return `${PIPE_PREFIX}yaacd-writer-${key}`;
+  if (process.platform === "linux") return `\0hirdd-writer-${key}`;
+  if (process.platform === "win32") return `${PIPE_PREFIX}hirdd-writer-${key}`;
   return socketPathFor(home, {}).replace(/\.sock$/, ".lock");
 }
 
@@ -266,7 +266,7 @@ async function claimWriter(runDir: string, waitMs: number, onSealing?: (progress
         // The serving socket was closed, and the owner identity is still live. This
         // includes claim-aware builds that have not begun sealing their journals yet.
         if (owner) deadline = Math.max(deadline, began + sealWaitMs);
-        if (now >= deadline) throw new WriterBusy(`yaacd still owns ${path.dirname(runDir)} and has not finished stopping`);
+        if (now >= deadline) throw new WriterBusy(`hirdd still owns ${path.dirname(runDir)} and has not finished stopping`);
         if (owner && now - lastReport >= 1000) {
           onWaitingForWriter?.();
           lastReport = now;
@@ -332,14 +332,14 @@ export async function withOfflineWriter<T>(socket: string, runDir: string, apply
     claim = await claimWriter(runDir, 0);
   } catch (error) {
     if (!(error instanceof WriterBusy)) throw error;
-    const pid = recoveryBytes(path.join(runDir, "yaacd.pid"))?.toString("ascii").trim();
-    const owner = pid && /^\d+$/.test(pid) ? `yaacd PID ${pid}` : "a daemon taking the writer claim";
+    const pid = recoveryBytes(path.join(runDir, "hirdd.pid"))?.toString("ascii").trim();
+    const owner = pid && /^\d+$/.test(pid) ? `hirdd PID ${pid}` : "a daemon taking the writer claim";
     throw new WriterBusy(`${owner} still owns ${path.dirname(runDir)}; stop it before fencing restored state`);
   }
   try {
     return await withStartupLock(runDir, async (recovered) => {
       await waitForLegacyWriter(runDir, Date.now());
-      if (await isServing(socket)) throw new AlreadyServing(`a yaacd is serving on ${socket}; stop it before fencing restored state`);
+      if (await isServing(socket)) throw new AlreadyServing(`a hirdd is serving on ${socket}; stop it before fencing restored state`);
       return apply(recovered);
     }, "restore");
   } finally {
@@ -360,7 +360,7 @@ export async function listenExclusive(
   ensurePrivateDir(path.dirname(runDir));
   ensurePrivateDir(runDir);
   if (!windows) ensurePrivateDir(path.dirname(socket));
-  if (await isServing(socket)) throw new AlreadyServing(`a yaacd is already serving on ${socket}`);
+  if (await isServing(socket)) throw new AlreadyServing(`a hirdd is already serving on ${socket}`);
   // The kernel claim serializes current builds during the wait. Do not hold the legacy
   // startup lock across a multi-second seal, which can outlive its stale-lock threshold.
   const began = Date.now();
@@ -373,7 +373,7 @@ export async function listenExclusive(
       await waitForLegacyWriter(runDir, began + Math.max(waitMs, sealWaitMs), onWaitingForWriter);
     }
     return await withStartupLock(runDir, async (recoveredRestoreLock) => {
-      if (await isServing(socket)) throw new AlreadyServing(`a yaacd is already serving on ${socket}`);
+      if (await isServing(socket)) throw new AlreadyServing(`a hirdd is already serving on ${socket}`);
       // An old build could have started between the wait and taking the lock.
       await waitForLegacyWriter(runDir, Date.now());
       if (!windows) await removeStaleSocket(socket);

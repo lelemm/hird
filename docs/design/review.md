@@ -149,7 +149,7 @@ remaining issues were "instructions an implementer could follow literally". Four
 | # | Edit | Screens |
 | --- | --- | --- |
 | 1 | Mask a secret answer while it is typed and in every later summary, including *submitted*. On acknowledgment, recompute the thread, ancestor, and rail marks from the requests still open. | 05 |
-| 2 | Keep **Revoke** available for an offline server that YAAC set up. If removal cannot be verified, keep the local key and show — and copy — the complete installed line, not an abbreviated one. "I removed it myself" records that and returns the row to *Not set up*. | 13, 16 |
+| 2 | Keep **Revoke** available for an offline server that HIRD set up. If removal cannot be verified, keep the local key and show — and copy — the complete installed line, not an abbreviated one. "I removed it myself" records that and returns the row to *Not set up*. | 13, 16 |
 | 3 | Jump to the matching item only once delivery is recorded; while queued, keep the receipt; if the recipient was deleted, show its name as plain text beside the permanent reason. | 23 |
 | 4 | Use secondary text for the native-fork explanation. Specify the selected row's fill and require 4.5 : 1 against it — link colour on a solid accent row measured about 1.3 : 1. | 11, all |
 

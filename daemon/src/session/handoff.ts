@@ -2,7 +2,7 @@
 // history, read from the harness's own store, rendered to a markdown transcript; the fixed
 // preamble that points the new agent at it; and where the file lives.
 //
-// The renderer is shared by every provider: it works on YAAC items (what each provider's
+// The renderer is shared by every provider: it works on HIRD items (what each provider's
 // `readThread` returns), never on a harness's own format.
 
 import type { InputPart, Item, TurnId } from "../protocol/generated/types.js";
@@ -113,7 +113,7 @@ function renderUser(parts: InputPart[], supplement: InputPart[], look: Attachmen
       }),
     );
   }
-  // The harness may not keep attachments as such (Claude stores the bytes inline); what yaacd
+  // The harness may not keep attachments as such (Claude stores the bytes inline); what hirdd
   // journaled for the same turn names them.
   for (const p of own.length > 0 ? own : supplement) {
     if (p.type === "image" || p.type === "file") attach(p.type, p.uploadId, p.name);
@@ -215,19 +215,19 @@ export interface PreambleSource {
 }
 
 /**
- * The fixed preamble the first message of a handoff fork starts with. Mentions the `yaac`
+ * The fixed preamble the first message of a handoff fork starts with. Mentions the `hird`
  * tools only when the new thread is offered them.
  */
 export function preamble(transcriptPath: string, source: PreambleSource, meshTools: boolean): string {
   const lines = [
-    "[YAAC handoff] This conversation continues an earlier one, held with a different agent.",
+    "[HIRD handoff] This conversation continues an earlier one, held with a different agent.",
     `The prior conversation is in this file: ${transcriptPath}`,
     "Read it before you answer; it is the history of this conversation. It leaves out hidden reasoning and full tool output.",
     `The earlier thread is ${source.threadId} on ${source.target}.`,
   ];
   if (meshTools) {
     lines.push(
-      `You can read it or message it with the yaac tools (read_thread, send_message${source.address ? `; its address is ${source.address}` : ""}).`,
+      `You can read it or message it with the hird tools (read_thread, send_message${source.address ? `; its address is ${source.address}` : ""}).`,
     );
   }
   lines.push("The user's message follows.", "", "---", "", "");

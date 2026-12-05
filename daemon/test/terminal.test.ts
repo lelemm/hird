@@ -59,7 +59,7 @@ test("PTY echo, environment, resize, OSC title, reconnect, replay and exit", { s
   assert.equal(initialCredit, 1 << 20);
   await peer.request("terminal/resize", { terminal, cols: 95, rows: 41 });
   peer.sendData(stream, Buffer.from("printf '\\033]2;screen-title\\007'; stty size; printf '%s/%s/%s/%s\\n' \"$TERM\" \"$COLORTERM\" \"$TERM_PROGRAM\" \"$PWD\"\n"));
-  await until(() => bytes(peer, stream).includes("xterm-256color/truecolor/YAAC/" + home));
+  await until(() => bytes(peer, stream).includes("xterm-256color/truecolor/HIRD/" + home));
   assert.ok(bytes(peer, stream).includes("41 95"));
   assert.ok(peer.notifications.some(n => n.method === "terminal/title" && n.params.title === "screen-title"));
   peer.socket.destroy();
@@ -112,11 +112,11 @@ test("uncredited PTY output stops at 1 MiB, resumes on credit, replay retains 2 
 
 test("isolated bundle without its native runtime reports a reason at initialize", { skip: process.platform !== "linux" }, async t => {
   const home = tmpHome();
-  const bundle = join(home, "yaacd.mjs");
-  await copyFile(new URL("../../yaacd.mjs", import.meta.url), bundle);
+  const bundle = join(home, "hirdd.mjs");
+  await copyFile(new URL("../../hirdd.mjs", import.meta.url), bundle);
   const socket = join(home, "test.sock");
   const proc = spawn(process.execPath, ["--no-turbofan", bundle, "serve"], { env: {
-    ...process.env, YAAC_HOME: home, YAAC_SOCKET: socket, YAAC_CODEX_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0", YAAC_FAKE_PROVIDER: "1",
+    ...process.env, HIRD_HOME: home, HIRD_SOCKET: socket, HIRD_CODEX_PROVIDER: "0", HIRD_CLAUDE_PROVIDER: "0", HIRD_FAKE_PROVIDER: "1",
   }, stdio: "ignore" });
   const exited = once(proc, "exit");
   t.after(async () => { proc.kill(); await exited; await rm(home, { recursive: true, force: true }); });

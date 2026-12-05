@@ -2,7 +2,7 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Media.Animation;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 // Voice input (docs/plan/voice.md, docs/07-ui.md#voice-input). The controller records the
 // microphone and owns the dictation; this only draws its `voice` object: a button bound to
@@ -44,7 +44,7 @@ public partial class ComposerView
         }
         var error = shown ? Field(voice, "error").String() : "";
         var status = shown ? Field(voice, "status").String() : "";
-        VoiceStatus.Foreground = (System.Windows.Media.Brush)FindResource(error.Length > 0 ? "YaacFailure" : "YaacMuted");
+        VoiceStatus.Foreground = (System.Windows.Media.Brush)FindResource(error.Length > 0 ? "HirdFailure" : "HirdMuted");
         DisplayText(VoiceStatus, error.Length > 0 ? error : status);
     }
 

@@ -33,7 +33,7 @@ function failRename(inject: (destination: string) => void): () => void {
 }
 
 test("a startup EACCES preserves both primary ledgers across new work, permission recovery and another restart", { skip: !eaccesSupported }, async (t) => {
-  const home = tmpHome("yaac-pending-ledger-");
+  const home = tmpHome("hird-pending-ledger-");
   let daemon = await startDaemon(home);
   let host = await client(daemon);
   t.after(async () => {
@@ -105,7 +105,7 @@ test("a startup EACCES preserves both primary ledgers across new work, permissio
 });
 
 test("a recovery witness keeps an absent primary unknown and a completed merge is idempotent", async (t) => {
-  const home = tmpHome("yaac-ledger-witness-");
+  const home = tmpHome("hird-ledger-witness-");
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const file = path.join(home, "pending.json");
   const buffer = file + ".pending-recovery";
@@ -132,7 +132,7 @@ test("a recovery witness keeps an absent primary unknown and a completed merge i
 });
 
 test("a native question stays pending when all five healthy primary replacements fail", async (t) => {
-  const home = tmpHome("yaac-request-held-primary-");
+  const home = tmpHome("hird-request-held-primary-");
   let daemon = await startDaemon(home);
   let host = await client(daemon);
   t.after(async () => {
@@ -210,7 +210,7 @@ test("a native question stays pending when all five healthy primary replacements
 
 for (const fault of ["first segment", "both ledger paths", "all request paths"] as const) {
   test(`native request admission recovers from EIO on ${fault}`, async (t) => {
-    const home = tmpHome("yaac-request-admission-");
+    const home = tmpHome("hird-request-admission-");
     let daemon = await startDaemon(home);
     let host = await client(daemon);
     let restoreRename = () => {};
@@ -283,7 +283,7 @@ for (const fault of ["first segment", "both ledger paths", "all request paths"] 
       } else {
         assert.deepEqual(await prompts(), [prompt]);
         assert.deepEqual(segments(spill).flatMap(read).map((entry) => entry.requestId), [late]);
-        // The separate durable copy preserves the question even if yaacd
+        // The separate durable copy preserves the question even if hirdd
         // restarts while both original destinations still fail.
         await host.close();
         await daemon.stop("test");
@@ -318,7 +318,7 @@ for (const fault of ["first segment", "both ledger paths", "all request paths"] 
 
 for (const settlementFile of ["primary", "segment"] as const) {
   test(`a settled question in the ${settlementFile} survives restart with older pending evidence`, async (t) => {
-    const home = tmpHome("yaac-settled-question-");
+    const home = tmpHome("hird-settled-question-");
     let daemon = await startDaemon(home);
     let host = await client(daemon);
     t.after(async () => {
@@ -419,13 +419,13 @@ for (const settlementFile of ["primary", "segment"] as const) {
 }
 
 test("request recovery keeps the last committed lifecycle state across crash images", async (t) => {
-  const dir = tmpHome("yaac-request-order-");
+  const dir = tmpHome("hird-request-order-");
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const journal = path.join(dir, "journal");
   fs.mkdirSync(journal);
   const file = path.join(dir, "requests.json");
   const record: ThreadRecord = { id: "thread", instance: "fake", storeKey: null, kind: "fake", native: "native",
-    cwd: dir, createdAt: "2026-12-03T00:00:00Z", updatedAt: "2026-12-03T00:00:00Z", originKind: "yaac" };
+    cwd: dir, createdAt: "2026-12-03T00:00:00Z", updatedAt: "2026-12-03T00:00:00Z", originKind: "hird" };
   const write = (destination: string, entry: RequestRecord) => fs.writeFileSync(destination, JSON.stringify([entry]));
   function* permutations<T>(entries: T[]): Generator<T[]> {
     if (!entries.length) { yield []; return; }
@@ -489,7 +489,7 @@ test("request recovery keeps the last committed lifecycle state across crash ima
 });
 
 test("a staged first request rebuilds a verified-empty primary after restart", (t) => {
-  const home = tmpHome("yaac-first-request-segment-");
+  const home = tmpHome("hird-first-request-segment-");
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const file = path.join(home, "requests.json");
   const open = () => new PendingLedger(file, (entry): entry is string => typeof entry === "string", (entry) => entry);
@@ -515,7 +515,7 @@ test("a staged first request rebuilds a verified-empty primary after restart", (
 
 for (const primaryReadable of [false, true]) {
   test(`a third native question survives an unreadable recovery segment with the primary ${primaryReadable ? "readable" : "unreadable"}`, { skip: !eaccesSupported }, async (t) => {
-    const home = tmpHome("yaac-request-segments-");
+    const home = tmpHome("hird-request-segments-");
     let daemon = await startDaemon(home);
     let host = await client(daemon);
     t.after(async () => {
@@ -570,7 +570,7 @@ for (const primaryReadable of [false, true]) {
 }
 
 test("recovery segments write only each arrival during a prolonged outage", { skip: !eaccesSupported }, async (t) => {
-  const home = tmpHome("yaac-linear-recovery-");
+  const home = tmpHome("hird-linear-recovery-");
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const file = path.join(home, "queue.json");
   fs.writeFileSync(file, JSON.stringify(["original"]));
@@ -593,7 +593,7 @@ test("recovery segments write only each arrival during a prolonged outage", { sk
 });
 
 test("queued input waits for both publication and a durable dispatch marker", async (t) => {
-  const home = tmpHome("yaac-queue-barrier-");
+  const home = tmpHome("hird-queue-barrier-");
   const daemon = await startDaemon(home);
   const host = await client(daemon);
   const open = fs.promises.open;
@@ -662,7 +662,7 @@ test("queued input waits for both publication and a durable dispatch marker", as
 });
 
 test("a crash after the queued handoff marker leaves an uncertain outcome and never resends", { skip: process.platform !== "linux" }, async (t) => {
-  const home = tmpHome("yaac-queue-crash-");
+  const home = tmpHome("hird-queue-crash-");
   const child = `
     import fs from "node:fs";
     import { join } from "node:path";
@@ -704,7 +704,7 @@ test("a crash after the queued handoff marker leaves an uncertain outcome and ne
 for (const fault of ["before rename", "after rename", "directory fsync"] as const) {
   const uncertain = fault !== "before rename";
   test(`queue admission ${uncertain ? "reconciles a committed write by operation ID" : "never dispatches a refused write"} (${fault})`, async (t) => {
-    const home = tmpHome("yaac-queue-admission-");
+    const home = tmpHome("hird-queue-admission-");
     const daemon = await startDaemon(home);
     const host = await client(daemon);
     t.after(async () => {
@@ -770,7 +770,7 @@ for (const fault of ["before rename", "after rename", "directory fsync"] as cons
 
 for (const cut of ["before", "after"] as const) {
   test(`a process exit ${cut} native Delete takes effect keeps the pending question`, async (t) => {
-    const home = tmpHome("yaac-standalone-delete-crash-");
+    const home = tmpHome("hird-standalone-delete-crash-");
     let close = async () => {};
     t.after(async () => {
       await close();
@@ -838,7 +838,7 @@ for (const cut of ["before", "after"] as const) {
     const response: RequestResponse = { requestKind: "question", answers: { q1: { selected: ["A"] } } };
     const answer = () => host.request("request/respond", { threadId, opId: opId(), requestId, response });
     if (cut === "before") {
-      // The fake's in-memory request handler exits with yaacd. Model the
+      // The fake's in-memory request handler exits with hirdd. Model the
       // independent harness still holding the request under the same id.
       const forwarded: unknown[] = [];
       fake.respond = async (thread, id, supplied) => {
@@ -856,8 +856,8 @@ for (const cut of ["before", "after"] as const) {
   });
 }
 
-test("a native deletion notice preserves a pending question without any YAAC Delete", async (t) => {
-  const home = tmpHome("yaac-harness-delete-notice-");
+test("a native deletion notice preserves a pending question without any HIRD Delete", async (t) => {
+  const home = tmpHome("hird-harness-delete-notice-");
   let daemon = await startDaemon(home);
   let host = await client(daemon);
   t.after(async () => {
@@ -892,7 +892,7 @@ for (const result of ["present", "removed", "removed before the native error", "
   const externallyAnswered = result === "removed after a late request settles";
   const response: RequestResponse = { requestKind: "question", answers: { q1: { selected: ["Yes"] } } };
   test(`legacy native delete keeps a late question and its journal when the native session is ${result}`, async (t) => {
-    const home = tmpHome("yaac-late-delete-");
+    const home = tmpHome("hird-late-delete-");
     let daemon = await startDaemon(home);
     let host = await client(daemon);
     t.after(async () => {
@@ -923,7 +923,7 @@ for (const result of ["present", "removed", "removed before the native error", "
       if (externallyAnswered) {
         await provider.respond(id, recorded.requestId as string, structuredClone(response));
         await until(() => runtime.activeTurn === null && runtime.requests.get(recorded.requestId)?.state === "resolved",
-          "the question settled outside YAAC before the native call returned");
+          "the question settled outside HIRD before the native call returned");
       }
       if (nativeGone) await remove(id);
       if (result === "removed before the native error") throw new Error("The native reply was lost.");
@@ -950,7 +950,7 @@ for (const result of ["present", "removed", "removed before the native error", "
     } else {
       await assert.rejects(host.request("request/respond", answer), { code: "provider_unavailable", message: /request is preserved/ });
       provider.events.emit({ type: "threadRemoved", thread: native });
-      assert.equal(daemon.core.thread(threadId), runtime, "the delayed native notification cannot commit YAAC Delete");
+      assert.equal(daemon.core.thread(threadId), runtime, "the delayed native notification cannot commit HIRD Delete");
       assert.ok(fs.existsSync(runtime.dir));
       await host.close();
       await daemon.stop("test");

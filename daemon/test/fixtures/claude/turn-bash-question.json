@@ -10,7 +10,7 @@
    "uuid": "1007007f-cb0d-48ae-aa3d-93ae4d5632eb",
    "model": "recorded-model",
    "permissionMode": "default",
-   "cwd": "/tmp/yaac-fixture",
+   "cwd": "/tmp/hird-fixture",
    "claude_code_version": "2.1.329",
    "tools": [],
    "mcp_servers": []

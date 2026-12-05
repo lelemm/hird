@@ -51,7 +51,7 @@ async function setup(t: TestContext, message = "/fake say Ready", idleTimeoutMs 
     const c = await TestClient.connect(d.socketPath);
     try {
       const hello = await c.request("initialize", {
-        protocol: { min: 1, max: 1 }, client: { name: "yaac-test", version: "0", id: "wake-test" },
+        protocol: { min: 1, max: 1 }, client: { name: "hird-test", version: "0", id: "wake-test" },
         ...(modern ? { clientFeatures: ["threadWake"] } : {}),
       });
       assert.equal(hello.features.includes("threadWake"), modern);
@@ -101,7 +101,7 @@ async function setup(t: TestContext, message = "/fake say Ready", idleTimeoutMs 
   };
 }
 
-test("timer wakes the calling thread without a hub and attributes its input to YAAC", async t => {
+test("timer wakes the calling thread without a hub and attributes its input to HIRD", async t => {
   const s = await setup(t, "/fake say Ready", 50);
   await untilIdle(s.d, s.threadId);
   let input: ProviderInput | undefined;
@@ -134,13 +134,13 @@ test("timer wakes the calling thread without a hub and attributes its input to Y
     assert.equal(card.id, `wake-schedule:${wake.id}`);
     const notices = items.filter(isWake);
     assert.equal(notices.length, 1);
-    assert.match((notices[0] as Extract<Item, { kind: "notice" }>).text, /^YAAC: Scheduled wake 1 of 1/);
+    assert.match((notices[0] as Extract<Item, { kind: "notice" }>).text, /^HIRD: Scheduled wake 1 of 1/);
   } finally {
     await c.close();
   }
-  assert.match(input!.text, /^\[YAAC scheduled wake: m_wake_/);
+  assert.match(input!.text, /^\[HIRD scheduled wake: m_wake_/);
   assert.equal(input!.origin, "mesh");
-  assert.equal(input!.mesh?.[0]?.from, "yaac");
+  assert.equal(input!.mesh?.[0]?.from, "hird");
   assert.equal(s.current(), undefined);
 });
 
@@ -302,7 +302,7 @@ test("the schedule card keeps its original identity through replacement, Stop, t
     const history = await read(id, page);
     if (!page.cursor) history.items.push(
       { id: "native-wake-call", turnId: s.turnId, kind: "toolCall", status: "completed",
-        tool: "mcp", title: "yaac.wake_me_in", output: `Wake schedule ID: ${next.id}` },
+        tool: "mcp", title: "hird.wake_me_in", output: `Wake schedule ID: ${next.id}` },
       { id: "native-after-call", turnId: s.turnId, kind: "agentMessage", status: "completed", text: "I set the schedule." },
     );
     return history;
@@ -453,7 +453,7 @@ for (const form of ["user input", "Claude peer notice"] as const) {
         const history = await read(thread, page);
         history.items = history.items.map(item => {
           if (item.kind !== "userMessage" || item.turnId === s.turnId) return item;
-          return promptItem(item.id, item.turnId, item.parts, { kind: "peer", from: "yaac", name: "YAAC" });
+          return promptItem(item.id, item.turnId, item.parts, { kind: "peer", from: "hird", name: "HIRD" });
         });
         return history;
       };

@@ -2,19 +2,19 @@ import type { QuestionAnswer, QuestionRequest, RequestResponse } from "../protoc
 import type { ToolDef } from "./tools.js";
 import { RpcError } from "../protocol/rpc.js";
 
-export const QUESTION_SERVER_NAME = "yaac_questions";
+export const QUESTION_SERVER_NAME = "hird_questions";
 export const ASK_USER_QUESTIONS = "ask_user_questions";
 // Codex has no unlimited setting. Verified on 0.172.0 with a per-thread MCP server.
 export const QUESTION_TIMEOUT_SECS = Number.MAX_SAFE_INTEGER;
 export const QUESTION_INSTRUCTIONS = [
-  "When you need the user's input to proceed, call a question tool so the user can answer in YAAC, and wait for the answer.",
+  "When you need the user's input to proceed, call a question tool so the user can answer in HIRD, and wait for the answer.",
   `In Codex Default mode, call \`mcp__${QUESTION_SERVER_NAME}__${ASK_USER_QUESTIONS}\` (${ASK_USER_QUESTIONS} on the ${QUESTION_SERVER_NAME} MCP server). If the tool is deferred, look it up by name using tool discovery first.`,
   "In Codex Plan mode, use the native `request_user_input` tool.",
 ].join("\n");
 
 export const QUESTION_TOOL: ToolDef = {
   name: ASK_USER_QUESTIONS,
-  description: "In Codex Default mode, show the user 1–4 questions in YAAC and wait for their answers. Give each question 2–4 options. The user can always enter a free-text Other answer. In Plan mode, use request_user_input.",
+  description: "In Codex Default mode, show the user 1–4 questions in HIRD and wait for their answers. Give each question 2–4 options. The user can always enter a free-text Other answer. In Plan mode, use request_user_input.",
   inputSchema: {
     type: "object",
     required: ["questions"],
@@ -31,7 +31,7 @@ export const QUESTION_TOOL: ToolDef = {
             header: { type: "string", maxLength: 12, description: "A short label for this question." },
             options: {
               type: "array", minItems: 2, maxItems: 4,
-              description: "Choices excluding Other, which YAAC adds automatically.",
+              description: "Choices excluding Other, which HIRD adds automatically.",
               items: {
                 type: "object", required: ["label", "description"], additionalProperties: false,
                 properties: {
@@ -74,7 +74,7 @@ export function parseQuestions(value: unknown): QuestionRequest {
     });
     if (choices.some(choice => choice.label.toLowerCase() === "other")
         || new Set(choices.map(choice => choice.label)).size !== choices.length) {
-      throw new RpcError("invalid_params", "Use distinct option labels. YAAC adds Other.");
+      throw new RpcError("invalid_params", "Use distinct option labels. HIRD adds Other.");
     }
     const chip = nonempty(header, "Header");
     if ([...chip].length > 12) throw new RpcError("invalid_params", "Headers can have up to 12 characters.");

@@ -1,9 +1,9 @@
-# YAAC — agent guide
+# HIRD — agent guide
 
 @AGENTS.md
 
-YAAC is a Rust/egui desktop app that drives coding-agent harnesses (Codex, Claude Code) on
-local, SSH, and WSL targets through one TypeScript daemon per target (`yaacd`).
+HIRD is a Rust/egui desktop app that drives coding-agent harnesses (Codex, Claude Code) on
+local, SSH, and WSL targets through one TypeScript daemon per target (`hirdd`).
 
 **The project is in the design phase. `docs/` is the specification.** Read
 `docs/README.md` first, and `docs/decisions.md` before changing any design choice.
@@ -36,31 +36,31 @@ harnesses and on different machines messaging, spawning, and waiting for each ot
    capability (`docs/06-attachments.md`).
 7. **The UI thread never blocks** and never repaints without cause. Footprint budgets are in
    `docs/02-architecture.md`.
-8. **Nothing is lost while the host is away.** Turns keep running; `yaacd` journals every event
+8. **Nothing is lost while the host is away.** Turns keep running; `hirdd` journals every event
    on disk. A question or approval from an agent is journaled before anything else happens to
-   it and is never dropped, auto-answered, or timed out by YAAC — except a tool approval in a
+   it and is never dropped, auto-answered, or timed out by HIRD — except a tool approval in a
    thread the user put in the provider's never-ask mode (bypass, full access): that one is
-   approved by YAAC, recorded as such, and shown (P342). Questions, forms and logins always
+   approved by HIRD, recorded as such, and shown (P342). Questions, forms and logins always
    reach the user.
 9. **One writer per thread.** A thread that is known to be in use elsewhere is shown live and
    read-only until the user takes it over (**Take over**, D140). When it cannot be told whether
-   a thread is in use, YAAC takes it over — only positive evidence of another user makes a
+   a thread is in use, HIRD takes it over — only positive evidence of another user makes a
    thread read-only.
 10. **No blind retries.** State-changing requests carry an operation id; an uncertain outcome
     is shown to the user, never re-sent automatically.
-11. **`yaacd` may start a Codex daemon, never stop, restart, or update one.** Codex is driven
+11. **`hirdd` may start a Codex daemon, never stop, restart, or update one.** Codex is driven
     through its daemon only; there is no SDK fallback.
 13. **Agent messages are durable, attributed, and visible.** Each hop writes to disk before
-    acknowledging. `yaacd` stamps the sender; an agent cannot forge it. Every message appears in
+    acknowledging. `hirdd` stamps the sender; an agent cannot forge it. Every message appears in
     both transcripts. A message from an agent is never presented to another agent as coming
     from the user, and never answers an approval or question meant for the user. A worker's
-    parent (verified by `yaacd` from `spawnedBy`, on any target) acts for the user in the task
+    parent (verified by `hirdd` from `spawnedBy`, on any target) acts for the user in the task
     it gave, and its messages say so; every other agent's message is input (P442).
 14. **The hub owns the target connections; the window owns none.** They talk only through the
     attach protocol and the cache file.
-12. **Never store a password.** SSH passwords are used once, in memory. The only key YAAC keeps
+12. **Never store a password.** SSH passwords are used once, in memory. The only key HIRD keeps
     is one it generated itself for a connection it set up; it never copies, installs, or
-    removes the user's own keys, and Revoke removes only what YAAC added.
+    removes the user's own keys, and Revoke removes only what HIRD added.
 
 ## Working here
 
@@ -68,7 +68,7 @@ harnesses and on different machines messaging, spawning, and waiting for each ot
 - New design choices go in `docs/decisions.md` as *Proposed* until the owner confirms them.
 - Facts about Codex or Claude Code interfaces must be verified against the installed tools, not
   recalled — see `docs/research/harness-surfaces.md` for how. Both change often.
-- Rust types in `yaac-protocol` are the source of truth for the wire protocol; TypeScript
+- Rust types in `hird-protocol` are the source of truth for the wire protocol; TypeScript
   bindings are generated, never hand-edited.
 - **No CPU- or GPU-bound test runs in CI.** A benchmark or timing budget is `#[ignore]` (run it
   on demand with `--ignored`); a test that mixes a correctness check with a wall-clock budget

@@ -18,7 +18,7 @@ const ENV_KEYS = new Set([
 export interface LaunchIdentity {
   harness: string;
   instanceId: string;
-  yaacThreadId: string;
+  hirdThreadId: string;
   nativeThreadId: string;
   /** Omitted only when the provider established that it equals nativeThreadId. */
   sessionId?: string;

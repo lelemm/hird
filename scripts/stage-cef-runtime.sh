@@ -1,5 +1,5 @@
 #!/bin/sh
-# Stage the runtime matching crates/yaac-preview/native's Rust bindings.
+# Stage the runtime matching crates/hird-preview/native's Rust bindings.
 set -eu
 platform=${1:?usage: stage-cef-runtime.sh linux64|windows64 <empty destination>}
 dest=${2:?specify an empty destination directory}

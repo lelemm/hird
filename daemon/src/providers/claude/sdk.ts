@@ -94,7 +94,7 @@ class StoreWorker {
   private closing = false;
 
   constructor(configDir: string, onExit: () => void) {
-    // This URL is sdk.js in tests and yaacd.mjs in the single-file distribution.
+    // This URL is sdk.js in tests and hirdd.mjs in the single-file distribution.
     this.worker = new Worker(new URL(import.meta.url), { workerData: { claudeStoreDir: configDir } });
     this.worker.on("message", (reply: StoreReply) => {
       const request = this.pending.get(reply.id);
@@ -197,7 +197,7 @@ export async function loadRealSdk(configDir: () => string): Promise<ClaudeSdk> {
 
 // ── Subagent files (D151) ────────────────────────────────────────────────────────────────
 
-/** The fields of Claude Code's `agent-<id>.meta.json` sidecar yaacd uses (2.1.330). */
+/** The fields of Claude Code's `agent-<id>.meta.json` sidecar hirdd uses (2.1.330). */
 export interface SubagentSidecar {
   agentType?: string;
   description?: string;
@@ -376,7 +376,7 @@ export function realCli(executable: string, env: NodeJS.ProcessEnv): ClaudeCli {
 }
 
 /** The name of the instance-configuration (or process) variable that names the executable. */
-export const EXECUTABLE_VAR = "YAAC_CLAUDE_EXECUTABLE";
+export const EXECUTABLE_VAR = "HIRD_CLAUDE_EXECUTABLE";
 
 function isExecutableFile(p: string): boolean {
   try {

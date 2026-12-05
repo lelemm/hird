@@ -6,13 +6,13 @@ using System.Windows.Automation.Peers;
 using System.Windows.Media;
 using System.Windows.Threading;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 // The controller owns all terminal state. Each visual retains exactly one painted row.
 internal sealed partial class TerminalGrid : FrameworkElement
 {
     private const double Em = 13;
-    private static readonly GlyphTypeface BundledFace = new(new Uri("pack://application:,,,/Yaac.WpfPreview;component/Assets/Fonts/CaskaydiaCoveNerdFontMono-Regular.ttf"));
+    private static readonly GlyphTypeface BundledFace = new(new Uri("pack://application:,,,/Hird.WpfPreview;component/Assets/Fonts/CaskaydiaCoveNerdFontMono-Regular.ttf"));
     private GlyphTypeface face = BundledFace;
     private static readonly DependencyProperty CodeFontProperty = DependencyProperty.Register(
         "TerminalFont", typeof(FontFamily), typeof(TerminalGrid), new PropertyMetadata(null, (owner, args) =>
@@ -67,9 +67,9 @@ internal sealed partial class TerminalGrid : FrameworkElement
             if (Environment.TickCount64 >= blinkUntil) { blink.Stop(); cursorOn = true; }
             DrawCursor();
         };
-        Palette.Brush("YaacCanvas").Changed += (_, _) => { if (IsVisible) ResizeGrid(); };
+        Palette.Brush("HirdCanvas").Changed += (_, _) => { if (IsVisible) ResizeGrid(); };
         InitializeInput();
-        SetResourceReference(CodeFontProperty, YaacFonts.TerminalResource);
+        SetResourceReference(CodeFontProperty, HirdFonts.TerminalResource);
     }
 
     protected override AutomationPeer OnCreateAutomationPeer() => new FrameworkElementAutomationPeer(this);
@@ -112,7 +112,7 @@ internal sealed partial class TerminalGrid : FrameworkElement
         Command?.Invoke("resize", new {
         cellWidth = Math.Max(1, (int)Math.Round(Cell * dpi.DpiScaleX)),
         cellHeight = Math.Max(1, (int)Math.Round(Line * dpi.DpiScaleY)),
-        dark = ((SolidColorBrush)Palette.Brush("YaacCanvas")).Color.R < 128,
+        dark = ((SolidColorBrush)Palette.Brush("HirdCanvas")).Color.R < 128,
         cols = Math.Clamp((int)(ActualWidth / Cell), 2, 1000),
         rows = Math.Clamp((int)(ActualHeight / Line), 1, 500) });
     }
@@ -305,10 +305,10 @@ internal sealed partial class TerminalGrid : FrameworkElement
         if (preedit.Length > 0 && IsKeyboardFocused)
         {
             var text = new FormattedText(preedit, System.Globalization.CultureInfo.CurrentCulture,
-                FlowDirection.LeftToRight, new Typeface(YaacFonts.Mono, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal),
-                Em, Palette.Brush("YaacText"), VisualTreeHelper.GetDpi(this).PixelsPerDip);
+                FlowDirection.LeftToRight, new Typeface(HirdFonts.Mono, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal),
+                Em, Palette.Brush("HirdText"), VisualTreeHelper.GetDpi(this).PixelsPerDip);
             text.SetTextDecorations(TextDecorations.Underline);
-            dc.DrawRectangle(Palette.Brush("YaacCanvas"), null, new Rect(bounds.TopLeft,
+            dc.DrawRectangle(Palette.Brush("HirdCanvas"), null, new Rect(bounds.TopLeft,
                 new Size(Math.Max(Cell, text.WidthIncludingTrailingWhitespace), Line)));
             dc.DrawText(text, bounds.TopLeft);
             return;

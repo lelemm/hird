@@ -1,5 +1,5 @@
 // On-demand scaling probe: what one worker→worker message on the same target costs
-// yaacd in synchronous disk work, and what it puts on the host stream.
+// hirdd in synchronous disk work, and what it puts on the host stream.
 //
 // P pairs of fake threads (A_i, B_i). Each A_i sends one mesh message to B_i, which wakes B_i
 // for a short turn. Counts fsyncs, blocked milliseconds and host notifications per message.
@@ -106,7 +106,7 @@ async function main(): Promise<void> {
   let daemon: Daemon | undefined;
   let client: TestClient | undefined;
   // This probe owns one fake instance. It does not need to merge a second fake's
-  // native store or reopen that store. YAAC's real files still use their normal barriers.
+  // native store or reopen that store. HIRD's real files still use their normal barriers.
   const fakeFiles = FakeProvider.prototype as unknown as { sync(): void; save(): void };
   const { sync, save } = fakeFiles;
   const volatileFake = process.env.EXP_FAKE_VOLATILE === "1";
@@ -119,7 +119,7 @@ async function main(): Promise<void> {
     const running = daemon = await Daemon.start({
       home,
       build: "0.1.0+exp",
-      env: { YAAC_FAKE_PROVIDER: "1", YAAC_CODEX_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0", FAKE_PACE_MS: "1",
+      env: { HIRD_FAKE_PROVIDER: "1", HIRD_CODEX_PROVIDER: "0", HIRD_CLAUDE_PROVIDER: "0", FAKE_PACE_MS: "1",
         ...(fakeStore ? { FAKE_STORE: fakeStore } : {}) },
       idleTimeoutMs: 0,
       tempDir: path.join(home, "tmp"),

@@ -92,22 +92,22 @@ test("renderer: messages in full, one line per tool call with its outcome, no re
 
 test("renderer: attachments still on the target are referenced, gone ones are marked omitted", () => {
   const look: AttachmentLookup = {
-    upload: (id) => (id === "u_here" ? { path: "/tmp/yaac-uploads/t/1-plot.png", name: "plot.png" } : null),
+    upload: (id) => (id === "u_here" ? { path: "/tmp/hird-uploads/t/1-plot.png", name: "plot.png" } : null),
     exists: (p) => p === "/work/still.png",
   };
   const r = renderTranscript(
     [
       it("t1", "u1", { kind: "userMessage", parts: [{ type: "text", text: "Look" }, { type: "image", uploadId: "u_here", name: "plot.png" }, { type: "file", uploadId: "u_gone", name: "log.txt" }] }),
       // Codex keeps a local image as a marker in the text.
-      it("t2", "u2", { kind: "userMessage", parts: [{ type: "text", text: "And [image: /work/still.png] and [image: /tmp/yaac-uploads/old/2-shot.png]" }] }),
-      // Claude keeps image bytes inline: what yaacd journaled for the turn names the file.
+      it("t2", "u2", { kind: "userMessage", parts: [{ type: "text", text: "And [image: /work/still.png] and [image: /tmp/hird-uploads/old/2-shot.png]" }] }),
+      // Claude keeps image bytes inline: what hirdd journaled for the turn names the file.
       it("t3", "u3", { kind: "userMessage", parts: [{ type: "text", text: "Third [image]" }] }),
     ],
     src,
     look,
     [it("t3", "j3", { kind: "userMessage", parts: [{ type: "text", text: "Third" }, { type: "image", uploadId: "u_gone2", name: "screen.png" }] })],
   );
-  assert.ok(r.markdown.includes("[image: /tmp/yaac-uploads/t/1-plot.png]"));
+  assert.ok(r.markdown.includes("[image: /tmp/hird-uploads/t/1-plot.png]"));
   assert.ok(r.markdown.includes("[file omitted: log.txt — no longer on the target]"));
   assert.ok(r.markdown.includes("[image: /work/still.png]"));
   assert.ok(r.markdown.includes("[image omitted: 2-shot.png — no longer on the target]"));
@@ -134,16 +134,16 @@ test("renderer: agent-mesh messages keep their sender; cut-off skips a running t
   assert.ok(!md.includes("next"));
 });
 
-test("preamble: points at the file and the source; mentions the yaac tools only when offered", () => {
-  const withMesh = preamble("/home/u/.yaac/handoffs/ab/transcript.md", { target: "devbox", threadId: "th_src", address: "tg_1/th_src" }, true);
-  const without = preamble("/home/u/.yaac/handoffs/ab/transcript.md", { target: "devbox", threadId: "th_src", address: "tg_1/th_src" }, false);
+test("preamble: points at the file and the source; mentions the hird tools only when offered", () => {
+  const withMesh = preamble("/home/u/.hird/handoffs/ab/transcript.md", { target: "devbox", threadId: "th_src", address: "tg_1/th_src" }, true);
+  const without = preamble("/home/u/.hird/handoffs/ab/transcript.md", { target: "devbox", threadId: "th_src", address: "tg_1/th_src" }, false);
   for (const p of [withMesh, without]) {
-    assert.ok(p.includes("/home/u/.yaac/handoffs/ab/transcript.md"));
+    assert.ok(p.includes("/home/u/.hird/handoffs/ab/transcript.md"));
     assert.ok(p.includes("The earlier thread is th_src on devbox."));
     assert.ok(p.endsWith("---\n\n"));
   }
   assert.ok(withMesh.includes("read_thread") && withMesh.includes("tg_1/th_src"));
-  assert.ok(!without.includes("yaac tools") && !without.includes("read_thread"));
+  assert.ok(!without.includes("hird tools") && !without.includes("read_thread"));
 });
 
 test("bounds: the item keeps the transcript's end at a turn heading; the preview its start", () => {
@@ -211,7 +211,7 @@ test("handoff fork: transcript file, preamble on the first turn, handoff item, f
   await c.request("thread/subscribe", { threadId: f.threadId, epoch: 1, afterSeq: 0 });
   await waitTurnDone(c, f.threadId, f.turnId);
 
-  // The file, in ~/.yaac/handoffs/, private.
+  // The file, in ~/.hird/handoffs/, private.
   const file = path.join(home, "handoffs", createHash("sha256").update(`fork:${op}`).digest("hex").slice(0, 24), "transcript.md");
   const md = fs.readFileSync(file, "utf8");
   assert.equal(fs.statSync(file).mode & 0o777, 0o600);
@@ -224,10 +224,10 @@ test("handoff fork: transcript file, preamble on the first turn, handoff item, f
 
   // The first message: the preamble, then the user's message; the folder is readable.
   const handed = other.received.find((r) => r.thread === other.nativeIds().at(-1))!;
-  assert.ok(handed.input.text.startsWith("[YAAC handoff]"));
+  assert.ok(handed.input.text.startsWith("[HIRD handoff]"));
   assert.ok(handed.input.text.includes(file));
   assert.ok(handed.input.text.includes(`The earlier thread is ${t.threadId} on`));
-  assert.ok(handed.input.text.includes("read_thread"), "the destination is offered the yaac tools");
+  assert.ok(handed.input.text.includes("read_thread"), "the destination is offered the hird tools");
   assert.ok(handed.input.text.endsWith("---\n\n/fake say Carrying on."));
   assert.deepEqual(handed.input.readable, [path.dirname(file)]);
 
@@ -350,7 +350,7 @@ test("handoff fork keeps its transcript and optional child links across a restar
   const next: any = await c.request("turn/start", { opId: opId(), threadId: f.threadId, input: text("/fake say second") });
   await c.request("thread/subscribe", { threadId: f.threadId, epoch: 1, afterSeq: 0 });
   await waitTurnDone(c, f.threadId, next.turnId);
-  assert.ok(!fakeOf(daemon, OTHER).received.at(-1)!.input.text.includes("[YAAC handoff]"), "the preamble goes only on the first message");
+  assert.ok(!fakeOf(daemon, OTHER).received.at(-1)!.input.text.includes("[HIRD handoff]"), "the preamble goes only on the first message");
   await c.close();
   await daemon.stop("test");
 });

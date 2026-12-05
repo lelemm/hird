@@ -1,7 +1,7 @@
 # User shell commands (`!`) in Claude Code
 
 How Claude Code's bash mode (`! <command>` in the prompt) works, what a program can reach of
-it, and how YAAC can offer the same for Claude Code threads. Observed **2026-11-25**.
+it, and how HIRD can offer the same for Claude Code threads. Observed **2026-11-25**.
 **Verified** marks what was read from the installed binaries or seen in an experiment.
 **Inference** marks a reading that was not tested.
 
@@ -11,7 +11,7 @@ it, and how YAAC can offer the same for Claude Code threads. Observed **2026-11-
 | `@anthropic-ai/claude-agent-sdk` (in `daemon/node_modules`) | 0.3.329 |
 | CLI bundled with that SDK (`claude-agent-sdk-linux-x64/claude --version`) | 2.1.329 |
 
-YAAC drives Claude Code with the SDK's streaming input. `query({ prompt: AsyncIterable<SDKUserMessage> })`
+HIRD drives Claude Code with the SDK's streaming input. `query({ prompt: AsyncIterable<SDKUserMessage> })`
 is in `daemon/src/providers/claude/sdk.ts`, and `live.input.push(message)` in `index.ts` sends
 each message. Messages from peers already go through it with `priority: "next"`.
 
@@ -40,8 +40,8 @@ each message. Messages from peers already go through it with `priority: "next"`.
   waits until the turn ends and is then added as context only. That matches the TUI, which
   queues a `!` typed during a turn until the turn ends.
 
-**Recommendation for YAAC**: see [How YAAC should implement it](#how-yaac-should-implement-it).
-YAAC runs the command in `yaacd`, or takes it from its own PTY. It then pushes **one**
+**Recommendation for HIRD**: see [How HIRD should implement it](#how-hird-should-implement-it).
+HIRD runs the command in `hirdd`, or takes it from its own PTY. It then pushes **one**
 `SDKUserMessage` with `shouldQuery: false` and `priority: "later"`. Its content is an array of
 text blocks: `<bash-input>`, then `<bash-stdout>…<bash-stderr>…<bash-exit-code>`.
 
@@ -136,7 +136,7 @@ tengu_cloud_session_shell on". That is a server-side flag, and it applies only w
 reads a cloud session stream. The CLI also refuses a `bash_command` in several cases: in a
 background session (`CLAUDE_CODE_SESSION_KIND` set), when the command is older than 90 s, has
 control characters, or is longer than 65 536 characters, or while another one is running.
-Because it is internal, unversioned and kept out of the model's view, **YAAC should not use it**.
+Because it is internal, unversioned and kept out of the model's view, **HIRD should not use it**.
 
 ### `shouldQuery: false` appends in detail (2.1.329 via stream-json; the SDK sends the same frames)
 
@@ -185,13 +185,13 @@ so do not use it.
 | `"later"` | Held until the turn ended, then appended as a plain record (`result` with `num_turns: 0`). The model saw it at the start of the next prompt. This matches the TUI. |
 | `"now"` | not tested (**inference:** it interrupts or joins the running turn; never use it for this) |
 
-## 3. How YAAC should implement it
+## 3. How HIRD should implement it
 
 **There is no programmatic way to make Claude Code run a `!` command so that the model sees
 it.** The faithful alternative is to reproduce the records:
 
-1. Run the command in `yaacd`, in the thread's working directory. For the owner's
-   PTY-terminal feature ("send every command run here to the agent"), YAAC does not run
+1. Run the command in `hirdd`, in the thread's working directory. For the owner's
+   PTY-terminal feature ("send every command run here to the agent"), HIRD does not run
    anything: it takes the command, output and exit code that shell integration marked.
 2. Push **one** message on the thread's existing SDK input stream:
 
@@ -212,21 +212,21 @@ it.** The faithful alternative is to reproduce the records:
    - **Command text**: raw, as Claude Code writes it.
    - **Output**: XML-escape `&`, `<` and `>`, as Claude Code does. Remove ANSI escape
      sequences and handle carriage returns from a PTY. Claude Code keeps SGR codes, but in PTY
-     output they are noise. This is YAAC's choice.
+     output they are noise. This is HIRD's choice.
    - **Truncation**: cap the inline output near Claude Code's default, 30 000 characters. Use
      the marker the CLI's own headless runner uses: `\n[output truncated: N more characters not shown]`.
-     Claude Code's `<persisted-output>` file belongs in its tool-results directory, which YAAC
+     Claude Code's `<persisted-output>` file belongs in its tool-results directory, which HIRD
      should not write to.
    - **stdout and stderr**: a PTY merges them anyway. Put everything in `<bash-stdout>` and
      leave `<bash-stderr></bash-stderr>` empty. That is what the TUI itself produces.
    - **`<bash-exit-code>`**: the TUI does not write it, but Claude Code's own headless runner
-     does, YAAC's markup table already maps it (`markup.ts`: "Shell exit code"), and it tells
+     does, HIRD's markup table already maps it (`markup.ts`: "Shell exit code"), and it tells
      the model whether the command failed. Include it.
    - **Caveat**: optional. To match the TUI's context-only (`respondToBashCommands: false`)
      shape, put the caveat text as the first block. It reaches the model and is hidden on
-     `--resume`, but it is stored inside a non-`isMeta` record. YAAC's history then shows it as
+     `--resume`, but it is stored inside a non-`isMeta` record. HIRD's history then shows it as
      the "Note from Claude Code" context part. Wording that fits a terminal command better
-     would be a YAAC decision (*Proposed*).
+     would be a HIRD decision (*Proposed*).
 3. **To make the model respond** (like the TUI's default): send the same record, then a
    normal prompt. Alternatively, send the record itself with `shouldQuery` left on. **Untested:**
    whether a querying message consisting only of bash markup behaves well; it would also be
@@ -238,16 +238,16 @@ it.** The faithful alternative is to reproduce the records:
   the TUI's bare ones. There is no `isMeta` caveat record, because the SDK input cannot set
   `isMeta` except through `isSynthetic`, which adds the "NON-USER SOURCE" prefix. `--resume`
   still renders them natively, and the model's view is the same blocks.
-- A command YAAC runs does not share the Bash tool's shell session: no
+- A command HIRD runs does not share the Bash tool's shell session: no
   `Shell cwd was reset` handling, no Claude Code env snapshot, no auto-background at 120 s, no
-  `<persisted-output>`. With `priority: "later"` YAAC must also decide what its own UI shows
+  `<persisted-output>`. With `priority: "later"` HIRD must also decide what its own UI shows
   while the record is queued.
 - `respondToBashCommands` and `defaultShell` are the user's Claude Code settings. Honouring
-  them would mean reading the user's settings, which YAAC does not do today.
+  them would mean reading the user's settings, which HIRD does not do today.
 
-**YAAC-side consequences** (inference, to be checked when implementing):
+**HIRD-side consequences** (inference, to be checked when implementing):
 
-- YAAC history has to treat these records as context and must not start a new turn for them.
+- HIRD history has to treat these records as context and must not start a new turn for them.
   They are not `isMeta`. Check whether `getSessionMessages` passes `queueTranscriptOnly`
   through. If it does not, key on "the message is only bash markup", as `markup.ts` already
   recognises `<bash-input>` at the start.

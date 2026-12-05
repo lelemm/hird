@@ -1,4 +1,4 @@
-// Running a `!command` from the composer in yaacd itself (P344), for a harness that has no
+// Running a `!command` from the composer in hirdd itself (P344), for a harness that has no
 // programmatic `!` of its own (Claude Code: docs/research/user-shell-commands-claude.md). The
 // command runs on the target, in the thread's folder, with the target user's shell, outside
 // any sandbox — as the harness's own `!` does.

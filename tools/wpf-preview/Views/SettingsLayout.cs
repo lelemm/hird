@@ -11,7 +11,7 @@ using System.Windows.Input;
 using System.Windows.Threading;
 using System.Windows.Media.Imaging;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 public partial class SettingsView
 {
@@ -43,7 +43,7 @@ public partial class SettingsView
                 {
                     var run = new Run(spans[i]);
                     if (i % 2 != 0)
-                        run.SetResourceReference(TextElement.FontFamilyProperty, YaacFonts.CodeResource);
+                        run.SetResourceReference(TextElement.FontFamilyProperty, HirdFonts.CodeResource);
                     block.Inlines.Add(run);
                 }
             }
@@ -333,8 +333,8 @@ public partial class SettingsView
             Root.Margin = card ? new Thickness(6, 0, 6, 12)
                 : Str(section, "kind") == "settingContinuation" ? new Thickness() : new Thickness(0, 15, 0, 4);
             Root.BorderThickness = framed ? new Thickness(1) : new Thickness();
-            Root.BorderBrush = framed ? owner.BrushFor("YaacRule") : null;
-            Root.Background = framed ? owner.BrushFor("YaacCard") : null;
+            Root.BorderBrush = framed ? owner.BrushFor("HirdRule") : null;
+            Root.Background = framed ? owner.BrushFor("HirdCard") : null;
             Root.Padding = framed ? new Thickness(16, 14, 16, 13) : new Thickness();
             Root.CornerRadius = framed ? new CornerRadius(7) : new CornerRadius();
             Say(title, Str(section, "title"));
@@ -370,7 +370,7 @@ public partial class SettingsView
                 Root.Margin = new Thickness(0, Metric(Flag(section, "providerForm") ? "settings.providerForm.openGap" : "space.l"), 0, after);
                 Root.Padding = new Thickness(Metric("space.l"));
                 Root.BorderThickness = new Thickness();
-                Root.SetResourceReference(Border.BackgroundProperty, "YaacPanel");
+                Root.SetResourceReference(Border.BackgroundProperty, "HirdPanel");
                 AutomationProperties.SetAutomationId(Root, anchor);
                 title.FontSize = Metric("type.section.size");
                 title.LineHeight = Metric("type.section.line");
@@ -641,7 +641,7 @@ public partial class SettingsView
             fontSample.Margin = new Thickness(0, 3, 0, 5);
             fontSample.Visibility = Visibility.Collapsed;
             Root.Children.Add(fontSample);
-            code.SetResourceReference(Control.FontFamilyProperty, YaacFonts.CodeResource);
+            code.SetResourceReference(Control.FontFamilyProperty, HirdFonts.CodeResource);
         }
 
         public void Apply(JsonElement row, bool actionsOnly = false, bool reverseActions = false)
@@ -721,7 +721,7 @@ public partial class SettingsView
                         AlignChoiceColumn();
                     var sample = Str(row, "fontSample");
                     Say(fontSample, Str(row, "sampleAnchor").Length == 0 ? sample : "");
-                    var fontKey = Flag(row, "codeFontSample") ? YaacFonts.CodeResource : YaacFonts.UiResource;
+                    var fontKey = Flag(row, "codeFontSample") ? HirdFonts.CodeResource : HirdFonts.UiResource;
                     if (sample.Length > 0 && !Equals(fontSample.Tag, fontKey))
                     {
                         fontSample.Tag = fontKey;
@@ -817,7 +817,7 @@ public partial class SettingsView
                 detail.SetResourceReference(MarginProperty, "Design.space.labelGap.top");
             }
             Root.Margin = new Thickness(0, presentation.GetProperty("gapBefore").GetDouble(), 0, 0);
-            status.SetResourceReference(TextBlock.ForegroundProperty, "YaacText");
+            status.SetResourceReference(TextBlock.ForegroundProperty, "HirdText");
             var glyph = Str(presentation, "glyph");
             if (glyph.Length == 0)
             {
@@ -828,7 +828,7 @@ public partial class SettingsView
                 flowStatusLead.Content = spinner;
                 return;
             }
-            var mark = flowStatusLead.Content as TextBlock ?? new TextBlock { FontFamily = YaacFonts.Icons };
+            var mark = flowStatusLead.Content as TextBlock ?? new TextBlock { FontFamily = HirdFonts.Icons };
             mark.Text = glyph;
             mark.SetResourceReference(TextBlock.FontSizeProperty, "Design.row.icon");
             mark.Foreground = owner.Tone(Str(presentation, "tone"));
@@ -866,11 +866,11 @@ public partial class SettingsView
             if (formStatusMark is null)
             {
                 var statusLine = new DockPanel();
-                formStatusMark = new TextBlock { FontFamily = YaacFonts.Icons };
+                formStatusMark = new TextBlock { FontFamily = HirdFonts.Icons };
                 formStatusMark.SetResourceReference(TextBlock.TextProperty, "Design.icons.error");
                 formStatusMark.SetResourceReference(FrameworkElement.WidthProperty, "Design.row.slot");
                 formStatusMark.SetResourceReference(TextBlock.FontSizeProperty, "Design.row.icon");
-                formStatusMark.SetResourceReference(TextBlock.ForegroundProperty, "YaacFailure");
+                formStatusMark.SetResourceReference(TextBlock.ForegroundProperty, "HirdFailure");
                 formStatusMark.SetResourceReference(MarginProperty, "Design.row.gap.right");
                 lines.Children.Remove(status);
                 statusLine.Children.Add(formStatusMark);
@@ -881,7 +881,7 @@ public partial class SettingsView
             }
             bool error = Str(row, "tone") == "error";
             formStatusMark.Visibility = error ? Visibility.Visible : Visibility.Collapsed;
-            status.SetResourceReference(TextBlock.ForegroundProperty, error ? "YaacText" : "YaacMuted");
+            status.SetResourceReference(TextBlock.ForegroundProperty, error ? "HirdText" : "HirdMuted");
             status.SetResourceReference(TextBlock.FontSizeProperty, error ? "Design.type.ui.size" : "Design.type.caption.size");
             status.LineHeight = row.GetProperty("statusLine").GetDouble();
             status.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
@@ -980,7 +980,7 @@ public partial class SettingsView
                 {
                     nameButton = new Button
                     {
-                        Style = (Style)owner.FindResource("YaacQuietButton"),
+                        Style = (Style)owner.FindResource("HirdQuietButton"),
                         MinHeight = 0, Name = "SettingNameAction",
                         HorizontalContentAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(),
                     };

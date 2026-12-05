@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { loadRealSdk } from "../src/providers/claude/sdk.js";
 
 test("Claude SDK session operations use each instance's home", async (t) => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "yaac-claude-stores-"));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "hird-claude-stores-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const sessionId = randomUUID();
   const cwd = path.join(root, "project");

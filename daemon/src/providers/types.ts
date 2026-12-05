@@ -1,7 +1,7 @@
 import type { QuestionReceipt } from "../mesh/question-receipt.js";
-// The provider contract inside yaacd (docs/04-providers.md#the-contract).
+// The provider contract inside hirdd (docs/04-providers.md#the-contract).
 //
-// A provider translates one harness into the YAAC item model. It never sees the wire
+// A provider translates one harness into the HIRD item model. It never sees the wire
 // protocol, a client, a journal, or a protocol version: the session layer owns all of that.
 // Wire value types (items, descriptors, capabilities, …) come from the generated bindings.
 
@@ -64,7 +64,7 @@ export interface PageRequest {
  * With either cap set, a provider lists **newest first by last activity** and may stop early
  * (return no cursor) at the first conversation last active before `activeSince`, or once it
  * has returned `max` conversations of one listing (a provider with several listings, such as
- * active and archived, applies it to each). yaacd applies both caps itself, so a provider may
+ * active and archived, applies it to each). hirdd applies both caps itself, so a provider may
  * ignore them; it must never return a partial page as complete for another reason.
  */
 export interface ScanRequest extends PageRequest {
@@ -85,7 +85,7 @@ export interface NativeThreadInfo {
   updatedAt: Timestamp;
   /**
    * How it came to exist as far as the harness can tell: `interactive` or `programmatic`.
-   * `yaac` is decided by yaacd from its own registry, never by the provider.
+   * `hird` is decided by hirdd from its own registry, never by the provider.
    */
   originKind: OriginKind;
   archived?: boolean;
@@ -93,7 +93,7 @@ export interface NativeThreadInfo {
   forkedFrom?: NativeId | null;
   /**
    * Set when this conversation is one of the harness's **own** sub-agents (D151): the native
-   * id of the conversation whose agent started it. yaacd lists it under that parent.
+   * id of the conversation whose agent started it. hirdd lists it under that parent.
    */
   parent?: NativeId | null;
   /** What the harness says of it as a sub-agent; present exactly when `parent` is. */
@@ -101,7 +101,7 @@ export interface NativeThreadInfo {
 }
 
 /** Read-back for a native archive call. Every member listed here is within the
- * effect of a single call on the root, even if it is not in YAAC's thread index. */
+ * effect of a single call on the root, even if it is not in HIRD's thread index. */
 export interface NativeArchiveMember {
   info: NativeThreadInfo & { archived: boolean };
   /** The selected native call that covers this member, if a transition is needed. */
@@ -136,7 +136,7 @@ export interface ItemPage {
   cursor?: string | null;
 }
 
-/** What the probe found. yaacd adds `instance`, `kind`, `name`, `revision`, and the " · name" suffix. */
+/** What the probe found. hirdd adds `instance`, `kind`, `name`, `revision`, and the " · name" suffix. */
 export interface ProbeResult {
   /** Base display name of the kind ("Codex"). */
   displayName: string;
@@ -152,7 +152,7 @@ export interface ProbeResult {
   modes: ModeInfo[];
   /** When `models` was read from the harness (default: now). */
   modelsReadAt?: Timestamp | null;
-  /** For a backend that is a separate process: whether it was found running or started by yaacd. */
+  /** For a backend that is a separate process: whether it was found running or started by hirdd. */
   backendOrigin?: BackendOrigin | null;
   /**
    * Dictation through this instance (docs/plan/voice.md, P392): the audio it takes when it
@@ -171,17 +171,17 @@ export interface StartThreadParams {
   /** Once the native IDs are known, await this before sending the first prompt. */
   beforeFirstPrompt?: (nativeThreadId: NativeId, sessionId: string) => Promise<void>;
   /**
-   * The address of the agent that spawned this thread (`spawn_thread`), set by yaacd. The
+   * The address of the agent that spawned this thread (`spawn_thread`), set by hirdd. The
    * provider hands it to `MeshHooks.open` for the new thread, whose identity names its parent
    * from the first turn (P442).
    */
   spawnedBy?: string | null;
   /**
-   * Fast mode for this turn (D125), resolved by yaacd: `true` only when the model has
+   * Fast mode for this turn (D125), resolved by hirdd: `true` only when the model has
    * `fastMode`. The provider maps it to its harness's own option.
    */
   fast?: boolean | null;
-  /** A confirmed Ultrafast selection, resolved against the selected model by yaacd. */
+  /** A confirmed Ultrafast selection, resolved against the selected model by hirdd. */
   ultrafast?: boolean | null;
 }
 
@@ -191,14 +191,14 @@ export interface TurnOverrides {
   mode?: ModeId | null;
   /**
    * Fast mode (D125). From a client: the choice for this and later turns (absent: the
-   * thread's setting). Handed to a provider: resolved by yaacd for this turn — always
+   * thread's setting). Handed to a provider: resolved by hirdd for this turn — always
    * `true` or `false`, `true` only when the model has `fastMode`.
    */
   fast?: boolean | null;
-  /** A confirmed Ultrafast selection, resolved against the selected model by yaacd. */
+  /** A confirmed Ultrafast selection, resolved against the selected model by hirdd. */
   ultrafast?: boolean | null;
   /**
-   * The working directory for this and later turns (D144). Set by yaacd only for a thread a
+   * The working directory for this and later turns (D144). Set by hirdd only for a thread a
    * `thread/move` moved, and only under `threadMoveWorkingDirectory`; a provider that declares
    * that capability applies it (and uses it when it resumes the conversation).
    */
@@ -244,7 +244,7 @@ export interface ProviderInput {
 export interface MeshInputMessage {
   id: string;
   kind: "message" | "result" | "notice" | string;
-  /** The sender's address, stamped by yaacd. */
+  /** The sender's address, stamped by hirdd. */
   from: string;
   /** "Codex agent \"Orchestrator\" on local". */
   fromLabel: string;
@@ -253,7 +253,7 @@ export interface MeshInputMessage {
   /** The first message of a spawned worker: its task from the thread that started it. */
   task?: boolean;
   /**
-   * The sender is the recipient's parent — the thread that spawned it, matched by yaacd on the
+   * The sender is the recipient's parent — the thread that spawned it, matched by hirdd on the
    * stamped address against the recipient's `spawnedBy`, on any target (P442). Never derived
    * from the text.
    */
@@ -262,7 +262,7 @@ export interface MeshInputMessage {
   wake?: boolean;
 }
 
-// ── The agent mesh: how a provider offers the `yaac` tools to one thread ────────────────
+// ── The agent mesh: how a provider offers the `hird` tools to one thread ────────────────
 
 export interface MeshToolCall {
   tool: string;
@@ -289,7 +289,7 @@ export interface MeshToolResult {
 }
 
 /**
- * The `yaac` tools for one thread (docs/10-agent-mesh.md#attaching-the-mcp-server). It carries
+ * The `hird` tools for one thread (docs/10-agent-mesh.md#attaching-the-mcp-server). It carries
  * an attachment ticket: every call made through it acts as the thread the ticket is bound to.
  */
 export interface MeshAttachment {
@@ -326,12 +326,12 @@ export interface ForkOptions extends TurnOverrides {
   beforeFirstPrompt?: StartThreadParams["beforeFirstPrompt"];
 }
 
-/** Whether something other than yaacd is driving (or has open) a conversation. */
+/** Whether something other than hirdd is driving (or has open) a conversation. */
 export interface ExternalControl {
   external: boolean;
   /** "a terminal", a program name, … for "In use in …". */
   holder?: string | null;
-  /** The provider cannot tell. yaacd treats this as free: only positive evidence makes a thread read-only (D72). */
+  /** The provider cannot tell. hirdd treats this as free: only positive evidence makes a thread read-only (D72). */
   uncertain?: boolean;
   /**
    * Stable identities of what holds it (a process, a background session, a turn another
@@ -339,7 +339,7 @@ export interface ExternalControl {
    * taken from. Absent: the provider cannot name the holder, and a takeover is kept.
    */
   holderIds?: string[];
-  /** The holder will not let YAAC continue the thread now (`thread/takeOver` is refused): why. */
+  /** The holder will not let HIRD continue the thread now (`thread/takeOver` is refused): why. */
   takeOverBlocked?: string | null;
 }
 
@@ -348,7 +348,7 @@ export interface ExternalControl {
  * `trusted`: it already had. `declined`: the harness's configuration already says something
  * else about the folder (the user marked it untrusted there) — left as it is. `failed`: the
  * harness refused or could not be asked; `uncertain` when the write may have happened anyway
- * (no reply). yaacd never retries it.
+ * (no reply). hirdd never retries it.
  */
 export type FolderTrustOutcome =
   | { outcome: "marked" }
@@ -361,21 +361,21 @@ export type RaisedRequest =
   | ({ requestKind: "approval" } & ApprovalRequest)
   | ({ requestKind: "question" } & QuestionRequest)
   | ({ requestKind: "form" } & FormRequest)
-  /** Raised by yaacd itself (the agent mesh), never by a harness. */
+  /** Raised by hirdd itself (the agent mesh), never by a harness. */
   | ({ requestKind: "meshPermission" } & MeshPermissionRequest);
 
 /**
  * Normalised events. Every event names the native conversation it belongs to.
  *
  * Rules:
- * - `turnStarted` comes before anything else of a turn. For a turn yaacd asked for
+ * - `turnStarted` comes before anything else of a turn. For a turn hirdd asked for
  *   (`startThread`, `startTurn`), the provider must emit it — before or after the call
  *   resolves — with the same turn id the call returns.
- * - Do **not** emit `userMessage` items for input yaacd sent: yaacd journals the original
+ * - Do **not** emit `userMessage` items for input hirdd sent: hirdd journals the original
  *   input parts itself. Emit them only for messages that came from elsewhere.
- *   Set `sentFrom: { type: "outsideYaac" }` only with evidence of human input from a native
+ *   Set `sentFrom: { type: "outsideHird" }` only with evidence of human input from a native
  *   client. Agent-authored prompts and harness-injected user-role items carry no stamp.
- * - `requestRaised` must be emitted the moment the harness asks; yaacd journals it before
+ * - `requestRaised` must be emitted the moment the harness asks; hirdd journals it before
  *   anything else happens to it. Never answer or time out a request inside the provider.
  * - Item ids are unique within the conversation.
  */
@@ -405,7 +405,7 @@ export type ProviderEvent =
       blocking?: boolean;
       persisted?: (error?: unknown) => void;
       /**
-       * The thread's mode when the harness asked, as the provider knows it. yaacd answers a
+       * The thread's mode when the harness asked, as the provider knows it. hirdd answers a
        * tool approval itself when this mode is in the `fullAccess` tier (P342, P437).
        */
       mode?: string | null;
@@ -419,7 +419,7 @@ export type ProviderEvent =
       type: "requestResolved";
       thread: NativeId;
       requestId: RequestId;
-      /** `client`: the answer yaacd handed over took effect. `elsewhere`: someone else answered. */
+      /** `client`: the answer hirdd handed over took effect. `elsewhere`: someone else answered. */
       by: "client" | "elsewhere";
       answer?: RequestResponse | null;
       persisted?: (error?: unknown) => void;
@@ -428,16 +428,16 @@ export type ProviderEvent =
   | { type: "controlChanged"; thread: NativeId; control: ExternalControl }
   | { type: "settingsChanged"; thread: NativeId; applied: AppliedSettings }
   /** The harness refused fast mode for this conversation (e.g. the account cannot have it):
-   *  `yaacd` turns the thread's fast setting off (owner, D133). */
+   *  `hirdd` turns the thread's fast setting off (owner, D133). */
   | { type: "fastRefused"; thread: NativeId }
   | { type: "usageUpdated"; thread: NativeId; tokens?: TokenUsage | null; context?: ContextUsage | null }
-  /** A conversation appeared or changed in the harness's listing (including outside YAAC). */
+  /** A conversation appeared or changed in the harness's listing (including outside HIRD). */
   | { type: "threadChanged"; info: NativeThreadInfo }
   /** Lifecycle activity without enough metadata to classify the conversation. */
   | { type: "threadObserved"; thread: NativeId }
   /** The harness positively reports a conversation gone. */
   | { type: "threadRemoved"; thread: NativeId }
-  /** Anything in the descriptor changed (models, sign-in, …): yaacd re-probes. */
+  /** Anything in the descriptor changed (models, sign-in, …): hirdd re-probes. */
   | { type: "descriptorChanged" }
   /** The account or its rate-limit windows changed (`rateLimits`, D161). */
   | { type: "rateLimitsChanged"; report: RateLimitReport };
@@ -448,7 +448,7 @@ export class InputOutcomeUnknown extends Error {}
 /** The harness explicitly declined peer input under the recipient’s policy. */
 export class PeerInputDenied extends Error {}
 
-/** What a provider implements inside yaacd. */
+/** What a provider implements inside hirdd. */
 export interface TurnProbeScope {
   storeKey: string;
   ownedTurn?: TurnId;
@@ -477,7 +477,7 @@ export interface HarnessProvider {
 
   /** Creates a conversation and sends its first message, as one operation. */
   startThread(params: StartThreadParams, input: ProviderInput): Promise<{ thread: NativeId; turn: TurnId }>;
-  /** Starts a turn on an idle conversation yaacd holds. */
+  /** Starts a turn on an idle conversation hirdd holds. */
   startTurn(thread: NativeId, input: ProviderInput, overrides: TurnOverrides): Promise<TurnId>;
   /**
    * A `!command` the user typed in the thread's composer (P344; present exactly when the
@@ -488,7 +488,7 @@ export interface HarnessProvider {
    * (`tool: "command"`, `source: "userShell"`, the typed command as title) with streamed
    * output, exit code and duration. `interrupt` on the turn stops the command (and then no
    * answer is asked for), or stops the answer. `opId` identifies the operation to the harness
-   * where it can deduplicate. yaacd itself journals the `!command` user message; only ever
+   * where it can deduplicate. hirdd itself journals the `!command` user message; only ever
    * called for input from the thread's own composer, never for an agent's message.
    */
   shellCommand?(thread: NativeId, command: string, overrides: TurnOverrides, opId: string): Promise<TurnId>;
@@ -533,7 +533,7 @@ export interface HarnessProvider {
    */
   interruptHolder?(thread: NativeId): Promise<void>;
   /**
-   * The turn the harness is running in this conversation, if any. Used after a yaacd restart
+   * The turn the harness is running in this conversation, if any. Used after a hirdd restart
    * to tell a turn that survived from one that died with the old process. Return null only
    * when the provider has confirmed no turn is running. Reject when the state is unknown.
    */
@@ -557,13 +557,13 @@ export interface HarnessProvider {
   deleteSpace?(members: readonly NativeId[]): Promise<import("../session/retention-space.js").ArchiveSpaceSample[]>;
   /** Sample space on the exact volume(s) the native archive can write. */
   archiveSpace?(members: readonly NativeId[]): Promise<import("../session/retention-space.js").ArchiveSpaceSample[]>;
-  /** Release only YAAC's own idle native views once the family is reserved. */
+  /** Release only HIRD's own idle native views once the family is reserved. */
   releaseArchiveViews?(members: readonly NativeId[]): Promise<void>;
   /** The harness's own unarchive. */
   unarchive?(thread: NativeId): Promise<void>;
   /**
    * Ends the harness process serving this conversation, for a turn that did not stop when
-   * interrupted. Only where yaacd owns that process (not a shared harness daemon).
+   * interrupted. Only where hirdd owns that process (not a shared harness daemon).
    */
   forceStop?(thread: NativeId): Promise<void>;
   remove?(thread: NativeId): Promise<void>;
@@ -574,7 +574,7 @@ export interface HarnessProvider {
    */
   trustFolder?(folder: string, opts: { timeoutMs: number }): Promise<FolderTrustOutcome>;
   /**
-   * The agent mesh: offer the `yaac` tools to this instance's threads. A provider that
+   * The agent mesh: offer the `hird` tools to this instance's threads. A provider that
    * implements it declares the `meshTools` capability once attached.
    */
   attachMesh?(hooks: MeshHooks | null): void;
@@ -583,7 +583,7 @@ export interface HarnessProvider {
   /**
    * The account this instance runs as and its rate-limit windows (`rateLimits`, D161), as last
    * reported by the harness; null before anything was. `refresh`: read the harness again when
-   * the provider's own interval allows (yaacd already holds five minutes between asks).
+   * the provider's own interval allows (hirdd already holds five minutes between asks).
    */
   rateLimits?(opts: { refresh: boolean }): Promise<RateLimitReport | null>;
 
@@ -607,7 +607,7 @@ export interface HarnessProvider {
   /**
    * Voice call (`voiceCall`, docs/plan/voice-call.md): a speech-to-speech call with `thread`
    * from the host's SDP offer. The call acts in the thread: turns it starts are the thread's
-   * own turns, reported as usual. Only SDP and transcript text pass through yaacd.
+   * own turns, reported as usual. Only SDP and transcript text pass through hirdd.
    * `opts.language` comes only where the thread's effective capabilities contain
    * `voiceCallLanguage`.
    */
@@ -617,21 +617,21 @@ export interface HarnessProvider {
   dispose(): Promise<void>;
 }
 
-/** Context yaacd gives a provider instance. */
+/** Context hirdd gives a provider instance. */
 export interface ProviderContext {
   /**
    * The instance configuration, as the provider should apply it: the stored one, with its
    * harness home (P300) already put in `env` under the kind's own variable.
    */
   config: ProviderInstanceConfig;
-  /** A private state directory for this instance, under the yaacd home. */
+  /** A private state directory for this instance, under the hirdd home. */
   stateDir: string;
   /** The target writer for authoritative provider state. */
   persistence?: import("../util/persist.js").Persistence;
   /** Opens durable observation coverage before the harness can publish to this adapter. */
   openIngress?: (store: string) => Promise<import("./ingress.js").IngressSource>;
   decodeBudget?: import("./ingress-byte-stream.js").DecodeBudget;
-  /** The yaacd home directory (`~/.yaac`, or `YAAC_HOME`). */
+  /** The hirdd home directory (`~/.hird`, or `HIRD_HOME`). */
   home: string;
   /**
    * The daemon's configured environment — the base a provider builds a harness's environment

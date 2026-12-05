@@ -4,11 +4,11 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 
-namespace Yaac.WpfPreview;
+namespace Hird.WpfPreview;
 
 public partial class MainWindow
 {
-    // The controller uses the same limits in yaac_core::strip and yaac_core::prefs.
+    // The controller uses the same limits in hird_core::strip and hird_core::prefs.
     private const double SidebarStripWidth = 48;
     private const double SidebarMinWidth = 220;
     private const double SidebarMaxWidth = 480;

@@ -11,7 +11,7 @@ import type { run } from "../src/util/exec.js";
 import { startDaemon, TestClient, tmpHome, until } from "./helpers.js";
 
 const linuxTest = { skip: process.platform !== "linux" };
-const exe = Buffer.from('#!/bin/sh\n[ "$1" = hub ] || exit 2\nprintf started > "$YAAC_DATA_DIR/marker"\n');
+const exe = Buffer.from('#!/bin/sh\n[ "$1" = hub ] || exit 2\nprintf started > "$HIRD_DATA_DIR/marker"\n');
 const config = Buffer.from('{"hub":{"always":true}}\n');
 
 async function fixture(t: TestContext, options: {
@@ -26,12 +26,12 @@ async function fixture(t: TestContext, options: {
   systemdSystem?: boolean;
   runRouteProbeForTests?: typeof run;
 } = {}) {
-  const root = tmpHome("yaac-hub-host-");
+  const root = tmpHome("hird-hub-host-");
   const commands = path.join(root, "commands");
-  const data = options.windows ? path.join(root, "Windows hub data") : path.join(root, "data", "yaac");
-  const settings = options.windows ? path.join(root, "Windows hub config") : path.join(root, "config", "yaac");
-  const runtime = options.windows ? path.join(root, "Windows hub runtime") : path.join(root, "run", "yaac");
-  const yaacExe = path.join(commands, "YAAC installation.exe");
+  const data = options.windows ? path.join(root, "Windows hub data") : path.join(root, "data", "hird");
+  const settings = options.windows ? path.join(root, "Windows hub config") : path.join(root, "config", "hird");
+  const runtime = options.windows ? path.join(root, "Windows hub runtime") : path.join(root, "run", "hird");
+  const hirdExe = path.join(commands, "HIRD installation.exe");
   const wslInteropPath = path.join(root, "WSLInterop");
   const systemdMarker = path.join(root, "systemd-system");
   fs.mkdirSync(commands);
@@ -45,18 +45,18 @@ JSON
 `, { mode: 0o700 });
   fs.writeFileSync(path.join(commands, "systemctl"), options.systemd ? `#!/bin/sh
 case "$*" in
-"--user show-environment") printf checked > "$YAAC_TEST_HUB_DATA/systemd-check"; exit 0 ;;
+"--user show-environment") printf checked > "$HIRD_TEST_HUB_DATA/systemd-check"; exit 0 ;;
 "--user daemon-reload") exit 0 ;;
-"--user enable --now yaac-hub.service")
+"--user enable --now hird-hub.service")
   sleep 0.8
-  printf systemd > "$YAAC_TEST_HUB_DATA/marker"
+  printf systemd > "$HIRD_TEST_HUB_DATA/marker"
   exit 0
   ;;
 esac
 exit 1
 ` : "#!/bin/sh\nexit 1\n", { mode: 0o700 });
   if (options.windows && !options.windows.noExe) {
-    fs.writeFileSync(yaacExe, `#!${process.execPath}
+    fs.writeFileSync(hirdExe, `#!${process.execPath}
 const fs = require("node:fs");
 const path = require("node:path");
 const info = ${JSON.stringify({
@@ -75,16 +75,16 @@ if (args === "hub-info") {
 } else if (args === "hub") {
   fs.writeFileSync(path.join(info.dataDir, "marker"), args);
 } else {
-  throw new Error("unexpected YAAC command " + args);
+  throw new Error("unexpected HIRD command " + args);
 }
 `, { mode: 0o700 });
   }
   const daemon = await startDaemon(root, {
     env: {
-      ...process.env, YAAC_FAKE_PROVIDER: "1", YAAC_CLAUDE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0",
-      YAAC_CONFIG_DIR: "", YAAC_DATA_DIR: "", YAAC_RUNTIME_DIR: "", YAAC_AUTOSTART_DIR: "",
-      YAAC_TEST_HUB_DATA: data,
-      YAAC_EXE: options.windows && !options.windows.noExe ? yaacExe : undefined,
+      ...process.env, HIRD_FAKE_PROVIDER: "1", HIRD_CLAUDE_PROVIDER: "0", HIRD_CODEX_PROVIDER: "0",
+      HIRD_CONFIG_DIR: "", HIRD_DATA_DIR: "", HIRD_RUNTIME_DIR: "", HIRD_AUTOSTART_DIR: "",
+      HIRD_TEST_HUB_DATA: data,
+      HIRD_EXE: options.windows && !options.windows.noExe ? hirdExe : undefined,
       HOME: root, XDG_CONFIG_HOME: path.join(root, "config"), XDG_DATA_HOME: path.join(root, "data"),
       XDG_RUNTIME_DIR: path.join(root, "run"), WSL_DISTRO_NAME: options.wslDistro,
       PATH: options.tailscale === false ? commands : commands + path.delimiter + process.env.PATH,
@@ -103,7 +103,7 @@ if (args === "hub-info") {
   const client = await TestClient.connect(daemon.socketPath);
   const init = await client.initialize();
   assert.ok(init.features.includes("hubHost"));
-  return { daemon, client, data, settings, runtime, yaacExe };
+  return { daemon, client, data, settings, runtime, hirdExe };
 }
 
 async function put(client: TestClient, opId: string, name: string, bytes: Buffer, sha256 = sha256Hex(bytes)) {
@@ -117,12 +117,12 @@ test("routing checks pin the source WSL SSH server and use only the staged crede
   const host = "100.64.8.4";
   const hostKey = "A".repeat(68);
   const identity = "jump-" + "a".repeat(64);
-  const command = "printf '%s\n' yaac-route-ok";
+  const command = "printf '%s\n' hird-route-ok";
   const calls: { program: string; args: string[] }[] = [];
   const { client, daemon } = await fixture(t, {
     runRouteProbeForTests: async (program, args) => {
       calls.push({ program, args });
-      const stdout = program === "ssh-keyscan" ? [host, "ssh-ed25519", hostKey].join(" ") + "\n" : "yaac-route-ok\n";
+      const stdout = program === "ssh-keyscan" ? [host, "ssh-ed25519", hostKey].join(" ") + "\n" : "hird-route-ok\n";
       return { code: 0, stdout, stderr: "" };
     },
   });
@@ -192,9 +192,9 @@ test("the probe never listens on a port (Windows Firewall would ask about Node)"
 });
 
 test("a named WSL distro probes its own Tailscale", linuxTest, async (t) => {
-  const { client } = await fixture(t, { wslDistro: "YAAC Test" });
+  const { client } = await fixture(t, { wslDistro: "HIRD Test" });
   const probe = await client.request("hubHost/probe");
-  assert.equal(probe.wsl.distro, "YAAC Test");
+  assert.equal(probe.wsl.distro, "HIRD Test");
   assert.equal(probe.wsl.service.systemd, false, "no systemd as the system manager");
   assert.deepEqual(probe.tailscale, { running: true, login: "me@example.com", ips: ["127.0.0.2", "127.0.0.3"] });
   assert.equal(probe.portFree, true);
@@ -213,8 +213,8 @@ test("in WSL the probe says what the PC needs for the hub's system service (P416
   const { service } = (await client.request("hubHost/probe")).wsl;
   const me = os.userInfo();
   assert.deepEqual({ ...service, environment: undefined }, { systemd: true, user: me.username, uid: me.uid, dataDir: data, environment: undefined });
-  // The profile directories are spelled out, so the service and `yaac hub-bridge` agree.
-  for (const entry of [`YAAC_DATA_DIR=${data}`, `YAAC_CONFIG_DIR=${settings}`, `YAAC_RUNTIME_DIR=${runtime}`]) {
+  // The profile directories are spelled out, so the service and `hird hub-bridge` agree.
+  for (const entry of [`HIRD_DATA_DIR=${data}`, `HIRD_CONFIG_DIR=${settings}`, `HIRD_RUNTIME_DIR=${runtime}`]) {
     assert.ok(service.environment.includes(entry), entry);
   }
   assert.ok(service.environment.some((e: string) => e.startsWith("HOME=")));
@@ -222,24 +222,24 @@ test("in WSL the probe says what the PC needs for the hub's system service (P416
 });
 
 test("Windows probes report the installed hub build and running state", linuxTest, async (t) => {
-  const { client, yaacExe } = await fixture(t, { windows: { running: true }, wslDistro: "ignored on Windows" });
+  const { client, hirdExe } = await fixture(t, { windows: { running: true }, wslDistro: "ignored on Windows" });
   const expected = {
     os: "win32", arch: os.machine(), tailscale: { running: true, login: "me@example.com", ips: ["127.0.0.2", "127.0.0.3"] },
     portFree: true,
   };
   assert.deepEqual(await client.request("hubHost/probe"), { ...expected, hubBuild: "1.2.3+windows", hubRunning: true });
-  fs.unlinkSync(yaacExe);
+  fs.unlinkSync(hirdExe);
   assert.deepEqual(await client.request("hubHost/probe"), { ...expected, hubRunning: false });
 });
 
-test("Windows reports no build without YAAC_EXE and refuses binary installation", linuxTest, async (t) => {
+test("Windows reports no build without HIRD_EXE and refuses binary installation", linuxTest, async (t) => {
   const { client } = await fixture(t, { windows: { noExe: true } });
   assert.equal((await client.request("hubHost/probe")).hubBuild, undefined);
   const opId = "windows-install";
   const size = exe.length;
   const sha256 = sha256Hex(exe);
-  await assert.rejects(client.request("hubHost/install", { opId, url: "https://example.test/asset", size, sha256 }), /installed YAAC executable/);
-  await assert.rejects(client.request("hubHost/put", { opId, name: "bin/yaac", size, sha256 }), /installed YAAC executable/);
+  await assert.rejects(client.request("hubHost/install", { opId, url: "https://example.test/asset", size, sha256 }), /installed HIRD executable/);
+  await assert.rejects(client.request("hubHost/put", { opId, name: "bin/hird", size, sha256 }), /installed HIRD executable/);
 });
 
 for (const autostartOff of [false, true]) {
@@ -303,7 +303,7 @@ test("install verifies a download before publishing the executable", linuxTest, 
   const url = `http://127.0.0.1:${(server.address() as net.AddressInfo).port}/release`;
   const opId = "install";
   const result = await client.request("hubHost/install", { opId, url, size: exe.length, sha256: sha256Hex(exe) });
-  assert.equal(result.path, path.join(data, "transfer-install", "bin", "yaac"));
+  assert.equal(result.path, path.join(data, "transfer-install", "bin", "hird"));
   assert.deepEqual(fs.readFileSync(result.path), exe);
   fs.accessSync(result.path, fs.constants.X_OK);
   assert.deepEqual(client.notifications.filter((n) => n.method === "hubHost/progress").map((n) => n.params.done), [0, exe.length]);
@@ -316,10 +316,10 @@ test("install verifies a download before publishing the executable", linuxTest, 
 test("puts reject traversal and bad hashes and discard partial writes", linuxTest, async (t) => {
   const { client, data } = await fixture(t);
   const opId = "put";
-  for (const name of ["data/../config/hub.json", "data/keys/../relay.sqlite", "/bin/yaac", "data/keys/a/b/../../x"]) {
+  for (const name of ["data/../config/hub.json", "data/keys/../relay.sqlite", "/bin/hird", "data/keys/a/b/../../x"]) {
     await assert.rejects(client.request("hubHost/put", { opId, name, size: 0, sha256: sha256Hex("") }), /invalid hub transfer file name/);
   }
-  await assert.rejects(client.request("hubHost/put", { opId: "../../put", name: "bin/yaac", size: 0, sha256: sha256Hex("") }), /invalid hub transfer opId/);
+  await assert.rejects(client.request("hubHost/put", { opId: "../../put", name: "bin/hird", size: 0, sha256: sha256Hex("") }), /invalid hub transfer opId/);
   await assert.rejects(client.request("hubHost/install", { opId, url: "http://127.0.0.1", size: 0, sha256: sha256Hex("") }), /HTTPS/);
   const result = await put(client, opId, "config/hub.json", config, sha256Hex(""));
   assert.match(result.params.message, /SHA-256/);
@@ -339,7 +339,7 @@ test("only the armed connection's close promotes files, preserves backups and st
   const other = await TestClient.connect(daemon.socketPath);
   await other.initialize("other");
   const opId = "start";
-  assert.equal((await put(client, opId, "bin/yaac", exe)).params.message, undefined);
+  assert.equal((await put(client, opId, "bin/hird", exe)).params.message, undefined);
   assert.equal((await put(client, opId, "data/ssh/keys/me@server_22-222/id_ed25519", Buffer.from("key"))).params.message, undefined);
   assert.equal((await put(client, opId, "data/ssh/known_hosts", Buffer.from("host key"))).params.message, undefined);
   const retention = Buffer.from("new retention coordinator data");
@@ -396,7 +396,7 @@ test("a large database stream replenishes credit and verifies a replacement", li
 test("abort disarms and a user systemd manager is the sole starter when available", linuxTest, async (t) => {
   const { daemon, client, data, settings } = await fixture(t, { systemd: true, idleTimeoutMs: 500 });
   for (const opId of ["cancel", "systemd"]) {
-    await put(client, opId, "bin/yaac", exe);
+    await put(client, opId, "bin/hird", exe);
     await put(client, opId, "config/hub.json", config);
     await client.request("hubHost/start", { opId, armOnClose: true });
     if (opId === "cancel") {
@@ -408,19 +408,19 @@ test("abort disarms and a user systemd manager is the sole starter when availabl
   await until(() => fs.existsSync(path.join(data, "transfer-systemd.result")), "the transfer result");
   assert.equal(daemon.isStopping, false);
   assert.equal(fs.readFileSync(path.join(data, "marker"), "utf8"), "systemd");
-  const unit = path.join(settings, "..", "systemd", "user", "yaac-hub.service");
+  const unit = path.join(settings, "..", "systemd", "user", "hird-hub.service");
   const text = fs.readFileSync(unit, "utf8");
-  assert.ok(text.includes(`${path.join(data, "bin", "yaac")}" hub`));
+  assert.ok(text.includes(`${path.join(data, "bin", "hird")}" hub`));
   assert.match(text, /\[Service\]\nType=exec\nKillMode=process\n/);
 });
 
 test("startHub false places the files on close without invoking the hub or configuring autostart", linuxTest, async (t) => {
-  const { client, data, settings } = await fixture(t, { wslDistro: "YAAC Test", systemd: true });
+  const { client, data, settings } = await fixture(t, { wslDistro: "HIRD Test", systemd: true });
   const opId = "place";
-  const binary = Buffer.from('#!/bin/sh\nprintf invoked > "$YAAC_DATA_DIR/marker"\n');
-  const installed = path.join(data, "bin", "yaac");
+  const binary = Buffer.from('#!/bin/sh\nprintf invoked > "$HIRD_DATA_DIR/marker"\n');
+  const installed = path.join(data, "bin", "hird");
   const resultFile = path.join(data, `transfer-${opId}.result`);
-  await put(client, opId, "bin/yaac", binary);
+  await put(client, opId, "bin/hird", binary);
   await put(client, opId, "config/hub.json", config);
   assert.deepEqual(await client.request("hubHost/start", { opId, armOnClose: true, startHub: false }), { armed: true });
   await assert.rejects(client.request("hubHost/start", { opId, armOnClose: true }), /in use/);

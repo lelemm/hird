@@ -1,6 +1,6 @@
 using System.Text.Json;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 // Decoded on the pipe reader, before the UI dispatcher sees the frame.
 internal readonly record struct TerminalRun(int Column, int Width, int Ink, int Paper, int Flags, string Text);

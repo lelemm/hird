@@ -4,9 +4,9 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Input;
-using Yaac.WpfPreview.Views;
+using Hird.WpfPreview.Views;
 
-namespace Yaac.WpfPreview;
+namespace Hird.WpfPreview;
 
 public partial class MainWindow
 {
@@ -54,10 +54,10 @@ public partial class MainWindow
                     var status = new DockPanel();
                     var mark = DialogText("");
                     mark.Width = DesignResources.Number("row.slot");
-                    mark.FontFamily = YaacFonts.Mono;
+                    mark.FontFamily = HirdFonts.Mono;
                     bool warn = Text(block, "tone") is "warning" or "error";
                     mark.SetResourceReference(TextBlock.TextProperty, warn ? "Design.icons.warning" : "Design.icons.info");
-                    mark.SetResourceReference(TextBlock.ForegroundProperty, warn ? "YaacWarning" : "YaacMuted");
+                    mark.SetResourceReference(TextBlock.ForegroundProperty, warn ? "HirdWarning" : "HirdMuted");
                     mark.SetResourceReference(MarginProperty, "Design.space.s.right");
                     status.Children.Add(mark);
                     status.Children.Add(DialogText(Text(block, "text")));
@@ -68,7 +68,7 @@ public partial class MainWindow
                     var check = new CheckBox { Content = name == "keep_children" ? new TextBlock { Name = "ActionLabel", Text = Text(block, "label") } : Text(block, "label"), IsChecked = Flag(block, "checked"),
                         IsEnabled = !lockChecks,
                         ToolTip = block.Value("tip").OptionalText(), VerticalContentAlignment = VerticalAlignment.Center,
-                        HorizontalAlignment = HorizontalAlignment.Left, Style = (Style)FindResource("YaacDialogCheck") };
+                        HorizontalAlignment = HorizontalAlignment.Left, Style = (Style)FindResource("HirdDialogCheck") };
                     fieldValues[name] = () => check.IsChecked == true;
                     check.Click += (_, _) => Send("dialog.change", new
                     {
@@ -103,7 +103,7 @@ public partial class MainWindow
                         folderHeader.Children.Add(select);
                     }
                     var location = DialogText(Text(block, "header"));
-                    location.FontFamily = YaacFonts.Mono;
+                    location.FontFamily = HirdFonts.Mono;
                     folderHeader.Children.Add(location);
                     folders.Children.Add(folderHeader);
                     var folderRows = new StackPanel();
@@ -120,7 +120,7 @@ public partial class MainWindow
                         var viewport = new ScrollViewer { Content = folderRows, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false };
                         viewport.SetResourceReference(MaxHeightProperty, "Design.depth.dialogReveal");
-                        viewport.SetResourceReference(BackgroundProperty, "YaacCode");
+                        viewport.SetResourceReference(BackgroundProperty, "HirdCode");
                         folders.Children.Add(viewport);
                     }
                     if (block.Value("note").OptionalText() is { } note)
@@ -194,7 +194,7 @@ public partial class MainWindow
                                     if (error.Length > 0)
                                     {
                                         var errorText = DialogText(error, caption: true);
-                                        errorText.SetResourceReference(TextBlock.ForegroundProperty, "YaacFailure");
+                                        errorText.SetResourceReference(TextBlock.ForegroundProperty, "HirdFailure");
                                         errors.Add(errorText);
                                     }
                                     break;
@@ -203,7 +203,7 @@ public partial class MainWindow
                                     break;
                                 case "icon" when field == "calendar" && date is { } text:
                                     var icon = DialogText(Text(control, "icon"));
-                                    icon.FontFamily = YaacFonts.Icons;
+                                    icon.FontFamily = HirdFonts.Icons;
                                     var openCalendar = DialogAction("", "quiet");
                                     openCalendar.Content = icon;
                                     openCalendar.SetResourceReference(WidthProperty, "Design.row.iconHit");
@@ -263,20 +263,20 @@ public partial class MainWindow
                         var preview = block.Value("body").OptionalText();
                         var text = DialogText(preview ?? Text(block, "waiting"));
                         text.SetResourceReference(TextBlock.LineHeightProperty, "Design.type.mono.line");
-                        if (preview is null) text.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
+                        if (preview is null) text.SetResourceReference(TextBlock.ForegroundProperty, "HirdMuted");
                         else
                         {
-                            text.FontFamily = YaacFonts.Mono;
+                            text.FontFamily = HirdFonts.Mono;
                             text.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.mono.size");
                         }
                         var scroll = new ScrollViewer { Content = text, Focusable = false,
                             VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-                        scroll.SetResourceReference(TemplateProperty, "YaacVerticalViewport");
+                        scroll.SetResourceReference(TemplateProperty, "HirdVerticalViewport");
                         var reveal = new Border { Child = scroll };
                         reveal.SetResourceReference(MaxHeightProperty, "Design.depth.dialogReveal");
                         reveal.SetResourceReference(MarginProperty, "Design.space.s.top");
                         reveal.SetResourceReference(Border.PaddingProperty, "Design.space.m.thickness");
-                        reveal.SetResourceReference(Border.BackgroundProperty, "YaacCode");
+                        reveal.SetResourceReference(Border.BackgroundProperty, "HirdCode");
                         reveal.SetResourceReference(Border.CornerRadiusProperty, "Design.radius.card.corners");
                         AutomationProperties.SetAutomationId(reveal, scope + ".field." + action + ".reveal");
                         disclosure.Children.Add(reveal);
@@ -319,7 +319,7 @@ public partial class MainWindow
             if (label.Length > 0)
             {
                 var secondary = DialogText(label);
-                secondary.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
+                secondary.SetResourceReference(TextBlock.ForegroundProperty, "HirdMuted");
                 secondary.SetResourceReference(MarginProperty, "Design.space.xs.right");
                 content.Children.Add(secondary);
             }
@@ -359,7 +359,7 @@ public partial class MainWindow
         var type = caption ? "caption" : "ui";
         content.SetResourceReference(TextBlock.FontSizeProperty, "Design.type." + type + ".size");
         content.SetResourceReference(TextBlock.LineHeightProperty, "Design.type." + type + ".line");
-        if (caption) content.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
+        if (caption) content.SetResourceReference(TextBlock.ForegroundProperty, "HirdMuted");
         return content;
     }
 }

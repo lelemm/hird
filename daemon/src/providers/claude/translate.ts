@@ -1,12 +1,12 @@
-// Claude Code messages → the YAAC item model (docs/03-protocol.md#the-item-model).
+// Claude Code messages → the HIRD item model (docs/03-protocol.md#the-item-model).
 //
 // The same rules serve the live stream and stored history, so that an item has the same id
-// either way (yaacd overlays history with its journal by item id):
-//   - a turn's id is the uuid of the user message that began it (yaacd sets that uuid itself
+// either way (hirdd overlays history with its journal by item id):
+//   - a turn's id is the uuid of the user message that began it (hirdd sets that uuid itself
 //     on the messages it sends), and its user item is `user:<uuid>`;
 //   - text and thinking are `<API message id>#<block index>`;
 //   - a tool call (and a TodoWrite plan) is the tool_use id; an AskUserQuestion is the request
-//     item `request:<tool_use id>`, because yaacd raises that question with the tool_use id as
+//     item `request:<tool_use id>`, because hirdd raises that question with the tool_use id as
 //     its request id.
 // Anything that does not map becomes a `toolCall` of type `other`, or a `notice`; nothing is
 // dropped.
@@ -499,7 +499,7 @@ export class LiveTranslator {
   }
 
   /**
-   * A user message of the main conversation: tool results, or a prompt yaacd did not send.
+   * A user message of the main conversation: tool results, or a prompt hirdd did not send.
    * `toolUseResult` is the SDK's structured result of the (single) tool it answers.
    */
   user(content: unknown, uuid: string | null, origin: unknown, toolUseResult?: unknown, flags: PromptFlags = {}, attributeHuman = false): void {
@@ -511,7 +511,7 @@ export class LiveTranslator {
     if (!uuid) return;
     const item = promptItem(uuid, this.turnId, content, origin, flags);
     if (attributeHuman && item.kind === "userMessage" && !flags.meta && obj(origin).kind === "human") {
-      item.sentFrom = { type: "outsideYaac" };
+      item.sentFrom = { type: "outsideHird" };
     }
     this.start(item);
     this.complete(item);

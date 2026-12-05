@@ -9,7 +9,7 @@ import { RpcError } from "../protocol/rpc.js";
 import { ensureDir, randomId } from "../util/fsx.js";
 import { ensurePrivateDir } from "./uploads.js";
 
-export const HUB_BINARY = "bin/yaac";
+export const HUB_BINARY = "bin/hird";
 export const HUB_CONFIG = "config/hub.json";
 const DATABASES = ["data/cache.sqlite", "data/relay.sqlite", "data/drafts.sqlite", "data/housekeeping.sqlite", "data/project-icons.sqlite"];
 const FILE_COMPONENT = "(?!\\.{1,2}(?:/|$))[A-Za-z0-9._@-]{1,255}";
@@ -33,14 +33,14 @@ export function validateTransferFile(name: string, size: number, sha256: string)
 }
 
 export function hubPaths(env: NodeJS.ProcessEnv) {
-  // Match the Linux defaults and profile overrides in yaac-hub's paths.rs.
+  // Match the Linux defaults and profile overrides in hird-hub's paths.rs.
   const home = env.HOME || os.homedir();
   const configHome = path.resolve(env.XDG_CONFIG_HOME || path.join(home, ".config"));
-  const config = path.resolve(env.YAAC_CONFIG_DIR || path.join(configHome, "yaac"));
-  const data = path.resolve(env.YAAC_DATA_DIR || path.join(env.XDG_DATA_HOME || path.join(home, ".local", "share"), "yaac"));
-  const runtime = path.resolve(env.YAAC_RUNTIME_DIR || (!env.YAAC_DATA_DIR && env.XDG_RUNTIME_DIR
-    ? path.join(env.XDG_RUNTIME_DIR, "yaac") : path.join(data, "run")));
-  const autostart = path.resolve(env.YAAC_AUTOSTART_DIR || path.join(configHome, "autostart"), "yaac-hub.desktop");
+  const config = path.resolve(env.HIRD_CONFIG_DIR || path.join(configHome, "hird"));
+  const data = path.resolve(env.HIRD_DATA_DIR || path.join(env.XDG_DATA_HOME || path.join(home, ".local", "share"), "hird"));
+  const runtime = path.resolve(env.HIRD_RUNTIME_DIR || (!env.HIRD_DATA_DIR && env.XDG_RUNTIME_DIR
+    ? path.join(env.XDG_RUNTIME_DIR, "hird") : path.join(data, "run")));
+  const autostart = path.resolve(env.HIRD_AUTOSTART_DIR || path.join(configHome, "autostart"), "hird-hub.desktop");
   return { home, configHome, config, data, runtime, autostart };
 }
 
@@ -185,10 +185,10 @@ export function promoteHubFiles(
     if (!windows) promotion.backup(tombstone, "data/moved.json");
     if (service) {
       ensureDir(path.dirname(service.file));
-      const unit = path.join(root, "yaac-hub.service");
+      const unit = path.join(root, "hird-hub.service");
       fs.writeFileSync(unit, service.content, { flag: "wx", mode: 0o600 });
-      promotion.backup(service.file, "systemd/yaac-hub.service");
-      promotion.backup(service.autostart, "autostart/yaac-hub.desktop");
+      promotion.backup(service.file, "systemd/hird-hub.service");
+      promotion.backup(service.autostart, "autostart/hird-hub.desktop");
       promotion.move(unit, service.file);
     }
     if (windows) fs.rmSync(tombstone, { force: true });

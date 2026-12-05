@@ -4,7 +4,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 public partial class SettingsView
 {
@@ -28,7 +28,7 @@ public partial class SettingsView
                 Root.Margin = new Thickness(0, Metric("space.s"), 0, Metric("space.s"));
 
                 factName = Text(14);
-                factName.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
+                factName.SetResourceReference(TextBlock.ForegroundProperty, "HirdMuted");
                 factName.MinHeight = Metric("type.ui.line");
                 factName.VerticalAlignment = VerticalAlignment.Top;
 
@@ -41,9 +41,9 @@ public partial class SettingsView
                     VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
                     HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
                 };
-                factValue.SetResourceReference(TemplateProperty, "YaacTranscriptText");
+                factValue.SetResourceReference(TemplateProperty, "HirdTranscriptText");
                 factValue.SetResourceReference(TextBox.FontSizeProperty, "Design.type.ui.size");
-                factValue.SetResourceReference(TextBox.FontFamilyProperty, YaacFonts.UiResource);
+                factValue.SetResourceReference(TextBox.FontFamilyProperty, HirdFonts.UiResource);
                 factValue.LayoutUpdated += (_, _) => AlignFactText();
                 factDetail = Text(12);
                 factValues = new StackPanel();
@@ -62,7 +62,7 @@ public partial class SettingsView
             AutomationProperties.SetName(factValue, factName.Text);
             owner.SayDetail(factDetail!, Str(row, "detail"));
             if (Str(row, "tone") == "warning")
-                factDetail!.SetResourceReference(TextBlock.ForegroundProperty, "YaacWarning");
+                factDetail!.SetResourceReference(TextBlock.ForegroundProperty, "HirdWarning");
         }
 
         private void AlignFactText()

@@ -5,9 +5,9 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
-using Yaac.WpfPreview.Views;
+using Hird.WpfPreview.Views;
 
-namespace Yaac.WpfPreview;
+namespace Hird.WpfPreview;
 
 public partial class MainWindow
 {
@@ -97,7 +97,7 @@ public partial class MainWindow
                 var chip = Text(view, "chip");
                 var back = new StackPanel { Orientation = Orientation.Horizontal };
                 var arrow = CommanderText("", caption: true);
-                arrow.FontFamily = YaacFonts.Icons;
+                arrow.FontFamily = HirdFonts.Icons;
                 arrow.SetResourceReference(FrameworkElement.WidthProperty, "Design.type.caption.size");
                 arrow.SetResourceReference(FrameworkElement.MarginProperty, "Design.space.xs.right");
                 arrow.Name = "BackGlyph";
@@ -105,7 +105,7 @@ public partial class MainWindow
                 back.Children.Add(arrow);
                 var label = CommanderText(chip, caption: true);
                 label.Name = "BackLabel";
-                label.SetResourceReference(TextBlock.ForegroundProperty, "YaacText");
+                label.SetResourceReference(TextBlock.ForegroundProperty, "HirdText");
                 back.Children.Add(label);
                 CommanderBack.Content = back;
                 if (Flag(data, "backHover")) CommanderBack.SetResourceReference(Control.BackgroundProperty, "CommanderHover");
@@ -178,7 +178,7 @@ public partial class MainWindow
         var label = CommanderText(text, caption);
         label.Name = "Title";
         label.SetResourceReference(FrameworkElement.MarginProperty, "Design.row.padX.horizontal");
-        label.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
+        label.SetResourceReference(TextBlock.ForegroundProperty, "HirdMuted");
         var item = new ListBoxItem { Content = label, IsEnabled = false };
         item.SetResourceReference(FrameworkElement.HeightProperty, "Design." + height);
         AutomationProperties.SetAutomationId(item, id);
@@ -205,7 +205,7 @@ public partial class MainWindow
             check.SetResourceReference(FrameworkElement.WidthProperty, "Design.row.slot");
             if (current)
             {
-                check.FontFamily = YaacFonts.Icons;
+                check.FontFamily = HirdFonts.Icons;
                 check.SetResourceReference(TextBlock.TextProperty, "Design.icons.check");
             }
             var slot = new Border { Child = check, VerticalAlignment = VerticalAlignment.Top };
@@ -223,7 +223,7 @@ public partial class MainWindow
             {
                 if (Application.Current.TryFindResource("Design.commander.symbols." + trailing[i]) is not string glyph) continue;
                 if (i > start) suffix.Inlines.Add(new System.Windows.Documents.Run(trailing[start..i]));
-                suffix.Inlines.Add(new System.Windows.Documents.Run(glyph) { FontFamily = YaacFonts.Icons });
+                suffix.Inlines.Add(new System.Windows.Documents.Run(glyph) { FontFamily = HirdFonts.Icons });
                 start = i + 1;
             }
             if (start < trailing.Length) suffix.Inlines.Add(new System.Windows.Documents.Run(trailing[start..]));
@@ -262,7 +262,7 @@ public partial class MainWindow
         if (disabled)
             label.SetResourceReference(TextBlock.ForegroundProperty, "CommanderDisabled");
         else if (caption)
-            label.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
+            label.SetResourceReference(TextBlock.ForegroundProperty, "HirdMuted");
         return label;
     }
 

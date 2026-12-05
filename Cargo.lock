@@ -5502,18 +5502,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
-name = "yaac-android"
+name = "hird-android"
 version = "0.1.0"
 dependencies = [
  "jni 0.21.1",
  "serde",
  "serde_json",
- "yaac-app",
- "yaac-core",
+ "hird-app",
+ "hird-core",
 ]
 
 [[package]]
-name = "yaac-app"
+name = "hird-app"
 version = "0.1.0"
 dependencies = [
  "arboard",
@@ -5540,19 +5540,19 @@ dependencies = [
  "unicode-segmentation",
  "ureq",
  "url",
- "yaac-code",
- "yaac-core",
- "yaac-hub",
- "yaac-preview",
- "yaac-protocol",
- "yaac-term",
- "yaac-transport",
- "yaac-winsys",
+ "hird-code",
+ "hird-core",
+ "hird-hub",
+ "hird-preview",
+ "hird-protocol",
+ "hird-term",
+ "hird-transport",
+ "hird-winsys",
  "zeno",
 ]
 
 [[package]]
-name = "yaac-code"
+name = "hird-code"
 version = "0.1.0"
 dependencies = [
  "similar",
@@ -5561,18 +5561,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "yaac-core"
+name = "hird-core"
 version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
  "unicode-ident",
- "yaac-protocol",
+ "hird-protocol",
  "zeroize",
 ]
 
 [[package]]
-name = "yaac-hub"
+name = "hird-hub"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
@@ -5589,14 +5589,14 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "yaac-protocol",
- "yaac-transport",
- "yaac-winsys",
+ "hird-protocol",
+ "hird-transport",
+ "hird-winsys",
  "zeroize",
 ]
 
 [[package]]
-name = "yaac-preview"
+name = "hird-preview"
 version = "0.1.0"
 dependencies = [
  "egui",
@@ -5609,7 +5609,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "yaac-protocol"
+name = "hird-protocol"
 version = "0.1.0"
 dependencies = [
  "proptest",
@@ -5620,7 +5620,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "yaac-term"
+name = "hird-term"
 version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
@@ -5628,7 +5628,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "yaac-transport"
+name = "hird-transport"
 version = "0.1.0"
 dependencies = [
  "sha2",
@@ -5637,7 +5637,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "yaac-winsys"
+name = "hird-winsys"
 version = "0.1.0"
 dependencies = [
  "tokio",

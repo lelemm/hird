@@ -4,10 +4,10 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
-using Yaac.WpfPreview.Views;
-using static Yaac.WpfPreview.Views.UsageMeter;
+using Hird.WpfPreview.Views;
+using static Hird.WpfPreview.Views.UsageMeter;
 
-namespace Yaac.WpfPreview;
+namespace Hird.WpfPreview;
 
 public partial class MainWindow
 {
@@ -85,7 +85,7 @@ public partial class MainWindow
             {
                 var row = Row();
                 Put(row, Provider(account, Metric("row.icon")), Dock.Left, Metric("row.gap"));
-                Put(row, Label(bar.Text("text"), caption: true, Flag(bar, "near") ? "YaacFailure" : "YaacMuted"), Dock.Right);
+                Put(row, Label(bar.Text("text"), caption: true, Flag(bar, "near") ? "HirdFailure" : "HirdMuted"), Dock.Right);
                 var windowLabel = new StackPanel { Orientation = Orientation.Horizontal };
                 var label = Label(bar.Text("label"));
                 label.Margin = new Thickness(0, 0, Metric("row.gap"), 0);
@@ -113,7 +113,7 @@ public partial class MainWindow
         {
             if (ReferenceEquals(highlighted, button)) return;
             highlighted?.ClearValue(BackgroundProperty);
-            button.SetResourceReference(BackgroundProperty, "YaacRaisedHover");
+            button.SetResourceReference(BackgroundProperty, "HirdRaisedHover");
             highlighted = button;
         }
 
@@ -128,7 +128,7 @@ public partial class MainWindow
                 Height = Metric("row.one"),
                 HorizontalContentAlignment = HorizontalAlignment.Left,
                 Padding = new Thickness(Metric("row.padX"), 0, Metric("row.padX"), 0),
-                Style = (Style)FindResource("YaacQuietButton"),
+                Style = (Style)FindResource("HirdQuietButton"),
                 ToolTip = action.Get("detail").OptionalText(),
             };
             AutomationProperties.SetAutomationId(button, "menu.item." + id);
@@ -149,7 +149,7 @@ public partial class MainWindow
             Content = contents,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            Template = (ControlTemplate)FindResource("YaacVerticalViewport"),
+            Template = (ControlTemplate)FindResource("HirdVerticalViewport"),
             Tag = "sidebar",
             Focusable = actions.Count == 0,
         };

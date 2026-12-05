@@ -252,7 +252,7 @@ function tmp(prefix: string): string {
 }
 
 function rig(opts: Partial<ClaudeProviderOptions> = {}): Rig {
-  const dir = tmp("yaac-claude-test-");
+  const dir = tmp("hird-claude-test-");
   const sdk = new StubSdk();
   const cli = new StubCli();
   const provider = new ClaudeProvider({ sdk, cli, executable: "/nonexistent/claude", env: {}, stateDir: path.join(dir, "state"), idleMs: 0, controlCacheMs: 0, ...opts });
@@ -434,7 +434,7 @@ test("probe reports models and their efforts exactly as listed, and closes its q
   assert.equal(autonomy.acceptEdits, "edits");
   assert.equal(autonomy.bypassPermissions, "full");
   if ("auto" in autonomy) assert.equal(autonomy.auto, "judged");
-  // The YAAC permission tier of each (P437): only bypass is Full access.
+  // The HIRD permission tier of each (P437): only bypass is Full access.
   const tier = Object.fromEntries(p.modes.map((m) => [m.id, m.tier]));
   assert.equal(tier.plan, "readOnly");
   assert.equal(tier.default, "ask");
@@ -457,7 +457,7 @@ test("probe reports models and their efforts exactly as listed, and closes its q
 
 test("the factory finds no implicit instance in an environment without claude", () => {
   assert.equal(claudeProviderFactory.kind, "claude");
-  assert.equal(claudeProviderFactory.implicit({ YAAC_FAKE_PROVIDER: "1" }), false);
+  assert.equal(claudeProviderFactory.implicit({ HIRD_FAKE_PROVIDER: "1" }), false);
   assert.equal(claudeProviderFactory.implicit({ PATH: path.join(os.tmpdir(), "no-such-dir") }), false);
 });
 
@@ -521,14 +521,14 @@ test("a streamed turn with thinking and a tool call becomes reasoning, text, and
   assert.equal(tool.output, "a.txt\nb.txt");
   assert.equal(tool.cwd, r.dir);
   for (const i of items) assert.equal(i.turnId, turn);
-  // yaacd journals the user's own message; the provider never echoes it.
+  // hirdd journals the user's own message; the provider never echoes it.
   assert.ok(!r.events.some((e) => "item" in e && (e.item as Item).kind === "userMessage"));
   assert.ok(!items.some((i) => JSON.stringify(i).includes("inside a subagent")));
   await r.provider.dispose();
 });
 
 test("Claude Read image results match between live events and paged history", async () => {
-  const uploads = new UploadStore(tmp("yaac-claude-images-"));
+  const uploads = new UploadStore(tmp("hird-claude-images-"));
   let writes = 0;
   const r = rig({ storeToolImage: (bytes, name) => {
     writes++;
@@ -626,7 +626,7 @@ test("a recorded turn (Bash, then AskUserQuestion) replays into items whose ids 
   assert.ok(text.text.length > 0);
   assert.ok(!live.some((i) => i.kind === "toolCall" && (i as { title?: string }).title === "AskUserQuestion"), "the question is a request, not a tool call");
 
-  // History of the same conversation: the same ids, and the turn id is the uuid yaacd set.
+  // History of the same conversation: the same ids, and the turn id is the uuid hirdd set.
   const hist = historyItems(fx.history, null);
   assert.equal(hist[0]!.id, `user:${fx.turnUuid}`);
   assert.equal(hist[0]!.kind, "userMessage");
@@ -703,7 +703,7 @@ test("Claude Stop requests in a live loop are journaled in one notice with a cou
   const r = rig();
   const factory = { ...claudeProviderFactory, implicit: () => false, create: () => r.provider };
   const daemon = await startDaemon(r.dir, {
-    factories: [factory], env: { YAAC_FAKE_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0" },
+    factories: [factory], env: { HIRD_FAKE_PROVIDER: "0", HIRD_CLAUDE_PROVIDER: "0", HIRD_CODEX_PROVIDER: "0" },
   });
   const host = await client(daemon);
   try {
@@ -807,7 +807,7 @@ test("AskUserQuestion: multi-select, previews, and a free-text answer round trip
   await r.provider.dispose();
 });
 
-test("Claude Code never reports threadMoveWorkingDirectory: a move is YAAC's placement only (D144)", async () => {
+test("Claude Code never reports threadMoveWorkingDirectory: a move is HIRD's placement only (D144)", async () => {
   const r = rig();
   const p = await r.provider.probe();
   assert.ok(!p.capabilities.includes("threadMoveWorkingDirectory"), "not on the descriptor");
@@ -1141,7 +1141,7 @@ test("interrupt stops the turn and expires its open requests", async () => {
   await r.provider.dispose();
 });
 
-test("in use elsewhere comes from claude agents --json; yaacd's own process does not count", async () => {
+test("in use elsewhere comes from claude agents --json; hirdd's own process does not count", async () => {
   const r = rig({ processes: { startTime: (pid) => `start-${pid}`, kill: () => assert.fail("control cannot signal processes") } });
   const { thread, q } = await startedThread(r);
   r.cli.agentsList = [{ pid: q.pid, sessionId: thread, kind: "interactive", status: "idle" }];
@@ -1177,19 +1177,19 @@ test("in use elsewhere comes from claude agents --json; yaacd's own process does
 test("the mesh hook's MCP servers and system-prompt text reach the SDK options, again on resume", async () => {
   const r = rig({ idleMs: 30 });
   const seen: Array<{ native: string; resumed: boolean }> = [];
-  const server = { type: "sdk" as const, name: "yaac", instance: {} as never };
+  const server = { type: "sdk" as const, name: "hird", instance: {} as never };
   r.provider.setThreadExtras((t) => {
     seen.push({ native: t.native, resumed: t.resumed });
-    return { mcpServers: { yaac: server }, appendSystemPrompt: `You are thread ${t.native}.` };
+    return { mcpServers: { hird: server }, appendSystemPrompt: `You are thread ${t.native}.` };
   });
   const { thread, q } = await startedThread(r);
-  assert.equal(q.options.mcpServers?.yaac, server);
+  assert.equal(q.options.mcpServers?.hird, server);
   assert.deepEqual(q.options.systemPrompt, { type: "preset", preset: "claude_code", append: `You are thread ${thread}.` });
   q.push(result());
   await until(() => q.closed, "idle close");
   await r.provider.startTurn(thread, input("again"), {});
   const q2 = r.sdk.queries.at(-1)!;
-  assert.equal(q2.options.mcpServers?.yaac, server);
+  assert.equal(q2.options.mcpServers?.hird, server);
   assert.deepEqual(seen, [{ native: thread, resumed: false }, { native: thread, resumed: true }]);
   await r.provider.dispose();
 });
@@ -1215,19 +1215,19 @@ test("a worker's parent reaches the mesh hook for its first query only (P442)", 
 
 test("Claude owns the mesh stdio bridge and receives its ticket in initialize", async () => {
   const r = rig();
-  const binding = { command: "/fake/node", args: ["/fake/yaacd-mcp.mjs"], env: { YAAC_MCP_TICKET: "ticket" } };
+  const binding = { command: "/fake/node", args: ["/fake/hirdd-mcp.mjs"], env: { HIRD_MCP_TICKET: "ticket" } };
   r.cli.version = async () => "2.1.332";
   r.provider.attachMesh({ open: () => ({
-    ticket: "ticket", identity: "Your YAAC thread", toolTimeoutSec: 60, bind: () => {},
+    ticket: "ticket", identity: "Your HIRD thread", toolTimeoutSec: 60, bind: () => {},
     call: async () => { throw new Error("expected stdio"); },
     inProcessServer: () => { throw new Error("expected stdio"); },
     stdio: () => binding,
   }) });
   try {
     const { q } = await startedThread(r);
-    assert.deepEqual(q.options.mcpServers?.yaac, { type: "stdio", ...binding, timeout: 60_000 });
+    assert.deepEqual(q.options.mcpServers?.hird, { type: "stdio", ...binding, timeout: 60_000 });
     assert.equal(q.options.mcpServersDelivery, "initialize");
-    assert.deepEqual(q.options.allowedTools, ["mcp__yaac"]);
+    assert.deepEqual(q.options.allowedTools, ["mcp__hird"]);
   } finally {
     await r.provider.dispose();
   }
@@ -1235,7 +1235,7 @@ test("Claude owns the mesh stdio bridge and receives its ticket in initialize", 
 
 test("images become image content blocks; the thread's attachment folder is readable to Claude Code", async () => {
   const r = rig();
-  const uploads = tmp("yaac-claude-up-");
+  const uploads = tmp("hird-claude-up-");
   const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("rest")]);
   fs.writeFileSync(path.join(uploads, "1-shot.png"), png);
   const { thread, q } = await (async () => {
@@ -1256,7 +1256,7 @@ test("images become image content blocks; the thread's attachment folder is read
   q.push(result());
   await until(() => of(r.events, "turnCompleted")[0], "turn");
   // A file from another folder: the query is re-opened with both folders (it is idle).
-  const other = tmp("yaac-claude-up2-");
+  const other = tmp("hird-claude-up2-");
   await r.provider.startTurn(thread, input("read it", { files: [{ uploadId: "u2", path: path.join(other, "1-a.txt"), name: "a.txt" }] }), {});
   const q2 = r.sdk.queries.at(-1)!;
   assert.notEqual(q2, q);
@@ -1266,8 +1266,8 @@ test("images become image content blocks; the thread's attachment folder is read
 
 test("the thread's attachment folder is readable from the first open: a later attachment never re-opens (D160)", async () => {
   const r = rig({ idleMs: 40 });
-  const uploads = tmp("yaac-claude-up-");
-  // The first message has no attachment; yaacd hands over the (empty) folder all the same.
+  const uploads = tmp("hird-claude-up-");
+  // The first message has no attachment; hirdd hands over the (empty) folder all the same.
   const started = await r.provider.startThread({ cwd: r.dir }, input("hello", { uploadsDir: uploads }));
   const q = r.sdk.queries.at(-1)!;
   await q.nextUser();
@@ -1284,7 +1284,7 @@ test("the thread's attachment folder is readable from the first open: a later at
   await until(() => of(r.events, "turnCompleted")[1], "second turn");
   // A folder outside it, while the subagent still runs: kept as it is (Claude Code asks before
   // reading there), rather than killing the subagent.
-  const other = tmp("yaac-claude-up2-");
+  const other = tmp("hird-claude-up2-");
   await r.provider.startTurn(started.thread, input("read it", { uploadsDir: uploads, files: [{ uploadId: "u2", path: path.join(other, "1-a.txt"), name: "a.txt" }] }), {});
   assert.equal(r.sdk.queries.at(-1), q);
   assert.equal(q.closed, false);
@@ -1496,7 +1496,7 @@ test("fast mode is Claude Code's fastMode setting: at open, then applyFlagSettin
   await until(() => of(r.events, "turnCompleted")[0], "first turn");
   const notice = completedItems(r.events).find((i) => i.kind === "notice") as any;
   assert.equal(notice?.text, "Claude Code did not run this turn in fast mode (extra_usage_disabled). Fast mode is now off for this thread.");
-  // A refusal turns the thread's fast setting off in yaacd (D133).
+  // A refusal turns the thread's fast setting off in hirdd (D133).
   assert.equal(of(r.events, "fastRefused").length, 1);
   // The same setting again: nothing to change.
   await r.provider.startTurn(started.thread, input("still fast"), { fast: true });
@@ -1538,7 +1538,7 @@ interface SubagentFixture {
 
 /** A Claude Code config folder holding the fixture's subagent files, as 2.1.330 lays them out. */
 function subagentStore(fx: SubagentFixture): string {
-  const config = tmp("yaac-claude-config-");
+  const config = tmp("hird-claude-config-");
   const dir = path.join(config, "projects", "-work-repo", fx.session, "subagents");
   fs.mkdirSync(dir, { recursive: true });
   for (const id of fx.agents) {
@@ -1728,7 +1728,7 @@ test("a request whose asker is not known stays on the parent, bound to no turn: 
   const r = rig();
   const { thread, q } = await idleWithBackgroundAgent(r, "a1");
   const before = of(r.events, "turnStarted").filter((e) => e.thread === thread).length;
-  // A subagent YAAC does not show (no task_started seen for it).
+  // A subagent HIRD does not show (no task_started seen for it).
   const pending = q.canUseTool("Bash", { command: "ls" }, { signal: signal(), toolUseID: "toolu_x", requestId: "c1", agentID: "unknown-agent" });
   const raised = await until(() => of(r.events, "requestRaised")[0], "requestRaised");
   assert.equal(raised.thread, thread);
@@ -1861,7 +1861,7 @@ test("P342: each request carries the mode the query was in and Claude Code's rea
   const second = await until(() => of(r.events, "requestRaised")[1], "second requestRaised");
   assert.equal(second.mode, "bypassPermissions");
   assert.equal((second.request as { scope: string }).scope, "/tmp/x/f.txt");
-  // A prompt the user's own ask rule forced is marked, so that yaacd leaves it to the user.
+  // A prompt the user's own ask rule forced is marked, so that hirdd leaves it to the user.
   void q.canUseTool("Bash", { command: "rm -rf d" }, { signal: signal(), toolUseID: "toolu_rule", requestId: "c3", matchedAskRule: { source: "projectSettings", toolName: "Bash", ruleContent: "rm:*" } });
   const third = await until(() => of(r.events, "requestRaised")[2], "third requestRaised");
   assert.equal(third.mode, "bypassPermissions");
@@ -1988,7 +1988,7 @@ test("explanation sends untrusted tool data in one non-persisted Claude turn", a
   } finally { await provider.dispose(); }
 });
 
-// ── Orphans of a previous yaacd (P385) ───────────────────────────────────────────────────
+// ── Orphans of a previous hirdd (P385) ───────────────────────────────────────────────────
 
 /** A process table the tests own: pid → start time; kills are recorded. */
 class FakeProcs {
@@ -2008,16 +2008,16 @@ class FakeProcs {
   }
 }
 
-/** A provider whose state folder holds what a previous yaacd left in children.json. */
+/** A provider whose state folder holds what a previous hirdd left in children.json. */
 function orphanRig(children: Array<{ pid: number; start: string; native: string; turnId: string | null }>, procs: FakeProcs): Rig {
-  const dir = tmp("yaac-claude-orphan-");
+  const dir = tmp("hird-claude-orphan-");
   const stateDir = path.join(dir, "state");
   fs.mkdirSync(stateDir, { recursive: true });
   fs.writeFileSync(path.join(stateDir, "children.json"), JSON.stringify({ children: children.map((c) => ({ ...c, at: "2026-11-27T08:00:00.000Z" })) }));
   const sdk = new StubSdk();
   const cli = new StubCli();
   const provider = new ClaudeProvider({ sdk, cli, executable: "/nonexistent/claude", env: {}, stateDir, idleMs: 0, controlCacheMs: 0, processes: procs, orphanPollMs: 20 });
-  // The orphan watch's timers do not keep a process alive (yaacd's socket does): the test does.
+  // The orphan watch's timers do not keep a process alive (hirdd's socket does): the test does.
   const keep = setInterval(() => {}, 1000);
   const dispose = provider.dispose.bind(provider);
   provider.dispose = async () => {
@@ -2065,7 +2065,7 @@ test("orphans: a parked SDK poll cannot translate an image after disposal", asyn
   }
 });
 
-test("orphans: a process a previous yaacd started is its own, not another program; its turn is still running", async () => {
+test("orphans: a process a previous hirdd started is its own, not another program; its turn is still running", async () => {
   const procs = new FakeProcs();
   procs.table.set(1234, "9001");
   const r = orphanRig([{ pid: 1234, start: "9001", native: ORPHAN, turnId: "turn-1" }], procs);
@@ -2081,7 +2081,7 @@ test("orphans: a process a previous yaacd started is its own, not another progra
     assert.match(other.takeOverBlocked ?? "", /running a turn/);
     // Never a second process on the session while the orphan runs (invariant 9).
     r.sdk.sessions = [{ sessionId: ORPHAN, summary: "Worker", lastModified: Date.now(), cwd: r.dir }];
-    await assert.rejects(r.provider.startTurn(ORPHAN, input("hi"), {}), /still finishing a turn from before yaacd restarted/);
+    await assert.rejects(r.provider.startTurn(ORPHAN, input("hi"), {}), /still finishing a turn from before hirdd restarted/);
     assert.equal(r.sdk.queries.length, 0);
   } finally {
     await r.provider.dispose();
@@ -2204,7 +2204,7 @@ test("orphans: Stop on its turn ends the orphan (the user's action) and the turn
   }
 });
 
-test("orphans: yaacd records the processes it starts, with their start time, and forgets them when they end", async () => {
+test("orphans: hirdd records the processes it starts, with their start time, and forgets them when they end", async () => {
   const procs = new FakeProcs();
   for (let pid = 40000; pid < 40100; pid++) procs.table.set(pid, `start-${pid}`);
   const r = orphanRig([], procs);
@@ -2258,7 +2258,7 @@ test("a first prompt read by the SDK but never acknowledged by Claude does not s
     r.sdk.exitOnRead = "CLI exited before reading stdin";
     await assert.rejects(r.provider.startThread({ cwd: r.dir }, input("worker task", { origin: "mesh" })),
       (e: Error) => e instanceof InputOutcomeUnknown && /before reading stdin/.test(e.message));
-    assert.equal(r.sdk.queries[0]?.users.length, 1, "the SDK took the prompt from YAAC");
+    assert.equal(r.sdk.queries[0]?.users.length, 1, "the SDK took the prompt from HIRD");
     assert.equal(of(r.events, "turnStarted").length, 0);
     assert.equal(r.provider.liveThreads().length, 0);
   } finally {

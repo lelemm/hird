@@ -5,7 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 // A `!command` the user ran (P346): not a chat bubble. One row — the prompt icon and the command
 // in mono, a status badge at the right — then the output on a code surface, folded to about 12
@@ -36,7 +36,7 @@ internal sealed class TranscriptShell : StackPanel
         this.state = state;
         this.output = output;
         this.submit = submit;
-        command.SetResourceReference(TextBlock.FontFamilyProperty, YaacFonts.CodeResource);
+        command.SetResourceReference(TextBlock.FontFamilyProperty, HirdFonts.CodeResource);
         Focusable = false;
 
         Header.PreviewMouseRightButtonUp += (_, args) =>
@@ -64,7 +64,7 @@ internal sealed class TranscriptShell : StackPanel
         icon.Margin = new Thickness(0, 0, 7, 0);
         icon.VerticalAlignment = VerticalAlignment.Center;
         if (icon is Viewbox { Child: Canvas { Children: [System.Windows.Shapes.Path path] } })
-            path.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, "YaacShell");
+            path.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, "HirdShell");
         DockPanel.SetDock(icon, Dock.Left);
         Header.Children.Add(icon);
         Header.Children.Add(command);
@@ -72,15 +72,15 @@ internal sealed class TranscriptShell : StackPanel
 
         output.Margin = new Thickness(0, 6, 0, 0);
         Children.Add(output);
-        showAll.SetResourceReference(StyleProperty, "YaacQuietButton");
-        showAll.SetResourceReference(Control.ForegroundProperty, "YaacMuted");
+        showAll.SetResourceReference(StyleProperty, "HirdQuietButton");
+        showAll.SetResourceReference(Control.ForegroundProperty, "HirdMuted");
         showAll.Click += (_, _) =>
         {
             state.Expanded[OpenKey] = !state.Expanded.GetValueOrDefault(OpenKey);
             Render(data);
         };
         Children.Add(showAll);
-        status.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
+        status.SetResourceReference(TextBlock.ForegroundProperty, "HirdMuted");
         Children.Add(status);
 
         stop.Click += (_, _) =>
@@ -97,7 +97,7 @@ internal sealed class TranscriptShell : StackPanel
         var text = value.Value("command").Text();
         command.Text = text;
         command.ToolTip = value.Value("cwd").OptionalText() is { } cwd ? $"{text}\n{cwd}" : text;
-        command.SetResourceReference(TextBlock.ForegroundProperty, "YaacText");
+        command.SetResourceReference(TextBlock.ForegroundProperty, "HirdText");
         AutomationProperties.SetName(command, "Command " + text);
         Header.Focusable = value.Value("rawTool").ValueKind == JsonValueKind.Object;
         AutomationProperties.SetName(Header, text);
@@ -105,7 +105,7 @@ internal sealed class TranscriptShell : StackPanel
 
         var running = value.Value("running").Flag();
         spinner.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
-        spinner.Foreground = Palette.Brush("YaacShell");
+        spinner.Foreground = Palette.Brush("HirdShell");
         var ok = value.Value("ok");
         mark.Visibility = ok.ValueKind is JsonValueKind.True or JsonValueKind.False ? Visibility.Visible : Visibility.Collapsed;
         mark.Text = ok.ValueKind == JsonValueKind.True ? "✓" : "✗";

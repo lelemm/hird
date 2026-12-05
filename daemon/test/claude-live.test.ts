@@ -16,9 +16,9 @@ const signedIn = exe ? await realCli(exe, process.env).authStatus() : null;
 const skip = !exe ? "claude is not installed" : !signedIn?.loggedIn ? "claude is not signed in" : false;
 
 test("live: the installed claude lists sessions and reports its models", { skip, timeout: 120000 }, async () => {
-  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "yaac-claude-live-"));
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "hird-claude-live-"));
   const env = { ...process.env };
-  for (const k of Object.keys(env)) if (k.startsWith("YAAC_")) delete env[k];
+  for (const k of Object.keys(env)) if (k.startsWith("HIRD_")) delete env[k];
   const provider = new ClaudeProvider({ executable: exe, env, stateDir });
   try {
     const page = await provider.scanThreads({ limit: 5 });

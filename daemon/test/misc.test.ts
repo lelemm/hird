@@ -76,7 +76,7 @@ test("providers: the fake's descriptor, instances, revisions, and two instances 
   await daemon.stop("test");
 });
 
-test("thread index: full listing with threads created outside YAAC, sync tokens, paging, stale scans", async () => {
+test("thread index: full listing with threads created outside HIRD, sync tokens, paging, stale scans", async () => {
   const home = tmpHome();
   const daemon = await startDaemon(home);
   const c = await client(daemon);
@@ -89,11 +89,11 @@ test("thread index: full listing with threads created outside YAAC, sync tokens,
   await waitTurnDone(c, t.threadId, t.turnId);
   const inc: any = await c.request("thread/sync", { token: full.token });
   assert.equal(inc.full, false);
-  assert.ok(inc.changed.some((s: any) => s.id === t.threadId && s.originKind === "yaac"));
+  assert.ok(inc.changed.some((s: any) => s.id === t.threadId && s.originKind === "hird"));
   assert.ok(!inc.changed.some((s: any) => s.originKind === "interactive"), "only what changed");
   const pushed = c.notifications.filter((n) => n.method === "thread/updated" && n.params.thread.id === t.threadId);
   assert.ok(pushed.length >= 1);
-  // A conversation started outside YAAC appears (pushed).
+  // A conversation started outside HIRD appears (pushed).
   const fake = fakeOf(daemon);
   fake.addOutsideThread("Started in a terminal just now");
   await until(() => c.notifications.find((n) => n.method === "thread/updated" && n.params.thread.title === "Started in a terminal just now"), "outside thread pushed");
@@ -159,7 +159,7 @@ test("native fork, fork preview, rename, archive, delete", async () => {
   await daemon.stop("test");
 });
 
-test("delete (D110): YAAC's record always; the harness's session only when asked", async () => {
+test("delete (D110): HIRD's record always; the harness's session only when asked", async () => {
   const home = tmpHome();
   const daemon = await startDaemon(home);
   const c = await client(daemon);
@@ -176,7 +176,7 @@ test("delete (D110): YAAC's record always; the harness's session only when asked
   await c.request("thread/delete", { opId: opId(), threadId: a.threadId, alsoInHarness: true });
   await until(() => c.notifications.find((n) => n.method === "thread/removed" && n.params.threadId === a.threadId), "a removed");
   assert.ok(!fake.nativeIds().includes(nativeA), "the harness deleted its session");
-  // YAAC's record only: the harness keeps it, and a rescan does not bring it back.
+  // HIRD's record only: the harness keeps it, and a rescan does not bring it back.
   await c.request("thread/delete", { opId: opId(), threadId: b.threadId, alsoInHarness: false });
   await until(() => c.notifications.find((n) => n.method === "thread/removed" && n.params.threadId === b.threadId), "b removed");
   assert.ok(fake.nativeIds().includes(nativeB), "the harness keeps its session");
@@ -586,11 +586,11 @@ test("a starting daemon waits for the previous one to finish exiting before it b
   let gone = false;
   void exited.then(() => (gone = true));
   fs.mkdirSync(path.join(home, "run"), { recursive: true, mode: 0o700 });
-  fs.writeFileSync(path.join(home, "run", "yaacd.pid"), `${previous.pid}\n`);
+  fs.writeFileSync(path.join(home, "run", "hirdd.pid"), `${previous.pid}\n`);
   const started = Date.now();
   const daemon = await startDaemon(home);
   assert.ok(gone, `it started only after the previous daemon exited (after ${Date.now() - started} ms)`);
-  assert.equal(fs.readFileSync(path.join(home, "run", "yaacd.pid"), "utf8").trim(), String(process.pid));
+  assert.equal(fs.readFileSync(path.join(home, "run", "hirdd.pid"), "utf8").trim(), String(process.pid));
   await daemon.stop("test");
 });
 
@@ -603,7 +603,7 @@ test("handover now interrupts running turns, marked as interrupted by an update"
   await c.request("daemon/handover", { when: "now" });
   await c.waitClosed();
   await daemon.stop("test");
-  const log = fs.readFileSync(path.join(home, "logs", "yaacd.log"), "utf8");
+  const log = fs.readFileSync(path.join(home, "logs", "hirdd.log"), "utf8");
   for (const phase of ["turn interruption", "connection and request drain", "session save and provider quiescence", "mesh close", "journal close", "state publish"]) {
     assert.ok(log.split("\n").some((line) => line.includes(`stop: ${phase} took `)), phase);
   }

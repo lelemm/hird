@@ -3,9 +3,9 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
-using Yaac.WpfPreview.Views;
+using Hird.WpfPreview.Views;
 
-namespace Yaac.WpfPreview;
+namespace Hird.WpfPreview;
 
 /// The target inbox list and its in-window dialog for requests without a thread (P418).
 public partial class MainWindow
@@ -54,15 +54,15 @@ public partial class MainWindow
             }
             var lines = new StackPanel();
             var title = new TextBlock { Text = "!  " + Text(row, "title"), TextTrimming = TextTrimming.CharacterEllipsis };
-            title.SetResourceReference(TextBlock.ForegroundProperty, "YaacText");
+            title.SetResourceReference(TextBlock.ForegroundProperty, "HirdText");
             var detail = new TextBlock { Text = $"{Text(row, "source")} · {Text(row, "targetName")}", FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(17, 0, 0, 0) };
-            detail.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
+            detail.SetResourceReference(TextBlock.ForegroundProperty, "HirdMuted");
             lines.Children.Add(title);
             lines.Children.Add(detail);
             var button = new Button
             {
                 Content = lines,
-                Style = (Style)FindResource("YaacQuietButton"),
+                Style = (Style)FindResource("HirdQuietButton"),
                 HorizontalContentAlignment = HorizontalAlignment.Left,
                 Padding = new Thickness(6, 4, 6, 4),
                 ToolTip = Text(row, "detail"),
@@ -159,7 +159,7 @@ public partial class MainWindow
                 Content = inboxBody, Focusable = false, Margin = new Thickness(-inset, 0, 0, 0),
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-                Template = (ControlTemplate)FindResource("YaacVerticalViewport"),
+                Template = (ControlTemplate)FindResource("HirdVerticalViewport"),
             };
             inboxFooter = new StackPanel();
             inboxFooter.SetResourceReference(MarginProperty, "Design.depth.dialogActionsGap.top");
@@ -221,12 +221,12 @@ public partial class MainWindow
                     case "status":
                         var status = new DockPanel();
                         var glyph = DialogText("");
-                        glyph.FontFamily = YaacFonts.Icons;
+                        glyph.FontFamily = HirdFonts.Icons;
                         glyph.SetResourceReference(WidthProperty, "Design.row.slot");
                         glyph.SetResourceReference(MarginProperty, "Design.row.gap.right");
                         var warning = Text(block, "tone") == "warning";
                         glyph.SetResourceReference(TextBlock.TextProperty, warning ? "Design.icons.warning" : "Design.icons.info");
-                        glyph.SetResourceReference(TextBlock.ForegroundProperty, warning ? "YaacWarning" : "YaacMuted");
+                        glyph.SetResourceReference(TextBlock.ForegroundProperty, warning ? "HirdWarning" : "HirdMuted");
                         DockPanel.SetDock(glyph, Dock.Left);
                         status.Children.Add(glyph);
                         status.Children.Add(DialogText(Text(block, "text")));
@@ -346,7 +346,7 @@ public partial class MainWindow
                 Margin = new Thickness(0, 0, -padding, 0),
                 Tag = "sidebar", Focusable = false, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-                Template = (ControlTemplate)FindResource("YaacVerticalViewport"),
+                Template = (ControlTemplate)FindResource("HirdVerticalViewport"),
             };
             // WPF Track takes half its button-height resource as the minimum thumb length.
             viewport.Resources[SystemParameters.VerticalScrollBarButtonHeightKey] =
@@ -393,13 +393,13 @@ public partial class MainWindow
             {
                 inboxBlockedActions.Add(name);
                 firstReason ??= blocked;
-                button.SetResourceReference(ForegroundProperty, "YaacUnavailable");
-                if (kind is "primary" or "danger") button.SetResourceReference(BackgroundProperty, "YaacPressed");
+                button.SetResourceReference(ForegroundProperty, "HirdUnavailable");
+                if (kind is "primary" or "danger") button.SetResourceReference(BackgroundProperty, "HirdPressed");
             }
             else if (kind == "danger")
             {
-                button.SetResourceReference(BackgroundProperty, "YaacFailure");
-                button.SetResourceReference(ForegroundProperty, "YaacCanvas");
+                button.SetResourceReference(BackgroundProperty, "HirdFailure");
+                button.SetResourceReference(ForegroundProperty, "HirdCanvas");
             }
             else
             {

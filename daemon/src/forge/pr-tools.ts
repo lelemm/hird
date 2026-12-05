@@ -38,7 +38,7 @@ export class PrTools {
         case "pr_reply":
           return await this.reply(t, a);
         default:
-          throw new PrToolError(`There is no yaac tool named ${tool}.`);
+          throw new PrToolError(`There is no hird tool named ${tool}.`);
       }
     } catch (e) {
       if (e instanceof RpcError) throw new PrToolError(e.message);
@@ -100,7 +100,7 @@ export class PrTools {
     }
     if (!base) throw new PrToolError("The repository's default branch could not be told; pass `base`.");
     // An agent's call carries no operation id of its own: one per call, so an uncertain
-    // outcome is recorded and reported, never repeated by yaacd.
+    // outcome is recorded and reported, never repeated by hirdd.
     const opId = `tool-${randomBytes(8).toString("hex")}`;
     try {
       const r = await this.forge.create({ opId, threadId: t.rt.id, base, title, body: typeof a.body === "string" ? a.body : "", draft: a.draft === true });

@@ -1,4 +1,4 @@
-// Moving a thread to another project or worktree (D144): a placement yaacd keeps on the
+// Moving a thread to another project or worktree (D144): a placement hirdd keeps on the
 // target, and — only under the provider's `threadMoveWorkingDirectory` — the folder the agent
 // works in from its next turn, with a short fixed note at the start of that turn. Against the
 // fake provider (with and without the capability), and the Codex provider against a fake
@@ -55,7 +55,7 @@ test("with threadMoveWorkingDirectory: the placement and the folder move, the ne
   let c = await client(daemon);
   const [a, b] = [folder(home, "api"), folder(home, "web")];
   const [pa, pb] = [await project(c, a, "api"), await project(c, b, "web")];
-  // Both capabilities are offered: yaacd's own placement, and the fake harness's folder change.
+  // Both capabilities are offered: hirdd's own placement, and the fake harness's folder change.
   const list: any = await c.request("provider/list");
   const caps: string[] = list.providers.find((p: any) => p.instance === FAKE).capabilities;
   assert.ok(caps.includes("threadMove") && caps.includes("threadMoveWorkingDirectory"), caps.join(","));
@@ -81,7 +81,7 @@ test("with threadMoveWorkingDirectory: the placement and the folder move, the ne
   const t2: any = await c.request("turn/start", { opId: opId(), threadId, input: text("/fake say where") });
   const sent = fakeOf(daemon).received.at(-1)!;
   assert.equal(sent.cwd, b);
-  assert.ok(sent.input.text.startsWith(`[YAAC] Your working directory is now ${b}. It was ${a}; paths earlier in this conversation refer to that folder.\n\n---\n\n`), sent.input.text);
+  assert.ok(sent.input.text.startsWith(`[HIRD] Your working directory is now ${b}. It was ${a}; paths earlier in this conversation refer to that folder.\n\n---\n\n`), sent.input.text);
   assert.ok(sent.input.text.endsWith("/fake say where"));
   await waitTurnDone(c, threadId, t2.turnId);
   const user = (await items(c, threadId)).filter((i) => i.kind === "userMessage").at(-1) as any;
@@ -89,7 +89,7 @@ test("with threadMoveWorkingDirectory: the placement and the folder move, the ne
   // The turn after: the folder still, no note.
   const t3: any = await c.request("turn/start", { opId: opId(), threadId, input: text("/fake say again") });
   assert.equal(fakeOf(daemon).received.at(-1)!.cwd, b);
-  assert.ok(!fakeOf(daemon).received.at(-1)!.input.text.includes("[YAAC]"));
+  assert.ok(!fakeOf(daemon).received.at(-1)!.input.text.includes("[HIRD]"));
   await waitTurnDone(c, threadId, t3.turnId);
   await c.close();
   await daemon.stop("test");
@@ -110,7 +110,7 @@ test("with threadMoveWorkingDirectory: the placement and the folder move, the ne
   await daemon.stop("test");
 });
 
-test("without the capability: only where YAAC lists it changes; the agent keeps its folder and is told nothing", async () => {
+test("without the capability: only where HIRD lists it changes; the agent keeps its folder and is told nothing", async () => {
   const home = tmpHome();
   const daemon = await startDaemon(home);
   const c = await client(daemon);
@@ -129,7 +129,7 @@ test("without the capability: only where YAAC lists it changes; the agent keeps 
   assert.equal(moved.workingDirectory, undefined);
   assert.equal(moved.thread.project.id, pb, "listed under web");
   assert.equal(moved.thread.cwd, a, "still working in api");
-  assert.deepEqual(notices(await items(c, threadId)), ["Moved to web in YAAC · working directory unchanged"]);
+  assert.deepEqual(notices(await items(c, threadId)), ["Moved to web in HIRD · working directory unchanged"]);
   const t2: any = await c.request("turn/start", { opId: opId(), threadId, input: text("/fake say where") });
   const sent = fakeOf(daemon, instance).received.at(-1)!;
   assert.equal(sent.cwd, undefined, "no folder handed over");
@@ -140,7 +140,7 @@ test("without the capability: only where YAAC lists it changes; the agent keeps 
   const back: any = await c.request("thread/move", { opId: opId(), threadId });
   assert.equal(back.thread.placement, undefined);
   assert.equal(back.thread.project.displayName, "api");
-  assert.equal(notices(await items(c, threadId)).at(-1), "Moved back to api in YAAC · working directory unchanged");
+  assert.equal(notices(await items(c, threadId)).at(-1), "Moved back to api in HIRD · working directory unchanged");
 
   // Deleting a project a thread was moved into puts it back where its folder says.
   await c.request("thread/move", { opId: opId(), threadId, project: pb });
@@ -243,7 +243,7 @@ function input(t: string): ProviderInput {
 }
 
 test("codex: the moved folder goes on turn/start and on the resume before it; the capability is reported", async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "yaac-cx-move-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hird-cx-move-"));
   const fake = await FakeCodex.start(path.join(dir, "s.sock"));
   const provider = new CodexProvider(
     { config: { id: "pi_codex_move", kind: "codex", enabled: true, backend: "auto" }, stateDir: path.join(dir, "state"), home: dir, env: {}, log: () => {} },

@@ -2,7 +2,7 @@
 // end to end with no harness installed and no tokens spent. Drivable programmatically (the
 // methods under "Test controls") and by `/fake` directives in the message text (README.md).
 //
-// Models, efforts, and modes here are invented and obviously fake. Nothing else in yaacd
+// Models, efforts, and modes here are invented and obviously fake. Nothing else in hirdd
 // may hardcode a model.
 
 import * as fs from "node:fs";
@@ -178,7 +178,7 @@ export interface FakeOptions {
   steer: boolean;
   /** Offer `userShellCommand` (P344; FAKE_USER_SHELL=0: a harness without it). */
   userShell?: boolean;
-  /** Offer `forceStop` (FAKE_FORCE_STOP=0: a shared harness process yaacd cannot end). */
+  /** Offer `forceStop` (FAKE_FORCE_STOP=0: a shared harness process hirdd cannot end). */
   forceStop: boolean;
   /** Offer `threadMoveWorkingDirectory` (FAKE_MOVE_CWD=0: a harness that cannot change a conversation's folder). */
   moveCwd?: boolean;
@@ -247,8 +247,8 @@ export class FakeProvider implements HarnessProvider {
     fs.mkdirSync(options.storeDir, { recursive: true, mode: 0o700 });
     this.storeFile = path.join(options.storeDir, "store.json");
     if (options.forceStop) this.forceStop = (thread) => this.forceStopImpl(thread);
-    // Turns a process kept running across a yaacd restart (P385): `survivors.json`, written by
-    // a test while yaacd is stopped, as a Claude Code orphan would be.
+    // Turns a process kept running across a hirdd restart (P385): `survivors.json`, written by
+    // a test while hirdd is stopped, as a Claude Code orphan would be.
     for (const s of readJson<Array<{ native: NativeId; turnId: TurnId }>>(path.join(options.storeDir, "survivors.json")) ?? []) this.survivors.set(s.native, s.turnId);
     const existing = readJson<StoreFile>(this.storeFile);
     this.store = existing ?? { threads: {}, seq: 0 };
@@ -542,7 +542,7 @@ export class FakeProvider implements HarnessProvider {
     if (lastFrom) this.vars(native).from = lastFrom;
     const script = parseScript(input.text);
     if (script.steps.some((s) => s.k === "crash")) {
-      // The harness has accepted the turn; yaacd dies before it can record that.
+      // The harness has accepted the turn; hirdd dies before it can record that.
       process.kill(process.pid, "SIGKILL");
     }
     if (this.afterAccept) await this.afterAccept(native, turnId);
@@ -920,7 +920,7 @@ export class FakeProvider implements HarnessProvider {
     if (!pending) throw new Error(`fake: request ${requestId} is not pending`);
     this.answers.push({ thread, requestId, response });
     if (pending.crashOnAnswer) {
-      // yaacd handed the answer over and dies before the harness confirms it.
+      // hirdd handed the answer over and dies before the harness confirms it.
       process.kill(process.pid, "SIGKILL");
     }
     this.markRequest(thread, requestId, "resolved");
@@ -973,7 +973,7 @@ export class FakeProvider implements HarnessProvider {
     return this.live.get(thread)?.turnId ?? this.survivors.get(thread) ?? null;
   }
 
-  /** Turns that survived a yaacd restart (P385), by thread. */
+  /** Turns that survived a hirdd restart (P385), by thread. */
   private readonly survivors = new Map<NativeId, TurnId>();
 
   /** A surviving turn ends: its last answer is brought in, then the turn completes. */
@@ -1178,12 +1178,12 @@ export class FakeProvider implements HarnessProvider {
     let args: Record<string, unknown> = {};
     let output: string;
     let failed = false;
-    const start: Item = { id: itemId, turnId, status: "inProgress", kind: "toolCall", tool: "mcp", title: `yaac.${step.tool}`, input: {}, output: "" };
+    const start: Item = { id: itemId, turnId, status: "inProgress", kind: "toolCall", tool: "mcp", title: `hird.${step.tool}`, input: {}, output: "" };
     try {
       args = this.meshArgs(native, step);
       (start as { input?: unknown }).input = args;
       this.emit({ type: "itemStarted", thread: native, item: start });
-      if (!att) throw new Error("the yaac tools are not attached to this thread");
+      if (!att) throw new Error("the hird tools are not attached to this thread");
       const r = await att.call({ tool: step.tool, args, meta: { threadId: native }, signal });
       output = r.text;
       failed = r.isError;
@@ -1227,11 +1227,11 @@ export class FakeProvider implements HarnessProvider {
     const t = this.thread(native);
     t.turns += 1;
     const turnId = `turn-${t.turns}`;
-    const user: Item = { id: `user:${turnId}`, turnId, status: "completed", kind: "userMessage", parts: [{ type: "text", text: "(typed in the terminal)" }], sentFrom: { type: "outsideYaac" } };
+    const user: Item = { id: `user:${turnId}`, turnId, status: "completed", kind: "userMessage", parts: [{ type: "text", text: "(typed in the terminal)" }], sentFrom: { type: "outsideHird" } };
     this.record(native, user);
     const live: LiveTurn = { turnId, abort: new AbortController(), steered: [], done: Promise.resolve() };
     this.live.set(native, live);
-    // The provider reports the user message of a turn yaacd did not start.
+    // The provider reports the user message of a turn hirdd did not start.
     const run = this.runTurn(native, live, [...extra, { k: "say", text }], "external");
     setImmediate(() => this.emit({ type: "itemStarted", thread: native, item: user }));
     live.done = run;
@@ -1259,7 +1259,7 @@ export class FakeProvider implements HarnessProvider {
     pending.resolve(null);
   }
 
-  /** A conversation appears that was created outside YAAC. */
+  /** A conversation appears that was created outside HIRD. */
   addOutsideThread(title: string, originKind: "interactive" | "programmatic" = "interactive"): NativeId {
     const native = this.next("ext-");
     const now = nowIso();
@@ -1376,7 +1376,7 @@ export class FakeProvider implements HarnessProvider {
   }
 
   /**
-   * `n` conversations "created outside YAAC" last active `daysOld` days ago and earlier (one
+   * `n` conversations "created outside HIRD" last active `daysOld` days ago and earlier (one
    * minute apart, newest first), with no event: as a long-used harness has them on disk.
    */
   addOldThreads(n: number, daysOld: number, prefix = "old-", cwd = this.ctx.home): NativeId[] {
@@ -1407,10 +1407,10 @@ export class FakeProvider implements HarnessProvider {
   }
 }
 
-/** The factory. Present without configuration only when `YAAC_FAKE_PROVIDER=1`. */
+/** The factory. Present without configuration only when `HIRD_FAKE_PROVIDER=1`. */
 export const fakeProviderFactory: ProviderFactory = {
   kind: FAKE_KIND,
-  implicit: (env) => env.YAAC_FAKE_PROVIDER === "1",
+  implicit: (env) => env.HIRD_FAKE_PROVIDER === "1",
   create(ctx: ProviderContext): FakeProvider {
     const env = ctx.config.env ?? {};
     const status = (env.FAKE_STATUS as ProbeResult["status"] | undefined) ?? "ready";

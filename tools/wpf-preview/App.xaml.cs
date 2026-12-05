@@ -3,7 +3,7 @@ using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
 
-namespace Yaac.WpfPreview;
+namespace Hird.WpfPreview;
 
 public partial class App : Application
 {
@@ -11,7 +11,7 @@ public partial class App : Application
     {
         RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
         base.OnStartup(args);
-        YaacFonts.Initialize();
+        HirdFonts.Initialize();
 
         string? Option(string name)
         {
@@ -25,7 +25,7 @@ public partial class App : Application
         var piped = args.Args.Contains("--pipe");
         var scenario = Option("--demo");
         Func<Controller> connect = piped ? Controller.FromPipe : () => new Controller(
-            Option("--controller") ?? Path.Combine(AppContext.BaseDirectory, "yaac.exe"),
+            Option("--controller") ?? Path.Combine(AppContext.BaseDirectory, "hird.exe"),
             scenario == "fresh" ? "fresh" : "fleet", Option("--theme") ?? "dark");
         var target = Option("--capture-ui");
         var display = new MainWindow(connect, demo: !piped || scenario is not null,

@@ -1,4 +1,4 @@
-# YAAC frozen core, protocol v1. Never edit; every build must reproduce these bytes.
+# HIRD frozen core, protocol v1. Never edit; every build must reproduce these bytes.
 # One frame per line: direction (> host to daemon, < daemon to host), hex bytes. '#' lines are notes.
 # initialize from a client that speaks 7-9
 > 93000000017b226964223a312c226d6574686f64223a22696e697469616c697a65222c22706172616d73223a7b22636c69656e74223a7b22686f7374223a226c6170746f70222c226964223a22635f66697874757265222c226e616d65223a2279616163222c2276657273696f6e223a22392e302e30227d2c2270726f746f636f6c223a7b226d6178223a392c226d696e223a377d7d7d

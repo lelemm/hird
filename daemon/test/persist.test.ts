@@ -55,7 +55,7 @@ class FakeDisk implements AppendIo {
 }
 
 function fixture(maxPendingBytes?: number) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "yaac-persist-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hird-persist-"));
   const disk = new FakeDisk();
   const errors: string[] = [];
   return {

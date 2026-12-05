@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using Forms = System.Windows.Forms;
 
-namespace Yaac.WpfPreview;
+namespace Hird.WpfPreview;
 
 internal sealed class WindowTray : IDisposable
 {
@@ -15,16 +15,16 @@ internal sealed class WindowTray : IDisposable
 
     private WindowTray(Action show, Action quit)
     {
-        var source = Application.GetResourceStream(new Uri("Assets/yaac.ico", UriKind.Relative))!;
+        var source = Application.GetResourceStream(new Uri("Assets/hird.ico", UriKind.Relative))!;
         using (source.Stream)
         using (var ico = new Icon(source.Stream))
             plain = (Icon)ico.Clone();
         badged = Badged(plain);
         menu = new Forms.ContextMenuStrip();
-        menu.Items.Add("Open YAAC", null, (_, _) => show());
+        menu.Items.Add("Open HIRD", null, (_, _) => show());
         menu.Items.Add(new Forms.ToolStripSeparator());
         menu.Items.Add("Quit", null, (_, _) => quit());
-        icon = new Forms.NotifyIcon { Icon = plain, Text = "YAAC", ContextMenuStrip = menu, Visible = true };
+        icon = new Forms.NotifyIcon { Icon = plain, Text = "HIRD", ContextMenuStrip = menu, Visible = true };
         icon.MouseClick += (_, e) => { if (e.Button == Forms.MouseButtons.Left) show(); };
     }
 
@@ -34,7 +34,7 @@ internal sealed class WindowTray : IDisposable
         try { return new WindowTray(show, quit); }
         catch (Exception error) when (error is ExternalException or ArgumentException or System.IO.IOException)
         {
-            System.Diagnostics.Debug.WriteLine($"YAAC tray: {error.Message}");
+            System.Diagnostics.Debug.WriteLine($"HIRD tray: {error.Message}");
             return null;
         }
     }

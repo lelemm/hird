@@ -1,8 +1,8 @@
 // Protocol versions and negotiation (docs/09-compatibility.md#negotiation).
 //
-// **The only place in yaacd where a protocol version number is read.** Everything else
+// **The only place in hirdd where a protocol version number is read.** Everything else
 // receives a `Negotiated` (which hides the number) and the `Dialect` selected for it, and asks
-// the dialect for steps or checks capabilities. `tests/ban.rs` in yaac-protocol scans the rest
+// the dialect for steps or checks capabilities. `tests/ban.rs` in hird-protocol scans the rest
 // of `daemon/src` to keep it that way.
 
 import { PROTOCOL_MAX, PROTOCOL_MIN, PROTOCOL_VERSION, SCHEMA_HASH } from "./generated/constants.js";
@@ -63,8 +63,8 @@ export class NegotiationError extends Error {
     const tooOld = this.tooOld();
     const advice =
       tooOld === "daemon"
-        ? "the daemon on this target is too old for this YAAC; update it"
-        : "this YAAC is too old for the daemon on this target; update YAAC";
+        ? "the daemon on this target is too old for this HIRD; update it"
+        : "this HIRD is too old for the daemon on this target; update HIRD";
     return {
       code: "protocol_unsupported",
       message: `no common protocol version: the daemon speaks ${d.min}–${d.max}, the client speaks ${c.min}–${c.max}; ${advice}`,

@@ -4,7 +4,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 internal sealed class FilesPane : DockPanel
 {
@@ -33,12 +33,12 @@ internal sealed class FilesPane : DockPanel
     {
         var toolbar = new Border { Child = tools };
         toolbar.SetResourceReference(HeightProperty, "Design.shell.titlebar");
-        toolbar.SetResourceReference(BackgroundProperty, "YaacCanvas");
+        toolbar.SetResourceReference(BackgroundProperty, "HirdCanvas");
         tools.SetResourceReference(MarginProperty, "Design.space.s.horizontal");
         SetDock(toolbar, Dock.Top);
-        counter.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
+        counter.SetResourceReference(TextBlock.ForegroundProperty, "HirdMuted");
         counter.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.caption.size");
-        status.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
+        status.SetResourceReference(TextBlock.ForegroundProperty, "HirdMuted");
         SetDock(status, Dock.Top);
         Children.Add(toolbar);
         Children.Add(status);
@@ -163,7 +163,7 @@ internal sealed class FilesPane : DockPanel
         {
             var eye = ActionButton("pane.files.ignored", () => Command?.Invoke("ignored", new { show = !ignored }));
             eye.SetResourceReference(MarginProperty, "Design.space.xs.right");
-            if (ignored) eye.SetResourceReference(BackgroundProperty, "YaacSelected");
+            if (ignored) eye.SetResourceReference(BackgroundProperty, "HirdSelected");
             AutomationProperties.SetItemStatus(eye, ignored ? "On" : "Off");
             AutomationProperties.SetAutomationId(eye, "pane.files.ignored");
             ActionButton("pane.files.refresh", () => Command?.Invoke("refresh", null))
@@ -199,15 +199,15 @@ internal sealed class FilesPane : DockPanel
                 caption.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.caption.size");
                 var selected = sideBySide == paired;
                 var segment = new RadioButton { Content = caption, IsChecked = selected };
-                segment.SetResourceReference(StyleProperty, "YaacButtonBase");
+                segment.SetResourceReference(StyleProperty, "HirdButtonBase");
                 segment.SetResourceReference(HeightProperty, "Design.row.one");
                 segment.SetResourceReference(Control.PaddingProperty, "Design.space.s.horizontal");
                 if (modes.Children.Count > 0)
                     segment.Margin = new Thickness(DesignResources.Number("space.xs"), 0, 0, 0);
-                if (selected) segment.SetResourceReference(BackgroundProperty, "YaacSelected");
-                else segment.SetResourceReference(Control.ForegroundProperty, "YaacMuted");
-                segment.MouseEnter += (_, _) => segment.SetResourceReference(Control.ForegroundProperty, "YaacText");
-                segment.MouseLeave += (_, _) => segment.SetResourceReference(Control.ForegroundProperty, selected ? "YaacText" : "YaacMuted");
+                if (selected) segment.SetResourceReference(BackgroundProperty, "HirdSelected");
+                else segment.SetResourceReference(Control.ForegroundProperty, "HirdMuted");
+                segment.MouseEnter += (_, _) => segment.SetResourceReference(Control.ForegroundProperty, "HirdText");
+                segment.MouseLeave += (_, _) => segment.SetResourceReference(Control.ForegroundProperty, selected ? "HirdText" : "HirdMuted");
                 AutomationProperties.SetName(segment, label);
                 AutomationProperties.SetAutomationId(segment, mode.Value("anchor").String());
                 segment.Click += (_, _) =>
@@ -221,7 +221,7 @@ internal sealed class FilesPane : DockPanel
             tools.Children.Add(modes);
         }
         var text = new TextBlock { Text = path, FlowDirection = FlowDirection.LeftToRight,
-            Foreground = Palette.Brush("YaacMuted"), VerticalAlignment = VerticalAlignment.Center };
+            Foreground = Palette.Brush("HirdMuted"), VerticalAlignment = VerticalAlignment.Center };
         var clip = new Grid { ClipToBounds = true, ToolTip = path, Margin = new Thickness(5,0,6,0) };
         clip.Children.Add(text);
         clip.SizeChanged += (_, _) =>
@@ -258,11 +258,11 @@ internal sealed class FilesPane : DockPanel
         var size = DesignResources.Number("row.iconHit");
         var button = new Button { Content = new TextBlock
             {
-                Text = descriptor.Value("glyph").String(), FontFamily = YaacFonts.Icons,
+                Text = descriptor.Value("glyph").String(), FontFamily = HirdFonts.Icons,
                 FontSize = DesignResources.Number("row.icon"),
             },
             Width = size, Height = size, Padding = new Thickness(),
-            ToolTip = label, Style = (Style)FindResource("YaacQuietButton"),
+            ToolTip = label, Style = (Style)FindResource("HirdQuietButton"),
         };
         AutomationProperties.SetName(button, label);
         AutomationProperties.SetAutomationId(button, id);

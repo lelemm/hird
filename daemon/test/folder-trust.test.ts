@@ -1,6 +1,6 @@
-// Folder trust (D147): when YAAC starts a Codex thread in a folder of a user's project, yaacd
+// Folder trust (D147): when HIRD starts a Codex thread in a folder of a user's project, hirdd
 // marks the folder trusted in Codex through the app-server's `config/read` and
-// `config/value/write` — once, only when Codex has no word on it yet, never for threads YAAC
+// `config/value/write` — once, only when Codex has no word on it yet, never for threads HIRD
 // did not start or agents' paths outside projects, and not with the instance's switch off.
 // Against the fake Codex app-server.
 
@@ -26,7 +26,7 @@ interface Rig {
 }
 
 async function rig(): Promise<Rig> {
-  const home = fs.realpathSync(tmpHome("yaac-trust-"));
+  const home = fs.realpathSync(tmpHome("hird-trust-"));
   const fake = await FakeCodex.start(path.join(home, "codex.sock"));
   const listed: any[] = [];
   let n = 0;
@@ -39,7 +39,7 @@ async function rig(): Promise<Rig> {
   fake.handlers.set("turn/start", () => ({ turn: { id: `t-${++n}`, status: "inProgress", items: [] } }));
   fake.handlers.set("turn/interrupt", () => ({}));
   // No implicit instance: this test must never reach the real Codex.
-  const daemon = await startDaemon(home, { factories: [codexProviderFactory], env: { YAAC_FAKE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0" } });
+  const daemon = await startDaemon(home, { factories: [codexProviderFactory], env: { HIRD_FAKE_PROVIDER: "0", HIRD_CODEX_PROVIDER: "0" } });
   const c = await client(daemon);
   const added: any = await c.request("providerInstance/add", { opId: opId(), kind: "codex", endpoint: { socket: fake.socket } });
   return { home, fake, daemon, c, instance: added.instance.id, listed };
@@ -127,7 +127,7 @@ test("folder trust: a folder Codex already trusts, or that the user marked untru
   }
 });
 
-test("folder trust: not for folders outside projects, an agent's spawn outside projects, or threads YAAC did not start", async () => {
+test("folder trust: not for folders outside projects, an agent's spawn outside projects, or threads HIRD did not start", async () => {
   const r = await rig();
   try {
     const loose = folder(r, "loose");
@@ -173,7 +173,7 @@ test("folder trust: the switch off stops it, kept on the instance without reconn
     assert.equal(upd.instance.trustFolders, false);
     const listed: any = await r.c.request("providerInstance/list", {});
     assert.equal(listed.instances.find((i: any) => i.id === r.instance).trustFolders, false);
-    assert.equal(r.fake.connections, before, "only yaacd's switch changed: the connection is kept");
+    assert.equal(r.fake.connections, before, "only hirdd's switch changed: the connection is kept");
     const t = await start(r, dir);
     assert.equal(r.fake.requests("config/read").length, 0);
     assert.deepEqual(await notices(r, t), []);
@@ -199,7 +199,7 @@ test("folder trust: a refused write is one notice, never retried, and the thread
     const n = await notices(r, t);
     assert.equal(n.length, 1);
     assert.equal(n[0]!.kind, "warning");
-    assert.match(n[0]!.text, /^Could not mark .* as trusted in Codex: config\.toml is locked\. YAAC will not try again/);
+    assert.match(n[0]!.text, /^Could not mark .* as trusted in Codex: config\.toml is locked\. HIRD will not try again/);
     const t2 = await start(r, dir);
     assert.equal(writes(r).length, 1, "no blind retry");
     assert.deepEqual(await notices(r, t2), []);
@@ -214,7 +214,7 @@ test("folder trust: a refused write is one notice, never retried, and the thread
       return out;
     });
     const t3 = await start(r, other);
-    assert.match((await notices(r, t3))[0]!.text, /its configuration changed while YAAC was writing/);
+    assert.match((await notices(r, t3))[0]!.text, /its configuration changed while HIRD was writing/);
     assert.equal(r.fake.userConfig.projects, undefined, "nothing written over the newer file");
   } finally {
     await done(r);

@@ -1,9 +1,9 @@
 // The thread index (docs/03-protocol.md#the-thread-index).
 //
-// yaacd's own index of every thread on the target, with a change counter. A sync token is a
-// position in that counter, `idx<generation>:<counter>` — YAAC's, not any harness's. A token
+// hirdd's own index of every thread on the target, with a change counter. A sync token is a
+// position in that counter, `idx<generation>:<counter>` — HIRD's, not any harness's. A token
 // from another generation (or from the future, after an unclean stop) gets a full listing.
-// Threads are removed only when the harness positively reports them gone (or YAAC deletes
+// Threads are removed only when the harness positively reports them gone (or HIRD deletes
 // them); a failed or incomplete scan marks the instance stale and keeps its threads.
 
 import { createHash } from "node:crypto";

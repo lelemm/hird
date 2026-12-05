@@ -76,20 +76,20 @@ still be changed — and then the attachments must follow:
 message references them there.
 
 ```
-<temp>/yaac-<user>/uploads/
+<temp>/hird-<user>/uploads/
   blobs/<full-sha256>                      the bytes, stored once
   threads/<thread>/<n>-<sanitised-name>    a link to the blob, under the name the agent sees
 ```
 
 `<temp>` is `$TMPDIR` or `/tmp` on Linux and `%TEMP%` on Windows.
 
-- **Private, even though temp is shared.** `yaacd` creates the folder itself with user-only
+- **Private, even though temp is shared.** `hirdd` creates the folder itself with user-only
   permissions and refuses to use one it does not own or that is a link to somewhere else. On a
   multi-user machine other users cannot read or plant files in it.
 - **Content-addressed by the full digest.** The same bytes are stored once, however many
   threads use them. Pasting the same screenshot twice costs nothing.
 - **Original file name kept** (sanitised), so the agent sees `error-log.txt`, not a hash.
-- **A thread's folder exists before anything is attached.** `yaacd` creates `threads/<thread>`
+- **A thread's folder exists before anything is attached.** `hirdd` creates `threads/<thread>`
   for every turn's input and hands it to the provider (`uploadsDir`), so a harness that fixes
   its readable folders when a conversation opens (Claude Code) can read it from the start: a
   screenshot pasted later never forces the harness's process to be re-opened, which would kill
@@ -97,7 +97,7 @@ message references them there.
 - **Local targets copy too.** On the local machine the file is still taken into the folder —
   linked rather than duplicated when the filesystem allows. A message must keep referring to
   the bytes that were attached, even if the original file is edited or deleted a minute later.
-- **Cleanup is mostly the operating system's job.** `yaacd` removes a thread's files when the
+- **Cleanup is mostly the operating system's job.** `hirdd` removes a thread's files when the
   thread is deleted, and removes partial uploads from a dropped connection. Everything else is
   left to the system's normal temp cleaning.
 - **Limits.** Per-file size, total size, and concurrent uploads are bounded, with a clear
@@ -110,18 +110,18 @@ typically at reboot — while the conversation that referenced a file lives on.
 
 - The daemon recreates missing upload directories when preparing an upload or a turn, even
   if the cleanup happened while it was running.
-- When a thread is opened, `yaacd` reports which of its attachments still exist. A chip whose
+- When a thread is opened, `hirdd` reports which of its attachments still exist. A chip whose
   file is gone is shown as *no longer on the target*; the message text is unaffected.
 - If the user resumes such a thread, the agent may be told about a file it can no longer open.
   The chip state makes that understandable, and the file can simply be attached again.
 - A draft's attachments are safe: the host keeps the original bytes until the message is sent,
   and re-uploads them if the target's copy has vanished.
-- Things that must not vanish are not stored here. Fork handoff transcripts live in `yaacd`'s
+- Things that must not vanish are not stored here. Fork handoff transcripts live in `hirdd`'s
   own state directory ([05 Threads](05-threads.md#handoff-fork--everything-else)).
 
 ### The agent must be able to read it
 
-A path is useless if the harness's sandbox cannot read it. `yaacd` makes the upload folder
+A path is useless if the harness's sandbox cannot read it. `hirdd` makes the upload folder
 readable to each harness explicitly, in the way that harness provides (for Claude Code, it is
 passed as an additional directory), and it does so narrowly — the thread's own attachment
 folder, not a broad grant. Where readability cannot be established, the upload is rejected with
@@ -133,22 +133,22 @@ A model with vision can *see* an image, but only if the image is given to it as 
 the same picture is passed as a file path, the agent has a path to a binary it cannot read as
 text — it may try a tool, or it may guess. So the two must never be confused.
 
-The decision is made per message from the thread's **effective image support**, which `yaacd`
+The decision is made per message from the thread's **effective image support**, which `hirdd`
 computes for the selected model and which has three values, not two
 ([04 Providers](04-providers.md#effective-capabilities-are-computed-on-the-target)):
 
 | Pasted item | Image support | Sent as | Result |
 | --- | --- | --- | --- |
-| Image | **Supported** | `image` part | The model sees it. Codex gets `localImage { path }`; Claude gets an image content block that `yaacd` builds from the uploaded file. |
+| Image | **Supported** | `image` part | The model sees it. Codex gets `localImage { path }`; Claude gets an image content block that `hirdd` builds from the uploaded file. |
 | Image | **Unsupported** | `file` part, with a warning | The chip is marked "this model cannot see images — sent as a file". The user can still send, switch model, or remove it. |
-| Image | **Unknown** | the user chooses | The harness gave no information about this model's inputs. The chip asks: send as an image, or as a file. YAAC does not guess. |
+| Image | **Unknown** | the user chooses | The harness gave no information about this model's inputs. The chip asks: send as an image, or as a file. HIRD does not guess. |
 | Any other file | — | `file` part | The path is listed for the agent, which reads it with its own tools. |
 
 Details that matter:
 
 - **The check uses the model selected at send time.** Switching from a vision model to a
   text-only model re-evaluates every image chip in the composer.
-- **`yaacd` re-validates.** An `image` part for a model that is `Unsupported` is rejected with
+- **`hirdd` re-validates.** An `image` part for a model that is `Unsupported` is rejected with
   `capability_missing` rather than silently downgraded, so the UI and the daemon can never
   disagree about what the model received.
 - **How to detect an image.** By content sniffing (magic bytes), not by file extension.
@@ -163,7 +163,7 @@ Details that matter:
   a 220-pixel long edge and 72 KiB before base64. With a hub that lacks this method, the window
   reads and decodes the original as before. Opening the viewer reads the original in bounded
   chunks (`upload/read`). Codex's **Generate image** tool uses the same viewer in egui
-  and WPF. `yaacd` snapshots the image when Codex supplies a saved path or inline image bytes,
+  and WPF. `hirdd` snapshots the image when Codex supplies a saved path or inline image bytes,
   and keeps the reference in the transcript. Older recorded calls can recover their preview
   from the saved file or inline result that is still available.
 
@@ -173,14 +173,14 @@ A `file` part becomes a short, fixed block appended to the user's text:
 
 ```
 Attached files (on this machine):
-- /tmp/yaac-me/uploads/threads/t_01J…/1-error-log.txt
-- /tmp/yaac-me/uploads/threads/t_01J…/2-schema.sql
+- /tmp/hird-me/uploads/threads/t_01J…/1-error-log.txt
+- /tmp/hird-me/uploads/threads/t_01J…/2-schema.sql
 ```
 
-The transcript in the UI shows chips, not this block. `yaacd` records the original input parts
+The transcript in the UI shows chips, not this block. `hirdd` records the original input parts
 of every message it sends, alongside what was actually given to the harness, so the UI on any
 host can render chips, and re-rendering and forking stay clean. For messages sent from outside
-YAAC there is no such record; they are shown as the harness stored them.
+HIRD there is no such record; they are shown as the harness stored them.
 
 Later, `DocumentInput` lets a PDF go to a capable model as a native document instead of a path,
 under the same rule as images.
@@ -244,7 +244,7 @@ report dropped files on Wayland.
 
 ### Viewing images
 
-Click a draft image's thumbnail or name to open YAAC's image viewer in egui or WPF.
+Click a draft image's thumbnail or name to open HIRD's image viewer in egui or WPF.
 Expanded tool calls show a clickable preview when the harness supplies an image result.
 A sent image attachment can also open in the viewer while its bytes remain on the target.
 The viewer opens fitted to the available space. Use the zoom controls or mouse wheel to zoom,
@@ -253,7 +253,7 @@ drag to pan, select **Reset** to restore the fitted view, or use **Close** or Es
 Image results use the target's private temporary upload store. The transcript keeps references
 and the window requests thumbnails as they come into view. Codex's native
 image-view calls supply a target path, so an older call can show the file only if it is still
-readable on that target. YAAC does not fetch external image URLs. Images are decoded on a
+readable on that target. HIRD does not fetch external image URLs. Images are decoded on a
 worker thread. The viewer bounds decoding and scales very large images to a 4,096-pixel
 long edge.
 

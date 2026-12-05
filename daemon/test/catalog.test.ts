@@ -6,10 +6,10 @@ import path from "node:path";
 import { Catalog } from "../src/mesh/catalog.js";
 
 test("catalog discovers only permitted skills and stages an immutable local revision once per turn", async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "yaac-catalog-test-"));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "hird-catalog-test-"));
   try {
-    const automatic = { id: "yaac.theme", description: "Create a theme", revision: "test-1", automatic: true, bundled: false };
-    const manual = { id: "yaac.deploy", description: "Deploy a project", revision: "test-1", automatic: false, bundled: false };
+    const automatic = { id: "hird.theme", description: "Create a theme", revision: "test-1", automatic: true, bundled: false };
+    const manual = { id: "hird.deploy", description: "Deploy a project", revision: "test-1", automatic: false, bundled: false };
     const calls: string[] = [];
     const catalog = new Catalog(async id => {
       if (!id) return { skills: [automatic, manual] };
@@ -23,13 +23,13 @@ test("catalog discovers only permitted skills and stages an immutable local revi
       } };
     });
     const hint = await catalog.instructions("thread", "Choose colors", true);
-    assert.match(hint, /yaac\.theme/);
-    assert.doesNotMatch(hint, /yaac\.deploy/);
+    assert.match(hint, /hird\.theme/);
+    assert.doesNotMatch(hint, /hird\.deploy/);
     assert.deepEqual(await fs.readdir(dir), []);
     await assert.rejects(catalog.load("thread", dir, manual.id, () => true), { code: "policy_denied" });
-    await catalog.instructions("thread", "Use yaac.deploy", false);
+    await catalog.instructions("thread", "Use hird.deploy", false);
     await assert.rejects(catalog.load("thread", dir, manual.id, () => true), { code: "policy_denied" });
-    await catalog.instructions("thread", "Use yaac.deploy.", true);
+    await catalog.instructions("thread", "Use hird.deploy.", true);
     await catalog.load("thread", dir, manual.id, () => true);
     const [first, again] = await Promise.all([
       catalog.load("thread", dir, automatic.id, () => true),

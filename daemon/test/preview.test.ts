@@ -133,5 +133,5 @@ test("macOS and Windows listener fixtures filter non-loopback and internal proce
     "p113\nn/project"), [ { host:"::", port:5173, pid:113, command:"node", cwd:"/project" },
     { host:"::1", port:8000, pid:113, command:"node", cwd:"/project" } ]);
   const one = { host: "127.0.0.1", port: 5173, pid: 113, command: "node.exe" };
-  assert.deepEqual(windowsPorts(JSON.stringify([one, { ...one, host: "192.0.2.1" }, { ...one, command: "yaacd.exe" }])), [one]);
+  assert.deepEqual(windowsPorts(JSON.stringify([one, { ...one, host: "192.0.2.1" }, { ...one, command: "hirdd.exe" }])), [one]);
 });

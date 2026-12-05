@@ -1,4 +1,4 @@
-// The `yaacd mcp` stdio bridge, end to end (docs/10-agent-mesh.md#attaching-the-mcp-server):
+// The `hirdd mcp` stdio bridge, end to end (docs/10-agent-mesh.md#attaching-the-mcp-server):
 // the real bundle is launched as Codex would launch it — by absolute path, with the thread's
 // attachment ticket in its environment — and spoken to in MCP over standard I/O. Its tool
 // calls reach the daemon over the daemon's own socket and act as the ticket's thread.
@@ -16,9 +16,9 @@ import { encodeMessage } from "../src/protocol/rpc.js";
 import { encodeMessageFrame } from "../src/protocol/frame.js";
 import { kinds, untilIdle } from "./mesh-helpers.js";
 
-const BUNDLE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../yaacd.mjs");
-/** The bridge's own minimal bundle (no SDK, no providers), which yaacd launches when it exists. */
-const SMALL = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../yaacd-mcp.mjs");
+const BUNDLE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../hirdd.mjs");
+/** The bridge's own minimal bundle (no SDK, no providers), which hirdd launches when it exists. */
+const SMALL = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../hirdd-mcp.mjs");
 
 class McpProcess {
   private buf = "";
@@ -77,11 +77,11 @@ class McpProcess {
 }
 
 for (const [label, args] of [
-  ["yaacd mcp", () => [BUNDLE, "mcp"]],
+  ["hirdd mcp", () => [BUNDLE, "mcp"]],
   ["the small bridge bundle", () => [SMALL]],
 ] as Array<[string, () => string[]]>) {
-test(`the stdio bridge (${label}) serves the yaac tools as the ticket's thread, and checks the caller's thread id`, async (t) => {
-  if (!fs.existsSync(BUNDLE) || !fs.existsSync(SMALL)) return t.skip("dist/yaacd.mjs is not built");
+test(`the stdio bridge (${label}) serves the hird tools as the ticket's thread, and checks the caller's thread id`, async (t) => {
+  if (!fs.existsSync(BUNDLE) || !fs.existsSync(SMALL)) return t.skip("dist/hirdd.mjs is not built");
   const home = tmpHome("ymb-");
   const d = await startDaemon(home, { mesh: { tickMs: 0 } });
   const c = await client(d);
@@ -93,11 +93,11 @@ test(`the stdio bridge (${label}) serves the yaac tools as the ticket's thread, 
     const att = fakeOf(d).meshAttachment(native)!;
     const stdio = att.stdio();
     assert.ok(path.isAbsolute(stdio.args.find((a) => a.endsWith(".js") || a.endsWith(".mjs")) ?? stdio.command), "launched by absolute path");
-    assert.equal(stdio.env.YAAC_MCP_TICKET, att.ticket);
-    mcp = new McpProcess({ PATH: process.env.PATH, YAAC_MCP_TICKET: att.ticket, YAAC_SOCKET: d.socketPath, YAAC_HOME: home }, args());
+    assert.equal(stdio.env.HIRD_MCP_TICKET, att.ticket);
+    mcp = new McpProcess({ PATH: process.env.PATH, HIRD_MCP_TICKET: att.ticket, HIRD_SOCKET: d.socketPath, HIRD_HOME: home }, args());
     const init = await mcp.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } });
-    assert.equal(init.result.serverInfo.name, "yaac");
-    assert.match(init.result.instructions, /running inside YAAC/);
+    assert.equal(init.result.serverInfo.name, "hird");
+    assert.match(init.result.instructions, /running inside HIRD/);
     mcp.notify("notifications/initialized");
     const ping = await mcp.request("ping", {});
     assert.deepEqual(ping.result, {});
@@ -115,9 +115,9 @@ test(`the stdio bridge (${label}) serves the yaac tools as the ticket's thread, 
     const browser = (name: string, args = {}) => mcp!.request("tools/call", { name, arguments: args });
     const offline = await browser("browser_list");
     assert.equal(offline.result.isError, true);
-    assert.match(offline.result.content[0].text, /No YAAC window is open/);
+    assert.match(offline.result.content[0].text, /No HIRD window is open/);
     await c.request("mesh/roster", { selfId: "target", selfName: "test", targets: [] });
-    const skillInfo = { id: "yaac.create-yaac-theme", description: "Create a theme.", automatic: true, revision: "bundled1", bundled: true };
+    const skillInfo = { id: "hird.create-hird-theme", description: "Create a theme.", automatic: true, revision: "bundled1", bundled: true };
     const skillFile = "# Theme skill";
     for (const [name, args] of [["list_skills", {}], ["load_skill", { id: skillInfo.id }]] as const) {
       const start = c.messages.length;
@@ -131,7 +131,7 @@ test(`the stdio bridge (${label}) serves the yaac tools as the ticket's thread, 
       c.sendRaw(encodeMessageFrame(encodeMessage({ type: "response", id: req.id, result })));
       const response = (await pending).result;
       assert.equal(response.isError, undefined);
-      assert.match(response.content[0].text, /yaac\.create-yaac-theme/);
+      assert.match(response.content[0].text, /hird\.create-hird-theme/);
       if (name === "load_skill") {
         const match = response.content[0].text.match(/Read (".*?") and follow/);
         assert.ok(match);
@@ -231,9 +231,9 @@ test(`the stdio bridge (${label}) serves the yaac tools as the ticket's thread, 
 });
 }
 
-test("the same MCP bridge reconnects after yaacd drops it, and repeats only the query", { skip: process.platform === "win32" }, async () => {
+test("the same MCP bridge reconnects after hirdd drops it, and repeats only the query", { skip: process.platform === "win32" }, async () => {
   const home = tmpHome("ymb-restart-");
-  const socketPath = path.join(home, "yaacd.sock");
+  const socketPath = path.join(home, "hirdd.sock");
   const calls: Array<[number, string]> = [];
   const bindings: string[] = [];
   let connections = 0;
@@ -260,7 +260,7 @@ test("the same MCP bridge reconnects after yaacd drops it, and repeats only the 
   });
   server.listen(socketPath);
   await once(server, "listening");
-  const mcp = new McpProcess({ ...process.env, YAAC_MCP_TICKET: "test-ticket", YAAC_SOCKET: socketPath }, [SMALL]);
+  const mcp = new McpProcess({ ...process.env, HIRD_MCP_TICKET: "test-ticket", HIRD_SOCKET: socketPath }, [SMALL]);
   try {
     const read = mcp.request("tools/call", { name: "list_threads", arguments: { scope: "project" } });
     const send = mcp.request("tools/call", { name: "send_message", arguments: {} });
@@ -275,10 +275,10 @@ test("the same MCP bridge reconnects after yaacd drops it, and repeats only the 
   }
 });
 
-test("a foreground question reattaches over the same stdio session after yaacd restarts", async () => {
+test("a foreground question reattaches over the same stdio session after hirdd restarts", async () => {
   const home = tmpHome("ymb-question-");
   const entry = path.join(home, "disabled-autostart.mjs");
-  // The test restarts yaacd in-process and supplies the fake harness's surviving turn.
+  // The test restarts hirdd in-process and supplies the fake harness's surviving turn.
   fs.writeFileSync(entry, "");
   const start = () => startDaemon(home, { mesh: { tickMs: 0 } });
   let d = await start();
@@ -292,7 +292,7 @@ test("a foreground question reattaches over the same stdio session after yaacd r
     const fake = fakeOf(d);
     const att = fake.meshAttachment(native)!;
     const stdio = att.stdio();
-    mcp = new McpProcess({ ...process.env, ...stdio.env, YAAC_MCP_QUESTIONS: "1", YAAC_DAEMON_ENTRY: entry }, [SMALL]);
+    mcp = new McpProcess({ ...process.env, ...stdio.env, HIRD_MCP_QUESTIONS: "1", HIRD_DAEMON_ENTRY: entry }, [SMALL]);
     const tools = (await mcp.request("tools/list", {})).result.tools;
     assert.deepEqual(tools.map((tool: { name: string }) => tool.name), ["ask_user_questions"]);
     let settled = false;

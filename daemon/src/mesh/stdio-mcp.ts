@@ -1,7 +1,7 @@
-// A minimal MCP server on standard I/O, written by hand for the `yaacd mcp` bridge: the bridge
+// A minimal MCP server on standard I/O, written by hand for the `hirdd mcp` bridge: the bridge
 // runs once per attached thread, so it carries no SDK (docs/10-agent-mesh.md#attaching-the-mcp-server).
 //
-// The surface the `yaac` server needs is small: `initialize`, `ping`, `tools/list`,
+// The surface the `hird` server needs is small: `initialize`, `ping`, `tools/list`,
 // `tools/call`, and the `notifications/initialized` and `notifications/cancelled`
 // notifications. Messages are newline-delimited JSON-RPC 2.0. Never writes anything but
 // protocol messages to the output.
@@ -83,7 +83,7 @@ export function serveStdioMcp(o: StdioMcpOptions): void {
         const id = m.id!;
         const name = typeof p.name === "string" ? p.name : "";
         if (!names.has(name)) {
-          reply(id, { content: [{ type: "text", text: `There is no yaac tool named ${name}.` }], isError: true });
+          reply(id, { content: [{ type: "text", text: `There is no hird tool named ${name}.` }], isError: true });
           return;
         }
         const args = p.arguments && typeof p.arguments === "object" ? (p.arguments as Record<string, unknown>) : {};

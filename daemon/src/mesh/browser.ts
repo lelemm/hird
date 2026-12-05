@@ -104,7 +104,7 @@ export async function inspectBrowser(
   def: ToolDef, args: Record<string, unknown>, threadId: string,
   request: ((p: BrowserCallParams) => Promise<unknown>) | null, acceptsImage: () => Promise<boolean>,
 ): Promise<MeshToolResult> {
-  if (!request) throw new RpcError("no_window", "No YAAC window is open; the browser needs one.");
+  if (!request) throw new RpcError("no_window", "No HIRD window is open; the browser needs one.");
   const action = parseAction(def, args);
   if (action.kind === "screenshot" && !await acceptsImage()) {
     throw new RpcError("capability_missing", "This model has no confirmed image input support. Use browser_snapshot for text.");

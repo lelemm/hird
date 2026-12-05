@@ -4,7 +4,7 @@
 // Claude Code answers `dictate` only for a host it treats as the VS Code extension
 // (`CLAUDE_CODE_ENTRYPOINT=claude-vscode`) and only while its server-side feature flag is on
 // for the account; it then streams the audio to the same speech-to-text service `/voice` uses,
-// with the CLI's own claude.ai sign-in. yaacd never sees a credential.
+// with the CLI's own claude.ai sign-in. hirdd never sees a credential.
 //
 // Because that entrypoint changes how Claude Code behaves, it is never given to a thread's
 // query. Each dictation runs in a separate dictation-only Claude Code process (started through
@@ -49,7 +49,7 @@ export function unavailableMessage(reason: string): string {
     case "provider": return "Voice input works only when Claude Code uses Anthropic directly (not an API gateway, Bedrock or Vertex).";
     case "nonessential_traffic": return "Voice input is off because Claude Code's nonessential traffic is disabled on this target.";
     case "policy": return "Voice input is turned off by Claude Code's settings or your organization's policy.";
-    case "started_by_session": return "Voice input is not available while yaacd runs inside a Claude Code session.";
+    case "started_by_session": return "Voice input is not available while hirdd runs inside a Claude Code session.";
     case "launcher_started": return "Voice input is not available when Claude Code's sign-in is managed by a launcher.";
     case "not_available_here": return "Claude Code's voice input is not available on this target.";
     case "not_started": return "The dictation timed out (no audio for 15 seconds).";

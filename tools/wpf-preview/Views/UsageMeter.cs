@@ -5,7 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Shapes;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 public sealed class UsageMeter : Button
 {
@@ -73,7 +73,7 @@ public sealed class UsageMeter : Button
                 glyph.Margin = new Thickness(0, 0, Metric("usage.glyphGap"), 0);
                 mark.Children.Add(glyph);
                 mark.Children.Add(Bar(account, account.Get("tightest"), model.Text("pressedColor")));
-                var value = Label(account.Get("tightest").Text("text"), caption: true, "YaacFailure");
+                var value = Label(account.Get("tightest").Text("text"), caption: true, "HirdFailure");
                 value.Margin = new Thickness(Metric("usage.textGap"), 0, 0, 0);
                 Children.Add(mark);
                 Children.Add(value);
@@ -152,9 +152,9 @@ public sealed class UsageMeter : Button
     internal static TextBlock Label(string text, bool caption = false, string? color = null)
     {
         var label = new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center };
-        label.SetResourceReference(FontFamilyProperty, "YaacUiFont");
+        label.SetResourceReference(FontFamilyProperty, "HirdUiFont");
         label.SetResourceReference(FontSizeProperty, caption ? "Design.type.caption.size" : "Design.type.ui.size");
-        label.SetResourceReference(ForegroundProperty, color ?? (caption ? "YaacMuted" : "YaacText"));
+        label.SetResourceReference(ForegroundProperty, color ?? (caption ? "HirdMuted" : "HirdText"));
         return label;
     }
 
@@ -167,7 +167,7 @@ public sealed class UsageMeter : Button
             if (Application.Current.TryFindResource("Design.symbols." + text[i]) is not string glyph) continue;
             if (start < i) row.Children.Add(Label(text[start..i], caption: true));
             var icon = Label(glyph, caption: true);
-            icon.FontFamily = YaacFonts.Icons;
+            icon.FontFamily = HirdFonts.Icons;
             icon.Width = Metric("type.caption.size");
             icon.TextAlignment = TextAlignment.Center;
             if (i + 1 < text.Length && text[i + 1] != ' ')
@@ -182,8 +182,8 @@ public sealed class UsageMeter : Button
     internal static FrameworkElement Hub(JsonElement footer, double size)
     {
         bool reachable = footer.Get("reachable").Flag();
-        var label = Label("", color: reachable ? "YaacMuted" : "YaacFailure");
-        label.SetResourceReference(FontFamilyProperty, "YaacIconFont");
+        var label = Label("", color: reachable ? "HirdMuted" : "HirdFailure");
+        label.SetResourceReference(FontFamilyProperty, "HirdIconFont");
         label.SetResourceReference(TextBlock.TextProperty, reachable ? "Design.icons.connected" : "Design.icons.disconnected");
         label.FontSize = label.Width = size;
         label.TextAlignment = TextAlignment.Center;
@@ -199,7 +199,7 @@ public sealed class UsageMeter : Button
         {
             var logo = new Path { Data = geometry, Stretch = Stretch.Uniform, Height = size };
             if (ColorOf(account.Text("logoColor")) is Color ink) logo.Fill = new SolidColorBrush(ink);
-            else logo.SetResourceReference(Shape.FillProperty, "YaacText");
+            else logo.SetResourceReference(Shape.FillProperty, "HirdText");
             mark = logo;
         }
         else
@@ -228,11 +228,11 @@ public sealed class UsageMeter : Button
             if (track.Children.Count > 0)
                 block.Margin = new Thickness(Metric("usage.segmentGap"), 0, 0, 0);
             if (fill == 0 && ColorOf(emptyColor) is Color empty) block.Background = new SolidColorBrush(empty);
-            else if (fill == 0) block.SetResourceReference(BackgroundProperty, "YaacSelected");
+            else if (fill == 0) block.SetResourceReference(BackgroundProperty, "HirdSelected");
             else
             {
                 if (ink is Color color) block.Background = new SolidColorBrush(color);
-                else block.SetResourceReference(BackgroundProperty, "YaacMuted");
+                else block.SetResourceReference(BackgroundProperty, "HirdMuted");
                 block.Opacity = fill * (opacity.ValueKind == JsonValueKind.Number ? opacity.GetDouble() : 1);
             }
             track.Children.Add(block);

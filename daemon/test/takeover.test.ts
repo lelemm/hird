@@ -88,7 +88,7 @@ test("take over: a different holder re-locks the thread; the same holder going a
   await c.waitEvent((e) => e.event.type === "controlChanged" && (e.event as any).control === "external" && (e.event as any).holder === "a terminal" && e.seq > ctl.seq, "read-only again");
 });
 
-test("take over: survives a yaacd restart", async () => {
+test("take over: survives a hirdd restart", async () => {
   const home = tmpHome();
   const first = await heldThread(home);
   await first.c.request("thread/takeOver", { opId: opId(), threadId: first.threadId });

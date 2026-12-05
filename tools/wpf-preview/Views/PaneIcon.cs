@@ -4,7 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Shapes;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 internal static class PaneIcon
 {
@@ -43,8 +43,8 @@ internal static class PaneIcon
         var path = new Path { Data = Shapes[name], StrokeThickness = 1.45,
             StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
             StrokeLineJoin = PenLineJoin.Round };
-        path.SetResourceReference(Path.StrokeProperty, "YaacMuted");
-        if (name == "Stop") path.SetResourceReference(Path.FillProperty, "YaacMuted");
+        path.SetResourceReference(Path.StrokeProperty, "HirdMuted");
+        if (name == "Stop") path.SetResourceReference(Path.FillProperty, "HirdMuted");
         var canvas = new Canvas { Width = 16, Height = 16 };
         canvas.Children.Add(path);
         return new Viewbox { Width = size, Height = size, Child = canvas };
@@ -54,7 +54,7 @@ internal static class PaneIcon
     {
         if (strip)
         {
-            var glyph = new TextBlock { FontFamily = YaacFonts.Icons };
+            var glyph = new TextBlock { FontFamily = HirdFonts.Icons };
             glyph.SetResourceReference(TextBlock.FontSizeProperty, "Design.row.icon");
             glyph.SetResourceReference(TextBlock.TextProperty, "Design.icons." + (name switch
             {
@@ -74,7 +74,7 @@ internal static class PaneIcon
         }
         button.Padding = new Thickness(0);
         button.ToolTip = tip ?? name;
-        button.SetResourceReference(FrameworkElement.StyleProperty, "YaacQuietButton");
+        button.SetResourceReference(FrameworkElement.StyleProperty, "HirdQuietButton");
         AutomationProperties.SetName(button, name);
     }
 }

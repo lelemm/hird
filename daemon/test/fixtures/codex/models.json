@@ -2,7 +2,7 @@
  "provenance": "Recorded from Codex app-server daemon 0.171.0 on 2026-11-20 (one throwaway thread in a temporary directory, since deleted). Redacted: paths, account, model ids/names/efforts replaced with invented placeholders. Steps marked synthetic were added by hand from the generated protocol types.",
  "description": "model/list with includeHidden, every page (limit 4 per page when recorded).",
  "initialize": {
-  "userAgent": "yaacd/0.171.0 (redacted)",
+  "userAgent": "hirdd/0.171.0 (redacted)",
   "codexHome": "/home/user/.codex",
   "platformFamily": "unix",
   "platformOs": "linux"

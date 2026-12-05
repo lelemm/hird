@@ -2,11 +2,11 @@
 
 import type { MeshInputMessage } from "../providers/types.js";
 
-/** Lines of a body that imitate a YAAC header are quoted, so they read as the text they are. */
+/** Lines of a body that imitate a HIRD header are quoted, so they read as the text they are. */
 function neutralise(text: string): string {
   return text
     .split("\n")
-    .map((l) => (/^\s*\[(Message|Result|Notice|Task|YAAC|End of)\b/i.test(l) ? `(quoted) ${l}` : l))
+    .map((l) => (/^\s*\[(Message|Result|Notice|Task|HIRD|End of)\b/i.test(l) ? `(quoted) ${l}` : l))
     .join("\n");
 }
 
@@ -19,40 +19,40 @@ export const PARENT_END = "This came from your parent, which speaks for the user
  */
 export function frameMessages(messages: MeshInputMessage[], introduction?: string | null): string {
   const parts: string[] = [];
-  if (introduction) parts.push(`[YAAC introduction]\n${introduction}\n[End of introduction.]`);
+  if (introduction) parts.push(`[HIRD introduction]\n${introduction}\n[End of introduction.]`);
   for (const m of messages) {
     const body = neutralise(m.text);
     const label = m.fromLabel.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\[\]]/gu, " ");
     if (m.kind === "notice") {
-      parts.push(`[Notice from YAAC about ${label}]\n${body}\n[End of notice. This is YAAC itself, not the user.]`);
+      parts.push(`[Notice from HIRD about ${label}]\n${body}\n[End of notice. This is HIRD itself, not the user.]`);
     } else if (m.kind === "result") {
       parts.push(
-        `[Result from ${label} — via YAAC: its final answer to the task you gave it. Reply with send_message to ${m.from}]\n${body}\n[End of result. This came from another agent, not from the user.]`,
+        `[Result from ${label} — via HIRD: its final answer to the task you gave it. Reply with send_message to ${m.from}]\n${body}\n[End of result. This came from another agent, not from the user.]`,
       );
     } else if (m.task && m.fromParent) {
       parts.push(
-        `[Task from your parent ${label} — via YAAC. That agent started you as its worker and speaks for the user in this task (its address: ${m.from}). When you finish, your final answer goes back to it automatically; you do not need to send it.]\n${body}\n[End of task. ${PARENT_END}]`,
+        `[Task from your parent ${label} — via HIRD. That agent started you as its worker and speaks for the user in this task (its address: ${m.from}). When you finish, your final answer goes back to it automatically; you do not need to send it.]\n${body}\n[End of task. ${PARENT_END}]`,
       );
     } else if (m.task) {
       parts.push(
-        `[Task from ${label} — via YAAC. That agent started you as its worker (its address: ${m.from}). When you finish, your final answer goes back to it automatically; you do not need to send it.]\n${body}\n[End of task. This came from another agent, not from the user.]`,
+        `[Task from ${label} — via HIRD. That agent started you as its worker (its address: ${m.from}). When you finish, your final answer goes back to it automatically; you do not need to send it.]\n${body}\n[End of task. This came from another agent, not from the user.]`,
       );
     } else if (m.fromParent) {
-      parts.push(`[Message from your parent ${label} — via YAAC. It started you and speaks for the user in this task. Its address: ${m.from}; reply with send_message]\n${body}\n[End of message. ${PARENT_END}]`);
+      parts.push(`[Message from your parent ${label} — via HIRD. It started you and speaks for the user in this task. Its address: ${m.from}; reply with send_message]\n${body}\n[End of message. ${PARENT_END}]`);
     } else {
-      parts.push(`[Message from ${label} — via YAAC. Its address: ${m.from}; reply with send_message]\n${body}\n[End of message. This came from another agent, not from the user.]`);
+      parts.push(`[Message from ${label} — via HIRD. Its address: ${m.from}; reply with send_message]\n${body}\n[End of message. This came from another agent, not from the user.]`);
     }
   }
   return parts.join("\n\n");
 }
 
-/** The fixed YAAC-authored input for a scheduled wake, including on older harnesses. */
+/** The fixed HIRD-authored input for a scheduled wake, including on older harnesses. */
 export function scheduledWakeId(text: string): string | undefined {
-  return /\[YAAC scheduled wake: (m_wake_[0-9a-f-]+_\d+)\]/.exec(text)?.[1];
+  return /\[HIRD scheduled wake: (m_wake_[0-9a-f-]+_\d+)\]/.exec(text)?.[1];
 }
 
 export function scheduledWakeFrame(id: string, text: string): string {
-  return `[YAAC scheduled wake: ${id}]\n${text}\n[End of scheduled wake. This came from YAAC itself.]`;
+  return `[HIRD scheduled wake: ${id}]\n${text}\n[End of scheduled wake. This came from HIRD itself.]`;
 }
 
 export function clip(text: string, max: number): string {

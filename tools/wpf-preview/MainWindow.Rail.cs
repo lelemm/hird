@@ -6,9 +6,9 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
-using Yaac.WpfPreview.Views;
+using Hird.WpfPreview.Views;
 
-namespace Yaac.WpfPreview;
+namespace Hird.WpfPreview;
 
 public partial class MainWindow
 {
@@ -96,7 +96,7 @@ public partial class MainWindow
                 Place("rule", id, () => new Border
                 {
                     Width = 24, Height = 1, Margin = new Thickness(0, 4, 0, 4),
-                    Background = Palette.Brush("YaacRule"),
+                    Background = Palette.Brush("HirdRule"),
                 });
                 rule = false;
             }
@@ -141,7 +141,7 @@ public partial class MainWindow
                 if (RailHoverRow == row) railPreview.Height = row.Height;
                 AutomationProperties.SetName(button, row.State.Title);
                 AutomationProperties.SetItemStatus(button, row.State.AccessibilityStatus);
-                if (row.State.Selected) button.SetResourceReference(Control.BackgroundProperty, "YaacSelected");
+                if (row.State.Selected) button.SetResourceReference(Control.BackgroundProperty, "HirdSelected");
                 else button.ClearValue(Control.BackgroundProperty);
                 rule = true;
             }
@@ -178,7 +178,7 @@ public partial class MainWindow
     private Button CreateRailHeading(string id)
     {
         var label = new TextBlock { FontSize = 10.5, MaxWidth = 110, TextTrimming = TextTrimming.CharacterEllipsis };
-        label.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
+        label.SetResourceReference(TextBlock.ForegroundProperty, "HirdMuted");
         if (id == "pinned") label.FontSize = 14;
         else label.LayoutTransform = new RotateTransform(-90);
         var heading = new Button

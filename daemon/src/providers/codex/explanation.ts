@@ -2,7 +2,7 @@ import { COMMAND_EXPLANATION_INSTRUCTIONS } from "../command-explanation.js";
 import type { CodexConnection } from "./rpc.js";
 import type { Thread, ThreadItem, Turn } from "./wire.js";
 
-export const EXPLANATION_SOURCE = "yaac.command-explanation";
+export const EXPLANATION_SOURCE = "hird.command-explanation";
 
 /** Config overrides that keep the user's MCP servers from starting in a private helper thread. */
 export async function disabledMcpServers(conn: CodexConnection, cwd: string): Promise<Record<string, unknown>> {

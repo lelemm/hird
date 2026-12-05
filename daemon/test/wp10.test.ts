@@ -37,27 +37,27 @@ test("projects: the folder rule — deepest project containing the thread's fold
 });
 
 test("projects: the repository rule — same repository, relative path inside, tried first", () => {
-  const yaacRepo = "~/code/yaac/.git";
+  const hirdRepo = "~/code/hird/.git";
   const monoRepo = "~/code/mono/.git";
-  const yaac = proj("yaac", "~/code/yaac", { repo: yaacRepo, relative: ".", root: "~/code/yaac" });
+  const hird = proj("hird", "~/code/hird", { repo: hirdRepo, relative: ".", root: "~/code/hird" });
   const billing = proj("Billing", "~/code/mono/services/billing", { repo: monoRepo, relative: "services/billing", root: "~/code/mono" });
   const home = proj("Home", "~");
   const table: Array<[Project[], string, RepoLocation, string | null]> = [
-    [[yaac], "~/code/yaac-wt/feature-x", { repo: yaacRepo, relative: ".", root: "~/code/yaac-wt/feature-x", worktreeName: "feature-x" }, "yaac"],
-    [[yaac], "~/.codex/worktrees/a1b2/yaac/crates", { repo: yaacRepo, relative: "crates", root: "~/.codex/worktrees/a1b2/yaac", worktreeName: "yaac" }, "yaac"],
+    [[hird], "~/code/hird-wt/feature-x", { repo: hirdRepo, relative: ".", root: "~/code/hird-wt/feature-x", worktreeName: "feature-x" }, "hird"],
+    [[hird], "~/.codex/worktrees/a1b2/hird/crates", { repo: hirdRepo, relative: "crates", root: "~/.codex/worktrees/a1b2/hird", worktreeName: "hird" }, "hird"],
     [[billing], "~/wt/hotfix/services/billing/src", { repo: monoRepo, relative: "services/billing/src", root: "~/wt/hotfix", worktreeName: "hotfix" }, "Billing"],
     [[billing], "~/wt/hotfix/services/search", { repo: monoRepo, relative: "services/search", root: "~/wt/hotfix", worktreeName: "hotfix" }, null],
-    [[home, yaac], "~/code/yaac-wt/feature-x", { repo: yaacRepo, relative: ".", root: "~/code/yaac-wt/feature-x", worktreeName: "feature-x" }, "yaac"],
+    [[home, hird], "~/code/hird-wt/feature-x", { repo: hirdRepo, relative: ".", root: "~/code/hird-wt/feature-x", worktreeName: "feature-x" }, "hird"],
   ];
   for (const [projects, folder, repo, want] of table) {
     assert.equal(matchProject(projects, { folder, repo })?.name ?? null, want, `${folder}`);
   }
   // No match: a temporary project named after the folder.
   assert.deepEqual(projectRefFor([billing], { folder: "~/other" }), { kind: "temporary", path: "~/other", displayName: "~/other" });
-  const ref = projectRefFor([yaac], { folder: "~/code/yaac/src" });
+  const ref = projectRefFor([hird], { folder: "~/code/hird/src" });
   assert.equal(ref.kind, "user");
-  assert.equal(ref.id, "pj_yaac");
-  assert.equal(ref.displayName, "yaac");
+  assert.equal(ref.id, "pj_hird");
+  assert.equal(ref.displayName, "hird");
 });
 
 // ── Git status against real repositories ────────────────────────────────────────────────────
@@ -87,7 +87,7 @@ function hasGit(): boolean {
 
 /** A bare origin, a clone with one pushed commit on main, and a second clone. */
 function repos(): { dir: string; origin: string; work: string; other: string } {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "yaac-git-")));
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "hird-git-")));
   const origin = path.join(dir, "origin.git");
   g(dir, "init", "--bare", "-b", "main", origin);
   const seed = path.join(dir, "seed");
@@ -155,7 +155,7 @@ test("git status: clean, modified, added, deleted, ahead, behind, no upstream, n
   assert.equal(s.ahead, 2);
   assert.equal(s.added, 2);
 
-  const plain = fs.mkdtempSync(path.join(os.tmpdir(), "yaac-plain-"));
+  const plain = fs.mkdtempSync(path.join(os.tmpdir(), "hird-plain-"));
   assert.equal(await computeStatus(git, plain), null, "not a repository");
   assert.equal(await resolveRepo(git, plain), null);
 
@@ -194,7 +194,7 @@ test("git status: clean, modified, added, deleted, ahead, behind, no upstream, n
 });
 
 test("git status: a target without git has no git status, and nothing fails", async () => {
-  const empty = fs.mkdtempSync(path.join(os.tmpdir(), "yaac-nogit-"));
+  const empty = fs.mkdtempSync(path.join(os.tmpdir(), "hird-nogit-"));
   const git = gitRunner({ PATH: empty });
   assert.equal(await resolveRepo(git, os.tmpdir()), null);
   assert.equal(await computeStatus(git, os.tmpdir()), null);
@@ -205,7 +205,7 @@ test("git status in summaries: once per checkout, refreshed when a turn ends the
   const { dir, work } = repos();
   const home = tmpHome();
   const daemon = await startDaemon(home, {
-    env: { YAAC_FAKE_PROVIDER: "1", YAAC_CODEX_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0", PATH: process.env.PATH ?? "", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+    env: { HIRD_FAKE_PROVIDER: "1", HIRD_CODEX_PROVIDER: "0", HIRD_CLAUDE_PROVIDER: "0", PATH: process.env.PATH ?? "", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
   });
   const c = await client(daemon);
   const a: any = await startThread(c, "/fake say one", { cwd: work });
@@ -260,7 +260,7 @@ test("the agents policy is stored on the target and survives a restart; pin and 
 
 test("projects: create pulls threads in at once, rename and delete, thread/start in a project", async () => {
   const home = tmpHome();
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "yaac-proj-")));
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "hird-proj-")));
   const inner = path.join(root, "abc", "123");
   fs.mkdirSync(inner, { recursive: true });
   const daemon = await startDaemon(home);
@@ -382,7 +382,7 @@ test("items carry timestamps; subscribe and read carry context usage; fork witho
 
   const fork: any = await c.request("thread/forkOnly", { opId: opId(), source: t.threadId, instance: FAKE });
   assert.equal(fork.forkKind, "native");
-  assert.match(fork.threadId, /^yaac-/);
+  assert.match(fork.threadId, /^hird-/);
   assert.equal(fork.turnId, undefined);
   const fakeProvider = fakeOf(daemon);
   const handed = fakeProvider.received.length;

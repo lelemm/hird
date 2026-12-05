@@ -14,7 +14,7 @@ function browser() {
     ? ['ProgramFiles(x86)','ProgramFiles','LOCALAPPDATA'].flatMap(env => ['Microsoft/Edge','Google/Chrome']
         .map(dir => path.join(process.env[env] || '',dir,'Application',dir.startsWith('Microsoft')?'msedge.exe':'chrome.exe')))
     : ['/usr/bin/chromium','/usr/bin/chromium-browser','/usr/bin/google-chrome','/snap/bin/chromium'];
-  const exe = [process.env.YAAC_MERMAID_BROWSER,...paths].find(p => p && fs.existsSync(p));
+  const exe = [process.env.HIRD_MERMAID_BROWSER,...paths].find(p => p && fs.existsSync(p));
   if (!exe) throw Error('Mermaid needs a host installation of Edge or Chromium.');
   return exe;
 }
@@ -47,9 +47,9 @@ async function main() {
   if (source.length > 65536) throw Error('Mermaid source exceeds 64 KiB.');
   const exe = browser();
   const mermaid = asset('mermaid.min.js','node_modules/mermaid/dist/mermaid.min.js');
-  const font = asset('font.ttf','../../crates/yaac-app/assets/fonts/UbuntuSansNerdFontPropo-Regular.ttf');
-  const bold = asset('bold.ttf','../../crates/yaac-app/assets/fonts/UbuntuSansNerdFontPropo-Bold.ttf');
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'yaac-mermaid-'));
+  const font = asset('font.ttf','../../crates/hird-app/assets/fonts/UbuntuSansNerdFontPropo-Regular.ttf');
+  const bold = asset('bold.ttf','../../crates/hird-app/assets/fonts/UbuntuSansNerdFontPropo-Bold.ttf');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'hird-mermaid-'));
   try {
     const nonce = randomBytes(20).toString('hex');
     const html = path.join(dir,'page.html');
@@ -73,7 +73,7 @@ async function main() {
       '--no-first-run','--no-default-browser-check',`--user-data-dir=${path.join(dir,'profile')}`,
       '--virtual-time-budget=10000','--dump-dom',pathToFileURL(html).href],
       {timeout:25000,maxBuffer:12*1024*1024,windowsHide:true,stdio:['ignore','pipe','ignore']}).toString();
-    const match = dom.match(/>YAAC_(SVG|ERROR):([A-Za-z0-9+/=]+)\s*<\/body>/);
+    const match = dom.match(/>HIRD_(SVG|ERROR):([A-Za-z0-9+/=]+)\s*<\/body>/);
     if (!match) throw Error('Chromium could not lay out this diagram.');
     const result = Buffer.from(match[2],'base64').toString();
     if (match[1]==='ERROR') throw Error(result);

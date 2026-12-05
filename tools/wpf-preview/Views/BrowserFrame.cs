@@ -3,7 +3,7 @@ using System.IO.MemoryMappedFiles;
 using System.Text.Json;
 using System.Windows;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 internal sealed record BrowserFrame(ulong Id, ulong Tab, bool Popup, int Width, int Height, bool ReadFailed, IReadOnlyList<BrowserFrame.Patch> Patches)
 {

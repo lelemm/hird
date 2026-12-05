@@ -53,9 +53,9 @@ same rules at these widths.
 | Ctrl+click, Shift+click, Ctrl+A | Hold a row and choose **Select thread** to add it to a **selection** or take it out (Ctrl+click). Once a selection exists, a tap anywhere on a row toggles it. **Select range** in the selection bar selects every row from the last one selected to the next one tapped (Shift+click). **Select all** in the selection bar is Ctrl+A. With no selection, a tap on the rest of the row opens the thread. |
 | Dragging rows onto a group | Select the row (or rows) and drag the **drag handle** that selected rows show at their right edge onto a group header or its rows. The same outline, the same "Move to api" card, and the same not-allowed reason. |
 | Keyboard shortcuts, the Commander | **Ctrl+Space** on a hardware keyboard opens the Commander (P599). Menus, Settings and inline controls provide the [touch routes](android-parity.md#commander-and-touch-routes). |
-| Back / forward buttons, mouse buttons, Alt+← / → | The system **Back** gesture goes back through YAAC's history: threads, Settings pages, drafts. See [Android thread menu omissions](android-parity.md#android-thread-menu-omissions). |
+| Back / forward buttons, mouse buttons, Alt+← / → | The system **Back** gesture goes back through HIRD's history: threads, Settings pages, drafts. See [Android thread menu omissions](android-parity.md#android-thread-menu-omissions). |
 | Resizable sidebar, docked panel, composer width, divider | Compact width has no dividers: each region becomes full width. Medium and expanded widths keep the drag handles. |
-| The tray: hide on close, the needs-you badge, Quit | **Keep running in the background** (the same setting, on by default) keeps the attach alive through an Android foreground service. Its ongoing notification is the tray icon: "YAAC · 2 need you". Tapping it opens the app, and it has a **Quit** action, which ends the client, never the hub. The launcher icon carries the same badge. |
+| The tray: hide on close, the needs-you badge, Quit | **Keep running in the background** (the same setting, on by default) keeps the attach alive through an Android foreground service. Its ongoing notification is the tray icon: "HIRD · 2 need you". Tapping it opens the app, and it has a **Quit** action, which ends the client, never the hub. The launcher icon carries the same badge. |
 | Sticky request toasts (P355) | Android notifications on a high-importance channel, with sound. They are not auto-cancelled and are withdrawn when the request is answered anywhere. They offer the same actions: **Open**, and **Allow once** / **Deny** for a plain allow/deny. The same single reminder becomes "N requests need you" with the three oldest previewed. |
 | File pickers (import a theme, a font, a skill folder, a key file; Save PNG/SVG) | The Android system pickers: the photo picker for images, and the document picker for files and folders. |
 | Ctrl+click a link, "Open in browser", the PR badge | The system browser (Custom Tab). |
@@ -65,7 +65,7 @@ same rules at these widths.
 
 ```
 ┌ List (home) ───────────────┐     ┌ Thread ───────────────────────┐
-│ ≡YAAC   (!)2  ⌕  ⇅  ＋       │     │ ←  ◆ Fix frame decoder  (!)2 ⋮ │
+│ ≡HIRD   (!)2  ⌕  ⇅  ＋       │     │ ←  ◆ Fix frame decoder  (!)2 ⋮ │
 │ Pinned                      │ tap │ Chat · Files · Terminal · ⊕   │
 │ api              local      │ ──► │ timeline│ transcript      ◉◉ │
 │  ▶ Migrate auth…   2m       │     │         │                  ◉ │
@@ -94,7 +94,7 @@ interactions where a mistake is costly get a frame of their own.
 
 The top bars used throughout:
 
-- **List:** the YAAC mark · the Needs-you button "(!) 2" · the search field (searches threads only)
+- **List:** the HIRD mark · the Needs-you button "(!) 2" · the search field (searches threads only)
   · ⇅ (grouping and order) · ＋ New. At medium width the strip’s **Open thread list** control
   presents this list with search and grouping.
 - **Thread:** ← · title, state and location · the Needs-you button · ⋮ (thread actions, the
@@ -164,7 +164,7 @@ results and "Search older threads on devbox".
   to api". Over another machine, the card says "A thread cannot move to another machine" and the
   drop is refused. After a drop: "Moved 2 threads to api · **Undo**".
 - The Move sheet: the machine, the **Project** and **Worktree** dropdowns, and the one sentence
-  ("The agent will work in <path> from its next turn" or "Only where YAAC lists it changes…").
+  ("The agent will work in <path> from its next turn" or "Only where HIRD lists it changes…").
 
 **Frames:** A03a three selected, with the bar. A03b Archive asks once. A03c a drag over a
 project. A03d a refused drop. A03e Moved · Undo. A03f the Move sheet, folder follows. A03g the
@@ -184,11 +184,11 @@ its row card.
 *Covers: 01; Thread view; R01, R02 (P357).*
 
 - The top bar shows "Fix frame decoder", with "Needs you — approval" and the breadcrumb `devbox ·
-  yaac · feature/protocol` under it.
+  hird · feature/protocol` under it.
 - The tab row is shown only when the thread has side-pane tabs. Otherwise a ⊕ at the right of
   the tag line opens Browser / Files / Terminal.
 - The transcript: the user's bubble at the right with the chip `decoder-log.txt`, "Thought for
-  4s" and "Ran cargo test -p yaac-protocol — passed" as tight muted lines, the agent's prose, and
+  4s" and "Ran cargo test -p hird-protocol — passed" as tight muted lines, the agent's prose, and
   a six-line Rust block with **Copy**.
 - **The approval card** has a 2 dp state edge and a semantic icon. It shows up to three command
   lines with **Copy**. **Show all N lines** opens the full command and **Show fewer lines**
@@ -286,7 +286,7 @@ original card. A09c the copy after it was answered, with "confirmed — answered
   or another request kind that the window cannot render tells you to answer it in the harness,
   as the desktop does. An eligible question or form also shows **Don't answer** (P600).
   It opens an inline confirmation explaining that the agent won't get an answer from you
-  and that YAAC will record the dismissal. When this requires stopping the current turn,
+  and that HIRD will record the dismissal. When this requires stopping the current turn,
   the confirmation explicitly says so. The composer remains usable throughout.
 - The outcomes: submitted, confirmed — answered by you, resolved elsewhere, expired,
   outcome unknown with **Check latest status** (never resend), and the quiet
@@ -362,13 +362,13 @@ bubble states.
   the keyboard. "Loading skills…", or the failure with **Retry**.
 - **Message history**: in an empty composer, a history icon in the button row lists the last
   ten messages sent from this client. With a hardware keyboard, ↑ and ↓ work as on desktop.
-- **`!` mode**: the monospace field, the prompt row `>_ devbox · ~/yaac ×`, "Runs here, then
+- **`!` mode**: the monospace field, the prompt row `>_ devbox · ~/hird ×`, "Runs here, then
   Codex answers", **Run** (or **Queue run**).
 - Attachments, the states from desktop 37–40: an upload in progress with a thumbnail, with Send
   held until the upload finishes; an image the model cannot read, sent as a file with the warning;
   unknown image support, with the choice between image and file; a failed upload with
   **Retry**; and a large paste, which offers **Attach as file**, **Insert text** or **Cancel**.
-  The share sheet into YAAC stands in for the drag-and-drop overlay (40).
+  The share sheet into HIRD stands in for the drag-and-drop overlay (40).
 - "Compacting context…", and the **Context compacted** line.
 
 **Frames:** A13a the `/` skill picker. A13b the `@` file picker. A13c `!` mode. A13d the
@@ -396,7 +396,7 @@ control row in bypass mode.
 ### A15 — First run
 
 *Covers: 07.* The empty list (the mark, the disabled search, Settings, the connection icon). The
-main area: "YAAC", the sentence, and the three cards stacked: **This computer** (Codex — ready,
+main area: "HIRD", the sentence, and the three cards stacked: **This computer** (Codex — ready,
 Claude — not signed in with "Run claude in a terminal to sign in", **Refresh**, **Start a
 thread**, filled), **Add a server** (**Add server…**), **Turn on WSL** (**Turn on…**, "Windows
 only"). The footer line: "Agents keep running when you close this window."
@@ -446,7 +446,7 @@ warning, the uncertain outcome.
 ### A20 — Notices and banners
 
 *Covers: 19, 23, 34; R08; the older daemon; another store.* An offline target, a queued message
-that arrives and one that never will, "Updating yaacd on devbox…", "Ubuntu is not running" with
+that arrives and one that never will, "Updating hirdd on devbox…", "Ubuntu is not running" with
 **Start it** in place of the composer, the another-store banner, and a dismissible error at the
 bottom.
 
@@ -457,7 +457,7 @@ banner with **Update now**.
 
 *Covers: R09 (P355); S18 (the tray, D127).* The shade and the lock screen: the reminder for
 one approval (**Open** · **Allow once** · **Deny**), the "3 requests need you" summary with the
-three oldest (Open only), and the ongoing "YAAC · 2 need you" notification with **Quit**. Also
+three oldest (Open only), and the ongoing "HIRD · 2 need you" notification with **Quit**. Also
 the launcher badge.
 
 **Frames:** A21a the shade with one approval. A21b the summary on the lock screen. A21c the
@@ -591,7 +591,7 @@ Troubleshoot.
 *Covers: 14, 15, 16, 22, 32; S04, S05.* The SSH form in one column: **Import from SSH config**,
 Name, Host, Port, User, **Setup**; the fingerprint confirmation; the password or key file (the
 document picker) with its passphrase, **Connect**; the step log in plain words; Ready, "set up by
-YAAC on …", with **Revoke**; the failure; the manual-removal line with "I removed it myself". The
+HIRD on …", with **Revoke**; the failure; the manual-removal line with "I removed it myself". The
 hub runs every step, as on desktop.
 
 **Frames:** A28a the form. A28b the fingerprint. A28c the step log, verified. A28d a failed revoke with the manual-removal line. A28e the sign-in step with the password/key-file alternatives.

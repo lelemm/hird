@@ -8,7 +8,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Path = System.Windows.Shapes.Path;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 public partial class ComposerView
 {
@@ -146,7 +146,7 @@ public partial class ComposerView
                 {
                     if (action.Warn)
                     {
-                        button.SetResourceReference(ForegroundProperty, "YaacFailure");
+                        button.SetResourceReference(ForegroundProperty, "HirdFailure");
                         button.ContentTemplate ??= (DataTemplate)FindResource("PermissionWarningLabel");
                     }
                     else
@@ -159,17 +159,17 @@ public partial class ComposerView
                 {
                     var color = action.Tone switch
                     {
-                        "ultrafast" => "YaacUltrafast",
-                        "fast" => "YaacFast",
-                        _ when action.Checked => "YaacFast",
-                        _ => "YaacMuted",
+                        "ultrafast" => "HirdUltrafast",
+                        "fast" => "HirdFast",
+                        _ when action.Checked => "HirdFast",
+                        _ => "HirdMuted",
                     };
-                    var active = color != "YaacMuted";
+                    var active = color != "HirdMuted";
                     var ink = Palette.Brush(color);
                     bolt.Stroke = ink;
                     bolt.Fill = active ? ink : null;
                     if (active)
-                        button.Background = Palette.Brush("YaacSelected");
+                        button.Background = Palette.Brush("HirdSelected");
                     else
                         button.ClearValue(BackgroundProperty);
                     if (action.Id == "speed")
@@ -192,7 +192,7 @@ public partial class ComposerView
     {
         var bolt = new Path
         {
-            Data = (Geometry)FindResource("YaacSpeedBolt"), Stretch = Stretch.Uniform, Width = 12, Height = 18,
+            Data = (Geometry)FindResource("HirdSpeedBolt"), Stretch = Stretch.Uniform, Width = 12, Height = 18,
             StrokeThickness = 1.3, StrokeLineJoin = PenLineJoin.Round,
             VerticalAlignment = VerticalAlignment.Center,
         };
@@ -201,7 +201,7 @@ public partial class ComposerView
         if (menu)
             content.Children.Add(new Path
             {
-                Data = SpeedChevron, Stroke = Palette.Brush("YaacMuted"), StrokeThickness = 1.2,
+                Data = SpeedChevron, Stroke = Palette.Brush("HirdMuted"), StrokeThickness = 1.2,
                 StrokeLineJoin = PenLineJoin.Round, Margin = new Thickness(5, 0, 0, 0),
                 VerticalAlignment = VerticalAlignment.Center,
             });
@@ -273,7 +273,7 @@ public partial class ComposerView
 
     private OptionMenuItem CreateMenuItem(string id)
     {
-        var item = new OptionMenuItem { Tag = id, Style = (Style)FindResource("YaacMenuItem") };
+        var item = new OptionMenuItem { Tag = id, Style = (Style)FindResource("HirdMenuItem") };
         item.Click += (_, e) =>
         {
             if (ReferenceEquals(e.OriginalSource, item) && item.Option is { } action && action.Children.Length == 0)
@@ -363,9 +363,9 @@ public partial class ComposerView
                     SetResourceReference(HeightProperty, "Design.runningCommands.rowHeight");
                     actions.VerticalAlignment = VerticalAlignment.Top;
                     AddDocked(actions, Dock.Right);
-                    label.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
+                    label.SetResourceReference(TextBlock.ForegroundProperty, "HirdMuted");
                     label.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.mono.size");
-                    label.SetResourceReference(TextBlock.FontFamilyProperty, YaacFonts.CodeResource);
+                    label.SetResourceReference(TextBlock.FontFamilyProperty, HirdFonts.CodeResource);
                     label.SetResourceReference(TextBlock.LineHeightProperty, "Design.type.mono.line");
                     detail.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.caption.size");
                     detail.SetResourceReference(TextBlock.LineHeightProperty, "Design.type.caption.line");
@@ -396,7 +396,7 @@ public partial class ComposerView
                 case RowKind.Attachment:
                     label.TextTrimming = TextTrimming.CharacterEllipsis;
                     MaxWidth = 390;
-                    Background = (Brush)owner.FindResource("YaacRaised");
+                    Background = (Brush)owner.FindResource("HirdRaised");
                     Margin = new Thickness(0, 0, 5, 4);
                     imageMark = new TextBlock { Margin = new Thickness(6, 0, 5, 0), VerticalAlignment = VerticalAlignment.Center };
                     thumbnail = new Image
@@ -415,7 +415,7 @@ public partial class ComposerView
                     caption.Children.Add(label);
                     attachmentCaption = new Button
                     {
-                        Style = (Style)owner.FindResource("YaacQuietButton"),
+                        Style = (Style)owner.FindResource("HirdQuietButton"),
                         HorizontalContentAlignment = HorizontalAlignment.Stretch,
                         Padding = new Thickness(0), Content = caption,
                     };
@@ -446,9 +446,9 @@ public partial class ComposerView
             if (kind == RowKind.Notice)
             {
                 if (Field(model, "tone").String() == "warning")
-                    label.SetResourceReference(TextBlock.ForegroundProperty, "YaacWarning");
+                    label.SetResourceReference(TextBlock.ForegroundProperty, "HirdWarning");
                 else if (Field(model, "error").ComposerFlag())
-                    label.SetResourceReference(TextBlock.ForegroundProperty, "YaacFailure");
+                    label.SetResourceReference(TextBlock.ForegroundProperty, "HirdFailure");
                 else
                     label.ClearValue(TextBlock.ForegroundProperty);
             }
@@ -458,7 +458,7 @@ public partial class ComposerView
                 var shell = Field(model, "shell").ComposerFlag();
                 shellMark.Visibility = VisibleWhen(shell);
                 if (shell)
-                    label.SetResourceReference(TextBlock.FontFamilyProperty, YaacFonts.CodeResource);
+                    label.SetResourceReference(TextBlock.FontFamilyProperty, HirdFonts.CodeResource);
                 else
                     label.ClearValue(TextBlock.FontFamilyProperty);
             }

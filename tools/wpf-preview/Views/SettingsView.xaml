@@ -1,21 +1,21 @@
-<UserControl x:Class="Yaac.WpfPreview.Views.SettingsView"
+<UserControl x:Class="Hird.WpfPreview.Views.SettingsView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
              Focusable="True"
              UseLayoutRounding="True" SnapsToDevicePixels="True"
              PreviewKeyDown="HandleKey" PreviewMouseDown="HandleMouse">
-    <Grid x:Name="SettingsRoot" SizeChanged="SettingsSizeChanged" Background="{DynamicResource YaacCanvas}"
-          TextElement.Foreground="{DynamicResource YaacText}">
+    <Grid x:Name="SettingsRoot" SizeChanged="SettingsSizeChanged" Background="{DynamicResource HirdCanvas}"
+          TextElement.Foreground="{DynamicResource HirdText}">
         <Grid.ColumnDefinitions>
             <ColumnDefinition x:Name="NavigationColumn" Width="{DynamicResource Design.settings.navWidth.grid}"/>
             <ColumnDefinition Width="*"/>
         </Grid.ColumnDefinitions>
-        <Border x:Name="Navigation" Background="{DynamicResource YaacPanel}"
-                BorderBrush="{DynamicResource YaacRule}" BorderThickness="0,0,1,0">
+        <Border x:Name="Navigation" Background="{DynamicResource HirdPanel}"
+                BorderBrush="{DynamicResource HirdRule}" BorderThickness="0,0,1,0">
             <DockPanel x:Name="WideSettingsContent">
                 <Button x:Name="WideSettingsBack" DockPanel.Dock="Top" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
-                        Style="{StaticResource YaacQuietButton}" Height="{DynamicResource Design.control.height}"
+                        Style="{StaticResource HirdQuietButton}" Height="{DynamicResource Design.control.height}"
                         Padding="{DynamicResource Design.row.padX.horizontal}" Click="CloseClicked"
                         shell:WindowChrome.IsHitTestVisibleInChrome="True"
                         AutomationProperties.Name="Back to threads" AutomationProperties.AutomationId="settings.back" ToolTip="Esc">
@@ -23,50 +23,50 @@
                         <TextBlock x:Name="WideBackGlyph" Text="{DynamicResource Design.icons.back}"
                                    Width="{DynamicResource Design.row.slot}" Margin="{DynamicResource Design.row.gap.right}"/>
                         <TextBlock x:Name="WideBackLabel" Text="Back to threads" FontSize="{DynamicResource Design.type.ui.size}" />
-                        <TextBlock Text="Esc" Foreground="{DynamicResource YaacMuted}"
+                        <TextBlock Text="Esc" Foreground="{DynamicResource HirdMuted}"
                                    Margin="{DynamicResource Design.space.s.left}" FontSize="{DynamicResource Design.type.caption.size}" />
                     </StackPanel>
                 </Button>
                 <ListBox x:Name="Pages" Background="Transparent" BorderThickness="0" Padding="0"
-                         Style="{StaticResource YaacVerticalList}" ScrollViewer.VerticalScrollBarVisibility="Auto"
+                         Style="{StaticResource HirdVerticalList}" ScrollViewer.VerticalScrollBarVisibility="Auto"
                          ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                         ItemContainerStyle="{StaticResource YaacNavigationItem}"
+                         ItemContainerStyle="{StaticResource HirdNavigationItem}"
                          SelectionChanged="PageChanged" AutomationProperties.Name="Settings pages"/>
             </DockPanel>
         </Border>
         <StackPanel x:Name="CompactSettingsHeader" Grid.ColumnSpan="2" VerticalAlignment="Top" Visibility="Collapsed">
             <Button x:Name="CompactSettingsBack" HorizontalAlignment="Left" Margin="8,4,0,4"
                     HorizontalContentAlignment="Left" Padding="{DynamicResource Design.row.padX.horizontal}"
-                    Style="{StaticResource YaacQuietButton}" Click="CloseClicked" Height="{DynamicResource Design.control.height}"
+                    Style="{StaticResource HirdQuietButton}" Click="CloseClicked" Height="{DynamicResource Design.control.height}"
                     AutomationProperties.Name="Back to threads" AutomationProperties.AutomationId="settings.back"
                     shell:WindowChrome.IsHitTestVisibleInChrome="True">
                 <StackPanel Orientation="Horizontal">
                     <TextBlock x:Name="CompactBackGlyph" Text="{DynamicResource Design.icons.back}"
                                Width="{DynamicResource Design.row.slot}" Margin="{DynamicResource Design.row.gap.right}"/>
                     <TextBlock x:Name="CompactBackLabel" Text="Back to threads" />
-                    <TextBlock Text="Esc" Foreground="{DynamicResource YaacMuted}"
+                    <TextBlock Text="Esc" Foreground="{DynamicResource HirdMuted}"
                                Margin="{DynamicResource Design.space.s.left}" FontSize="{DynamicResource Design.type.caption.size}" />
                 </StackPanel>
             </Button>
             <WrapPanel x:Name="CompactPageStrip" Margin="24,8,24,0" ItemHeight="{DynamicResource Design.control.height}">
               <Button x:Name="CompactSettingsPage" Margin="{DynamicResource Design.space.s.right}"
                     Padding="{DynamicResource Design.row.padX.horizontal}" HorizontalContentAlignment="Left"
-                    Height="{DynamicResource Design.control.height}" Style="{StaticResource YaacQuietButton}"
+                    Height="{DynamicResource Design.control.height}" Style="{StaticResource HirdQuietButton}"
                     AutomationProperties.Name="Settings page" AutomationProperties.AutomationId="settings.page-selector"
                     Click="CompactPageClicked">
                 <StackPanel Orientation="Horizontal">
-                    <TextBlock x:Name="CompactPageLabel" Foreground="{DynamicResource YaacMuted}" />
+                    <TextBlock x:Name="CompactPageLabel" Foreground="{DynamicResource HirdMuted}" />
                     <TextBlock x:Name="CompactPageValue" Margin="{DynamicResource Design.space.s.left}" />
                 </StackPanel>
               </Button>
               <Button x:Name="CompactSettingsNeeds" Visibility="Collapsed" Click="CompactNeedsClicked"
-                      Style="{StaticResource YaacQuietButton}" Foreground="{DynamicResource YaacFailure}"
+                      Style="{StaticResource HirdQuietButton}" Foreground="{DynamicResource HirdFailure}"
                       AutomationProperties.Name="Needs you" AutomationProperties.AutomationId="settings.needs" />
             </WrapPanel>
         </StackPanel>
         <ScrollViewer x:Name="Scroller" ScrollChanged="CancelHiddenCapture" Grid.Column="1" VerticalScrollBarVisibility="Auto"
                       HorizontalScrollBarVisibility="Disabled" Focusable="False"
-                      Tag="settings" Template="{StaticResource YaacVerticalViewport}"
+                      Tag="settings" Template="{StaticResource HirdVerticalViewport}"
                       PreviewMouseWheel="HandleScrollInput">
             <ContentControl x:Name="SurfaceHost" HorizontalContentAlignment="Stretch"
                             VerticalContentAlignment="Stretch" Focusable="False"/>

@@ -515,7 +515,7 @@ export class Channels {
         if (!line.trim()) continue;
         const bytes = Buffer.byteLength(line) + 128;
         if (this.stopping || this.queuedBytes + bytes > PENDING_BYTES_LIMIT) {
-          write({ id: null, error: rpcError(this.stopping ? "internal_error" : "limit_exceeded", this.stopping ? "yaacd is stopping" : "Too many pending channel requests.") });
+          write({ id: null, error: rpcError(this.stopping ? "internal_error" : "limit_exceeded", this.stopping ? "hirdd is stopping" : "Too many pending channel requests.") });
           socket.end();
           return;
         }

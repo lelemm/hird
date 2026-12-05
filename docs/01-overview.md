@@ -1,8 +1,8 @@
 # 01 — Overview
 
-## What YAAC is
+## What HIRD is
 
-YAAC (**Y**et **A**nother **A**CP **C**ontroller) is a desktop chat application that wraps
+HIRD (**Y**et **A**nother **A**CP **C**ontroller) is a desktop chat application that wraps
 coding-agent harnesses. It does not implement an agent. It gives you one window to start, watch,
 steer, and organise agent conversations that run wherever your code lives: on the machine in
 front of you, on a server over SSH, or inside a WSL distro.
@@ -12,14 +12,14 @@ front of you, on a server over SSH, or inside a WSL distro.
 **So that agents can work together across harnesses and across machines.** A Codex thread can
 message a Claude thread. A thread can start workers on another provider and model. A worker on
 one server can tell a thread on another that it is done. One orchestrator can run threads on
-many machines. And each agent *knows* it can, because YAAC gives every thread the tools and
-tells it so. This is the [agent mesh](10-agent-mesh.md); the rest of YAAC is what makes it
+many machines. And each agent *knows* it can, because HIRD gives every thread the tools and
+tells it so. This is the [agent mesh](10-agent-mesh.md); the rest of HIRD is what makes it
 dependable.
 
 ## Goals
 
 0. **Agents that can reach each other.** Messaging, spawning, and waiting, between any two
-   threads YAAC can see, on any provider, on any target, with or without the window open.
+   threads HIRD can see, on any provider, on any target, with or without the window open.
 1. **Fast and small.** GPU-accelerated UI in Rust with egui. Low binary size, low idle memory,
    no CPU use while idle, instant startup from a local cache. Budgets are in
    [02 Architecture](02-architecture.md#footprint-budget).
@@ -38,11 +38,11 @@ dependable.
 
 | Term | Meaning |
 | --- | --- |
-| **Host** | The machine running the YAAC UI. |
+| **Host** | The machine running the HIRD UI. |
 | **Target** | Where harnesses run: a user on a machine — `local`, a user on an SSH host, or a user in a WSL distro. Also called the *origin* of a thread in the sidebar. |
-| **`yaacd`** | The YAAC daemon. One per target. TypeScript on Node. The only thing the UI talks to. |
+| **`hirdd`** | The HIRD daemon. One per target. TypeScript on Node. The only thing the UI talks to. |
 | **Harness** | An agent runtime such as Codex or Claude Code. |
-| **Provider kind** | A harness type YAAC knows how to drive: `codex`, `claude`. |
+| **Provider kind** | A harness type HIRD knows how to drive: `codex`, `claude`. |
 | **Provider instance** | One configured endpoint of a provider kind on a target, with an optional display name. A target can have several of the same kind — for example two Codex daemons on different sockets. |
 | **Backend** | How an instance reaches its harness: an existing harness daemon, or the harness SDK. |
 | **Thread** | One chat. Maps one-to-one to a conversation inside one provider instance. |
@@ -51,8 +51,8 @@ dependable.
 | **Capability** | A declared ability of a provider instance or a model, such as reading images. |
 | **Fork** | A new thread that starts from an existing thread's history, optionally on a different provider instance and model. |
 | **Request** | Something an agent is waiting on the user for: an approval or a question. |
-| **Hub** | The headless part of YAAC on the host. Holds the connection to every target and routes between them; keeps running when the window is closed. |
-| **Mesh** | Agents reaching each other through YAAC: sending messages, spawning threads, waiting for results. |
+| **Hub** | The headless part of HIRD on the host. Holds the connection to every target and routes between them; keeps running when the window is closed. |
+| **Mesh** | Agents reaching each other through HIRD: sending messages, spawning threads, waiting for results. |
 | **Worker / sub-thread** | A thread started by another agent rather than by the user. |
 | **Journal** | The on-target log of a thread's events, which lets a reconnecting host catch up losslessly. |
 | **Project / worktree** | The repository a thread works in, and the specific git worktree within it. |
@@ -67,9 +67,9 @@ In scope for the first usable version:
 - Settings to add, remove, edit, enable, and disable SSH connections, with a guided setup that
   establishes password-less access and a Revoke that undoes it; to enable WSL and add distros,
   each with an optional user; and to add, name, and configure provider instances per target.
-- Providers: Codex (through its daemon, which YAAC starts if needed) and Claude Code (through
+- Providers: Codex (through its daemon, which HIRD starts if needed) and Claude Code (through
   its SDK; a daemon backend is reserved for later).
-- A newer YAAC keeps working with an older daemon that is still busy, and updates it once idle.
+- A newer HIRD keeps working with an older daemon that is still busy, and updates it once idle.
 - Sidebar of threads grouped origin → project → worktree, with every level independently
   toggleable.
 - A local cache so the sidebar and recently opened threads appear before any connection is up.
@@ -111,6 +111,6 @@ Codex daemon over a local socket. A Rust daemon would need a second Node helper 
 path, which means two moving parts per target. One process is simpler to install, version, and
 supervise — and the next provider's SDK will most likely be TypeScript too.
 
-The price is a JavaScript runtime on each target. YAAC brings its own: `yaacd` is
-self-contained and installs a private runtime under `~/.yaac/`, so a target needs nothing but
+The price is a JavaScript runtime on each target. HIRD brings its own: `hirdd` is
+self-contained and installs a private runtime under `~/.hird/`, so a target needs nothing but
 the harnesses themselves ([bootstrap](02-architecture.md#bootstrap)).

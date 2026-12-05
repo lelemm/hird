@@ -126,7 +126,7 @@ interface MetaFile {
 
 // The legacy reader uses this lease like any other client cursor. It preserves the
 // conservative low water mark even though that reader does not know retentionFenceUntil.
-const LEGACY_RECOVERY_LEASE = "\u0000yaac:retention-recovery";
+const LEGACY_RECOVERY_LEASE = "\u0000hird:retention-recovery";
 
 type AckPositions = Record<string, { seq: number; at: number }>;
 interface AckCheckpoint {

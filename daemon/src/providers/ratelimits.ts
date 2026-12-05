@@ -6,7 +6,7 @@
 import { createHash } from "node:crypto";
 import type { RateLimitAccount, RateLimitWindow } from "../protocol/generated/types.js";
 
-/** What a provider instance reports; yaacd adds the instance and kind. */
+/** What a provider instance reports; hirdd adds the instance and kind. */
 export interface RateLimitReport {
   account: RateLimitAccount | null;
   windows: RateLimitWindow[];

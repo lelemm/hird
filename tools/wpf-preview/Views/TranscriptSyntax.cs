@@ -2,7 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Windows.Documents;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 internal static class TranscriptSyntax
 {
@@ -18,7 +18,7 @@ internal static class TranscriptSyntax
                 var number = (i + 1).ToString(CultureInfo.InvariantCulture).PadLeft(digits);
                 var label = new Run(number + "  ") { Foreground = TranscriptColors.Muted, Tag = lineNumberTag };
                 label.SetResourceReference(TextElement.FontSizeProperty, "Design.type.caption.size");
-                label.SetResourceReference(TextElement.FontFamilyProperty, YaacFonts.UiResource);
+                label.SetResourceReference(TextElement.FontFamilyProperty, HirdFonts.UiResource);
                 paragraph.Inlines.Add(label);
             }
             if (syntax.ValueKind != JsonValueKind.Array || i >= syntax.GetArrayLength())
@@ -30,12 +30,12 @@ internal static class TranscriptSyntax
             {
                 var role = token[1].GetString() switch
                 {
-                    "comment" => "YaacCodeComment",
-                    "string" => "YaacCodeString",
-                    "number" => "YaacCodeNumber",
-                    "keyword" => "YaacCodeKeyword",
-                    "type" => "YaacCodeType",
-                    _ => "YaacText",
+                    "comment" => "HirdCodeComment",
+                    "string" => "HirdCodeString",
+                    "number" => "HirdCodeNumber",
+                    "keyword" => "HirdCodeKeyword",
+                    "type" => "HirdCodeType",
+                    _ => "HirdText",
                 };
                 paragraph.Inlines.Add(new Run(token[0].GetString() ?? "") { Foreground = Palette.Brush(role) });
             }

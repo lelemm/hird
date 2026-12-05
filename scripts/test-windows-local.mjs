@@ -8,16 +8,16 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 const bundle = path.resolve(process.argv[2]);
-const home = mkdtempSync(path.join(os.tmpdir(), "yaac-native-"));
-const pidFile = path.join(home, "run", "yaacd.pid");
+const home = mkdtempSync(path.join(os.tmpdir(), "hird-native-"));
+const pidFile = path.join(home, "run", "hirdd.pid");
 const env = {
   ...process.env,
-  YAAC_HOME: home,
-  YAAC_SOCKET: "",
-  YAAC_CODEX_PROVIDER: "0",
-  YAAC_CLAUDE_PROVIDER: "0",
-  YAAC_FAKE_PROVIDER: "1",
-  YAAC_IDLE_TIMEOUT_MS: "3000",
+  HIRD_HOME: home,
+  HIRD_SOCKET: "",
+  HIRD_CODEX_PROVIDER: "0",
+  HIRD_CLAUDE_PROVIDER: "0",
+  HIRD_FAKE_PROVIDER: "1",
+  HIRD_IDLE_TIMEOUT_MS: "3000",
 };
 
 async function probe(keepServing) {

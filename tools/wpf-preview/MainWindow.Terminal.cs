@@ -4,9 +4,9 @@ using System.Windows.Controls;
 using System.Windows.Automation;
 using System.Windows.Controls.Primitives;
 using System.Windows.Threading;
-using Yaac.WpfPreview.Views;
+using Hird.WpfPreview.Views;
 
-namespace Yaac.WpfPreview;
+namespace Hird.WpfPreview;
 
 public partial class MainWindow
 {
@@ -33,7 +33,7 @@ public partial class MainWindow
         var remember = new CheckBox { Content = new TextBlock { Name = "ActionLabel", Text = Text(check, "label") },
             ToolTip = Text(check, "tip"), IsChecked = Flag(check, "checked"),
             HorizontalAlignment = HorizontalAlignment.Left, VerticalContentAlignment = VerticalAlignment.Center,
-            Style = (Style)FindResource("YaacDialogCheck") };
+            Style = (Style)FindResource("HirdDialogCheck") };
         var checkMargin = (Thickness)FindResource("Design.depth.dialogGroupGap.top");
         remember.Margin = new Thickness(checkMargin.Left - 4, checkMargin.Top, checkMargin.Right, checkMargin.Bottom);
         remember.Padding = new Thickness(4, 0, 1.5, 0);
@@ -96,7 +96,7 @@ public partial class MainWindow
         bool available = browser.TryGetProperty("terminalReason", out var reason) && string.IsNullOrEmpty(reason.OptionalText());
         ComposerPane.TerminalToggle.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
         if (available) ComposerPane.ControlActions.Visibility = Visibility.Visible;
-        ComposerPane.TerminalToggle.Background = panelOpen ? Palette.Brush("YaacSelected") : System.Windows.Media.Brushes.Transparent;
+        ComposerPane.TerminalToggle.Background = panelOpen ? Palette.Brush("HirdSelected") : System.Windows.Media.Brushes.Transparent;
         UpdateTerminalTip();
         TerminalPanelHost.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
         Grid.SetRowSpan(ChatWork, panelMaximised ? 2 : 1);

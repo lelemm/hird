@@ -1,5 +1,5 @@
-# Makes a GitHub release of YAAC (D136, docs/install.md#releases): the Windows installer, the
-# binaries (yaac.exe, yaac-hub-linux-x86_64, yaacd.mjs, yaacd-mcp.mjs), the Android app (yaac-android-…apk, signed with
+# Makes a GitHub release of HIRD (D136, docs/install.md#releases): the Windows installer, the
+# binaries (hird.exe, hird-hub-linux-x86_64, hirdd.mjs, hirdd-mcp.mjs), the Android app (hird-android-…apk, signed with
 # the release key in the ANDROID_* secrets) and manifest.json, which the in-app updater reads. The repository is public, so releases are readable without a token.
 #
 # Build ids (D135): every artefact of one release carries `<version>+<id>` with
@@ -59,7 +59,7 @@ jobs:
         run: |
           build=${RETRY_BUILD:-$((RELEASE_BASE + GITHUB_RUN_NUMBER))}
           [[ $build =~ ^[0-9]+$ ]] || exit 1
-          echo "YAAC_BUILD_ID=$build" >> "$GITHUB_ENV"
+          echo "HIRD_BUILD_ID=$build" >> "$GITHUB_ENV"
 
       - name: Linux desktop audio dependency
         if: matrix.suite == 'rust'
@@ -115,7 +115,7 @@ jobs:
         run: cargo test --workspace --locked
 
   build:
-    name: Build yaac.exe and yaacd (Linux)
+    name: Build hird.exe and hirdd (Linux)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     outputs:
@@ -156,7 +156,7 @@ jobs:
             echo "build=$build"
             echo "tag=$tag"
           } >>"$GITHUB_OUTPUT"
-          echo "YAAC $version+$build, tag $tag"
+          echo "HIRD $version+$build, tag $tag"
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -203,9 +203,9 @@ jobs:
         working-directory: daemon
         run: npm ci
 
-      - name: Build yaac.exe (window and hub, embedding yaacd)
+      - name: Build hird.exe (window and hub, embedding hirdd)
         env:
-          YAAC_BUILD_ID: ${{ steps.id.outputs.build }}
+          HIRD_BUILD_ID: ${{ steps.id.outputs.build }}
         run: scripts/build-windows.sh
 
       - name: Collect the build
@@ -214,17 +214,17 @@ jobs:
           set -eu
           [ "$(cat dist/windows/build-id)" = "${{ steps.id.outputs.build }}" ]
           mkdir -p dist/stage
-          cp dist/windows/yaac.exe dist/windows/yaac.ico dist/windows/build-id dist/windows/yaacd.mjs dist/stage/
-          cp daemon/dist/yaacd-mcp.mjs dist/stage/
+          cp dist/windows/hird.exe dist/windows/hird.ico dist/windows/build-id dist/windows/hirdd.mjs dist/stage/
+          cp daemon/dist/hirdd-mcp.mjs dist/stage/
           sh scripts/stage-windows-runtime.sh dist/stage
           sh scripts/stage-windows-software-gl.sh dist/stage
-          x86_64-w64-mingw32-objdump -p dist/stage/yaac.exe > dist/yaac-pe.txt
-          if grep -Eiq 'DLL Name:[[:space:]]+opengl32\.dll' dist/yaac-pe.txt; then
-            echo "::error::yaac.exe statically imports opengl32.dll"
+          x86_64-w64-mingw32-objdump -p dist/stage/hird.exe > dist/hird-pe.txt
+          if grep -Eiq 'DLL Name:[[:space:]]+opengl32\.dll' dist/hird-pe.txt; then
+            echo "::error::hird.exe statically imports opengl32.dll"
             exit 1
           fi
           # The daemon bundle says the same build.
-          grep -q "${{ steps.id.outputs.version }}+${{ steps.id.outputs.build }}" dist/stage/yaacd.mjs
+          grep -q "${{ steps.id.outputs.version }}+${{ steps.id.outputs.build }}" dist/stage/hirdd.mjs
           ls -l dist/stage
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -241,7 +241,7 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     env:
-      YAAC_BUILD_ID: ${{ needs.build.outputs.build }}
+      HIRD_BUILD_ID: ${{ needs.build.outputs.build }}
       CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -263,14 +263,14 @@ jobs:
           VERSION: ${{ needs.build.outputs.version }}
         run: |
           rustup toolchain install stable --profile minimal
-          cargo +stable build --release --locked -p yaac-app --bin yaac --no-default-features --features hub
-          test "$(target/release/yaac --version)" = "yaac $VERSION+$YAAC_BUILD_ID"
-          install -D -m 755 target/release/yaac dist/linux/yaac-hub-linux-x86_64
+          cargo +stable build --release --locked -p hird-app --bin hird --no-default-features --features hub
+          test "$(target/release/hird --version)" = "hird $VERSION+$HIRD_BUILD_ID"
+          install -D -m 755 target/release/hird dist/linux/hird-hub-linux-x86_64
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-hub
-          path: dist/linux/yaac-hub-linux-x86_64
+          path: dist/linux/hird-hub-linux-x86_64
           if-no-files-found: error
           retention-days: 7
 
@@ -280,7 +280,7 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     env:
-      YAAC_BUILD_ID: ${{ needs.build.outputs.build }}
+      HIRD_BUILD_ID: ${{ needs.build.outputs.build }}
       CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -307,14 +307,14 @@ jobs:
           VERSION: ${{ needs.build.outputs.version }}
         run: |
           rustup toolchain install stable --profile minimal
-          cargo +stable build --release --locked --target x86_64-unknown-linux-gnu -p yaac-app --bin yaac --features preview
-          binary=target/x86_64-unknown-linux-gnu/release/yaac
-          test "$("$binary" --version)" = "yaac $VERSION+$YAAC_BUILD_ID"
-          stage=dist/linux-desktop/yaac-linux-x86_64
-          install -D -m 755 "$binary" "$stage/yaac"
-          install -m 644 installer/linux/yaac.desktop installer/linux/yaac.svg "$stage/"
+          cargo +stable build --release --locked --target x86_64-unknown-linux-gnu -p hird-app --bin hird --features preview
+          binary=target/x86_64-unknown-linux-gnu/release/hird
+          test "$("$binary" --version)" = "hird $VERSION+$HIRD_BUILD_ID"
+          stage=dist/linux-desktop/hird-linux-x86_64
+          install -D -m 755 "$binary" "$stage/hird"
+          install -m 644 installer/linux/hird.desktop installer/linux/hird.svg "$stage/"
           install -m 755 installer/linux/install.sh installer/linux/uninstall.sh "$stage/"
-          tar -czf dist/linux-desktop/yaac-linux-x86_64.tar.gz -C dist/linux-desktop yaac-linux-x86_64
+          tar -czf dist/linux-desktop/hird-linux-x86_64.tar.gz -C dist/linux-desktop hird-linux-x86_64
 
       # install.sh then uninstall.sh in a temporary HOME, with a stand-in binary and with the
       # archive just built (docs/17-updates.md rule 6). Seconds, not CPU-bound.
@@ -322,13 +322,13 @@ jobs:
         run: |
           shellcheck -s sh installer/linux/install.sh installer/linux/uninstall.sh scripts/test-linux-install.sh
           check=$(mktemp -d)
-          tar -xzf dist/linux-desktop/yaac-linux-x86_64.tar.gz -C "$check"
-          sh scripts/test-linux-install.sh "$check/yaac-linux-x86_64"
+          tar -xzf dist/linux-desktop/hird-linux-x86_64.tar.gz -C "$check"
+          sh scripts/test-linux-install.sh "$check/hird-linux-x86_64"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-desktop
-          path: dist/linux-desktop/yaac-linux-x86_64.tar.gz
+          path: dist/linux-desktop/hird-linux-x86_64.tar.gz
           if-no-files-found: error
           retention-days: 7
 
@@ -346,7 +346,7 @@ jobs:
           path: dist/stage
 
       - name: Test the native Windows daemon and staged ConPTY runtime
-        run: ./dist/stage/runtime/node.exe scripts/test-windows-local.mjs dist/stage/yaacd.mjs
+        run: ./dist/stage/runtime/node.exe scripts/test-windows-local.mjs dist/stage/hirdd.mjs
 
       # Inno Setup 6 is on GitHub's Windows images (listed in actions/runner-images); it is
       # installed here only if an image ever lacks it.
@@ -372,9 +372,9 @@ jobs:
           $stage = Join-Path $PWD 'dist\stage'
           $out = Join-Path $PWD 'dist\setup'
           New-Item -ItemType Directory -Force -Path $out | Out-Null
-          & $env:ISCC /Q "/DAppVersion=$env:VERSION+$env:BUILD" "/DNumericVersion=$numeric" "/DSourceDir=$stage" "/DIconFile=$stage\yaac.ico" "/DOutputDir=$out" installer\yaac.iss
+          & $env:ISCC /Q "/DAppVersion=$env:VERSION+$env:BUILD" "/DNumericVersion=$numeric" "/DSourceDir=$stage" "/DIconFile=$stage\hird.ico" "/DOutputDir=$out" installer\hird.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $setup = Join-Path $out "YAAC-Setup-$env:VERSION+$env:BUILD.exe"
+          $setup = Join-Path $out "HIRD-Setup-$env:VERSION+$env:BUILD.exe"
           if (-not (Test-Path $setup)) { throw "ISCC did not write $setup" }
           Get-Item $setup | Format-List Name, Length
 
@@ -450,37 +450,37 @@ jobs:
       - name: cargo-ndk
         run: cargo ndk --version 2>/dev/null || cargo install cargo-ndk --version 4.1.2 --locked
 
-      # The controller with the same build id as yaac.exe, so the phone attaches to that hub.
-      - name: Build libyaac_android.so (arm64-v8a)
+      # The controller with the same build id as hird.exe, so the phone attaches to that hub.
+      - name: Build libhird_android.so (arm64-v8a)
         env:
-          YAAC_BUILD_ID: ${{ needs.build.outputs.build }}
-        run: cargo ndk -t arm64-v8a -o android/app/src/main/jniLibs build --release --locked -p yaac-android
+          HIRD_BUILD_ID: ${{ needs.build.outputs.build }}
+        run: cargo ndk -t arm64-v8a -o android/app/src/main/jniLibs build --release --locked -p hird-android
 
       - name: Build and sign the APK
         shell: bash
         working-directory: android
         env:
-          YAAC_BUILD_ID: ${{ needs.build.outputs.build }}
+          HIRD_BUILD_ID: ${{ needs.build.outputs.build }}
           VERSION: ${{ needs.build.outputs.version }}
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          YAAC_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          YAAC_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          YAAC_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          HIRD_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          HIRD_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          HIRD_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -eu
-          for v in KEYSTORE_BASE64 YAAC_ANDROID_KEYSTORE_PASSWORD YAAC_ANDROID_KEY_ALIAS YAAC_ANDROID_KEY_PASSWORD; do
+          for v in KEYSTORE_BASE64 HIRD_ANDROID_KEYSTORE_PASSWORD HIRD_ANDROID_KEY_ALIAS HIRD_ANDROID_KEY_PASSWORD; do
             [ -n "${!v}" ] || { echo "::error::the release signing secrets (ANDROID_*) are not set"; exit 1; }
           done
-          export YAAC_ANDROID_KEYSTORE="$RUNNER_TEMP/yaac-release.jks"
-          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$YAAC_ANDROID_KEYSTORE"
+          export HIRD_ANDROID_KEYSTORE="$RUNNER_TEMP/hird-release.jks"
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$HIRD_ANDROID_KEYSTORE"
           ./gradlew --no-daemon assembleRelease
-          rm -f "$YAAC_ANDROID_KEYSTORE"
+          rm -f "$HIRD_ANDROID_KEYSTORE"
           apk=app/build/outputs/apk/release/app-release.apk
           build_tools=$ANDROID_HOME/build-tools/36.0.0
           "$build_tools/apksigner" verify --print-certs "$apk" | grep 'SHA-256'
-          "$build_tools/aapt2" dump badging "$apk" | head -n 1 | grep -q "versionCode='$YAAC_BUILD_ID' versionName='$VERSION+$YAAC_BUILD_ID'"
+          "$build_tools/aapt2" dump badging "$apk" | head -n 1 | grep -q "versionCode='$HIRD_BUILD_ID' versionName='$VERSION+$HIRD_BUILD_ID'"
           mkdir -p ../dist/android
-          cp "$apk" "../dist/android/yaac-android-$VERSION-build.$YAAC_BUILD_ID.apk"
+          cp "$apk" "../dist/android/hird-android-$VERSION-build.$HIRD_BUILD_ID.apk"
           ls -l ../dist/android
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -530,7 +530,7 @@ jobs:
           path: dist/linux-desktop
 
       # Asset names keep to letters, digits, '.', '-' and '_' (GitHub renames others), so the
-      # installer is YAAC-Setup-<version>-build.<id>.exe here.
+      # installer is HIRD-Setup-<version>-build.<id>.exe here.
       - name: Assets and manifest
         shell: bash
         env:
@@ -540,18 +540,18 @@ jobs:
         run: |
           set -eu
           mkdir -p dist/release
-          setup="dist/release/YAAC-Setup-$VERSION-build.$BUILD.exe"
-          cp "dist/setup/YAAC-Setup-$VERSION+$BUILD.exe" "$setup"
-          cp dist/linux/yaac-hub-linux-x86_64 dist/linux-desktop/yaac-linux-x86_64.tar.gz dist/release/
-          cp dist/stage/yaac.exe dist/stage/yaacd.mjs dist/stage/yaacd-mcp.mjs dist/release/
-          apk="dist/release/yaac-android-$VERSION-build.$BUILD.apk"
-          cp "dist/android/yaac-android-$VERSION-build.$BUILD.apk" "$apk"
+          setup="dist/release/HIRD-Setup-$VERSION-build.$BUILD.exe"
+          cp "dist/setup/HIRD-Setup-$VERSION+$BUILD.exe" "$setup"
+          cp dist/linux/hird-hub-linux-x86_64 dist/linux-desktop/hird-linux-x86_64.tar.gz dist/release/
+          cp dist/stage/hird.exe dist/stage/hirdd.mjs dist/stage/hirdd-mcp.mjs dist/release/
+          apk="dist/release/hird-android-$VERSION-build.$BUILD.apk"
+          cp "dist/android/hird-android-$VERSION-build.$BUILD.apk" "$apk"
           node scripts/make-manifest.mjs --version "$VERSION" --build "$BUILD" --tag "$TAG" \
             --repo "$GITHUB_REPOSITORY" --out dist/release/manifest.json \
-            "installer=$setup" app=dist/release/yaac.exe \
-            daemon=dist/release/yaacd.mjs daemon-mcp=dist/release/yaacd-mcp.mjs \
-            "android=$apk" hub-linux-x86_64=dist/release/yaac-hub-linux-x86_64 \
-            desktop-linux-x86_64=dist/release/yaac-linux-x86_64.tar.gz
+            "installer=$setup" app=dist/release/hird.exe \
+            daemon=dist/release/hirdd.mjs daemon-mcp=dist/release/hirdd-mcp.mjs \
+            "android=$apk" hub-linux-x86_64=dist/release/hird-hub-linux-x86_64 \
+            desktop-linux-x86_64=dist/release/hird-linux-x86_64.tar.gz
           cat dist/release/manifest.json
           (cd dist/release && sha256sum -- *)
 
@@ -565,9 +565,9 @@ jobs:
           TAG: ${{ needs.build.outputs.tag }}
         run: |
           set -eu
-          notes="YAAC $VERSION+$BUILD. Install with YAAC-Setup-$VERSION-build.$BUILD.exe. The headless Linux hub is yaac-hub-linux-x86_64. The Linux desktop window is yaac-linux-x86_64.tar.gz. The Android app is yaac-android-$VERSION-build.$BUILD.apk; it attaches only to a hub of this same build. manifest.json lists every file with its SHA-256."
+          notes="HIRD $VERSION+$BUILD. Install with HIRD-Setup-$VERSION-build.$BUILD.exe. The headless Linux hub is hird-hub-linux-x86_64. The Linux desktop window is hird-linux-x86_64.tar.gz. The Android app is hird-android-$VERSION-build.$BUILD.apk; it attaches only to a hub of this same build. manifest.json lists every file with its SHA-256."
           gh release create "$TAG" dist/release/* \
             --target "$GITHUB_SHA" \
-            --title "YAAC $VERSION+$BUILD" \
+            --title "HIRD $VERSION+$BUILD" \
             --notes "$notes" \
             --latest

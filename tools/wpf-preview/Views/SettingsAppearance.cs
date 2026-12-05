@@ -4,7 +4,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 public partial class SettingsView
 {
@@ -15,7 +15,7 @@ public partial class SettingsView
         private TextBlock? appearanceSymbols;
         private StackPanel? appearanceSwatches;
         private string appearanceSwatchState = "";
-        private string appearanceFontResource = YaacFonts.UiResource;
+        private string appearanceFontResource = HirdFonts.UiResource;
         private FontFamily? appearancePreviewFont;
 
         private void ApplyAppearance(JsonElement row)
@@ -39,7 +39,7 @@ public partial class SettingsView
                 appearanceText = PreferenceText("", "ui");
                 appearanceText.Name = "SettingName";
                 appearanceSymbols = PreferenceText("", "ui");
-                appearanceSymbols.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
+                appearanceSymbols.SetResourceReference(TextBlock.ForegroundProperty, "HirdMuted");
                 var stack = new StackPanel();
                 stack.Children.Add(appearanceText);
                 stack.Children.Add(appearanceSymbols);
@@ -48,7 +48,7 @@ public partial class SettingsView
                     Name = "AppearanceSample", Child = stack, HorizontalAlignment = HorizontalAlignment.Left,
                     Padding = new Thickness(Metric("space.m")),
                 };
-                appearanceSample.SetResourceReference(Border.BackgroundProperty, "YaacInput");
+                appearanceSample.SetResourceReference(Border.BackgroundProperty, "HirdInput");
                 appearanceSample.SetResourceReference(Border.CornerRadiusProperty, "Design.radius.card.corners");
                 Grid.SetRow(appearanceSample, 3);
                 Grid.SetColumnSpan(appearanceSample, 3);
@@ -65,7 +65,7 @@ public partial class SettingsView
             foreach (var action in actions.Values) action.Root.Width = TargetActionWidth(action);
             Say(appearanceText!, Str(row, "fontSample"));
             Say(appearanceSymbols!, Str(row, "fontSymbols"));
-            appearanceFontResource = Flag(row, "codeFontSample") ? YaacFonts.CodeResource : YaacFonts.UiResource;
+            appearanceFontResource = Flag(row, "codeFontSample") ? HirdFonts.CodeResource : HirdFonts.UiResource;
             if (Flag(row, "codeFontSample"))
             {
                 appearanceText!.FontSize = Metric("type.mono.size");
@@ -138,7 +138,7 @@ public partial class SettingsView
                     BorderThickness = new Thickness(Metric("line.hairline")),
                     Margin = appearanceSwatches.Children.Count == 0 ? new Thickness() : new Thickness(Metric("space.xs"), 0, 0, 0),
                 };
-                sample.SetResourceReference(Border.BorderBrushProperty, "YaacRule");
+                sample.SetResourceReference(Border.BorderBrushProperty, "HirdRule");
                 appearanceSwatches.Children.Add(sample);
             }
         }

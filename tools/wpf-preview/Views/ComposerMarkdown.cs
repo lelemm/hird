@@ -5,7 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 // Paint decorations behind the TextBox, using its wrap and scroll geometry. The native
 // editor is the only renderer of the text, selection, and caret.

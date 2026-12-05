@@ -1,18 +1,18 @@
 // Which mode a spawned worker runs in (D146, P437; docs/10-agent-mesh.md#spawning): the mode of
 // its parent's permission tier on the worker's provider, never a more permissive one. Modes are
-// compared only by what their providers report — `tier`, and for a provider (or an older yaacd)
+// compared only by what their providers report — `tier`, and for a provider (or an older hirdd)
 // that reports none, `skipsApprovals` and `autonomy` — never by id or by provider kind (except
 // that, on the parent's own instance, the same id is the same mode).
 
 import type { ModeAutonomy, ModeId, ModeInfo, ModeTier } from "../protocol/generated/types.js";
 
-/** The scale, least first (the order of `ModeAutonomy` in yaac-protocol). */
+/** The scale, least first (the order of `ModeAutonomy` in hird-protocol). */
 const SCALE: readonly ModeAutonomy[] = ["readOnly", "ask", "edits", "workspace", "judged", "full"];
 
-/** The permission tiers, least first (the order of `ModeTier` in yaac-protocol, P437). */
+/** The permission tiers, least first (the order of `ModeTier` in hird-protocol, P437). */
 const TIERS: readonly ModeTier[] = ["readOnly", "ask", "auto", "fullAccess"];
 
-/** How a tier is named to agents and in transcripts (the UI names them in yaac-core). */
+/** How a tier is named to agents and in transcripts (the UI names them in hird-core). */
 const TIER_NAMES: Record<string, string> = { readOnly: "Read only", ask: "Ask", auto: "Auto", fullAccess: "Full access" };
 
 /** A mode's place on the scale; `null` when its provider did not say (never compared). */
@@ -118,7 +118,7 @@ function resolve(w: WorkerProvider, wanted: string): ModeInfo {
  * provider has none, in the closest less permissive tier it has, never a more permissive one.
  * Among several modes of that tier: the parent's id, then one whose autonomy is closest to the
  * parent's without exceeding it, then the harness default, then the first listed. When the
- * parent's mode or the worker's modes carry no tier (an older yaacd), the same rule runs on the
+ * parent's mode or the worker's modes carry no tier (an older hirdd), the same rule runs on the
  * autonomy scale (D146). When none can be chosen, no mode is sent and the note says why.
  */
 export function chooseWorkerMode(parent: ParentMode, worker: WorkerProvider, requested: string | null): ModeChoice {

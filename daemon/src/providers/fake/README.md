@@ -4,12 +4,12 @@ Kind `fake`. A harness simulator: it streams, reasons, runs tools, asks for appr
 questions, stalls, fails, and pretends to be in use elsewhere — with no harness installed and no
 tokens spent. Its models (`fake-large`, `fake-small`, `fake-mystery`), efforts (`fake-low`,
 `fake-high`), and modes (`fake-ask`, `fake-auto`) are invented. `fake-large` has fast mode (`fastMode`), `fake-small` has not, and
-`fake-mystery` says nothing; the input of every turn is recorded with the `fast` flag yaacd
+`fake-mystery` says nothing; the input of every turn is recorded with the `fast` flag hirdd
 handed it (`received`).
 
 ## Enabling it
 
-- `YAAC_FAKE_PROVIDER=1` in yaacd's environment gives an implicit instance `pi_fake`; or
+- `HIRD_FAKE_PROVIDER=1` in hirdd's environment gives an implicit instance `pi_fake`; or
 - `providerInstance/add { kind: "fake", … }` stores an explicit one.
 
 Instance `env` options: `FAKE_STORE=<dir>` (conversation store; two instances with the same
@@ -20,9 +20,9 @@ default 5), `FAKE_STATUS=<providerStatus>` (e.g. `needsAuth`, to test status han
 `userShellCommand`; with it, a `!command` (P344) becomes one turn: a `userShell` command item with
 the output `fake ran: <command>` — exit 1 when the command contains `fail`, a second's wait when it
 contains `slow` — then the answer `Answered: <command>`; each is recorded in `shellRuns`), `FAKE_FORCE_STOP=0` (no `forceStop`:
-a shared harness process yaacd cannot end), `FAKE_MOVE_CWD=0` (no `threadMoveWorkingDirectory`: a
-harness that cannot change a conversation's folder, so a `thread/move` changes only where YAAC lists it;
-with it, the folder `yaacd` hands a turn is recorded in `received` as `cwd`), `FAKE_MODES=<json>`
+a shared harness process hirdd cannot end), `FAKE_MOVE_CWD=0` (no `threadMoveWorkingDirectory`: a
+harness that cannot change a conversation's folder, so a `thread/move` changes only where HIRD lists it;
+with it, the folder `hirdd` hands a turn is recorded in `received` as `cwd`), `FAKE_MODES=<json>`
 (the modes on offer, a JSON array of `ModeInfo` — `id`, `displayName`, `isDefault`,
 `skipsApprovals`, `autonomy` — instead of `fake-ask` (`ask`, the default) and `fake-auto`
 (`workspace`); a thread started with no mode is in the one marked `isDefault`, or in none),
@@ -30,7 +30,7 @@ with it, the folder `yaacd` hands a turn is recorded in `received` as `cwd`), `F
 dictation hears `word1 word2 …`, one word per 100 ms of audio, and is recorded in
 `dictations`; `refused` reports a voice surface that is not ready, with its reason).
 
-A new store is seeded with two conversations "created outside YAAC": one `interactive`
+A new store is seeded with two conversations "created outside HIRD": one `interactive`
 ("Refactor the parser (started in a terminal)") and one `programmatic` ("Nightly lint
 (background job)").
 
@@ -56,10 +56,10 @@ Steps run in order.
 | `/fake ask-secret <question>` | A secret free-text question. The reply gives only the answer's length. |
 | `/fake resolve-elsewhere <ms>` | The *next* request is answered "in a terminal" after `<ms>` (resolved elsewhere). |
 | `/fake expire <ms>` | The *next* request is dropped by the harness after `<ms>` (expired). |
-| `/fake crash-on-answer` | When the *next* request is answered, the yaacd process is killed (SIGKILL) before the harness confirms — the request becomes `unknown`. |
+| `/fake crash-on-answer` | When the *next* request is answered, the hirdd process is killed (SIGKILL) before the harness confirms — the request becomes `unknown`. |
 | `/fake vanish` | The harness process is lost mid-turn: the turn is forgotten (`runningTurn` is null, Stop and `forceStop` find nothing) and no `turnCompleted` ever comes. |
 | `/fake spawn-fail <message>` | The harness fails before its first event: `startThread`/`startTurn` throw `<message>` and no turn is accepted. |
-| `/fake crash` | The yaacd process is killed (SIGKILL) right after the harness accepted the turn — a retried `opId` yields `outcome_unknown`. |
+| `/fake crash` | The hirdd process is killed (SIGKILL) right after the harness accepted the turn — a retried `opId` yields `outcome_unknown`. |
 | `/fake stall` | The turn hangs until interrupted. |
 | `/fake sleep <ms>` | Pause. |
 | `/fake pace <ms>` | Delay between deltas for the rest of the turn. |
@@ -68,17 +68,17 @@ Steps run in order.
 | `/fake inputs` | An agent message listing what the provider was handed: `image <path> <mediaType>` per image input and `file <path> <name>` per file part (or `Inputs: none`). |
 | `/fake in-use [holder] [ms]` | After the turn, the thread is held by another program (`external`), released after `ms` if given. |
 | `/fake external-turn [ms] [text]` | After the turn, another program takes the thread, runs a turn (origin `external`) that says `text`, and lets go `ms` later (default 2000). |
-| `/fake outside-thread <title>` | A new conversation "created outside YAAC" appears in the listing. |
+| `/fake outside-thread <title>` | A new conversation "created outside HIRD" appears in the listing. |
 | `/fake subagent <type> \| <description> \| <reply> [\| fail \| approve <command> \| background [<ms>]]` | One of the harness's own sub-agents (D151) runs inside the turn: a conversation `<parent>:agent-N` appears at once (`parent`, `subagent { agentType, status: running, readOnly }`), runs its own turn (origin `external`) that says `<reply>`, and is reported `completed` (or `failed`). Read-only: "Only the fake agent that started this sub-agent can continue it." With `approve <command>` it first asks to run `<command>` on its own thread (D162) and runs it if allowed. With `background [<ms>]` (default 300) it runs in the background, as Claude Code's `run_in_background`: the parent's turn goes on and ends without it, the sub-agent answers after `<ms>`, and the fake then resumes the parent with a turn of its own (origin `external`) saying "Background agent finished: `<reply>`" (D188). Tests can also store finished ones without an event (`addStoredSubagent`). |
 
 `turn/steer` input is answered at the next step boundary as `Steered: <text>`.
 
 ### Agent-mesh directives
 
-Each is one call of a `yaac` mesh tool (docs/10-agent-mesh.md#the-tools), made through the
+Each is one call of a `hird` mesh tool (docs/10-agent-mesh.md#the-tools), made through the
 thread's attachment ticket exactly as a harness would (with `_meta.threadId` set to the fake's
 own conversation id). The call appears in the transcript as a `toolCall` item titled
-`yaac.<tool>` whose output is the tool's text result (`failed` when the tool returned an error).
+`hird.<tool>` whose output is the tool's text result (`failed` when the tool returned an error).
 A message delivered to a fake thread is framed as from an agent; `/fake` lines in its body run,
 so one fake agent can script another.
 
@@ -104,7 +104,7 @@ turn's input or a `wait` result).
 `FakeProvider` (from `daemon.core.registry.get(id).provider`) exposes: `setExternal(native,
 control)`, `runExternalTurn(native, text, holdMs, extraSteps)`, `resolveElsewhere(native,
 requestId)`, `expireRequest(native, requestId)`, `addOutsideThread(title)`, `failNextScan`,
-`afterAccept` (a hook between the harness accepting a turn and yaacd recording it),
+`afterAccept` (a hook between the harness accepting a turn and hirdd recording it),
 `addOldThreads(n, daysOld, prefix)` (many old outside conversations, no events), `scannedCount`,
 `lookedUp`, `forceStopped`,
 `meshAttachment(native)` (the thread's mesh attachment, to call tools as that thread),

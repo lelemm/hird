@@ -269,13 +269,13 @@ test("P437: a requested mode is checked by tier; the tier, not the harness's id,
   assert.throws(() => chooseWorkerMode(codexMode("codex:auto"), CLAUDE, "bypassPermissions"), (e: Error) => e instanceof ModeRefused && /Full access \(Bypass permissions\) is more permissive/.test(e.message));
   assert.equal(neverAsks({ id: "x", displayName: "x", tier: "fullAccess" }), true);
   assert.equal(neverAsks({ id: "x", displayName: "x", tier: "auto", skipsApprovals: true }), false, "a tier outranks the flag");
-  assert.equal(neverAsks({ id: "x", displayName: "x", skipsApprovals: true }), true, "without a tier, the flag (an older yaacd)");
+  assert.equal(neverAsks({ id: "x", displayName: "x", skipsApprovals: true }), true, "without a tier, the flag (an older hirdd)");
   assert.equal(exceeds(CLAUDE.modes.find((m) => m.id === "auto")!, CODEX.modes.find((m) => m.id === "codex:auto")!), false);
   assert.equal(tierLabel({ id: "x", displayName: "Mine" }), "Mine", "a mode without a tier keeps its own name");
   assert.equal(tierLabel({ id: "x", displayName: "Mine", tier: "later" as never }), "Mine", "so does a tier this build does not know");
 });
 
-test("P437: a parent from an older yaacd (no tier) falls back to the autonomy rule", () => {
+test("P437: a parent from an older hirdd (no tier) falls back to the autonomy rule", () => {
   const { tier: _t, ...old } = CODEX.modes.find((m) => m.id === "codex:auto")!;
   const c = chooseWorkerMode({ instance: "codex", id: old.id, info: old }, CLAUDE, null);
   assert.equal(c.mode, "acceptEdits", "the most permissive Claude mode at or below workspace autonomy");

@@ -63,8 +63,8 @@
       fill: mermaid.mermaidAPI.getConfig().themeVariables.background || (dark ? '#16181d' : '#ffffff')}))
       bg.setAttribute(attr,value);
     root.prepend(bg);
-    page.textContent = 'YAAC_SVG:' + await encode(new XMLSerializer().serializeToString(root));
+    page.textContent = 'HIRD_SVG:' + await encode(new XMLSerializer().serializeToString(root));
   } catch (error) {
-    page.textContent = 'YAAC_ERROR:' + await encode(String(error.message || error).slice(0,500));
+    page.textContent = 'HIRD_ERROR:' + await encode(String(error.message || error).slice(0,500));
   }
 })();

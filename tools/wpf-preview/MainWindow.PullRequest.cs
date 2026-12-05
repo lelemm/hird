@@ -2,7 +2,7 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 
-namespace Yaac.WpfPreview;
+namespace Hird.WpfPreview;
 
 public partial class MainWindow
 {
@@ -20,11 +20,11 @@ public partial class MainWindow
         };
         private readonly CheckBox draft = new() { Content = "Draft", VerticalAlignment = VerticalAlignment.Center };
         private readonly Button ask = new() { Content = "Ask the agent to write it", Margin = new Thickness(12, 0, 0, 0) };
-        private readonly TextBlock agentStatus = StatusLine("YaacMuted");
-        private readonly TextBlock progress = StatusLine("YaacMuted");
-        private readonly TextBlock notice = StatusLine("YaacMuted");
-        private readonly TextBlock warning = StatusLine("YaacWarning");
-        private readonly TextBlock error = StatusLine("YaacFailure");
+        private readonly TextBlock agentStatus = StatusLine("HirdMuted");
+        private readonly TextBlock progress = StatusLine("HirdMuted");
+        private readonly TextBlock notice = StatusLine("HirdMuted");
+        private readonly TextBlock warning = StatusLine("HirdWarning");
+        private readonly TextBlock error = StatusLine("HirdFailure");
         private string? branchOptions;
         private bool rendering;
         private ulong editRevision;
@@ -104,7 +104,7 @@ public partial class MainWindow
             ask.ToolTip = ask.IsEnabled
                 ? "Sends this thread’s agent a message asking for a title and description. This uses a turn."
                 : askBlocked;
-            agentStatus.Foreground = Palette.Brush(Flag(data, "agentFailed") ? "YaacFailure" : "YaacMuted");
+            agentStatus.Foreground = Palette.Brush(Flag(data, "agentFailed") ? "HirdFailure" : "HirdMuted");
             SetStatus(agentStatus, Text(data, "agentStatus"));
             SetStatus(progress, Flag(data, "loading") ? "Reading the branch…" : "");
             SetStatus(notice, Text(data, "notice"));

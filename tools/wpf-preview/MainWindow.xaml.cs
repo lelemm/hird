@@ -7,9 +7,9 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Shell;
-using Yaac.WpfPreview.Views;
+using Hird.WpfPreview.Views;
 
-namespace Yaac.WpfPreview;
+namespace Hird.WpfPreview;
 
 public partial class MainWindow : Window
 {
@@ -38,7 +38,7 @@ public partial class MainWindow : Window
         InitializeRail();
         InitializeBrowser();
         PreviewMouseWheel += (_, _) => ReportBrowserInput(ThreadContent.IsMouseOver);
-        Title = demo ? "YAAC · WPF demo" : "YAAC";
+        Title = demo ? "HIRD · WPF demo" : "HIRD";
         if (tray) this.tray = WindowTray.TryCreate(ShowFromTray, QuitWindow);
         SidebarPane.Command += (command, payload) =>
         {
@@ -140,7 +140,7 @@ public partial class MainWindow : Window
             return;
 
         fontScale = scale;
-        Application.Current.Resources["YaacUiScale"] = new ScaleTransform(scale, scale);
+        Application.Current.Resources["HirdUiScale"] = new ScaleTransform(scale, scale);
         WindowChrome.GetWindowChrome(this).CaptionHeight = DesignResources.Number("shell.titlebar") * scale;
 
         // In-tree popups copy the accumulated layout transform when they open.
@@ -479,7 +479,7 @@ public partial class MainWindow : Window
 
     private void RenderShell(JsonElement shell, JsonElement commanderReply)
     {
-        YaacFonts.Apply(shell.Value("fonts"));
+        HirdFonts.Apply(shell.Value("fonts"));
         ApplyFontScale(shell);
         RenderHeader(shell);
         SidebarPane.RenderHubs(shell.TryGetProperty("hubs", out var hubs) ? hubs : default);
@@ -554,11 +554,11 @@ public partial class MainWindow : Window
     private void RenderStatusNotice()
     {
         Status.Text = localStatus ?? controllerStatus ?? "";
-        Status.SetResourceReference(TextBlock.ForegroundProperty, localStatus is not null ? "YaacFailure" : controllerStatusTone switch
+        Status.SetResourceReference(TextBlock.ForegroundProperty, localStatus is not null ? "HirdFailure" : controllerStatusTone switch
         {
-            "warning" => "YaacWarning",
-            "info" => "YaacText",
-            _ => "YaacFailure",
+            "warning" => "HirdWarning",
+            "info" => "HirdText",
+            _ => "HirdFailure",
         });
         StatusNotice.Visibility = Status.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     }

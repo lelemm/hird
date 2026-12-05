@@ -379,7 +379,7 @@ export class ServerConnection implements ConnectionView {
     this.dialect.projectIconRead = Array.isArray(p.clientFeatures) && p.clientFeatures.includes("projectIconRead");
     this.dialect.requestDismiss = Array.isArray(p.clientFeatures) && p.clientFeatures.includes("requestDismiss");
     this.dialect.threadWake = Array.isArray(p.clientFeatures) && p.clientFeatures.includes("threadWake");
-    if (client.name === "yaac" && client.id
+    if (client.name === "hird" && client.id
       && Array.isArray(p.clientFeatures) && p.clientFeatures.includes("messageSource")) {
       this.dialect.messageSourceClient = client.id;
     }

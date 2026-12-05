@@ -2,7 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 
-namespace Yaac.WpfPreview;
+namespace Hird.WpfPreview;
 
 // egui feathers the edge of the offset rounded fill. Keep the shadow behind the
 // card so its contents retain their native antialiasing.
@@ -25,15 +25,15 @@ public class FloatingPlate : Border
     internal static FloatingPlate Menu(FrameworkElement content)
     {
         var plate = new FloatingPlate();
-        plate.SetResourceReference(BackgroundProperty, "YaacRaised");
+        plate.SetResourceReference(BackgroundProperty, "HirdRaised");
         plate.SetResourceReference(CornerRadiusProperty, "Design.radius.card.corners");
-        plate.SetResourceReference(ShadowInkProperty, "YaacMenuShadow");
+        plate.SetResourceReference(ShadowInkProperty, "HirdMenuShadow");
         plate.SetResourceReference(ShadowOffsetProperty, "Design.depth.menu.y");
         plate.SetResourceReference(ShadowFeatherProperty, "Design.depth.menu.blur");
         var edge = new Border { IsHitTestVisible = false };
         edge.SetResourceReference(CornerRadiusProperty, "Design.radius.card.corners");
         edge.SetResourceReference(BorderThicknessProperty, "Design.line.hairline.thickness");
-        edge.SetResourceReference(BorderBrushProperty, "YaacRule");
+        edge.SetResourceReference(BorderBrushProperty, "HirdRule");
         var layers = new Grid();
         layers.Children.Add(content);
         layers.Children.Add(edge);

@@ -5,7 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 public partial class FilesTree : UserControl
 {
@@ -159,12 +159,12 @@ public partial class FilesTree : UserControl
                     MarkVisibility == Visibility.Visible || ChangedFolder ? 0 : pad, 0);
             }
         }
-        public Brush MarkBrush => Palette.Brush(Ignored ? "YaacMuted" : Mark switch
+        public Brush MarkBrush => Palette.Brush(Ignored ? "HirdMuted" : Mark switch
         {
-            "A" or "U" => "YaacSuccess",
-            "D" or "!" => "YaacFailure",
-            "R" => "YaacUnread",
-            _ => "YaacWarning",
+            "A" or "U" => "HirdSuccess",
+            "D" or "!" => "HirdFailure",
+            "R" => "HirdUnread",
+            _ => "HirdWarning",
         });
         public string MarkLabel { get; private set; } = "";
         public IReadOnlyList<Node> Children { get; private set; } = [];

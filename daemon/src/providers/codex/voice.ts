@@ -12,7 +12,7 @@
 //   `conversation.item.input_audio_transcription.*`, which reach us as
 //   `thread/realtime/transcript/{delta,done}` with `role: "user"`.
 // - So a dictation never runs on the user's thread. It runs on a private helper thread that
-//   yaacd starts for it: `ephemeral: true` (never written to disk), with the config override
+//   hirdd starts for it: `ephemeral: true` (never written to disk), with the config override
 //   `realtime.type = "transcription"`, `realtime.version = "v2"` (Codex folds every other
 //   version back to conversational), `realtime.transport = "websocket"`. Nothing is added to
 //   the user's thread, and the user's own Codex config is not touched.
@@ -21,7 +21,7 @@
 //   sessions only. The provider offers `transcription` only where a key is available.
 // - Audio: base64 PCM16 mono at 24 kHz (`REALTIME_AUDIO_SAMPLE_RATE` in codex-api), sent with
 //   `thread/realtime/appendAudio`. Codex never commits the input buffer itself, so the server's
-//   default turn detection ends each utterance on silence; on stop yaacd appends a short
+//   default turn detection ends each utterance on silence; on stop hirdd appends a short
 //   silence so the last words are transcribed before the session closes.
 //
 // Audio is never written anywhere: it is base64-encoded in memory, sent, and dropped. Should the
@@ -32,7 +32,7 @@ import type { CodexConnection } from "./rpc.js";
 import type { Dictation, DictationEvents, DictationOptions, VoiceFormat } from "../../voice/types.js";
 
 /** `threadSource` of the private dictation threads, so they are never listed or followed. */
-export const VOICE_SOURCE = "yaac.voice-input";
+export const VOICE_SOURCE = "hird.voice-input";
 
 /** What Codex's realtime session takes (codex-api `REALTIME_AUDIO_SAMPLE_RATE`, 0.172.0). */
 export const CODEX_VOICE_FORMAT: VoiceFormat = { format: "pcm16le", sampleRate: 24_000, channels: 1 };
@@ -58,7 +58,7 @@ export const DEFAULT_TIMINGS: CodexDictationTimings = { silenceMs: 800, settleMs
 export interface CodexDictationDeps {
   /** The live connection to the Codex daemon (the provider's one connection). */
   connection(): Promise<CodexConnection>;
-  /** Working directory of the helper thread (yaacd's private state directory). */
+  /** Working directory of the helper thread (hirdd's private state directory). */
   cwd: string;
   /** Config overrides that quiet the helper thread (MCP servers off, …), merged under ours. */
   quietConfig?(conn: CodexConnection): Promise<Record<string, unknown>>;

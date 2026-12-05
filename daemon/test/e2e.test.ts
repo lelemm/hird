@@ -1,4 +1,4 @@
-// The built bundle, end to end: `yaacd connect` over stdio starts the daemon detached,
+// The built bundle, end to end: `hirdd connect` over stdio starts the daemon detached,
 // initializes, and runs turns against the fake provider. Real crashes (SIGKILL) test the
 // outcome_unknown and request-unknown windows.
 
@@ -14,7 +14,7 @@ import { STATE_FORMAT } from "../src/session/daemon.js";
 import { tmpHome, until, text } from "./helpers.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const BUNDLE = path.resolve(here, "../../yaacd.mjs");
+const BUNDLE = path.resolve(here, "../../hirdd.mjs");
 
 class StdioClient {
   messages: Message[] = [];
@@ -29,7 +29,7 @@ class StdioClient {
   }
   static spawn(home: string): StdioClient {
     const child = spawn(process.execPath, ["--no-turbofan", BUNDLE, "connect"], {
-      env: { ...process.env, YAAC_HOME: home, YAAC_FAKE_PROVIDER: "1", YAAC_CODEX_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0", TMPDIR: path.join(home, "tmp"), YAAC_IDLE_TIMEOUT_MS: "0" },
+      env: { ...process.env, HIRD_HOME: home, HIRD_FAKE_PROVIDER: "1", HIRD_CODEX_PROVIDER: "0", HIRD_CLAUDE_PROVIDER: "0", TMPDIR: path.join(home, "tmp"), HIRD_IDLE_TIMEOUT_MS: "0" },
       stdio: ["pipe", "pipe", "inherit"],
     });
     return new StdioClient(child);
@@ -53,19 +53,19 @@ class StdioClient {
   }
 }
 
-const init = { protocol: { min: 1, max: 1 }, client: { name: "yaac-e2e", version: "0.0.0", id: "c_e2e", host: "e2e" } };
+const init = { protocol: { min: 1, max: 1 }, client: { name: "hird-e2e", version: "0.0.0", id: "c_e2e", host: "e2e" } };
 
 test("the stdio bridge waits beyond its ordinary deadline for a legacy handover", async (t) => {
-  const home = tmpHome("yaacd-legacy-handover-");
+  const home = tmpHome("hirdd-legacy-handover-");
   const run = path.join(home, "run");
-  const pidFile = path.join(run, "yaacd.pid");
+  const pidFile = path.join(run, "hirdd.pid");
   fs.mkdirSync(run);
   // Simulate the old process closing its listener before releasing its journal files.
   // Using this test process's PID lets it remain alive after removing the legacy marker.
   fs.writeFileSync(pidFile, `${process.pid}\n`);
   const child = spawn(process.execPath, ["--no-turbofan", BUNDLE, "connect"], {
-    env: { ...process.env, YAAC_HOME: home, YAAC_SOCKET: "", YAAC_FAKE_PROVIDER: "1",
-      YAAC_CODEX_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0", YAAC_IDLE_TIMEOUT_MS: "1000" },
+    env: { ...process.env, HIRD_HOME: home, HIRD_SOCKET: "", HIRD_FAKE_PROVIDER: "1",
+      HIRD_CODEX_PROVIDER: "0", HIRD_CLAUDE_PROVIDER: "0", HIRD_IDLE_TIMEOUT_MS: "1000" },
     stdio: ["pipe", "pipe", "pipe"],
   });
   const c = new StdioClient(child);
@@ -89,7 +89,7 @@ test("the stdio bridge waits beyond its ordinary deadline for a legacy handover"
     }
     fs.rmSync(home, { recursive: true, force: true });
   });
-  await until(() => stderr.includes("yaacd startup waiting for previous writer"), "legacy writer wait");
+  await until(() => stderr.includes("hirdd startup waiting for previous writer"), "legacy writer wait");
   // Exceed the ordinary 15-second bridge startup window, then finish the old writer.
   await new Promise((resolve) => setTimeout(resolve, 16_000));
   assert.equal(c.exited, false, stderr);
@@ -101,11 +101,11 @@ test("the stdio bridge waits beyond its ordinary deadline for a legacy handover"
   await c.close();
 });
 
-test("yaacd connect over stdio: starts the daemon, initializes, and completes a turn", async (t) => {
+test("hirdd connect over stdio: starts the daemon, initializes, and completes a turn", async (t) => {
   assert.ok(fs.existsSync(BUNDLE), "npm run build first");
-  const home = tmpHome("yaacd-e2e-");
+  const home = tmpHome("hirdd-e2e-");
   fs.mkdirSync(path.join(home, "tmp"));
-  const pidFile = path.join(home, "run", "yaacd.pid");
+  const pidFile = path.join(home, "run", "hirdd.pid");
   const bridges: StdioClient[] = [];
   t.after(async () => {
     for (const bridge of bridges) if (!bridge.exited) await bridge.close();
@@ -143,15 +143,15 @@ test("yaacd connect over stdio: starts the daemon, initializes, and completes a 
   const status = await c2.request("daemon/status");
   assert.equal(status.busy.attachedClients, 1);
   const sync = await c2.request("thread/sync", {});
-  assert.ok(sync.changed.some((s: any) => s.id === started.threadId && s.originKind === "yaac"));
+  assert.ok(sync.changed.some((s: any) => s.id === started.threadId && s.originKind === "hird"));
   assert.equal((await c2.request("daemon/handover", { when: "now" })).state, "exiting");
   await until(() => c2.exited, "the bridge to end with the daemon");
-  const endpoint = process.platform === "win32" ? "yaacd.pid" : "yaacd.sock";
+  const endpoint = process.platform === "win32" ? "hirdd.pid" : "hirdd.sock";
   await until(() => !fs.existsSync(path.join(home, "run", endpoint)), "the daemon endpoint to be released");
 });
 
 test("killed between handing a turn over and recording it: outcome_unknown, never re-sent", async () => {
-  const home = tmpHome("yaacd-e2e-");
+  const home = tmpHome("hirdd-e2e-");
   fs.mkdirSync(path.join(home, "tmp"));
   const c = StdioClient.spawn(home);
   await c.request("initialize", init);
@@ -174,7 +174,7 @@ test("killed between handing a turn over and recording it: outcome_unknown, neve
 });
 
 test("killed between handing an answer over and its confirmation: the request is unknown", async () => {
-  const home = tmpHome("yaacd-e2e-");
+  const home = tmpHome("hirdd-e2e-");
   fs.mkdirSync(path.join(home, "tmp"));
   const c = StdioClient.spawn(home);
   await c.request("initialize", init);

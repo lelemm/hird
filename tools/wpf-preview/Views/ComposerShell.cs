@@ -5,7 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 // `!command` mode (P344, P346). The draft keeps its leading `!`; the field shows the rest, in
 // monospace, under a prompt row. The mode is a function of the draft text and whether the thread
@@ -65,13 +65,13 @@ public partial class ComposerView
         ShellBar.Visibility = VisibleWhen(on);
         ShellTint.Visibility = VisibleWhen(on);
         Markdown.Visibility = VisibleWhen(!on);
-        var font = on ? YaacFonts.CodeResource : YaacFonts.UiResource;
+        var font = on ? HirdFonts.CodeResource : HirdFonts.UiResource;
         var size = on ? 13.5 : 14.5;
         if (!Equals(Editor.FontFamily, Application.Current.Resources[font]))
             Editor.SetResourceReference(Control.FontFamilyProperty, font);
         if (Editor.FontSize != size) Editor.FontSize = size;
         if (on)
-            EditorPlate.SetResourceReference(Border.BorderBrushProperty, "YaacShell");
+            EditorPlate.SetResourceReference(Border.BorderBrushProperty, "HirdShell");
         else
             EditorPlate.ClearValue(Border.BorderBrushProperty);
         Placeholder.Text = on ? ShellPlaceholder : normalPlaceholder;

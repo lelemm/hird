@@ -11,12 +11,12 @@ export const CODEX_KIND = "codex";
 
 /**
  * The factory. Every target has an implicit default Codex instance (the standard
- * `~/.codex` daemon) unless `YAAC_CODEX_PROVIDER=0` — tests set that so they never probe, or
+ * `~/.codex` daemon) unless `HIRD_CODEX_PROVIDER=0` — tests set that so they never probe, or
  * start, a real Codex.
  */
 export const codexProviderFactory: ProviderFactory = {
   kind: CODEX_KIND,
-  implicit: (env) => env.YAAC_CODEX_PROVIDER !== "0",
+  implicit: (env) => env.HIRD_CODEX_PROVIDER !== "0",
   create(ctx: ProviderContext): CodexProvider {
     const env = ctx.config.env ?? {};
     return new CodexProvider(ctx, {

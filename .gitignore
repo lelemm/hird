@@ -6,7 +6,7 @@
 /.build/
 **/*.rs.bk
 
-# Node / yaacd
+# Node / hirdd
 node_modules/
 daemon/dist/
 *.tsbuildinfo

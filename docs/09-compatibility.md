@@ -1,7 +1,7 @@
 # 09 — Protocol compatibility
 
-A newer YAAC must keep working with an older `yaacd` that is still busy, and an older YAAC must
-keep working with a `yaacd` that another computer has already upgraded. This doc is the design
+A newer HIRD must keep working with an older `hirdd` that is still busy, and an older HIRD must
+keep working with a `hirdd` that another computer has already upgraded. This doc is the design
 for that. It is deliberately strict, because compatibility code is the kind that rots first.
 
 **Decided:**
@@ -35,11 +35,11 @@ renamed field, a changed meaning, a new required field, a flow that works differ
 Still once per connection, in the handshake, and never on packets.
 
 ```jsonc
-// UI → yaacd
+// UI → hirdd
 { "id": 1, "method": "initialize",
-  "params": { "protocol": { "min": 5, "max": 8 }, "client": { "name": "yaac", "version": "0.9.0" } } }
+  "params": { "protocol": { "min": 5, "max": 8 }, "client": { "name": "hird", "version": "0.9.0" } } }
 
-// yaacd → UI
+// hirdd → UI
 { "id": 1,
   "result": { "protocol": { "min": 3, "max": 6, "agreed": 6 }, "schemaHash": "9f2c41d0",
               "daemon": { "build": "0.7.2+a1b2c3", "stateFormat": 4 }, "target": { … } } }
@@ -118,7 +118,7 @@ fields listed, and the meaning never change, and fields are only added.
   [install](install.md#updating-from-the-phone).
 
 Everything else a mismatched client sends is refused with `hub_outdated` or `window_outdated`.
-The types live in `yaac_protocol::attach` beside `HelloParams`. `crates/yaac-hub/tests/host_update.rs`
+The types live in `hird_protocol::attach` beside `HelloParams`. `crates/hird-hub/tests/host_update.rs`
 pins this behaviour.
 
 The [stage-0 bootstrap line](02-architecture.md#stage-0) is frozen in the same spirit: it is a
@@ -197,7 +197,7 @@ Rust has no class inheritance, and it does not need it here. A dialect is a **ta
 functions**, and struct-update syntax is exactly "inherit everything, override these":
 
 ```rust
-// yaac-protocol/src/dialect/mod.rs
+// hird-protocol/src/dialect/mod.rs
 pub struct Dialect {
     pub build_start:    fn(&StartThread) -> StartRequest,
     pub send_start:     fn(&Session, StartRequest) -> BoxFuture<'_, Result<Started>>,
@@ -326,7 +326,7 @@ Compatibility that is not tested is a rumour.
 - **Fixtures.** For each supported version, recorded wire conversations covering every flow.
   Each side's dialect for that version is replayed against them and must produce the same
   domain commands and events as when they were recorded.
-- **Real old builds, both ways.** CI keeps the released `yaacd` bundle **and** the released
+- **Real old builds, both ways.** CI keeps the released `hirdd` bundle **and** the released
   hub of each supported protocol version. It runs the current hub against each old daemon, and
   each old hub against the current daemon, end to end on the fake provider — including a
   failed negotiation, a duplicated relay, and a hand-over that lands in the middle of an
@@ -339,7 +339,7 @@ Compatibility that is not tested is a rumour.
 
 ## Upgrading a daemon without interrupting it
 
-There is at most one serving `yaacd` per user on a target
+There is at most one serving `hirdd` per user on a target
 ([architecture](02-architecture.md#one-serving-daemon-per-user)), and daemons only ever move
 forward.
 
@@ -348,7 +348,7 @@ forward.
 1. Stage 0 reports the build that is serving. The UI installs its own newer build alongside —
    uploaded, verified, **not started** — and attaches to the daemon that is running.
 2. The handshake agrees on the older version. The UI selects that dialect and works normally.
-3. The target shows a warning: *"This target is running an older YAAC daemon (0.7). It will be
+3. The target shows a warning: *"This target is running an older HIRD daemon (0.7). It will be
    updated when it is idle."* with a button, **Update now**.
 4. The UI calls `daemon/handover { when: "idle" }`. Once the daemon has no running turn, live
    shell command, or pending request still requiring this daemon, it exits — attached clients
@@ -378,8 +378,8 @@ the connecting UI asked for.
 
 | Situation | What the user sees |
 | --- | --- |
-| The daemon is older than anything this UI can speak | "The daemon on this target is too old for this YAAC." Wait for it to go idle, or **Update now**. Both work, because `daemon/handover` is in the frozen core. |
-| The UI is older than anything the daemon can speak | "This YAAC is too old for the daemon on this target. Update YAAC." Nothing on the target is changed. |
+| The daemon is older than anything this UI can speak | "The daemon on this target is too old for this HIRD." Wait for it to go idle, or **Update now**. Both work, because `daemon/handover` is in the frozen core. |
+| The UI is older than anything the daemon can speak | "This HIRD is too old for the daemon on this target. Update HIRD." Nothing on the target is changed. |
 
 ### On-disk state
 
@@ -400,16 +400,16 @@ reason and leaves the original format-1 files intact.
 migration.** It keeps delivery dispositions for older messages, deduplication records for
 incoming relays, the source links needed to apply new receipts, terminal receipts owed
 to the hub, and pair sequence watermarks.
-Thread journals are retained. The new-message count in `yaacd load`
+Thread journals are retained. The new-message count in `hirdd load`
 counts puts. It omits changes to older deliveries, receipts, policy, tickets and budgets.
 
 1. Disconnect the hub from the target and stop the format-2 daemon cleanly. Run its
-   `yaacd load` and confirm `daemon stop seal: verified`.
+   `hirdd load` and confirm `daemon stop seal: verified`.
 2. Preserve and sync a separate complete copy of the stopped format-2 home. Keep this
    copy if you re-upgrade after rollback. A new migration can replace the old
    format-2 working transaction files.
 3. Run the current format-2 build's
-   `yaacd restore --format-1 --preserved-home <copy>` against the original home.
+   `hirdd restore --format-1 --preserved-home <copy>` against the original home.
    It verifies the rollback manifest and the preserved mesh image, carries forward
    terminal delivery dispositions, and marks uncertain or still-pending legacy mail
    `outcomeUnknown`. An incoming envelope retried by the hub returns the retained
@@ -419,7 +419,7 @@ counts puts. It omits changes to older deliveries, receipts, policy, tickets and
    A remote worker's passive fallback report retains its own stable ID and can finish
    delivery if the original result was refused or uncertain.
    Until then, an older transcript can still show its previous receipt, even when the
-   export lists the unconfirmed handoff as quarantined. `yaacd load` reports how many
+   export lists the unconfirmed handoff as quarantined. `hirdd load` reports how many
    IDs and receipt obligations the export carried forward.
    The restore command publishes
    committed full tool bodies under the legacy filenames and selects the format-1
@@ -440,7 +440,7 @@ counts puts. It omits changes to older deliveries, receipts, policy, tickets and
    the answer is settled so the older build cannot discard it on startup. If request
    recovery files are still present, recover the ledger with the newer build first.
 4. Start and stop **29e50191** with providers disabled and the hub still disconnected.
-   Run its `yaacd load` and check that the fence was applied and that it verifies the
+   Run its `hirdd load` and check that the fence was applied and that it verifies the
    legacy checkpoint. Connect the legacy daemon after both lines appear.
 
 ### Native family Delete
@@ -448,7 +448,7 @@ counts puts. It omits changes to older deliveries, receipts, policy, tickets and
 The target and hub negotiate `threadFamilyDelete` in `initialize` alongside
 `threadFamilyRetention`. The Delete action uses the verified family forecast,
 reservation, renew, apply and status methods. `thread/familyCommitDelete`
-commits the local YAAC removals after the coordinator has settled every native
+commits the local HIRD removals after the coordinator has settled every native
 member. A target status query with the original native command ID rechecks an
 outstanding Delete result without changing its original receipt. With only the
 cleanup ID, the target checks its complete reservation before local commit.

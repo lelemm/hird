@@ -32,7 +32,7 @@ import { Persistence } from "../util/persist.js";
 import { natural, recoveryJson, RecoveryError, recoveryObject } from "../util/recovery.js";
 import { PendingLedger } from "./pending-ledger.js";
 
-/** The immutable binding plus what YAAC itself knows about a thread (`thread.json`). */
+/** The immutable binding plus what HIRD itself knows about a thread (`thread.json`). */
 export interface ThreadRecord {
   id: string;
   instance: string;
@@ -48,13 +48,13 @@ export interface ThreadRecord {
   metadataPending?: boolean;
   forkedFrom?: string | null;
   /**
-   * A handoff fork's transcript file (in `~/.yaac/handoffs/`), pinned to this thread: kept
+   * A handoff fork's transcript file (in `~/.hird/handoffs/`), pinned to this thread: kept
    * for its whole life, removed with it.
    */
   handoffTranscript?: string | null;
   title?: string | null;
   titleOverride?: string | null;
-  /** YAAC sidebar title from the first user prompt. Native metadata can still refresh title. */
+  /** HIRD sidebar title from the first user prompt. Native metadata can still refresh title. */
   generatedTitle?: string;
   /** The user's persistent orchestration mode selection. */
   selectedMode?: string;
@@ -87,7 +87,7 @@ export interface ThreadRecord {
    * the same instance, and what the harness last said of it. Never a mesh relation.
    */
   nativeParent?: NativeId | null;
-  /** Historical YAAC parent ID for display, scoped by this child’s native parent, instance and store. */
+  /** Historical HIRD parent ID for display, scoped by this child’s native parent, instance and store. */
   nativeParentThreadId?: string;
   subagent?: HarnessSubagent | null;
   /**
@@ -96,11 +96,11 @@ export interface ThreadRecord {
    * folder is keyed by that operation; every other thread's by its id.
    */
   uploadsKey?: string | null;
-  /** Archived from YAAC (the user touched it: never cut by the discovery caps). */
+  /** Archived from HIRD (the user touched it: never cut by the discovery caps). */
   userArchived?: boolean;
-  /** Archive was observed natively, but a late blocker kept the thread visible in YAAC. */
+  /** Archive was observed natively, but a late blocker kept the thread visible in HIRD. */
   protectedArchive?: boolean;
-  /** Preserve the journal when native removal was observed but YAAC did not commit Delete. */
+  /** Preserve the journal when native removal was observed but HIRD did not commit Delete. */
   nativeDeleteInterrupted?: "removed" | "unverified" | "reported";
   /** Durable pre-dispatch evidence for the standalone singleton RPC. */
   standaloneDeleteIntent?: {
@@ -129,7 +129,7 @@ export interface ThreadRecord {
   fast?: boolean;
   ultrafast?: boolean;
   /**
-   * Where the user moved the thread in YAAC (`thread/move`, D144): its project and, when the
+   * Where the user moved the thread in HIRD (`thread/move`, D144): its project and, when the
    * project is in git, the checkout. Apart from `cwd`; absent: the folder rule decides.
    */
   placement?: PlacementRecord | null;
@@ -156,7 +156,7 @@ export interface PlacementRecord {
   branch?: string | null;
 }
 
-/** A takeover (D140), kept with the thread record so it survives a yaacd restart. */
+/** A takeover (D140), kept with the thread record so it survives a hirdd restart. */
 export interface TakenOver {
   /** Where it was taken from ("another Claude Code session"). */
   from: string;
@@ -195,7 +195,7 @@ export interface Driver {
   host: string | null;
 }
 
-/** A request's state, kept by yaacd (`requests.json`). Answers to secret questions are never kept. */
+/** A request's state, kept by hirdd (`requests.json`). Answers to secret questions are never kept. */
 export interface RequestRecord {
   requestId: string;
   itemId: string;
@@ -213,7 +213,7 @@ export interface RequestRecord {
   approval?: Extract<import("../providers/types.js").RaisedRequest, { requestKind: "approval" }>;
   /** Prepared while pending. The root can apply it once the resolution reached the journal. */
   permissionDecision?: MeshPermissionDecision;
-  /** A question owned by yaacd. The body also repairs a crash before the journal append. */
+  /** A question owned by hirdd. The body also repairs a crash before the journal append. */
   meshQuestion?: {
     body: QuestionRequest;
     openedAt: string;
@@ -230,7 +230,7 @@ export interface RequestRecord {
     /** Receipt for checking the original window operation after handoff. */
     answerOp?: string;
   };
-  /** A native question that was still pending when yaacd restarted. */
+  /** A native question that was still pending when hirdd restarted. */
   recoveredQuestion?: {
     detached?: true;
     body?: QuestionRequest;
@@ -247,7 +247,7 @@ export interface RequestRecord {
   /** User authorized stopping this turn. The stop is never retried after a crash. */
   dismissStop?: QuestionDismissStop;
   submittedBy?: Driver | null;
-  /** Set while yaacd answers it itself (P342): the never-ask mode that made it automatic. */
+  /** Set while hirdd answers it itself (P342): the never-ask mode that made it automatic. */
   automatic?: AutomaticResolution | null;
   resolution?: RequestResolution | null;
 }
@@ -375,7 +375,7 @@ export class ThreadRuntime {
   dispatching = false;
   /** Owns the thread from the manual compaction request through native completion. */
   compactDriver: Driver | null = null;
-  /** Set while yaacd waits for the harness to start a turn it asked for. */
+  /** Set while hirdd waits for the harness to start a turn it asked for. */
   expectTurn: { origin: TurnOrigin; parts: InputPart[]; driver: Driver | null; items?: Item[]; opId?: string } | null = null;
   pendingDeltas = new Map<string, { itemId: string; field: "text" | "reasoning" | "output"; delta: string; inputBytes: number }>();
   pendingDeltaBytes = 0;
@@ -550,7 +550,7 @@ export class ThreadRuntime {
     return this.record.uploadsKey ?? this.record.id;
   }
 
-  /** Held by yaacd and idle: the two conditions for dispatching (docs/10-agent-mesh.md). */
+  /** Held by hirdd and idle: the two conditions for dispatching (docs/10-agent-mesh.md). */
   canDispatch(): boolean {
     // Only positive evidence of another holder blocks dispatch; "uncertain" is free.
     // A held (stopped) thread starts nothing by itself; a claimed one waits for its `now` input.

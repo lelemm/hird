@@ -5,8 +5,8 @@ import * as path from "node:path";
 import test from "node:test";
 import { claudeAccessToken } from "../src/providers/claude/oauth.js";
 
-test("Claude voice resolves the CLI token dynamically without a YAAC copy", async (t) => {
-  const home = await fs.mkdtemp(path.join(os.tmpdir(), "yaac-claude-oauth-"));
+test("Claude voice resolves the CLI token dynamically without a HIRD copy", async (t) => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "hird-claude-oauth-"));
   t.after(() => fs.rm(home, { recursive: true, force: true }));
   const config = path.join(home, ".claude");
   await fs.mkdir(config);
@@ -20,7 +20,7 @@ test("Claude voice resolves the CLI token dynamically without a YAAC copy", asyn
 });
 
 test("Claude secure-storage directory follows the CLI override semantics", async (t) => {
-  const home = await fs.mkdtemp(path.join(os.tmpdir(), "yaac-claude-secure-"));
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "hird-claude-secure-"));
   t.after(() => fs.rm(home, { recursive: true, force: true }));
   const configured = path.join(home, "configured");
   const secure = path.join(home, "secure");

@@ -6,7 +6,7 @@
 //
 // The second form sends real audio to Anthropic's speech-to-text with the CLI's own claude.ai
 // sign-in (16 kHz, mono, signed 16-bit little-endian, e.g.
-// `ffmpeg -i in.wav -f s16le -ac 1 -ar 16000 audio.pcm`). It starts Claude Code the way yaacd's
+// `ffmpeg -i in.wav -f s16le -ac 1 -ar 16000 audio.pcm`). It starts Claude Code the way hirdd's
 // dictation process does: through the Agent SDK, with CLAUDE_CODE_ENTRYPOINT=claude-vscode.
 // Set CLAUDE_EXE to pick the executable (default: `claude` on PATH).
 import { readFileSync } from "node:fs";

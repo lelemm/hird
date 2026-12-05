@@ -7,7 +7,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 public sealed partial class TranscriptRowView : UserControl
 {
@@ -87,7 +87,7 @@ public sealed partial class TranscriptRowView : UserControl
         foreach (var column in new[] { 0, 2 })
         {
             var line = new Border { Height = 1, VerticalAlignment = VerticalAlignment.Center };
-            line.SetResourceReference(Border.BackgroundProperty, "YaacRule");
+            line.SetResourceReference(Border.BackgroundProperty, "HirdRule");
             Grid.SetColumn(line, column);
             handoffRule.Children.Add(line);
         }
@@ -995,7 +995,7 @@ public sealed partial class TranscriptRowView : UserControl
             FontWeight = descriptor.Value("primary").Flag() ? FontWeights.SemiBold : FontWeights.Normal,
         };
         if (descriptor.Value("primary").Flag())
-            button.Style = (Style)FindResource("YaacPrimaryButton");
+            button.Style = (Style)FindResource("HirdPrimaryButton");
         ToolTipService.SetShowOnDisabled(button, true);
         if (entries.Length == 0)
         {

@@ -10,7 +10,7 @@ cp "$src/render.cjs" "$src/layout.js" "$src/LICENSE-resvg.txt" "$src/node_module
 cp "$src/node_modules/mermaid/LICENSE" "$out/LICENSE-mermaid.txt"
 cp "$src/node_modules/@resvg/resvg-wasm/index.js" "$out/resvg.cjs"
 cp "$src/node_modules/@resvg/resvg-wasm/index_bg.wasm" "$out/"
-fonts="$root/crates/yaac-app/assets/fonts"
+fonts="$root/crates/hird-app/assets/fonts"
 cp "$fonts/UbuntuSansNerdFontPropo-Regular.ttf" "$out/font.ttf"
 cp "$fonts/UbuntuSansNerdFontPropo-Bold.ttf" "$out/bold.ttf"
 cp "$fonts"/LICENSE-* "$out/"

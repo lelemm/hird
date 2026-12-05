@@ -16,12 +16,12 @@ conversation. It is not always the field called "session id":
 | Codex | `Thread.id` | `Thread.sessionId` — shared by every thread in a session tree |
 | Claude Code | the session id | — |
 
-YAAC does not mint its own conversation ids. The thread id on the wire is an opaque string that
-`yaacd` builds from the instance, that instance's store binding, and the native id — so the
+HIRD does not mint its own conversation ids. The thread id on the wire is an opaque string that
+`hirdd` builds from the instance, that instance's store binding, and the native id — so the
 same native id under a different Codex home is a different thread id. Because the identity *is* the harness
 conversation, the one-to-one rule cannot be broken by a bookkeeping bug.
 
-New conversations created by YAAC use a wire id of the form `yaac-<guid>`. The GUID is
+New conversations created by HIRD use a wire id of the form `hird-<guid>`. The GUID is
 derived from the same immutable binding. Existing ids and ids of discovered conversations
 keep their original format. The native conversation id remains the one used to resume the
 conversation through its harness.
@@ -47,7 +47,7 @@ the chosen checkout, with the project's own checkout as the default.
 With several instances of one kind on a target, "which instance does this thread belong to?"
 needs a real answer, because two instances may share one conversation store.
 
-- `yaacd` records an **immutable binding** for every thread it creates: the instance, and that
+- `hirdd` records an **immutable binding** for every thread it creates: the instance, and that
   instance's [store identity](04-providers.md#an-instance-has-a-store-identity) at the time.
 - A thread discovered through listing is bound to the instance that reported it. If two
   instances report the same conversation (same kind, same store), it appears **once**; the
@@ -82,7 +82,7 @@ pub struct ThreadSummary {
     pub children: u32,               // threads this one spawned; listed on demand
     pub peers: u32,                  // threads it has exchanged messages with but did not spawn
     pub root: Option<Address>,       // the orchestration this thread belongs to, if any
-    pub origin_kind: OriginKind,     // Interactive | Yaac | Programmatic — drives the sidebar filter
+    pub origin_kind: OriginKind,     // Interactive | Hird | Programmatic — drives the sidebar filter
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
     pub archived: bool,              // off the list entirely; kept, and found by search
@@ -95,9 +95,9 @@ pub struct ThreadSummary {
 **Titles for new chats (P457).** On a new chat started by the user, the target daemon sends the
 first prompt's text to GPT-6.1 Terra at low effort, or to Haiku 5.5 at low effort when Terra is
 unavailable on that target. Both are resolved against the target's live catalogs. The helper
-uses a tool-free ephemeral harness call. It receives no attachments or YAAC-added context and
-creates no YAAC thread. The chat starts immediately with its usual title. A valid generated
-title is stored in YAAC and updates the sidebar when it arrives. A manual rename takes
+uses a tool-free ephemeral harness call. It receives no attachments or HIRD-added context and
+creates no HIRD thread. The chat starts immediately with its usual title. A valid generated
+title is stored in HIRD and updates the sidebar when it arrives. A manual rename takes
 precedence. Existing chats, forks and agent-spawned workers keep their usual titles.
 
 `NeedsAttention` means a `request` item is pending: an approval or a question. It is the most
@@ -108,7 +108,7 @@ processes it started still run leaves the thread `Idle` (or `Done`), with those 
 `running_commands` — the live list the harness adapter reports, independent of the turn. The
 window derives the **background** mark from that (`attention::base_mark`): state `Idle` or
 `Done`, no turn active, the list non-empty and current. No protocol change, so an older window
-shows the thread idle and an older `yaacd` that lacks the list shows nothing new. How each
+shows the thread idle and an older `hirdd` that lacks the list shows nothing new. How each
 harness reports them, verified against Claude Code 2.1.332 and Codex 0.172.0:
 
 - **Claude Code**: the SDK's `system/background_tasks_changed` message, a level signal with
@@ -133,7 +133,7 @@ stop handle, until the existing process-identity watch confirms its exit.
 ## Pull requests
 
 A thread in a git checkout has the pull requests of its **branch** (D119). They are worked
-with **on the target**, by `yaacd` (`daemon/src/forge/`), using the target's own command-line
+with **on the target**, by `hirdd` (`daemon/src/forge/`), using the target's own command-line
 tools and their logins — the host never talks to a forge and holds no forge credentials.
 
 - **Which forge.** From the checkout's `origin` URL: GitHub (`github.com`, and any GitHub
@@ -143,7 +143,7 @@ tools and their logins — the host never talks to a forge and holds no forge cr
   fork whose `upstream` remote is its parent works against the upstream repository (P47).
 - **GitHub** is driven through `gh` with `-R HOST/OWNER/REPO`, JSON output, prompts disabled.
   **Azure DevOps** through `az` for a token and the REST API (P46), with the **tenant that can
-  reach the organisation discovered** and remembered in `~/.yaac/remotes.json` — a generic
+  reach the organisation discovered** and remembered in `~/.hird/remotes.json` — a generic
   per-remote record (an open `data` map keyed by the normalised remote URL), not a forge
   schema.
 - **Missing or signed out** is not an error: the capabilities are empty and a reason says what
@@ -154,7 +154,7 @@ tools and their logins — the host never talks to a forge and holds no forge cr
   by the window only for rows it draws, at most every 5 minutes; never a busy poll; a
   rate-limit answer pauses that host.
 - **Creating** pushes first when needed, carries an operation id, and never re-sends an
-  uncertain create (P51). Agents have the same abilities through the `yaac` MCP server's PR
+  uncertain create (P51). Agents have the same abilities through the `hird` MCP server's PR
   tools ([10](10-agent-mesh.md#pull-requests)).
 
 ## Threads that belong together
@@ -180,16 +180,16 @@ relationships as a tree, from the point of view of the open thread.
 
 ### Harness sub-agents
 
-**Decided (D151):** every subagent is visible in YAAC, the harnesses' own included. A
+**Decided (D151):** every subagent is visible in HIRD, the harnesses' own included. A
 sub-agent a harness runs inside its own process — Claude Code's `Agent` tool, its background
-and workflow agents; Codex's `spawn_agent` — is a thread of its own in YAAC, linked to the
+and workflow agents; Codex's `spawn_agent` — is a thread of its own in HIRD, linked to the
 thread that started it. *Proposed* (P190–P194):
 
 - **What it is.** Its summary carries `subagent { agentId, agentType, status, readOnly }`, and
   `spawnedBy` names its parent — the same relation a mesh worker has, always on the same target.
   The parent counts it among its `children`. Instances that list them declare
   `subagentThreads`. `subagent` is the flag the window branches on ("Claude subagent ·
-  Explore" against "YAAC worker"), never the provider kind.
+  Explore" against "HIRD worker"), never the provider kind.
 - **Where it shows.** Under its parent only: in the parent's agents pill, card and docked panel
   (Workers), and in the parent's worker count in the sidebar. It is never a sidebar row of its
   own while its parent is listed. It does not use up the discovery number cap: it is indexed
@@ -202,7 +202,7 @@ thread that started it. *Proposed* (P190–P194):
   that ended its turn while its background agents work — the thread's state is `waiting`, as
   on mesh workers (D188), not `idle`; a mesh `wait` on it is not over either. When they end
   and the harness resumes it (Claude Code's task notification turn), it runs as usual.
-  Its transcript streams while YAAC runs
+  Its transcript streams while HIRD runs
   the parent (Claude Code forwards the subagent's own messages); otherwise it is read again
   from the harness each time it is opened, like a thread in use elsewhere.
 - **What the user can do.** Open and read it, always. It is **read-only**: neither harness
@@ -220,9 +220,9 @@ thread that started it. *Proposed* (P190–P194):
   withdraws it or the sub-agent's run ends, not with a parent turn. A request whose asker
   cannot be told stays on the parent, bound to no turn, and the composer stays usable.
 - **Its address** is an ordinary thread address, `<target id>/<thread id>`, where the thread
-  id is `yaacd`'s usual one for `(instance, native id)`. Native ids: Claude Code
+  id is `hirdd`'s usual one for `(instance, native id)`. Native ids: Claude Code
   `<sessionId>/agent-<agentId>`, Codex the sub-agent's thread id. An agent-call pill finds it
-  with `yaac_core::agentcall::resolve_subagent(caller, agentId)`: the thread beneath the caller
+  with `hird_core::agentcall::resolve_subagent(caller, agentId)`: the thread beneath the caller
   whose `subagent.agentId` (or native id) is the id the call names.
 
 ### Workflow runs
@@ -289,9 +289,9 @@ and observable outside opens immediately before each archive or restore call.
 Read back identity, ancestry and archive state for each member afterwards. An
 unexpected or uncertain observation stops the family and leaves its journaled
 partial result. A terminal or another app can still open a session outside
-YAAC's reservation between the check and the call. If work arrives while the
+HIRD's reservation between the check and the call. If work arrives while the
 harness is archiving, the operation stops and reports the observed native state.
-YAAC keeps the affected session visible and answerable. Its pending requests
+HIRD keeps the affected session visible and answerable. Its pending requests
 continue to appear in **Needs you**, including when an older daemon reports it
 as archived. The hub finishes the operation
 if the confirming window closes. A later window can see the latest durable result,
@@ -318,7 +318,7 @@ every participant together before moving on and again after the final native
 call.
 
 For **P549** (Confirmed by the owner, 2026-12-03), a loaded Codex session that reports idle is eligible
-after YAAC releases its own subscription and fences its views and work. An
+after HIRD releases its own subscription and fences its views and work. An
 active or unknown state blocks. The supported native loaded-session listing
 does not distinguish a cached session with no subscriber from an idle session
 another native client has subscribed to.
@@ -331,10 +331,10 @@ store growth against the allowances. Results report observed growth and explain
 that the native files may need compaction to shrink.
 
 P552 and P553 are **Confirmed (owner, 2026-12-03)**. On WSL, the guard checks
-guest volumes only. For a recognized Windows drive mount, YAAC measures the
+guest volumes only. For a recognized Windows drive mount, HIRD measures the
 identified Linux guest root and reports the backing volume as unmeasured. If
 mount information can't identify the required Linux volume, the plan stops.
-YAAC never queries
+HIRD never queries
 the mounted Windows disk or launches a Windows command for this check. It says
 **Windows host disk not measured** and uses a guest floor of
 `max(1 GiB, min(8 GiB, 4% of guest capacity))` plus the usual write allowances.
@@ -344,27 +344,27 @@ The missing Windows measurement alone does not block the operation.
 single-thread archive, restore or delete. Immediately before routing it, a newer
 hub checks the current index for a known idle thread, pending question or
 approval, running turn, waiting agent and known children. A named blocker
-prevents the write. The full protection requires the newer `yaacd` on that
+prevents the write. The full protection requires the newer `hirdd` on that
 target. A request can arrive between the hub's check and the old daemon's
 action. Archive and Restore update the row and its view preferences after
 acknowledgement. Family archive and multi-select require the negotiated feature.
 The new daemon enforces its own guards even for calls sent from an older hub.
-If work arrives during a singleton native Delete, YAAC stops and preserves the
+If work arrives during a singleton native Delete, HIRD stops and preserves the
 thread's journal and pending work. The result says whether the harness session
 is still present, removed, or could not be checked. A preserved request remains
 answerable if the native session is still present. Otherwise its history remains
-available and YAAC explains why the harness cannot accept an answer.
+available and HIRD explains why the harness cannot accept an answer.
 
 An unreadable queue or request ledger, or a request ledger that cannot be
-replaced, blocks retention. YAAC normally stages each native request before
+replaced, blocks retention. HIRD normally stages each native request before
 replacing the primary. If staging fails, it tries the verified primary
-directly. If both paths fail, YAAC reports a storage stall, preserves the
+directly. If both paths fail, HIRD reports a storage stall, preserves the
 request in the thread's separate recovery directory when writable, and
 retries storage. While all destinations are unavailable, the running daemon
 retains the request in memory and waits for a durable write before publishing
 it. A request recovered this way remains pending until the harness confirms
 its settlement. During an outage, new queued work also uses a separate
-recovery segment. YAAC resumes using the complete ledger after reconciling
+recovery segment. HIRD resumes using the complete ledger after reconciling
 the primary and all outstanding segments. An older snapshot cannot reopen a
 settled request, even if the daemon stopped before retiring that snapshot.
 Unsettled updates use their recorded order, so a refused automatic approval
@@ -383,11 +383,11 @@ keeps an independent tombstone for later mail.
 Delete handles one member at a time, leaves first, where the harness allows it.
 An unavoidable native cascade is one step with an explicitly reviewed
 membership and artifact footprint. The confirmation explains that sessions
-opened outside YAAC cannot always be detected. YAAC stops the whole operation
+opened outside HIRD cannot always be detected. HIRD stops the whole operation
 on any changed or uncertain observation. A late question or approval stays
 visible and receives no automatic answer. The review and report distinguish
 native removals, remaining artifacts and unresolved observations. The target
-can only commit YAAC removals after all participants have verified the native
+can only commit HIRD removals after all participants have verified the native
 outcomes. Reporting or checking status never invokes native Delete again.
 
 ### Workers whose parent is unavailable
@@ -432,9 +432,9 @@ permissions or a live ownership edge.
 
 **Decided (D110).** **Delete…** in the thread menu asks first. The existing single-thread
 `thread/delete` carries an operation id and `alsoInHarness`, offered under the
-`threadDelete` capability. Without it, YAAC removes its record and leaves the native
+`threadDelete` capability. Without it, HIRD removes its record and leaves the native
 conversation out of discovery until an explicit lookup. With it, the current daemon
-verifies the singleton and its native footprint before Delete. It removes the YAAC
+verifies the singleton and its native footprint before Delete. It removes the HIRD
 record only after independent read-back confirms full removal and pending work is
 still settled. A native call can leave only part of the footprint. The window shows a lost answer as an unknown
 outcome and never re-sends it. `thread/removed` drops the thread from the list and
@@ -444,14 +444,14 @@ A standalone native Delete saves its operation ID and verified native scope
 before calling the harness. After a crash the daemon reads that scope again and
 preserves the history and any pending requests. If the session is still present,
 its verified pending requests can be answered. If the native result is
-unavailable or uncertain, YAAC keeps the requests and explains why it cannot
+unavailable or uncertain, HIRD keeps the requests and explains why it cannot
 forward their answers.
 
-Before committing YAAC removals, the hub rechecks every participant's native
+Before committing HIRD removals, the hub rechecks every participant's native
 identity, descendants and reviewed footprint. Each target repeats its check just
 before publishing its local removals. A restart keeps outstanding commits protected
 while the hub gathers fresh evidence. A later “not found” alone cannot confirm deletion.
-For a partial or unresolved result, YAAC keeps the records, journals, relationships,
+For a partial or unresolved result, HIRD keeps the records, journals, relationships,
 requests and mail. The thread can be opened for history while new work and destructive
 actions remain fenced. That reader is exempt only for the operation that admitted
 the read. If the thread survives, the view protects it against later operations
@@ -460,7 +460,7 @@ again. A recovered ledger or cleared residual can update the report, while a
 measured write-budget overrun remains recorded. Checking never invokes native
 Delete again.
 
-A native deletion notification changes the thread's availability. YAAC keeps
+A native deletion notification changes the thread's availability. HIRD keeps
 the history and pending requests, including when the notification arrives after a
 stopped Delete or after reconnect. On a current target that belongs to a hub,
 native singleton Delete uses the hub's review so every possible source outbox
@@ -471,19 +471,19 @@ still leaves the native conversation intact.
 
 ## In use elsewhere
 
-**Decided:** when a thread is being used somewhere else, YAAC lets the user **watch** it but
+**Decided:** when a thread is being used somewhere else, HIRD lets the user **watch** it but
 not interact with it. The composer is disabled, with a line saying where the thread is in use;
-approvals and questions are shown but cannot be answered from YAAC.
+approvals and questions are shown but cannot be answered from HIRD.
 
 **Decided:** this includes a conversation that is merely *open* somewhere else but idle — a
 `codex` or `claude` session sitting at its prompt in a terminal. As long as the harness reports
-another holder, the thread is read-only in YAAC: that holder can start a turn at any moment.
+another holder, the thread is read-only in HIRD: that holder can start a turn at any moment.
 
 "Elsewhere" covers two cases ([control states](03-protocol.md#thread-control-who-may-act)):
 
 - **Another program on the target** — a `codex` or `claude` session open in a terminal, or
   another app attached to the same harness daemon.
-- **Another YAAC client** attached to the same `yaacd` — a second computer. Here the rule is
+- **Another HIRD client** attached to the same `hirdd` — a second computer. Here the rule is
   per turn: whoever started the running turn controls the thread until that turn ends; then it
   is free again.
 
@@ -499,10 +499,10 @@ harness-specific job and gets its own spike (S7):
 
 | Harness | Signal |
 | --- | --- |
-| Codex (daemon) | The thread's status and loaded state on the daemon, and whether a turn is running that `yaacd` did not start; a writer conflict when trying to resume. |
+| Codex (daemon) | The thread's status and loaded state on the daemon, and whether a turn is running that `hirdd` did not start; a writer conflict when trying to resume. |
 | Claude Code | `claude agents --json` lists live interactive and background sessions with their session ids and state. |
 
-*Confirmed (P386):* the answer is **kept true on its own**. Every 3 s `yaacd` asks again about
+*Confirmed (P386):* the answer is **kept true on its own**. Every 3 s `hirdd` asks again about
 each thread it shows in use elsewhere, and about each watched thread whose holder was
 uncertain — all at once, so Claude Code answers from one `claude agents`. The banner clears, or
 Take over enables, within seconds of the holder leaving or going idle; nothing has to be
@@ -510,18 +510,18 @@ reopened. *Confirmed (P388):* the banner's refresh button ("Check again whether 
 in use elsewhere") asks at once, bypassing the harness's short cache (`thread/checkControl`,
 under `threadCheckControl`; it changes nothing, so it carries no operation id).
 
-The Claude Code processes `yaacd` runs are its own and never "another session" — including
-those a previous `yaacd` started (below).
+The Claude Code processes `hirdd` runs are its own and never "another session" — including
+those a previous `hirdd` started (below).
 
-### After `yaacd` restarts (P385)
+### After `hirdd` restarts (P385)
 
-*Confirmed (P385).* If `yaacd` dies without closing its Claude Code processes (a crash), one that was
+*Confirmed (P385).* If `hirdd` dies without closing its Claude Code processes (a crash), one that was
 running a turn goes on: it finishes the turn and writes its session, its parent gone. The next
-`yaacd` knows it as its own from `providers/<instance>/children.json` (pid, start time, thread,
+`hirdd` knows it as its own from `providers/<instance>/children.json` (pid, start time, thread,
 turn; a pid whose start time differs was reused and is ignored). Then:
 
 - The thread is **not** read-only and the turn is **still running**: it shows a running turn
-  with the notice "Still finishing from before yaacd restarted…". What the process saves is
+  with the notice "Still finishing from before hirdd restarted…". What the process saves is
   brought into the transcript as it goes (re-read when the session file changes).
 - Messages sent meanwhile — by the user or by agents — are **queued** like any running turn's.
   No second Claude Code process is opened on the session while it runs (invariant 9).
@@ -530,8 +530,8 @@ turn; a pid whose start time differs was reused and is ignored). Then:
 - When it exits, the turn completes with what it saved; for a spawned worker that is its
   result, delivered to its parent once. The thread is then an ordinary idle thread.
 
-A process that was idle when `yaacd` died ends by itself (its input is closed); a send waits a
-few seconds for that. Its own MCP tools (the mesh) died with the old `yaacd`, so an orphan that
+A process that was idle when `hirdd` died ends by itself (its input is closed); a send waits a
+few seconds for that. Its own MCP tools (the mesh) died with the old `hirdd`, so an orphan that
 calls one gets an error — it cannot be re-attached.
 
 ### Questions after a daemon crash
@@ -545,22 +545,22 @@ includes the original question. The same operation cannot deliver the answer twi
 An uncertain handoff is reported and is never repeated automatically.
 
 If the harness has not exposed the surviving request again, the question stays pending
-and YAAC explains that it cannot deliver the answer yet. If the native session was
-removed or the thread cannot start a turn, YAAC keeps the question and its history and
+and HIRD explains that it cannot deliver the answer yet. If the native session was
+removed or the thread cannot start a turn, HIRD keeps the question and its history and
 explains the limitation. Secret answers need the original answer channel because a new
 turn would write the answer into the transcript.
 
-For a YAAC mesh question, an explicit answer submitted while its tool connection is
+For a HIRD mesh question, an explicit answer submitted while its tool connection is
 away is saved under the original operation ID. The card remains pending with a reason.
 The saved answer goes to the reattached call or, after a verified turn ending, to the
-user queue once YAAC verifies that the same session is present and writable. The card
+user queue once HIRD verifies that the same session is present and writable. The card
 resolves after one of those handoffs is durable. A draft that was never released can
-still reach either route after restart. If the original reply was released and YAAC
+still reach either route after restart. If the original reply was released and HIRD
 has no receipt, only the original call can recover that result. A missing session
 leaves the saved answer pending and queues no message.
 
 The user can instead **Dismiss question** (P600). Where a live decline is
-available, YAAC sends it to the asking request. If it cannot decline a live
+available, HIRD sends it to the asking request. If it cannot decline a live
 request, confirmation can authorize stopping that exact turn; the dismissal
 settles on the verified ending. With positive evidence that the
 turn or provider request is gone, dismissal is local and drops any saved,
@@ -580,7 +580,7 @@ nothing would ever end, and Stop could not end it either.
 
 - **A prompt the harness never takes is a failed start, with the harness's reason.** This
   covers a harness that fails to start, a process that ends before it takes the prompt, and a
-  launch hook that fails. Once its process has ended, yaacd hands it nothing more (its input is
+  launch hook that fails. Once its process has ended, hirdd hands it nothing more (its input is
   closed), so no turn begins on a dead process. `spawn_thread` fails with the reason, and no
   worker is created. The user's send fails with the reason. A queued message of the user's
   stays queued, paused, with a notice. An agent's message gets a *failed* receipt with the
@@ -594,7 +594,7 @@ nothing would ever end, and Stop could not end it either.
 - **A process that ends mid-turn ends the turn** as *failed*, with the process's error or its
   last line of stderr, including before the turn's first event.
 - **Stop on a turn the harness is not running.** If the turn has not ended after the stop wait,
-  yaacd asks the harness which turn it runs (`runningTurn`). Only a definite "none" ends the
+  hirdd asks the harness which turn it runs (`runningTurn`). Only a definite "none" ends the
   turn: *failed*, "the harness is not running this turn: its process ended without saying
   so". `stop_thread` then reports *stopped*. Each probe is bounded by the Stop wait. A missing
   status, a probe error, or a failed force Stop leaves the turn open and reports that its end
@@ -605,17 +605,17 @@ nothing would ever end, and Stop could not end it either.
   journal shows started and not ended is reconciled like a running one, even if the runtime
   file lost it. A definite "none" ends it as interrupted and expires its pending harness
   requests. If the status is unknown, the turn and its pending requests stay open and the
-  transcript says that yaacd could not verify the turn.
+  transcript says that hirdd could not verify the turn.
 
 **Decided: when unsure, take over.** A thread is read-only only on **positive evidence** that
-someone else is using it — a turn running that `yaacd` did not start, or a harness that
-reports another live holder. When `yaacd` simply cannot tell, the thread is treated as free
-and YAAC takes it.
+someone else is using it — a turn running that `hirdd` did not start, or a harness that
+reports another live holder. When `hirdd` simply cannot tell, the thread is treated as free
+and HIRD takes it.
 
 Two consequences, both accepted by the owner:
 
-- After `yaacd` restarts, the Codex threads it was holding are still loaded on the Codex
-  daemon and `yaacd` cannot prove they are its own. They are usable at once, rather than
+- After `hirdd` restarts, the Codex threads it was holding are still loaded on the Codex
+  daemon and `hirdd` cannot prove they are its own. They are usable at once, rather than
   read-only until Codex happens to unload them.
 - On Codex, a terminal that has merely *opened* a thread and is sitting idle cannot be told
   apart from that case, and is not detected until it acts. So "open elsewhere but idle is in
@@ -627,8 +627,8 @@ Two consequences, both accepted by the owner:
 How live the view is depends on what the harness offers (`FollowExternal`):
 
 - Where the harness streams a thread's events to any attached client (a thread running on the
-  Codex daemon `yaacd` is connected to), the view is fully live.
-- Otherwise `yaacd` re-reads the stored transcript periodically while the thread is open. The
+  Codex daemon `hirdd` is connected to), the view is fully live.
+- Otherwise `hirdd` re-reads the stored transcript periodically while the thread is open. The
   view then updates message by message rather than token by token.
 
 A thread in use elsewhere can still be **forked** — that is the way to act on it without
@@ -638,19 +638,19 @@ disturbing whoever has it.
 
 **Decided (D140):** the user can also **take over** a thread another program holds — usually
 the owner moving from one client to another. One click, no confirmation; the other program is
-not stopped and will not see what is sent from YAAC from then on. The thread is writable here
+not stopped and will not see what is sent from HIRD from then on. The thread is writable here
 at once.
 
 *Proposed (P110, P111):* `thread/takeOver` (an operation, under `threadTakeOver`) records on
 the thread record which holders it was taken from, and journals "Taken over from <where> · the
 other program is still open and will not see these messages". While the harness reports only
 those holders, the thread stays writable; a *different* holder makes it read-only again (with a
-notice); the holders going away simply ends the takeover. It survives a `yaacd` restart.
+notice); the holders going away simply ends the takeover. It survives a `hirdd` restart.
 
 | Harness | Holder named by | Refused when |
 | --- | --- | --- |
 | Codex (daemon) | The last turn another client started (Codex cannot name clients), so a new turn from another client is a new holder. | That client's turn is running: input would join it. A second client can rejoin a loaded thread and start turns in it; the other client, if subscribed, does receive them. |
-| Claude Code | The process of an interactive session; the id of a background one. | The holder is a **background** session: Claude Code refuses to resume it (`session_held_by_background`) until it is stopped there, which YAAC does only on the user's **Interrupt and take over** (P387). Also while the interactive session is mid-turn. An idle interactive `claude` does not stop a resume and does not see what is sent. |
+| Claude Code | The process of an interactive session; the id of a background one. | The holder is a **background** session: Claude Code refuses to resume it (`session_held_by_background`) until it is stopped there, which HIRD does only on the user's **Interrupt and take over** (P387). Also while the interactive session is mid-turn. An idle interactive `claude` does not stop a resume and does not see what is sent. |
 
 *Confirmed (P387, the owner's request — changes D140):* where Take over is refused because the
 holder is running a turn or is a background session, the banner also offers **Interrupt and
@@ -662,18 +662,18 @@ idle or gone, journals "Interrupted … to take this thread over", and takes ove
 busy: refused with the reason; nothing is sent again (invariant 10). Never automatic. Codex does
 not offer it yet.
 
-After a takeover, approvals and questions the harness re-surfaces to `yaacd` (Codex re-sends a
+After a takeover, approvals and questions the harness re-surfaces to `hirdd` (Codex re-sends a
 pending request to a client that subscribes) are answerable here; those that stayed with the
 other program are not.
 
 ## Discovery
 
-`yaacd` builds the thread index by scanning each instance's conversations (`ThreadList`). **Settings → Providers → Automatic session discovery** can pause these
+`hirdd` builds the thread index by scanning each instance's conversations (`ThreadList`). **Settings → Providers → Automatic session discovery** can pause these
 scans for the selected target. It defaults to on and is stored by that target's daemon.
-Turning it off keeps indexed conversations, explicit lookup by ID, YAAC-started threads,
+Turning it off keeps indexed conversations, explicit lookup by ID, HIRD-started threads,
 and live events for work that needs tracking. Turning it back on scans the target again.
 
-**Decided:** show every conversation the harness knows about, not only those created in YAAC. A
+**Decided:** show every conversation the harness knows about, not only those created in HIRD. A
 conversation started in a terminal on the server appears in the sidebar and can be continued.
 Conversations that were not started by a person — SDK, sub-agent, and background-worker
 sessions — are hidden by default behind a sidebar filter.
@@ -681,8 +681,8 @@ sessions — are hidden by default behind a sidebar filter.
 Each summary carries an `origin_kind`, so the filter is a view over the cached index:
 
 - `Interactive` — started by a person in the harness's own interface.
-- `Yaac` — started from YAAC. **Always shown.** These are technically SDK or app-server
-  sessions, and must never be swept up by the "hide automated" filter. `yaacd` knows them from
+- `Hird` — started from HIRD. **Always shown.** These are technically SDK or app-server
+  sessions, and must never be swept up by the "hide automated" filter. `hirdd` knows them from
   its own registry, not from what the harness labels them.
 - `Programmatic` — everything else. Hidden by default.
 
@@ -692,14 +692,14 @@ reconnect after a week costs one small exchange, not a full listing.
 **Archived conversations are discovered too, marked archived** (P131). The scan lists what the
 harness has archived as well as what it has not — Codex: a second `thread/list` with
 `archived: true` after the active listing; Claude Code: `listSessions()` returns archived
-sessions with `archived: true` — so a conversation archived from YAAC, or in the harness itself,
+sessions with `archived: true` — so a conversation archived from HIRD, or in the harness itself,
 stays in the index and shows in the sidebar's **Archived** section, where **Unarchive** calls the
-harness's own unarchive (`thread/unarchive`, `unarchiveSession()`). One archived from YAAC is
+harness's own unarchive (`thread/unarchive`, `unarchiveSession()`). One archived from HIRD is
 never cut by the caps below; one archived elsewhere is subject to them like any other.
 
 **An instance that cannot list lists nothing.** Discovery runs only for an instance that is
 `ready` with `ThreadList`; one that is *not installed*, *unreachable* or *could not start* shows
-no conversations, and its status says why. `yaacd` is often started by a non-login shell
+no conversations, and its status says why. `hirdd` is often started by a non-login shell
 (`wsl.exe`, `ssh host cmd`) whose `PATH` leaves out `~/.local/bin`, so it looks for `codex`
 there and in Codex's own package folder as well as on `PATH`, as it does for `claude` (P130).
 
@@ -707,7 +707,7 @@ there and in Codex's own package folder as well as on `PATH`, as it does for `cl
 
 **Decided.** A harness that has been used for months holds hundreds of old conversations.
 Showing them all would flood the sidebar the first time a machine is connected. So a
-conversation that YAAC did not create is brought in only if it is **recent enough** and
+conversation that HIRD did not create is brought in only if it is **recent enough** and
 **among the most recent**:
 
 | Cap | Default | Applies to |
@@ -715,27 +715,27 @@ conversation that YAAC did not create is brought in only if it is **recent enoug
 | Age | last active within **30 days** | each discovered conversation |
 | Number | the **50 most recent** | per provider instance, per target |
 
-Both must hold. The caps are applied **on the target, while scanning**: `yaacd` asks the
+Both must hold. The caps are applied **on the target, while scanning**: `hirdd` asks the
 harness for conversations newest first and stops at the first one that is too old or once it
 has enough — so an old machine costs a short listing, not a full one.
 
 **Never cut by the caps**, however old or however many:
 
-- threads started from YAAC, and threads an agent started through the mesh;
+- threads started from HIRD, and threads an agent started through the mesh;
 - anything pinned, muted, or archived by the user — the user has touched it;
 - anything running, waiting, or needing the user right now;
 - any thread that belongs to an orchestration still in progress.
 
 ### Dismissing a discovered thread
 
-**Decided.** A thread YAAC discovered and the user does not care about can be **dismissed**
+**Decided.** A thread HIRD discovered and the user does not care about can be **dismissed**
 from its right-click menu. It disappears from the interface and nothing else happens: the
 harness is not told, the conversation is not archived or changed, and it can still be opened
 in a terminal as before.
 
 - The choice is remembered by the hub on this computer (D92), so the thread stays hidden
   after the next scan; the daemon still knows the thread and is not told.
-- It is for discovered threads. A thread started from YAAC has **Archive** instead — the
+- It is for discovered threads. A thread started from HIRD has **Archive** instead — the
   difference is that Archive also archives the conversation in the harness.
 - A dismissed thread still turns up when looked for by id, and a "Show dismissed" switch in
   the same menu as "Show archived" lists them, where each can be restored.
@@ -759,25 +759,25 @@ The caps are settings per target (Advanced), and can be raised or switched off.
 ### Discovery off for one project (P428)
 
 **Confirmed (P428).** Right-clicking a project's header (a long press on the phone) offers **Disable
-thread discovery for this project**. From then on `yaacd` does not index conversations YAAC
-did not start (`originKind` other than `yaac`) whose folder is in that project, by the same
+thread discovery for this project**. From then on `hirdd` does not index conversations HIRD
+did not start (`originKind` other than `hird`) whose folder is in that project, by the same
 rule that files threads under projects ([below](#which-project-a-thread-belongs-to)). The item
 then reads **Resume thread discovery for this project**, which turns discovery back on.
 
 - **On the target.** The setting is kept in `projects.json` with the project, since discovery
   runs there, so every window and phone sees the same state and label. It is changed with
   `project/setDiscovery` (an operation id; a failure or a lost answer is said, never re-sent).
-  A project from an older `yaacd` says nothing about discovery and has no such item.
+  A project from an older `hirdd` says nothing about discovery and has no such item.
 - **Off.** A scan skips the project's conversations: they are not filed, and they do not use
   up the number cap, which fills from other projects. Ones already indexed leave the index
-  (`thread/removed`) unless the caps would keep them anyway — started from YAAC or by an agent,
+  (`thread/removed`) unless the caps would keep them anyway — started from HIRD or by an agent,
   pinned, muted or archived, running or needing the user, part of a live orchestration — or the
   user put them there (a [move](#moving-a-thread-to-another-project)), has one open, or brought
   one in by id. Nothing is deleted from the harness or forgotten; a harness sub-agent follows
   its parent.
 - **Nothing is out of reach** still: looking one up by id, and **Show older**, find them as
   beyond the caps.
-- **On again.** The project's conversations come back at once where YAAC still knows them, and
+- **On again.** The project's conversations come back at once where HIRD still knows them, and
   a scan starts at once for the rest, under the caps as anywhere.
 - The project's header stays in the sidebar while discovery is off, even with no thread
   listed in it, so it can be turned on again there. Deleting the project lets its
@@ -790,7 +790,7 @@ time. They are drawn as **flat sections under sticky headers, not as a tree** (d
 levels that are switched on make up each section's header.
 
 ```
-yaac · feature/protocol                      devbox     ← one header per group, sticky
+hird · feature/protocol                      devbox     ← one header per group, sticky
   ▶ Fix frame decoder                            2m
   ○ Explain the handshake                        2h
 api · main                                    local
@@ -938,7 +938,7 @@ the project's folder: a sibling directory, or a harness-managed location such as
 belongs to no project. The suggestion: **apply the folder rule inside the repository instead
 of on the disk.**
 
-- When a project is created, `yaacd` notes whether its folder is in a git repository, and if
+- When a project is created, `hirdd` notes whether its folder is in a git repository, and if
   so which repository (its shared git directory) and where the folder sits **relative to the
   checkout's root** — `.` for the root itself, `services/billing` for a subfolder.
 - A discovered thread's folder is resolved the same way: which repository, and where relative
@@ -950,13 +950,13 @@ of on the disk.**
 
 | Projects | Thread's folder | Belongs to |
 | --- | --- | --- |
-| *yaac* at `~/code/yaac` (a repository) | `~/code/yaac-wt/feature-x` (a worktree of it) | *yaac*, worktree `feature-x` |
-| *yaac* at `~/code/yaac` | `~/.codex/worktrees/a1b2/yaac/crates` | *yaac*, that worktree |
+| *hird* at `~/code/hird` (a repository) | `~/code/hird-wt/feature-x` (a worktree of it) | *hird*, worktree `feature-x` |
+| *hird* at `~/code/hird` | `~/.codex/worktrees/a1b2/hird/crates` | *hird*, that worktree |
 | *Billing* at `~/code/mono/services/billing` | `~/wt/hotfix/services/billing/src` | *Billing*, worktree `hotfix` |
 | *Billing* at `~/code/mono/services/billing` | `~/wt/hotfix/services/search` | none — same repository, but outside Billing's part of it |
-| *Home* at `~` and *yaac* at `~/code/yaac` | `~/code/yaac-wt/feature-x` | *yaac* — the repository match beats the outer folder |
+| *Home* at `~` and *hird* at `~/code/hird` | `~/code/hird-wt/feature-x` | *hird* — the repository match beats the outer folder |
 
-The section header then shows which checkout: `yaac · feature-x`. The main checkout shows its
+The section header then shows which checkout: `hird · feature-x`. The main checkout shows its
 own branch the same way.
 
 What follows from it:
@@ -965,13 +965,13 @@ What follows from it:
 - **Starting a thread in a worktree.** A new thread starts in the project's root (D65). When
   the project's repository has other checkouts, the project picker offers them as a second,
   optional choice — "worktree: main ▾" — and the thread then starts at the same relative place
-  in that checkout. Creating a worktree from YAAC stays out of the MVP.
+  in that checkout. Creating a worktree from HIRD stays out of the MVP.
 - **A worktree that was deleted.** Its threads keep the project and the worktree name they had,
   marked as removed.
 - **A folder that is not in a repository** has no worktree; only the folder rule applies.
 - The lookup is one `git` query per distinct folder, cached.
 
-This matching applies to threads **discovered** from a harness and to threads YAAC starts
+This matching applies to threads **discovered** from a harness and to threads HIRD starts
 in a linked checkout. A new thread in the project's own checkout uses its registered folder.
 
 #### Temporary projects
@@ -1013,7 +1013,7 @@ including the ones that were sitting in other temporary projects beneath that fo
 
 **Decided (D144); the details are Proposed (P100–P105).** A thread can be listed under another
 project — and, optionally, one of that project's worktrees — **on the same machine**. This is
-YAAC's own **placement**, kept by `yaacd` in the thread's record on the target (so every host
+HIRD's own **placement**, kept by `hirdd` in the thread's record on the target (so every host
 sees it) and apart from the harness's working directory:
 
 - `thread/move { opId, threadId, project?, worktree? }` sets it; without `project` it is
@@ -1023,12 +1023,12 @@ sees it) and apart from the harness's working directory:
   moved; a running one can, and the change applies from its next turn.
 - When the thread's provider has **`threadMoveWorkingDirectory`**, the move also changes where
   the agent works: the project's folder, or the same place in the chosen checkout (the
-  checkout's root plus the project's path inside its repository). It must exist. `yaacd` hands
+  checkout's root plus the project's path inside its repository). It must exist. `hirdd` hands
   that folder to every later turn (Codex: `cwd` on `turn/start` and on `thread/resume`), and the
   first turn after the move begins with a short fixed note, seen only by the harness:
 
   ```text
-  [YAAC] Your working directory is now /home/dev/web. It was /home/dev/api; paths earlier in this conversation refer to that folder.
+  [HIRD] Your working directory is now /home/dev/web. It was /home/dev/api; paths earlier in this conversation refer to that folder.
 
   ---
 
@@ -1038,9 +1038,9 @@ sees it) and apart from the harness's working directory:
   Without the capability (Claude Code: its sessions are stored per project folder and it has
   no way to change one's folder) only the placement changes.
 - Each move is recorded in the transcript as a notice: "Moved to web · working directory now
-  /home/dev/web" or "Moved to web in YAAC · working directory unchanged".
+  /home/dev/web" or "Moved to web in HIRD · working directory unchanged".
 - The worktrees offered are the project's own checkout and the other checkouts of its
-  repository that YAAC already knows on that machine — those its threads are in or were moved
+  repository that HIRD already knows on that machine — those its threads are in or were moved
   to. A placement in a project in git always names a checkout (the project's own when none was
   chosen), so the worktree level of the sidebar can group it.
 
@@ -1048,30 +1048,30 @@ sees it) and apart from the harness's working directory:
 
 **Decided (D147); the details are Proposed (P160–P165).** A harness's own interface asks
 before it works in a folder it has not been told to trust (Codex: "Do you trust the files in
-this folder?"). YAAC starts conversations through interfaces that do not ask, so a folder YAAC
-worked in would still be asked about the first time the user opens it in the harness. `yaacd`
+this folder?"). HIRD starts conversations through interfaces that do not ask, so a folder HIRD
+worked in would still be asked about the first time the user opens it in the harness. `hirdd`
 therefore tells the harness, where the provider has **`folderTrust`**
 ([04](04-providers.md#trusting-a-folder-is-a-capability)) and the instance's **"Trust folders
-YAAC works in"** switch is on (the default):
+HIRD works in"** switch is on (the default):
 
-- **When.** Before YAAC creates a conversation in a folder — a new thread, a fork (native or
+- **When.** Before HIRD creates a conversation in a folder — a new thread, a fork (native or
   handoff), a worker an agent spawns — and when a move changes the folder the agent works in.
   Asked first, so the conversation itself already runs as it would after the user said yes.
 - **Which folders.** Only a folder that belongs to a project the user created, by the rule
   that puts threads under projects ([above](#which-project-a-thread-belongs-to)) — never the
-  folder of a thread YAAC discovered and did not start, and never an arbitrary path an agent
+  folder of a thread HIRD discovered and did not start, and never an arbitrary path an agent
   passes to `spawn_thread` outside the user's projects; those keep the harness's own
   behaviour. The folder marked is the conversation's working directory itself.
 - **Read first; never downgrade.** A folder the harness already trusts is left alone and
   nothing is said. A folder the harness already has another word on (the user marked it
-  untrusted there) is left alone too. YAAC never removes or lowers trust.
-- **Once per folder.** `yaacd` records the outcome per instance and harness store in
+  untrusted there) is left alone too. HIRD never removes or lowers trust.
+- **Once per folder.** `hirdd` records the outcome per instance and harness store in
   `folder-trust.json` in its home, and a folder with an outcome is not asked about again — so a
   folder the user later untrusts in the harness stays untrusted.
 - **Visible.** The first thread that marks a folder gets a notice (`folderTrust`): "Marked
   /home/dev/api as trusted in Codex". A refusal (the configuration file is locked, it changed
   between the read and the write, the harness is too old for the method) or no answer within
-  10 s is one warning notice in that thread, saying YAAC will not try again; it is never
+  10 s is one warning notice in that thread, saying HIRD will not try again; it is never
   retried (invariant 10). The thread starts either way.
 
 #### Worktrees
@@ -1086,7 +1086,7 @@ Fork creates a new thread that begins with the history of an existing one. The n
 use any provider instance and any model on the **same target**. The original thread is not
 modified, and may even be in use elsewhere.
 
-`yaacd` picks the mechanism from the **source and destination pair**:
+`hirdd` picks the mechanism from the **source and destination pair**:
 
 ### Native fork — within one conversation store
 
@@ -1102,10 +1102,10 @@ handoff fork.
 
 **Decided:** a fork that cannot be native carries the conversation as a transcript file.
 
-1. `yaacd` reads the source thread's history **from the harness's own store** and renders it to
+1. `hirdd` reads the source thread's history **from the harness's own store** and renders it to
    a markdown transcript: user messages, agent messages, and a compact line per tool call (what
    ran, whether it succeeded). Reasoning and bulky tool output are left out.
-2. It writes the transcript into `yaacd`'s own state directory on the target (`~/.yaac/`),
+2. It writes the transcript into `hirdd`'s own state directory on the target (`~/.hird/`),
    pinned to the new thread. It is deliberately **not** in the upload folder: that lives in the
    system temp directory and can be wiped by a reboot, and the forked thread's inherited
    history must not disappear with it.
@@ -1138,7 +1138,7 @@ Hidden reasoning and full tool output are not included.
 
 Why does decode() drop the last frame?
 
-- Tool (command): `cargo test -p yaac-protocol` — succeeded (exit 0)
+- Tool (command): `cargo test -p hird-protocol` — succeeded (exit 0)
 - Tool (command): `cargo clippy` — failed (exit 1): error: unused variable `n`
 
 **Agent:**
@@ -1152,10 +1152,10 @@ The length prefix counts the kind byte, so the reader stops one byte early.
 - Approvals and questions are one line each; reasoning and notices are left out.
 - An attachment still on the target is linked into the new thread's attachment folder and
   referenced by that path; one that is gone reads `[file omitted: log.txt — no longer on the
-  target]`. Where the harness keeps no file (Claude stores image bytes inline), what `yaacd`
+  target]`. Where the harness keeps no file (Claude stores image bytes inline), what `hirdd`
   journaled for that turn names the attachment.
 
-The file is `~/.yaac/handoffs/<key>/transcript.md` (private to the user), keyed by the fork's
+The file is `~/.hird/handoffs/<key>/transcript.md` (private to the user), keyed by the fork's
 operation id since the new thread's id is not known yet. Its folder is made readable to the
 harness for the thread's whole life (`ProviderInput.readable`), and is deleted with the thread.
 The `handoff` item carries the same transcript, bounded to 48 KiB — its end, cut at a turn
@@ -1166,11 +1166,11 @@ heading, with a note naming the file (P35).
 Fixed text, in front of the user's first message (P36):
 
 ```text
-[YAAC handoff] This conversation continues an earlier one, held with a different agent.
-The prior conversation is in this file: /home/dev/.yaac/handoffs/3f9a…/transcript.md
+[HIRD handoff] This conversation continues an earlier one, held with a different agent.
+The prior conversation is in this file: /home/dev/.hird/handoffs/3f9a…/transcript.md
 Read it before you answer; it is the history of this conversation. It leaves out hidden reasoning and full tool output.
 The earlier thread is t_3f… on devbox.
-You can read it or message it with the yaac tools (read_thread, send_message; its address is tg_…/t_3f…).
+You can read it or message it with the hird tools (read_thread, send_message; its address is tg_…/t_3f…).
 The user's message follows.
 
 ---
@@ -1178,23 +1178,23 @@ The user's message follows.
 <the user's message>
 ```
 
-The line about the `yaac` tools is there **only when the new thread is offered them**
+The line about the `hird` tools is there **only when the new thread is offered them**
 (`MeshTools`). The new thread's own transcript shows the user's message without the preamble;
 only the harness receives it. Because the harness would title the conversation from that first
-message, YAAC names the fork "<source title> (fork)" (P37).
+message, HIRD names the fork "<source title> (fork)" (P37).
 
-#### Threads created outside YAAC fork the same way
+#### Threads created outside HIRD fork the same way
 
-Nothing in a handoff depends on YAAC having seen the conversation happen. The transcript is
+Nothing in a handoff depends on HIRD having seen the conversation happen. The transcript is
 built at fork time from what the harness stored, so a conversation that was started and run
-entirely in a terminal has exactly the same material available as one started in YAAC.
+entirely in a terminal has exactly the same material available as one started in HIRD.
 
 What decides whether a thread can be forked is only this:
 
 | Condition | Result |
 | --- | --- |
 | The source provider can read history (`ThreadRead`) — both MVP providers can | Fork available. |
-| A future provider that cannot read history | Fork is **disabled, with the reason shown**. YAAC will not fork from a partial memory of the conversation. |
+| A future provider that cannot read history | Fork is **disabled, with the reason shown**. HIRD will not fork from a partial memory of the conversation. |
 | The source thread is mid-turn (here or elsewhere) | Forks from the **last completed turn**. The dialog says which one. |
 | The source contains images or attachments | Files still present on the target are referenced; ones that are gone (the temp folder was cleaned) are marked as omitted in the transcript. |
 

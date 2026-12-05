@@ -18,7 +18,7 @@ import { InputOutcomeUnknown, type ProviderEvent, type ProviderInput } from "../
 import { FakeCodex, fixture, rpcError, type Msg, type Step } from "./fixtures/codex/fake-codex.js";
 
 function tmp(): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), "yaac-cx-"));
+  return fs.mkdtempSync(path.join(os.tmpdir(), "hird-cx-"));
 }
 
 function input(text: string): ProviderInput {
@@ -330,10 +330,10 @@ test("Codex retains the native wake marker in both history readers", async () =>
   try {
     idleThread(r.fake);
     const id = "m_wake_00000000-0000-4000-8000-000000000001_1";
-    const body = scheduledWakeFrame(id, "YAAC: Scheduled wake 1 of 1 requested by this thread.");
+    const body = scheduledWakeFrame(id, "HIRD: Scheduled wake 1 of 1 requested by this thread.");
     const item = {
       id: "native-wake", type: "functionCallOutput", name: "send_message_to_thread", namespace: "codex_app",
-      output: `<codex_delegation>\n  <source_thread_id>yaac</source_thread_id>\n  <input>[YAAC peer message: ${id}]\n${body}</input>\n</codex_delegation>`,
+      output: `<codex_delegation>\n  <source_thread_id>hird</source_thread_id>\n  <input>[HIRD peer message: ${id}]\n${body}</input>\n</codex_delegation>`,
     };
     r.fake.handlers.set("thread/items/list", () => ({ data: [{ item, turnId: TURN_ID }] }));
     const paged = await r.provider.readThread(THREAD_ID, {});
@@ -361,7 +361,7 @@ test("Codex rechecks the wake fence after an explicit peer refusal", async () =>
     const wake: ProviderInput = {
       ...input("wake"),
       origin: "mesh",
-      mesh: [{ id: "m_wake_test", kind: "notice", wake: true, from: "yaac", fromLabel: "YAAC", text: "wake" }],
+      mesh: [{ id: "m_wake_test", kind: "notice", wake: true, from: "hird", fromLabel: "HIRD", text: "wake" }],
       beforeSend: () => {
         checks++;
         if (composerPending) throw new Error("Composer message has priority");
@@ -382,7 +382,7 @@ test("codex: a recorded turn — reasoning, a command behind an approval, input 
   try {
     const fx = fixture<{ steps: Step[] }>("turn-approval.json");
     const script = r.fake.run(fx.steps);
-    const started = await r.provider.startThread({ cwd: "/work/fixture" }, input("Run the shell command `echo yaac-fixture` and then reply with just the word done."));
+    const started = await r.provider.startThread({ cwd: "/work/fixture" }, input("Run the shell command `echo hird-fixture` and then reply with just the word done."));
     assert.equal(started.thread, THREAD_ID);
     assert.equal(started.turn, TURN_ID);
 
@@ -393,7 +393,7 @@ test("codex: a recorded turn — reasoning, a command behind an approval, input 
     assert.equal(raised.request.requestKind, "approval");
     const req = raised.request as any;
     assert.equal(req.approvalKind, "command");
-    assert.equal(req.command, "/bin/bash -lc 'echo yaac-fixture'");
+    assert.equal(req.command, "/bin/bash -lc 'echo hird-fixture'");
     // Exactly the decisions Codex offered, in its order.
     assert.deepEqual(req.decisions.map((d: any) => d.id), ["accept", "acceptWithExecpolicyAmendment", "cancel"]);
     assert.deepEqual(req.decisions.map((d: any) => d.kind), ["allow", "allowAlways", "abort"]);
@@ -413,7 +413,7 @@ test("codex: a recorded turn — reasoning, a command behind an approval, input 
     assert.ok(evs.slice(0, firstTurnEvent).every((e) => e.type !== "itemStarted" && e.type !== "itemDelta"));
     assert.equal(r.events.filter((e) => e.type === "turnStarted").length, 1);
 
-    // The input yaacd sent is not echoed; the one another client joined into the turn is.
+    // The input hirdd sent is not echoed; the one another client joined into the turn is.
     const users = evs.filter((e) => e.type === "itemStarted" && e.item.kind === "userMessage").map((e: any) => e.item.parts[0].text);
     assert.deepEqual(users, ["(second input: no extra work needed)"]);
 
@@ -435,11 +435,11 @@ test("codex: a recorded turn — reasoning, a command behind an approval, input 
     assert.equal(cmdStart.item.tool, "command");
     assert.equal(cmdStart.item.status, "inProgress");
     const out = evs.filter((e) => e.type === "itemDelta" && e.field === "output").map((e: any) => e.delta).join("");
-    assert.equal(out, "yaac-fixture\n");
+    assert.equal(out, "hird-fixture\n");
     const cmdDone = evs.find((e) => e.type === "itemCompleted" && e.item.kind === "toolCall") as any;
     assert.equal(cmdDone.item.status, "completed");
     assert.equal(cmdDone.item.exitCode, 0);
-    assert.equal(cmdDone.item.output, "yaac-fixture\n");
+    assert.equal(cmdDone.item.output, "hird-fixture\n");
     assert.equal(cmdDone.item.cwd, "/work/fixture");
 
     // The approval is confirmed by Codex (serverRequest/resolved), as answered by this client.
@@ -457,7 +457,7 @@ test("codex: a recorded turn — reasoning, a command behind an approval, input 
     assert.equal(done.status, "completed");
     assert.equal(done.usage.total, usage.at(-1).tokens.total);
 
-    // What yaacd sent: thread/start with the cwd; turn/start with a client message id, no model.
+    // What hirdd sent: thread/start with the cwd; turn/start with a client message id, no model.
     const ts = r.fake.requests("thread/start")[0]!;
     assert.equal(ts.params.cwd, "/work/fixture");
     const tu = r.fake.requests("turn/start")[0]!;
@@ -614,7 +614,7 @@ test("codex: native fork, with the mesh hook's config and developer instructions
     const seen: any[] = [];
     r.provider.setThreadSetupHook((req) => {
       seen.push(req);
-      return { config: { "mcp_servers.yaac": { command: "/opt/yaacd", args: ["mcp"], env: { YAAC_TICKET: "t-1" } } }, developerInstructions: "You are agent A." };
+      return { config: { "mcp_servers.hird": { command: "/opt/hirdd", args: ["mcp"], env: { HIRD_TICKET: "t-1" } } }, developerInstructions: "You are agent A." };
     });
     const forked = await r.provider.forkThread(src, { cwd: "/work/fixture" });
     assert.equal(forked, fx.fork.thread.id);
@@ -622,7 +622,7 @@ test("codex: native fork, with the mesh hook's config and developer instructions
     assert.equal(req.params.threadId, src);
     assert.equal(req.params.lastTurnId, undefined, "no running turn: fork everything");
     assert.equal(req.params.excludeTurns, true);
-    assert.deepEqual(req.params.config, { "mcp_servers.yaac": { command: "/opt/yaacd", args: ["mcp"], env: { YAAC_TICKET: "t-1" } } });
+    assert.deepEqual(req.params.config, { "mcp_servers.hird": { command: "/opt/hirdd", args: ["mcp"], env: { HIRD_TICKET: "t-1" } } });
     assert.equal(req.params.developerInstructions, "You are agent A.");
     assert.deepEqual(seen, [{ phase: "fork", thread: src, cwd: "/work/fixture" }]);
     r.fake.push(fx.forkStarted);
@@ -649,11 +649,11 @@ test("codex: the mesh hook reaches thread/start and thread/resume", async () => 
     idleThread(r.fake, THREAD_ID, { type: "notLoaded" });
     r.fake.handlers.set("thread/start", () => ({ thread: { id: THREAD_ID, status: { type: "idle" } } }));
     r.fake.handlers.set("turn/start", () => ({ turn: { id: TURN_ID, status: "inProgress" } }));
-    r.provider.setThreadSetupHook((req) => ({ config: { "mcp_servers.yaac": { command: "/x" } }, developerInstructions: `identity for ${req.phase}${req.spawnedBy ? `, worker of ${req.spawnedBy}` : ""}` }));
+    r.provider.setThreadSetupHook((req) => ({ config: { "mcp_servers.hird": { command: "/x" } }, developerInstructions: `identity for ${req.phase}${req.spawnedBy ? `, worker of ${req.spawnedBy}` : ""}` }));
     // A worker's parent reaches the hook before Codex has the thread's id (P442).
     await r.provider.startThread({ cwd: "/work/fixture", spawnedBy: "tg_a/t_lead" }, input("go"));
     const st = r.fake.requests("thread/start")[0]!.params;
-    assert.deepEqual(st.config, { "mcp_servers.yaac": { command: "/x" } });
+    assert.deepEqual(st.config, { "mcp_servers.hird": { command: "/x" } });
     assert.equal(st.developerInstructions, "identity for start, worker of tg_a/t_lead");
     await r.provider.dispose();
 
@@ -856,7 +856,7 @@ test("codex: control — not loaded is free; loaded elsewhere is in use; a forei
     assert.deepEqual(await r.provider.control("t1"), { external: false });
     status = { type: "idle" };
     const loaded = await r.provider.control("t1");
-    assert.equal(loaded.uncertain, true, "loaded on the daemon, not by yaacd: cannot tell, so in use");
+    assert.equal(loaded.uncertain, true, "loaded on the daemon, not by hirdd: cannot tell, so in use");
     status = { type: "active", activeFlags: [] };
     const busy = await r.provider.control("t1");
     assert.equal(busy.external, true);
@@ -864,7 +864,7 @@ test("codex: control — not loaded is free; loaded elsewhere is in use; a forei
     r.fake.push({ method: "thread/status/changed", params: { threadId: "t1", status: { type: "notLoaded" } } });
     await until(() => r.events.some((e) => e.type === "controlChanged" && !e.control.external && !e.control.uncertain));
 
-    // A thread yaacd holds; another client runs a turn in it.
+    // A thread hirdd holds; another client runs a turn in it.
     idleThread(r.fake, THREAD_ID);
     status = { type: "idle" };
     r.fake.handlers.set("thread/read", (p) => ({ thread: { id: p.threadId, status } }));
@@ -880,7 +880,7 @@ test("codex: control — not loaded is free; loaded elsewhere is in use; a forei
     await until(() => r.events.some((e) => e.type === "itemStarted" && e.item.id === "u-f"));
     const externalPrompt = r.events.find((e) => e.type === "itemStarted" && e.item.id === "u-f");
     assert.ok(externalPrompt?.type === "itemStarted" && externalPrompt.item.kind === "userMessage");
-    assert.deepEqual(externalPrompt.item.sentFrom, { type: "outsideYaac" });
+    assert.deepEqual(externalPrompt.item.sentFrom, { type: "outsideHird" });
     r.fake.push({ method: "item/started", params: { threadId: THREAD_ID, turnId: "foreign-1", item: {
       type: "userMessage", id: "injected", clientId: null, content: [{ type: "text", text: "unattributed context" }],
     } } });
@@ -902,7 +902,7 @@ test("codex: control — not loaded is free; loaded elsewhere is in use; a forei
     assert.notDeepEqual(after, { external: false }, "still open in the other client");
     // Once it ends, the holder is named by that turn and the thread can be taken over.
     assert.deepEqual(after, { external: true, holder: "another Codex client", holderIds: ["turn:foreign-1"] });
-    // After a takeover yaacd sends: Codex lets a second client rejoin a thread another client
+    // After a takeover hirdd sends: Codex lets a second client rejoin a thread another client
     // has loaded and start a turn in it (verified against codex app-server 0.170.0).
     const resumes = r.fake.requests("thread/resume").length;
     r.fake.handlers.set("thread/resume", (p) => ({ thread: { id: p.threadId, status: { type: "idle" }, cwd: "/work/fixture" }, model: "model-1" }));
@@ -927,7 +927,7 @@ test("codex: a busy thread (turn events or a broadcast status) is refused before
     await r.provider.startThread({ cwd: "/work/fixture" }, input("one"));
     r.fake.push({ method: "turn/completed", params: { threadId: THREAD_ID, turn: { id: TURN_ID, status: "completed", items: [] } } });
     await until(() => r.events.some((e) => e.type === "turnCompleted"));
-    // Another client starts a turn; yaacd's turn/start (racing it) is joined into it.
+    // Another client starts a turn; hirdd's turn/start (racing it) is joined into it.
     r.fake.push({ method: "turn/started", params: { threadId: THREAD_ID, turn: { id: "other-turn", status: "inProgress" } } });
     await until(() => r.events.some((e) => e.type === "turnStarted" && e.turnId === "other-turn"));
     await assert.rejects(r.provider.startTurn(THREAD_ID, input("two"), {}), (e: unknown) => e instanceof Error);
@@ -1091,7 +1091,7 @@ test("codex backend: codex is found off PATH, in ~/.local/bin, as a non-login ws
     // An explicit program in the instance's environment wins.
     const explicit = fakeCodexBin(path.join(dir, "elsewhere"));
     const log3: ExecLog = [];
-    const p3 = homeProvider(dir, scriptedExec({ "--version": ok, "app-server daemon --help": tooOld }, log3), undefined, { YAAC_CODEX_EXECUTABLE: explicit });
+    const p3 = homeProvider(dir, scriptedExec({ "--version": ok, "app-server daemon --help": tooOld }, log3), undefined, { HIRD_CODEX_EXECUTABLE: explicit });
     await p3.probe();
     await p3.dispose();
     assert.equal(log3[0]!.file, explicit);
@@ -1179,7 +1179,7 @@ test("codex backend: an explicit socket is connect-only; distinct failure reason
 });
 
 test("codex: the server version comes from its user agent; the key is Thread.id", () => {
-  assert.equal(serverVersion("yaacd/0.171.0 (Ubuntu 24.4.0; x86_64) WindowsTerminal (yaacd; 0.1.0)"), "0.171.0");
+  assert.equal(serverVersion("hirdd/0.171.0 (Ubuntu 24.4.0; x86_64) WindowsTerminal (hirdd; 0.1.0)"), "0.171.0");
   assert.equal(serverVersion(undefined), null);
 });
 
@@ -1252,7 +1252,7 @@ test("codex modes: each says how much it allows unasked, and a thread shows the 
       const expected = m.sandbox === "read-only" ? "ask" : m.sandbox === "workspace-write" ? "workspace" : "full";
       assert.equal(autonomy[m.id], expected, m.id);
     }
-    // The YAAC permission tier of each (P437): read-only asks before editing, so it is Ask.
+    // The HIRD permission tier of each (P437): read-only asks before editing, so it is Ask.
     const tier = Object.fromEntries(probe.modes.map((m) => [m.id, m.tier]));
     for (const m of CODEX_MODES) {
       const expected = m.sandbox === "read-only" ? "ask" : m.sandbox === "workspace-write" ? "auto" : "fullAccess";
@@ -1525,7 +1525,7 @@ test("P344 codex: thread/shellCommand, then turn/start with empty input once the
       return { turn: { id: ANSWER, status: "inProgress", items: [] } };
     });
     const turn = await r.provider.shellCommand!(THREAD_ID, "ls -la", {}, "op-1");
-    assert.equal(turn, SHELL, "the YAAC turn is the shell turn");
+    assert.equal(turn, SHELL, "the HIRD turn is the shell turn");
     r.fake.push({ method: "item/started", params: { threadId: THREAD_ID, turnId: SHELL, item: userShellItem("inProgress") } });
     r.fake.push({ method: "item/commandExecution/outputDelta", params: { threadId: THREAD_ID, turnId: SHELL, itemId: "cmd-ush", delta: "total 0\n" } });
     r.fake.push({ method: "item/completed", params: { threadId: THREAD_ID, turnId: SHELL, item: userShellItem("completed", { aggregatedOutput: "total 0\n", exitCode: 0, durationMs: 12 }) } });
@@ -1615,17 +1615,17 @@ test("codex attaches the foreground question server separately and reports the n
     r.provider.attachMesh({ open: () => ({
       ticket: "ticket", identity: "You are a worker", toolTimeoutSec: 60,
       bind: () => {}, call: async () => ({ text: "", isError: false }), inProcessServer: () => null,
-      stdio: () => ({ command: "/fixture/yaacd", args: ["mcp"], env: { YAAC_MCP_TICKET: "ticket" } }),
+      stdio: () => ({ command: "/fixture/hirdd", args: ["mcp"], env: { HIRD_MCP_TICKET: "ticket" } }),
     }) });
     r.fake.handlers.set("thread/start", () => ({ thread: { id: THREAD_ID, status: { type: "idle" } } }));
     r.fake.handlers.set("turn/start", () => ({ turn: { id: TURN_ID, status: "inProgress" } }));
     await r.provider.startThread({ cwd: "/work/fixture" }, input("go"));
     const start = r.fake.requests("thread/start")[0]!.params;
-    assert.equal(start.config["mcp_servers.yaac"].tool_timeout_sec, 60);
-    assert.equal(start.config["mcp_servers.yaac_questions"].tool_timeout_sec, Number.MAX_SAFE_INTEGER);
-    assert.equal(start.config["mcp_servers.yaac_questions"].env.YAAC_MCP_QUESTIONS, "1");
+    assert.equal(start.config["mcp_servers.hird"].tool_timeout_sec, 60);
+    assert.equal(start.config["mcp_servers.hird_questions"].tool_timeout_sec, Number.MAX_SAFE_INTEGER);
+    assert.equal(start.config["mcp_servers.hird_questions"].env.HIRD_MCP_QUESTIONS, "1");
     assert.equal(start.config["features.default_mode_request_user_input"], undefined);
-    assert.match(start.developerInstructions, /Default mode, call `mcp__yaac_questions__ask_user_questions`/);
+    assert.match(start.developerInstructions, /Default mode, call `mcp__hird_questions__ask_user_questions`/);
     assert.match(start.developerInstructions, /deferred, look it up by name using tool discovery/);
     assert.match(start.developerInstructions, /Plan mode, use the native `request_user_input`/);
     assert.match(start.developerInstructions, /wait for the answer/);

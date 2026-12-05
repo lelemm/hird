@@ -1,7 +1,7 @@
 #!/bin/sh
-# Removes a YAAC install made by install.sh for the current user (docs/17-updates.md rule 6,
-# docs/install.md). It stops the hub on this computer through the app (`yaac hub --retire`),
-# removes only the files listed in $XDG_DATA_HOME/yaac/installed-files, and keeps settings,
+# Removes a HIRD install made by install.sh for the current user (docs/17-updates.md rule 6,
+# docs/install.md). It stops the hub on this computer through the app (`hird hub --retire`),
+# removes only the files listed in $XDG_DATA_HOME/hird/installed-files, and keeps settings,
 # hubs and agent data unless --purge is given and confirmed.
 set -eu
 
@@ -12,7 +12,7 @@ usage: uninstall.sh [--purge [--yes]]
 Stops the hub on this computer, if there is one, and removes the files install.sh added.
 Settings, saved hubs, conversations and target credentials are kept.
 
-  --purge   also delete YAAC's settings and data on this computer (asks first)
+  --purge   also delete HIRD's settings and data on this computer (asks first)
   --yes     with --purge: do not ask
 EOF
 }
@@ -31,27 +31,27 @@ done
 die() { printf 'uninstall.sh: %s\n' "$*" >&2; exit 1; }
 say() { printf '%s\n' "$*"; }
 
-[ "$(id -u)" -ne 0 ] || die "run this as the user YAAC was installed for, not as root."
+[ "$(id -u)" -ne 0 ] || die "run this as the user HIRD was installed for, not as root."
 [ -n "${HOME:-}" ] || die "HOME is not set."
 
 data=${XDG_DATA_HOME:-$HOME/.local/share}
 config=${XDG_CONFIG_HOME:-$HOME/.config}
-data_dir=${YAAC_DATA_DIR:-$data/yaac}
-config_dir=${YAAC_CONFIG_DIR:-$config/yaac}
-list=$data/yaac/installed-files
+data_dir=${HIRD_DATA_DIR:-$data/hird}
+config_dir=${HIRD_CONFIG_DIR:-$config/hird}
+list=$data/hird/installed-files
 unit_dir=$config/systemd/user
-unit=$unit_dir/yaac-hub.service
-login_entry=$config/autostart/yaac-hub.desktop
-if [ -n "${YAAC_RUNTIME_DIR:-}" ]; then
-    socket=$YAAC_RUNTIME_DIR/hub.sock
+unit=$unit_dir/hird-hub.service
+login_entry=$config/autostart/hird-hub.desktop
+if [ -n "${HIRD_RUNTIME_DIR:-}" ]; then
+    socket=$HIRD_RUNTIME_DIR/hub.sock
 elif [ -n "${XDG_RUNTIME_DIR:-}" ]; then
-    socket=$XDG_RUNTIME_DIR/yaac/hub.sock
+    socket=$XDG_RUNTIME_DIR/hird/hub.sock
 else
     socket=$data_dir/run/hub.sock
 fi
 
 if [ "$purge" -eq 1 ] && [ "$yes" -eq 0 ]; then
-    say "--purge deletes YAAC's settings and data on this computer:"
+    say "--purge deletes HIRD's settings and data on this computer:"
     say "  $config_dir"
     say "  $data_dir"
     say "This includes saved hubs, conversations kept by a hub here, and target credentials."
@@ -67,9 +67,9 @@ fi
 
 bin=
 if [ -f "$list" ]; then
-    bin=$(grep '^/.*/bin/yaac$' "$list" | head -n 1 || true)
+    bin=$(grep '^/.*/bin/hird$' "$list" | head -n 1 || true)
 fi
-[ -n "$bin" ] || bin=$HOME/.local/bin/yaac
+[ -n "$bin" ] || bin=$HOME/.local/bin/hird
 
 # --- The hub on this computer ---------------------------------------------------------------
 
@@ -98,19 +98,19 @@ if [ "$hub_here" -eq 1 ] && [ ! -f "$data_dir/moved.json" ]; then
     fi
 fi
 # Fallback for what the app could not remove (or an install without its binary): only the
-# unit files YAAC writes. A user's own drop-ins stay.
-if [ -e "$unit" ] || [ -e "$unit_dir/yaac-hub-rollback.service" ]; then
+# unit files HIRD writes. A user's own drop-ins stay.
+if [ -e "$unit" ] || [ -e "$unit_dir/hird-hub-rollback.service" ]; then
     if has_systemd; then
-        systemctl --user disable --now yaac-hub.service >/dev/null 2>&1 || true
-        systemctl --user disable yaac-hub-rollback.service >/dev/null 2>&1 || true
+        systemctl --user disable --now hird-hub.service >/dev/null 2>&1 || true
+        systemctl --user disable hird-hub-rollback.service >/dev/null 2>&1 || true
         hub_stopped=1
     fi
-    rm -f -- "$unit" "$unit_dir/yaac-hub-rollback.service" \
-        "$unit_dir/yaac-hub.service.d/60-yaac-rollback.conf" \
-        "$unit_dir/yaac-hub.service.d/90-yaac-keep-agents.conf"
-    rmdir -- "$unit_dir/yaac-hub.service.d" 2>/dev/null || true
+    rm -f -- "$unit" "$unit_dir/hird-hub-rollback.service" \
+        "$unit_dir/hird-hub.service.d/60-hird-rollback.conf" \
+        "$unit_dir/hird-hub.service.d/90-hird-keep-agents.conf"
+    rmdir -- "$unit_dir/hird-hub.service.d" 2>/dev/null || true
     if [ -n "${XDG_RUNTIME_DIR:-}" ]; then
-        rm -f -- "$XDG_RUNTIME_DIR/systemd/user/yaac-hub.service.d/50-yaac-update.conf"
+        rm -f -- "$XDG_RUNTIME_DIR/systemd/user/hird-hub.service.d/50-hird-update.conf"
     fi
     if has_systemd; then
         systemctl --user daemon-reload >/dev/null 2>&1 || true
@@ -136,7 +136,7 @@ if [ -f "$list" ]; then
             '#'* | '') continue ;;
         esac
         case $path in
-            /*/bin/yaac | /*/applications/yaac.desktop | /*/hicolor/scalable/apps/yaac.svg | /*/yaac/uninstall.sh) ;;
+            /*/bin/hird | /*/applications/hird.desktop | /*/hicolor/scalable/apps/hird.svg | /*/hird/uninstall.sh) ;;
             *) say "Skipping $path: not a file install.sh writes."; continue ;;
         esac
         if [ -f "$path" ] || [ -L "$path" ]; then
@@ -153,7 +153,7 @@ if [ -f "$list" ]; then
         gtk-update-icon-cache -q -f -t "$data/icons/hicolor" 2>/dev/null || true
     fi
 else
-    say "No $list: install.sh did not install YAAC for this user, so no program files were removed."
+    say "No $list: install.sh did not install HIRD for this user, so no program files were removed."
 fi
 
 # --- Data -----------------------------------------------------------------------------------
@@ -164,15 +164,15 @@ if [ "$purge" -eq 1 ]; then
 else
     # The installed-files list and uninstaller are gone; an empty data directory left behind
     # by install.sh alone goes too.
-    rmdir -- "$data/yaac" 2>/dev/null || true
+    rmdir -- "$data/hird" 2>/dev/null || true
     if [ -e "$config_dir" ] || [ -e "$data_dir" ]; then
         say "Kept your settings and data in $config_dir and $data_dir (run with --purge to delete them)."
     fi
 fi
-if [ -d "${YAAC_HOME:-$HOME/.yaac}" ]; then
-    say "Kept ${YAAC_HOME:-$HOME/.yaac}: the agent daemon a hub uses to run agents on this computer, maybe a hub elsewhere. Delete it by hand if no hub uses this computer as a target."
+if [ -d "${HIRD_HOME:-$HOME/.hird}" ]; then
+    say "Kept ${HIRD_HOME:-$HOME/.hird}: the agent daemon a hub uses to run agents on this computer, maybe a hub elsewhere. Delete it by hand if no hub uses this computer as a target."
 fi
-say "Hubs on other computers were not touched; remove YAAC there on each computer."
+say "Hubs on other computers were not touched; remove HIRD there on each computer."
 if [ "$removed" -eq 1 ]; then
-    say "YAAC was removed."
+    say "HIRD was removed."
 fi

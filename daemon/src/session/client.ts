@@ -115,7 +115,7 @@ export class ClientSession implements SessionHandler, ClientLink {
   }
 
   async handle(method: string, raw: unknown): Promise<unknown> {
-    if (this.hooks.isStopping()) throw new RpcError("internal_error", "yaacd is stopping");
+    if (this.hooks.isStopping()) throw new RpcError("internal_error", "hirdd is stopping");
     const p = obj(raw);
     const threadId = typeof p.threadId === "string" ? p.threadId : typeof p.source === "string" ? p.source : null;
     const info = METHOD_INFO[method as keyof typeof METHOD_INFO];
@@ -415,7 +415,7 @@ export class ClientSession implements SessionHandler, ClientLink {
         if (extra) return extra(this, p);
         throw new RpcError(
           "method_not_found",
-          method.startsWith(MESH_PREFIX) ? `${method} is not available in this build of yaacd` : `unknown method ${method}`,
+          method.startsWith(MESH_PREFIX) ? `${method} is not available in this build of hirdd` : `unknown method ${method}`,
         );
       }
     }

@@ -1,13 +1,13 @@
 #!/bin/sh
-# Builds the Windows installer, dist/windows/YAAC-Setup-<version>.exe, from WSL.
+# Builds the Windows installer, dist/windows/HIRD-Setup-<version>.exe, from WSL.
 #
-#   scripts/build-installer.sh              release yaac.exe (scripts/build-windows.sh), then setup
-#   scripts/build-installer.sh --no-build   package the dist/windows/yaac.exe already built
+#   scripts/build-installer.sh              release hird.exe (scripts/build-windows.sh), then setup
+#   scripts/build-installer.sh --no-build   package the dist/windows/hird.exe already built
 #
 # Needs what scripts/build-windows.sh needs, plus Inno Setup 6 on the Windows side, reached
 # through WSL interop. ISCC.exe is looked for in $ISCC, then in the per-user install
 # (%LOCALAPPDATA%\Programs\Inno Setup 6, what `winget install JRSoftware.InnoSetup --scope user`
-# makes), then in Program Files. Every path and the version are passed to installer/yaac.iss
+# makes), then in Program Files. Every path and the version are passed to installer/hird.iss
 # as /D defines, so the script holds no path of its own. See docs/install.md.
 set -eu
 
@@ -30,12 +30,12 @@ numeric=${version%%[-+]*} # the Windows file version takes digits and dots only
 if [ "$build" = 1 ]; then
   "$root/scripts/build-windows.sh"
 fi
-[ -f "$out/yaac.exe" ] || { echo "$out/yaac.exe is missing: run scripts/build-windows.sh" >&2; exit 1; }
+[ -f "$out/hird.exe" ] || { echo "$out/hird.exe is missing: run scripts/build-windows.sh" >&2; exit 1; }
 # The build id the exe was made with (scripts/build-windows.sh writes it beside the exe), so
 # the installer carries the same one: `<version>+<id>`, file version `<numeric>.<id>`.
 id=$(tr -cd '0-9' <"$out/build-id" 2>/dev/null || true)
 [ -n "$id" ] || { echo "$out/build-id is missing: rebuild with scripts/build-windows.sh" >&2; exit 1; }
-grep -qF "$version+$id" "$out/yaacd.mjs" || { echo "The staged yaacd bundle is missing or from another build: run scripts/build-windows.sh" >&2; exit 1; }
+grep -qF "$version+$id" "$out/hirdd.mjs" || { echo "The staged hirdd bundle is missing or from another build: run scripts/build-windows.sh" >&2; exit 1; }
 sh "$root/scripts/stage-windows-runtime.sh" "$out"
 sh "$root/scripts/stage-windows-software-gl.sh" "$out"
 version="$version+$id"
@@ -43,7 +43,7 @@ numeric="$numeric.$id"
 
 # The icon build.rs drew for the exe's resources (same drawing as the window's icon), copied
 # beside the exe by scripts/build-windows.sh.
-icon="$out/yaac.ico"
+icon="$out/hird.ico"
 [ -f "$icon" ] || { echo "$icon is missing: rebuild with scripts/build-windows.sh" >&2; exit 1; }
 
 iscc=${ISCC:-}
@@ -60,7 +60,7 @@ fi
   exit 1
 }
 
-setup="$out/YAAC-Setup-$version.exe"
+setup="$out/HIRD-Setup-$version.exe"
 rm -f "$setup"
 "$iscc" /Q \
   "/DAppVersion=$version" \
@@ -68,7 +68,7 @@ rm -f "$setup"
   "/DSourceDir=$(wslpath -w "$out")" \
   "/DIconFile=$(wslpath -w "$icon")" \
   "/DOutputDir=$(wslpath -w "$out")" \
-  "$(wslpath -w "$root/installer/yaac.iss")"
+  "$(wslpath -w "$root/installer/hird.iss")"
 [ -f "$setup" ] || { echo "ISCC did not write $setup" >&2; exit 1; }
 size=$(wc -c <"$setup")
 echo "built $setup ($size bytes)"

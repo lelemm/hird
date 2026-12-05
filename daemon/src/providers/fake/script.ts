@@ -31,7 +31,7 @@ export type Step =
   | { k: "expire"; ms: number }
   /** Reports the input the provider was handed: each image (path, media type) and file (path, name). */
   | { k: "inputs" }
-  /** A call of a `yaac` mesh tool (README.md): `args` is resolved when the step runs. */
+  /** A call of a `hird` mesh tool (README.md): `args` is resolved when the step runs. */
   | { k: "mesh"; tool: string; args: string; form: "json" | "send" | "spawn" | "kv" | "positional" };
 
 export interface Script {

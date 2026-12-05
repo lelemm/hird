@@ -9,18 +9,18 @@ transcribe, on any connected target, serves any composer (a thread's of any harn
 new-thread draft's); the hub chooses which. Voice calls stay bound to the thread's own harness
 ([voice-call.md](voice-call.md), unchanged). User-facing behaviour:
 [07-ui.md](../07-ui.md#voice-input). This file is the **shared contract**; the Rust types in
-`crates/yaac-protocol/src/types/voice.rs` are its source of truth, and the TypeScript in
-`daemon/src/protocol/generated/` is generated from them (`cargo run -p yaac-protocol --bin
-yaac-protocol-gen`), never hand-edited.
+`crates/hird-protocol/src/types/voice.rs` are its source of truth, and the TypeScript in
+`daemon/src/protocol/generated/` is generated from them (`cargo run -p hird-protocol --bin
+hird-protocol-gen`), never hand-edited.
 
 ## Rules that do not bend
 
-- **Audio is never journaled or written to disk** — not by the client, the hub, or `yaacd`.
+- **Audio is never journaled or written to disk** — not by the client, the hub, or `hirdd`.
   It lives in memory only while it is being forwarded. Log byte counts, never bytes.
 - **The transcript lands only in the composer draft.** It is never sent automatically and is
   never shown as the user's message until the user sends it. It is not a journal event.
 - **One connection** (invariant 1): the audio is data frames on the target's existing stream;
-  nothing new is opened by the hub. (What `yaacd` does towards the harness — the Claude CLI's
+  nothing new is opened by the hub. (What `hirdd` does towards the harness — the Claude CLI's
   own stdin, Codex's daemon socket — is that provider's existing channel.)
 - **Capabilities, not kinds** (invariant 4): the microphone is enabled when some connected
   target has an instance with the `transcription` capability (and a format); the choice reads
@@ -35,7 +35,7 @@ yaac-protocol-gen`), never hand-edited.
 
 | Where | Name | Meaning |
 | --- | --- | --- |
-| `initialize` → `features` | `transcription` | This `yaacd` implements the instance-addressed `voice/*`. Without it the hub's dialect folds `transcription` out of every capability set, so none of its instances is chosen. |
+| `initialize` → `features` | `transcription` | This `hirdd` implements the instance-addressed `voice/*`. Without it the hub's dialect folds `transcription` out of every capability set, so none of its instances is chosen. |
 | `ProviderDescriptor.capabilities` | `transcription` | The instance can transcribe **now** (signed in, allowed, harness new enough). |
 | `ProviderDescriptor.transcription` | `TranscriptionOffer` | `{ format? , unavailable? }`. `format` (`{ format: "pcm16le", sampleRate, channels, maxSeconds? }`, what to record) with the capability; `unavailable` (why not, for the user) when the instance has a voice surface that is not ready. Absent: no voice surface. |
 
@@ -48,13 +48,13 @@ client cannot produce counts as unavailable.
 **Feature name.** The first contract (P382) used the feature and capability `voiceInput` with a
 thread-addressed `voice/start { threadId }`. The semantics changed (an instance is addressed, the
 thread is optional), so the feature has a new name, `transcription`, following
-[09-compatibility](../09-compatibility.md): a `yaacd` that only advertises `voiceInput` simply
+[09-compatibility](../09-compatibility.md): a `hirdd` that only advertises `voiceInput` simply
 has no transcriber for a newer hub. Neither shape was released, so `voiceInput` is gone from
 the types rather than kept beside it.
 
 ## Choosing the transcriber
 
-`yaac_protocol::transcription::choose` — one pure function, called by the hub when a window
+`hird_protocol::transcription::choose` — one pure function, called by the hub when a window
 starts a dictation and by the window beforehand, to show the mic and say who will transcribe.
 Over the connected targets' descriptors (capabilities already folded), first match wins:
 
@@ -79,13 +79,13 @@ language*, else the computer's display language. The window passes it as `langua
 - **Claude `dictate`** (2.1.330): `start` takes `language`, "the language spoken, as a code
   (en, pt-BR) or a name" — passed as is.
 - **Claude `voice_stream` fallback** (P390): the `language` query parameter, which takes a
-  two-letter code; yaacd maps the tag to its base language (`pt-BR` → `pt`) and sends `en` for
+  two-letter code; hirdd maps the tag to its base language (`pt-BR` → `pt`) and sends `en` for
   one it does not list (`providers/claude/voice-stream.ts` `voiceLanguage`).
 - **Codex transcription** (0.172.0): no field. The v2 transcription session (`type:
   "transcription"`) Codex builds carries no language, and `thread/realtime/start` has none, so
   the language is ignored there and Codex's transcriber detects it.
 
-## Methods (yaacd ⇄ host, additive feature `transcription`)
+## Methods (hirdd ⇄ host, additive feature `transcription`)
 
 | Method | Direction | Params → Result |
 | --- | --- | --- |
@@ -131,10 +131,10 @@ cancelled. `voice/*` is refused through `hub/request` ("use the hub voice method
 
 | Worker | Scope |
 | --- | --- |
-| **V1** (contract + hub) | `yaac-protocol` types, feature, generated TS; hub relay (`crates/yaac-hub/src/core/voice.rs`) and tests; `yaac-core` client calls and dictation state (no UI); docs 03/04/07/decisions. |
-| **V2** (yaacd, Claude) | `daemon/src/providers/claude`: report `voiceInput` (now `transcription` on the instance, P392) (format 16 kHz mono pcm16le, `maxSeconds: 120`) when the `dictate` surface answers; drive `dictate start/audio/stop/cancel` (≤ 2 s of audio per `audio`, a request at least every 15 s); map `interim`/`text` to `voice/transcript`; refusals to the errors above. |
-| **V3** (yaacd, Codex) | `daemon/src/providers/codex`: report `voiceInput` (now `transcription` on the instance, P392) from the app-server's experimental realtime surface; `thread/realtime/start` (`outputModality: "text"`, `clientManagedHandoffs: true`, no `model`), `appendAudio` (base64 chunks), `stop`; collect the user-role `transcript/delta`/`done` into `voice/transcript`; never let realtime start a turn. Shared `voice/*` handling in `yaacd` (stream registry, credit, `bytes` wait, `voice/ended`, advertising `features: ["voiceInput"]`) is V3's unless V2 lands it first — coordinate. |
+| **V1** (contract + hub) | `hird-protocol` types, feature, generated TS; hub relay (`crates/hird-hub/src/core/voice.rs`) and tests; `hird-core` client calls and dictation state (no UI); docs 03/04/07/decisions. |
+| **V2** (hirdd, Claude) | `daemon/src/providers/claude`: report `voiceInput` (now `transcription` on the instance, P392) (format 16 kHz mono pcm16le, `maxSeconds: 120`) when the `dictate` surface answers; drive `dictate start/audio/stop/cancel` (≤ 2 s of audio per `audio`, a request at least every 15 s); map `interim`/`text` to `voice/transcript`; refusals to the errors above. |
+| **V3** (hirdd, Codex) | `daemon/src/providers/codex`: report `voiceInput` (now `transcription` on the instance, P392) from the app-server's experimental realtime surface; `thread/realtime/start` (`outputModality: "text"`, `clientManagedHandoffs: true`, no `model`), `appendAudio` (base64 chunks), `stop`; collect the user-role `transcript/delta`/`done` into `voice/transcript`; never let realtime start a turn. Shared `voice/*` handling in `hirdd` (stream registry, credit, `bytes` wait, `voice/ended`, advertising `features: ["voiceInput"]`) is V3's unless V2 lands it first — coordinate. |
 | *Landed (V2)* | The shared `voice/*` handling is `daemon/src/voice/` (`VoiceSessions`: stream registry, credit, the `bytes` wait with a 3 s grace, one dictation per thread, `voice/ended` last) and `features: ["voiceInput"]` (now `["transcription"]`, P392). A provider implements `HarnessProvider.startDictation` returning a `Dictation`; an optional `accepted` promise makes `voice/start` answer only once the harness accepted, so a refusal (`DictationRefused`) is the start's error. |
-| *Transcription service (P392)* | Protocol: `transcription` feature/capability, `TranscriptionOffer` on descriptors, instance-addressed `voice/start`, `HubVoiceStart*`, `transcription::choose` (unit tests). Hub: per-connection transcriber list from `provider/list`/`provider/updated`, choice on `hub/voice/start` (`crates/yaac-hub/tests/voice.rs`: own target preferred, another target's transcriber, none → reason). `yaacd`: descriptors from each provider's probe, `startDictation(opts, events)` with no thread, the fake's `FAKE_TRANSCRIBE` (`daemon/test/transcription.test.ts`). `yaac-core`: `voice::transcriber`, dictations keyed by composer (`DraftRef`). Controller: the `voice` object on every composer, `transcriber` and `unavailable` fields, the status "Dictating with …" (`view_controller::composer` tests: a Codex thread through Claude, a draft). |
-| *Claude fallback (P390)* | After the `dictate` probe fails, the direct `voice_stream` path resolves Claude Code's current access token dynamically from the CLI's own source. YAAC has no token setting or persisted copy. `daemon/test/claude-voice-stream.test.ts` checks the request shape and transcript lifecycle with a fake local WebSocket server. |
-| **V4** (clients) | Desktop, Android, controller: mic button per [07-ui.md](../07-ui.md#voice-input), recording at the reported format, streaming under credit, interim text in place, insertion at the caret. Uses the `yaac-core` calls V1 adds. |
+| *Transcription service (P392)* | Protocol: `transcription` feature/capability, `TranscriptionOffer` on descriptors, instance-addressed `voice/start`, `HubVoiceStart*`, `transcription::choose` (unit tests). Hub: per-connection transcriber list from `provider/list`/`provider/updated`, choice on `hub/voice/start` (`crates/hird-hub/tests/voice.rs`: own target preferred, another target's transcriber, none → reason). `hirdd`: descriptors from each provider's probe, `startDictation(opts, events)` with no thread, the fake's `FAKE_TRANSCRIBE` (`daemon/test/transcription.test.ts`). `hird-core`: `voice::transcriber`, dictations keyed by composer (`DraftRef`). Controller: the `voice` object on every composer, `transcriber` and `unavailable` fields, the status "Dictating with …" (`view_controller::composer` tests: a Codex thread through Claude, a draft). |
+| *Claude fallback (P390)* | After the `dictate` probe fails, the direct `voice_stream` path resolves Claude Code's current access token dynamically from the CLI's own source. HIRD has no token setting or persisted copy. `daemon/test/claude-voice-stream.test.ts` checks the request shape and transcript lifecycle with a fake local WebSocket server. |
+| **V4** (clients) | Desktop, Android, controller: mic button per [07-ui.md](../07-ui.md#voice-input), recording at the reported format, streaming under credit, interim text in place, insertion at the caret. Uses the `hird-core` calls V1 adds. |

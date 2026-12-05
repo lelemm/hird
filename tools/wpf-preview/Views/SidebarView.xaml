@@ -1,21 +1,21 @@
-<UserControl x:Class="Yaac.WpfPreview.Views.SidebarView"
+<UserControl x:Class="Hird.WpfPreview.Views.SidebarView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:local="clr-namespace:Yaac.WpfPreview.Views"
-             xmlns:preview="clr-namespace:Yaac.WpfPreview"
+             xmlns:local="clr-namespace:Hird.WpfPreview.Views"
+             xmlns:preview="clr-namespace:Hird.WpfPreview"
              xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
-             Loaded="OnLoaded" Background="{DynamicResource YaacPanel}"
-             Foreground="{DynamicResource YaacText}">
+             Loaded="OnLoaded" Background="{DynamicResource HirdPanel}"
+             Foreground="{DynamicResource HirdText}">
   <UserControl.Resources>
     <BooleanToVisibilityConverter x:Key="SidebarBooleanVisibility" />
 
     <Style x:Key="SidebarLabel" TargetType="TextBlock">
-      <Setter Property="Foreground" Value="{DynamicResource YaacText}" />
+      <Setter Property="Foreground" Value="{DynamicResource HirdText}" />
       <Setter Property="TextTrimming" Value="CharacterEllipsis" />
       <Setter Property="VerticalAlignment" Value="Center" />
     </Style>
     <Style x:Key="SidebarQuietLabel" TargetType="TextBlock" BasedOn="{StaticResource SidebarLabel}">
-      <Setter Property="Foreground" Value="{DynamicResource YaacMuted}" />
+      <Setter Property="Foreground" Value="{DynamicResource HirdMuted}" />
       <Setter Property="FontSize" Value="11" />
     </Style>
     <Style x:Key="SidebarOptionalLabel" TargetType="TextBlock" BasedOn="{StaticResource SidebarQuietLabel}">
@@ -26,13 +26,13 @@
         </Trigger>
       </Style.Triggers>
     </Style>
-    <Style x:Key="SidebarHeaderButton" TargetType="Button" BasedOn="{StaticResource YaacQuietButton}">
+    <Style x:Key="SidebarHeaderButton" TargetType="Button" BasedOn="{StaticResource HirdQuietButton}">
       <Setter Property="Width" Value="{DynamicResource Design.row.iconHit}" />
       <Setter Property="Height" Value="{DynamicResource Design.row.iconHit}" />
       <Setter Property="Padding" Value="0" />
-      <Setter Property="FontFamily" Value="{DynamicResource YaacIconFont}" />
+      <Setter Property="FontFamily" Value="{DynamicResource HirdIconFont}" />
       <Setter Property="FontSize" Value="{DynamicResource Design.row.icon}" />
-      <Setter Property="Foreground" Value="{DynamicResource YaacMuted}" />
+      <Setter Property="Foreground" Value="{DynamicResource HirdMuted}" />
       <Setter Property="VerticalAlignment" Value="Center" />
       <Setter Property="shell:WindowChrome.IsHitTestVisibleInChrome" Value="True" />
     </Style>
@@ -48,7 +48,7 @@
         </MultiDataTrigger>
       </Style.Triggers>
     </Style>
-    <Style x:Key="SidebarSmallButton" TargetType="Button" BasedOn="{StaticResource YaacQuietButton}">
+    <Style x:Key="SidebarSmallButton" TargetType="Button" BasedOn="{StaticResource HirdQuietButton}">
       <Setter Property="MinHeight" Value="22" />
       <Setter Property="MinWidth" Value="22" />
       <Setter Property="Padding" Value="5,0" />
@@ -106,23 +106,23 @@
                   <Border x:Name="EyeFace" Height="{DynamicResource Design.control.heightSmall}" VerticalAlignment="Center"
                           CornerRadius="{DynamicResource Design.radius.control.corners}" Padding="{DynamicResource Design.control.padXSmall.horizontal}">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                      <TextBlock x:Name="EyeGlyph" Text="{DynamicResource Design.icons.eye}" FontFamily="{DynamicResource YaacIconFont}"
-                                 FontSize="{DynamicResource Design.row.icon}" Width="{DynamicResource Design.row.icon}" Foreground="{DynamicResource YaacMuted}"
+                      <TextBlock x:Name="EyeGlyph" Text="{DynamicResource Design.icons.eye}" FontFamily="{DynamicResource HirdIconFont}"
+                                 FontSize="{DynamicResource Design.row.icon}" Width="{DynamicResource Design.row.icon}" Foreground="{DynamicResource HirdMuted}"
                                  Margin="{DynamicResource Design.space.xs.right}" VerticalAlignment="Center" />
                       <TextBlock x:Name="EyeNumber" Text="{Binding State.SessionCount}" FontSize="{DynamicResource Design.type.caption.size}"
-                                 Foreground="{DynamicResource YaacMuted}" VerticalAlignment="Center" />
+                                 Foreground="{DynamicResource HirdMuted}" VerticalAlignment="Center" />
                     </StackPanel>
                   </Border>
                 </Grid>
                 <ControlTemplate.Triggers>
                   <DataTrigger Binding="{Binding State.SessionsRevealed}" Value="True">
-                    <Setter TargetName="EyeFace" Property="Background" Value="{DynamicResource YaacHover}" />
+                    <Setter TargetName="EyeFace" Property="Background" Value="{DynamicResource HirdHover}" />
                   </DataTrigger>
                   <Trigger Property="IsMouseOver" Value="True">
-                    <Setter TargetName="EyeFace" Property="Background" Value="{DynamicResource YaacHover}" />
+                    <Setter TargetName="EyeFace" Property="Background" Value="{DynamicResource HirdHover}" />
                   </Trigger>
                   <Trigger Property="IsPressed" Value="True">
-                    <Setter TargetName="EyeFace" Property="Background" Value="{DynamicResource YaacPressed}" />
+                    <Setter TargetName="EyeFace" Property="Background" Value="{DynamicResource HirdPressed}" />
                   </Trigger>
                 </ControlTemplate.Triggers>
               </ControlTemplate>
@@ -154,10 +154,10 @@
           <Setter TargetName="Toggle" Property="Height" Value="{DynamicResource Design.row.one}" />
         </DataTrigger>
         <DataTrigger Binding="{Binding IsMenuOpen}" Value="True">
-          <Setter TargetName="Header" Property="Background" Value="{DynamicResource YaacRaised}" />
+          <Setter TargetName="Header" Property="Background" Value="{DynamicResource HirdRaised}" />
         </DataTrigger>
         <DataTrigger Binding="{Binding IsDropTarget}" Value="True">
-          <Setter TargetName="Header" Property="Background" Value="{DynamicResource YaacSelected}" />
+          <Setter TargetName="Header" Property="Background" Value="{DynamicResource HirdSelected}" />
         </DataTrigger>
       </DataTemplate.Triggers>
     </DataTemplate>
@@ -169,7 +169,7 @@
                 CornerRadius="{DynamicResource Design.radius.control.corners}"
                 BorderThickness="{DynamicResource Design.line.hairline.thickness}" />
         <Border x:Name="MultiBar" Width="3" CornerRadius="1.5" Margin="1,4,0,4"
-                HorizontalAlignment="Left" Background="{DynamicResource YaacText}" Visibility="Collapsed" />
+                HorizontalAlignment="Left" Background="{DynamicResource HirdText}" Visibility="Collapsed" />
         <Grid Margin="{DynamicResource Design.row.padX.horizontal}">
           <Grid.RowDefinitions>
             <RowDefinition Height="{DynamicResource Design.row.padY.grid}" />
@@ -187,20 +187,20 @@
             </Grid.ColumnDefinitions>
             <TextBlock x:Name="Mark" Text="{Binding State.Mark}"
                        FontSize="12" FontWeight="SemiBold"
-                       Foreground="{DynamicResource YaacMuted}"
+                       Foreground="{DynamicResource HirdMuted}"
                        VerticalAlignment="Center" HorizontalAlignment="Center" />
             <preview:RunningSpinner x:Name="RowSpinner" Visibility="Collapsed"
                                     Width="{DynamicResource Design.mark.row}" Height="{DynamicResource Design.mark.row}"
                                     HorizontalAlignment="Center" VerticalAlignment="Center"
-                                    Foreground="{DynamicResource YaacText}" />
+                                    Foreground="{DynamicResource HirdText}" />
             <DockPanel Grid.Column="2" HorizontalAlignment="Left" LastChildFill="False">
               <TextBlock DockPanel.Dock="Right" Text="{DynamicResource Design.icons.fork}"
-                         FontFamily="{DynamicResource YaacIconFont}" FontSize="{DynamicResource Design.type.caption.size}"
+                         FontFamily="{DynamicResource HirdIconFont}" FontSize="{DynamicResource Design.type.caption.size}"
                          Width="{DynamicResource Design.type.caption.size}" TextAlignment="Center"
                          Style="{StaticResource SidebarQuietLabel}" Margin="{DynamicResource Design.space.xs.left}" ToolTip="Forked thread"
                          Visibility="{Binding State.Forked, Converter={StaticResource SidebarBooleanVisibility}}" />
               <TextBlock DockPanel.Dock="Right" Text="{DynamicResource Design.icons.lock}"
-                         FontFamily="{DynamicResource YaacIconFont}" FontSize="{DynamicResource Design.type.caption.size}"
+                         FontFamily="{DynamicResource HirdIconFont}" FontSize="{DynamicResource Design.type.caption.size}"
                          Width="{DynamicResource Design.type.caption.size}" TextAlignment="Center"
                          Style="{StaticResource SidebarQuietLabel}" Margin="{DynamicResource Design.space.xs.left}" ToolTip="Read-only"
                          Visibility="{Binding State.ReadOnly, Converter={StaticResource SidebarBooleanVisibility}}" />
@@ -209,7 +209,7 @@
             </DockPanel>
             <local:PullRequestBadge Grid.Column="3" Badge="{Binding State.Badge}" ThreadId="{Binding Id}"
                                     Invoked="OnPrAction" FlyoutChanged="OnPrFlyoutChanged" Margin="4,0,0,0" />
-            <Ellipse Grid.Column="4" x:Name="UnreadDot" Fill="{DynamicResource YaacUnread}" Opacity="0"
+            <Ellipse Grid.Column="4" x:Name="UnreadDot" Fill="{DynamicResource HirdUnread}" Opacity="0"
                      Width="{DynamicResource Design.row.unreadDot}" Height="{DynamicResource Design.row.unreadDot}"
                      VerticalAlignment="Center" Margin="{DynamicResource Design.row.gap.left}" />
             <TextBlock Grid.Column="5" x:Name="Right" Text="{Binding State.Right}"
@@ -238,11 +238,11 @@
                        ToolTip="{Binding State.Provider}" Style="{StaticResource SidebarOptionalLabel}" />
             <DockPanel HorizontalAlignment="Left">
               <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                <TextBlock Text="{Binding State.Added}" Foreground="{DynamicResource YaacSuccess}" ToolTip="Files added"
+                <TextBlock Text="{Binding State.Added}" Foreground="{DynamicResource HirdSuccess}" ToolTip="Files added"
                            Style="{StaticResource SidebarOptionalLabel}" />
-                <TextBlock Text="{Binding State.Modified}" Foreground="{DynamicResource YaacWarning}" ToolTip="Files modified"
+                <TextBlock Text="{Binding State.Modified}" Foreground="{DynamicResource HirdWarning}" ToolTip="Files modified"
                            Style="{StaticResource SidebarOptionalLabel}" />
-                <TextBlock Text="{Binding State.Deleted}" Foreground="{DynamicResource YaacFailure}" ToolTip="Files deleted"
+                <TextBlock Text="{Binding State.Deleted}" Foreground="{DynamicResource HirdFailure}" ToolTip="Files deleted"
                            Style="{StaticResource SidebarOptionalLabel}" />
                 <TextBlock Text="{Binding State.Ahead}" ToolTip="Commits ahead" Style="{StaticResource SidebarOptionalLabel}" />
                 <TextBlock Text="{Binding State.Behind}" ToolTip="Commits behind" Style="{StaticResource SidebarOptionalLabel}" />
@@ -255,27 +255,27 @@
       </Grid>
       <DataTemplate.Triggers>
         <Trigger SourceName="Plate" Property="IsMouseOver" Value="True">
-          <Setter TargetName="RowFace" Property="Background" Value="{DynamicResource YaacRaised}" />
+          <Setter TargetName="RowFace" Property="Background" Value="{DynamicResource HirdRaised}" />
         </Trigger>
         <DataTrigger Binding="{Binding IsMenuOpen}" Value="True">
-          <Setter TargetName="RowFace" Property="Background" Value="{DynamicResource YaacRaised}" />
+          <Setter TargetName="RowFace" Property="Background" Value="{DynamicResource HirdRaised}" />
         </DataTrigger>
         <DataTrigger Binding="{Binding IsKeyboardFocused, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
-          <Setter TargetName="RowFace" Property="Background" Value="{DynamicResource YaacRaised}" />
+          <Setter TargetName="RowFace" Property="Background" Value="{DynamicResource HirdRaised}" />
         </DataTrigger>
         <DataTrigger Binding="{Binding State.Unseen}" Value="True">
           <Setter TargetName="Title" Property="FontWeight" Value="Bold" />
           <Setter TargetName="UnreadDot" Property="Opacity" Value="1" />
         </DataTrigger>
         <DataTrigger Binding="{Binding State.Selected}" Value="True">
-          <Setter TargetName="RowFace" Property="Background" Value="{DynamicResource YaacSelected}" />
+          <Setter TargetName="RowFace" Property="Background" Value="{DynamicResource HirdSelected}" />
         </DataTrigger>
         <DataTrigger Binding="{Binding IsMulti}" Value="True">
-          <Setter TargetName="RowFace" Property="Background" Value="{DynamicResource YaacSelected}" />
+          <Setter TargetName="RowFace" Property="Background" Value="{DynamicResource HirdSelected}" />
           <Setter TargetName="MultiBar" Property="Visibility" Value="Visible" />
         </DataTrigger>
         <DataTrigger Binding="{Binding IsDropTarget}" Value="True">
-          <Setter TargetName="RowFace" Property="BorderBrush" Value="{DynamicResource YaacUnread}" />
+          <Setter TargetName="RowFace" Property="BorderBrush" Value="{DynamicResource HirdUnread}" />
         </DataTrigger>
         <!-- The background mark (P439) is the two-character prompt, in the code font. -->
         <DataTrigger Binding="{Binding State.Tone}" Value="background">
@@ -283,27 +283,27 @@
           <Setter TargetName="Mark" Property="FontFamily" Value="Consolas" />
         </DataTrigger>
         <DataTrigger Binding="{Binding State.Tone}" Value="done">
-          <Setter TargetName="Mark" Property="Foreground" Value="{DynamicResource YaacSuccess}" />
+          <Setter TargetName="Mark" Property="Foreground" Value="{DynamicResource HirdSuccess}" />
           <Setter TargetName="Mark" Property="FontSize" Value="17" />
           <Setter TargetName="Mark" Property="FontWeight" Value="Bold" />
         </DataTrigger>
         <DataTrigger Binding="{Binding State.MarkDanger}" Value="True">
-          <Setter TargetName="Mark" Property="Foreground" Value="{DynamicResource YaacFailure}" />
+          <Setter TargetName="Mark" Property="Foreground" Value="{DynamicResource HirdFailure}" />
         </DataTrigger>
         <DataTrigger Binding="{Binding State.Tone}" Value="running">
           <Setter TargetName="Mark" Property="Visibility" Value="Collapsed" />
           <Setter TargetName="RowSpinner" Property="Visibility" Value="Visible" />
         </DataTrigger>
         <DataTrigger Binding="{Binding State.Fast}" Value="True">
-          <Setter TargetName="RowSpinner" Property="Foreground" Value="{DynamicResource YaacFast}" />
+          <Setter TargetName="RowSpinner" Property="Foreground" Value="{DynamicResource HirdFast}" />
           <Setter TargetName="RowSpinner" Property="Fast" Value="True" />
         </DataTrigger>
         <DataTrigger Binding="{Binding State.Ultrafast}" Value="True">
-          <Setter TargetName="RowSpinner" Property="Foreground" Value="{DynamicResource YaacUltrafast}" />
+          <Setter TargetName="RowSpinner" Property="Foreground" Value="{DynamicResource HirdUltrafast}" />
           <Setter TargetName="RowSpinner" Property="Ultrafast" Value="True" />
         </DataTrigger>
         <DataTrigger Binding="{Binding State.Dimmed}" Value="True">
-          <Setter TargetName="Title" Property="Foreground" Value="{DynamicResource YaacMuted}" />
+          <Setter TargetName="Title" Property="Foreground" Value="{DynamicResource HirdMuted}" />
         </DataTrigger>
       </DataTemplate.Triggers>
     </DataTemplate>
@@ -313,7 +313,7 @@
                  Style="{StaticResource SidebarQuietLabel}" ToolTip="{Binding State.Title}" />
       <DataTemplate.Triggers>
         <DataTrigger Binding="{Binding State.Tone}" Value="failed">
-          <Setter TargetName="Status" Property="Foreground" Value="{DynamicResource YaacFailure}" />
+          <Setter TargetName="Status" Property="Foreground" Value="{DynamicResource HirdFailure}" />
         </DataTrigger>
       </DataTemplate.Triggers>
     </DataTemplate>
@@ -321,7 +321,7 @@
       <DockPanel Margin="24,0,5,0">
         <Button DockPanel.Dock="Right" MinWidth="{DynamicResource Design.row.iconHit}"
                 Style="{StaticResource SidebarSmallButton}" Content="{DynamicResource Design.icons.pin}"
-                FontFamily="{DynamicResource YaacCodeFont}" ToolTip="{Binding State.Secondary.Label}"
+                FontFamily="{DynamicResource HirdCodeFont}" ToolTip="{Binding State.Secondary.Label}"
                 AutomationProperties.Name="{Binding State.Secondary.Label}" Click="OnDiscoverySecondary"
                 Visibility="{Binding State.HasSecondary, Converter={StaticResource SidebarBooleanVisibility}}" />
         <Button HorizontalAlignment="Left" MaxWidth="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=DockPanel}}"
@@ -333,7 +333,7 @@
     </DataTemplate>
 
     <Style x:Key="SidebarContainer" TargetType="ListBoxItem">
-      <Setter Property="Foreground" Value="{DynamicResource YaacText}" />
+      <Setter Property="Foreground" Value="{DynamicResource HirdText}" />
       <Setter Property="Height" Value="{Binding Height}" />
       <Setter Property="HorizontalContentAlignment" Value="Stretch" />
       <Setter Property="AutomationProperties.Name" Value="{Binding State.Title}" />
@@ -355,7 +355,7 @@
                   <Condition Binding="{Binding Kind}" Value="Header" />
                   <Condition Binding="{Binding IsKeyboardFocused, RelativeSource={RelativeSource TemplatedParent}}" Value="True" />
                 </MultiDataTrigger.Conditions>
-                <Setter TargetName="FocusPlate" Property="BorderBrush" Value="{DynamicResource YaacFocus}" />
+                <Setter TargetName="FocusPlate" Property="BorderBrush" Value="{DynamicResource HirdFocus}" />
               </MultiDataTrigger>
               <DataTrigger Binding="{Binding GappedHeader}" Value="True">
                 <Setter TargetName="Content" Property="Margin" Value="{DynamicResource Design.space.s.top}" />
@@ -399,7 +399,7 @@
     <DockPanel>
       <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center"
                   shell:WindowChrome.IsHitTestVisibleInChrome="True">
-        <Button x:Name="NewButton" Click="OnNew" Style="{StaticResource YaacQuietButton}" Visibility="Collapsed"
+        <Button x:Name="NewButton" Click="OnNew" Style="{StaticResource HirdQuietButton}" Visibility="Collapsed"
                 Height="{DynamicResource Design.control.height}" FontSize="{DynamicResource Design.type.ui.size}"
                 Padding="{DynamicResource Design.control.padX.horizontal}"
                 AutomationProperties.Name="New thread" ToolTip="New thread" />
@@ -407,10 +407,10 @@
                 AutomationProperties.Name="Collapse sidebar" ToolTip="Collapse the sidebar (Ctrl+B)" />
       </StackPanel>
       <Border DockPanel.Dock="Left" Padding="{DynamicResource Design.row.padX.left}">
-        <TextBlock x:Name="Wordmark" Text="YAAC" FontSize="{DynamicResource Design.type.section.size}" FontWeight="Bold"
+        <TextBlock x:Name="Wordmark" Text="HIRD" FontSize="{DynamicResource Design.type.section.size}" FontWeight="Bold"
                    VerticalAlignment="Center" Margin="{DynamicResource Design.space.s.right}" />
       </Border>
-      <Button x:Name="HubBadge" DockPanel.Dock="Left" Visibility="Collapsed" Click="OnHubBadge" Style="{StaticResource YaacPrimaryButton}"
+      <Button x:Name="HubBadge" DockPanel.Dock="Left" Visibility="Collapsed" Click="OnHubBadge" Style="{StaticResource HirdPrimaryButton}"
               MinWidth="20" MinHeight="20" Width="20" Height="20" Padding="0"
               Margin="0,0,5,0" VerticalAlignment="Center" FontSize="11" FontWeight="Bold"
               AutomationProperties.Name="Switch hub" shell:WindowChrome.IsHitTestVisibleInChrome="True" />
@@ -420,12 +420,12 @@
                   AutomationProperties.Name="Back" ToolTip="Back (Alt+Left)" />
           <Button x:Name="ForwardButton" Style="{StaticResource SidebarHeaderButton}" Content="{DynamicResource Design.icons.forward}"
                   AutomationProperties.Name="Forward" ToolTip="Forward (Alt+Right)" />
-          <Button x:Name="NeedsButton" Style="{StaticResource YaacQuietButton}" Visibility="Collapsed"
-                  Foreground="{DynamicResource YaacFailure}" Height="{DynamicResource Design.row.iconHit}"
+          <Button x:Name="NeedsButton" Style="{StaticResource HirdQuietButton}" Visibility="Collapsed"
+                  Foreground="{DynamicResource HirdFailure}" Height="{DynamicResource Design.row.iconHit}"
                   Padding="{DynamicResource Design.space.s.horizontal}" VerticalAlignment="Center"
                   shell:WindowChrome.IsHitTestVisibleInChrome="True">
             <StackPanel Orientation="Horizontal">
-              <TextBlock Text="{DynamicResource Design.icons.needs-you}" FontFamily="{DynamicResource YaacIconFont}"
+              <TextBlock Text="{DynamicResource Design.icons.needs-you}" FontFamily="{DynamicResource HirdIconFont}"
                          FontSize="{DynamicResource Design.row.icon}" VerticalAlignment="Center" Margin="{DynamicResource Design.space.xs.right}" />
               <TextBlock x:Name="NeedsNumber" FontSize="{DynamicResource Design.type.caption.size}" FontWeight="Bold" VerticalAlignment="Center" />
             </StackPanel>
@@ -437,7 +437,7 @@
       </Grid>
     </DockPanel>
     <Border x:Name="SearchSurface" Grid.Row="1" Height="{DynamicResource Design.row.one}"
-            Background="{DynamicResource YaacInput}" CornerRadius="{DynamicResource Design.radius.control.corners}"
+            Background="{DynamicResource HirdInput}" CornerRadius="{DynamicResource Design.radius.control.corners}"
             Margin="{DynamicResource Design.space.s.bottom}">
       <Grid>
         <Grid.ColumnDefinitions>
@@ -449,8 +449,8 @@
                  Padding="{DynamicResource Design.row.searchInset.left}" Background="Transparent"
                  BorderThickness="0" VerticalContentAlignment="Center" AutomationProperties.Name="Search threads"
                  TextChanged="OnSearchChanged" PreviewKeyDown="OnSearchKeyDown" />
-        <TextBlock Text="{DynamicResource Design.icons.search}" FontFamily="{DynamicResource YaacIconFont}"
-                   FontSize="{DynamicResource Design.row.icon}" Foreground="{DynamicResource YaacMuted}"
+        <TextBlock Text="{DynamicResource Design.icons.search}" FontFamily="{DynamicResource HirdIconFont}"
+                   FontSize="{DynamicResource Design.row.icon}" Foreground="{DynamicResource HirdMuted}"
                    Margin="{DynamicResource Design.row.padX.left}" HorizontalAlignment="Left" VerticalAlignment="Center"
                    IsHitTestVisible="False" />
         <TextBlock x:Name="SearchPlaceholder" Text="Search…" IsHitTestVisible="False"
@@ -493,7 +493,7 @@
             <Style TargetType="Border">
               <Style.Triggers>
                 <DataTrigger Binding="{Binding IsKeyboardFocused, ElementName=SearchBox}" Value="True">
-                  <Setter Property="BorderBrush" Value="{DynamicResource YaacFocus}" />
+                  <Setter Property="BorderBrush" Value="{DynamicResource HirdFocus}" />
                 </DataTrigger>
               </Style.Triggers>
             </Style>
@@ -513,7 +513,7 @@
           PreviewMouseRightButtonDown="OnListMenuDown" PreviewMouseRightButtonUp="OnListMenu"
           PreviewKeyDown="OnListKeyDown">
       <ListBox x:Name="Threads" AutomationProperties.Name="Threads" Tag="sidebar"
-               Style="{StaticResource YaacVerticalList}" Padding="{DynamicResource Design.row.inset.right}"
+               Style="{StaticResource HirdVerticalList}" Padding="{DynamicResource Design.row.inset.right}"
                Background="Transparent" BorderThickness="0" SelectionMode="Multiple"
                ScrollViewer.CanContentScroll="True" ScrollViewer.VerticalScrollBarVisibility="Auto"
                ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.ScrollChanged="OnScrolled"
@@ -522,7 +522,7 @@
       <ContentControl x:Name="StickyHeader" Visibility="Collapsed"
                       Height="{DynamicResource Design.row.one}" VerticalAlignment="Top" HorizontalAlignment="Left"
                       HorizontalContentAlignment="Stretch" Focusable="False"
-                      Background="{DynamicResource YaacPanel}" ContentTemplate="{StaticResource SidebarHeaderTemplate}"
+                      Background="{DynamicResource HirdPanel}" ContentTemplate="{StaticResource SidebarHeaderTemplate}"
                       PreviewMouseWheel="OnStickyWheel">
         <ContentControl.RenderTransform>
           <TranslateTransform x:Name="StickyOffset" />
@@ -530,15 +530,15 @@
       </ContentControl>
       <Popup x:Name="DropHint" Placement="RelativePoint" AllowsTransparency="True"
              PlacementTarget="{Binding ElementName=ListHost}" Focusable="False" IsHitTestVisible="False">
-        <Border Background="{DynamicResource YaacPanel}" BorderBrush="{DynamicResource YaacRule}" BorderThickness="1"
+        <Border Background="{DynamicResource HirdPanel}" BorderBrush="{DynamicResource HirdRule}" BorderThickness="1"
                 Padding="8,5" CornerRadius="5">
           <TextBlock x:Name="DropText" MaxWidth="280" TextWrapping="Wrap"
-                     Foreground="{DynamicResource YaacText}" FontSize="11" />
+                     Foreground="{DynamicResource HirdText}" FontSize="11" />
         </Border>
       </Popup>
     </Grid>
 
-    <Border x:Name="SelectionBar" Grid.Row="4" Background="{DynamicResource YaacSelected}" CornerRadius="5"
+    <Border x:Name="SelectionBar" Grid.Row="4" Background="{DynamicResource HirdSelected}" CornerRadius="5"
             Margin="{DynamicResource Design.space.s.top}" Padding="5,3" Visibility="Collapsed">
       <DockPanel>
         <Button x:Name="ClearSelection" DockPanel.Dock="Right" Content="×"
@@ -559,10 +559,10 @@
         <ColumnDefinition Width="*" />
       </Grid.ColumnDefinitions>
       <Button x:Name="SettingsButton" AutomationProperties.AutomationId="sidebar.footer.settings"
-              Style="{StaticResource YaacQuietButton}" Height="{DynamicResource Design.row.one}" Padding="0">
+              Style="{StaticResource HirdQuietButton}" Height="{DynamicResource Design.row.one}" Padding="0">
         <StackPanel Orientation="Horizontal" Margin="{DynamicResource Design.row.padX.horizontal}">
-          <TextBlock Text="{DynamicResource Design.icons.gear}" FontFamily="{DynamicResource YaacIconFont}"
-                     FontSize="{DynamicResource Design.row.icon}" Foreground="{DynamicResource YaacMuted}"
+          <TextBlock Text="{DynamicResource Design.icons.gear}" FontFamily="{DynamicResource HirdIconFont}"
+                     FontSize="{DynamicResource Design.row.icon}" Foreground="{DynamicResource HirdMuted}"
                      Width="{DynamicResource Design.row.slot}" Margin="{DynamicResource Design.row.gap.right}"
                      VerticalAlignment="Center" />
           <TextBlock x:Name="SettingsLabel" FontSize="{DynamicResource Design.type.ui.size}"
@@ -571,7 +571,7 @@
       </Button>
       <local:UsageMeter x:Name="Usage" Grid.Column="1" HorizontalAlignment="Right"
                         Margin="{DynamicResource Design.usage.rightInset.right}"
-                        Height="{DynamicResource Design.row.one}" Style="{StaticResource YaacQuietButton}" />
+                        Height="{DynamicResource Design.row.one}" Style="{StaticResource HirdQuietButton}" />
     </Grid>
   </Grid>
 </UserControl>

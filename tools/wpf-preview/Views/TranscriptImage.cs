@@ -4,7 +4,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 internal sealed class TranscriptImage : StackPanel
 {
@@ -31,7 +31,7 @@ internal sealed class TranscriptImage : StackPanel
             HorizontalContentAlignment = HorizontalAlignment.Left, Padding = new Thickness(6, 4, 6, 4),
         };
         open.Click += (_, _) => submit(action);
-        status.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
+        status.SetResourceReference(TextBlock.ForegroundProperty, "HirdMuted");
         status.Margin = new Thickness(6, 2, 0, 0);
         Children.Add(open);
         Children.Add(status);

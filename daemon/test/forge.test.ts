@@ -19,11 +19,11 @@ import { client, opId, startDaemon, startThread, tmpHome, until, RpcFailure, wai
 
 test("remote detection: GitHub and GitHub Enterprise forms, Azure DevOps forms, everything else", () => {
   const table: Array<[string, string | null, string[]?]> = [
-    ["https://github.com/lelemm/yaac", "github lelemm/yaac"],
-    ["https://github.com/lelemm/yaac.git", "github lelemm/yaac"],
-    ["git@github.com:lelemm/yaac.git", "github lelemm/yaac"],
-    ["ssh://git@github.com/lelemm/yaac.git", "github lelemm/yaac"],
-    ["https://user:tok@github.com/lelemm/yaac.git/", "github lelemm/yaac"],
+    ["https://github.com/lelemm/hird", "github lelemm/hird"],
+    ["https://github.com/lelemm/hird.git", "github lelemm/hird"],
+    ["git@github.com:lelemm/hird.git", "github lelemm/hird"],
+    ["ssh://git@github.com/lelemm/hird.git", "github lelemm/hird"],
+    ["https://user:tok@github.com/lelemm/hird.git/", "github lelemm/hird"],
     ["git@ghe.corp.example:team/svc.git", null],
     ["git@ghe.corp.example:team/svc.git", "github team/svc", ["ghe.corp.example"]],
     ["https://ghe.corp.example/team/svc", "github team/svc", ["GHE.corp.example"]],
@@ -58,7 +58,7 @@ test("gh auth status hosts and check states", () => {
 
 test("azure devops: the tenant that reaches the organisation is found, remembered, reused, and found again", async () => {
   clearTokenCache();
-  const home = tmpHome("yaac-forge-");
+  const home = tmpHome("hird-forge-");
   const fake = new FakeAzure();
   const store = new RemoteStore(home);
   const remote = "https://dev.azure.com/contoso/Big%20Project/_git/widgets";
@@ -125,7 +125,7 @@ test("azure devops: the tenant that reaches the organisation is found, remembere
 
 test("azure devops: no tenant reaches the organisation, az signed out, az missing", async () => {
   clearTokenCache();
-  const home = tmpHome("yaac-forge-");
+  const home = tmpHome("hird-forge-");
   const repo = { org: "contoso", project: "p", repo: "r", remote: "https://dev.azure.com/contoso/p/_git/r" };
   const fake = new FakeAzure();
   fake.goodTenant = "t-nowhere";
@@ -145,7 +145,7 @@ function git(cwd: string, ...args: string[]): string {
 
 /** A checkout whose origin is github.com/acme/widgets; pushes go to a local bare repository. */
 function makeRepo(): { work: string; bare: string } {
-  const dir = fs.mkdtempSync(path.join(tmpHome("yaac-forge-repo-"), "r"));
+  const dir = fs.mkdtempSync(path.join(tmpHome("hird-forge-repo-"), "r"));
   const bare = path.join(dir, "remote.git");
   const work = path.join(dir, "work");
   execFileSync("git", ["init", "-q", "--bare", "-b", "main", bare]);
@@ -340,7 +340,7 @@ test("a fork with an upstream remote opens pull requests upstream, head owner:br
 
 // ── The MCP tools ───────────────────────────────────────────────────────────────────
 
-test("the yaac MCP server lists the PR tools, and they do what they say", async () => {
+test("the hird MCP server lists the PR tools, and they do what they say", async () => {
   for (const t of PR_TOOLS) assert.ok(TOOLS.some((x) => x.name === t.name), t.name);
   assert.ok(!TOOLS.some((t) => /merge|approve/.test(t.name)), "no merge, no approve");
   assert.match(SERVER_INSTRUCTIONS, /pr_create/);

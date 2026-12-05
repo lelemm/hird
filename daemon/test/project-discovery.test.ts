@@ -27,7 +27,7 @@ async function sync(c: TestClient): Promise<any[]> {
 const natives = async (c: TestClient) => (await sync(c)).map((t) => t.nativeId as string);
 const code = (c: string) => (e: unknown) => e instanceof RpcFailure && e.code === c;
 
-test("a project's discovery off: its discovered threads leave the index, the kept and YAAC's stay, and the caps fill elsewhere; on again, they return", async () => {
+test("a project's discovery off: its discovered threads leave the index, the kept and HIRD's stay, and the caps fill elsewhere; on again, they return", async () => {
   const home = tmpHome("ypd-");
   const d = await startDaemon(home);
   const c = await client(d);
@@ -36,12 +36,12 @@ test("a project's discovery off: its discovered threads leave the index, the kep
     const other = folder(home, "other");
     const fake = fakeOf(d);
     await c.request("discovery/caps", { opId: opId(), update: { maxThreads: 5 } });
-    // Five conversations started outside YAAC in the project, newer than six elsewhere.
+    // Five conversations started outside HIRD in the project, newer than six elsewhere.
     fake.addOldThreads(5, 1, "app-", app);
     fake.addOldThreads(6, 2, "other-", other);
     const created: any = await c.request("project/create", { opId: opId(), folder: app, name: "App" });
     const projectId = created.project.id;
-    assert.equal(created.project.discovery, "enabled", "a new yaacd always says");
+    assert.equal(created.project.discovery, "enabled", "a new hirdd always says");
     await c.request("provider/refresh", { instance: FAKE });
     const { threadId: mine } = await startThread(c, "/fake say mine", { cwd: app });
     await untilIdle(d, mine);
@@ -63,7 +63,7 @@ test("a project's discovery off: its discovered threads leave the index, the kep
     listed = await natives(c);
     for (const n of ["app-0", "app-1", "app-2", "app-4"]) assert.ok(!listed.includes(n), `${n} left the index`);
     assert.ok(listed.includes("app-3"), "a thread the host keeps stays");
-    assert.ok((await sync(c)).some((t) => t.id === mine), "a thread YAAC started stays");
+    assert.ok((await sync(c)).some((t) => t.id === mine), "a thread HIRD started stays");
     assert.deepEqual(listed.filter((n) => n?.startsWith("other-")).sort(), ["other-0", "other-1", "other-2", "other-3", "other-4"]);
     const incr: any = await c.request("thread/sync", { token: before.token });
     assert.ok(incr.removed.includes(d.core.threadByNative(FAKE, "app-0")!.id), "reported removed");

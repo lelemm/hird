@@ -13,7 +13,7 @@ import { Skills } from "../src/session/skills.js";
 import type { Item } from "../src/protocol/generated/types.js";
 
 function tmp(): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), "yaac-skills-"));
+  return fs.mkdtempSync(path.join(os.tmpdir(), "hird-skills-"));
 }
 function skill(root: string, name: string, front: string): string {
   const dir = path.join(root, "skills", name);
@@ -54,11 +54,11 @@ test("Claude skills: project beats user, nearer beats farther, hidden ones are l
 });
 
 test("Claude: a Skill call is 'Skill loaded' only after a successful result", () => {
-  const call = toolCallItem("t1", "turn", "Skill", { skill: "yaac-scratch-test" }, "/w");
+  const call = toolCallItem("t1", "turn", "Skill", { skill: "hird-scratch-test" }, "/w");
   assert.equal((call as { skill?: unknown }).skill, undefined);
-  const done = withResult(call, { type: "tool_result", content: "Launching skill: yaac-scratch-test" }) as Item & { skill?: { name: string }; title: string };
+  const done = withResult(call, { type: "tool_result", content: "Launching skill: hird-scratch-test" }) as Item & { skill?: { name: string }; title: string };
   assert.equal(done.title, "Skill loaded");
-  assert.deepEqual(done.skill, { name: "yaac-scratch-test" });
+  assert.deepEqual(done.skill, { name: "hird-scratch-test" });
   const failed = withResult(call, { type: "tool_result", is_error: true, content: "Unknown skill" }) as Item & { skill?: unknown; title: string };
   assert.equal(failed.skill, undefined);
   assert.notEqual(failed.title, "Skill loaded");

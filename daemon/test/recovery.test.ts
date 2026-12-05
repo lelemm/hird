@@ -30,9 +30,9 @@ function gate(): { promise: Promise<void>; resolve: () => void } {
 }
 
 test("a checkpointed question with missing native metadata remains readable after an offline restart", { skip: process.platform === "win32" }, async (t) => {
-  const home = tmpHome("yaac-index-question-");
+  const home = tmpHome("hird-index-question-");
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
-  const env = { YAAC_FAKE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0" };
+  const env = { HIRD_FAKE_PROVIDER: "0", HIRD_CODEX_PROVIDER: "0", HIRD_CLAUDE_PROVIDER: "0" };
   const child = `
     import fs from "node:fs";
     import path from "node:path";
@@ -81,7 +81,7 @@ test("a checkpointed question with missing native metadata remains readable afte
 });
 
 test("metadata-only sealed journals preserve a verified index generation", async (t) => {
-  const home = tmpHome("yaac-empty-sealed-journal-");
+  const home = tmpHome("hird-empty-sealed-journal-");
   let daemon = await startDaemon(home);
   let host = await client(daemon);
   t.after(async () => {
@@ -98,7 +98,7 @@ test("metadata-only sealed journals preserve a verified index generation", async
   await daemon.stop("publish the sealed index and journal");
   const journal = path.join(home, "threads", threadDirName(empty.id), "journal");
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(journal, "meta.json"), "utf8")).sealedInodes, { primary: null, fallback: null });
-  daemon = await startDaemon(home, { env: { YAAC_FAKE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0" } });
+  daemon = await startDaemon(home, { env: { HIRD_FAKE_PROVIDER: "0", HIRD_CODEX_PROVIDER: "0", HIRD_CLAUDE_PROVIDER: "0" } });
   host = await client(daemon);
   const sync = await host.request<ThreadSyncResult>("thread/sync", { token });
   assert.equal(sync.full, false);
@@ -107,7 +107,7 @@ test("metadata-only sealed journals preserve a verified index generation", async
 });
 
 test("a crash before the index checkpoint rebuilds current rows with the providers offline", { skip: process.platform !== "linux" }, async (t) => {
-  const home = tmpHome("yaac-index-crash-");
+  const home = tmpHome("hird-index-crash-");
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const seeded = await startDaemon(home);
   const host = await client(seeded);
@@ -151,7 +151,7 @@ test("a crash before the index checkpoint rebuilds current rows with the provide
   `;
   await assert.rejects(promisify(execFile)(process.execPath, ["--input-type=module", "-e", child, home, kept, removed], { timeout: 15_000 }), { signal: "SIGKILL" });
   const { question, project, token } = JSON.parse(fs.readFileSync(path.join(home, "index-crash.json"), "utf8"));
-  const offline = await startDaemon(home, { env: { YAAC_FAKE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0" } });
+  const offline = await startDaemon(home, { env: { HIRD_FAKE_PROVIDER: "0", HIRD_CODEX_PROVIDER: "0", HIRD_CLAUDE_PROVIDER: "0" } });
   const observer = await client(offline);
   try {
     for (const cursor of [oldToken, token]) {
@@ -171,7 +171,7 @@ test("a crash before the index checkpoint rebuilds current rows with the provide
 });
 
 test("the final index waits for an older cache write and verifies its own inode", async (t) => {
-  const home = tmpHome("yaac-index-seal-");
+  const home = tmpHome("hird-index-seal-");
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const owner = new Persistence(() => {});
   const index = new ThreadIndex(home, owner);
@@ -184,7 +184,7 @@ test("the final index waits for an older cache write and verifies its own inode"
   });
   const at = new Date().toISOString();
   const row: ThreadSummary = { id: "fixture", instance: "pi_fake", nativeId: "native", title: "First", cwd: home,
-    originKind: "yaac", control: "free", state: "idle", turnActive: false, permissionMode: null, preview: "",
+    originKind: "hird", control: "free", state: "idle", turnActive: false, permissionMode: null, preview: "",
     createdAt: at, updatedAt: at, archived: false, agents: "ask" };
   try {
     index.upsert(row, {});
@@ -1596,14 +1596,14 @@ test("a closed transport still holds the home until the writer releases it", asy
   const first = await listenExclusive(endpoint, run, ignore, 0);
   try {
     await new Promise<void>((resolve) => first.server.close(() => resolve()));
-    const alternate = socketPathFor(home, { YAAC_SOCKET: process.platform === "win32" ? `${endpoint}-next` : path.join(run, "next.sock") });
+    const alternate = socketPathFor(home, { HIRD_SOCKET: process.platform === "win32" ? `${endpoint}-next` : path.join(run, "next.sock") });
     await assert.rejects(listenExclusive(alternate, run, ignore, 0), WriterBusy);
   } finally {
     await first.release();
   }
   // A left-behind claim-aware PID may still refer to a live, unrelated process.
   // Holding the kernel claim proves that the previous owner has released the state.
-  assert.equal(Number(fs.readFileSync(path.join(run, "yaacd.pid"), "utf8")), process.pid);
+  assert.equal(Number(fs.readFileSync(path.join(run, "hirdd.pid"), "utf8")), process.pid);
   const next = await listenExclusive(endpoint, run, ignore, 0);
   try {
     assert.equal(next.server.listening, true);
@@ -1618,7 +1618,7 @@ test("an uncertain legacy PID inspection refuses the home without touching its o
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const run = path.join(home, "run");
   fs.mkdirSync(run);
-  const pid = path.join(run, "yaacd.pid");
+  const pid = path.join(run, "hirdd.pid");
   fs.writeFileSync(pid, `${process.pid}\n`);
   const endpoint = socketPathFor(home, {});
   const kill = process.kill;
@@ -1639,7 +1639,7 @@ test("a legacy handover outlives the base wait and keeps the startup lock free",
   const home = tmpHome();
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const run = path.join(home, "run");
-  const pid = path.join(run, "yaacd.pid");
+  const pid = path.join(run, "hirdd.pid");
   const endpoint = socketPathFor(home, {});
   const ignore = (socket: import("node:net").Socket) => socket.destroy();
   fs.mkdirSync(run);
@@ -1657,7 +1657,7 @@ test("a legacy handover outlives the base wait and keeps the startup lock free",
   await new Promise((resolve) => setTimeout(resolve, 100));
   assert.equal(fs.existsSync(path.join(run, "startup.lock")), false);
   assert.equal(fs.existsSync(path.join(run, "owner.json")), false);
-  // Legacy yaacd removes the PID only after its final write, even if the process lingers.
+  // Legacy hirdd removes the PID only after its final write, even if the process lingers.
   fs.unlinkSync(pid);
   const next = await incoming;
   try {

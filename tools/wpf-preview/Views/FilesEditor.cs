@@ -11,7 +11,7 @@ using ICSharpCode.AvalonEdit.Document;
 using ICSharpCode.AvalonEdit.Editing;
 using ICSharpCode.AvalonEdit.Rendering;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 internal sealed class FilesEditor : Grid
 {
@@ -112,20 +112,20 @@ internal sealed class FilesEditor : Grid
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
         };
-        editor.Resources[typeof(System.Windows.Controls.Primitives.ScrollBar)] = FindResource("YaacDocumentScrollbar");
+        editor.Resources[typeof(System.Windows.Controls.Primitives.ScrollBar)] = FindResource("HirdDocumentScrollbar");
         editor.SetResourceReference(Control.FontSizeProperty, "Design.type.mono.size");
-        editor.SetResourceReference(Control.FontFamilyProperty, YaacFonts.CodeResource);
-        editor.SetResourceReference(BackgroundProperty, "YaacCanvas");
-        editor.SetResourceReference(Control.ForegroundProperty, "YaacText");
-        editor.SetResourceReference(TextEditor.LineNumbersForegroundProperty, "YaacMuted");
-        editor.TextArea.SelectionBrush = Palette.Brush("YaacSelected");
+        editor.SetResourceReference(Control.FontFamilyProperty, HirdFonts.CodeResource);
+        editor.SetResourceReference(BackgroundProperty, "HirdCanvas");
+        editor.SetResourceReference(Control.ForegroundProperty, "HirdText");
+        editor.SetResourceReference(TextEditor.LineNumbersForegroundProperty, "HirdMuted");
+        editor.TextArea.SelectionBrush = Palette.Brush("HirdSelected");
         editor.TextArea.SelectionBorder = null;
         editor.Options.EnableHyperlinks = false;
         editor.Options.EnableEmailHyperlinks = false;
         editor.Options.HighlightCurrentLine = false;
         // Matching viewport heights keep vertical offsets aligned even when only one side has long lines.
         var gutter = new DiffMargin(this, second) { ClipToBounds = true };
-        gutter.SetResourceReference(TextElement.FontFamilyProperty, YaacFonts.UiResource);
+        gutter.SetResourceReference(TextElement.FontFamilyProperty, HirdFonts.UiResource);
         gutter.SetResourceReference(TextElement.FontSizeProperty, "Design.type.caption.size");
         editor.Tag = gutter;
         editor.TextArea.TextView.ElementGenerators.Add(new DiffLineHeight(() => View(second)));
@@ -229,8 +229,8 @@ internal sealed class FilesEditor : Grid
                     var label = new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
                     label.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.ui.size");
                     button = new Button { Content = label, HorizontalContentAlignment = HorizontalAlignment.Left };
-                    button.SetResourceReference(StyleProperty, "YaacQuietButton");
-                    button.SetResourceReference(Control.ForegroundProperty, "YaacMuted");
+                    button.SetResourceReference(StyleProperty, "HirdQuietButton");
+                    button.SetResourceReference(Control.ForegroundProperty, "HirdMuted");
                     button.SetResourceReference(Control.PaddingProperty, "Design.row.padX.horizontal");
                     button.Click += (_, _) => ToggleFold(row.Row);
                     foldOverlay.Children.Add(button);
@@ -368,18 +368,18 @@ internal sealed class FilesEditor : Grid
             {
                 var color = span.Ink switch
                 {
-                    "muted" => "YaacMuted",
-                    "added" => "YaacGitAdded",
-                    "modified" => "YaacGitModified",
-                    "deleted" => "YaacGitDeleted",
-                    "link" => "YaacUnseen",
-                    _ => "YaacText",
+                    "muted" => "HirdMuted",
+                    "added" => "HirdGitAdded",
+                    "modified" => "HirdGitModified",
+                    "deleted" => "HirdGitDeleted",
+                    "link" => "HirdUnseen",
+                    _ => "HirdText",
                 };
                 Color(span.Start, span.End, part => part.TextRunProperties.SetForegroundBrush(Palette.Brush(color)));
             }
 
             if (view.Rows is not { } diff || index >= diff.Count || diff[index].Sign.Length == 0) return;
-            var word = Palette.Brush(diff[index].Sign == "+" ? "YaacDiffAddWord" : "YaacDiffDelWord");
+            var word = Palette.Brush(diff[index].Sign == "+" ? "HirdDiffAddWord" : "HirdDiffDelWord");
             foreach (var range in style.Words ?? [])
                 Color(range[0], range[1], part => part.TextRunProperties.SetBackgroundBrush(word));
 
@@ -428,8 +428,8 @@ internal sealed class FilesEditor : Grid
                 if (index >= rows.Count) continue;
                 var resource = rows[index].Sign switch
                 {
-                    "+" => "YaacDiffAdded",
-                    "−" => "YaacDiffRemoved",
+                    "+" => "HirdDiffAdded",
+                    "−" => "HirdDiffRemoved",
                     _ => null,
                 };
                 if (resource is null) continue;
@@ -454,7 +454,7 @@ internal sealed class FilesEditor : Grid
                 size, Palette.Brush(color), VisualTreeHelper.GetDpi(this).PixelsPerDip);
 
         private FormattedText Number(string text) =>
-            Format(text, TextElement.GetFontFamily(this), TextElement.GetFontSize(this), "YaacMuted");
+            Format(text, TextElement.GetFontFamily(this), TextElement.GetFontSize(this), "HirdMuted");
 
         protected override void OnTextViewChanged(TextView oldView, TextView newView)
         {
@@ -494,7 +494,7 @@ internal sealed class FilesEditor : Grid
                 var row = rows[index];
                 var top = line.VisualTop - view.VerticalOffset;
                 if (row.Sign is "+" or "−")
-                    context?.DrawRectangle(Palette.Brush(row.Sign == "+" ? "YaacDiffAdded" : "YaacDiffRemoved"), null,
+                    context?.DrawRectangle(Palette.Brush(row.Sign == "+" ? "HirdDiffAdded" : "HirdDiffRemoved"), null,
                         new Rect(0, top, ActualWidth, line.Height));
                 string? anchor = null;
                 if (record is not null && row.FoldCount == 0)
@@ -511,8 +511,8 @@ internal sealed class FilesEditor : Grid
                 FormattedText? marker = null;
                 if (row.Sign.Length > 0)
                 {
-                    var color = row.Sign == "+" ? "YaacGitAdded" : "YaacGitDeleted";
-                    marker = Format(row.Sign, YaacFonts.Mono, DesignResources.Number("type.mono.size"), color);
+                    var color = row.Sign == "+" ? "HirdGitAdded" : "HirdGitDeleted";
+                    marker = Format(row.Sign, HirdFonts.Mono, DesignResources.Number("type.mono.size"), color);
                 }
                 DrawCell("sign", signStart, SignWidth, marker, centered: true);
 

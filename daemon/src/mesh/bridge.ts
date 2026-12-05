@@ -1,10 +1,10 @@
-// `yaacd mcp`: the stdio MCP server a harness launches for one thread
+// `hirdd mcp`: the stdio MCP server a harness launches for one thread
 // (docs/10-agent-mesh.md#attaching-the-mcp-server).
 //
-// It speaks MCP on standard I/O and forwards every tool call to the serving `yaacd` over its
-// user-only Unix socket, with the thread's attachment ticket from `YAAC_MCP_TICKET`. It holds
+// It speaks MCP on standard I/O and forwards every tool call to the serving `hirdd` over its
+// user-only Unix socket, with the thread's attachment ticket from `HIRD_MCP_TICKET`. It holds
 // no state of its own: the MCP session survives a daemon restart, and a call made while the
-// daemon is away reconnects (starting the daemon, as `yaacd connect` does, if none serves).
+// daemon is away reconnects (starting the daemon, as `hirdd connect` does, if none serves).
 //
 // Never logs to standard output (that is the MCP channel).
 
@@ -56,7 +56,7 @@ class DaemonLink {
         s = await connectDaemonSocket(this.socketPath);
       }
     }
-    if (!s) throw new Error("yaacd is not running on this machine, so the yaac tools are unavailable right now");
+    if (!s) throw new Error("hirdd is not running on this machine, so the hird tools are unavailable right now");
     s.setEncoding("utf8");
     s.write(BRIDGE_MAGIC);
     s.write(`${JSON.stringify({ t: "hello", ticket: this.ticket, questionReceipts: true })}\n`);
@@ -99,7 +99,7 @@ class DaemonLink {
             // after the bridge writes the reply to the harness.
             if (this.home) {
               try { recordQuestionReceipt(this.home, receipt); }
-              catch (error) { process.stderr.write(`yaacd mcp: could not save question receipt: ${(error as Error).message}\n`); }
+              catch (error) { process.stderr.write(`hirdd mcp: could not save question receipt: ${(error as Error).message}\n`); }
             }
             if (!s.destroyed) s.write(`${JSON.stringify({ t: "questionAck", id })}\n`);
           } } : undefined;
@@ -116,19 +116,19 @@ class DaemonLink {
     const retryable = RETRYABLE.has(call.tool);
     const deadline = performance.now() + BRIDGE_CALL_MS;
     for (let attempt = 0; attempt < 2; attempt++) {
-      if (call.signal?.aborted) return failed("The yaac tool call was cancelled.");
+      if (call.signal?.aborted) return failed("The hird tool call was cancelled.");
       const s = await this.waitForSocket(deadline, call.signal);
-      if (call.signal?.aborted) return failed("The yaac tool call was cancelled.");
+      if (call.signal?.aborted) return failed("The hird tool call was cancelled.");
       const remaining = deadline - performance.now();
-      if (!s || remaining <= 0) return failed("Connecting to yaacd exceeded the tool deadline.");
+      if (!s || remaining <= 0) return failed("Connecting to hirdd exceeded the tool deadline.");
       if (s.destroyed || !s.writable) continue;
       const result = await this.send(s, call, retryable ? Math.min(32_000, remaining) : remaining, retryable);
       if (result) return result;
       if (!retryable) {
-        return failed("The connection to yaacd closed during this call; its outcome is unknown. Check before repeating it.");
+        return failed("The connection to hirdd closed during this call; its outcome is unknown. Check before repeating it.");
       }
     }
-    return failed("The connection to yaacd closed before it could answer. Try again once yaacd is available.");
+    return failed("The connection to hirdd closed before it could answer. Try again once hirdd is available.");
   }
 
   private async ask(call: MeshToolCall): Promise<MeshToolResult> {
@@ -136,7 +136,7 @@ class DaemonLink {
     const until = () => performance.now() + BRIDGE_CALL_MS;
     const first = await this.waitForSocket(until(), call.signal);
     if (call.signal?.aborted) return failed("cancelled");
-    if (!first || first.destroyed) return failed("Could not connect to yaacd to ask the user.");
+    if (!first || first.destroyed) return failed("Could not connect to hirdd to ask the user.");
     const initial = await this.send(first, { ...call, question }, null, false);
     if (initial) return initial;
 
@@ -188,13 +188,13 @@ class DaemonLink {
       };
       const onAbort = () => {
         cancel();
-        finish(failed(call.question ? "cancelled" : "The yaac tool call was cancelled."));
+        finish(failed(call.question ? "cancelled" : "The hird tool call was cancelled."));
       };
       const timer = timeoutMs === null ? undefined : setTimeout(() => {
         cancel();
         finish(failed(retryable
-          ? "yaacd did not answer this query in time."
-          : "yaacd did not answer this call in time; its outcome is unknown. Check before repeating it."));
+          ? "hirdd did not answer this query in time."
+          : "hirdd did not answer this call in time; its outcome is unknown. Check before repeating it."));
         // Retire a silent link once it has no other calls that could still finish.
         if (![...this.pending.values()].some((p) => p.socket === s)) s.destroy();
       }, timeoutMs);
@@ -206,30 +206,30 @@ class DaemonLink {
 }
 
 export async function runBridge(env: NodeJS.ProcessEnv, selfArgs: string[]): Promise<void> {
-  const ticket = env.YAAC_MCP_TICKET;
-  const socketPath = env.YAAC_SOCKET;
+  const ticket = env.HIRD_MCP_TICKET;
+  const socketPath = env.HIRD_SOCKET;
   if (!ticket || !socketPath) {
-    process.stderr.write("yaacd mcp: YAAC_MCP_TICKET and YAAC_SOCKET must be set (yaacd sets them when it attaches this server)\n");
+    process.stderr.write("hirdd mcp: HIRD_MCP_TICKET and HIRD_SOCKET must be set (hirdd sets them when it attaches this server)\n");
     process.exit(2);
   }
   // The daemon's own entry: this process may be the small bridge bundle, which cannot serve.
-  const daemonArgs = env.YAAC_DAEMON_ENTRY ? [env.YAAC_DAEMON_ENTRY] : selfArgs;
+  const daemonArgs = env.HIRD_DAEMON_ENTRY ? [env.HIRD_DAEMON_ENTRY] : selfArgs;
   const startDaemon = () => {
     const daemonEnv = { ...env };
     // Claude launches the bridge with its own session markers and messaging credential.
-    // yaacd is a separate process for all threads, even if this bridge starts it.
+    // hirdd is a separate process for all threads, even if this bridge starts it.
     for (const key of [
-      "YAAC_MCP_TICKET", "YAAC_MCP_QUESTIONS", "CLAUDECODE", "CLAUDE_AGENT_SDK_VERSION", "CLAUDE_PROJECT_DIR",
+      "HIRD_MCP_TICKET", "HIRD_MCP_QUESTIONS", "CLAUDECODE", "CLAUDE_AGENT_SDK_VERSION", "CLAUDE_PROJECT_DIR",
       "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION",
       "CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS", "CLAUDE_CODE_CHILD_NOTES_DIR",
       "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN",
     ]) delete daemonEnv[key];
     const child = spawn(process.execPath, [...process.execArgv, ...daemonArgs, "serve"], { detached: true, windowsHide: true, stdio: "ignore", env: daemonEnv });
-    child.on("error", (error) => process.stderr.write(`yaacd mcp: ${error.message}\n`));
+    child.on("error", (error) => process.stderr.write(`hirdd mcp: ${error.message}\n`));
     child.unref();
   };
-  const link = new DaemonLink(socketPath, ticket, startDaemon, env.YAAC_HOME);
-  const questions = env.YAAC_MCP_QUESTIONS === "1";
+  const link = new DaemonLink(socketPath, ticket, startDaemon, env.HIRD_HOME);
+  const questions = env.HIRD_MCP_QUESTIONS === "1";
   serveStdioMcp({
     input: process.stdin,
     output: process.stdout,

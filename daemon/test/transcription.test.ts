@@ -1,4 +1,4 @@
-// Transcription as an instance's service (docs/plan/voice.md, P392): yaacd advertises per
+// Transcription as an instance's service (docs/plan/voice.md, P392): hirdd advertises per
 // instance whether it can transcribe (capability, format, or the reason it cannot), and
 // `voice/start` names the instance — a thread of another instance, or no thread at all (a
 // new-thread draft), dictates through it. The words never reach a conversation.

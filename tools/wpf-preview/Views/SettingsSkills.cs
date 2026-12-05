@@ -3,7 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Linq;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 public partial class SettingsView
 {
@@ -32,7 +32,7 @@ public partial class SettingsView
                 ConfigureSkillColumns(layout);
             }
             Grid.SetColumn(actionHost, skillActionColumn);
-            status.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
+            status.SetResourceReference(TextBlock.ForegroundProperty, "HirdMuted");
             status.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.ui.size");
             status.LineHeight = layout.GetProperty("nameLineHeight").GetDouble();
             status.Height = status.LineHeight;
@@ -50,7 +50,7 @@ public partial class SettingsView
             lines.Margin = new Thickness(0, layout.GetProperty("summaryGap").GetDouble(), 0, 0);
             detail.Margin = new Thickness();
             detail.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.caption.size");
-            detail.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
+            detail.SetResourceReference(TextBlock.ForegroundProperty, "HirdMuted");
 
             foreach (var item in Items(row, "fields"))
                 fields[Str(item, "id")].AlignSkillEditorField(layout, item.Value("editorField"));

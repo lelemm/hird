@@ -15,7 +15,7 @@ const stamp = (device: typeof desk) => ({ type: "device", device, clientId: "own
 async function attach(d: Daemon, id = "owner") {
   const c = await TestClient.connect(d.socketPath);
   const hello = await c.request("initialize", {
-    protocol: { min: 1, max: 1 }, client: { name: "yaac", version: "test", id },
+    protocol: { min: 1, max: 1 }, client: { name: "hird", version: "test", id },
     clientFeatures: ["messageSource"],
   });
   assert.ok(hello.features.includes("messageSource"));
@@ -79,7 +79,7 @@ test("sending devices survive replay, queue edits, promotion, and target restart
 
     await fakeOf(d).runExternalTurn(d.core.thread(threadId)!.record.native, "outside", 0);
     await until(async () => (await sources(c, threadId)).has("(typed in the terminal)"), "native input");
-    assert.deepEqual((await sources(c, threadId)).get("(typed in the terminal)"), { type: "outsideYaac" });
+    assert.deepEqual((await sources(c, threadId)).get("(typed in the terminal)"), { type: "outsideHird" });
 
     const parent = await startThread(c, "/fake subagent Explore | Map the parser | Found it.", { messageDevice: desk });
     await untilIdle(d, parent.threadId);

@@ -37,7 +37,7 @@ interface Rig {
 }
 
 async function rig(opts: { account?: string; realtime?: boolean; env?: Record<string, string> } = {}): Promise<Rig> {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "yaac-cxv-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hird-cxv-"));
   const fake = await FakeCodex.start(path.join(dir, "s.sock"));
   const stateDir = path.join(dir, "state");
   const provider = new CodexProvider(
@@ -48,7 +48,7 @@ async function rig(opts: { account?: string; realtime?: boolean; env?: Record<st
   fake.handlers.set("model/list", () => ({ data: [], nextCursor: null }));
   if (opts.realtime !== false) fake.handlers.set("thread/realtime/listVoices", () => ({ voices: { v1: [], v2: [], defaultV1: "x", defaultV2: "y" } }));
   fake.handlers.set("thread/read", (p) => ({ thread: { id: p.threadId, status: { type: "idle" }, cwd: "/work" } }));
-  fake.handlers.set("thread/start", () => ({ thread: { id: VOICE_THREAD, ephemeral: true, status: { type: "idle" }, cwd: stateDir, threadSource: "yaac.voice-input" } }));
+  fake.handlers.set("thread/start", () => ({ thread: { id: VOICE_THREAD, ephemeral: true, status: { type: "idle" }, cwd: stateDir, threadSource: "hird.voice-input" } }));
   fake.handlers.set("thread/realtime/start", () => ({}));
   fake.handlers.set("thread/realtime/appendAudio", () => ({}));
   fake.handlers.set("thread/realtime/stop", () => ({}));
@@ -116,7 +116,7 @@ test("a dictation runs on a private transcription-only thread and never touches 
     const [start] = r.fake.requests("thread/start");
     assert.equal(start!.params.ephemeral, true);
     assert.equal(start!.params.cwd, r.stateDir);
-    assert.equal(start!.params.threadSource, "yaac.voice-input");
+    assert.equal(start!.params.threadSource, "hird.voice-input");
     assert.equal(start!.params.model, undefined);
     assert.equal(start!.params.config["realtime.type"], "transcription");
     assert.equal(start!.params.config["realtime.version"], "v2");
@@ -164,7 +164,7 @@ test("a dictation runs on a private transcription-only thread and never touches 
       if (m.params && typeof m.params === "object") assert.notEqual(m.params.threadId, USER_THREAD, m.method);
     }
     assert.equal(r.fake.requests("turn/start").length, 0);
-    r.fake.push({ method: "thread/started", params: { thread: { id: VOICE_THREAD, ephemeral: true, cwd: r.stateDir, threadSource: "yaac.voice-input" } } });
+    r.fake.push({ method: "thread/started", params: { thread: { id: VOICE_THREAD, ephemeral: true, cwd: r.stateDir, threadSource: "hird.voice-input" } } });
     await new Promise((res) => setTimeout(res, 50));
     assert.equal(r.events.filter((e) => e.type === "threadChanged").length, 0);
   } finally {

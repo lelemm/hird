@@ -14,8 +14,8 @@ function previewAddress(host: string): boolean {
 }
 
 function internal(command: string, args = ""): boolean {
-  return /^(?:yaac|yaacd|yaac-hub)(?:\.exe)?$/i.test(command) ||
-    /(?:^|[\\/\s])yaacd\.mjs(?:\s|$)/i.test(args) ||
+  return /^(?:hird|hirdd|hird-hub)(?:\.exe)?$/i.test(command) ||
+    /(?:^|[\\/\s])hirdd\.mjs(?:\s|$)/i.test(args) ||
     (/^codex(?:\.exe)?$/i.test(command) && (!args || /\bapp-server\b/.test(args)));
 }
 

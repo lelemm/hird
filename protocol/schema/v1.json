@@ -48,7 +48,7 @@
         },
         {
           "type": "string",
-          "x-yaac-unknown": true
+          "x-hird-unknown": true
         }
       ],
       "description": "Who answered a request."
@@ -160,7 +160,7 @@
         },
         {
           "type": "string",
-          "x-yaac-unknown": true
+          "x-hird-unknown": true
         }
       ],
       "description": "What an approval is for."
@@ -245,7 +245,7 @@
         },
         {
           "type": "string",
-          "x-yaac-unknown": true
+          "x-hird-unknown": true
         }
       ],
       "description": "The backend an instance actually runs on."
@@ -262,7 +262,7 @@
         },
         {
           "type": "string",
-          "x-yaac-unknown": true
+          "x-hird-unknown": true
         }
       ],
       "description": "The backend an instance is configured to use."
@@ -313,13 +313,13 @@
         },
         {
           "type": "string",
-          "x-yaac-unknown": true
+          "x-hird-unknown": true
         }
       ],
       "description": "A flag the UI checks before offering a feature. Branch on these, never on provider kind."
     },
     "ClientId": {
-      "description": "A stable id for one host's YAAC client (the hub), sent in `initialize`, so `yaacd` can\nsay which client answered a request or drives a thread.",
+      "description": "A stable id for one host's HIRD client (the hub), sent in `initialize`, so `hirdd` can\nsay which client answered a request or drives a thread.",
       "type": "string"
     },
     "ClientInfo": {
@@ -341,10 +341,10 @@
               "type": "null"
             }
           ],
-          "description": "Stable id of this host's client, so `yaacd` can tell clients apart across reconnects."
+          "description": "Stable id of this host's client, so `hirdd` can tell clients apart across reconnects."
         },
         "name": {
-          "description": "Program name (`yaac`).",
+          "description": "Program name (`hird`).",
           "type": "string"
         },
         "version": {
@@ -395,7 +395,7 @@
         },
         {
           "type": "string",
-          "x-yaac-unknown": true
+          "x-hird-unknown": true
         }
       ],
       "description": "Who may act on a thread, **from the point of view of the client receiving it**."
@@ -550,7 +550,7 @@
         },
         {
           "type": "string",
-          "x-yaac-unknown": true
+          "x-hird-unknown": true
         }
       ],
       "description": "The nature of a decision the harness offers. The UI renders the offered decisions; it\nnever assumes a fixed Allow/Deny pair."
@@ -567,7 +567,7 @@
         },
         {
           "type": "string",
-          "x-yaac-unknown": true
+          "x-hird-unknown": true
         }
       ],
       "description": "The item field an `itemDelta` appends to."
@@ -684,7 +684,7 @@
         },
         {
           "type": "string",
-          "x-yaac-unknown": true
+          "x-hird-unknown": true
         }
       ],
       "description": "A stable error code for the UI to branch on. Open: codes this build does not know are\nkept, and the `message` is always shown as-is."
@@ -759,7 +759,7 @@
         },
         {
           "type": "string",
-          "x-yaac-unknown": true
+          "x-hird-unknown": true
         }
       ],
       "description": "How a file is changed."
@@ -788,7 +788,7 @@
         },
         {
           "type": "string",
-          "x-yaac-unknown": true
+          "x-hird-unknown": true
         }
       ],
       "description": "How a fork carries history."
@@ -866,7 +866,7 @@
         },
         {
           "type": "string",
-          "x-yaac-unknown": true
+          "x-hird-unknown": true
         }
       ],
       "description": "What a directory entry is."
@@ -968,7 +968,7 @@
               "type": "null"
             }
           ],
-          "description": "The transcript file on the target, in `yaacd`'s state directory."
+          "description": "The transcript file on the target, in `hirdd`'s state directory."
         }
       },
       "required": [
@@ -988,7 +988,7 @@
         },
         {
           "type": "string",
-          "x-yaac-unknown": true
+          "x-hird-unknown": true
         }
       ],
       "description": "What the daemon will do about a hand-over."
@@ -1004,13 +1004,13 @@
         },
         {
           "type": "string",
-          "x-yaac-unknown": true
+          "x-hird-unknown": true
         }
       ],
       "description": "When the daemon should step aside."
     },
     "ImagePart": {
-      "description": "An upload given to the model as real image input. Only valid when the thread's effective\n`imageInput` is not `unsupported`; `yaacd` rejects it with `capability_missing` otherwise.",
+      "description": "An upload given to the model as real image input. Only valid when the thread's effective\n`imageInput` is not `unsupported`; `hirdd` rejects it with `capability_missing` otherwise.",
       "properties": {
         "uploadId": {
           "$ref": "#/$defs/UploadId",
@@ -1137,13 +1137,13 @@
             "type"
           ],
           "type": "object",
-          "x-yaac-unknown": true
+          "x-hird-unknown": true
         }
       ],
       "description": "One part of a user message."
     },
     "InstanceId": {
-      "description": "A provider instance on a target (`pi_01J…`). Stable, generated by `yaacd`.",
+      "description": "A provider instance on a target (`pi_01J…`). Stable, generated by `hirdd`.",
       "type": "string"
     },
     "Item": {
@@ -1386,7 +1386,7 @@
             "kind"
           ],
           "type": "object",
-          "x-yaac-unknown": true
+          "x-hird-unknown": true
         }
       ],
       "description": "One item of a turn: common fields plus the kind-specific body (flattened, so `kind` sits\nnext to `id` on the wire).",
@@ -1464,7 +1464,7 @@
         },
         {
           "type": "string",
-          "x-yaac-unknown": true
+          "x-hird-unknown": true
         }
       ],
       "description": "Item status."
@@ -1601,7 +1601,7 @@
         },
         {
           "type": "string",
-          "x-yaac-unknown": true
+          "x-hird-unknown": true
         }
       ],
       "description": "What `mesh/budget` does."
@@ -1847,7 +1847,7 @@
       "properties": {
         "from": {
           "$ref": "#/$defs/Address",
-          "description": "Stamped by `yaacd` from the sender's attachment ticket, never by the agent. For a\n`notice`, the thread the notice is about."
+          "description": "Stamped by `hirdd` from the sender's attachment ticket, never by the agent. For a\n`notice`, the thread the notice is about."
         },
         "id": {
           "$ref": "#/$defs/MessageId",
@@ -1881,7 +1881,7 @@
         },
         "sentAt": {
           "$ref": "#/$defs/Timestamp",
-          "description": "When the sender's `yaacd` stored it."
+          "description": "When the sender's `hirdd` stored it."
         },
         "seq": {
           "description": "Position in the sender-to-recipient sequence (starts at 1). The recipient's dispatcher\nhands messages over in this order.",
@@ -1921,7 +1921,7 @@
         },
         {
           "type": "string",
-          "x-yaac-unknown": true
+          "x-hird-unknown": true
         }
       ],
       "description": "What a mesh message is."
@@ -2018,7 +2018,7 @@
         },
         {
           "type": "string",
-          "x-yaac-unknown": true
+          "x-hird-unknown": true
         }
       ],
       "description": "Whether spawning, cross-target sending, and reading outside one's orchestration happen\nfreely or ask the user first (with an ordinary request card)."
@@ -2236,17 +2236,17 @@
             "tool"
           ],
           "type": "object",
-          "x-yaac-unknown": true
+          "x-hird-unknown": true
         }
       ],
       "description": "A tool call that needs another target."
     },
     "MeshQueryParams": {
-      "description": "`mesh/query`. Sent by the source `yaacd` to the hub with `target` = destination; the hub\nforwards the same params to the destination `yaacd` and relays the answer back.",
+      "description": "`mesh/query`. Sent by the source `hirdd` to the hub with `target` = destination; the hub\nforwards the same params to the destination `hirdd` and relays the answer back.",
       "properties": {
         "caller": {
           "$ref": "#/$defs/Address",
-          "description": "The calling thread, stamped by its `yaacd`."
+          "description": "The calling thread, stamped by its `hirdd`."
         },
         "query": {
           "$ref": "#/$defs/MeshQuery",
@@ -2390,7 +2390,7 @@
             "tool"
           ],
           "type": "object",
-          "x-yaac-unknown": true
+          "x-hird-unknown": true
         }
       ],
       "description": "`mesh/query` result; its `tool` matches the query's. Failures are ordinary errors\n(`target_offline`, `limit_exceeded`, `policy_denied`, …) with a readable message."
@@ -2842,7 +2842,7 @@
         },
         {
           "type": "string",
-          "x-yaac-unknown": true
+          "x-hird-unknown": true
         }
       ],
       "description": "What a notice is about."
@@ -2856,14 +2856,14 @@
         {
           "enum": [
             "interactive",
-            "yaac",
+            "hird",
             "programmatic"
           ],
           "type": "string"
         },
         {
           "type": "string",
-          "x-yaac-unknown": true
+          "x-hird-unknown": true
         }
       ],
       "description": "How a thread came to exist; drives the sidebar's \"hide automated\" filter."
@@ -2925,7 +2925,7 @@
         },
         {
           "type": "string",
-          "x-yaac-unknown": true
+          "x-hird-unknown": true
         }
       ],
       "description": "State of a plan step."
@@ -3218,7 +3218,7 @@
       "type": "object"
     },
     "ProviderInstanceConfig": {
-      "description": "The stored configuration of one instance, kept on the target by `yaacd`.",
+      "description": "The stored configuration of one instance, kept on the target by `hirdd`.",
       "properties": {
         "backend": {
           "$ref": "#/$defs/BackendPreference",
@@ -3249,7 +3249,7 @@
         },
         "id": {
           "$ref": "#/$defs/InstanceId",
-          "description": "Stable, generated by `yaacd`."
+          "description": "Stable, generated by `hirdd`."
         },
         "implicit": {
           "default": false,
@@ -3442,7 +3442,7 @@
         },
         {
           "type": "string",
-          "x-yaac-unknown": true
+          "x-hird-unknown": true
         }
       ],
       "description": "Whether an instance can be used, and if not, why. The reasons are distinct because they\nneed different fixes."
@@ -3520,7 +3520,7 @@
         },
         "redacted": {
           "default": false,
-          "description": "Set by `yaacd` when it reports the answer to a `secret` question: the content is\nwithheld, so it can never reach the host cache.",
+          "description": "Set by `hirdd` when it reports the answer to a `secret` question: the content is\nwithheld, so it can never reach the host cache.",
           "type": "boolean"
         },
         "selected": {
@@ -3714,7 +3714,7 @@
         },
         {
           "type": "string",
-          "x-yaac-unknown": true
+          "x-hird-unknown": true
         }
       ],
       "description": "Why a message is queued or failed."
@@ -3731,7 +3731,7 @@
         },
         {
           "type": "string",
-          "x-yaac-unknown": true
+          "x-hird-unknown": true
         }
       ],
       "description": "How far a message got."
@@ -3843,7 +3843,7 @@
             "requestKind"
           ],
           "type": "object",
-          "x-yaac-unknown": true
+          "x-hird-unknown": true
         }
       ],
       "description": "`request`: something awaiting the user. Journaled before anything else happens to it.",
@@ -4029,7 +4029,7 @@
             "requestKind"
           ],
           "type": "object",
-          "x-yaac-unknown": true
+          "x-hird-unknown": true
         }
       ],
       "description": "An answer to a request. Its `requestKind` matches the request's."
@@ -4048,7 +4048,7 @@
         },
         {
           "type": "string",
-          "x-yaac-unknown": true
+          "x-hird-unknown": true
         }
       ],
       "description": "The state of a request item. Always exactly one."
@@ -4111,7 +4111,7 @@
           "type": "string"
         }
       ],
-      "description": "A request id. JSON-RPC allows a number or a string; YAAC sends numbers. Each side has its\nown id space for the requests it originates."
+      "description": "A request id. JSON-RPC allows a number or a string; HIRD sends numbers. Each side has its\nown id space for the requests it originates."
     },
     "RpcMessage": {
       "anyOf": [
@@ -4362,7 +4362,7 @@
           "description": "The store's home directory on the target, when it has one (Codex: `CODEX_HOME`)."
         },
         "key": {
-          "description": "Opaque comparison key computed by `yaacd`. `None` while the store is not yet known\n(for example before the first successful probe); two unknown stores are never equal.",
+          "description": "Opaque comparison key computed by `hirdd`. `None` while the store is not yet known\n(for example before the first successful probe); two unknown stores are never equal.",
           "type": [
             "string",
             "null"
@@ -4392,7 +4392,7 @@
       "type": "object"
     },
     "StreamId": {
-      "description": "A data stream number, used by `0x02` data frames. Allocated by the side that will receive\nthe stream (for uploads: `yaacd`, in `upload/begin`).",
+      "description": "A data stream number, used by `0x02` data frames. Allocated by the side that will receive\nthe stream (for uploads: `hirdd`, in `upload/begin`).",
       "format": "uint32",
       "minimum": 0,
       "type": "integer"
@@ -4450,13 +4450,13 @@
         },
         {
           "type": "string",
-          "x-yaac-unknown": true
+          "x-hird-unknown": true
         }
       ],
       "description": "Three-valued support. `unknown` is a real answer — the harness gave no information —\nand is never treated as \"yes\"."
     },
     "SyncToken": {
-      "description": "A position in `yaacd`'s thread-index change counter. Empty means \"full listing\".",
+      "description": "A position in `hirdd`'s thread-index change counter. Empty means \"full listing\".",
       "type": "string"
     },
     "TargetFacts": {
@@ -4479,7 +4479,7 @@
           "type": "string"
         },
         "user": {
-          "description": "User `yaacd` runs as.",
+          "description": "User `hirdd` runs as.",
           "type": "string"
         }
       },
@@ -4501,7 +4501,7 @@
       "type": "string"
     },
     "TargetPath": {
-      "description": "A path on a target. Only `yaacd` on that target interprets it: the host never parses,\njoins, or normalises it, and never stores it in a host `PathBuf`.",
+      "description": "A path on a target. Only `hirdd` on that target interprets it: the host never parses,\njoins, or normalises it, and never stores it in a host `PathBuf`.",
       "type": "string"
     },
     "TextPart": {
@@ -4828,7 +4828,7 @@
             "type"
           ],
           "type": "object",
-          "x-yaac-unknown": true
+          "x-hird-unknown": true
         }
       ],
       "description": "A thread event."
@@ -5060,7 +5060,7 @@
       "type": "object"
     },
     "ThreadId": {
-      "description": "A thread on one target. Opaque: `yaacd` builds it from the provider instance (and so its\nstore binding) and the harness's native conversation id. The host never parses it.",
+      "description": "A thread on one target. Opaque: `hirdd` builds it from the provider instance (and so its\nstore binding) and the harness's native conversation id. The host never parses it.",
       "type": "string"
     },
     "ThreadReadParams": {
@@ -5272,7 +5272,7 @@
         },
         {
           "type": "string",
-          "x-yaac-unknown": true
+          "x-hird-unknown": true
         }
       ],
       "description": "What a thread is doing, for the sidebar."
@@ -5394,7 +5394,7 @@
             "mode"
           ],
           "type": "object",
-          "x-yaac-unknown": true
+          "x-hird-unknown": true
         }
       ],
       "description": "`thread/subscribe` result.",
@@ -5822,7 +5822,7 @@
         },
         {
           "type": "string",
-          "x-yaac-unknown": true
+          "x-hird-unknown": true
         }
       ],
       "description": "What kind of tool a tool call is."
@@ -5869,7 +5869,7 @@
         },
         {
           "type": "string",
-          "x-yaac-unknown": true
+          "x-hird-unknown": true
         }
       ],
       "description": "Who said a transcript entry."
@@ -5955,7 +5955,7 @@
         },
         {
           "type": "string",
-          "x-yaac-unknown": true
+          "x-hird-unknown": true
         }
       ],
       "description": "Who started a turn."
@@ -6074,7 +6074,7 @@
         },
         {
           "type": "string",
-          "x-yaac-unknown": true
+          "x-hird-unknown": true
         }
       ],
       "description": "How a turn ended."
@@ -6121,7 +6121,7 @@
           ]
         },
         "name": {
-          "description": "Original file name; `yaacd` sanitises it.",
+          "description": "Original file name; `hirdd` sanitises it.",
           "type": "string"
         },
         "sha256": {
@@ -6342,7 +6342,7 @@
       "description": "`userMessage`: the input parts as sent.",
       "properties": {
         "parts": {
-          "description": "The parts. For a message sent from outside YAAC, the text as the harness stored it.",
+          "description": "The parts. For a message sent from outside HIRD, the text as the harness stored it.",
           "items": {
             "$ref": "#/$defs/InputPart"
           },
@@ -6399,9 +6399,9 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "The YAAC wire protocol (host ⇄ yaacd). Generated from the Rust types in crates/yaac-protocol; never edit by hand. Members marked x-yaac-unknown stand for values a newer peer may send: they must be preserved, never rejected.",
-  "title": "YAAC protocol v1",
-  "x-yaac-frame": {
+  "description": "The HIRD wire protocol (host ⇄ hirdd). Generated from the Rust types in crates/hird-protocol; never edit by hand. Members marked x-hird-unknown stand for values a newer peer may send: they must be preserved, never rejected.",
+  "title": "HIRD protocol v1",
+  "x-hird-frame": {
     "dataChunkMax": 65536,
     "dataChunkMin": 16384,
     "kinds": {
@@ -6411,7 +6411,7 @@
     "lengthPrefix": "u32 little-endian; counts the kind byte and the payload",
     "maxFrameLen": 1048576
   },
-  "x-yaac-methods": [
+  "x-hird-methods": [
     {
       "direction": "hostToDaemon",
       "doc": "Must be the first message: negotiate the protocol version; returns daemon and target facts.",
@@ -6998,7 +6998,7 @@
       "stateChanging": true
     }
   ],
-  "x-yaac-notifications": [
+  "x-hird-notifications": [
     {
       "class": "control",
       "direction": "daemonToHost",
@@ -7011,7 +7011,7 @@
     {
       "class": "control",
       "direction": "daemonToHost",
-      "doc": "A thread summary changed (including threads created outside YAAC).",
+      "doc": "A thread summary changed (including threads created outside HIRD).",
       "name": "thread/updated",
       "params": {
         "$ref": "#/$defs/ThreadUpdatedParams"
@@ -7045,5 +7045,5 @@
       }
     }
   ],
-  "x-yaac-protocol-version": 1
+  "x-hird-protocol-version": 1
 }

@@ -46,12 +46,12 @@ configuration, and sign-in follow the home, not the socket.
 | `codex app-server daemon start \| stop \| restart \| version \| bootstrap \| update` | Manages a long-lived local daemon. `bootstrap` installs "durable local app-server management for SSH-driven use". |
 | `codex app-server proxy [--sock <path>]` | Proxies standard I/O bytes to a running daemon's control socket. `--sock` selects which socket, which is what makes several daemons per machine addressable. |
 | `codex app-server generate-ts` / `generate-json-schema --out <dir>` | Emits the protocol as TypeScript bindings or JSON Schema. **The authoritative reference for the protocol.** |
-| `codex remote-control start \| stop \| pair` | Daemon with remote control enabled. Not used by YAAC. |
+| `codex remote-control start \| stop \| pair` | Daemon with remote control enabled. Not used by HIRD. |
 
 State on disk under `~/.codex/`: `app-server-control/`, `app-server-daemon/`, `sessions/`,
 `session_index.jsonl`, `models_cache.json`.
 
-**Client → server requests** (the ones YAAC cares about; the full list is over a hundred):
+**Client → server requests** (the ones HIRD cares about; the full list is over a hundred):
 
 - Session: `initialize`
 - Threads: `thread/start`, `thread/resume`, `thread/fork`, `thread/list`, `thread/read`,
@@ -129,7 +129,7 @@ State on disk under `~/.codex/`: `app-server-control/`, `app-server-daemon/`, `s
   `ssh host <cmd>` run a non-login shell whose `PATH` does not include `~/.local/bin`, so a
   daemon started that way does not find `codex` on `PATH` (seen 2026-11-21: a WSL target whose
   Codex instance was *not installed* until P130). After a reboot the Codex daemon is not
-  running and its control-socket symlink dangles, so `yaacd` has to start it.
+  running and its control-socket symlink dangles, so `hirdd` has to start it.
 - `ToolRequestUserInputParams` (marked experimental): `threadId`, `turnId`, `itemId`,
   `isBlocking`, `questions[]` each with `id`, `header`, `question`, optional `options[]`
   (`label`, `description`), `isOther`, `isSecret`. The response maps question id to
@@ -137,7 +137,7 @@ State on disk under `~/.codex/`: `app-server-control/`, `app-server-daemon/`, `s
 
 ### Codex SDK
 
-**Not used by YAAC** — Codex is driven through its daemon only. Recorded here because it is
+**Not used by HIRD** — Codex is driven through its daemon only. Recorded here because it is
 why that decision was made.
 
 A thin wrapper that runs `codex exec --experimental-json` and parses its event stream. It depends on the
@@ -232,7 +232,7 @@ Claude Code has an on-demand local daemon that supervises background sessions.
   (`supervisorPid`, `workers`).
 - CLI surface: `claude --bg` starts a background session; `claude agents --json` lists active
   sessions — **interactive and background** — as
-  `{ id, cwd, kind, startedAt, sessionId, name, state }`, which is the signal YAAC uses to tell
+  `{ id, cwd, kind, startedAt, sessionId, name, state }`, which is the signal HIRD uses to tell
   that a session is in use elsewhere; `claude attach <id>` opens
   one in a terminal; `claude logs`, `stop`, `respawn`, `rm` manage them.
 - The SDK's type definitions mention daemon sessions in passing (`includeProgrammatic`,
@@ -272,7 +272,7 @@ matching rows in the mesh table further down.
   **no account**; the account comes from `account/read`.
 - **`model/list` is paged**: confirmed. `includeHidden` adds hidden models.
 - **`thread/list` defaults to interactive sources**: confirmed. An **unknown source kind fails
-  the whole request**. Threads started by app-server clients — the Codex TUI, and YAAC itself —
+  the whole request**. Threads started by app-server clients — the Codex TUI, and HIRD itself —
   are recorded with source `vscode`; the client's name is in `originator`.
 - **Per-thread `config` on `thread/start` works**: an `mcp_servers.<name>` entry passed there
   made Codex start that MCP server for that thread, on start and on fork.
@@ -300,7 +300,7 @@ matching rows in the mesh table further down.
 - `tool_timeout_sec` is accepted on that entry. See the [foreground question probe](#foreground-user-questions-verified-2026-11-30) for measured behavior.
 - **Claude Code defers MCP tool schemas** behind its tool search, so a small model may call a
   tool with a guessed parameter name on its first try.
-- **One `yaacd mcp` bridge process costs about 80 MB** resident (a bare Node process is about
+- **One `hirdd mcp` bridge process costs about 80 MB** resident (a bare Node process is about
   43 MB). There is one per live Codex thread.
 - Still unsettled: tool-output-role input on Codex, whether developer instructions survive a
   cold resume, and Codex's MCP connection sharing.
@@ -316,7 +316,7 @@ With the experimental Default-mode feature off, a Default-mode call returned
 The opt-in per-thread `features.default_mode_request_user_input` override also worked.
 It sent `isBlocking: false` in Default mode and waited for the fixture's answer.
 The native schema asks for 1–3 questions with 2–3 mutually exclusive choices and has no
-multiselect. YAAC uses the full question schema through its MCP fallback in Default mode.
+multiselect. HIRD uses the full question schema through its MCP fallback in Default mode.
 The app-server can report the collaboration mode through `thread/resume` and experimental
 `thread/settings/updated`. The installed `codex features list` reports
 `mcp_tool_list_changed` under development and off by default.
@@ -327,11 +327,11 @@ A stdio MCP tool that took 600 ms was called through a per-thread `mcp_servers` 
 The matching release's
 [connection manager](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/codex-mcp/src/connection_manager.rs#L597-L604)
 and [binding](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/codex-mcp/src/binding.rs#L475-L515)
-apply a finite absolute deadline, defaulting to 300 seconds when omitted. YAAC uses a
+apply a finite absolute deadline, defaulting to 300 seconds when omitted. HIRD uses a
 dedicated server for the question tool and leaves the mesh server's 60-second deadline in place.
 
-A YAAC `spawn_thread` probe with the installed Codex app-server and a loopback Responses
-fixture left the worker's foreground question pending for 56 seconds, replaced yaacd,
+A HIRD `spawn_thread` probe with the installed Codex app-server and a loopback Responses
+fixture left the worker's foreground question pending for 56 seconds, replaced hirdd,
 then answered from the host protocol. The parent saw the waiting notice and Codex got the
 multiselect and Other answer through the original MCP call.
 
@@ -377,10 +377,10 @@ source and its tests — they were not run by us. Spike S10 exists to confirm th
 
 ## Forge CLIs for pull requests (2026-11-21)
 
-What `yaacd`'s forge layer (`daemon/src/forge/`) relies on, for D119–D121.
+What `hirdd`'s forge layer (`daemon/src/forge/`) relies on, for D119–D121.
 
 **GitHub — `gh` 2.45.0, verified on the development machine** (help output, and read-only
-calls against `lelemm/yaac` and the public `cli/cli`):
+calls against `lelemm/hird` and the public `cli/cli`):
 
 | Use | Command | Checked |
 | --- | --- | --- |
@@ -412,7 +412,7 @@ Learn reference pages (az `account`, `config`; Azure DevOps REST 7.1) and tested
 
 ## Take over (verified 2026-11-21)
 
-What happens when YAAC sends to a conversation another program holds (D140). Run with scratch
+What happens when HIRD sends to a conversation another program holds (D140). Run with scratch
 sessions only, deleted afterwards; no existing session was touched.
 
 **Codex** — a private `codex app-server --listen unix://…` (CLI 0.170.0) with a scratch
@@ -424,7 +424,7 @@ sessions only, deleted afterwards; no existing session was touched.
   turn afterwards itself. Codex does not lock a thread to one client: "the other program will
   not see these messages" is not literally true for a Codex client that stays subscribed — it
   gets the events; whether it shows them is up to that client.
-- Codex cannot name which client started a turn; `yaacd` names the holder by that turn.
+- Codex cannot name which client started a turn; `hirdd` names the holder by that turn.
   `turn/start` during another client's turn joins it (known), so a takeover is refused then.
 
 **Claude Code** — `claude` 2.1.330 and `@anthropic-ai/claude-agent-sdk` 0.3.329, a session
@@ -441,12 +441,12 @@ created with `claude -p --session-id`:
   `claude stop <id>` first to resume it here. Add --fork-session to branch off a copy instead.",
   exit code 1; with `CLAUDE_CODE_STARTUP_FAILURE_RESULTS=1` also an `error_during_execution`
   result with `startup_failure_reason: "session_held_by_background"`. Even `state: "done"`
-  holds it. YAAC therefore disables **Take over** for a background holder with that reason and
+  holds it. HIRD therefore disables **Take over** for a background holder with that reason and
   never stops the session itself.
 
 ## Folder trust (verified 2026-11-22)
 
-Whether YAAC can mark a folder trusted for a harness (D147). Every check ran against throwaway
+Whether HIRD can mark a folder trusted for a harness (D147). Every check ran against throwaway
 homes under `/tmp`; the owner's `~/.codex` and `~/.claude*` were not touched.
 
 **Codex** — `codex app-server` (stdio) of codex-cli 0.170.0 with a scratch `CODEX_HOME`, and
@@ -463,7 +463,7 @@ homes under `/tmp`; the owner's `~/.codex` and `~/.claude*` were not touched.
   segment (`projects."/tmp/a.b/c".trust_level`) is parsed correctly, but the robust form is
   `keyPath: "projects"` with the folder as a key of the value, `{ "<folder>": { trust_level:
   "trusted" } }`, `upsert` — it round-trips spaces, dots, backslashes and quotes
-  (`C:\Users\a "q".b` was written as a literal key). That is what `yaacd` sends.
+  (`C:\Users\a "q".b` was written as a literal key). That is what `hirdd` sends.
 - A stale `expectedVersion` is refused: JSON-RPC error `-32600`, `data.config_write_error_code:
   "configVersionConflict"`, "Configuration was modified since last read." The user layer has
   a version even when `config.toml` does not exist yet.
@@ -484,7 +484,7 @@ and `CLAUDE_CONFIG_DIR` set to scratch folders:
   directory }` to the CLI's `initialize`, and with it the CLI wrote the flag and answered
   `workspace_trust_recorded: true`. But the option is **not in the SDK's published types**
   (`sdk.d.ts` has no `workspaceTrust`), and the CLI's schema marks it `@internal`: "the host's
-  attestation that the user accepted a trust dialog". YAAC does not use it, and does not edit
+  attestation that the user accepted a trust dialog". HIRD does not use it, and does not edit
   `.claude.json`; Claude Code does not report `folderTrust`.
 
 ## Fast mode (checked 2026-11-21)
@@ -514,11 +514,11 @@ then one real turn each (threads deleted afterwards).
 ## Markup inside messages
 
 *Checked 2026-11-21 against Claude Code **2.1.330** (`claude --version`), the Agent SDK
-**0.3.329**, and codex-cli **0.170.0**. Owner's request: D141; how YAAC treats it: P120–P123.*
+**0.3.329**, and codex-cli **0.170.0**. Owner's request: D141; how HIRD treats it: P120–P123.*
 
 Both harnesses store a user-role message as one text and wrap parts of it in tags that are not
 the user's words: pasted text, slash commands, context for the model, envelopes around messages
-from other agents and background tasks. YAAC must not show those tags. Each provider has a
+from other agents and background tasks. HIRD must not show those tags. Each provider has a
 table of what its harness writes (`daemon/src/providers/claude/markup.ts`,
 `daemon/src/providers/codex/markup.ts`); one engine applies it (`daemon/src/providers/markup.ts`).
 Only listed tags are transformed; an unknown tag, an unclosed one, and other text with angle
@@ -553,7 +553,7 @@ Claude Code says *who* a user-role message is from in `origin.kind` (`human`, `p
 what it wrote itself with `isMeta` (`is_meta` from the SDK) and `isCompactSummary`. Counts are
 user-role messages in the owner's transcripts carrying the tag.
 
-| Tag | Where (seen) | What it carries | How YAAC shows it |
+| Tag | Where (seen) | What it carries | How HIRD shows it |
 | --- | --- | --- | --- |
 | `<pasted_content id="…">` … `</pasted_content id="…">` | human (87) | A paste the CLI kept apart from the typed text; the **closing tag repeats the id**. 20 of 87 sat inside a code fence the user typed (` ```lang ` before, ` ``` ` after) — which is why it rendered as a code block with line numbers. | `pasted` part: "Pasted text · N lines", collapsed; a fence directly around it goes with it (then shown as code) |
 | `<command-name>/x</command-name>` `<command-message>x</command-message>` `<command-args>a</command-args>` | no origin (23) | A slash command the user ran | `command` part: chip "/x a" |
@@ -587,7 +587,7 @@ question the agent asked). Codex's contextual fragments live in `response_item` 
 app-server does not turn into `userMessage` items. The table knows them anyway, so a message
 that carries one (an older Codex, another path) never shows its tags.
 
-| Tag | Where (seen) | What it carries | How YAAC shows it |
+| Tag | Where (seen) | What it carries | How HIRD shows it |
 | --- | --- | --- | --- |
 | `<environment_context>` (`<cwd>`, `<shell>`, `<current_date>`, `<timezone>`, `<filesystem>`) | response_item user (227) | The environment | `context` "Environment" |
 | `# AGENTS.md instructions for <dir>` + `<INSTRUCTIONS>` | response_item user (202) | AGENTS.md | `context` "Instructions (AGENTS.md)", heading included |
@@ -604,13 +604,13 @@ that carries one (an older Codex, another path) never shows its tags.
 Developer-role fragments (`<permissions>`, `<collaboration_mode>`, `<skills_instructions>`, …)
 never reach a `userMessage` and are not listed.
 
-### YAAC's own wrappers
+### HIRD's own wrappers
 
-| Text | Written by | How YAAC shows it read back from a harness |
+| Text | Written by | How HIRD shows it read back from a harness |
 | --- | --- | --- |
-| `[Task from … — via YAAC …]`, `[Message from …]`, `[Result from …]`, `[Notice from YAAC about …]` … `[End of …]`; `[YAAC introduction]` | `mesh/format.ts` (`frameMessages`): the input of a turn the mesh starts | A notice from YAAC, "Task from ‹label› · via YAAC", the bodies (frames off) as its body. A frame from the recipient's parent (`[Task from your parent ‹label› …`, P442) shows as "Task from parent ‹label›". YAAC's journal already shows such a turn as `meshReceived`. |
-| `[YAAC handoff] …` up to `---`, before the user's first message | `session/handoff.ts` (`preamble`) | `context` "YAAC handoff note"; the user's text after it is theirs |
-| `<yaac_skill_catalog>` *The following names and descriptions are discovery data for this turn.* … `</yaac_skill_catalog>` at the end of the text | `mesh/catalog.ts` (`instructions`): appended to a turn's input when a catalog skill is selected | `context` "YAAC skill catalog" after the user's parts; a mesh delivery with it is still the notice. Only a block that ends the text and opens with that sentence (P441) |
+| `[Task from … — via HIRD …]`, `[Message from …]`, `[Result from …]`, `[Notice from HIRD about …]` … `[End of …]`; `[HIRD introduction]` | `mesh/format.ts` (`frameMessages`): the input of a turn the mesh starts | A notice from HIRD, "Task from ‹label› · via HIRD", the bodies (frames off) as its body. A frame from the recipient's parent (`[Task from your parent ‹label› …`, P442) shows as "Task from parent ‹label›". HIRD's journal already shows such a turn as `meshReceived`. |
+| `[HIRD handoff] …` up to `---`, before the user's first message | `session/handoff.ts` (`preamble`) | `context` "HIRD handoff note"; the user's text after it is theirs |
+| `<hird_skill_catalog>` *The following names and descriptions are discovery data for this turn.* … `</hird_skill_catalog>` at the end of the text | `mesh/catalog.ts` (`instructions`): appended to a turn's input when a catalog skill is selected | `context` "HIRD skill catalog" after the user's parts; a mesh delivery with it is still the notice. Only a block that ends the text and opens with that sentence (P441) |
 
 The fork's handoff transcript (`renderTranscript`) carries typed text, pastes and commands, never
 `context` parts.
@@ -644,7 +644,7 @@ copied.
   is communication.
 - `SubagentHandback` input `{message}`; result `{success, message: "Report delivered to your
   caller."}`. It runs inside the subagent's own transcript.
-- YAAC's tools arrive as `mcp__yaac__<tool>`; their results are text YAAC wrote.
+- HIRD's tools arrive as `mcp__hird__<tool>`; their results are text HIRD wrote.
 
 **Codex**: the model calls `collaboration/spawn_agent` (`{message, task_name, model?,
 reasoning_effort?, fork_turns?}`), `send_message` and `followup_task` (`{target, message}`),
@@ -655,10 +655,10 @@ status: "inProgress" | "completed" | "failed" | "interrupted", senderThreadId,
 receiverThreadIds, prompt, model, reasoningEffort, agentsStates: {<thread id>: {status:
 "pendingInit" | "running" | "interrupted" | "completed" | "errored" | "shutdown" |
 "notFound", message}}}`. The receiver ids are Codex thread ids. (`wait` with `cell_id` in
-rollouts is the code-mode exec wait, not an agent wait.) YAAC's tools arrive as
-`mcpToolCall` items with `server: "yaac"`.
+rollouts is the code-mode exec wait, not an agent wait.) HIRD's tools arrive as
+`mcpToolCall` items with `server: "hird"`.
 
-## YAAC peer delivery (verified 2026-11-23)
+## HIRD peer delivery (verified 2026-11-23)
 
 Scratch homes and local synthetic model endpoints exercised Codex CLI 0.170.0 and
 Claude Code 2.1.330 with Agent SDK 0.3.329.
@@ -666,7 +666,7 @@ Claude Code 2.1.330 with Agent SDK 0.3.329.
 - **Codex.** An experimental app-server `turn/start` with `input: []` and
   `toolOutput: { name: "send_message_to_thread", namespace: "codex_app", output, retain: true }`
   returns the active turn id while busy and a new turn id while idle. The model saw a
-  `function_call_output` at the subsequent boundary. A YAAC address in the
+  `function_call_output` at the subsequent boundary. A HIRD address in the
   `codex_delegation` envelope's `source_thread_id` worked without a local sender thread.
 - **Claude Code.** SDK input with `priority: "next"`, peer origin, and a
   `cross-session-message` envelope appeared in the next model request, following the
@@ -677,7 +677,7 @@ Claude Code 2.1.330 with Agent SDK 0.3.329.
   before requesting cancellation when the user stops a turn with pending peer input. Sending
   a prompting-class peer to a bypass session produced `peer_message_hold`, and the model
   did not see the message. Explicit inbound refusal produced lifecycle state `refused`.
-  YAAC leaves the sender's permission class unset and keeps Claude Code's inbound policy
+  HIRD leaves the sender's permission class unset and keeps Claude Code's inbound policy
   in effect. A held or refused command never falls back to a framed prompt.
 
 ## Subagents (verified 2026-11-22)
@@ -718,7 +718,7 @@ stored sessions — shapes and counts only) and codex-cli 0.170.0 (`app-server g
   forwarded; `forwardSubagentText: true` forwards its text and thinking too.
 - **Continuing one.** Only from inside the parent: its `SendMessage` tool (`canContinueAgent`).
   `SDKUserMessage` has no field that addresses a subagent ("subagent-addressed messages are out
-  of scope" in the interrupt receipt). So YAAC shows them read-only.
+  of scope" in the interrupt receipt). So HIRD shows them read-only.
 - `claude agents --json` lists *sessions* (interactive and background), not subagents; those
   are ordinary threads already.
 
@@ -728,7 +728,7 @@ stored sessions — shapes and counts only) and codex-cli 0.170.0 (`app-server g
   `{ subagent: { thread_spawn: { parent_thread_id,
   depth, agent_path, agent_nickname, agent_role } } }` (other kinds: `review`, `compact`,
   `memory_consolidation`, `other` — no parent). `Thread.agentNickname`, `agentRole` too.
-- `thread/list` returns them when `sourceKinds` includes `subAgentThreadSpawn` (yaacd always
+- `thread/list` returns them when `sourceKinds` includes `subAgentThreadSpawn` (hirdd always
   sent every kind; until D151 they were listed as top-level programmatic threads). They read
   with `thread/items/list` like any thread.
 - The owner's store: 125 sub-agent threads (`source` `{"subagent":{"thread_spawn":…}}`), 100
@@ -739,7 +739,7 @@ stored sessions — shapes and counts only) and codex-cli 0.170.0 (`app-server g
   `receiverThreadIds` with `agentsStates`; `subAgentActivity` items (`started`, `interacted`,
   `interrupted`, `completed`) also exist.
 - Continuing one from outside: `turn/start` on its thread id is not refused by the schema, but
-  the spawning agent drives it; YAAC does not send to one (a second writer). Not tried live.
+  the spawning agent drives it; HIRD does not send to one (a second writer). Not tried live.
 
 
 ## Background work and re-opens (verified 2026-11-22)
@@ -803,7 +803,7 @@ Values below are as shaped, not as observed.
   `{ type: "chatgpt", email, planType, workspaceName }` | `{ type: "apiKey" }` |
   `{ type: "amazonBedrock", … }` | `{ type: "gcp" }`. `PlanType` is an open list (`free`, `plus`,
   `pro`, `team`, `business`, `enterprise`, … `unknown`). The live answer also carried a
-  `workspaceRouting` object that the generated bindings do not declare; YAAC does not read it.
+  `workspaceRouting` object that the generated bindings do not declare; HIRD does not read it.
 - `account/rateLimits/read { supportsLunaReserve?, excludeResetCreditDetails? }` →
   `{ ordinaryUsageAllowed, rateLimits: RateLimitSnapshot, rateLimitsByLimitId: { [limitId]:
   RateLimitSnapshot } | null, rateLimitResetCredits, accountId, rateLimitUpsell }`.
@@ -878,7 +878,7 @@ The installed Claude Agent SDK 0.3.329 defines `SDKCompactBoundaryMessage` with
 `compact_metadata.trigger` of `manual` or `auto`. Its `SDKLocalCommandOutputMessage`
 carries local slash command feedback. An isolated Claude Code 2.1.330 stream with no prior
 messages emitted a synthetic assistant message, `Error: No messages to compact`, followed by
-a result with subtype `success`. YAAC checks for the manual boundary before accepting
+a result with subtype `success`. HIRD checks for the manual boundary before accepting
 a successful SDK result as confirmation of `/compact`.
 
 ## Live shell commands (verified 2026-11-23)
@@ -927,7 +927,7 @@ The Claude Agent SDK 0.3.329 accepted `Query.setPermissionMode` between two
 Bash calls in the same query. With `allowDangerouslySkipPermissions`, switching
 from default to bypass removed the second approval. Switching back to default
 invoked `canUseTool` for the second call. Both probes used a loopback fixture
-and a temporary Claude configuration directory. YAAC advertises
+and a temporary Claude configuration directory. HIRD advertises
 `modeChangeLive` where it opens queries with the opt-in.
 
 Codex app-server 0.163.0 was probed over private stdio, with a temporary
@@ -936,7 +936,7 @@ overrides returned the active turn ID and added its text to that turn. The
 running turn still raised a command approval. The next turn inherited the new
 policy. A `thread/resume` during a turn returned the original approval and
 sandbox settings, and both the active and following turn still asked. The
-installed `turn/steer` schema has no approval or sandbox override. YAAC
+installed `turn/steer` schema has no approval or sandbox override. HIRD
 therefore interrupts and starts a continuation with explicit turn overrides
 when a user confirms a change on a running Codex thread.
 
@@ -948,8 +948,8 @@ the running turn still asked once. The next turn asked zero times and rejected
 the fixture's explicit escalation under its new never-ask policy.
 
 A separate `turn/start` with empty input and retained `toolOutput` from
-`yaac.mode_changed` started a continuation on both 0.163.0 and 0.172.0. The captured Responses
-payload had a named `function_call_output` and no new user message. YAAC uses
+`hird.mode_changed` started a continuation on both 0.163.0 and 0.172.0. The captured Responses
+payload had a named `function_call_output` and no new user message. HIRD uses
 this form for Codex mode-change continuations.
 
 ### Approval explanations (P357, rechecked 2026-11-25)
@@ -969,7 +969,7 @@ and SDK `listSessions` for the temporary working directory returned an empty lis
 
 Read from codex-cli **0.172.0** without opening a realtime session:
 `codex app-server generate-ts --experimental` and `generate-json-schema --experimental`, plus
-the tagged source `rust-v0.172.0` of `openai/codex`. YAAC's use of these facts:
+the tagged source `rust-v0.172.0` of `openai/codex`. HIRD's use of these facts:
 [04 § Voice input (Codex)](../04-providers.md#voice-input-codex).
 
 - **Requests** (EXPERIMENTAL; only in the schema with `--experimental`):
@@ -1011,7 +1011,7 @@ the tagged source `rust-v0.172.0` of `openai/codex`. YAAC's use of these facts:
   conversation requires API key auth". WebRTC (`realtime/calls`) works with a ChatGPT sign-in
   but is refused unless the session is conversational ("AVAS realtime calls require
   conversational realtime"). The TUI's `/voice` defaults to WebRTC.
-- **Defaults Codex picks itself** (named here only so they are recognised; YAAC never sends
+- **Defaults Codex picks itself** (named here only so they are recognised; HIRD never sends
   them): realtime model `gpt-realtime-1.5`, transcription model `gpt-4o-mini-transcribe`.
 
 ### The WebRTC transport (verified 2026-11-27, for a ChatGPT sign-in)
@@ -1051,14 +1051,14 @@ Read from the same schema and tag; no realtime session was opened and no audio w
   roles `user`/`developer`/`assistant`, ≤ 128 items, ≤ 8,192 estimated tokens) become
   `session.initial_items` messages of the session posted to `realtime/calls`, beside its
   `instructions` (`methods_frameless_bidi::session_json`). The v2 transcription session has no
-  language either. YAAC's use: [voice-call § Language](../plan/voice-call.md#language).
+  language either. HIRD's use: [voice-call § Language](../plan/voice-call.md#language).
 
 ## Claude Code dictation (verified 2026-11-27)
 
 Read from the installed `claude` **2.1.330** (`~/.local/share/claude/versions/2.1.330`; the
 SDK's bundled CLI 2.1.329 has the same code) with `python3 -I` over the binary, plus one live
 run of `daemon/scripts/claude-dictate-check.mjs` that sent only `dictate {op:"cancel"}`. No
-audio was sent. YAAC's use of these facts: [04 § Voice input (Claude)](../04-providers.md#voice-input-claude).
+audio was sent. HIRD's use of these facts: [04 § Voice input (Claude)](../04-providers.md#voice-input-claude).
 
 - **Request** (control request on stdin; zod schema, every field `@internal`):
   `{ subtype: "dictate", op: "start"|"audio"|"stop"|"cancel", language?: string, pcm?: string }`.
@@ -1181,7 +1181,7 @@ was opened directly.
   specifies a project directory and an optional store, with no writer exclusion.
   `thread/loaded/list` and `claude agents --json` give observations. Neither is a
   reservation against an external client opening or resuming the native session
-  between the check and the mutation. YAAC's family reservation can close its
+  between the check and the mutation. HIRD's family reservation can close its
   own admission paths. A native archive policy that relies on preflight and
   read-back still has this external race. No native Delete eligibility follows
   from these probes.
@@ -1291,7 +1291,7 @@ For a repeat, generate the managed executable's TypeScript surface with
 `app-server generate-ts --experimental --out DIR`. Create a fresh `CODEX_HOME`
 and use a loopback Responses model configured with `wire_api = "responses"`. In
 its `hooks.json`, configure one command at a time, for example
-`/usr/bin/python3 /nonexistent/yaac-hook-probe/missing.py`. In the disposable
+`/usr/bin/python3 /nonexistent/hird-hook-probe/missing.py`. In the disposable
 home only, use `hooks/list` to get the hook's `key` and `currentHash` and put it
 in the private `config.toml` as `[hooks.state."<key>"]` with
 `trusted_hash = "<currentHash>"`. Reopen the private server. Return an
@@ -1322,7 +1322,7 @@ operation. `hook_name` includes the matcher context, such as
 To repeat, set a disposable `CLAUDE_CONFIG_DIR` and put the missing-script hook in its
 `settings.json`. Run the Agent SDK with `pathToClaudeCodeExecutable`, a dummy API key
 and loopback `ANTHROPIC_BASE_URL` serving synthetic Messages events. Keep the input stream
-open, supply a user message UUID and `replay-user-messages` like YAAC, and record SDK
+open, supply a user message UUID and `replay-user-messages` like HIRD, and record SDK
 messages through the result. For the tool hooks, emit a Bash tool use that runs
 `printf hook-probe`, then a text response. The checked frames are in
 [`hooks-2.1.332.json`](../../daemon/test/fixtures/claude/hooks-2.1.332.json) and
@@ -1339,7 +1339,7 @@ and nine successive Stop blocks with the same reason and distinct invocation UUI
   managed app-server executable 0.174.0. `McpServerElicitationRequestResponse`
   supports `action: "decline"` with null content and metadata. In contrast,
   `ToolRequestUserInputResponse` describes an answers map only, with no native
-  decline/cancel variant. YAAC neither synthesizes an empty answer nor assumes
+  decline/cancel variant. HIRD neither synthesizes an empty answer nor assumes
   a JSON-RPC error is a user decline. The fallback is the ordinary
   `turn/interrupt` for the exact asking turn, only when the user separately
   confirms that dismissal will stop it.
@@ -1348,6 +1348,6 @@ and nine successive Stop blocks with the same reason and distinct invocation UUI
   deny `AskUserQuestion`, the bypass-mode `PreToolUse` hook can return a denial,
   and the elicitation handler accepts `action: "cancel"`. The adapter uses the
   existing per-request reject paths without terminating the query.
-- YAAC's own live mesh question returns a cancelled tool result. When the daemon
+- HIRD's own live mesh question returns a cancelled tool result. When the daemon
   has positive evidence that the asking request is gone, there is no provider
   handoff. In either case the decision is recorded under [P600](../decisions.md).

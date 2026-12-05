@@ -1,4 +1,4 @@
-// P486: isolated native generation, without adding a thread to YAAC or a transcript.
+// P486: isolated native generation, without adding a thread to HIRD or a transcript.
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { constants } from "node:fs";
@@ -8,10 +8,10 @@ import { disabledMcpServers } from "./explanation.js";
 import type { Thread, Turn } from "./wire.js";
 import { RpcError } from "../../protocol/rpc.js";
 
-export const PROJECT_ICON_SOURCE = "yaac.project-icon";
+export const PROJECT_ICON_SOURCE = "hird.project-icon";
 const MAX_BYTES = 8 * 1024 * 1024;
 const UNAVAILABLE = "IMAGE_GENERATION_TOOL_UNAVAILABLE";
-const INSTRUCTIONS = `Generate exactly one image for a YAAC project icon. Use the image generation tool once.
+const INSTRUCTIONS = `Generate exactly one image for a HIRD project icon. Use the image generation tool once.
 If the image generation tool is unavailable, reply only IMAGE_GENERATION_TOOL_UNAVAILABLE.
 Create a square, centered icon with a bold, simple silhouette and generous transparent
 padding. It must remain recognisable at 12 pixels and legible on dark and light grounds.

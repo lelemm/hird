@@ -1,14 +1,14 @@
 # 11 — Web preview
 
 A web server running on a target — usually a dev server with hot reload (Vite, webpack, Next.js)
-that an agent is changing — can be seen live inside YAAC. The page and its hot-reload socket
+that an agent is changing — can be seen live inside HIRD. The page and its hot-reload socket
 travel over the target's one connection (invariant 1); nothing new is opened to the target.
 
 Design status: **Confirmed** (P318–P323). The owner asked for the feature on 2026-11-24 and chose CEF
 in off-screen mode, with DevTools in a separate window.
 
 ```
-preview (CEF request context, fixed SOCKS proxy) ──SOCKS5──▶ hub 127.0.0.1:<proxy> ──tunnel streams──▶ yaacd ──TCP──▶ target 127.0.0.1:<port>
+preview (CEF request context, fixed SOCKS proxy) ──SOCKS5──▶ hub 127.0.0.1:<proxy> ──tunnel streams──▶ hirdd ──TCP──▶ target 127.0.0.1:<port>
 system browser (Open in browser)   ──TCP────▶ hub 127.0.0.1:<forward> ──┘
 ```
 
@@ -19,14 +19,14 @@ no local port has to match, and two targets serving the same port never collide.
 browser cannot use that proxy, so **Open in browser** uses a plain forwarded port instead.
 Both end in the same `tunnel/open`.
 
-## Tunnel (YAAC protocol)
+## Tunnel (HIRD protocol)
 
 A tunnel is a raw TCP connection from the hub to a port on the target, forwarded byte for byte.
-HTTP, WebSockets and server-sent events all pass through without YAAC understanding them.
+HTTP, WebSockets and server-sent events all pass through without HIRD understanding them.
 
 | Method | Direction | Purpose |
 | --- | --- | --- |
-| `tunnel/open` | host → daemon | `{ port, host?, initialCredit }` → `{ stream, initialCredit }`. `yaacd` connects to `host:port` **on the target** (default `127.0.0.1`; any host name or address, resolved on the target — the tunnel reaches what the target user's own shell reaches, no more; P323). Answers once the TCP connection is up; `connection_refused` (no server on that port) and `invalid_params` are ordinary errors. The one stream number carries data both ways. |
+| `tunnel/open` | host → daemon | `{ port, host?, initialCredit }` → `{ stream, initialCredit }`. `hirdd` connects to `host:port` **on the target** (default `127.0.0.1`; any host name or address, resolved on the target — the tunnel reaches what the target user's own shell reaches, no more; P323). Answers once the TCP connection is up; `connection_refused` (no server on that port) and `invalid_params` are ordinary errors. The one stream number carries data both ways. |
 | *(data frames)* | both | The bytes, on `stream`, under credit. Each direction has its own credit, granted by its receiver with `stream/credit`, exactly as for uploads. |
 | `tunnel/close` | notification, both | `{ stream, reason? }`. Either end closing its socket closes the tunnel; the other end closes its socket and forgets the stream. |
 | `preview/ports` | host → daemon | → `{ ports: [ { port, host, pid?, command?, cwd? } ] }`: TCP ports listening on loopback or any address on the target, owned by the target user. `cwd` is the listening process's working directory when it can be read, so the window can match a port to a project folder. Bulk response. |
@@ -35,7 +35,7 @@ HTTP, WebSockets and server-sent events all pass through without YAAC understand
 - Tunnels are not journaled, not replayed, and never retried (invariants 8 and 10 do not apply:
   a tunnel changes no state). When the connection drops, every tunnel on it closes; the browser
   reconnects by itself (hot-reload clients do) once the target is back.
-- `yaacd` caps open tunnels per connection (256) and closes any stream whose socket errors.
+- `hirdd` caps open tunnels per connection (256) and closes any stream whose socket errors.
   It accepts any host name or address (an IPv6 literal with or without brackets) and resolves
   names itself, on the target; `localhost` is pinned to `127.0.0.1` and `::1`. It rejects with
   `invalid_params` only what cannot name a TCP host: empty, over 253 characters, a path, `@`,
@@ -46,8 +46,8 @@ HTTP, WebSockets and server-sent events all pass through without YAAC understand
   that target. Nothing outside the dialect looks at a version.
 - Port discovery: `/proc/net/tcp` and `/proc/net/tcp6` (state `0A` LISTEN) with inode → pid via
   `/proc/<pid>/fd` on Linux and WSL; `lsof -nP -iTCP -sTCP:LISTEN` on macOS; `netstat -ano`
-  (or `Get-NetTCPConnection`) on Windows. It runs only when asked. Ports of `yaacd`, of the Codex
-  daemon and other YAAC-owned processes are left out.
+  (or `Get-NetTCPConnection`) on Windows. It runs only when asked. Ports of `hirdd`, of the Codex
+  daemon and other HIRD-owned processes are left out.
 
 ## Hub (attach protocol)
 
@@ -141,7 +141,7 @@ scroll position after loading. **Reload** and automatic browser-host recovery us
 current permissions. Reopening the file in a new tab starts with both off.
 
 The document retains its sandboxed opaque origin with either permission on. It cannot read
-other tab storage, use YAAC's private browser pages, navigate the integrated tab to another
+other tab storage, use HIRD's private browser pages, navigate the integrated tab to another
 site or open `file:` URLs. The snapshot is the only file the native resource handler serves.
 The resource filter blocks file and internal browser schemes and allows remote HTTP(S) and
 WebSocket subresources only with Network on. The isolated context uses a deliberately
@@ -152,7 +152,7 @@ commands. `browser_eval` on an isolated HTML tab requires JavaScript to be on.
 
 Use a matching CEF adapter on Arch Linux with egui or on Windows with WPF. Open a tall
 `.html` or `.htm` snapshot containing an inline script and visibly different remote CSS and
-JavaScript from a server reachable through the target. The [native probe](../crates/yaac-preview/README.md#tests)
+JavaScript from a server reachable through the target. The [native probe](../crates/hird-preview/README.md#tests)
 exercises the four permission combinations at the CEF pipe.
 
 - Tab to each checkbox, press Space and check that focus and the selected tab stay in place.
@@ -211,7 +211,7 @@ element is named by `ref` (from the latest snapshot) or `selector` (CSS, first m
 | `console` | `tab, cursor?` | `entries: [{ level, text }], cursor` |
 | `network` | `tab, cursor?` | `entries: [{ url, method, status?, durationMs?, error? }], cursor` |
 
-The window carries the calls out in its controller (`crates/yaac-app/src/preview_agent.rs`),
+The window carries the calls out in its controller (`crates/hird-app/src/preview_agent.rs`),
 for both front ends, through the DevTools protocol of each tab inside the browser host:
 
 - `open` adds the tab after the thread's tabs without changing the active tab, so the user's
@@ -244,7 +244,7 @@ the same error when it has no window. Successful results use bulk priority and m
 one protocol message frame, including JSON and base64 overhead. Screenshots require confirmed
 effective image support and reach the harness as MCP `image` content with MIME type `image/png`.
 
-An agent can use its own thread's browser through tools `yaacd` serves to the harness, like the
+An agent can use its own thread's browser through tools `hirdd` serves to the harness, like the
 mesh tools ([10](10-agent-mesh.md)):
 
 | Tool | Does |
@@ -262,9 +262,9 @@ mesh tools ([10](10-agent-mesh.md)):
 
 - An agent only ever sees and drives **its own thread's** tabs. The user's tabs and the agent's
   are the same tabs: the user can watch, take over with the mouse, or close them.
-- The calls travel yaacd → hub → window as host requests (`browser/call`, `hub/browser/call`); the window's controller
+- The calls travel hirdd → hub → window as host requests (`browser/call`, `hub/browser/call`); the window's controller
   carries them out on the browser host. When no window process is running (the user quit it), a
-  tool answers "No YAAC window is open; the browser needs one" — it does not start a window.
+  tool answers "No HIRD window is open; the browser needs one" — it does not start a window.
 - The hub prefers a window showing the calling thread and offers the call to another attached
   window if the first reports `method_not_found`.
 - Actions are recorded in the transcript as the tool calls they are; nothing is hidden from the
@@ -286,7 +286,7 @@ it into a bitmap. Automation uses the DevTools protocol of each tab inside the h
 A desktop voice call opens a separate, offscreen browser host using the installed CEF
 runtime. The Linux desktop uses the same isolated call host as Windows when the CEF runtime is installed.
 Its private pipe accepts only the call page and its controls. The host serves that
-page from memory at `https://yaac-call.invalid/call` in a fresh request context. Only the
+page from memory at `https://hird-call.invalid/call` in a fresh request context. Only the
 page's main frame can request microphone audio. The normal browser host retains its
 target's SOCKS and WebRTC policy.
 
@@ -325,7 +325,7 @@ The loaded page's toolbar action opens its address directly.
 - Input is forwarded from egui: mouse move, buttons, wheel, keys and characters, IME composition,
   focus; CEF's cursor changes set the egui cursor. `<select>` popups are drawn over the page at
   the rectangle CEF gives. The page's context menu, `alert`/`confirm`/`prompt` and file choosers
-  are drawn by YAAC. In egui the shared dialog host titles a script prompt with its origin,
+  are drawn by HIRD. In egui the shared dialog host titles a script prompt with its origin,
   shows its message and adds a field for `prompt`. OK is the default. Esc cancels `confirm`
   and `prompt`, or acknowledges `alert`.
 - **Each tab has its own request context** (in-memory, so cookies and storage of two
@@ -335,15 +335,15 @@ The loaded page's toolbar action opens its address directly.
   same context sets `webrtc.ip_handling_policy` to `disable_non_proxied_udp`, so WebRTC cannot
   open UDP sockets from the host; a tab whose context refuses either preference is not opened.
   The values are `wire::proxy_settings` and `wire::WEBRTC_POLICY`, unit-tested in
-  `yaac-preview`.
+  `hird-preview`.
 - The Linux integration probe verifies an HTTP page and its WebSocket through a test SOCKS5
   endpoint, checks the pixels changed by a WebSocket message, and opens windowed DevTools
   from the windowless browser. CEF 156 accepts the manual proxy preference in
   `OnRequestContextInitialized`. Chromium applies its implicit localhost bypass to PAC URLs
   regardless of the PAC contents. [Chromium proxy documentation](https://chromium.googlesource.com/chromium/src/+/HEAD/net/docs/proxy.md)
-- Linux starts `yaac --yaac-browser-host`. The Chromium subprocesses re-enter the same binary
+- Linux starts `hird --hird-browser-host`. The Chromium subprocesses re-enter the same binary
   with `--type=…`. Windows uses the CEF distribution's sandbox bootstrap executable and its
-  matching YAAC adapter DLL. Both platforms run the native CEF message loop on the **helper**
+  matching HIRD adapter DLL. Both platforms run the native CEF message loop on the **helper**
   main thread. A control-pipe reader posts commands to that thread. The egui thread has no CEF
   loop, IPC reads or shutdown waits.
 - Each view and select popup has its own file-backed shared BGRA mapping. The host sends dirty
@@ -358,8 +358,8 @@ The loaded page's toolbar action opens its address directly.
   caller's id. Console messages, exceptions and network events have sequence cursors and bounded
   buffers per tab. No remote debugging listener is needed.
 - The Rust binding is Tauri's `cef` 156.7.0 with CEF 156.0.31. The native adapter is built
-  separately, so a normal YAAC build does not require the CEF SDK. Binary distributions and
-  reproducible smoke tests are described in the [crate guide](../crates/yaac-preview/README.md).
+  separately, so a normal HIRD build does not require the CEF SDK. Binary distributions and
+  reproducible smoke tests are described in the [crate guide](../crates/hird-preview/README.md).
 
 <a id="android-proposed-p380-and-p444"></a>
 <a id="android-webview-p380"></a>

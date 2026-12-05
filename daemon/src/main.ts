@@ -1,29 +1,29 @@
-// yaacd — the YAAC daemon that runs on each target.
+// hirdd — the HIRD daemon that runs on each target.
 //
-//   yaacd serve      the persistent per-user daemon, on a user-only Unix socket
-//   yaacd connect    a stdio ⇄ socket bridge; starts the daemon (detached) if none is serving
-//   yaacd channel    debug bridge to the local channel endpoint
-//   yaacd mcp        the `yaac` MCP server on stdio, for one harness thread (started by the
+//   hirdd serve      the persistent per-user daemon, on a user-only Unix socket
+//   hirdd connect    a stdio ⇄ socket bridge; starts the daemon (detached) if none is serving
+//   hirdd channel    debug bridge to the local channel endpoint
+//   hirdd mcp        the `hird` MCP server on stdio, for one harness thread (started by the
 //                    harness; see src/mesh/bridge.ts)
-//   yaacd load       inspect the latest load sample and the current stop marker
-//   yaacd restore --fence  replace restored journal epochs at the next start
-//   yaacd version    print the build
+//   hirdd load       inspect the latest load sample and the current stop marker
+//   hirdd restore --fence  replace restored journal epochs at the next start
+//   hirdd version    print the build
 //
-// Environment: YAAC_HOME (state directory, default ~/.yaac), YAAC_SOCKET (socket path),
-// YAAC_IDLE_TIMEOUT_MS (idle exit, default 10 minutes; 0 = never), YAAC_FAKE_PROVIDER=1 (an
-// implicit fake provider instance), YAAC_MESH_WORKER_POLL_MS (how often remote workers' states
+// Environment: HIRD_HOME (state directory, default ~/.hird), HIRD_SOCKET (socket path),
+// HIRD_IDLE_TIMEOUT_MS (idle exit, default 10 minutes; 0 = never), HIRD_FAKE_PROVIDER=1 (an
+// implicit fake provider instance), HIRD_MESH_WORKER_POLL_MS (how often remote workers' states
 // are asked for).
 
 import { spawn } from "node:child_process";
 import { isMainThread } from "node:worker_threads";
-// Each subcommand loads only what it needs: `yaacd mcp` runs once per Codex thread and must
+// Each subcommand loads only what it needs: `hirdd mcp` runs once per Codex thread and must
 // stay small, so the daemon's modules are imported lazily.
 
-declare const __YAAC_BUILD__: string | undefined;
-export const BUILD: string = typeof __YAAC_BUILD__ === "string" ? __YAAC_BUILD__ : "0.1.0+dev";
-const STARTUP_BLOCKED = "yaacd startup blocked: ";
-const STARTUP_SEALING = "yaacd startup sealing: ";
-const STARTUP_PREVIOUS_WRITER = "yaacd startup waiting for previous writer";
+declare const __HIRD_BUILD__: string | undefined;
+export const BUILD: string = typeof __HIRD_BUILD__ === "string" ? __HIRD_BUILD__ : "0.1.0+dev";
+const STARTUP_BLOCKED = "hirdd startup blocked: ";
+const STARTUP_SEALING = "hirdd startup sealing: ";
+const STARTUP_PREVIOUS_WRITER = "hirdd startup waiting for previous writer";
 
 function flag(args: string[], name: string): string | undefined {
   const i = args.indexOf(name);
@@ -32,12 +32,12 @@ function flag(args: string[], name: string): string | undefined {
 
 async function serve(args: string[]): Promise<void> {
   // Before anything is started: harnesses, terminals and `!` commands get the user's umask,
-  // not stage 0's private 077 (yaacd's own directories set their modes explicitly).
+  // not stage 0's private 077 (hirdd's own directories set their modes explicitly).
   (await import("./util/umask.js")).restoreUserUmask();
   const { Daemon, DEFAULT_IDLE_TIMEOUT_MS, defaultHome } = await import("./session/daemon.js");
   const { AlreadyServing } = await import("./session/server.js");
   const env = process.env;
-  const idleRaw = flag(args, "--idle-timeout") ?? env.YAAC_IDLE_TIMEOUT_MS;
+  const idleRaw = flag(args, "--idle-timeout") ?? env.HIRD_IDLE_TIMEOUT_MS;
   const idleTimeoutMs = idleRaw !== undefined && /^\d+$/.test(idleRaw) ? Number(idleRaw) : DEFAULT_IDLE_TIMEOUT_MS;
   let daemon: import("./session/daemon.js").Daemon;
   try {
@@ -47,14 +47,14 @@ async function serve(args: string[]): Promise<void> {
       env,
       idleTimeoutMs,
       // How often a parent asks other targets for its workers' states (default 10 s).
-      ...(env.YAAC_MESH_WORKER_POLL_MS && /^\d+$/.test(env.YAAC_MESH_WORKER_POLL_MS) ? { mesh: { workerPollMs: Number(env.YAAC_MESH_WORKER_POLL_MS) } } : {}),
+      ...(env.HIRD_MESH_WORKER_POLL_MS && /^\d+$/.test(env.HIRD_MESH_WORKER_POLL_MS) ? { mesh: { workerPollMs: Number(env.HIRD_MESH_WORKER_POLL_MS) } } : {}),
       onStartupSealing: ({ done, total }) => { process.stderr.write(`${STARTUP_SEALING}${done}/${total}\n`); },
       onStartupWaitingForWriter: () => { process.stderr.write(`${STARTUP_PREVIOUS_WRITER}\n`); },
       onExit: () => process.exit(0),
     });
   } catch (e) {
     if (e instanceof AlreadyServing) {
-      process.stderr.write(`yaacd: ${e.message}\n`);
+      process.stderr.write(`hirdd: ${e.message}\n`);
       process.exit(0);
     }
     const detail = (e as Error).message.replace(/[\r\n]+/g, " ");
@@ -128,8 +128,8 @@ async function connect(channel?: { name: string; description?: string }): Promis
     }
     if (!sock) {
       const error = blocked() ?? (lastSeal && sealingRefusal(lastSeal)) ?? startupError() ??
-        (previousWriterWaited ? "yaacd did not finish starting after waiting for the previous writer; connect again to check its state" : undefined);
-      const line = error ? `${STARTUP_BLOCKED}${error}` : `yaacd ${channel ? "channel" : "connect"}: no daemon is serving on ${socket}`;
+        (previousWriterWaited ? "hirdd did not finish starting after waiting for the previous writer; connect again to check its state" : undefined);
+      const line = error ? `${STARTUP_BLOCKED}${error}` : `hirdd ${channel ? "channel" : "connect"}: no daemon is serving on ${socket}`;
       process.stderr.write(`${line}\n`, () => process.exit(1));
       return;
     }
@@ -137,7 +137,7 @@ async function connect(channel?: { name: string; description?: string }): Promis
   const s = sock;
   if (channel) {
     s.write(`${JSON.stringify({
-      jsonrpc: "2.0", id: "yaacd-channel-register", method: "channel/register", params: channel,
+      jsonrpc: "2.0", id: "hirdd-channel-register", method: "channel/register", params: channel,
     })}\n`);
   }
   process.stdin.pipe(s);
@@ -169,7 +169,7 @@ async function main(): Promise<void> {
     case "channel": {
       const name = flag(args, "--name");
       if (!name?.trim() || name.startsWith("--")) {
-        process.stderr.write("usage: yaacd channel --name <app> [--description <text>]\n");
+        process.stderr.write("usage: hirdd channel --name <app> [--description <text>]\n");
         process.exit(2);
       }
       await connect({ name, description: flag(args, "--description") });
@@ -189,7 +189,7 @@ async function main(): Promise<void> {
       const fence = args.length === 1 && args[0] === "--fence";
       const formatOne = args.length === 3 && args[0] === "--format-1" && args[1] === "--preserved-home";
       if (!fence && !formatOne) {
-        process.stderr.write("usage: yaacd restore --fence | yaacd restore --format-1 --preserved-home <path>\n");
+        process.stderr.write("usage: hirdd restore --fence | hirdd restore --format-1 --preserved-home <path>\n");
         process.exitCode = 2;
         return;
       }
@@ -199,7 +199,7 @@ async function main(): Promise<void> {
         const result = fence ? await fenceRestoredHome(home) : await restoreFormatOne(home, args[2]!);
         process.stdout.write(`${result}\n`);
       } catch (error) {
-        process.stderr.write(`yaacd restore: ${(error as Error).message}\n`);
+        process.stderr.write(`hirdd restore: ${(error as Error).message}\n`);
         process.exitCode = 1;
       }
       return;
@@ -209,14 +209,14 @@ async function main(): Promise<void> {
       process.stdout.write(`${BUILD}\n`);
       return;
     default:
-      process.stderr.write("usage: yaacd serve [--idle-timeout <ms>] | yaacd connect | yaacd channel --name <app> | yaacd mcp | yaacd load | yaacd restore --fence | yaacd version\n");
+      process.stderr.write("usage: hirdd serve [--idle-timeout <ms>] | hirdd connect | hirdd channel --name <app> | hirdd mcp | hirdd load | hirdd restore --fence | hirdd version\n");
       process.exit(2);
   }
 }
 
 if (isMainThread) {
   main().catch((e) => {
-    process.stderr.write(`yaacd: ${(e as Error)?.stack ?? e}\n`);
+    process.stderr.write(`hirdd: ${(e as Error)?.stack ?? e}\n`);
     process.exit(1);
   });
 } else {

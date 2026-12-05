@@ -3,7 +3,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Windows.Media;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 internal static class SidebarJson
 {
@@ -198,7 +198,7 @@ internal sealed class SidebarItemState
         HarnessName = value.Text("providerName");
         HarnessLogo = AgentsRow.ReadLogo(value.Text("logo"));
         HarnessColor = value.Text("logoColor") is { Length: > 0 } harnessColor
-            ? AgentsRow.ReadColor(harnessColor) : Palette.Brush("YaacText");
+            ? AgentsRow.ReadColor(harnessColor) : Palette.Brush("HirdText");
 
         if (value.Get("drops") is { ValueKind: JsonValueKind.Object } drops)
         {
@@ -217,11 +217,11 @@ internal sealed class SidebarItemState
         Provider = line.Text("provider");
         ProviderLogo = AgentsRow.ReadLogo(line.Text("logo"));
         ProviderLogoColor = line.Text("logoColor") is { Length: > 0 } color
-            ? AgentsRow.ReadColor(color) : Palette.Brush("YaacMuted");
+            ? AgentsRow.ReadColor(color) : Palette.Brush("HirdMuted");
         if (HarnessLogo is null && ProviderLogo is not null)
         {
             HarnessLogo = ProviderLogo;
-            HarnessColor = line.Text("logoColor") is { Length: > 0 } ? ProviderLogoColor : Palette.Brush("YaacText");
+            HarnessColor = line.Text("logoColor") is { Length: > 0 } ? ProviderLogoColor : Palette.Brush("HirdText");
         }
         Branch = line.Text("branch");
         Added = Count(line, "added", "+");

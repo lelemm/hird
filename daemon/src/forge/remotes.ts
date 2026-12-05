@@ -1,4 +1,4 @@
-// What yaacd has learnt about a git remote, kept on the target (`~/.yaac/remotes.json`, D119).
+// What hirdd has learnt about a git remote, kept on the target (`~/.hird/remotes.json`, D119).
 //
 // A generic record per remote — keyed by the normalised remote URL, with an open `data` map —
 // rather than a forge-specific schema: the Azure DevOps tenant that can reach an organisation

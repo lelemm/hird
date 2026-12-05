@@ -1,7 +1,7 @@
 // Provider kinds and instances (docs/04-providers.md#kinds-instances-backends).
 //
 // A kind is registered once by its package (`registerKind`). Instances are configured on the
-// target and stored under the yaacd home in `instances.json`; every kind whose factory says
+// target and stored under the hirdd home in `instances.json`; every kind whose factory says
 // so also has an implicit default instance. The registry owns each instance's provider
 // object and its descriptor, whose `revision` only ever increases.
 
@@ -111,7 +111,7 @@ export class ProviderRegistry {
     }, log, undefined, persistence);
   }
 
-  /** The agent mesh: offer the `yaac` tools to every provider instance, now and when created. */
+  /** The agent mesh: offer the `hird` tools to every provider instance, now and when created. */
   setMeshHooks(hooks: ((instanceId: string) => MeshHooks) | null): void {
     this.meshHooks = hooks;
     for (const i of this.byId.values()) i.provider?.attachMesh?.(hooks ? hooks(i.config.id) : null);
@@ -179,7 +179,7 @@ export class ProviderRegistry {
     return this.factories.get(kind)?.home;
   }
 
-  /** Capabilities that come from the kind and yaacd, not from a probe. */
+  /** Capabilities that come from the kind and hirdd, not from a probe. */
   private ownCapabilities(kind: string): Capability[] {
     const caps: Capability[] = ["modelAvailability"];
     if (this.homeOf(kind)) caps.push("configurableHome");
@@ -263,7 +263,7 @@ export class ProviderRegistry {
     let provider: HarnessProvider | null = null;
     let descriptor: ProviderDescriptor;
     if (!factory) {
-      descriptor = this.placeholder(config, "notInstalled", `this yaacd has no provider of kind "${config.kind}"`);
+      descriptor = this.placeholder(config, "notInstalled", `this hirdd has no provider of kind "${config.kind}"`);
     } else if (!config.enabled) {
       descriptor = this.placeholder(config, "disabled");
     } else {
@@ -373,7 +373,7 @@ export class ProviderRegistry {
       store: result.store.home || !this.homeOf(instance.config.kind) ? result.store : { ...result.store, home: this.configuredHome(instance.config) },
       status: result.status,
       statusMessage: result.statusMessage ?? null,
-      // Thread placement, retaining fork child links and the in-use re-check are yaacd capabilities;
+      // Thread placement, retaining fork child links and the in-use re-check are hirdd capabilities;
       // `configurableHome` the kind's (P300), whatever the probe found.
       capabilities: [...result.capabilities, ...["threadMove" as const, "forkKeepChildren" as const, "threadCheckControl" as const, ...this.ownCapabilities(instance.config.kind)].filter((c) => !result.capabilities.includes(c))],
       models: result.models,
@@ -488,7 +488,7 @@ export class ProviderRegistry {
 
   async add(params: ProviderInstanceAddParams): Promise<ProviderInstanceConfig> {
     if (typeof params.kind !== "string" || !this.factories.has(params.kind)) {
-      throw new RpcError("invalid_params", `this yaacd has no provider of kind "${String(params.kind)}"`);
+      throw new RpcError("invalid_params", `this hirdd has no provider of kind "${String(params.kind)}"`);
     }
     const config: ProviderInstanceConfig = {
       id: randomId("pi_", 9),
@@ -535,7 +535,7 @@ export class ProviderRegistry {
         throw new RpcError("store_change", `${instance.descriptor.displayName} would use another store: ${next} instead of ${current}. Its threads stay with ${current} and show unavailable until it is changed back.`, { current, next });
       }
     }
-    // "Trust folders YAAC works in" (D147): absent in the stored configuration means on.
+    // "Trust folders HIRD works in" (D147): absent in the stored configuration means on.
     if (params.trustFolders === true) delete config.trustFolders;
     else if (params.trustFolders === false) config.trustFolders = false;
     if (params.approvalExplanationModel !== undefined) {
@@ -546,7 +546,7 @@ export class ProviderRegistry {
       if (model === null) delete config.approvalExplanationModel;
       else if (instance.descriptor.models?.some((m) => m.id === model && !m.hidden)) config.approvalExplanationModel = model;
       else throw new RpcError("invalid_params", "choose an enabled explanation model from this instance");
-      // This preference lives in yaacd, so changing it alone does not reconnect the harness.
+      // This preference lives in hirdd, so changing it alone does not reconnect the harness.
       if (canonical({ ...config, approvalExplanationModel: null }) === canonical({ ...instance.config, approvalExplanationModel: null })) {
         this.setDescriptor(instance, instance.descriptor, false, config);
         return config;
@@ -556,7 +556,7 @@ export class ProviderRegistry {
     if (idx >= 0) this.stored[idx] = config;
     else this.stored.push(config);
     this.save();
-    // Only yaacd's own switch changed: the provider and its connection are kept.
+    // Only hirdd's own switch changed: the provider and its connection are kept.
     if (params.trustFolders !== undefined && params.trustFolders !== null && canonical({ ...config, trustFolders: null }) === canonical({ ...instance.config, trustFolders: null })) {
       instance.config = config;
       return config;
@@ -599,7 +599,7 @@ export class ProviderRegistry {
     if (failed) throw failed.reason;
   }
 
-  /** Close the YAAC side of the boundary even when a provider never confirms disposal. */
+  /** Close the HIRD side of the boundary even when a provider never confirms disposal. */
   detach(): void {
     this.detached = true;
     for (const instance of this.byId.values()) instance.off?.();

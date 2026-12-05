@@ -96,7 +96,7 @@ import {
 // ── The mesh hook ──────────────────────────────────────────────────────────────────────────
 
 /** The MCP server name the agent mesh is attached under. */
-const MESH_SERVER = "yaac";
+const MESH_SERVER = "hird";
 
 /** Extra settings for one Codex thread (docs/10-agent-mesh.md#attaching-the-mcp-server). */
 export interface CodexThreadSetup {
@@ -112,7 +112,7 @@ export interface CodexThreadSetup {
 }
 
 export interface CodexThreadSetupRequest {
-  /** `start`: a new thread; `resume`: yaacd (re)subscribes an existing one; `fork`: a native fork. */
+  /** `start`: a new thread; `resume`: hirdd (re)subscribes an existing one; `fork`: a native fork. */
   phase: "start" | "resume" | "fork";
   /** The thread being resumed, or the fork's source; null for `start`. */
   thread: NativeId | null;
@@ -234,13 +234,13 @@ export function reportedMode(r: ReportedSettings): string | null | undefined {
   return null;
 }
 
-const CLIENT_NAME = "yaacd";
+const CLIENT_NAME = "hirdd";
 const DEFAULT_CLIENT_VERSION = "0.1.0";
 
-/** The YAAC journal carries the attributable meshReceived item for these transport echoes. */
-function isYaacPeerOutput(item: ThreadItem): boolean {
+/** The HIRD journal carries the attributable meshReceived item for these transport echoes. */
+function isHirdPeerOutput(item: ThreadItem): boolean {
   return item.type === "functionCallOutput" && item.name === "send_message_to_thread" && item.namespace === "codex_app"
-    && typeof item.output === "string" && /^<codex_delegation>\n  <source_thread_id>[^<]+<\/source_thread_id>\n  <input>\[YAAC peer message: m_[a-zA-Z0-9_-]+\]/.test(item.output);
+    && typeof item.output === "string" && /^<codex_delegation>\n  <source_thread_id>[^<]+<\/source_thread_id>\n  <input>\[HIRD peer message: m_[a-zA-Z0-9_-]+\]/.test(item.output);
 }
 
 interface ThreadState {
@@ -248,15 +248,15 @@ interface ThreadState {
   /** This connection is subscribed (we started, resumed, or forked it on this connection). */
   subscribed: boolean;
   status: ThreadStatus | null;
-  /** The running turn yaacd started. */
+  /** The running turn hirdd started. */
   ownTurn: TurnId | null;
   ownOrigin: TurnOrigin;
-  /** A running turn yaacd did not start. */
+  /** A running turn hirdd did not start. */
   foreignTurn: TurnId | null;
   /** Its ending is known and still waiting for the session journal. */
   finishing: Map<TurnId, Promise<boolean>>;
   nativeEnded?: TurnId;
-  /** Native prompt admission, including user messages hidden as echoes of YAAC input. */
+  /** Native prompt admission, including user messages hidden as echoes of HIRD input. */
   promptAccepted?: TurnId;
   promptBlock?: { turnId: TurnId; reason: string };
   steerAdmission?: { turnId: TurnId; pending: number; accepted: boolean };
@@ -268,7 +268,7 @@ interface ThreadState {
   recoveredWhileActive?: TurnId;
   /** Another client drove this thread; cleared only when Codex unloads it. */
   foreignSeen: boolean;
-  /** A voice call YAAC started is live in this thread: turns that start meanwhile are its. */
+  /** A voice call HIRD started is live in this thread: turns that start meanwhile are its. */
   call?: boolean;
   /** The last turn another client started (names the holder for a takeover, D140). */
   lastForeignTurn: TurnId | null;
@@ -279,7 +279,7 @@ interface ThreadState {
   flushing?: Promise<void>;
   /** Turn ids seen in `turn/started` (to detect `turn/start` joining a running turn). */
   turnsSeen: Set<TurnId>;
-  /** `clientUserMessageId`s of input yaacd sent; their `userMessage` items are not re-emitted. */
+  /** `clientUserMessageId`s of input hirdd sent; their `userMessage` items are not re-emitted. */
   sentClientIds: Set<string>;
   /** Inputs sent in the running own turn, for servers that do not echo `clientId`. */
   ownInputsPending: number;
@@ -287,19 +287,19 @@ interface ThreadState {
   effort: string | null;
   /** The collaboration mode reported by the app-server, separate from permissions. */
   collaborationMode: string | null;
-  /** The mode yaacd last applied (null: the user's Codex configuration). */
+  /** The mode hirdd last applied (null: the user's Codex configuration). */
   mode: string | null;
   /** Effort chosen at fork time, applied on the next turn (fork takes no effort). */
   pendingEffort: string | null;
-  /** The working directory yaacd moved this thread to (D144): sent on `thread/resume` and `turn/start`. */
+  /** The working directory hirdd moved this thread to (D144): sent on `thread/resume` and `turn/start`. */
   cwd: string | null;
   usageAtStart: ThreadTokenUsage | undefined;
   lastUsage: ThreadTokenUsage | undefined;
   plan: Item | null;
   lastControl: string;
   /**
-   * A `!command` (P344): Codex runs it in its own shell-only turn (`turn`), then YAAC starts
-   * the turn that answers it (`answer`, `turn/start` with empty input). YAAC shows both as the
+   * A `!command` (P344): Codex runs it in its own shell-only turn (`turn`), then HIRD starts
+   * the turn that answers it (`answer`, `turn/start` with empty input). HIRD shows both as the
    * one turn `turn`: events of `answer` are reported under it.
    */
   shell?: { turn: TurnId; answer: TurnId | null; answering: boolean; stopped: boolean; overrides: TurnOverrides };
@@ -320,7 +320,7 @@ type TerminalInput = Extract<ProviderEvent, { type: "turnCompleted" | "requestRe
 type TerminalRefinement = (event: TerminalInput) => TerminalInput;
 
 interface PersistedState {
-  /** Running turns yaacd started, by thread: lets `runningTurn` adopt a turn after a restart. */
+  /** Running turns hirdd started, by thread: lets `runningTurn` adopt a turn after a restart. */
   ownTurns: Record<string, string>;
   storeKey?: string;
   /** Origin for client input IDs, including echoes after a cold restart. */
@@ -335,8 +335,8 @@ export class CodexProvider implements HarnessProvider {
   private readonly exec: Exec;
   private conn: CodexConnection | null = null;
   private readonly commands = new CodexCommands((event) => this.emit(event));
-  /** Whether the daemon of the current connection was found running or started by yaacd. */
-  private backendOrigin: "foundRunning" | "startedByYaac" | null = null;
+  /** Whether the daemon of the current connection was found running or started by hirdd. */
+  private backendOrigin: "foundRunning" | "startedByHird" | null = null;
   private connecting: Promise<CodexConnection> | null = null;
   private gen = 0;
   private init: InitializeResponse | null = null;
@@ -405,8 +405,8 @@ export class CodexProvider implements HarnessProvider {
   }
 
   /**
-   * The agent mesh (WP7): each thread gets a `mcp_servers.yaac` entry launching the
-   * `yaacd mcp` bridge by absolute path with its attachment ticket, an explicit tool timeout,
+   * The agent mesh (WP7): each thread gets a `mcp_servers.hird` entry launching the
+   * `hirdd mcp` bridge by absolute path with its attachment ticket, an explicit tool timeout,
    * and the identity block as `developerInstructions` (docs/10-agent-mesh.md#attaching-the-mcp-server).
    */
   attachMesh(hooks: MeshHooks | null): void {
@@ -421,13 +421,13 @@ export class CodexProvider implements HarnessProvider {
       const stdio = att.stdio();
       return {
         config: {
-          // The yaac tools are governed by the chat's own Agents toggle and budget (D51), so
+          // The hird tools are governed by the chat's own Agents toggle and budget (D51), so
           // Codex is told not to ask again for each call (verified live: without it, every
-          // call raises "Allow the yaac MCP server to run tool …?").
+          // call raises "Allow the hird MCP server to run tool …?").
           [`mcp_servers.${MESH_SERVER}`]: { ...stdio, tool_timeout_sec: att.toolTimeoutSec, default_tools_approval_mode: "approve" },
           [`mcp_servers.${QUESTION_SERVER_NAME}`]: {
             ...stdio,
-            env: { ...stdio.env, YAAC_MCP_QUESTIONS: "1" },
+            env: { ...stdio.env, HIRD_MCP_QUESTIONS: "1" },
             tool_timeout_sec: QUESTION_TIMEOUT_SECS,
             default_tools_approval_mode: "approve",
           },
@@ -608,12 +608,12 @@ export class CodexProvider implements HarnessProvider {
       throw new Error(result.message);
     }
     const conn = result.connection;
-    this.backendOrigin = result.started ? "startedByYaac" : "foundRunning";
+    this.backendOrigin = result.started ? "startedByHird" : "foundRunning";
     let init: InitializeResponse;
     let source: IngressSource | undefined;
     try {
       init = await conn.initialize(
-        { name: this.options.clientName ?? CLIENT_NAME, title: "YAAC", version: this.options.clientVersion ?? DEFAULT_CLIENT_VERSION },
+        { name: this.options.clientName ?? CLIENT_NAME, title: "HIRD", version: this.options.clientVersion ?? DEFAULT_CLIENT_VERSION },
         // experimentalApi: needed for `availableDecisions` on approvals and for requestUserInput.
         { experimentalApi: true },
         async (reply) => {
@@ -793,7 +793,7 @@ export class CodexProvider implements HarnessProvider {
     }
     const ended = turn.status !== "inProgress";
     for (const raw of turn.items ?? []) {
-      if (isYaacPeerOutput(raw)) continue;
+      if (isHirdPeerOutput(raw)) continue;
       if (admitsPrompt(raw)) this.admitPrompt(st, turnId);
       if (raw.type === "userMessage" && !this.externalHistoryInput(st, raw, turnId)) continue;
       verify();
@@ -1125,7 +1125,7 @@ export class CodexProvider implements HarnessProvider {
       return info;
     });
     // The discovery caps: this listing ends at the first conversation too old, or at `max`.
-    // Sub-agents (D151) do not count towards `max`: yaacd lists them with their parent.
+    // Sub-agents (D151) do not count towards `max`: hirdd lists them with their parent.
     let ended = false;
     if (page.activeSince) {
       const i = threads.findIndex((t) => t.updatedAt < page.activeSince!);
@@ -1193,14 +1193,14 @@ export class CodexProvider implements HarnessProvider {
   // ── History ──────────────────────────────────────────────────────────────────────────────
 
   private historyItem(raw: ThreadItem, turnId: TurnId, status: ItemStatus): Item[] {
-    if (!isYaacPeerOutput(raw)) {
+    if (!isHirdPeerOutput(raw)) {
       return [mapItem(raw, turnId, status, this.skillPaths, this.ctx.storeToolImage)];
     }
     if (raw.type !== "functionCallOutput" || typeof raw.output !== "string") return [];
-    const envelope = /^<codex_delegation>\n  <source_thread_id>yaac<\/source_thread_id>\n  <input>\[YAAC peer message: (m_wake_[0-9a-f-]+_\d+)\]\n/.exec(raw.output);
+    const envelope = /^<codex_delegation>\n  <source_thread_id>hird<\/source_thread_id>\n  <input>\[HIRD peer message: (m_wake_[0-9a-f-]+_\d+)\]\n/.exec(raw.output);
     if (!envelope || scheduledWakeId(raw.output) !== envelope[1]) return [];
     // The core checks the original frame against its durable wake intent.
-    return [{ id: raw.id, turnId, status, kind: "notice", noticeKind: "info", text: "YAAC peer input", body: raw.output }];
+    return [{ id: raw.id, turnId, status, kind: "notice", noticeKind: "info", text: "HIRD peer input", body: raw.output }];
   }
 
   async readThread(thread: NativeId, page: PageRequest): Promise<ItemPage> {
@@ -1230,7 +1230,7 @@ export class CodexProvider implements HarnessProvider {
   /**
    * Dictation through Codex's realtime transcription (./voice.ts): the daemon has the
    * experimental realtime methods, and a key the websocket transport accepts — API-key sign-in,
-   * or `OPENAI_API_KEY` in the environment yaacd gives the daemon. Codex 0.172.0 refuses a
+   * or `OPENAI_API_KEY` in the environment hirdd gives the daemon. Codex 0.172.0 refuses a
    * ChatGPT-only sign-in on that transport ("realtime conversation requires API key auth").
    */
   private voiceUsable(): boolean {
@@ -1359,7 +1359,7 @@ export class CodexProvider implements HarnessProvider {
   async startTurn(thread: NativeId, input: ProviderInput, overrides: TurnOverrides): Promise<TurnId> {
     const st = this.state(thread);
     if (st.ownTurn || st.foreignTurn || st.starting) throw new Error("a turn is already running in this Codex thread");
-    // The folder yaacd moved the thread to (D144): `turn/start.cwd` overrides it "for this turn
+    // The folder hirdd moved the thread to (D144): `turn/start.cwd` overrides it "for this turn
     // and subsequent turns"; a resume needed first uses it too.
     if (overrides.cwd) st.cwd = overrides.cwd;
     if (!st.subscribed) {
@@ -1434,17 +1434,17 @@ export class CodexProvider implements HarnessProvider {
   }
 
   private peerOutput(input: ProviderInput) {
-    if (input.origin === "yaac") {
-      return { name: "mode_changed", namespace: "yaac", output: input.text, retain: true };
+    if (input.origin === "hird") {
+      return { name: "mode_changed", namespace: "hird", output: input.text, retain: true };
     }
     const source = input.mesh?.find((m) => m.kind !== "notice") ?? input.mesh?.find((m) => m.wake);
     if (!source || input.mesh?.some((m) => m.task) || !supportsPeerInput(serverVersion(this.init?.userAgent), [0, 170, 0])) return null;
     const messages = input.mesh!;
-    const from = !source.wake && messages.every((m) => m.kind === "notice" || m.from === source.from) ? source.from : "yaac";
+    const from = !source.wake && messages.every((m) => m.kind === "notice" || m.from === source.from) ? source.from : "hird";
     return {
       name: "send_message_to_thread",
       namespace: "codex_app",
-      output: `<codex_delegation>\n  <source_thread_id>${peerXml(from)}</source_thread_id>\n  <input>[YAAC peer message: ${peerXml(source.id)}]\n${peerXml(input.text)}</input>\n</codex_delegation>`,
+      output: `<codex_delegation>\n  <source_thread_id>${peerXml(from)}</source_thread_id>\n  <input>[HIRD peer message: ${peerXml(source.id)}]\n${peerXml(input.text)}</input>\n</codex_delegation>`,
       retain: true,
     };
   }
@@ -1474,7 +1474,7 @@ export class CodexProvider implements HarnessProvider {
             this.connectionStore(conn);
           }
           if (st.ownTurn || st.foreignTurn || st.turnsSeen.has(accepted.id)) {
-            throw new Error("Codex returned a turn that YAAC could not claim");
+            throw new Error("Codex returned a turn that HIRD could not claim");
           }
           try { await beforeFollowOn?.(accepted.id); }
           finally {
@@ -1531,7 +1531,7 @@ export class CodexProvider implements HarnessProvider {
       } catch (e) {
         // Unsupported experimental fields can be explicitly rejected. No fallback after a
         // timeout or disconnect, which could have happened after acceptance.
-        if (input.origin === "yaac" || !peer || !(e instanceof CodexRpcError) || ![-32600, -32601, -32602].includes(e.code ?? 0)) throw e;
+        if (input.origin === "hird" || !peer || !(e instanceof CodexRpcError) || ![-32600, -32601, -32602].includes(e.code ?? 0)) throw e;
         checkingFallback = true;
         input.beforeSend?.();
         checkingFallback = false;
@@ -1641,8 +1641,8 @@ export class CodexProvider implements HarnessProvider {
       if (!st.shell.answer) throw new Error("a shell command is running in this Codex thread");
       turn = st.shell.answer;
     }
-    if (st.ownTurn !== turn) throw new Error(`turn ${turn} is not the turn yaacd is running in this thread`);
-    const clientId = randomId("yaac-", 12);
+    if (st.ownTurn !== turn) throw new Error(`turn ${turn} is not the turn hirdd is running in this thread`);
+    const clientId = randomId("hird-", 12);
     st.sentClientIds.add(clientId);
     st.ownInputsPending += 1;
     if (st.steerAdmission?.turnId !== turn) st.steerAdmission = { turnId: turn, pending: 0, accepted: false };
@@ -1820,7 +1820,7 @@ export class CodexProvider implements HarnessProvider {
     const turn = page.data?.[0];
     if (!turn?.id || turn.status !== "inProgress") throw new Error("Codex reported an active thread without a running turn id");
     if (actual && (scope?.ownedTurn ?? recorded) === turn.id) {
-      // Re-establish the ownership name when a verified YAAC journal supplies the same turn
+      // Re-establish the ownership name when a verified HIRD journal supplies the same turn
       // that this backend reports running. That also repairs old directory-loss images.
       await this.recoverOwnedTurn(conn, thread, turn.id, recorded === turn.id);
     }
@@ -1857,7 +1857,7 @@ export class CodexProvider implements HarnessProvider {
       return;
     }
     if (!mapped) {
-      // item/tool/call (yaacd registers no dynamic tools), auth refresh, attestation, or a
+      // item/tool/call (hirdd registers no dynamic tools), auth refresh, attestation, or a
       // method newer than this adapter: not a question for the user.
       conn.replyError(r.id, -32601, `${r.method} is not supported by this client`);
       return;
@@ -2195,7 +2195,7 @@ export class CodexProvider implements HarnessProvider {
       openReason: thread.status?.type === "active"
         ? "Codex reports an active turn or pending request."
         : loaded.has(thread.id) && this.threads.get(thread.id)?.foreignSeen
-          ? "YAAC observed another Codex client using this conversation."
+          ? "HIRD observed another Codex client using this conversation."
         : !["notLoaded", "idle"].includes(thread.status?.type ?? "") || (loaded.has(thread.id) && thread.status?.type === "notLoaded")
           ? "Codex could not verify that this conversation is idle."
           : null,
@@ -2274,7 +2274,7 @@ export class CodexProvider implements HarnessProvider {
       }
       const reply = await connection.request("thread/unsubscribe", { threadId: native }) as { status?: string };
       if (!["unsubscribed", "notSubscribed", "notLoaded"].includes(reply.status ?? "")) {
-        throw new Error("Codex did not confirm releasing YAAC's native subscription.");
+        throw new Error("Codex did not confirm releasing HIRD's native subscription.");
       }
       state.subscribed = false;
     }
@@ -2375,7 +2375,7 @@ export class CodexProvider implements HarnessProvider {
       // An error reply is a refusal; no reply (timeout, a dropped connection) is not knowing.
       const refused = err instanceof CodexRpcError && err.code !== undefined;
       const code = (err.data as { config_write_error_code?: unknown } | undefined)?.config_write_error_code;
-      const reason = code === "configVersionConflict" ? "its configuration changed while YAAC was writing" : err.message;
+      const reason = code === "configVersionConflict" ? "its configuration changed while HIRD was writing" : err.message;
       return refused ? { outcome: "failed", reason } : { outcome: "failed", reason, uncertain: true };
     }
   }
@@ -2501,7 +2501,7 @@ export class CodexProvider implements HarnessProvider {
         if (!id) return;
         const st = this.state(id);
         st.status = (p.status as ThreadStatus) ?? null;
-        // A sub-agent's status is its state in YAAC (D151): running while active.
+        // A sub-agent's status is its state in HIRD (D151): running while active.
         if (this.subagentIds.has(id)) {
           this.subagentStatus.set(id, subagentStatusOf(st.status));
           this.refreshSubagent(id);
@@ -2556,7 +2556,7 @@ export class CodexProvider implements HarnessProvider {
         this.limits.applyUpdate(p as { rateLimits?: CodexRateLimitSnapshot | null });
         return;
       case "account/updated": {
-        // Sign-in changed since the last probe: yaacd re-probes.
+        // Sign-in changed since the last probe: hirdd re-probes.
         const mode = typeof p.authMode === "string" ? p.authMode.toLowerCase() : null;
         if (this.authMode !== undefined && mode !== this.authMode) {
           this.authMode = mode;
@@ -2663,7 +2663,7 @@ export class CodexProvider implements HarnessProvider {
       case "item/started":
       case "item/completed": {
         const item = p.item as ThreadItem | undefined;
-        if (!item?.id || isYaacPeerOutput(item)) return;
+        if (!item?.id || isHirdPeerOutput(item)) return;
         const turnId = this.turnOf(st, p);
         if (admitsPrompt(item)) this.admitPrompt(st, turnId);
         if (item.type === "userMessage" && this.isOwnInput(st, item, turnId, method === "item/completed")) return;
@@ -2676,7 +2676,7 @@ export class CodexProvider implements HarnessProvider {
         // Session origin or user-role content alone also occurs on generated prompts.
         if (mapped.kind === "userMessage" && typeof item.clientId === "string" && item.clientId
           && (st.foreignTurn === turnId || st.lastForeignTurn === turnId) && !this.subagentIds.has(native)) {
-          mapped.sentFrom = { type: "outsideYaac" };
+          mapped.sentFrom = { type: "outsideHird" };
         }
         if (st.compact && item.type === "contextCompaction") {
           // The composer already shows progress. Wait for the native turn outcome before
@@ -2782,7 +2782,7 @@ export class CodexProvider implements HarnessProvider {
       catch (error) { delete this.persisted.inputOrigin; throw error; }
     }
     const nonce = randomId("", 12);
-    return `yaac-v1-${nonce}.${this.inputTag(store, native, nonce)}`;
+    return `hird-v1-${nonce}.${this.inputTag(store, native, nonce)}`;
   }
 
   private inputTag(store: string, native: NativeId, nonce: string): string {
@@ -2792,7 +2792,7 @@ export class CodexProvider implements HarnessProvider {
 
   private isMarkedOwnInput(st: ThreadState, clientId: string): boolean {
     if (st.sentClientIds.has(clientId)) return true;
-    const match = /^yaac-v1-([\w-]{16})\.([0-9a-f]{32})$/.exec(clientId);
+    const match = /^hird-v1-([\w-]{16})\.([0-9a-f]{32})$/.exec(clientId);
     const store = this.init?.codexHome && storeKey(this.init.codexHome);
     return !!(match && store && this.persisted.inputOrigin && this.inputTag(store, st.native, match[1]!) === match[2]);
   }
@@ -2800,9 +2800,9 @@ export class CodexProvider implements HarnessProvider {
   private externalHistoryInput(st: ThreadState, item: ThreadItem, turnId: TurnId): boolean {
     if (typeof item.clientId === "string" && this.isMarkedOwnInput(st, item.clientId)) return false;
     if (turnId !== st.ownTurn) return true;
-    // An old owned-turn record might echo no ID or an indistinguishable legacy YAAC ID.
+    // An old owned-turn record might echo no ID or an indistinguishable legacy HIRD ID.
     // Preserve only positively identifiable external input when replaying such a turn.
-    return typeof item.clientId === "string" && !/^yaac-[\w-]{16}$/.test(item.clientId);
+    return typeof item.clientId === "string" && !/^hird-[\w-]{16}$/.test(item.clientId);
   }
 
   private isOwnInput(st: ThreadState, item: ThreadItem, turnId: TurnId, completed: boolean): boolean {

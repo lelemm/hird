@@ -2,7 +2,7 @@
 // `claude` executable installed on the target (docs/04-providers.md#claude).
 //
 // One `query()` in streaming-input mode per live thread; the SDK runs Claude Code as a child of
-// yaacd. A thread's id is the Claude session id, chosen up front for a new thread. Idle queries
+// hirdd. A thread's id is the Claude session id, chosen up front for a new thread. Idle queries
 // are closed and resumed on the next message, and only so many are kept open at once — but a
 // query whose process runs background work (subagents, shells) is never closed (D160).
 
@@ -100,9 +100,9 @@ const CLAUDE_LIMITS_QUIET_MS = 15 * 60 * 1000;
 
 export const CLAUDE_KIND = "claude";
 
-/** Instance-configuration variables read by yaacd (never passed on to Claude Code). */
-export const IDLE_MS_VAR = "YAAC_CLAUDE_IDLE_MS";
-export const MAX_LIVE_VAR = "YAAC_CLAUDE_MAX_LIVE";
+/** Instance-configuration variables read by hirdd (never passed on to Claude Code). */
+export const IDLE_MS_VAR = "HIRD_CLAUDE_IDLE_MS";
+export const MAX_LIVE_VAR = "HIRD_CLAUDE_MAX_LIVE";
 export const DEFAULT_IDLE_MS = 5 * 60 * 1000;
 export const DEFAULT_MAX_LIVE = 4;
 
@@ -110,8 +110,8 @@ export const DEFAULT_MAX_LIVE = 4;
 const IMAGE_FORMATS = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 
 /**
- * Permission modes yaacd offers. These are the SDK's `PermissionMode` values (an API enum, not
- * anything about models). `default` is the default because yaacd always passes a mode, so that
+ * Permission modes hirdd offers. These are the SDK's `PermissionMode` values (an API enum, not
+ * anything about models). `default` is the default because hirdd always passes a mode, so that
  * approvals reach the user through `canUseTool`; a thread never enters another mode on its own.
  *
  * `bypassPermissions` is offered, marked `skipsApprovals` (the only mode that never asks: the UI
@@ -130,7 +130,7 @@ export const BYPASS_MODE: PermissionMode = "bypassPermissions";
 // `autonomy` (D146) restates the SDK's own description of each mode (sdk.d.ts, `PermissionMode`)
 // on the scale every provider shares; the agent mesh compares modes on it. `dontAsk` acts on
 // exactly what the user's rules allow, as `default` does without asking, so it is `ask` too.
-// `tier` (P437) is the YAAC permission tier the mode belongs to (docs/04-providers.md#permission-
+// `tier` (P437) is the HIRD permission tier the mode belongs to (docs/04-providers.md#permission-
 // tiers-p437-proposed): `plan` reads only; `default` and `dontAsk` never act on anything the
 // user has not allowed; `acceptEdits` and `auto` let some actions proceed on their own; only
 // `bypassPermissions` never asks, so it alone is `fullAccess`.
@@ -146,7 +146,7 @@ export const CLAUDE_MODES: ReadonlyArray<ModeInfo & { id: PermissionMode; needsA
 // ── The mesh hook ────────────────────────────────────────────────────────────────────────
 
 /** The MCP server name the agent mesh is attached under. */
-const MESH_SERVER = "yaac";
+const MESH_SERVER = "hird";
 
 /** What a caller (the agent mesh) may add to one thread's query. */
 export interface ClaudeThreadExtras {
@@ -155,7 +155,7 @@ export interface ClaudeThreadExtras {
   mcpServersDelivery?: Options["mcpServersDelivery"];
   /** Text appended to Claude Code's own system prompt (the identity block). */
   appendSystemPrompt?: string;
-  /** Tool permission rules allowed without prompting (the mesh's own tools: `mcp__yaac`). */
+  /** Tool permission rules allowed without prompting (the mesh's own tools: `mcp__hird`). */
   allowedTools?: string[];
 }
 
@@ -208,7 +208,7 @@ interface TurnState {
   promptHookNotice?: boolean;
   compact?: { confirmed: boolean; error: string | null; connectionLost: boolean };
   /**
-   * A `!command` (P344): yaacd runs it (`running`), then hands Claude Code the record with
+   * A `!command` (P344): hirdd runs it (`running`), then hands Claude Code the record with
    * `shouldQuery: true` and the model answers in this same turn (`answering`).
    */
   shell?: { stop: AbortController; phase: "running" | "answering" };
@@ -378,17 +378,17 @@ export interface ClaudeProviderOptions {
   log?: (line: string) => void;
   /**
    * Voice input (docs/04-providers.md#voice-input-claude): check at each probe whether Claude Code
-   * takes dictation from yaacd, and offer it when it does. Off unless set (the factory sets it
-   * unless `YAAC_CLAUDE_VOICE=0`).
+   * takes dictation from hirdd, and offer it when it does. Off unless set (the factory sets it
+   * unless `HIRD_CLAUDE_VOICE=0`).
    */
   voice?: boolean;
   /** Tests replace access to Claude Code's own OAuth source. */
   voiceAccessToken?: () => Promise<string | null>;
   /** Tests replace the direct WebSocket endpoint and timings. */
   voiceStream?: Omit<VoiceStreamOptions, "token" | "version">;
-  /** How yaacd looks at and signals processes (P385). Tests pass a fake table. */
+  /** How hirdd looks at and signals processes (P385). Tests pass a fake table. */
   processes?: ProcessTable;
-  /** How often an orphan of a previous yaacd is looked at (P385). */
+  /** How often an orphan of a previous hirdd is looked at (P385). */
   orphanPollMs?: number;
 }
 
@@ -396,7 +396,7 @@ const iso = (ms: number | undefined | null): string => new Date(typeof ms === "n
 
 // ── Subagents (D151) ─────────────────────────────────────────────────────────────────────
 
-/** Why YAAC does not send to a Claude Code subagent (verified on 2.1.330, P192). */
+/** Why HIRD does not send to a Claude Code subagent (verified on 2.1.330, P192). */
 export const CLAUDE_SUBAGENT_READ_ONLY =
   "Only the agent that started a Claude Code subagent can continue it (its SendMessage tool); Claude Code offers no way to message one from outside. Message that agent instead.";
 
@@ -456,7 +456,7 @@ function usageOf(u: unknown): TokenUsage | null {
   return { input: totalIn, cachedInput: cached, output, total: totalIn + (output ?? 0) };
 }
 
-/** A Claude Code process a previous yaacd started that still runs (P385). */
+/** A Claude Code process a previous hirdd started that still runs (P385). */
 interface Orphan {
   entry: ChildEntry;
   /** The turn it is finishing; null: it was idle (it ends once it sees its input closed). */
@@ -475,10 +475,10 @@ interface Orphan {
   markExited: () => void;
 }
 
-export const ORPHAN_BUSY = "this thread is still finishing a turn from before yaacd restarted; wait for it, or stop it";
+export const ORPHAN_BUSY = "this thread is still finishing a turn from before hirdd restarted; wait for it, or stop it";
 
 export const ORPHAN_NOTICE =
-  "Still finishing from before yaacd restarted: the Claude Code process running this turn kept going. Its work shows here as Claude Code saves it; Stop ends it. Messages sent now wait until it is done.";
+  "Still finishing from before hirdd restarted: the Claude Code process running this turn kept going. Its work shows here as Claude Code saves it; Stop ends it. Messages sent now wait until it is done.";
 
 export class ClaudeProvider implements HarnessProvider {
   readonly events = new Emitter<ProviderEvent>();
@@ -505,12 +505,12 @@ export class ClaudeProvider implements HarnessProvider {
   private readonly startingParents = new Map<NativeId, string>();
   /** The agent mesh is attached (the `meshTools` capability). */
   private meshAttached = false;
-  /** Pids of Claude Code processes yaacd ran, kept a while after they end (their registry entry can linger). */
+  /** Pids of Claude Code processes hirdd ran, kept a while after they end (their registry entry can linger). */
   private ownPids = new Map<number, number>();
   private agentsCache: { at: number; entries: Promise<AgentEntry[]> } | null = null;
-  /** The Claude Code processes yaacd started, on disk (P385). */
+  /** The Claude Code processes hirdd started, on disk (P385). */
   private readonly children: ChildrenFile;
-  /** Processes a previous yaacd started that still run (P385), by thread. */
+  /** Processes a previous hirdd started that still run (P385), by thread. */
   private readonly orphans = new Map<NativeId, Orphan>();
   private readonly orphanCommandOwners = new Map<NativeId, Set<NativeId>>();
   private scanSnapshot: { id: string; threads: NativeThreadInfo[] } | null = null;
@@ -578,7 +578,7 @@ export class ClaudeProvider implements HarnessProvider {
   }
 
   /**
-   * Attach the mesh to every query. A Claude-owned stdio bridge can outlive yaacd along
+   * Attach the mesh to every query. A Claude-owned stdio bridge can outlive hirdd along
    * with Claude's turn. Older CLIs keep the SDK server because they cannot receive private
    * stdio credentials over the initialize request.
    */
@@ -751,7 +751,7 @@ export class ClaudeProvider implements HarnessProvider {
       "webSearch",
       // `/name` at the start of a message runs a skill; the list is read from disk (`skills/list`).
       "skills",
-      // `!command` from the composer (P344): yaacd runs it and sends Claude Code's own bash
+      // `!command` from the composer (P344): hirdd runs it and sends Claude Code's own bash
       // markup with `shouldQuery: true` (docs/research/user-shell-commands-claude.md).
       "userShellCommand",
       ...(!runsAsRoot() ? ["modeChangeLive" as const] : []),
@@ -859,7 +859,7 @@ export class ClaudeProvider implements HarnessProvider {
         env: this.options.env,
         persistSession: false,
         permissionMode: "default",
-        canUseTool: async () => ({ behavior: "deny", message: "yaacd is only reading the model list" }),
+        canUseTool: async () => ({ behavior: "deny", message: "hirdd is only reading the model list" }),
       },
     });
     const drain = (async () => {
@@ -998,7 +998,7 @@ export class ClaudeProvider implements HarnessProvider {
       };
       if (page.activeSince) snap.threads = snap.threads.filter((t) => t.updatedAt >= page.activeSince!);
       if (page.search) snap.threads = snap.threads.filter((t) => (t.title ?? "").toLowerCase().includes(page.search!.toLowerCase()));
-      // Each listed session's subagents (D151), after the sessions: yaacd files them under
+      // Each listed session's subagents (D151), after the sessions: hirdd files them under
       // their parent and caps them by its own rules.
       if (!page.search) {
         const kids: NativeThreadInfo[] = [];
@@ -1111,7 +1111,7 @@ export class ClaudeProvider implements HarnessProvider {
 
   /**
    * The folders Claude Code must be able to read for this input. They are fixed when a query
-   * opens, so the thread's attachment folder (`uploadsDir`, created by yaacd) is among them from
+   * opens, so the thread's attachment folder (`uploadsDir`, created by hirdd) is among them from
    * the first open on and is kept in the thread's settings: a later attachment then lies in a
    * folder the query already has, and never forces a re-open (D160).
    */
@@ -1190,7 +1190,7 @@ export class ClaudeProvider implements HarnessProvider {
   private async ensureLive(native: NativeId, dirs: string[]): Promise<Live> {
     const orphan = this.orphans.get(native);
     if (orphan && !orphan.turnId) {
-      // Idle when the previous yaacd died: its input is closed, so it ends on its own. Never a
+      // Idle when the previous hirdd died: its input is closed, so it ends on its own. Never a
       // second process on the same session while it runs (invariant 9).
       void this.pollOrphan(orphan);
       await Promise.race([orphan.exited, new Promise((r) => setTimeout(r, 10000).unref())]);
@@ -1433,7 +1433,7 @@ export class ClaudeProvider implements HarnessProvider {
         if (!live.turn) {
           try { await command.beforeFollowOn?.(id); }
           catch (error) {
-            command.acknowledge(new InputOutcomeUnknown(`Claude Code started the peer turn while YAAC could not confirm its mesh state: ${error}`));
+            command.acknowledge(new InputOutcomeUnknown(`Claude Code started the peer turn while HIRD could not confirm its mesh state: ${error}`));
             this.log(`Claude Code peer turn ${id} started: ${error}`);
           }
           this.beginTurn(live, id, "mesh");
@@ -1841,7 +1841,7 @@ export class ClaudeProvider implements HarnessProvider {
    * Where a request is raised (D162). One a subagent makes (`canUseTool`'s `agentID`, the
    * hook's `agent_id`: the subagent's task id, verified on 2.1.330) goes to that subagent's own
    * thread, in its running turn: the parent's turn is never opened or held for it. One from the
-   * session's own conversation goes to its running turn. Any other — a subagent YAAC does not
+   * session's own conversation goes to its running turn. Any other — a subagent HIRD does not
    * show, or a request while no turn runs — stays on the parent bound to no turn: no turn is
    * opened for it, so the composer stays usable (Claude Code takes a new message while a
    * permission prompt is pending), and no turn's end withdraws it.
@@ -1893,7 +1893,7 @@ export class ClaudeProvider implements HarnessProvider {
     if (live.idleTimer) clearTimeout(live.idleTimer);
     live.idleTimer = null;
     signal.addEventListener("abort", onAbort, { once: true });
-    // Raised at once, with the mode the query is in: yaacd answers a tool approval itself only
+    // Raised at once, with the mode the query is in: hirdd answers a tool approval itself only
     // in a mode that never asks (P342); anything else stays pending for as long as the user takes.
     announcing = this.publishCritical({ type: "requestRaised", thread: home.thread, turnId: home.turnId, requestId, request, blocking: true, mode: live.mode, ...(userRule ? { userRule } : {}) });
     if (signal.aborted) pending.expire();
@@ -2049,8 +2049,8 @@ export class ClaudeProvider implements HarnessProvider {
     const source = input.mesh?.find((m) => m.kind !== "notice") ?? input.mesh?.find((m) => m.wake);
     if (!live.peerInput || !source) return null;
     const sameSender = !source.wake && input.mesh!.every((m) => m.kind === "notice" || m.from === source.from);
-    const from = sameSender ? source.from : "yaac";
-    const name = sameSender ? source.fromLabel : "YAAC";
+    const from = sameSender ? source.from : "hird";
+    const name = sameSender ? source.fromLabel : "HIRD";
     const fromMode = sameSender && typeof source.senderSkipsApprovals === "boolean"
       ? (source.senderSkipsApprovals ? "bypass" : "prompting")
       : undefined;
@@ -2195,7 +2195,7 @@ export class ClaudeProvider implements HarnessProvider {
   }
 
   /**
-   * `!command` (P344). Claude Code has no programmatic `!`, so yaacd runs the command in the
+   * `!command` (P344). Claude Code has no programmatic `!`, so hirdd runs the command in the
    * session's folder with the target user's shell (120 s timeout, Stop), shows it live as a
    * `userShell` command item, then pushes **one** user message in Claude Code's own `!` markup
    * — `<bash-input>` and `<bash-stdout>…<bash-stderr>…<bash-exit-code>` as separate text
@@ -2413,14 +2413,14 @@ export class ClaudeProvider implements HarnessProvider {
     };
   }
 
-  // ── Orphans of a previous yaacd (P385) ─────────────────────────────────────────────────
+  // ── Orphans of a previous hirdd (P385) ─────────────────────────────────────────────────
 
   private adoptOrphan(entry: ChildEntry): void {
     let markExited!: () => void;
     const exited = new Promise<void>((r) => (markExited = r));
     const o: Orphan = { entry, turnId: entry.turnId, timer: null, polling: false, stopping: false, noticed: false, inspectionFailures: 0, lastModified: null, emitted: new Map(), exited, markExited };
     this.orphans.set(entry.native, o);
-    this.log(`Claude Code process ${entry.pid} of ${entry.native} outlived the previous yaacd (${entry.turnId ? `running turn ${entry.turnId}` : "idle"}); adopted`);
+    this.log(`Claude Code process ${entry.pid} of ${entry.native} outlived the previous hirdd (${entry.turnId ? `running turn ${entry.turnId}` : "idle"}); adopted`);
     this.scheduleOrphan(o, 0);
   }
 
@@ -2493,7 +2493,7 @@ export class ClaudeProvider implements HarnessProvider {
   /**
    * Brings into the thread what the orphan's turn saved in the session: every item from the
    * turn's prompt on (a message delivered during the turn starts a new turn in the stored
-   * transcript, not in YAAC's), under the turn YAAC knows. Prompts are already in the journal.
+   * transcript, not in HIRD's), under the turn HIRD knows. Prompts are already in the journal.
    */
   private async importOrphan(o: Orphan, final: boolean): Promise<void> {
     const sdk = await this.sdk();
@@ -2610,7 +2610,7 @@ export class ClaudeProvider implements HarnessProvider {
       // Verified (Claude Code 2.1.330): resuming a session a background session holds is
       // refused at start-up (`session_held_by_background`); one an interactive `claude` holds
       // resumes, and that terminal does not see what is sent. A terminal mid-turn is not
-      // interrupted by YAAC: it can be taken over once its turn ends.
+      // interrupted by HIRD: it can be taken over once its turn ends.
       const takeOverBlocked = bg
         ? `Claude Code runs it as a background session; it cannot be continued elsewhere until that session is stopped there${typeof bg.id === "string" ? ` (claude stop ${bg.id})` : ""}`
         : holders.some((h) => h.status === "busy")
@@ -2886,7 +2886,7 @@ export class ClaudeProvider implements HarnessProvider {
     };
   }
 
-  /** yaacd owns the Claude Code process of a live thread: a turn that ignores the interrupt ends with it. */
+  /** hirdd owns the Claude Code process of a live thread: a turn that ignores the interrupt ends with it. */
   async forceStop(thread: NativeId): Promise<void> {
     const live = this.live.get(thread);
     if (!live) return;
@@ -2960,7 +2960,7 @@ export class ClaudeProvider implements HarnessProvider {
     this.disposing = true;
     this.dictation.dispose();
     for (const stream of this.directDictations) stream.cancel();
-    for (const live of [...this.live.values()]) this.closeLive(live, "yaacd is stopping");
+    for (const live of [...this.live.values()]) this.closeLive(live, "hirdd is stopping");
     for (const o of this.orphans.values()) if (o.timer) clearTimeout(o.timer);
     const sdk = await this.sdkPromise?.catch(() => null);
     try {
@@ -2984,7 +2984,7 @@ function describeTasks(tasks: BackgroundTask[]): string {
   return shown.join(", ") + (tasks.length > shown.length ? ` and ${tasks.length - shown.length} more` : "");
 }
 
-/** yaacd (and so Claude Code, its child) runs as root. Tests set the override. */
+/** hirdd (and so Claude Code, its child) runs as root. Tests set the override. */
 let rootOverride: boolean | null = null;
 export function setRunsAsRootForTests(v: boolean | null): void {
   rootOverride = v;
@@ -2995,10 +2995,10 @@ function runsAsRoot(): boolean {
 
 // ── The factory ──────────────────────────────────────────────────────────────────────────
 
-/** The environment for Claude Code: yaacd's, plus the instance's, without yaacd's own variables. */
+/** The environment for Claude Code: hirdd's, plus the instance's, without hirdd's own variables. */
 function childEnv(base: NodeJS.ProcessEnv, extra: Record<string, string> | undefined): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...base, ...(extra ?? {}) };
-  for (const k of Object.keys(env)) if (k.startsWith("YAAC_")) delete env[k];
+  for (const k of Object.keys(env)) if (k.startsWith("HIRD_")) delete env[k];
   return env;
 }
 
@@ -3020,11 +3020,11 @@ function holderId(e: AgentEntry): string {
 
 /**
  * The Claude kind. An implicit default instance exists when `claude` can be found from the
- * daemon's environment (and `YAAC_CLAUDE_PROVIDER` is not `0`).
+ * daemon's environment (and `HIRD_CLAUDE_PROVIDER` is not `0`).
  */
 export const claudeProviderFactory: ProviderFactory = {
   kind: CLAUDE_KIND,
-  implicit: (env) => env.YAAC_CLAUDE_PROVIDER !== "0" && findExecutable(env) !== null,
+  implicit: (env) => env.HIRD_CLAUDE_PROVIDER !== "0" && findExecutable(env) !== null,
   create(ctx: ProviderContext): ClaudeProvider {
     const cfg = ctx.config.env ?? {};
     const base = ctx.env;
@@ -3038,7 +3038,7 @@ export const claudeProviderFactory: ProviderFactory = {
       storeToolImage: ctx.storeToolImage,
       idleMs: intVar(cfg[IDLE_MS_VAR] ?? base[IDLE_MS_VAR], DEFAULT_IDLE_MS),
       maxLive: intVar(cfg[MAX_LIVE_VAR] ?? base[MAX_LIVE_VAR], DEFAULT_MAX_LIVE) || DEFAULT_MAX_LIVE,
-      voice: (cfg.YAAC_CLAUDE_VOICE ?? base.YAAC_CLAUDE_VOICE) !== "0",
+      voice: (cfg.HIRD_CLAUDE_VOICE ?? base.HIRD_CLAUDE_VOICE) !== "0",
       log: ctx.log,
     });
   },
@@ -3060,6 +3060,6 @@ export function claudeStoreKey(configDir: string): string {
  * same operation always carries the same uuid and Claude Code skips a repeat.
  */
 export function opUuid(opId: string): string {
-  const h = sha256Hex(`yaac-op\u0000${opId}`);
+  const h = sha256Hex(`hird-op\u0000${opId}`);
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-${((parseInt(h.slice(16, 17), 16) & 0x3) | 0x8).toString(16)}${h.slice(17, 20)}-${h.slice(20, 32)}`;
 }

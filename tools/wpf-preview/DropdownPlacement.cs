@@ -2,7 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 
-namespace Yaac.WpfPreview;
+namespace Hird.WpfPreview;
 
 public static class DropdownPlacement
 {

@@ -1,8 +1,8 @@
-// The pull-request tools of the `yaac` MCP server (D121). Scoped to the calling thread's
+// The pull-request tools of the `hird` MCP server (D121). Scoped to the calling thread's
 // repository and branch; allowed like the other mesh tools; each call shows in the transcript
 // as the harness's own tool call. Merge and approve are deliberately not offered.
 //
-// Definitions only here (the small `yaacd mcp` bridge bundle lists them); the handler is in
+// Definitions only here (the small `hirdd mcp` bridge bundle lists them); the handler is in
 // `pr-tools.ts`.
 
 import type { ToolDef } from "../mesh/tools.js";

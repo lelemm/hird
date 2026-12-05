@@ -3,7 +3,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 public partial class SettingsView
 {
@@ -38,7 +38,7 @@ public partial class SettingsView
                 distroReason.Height = height;
                 distroReason.Margin = new Thickness(Metric("space.xs"), 0, 0, 0);
                 distroReason.Padding = new Thickness(0, (height - Metric("type.caption.line")) / 2, 0, 0);
-                distroReason.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
+                distroReason.SetResourceReference(TextBlock.ForegroundProperty, "HirdMuted");
             }
             Root.Margin = new Thickness();
             fieldHost.Margin = new Thickness(0, groupGap, 0, 0);

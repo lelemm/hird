@@ -5,7 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 /// <summary>Recycles transcript rows while preserving the reader's pixel position as heights change.</summary>
 public sealed class TranscriptPanel : VirtualizingPanel, IScrollInfo

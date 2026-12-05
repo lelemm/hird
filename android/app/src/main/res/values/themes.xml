@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.Yaac" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">@color/yaac_canvas</item>
+    <style name="Theme.Hird" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/hird_canvas</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>

@@ -8,7 +8,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Microsoft.Win32;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 internal sealed class MermaidDiagram : StackPanel
 {
@@ -22,7 +22,7 @@ internal sealed class MermaidDiagram : StackPanel
     private sealed record Render(BitmapImage Image, byte[] Png, byte[] Svg);
     private Render? rendered;
     private static readonly SemaphoreSlim Gate = new(1);
-    private readonly SolidColorBrush canvas = (SolidColorBrush)Palette.Brush("YaacCanvas");
+    private readonly SolidColorBrush canvas = (SolidColorBrush)Palette.Brush("HirdCanvas");
 
     public MermaidDiagram(string source)
     {
@@ -33,7 +33,7 @@ internal sealed class MermaidDiagram : StackPanel
         Children.Add(actions);
         Button Action(string label, string extension, Func<byte[]> bytes)
         {
-            var button = new Button { Content = label, Style = (Style)Application.Current.FindResource("YaacQuietButton") };
+            var button = new Button { Content = label, Style = (Style)Application.Current.FindResource("HirdQuietButton") };
             button.Click += async (_, _) =>
             {
                 var dialog = new SaveFileDialog { FileName = $"diagram.{extension}", Filter = $"{extension}|*.{extension}" };
@@ -46,7 +46,7 @@ internal sealed class MermaidDiagram : StackPanel
         }
         png = Action("Save PNG", "png", () => rendered!.Png);
         svg = Action("Save SVG", "svg", () => rendered!.Svg);
-        var copy = new Button { Content = "Copy source", Style = (Style)Application.Current.FindResource("YaacQuietButton") };
+        var copy = new Button { Content = "Copy source", Style = (Style)Application.Current.FindResource("HirdQuietButton") };
         copy.Click += (_, _) => TranscriptText.Copy(source);
         actions.Children.Add(copy);
         Action("Save source", "mmd", () => Encoding.UTF8.GetBytes(source));

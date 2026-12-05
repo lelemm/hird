@@ -5,12 +5,12 @@
 ```
 HOST                                              TARGET
 ┌───────────────────────────────┐                ┌─────────────────────────────────────────────┐
-│ yaac  (the window — optional) │                │ yaacd  (one per target, per user)           │
+│ hird  (the window — optional) │                │ hirdd  (one per target, per user)           │
 │  UI thread (egui) paints      │                │                                             │
 │  reads the cache, attaches    │                │  session layer   frames, journal, uploads   │
 │        │ local socket         │                │  thread registry bindings, lineage, index   │
 │        ▼                      │                │  mesh            mailbox, outbox, MCP server│
-│ yaac hub  (headless, stays up)│                │  provider instances                         │
+│ hird hub  (headless, stays up)│                │  provider instances                         │
 │  I/O thread (async)           │  one stream    │   ├ codex "default"  ──► codex daemon sock A│
 │   ├ connection: local  ───────┼────────────────┤   ├ codex "work"     ──► codex daemon sock B│
 │   ├ connection: ssh A  ───────┼──► (other      │   └ claude "default" ──► Claude Agent SDK   │
@@ -23,11 +23,11 @@ HOST                                              TARGET
 
 The host runs up to two processes from one binary:
 
-- **`yaac hub`** — headless. It owns the connection to every target, routes messages between
+- **`hird hub`** — headless. It owns the connection to every target, routes messages between
   agents on different targets, and writes the cache. It keeps running when the window is
   closed, so agents on different machines can go on working together
   ([10 Agent mesh](10-agent-mesh.md#the-hub)).
-- **`yaac`** — the window. It attaches to the hub over a user-only local socket, reads the
+- **`hird`** — the window. It attaches to the hub over a user-only local socket, reads the
   cache for window preferences, and paints. It can also attach over Tailscale. On Windows,
   closing hides the window in the system tray by default (D127, [07](07-ui.md#the-tray)).
   The Linux window closes normally. The hub continues running.
@@ -68,7 +68,7 @@ can block — SQLite writes, hashing a pasted file, decoding an image — runs o
 worker pool, so one slow disk operation cannot stall every target at once.
 
 The window and the hub are always the same build: a newer window restarts an older hub, which
-is safe because the hub holds no work of its own — turns live in `yaacd` on the targets and
+is safe because the hub holds no work of its own — turns live in `hirdd` on the targets and
 are journaled there.
 
 ### Startup snapshot (P598)
@@ -98,7 +98,7 @@ omits connection credentials, account metadata, structured request bodies and an
 tool data, attachments, drafts and journal positions. On Unix the snapshot file has
 mode 0600, and Android stores it inside the app-private cache directory. Windows
 stores it in the user's local application data directory by default. On Windows,
-any override via `YAAC_DATA_DIR` must point to a directory private to that user. The hub's
+any override via `HIRD_DATA_DIR` must point to a directory private to that user. The hub's
 cache remains hub-owned.
 
 A saved frame allows switching between saved conversations. That navigation stays
@@ -162,7 +162,7 @@ screenshots captured the saved list marked **Updating…**, and every warm trial
 the order of surviving rows when the changed data arrived. Polling the controller output
 measured host observation of the first and settled views. It did not timestamp Compose
 presentation or enumerate intermediate layouts within two seconds.
-[Arch evidence](https://github.com/lelemm/yaac/tree/9240dba3e26d7123965e5c8789f5eb7a575ed4e3/.exp/result/android/startup)
+[Arch evidence](https://github.com/lelemm/hird/tree/9240dba3e26d7123965e5c8789f5eb7a575ed4e3/.exp/result/android/startup)
 
 The subsequent compact frame reduced the first saved Android frame in the same fixture
 from 694 kB to 121 kB. The WSL controller and JVM numbers above include that change.
@@ -175,11 +175,11 @@ method and three paired launches. The median first projection was 1,248 ms empty
 Each saved start showed one. Each saved reconciliation preserved the surviving row order
 while removing one row and adding one. A screenshot verifies the painted **Updating…**
 list. The host frame records establish the reconciliation and its order.
-[Compact APK evidence](https://github.com/lelemm/yaac/tree/1d2cf66f5c03897bb10f693fc58a6e3164ec7be6/.exp/result/android/startup/compacted-f59eaa04)
+[Compact APK evidence](https://github.com/lelemm/hird/tree/1d2cf66f5c03897bb10f693fc58a6e3164ec7be6/.exp/result/android/startup/compacted-f59eaa04)
 
 The Android controller fixture can be run on demand with
-`cargo test -p yaac-app --no-default-features --features glow,hub --test startup_snapshot -- --ignored --nocapture`.
-Set `YAAC_STARTUP_TRACE` to a disposable file for that test and then for
+`cargo test -p hird-app --no-default-features --features glow,hub --test startup_snapshot -- --ignored --nocapture`.
+Set `HIRD_STARTUP_TRACE` to a disposable file for that test and then for
 `./gradlew --offline :app:testDebugUnitTest` to include the Kotlin merge timings.
 
 ### Restarting the hub
@@ -187,21 +187,21 @@ Set `YAAC_STARTUP_TRACE` to a disposable file for that test and then for
 Both the Linux user service and the WSL system service use `KillMode=process` (P450).
 Systemd signals only the main hub PID. On shutdown the hub releases its socket and lock and
 drops its connection bridges. If the hub crashes, those bridges lose their streams. The
-detached `yaacd serve` owns a separate target socket and inherits neither the hub's listener
+detached `hirdd serve` owns a separate target socket and inherits neither the hub's listener
 nor its lock. It and the Codex daemon, Claude sessions and MCP bridges continue running
 while the new hub connects through a new bridge to the same target socket. Journals supply
 events recorded during that gap.
 
-Windows uses a detached per-user startup and a separate `yaacd serve` as well. Closing the
-hub drops its `yaacd connect` child. In a hub hosted in WSL, `yaac.exe local-daemon` is the
+Windows uses a detached per-user startup and a separate `hirdd serve` as well. Closing the
+hub drops its `hirdd connect` child. In a hub hosted in WSL, `hird.exe local-daemon` is the
 Windows-side connection bridge, so it also exits when that stream closes. This frees the
-installed executable for Setup while the Windows target's `yaacd serve` and its agents keep
+installed executable for Setup while the Windows target's `hirdd serve` and its agents keep
 running. [Hub service migration](install.md#restarting-a-systemd-hub)
 
-On Windows both are one `yaac.exe`, installed per user by an Inno Setup installer that stops
+On Windows both are one `hird.exe`, installed per user by an Inno Setup installer that stops
 the window and the hub before an upgrade. Setup restores a wanted local hub with login
-launch enabled through the per-user `Run` value `YAAC hub`. A fresh install leaves the
-local hub off until the user enables it ([Installing YAAC](install.md)).
+launch enabled through the per-user `Run` value `HIRD hub`. A fresh install leaves the
+local hub off until the user enables it ([Installing HIRD](install.md)).
 
 ### Attaching over Tailscale
 
@@ -209,7 +209,7 @@ The [Android client](14-android.md) and [desktop window](07-ui.md#several-hubs-o
 attach to the hub from another device (P373, P377, P412, P434). When
 the hub setting **`tailscaleAttach`** is on (**Settings → Android → Allow the Android
 client over Tailscale**, [07](07-ui.md#android); off by default), the hub also accepts attaches
-over TCP, on **port 47380** (`yaac_hub::tailnet::TAILSCALE_ATTACH_PORT`), as well as on its
+over TCP, on **port 47380** (`hird_hub::tailnet::TAILSCALE_ATTACH_PORT`), as well as on its
 local socket:
 
 - **Where it listens.** The hub asks Tailscale for this host's addresses (`tailscale status
@@ -279,7 +279,7 @@ opened for them (invariant 1).
 
 **Confirmed (P408, P409, P411–P413, P415, P416).** Desktop and phone clients can move the hub to one of its targets: a
 Linux SSH server, one of this PC's WSL distros, or this PC's Windows. Tailscale is only how phones
-reach it; the PC's window reaches it through the target's own path (`wsl.exe` or `ssh` to `yaac
+reach it; the PC's window reaches it through the target's own path (`wsl.exe` or `ssh` to `hird
 hub-bridge`, [15](15-hub-transfer.md#the-pcs-window-p415)). The hub uses the target's existing daemon connection for the install and data transfer.
 The destination starts when the old hub closes this connection, after the old hub releases its
 other target connections. In WSL the new hub runs as a systemd system service, which the PC installs as root through
@@ -305,36 +305,36 @@ never opens a connection of its own.
 
 | Target | The one child process | Notes |
 | --- | --- | --- |
-| Local (Windows) | `<private runtime> yaacd.mjs connect` | Direct launch. |
-| Local (Linux hub) | `sh -c <stage 0>` | The shell replaces itself with `yaacd connect` using the same installs as SSH. |
+| Local (Windows) | `<private runtime> hirdd.mjs connect` | Direct launch. |
+| Local (Linux hub) | `sh -c <stage 0>` | The shell replaces itself with `hirdd connect` using the same installs as SSH. |
 | SSH | `ssh -T … -- <host> <one-line stage 0 loader>` | One SSH session, one exec channel, no PTY, no connection sharing. |
 | WSL | `wsl.exe -d <distro> [-u <user>] --exec <bootstrap>` | One `wsl.exe` per enabled WSL connection. |
 
 ### What a target is
 
 A target is **a user on a machine**: `local`, *user@host:port* over SSH, or *user in a distro*
-on WSL. `yaacd` runs as that user, sees that user's harness sign-ins and conversations, and
+on WSL. `hirdd` runs as that user, sees that user's harness sign-ins and conversations, and
 keeps its state in that user's home directory.
 
 So two connections to the same machine as different users are two targets, each with its own
-one connection and its own `yaacd`. That is the only way one machine ever gets more than one
+one connection and its own `hirdd`. That is the only way one machine ever gets more than one
 connection, and it is deliberate — the two users share nothing. The settings UI warns when a
 second user is added for a WSL distro, because every extra `wsl.exe` session is exactly what
 the single-connection rule exists to keep to a minimum.
 
-Everything is multiplexed inside that stream by the [YAAC protocol](03-protocol.md): requests for
+Everything is multiplexed inside that stream by the [HIRD protocol](03-protocol.md): requests for
 every provider instance, event streams for every thread, and binary file uploads. Nothing in
 the design may open a second channel "just for" uploads, health checks, or directory listings.
 Even the "test connection" button in settings reuses the live connection when there is one.
 
 Consequences worth stating:
 
-- The fan-out to harnesses happens **on the target**, between `yaacd` and local sockets or child
+- The fan-out to harnesses happens **on the target**, between `hirdd` and local sockets or child
   processes. Ten Codex daemons on one host are still one connection from the hub.
 - **Agents on different targets talk through that same connection.** A message from a thread
   on one target to a thread on another goes target → hub → target, on the two existing
   streams. Targets never connect to each other.
-- Installing or upgrading `yaacd` on a target must also happen in-band on that same stream
+- Installing or upgrading `hirdd` on a target must also happen in-band on that same stream
   (see [Bootstrap](#bootstrap)).
 - **One stream means one queue, so the queue needs priorities.** Over a slow link, a single
   large frame can hold the wire for seconds. Stop, approve, and other control messages must not
@@ -345,10 +345,10 @@ Consequences worth stating:
 ## Transports
 
 The transport layer has one job: produce a reliable, binary-clean, bidirectional byte stream to
-a `yaacd` on the target, and report when it drops.
+a `hirdd` on the target, and report when it drops.
 
 ```rust
-// yaac-transport (sketch)
+// hird-transport (sketch)
 pub trait Connector: Send {
     /// Spawns the one child process for this target and completes the bootstrap handshake.
     fn connect(&self, ctx: &ConnectCtx) -> BoxFuture<'_, Result<Stream, ConnectError>>;
@@ -377,27 +377,27 @@ daemons use the user-only Unix socket.
 
 ### SSH
 
-**Decided:** YAAC drives the system OpenSSH client (`ssh`, `ssh.exe`) as the one child process.
+**Decided:** HIRD drives the system OpenSSH client (`ssh`, `ssh.exe`) as the one child process.
 
 - It honours `~/.ssh/config`, agents, `ProxyJump`, hardware keys, `known_hosts`, and every
   corporate quirk already solved on the user's machine.
 - Windows has shipped `ssh.exe` since Windows 10 1809.
 - Prompts happen only during [Setup](#setting-up-an-ssh-connection): the password or key
-  passphrase is answered through `SSH_ASKPASS`, which points at the YAAC binary, so it comes
-  from YAAC's own window. A new host key is confirmed in the window before any login.
+  passphrase is answered through `SSH_ASKPASS`, which points at the HIRD binary, so it comes
+  from HIRD's own window. A new host key is confirmed in the window before any login.
 
-Invocation shape (`yaac-transport`, `ssh.rs`):
+Invocation shape (`hird-transport`, `ssh.rs`):
 
 ```
 ssh -T -o ControlMaster=no -o ControlPath=none -o EscapeChar=none -o ServerAliveInterval=15
-    -o StrictHostKeyChecking=yes -o UserKnownHostsFile="<YAAC's known_hosts>" ~/.ssh/known_hosts …
-    -o BatchMode=yes [-o IdentitiesOnly=yes -o IdentityFile=<YAAC's key>] [-p <port>] [-l <user>]
-    -- <host> "exec sh -c 'eval \"\$(dd bs=1 count=<n> 2>/dev/null)\"' yaac-stage0 'YAAC_…=…'"
+    -o StrictHostKeyChecking=yes -o UserKnownHostsFile="<HIRD's known_hosts>" ~/.ssh/known_hosts …
+    -o BatchMode=yes [-o IdentitiesOnly=yes -o IdentityFile=<HIRD's key>] [-p <port>] [-l <user>]
+    -- <host> "exec sh -c 'eval \"\$(dd bs=1 count=<n> 2>/dev/null)\"' hird-stage0 'HIRD_…=…'"
 ```
 
 - `-T` and `EscapeChar=none` keep the stream binary-clean; `ControlMaster=no` and
   `ControlPath=none` keep it from sharing (or offering) a multiplexed master connection.
-- **A normal connection never prompts** (`BatchMode=yes`). It uses YAAC's own key when YAAC
+- **A normal connection never prompts** (`BatchMode=yes`). It uses HIRD's own key when HIRD
   set the server up, otherwise whatever the user's `ssh` is set up with (agent, config, keys).
   A refused login, an unknown host key, or a changed one fails with a plain-words message.
 - **The remote command is a one-line loader** and stage 0 itself is the first thing written on
@@ -417,7 +417,7 @@ The `Connector` trait keeps room for an embedded SSH client later, for machines 
 #### Setting up an SSH connection
 
 **Decided:** adding an SSH connection is a guided setup that ends in password-less access, and
-YAAC can undo what it set up.
+HIRD can undo what it set up.
 
 A connection is **host**, **port**, and **user** (plus a display name). With a host and a
 valid port, **Setup** reaches the server and asks the user to confirm its host key. Then:
@@ -429,7 +429,7 @@ valid port, **Setup** reaches the server and asks the user to confirm its host k
  1. Try to log in with no password          ssh -o BatchMode=yes …
    │
    ├─ works ──────────────────────────────► READY · access was already in place
-   │                                          (Revoke is disabled: YAAC installed nothing)
+   │                                          (Revoke is disabled: HIRD installed nothing)
    ▼ fails
  2. Ask for a password — or a key file (PEM)
    │
@@ -439,50 +439,50 @@ valid port, **Setup** reaches the server and asks the user to confirm its host k
  3. Log in with what was given ── fails ──► show the SSH error; let the user try again
    │
    ▼ works — and in that same session:
- 4. Install a YAAC key for this user         append one line to ~/.ssh/authorized_keys
+ 4. Install a HIRD key for this user         append one line to ~/.ssh/authorized_keys
    │
    ▼
- 5. Log in again with the YAAC key only  ── fails ──► say why; remove the line just added
+ 5. Log in again with the HIRD key only  ── fails ──► say why; remove the line just added
    │
    ▼ works
- READY · set up by YAAC                      (Revoke is enabled)
+ READY · set up by HIRD                      (Revoke is enabled)
 ```
 
 How each step works:
 
 - **Host key first.** On the very first contact the server's host-key fingerprint is shown and
   must be accepted. A host key that later *changes* stops the connection with a clear warning;
-  YAAC never accepts a changed key on its own.
-- **The key is YAAC's own.** Step 4 does not reuse the user's personal keys. YAAC generates a
+  HIRD never accepts a changed key on its own.
+- **The key is HIRD's own.** Step 4 does not reuse the user's personal keys. HIRD generates a
   dedicated key pair for this one connection (Ed25519), keeps the private half in its data
   directory readable only by the user, and installs the public half on the server with a
-  comment identifying it: `yaac:<this machine>:<connection id>`. From then on the connection
+  comment identifying it: `hird:<this machine>:<connection id>`. From then on the connection
   uses that key and nothing else (`-i <key> -o IdentitiesOnly=yes`).
 - **The password is used once and never stored.** It lives in memory for the length of step 3,
   reaches `ssh` through the askpass callback, and is wiped. It is never written to settings,
   the cache, or a log.
-- **A key file (PEM) is treated the same way.** It is used for the step-3 login only, and YAAC
+- **A key file (PEM) is treated the same way.** It is used for the step-3 login only, and HIRD
   then installs its own key. The connection never depends on a file the user might move, and
   Revoke has exactly one thing to remove. If the file has a passphrase, it is asked for once.
 - **Installing is careful.** The remote command creates `~/.ssh` (mode `0700`) and
   `authorized_keys` (mode `0600`) if missing, and appends the line only if it is not already
   there. It never rewrites or reorders existing entries.
 - **Step 5 is the proof.** Some servers accept passwords but not keys, or keep authorised keys
-  somewhere else. If the key login fails, YAAC says so, removes the line it added, and leaves
+  somewhere else. If the key login fails, HIRD says so, removes the line it added, and leaves
   the connection not set up rather than half-working.
 
-**Revoke** undoes step 4 and is available only when YAAC performed it:
+**Revoke** undoes step 4 and is available only when HIRD performed it:
 
 1. Close the live connection to that target.
-2. Log in with the YAAC key and remove exactly the line holding that public key — matched by
+2. Log in with the HIRD key and remove exactly the line holding that public key — matched by
    the key itself, not by its comment — writing the file atomically.
 3. Delete the local key pair, and mark the connection as not set up.
 
-If password-less access already existed before Setup (step 1 succeeded), YAAC installed nothing
-and Revoke is disabled: there is nothing of YAAC's to remove, and removing the user's own
+If password-less access already existed before Setup (step 1 succeeded), HIRD installed nothing
+and Revoke is disabled: there is nothing of HIRD's to remove, and removing the user's own
 access would be wrong. Each connection records which case it is.
 
-If the server cannot be reached when Revoke is pressed, YAAC says the server still holds the
+If the server cannot be reached when Revoke is pressed, HIRD says the server still holds the
 key, shows the exact line to remove by hand, and keeps the local key until the user confirms.
 Removing a connection from settings offers Revoke first when it applies.
 
@@ -496,31 +496,31 @@ hosts from `~/.ssh/config` to pre-fill the form.
 
 ##### How the hub does it
 
-Setup, Verify, and Revoke are the hub's (`hub/ssh/*`, in `yaac-hub`'s `protocol` and `ssh`
+Setup, Verify, and Revoke are the hub's (`hub/ssh/*`, in `hird-hub`'s `protocol` and `ssh`
 modules); the window only sends the steps and shows their answers (P45).
 
 | Step | Sessions |
 | --- | --- |
-| Reach | `ssh -G` resolves the target host, port, and any `HostKeyAlias`. A short `ssh` connection to that address uses the system client's default key exchange and prefers Ed25519, followed by ECDSA and RSA with SHA-2. It offers no credentials and opens no session channel. It captures the key in a temporary YAAC-owned `known_hosts` file and shows its `SHA256:` fingerprint for confirmation (P433). |
-| Confirm + probe | The confirmed key goes into **YAAC's own** `known_hosts` (`<data>/ssh/known_hosts`), never the user's (P40). Then `ssh BatchMode=yes … echo` with the user's own setup: works → *already in place*, recorded, Revoke stays disabled. |
-| Sign in + install | `ssh-keygen` makes YAAC's Ed25519 key (`<data>/ssh/keys/<server>/id_ed25519`, user-only). One session signs in with the password (`PubkeyAuthentication=no`) or the key file (`IdentitiesOnly=yes`), and runs the install script: `~/.ssh` `0700` and `authorized_keys` `0600` if missing, the line appended only if its key is absent. The session then **waits** (P42). |
-| Proof | A second login with YAAC's key alone. Works → the waiting session is told `KEEP` and records the line in `~/.yaac/ssh/<id>` on the server; fails → `REMOVE`, and the line is removed and its absence checked. If the hub goes away, the session ends and the server removes the line itself. |
-| Revoke | The target's connection is closed first. A login with YAAC's key runs the revoke script: every line in which some field equals YAAC's key is dropped, the file is rewritten atomically (temporary file, `mv`), and the key's absence is checked; then YAAC's key and record are deleted. Unreachable, or YAAC's key no longer accepted → `ssh_unreachable`, the key is kept, and the window shows the line to remove by hand. Revoking twice is a no-op; Revoke where access was already in place is refused (`nothing_to_revoke`). |
+| Reach | `ssh -G` resolves the target host, port, and any `HostKeyAlias`. A short `ssh` connection to that address uses the system client's default key exchange and prefers Ed25519, followed by ECDSA and RSA with SHA-2. It offers no credentials and opens no session channel. It captures the key in a temporary HIRD-owned `known_hosts` file and shows its `SHA256:` fingerprint for confirmation (P433). |
+| Confirm + probe | The confirmed key goes into **HIRD's own** `known_hosts` (`<data>/ssh/known_hosts`), never the user's (P40). Then `ssh BatchMode=yes … echo` with the user's own setup: works → *already in place*, recorded, Revoke stays disabled. |
+| Sign in + install | `ssh-keygen` makes HIRD's Ed25519 key (`<data>/ssh/keys/<server>/id_ed25519`, user-only). One session signs in with the password (`PubkeyAuthentication=no`) or the key file (`IdentitiesOnly=yes`), and runs the install script: `~/.ssh` `0700` and `authorized_keys` `0600` if missing, the line appended only if its key is absent. The session then **waits** (P42). |
+| Proof | A second login with HIRD's key alone. Works → the waiting session is told `KEEP` and records the line in `~/.hird/ssh/<id>` on the server; fails → `REMOVE`, and the line is removed and its absence checked. If the hub goes away, the session ends and the server removes the line itself. |
+| Revoke | The target's connection is closed first. A login with HIRD's key runs the revoke script: every line in which some field equals HIRD's key is dropped, the file is rewritten atomically (temporary file, `mv`), and the key's absence is checked; then HIRD's key and record are deleted. Unreachable, or HIRD's key no longer accepted → `ssh_unreachable`, the key is kept, and the window shows the line to remove by hand. Revoking twice is a no-op; Revoke where access was already in place is refused (`nothing_to_revoke`). |
 
 **The password never touches a disk.** The window moves it from its zeroised buffer into the
 one `hub/ssh/signIn` request. The hub moves it into a zeroised buffer and serves it once, over
-a one-shot user-only local socket, to the `SSH_ASKPASS` helper (the `yaac` binary itself,
+a one-shot user-only local socket, to the `SSH_ASKPASS` helper (the `hird` binary itself,
 which `ssh` runs with the socket's path and a random token in its environment — never the
 secret). The secret is wiped as soon as the sign-in is over (P41). The attach protocol's
 frame buffers and the JSON value of that one request are transient and not zeroised.
 
 **The single-connection rule is enforced by the hub** (P44): a setup step is refused with
 `target_connected` while the server has a connection open or being opened, and a connection
-attempt waits out a running setup step. The record of what YAAC did is kept per server in
+attempt waits out a running setup step. The record of what HIRD did is kept per server in
 `hub.json` (P43), so it applies to every target of that server.
 
 **Verified on Linux** (OpenSSH 9.6): a throwaway `sshd` runs the whole matrix in
-`crates/yaac-hub/tests/ssh_setup.rs` — key-file setup, verify, revoke leaving exactly the
+`crates/hird-hub/tests/ssh_setup.rs` — key-file setup, verify, revoke leaving exactly the
 original lines, revoke again, access already in place, a failed proof, setup refused while
 connected, and a turn end to end. A non-root `sshd` cannot check passwords, so the password
 case puts a stand-in in front of `ssh` that asks `SSH_ASKPASS` exactly as `ssh` does.
@@ -560,23 +560,23 @@ Two things to prove before building on WSL (spikes S2 and S8):
   in both directions, with no newline or encoding translation. If they do not, a text-safe
   encoding is selected for that transport — and it must be selected *before* any binary install
   bytes are sent, not negotiated afterwards.
-- **Lifetime.** WSL can shut a distro down, which stops `yaacd` and any turn running in it.
+- **Lifetime.** WSL can shut a distro down, which stops `hirdd` and any turn running in it.
   How and when that happens is what the spike measures.
 
-**Decided:** YAAC does not keep a distro alive artificially, and it does not start one behind
+**Decided:** HIRD does not keep a distro alive artificially, and it does not start one behind
 the user's back. When a WSL distro that has an enabled connection is down, the host shows a
-notification — *"WSL distro Ubuntu is not running"* — with **one action: Start it** (YAAC
+notification — *"WSL distro Ubuntu is not running"* — with **one action: Start it** (HIRD
 connects, which boots the distro). It is not a choice between starting and disabling (D96):
 while the distro is down, **its threads stay visible but are disabled** — readable from the
 cache, with the composer and every action unavailable and a single line in its place, "Ubuntu
 is not running · Start it". Pressing Start it — on the notification or in any of its threads
-— boots the distro, YAAC connects, and the threads become responsive again by themselves.
+— boots the distro, HIRD connects, and the threads become responsive again by themselves.
 Turning a WSL connection off remains a setting on the Targets page, not something offered
 here. Turns that were running when the distro stopped are shown as interrupted, with
 everything the harness had saved.
 
 Because merely running `wsl.exe -d <distro>` boots a distro, the automatic reconnect logic does
-not apply to WSL as it does to SSH: YAAC first checks the distro's state with
+not apply to WSL as it does to SSH: HIRD first checks the distro's state with
 `wsl.exe -l -v`, which does not start anything, and reconnects by itself only when the distro
 is already running.
 
@@ -584,28 +584,28 @@ is already running.
 
 A path on a target is not a path on the host. A Windows path, a WSL path, and a remote Linux
 path follow different rules even when they name the same disk. Target paths therefore travel as
-an opaque `TargetPath` value that only `yaacd` on that target interprets. The host never parses,
+an opaque `TargetPath` value that only `hirdd` on that target interprets. The host never parses,
 joins, or normalises them, and never stores them in a host `PathBuf`.
 
 ## Bootstrap
 
-Getting `yaacd` onto a target without a second connection, and without requiring anything to be
+Getting `hirdd` onto a target without a second connection, and without requiring anything to be
 installed there first.
 
 ### What gets installed
 
-**Decided:** `yaacd` is self-contained. A target needs the harness CLIs it wants to use and a
+**Decided:** `hirdd` is self-contained. A target needs the harness CLIs it wants to use and a
 POSIX shell — not Node.js, not npm.
 
-`yaacd` on a target is two artefacts under `~/.yaac/`, installed and upgraded independently:
+`hirdd` on a target is two artefacts under `~/.hird/`, installed and upgraded independently:
 
 | Artefact | Path on the target | Size | Changes |
 | --- | --- | --- | --- |
-| **Runtime** — a private, pinned JavaScript runtime binary | `~/.yaac/runtime/<runtime-version>/` | tens of MB | Rarely: only when we move to a new runtime version. |
-| **Daemon** — `yaacd` bundled into a single JavaScript file | `~/.yaac/daemon/<build>/yaacd.mjs` | target: under 3 MB | Every YAAC release. |
+| **Runtime** — a private, pinned JavaScript runtime binary | `~/.hird/runtime/<runtime-version>/` | tens of MB | Rarely: only when we move to a new runtime version. |
+| **Daemon** — `hirdd` bundled into a single JavaScript file | `~/.hird/daemon/<build>/hirdd.mjs` | target: under 3 MB | Every HIRD release. |
 
-Splitting them keeps the common case cheap: a YAAC update re-sends a few megabytes, not the
-runtime. The runtime is private to YAAC — it is never put on `PATH` and never touches a Node
+Splitting them keeps the common case cheap: a HIRD update re-sends a few megabytes, not the
+runtime. The runtime is private to HIRD — it is never put on `PATH` and never touches a Node
 installation the user already has. A system Node is deliberately **not** used even when present,
 so every target runs the exact runtime we tested.
 
@@ -624,13 +624,13 @@ platform, so the local target always works offline.
 When a remote target has no runtime (or the wrong version), in this order:
 
 1. **The target downloads it itself** from the runtime's official distribution, using `curl` or
-   `wget` there, and verifies it against a checksum pinned inside the YAAC build. This is the
+   `wget` there, and verifies it against a checksum pinned inside the HIRD build. This is the
    fast path: the bytes never cross the SSH link.
 2. **If the target cannot** (no internet, no download tool, checksum mismatch), the **host**
    obtains the same artefact, verifies the same pinned checksum, caches it, and uploads it
    in-band over the existing connection, with a progress bar.
 
-The checksum is compiled into YAAC per runtime version and platform, so neither path can be
+The checksum is compiled into HIRD per runtime version and platform, so neither path can be
 tricked into running something else.
 
 *Proposed detail:* for step 2 the host downloads by running the operating system's own `curl`
@@ -639,12 +639,12 @@ HTTPS client for [the updater](#the-updater); the runtime fetch has not moved to
 
 **Built (P39):** the runtime is **Node.js 22.22.3**, `.tar.gz` builds from nodejs.org (musl
 builds from the Node.js project's unofficial-builds site), checksums in
-`yaac-transport/src/runtime.rs`. The target downloads with `curl` or `wget` and checks the
+`hird-transport/src/runtime.rs`. The target downloads with `curl` or `wget` and checks the
 archive with `sha256sum` or `shasum`; the host caches its verified copy in
 `<data>/runtime-cache/` and sends it with `PUT runtime`. Both paths were run once against the
 real nodejs.org; the tests use a fake archive served from a temporary folder. Until spike S3
-decides otherwise, a **Node.js 22+ already installed for the user is used** when YAAC's own is
-not there (P39 departs from P4 here); `YAAC_SYSTEM_NODE=0` makes stage 0 ignore it.
+decides otherwise, a **Node.js 22+ already installed for the user is used** when HIRD's own is
+not there (P39 departs from P4 here); `HIRD_SYSTEM_NODE=0` makes stage 0 ignore it.
 
 ### Stage 0
 
@@ -654,21 +654,21 @@ does as little as possible: report what is there, get a runtime in place, and ha
 
 ```
 target → host   <any shell start-up noise — ignored up to the marker>
-target → host   YAAC0 os=<uname -s> arch=<uname -m> libc=<glibc|musl> runtime=<node-version|none> daemon=<builds|none> serving=<build|none> found=<older node|none> private=<name|none> fetch=<curl|wget|none>
+target → host   HIRD0 os=<uname -s> arch=<uname -m> libc=<glibc|musl> runtime=<node-version|none> daemon=<builds|none> serving=<build|none> found=<older node|none> private=<name|none> fetch=<curl|wget|none>
 host → target   GET runtime <name> <url> <sha256>             # target downloads it itself …
           or    PUT runtime <name> <byte-count> <sha256>      # … or receives exactly that many bytes (if GET failed)
 target → host   OK runtime | ERR <reason>
 host → target   PUT daemon <build> <byte-count> <sha256>      # only if missing
 host → target   RUN node <build>                              # the installed build with the highest build number
 target          exec that build's bridge, which attaches to the daemon that is serving or starts itself:
-                ~/.yaac/runtime/<version>/<bin> ~/.yaac/daemon/<build>/yaacd.mjs connect
-                ── from this byte on, the stream is the YAAC protocol ──
+                ~/.hird/runtime/<version>/<bin> ~/.hird/daemon/<build>/hirdd.mjs connect
+                ── from this byte on, the stream is the HIRD protocol ──
 ```
 
 Rules that make this robust:
 
 - **The host looks for the marker.** Login scripts sometimes print to standard output even
-  without a terminal. The host discards bytes until it sees the `YAAC0` line, within a bounded
+  without a terminal. The host discards bytes until it sees the `HIRD0` line, within a bounded
   size and time, and shows what it discarded if the marker never comes.
 - **The shell hands over early.** As soon as a runtime exists, stage 0 execs it, and that one
   process owns standard input for the rest of the install and for the session. Shell tools read
@@ -682,7 +682,7 @@ Rules that make this robust:
   protocol version is negotiated in the
   [`initialize` handshake](03-protocol.md#versioning-and-compatibility).
 - **The line format is frozen and additive.** It is a list of `key=value` tokens; new keys may
-  appear and unknown ones are ignored, so any YAAC can read any stage 0.
+  appear and unknown ones are ignored, so any HIRD can read any stage 0.
 - **Failure is explicit.** Unsupported OS or architecture, full disk, hash mismatch, download
   refused: each is a specific error on that target, not a dead connection.
 
@@ -695,25 +695,25 @@ script, a non-login `PATH`, an interrupted install, and two simultaneous install
 
 ## Daemon lifecycle
 
-**Decided:** a running turn survives the UI closing and the connection dropping, and `yaacd`
+**Decided:** a running turn survives the UI closing and the connection dropping, and `hirdd`
 keeps collecting everything the host will need when it reconnects.
 
-So `yaacd` is a persistent, per-user daemon on the target, and the connection merely attaches
+So `hirdd` is a persistent, per-user daemon on the target, and the connection merely attaches
 to it:
 
 ```
-ssh/wsl/local child ──► yaacd connect   (a small stdio ⇄ socket bridge)
+ssh/wsl/local child ──► hirdd connect   (a small stdio ⇄ socket bridge)
                               │
                               ▼
-                        yaacd serve     (the daemon; listens on a user-only Unix socket /
+                        hirdd serve     (the daemon; listens on a user-only Unix socket /
                                          Windows named pipe; started on demand, detached)
 ```
 
-`yaacd connect` attaches to the running daemon, starting it first if needed. This is the same
+`hirdd connect` attaches to the running daemon, starting it first if needed. This is the same
 shape Codex itself uses.
 
 If the previous daemon is sealing inherited journals after an upgrade, the successor waits
-for its writer claim. It reports `yaacd startup sealing: N/M` on standard error while it waits.
+for its writer claim. It reports `hirdd startup sealing: N/M` on standard error while it waits.
 The wait scales with the remaining work and caps at 35 seconds, leaving room to initialize
 within the release hub's 45-second silence limit. The release window shows Connecting… while
 the bridge waits. An expired wait reports the completed and total journals on standard error.
@@ -721,55 +721,55 @@ A hub that recognizes daemon startup refusals shows the reason and waits for an 
 reconnect. Release 1083 treats the failed bridge as an ordinary closed connection and retains
 its backoff behavior. The window may alternate between Connecting… and Offline until the
 claim is released. These attempts check ownership without repeating the predecessor's seal.
-`yaacd load` on the target reports the predecessor's seal progress.
+`hirdd load` on the target reports the predecessor's seal progress.
 
 **Umask.** Stage 0 runs under `umask 077`, so what it installs stays private, and passes the
-user's previous umask on in `YAAC_USER_UMASK`. `yaacd serve` restores it before it starts
+user's previous umask on in `HIRD_USER_UMASK`. `hirdd serve` restores it before it starts
 anything, so the harnesses, terminals and `!` commands it launches create files as the user's
 own shell would (644/755 under the usual 022) — before this, every file an agent wrote through
-YAAC came out 600/700. `yaacd`'s own state stays private regardless: its directories are made
+HIRD came out 600/700. `hirdd`'s own state stays private regardless: its directories are made
 with an explicit 0700 and its socket, pid file and uploads with an explicit 0600. A Codex daemon
 that was already running keeps the umask it started with until Codex restarts it (invariant 11).
 
 ### While no host is attached
 
-`yaacd` behaves exactly as if a host were watching:
+`hirdd` behaves exactly as if a host were watching:
 
 - It keeps consuming every provider's event stream — **including keeping its upstream
   subscription to each running thread**. A harness is never blocked, slowed, cancelled, or
   unloaded because nobody is connected.
 - Every event is appended to that thread's **journal** — an on-disk, per-thread log with
   sequence numbers ([protocol: journal and replay](03-protocol.md#journal-and-replay)). The
-  journal is what makes "nothing is lost" true even if `yaacd` itself restarts. An unclean
+  journal is what makes "nothing is lost" true even if `hirdd` itself restarts. An unclean
   restart keeps surviving entries and issues a new journal epoch, so the host rebuilds
   a transcript whose old positions could be ambiguous.
-- Before serving, `yaacd` reads the persisted thread records, journal, operation log and
+- Before serving, `hirdd` reads the persisted thread records, journal, operation log and
   mailbox. An unreadable file, a file that changes during recovery, or a malformed complete
-  record blocks startup. `yaacd serve`, the connection bridge, and `yaacd load` report the
+  record blocks startup. `hirdd serve`, the connection bridge, and `hirdd load` report the
   affected file. The failed startup cannot certify a clean stop.
-- Approvals and questions stay **pending**. The agent waits; `yaacd` never answers for the user
+- Approvals and questions stay **pending**. The agent waits; `hirdd` never answers for the user
   and never times a request out on its own — the one exception is a tool approval in a thread
-  whose mode never asks, which `yaacd` approves and records as automatic
+  whose mode never asks, which `hirdd` approves and records as automatic
   ([P342](03-protocol.md#tool-approvals-in-a-never-ask-mode-p342)). When the host returns, the thread shows as needing
   attention.
 - Thread-index changes (new sessions, renames, state changes) accumulate behind the sync token,
   so the sidebar catches up in one exchange.
 
-What survives what: closing the UI, losing the network, and `yaacd` restarting are all survived.
+What survives what: closing the UI, losing the network, and `hirdd` restarting are all survived.
 The target machine (or WSL distro) shutting down, or the harness process itself dying, is not — the thread then
 shows the turn as interrupted (or failed, with the harness's reason), with whatever the harness saved. Never
 as still running: a turn no harness process runs is ended, and its prompt is never lost from the journal
 (each turn's opening is fsynced) ([threads](05-threads.md#a-turn-whose-harness-is-gone-p425), P425).
 
-**A harness process that outlives `yaacd` is still `yaacd`'s** (P385). `yaacd` dying
+**A harness process that outlives `hirdd` is still `hirdd`'s** (P385). `hirdd` dying
 uncleanly (a crash, a SIGKILL) does not stop the Claude Code processes it started: one that was
-mid-turn finishes the turn and writes its session. So `yaacd` keeps the pid and start time of
-each process it starts in `providers/<instance>/children.json`; the next `yaacd` adopts those
+mid-turn finishes the turn and writes its session. So `hirdd` keeps the pid and start time of
+each process it starts in `providers/<instance>/children.json`; the next `hirdd` adopts those
 still running with the same start time — never reported as another program, their turns still
 running, what they save imported into the thread, their end completing the turn (and returning a
 worker's result to its parent). Only the user's **Stop** ends one. Codex turns run in the Codex
 daemon and are re-attached to (`runningTurn`) instead. See
-[threads](05-threads.md#after-yaacd-restarts-p385).
+[threads](05-threads.md#after-hirdd-restarts-p385).
 
 ### One serving daemon per user
 
@@ -789,7 +789,7 @@ and will be updated once idle, and offers a button to update it immediately.
   that still needs this daemon, the old daemon exits. The next connection starts the new
   one, which migrates the on-disk state forward. Durable orphaned requests whose turn is known
   to have ended remain pending and are reloaded by the successor. Live requests, including
-  YAAC-owned mesh permission prompts that outlive a turn, and unverified request storage
+  HIRD-owned mesh permission prompts that outlive a turn, and unverified request storage
   still block handover.
 - **"Update now"** interrupts running turns — marked as interrupted by an update — and hands
   over at once.
@@ -807,9 +807,9 @@ connections (invariant #14).
   development bundle, or the same or an older build: no hand-over, and no **Update now**
   (`DaemonSummary.canUpdate` is false).
 - **"Newest" in stage 0.** The host chooses what `RUN` starts: of the installed builds, the
-  one with the highest build number (its own on a tie); its `yaacd connect` attaches to
+  one with the highest build number (its own on a tie); its `hirdd connect` attaches to
   whatever serves, or starts itself when nothing does. A development bundle runs itself, as
-  before build numbers. So an older YAAC never starts an older daemon over a newer one.
+  before build numbers. So an older HIRD never starts an older daemon over a newer one.
 - **At idle.** When a target connects and its daemon can be updated, the hub sends
   `daemon/handover { when: "idle" }` once. The daemon exits once it has no running turn, live
   shell command, or pending request. A pending approval or question stays pending and holds
@@ -817,7 +817,7 @@ connections (invariant #14).
   flushes its journals and marks its state clean first. The hub sees the stream end and
   reconnects through its normal path — the same one connection, never a side channel
   (invariant #1) — and stage 0 starts the newest build, which migrates the state. A starting
-  `yaacd` waits up to 8 s for the writer to release the state directory. The running daemon
+  `hirdd` waits up to 8 s for the writer to release the state directory. The running daemon
   holds a local kernel claim through its final writes, including after its transport stops
   accepting connections. The lock carries no traffic. A legacy daemon can also hold the
   directory through its live PID. If the writer stays busy, the target and update screens
@@ -832,13 +832,13 @@ connections (invariant #14).
 - **Update now** is `hub/targets/updateDaemon`, sent as `daemon/handover { when: "now" }`.
   It asks first only when turns are in progress on that target, with how many: "*N* turns
   are in progress on devbox. Updating now interrupts them…". Each interrupted turn is marked
-  *interrupted because yaacd was updated*; requests waiting in those turns end as expired
-  (journaled, visible); a mesh permission prompt is yaacd's own and survives. The window
+  *interrupted because hirdd was updated*; requests waiting in those turns end as expired
+  (journaled, visible); a mesh permission prompt is hirdd's own and survives. The window
   shows the answer only through the target's state; a lost answer is reported, never re-sent.
 - **What the window shows.** The hub keeps the update in the target's state
   (`ConnectionState.update`: `waiting`, `updating`, `stuck`) across the reconnect: the
-  banner says *"devbox is running an older YAAC daemon (…). It will be updated when idle."*
-  with **Update now**, then *"Updating yaacd on devbox…"*; Settings → Advanced → Components
+  banner says *"devbox is running an older HIRD daemon (…). It will be updated when idle."*
+  with **Update now**, then *"Updating hirdd on devbox…"*; Settings → Advanced → Components
   shows *updating to …* or the stuck reason, and the new build once it serves.
 - Three things are versioned separately and all visible in diagnostics: the **protocol
   version** (what is spoken on the wire, negotiated in the handshake), the **build** (which
@@ -851,23 +851,23 @@ is [09 Compatibility](09-compatibility.md).
 
 **Decided (D135):** every build carries one **build id**, an increasing number, appended to
 each component's own version: `<version>+<id>`. All artefacts of one build share it — the
-window and the hub (one `yaac.exe`), the `yaacd` bundle the hub installs on targets, and the
-installer (`YAAC-Setup-<version>+<id>.exe`, file version `<numeric version>.<id>`).
+window and the hub (one `hird.exe`), the `hirdd` bundle the hub installs on targets, and the
+installer (`HIRD-Setup-<version>+<id>.exe`, file version `<numeric version>.<id>`).
 
 - `scripts/build-id.sh` allocates the next number once per build (counter in `.build/counter`,
-  not committed); `scripts/build-windows.sh` passes it as `YAAC_BUILD_ID` to `npm run build`
+  not committed); `scripts/build-windows.sh` passes it as `HIRD_BUILD_ID` to `npm run build`
   (the daemon) and to `cargo build` (window and hub), and writes it beside the exe for
   `scripts/build-installer.sh`.
 - A build made without the scripts — a plain `cargo build`, tests — is a **development build**:
   `+dev.<hash of its sources>` for the window and hub, `+dev` for the daemon. Development
   builds are told apart but have no order among themselves; a numbered build counts as newer
   than a development daemon (P94).
-- **Checked when YAAC starts, not when it is built.** The window compares itself with the hub
+- **Checked when HIRD starts, not when it is built.** The window compares itself with the hub
   at `hub/hello`: a hub of an older build (or a different development build) is replaced by
   this build's hub; a window older than the hub is told to update. The hub compares each
-  target's serving `yaacd` with its own build as it connects, and reports a daemon of a lower
+  target's serving `hirdd` with its own build as it connects, and reports a daemon of a lower
   build number as **older** (`DaemonSummary.older`, also set when the daemon only speaks an
-  older protocol). The window gathers these answers — window, hub, and `yaacd` on each enabled
+  older protocol). The window gathers these answers — window, hub, and `hirdd` on each enabled
   target — into **Settings → About → Components**, and the footer shows "N to update" while
   any is older.
 - Updating an older daemon follows the rules above (at idle, or **Update now**; the hub's
@@ -878,21 +878,21 @@ installer (`YAAC-Setup-<version>+<id>.exe`, file version `<numeric version>.<id>
 
 ### The updater
 
-**Decided (D136, D145):** on Windows the window updates YAAC from the repository's GitHub releases
-([install](install.md#updating)). The flow lives in `yaac-app/src/updater.rs`, with decisions
-in `yaac-core/src/update.rs` (manifest, build comparison, the start-up decision table, check
-scheduling, progress throttling). The title-row item lives in `yaac-app/src/titlebar.rs`.
-The start-up step runs in `yaac_app::run` before the window is created.
+**Decided (D136, D145):** on Windows the window updates HIRD from the repository's GitHub releases
+([install](install.md#updating)). The flow lives in `hird-app/src/updater.rs`, with decisions
+in `hird-core/src/update.rs` (manifest, build comparison, the start-up decision table, check
+scheduling, progress throttling). The title-row item lives in `hird-app/src/titlebar.rs`.
+The start-up step runs in `hird_app::run` before the window is created.
 
 - **Network use while running:** the window checks `api.github.com` for the latest release at
   startup and 10 minutes after each check finishes, including while in the tray. The same
   worker fetches the release's `manifest.json` from GitHub's download host with the existing
-  10 s timeouts. Requests carry a generic `User-Agent: yaac-updater` and no personal data.
+  10 s timeouts. Requests carry a generic `User-Agent: hird-updater` and no personal data.
   Failures are silent, and rate limits postpone the next check until GitHub's reset time or
   retry delay if either is later than the normal interval. **Refresh** in About checks
   on demand using the same worker. It honors an active server retry delay and pauses for an
   installer download or a verified installer waiting for restart. The hub never makes these
-  requests. Targets get the new `yaacd` from the updated hub over their existing connection
+  requests. Targets get the new `hirdd` from the updated hub over their existing connection
   (invariant #1, [install](install.md#how-targets-get-the-new-daemon)).
 - **Downloading** the installer happens only on a click, on a worker; progress repaints are
   throttled (a visible step, at most ten a second). The installer is verified (size,
@@ -908,7 +908,7 @@ The start-up step runs in `yaac_app::run` before the window is created.
 
 ### Staying small
 
-- An idle runtime process on the target (target: under 60 MB resident). `yaacd` exits by itself
+- An idle runtime process on the target (target: under 60 MB resident). `hirdd` exits by itself
   after a configurable idle period once no client is attached, no turn or shell command is
   running, and no request is pending. The journal is on disk, so exiting loses nothing.
   - *Attached* means a connection that has finished `initialize`. A connection that has not (a
@@ -919,7 +919,7 @@ The start-up step runs in `yaac_app::run` before the window is created.
     host. A *live shell command* holds it while its harness reports the process running. A
     *pending request* holds it: an
     approval or a question until it is answered, resolved elsewhere, or expires with its turn;
-    a mesh permission prompt, which outlives its turn, until the user answers it. YAAC never
+    a mesh permission prompt, which outlives its turn, until the user answers it. HIRD never
     times a request out to be able to exit.
   - Nothing else counts as activity: journal writes, uploads (a dropped connection discards its
     partial uploads), mail waiting in the outbox for the hub (on disk, sent when a hub returns),
@@ -947,7 +947,7 @@ object on Windows, a distro shutdown on WSL. Each is specified and tested on its
    second connection or interrupts a connected target. (WSL is the exception: a stopped
    distro is not restarted automatically — see [WSL](#wsl).)
 4. After the handshake, the UI resubscribes to its threads with the last sequence number it
-   saw, and `yaacd` replays everything after it from the journal. Work that happened while the
+   saw, and `hirdd` replays everything after it from the journal. Work that happened while the
    host was away — finished turns, new approvals — appears as if the UI had been watching.
    A thread whose first load failed while the target was away (offline and not cached, or the
    connection dropped mid-load) is subscribed again then, and again whenever it is opened.
@@ -956,17 +956,17 @@ object on Windows, a distro shutdown on WSL. Each is specified and tested on its
 
 | State | Lives on | Why |
 | --- | --- | --- |
-| Conversation transcripts | The **harness** (Codex rollouts, Claude session files) | Single source of truth. `yaacd` does not keep a second transcript. |
-| Thread registry: instance bindings, fork lineage, title overrides, provider-instance config | **Target**, in `~/.yaac/` | It describes things on that machine, and a second host should see the same picture. |
-| Journals | **Target**, in `~/.yaac/` | Durable replay for host cursors. Pending requests in surviving threads remain readable from local records while provider metadata is unavailable. |
-| Thread index | **Target**, in `~/.yaac/index.json` | A derived cache of the target's thread records and pending work. |
-| Requests from deleted workers | **Target**, in `~/.yaac/deleted-questions/` with first-write recovery in `deleted-question-recovery/` | The native binding, raised request, offered answer and terminal state. A staged record keeps its answer fence and terminal state in the recovery store. Startup retries unavailable stores while other threads remain available. Publication uses the session writer and its directory barriers. Secret values stay out of the saved answer. |
+| Conversation transcripts | The **harness** (Codex rollouts, Claude session files) | Single source of truth. `hirdd` does not keep a second transcript. |
+| Thread registry: instance bindings, fork lineage, title overrides, provider-instance config | **Target**, in `~/.hird/` | It describes things on that machine, and a second host should see the same picture. |
+| Journals | **Target**, in `~/.hird/` | Durable replay for host cursors. Pending requests in surviving threads remain readable from local records while provider metadata is unavailable. |
+| Thread index | **Target**, in `~/.hird/index.json` | A derived cache of the target's thread records and pending work. |
+| Requests from deleted workers | **Target**, in `~/.hird/deleted-questions/` with first-write recovery in `deleted-question-recovery/` | The native binding, raised request, offered answer and terminal state. A staged record keeps its answer fence and terminal state in the recovery store. Startup retries unavailable stores while other threads remain available. Publication uses the session writer and its directory barriers. Secret values stay out of the saved answer. |
 | Uploaded attachments | **Target**, in the system temp directory | The harness reads them there; the operating system cleans them up. |
-| Fork handoff transcripts | **Target**, in `~/.yaac/` | A forked thread's inherited history must outlive a reboot. |
+| Fork handoff transcripts | **Target**, in `~/.hird/` | A forked thread's inherited history must outlive a reboot. |
 | Targets (SSH and WSL connections, how each SSH connection was set up), appearance, UI preferences | **Host** settings file | They describe this host's view of the world. |
-| YAAC-generated SSH keys, one per server that YAAC set up | **Host**, `<data>/ssh/keys/<server>/` (user-only) | Needed to connect; removed on Revoke. |
-| Host keys the user confirmed during SSH setup | **Host**, `<data>/ssh/known_hosts` | Checked before the user's own `known_hosts`, which YAAC never writes. |
-| What YAAC did on each SSH server | **Host** settings file (`ssh`); **target**, `~/.yaac/ssh/<id>` | Revoke must know whether there is anything of YAAC's to remove. |
+| HIRD-generated SSH keys, one per server that HIRD set up | **Host**, `<data>/ssh/keys/<server>/` (user-only) | Needed to connect; removed on Revoke. |
+| Host keys the user confirmed during SSH setup | **Host**, `<data>/ssh/known_hosts` | Checked before the user's own `known_hosts`, which HIRD never writes. |
+| What HIRD did on each SSH server | **Host** settings file (`ssh`); **target**, `~/.hird/ssh/<id>` | Revoke must know whether there is anything of HIRD's to remove. |
 | The private runtime archives the host fetched | **Host**, `<data>/runtime-cache/` | Verified against the pinned checksum; sent to targets that cannot download. Safe to delete. |
 | **Drafts** — unsent text and attachments | **Host**, in their own durable store | User-authored data. Never part of the disposable cache. |
 | Agent-to-agent messages in transit | **Target** outbox and mailbox; **host** relay queue | Each hop stores a message on disk before acknowledging it ([10](10-agent-mesh.md#durability-hop-by-hop)). |
@@ -1006,7 +1006,7 @@ export. For upscaling a small source the preview shows the result at display siz
 The store allows at most 9.5 MiB of image payload per icon (8 MiB original plus 1.5 MiB
 for variants), and caps distinct accepted and recovered blobs at 256 MiB across the hub.
 Private staging has a separate 64 MiB aggregate limit and a 15-minute lease per preview.
-Each target limits YAAC's in-flight icon staging to 32 MiB, including partial transfers.
+Each target limits HIRD's in-flight icon staging to 32 MiB, including partial transfers.
 It reports a full store before replacing any current icon. A replacement is checked
 against its projected net cost. Reconciling identities reuses existing blobs and never
 discards an alternative to satisfy the limit.
@@ -1044,22 +1044,22 @@ Measure the worker's peak live raster and encoder-buffer copies. Cached assets a
 
 ## Security and privacy
 
-- `yaacd` never listens on TCP, and the hub listens on TCP only when the user turns on
+- `hirdd` never listens on TCP, and the hub listens on TCP only when the user turns on
   [attaching over Tailscale](#attaching-over-tailscale): then only on this host's Tailscale
   addresses, and only for devices of the same Tailscale login. Otherwise each socket is a Unix
   socket (mode `0600`, in a `0700` directory) or a Windows named pipe restricted to the current
   user. All remote access to targets rides on SSH or WSL, which already authenticate the user.
 - The host stores no harness credentials and **no passwords**. For the narrow Claude voice
-  fallback, `yaacd` may read Claude Code's current OAuth access token from Claude Code's own
+  fallback, `hirdd` may read Claude Code's current OAuth access token from Claude Code's own
   credential source (P390), holds it only for the WebSocket handshake, and never copies,
   refreshes, returns or logs it. The only SSH secret the host keeps is
-  the private half of a key that YAAC itself generated for one connection during
+  the private half of a key that HIRD itself generated for one connection during
   [setup](#setting-up-an-ssh-connection) — user-only file permissions, never the user's own
   keys, and deleted on Revoke. Protecting it with the operating system's credential store is a
   later hardening step.
 - Agents run tools. Approval prompts from a harness are surfaced to the user and are never
-  auto-answered by YAAC — except a tool approval in a thread the user put in the provider's
-  never-ask mode, which YAAC approves, records and shows (P342). "Skip approvals" modes are available only where the provider offers
+  auto-answered by HIRD — except a tool approval in a thread the user put in the provider's
+  never-ask mode, which HIRD approves, records and shows (P342). "Skip approvals" modes are available only where the provider offers
   them, and the active mode is always visible under the composer.
 - Uploaded file names are sanitised on the target. Uploads can only land inside the upload
   store.
@@ -1077,7 +1077,7 @@ Measure the worker's peak live raster and encoder-buffer copies. Cached assets a
 
 Settings → Advanced → Diagnostics shows connection information. The load measurements
 are also available from the target's existing `diagnostics/get` method, in its `load` section,
-and in `logs/yaacd-load.txt` beneath its daemon state directory. The target replaces the file
+and in `logs/hirdd-load.txt` beneath its daemon state directory. The target replaces the file
 every ten seconds. It logs the heaviest synchronous disk stores in a window where the
 maximum observed event-loop delay exceeded 100 ms. The `load` section combines 10-second
 event-loop and CPU samples with process-lifetime timing histograms, counters, and current
@@ -1126,23 +1126,23 @@ and record.
 Each target connection keeps a ready set of subscriptions with unsent events. The pump
 visits them in round-robin order and retains new wakes while its writer is backpressured.
 
-Run `yaacd load` on a target to print its latest sample with the current downgrade status.
+Run `hirdd load` on a target to print its latest sample with the current downgrade status.
 The command reads the current durable stop marker and checks that the daemon has released
 the state directory. For a format-2 store it gives the migration time and path to the
 verified format-1 copy. The sample counts new mesh puts since migration. The
 offline format-1 restore uses a separate preserved home and certifies reconciliation
 of the legacy mailbox, incoming relay IDs, sender receipt links, outstanding terminal
 receipts and legacy tool-body filenames before it selects the legacy storage marker.
-After restoring a backup, keep the hub disconnected and run `yaacd restore --fence` on
+After restoring a backup, keep the hub disconnected and run `hirdd restore --fence` on
 the stopped target. The command takes the home writer claim and durably records a pending
-reset. Running it again before startup keeps the same request. `yaacd load` shows when the
+reset. Running it again before startup keeps the same request. `hirdd load` shows when the
 reset was requested or applied. If the command dies while holding its startup lock, the
-next holder of the kernel claim clears that lock and reports it in `yaacd load`.
+next holder of the kernel claim clears that lock and reports it in `hirdd load`.
 Start a build that understands the fence before reconnecting
 the hub. To return to a legacy daemon from format 2, use the
 [format-1 restore procedure](09-compatibility.md#restoring-format-1).
 
-Run `yaac hub --load` on the machine serving the hub to collect its latest sample and request
+Run `hird hub --load` on the machine serving the hub to collect its latest sample and request
 each connected target's load section over the regular target connection. The command uses
 the existing hub and writes JSON to standard output. The hub also replaces `hub-load.json`
 in the hub data directory every ten seconds. Its report includes target intake age, decode
@@ -1183,7 +1183,7 @@ needs more credit, it stays in its already-accounted provider lane until the jou
 it. The active persistence workers use fixed-size encoding buffers for streamed snapshots, so
 a snapshot can supply the prerequisite for a journal entry even when both queues are full.
 Providers that pull their input pause at the input watermark. If Codex saturates admission,
-yaacd detaches only its connection and uses the verified store and thread subscription to
+hirdd detaches only its connection and uses the verified store and thread subscription to
 recover native items and pending requests. A separate part of the read-ahead allowance keeps
 closed-turn and resolved-request observations through the detach. Their native identities
 remain owned until the session journal confirms the transition. When a recovered item is
@@ -1207,8 +1207,8 @@ The operation log records a successful end after the effect's own publication ba
 Project changes publish a complete snapshot with bounded buffers before returning or
 broadcasting it. Authoritative thread, provider and mesh snapshots also sync their directory
 entries before relying on the new names. Codex may recover a missing ownership entry from a
-YAAC journaled turn when the bound store and live harness both confirm that identity.
-Cold Codex recovery verifies the store binding and a journaled YAAC turn before probing.
+HIRD journaled turn when the bound store and live harness both confirm that identity.
+Cold Codex recovery verifies the store binding and a journaled HIRD turn before probing.
 It checks the returned native thread id and joins an owned turn once per connection.
 A mismatched or unreachable backend leaves the original turn and pending requests open.
 If the verified native history is temporarily unavailable, the daemon schedules another
@@ -1222,7 +1222,7 @@ Claude query stdout can supply observations. Incoming carriers reserve decode wo
 When storage is slow, the daemon can keep receiving into a bounded, ordered ingress log.
 The ingress writer syncs its own files independently of the session journal. Both use the
 same storage volume. The applied cursor advances after destination barriers and permits
-reclaiming the covered segments. `yaacd load` reports reserved bytes, committed and
+reclaiming the covered segments. `hirdd load` reports reserved bytes, committed and
 applied positions, and possible history gaps.
 The provider registry captures the emitting adapter and its store before admitting an
 observation. Queued and buffered observations keep that binding across a provider
@@ -1260,10 +1260,10 @@ the PID. A legacy daemon whose PID cannot be inspected prevents a successor from
 On shutdown the daemon closes admission, stops scheduling new deliveries and drains accepted
 operations through their outcome. It keeps provider listeners and journals active through
 provider teardown, so requests and final output delivered in that interval reach the journal.
-Codex teardown detaches the YAAC connection. Claude Code teardown closes YAAC-owned queries
+Codex teardown detaches the HIRD connection. Claude Code teardown closes HIRD-owned queries
 and waits for their final events. If teardown fails or exceeds its wait, the daemon closes
 both adapter admission paths, drains accepted facts, and records an unverified stop in
-`yaacd load`. An open native coverage record remains recoverable. The clean marker follows
+`hirdd load`. An open native coverage record remains recoverable. The clean marker follows
 the journal and store barriers, and the writer claim is released last. The load report
 includes the serving Node version.
 Failed initialization closes input sources and the persistence owner before releasing the
@@ -1278,7 +1278,7 @@ first receives an event. Reusing a seal requires both a clean root that records 
 format and matching journal file identities. The first clean stop after upgrading from a
 legacy writer, and clean stops after restoring a copy or returning from a legacy writer,
 seal any inherited journals. Two workers flush the replay data and publish its metadata
-off the event loop. `yaacd load` reports progress, and the root stays unclean until the
+off the event loop. `hirdd load` reports progress, and the root stays unclean until the
 work finishes. An unverified lineage or a cursor ahead of the recovered head starts a new
 epoch. Changes to positions, leases, replay coverage, recovered data or file names
 also require their own barriers before a clean marker.
@@ -1318,24 +1318,24 @@ measurements.
 | Cold start to interactive sidebar | under 300 ms |
 | Streaming repaint rate | capped at display refresh; deltas coalesced |
 | Stop / approve latency while an upload is running | under 250 ms at the 95th percentile on a slow link |
-| `yaacd` daemon bundle (sent on each YAAC update) | under 3 MB |
-| `yaacd` runtime (once per target per runtime version) | as small as the chosen runtime allows; shown with progress |
-| `yaacd` resident memory, idle | under 60 MB |
+| `hirdd` daemon bundle (sent on each HIRD update) | under 3 MB |
+| `hirdd` runtime (once per target per runtime version) | as small as the chosen runtime allows; shown with progress |
+| `hirdd` resident memory, idle | under 60 MB |
 
 Memory is measured for the whole local process tree — the window, the hub, its `ssh` or
-`wsl.exe` children, and the local `yaacd` — not one binary alone.
+`wsl.exe` children, and the local `hirdd` — not one binary alone.
 
 Design choices that serve the budget:
 
 - **One small network stack, in the window only, for the updater.** The UI talks to targets only
   through the hub over pipes. Its one HTTP client is [the updater](#the-updater)'s: `ureq` with
   rustls on *ring* and the webpki root store (no OpenSSL, no system TLS), used on worker
-  threads and only by a Windows build (P89). `yaac hub` never calls it. Measured cost: the
-  release `yaac.exe` grew from 18.42 MB to 19.60 MB (+1.18 MB), inside the 20 MB budget with
+  threads and only by a Windows build (P89). `hird hub` never calls it. Measured cost: the
+  release `hird.exe` grew from 18.42 MB to 19.60 MB (+1.18 MB), inside the 20 MB budget with
   little room left.
 - **One small async runtime** on a single I/O thread, plus a small bounded worker pool — in
   the hub. The window links no async runtime at all beyond what its one local socket needs.
-- **One binary, two modes.** `yaac hub` loads no window, GPU, or font code, so the part that
+- **One binary, two modes.** `hird hub` loads no window, GPU, or font code, so the part that
   stays running is the small part.
 - **On-demand syntax colours.** The window's background jobs load `two-face`'s syntax set
   on the first text job for a File or Diff tab. The compressed grammar asset is 959 011 bytes.
@@ -1343,7 +1343,7 @@ Design choices that serve the budget:
   an empty Rust file loaded the syntax set in a median 1.68 ms and added 2.75 MiB of RSS.
   Highlighting a 10 000-line, 538 kB Rust sample then took a median 1.09 s and added
   11 MiB of RSS, including first-use Rust regex compilation and the returned spans.
-  A Windows GNU release size probe built the same `yaac.exe` with default features and
+  A Windows GNU release size probe built the same `hird.exe` with default features and
   `preview` twice, using a temporary entry point to link the text engine in the second build.
   It measured 31 142 400 bytes before and 33 733 120 bytes after (+2.59 MB).
   Both builds exceeded the 20 MB host binary target above.
@@ -1356,11 +1356,11 @@ Design choices that serve the budget:
 
 **Web preview.** The optional `preview` feature loads Chromium in a dedicated browser host on
 the first tab. The Rust controller releases that process after the last tab closes. The hub
-and ordinary window do not load the CEF library. On Linux the helper uses the YAAC executable
-with a subprocess flag. On Windows the CEF sandbox bootstrap loads the matching YAAC adapter
+and ordinary window do not load the CEF library. On Linux the helper uses the HIRD executable
+with a subprocess flag. On Windows the CEF sandbox bootstrap loads the matching HIRD adapter
 DLL. The pinned minimal x64 downloads are 333 MB for Linux and 175 MB for Windows (compressed,
 decimal). The staged Windows runtime occupies approximately 441 MB. Runtime files are excluded
-from the stripped YAAC executable budget. Active-preview memory belongs in whole-tree
+from the stripped HIRD executable budget. Active-preview memory belongs in whole-tree
 measurements. The helper publishes premultiplied BGRA through shared memory and sends a pipe
 notification when a surface changes. The egui adapter updates the showing viewport's texture
 through the common texture API for glow, wgpu and software. [Web preview](11-preview.md#the-browser-host)
@@ -1379,7 +1379,7 @@ The browser runtime is loaded only during a call or an open Browser tab.
 
 D128. The egui window can draw with OpenGL through `glow`, or with `wgpu` on Direct3D 12, Vulkan or
 OpenGL; and in software — on Windows Direct3D 12 on **WARP**, Microsoft's software rasteriser
-that every Windows has, so YAAC runs in VMs without a GPU such as Windows 365; elsewhere
+that every Windows has, so HIRD runs in VMs without a GPU such as Windows 365; elsewhere
 wgpu's CPU adapter (lavapipe for Vulkan, llvmpipe for OpenGL).
 
 At start, before any window exists, the window reads its **display file**
@@ -1401,15 +1401,15 @@ wgpu Vulkan.
 window). The marker "starting with X" is written before X is initialised and cleared after the
 first frame, so a driver that takes the whole process down is caught at the next start; that
 renderer is then skipped until the user selects **Try it again** (P72), so a crash cannot become
-a loop. On wgpu the adapter is picked by YAAC: hardware first (discrete, integrated, virtual),
+a loop. On wgpu the adapter is picked by HIRD: hardware first (discrete, integrated, virtual),
 the CPU adapter only for software — or when it is all there is, and then Settings says
 "software". What runs is recorded and shown in Settings → Window ([07](07-ui.md#display)).
 
-`YAAC_RENDERER=<id>` or `--renderer <id>` (`auto`, `dx12`, `vulkan`, `wgpu-gl`, `glow`,
-`software`) overrides the choice for one start. `YAAC_RENDERER_FAIL=1` makes the first attempt
+`HIRD_RENDERER=<id>` or `--renderer <id>` (`auto`, `dx12`, `vulkan`, `wgpu-gl`, `glow`,
+`software`) overrides the choice for one start. `HIRD_RENDERER_FAIL=1` makes the first attempt
 fail to exercise the fallback.
 
-Building `wgpu` in costs **3.3 MB** of executable: the Windows release `yaac.exe` is 14.6 MB with
+Building `wgpu` in costs **3.3 MB** of executable: the Windows release `hird.exe` is 14.6 MB with
 `glow` only and 17.9 MB with both (still under the 20 MB budget). The tray adds four small
 crates on Windows (`tray-icon`, `muda`, `keyboard-types`, `crossbeam-channel`).
 
@@ -1429,7 +1429,7 @@ continuously.
 
 (CPU percentages are of one core.) Idle is zero for every renderer, as the reactive repaint
 promises. While something animates, software rendering is expensive — WARP spreads each frame
-over every core — which is acceptable for a fallback that exists to make YAAC usable on a
+over every core — which is acceptable for a fallback that exists to make HIRD usable on a
 machine with no GPU, and is a reason to keep animations few and slow. `glow` costs more CPU per
 repaint than wgpu on this machine. These measurements predate the Windows default change in
 D132. A window hidden in the tray used 0 ms of CPU over 15 s while the demo fleet streamed
@@ -1440,18 +1440,18 @@ D132. A window hidden in the tray used 0 ms of CPU over 15 s while the demo flee
 
 On Windows, **Automatic** reads DXGI adapter descriptions and software flags without creating
 a D3D device. At the console, available DXGI hardware keeps the D132 renderer plan. With no
-DXGI hardware, YAAC checks a system WGL context on a test window. Remote Desktop also checks
+DXGI hardware, HIRD checks a system WGL context on a test window. Remote Desktop also checks
 that context even when DXGI lists hardware, since the session can expose a software GL path
 on a machine with a GPU. A usable hardware WGL context keeps D132, including on hybrid systems.
 Explicit renderer choices take precedence. The process caches the probe result. The GPU-less
 console VM covers software selection. The remote policy still needs hardware-accelerated and
 software-only RDP guest tests.
 
-Glutin and wgpu resolve native WGL calls from System32. For software OpenGL, YAAC verifies
+Glutin and wgpu resolve native WGL calls from System32. For software OpenGL, HIRD verifies
 the installed `renderers/mesa-26.3.1/opengl32.dll` against the pinned SHA-256 and prevents
 writes or replacement while the DLL is in use. Glutin resolves WGL operations from that
 module, with dependency search limited to the renderer directory and System32. Verification,
-loading and binding are one-time startup costs before the event loop runs. YAAC logs the GL
+loading and binding are one-time startup costs before the event loop runs. HIRD logs the GL
 driver identity, requires llvmpipe and tests a hidden present before creating the app.
 A verification, driver or context failure tries DX12 WARP. The first successful application
 swap clears the startup marker. If the first swap fails or startup crashes, the next launch
@@ -1459,9 +1459,9 @@ starts on WARP. The one-time notice stays pending until drawn in the footer,
 including across a failed WARP startup. Settings retains the fallback reason.
 
 Mesa uses swap interval zero so an immediate input frame can be submitted without waiting
-for the monitor's refresh interval. Before loading Mesa, YAAC removes any inherited
+for the monitor's refresh interval. Before loading Mesa, HIRD removes any inherited
 `WGL_SWAP_INTERVAL` from its process environment. If the effective WGL interval still
-reads back as nonzero, YAAC logs the value and tries WARP for that launch. The event loop
+reads back as nonzero, HIRD logs the value and tries WARP for that launch. The event loop
 schedules follow-up frames at most
 30 times a second per window. The
 first key, IME, pointer button or wheel event following 66 ms of input quiet can render
@@ -1478,17 +1478,17 @@ becomes **Automatic**, which starts with egui's Windows backend selection. Obsol
 start and crash markers are discarded.
 
 The [WPF development preview](../tools/wpf-preview/README.md) is built separately and
-requires the opt-in `wpf-preview` feature to launch from YAAC. It exchanges view updates
+requires the opt-in `wpf-preview` feature to launch from HIRD. It exchanges view updates
 and input with the Rust window controller over anonymous pipes. WPF owns the visible window
 and notification-area icon. The controller retains subscriptions, drafts, preferences, and
 the single-instance and quit signals.
 
 The controller loop does not know its transport. It reads JSON commands from a queue and
 writes one JSON view frame per line to any writer; WPF feeds it from its pipes. The Android app
-(`crates/yaac-android`, P376) runs the same loop in-process through
-`yaac_app::view_protocol::ViewController`: commands and frames cross JNI over channels, and the
+(`crates/hird-android`, P376) runs the same loop in-process through
+`hird_app::view_protocol::ViewController`: commands and frames cross JNI over channels, and the
 last frame is `{"stopped": {"error": …}}`. That build leaves out the `desktop` feature (eframe
 and winit, file dialogs, the system clipboard, the system font scan, the updater's HTTPS client,
 the preview host); what those did for the controller goes through
-`yaac_app::platform::PlatformHooks`, which the embedder fills (P378). Its attach is to a hub by
+`hird_app::platform::PlatformHooks`, which the embedder fills (P378). Its attach is to a hub by
 address over Tailscale (`AttachConfig::remote`), which it never starts, stops or replaces.

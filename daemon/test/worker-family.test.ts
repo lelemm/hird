@@ -42,7 +42,7 @@ test("WSL retention samples only guest volumes and uses the larger reserve with 
 });
 
 test("the Codex archive allowance requires a calibrated database layout and bounded allocation", (t) => {
-  const home = tmpHome("yaac-retention-calibration-");
+  const home = tmpHome("hird-retention-calibration-");
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const group = ["goals_1.sqlite", "logs_2.sqlite", "memories_1.sqlite", "queue_1.sqlite", "state_5.sqlite", "thread_history_1.sqlite"];
   for (const file of group) fs.writeFileSync(path.join(home, file), "fixture");
@@ -215,7 +215,7 @@ for (const fault of ["EACCES", "ENOSPC", "EROFS", "ENOENT"]) {
     }
 
     daemon = await startDaemon(home, {
-      env: { YAAC_FAKE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0" },
+      env: { HIRD_FAKE_PROVIDER: "0", HIRD_CODEX_PROVIDER: "0", HIRD_CLAUDE_PROVIDER: "0" },
     });
     host = await client(daemon);
     assert.equal(daemon.core.registry.get(FAKE), undefined);
@@ -225,7 +225,7 @@ for (const fault of ["EACCES", "ENOSPC", "EROFS", "ENOENT"]) {
     assert.ok((await readAll(host, child.id)).flatMap((page) => page.items)
       .some((item) => item.kind === "agentMessage" && item.text === "The parser has three stages."));
     assert.equal(record().nativeParentThreadId, undefined, "the unwritable directory was not changed");
-    assert.match(fs.readFileSync(path.join(home, "logs", "yaacd.log"), "utf8"), new RegExp(`subagent ancestry.*${fault}`));
+    assert.match(fs.readFileSync(path.join(home, "logs", "hirdd.log"), "utf8"), new RegExp(`subagent ancestry.*${fault}`));
 
     fsio.rename = rename;
     if (restrictedDirectory) fs.chmodSync(restrictedDirectory, 0o700);
@@ -236,7 +236,7 @@ for (const fault of ["EACCES", "ENOSPC", "EROFS", "ENOENT"]) {
 }
 
 test("target reservation archives and restores the verified native family once", async (t) => {
-  const home = tmpHome("yaac-retention-");
+  const home = tmpHome("hird-retention-");
   const daemon = await startDaemon(home);
   const host = await TestClient.connect(daemon.socketPath);
   t.after(async () => {
@@ -245,7 +245,7 @@ test("target reservation archives and restores the verified native family once",
     fs.rmSync(home, { recursive: true, force: true });
   });
   const ready = await host.request<{ features?: string[] }>("initialize", {
-    protocol: { min: 1, max: 1 }, client: { name: "yaac-test", version: "0.0.0" },
+    protocol: { min: 1, max: 1 }, client: { name: "hird-test", version: "0.0.0" },
     clientFeatures: ["threadFamilyRetention"],
   });
   assert.ok(ready.features?.includes("threadFamilyRetention"));
@@ -298,13 +298,13 @@ test("target reservation archives and restores the verified native family once",
 });
 
 for (const outcome of ["complete", "late question", "late question at record drain", "interrupted local commit"] as const) {
-  test(`native family Delete verifies leaves first and preserves YAAC records until commit: ${outcome}`, async (t) => {
-    const home = tmpHome("yaac-family-delete-");
+  test(`native family Delete verifies leaves first and preserves HIRD records until commit: ${outcome}`, async (t) => {
+    const home = tmpHome("hird-family-delete-");
     let daemon = await startDaemon(home);
     const attach = async () => {
       const host = await TestClient.connect(daemon.socketPath);
       const ready = await host.request<{ features: string[] }>("initialize", {
-        protocol: { min: 1, max: 1 }, client: { name: "yaac-test", version: "0.0.0" },
+        protocol: { min: 1, max: 1 }, client: { name: "hird-test", version: "0.0.0" },
         clientFeatures: ["threadFamilyRetention", "threadFamilyDelete"],
       });
       assert.ok(ready.features.includes("threadFamilyDelete"));
@@ -542,7 +542,7 @@ for (const outcome of ["complete", "late question", "late question at record dra
     await assert.rejects(host.request("thread/read", { threadId: child.id }), { code: "thread_not_found" });
     await host.close();
     await daemon.stop("test offline Delete visibility");
-    daemon = await startDaemon(home, { env: { YAAC_FAKE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0" } });
+    daemon = await startDaemon(home, { env: { HIRD_FAKE_PROVIDER: "0", HIRD_CODEX_PROVIDER: "0", HIRD_CLAUDE_PROVIDER: "0" } });
     host = await attach();
     assert.ok(!(await sync()).changed?.some(row => row.nativeId === native));
     assert.equal((await inbox()).requests[0]?.requestId, late.requestId);
@@ -561,7 +561,7 @@ for (const outcome of ["complete", "late question", "late question at record dra
 }
 
 test("legacy native Delete preserves history when the harness acknowledges without removing the session", async (t) => {
-  const home = tmpHome("yaac-legacy-retained-");
+  const home = tmpHome("hird-legacy-retained-");
   const daemon = await startDaemon(home);
   const host = await client(daemon);
   t.after(async () => {
@@ -611,7 +611,7 @@ test("legacy native Delete preserves history when the harness acknowledges witho
 test("a detached source's pending outbox prevents an unreviewed native singleton Delete", async (t) => {
   const targets = ["source", "destination"].map((id) => ({ id, name: id, reachable: true }));
   const fixture = async (id: string) => {
-    const home = tmpHome("yaac-legacy-source-");
+    const home = tmpHome("hird-legacy-source-");
     const daemon = await startDaemon(home);
     const host = await client(daemon);
     t.after(async () => {
@@ -651,7 +651,7 @@ test("a detached source's pending outbox prevents an unreviewed native singleton
 });
 
 test("a family history reader protects a surviving thread from the next Delete", async (t) => {
-  const home = tmpHome("yaac-delete-reader-");
+  const home = tmpHome("hird-delete-reader-");
   const daemon = await startDaemon(home);
   const host = await TestClient.connect(daemon.socketPath);
   t.after(async () => {
@@ -659,7 +659,7 @@ test("a family history reader protects a surviving thread from the next Delete",
     await daemon.stop("test");
     fs.rmSync(home, { recursive: true, force: true });
   });
-  await host.request("initialize", { protocol: { min: 1, max: 1 }, client: { name: "yaac-test", version: "0.0.0" },
+  await host.request("initialize", { protocol: { min: 1, max: 1 }, client: { name: "hird-test", version: "0.0.0" },
     clientFeatures: ["threadFamilyRetention", "threadFamilyDelete"] });
   const { threadId, turnId } = await startThread(host, "/fake say The thread survives.");
   await host.request("thread/subscribe", { threadId, epoch: 1, afterSeq: 0 });
@@ -700,11 +700,11 @@ test("a family history reader protects a surviving thread from the next Delete",
 
 for (const scenario of ["restored store", "cleared residual", "measured overrun"] as const) {
   test(`Delete rechecks a ${scenario} without repeating the original native call`, async (t) => {
-    const home = tmpHome("yaac-delete-observation-");
+    const home = tmpHome("hird-delete-observation-");
     let daemon = await startDaemon(home);
     const attach = async () => {
       const host = await TestClient.connect(daemon.socketPath);
-      await host.request("initialize", { protocol: { min: 1, max: 1 }, client: { name: "yaac-test", version: "0.0.0" },
+      await host.request("initialize", { protocol: { min: 1, max: 1 }, client: { name: "hird-test", version: "0.0.0" },
         clientFeatures: ["threadFamilyRetention", "threadFamilyDelete"] });
       return host;
     };
@@ -835,11 +835,11 @@ for (const scenario of ["restored store", "cleared residual", "measured overrun"
 }
 
 test("a lost target Delete result reads back the original intent without replay after restart", async (t) => {
-  const home = tmpHome("yaac-delete-intent-");
+  const home = tmpHome("hird-delete-intent-");
   let daemon = await startDaemon(home);
   const attach = async () => {
     const host = await TestClient.connect(daemon.socketPath);
-    await host.request("initialize", { protocol: { min: 1, max: 1 }, client: { name: "yaac-test", version: "0.0.0" },
+    await host.request("initialize", { protocol: { min: 1, max: 1 }, client: { name: "hird-test", version: "0.0.0" },
       clientFeatures: ["threadFamilyRetention", "threadFamilyDelete"] });
     return host;
   };
@@ -890,7 +890,7 @@ test("a lost target Delete result reads back the original intent without replay 
 });
 
 test("a guarded bulk plan stops before a second singleton when the shared store exceeds its reserve", async (t) => {
-  const home = tmpHome("yaac-retention-budget-");
+  const home = tmpHome("hird-retention-budget-");
   const daemon = await startDaemon(home);
   const host = await TestClient.connect(daemon.socketPath);
   t.after(async () => {
@@ -899,7 +899,7 @@ test("a guarded bulk plan stops before a second singleton when the shared store 
     fs.rmSync(home, { recursive: true, force: true });
   });
   await host.request("initialize", {
-    protocol: { min: 1, max: 1 }, client: { name: "yaac-test", version: "0.0.0" },
+    protocol: { min: 1, max: 1 }, client: { name: "hird-test", version: "0.0.0" },
     clientFeatures: ["threadFamilyRetention"],
   });
   const roots = [];
@@ -935,7 +935,7 @@ test("a guarded bulk plan stops before a second singleton when the shared store 
 });
 
 test("a running, waiting, or user-blocked member invalidates an idle family review before reserve", async (t) => {
-  const home = tmpHome("yaac-retention-blockers-");
+  const home = tmpHome("hird-retention-blockers-");
   const daemon = await startDaemon(home);
   const host = await TestClient.connect(daemon.socketPath);
   t.after(async () => {
@@ -944,7 +944,7 @@ test("a running, waiting, or user-blocked member invalidates an idle family revi
     fs.rmSync(home, { recursive: true, force: true });
   });
   await host.request("initialize", {
-    protocol: { min: 1, max: 1 }, client: { name: "yaac-test", version: "0.0.0" },
+    protocol: { min: 1, max: 1 }, client: { name: "hird-test", version: "0.0.0" },
     clientFeatures: ["threadFamilyRetention"],
   });
   const started = await startThread(host, "/fake subagent Explore | Worker blockers | Finished.");
@@ -992,7 +992,7 @@ test("a running, waiting, or user-blocked member invalidates an idle family revi
 });
 
 test("legacy archive, restore and both deletes refuse work before calling the harness even without negotiated family support", async (t) => {
-  const home = tmpHome("yaac-legacy-retention-");
+  const home = tmpHome("hird-legacy-retention-");
   const daemon = await startDaemon(home);
   // The same initialize as a 1083 hub reaches the legacy methods.
   const host = await client(daemon);
@@ -1056,7 +1056,7 @@ test("legacy archive, restore and both deletes refuse work before calling the ha
 
 for (const blocker of ["root question", "worker approval"] as const) {
   test(`a late ${blocker} remains visible and answerable after the native archive took effect`, async (t) => {
-    const home = tmpHome("yaac-late-retention-");
+    const home = tmpHome("hird-late-retention-");
     const daemon = await startDaemon(home);
     const host = await TestClient.connect(daemon.socketPath);
     t.after(async () => {
@@ -1065,7 +1065,7 @@ for (const blocker of ["root question", "worker approval"] as const) {
       fs.rmSync(home, { recursive: true, force: true });
     });
     await host.request("initialize", {
-      protocol: { min: 1, max: 1 }, client: { name: "yaac-test", version: "0.0.0" },
+      protocol: { min: 1, max: 1 }, client: { name: "hird-test", version: "0.0.0" },
       clientFeatures: ["threadFamilyRetention"],
     });
     const root = await startThread(host, "/fake subagent Explore | Late archive worker | Finished before review.");
@@ -1126,7 +1126,7 @@ for (const blocker of ["root question", "worker approval"] as const) {
 }
 
 test("a lost native acknowledgement reconciles from the target journal without another invocation", async (t) => {
-  const home = tmpHome("yaac-retention-journal-");
+  const home = tmpHome("hird-retention-journal-");
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   let journal = new RetentionJournal(home, () => {});
   const family = "fixture/root";
@@ -1165,7 +1165,7 @@ test("a lost native acknowledgement reconciles from the target journal without a
 });
 
 test("an expired remote worker reservation stays fenced until native read-back and explicit release", async (t) => {
-  const home = tmpHome("yaac-retention-fences-");
+  const home = tmpHome("hird-retention-fences-");
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   let now = 0;
   const root = "a/review-root";
@@ -1216,7 +1216,7 @@ test("an expired remote worker reservation stays fenced until native read-back a
 });
 
 test("target read-back durably seals a pre-dispatch intent without ever starting it", async (t) => {
-  const home = tmpHome("yaac-retention-unstarted-");
+  const home = tmpHome("hird-retention-unstarted-");
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const family = "fixture/untouched";
   const command = { cleanupId: "before-dispatch", family, action: "archive" as const,
@@ -1242,7 +1242,7 @@ test("target read-back durably seals a pre-dispatch intent without ever starting
 });
 
 test("unreadable pending-work ledgers block legacy and reviewed retention without blocking history", async (t) => {
-  const home = tmpHome("yaac-retention-pending-unknown-");
+  const home = tmpHome("hird-retention-pending-unknown-");
   let daemon = await startDaemon(home);
   let host = await client(daemon);
   t.after(async () => {
@@ -1268,7 +1268,7 @@ test("unreadable pending-work ledgers block legacy and reviewed retention withou
   daemon = await startDaemon(home);
   host = await TestClient.connect(daemon.socketPath);
   const negotiated = await host.request<{ features?: string[] }>("initialize", {
-    protocol: { min: 1, max: 1 }, client: { name: "yaac-test", version: "0.0.0" },
+    protocol: { min: 1, max: 1 }, client: { name: "hird-test", version: "0.0.0" },
     clientFeatures: ["threadFamilyRetention"],
   });
   assert.ok(negotiated.features?.includes("threadFamilyRetention"));
@@ -1289,7 +1289,7 @@ test("unreadable pending-work ledgers block legacy and reviewed retention withou
 });
 
 test("a corrupt target reservation journal keeps known fences and pauses writes with unknown scope", async (t) => {
-  const home = tmpHome("yaac-retention-corrupt-");
+  const home = tmpHome("hird-retention-corrupt-");
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const address = "fixture/reserved";
   const cmd = { cleanupId: "still-guarded", family: address, action: "archive" as const,

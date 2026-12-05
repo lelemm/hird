@@ -7,7 +7,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 public partial class BrowserView
 {
@@ -384,7 +384,7 @@ public sealed class BrowserDemoPage : FrameworkElement
         var pixelsPerDip = VisualTreeHelper.GetDpi(this).PixelsPerDip;
         foreach (var label in page.GetProperty("text").EnumerateArray())
         {
-            var font = new Typeface(YaacFonts.Ui, FontStyles.Normal,
+            var font = new Typeface(HirdFonts.Ui, FontStyles.Normal,
                 label.GetProperty("bold").GetBoolean() ? FontWeights.Bold : FontWeights.Normal, FontStretches.Normal);
             var text = new FormattedText(label.GetProperty("label").GetString()!,
                 System.Globalization.CultureInfo.InvariantCulture, FlowDirection.LeftToRight, font,

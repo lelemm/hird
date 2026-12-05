@@ -107,7 +107,7 @@ test("the age cap: hundreds of old conversations are not indexed, and the harnes
   }
 });
 
-test("the number cap: only the 50 most recent discovered conversations per instance, threads started from YAAC not counted", async () => {
+test("the number cap: only the 50 most recent discovered conversations per instance, threads started from HIRD not counted", async () => {
   const { d, c, done } = await setup();
   try {
     const own = await idle(d, c, "/fake say mine");
@@ -122,7 +122,7 @@ test("the number cap: only the 50 most recent discovered conversations per insta
     assert.equal(recent.length, 50);
     assert.ok(recent.includes("recent-0") && recent.includes("recent-49") && !recent.includes("recent-50"), "the newest 50");
     assert.ok(!listed.some((t) => t.nativeId === "ext-terminal-1"), "an older outside conversation fell outside the 50");
-    assert.ok(listed.some((t) => t.id === own), "a thread started from YAAC is never cut");
+    assert.ok(listed.some((t) => t.id === own), "a thread started from HIRD is never cut");
     assert.ok(fake.scannedCount <= 51, `asked for 50 plus the one kept (${fake.scannedCount})`);
   } finally {
     await done();
@@ -143,7 +143,7 @@ test("both caps at once, the never-cut rules, and an oversized index trimmed on 
     // The host keeps some old ones (pinned or muted there; D92): `thread/keep`.
     const byNative = (n: string) => d.core.threadByNative(FAKE, n)!.id;
     await c.request("thread/keep", { threadIds: [byNative("old-5"), byNative("old-6"), byNative("old-7")] });
-    // A YAAC thread last active long ago.
+    // A HIRD thread last active long ago.
     const mine = await idle(d, c, "/fake say mine");
     const rt = d.core.thread(mine)!;
     rt.record.updatedAt = "2025-01-01T00:00:00.000Z";
@@ -156,7 +156,7 @@ test("both caps at once, the never-cut rules, and an oversized index trimmed on 
     const natives = after.map((t) => t.nativeId);
     assert.deepEqual(natives.filter((n) => n?.startsWith("mid-")).sort(), Array.from({ length: 10 }, (_, i) => `mid-${i}`).sort(), "the 10 newest within 30 days");
     for (const n of ["old-5", "old-6", "old-7"]) assert.ok(natives.includes(n), `${n} is kept by the host`);
-    assert.ok(after.some((t) => t.id === mine), "a thread started from YAAC is kept");
+    assert.ok(after.some((t) => t.id === mine), "a thread started from HIRD is kept");
     assert.ok(!natives.includes("old-8") && !natives.includes("mid-10"));
     const incr: any = await c.request("thread/sync", { token: before.token });
     assert.ok(incr.removed.includes(byNative("old-8")), "a trimmed thread is reported removed");
@@ -177,7 +177,7 @@ test("a lookup by id beyond the caps asks the harness and brings that thread in;
     assert.ok(fake.lookedUp.includes("old-42"), "asked the harness directly");
     const id = r.threads[0].id;
     assert.ok((await sync(c)).some((t) => t.id === id), "now in the index");
-    // Its YAAC id works too, without asking the harness again.
+    // Its HIRD id works too, without asking the harness again.
     const again: any = await c.request("thread/lookup", { id });
     assert.equal(again.threads[0].id, id);
     assert.equal(fake.lookedUp.length, 1);
@@ -344,24 +344,24 @@ test("unarchive uses the harness's own unarchive", async () => {
   }
 });
 
-test("a discovered thread archived from YAAC or in the harness stays listed, archived, across rescans and a restart; Unarchive brings it back (P131)", async () => {
+test("a discovered thread archived from HIRD or in the harness stays listed, archived, across rescans and a restart; Unarchive brings it back (P131)", async () => {
   const home = tmpHome("y11-");
   let s = await setup({}, home);
   try {
     const fake = fakeOf(s.d);
-    const fromYaac = fake.addOutsideThread("Archived from YAAC");
+    const fromHird = fake.addOutsideThread("Archived from HIRD");
     const inHarness = fake.addOutsideThread("Archived in the harness");
     await rescan(s.c);
     const idOf = (rows: any[], n: string) => rows.find((t) => t.nativeId === n);
     let rows = await sync(s.c);
-    await s.c.request("thread/archive", { opId: opId(), threadId: idOf(rows, fromYaac).id });
+    await s.c.request("thread/archive", { opId: opId(), threadId: idOf(rows, fromHird).id });
     await fake.archive(inHarness);
     await rescan(s.c);
     await s.done(true);
     s = await setup({}, home);
     await rescan(s.c);
     rows = await sync(s.c);
-    for (const n of [fromYaac, inHarness]) {
+    for (const n of [fromHird, inHarness]) {
       const row = idOf(rows, n);
       assert.ok(row, "still listed: the Archived section shows it");
       assert.equal(row.archived, true);
@@ -388,7 +388,7 @@ test("a stopping daemon removes only a socket it still owns", async () => {
   raw.on("error", () => {});
   const slow = new TestClient(raw);
   await slow.initialize("c_slow", "slow-host");
-  const pidFile = path.join(home, "run", "yaacd.pid");
+  const pidFile = path.join(home, "run", "hirdd.pid");
   const stopping = d.stop("test");
   await until(() => !fs.existsSync(sock), "the old daemon to stop listening");
   const newer = net.createServer((s) => s.end());
@@ -539,7 +539,7 @@ test("stop_thread stops the whole subtree and holds it: notices, a real outcome 
   }
 });
 
-test("a turn that ignores the interrupt is reported as not responding, held anyway, and its process is ended where yaacd owns it", async () => {
+test("a turn that ignores the interrupt is reported as not responding, held anyway, and its process is ended where hirdd owns it", async () => {
   const { d, c, done } = await setup();
   try {
     const shared = await addFake(c, "shared", { FAKE_FORCE_STOP: "0" });
@@ -553,7 +553,7 @@ test("a turn that ignores the interrupt is reported as not responding, held anyw
     const r = await call(d, a, "stop_all");
     assert.equal(r.isError, false, r.text);
     assert.match(r.text, /"Own".*: did not respond — its turn ended after force Stop/);
-    assert.match(r.text, /"Shared".*: did not respond — YAAC does not own/);
+    assert.match(r.text, /"Shared".*: did not respond — HIRD does not own/);
     assert.ok(fakeOf(d).forceStopped.includes(native(d, own)));
     assert.equal(stateOf(d, sh), "stopped", "held anyway");
     assert.equal(stateOf(d, own), "stopped");

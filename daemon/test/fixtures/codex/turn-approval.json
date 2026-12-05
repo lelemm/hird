@@ -5,7 +5,7 @@
   {
    "expect": "initialize",
    "reply": {
-    "userAgent": "yaacd/0.171.0 (redacted)",
+    "userAgent": "hirdd/0.171.0 (redacted)",
     "codexHome": "/home/user/.codex",
     "platformFamily": "unix",
     "platformOs": "linux"
@@ -51,7 +51,7 @@
      "path": "/home/user/.codex/sessions/2026/11/20/rollout-2026-11-20T15-35-29-01a1fa3e-0061-7e63-844f-8fa25836991b.jsonl",
      "cwd": "/work/fixture",
      "cliVersion": "0.171.0",
-     "originator": "yaac_capture",
+     "originator": "hird_capture",
      "source": "vscode",
      "canAcceptDirectInput": true,
      "threadSource": null,
@@ -130,7 +130,7 @@
       "path": "/home/user/.codex/sessions/2026/11/20/rollout-2026-11-20T15-35-29-01a1fa3e-0061-7e63-844f-8fa25836991b.jsonl",
       "cwd": "/work/fixture",
       "cliVersion": "0.171.0",
-      "originator": "yaac_capture",
+      "originator": "hird_capture",
       "source": "vscode",
       "canAcceptDirectInput": true,
       "threadSource": null,
@@ -149,7 +149,7 @@
     "method": "mcpServer/startupStatus/updated",
     "params": {
      "threadId": "01a1fa3e-0061-7e63-844f-8fa25836991b",
-     "name": "yaac_probe",
+     "name": "hird_probe",
      "environmentId": null,
      "status": "starting",
      "error": null,
@@ -175,10 +175,10 @@
     "method": "mcpServer/startupStatus/updated",
     "params": {
      "threadId": "01a1fa3e-0061-7e63-844f-8fa25836991b",
-     "name": "yaac_probe",
+     "name": "hird_probe",
      "environmentId": null,
      "status": "failed",
-     "error": "MCP client for `yaac_probe` failed to start: MCP startup failed: handshaking with MCP server failed: Send message error Transport [codex_rmcp_client::tool_list_changes::ToolListChanges<codex_rmcp_client::ordered_byte_transport::OrderedByteTransport<codex_rmcp_client::stdio_server_launcher::StdioServerTransport>>] error: Broken pipe (os error 32), when send initialize request: Send message error Transport [codex_rmcp_client::tool_list_changes::ToolListChanges<codex_rmcp_client::ordered_byte_transport::OrderedByteTransport<codex_rmcp_client::stdio_server_launcher::StdioServerTransport>>] error: Broken pipe (os error 32), when send initialize request",
+     "error": "MCP client for `hird_probe` failed to start: MCP startup failed: handshaking with MCP server failed: Send message error Transport [codex_rmcp_client::tool_list_changes::ToolListChanges<codex_rmcp_client::ordered_byte_transport::OrderedByteTransport<codex_rmcp_client::stdio_server_launcher::StdioServerTransport>>] error: Broken pipe (os error 32), when send initialize request: Send message error Transport [codex_rmcp_client::tool_list_changes::ToolListChanges<codex_rmcp_client::ordered_byte_transport::OrderedByteTransport<codex_rmcp_client::stdio_server_launcher::StdioServerTransport>>] error: Broken pipe (os error 32), when send initialize request",
      "failureReason": null
     }
    }
@@ -254,7 +254,7 @@
       "content": [
        {
         "type": "text",
-        "text": "Run the shell command `echo yaac-fixture` and then reply with just the word done.",
+        "text": "Run the shell command `echo hird-fixture` and then reply with just the word done.",
         "text_elements": []
        }
       ],
@@ -278,7 +278,7 @@
       "content": [
        {
         "type": "text",
-        "text": "Run the shell command `echo yaac-fixture` and then reply with just the word done.",
+        "text": "Run the shell command `echo hird-fixture` and then reply with just the word done.",
         "text_elements": []
        }
       ],
@@ -465,7 +465,7 @@
       "id": "exec-00db85f8-863f-471e-843f-e7d5e5acba6e",
       "pluginId": null,
       "scriptPath": null,
-      "command": "/bin/bash -lc 'echo yaac-fixture'",
+      "command": "/bin/bash -lc 'echo hird-fixture'",
       "cwd": "/work/fixture",
       "processId": null,
       "source": "agent",
@@ -473,7 +473,7 @@
       "commandActions": [
        {
         "type": "unknown",
-        "command": "echo yaac-fixture"
+        "command": "echo hird-fixture"
        }
       ],
       "aggregatedOutput": null,
@@ -499,17 +499,17 @@
      "itemId": "exec-00db85f8-863f-471e-843f-e7d5e5acba6e",
      "startedAtMs": 1795199732797,
      "environmentId": "local",
-     "command": "/bin/bash -lc 'echo yaac-fixture'",
+     "command": "/bin/bash -lc 'echo hird-fixture'",
      "cwd": "/work/fixture",
      "commandActions": [
       {
        "type": "unknown",
-       "command": "echo yaac-fixture"
+       "command": "echo hird-fixture"
       }
      ],
      "proposedExecpolicyAmendment": [
       "echo",
-      "yaac-fixture"
+      "hird-fixture"
      ],
      "availableDecisions": [
       "accept",
@@ -517,7 +517,7 @@
        "acceptWithExecpolicyAmendment": {
         "execpolicy_amendment": [
          "echo",
-         "yaac-fixture"
+         "hird-fixture"
         ]
        }
       },
@@ -646,7 +646,7 @@
      "threadId": "01a1fa3e-0061-7e63-844f-8fa25836991b",
      "turnId": "01a1fa3e-0086-76e0-b64c-b654bc53bcb8",
      "itemId": "exec-00db85f8-863f-471e-843f-e7d5e5acba6e",
-     "delta": "yaac-fixture\n"
+     "delta": "hird-fixture\n"
     }
    }
   },
@@ -659,7 +659,7 @@
       "id": "exec-00db85f8-863f-471e-843f-e7d5e5acba6e",
       "pluginId": null,
       "scriptPath": null,
-      "command": "/bin/bash -lc 'echo yaac-fixture'",
+      "command": "/bin/bash -lc 'echo hird-fixture'",
       "cwd": "/work/fixture",
       "processId": "37278",
       "source": "unifiedExecStartup",
@@ -667,10 +667,10 @@
       "commandActions": [
        {
         "type": "unknown",
-        "command": "echo yaac-fixture"
+        "command": "echo hird-fixture"
        }
       ],
-      "aggregatedOutput": "yaac-fixture\n",
+      "aggregatedOutput": "hird-fixture\n",
       "exitCode": 0,
       "durationMs": 0,
       "startedAtMs": 1795199732797,

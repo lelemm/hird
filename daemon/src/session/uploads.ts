@@ -1,11 +1,11 @@
 // The upload store (docs/06-attachments.md#the-upload-folder).
 //
-//   <temp>/yaac-<user>/uploads/
+//   <temp>/hird-<user>/uploads/
 //     blobs/<full-sha256>                     the bytes, stored once
 //     meta/<uploadId>.json                    name, media type, size, digest
 //     threads/<thread>/<n>-<sanitised-name>   a link to the blob, under the name the agent sees
 //
-// The folder is private even though temp is shared: yaacd creates it user-only and refuses
+// The folder is private even though temp is shared: hirdd creates it user-only and refuses
 // one it does not own, that others can read, or that is a link. Bytes arrive on a data
 // stream under credit; credit is returned only once bytes are on disk.
 
@@ -76,7 +76,7 @@ export function ensurePrivateDir(dir: string): void {
     if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
   }
   const st = fs.lstatSync(dir);
-  if (st.isSymbolicLink() || !st.isDirectory()) throw new Error(`${dir} is not a directory yaacd can use`);
+  if (st.isSymbolicLink() || !st.isDirectory()) throw new Error(`${dir} is not a directory hirdd can use`);
   if (typeof process.getuid === "function") {
     if (st.uid !== process.getuid()) throw new Error(`${dir} belongs to another user`);
     // Ours, not a link: make sure nobody else can read or plant files in it.
@@ -98,12 +98,12 @@ export class UploadStore {
     return this.nextStream++;
   }
   constructor(tempDir: string = os.tmpdir(), user: string = os.userInfo().username, private readonly persistence = new Persistence(() => {})) {
-    this.root = path.join(tempDir, `yaac-${sanitiseName(user)}`, "uploads");
+    this.root = path.join(tempDir, `hird-${sanitiseName(user)}`, "uploads");
   }
 
   private prepare(): void {
     this.persistence.assertWritable("upload storage");
-    // The system can remove temporary directories while yaacd is still running.
+    // The system can remove temporary directories while hirdd is still running.
     const top = path.dirname(this.root);
     fs.mkdirSync(path.dirname(top), { recursive: true });
     ensurePrivateDir(top);

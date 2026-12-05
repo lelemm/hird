@@ -1,4 +1,4 @@
-// Azure DevOps: the target's own `az` supplies a Microsoft Entra token; yaacd speaks the
+// Azure DevOps: the target's own `az` supplies a Microsoft Entra token; hirdd speaks the
 // Azure DevOps REST API (7.1) with it, over HTTPS from the target.
 //
 // Why not `az repos …`: the azure-devops extension may be missing, and it takes its token from

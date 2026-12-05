@@ -312,7 +312,7 @@ impl<'app> GlowWinitApp<'app> {
                  gl.get_parameter_string(glow::RENDERER),
                  gl.get_parameter_string(glow::VERSION))
             };
-            eprintln!("yaac: software OpenGL vendor={vendor}, renderer={renderer}, version={version}");
+            eprintln!("hird: software OpenGL vendor={vendor}, renderer={renderer}, version={version}");
             if !renderer.to_ascii_lowercase().contains("llvmpipe") {
                 return Err(crate::Error::AppCreation("the software WGL driver is not llvmpipe".into()));
             }

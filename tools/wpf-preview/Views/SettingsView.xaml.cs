@@ -11,7 +11,7 @@ using System.Windows.Media;
 using System.Windows.Media.Media3D;
 using System.Windows.Threading;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 public partial class SettingsView : UserControl
 {
@@ -102,7 +102,7 @@ public partial class SettingsView : UserControl
         }
 
         if (mode == "settings") SetSettingsWidth(next, ActualWidth - NavigationColumn.Width.Value);
-        next.Apply(view, mode == "settings" ? Str(view, "title") : mode == "firstRun" ? "YAAC" : "Update YAAC");
+        next.Apply(view, mode == "settings" ? Str(view, "title") : mode == "firstRun" ? "HIRD" : "Update HIRD");
         if (current == next)
             return;
         if (view.Value("preferences").ValueKind != JsonValueKind.Object) preferenceRows.Clear();
@@ -348,11 +348,11 @@ public partial class SettingsView : UserControl
 
     private Brush Tone(string tone) => BrushFor(tone switch
     {
-        "error" => "YaacFailure",
-        "success" => "YaacSuccess",
-        "warning" => "YaacWarning",
-        "accent" => "YaacLink",
-        _ => "YaacMuted"
+        "error" => "HirdFailure",
+        "success" => "HirdSuccess",
+        "warning" => "HirdWarning",
+        "accent" => "HirdLink",
+        _ => "HirdMuted"
     });
 
     private static T? Ancestor<T>(DependencyObject? element) where T : DependencyObject

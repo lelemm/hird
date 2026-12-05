@@ -1,12 +1,12 @@
 #!/bin/sh
-# Allocates the next build id and prints it: one increasing number per build of YAAC.
+# Allocates the next build id and prints it: one increasing number per build of HIRD.
 #
 #   id=$(scripts/build-id.sh)
 #
 # Every artefact of that build carries the same id after its own version (`<version>+<id>`):
-# the window and the hub (`yaac.exe`, through YAAC_BUILD_ID at `cargo build`), the `yaacd`
-# bundle the hub installs on targets (through YAAC_BUILD_ID at `npm run build`), and the
-# installer. YAAC compares these ids when it starts, to tell which components are older
+# the window and the hub (`hird.exe`, through HIRD_BUILD_ID at `cargo build`), the `hirdd`
+# bundle the hub installs on targets (through HIRD_BUILD_ID at `npm run build`), and the
+# installer. HIRD compares these ids when it starts, to tell which components are older
 # (docs/02-architecture.md#build-ids).
 #
 # The counter is kept in .build/counter at the repository root (not committed). A build made
@@ -14,7 +14,7 @@
 # of its sources (`dev.<hash>`), never a number.
 #
 # Release builds are numbered by CI, not by this counter: .github/workflows/release.yml sets
-# YAAC_BUILD_ID to 1000 + the workflow's run number, and an id given in YAAC_BUILD_ID is
+# HIRD_BUILD_ID to 1000 + the workflow's run number, and an id given in HIRD_BUILD_ID is
 # printed back as it is, without touching the counter. CI ids are the release ids; local ids
 # stay below 1000, so every release is newer than any local build (docs/install.md#releases).
 set -eu
@@ -22,11 +22,11 @@ set -eu
 # Below the first release id (RELEASE_BASE + 1 in the workflow).
 LOCAL_MAX=999
 
-if [ -n "${YAAC_BUILD_ID:-}" ]; then
-  case "$YAAC_BUILD_ID" in
-    *[!0-9]*) echo "build-id: YAAC_BUILD_ID must be a number, not '$YAAC_BUILD_ID'" >&2; exit 1 ;;
+if [ -n "${HIRD_BUILD_ID:-}" ]; then
+  case "$HIRD_BUILD_ID" in
+    *[!0-9]*) echo "build-id: HIRD_BUILD_ID must be a number, not '$HIRD_BUILD_ID'" >&2; exit 1 ;;
   esac
-  printf '%s\n' "$YAAC_BUILD_ID"
+  printf '%s\n' "$HIRD_BUILD_ID"
   exit 0
 fi
 

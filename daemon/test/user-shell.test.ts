@@ -16,7 +16,7 @@ const MESH_OPTS = { waitMaxMs: 3000, permissionWaitMs: 4000, remotePollMs: 200, 
 
 async function setup(env: Record<string, string> = {}): Promise<{ d: Daemon; c: TestClient; done: () => Promise<void> }> {
   const home = tmpHome("yus-");
-  const d = await startDaemon(home, { mesh: MESH_OPTS, env: { YAAC_FAKE_PROVIDER: "1", YAAC_CODEX_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0", ...env } });
+  const d = await startDaemon(home, { mesh: MESH_OPTS, env: { HIRD_FAKE_PROVIDER: "1", HIRD_CODEX_PROVIDER: "0", HIRD_CLAUDE_PROVIDER: "0", ...env } });
   const c = await client(d);
   return {
     d,

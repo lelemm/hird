@@ -21,7 +21,7 @@ Windows window. The hub still owns every target connection and stays the only wr
 (invariants 1 and 14). The phone never connects to a target.
 
 ```
- yaac (Windows window) ──local attach──►  yaac hub  ──one stream each──►  yaacd on every target
+ hird (Windows window) ──local attach──►  hird hub  ──one stream each──►  hirdd on every target
  Android client ────attach over Tailscale──►  (the same hub)
 ```
 
@@ -38,7 +38,7 @@ phone's connect (the same `HubClient::connect_tcp`) never keeps a connection to 
 unreachable hub is shown as *Could not reach the hub:* and why, once (P451).
 
 **Versions.** The window and the hub are always the same build, but a phone updates on its
-own. When the builds differ, the attach adapts through the dialect layer, as `yaacd` does
+own. When the builds differ, the attach adapts through the dialect layer, as `hirdd` does
 ([09](09-compatibility.md)). A phone never stops, replaces or restarts the hub. The hub enforces
 this: `hub/shutdown` and the start-at-login and idle-exit settings are refused from a client
 over Tailscale (`remote_not_allowed`). The phone shows that setting read-only. When it is newer
@@ -49,22 +49,22 @@ than a hub, it can ask that PC to install the phone's build with the frozen `hub
 several. Every saved hub's controller reports its build, and the controller's coordinator
 (`NativeController.updateOffers`) decides what to offer. The phone draws the result as cards at
 the bottom of the window and in **Settings → Check for updates**:
-- **A hub is newer (rule 3): Update YAAC on this phone to build N.** N is the newest hub's build,
+- **A hub is newer (rule 3): Update HIRD on this phone to build N.** N is the newest hub's build,
   never older than any hub. One tap downloads that exact APK, checks it against the release's
   `manifest.json`, and opens the system installer. The first time, the card walks through
-  Android's "Install unknown apps" for YAAC, and the installer opens on return. A phone refused
-  by its hub (`window_outdated`) shows this card over the *Update YAAC* page. The refused
+  Android's "Install unknown apps" for HIRD, and the installer opens on return. A phone refused
+  by its hub (`window_outdated`) shows this card over the *Update HIRD* page. The refused
   controller keeps the hub's build for this; it used to drop it, and the phone could then only
   say the builds differ.
-- **This phone is newer than a hub (rule 1): Update YAAC on <pc>**, one card per older hub, for
+- **This phone is newer than a hub (rule 1): Update HIRD on <pc>**, one card per older hub, for
   any kind of hub (Windows, WSL, a Linux service). The button, its confirmation and each step
   are the hub's own row (`shell.hub.pcUpdate`, P403/P432/P453). A hub that cannot update says
   why. The outcome stays on the card, and nothing is retried.
-- **All on one build, GitHub newer (rule 4): Update YAAC on this phone** to that release first.
+- **All on one build, GitHub newer (rule 4): Update HIRD on this phone** to that release first.
   The phone checks the latest release once per start and on Check for updates. Afterwards each
   hub gets its card under rule 1.
-- **yaacd waiting (rule 2):** after a hub update, each target whose `yaacd` waits for idle shows
-  *yaacd on <target> will update when idle*. **Update now** asks first when it would interrupt
+- **hirdd waiting (rule 2):** after a hub update, each target whose `hirdd` waits for idle shows
+  *hirdd on <target> will update when idle*. **Update now** asks first when it would interrupt
   a turn (`shell.updates.daemons`, `updates.daemonNow`).
 
 **Later** hides the cards until the offer changes. A download never hides. Nothing is
@@ -78,7 +78,7 @@ resolved once, and a late tap on an old card cannot answer a newer request.
 ## How it is built (P376)
 
 The app runs **the same Rust window controller as the WPF development preview**, compiled into the
-app as a native library (`crates/yaac-android`). Jetpack Compose draws the view frames that the
+app as a native library (`crates/hird-android`). Jetpack Compose draws the view frames that the
 controller produces, and sends back the same commands WPF sends. All the features therefore live
 in one place, and parity comes by construction. The controller attaches to the hub over
 Tailscale. The plan is in [plan/android.md](plan/android.md).
@@ -104,7 +104,7 @@ The mechanics that do not exist on a phone map to Android mechanics that do the 
 | Ctrl / Shift selection | A tap on the state mark; Select range and Select all |
 | Keyboard, Commander (P599) | **Ctrl+Space** on a hardware keyboard opens Commander. [Touch routes](design/android-parity.md#commander-and-touch-routes) use the thread list, menus, cards, composer and Settings. |
 | Back and forward | The system Back gesture; Forward and the history lists in ⋮ |
-| The tray | "Keep running in the background": a foreground service with the ongoing notification "YAAC · N need you" and **Quit** |
+| The tray | "Keep running in the background": a foreground service with the ongoing notification "HIRD · N need you" and **Quit** |
 | Sticky toasts | High-importance notifications with the same actions |
 | An integrator's dialog over the window (P418) | A dialog in a thread is its card, built from the layout tree (`DialogLayout`); one without a thread opens as a sheet from its row above the thread list or from its notification; Back or × closes it (a cancellation), **Later** hides it |
 | Side pane and divider | Tabs at compact width; the split at expanded width |
@@ -119,7 +119,7 @@ at expanded width the desktop layout as it is.
 
 ### Keep the screen on (P431)
 
-**Settings → Keep the screen on while YAAC is open** is below the page list with the other
+**Settings → Keep the screen on while HIRD is open** is below the page list with the other
 phone settings. It defaults to off. Turning it on immediately keeps the screen from timing out
 while the activity is resumed, which uses more battery. Turning it off or leaving the activity
 restores the normal screen timeout. The activity uses Android's window flag. One preference is
@@ -152,8 +152,8 @@ The phone's link is often mobile data, so the attach carries only what is on scr
   first page from each connected target. It can show those rows while the rest of the index
   arrives (P400).
 
-Measured with `crates/yaac-app/tests/remote_link.rs` (`--ignored`): the Android controller
-through a 75 ms-each-way, 1 Mbit/s loopback proxy to a real hub and `yaacd` (fake provider).
+Measured with `crates/hird-app/tests/remote_link.rs` (`--ignored`): the Android controller
+through a 75 ms-each-way, 1 Mbit/s loopback proxy to a real hub and `hirdd` (fake provider).
 Echo of a key in the controller: about 3 ms at the 90th percentile, independent of the link.
 Typing 59 keys: 0 bytes on the link (about 1.4 KB before P393). Idle: 0 bytes. Streaming a
 400-word answer in the open thread: about 19 KB down.
@@ -198,7 +198,7 @@ hub reaches another, and each hub still sees one ordinary client.
   hub's own name; without a label, `hub.name` is the name.
 - **On screen (P406).** One hub is shown at a time, with its own list, threads, Settings and
   theme; the others run hidden (`shell.visible` hidden: their hubs stream no open thread). A badge
-  with the selected hub's initial is attached left of the YAAC mark, only when more than one hub
+  with the selected hub's initial is attached left of the HIRD mark, only when more than one hub
   is saved; a drop-down switches between hubs and shows each hub's name, address, connection and
   which one is selected. **Settings → Hubs…** adds, renames, removes and retries hubs (a long press on a row of the
   drop-down renames too). Every hub's requests
@@ -254,14 +254,14 @@ every client has it:
 | Skill folder | the bundle in `hub/catalog/skill/save` | the skill catalog (P370) | `hub/catalog/skillsChanged` |
 
 Each import carries an operation id. A refusal shows the hub's words; an answer lost with the
-connection says the import may or may not have been stored, and YAAC never sends it again by
+connection says the import may or may not have been stored, and HIRD never sends it again by
 itself (invariant 10). The phone draws only with its bundled fonts, so it never downloads a font
 file: it lists the hub's fonts by family (the controller starts with `customFonts: false`), and
 choosing one sets the shared font choice the PCs draw with. The picked skill folder is copied without `.git` and only up to the
 catalog's limits, so a larger one is refused with the desktop's message. The details are in
 [07 → Importing from the phone](07-ui.md#importing-from-the-phone).
 
-**SSH key files are not taken from the phone.** YAAC never copies the user's own keys
+**SSH key files are not taken from the phone.** HIRD never copies the user's own keys
 (invariant 12). In an SSH sign-in on the phone, the key file is a path on the hub's computer,
 where the hub reads it, and the field says so.
 

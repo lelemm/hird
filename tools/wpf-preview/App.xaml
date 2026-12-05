@@ -1,7 +1,7 @@
-<Application x:Class="Yaac.WpfPreview.App"
+<Application x:Class="Hird.WpfPreview.App"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:local="clr-namespace:Yaac.WpfPreview"
+             xmlns:local="clr-namespace:Hird.WpfPreview"
              ThemeMode="Dark">
   <Application.Resources>
     <ResourceDictionary>
@@ -9,18 +9,18 @@
         <ResourceDictionary Source="Controls.xaml" />
         <ResourceDictionary Source="Dropdowns.xaml" />
       </ResourceDictionary.MergedDictionaries>
-      <ScaleTransform x:Key="YaacUiScale" ScaleX="1" ScaleY="1" />
-      <Geometry x:Key="YaacSpeedBolt">M8,0 L0,8.96 4.8,8.96 2,16 10,7.04 5.2,7.04 Z</Geometry>
+      <ScaleTransform x:Key="HirdUiScale" ScaleX="1" ScaleY="1" />
+      <Geometry x:Key="HirdSpeedBolt">M8,0 L0,8.96 4.8,8.96 2,16 10,7.04 5.2,7.04 Z</Geometry>
       <Thickness x:Key="TextControlBorderThemeThicknessFocused">1</Thickness>
-      <Style TargetType="ContextMenu" BasedOn="{StaticResource YaacContextMenu}">
-        <Setter Property="LayoutTransform" Value="{DynamicResource YaacUiScale}" />
+      <Style TargetType="ContextMenu" BasedOn="{StaticResource HirdContextMenu}">
+        <Setter Property="LayoutTransform" Value="{DynamicResource HirdUiScale}" />
       </Style>
-      <Style TargetType="MenuItem" BasedOn="{StaticResource YaacMenuItem}" />
-      <Style TargetType="ComboBox" BasedOn="{StaticResource YaacChoice}" />
-      <Style TargetType="ComboBoxItem" BasedOn="{StaticResource YaacChoiceItem}" />
+      <Style TargetType="MenuItem" BasedOn="{StaticResource HirdMenuItem}" />
+      <Style TargetType="ComboBox" BasedOn="{StaticResource HirdChoice}" />
+      <Style TargetType="ComboBoxItem" BasedOn="{StaticResource HirdChoiceItem}" />
       <Style TargetType="ToolTip">
-        <Setter Property="FontFamily" Value="{DynamicResource YaacUiFont}" />
-        <Setter Property="LayoutTransform" Value="{DynamicResource YaacUiScale}" />
+        <Setter Property="FontFamily" Value="{DynamicResource HirdUiFont}" />
+        <Setter Property="LayoutTransform" Value="{DynamicResource HirdUiScale}" />
       </Style>
     </ResourceDictionary>
   </Application.Resources>

@@ -51,7 +51,7 @@ await host.request("thread/subscribe", { threadId });
 await until(() => !rt.activeTurn && rt.lastStatus === "completed", "the original turn to be recorded");
 await host.request("thread/unsubscribe", { threadId });
 const fake = fakeOf(daemon);
-// The local record's timestamp comes from YAAC, which can create it a
+// The local record's timestamp comes from HIRD, which can create it a
 // different clock tick from the native conversation.
 const info = await fake.lookupThread(rt.record.native);
 assert.ok(info);

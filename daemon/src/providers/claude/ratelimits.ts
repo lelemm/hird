@@ -216,7 +216,7 @@ export async function readWithOwnQuery(
       ...options,
       persistSession: false,
       permissionMode: "default",
-      canUseTool: async () => ({ behavior: "deny", message: "yaacd is only reading the rate limits" }),
+      canUseTool: async () => ({ behavior: "deny", message: "hirdd is only reading the rate limits" }),
     },
   });
   const drain = (async () => {

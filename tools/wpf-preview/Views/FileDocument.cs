@@ -2,7 +2,7 @@ using System.Text;
 using System.Text.Json;
 using ICSharpCode.AvalonEdit.Document;
 
-namespace Yaac.WpfPreview.Views;
+namespace Hird.WpfPreview.Views;
 
 internal sealed record CodeSpan(int Start, int End, string Ink);
 internal sealed record CodeStyle(CodeSpan[] Spans, int[][]? Words);

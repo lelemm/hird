@@ -11,14 +11,14 @@ Each spike is a throwaway experiment with a yes/no answer and a number. None is 
 | --- | --- | --- |
 | **S1** | Does egui meet the footprint budget, and with which backend? | A window with a 5 000-row virtualised list and a markdown stream at model speed, including one 20 MB item, a resize during streaming, several open threads, high DPI, and thumbnail churn. Binary size, idle memory of the whole process tree, and frame time recorded for `glow` and `wgpu` on Windows and Linux. |
 | **S2** | Is the stream binary-clean through `ssh -T` and through `wsl.exe --exec`, and does control traffic stay responsive under load? | 100 MB of random bytes round-trip unchanged in both directions on each. With an upload and a history download running on a throttled link, 95th-percentile latency of a Stop and of an approval answer is recorded against the budget. |
-| **S3** | Can the Claude Agent SDK and a Codex app-server client be bundled into one `yaacd` file that uses the target's own `codex` and `claude`, and run on a private runtime we ship? Does stage 0 work? | One bundled file runs a turn against each harness on the candidate runtimes (glibc, musl, Windows), with artefact sizes recorded. Stage 0 installs runtime and daemon over SSH on `dash`, `bash`, and `busybox` — with a noisy login script, a non-login `PATH`, an interrupted install, and two simultaneous installs. Both the target-download and the host-upload path are exercised. |
+| **S3** | Can the Claude Agent SDK and a Codex app-server client be bundled into one `hirdd` file that uses the target's own `codex` and `claude`, and run on a private runtime we ship? Does stage 0 work? | One bundled file runs a turn against each harness on the candidate runtimes (glibc, musl, Windows), with artefact sizes recorded. Stage 0 installs runtime and daemon over SSH on `dash`, `bash`, and `busybox` — with a noisy login script, a non-login `PATH`, an interrupted install, and two simultaneous installs. Both the target-download and the host-upload path are exercised. |
 | **S4** | Can we read a *file list* from the clipboard? | Ctrl+V of files copied in Explorer, and in a Linux file manager under X11 and Wayland, yields paths. |
-| **S5** | Does the Codex app-server behave as its schema says, over the daemon's socket? | WebSocket over the Unix socket; `initialize` + `initialized`; `model/list` across pages; `thread/list` with explicit source kinds; a streamed turn with an approval and a `requestUserInput` question; `thread/fork`; starting the daemon when absent; the oldest Codex version that has the daemon identified, as the minimum YAAC supports. Run against a daemon newer than the installed CLI. |
+| **S5** | Does the Codex app-server behave as its schema says, over the daemon's socket? | WebSocket over the Unix socket; `initialize` + `initialized`; `model/list` across pages; `thread/list` with explicit source kinds; a streamed turn with an approval and a `requestUserInput` question; `thread/fork`; starting the daemon when absent; the oldest Codex version that has the daemon identified, as the minimum HIRD supports. Run against a daemon newer than the installed CLI. |
 | **S6** | What does a Claude thread cost on the target, and how do questions and effort behave? | Memory per idle and active `query()`; resume latency after eviction; an `AskUserQuestion` round-trip through `canUseTool`; whether `applyFlagSettings({ effortLevel })` takes effect on a live query. |
 | **S7** | Can we reliably tell that a thread is in use elsewhere, and still watch it? | For each harness: a session open in a terminal, idle and mid-turn, is detected within a few seconds and released when it ends; a second client on the same Codex daemon is detected; the view updates while read-only. False "free" results: zero. |
-| **S8** | Does `yaacd` really outlive its connection on every platform? | With a turn running: the UI exits, the SSH session drops, the laptop sleeps, the Windows user stays logged in, the WSL distro has no attached session. For each, whether `yaacd` and the turn survive. For WSL: exactly when a distro is shut down, and that its state can be read without starting it. |
-| **S9** | Can the SSH setup flow be driven entirely through the system `ssh`, with no terminal? | On Windows and Linux: host-key confirmation, a password login, and a passphrase-protected key file all answered through askpass; a YAAC key installed and verified; the key removed again; a server that refuses key logins detected and cleaned up. |
-| **S10** | Can each harness be given the `yaac` MCP server per thread, and what does it cost? | Codex honours an MCP server set in per-thread configuration and an identity block in `developerInstructions`; Claude takes an in-process server. A Codex thread calls a tool and `yaacd` knows which thread called. Memory per bridge process recorded; whether one shared bridge can identify its caller. An agent, asked in plain words, messages another thread without being told how. |
+| **S8** | Does `hirdd` really outlive its connection on every platform? | With a turn running: the UI exits, the SSH session drops, the laptop sleeps, the Windows user stays logged in, the WSL distro has no attached session. For each, whether `hirdd` and the turn survive. For WSL: exactly when a distro is shut down, and that its state can be read without starting it. |
+| **S9** | Can the SSH setup flow be driven entirely through the system `ssh`, with no terminal? | On Windows and Linux: host-key confirmation, a password login, and a passphrase-protected key file all answered through askpass; a HIRD key installed and verified; the key removed again; a server that refuses key logins detected and cleaned up. |
+| **S10** | Can each harness be given the `hird` MCP server per thread, and what does it cost? | Codex honours an MCP server set in per-thread configuration and an identity block in `developerInstructions`; Claude takes an in-process server. A Codex thread calls a tool and `hirdd` knows which thread called. Memory per bridge process recorded; whether one shared bridge can identify its caller. An agent, asked in plain words, messages another thread without being told how. |
 
 A failed spike changes the design before any code depends on it. S2, S3, S7, and S8 are the ones
 that could force real changes.
@@ -30,7 +30,7 @@ that could force real changes.
 **The hub and the window as two modes of one binary**, attached over a local socket.
 Workspace, protocol crate with generated TypeScript, frame codec with control-before-bulk
 scheduling, `initialize` with version negotiation, and the **dialect layer** in both languages
-(one dialect so far, but nothing outside it can see a version). Local target only. `yaacd` with the Codex
+(one dialect so far, but nothing outside it can see a version). Local target only. `hirdd` with the Codex
 daemon backend and the fake provider. One window: start a thread, send a message, watch
 markdown stream, stop it.
 
@@ -38,7 +38,7 @@ markdown stream, stop it.
 
 ### M2 — Second provider, real capabilities
 
-Claude provider on the SDK backend. Effective capabilities computed in `yaacd` and driving the
+Claude provider on the SDK backend. Effective capabilities computed in `hirdd` and driving the
 controls under the composer: model, effort, mode. Models from the target, cached with
 revalidation. **Approval and question cards**, with every request state. Model switching inside
 a thread.
@@ -57,7 +57,7 @@ detection and the read-only view.**
 ### M4 — Remote targets and persistence
 
 SSH and WSL connectors. Stage-0 bootstrap with on-demand runtime and in-band daemon install.
-Persistent daemon with `yaacd connect`, one serving daemon per user, and hand-over at idle
+Persistent daemon with `hirdd connect`, one serving daemon per user, and hand-over at idle
 ("Update now" included). WSL distro-down notification.
 On-disk journal; reconnect with lossless replay; operation ids with `outcome_unknown`.
 Settings: targets. The SSH setup flow — password-less probe, password or key-file login, key
@@ -70,7 +70,7 @@ is lost while the host is away — including a question asked while disconnected
 
 Clipboard and drag-and-drop. Upload protocol with the content-addressed store. Image routing by
 effective support, including the `Unknown` case. Native fork and handoff fork, including from
-threads created outside YAAC. Provider-instance management in settings, including several Codex
+threads created outside HIRD. Provider-instance management in settings, including several Codex
 daemons on one target and store-identity checks.
 
 ### M5b — The agent mesh
@@ -78,7 +78,7 @@ daemons on one target and store-identity checks.
 This is the point of the product; it comes last only because it stands on everything above.
 Its foundations are laid earlier — the hub in M1, relationships in M3, the journal in M4.
 
-The `yaac` MCP server in `yaacd` and its attachment to both harnesses. Mailbox and outbox with
+The `hird` MCP server in `hirdd` and its attachment to both harnesses. Mailbox and outbox with
 hop-by-hop acknowledgement. Same-target delivery; cross-target delivery through the hub's relay
 queue. The delivery rules for every recipient state. Spawning with parent and child records.
 `wait` and `notify_when_done`. Limits and the mesh policy. Mesh items in the transcript and the
@@ -113,9 +113,9 @@ for Windows and Linux.
 | Layer | How it is tested |
 | --- | --- |
 | Frame codec and protocol types | Unit and property tests in Rust: round-trip, split and coalesced reads, oversized frames, garbage input. A golden-file test asserts the Rust and TypeScript encodings of every message agree. |
-| **Compatibility** | Schema snapshots per supported version, with a CI diff that fails on an incompatible change without a bump. Recorded conversations per version replayed against each side's dialect. The current UI protocol layer run end to end against the **real released `yaacd`** of each supported version, and old recorded clients against the current daemon. Negotiation: overlap, no overlap in each direction, hand-over at idle and "now". A build check that no code outside the dialect module can read the negotiated version. ([09](09-compatibility.md#tests)) |
+| **Compatibility** | Schema snapshots per supported version, with a CI diff that fails on an incompatible change without a bump. Recorded conversations per version replayed against each side's dialect. The current UI protocol layer run end to end against the **real released `hirdd`** of each supported version, and old recorded clients against the current daemon. Negotiation: overlap, no overlap in each direction, hand-over at idle and "now". A build check that no code outside the dialect module can read the negotiated version. ([09](09-compatibility.md#tests)) |
 | Scheduling | A control message is never delayed by more than one bulk chunk, in either direction, under a saturated upload and a large history page. |
-| `yaacd` session layer | Against the **fake provider**: a full turn with no client attached is replayed intact; replay across a compacted range; reset when the position predates the journal or the epoch changed; no gap and no duplicate between `thread/read` and live events; journal survives a daemon restart; backpressure collapse with `throughSeq`; a retried `opId` acts once; a crash between send and record yields `outcome_unknown`; upload hash mismatch. |
+| `hirdd` session layer | Against the **fake provider**: a full turn with no client attached is replayed intact; replay across a compacted range; reset when the position predates the journal or the epoch changed; no gap and no duplicate between `thread/read` and live events; journal survives a daemon restart; backpressure collapse with `throughSeq`; a retried `opId` acts once; a crash between send and record yields `outcome_unknown`; upload hash mismatch. |
 | **Requests** | A question and an approval each asked while no client is attached are delivered on reconnect and answerable; resolved-elsewhere, expired, and unknown each render correctly; a secret answer is never written to the host cache. |
 | **Agent mesh** | With fake providers on two fake targets and a real hub: a message to an idle thread starts a turn; to a waiting thread it returns from `wait`; to a busy thread it queues; to a thread in use elsewhere it queues and says so; to an offline target it waits in the hub and arrives on reconnect; with the hub stopped — or never started at all — same-target messaging, spawning, waiting, and reading all still work, a cross-target message waits in the outbox, and a cross-target spawn fails with a readable reason. A duplicated message is delivered once. The sender cannot be forged. Each limit trips with a readable reason. A message never resolves a pending request. A worker's result returns to its parent; `notify_when_done` fires even when the turn is interrupted. |
 | **Thread control** | With a thread in use elsewhere, `turn/start`, `turn/steer`, and `request/respond` are rejected; the view keeps updating; control returns when the other party finishes. |
