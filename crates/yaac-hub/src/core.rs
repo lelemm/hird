@@ -1256,6 +1256,7 @@ impl Core {
             }
             attach::names::PROJECT_ICON_CANCEL if params.get("attemptId").is_some_and(|v| !v.is_null()) => {
                 let p: attach::HubProjectIconCancelParams = match parse(params) { Ok(p) => p, Err(e) => return Some(Err(e)) };
+                if p.staging_id.is_some(){return Some(Err(err(ErrorCode::InvalidParams,"Choose exactly one generation attempt or staging candidate.")));}
                 self.icon_cancel_attempt(client, id, p.op_id, p.attempt_id.expect("attemptId validated"));
                 None
             }

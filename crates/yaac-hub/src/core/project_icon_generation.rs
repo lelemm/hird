@@ -31,6 +31,7 @@ pub(super) struct Runtime {
     handles: HashMap<String, Handle>,
     next_sweep: Option<Instant>,
     normalizing: bool,
+    export_reads: HashMap<TargetId,u64>,
 }
 
 #[derive(Debug)]
@@ -43,7 +44,7 @@ struct Attempt {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct Handle {
+pub(crate) struct Handle {
     caller: Address,
     expected: a::ProjectIconExpectation,
     icon_key: a::ProjectIconKey,
@@ -265,8 +266,10 @@ impl Core {
                 });
                 self.respond_peer(&source, generation, id, names::PROJECT_ICON_RESOLVE, result);
             }
-            Event::Read { source, generation, id, outcome } =>
-                self.respond_peer(&source, generation, id, names::PROJECT_ICON_READ, outcome),
+            Event::Read { source, generation, id, outcome } => {
+                if self.icon_runtime.export_reads.get(&source)==Some(&generation){self.icon_runtime.export_reads.remove(&source);}
+                self.respond_peer(&source, generation, id, names::PROJECT_ICON_READ, outcome);
+            }
         }
     }
 
@@ -459,6 +462,7 @@ impl Core {
             self.icon_record(operation(op, "generating", None, Some("The generating target disconnected. Status will be checked when it reconnects.".into())));
         }
         self.icon_runtime.handles.retain(|_, h| h.caller.target().as_ref() != Some(target));
+        self.icon_runtime.export_reads.remove(target);
     }
 
     pub(super) fn icon_reconnected(&mut self, target: &TargetId) {
@@ -479,6 +483,7 @@ impl Core {
             self.icon_finish(op, "outcomeUnknown", Some("Generation interrupted by hub move.".into()));
         }
         self.icon_runtime.handles.clear();
+        self.icon_runtime.export_reads.clear();
     }
 
     pub(super) fn icon_tick(&mut self, now: Instant) {
@@ -558,6 +563,11 @@ impl Core {
             self.respond_peer(source, generation, id, names::PROJECT_ICON_READ, Err(err(ErrorCode::InvalidParams, "Invalid icon chunk limit.")));
             return;
         }
+        if self.icon_runtime.export_reads.contains_key(source) {
+            self.respond_peer(source,generation,id,names::PROJECT_ICON_READ,Err(err(ErrorCode::LimitExceeded,"An icon chunk is already outstanding on this target.")));
+            return;
+        }
+        self.icon_runtime.export_reads.insert(source.clone(),generation);
         let source = source.clone();
         self.worker.submit(move |s| {
             let outcome = (|| {
