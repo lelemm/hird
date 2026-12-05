@@ -77,12 +77,21 @@ impl Startup {
         let (failed_write_tx, failed_writes) = mpsc::channel();
         let next = Arc::new(Mutex::new(CacheWork::default()));
         let (pending, expected, address, ctx) = (next.clone(), config.expected_hub_id.clone(), scope.clone(), ctx.clone());
+        let icon_cache=(!config.is_remote()).then(||config.paths.data_dir.join("cache.sqlite"));
         let disabled = ctx.data(|data| data.get_temp::<bool>(egui::Id::unique("disable-startup-cache"))).unwrap_or(false);
         let thread = (!disabled).then(|| std::thread::Builder::new().name("yaac-startup-cache".into()).spawn(move || {
             let snapshot = (|| {
                 let mut bytes = Vec::new();
                 std::fs::File::open(&path).ok()?.take((MAX_BYTES + 1) as u64).read_to_end(&mut bytes).ok()?;
-                let snapshot = Snapshot::decode(&bytes, &address, expected.as_deref());
+                let mut snapshot = Snapshot::decode(&bytes, &address, expected.as_deref());
+                // The local cache contains the hub's latest metadata; only the saved read-only
+                // shell is enriched, never the live state. The live attach list remains authoritative.
+                if let (Some(snapshot),Some(path))=(&mut snapshot,&icon_cache) {
+                    if let Some(metadata)=yaac_hub::cache::Cache::open_read_only(path).ok()
+                        .and_then(|c|c.project_icon_snapshot().ok().flatten()) {
+                        snapshot.project_icons=Some(metadata);
+                    }
+                }
                 if snapshot.is_none() { let _ = std::fs::remove_file(&path); }
                 snapshot
             })();
