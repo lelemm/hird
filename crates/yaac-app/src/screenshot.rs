@@ -26,9 +26,11 @@ const OPT_IN_SCREENS: &[(&str, &str)] = &[
     ("project-icons-sidebar", "project-icons-sidebar"),
     ("project-icons-strip", "project-icons-strip"),
     ("project-icons-settings", "project-icons-settings"),
+    ("project-icons-settings-narrow", "project-icons-settings-narrow"),
     ("project-icons-sidebar@2x", "project-icons-sidebar-2x"),
     ("project-icons-strip@2x", "project-icons-strip-2x"),
     ("project-icons-settings@2x", "project-icons-settings-2x"),
+    ("project-icons-settings-narrow@2x", "project-icons-settings-narrow-2x"),
     ("wake-active", "wake-active"),
     ("wake-ended", "wake-ended"),
     ("wake-divider", "wake-divider"),
@@ -689,7 +691,7 @@ fn shell_e_min(id: &str) -> bool {
 
 pub(crate) fn scene_size(id: &str) -> Option<[f32; 2]> {
     if id.starts_with("project-icons-") {
-        return Some(if id.contains("-strip") {[1200.,650.]} else {[1200.,800.]});
+        return Some(if id.contains("-strip") {[1200.,650.]} else if id.contains("-narrow") {[390.,800.]} else {[1200.,800.]});
     }
     if let Some(size) = id.strip_prefix("narrow-").and_then(|rest| rest.split('-').next()) {
         if let Some((width, height)) = size.split_once('x') {
@@ -1175,7 +1177,7 @@ pub(crate) fn setup(app: &mut YaacApp, id: &str) {
         let scene=icon_scene.trim_end_matches("@2x");
         setup(app,if scene=="strip" {"35"} else {"03"});
         app.ui.strip_hover_key=None;
-        if scene=="settings" {
+        if scene.starts_with("settings") {
             app.ui.settings=true;
             app.ui.settings_page=Page::Projects;
         }
