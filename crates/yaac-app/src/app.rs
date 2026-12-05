@@ -1689,17 +1689,27 @@ impl YaacApp {
 
     pub(crate) fn reset_demo(&mut self, scenario: Scenario) {
         let (c, h) = demo_client(scenario);
+        let browser_host = self.browsers.external.as_ref().map(|host| host.isolated_html);
         self.browsers = Default::default();
+        if let Some(isolated_html) = browser_host {
+            self.browsers.enable_external_host();
+            if let Some(host) = self.browsers.external.as_mut() {
+                host.isolated_html = isolated_html;
+            }
+        }
         self.preview_ui = Default::default();
         self.browser_agent = Default::default();
         self.client = c;
         self.demo = Some(h);
         self.scenario = scenario;
         self.md.clear();
-        let theme = self.ui.theme;
-        let panel = self.ui.panel;
-        self.ui = UiState::new(theme);
-        self.ui.panel = panel;
+        self.ui = UiState {
+            input: self.ui.input,
+            platform: self.ui.platform,
+            layout_size: self.ui.layout_size,
+            panel: self.ui.panel,
+            ..UiState::new(self.ui.theme)
+        };
         self.ssh = Box::new(ScriptedSsh::new(SshScript::Happy));
         self.land();
     }
@@ -4008,6 +4018,26 @@ pub(crate) mod tests {
             updater: crate::updater::Updater::off("tests"),
         };
         YaacApp::from_ctx(ctx, launch)
+    }
+
+    #[test]
+    fn resetting_the_demo_keeps_the_android_renderer_context() {
+        use yaac_core::input::{InputMode, Platform};
+
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        app.ui.platform = Platform::Android;
+        app.ui.input = InputMode::Touch;
+        app.ui.layout_size = Some(egui::vec2(412.0, 915.0));
+        app.browsers.enable_external_host();
+        app.browsers.external.as_mut().unwrap().isolated_html = true;
+
+        app.reset_demo(Scenario::Fleet);
+
+        assert_eq!(app.ui.platform, Platform::Android);
+        assert_eq!(app.ui.input, InputMode::Touch);
+        assert_eq!(app.ui.layout_size, Some(egui::vec2(412.0, 915.0)));
+        assert!(app.browsers.external.as_ref().unwrap().isolated_html);
     }
 
     #[test]
