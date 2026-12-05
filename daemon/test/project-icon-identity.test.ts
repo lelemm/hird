@@ -25,7 +25,9 @@ import { iconRepoIdentity } from "../src/session/project-icon-identity.js";
 
 test("repository identity distinguishes folders, effective fetch remotes and missing origins", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "yaac-icon-identity-"));
-  const git = gitRunner({ ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" });
+  const globalConfig = path.join(root, "empty-global-config");
+  await fs.writeFile(globalConfig, "");
+  const git = gitRunner({ ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: globalConfig });
   const run = async (args: string[]) => {
     const result = await git(root, args);
     assert.equal(result.ok, true, result.stderr);

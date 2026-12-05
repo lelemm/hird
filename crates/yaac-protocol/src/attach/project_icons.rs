@@ -107,5 +107,6 @@ params!(HubProjectIconReadParams { icon_key: Option<String>, asset_revision: Opt
 params!(HubProjectIconReadResult { bytes: String, total: u64 });
 
 pub type ProjectIconProgress = ProjectIconOperation;
+pub type HubProjectIconProgressParams = ProjectIconOperation;
 params!(HubProjectIconGenerateParams { op_id: OpId, expected: ProjectIconExpectation, generator: crate::ProjectIconGenerator, description: String });
 params!(HubProjectIconSetGeneratorParams { op_id: OpId, generator: Option<crate::ProjectIconGenerator> });

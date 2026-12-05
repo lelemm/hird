@@ -181,6 +181,9 @@ pub enum NotificationSound { Reminder, Default }
 
 /// Every attach method name.
 pub mod names {
+    pub const PROJECT_ICON_GENERATE: &str = "hub/projectIcon/generate";
+    pub const PROJECT_ICON_SET_GENERATOR: &str = "hub/projectIcon/setGenerator";
+    pub const PROJECT_ICON_PROGRESS: &str = "hub/projectIcon/progress";
     pub const PROJECT_ICON_LIST: &str = "hub/projectIcon/list";
     pub const PROJECT_ICON_CHANGED: &str = "hub/projectIcon/changed";
     pub const PROJECT_ICON_FILE_BEGIN: &str = "hub/projectIcon/fileBegin";
