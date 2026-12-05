@@ -2713,10 +2713,25 @@ mod tests {
         assert!(pointer["detail"].as_str().unwrap().contains("Click a key"));
         super::super::dispatch(&mut app, &ctx, &mut None, "shell.inputMode", &json!({ "mode": "touch" })).unwrap();
         let touch = keyboard(&app);
-        assert!(touch["detail"].as_str().unwrap().contains("With a hardware keyboard, tap a key"));
+        assert!(touch["detail"].as_str().unwrap().contains("Ctrl+Space opens Commander with a hardware keyboard"));
         assert_eq!(pointer["sections"], touch["sections"]);
         super::super::dispatch(&mut app, &ctx, &mut None, "shell.inputMode", &json!({ "mode": "pointer" })).unwrap();
         assert_eq!(keyboard(&app), pointer);
+    }
+
+    #[test]
+    fn android_settings_keeps_commander_a_read_only_hardware_chord() {
+        let mut app = crate::app::tests::demo_app(&egui::Context::default());
+        app.ui.platform = yaac_core::input::Platform::Android;
+        let view = keyboard(&app);
+        let commander = view["sections"].as_array().unwrap().iter()
+            .flat_map(|section| section["rows"].as_array().unwrap())
+            .find(|row| row["id"] == "commander").unwrap();
+        assert_eq!(commander["fields"][0]["value"], "Ctrl+Space");
+        assert!(commander["fields"][0]["action"].is_null());
+        assert!(commander["actions"].as_array().unwrap().is_empty());
+        assert!(keyboard_command(&mut app, "keys.clear", &json!({ "command": "commander" })).is_err());
+        assert!(keyboard_command(&mut app, "keys.record/model", &json!({ "key": "Space", "ctrl": true })).is_err());
     }
 
     #[test]
