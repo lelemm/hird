@@ -107,6 +107,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
         crate::sidebar::needs_button(ui, app, r, needs, "sidebar.bar.needs", actions);
     }
     let list = Rect::from_min_max(pos2(side.left(), y), pos2(side.right(), foot));
+    crate::anchors::region(ui.ctx(), "strip-list", list);
     let secs = crate::sidebar::sections_for_query(app, map, now, "");
     app.ui.header_menu_drawn = false;
     let mut hovered: Option<(yaac_core::ThreadKey, Rect)> = None;
