@@ -78,7 +78,21 @@ impl Preview {
 }
 fn lease()->Option<std::time::Instant>{Some(std::time::Instant::now()+std::time::Duration::from_secs(15*60))}
 
+type HashResult = std::sync::mpsc::Receiver<(Vec<u8>, String)>;
+fn hash_async(bytes: Vec<u8>) -> HashResult {
+    let (tx,rx)=std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let digest=format!("{:x}",Sha256::digest(&bytes));
+        let _=tx.send((bytes,digest));
+    });
+    rx
+}
+enum Verify {
+    Saved { key: Asset, digest: String, work: HashResult },
+    Preview { edge: u32, revision: String, digest: String, work: HashResult },
+}
 enum Upload {
+    Hash { project: String, expected: ProjectIconExpectation, work: HashResult },
     Begin { project: String, expected: ProjectIconExpectation, bytes: Vec<u8>, request: RpcId },
     Chunk { project: String, expected: ProjectIconExpectation, bytes: Vec<u8>, staging: String, offset: usize, request: RpcId },
     End { project: String, expected: ProjectIconExpectation, staging: String, request: RpcId },
@@ -91,12 +105,17 @@ pub struct ProjectIcons {
     wanted: Mutex<VecDeque<(Asset, String, usize)>>,
     failed: HashMap<Asset, ()>,
     read: Option<Read>,
+    verify: Option<Verify>,
     hub: Option<String>,
+    attached: bool,
+    retired_read: Option<RpcId>,
     upload: Option<Upload>,
     preview_read: Option<(u32, RpcId, Vec<u8>)>,
     pub preview: Option<Preview>,
     pub error: Option<String>,
     pub mutation: Option<RpcId>,
+    mutation_op: Option<yaac_protocol::OpId>,
+    mutation_status: bool,
     pub generation: Option<Generation>,
 }
 
@@ -106,6 +125,7 @@ pub struct Generation {
     pub op_id: yaac_protocol::OpId,
     pub status: String,
     request: Option<RpcId>,
+    reconcile: bool,
 }
 
 pub fn saved_generator(state:&AppState)->Option<yaac_protocol::ProjectIconGenerator>{
@@ -144,7 +164,7 @@ impl ProjectIcons {
             lru.push_back(key);
             return Some(bytes);
         }
-        if !self.failed.contains_key(&key) && !self.read.as_ref().is_some_and(|r| r.key == key) {
+        if !self.failed.contains_key(&key) && !matches!(&self.verify,Some(Verify::Saved{key:k,..}) if k==&key) && !self.read.as_ref().is_some_and(|r| r.key == key) {
             let mut q = self.wanted.lock().unwrap();
             if q.len() < 64 && !q.iter().any(|(k, _, _)| k == &key) && length <= 1024 * 1024 {
                 q.push_back((key, digest, length));
@@ -158,9 +178,15 @@ impl ProjectIcons {
         self.lru.lock().unwrap().clear();
         self.wanted.lock().unwrap().clear();
         self.failed.clear();
-        self.read=None;
+        self.verify=None;
+        if let Some(read)=self.read.take() { self.retired_read=Some(read.request); }
     }
-    pub fn busy(&self) -> bool { self.upload.is_some() || self.mutation.is_some() || self.generation.is_some() }
+    fn retire_preview_read(&mut self) {
+        if matches!(&self.verify,Some(Verify::Preview{..})){self.verify=None;}
+        if let Some((_, request, _))=self.preview_read.take() { self.retired_read=Some(request); }
+    }
+    pub fn worker_pending(&self)->bool { self.verify.is_some() || matches!(&self.upload,Some(Upload::Hash{..})) }
+    pub fn busy(&self) -> bool { self.upload.is_some() || self.mutation_op.is_some() || self.mutation.is_some() || self.generation.is_some() }
 
     pub fn begin_file(&mut self, client: &mut Client, project: &str, bytes: Vec<u8>) {
         if self.busy() { return }
@@ -172,12 +198,8 @@ impl ProjectIcons {
         };
         self.error = None;
         self.preview = None;
-        self.preview_read = None;
-        let op = client.op_id();
-        let request = client.project_icon_request("hub/projectIcon/fileBegin", &json!({
-            "opId":op, "expected":expected, "byteLength": bytes.len(), "sha256":format!("{:x}",Sha256::digest(&bytes))
-        }));
-        self.upload = Some(Upload::Begin { project: project.into(), expected, bytes, request });
+        self.retire_preview_read();
+        self.upload=Some(Upload::Hash { project:project.into(), expected, work:hash_async(bytes) });
     }
 
     pub fn review_alternative(&mut self, client: &Client, project: &str, id: &str) {
@@ -185,7 +207,7 @@ impl ProjectIcons {
         let Some(expected) = expectation(&client.state,project) else { return };
         let Some(b) = binding(&client.state,project) else { return };
         let Some(a) = client.state.project_icons.as_ref().and_then(|v| v.alternatives.iter().find(|a| a.id == id && a.icon_key == b.icon_key)) else { return };
-        self.preview_read = None;
+        self.retire_preview_read();
         self.error = None;
         self.preview = Some(Preview { project:project.into(), expected, staging_id:String::new(), recovered_alternative_id:Some(id.into()), manifest:a.manifest.clone(), variants:HashMap::new(),expires_at:None });
     }
@@ -193,12 +215,16 @@ impl ProjectIcons {
     pub fn dismiss_alternative(&mut self, client: &mut Client, id: &str) {
         if self.busy() { return }
         let op = client.op_id();
+        self.mutation_op=Some(op.clone());
+        self.mutation_status=false;
         self.mutation = Some(client.project_icon_request("hub/projectIcon/dismissAlternative",&json!({"opId":op,"recoveredAlternativeId":id})));
     }
 
     pub fn set_generator(&mut self, client: &mut Client, generator: Option<&yaac_protocol::ProjectIconGenerator>) {
         if self.busy() { return }
         let op = client.op_id();
+        self.mutation_op=Some(op.clone());
+        self.mutation_status=false;
         self.mutation = Some(client.project_icon_request("hub/projectIcon/setGenerator",&json!({"opId":op,"generator":generator})));
     }
 
@@ -210,13 +236,16 @@ impl ProjectIcons {
         let request = client.project_icon_request("hub/projectIcon/generate",&json!({"opId":op,"expected":expected,"generator":generator,"description":description.trim()}));
         self.error = None;
         self.preview=None;
-        self.preview_read=None;
-        self.generation = Some(Generation {project:project.into(),expected,op_id:op,status:"Starting…".into(),request:Some(request)});
+        self.retire_preview_read();
+        self.generation = Some(Generation {project:project.into(),expected,op_id:op,status:"Starting…".into(),request:Some(request),reconcile:false});
     }
 
     pub fn cancel_generation(&mut self, client: &mut Client) {
+        if self.mutation_op.is_some(){return}
         let Some(g) = &self.generation else { return };
         let op = client.op_id();
+        self.mutation_op=Some(op.clone());
+        self.mutation_status=false;
         self.mutation = Some(client.project_icon_request("hub/projectIcon/cancel",&json!({"opId":op,"attemptId":g.op_id})));
     }
 
@@ -238,20 +267,27 @@ impl ProjectIcons {
             self.error = Some("The project or affected registrations changed. Review the current scope and choose the file again.".into()); return
         }
         let op = client.op_id();
+        self.mutation_op=Some(op.clone());
+        self.mutation_status=false;
         self.mutation = Some(client.project_icon_request("hub/projectIcon/use", &json!({"opId":op,"expected":p.expected,"stagingId":if p.recovered_alternative_id.is_none() {Some(&p.staging_id)} else {None},"recoveredAlternativeId":p.recovered_alternative_id})));
     }
 
     pub fn discard_preview(&mut self, client: &mut Client) {
+        if self.mutation_op.is_some(){return}
         if let Some(p) = self.preview.take().filter(|p|p.recovered_alternative_id.is_none()) {
             let op = client.op_id();
-            self.mutation = Some(client.project_icon_request("hub/projectIcon/cancel", &json!({"opId":op,"stagingId":p.staging_id})));
+            self.mutation_op=Some(op.clone());
+        self.mutation_status=false;
+        self.mutation = Some(client.project_icon_request("hub/projectIcon/cancel", &json!({"opId":op,"stagingId":p.staging_id})));
         }
-        self.preview_read = None;
+        self.retire_preview_read();
     }
 
     pub fn remove(&mut self, client: &mut Client, expected: &ProjectIconExpectation) {
         if self.busy() { return }
         let op = client.op_id();
+        self.mutation_op=Some(op.clone());
+        self.mutation_status=false;
         self.mutation = Some(client.project_icon_request("hub/projectIcon/remove", &json!({"opId":op,"expected":expected})));
     }
 
@@ -277,6 +313,44 @@ impl ProjectIcons {
             *self = Self { hub, ..Default::default() };
             changed = true;
         }
+        let attached=client.state.hub.attached;
+        if attached && !self.attached {
+            self.failed.clear();
+            if let Some(g)=self.generation.as_mut() { if g.request.is_none(){g.reconcile=true;} }
+            if let Some(p)=self.preview.as_mut() { p.variants.retain(|_, bytes| !bytes.is_empty()); }
+            changed=true;
+        }
+        self.attached=attached;
+        if let Some(request)=self.retired_read.clone() {
+            if client.take_project_icon_response(request).is_some() { self.retired_read=None; changed=true; }
+        }
+        if let Some(verify)=self.verify.take() {
+            let work=match &verify {Verify::Saved{work,..}|Verify::Preview{work,..}=>work};
+            match work.try_recv() {
+                Ok((bytes,actual)) => {
+                    changed=true;
+                    match verify {
+                        Verify::Saved{key,digest,..} if actual==digest && client.state.project_icons.as_ref().is_some_and(|s|s.states.get(&key.1).is_some_and(|state|state.asset_revision()==key.2)) => {
+                            let mut lru=self.lru.lock().unwrap();
+                            lru.retain(|k|k!=&key);lru.push_back(key.clone());
+                            self.encoded.insert(key,bytes);
+                            while self.encoded.values().map(Vec::len).sum::<usize>()>CACHE_BYTES {
+                                let Some(k)=lru.pop_front() else{break};self.encoded.remove(&k);
+                            }
+                        }
+                        Verify::Saved{key,..} => {if self.failed.len()>=64{self.failed.clear();}self.failed.insert(key,());}
+                        Verify::Preview{edge,revision,digest,..} => {
+                            if let Some(p)=self.preview.as_mut().filter(|p|p.manifest.asset_revision==revision) {
+                                if digest==actual {p.variants.insert(edge,bytes);}
+                                else {p.variants.insert(edge,Vec::new());self.error=Some("Preview digest mismatch".into());}
+                            }
+                        }
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty)=>self.verify=Some(verify),
+                Err(_)=>{self.error=Some("Icon verification worker stopped".into());changed=true;}
+            }
+        }
         // Existing revisions are part of the key. Old bytes may be evicted normally, but can
         // never be displayed for a new binding. A hub switch clears all outstanding work.
         if let Some(mut read) = self.read.take() {
@@ -284,19 +358,14 @@ impl ProjectIcons {
                 changed = true;
                 match result.and_then(|v| Self::read_chunk(v, &mut read.bytes, read.length)) {
                     Ok(false) => { read.request = Self::read_request(client, &read.key, read.bytes.len()); self.read = Some(read); }
-                    Ok(true) if read.bytes.len() == read.length && format!("{:x}", Sha256::digest(&read.bytes)) == read.digest => {
-                        let mut lru = self.lru.lock().unwrap();
-                        lru.retain(|k| k != &read.key); lru.push_back(read.key.clone());
-                        self.encoded.insert(read.key, read.bytes);
-                        while self.encoded.values().map(Vec::len).sum::<usize>() > CACHE_BYTES {
-                            let Some(k) = lru.pop_front() else { break }; self.encoded.remove(&k);
-                        }
+                    Ok(true) if read.bytes.len()==read.length => {
+                        self.verify=Some(Verify::Saved {key:read.key,digest:read.digest,work:hash_async(read.bytes)});
                     }
                     _ => { if self.failed.len() >= 64 { self.failed.clear(); } self.failed.insert(read.key, ()); }
                 }
             } else { self.read = Some(read); }
         }
-        if self.read.is_none() {
+        if attached && self.read.is_none() && self.preview_read.is_none() && self.retired_read.is_none() && self.verify.is_none() && self.preview.as_ref().is_none_or(|p|p.expired() || p.variants.len()>=8) {
             let wanted = self.wanted.lock().unwrap().pop_front();
             if let Some((key, digest, length)) = wanted {
                 let request = Self::read_request(client, &key, 0);
@@ -304,13 +373,27 @@ impl ProjectIcons {
                 changed = true;
             }
         }
-        if let Some(upload) = self.upload.take() {
-            let request = match &upload { Upload::Begin{request,..}|Upload::Chunk{request,..}|Upload::End{request,..} => request.clone() };
+        if let Some(Upload::Hash{project,expected,work})=self.upload.take_if(|u|matches!(u,Upload::Hash{..})) {
+            match work.try_recv() {
+                Ok((bytes,digest)) if attached && expectation(&client.state,&project).as_ref()==Some(&expected) => {
+                    let op=client.op_id();
+                    let request=client.project_icon_request("hub/projectIcon/fileBegin",&json!({"opId":op,"expected":expected,"byteLength":bytes.len(),"sha256":digest}));
+                    self.upload=Some(Upload::Begin{project,expected,bytes,request});
+                    changed=true;
+                }
+                Ok(_)=>{self.error=Some("Project or connection changed while preparing the file".into());changed=true;}
+                Err(std::sync::mpsc::TryRecvError::Empty)=>self.upload=Some(Upload::Hash{project,expected,work}),
+                Err(_)=>{self.error=Some("File preparation worker stopped".into());changed=true;}
+            }
+        }
+        if let Some(upload) = self.upload.take_if(|u|!matches!(u,Upload::Hash{..})) {
+            let request = match &upload { Upload::Hash{..}=>unreachable!(), Upload::Begin{request,..}|Upload::Chunk{request,..}|Upload::End{request,..} => request.clone() };
             if let Some(result) = client.take_project_icon_response(request) {
                 changed = true;
                 match result {
                     Err(e) => self.error = Some(e),
                     Ok(v) => match upload {
+                        Upload::Hash{..}=>unreachable!(),
                         Upload::Begin {project,expected,bytes,..} => {
                             if let Some(staging) = v.get("stagingId").and_then(Value::as_str) {
                                 self.send_chunk(client, project, expected, bytes, staging.into(), 0);
@@ -325,11 +408,34 @@ impl ProjectIcons {
                 }
             } else { self.upload = Some(upload); }
         }
+        if attached && self.mutation.is_none() && self.mutation_op.is_some() {
+            self.mutation_status=true;
+            self.mutation=Some(client.project_icon_request("hub/projectIcon/status",&json!({"opId":self.mutation_op})));
+            changed=true;
+        }
         if let Some(request) = self.mutation.clone() {
             if let Some(result) = client.take_project_icon_response(request) {
                 changed = true;
                 self.mutation = None;
-                match result { Ok(_) => {self.preview = None; self.preview_read = None;}, Err(e) => self.error = Some(e) }
+                match result {
+                    Err(e) if e.starts_with("Outcome unknown:") => self.error=Some(e),
+                    Err(e) => { self.mutation_op=None; self.error=Some(e); }
+                    Ok(value) => {
+                        self.mutation_op=None;
+                        if self.mutation_status {
+                            match serde_json::from_value::<Option<ProjectIconOperation>>(value) {
+                                Ok(Some(op)) if ["succeeded","cancelled"].contains(&op.state.as_str()) => {
+                                    self.error=None; self.preview=None; self.retire_preview_read();
+                                }
+                                Ok(Some(op)) => self.error=Some(op.error.unwrap_or_else(||format!("Operation status: {}",op.state))),
+                                _ => self.error=Some("Outcome unknown: the hub has no operation receipt. Review current settings before trying again.".into()),
+                            }
+                            client.project_icons_list();
+                        } else {
+                            self.error=None; self.preview=None; self.retire_preview_read();
+                        }
+                    }
+                }
             }
         }
         if let Some(mut g) = self.generation.take() {
@@ -337,8 +443,28 @@ impl ProjectIcons {
                 if let Some(result) = client.take_project_icon_response(req) {
                     changed = true;
                     g.request = None;
-                    if let Err(err) = result { self.error = Some(err); }
+                    match result {
+                        Err(err) if err.starts_with("Outcome unknown:") => { g.reconcile=true; g.status="Reconciling…".into(); }
+                        Err(err) => { g.reconcile=false; self.error=Some(err); }
+                        Ok(value) if g.reconcile => {
+                            g.reconcile=false;
+                            match serde_json::from_value::<Option<ProjectIconOperation>>(value) {
+                                Ok(Some(op)) => {
+                                    if let Some(snapshot)=client.state.project_icons.as_mut() {
+                                        snapshot.operations.retain(|p|p.op_id!=op.op_id);
+                                        snapshot.operations.push(op);
+                                    }
+                                }
+                                _ => self.error=Some("Outcome unknown: generation receipt unavailable. Do not retry automatically.".into()),
+                            }
+                        }
+                        Ok(_) => {}
+                    }
                 }
+            }
+            if g.reconcile && g.request.is_none() && attached {
+                g.request=Some(client.project_icon_request("hub/projectIcon/status",&json!({"opId":g.op_id})));
+                changed=true;
             }
             let receipt = client.state.project_icons.as_ref().and_then(|v| v.operations.iter().find(|op|op.op_id == g.op_id));
             match receipt {
@@ -352,7 +478,7 @@ impl ProjectIcons {
                     self.error = op.error.clone().or_else(||Some(op.state.clone())); changed=true;
                 }
                 Some(op) => { if g.status != op.state { g.status = op.state.clone(); changed = true; } self.generation=Some(g); }
-                None if g.request.is_none() && self.error.is_some() => { changed=true; }
+                None if !g.reconcile && g.request.is_none() && self.error.is_some() => { changed=true; }
                 None => { self.generation=Some(g); }
             }
         }
@@ -362,7 +488,7 @@ impl ProjectIcons {
                     changed = true;
                     let Some(variant) = p.manifest.variants.iter().find(|v| v.edge == Some(edge)) else { return changed };
                     match result.and_then(|v| Self::read_chunk(v, &mut bytes, variant.byte_length as usize)) {
-                        Ok(true) if bytes.len() == variant.byte_length as usize && format!("{:x}",Sha256::digest(&bytes)) == variant.sha256 => { p.variants.insert(edge, bytes); }
+                        Ok(true) if bytes.len() == variant.byte_length as usize => { self.verify=Some(Verify::Preview{edge,revision:p.manifest.asset_revision.clone(),digest:variant.sha256.clone(),work:hash_async(bytes)}); }
                         Ok(false) => {
                             let request = client.project_icon_request("hub/projectIcon/read", &json!({"stagingId":if p.recovered_alternative_id.is_none() {Some(&p.staging_id)} else {None},"recoveredAlternativeId":p.recovered_alternative_id,"edge":edge,"offset":bytes.len()}));
                             self.preview_read = Some((edge, request, bytes));
@@ -371,7 +497,7 @@ impl ProjectIcons {
                     }
                 } else { self.preview_read = Some((edge, request, bytes)); }
             }
-            if self.preview_read.is_none() {
+            if attached && self.preview_read.is_none() && self.read.is_none() && self.retired_read.is_none() && self.verify.is_none() && !p.expired() {
                 if let Some(edge) = [12,16,20,32,24,40,48,64].into_iter().find(|e| !p.variants.contains_key(e)) {
                     let request = client.project_icon_request("hub/projectIcon/read", &json!({"stagingId":if p.recovered_alternative_id.is_none() {Some(&p.staging_id)} else {None},"recoveredAlternativeId":p.recovered_alternative_id,"edge":edge,"offset":0}));
                     self.preview_read = Some((edge,request,Vec::new()));
@@ -408,35 +534,62 @@ pub fn paint(ui: &egui::Ui, p: &crate::theme::Palette, rect: egui::Rect, name: &
     ui.painter().text(rect.center(),egui::Align2::CENTER_CENTER,monogram(name),egui::FontId::new(size,egui::FontFamily::Name("bold".into())),p.text);
 }
 
+type DecodeResult=std::sync::mpsc::Receiver<Option<egui::ColorImage>>;
+#[derive(Default)]
+struct Textures {
+    ready: VecDeque<(Vec<u8>,Option<egui::TextureHandle>)>,
+    pending: Option<(Vec<u8>,DecodeResult)>,
+}
+const TEXTURE_CACHE:&str="project-icon-textures";
+pub fn clear_textures(ctx:&egui::Context) {
+    ctx.data_mut(|d|d.remove::<std::sync::Arc<Mutex<Textures>>>(egui::Id::new(TEXTURE_CACHE)));
+}
 fn texture(ctx: &egui::Context, bytes: &[u8]) -> Option<egui::TextureHandle> {
-    let key = format!("{:x}",Sha256::digest(bytes));
-    let id = egui::Id::new("project-icon-textures");
-    let mut cache = ctx.data_mut(|d| d.get_temp::<VecDeque<(String,egui::TextureHandle)>>(id).unwrap_or_default());
-    if let Some(i) = cache.iter().position(|(k,_)| k == &key) {
-        let item = cache.remove(i)?;
-        let handle = item.1.clone();
-        cache.push_back(item);
-        ctx.data_mut(|d| d.insert_temp(id,cache));
-        return Some(handle)
+    if bytes.is_empty(){return None}
+    let id=egui::Id::new(TEXTURE_CACHE);
+    let cache=ctx.data_mut(|d|d.get_temp_mut_or_default::<std::sync::Arc<Mutex<Textures>>>(id).clone());
+    let mut cache=cache.lock().unwrap();
+    if let Some((key,work))=cache.pending.take() {
+        match work.try_recv() {
+            Ok(result)=>{
+                let handle=result.map(|image|ctx.load_texture("project icon",image,egui::TextureOptions::LINEAR));
+                cache.ready.push_back((key,handle));
+                while cache.ready.len()>64{cache.ready.pop_front();}
+                ctx.request_repaint();
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty)=>cache.pending=Some((key,work)),
+            Err(_)=>{cache.ready.push_back((key,None));}
+        }
     }
-    // Only verified small variants arrive here.
-    let mut reader=image::ImageReader::with_format(std::io::Cursor::new(bytes),image::ImageFormat::Png);
-    let mut limits=image::Limits::default();
-    limits.max_image_width=Some(64);limits.max_image_height=Some(64);limits.max_alloc=Some(1024*1024);
-    reader.limits(limits);
-    let img=reader.decode().ok()?.into_rgba8();
-    if img.width() > 64 || img.height() > 64 { return None }
-    let handle = ctx.load_texture(key.clone(),egui::ColorImage::from_rgba_unmultiplied([img.width() as usize,img.height() as usize],img.as_raw()),egui::TextureOptions::LINEAR);
-    cache.push_back((key,handle.clone()));
-    while cache.len()>64 { cache.pop_front(); }
-    ctx.data_mut(|d| d.insert_temp(id,cache));
-    Some(handle)
+    if let Some(i)=cache.ready.iter().position(|(k,_)|k==bytes) {
+        let item=cache.ready.remove(i)?;
+        let handle=item.1.clone();
+        cache.ready.push_back(item);
+        return handle
+    }
+    if cache.pending.is_none() {
+        let raw=bytes.to_vec();
+        let (tx,rx)=std::sync::mpsc::channel();
+        let wake=ctx.clone();
+        std::thread::spawn(move || {
+            let mut reader=image::ImageReader::with_format(std::io::Cursor::new(raw),image::ImageFormat::Png);
+            let mut limits=image::Limits::default();
+            limits.max_image_width=Some(64);limits.max_image_height=Some(64);limits.max_alloc=Some(1024*1024);
+            reader.limits(limits);
+            let result=reader.decode().ok().map(|image|image.into_rgba8()).filter(|image|image.width()<=64 && image.height()<=64)
+                .map(|image|egui::ColorImage::from_rgba_unmultiplied([image.width() as usize,image.height() as usize],image.as_raw()));
+            let _=tx.send(result);
+            wake.request_repaint();
+        });
+        cache.pending=Some((bytes.to_vec(),rx));
+    }
+    None
 }
 
 pub fn paint_project(ui: &egui::Ui, app: &crate::app::YaacApp, rect: egui::Rect, project_id: &str, name: &str) {
     if !ui.is_rect_visible(rect) { return }
     let bytes = app.project_icons.encoded(&app.client, project_id, edge(rect.width(),ui.ctx().pixels_per_point()));
-    if bytes.is_none() && app.project_icons.read.is_none() && !app.project_icons.wanted.lock().unwrap().is_empty() { ui.ctx().request_repaint(); }
+    if bytes.is_none() && app.client.state.hub.attached && app.project_icons.preview.as_ref().is_none_or(|p|p.expired() || p.variants.len()>=8) && app.project_icons.retired_read.is_none() && app.project_icons.read.is_none() && app.project_icons.verify.is_none() && !app.project_icons.wanted.lock().unwrap().is_empty() { ui.ctx().request_repaint(); }
     paint(ui,&app.p,rect,name,bytes);
 }
 
@@ -468,7 +621,7 @@ const MENU_WANTED: &str = "project-menu-wanted";
 pub(crate) fn menu_icon(ctx:&egui::Context,app:&crate::app::YaacApp,project:&yaac_core::projects::Project)->MenuIcon {
     let edge=edge(16.,ctx.pixels_per_point());
     let bytes=app.project_icons.peek(&app.client.state,&project.id,edge).map(<[u8]>::to_vec);
-    let request=bytes.is_none() && asset(&app.client.state,&project.id,edge).is_some_and(|(key,_,_)|
+    let request=app.client.state.hub.attached && bytes.is_none() && asset(&app.client.state,&project.id,edge).is_some_and(|(key,_,_)|
         !app.project_icons.failed.contains_key(&key) &&
         !app.project_icons.read.as_ref().is_some_and(|r|r.key==key) &&
         !app.project_icons.wanted.lock().unwrap().iter().any(|(k,_,_)|k==&key));

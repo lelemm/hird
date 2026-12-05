@@ -2576,6 +2576,7 @@ impl YaacApp {
                     self.clear_startup();
                     self.client.clear_cache();
                     self.project_icons.clear_cache();
+                    crate::project_icons::clear_textures(&self.ctx);
                 }
                 Action::SelectHub(index) => {
                     #[cfg(feature = "hub")]
@@ -3703,6 +3704,10 @@ impl eframe::App for YaacApp {
         self.upkeep(ctx);
         crate::project_icons::queue_menu_icons(ctx,self);
         if self.project_icons.tick(&mut self.client) { ctx.request_repaint(); }
+        if self.project_icons.worker_pending() { ctx.request_repaint_after(std::time::Duration::from_millis(16)); }
+        if let Some(at)=self.project_icons.preview.as_ref().and_then(|p|p.expires_at).filter(|at|*at>std::time::Instant::now()) {
+            ctx.request_repaint_after(at.saturating_duration_since(std::time::Instant::now()));
+        }
         if self.shell.hidden || !ctx.input(|i| i.focused) || ctx.input(|i| i.viewport().minimized == Some(true)) {
             self.client.set_visible_requests(Vec::new());
         }
