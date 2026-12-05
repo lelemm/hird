@@ -234,6 +234,11 @@ and [host selection](11-preview.md#host-selection-confirmed-p444).
 
 ## Importing from the phone (Confirmed, P445)
 
+In Appearance, **Export theme…** beside each custom theme opens the Storage Access Framework
+create-document picker with `application/json` and the suggested theme filename. The controller
+writes the standalone theme definition already received from the hub over the existing attach.
+Cancelling the picker leaves the library unchanged.
+
 Themes, fonts and skill folders can be imported from the phone's own storage, as on the PC:
 **Settings → Appearance → Import JSON…** and **Import font…**, and **Settings → Skills → Import
 folder…**. Each opens Android's system picker (the Storage Access Framework): a document picker

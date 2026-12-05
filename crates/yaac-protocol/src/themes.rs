@@ -52,6 +52,12 @@ impl Theme {
         theme.validate()?;
         Ok(theme)
     }
+    /// The same standalone JSON accepted by the importer; preserve omitted roles and base.
+    pub fn export_json(&self) -> Result<Vec<u8>, String> {
+        self.validate()?;
+        serde_json::to_vec_pretty(self).map_err(|e| e.to_string())
+    }
+
     fn validate(&self) -> Result<(), String> {
         let name = &self.name;
         if name.trim() != name
@@ -112,5 +118,18 @@ impl Catalog {
         }
         self.entries.insert(theme.name.clone(), theme);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod export_tests {
+    use super::*;
+
+    #[test]
+    fn exported_theme_imports_without_changing_its_definition() {
+        let theme = Theme::parse(br##"{"name":"Harbor","base":"light","colors":{"bg":"#abcdef","primary":"#123456"}}"##).unwrap();
+        let mut catalog = Catalog::default();
+        catalog.import(Theme::parse(&theme.export_json().unwrap()).unwrap(), false).unwrap();
+        assert_eq!(catalog.current(), Some(&theme));
     }
 }

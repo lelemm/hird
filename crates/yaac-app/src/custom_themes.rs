@@ -71,6 +71,7 @@ pub(crate) struct Import {
     pub(crate) error: Option<String>,
     /// A theme sent to the hub (P445): its import token.
     pending: Option<u64>,
+    export: Option<mpsc::Receiver<Result<bool, String>>>,
 }
 
 fn key(input: &ThemeInput, wpf: bool) -> String {
@@ -93,6 +94,10 @@ impl Import {
     /// Whether a theme is being picked or is on its way to the hub.
     pub(crate) fn importing(&self) -> bool {
         self.file.is_some() || self.pending.is_some()
+    }
+
+    pub(crate) fn exporting(&self) -> bool {
+        self.export.is_some()
     }
 
     fn cached(&self, key: &str) -> Option<&Completed> {
@@ -174,8 +179,34 @@ impl Import {
 }
 
 impl YaacApp {
+    pub(crate) fn export_theme(&mut self, name: &str) -> Result<(), String> {
+        if self.theme_import.exporting() || self.theme_import.importing() {
+            return Err("A theme file dialog is already open.".into());
+        }
+        let theme = self.ui.themes.entries.get(name).cloned().ok_or("Theme not found.")?;
+        let (tx, rx) = mpsc::channel();
+        self.theme_import.export = Some(rx);
+        self.theme_import.error = None;
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let result = (|| {
+                let bytes = theme.export_json()?;
+                // A theme name is a label, not a path.
+                let name = theme.name.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
+                crate::platform::save_with(
+                    &format!("{name}.json"),
+                    Some(crate::platform::Filter { name: "YAAC theme", extensions: &["json"] }),
+                    |path| std::fs::write(path, &bytes),
+                ).map_err(|e| e.to_string())
+            })();
+            let _ = tx.send(result);
+            ctx.request_repaint();
+        });
+        Ok(())
+    }
+
     pub(crate) fn import_theme(&mut self) {
-        if self.theme_import.file.is_some() || self.theme_import.pending.is_some() {
+        if self.theme_import.importing() || self.theme_import.exporting() {
             return;
         }
         let (tx, rx) = mpsc::channel();
@@ -303,6 +334,13 @@ impl YaacApp {
     }
 
     pub(crate) fn theme_upkeep(&mut self) {
+        if let Some(rx) = self.theme_import.export.take() {
+            match rx.try_recv() {
+                Ok(result) => self.theme_import.error = result.err(),
+                Err(mpsc::TryRecvError::Empty) => self.theme_import.export = Some(rx),
+                Err(mpsc::TryRecvError::Disconnected) => self.theme_import.error = Some("Theme export stopped.".into()),
+            }
+        }
         if let Some(result) = self
             .theme_import
             .file

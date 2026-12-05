@@ -74,8 +74,8 @@ pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
     );
     let reason = app
         .theme_import
-        .importing()
-        .then_some(model::THEME_IMPORT_BUSY);
+        .importing() || app.theme_import.exporting();
+    let reason = reason.then_some(model::THEME_IMPORT_BUSY);
     if quiet_action(
         ui,
         &p,
@@ -89,8 +89,18 @@ pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
     }
     ui.add_space(space::S);
     for theme in &view.themes {
-        if theme_row(ui, &p, theme) {
+        let rect = row_rect(ui, row::TWO);
+        let export = right_button(ui, rect, &button_text(model::EXPORT_THEME));
+        if theme_row(ui, &p, theme, rect.with_max_x(export.left() - space::L)) {
             let _ = app.select_theme(&theme.name);
+        }
+        let busy = (app.theme_import.importing() || app.theme_import.exporting())
+            .then_some("A theme file dialog is already open.");
+        if quiet_action(ui, &p, export, &format!("settings.row.theme.{}.export", theme.name),
+            model::EXPORT_THEME, &format!("Export theme {}", theme.name), busy) {
+            if let Err(error) = app.export_theme(&theme.name) {
+                app.theme_import.error = Some(error);
+            }
         }
     }
     if let Some(error) = &app.theme_import.error {
@@ -418,8 +428,7 @@ fn font_row(ui: &mut Ui, app: &mut YaacApp, role: Role, setting: SettingId, row:
     );
 }
 
-fn theme_row(ui: &mut Ui, p: &Palette, theme: &ThemeRow) -> bool {
-    let rect = row_rect(ui, row::TWO);
+fn theme_row(ui: &mut Ui, p: &Palette, theme: &ThemeRow, rect: Rect) -> bool {
     let id = format!("settings.row.theme.{}", theme.name);
     let response = ui.interact(rect, Id::unique(&id), Sense::click());
     response.widget_info(|| {

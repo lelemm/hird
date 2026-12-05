@@ -25,6 +25,13 @@ class ImportsTest {
     }
 
     @Test
+    fun themeExportAlwaysCreatesAJsonDocument() {
+        assertEquals("application/json", ImportPickers.exportMime("Harbor.json") { null })
+        assertEquals("application/json", ImportPickers.exportMime("Harbor.JSON") { "text/plain" })
+        assertEquals("image/png", ImportPickers.exportMime("diagram.png", androidTypes::get))
+    }
+
+    @Test
     fun anUnknownExtensionOrNoneShowsEverything() {
         assertArrayEquals(arrayOf("*/*"), ImportPickers.mimeTypes(listOf("png", "weird"), androidTypes::get))
         assertArrayEquals(arrayOf("*/*"), ImportPickers.mimeTypes(emptyList(), androidTypes::get))

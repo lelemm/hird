@@ -6,6 +6,12 @@ package dev.yaac.android.core
  * and the hub validates them as the desktop does; these only keep the pickers useful.
  */
 object ImportPickers {
+    /** A JSON export is always a JSON document, regardless of the device MIME table. */
+    fun exportMime(name: String, lookup: (String) -> String?): String {
+        val extension = name.substringAfterLast('.', "").lowercase()
+        return if (extension == "json") "application/json" else lookup(extension) ?: "application/octet-stream"
+    }
+
     /**
      * Types a document provider may report for a font or a JSON file. Providers disagree
      * (`font/ttf`, `application/x-font-ttf`, `application/octet-stream`…), and a picker filtered

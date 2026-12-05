@@ -951,3 +951,8 @@ indicator on the icon.
 - **Proposed — floating controls.** The agents pill hands focus to the card with Enter or
   Down and restores it on Esc. Menus take focus from their trigger while open and return it
   on Esc.
+
+
+| Decision | Choice | Why | Docs |
+| --- | --- | --- | --- |
+| Theme export | **Confirmed by the owner, 2026-12-05.** Export each custom theme on egui and Android through the native save/document picker using the original importable JSON schema. | Share and back up themes without another hub connection; the existing catalog already contains the complete definitions. | [07](07-ui.md#appearance--custom-themes), [14](14-android.md#importing-from-the-phone-confirmed-p445) |
