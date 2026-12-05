@@ -1635,6 +1635,67 @@ test("an uncertain legacy PID inspection refuses the home without touching its o
   }
 });
 
+test("a legacy handover outlives the base wait and keeps the startup lock free", async (t) => {
+  const home = tmpHome();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const run = path.join(home, "run");
+  const pid = path.join(run, "yaacd.pid");
+  const endpoint = socketPathFor(home, {});
+  const ignore = (socket: import("node:net").Socket) => socket.destroy();
+  fs.mkdirSync(run);
+  // The old listener is gone, but the predecessor still pins the journal files.
+  fs.writeFileSync(pid, `${process.pid}\n`);
+
+  await assert.rejects(listenExclusive(endpoint, run, ignore, 10, undefined, 60), /has not finished stopping/);
+  assert.equal(fs.readFileSync(pid, "utf8").trim(), String(process.pid));
+
+  let waiting = false;
+  const incoming = listenExclusive(endpoint, run, ignore, 10, undefined, 5000, () => {
+    waiting = true;
+  });
+  await until(() => waiting, "the successor reports a live legacy writer");
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(fs.existsSync(path.join(run, "startup.lock")), false);
+  assert.equal(fs.existsSync(path.join(run, "owner.json")), false);
+  // Legacy yaacd removes the PID only after its final write, even if the process lingers.
+  fs.unlinkSync(pid);
+  const next = await incoming;
+  try {
+    assert.equal(next.server.listening, true);
+  } finally {
+    await new Promise<void>((resolve) => next.server.close(() => resolve()));
+    await next.release();
+  }
+});
+
+test("a claim-aware predecessor can drain sessions before reporting journal progress", async (t) => {
+  const home = tmpHome();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const run = path.join(home, "run");
+  const endpoint = socketPathFor(home, {});
+  const ignore = (socket: import("node:net").Socket) => socket.destroy();
+  const first = await listenExclusive(endpoint, run, ignore, 0);
+  try {
+    await new Promise<void>((resolve) => first.server.close(() => resolve()));
+    let waiting = false;
+    const incoming = listenExclusive(endpoint, run, ignore, 10, undefined, 5000, () => { waiting = true; });
+    await until(() => waiting, "the successor reports the live claim owner");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(fs.existsSync(path.join(run, "startup.lock")), false);
+    await first.release();
+    const next = await incoming;
+    try {
+      assert.equal(next.server.listening, true);
+    } finally {
+      await new Promise<void>((resolve) => next.server.close(() => resolve()));
+      await next.release();
+    }
+  } finally {
+    if (first.server.listening) await new Promise<void>((resolve) => first.server.close(() => resolve()));
+    await first.release();
+  }
+});
+
 test("a successor waits for a reported inherited seal and refuses with progress if its bound expires", async (t) => {
   const home = tmpHome();
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));

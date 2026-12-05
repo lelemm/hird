@@ -309,14 +309,21 @@ pub(crate) fn at_start(paths: &yaac_hub::HubPaths, own: &str) -> Startup {
 /// Starts the check that the new build answers on `socket`; a rollback ends the process with
 /// status 75 so that the unit starts the previous binary.
 #[allow(clippy::exit, reason = "the hub runs on the main thread; only systemd can start the binary it was rolled back to")]
-pub(crate) fn start_check(guard: su::Guard, socket: PathBuf, own: &str) {
-    let started = su::spawn_check(guard, socket, own.to_owned(), su::CHECK_WITHIN, |checked| match checked {
-        su::Checked::RolledBack => {
-            eprintln!("yaac hub: the new build did not answer; going back to the previous one");
-            std::process::exit(i32::from(su::RESTART_EXIT));
+pub(crate) fn start_check(guard: su::Guard, socket: PathBuf, own: &str, wsl: Option<Arc<crate::wsl_host_update::WslHostInstaller>>) {
+    let started = su::spawn_check(guard, socket, own.to_owned(), su::CHECK_WITHIN, move |checked| {
+        // Best effort on rollback: never wait for another installation's record writer.
+        // A subsequent new hub also reconciles under its startup lock.
+        if let Some(installer) = wsl {
+            installer.settle_service_record();
         }
-        su::Checked::Failed(why) => eprintln!("yaac hub: {why}"),
-        su::Checked::Settled | su::Checked::Succeeded => {}
+        match checked {
+            su::Checked::RolledBack => {
+                eprintln!("yaac hub: the new build did not answer; going back to the previous one");
+                std::process::exit(i32::from(su::RESTART_EXIT));
+            }
+            su::Checked::Failed(why) => eprintln!("yaac hub: {why}"),
+            su::Checked::Settled | su::Checked::Succeeded => {}
+        }
     });
     if let Err(e) = started {
         eprintln!("yaac hub: cannot check the new build: {e}");

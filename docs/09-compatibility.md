@@ -344,7 +344,15 @@ forward.
 4. The UI calls `daemon/handover { when: "idle" }`. Once the daemon has no running turn, live
    shell command, or pending request, it exits — attached clients do not hold it back. The connection
    drops, the UI reconnects, stage 0 finds nothing serving and starts the newest installed
-   build, which migrates the on-disk state. The warning disappears.
+   build, which migrates the on-disk state. The warning disappears. A successor waits
+   up to 35 seconds for a known previous writer to release its state, reporting this
+   wait to the bridge so that single connection attempt can remain open for up to 39 seconds,
+   including the successor’s startup. It does not hold the legacy
+   startup lock during the extended wait. If the writer does not release its state
+   within the bound, startup refuses, the hub reports the stuck handover, and the
+   user can select **Retry** in Settings → Targets. The daemon log records the
+   elapsed time of each completed shutdown phase, including session quiescence,
+   journal closure and state publication.
 5. **Update now** is `daemon/handover { when: "now" }`. Running turns are interrupted, and
    marked as interrupted by an update — never silently — then the same hand-over happens.
 

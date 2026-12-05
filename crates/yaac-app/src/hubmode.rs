@@ -154,7 +154,7 @@ pub fn run(build: &str, args: &[String]) -> ExitCode {
         }
         config.host_update_report = report;
         if let Some(guard) = &check {
-            service::start_check(guard.clone(), config.paths.socket(), build);
+            service::start_check(guard.clone(), config.paths.socket(), build, wsl_installer.clone());
         }
     }
     // A hub moved to Linux or WSL uses the headless binary and must be able to move again.

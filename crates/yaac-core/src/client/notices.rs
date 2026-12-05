@@ -10,6 +10,7 @@ pub(super) enum NoticeCondition {
     HubLink,
     TargetLink(TargetId),
     DaemonRestart(TargetId),
+    DaemonUpdateFailed(TargetId),
     LiveView(ThreadKey),
     HostUpdate,
 }
@@ -106,7 +107,8 @@ impl Client {
         use attach::ConnectionStatus::{Connecting, Offline};
         let active = |condition: &NoticeCondition| match condition {
             NoticeCondition::TargetLink(id) => self.state.target(id).is_some_and(|target|
-                target.entry.enabled && !target.daemon_updating() && matches!(target.entry.state.status, Offline | Connecting)),
+                target.entry.enabled && !target.daemon_updating() && offline_update_failure(target).is_none() && matches!(target.entry.state.status, Offline | Connecting)),
+            NoticeCondition::DaemonUpdateFailed(id) => self.state.target(id).is_some_and(|target| offline_update_failure(target).is_some()),
             NoticeCondition::DaemonRestart(id) => self.state.target(id).is_some_and(|target|
                 target.daemon_updating() && self.state.stopped_distro(id).is_none()),
             _ => true,
@@ -122,6 +124,8 @@ impl Client {
             let name = &t.entry.name;
             if t.daemon_updating() && self.state.stopped_distro(id).is_none() {
                 Some((NoticeCondition::DaemonRestart(id.clone()), format!("Updating the YAAC daemon on {name}…"), NoticeTone::Info))
+            } else if let Some(text) = offline_update_failure(t) {
+                Some((NoticeCondition::DaemonUpdateFailed(id.clone()), text, NoticeTone::Warning))
             } else if t.entry.enabled && t.entry.state.status == Offline && self.seen_connected_targets.contains(id) {
                 Some((NoticeCondition::TargetLink(id.clone()), format!("Target {name} is offline. Reconnecting…"), NoticeTone::Warning))
             } else {
@@ -163,8 +167,12 @@ impl Client {
             && target.entry.enabled && !target.daemon_updating()
             && matches!(target.entry.state.status, Connecting | Offline)
         {
-            let text = format!("Target {} is offline. Reconnecting…", target.entry.name);
-            self.condition_notice(NoticeCondition::TargetLink(id.clone()), None, text, NoticeTone::Warning);
+            if let Some(text) = offline_update_failure(target) {
+                self.condition_notice(NoticeCondition::DaemonUpdateFailed(id.clone()), None, text, NoticeTone::Warning);
+            } else {
+                let text = format!("Target {} is offline. Reconnecting…", target.entry.name);
+                self.condition_notice(NoticeCondition::TargetLink(id.clone()), None, text, NoticeTone::Warning);
+            }
         }
     }
 
@@ -182,6 +190,16 @@ impl Client {
             self.clear_condition(&NoticeCondition::HostUpdate);
         }
     }
+}
+
+fn offline_update_failure(target: &crate::state::TargetRecord) -> Option<String> {
+    let state = &target.entry.state;
+    if !target.entry.enabled || state.status != attach::ConnectionStatus::Offline {
+        return None;
+    }
+    let update = state.update.as_ref().filter(|u| u.phase == attach::DaemonUpdatePhase::Stuck)?;
+    let why = update.detail.as_deref().unwrap_or("The new daemon did not answer.");
+    Some(format!("YAAC daemon update on {} stopped. {why} Choose Retry in Settings → Targets.", target.entry.name))
 }
 
 #[cfg(test)]
@@ -253,6 +271,21 @@ mod notice_tests {
         target(&mut c, "remote", json!({ "status": "connected" }));
         assert_eq!(c.errors.len(), 1);
         assert!(c.errors[0].text.contains("WSL"));
+    }
+
+    #[test]
+    fn stuck_daemon_handover_shows_the_reason_and_retry_instead_of_reconnecting() {
+        let mut c = client();
+        target(&mut c, "remote", json!({ "status": "offline", "update": {
+            "from": "0.1.0+1087", "to": "0.1.0+1090", "phase": "stuck",
+            "forced": true, "detail": "previous writer has not finished stopping"
+        } }));
+        let notice = c.window_notice().unwrap();
+        assert!(notice.text.contains("previous writer has not finished stopping"));
+        assert!(notice.text.contains("Retry"));
+        assert_eq!(notice.condition, Some(NoticeCondition::DaemonUpdateFailed(TargetId::new("remote"))));
+        target(&mut c, "remote", json!({ "status": "connected" }));
+        assert!(c.window_notice().is_none());
     }
 
     #[test]

@@ -602,6 +602,11 @@ test("handover now interrupts running turns, marked as interrupted by an update"
   await c.request("thread/subscribe", { threadId: t.threadId, epoch: 1, afterSeq: 0 });
   await c.request("daemon/handover", { when: "now" });
   await c.waitClosed();
+  await daemon.stop("test");
+  const log = fs.readFileSync(path.join(home, "logs", "yaacd.log"), "utf8");
+  for (const phase of ["turn interruption", "connection and request drain", "session save and provider quiescence", "mesh close", "journal close", "state publish"]) {
+    assert.ok(log.split("\n").some((line) => line.includes(`stop: ${phase} took `)), phase);
+  }
   const d2 = await startDaemon(home);
   const c2 = await client(d2);
   await c2.request("thread/subscribe", { threadId: t.threadId, epoch: 1, afterSeq: 0 });
