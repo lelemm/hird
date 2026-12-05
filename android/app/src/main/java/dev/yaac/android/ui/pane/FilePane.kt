@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -36,12 +38,12 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import dev.yaac.android.core.flag
 import dev.yaac.android.core.get
 import dev.yaac.android.core.int
 import dev.yaac.android.core.str
 import dev.yaac.android.core.text
+import dev.yaac.android.ui.LocalMetrics
 import dev.yaac.android.ui.LocalType
 import dev.yaac.android.ui.LocalYaac
 import dev.yaac.android.ui.SidePaneState
@@ -92,6 +94,7 @@ private fun sign(kind: LineKind) = when (kind) { LineKind.Added -> "+"; LineKind
 fun FilePane(view: JsonObject?, tab: JsonObject, threadId: String, tabId: Long?, side: SidePaneState, send: (String, Any?) -> Unit) {
     val c = LocalYaac.current
     val type = LocalType.current
+    val metrics = LocalMetrics.current
     val clipboard = LocalClipboardManager.current
     val docId = (view?.get("document") as? JsonPrimitive)?.content?.toLongOrNull()
     val doc = docId?.let { side.documents[it] }
@@ -121,14 +124,14 @@ fun FilePane(view: JsonObject?, tab: JsonObject, threadId: String, tabId: Long?,
 
     Column(Modifier.fillMaxSize()) {
         // The relative path, its git mark, and for diffs the change count.
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = metrics.panelInset, vertical = metrics.xs), verticalAlignment = Alignment.CenterVertically) {
             T(tab["path"].str, type.mono, maxLines = 1, modifier = Modifier.weight(1f))
             tab["mark"].text?.let { T(it, type.mono, gitColor(it, c)) }
         }
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = metrics.s), verticalAlignment = Alignment.CenterVertically) {
             if (diff) {
                 val count = view?.get("changeCount").int ?: 0
-                T(ChangeNav.label(ordinal, count), type.small, c.muted, modifier = Modifier.padding(horizontal = 8.dp))
+                T(ChangeNav.label(ordinal, count), type.small, c.muted, modifier = Modifier.padding(horizontal = metrics.s))
                 val can = view?.get("changes").flag() && docId != null
                 ToolButton(PaneGlyph.Up, "Previous change", can) { cmd("change", ChangeNav.data(docId!!, if (sideBySide) pairs.map { it.left } else lines, listState.firstVisibleItemIndex, false)) }
                 ToolButton(PaneGlyph.Down, "Next change", can) { cmd("change", ChangeNav.data(docId!!, if (sideBySide) pairs.map { it.left } else lines, listState.firstVisibleItemIndex, true)) }
@@ -142,14 +145,14 @@ fun FilePane(view: JsonObject?, tab: JsonObject, threadId: String, tabId: Long?,
             }
             ToolButton(PaneGlyph.Reload, "Reload") { sel = null; cmd("reload", emptyMap()) }
         }
-        view?.get("status").text?.let { T(it, type.ui, c.muted, modifier = Modifier.padding(16.dp)) }
-        if (model == null) { if (view?.get("status").text == null) T("Loading…", type.small, c.muted, modifier = Modifier.padding(16.dp)); return }
+        view?.get("status").text?.let { T(it, type.ui, c.muted, modifier = Modifier.padding(metrics.panelInset)) }
+        if (model == null) { if (view?.get("status").text == null) T("Loading…", type.small, c.muted, modifier = Modifier.padding(metrics.panelInset)); return }
 
         // The selection's actions.
         sel?.let { r ->
             val selLines = if (sideBySide) pairs.map { if (selSide == "old") it.left else it.right } else lines
-            Row(Modifier.fillMaxWidth().background(c.panel).horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                T("${r.count} ${if (r.count == 1) "line" else "lines"}", type.small, c.muted, modifier = Modifier.padding(horizontal = 8.dp))
+            Row(Modifier.fillMaxWidth().background(c.panel).horizontalScroll(rememberScrollState()).padding(horizontal = metrics.s), verticalAlignment = Alignment.CenterVertically) {
+                T("${r.count} ${if (r.count == 1) "line" else "lines"}", type.small, c.muted, modifier = Modifier.padding(horizontal = metrics.s))
                 val data = docId?.let { Excerpts.addData(it, model, selLines, r, if (sideBySide) selSide else "unified") }
                 TextAction("Add to composer", data != null, style = type.small) {
                     cmd("add", data!!, mapOf("caret" to side.caret())); sel = null
@@ -160,7 +163,7 @@ fun FilePane(view: JsonObject?, tab: JsonObject, threadId: String, tabId: Long?,
         }
 
         val digits = remember(model) { (if (model.isDiff) maxOf(model.old?.lines?.size ?: 0, model.new?.lines?.size ?: 0) else model.file?.lines?.size ?: 0).toString().length }
-        val code = type.mono.copy(fontSize = 12.sp, lineHeight = 17.sp)
+        val code = type.mono
         fun tapLine(i: Int, line: DocLine, half: String) {
             if (line.kind == LineKind.Fold) { expanded = expanded + line.row; return }
             val s = sel
@@ -169,20 +172,20 @@ fun FilePane(view: JsonObject?, tab: JsonObject, threadId: String, tabId: Long?,
         }
         if (sideBySide) {
             SelectionContainer {
-                LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(bottom = 24.dp)) {
+                LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(bottom = metrics.xl)) {
                     items(pairs.size) { i ->
                         val p = pairs[i]
                         Row(Modifier.fillMaxWidth()) {
                             for ((half, line) in listOf("old" to p.left, "new" to p.right)) {
                                 val selected = selSide == half && sel?.let { i in it.first..it.last } == true
-                                Row(Modifier.weight(1f).background(if (selected) c.selected else lineBackground(line.kind, c)).clickable { tapLine(i, line, half) }) {
+                                Row(Modifier.weight(1f).background(if (selected) c.selected else lineBackground(line.kind, c)).heightIn(min = if (line.kind == LineKind.Fold) maxOf(metrics.touch, metrics.activity) else 0.dp).clickable { tapLine(i, line, half) }) {
                                     DisableSelection {
                                         val n = if (half == "old") line.old else line.new
-                                        BasicText(if (n >= 0) (n + 1).toString().padStart(digits) else " ".repeat(digits), style = code.copy(color = c.muted), modifier = Modifier.padding(start = 4.dp, end = 4.dp))
+                                        BasicText(if (n >= 0) (n + 1).toString().padStart(digits) else " ".repeat(digits), style = code.copy(color = c.muted), modifier = Modifier.padding(start = metrics.xs, end = metrics.xs))
                                     }
-                                    BasicText(styled(line, c), style = code.copy(color = c.text), softWrap = true, modifier = Modifier.padding(end = 4.dp))
+                                    BasicText(styled(line, c), style = code.copy(color = c.text), softWrap = true, modifier = Modifier.padding(end = metrics.xs))
                                 }
-                                if (half == "old") Spacer(Modifier.width(1.dp).height(17.dp).background(c.rule))
+                                if (half == "old") Spacer(Modifier.width(metrics.dp("line", "hairline", 1f)).height(metrics.xl).background(c.rule))
                             }
                         }
                     }
@@ -192,12 +195,12 @@ fun FilePane(view: JsonObject?, tab: JsonObject, threadId: String, tabId: Long?,
             // Long lines scroll sideways together, as an editor's.
             Box(Modifier.fillMaxSize().horizontalScroll(rememberScrollState())) {
                 SelectionContainer {
-                    LazyColumn(Modifier.widthIn(min = 400.dp, max = 2400.dp).fillMaxSize(), state = listState, contentPadding = PaddingValues(bottom = 24.dp)) {
+                    LazyColumn(Modifier.widthIn(min = 400.dp, max = 2400.dp).fillMaxSize(), state = listState, contentPadding = PaddingValues(bottom = metrics.xl)) {
                         items(lines.size) { i ->
                             val line = lines[i]
                             val selected = sel?.let { i in it.first..it.last } == true
                             Row(Modifier.fillMaxWidth().background(if (selected) c.selected else lineBackground(line.kind, c))
-                                .clickable { tapLine(i, line, "unified") }.semantics { if (line.kind == LineKind.Fold) contentDescription = "${line.foldCount} unchanged lines, tap to show" }) {
+                                .heightIn(min = if (line.kind == LineKind.Fold) maxOf(metrics.touch, metrics.activity) else 0.dp).clickable { tapLine(i, line, "unified") }.semantics { if (line.kind == LineKind.Fold) contentDescription = "${line.foldCount} unchanged lines, tap to show" }) {
                                 DisableSelection {
                                     val gutter = when {
                                         !model.isDiff -> (line.row + 1).toString().padStart(digits)
@@ -205,9 +208,9 @@ fun FilePane(view: JsonObject?, tab: JsonObject, threadId: String, tabId: Long?,
                                         else -> (if (line.old >= 0) (line.old + 1).toString() else "").padStart(digits) + " " + (if (line.new >= 0) (line.new + 1).toString() else "").padStart(digits)
                                     }
                                     BasicText(gutter + if (model.isDiff) " " + sign(line.kind) + " " else "  ", style = code.copy(color = when (line.kind) { LineKind.Added -> c.success; LineKind.Removed -> c.failure; else -> c.muted }),
-                                        modifier = Modifier.padding(start = 8.dp))
+                                        modifier = Modifier.padding(start = metrics.s))
                                 }
-                                BasicText(styled(line, c), style = code.copy(color = c.text), softWrap = false, modifier = Modifier.padding(end = 8.dp))
+                                BasicText(styled(line, c), style = code.copy(color = c.text), softWrap = false, modifier = Modifier.padding(end = metrics.s))
                             }
                         }
                     }
@@ -219,8 +222,9 @@ fun FilePane(view: JsonObject?, tab: JsonObject, threadId: String, tabId: Long?,
 
 @Composable
 internal fun ToolButton(glyph: PaneGlyph, description: String, enabled: Boolean = true, tint: Color = LocalYaac.current.text, onClick: () -> Unit) {
-    Box(Modifier.padding(horizontal = 2.dp).width(40.dp).height(40.dp).clickable(enabled = enabled, onClickLabel = description, onClick = onClick)
+    val metrics = LocalMetrics.current
+    Box(Modifier.size(metrics.touch).clickable(enabled = enabled, onClickLabel = description, onClick = onClick)
         .semantics { contentDescription = description }, contentAlignment = Alignment.Center) {
-        PaneIcon(glyph, tint.copy(alpha = if (enabled) tint.alpha else .4f), size = 18.dp, strokeWidth = 1.8f)
+        PaneIcon(glyph, tint.copy(alpha = if (enabled) tint.alpha else .4f), size = metrics.actionIcon)
     }
 }

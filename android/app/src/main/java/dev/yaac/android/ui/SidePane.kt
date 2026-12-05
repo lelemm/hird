@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -39,7 +38,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -54,10 +52,10 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import dev.yaac.android.core.BrowserPlacement
 import dev.yaac.android.core.FrameJson
 import dev.yaac.android.core.flag
@@ -172,13 +170,14 @@ private fun item(id: String, label: String, enabled: Boolean = true, detail: Str
 @Composable
 fun SideTabs(browser: JsonElement?, threadId: String, send: (String, Any?) -> Unit, adding: Boolean, side: SidePaneState? = null, setAdding: (Boolean) -> Unit) {
     val c = LocalYaac.current
+    val metrics = LocalMetrics.current
     val tabs = browser["tabs"].objects
     val showChat = showsChat(browser, side)
     var menu by remember { mutableStateOf<TabInfo?>(null) }
     var renaming by remember { mutableStateOf<TabInfo?>(null) }
     var overflow by remember { mutableStateOf(false) }
     val infos = tabs.map { Tabs.info(it) }
-    if (tabs.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    if (tabs.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(start = metrics.xs), verticalAlignment = Alignment.CenterVertically) {
         // Chat stays pinned at the start, outside the scrolling tabs, with the thread's mark.
         SideTab(Tabs.info(JsonObject(mapOf("kind" to JsonPrimitive("chat")))).copy(title = "Chat", icon = dev.yaac.android.ui.pane.TabIcon.Chat), showChat,
             dot = if (browser["chatMarked"].flag()) c.accent else null,
@@ -190,35 +189,45 @@ fun SideTabs(browser: JsonElement?, threadId: String, send: (String, Any?) -> Un
                     onHold = { menu = info }) { side?.chatChosen = false; send("browser.select", mapOf("thread" to threadId, "tab" to info.id)) }
             }
         }
-        if (tabs.size > 2) Box(Modifier.size(40.dp).clip(RoundedCornerShape(6.dp)).clickable(onClickLabel = "All tabs") { overflow = true }
-            .semantics { contentDescription = "All tabs (${tabs.size + 1})" }, contentAlignment = Alignment.Center) { PaneIcon(PaneGlyph.More, c.text, size = 20.dp) }
+        if (tabs.size > 2) Box(Modifier.size(metrics.touch).clip(RoundedCornerShape(metrics.controlRadius)).clickable(onClickLabel = "All tabs") { overflow = true }
+            .semantics { contentDescription = "All tabs (${tabs.size + 1})" }, contentAlignment = Alignment.Center) { PaneIcon(PaneGlyph.More, c.text, size = metrics.actionIcon) }
         if (!showChat) {
             val full = browser["fullScreen"].flag()
-            Box(Modifier.size(40.dp).clip(RoundedCornerShape(6.dp)).clickable { send("browser.fullScreen", mapOf("thread" to threadId, "fullScreen" to !full)) }
+            Box(Modifier.size(metrics.touch).clip(RoundedCornerShape(metrics.controlRadius)).clickable { send("browser.fullScreen", mapOf("thread" to threadId, "fullScreen" to !full)) }
                 .semantics { contentDescription = if (full) "Restore" else "Full screen" }, contentAlignment = Alignment.Center) {
-                PaneIcon(if (full) PaneGlyph.Restore else PaneGlyph.Expand, c.text, size = 18.dp)
+                PaneIcon(if (full) PaneGlyph.Restore else PaneGlyph.Expand, c.text, size = metrics.actionIcon)
             }
         }
-        Box(Modifier.size(40.dp).clip(RoundedCornerShape(6.dp)).clickable { setAdding(true) }.semantics { contentDescription = "Open beside the chat" },
-            contentAlignment = Alignment.Center) { Icon(YIcon.CirclePlus, c.text, size = 20.dp, strokeWidth = 1.7f) }
+        Box(Modifier.size(metrics.touch).clip(RoundedCornerShape(metrics.controlRadius)).clickable { setAdding(true) }.semantics { contentDescription = "Open beside the chat" },
+            contentAlignment = Alignment.Center) { DesignIcon("add", c.text, size = metrics.actionIcon) }
     }
     if (adding) {
-        // Each kind keeps the controller's reason when it is unavailable (no browser host, …).
-        val shells = browser["shells"].objects.map { item("shell:" + it["path"].str, it["name"].str, detail = it["path"].text) }
+        val shared = browser["addMenu"].objects
+        val shellItems = shared.filter { it["choice"].str == "terminal" && it["shell"].text != null }
+        val shellPaths = browser["shells"].objects.associate { it["path"].str to it["path"].text }
+        val shells = shellItems.map { row ->
+            val path = row["shell"].str
+            item(row["id"].str, row["label"].str, row["disabled"].text == null, row["disabled"].text ?: shellPaths[path])
+        }
         val host = browser["host"]
         val placement = BrowserPlacement(host["device"].text, host["here"].flag(), host["phoneAvailable"].flag(), host["pcAvailable"].flag())
         val switch = placement.switchTo
         val items = listOf(
             item("files", "Files", browser["filesReason"].text == null, browser["filesReason"].text),
-            item("terminal", "Terminal", browser["terminalReason"].text == null, browser["terminalReason"].text,
-                if (shells.size > 1) listOf(item("terminal", "Default shell")) + shells else emptyList()),
+            item("terminal", "Terminal", browser["terminalReason"].text == null, browser["terminalReason"].text),
             item("browser", "Browser", browser["reason"].text == null, browser["reason"].text ?: placement.label.takeIf { placement.device != null }),
-        ) + listOfNotNull(switch?.let { item("host:$it", if (it == "pc") "Use PC for browser" else "Use this phone for browser") })
+        ) + listOfNotNull(
+            switch?.let { item("host:$it", if (it == "pc") "Use PC for browser" else "Use this phone for browser") },
+            shared.firstOrNull { it["id"].str == "shells" && shells.isNotEmpty() }?.let { item("", it["label"].str, children = shells) },
+        )
         ActionSheet("Open beside the chat", items, { setAdding(false) }) { a ->
             when {
                 a.id == "files" -> send("files.new", mapOf("thread" to threadId))
                 a.id == "terminal" -> send("terminal.new", mapOf("thread" to threadId))
-                a.id.startsWith("shell:") -> send("terminal.new", mapOf("thread" to threadId, "shell" to a.id.removePrefix("shell:")))
+                shellItems.any { it["id"].str == a.id } -> {
+                    val shell = shellItems.first { it["id"].str == a.id }["shell"].str
+                    send("terminal.new", mapOf("thread" to threadId, "shell" to shell))
+                }
                 a.id == "browser" -> send("browser.new", mapOf("thread" to threadId))
                 a.id.startsWith("host:") -> send("browser.hostSelect", mapOf("thread" to threadId, "device" to a.id.removePrefix("host:")))
             }
@@ -257,22 +266,24 @@ fun SideTabs(browser: JsonElement?, threadId: String, send: (String, Any?) -> Un
 @Composable
 private fun RenameDialog(original: String, onDone: () -> Unit, onSave: (Map<String, Any?>) -> Unit) {
     val c = LocalYaac.current
+    val metrics = LocalMetrics.current
     val type = LocalType.current
     var value by remember { mutableStateOf(TextFieldValue(original, TextRange(0, original.length))) }
     val focus = remember { FocusRequester() }
     fun save() { Rename.data(original, value.text)?.let(onSave); onDone() }
     androidx.compose.ui.window.Dialog(onDismissRequest = onDone) {
-        Column(Modifier.clip(RoundedCornerShape(8.dp)).background(c.raised).padding(20.dp)) {
+        Column(Modifier.clip(RoundedCornerShape(metrics.modalRadius)).background(c.raised).padding(metrics.panelInset)) {
             T("Rename terminal", type.title)
-            BasicTextField(value, { value = it }, singleLine = true, textStyle = type.ui.copy(color = c.text, fontSize = 15.sp), cursorBrush = SolidColor(c.text),
+            BasicTextField(value, { value = it }, singleLine = true, textStyle = type.ui.copy(color = c.text), cursorBrush = SolidColor(c.text),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { save() }),
-                modifier = Modifier.padding(top = 12.dp).fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(c.input).padding(12.dp).focusRequester(focus)
+                modifier = Modifier.padding(top = metrics.m).fillMaxWidth().heightIn(min = metrics.control)
+                    .clip(RoundedCornerShape(metrics.controlRadius)).background(c.input).padding(horizontal = metrics.m, vertical = metrics.s).focusRequester(focus)
                     .onPreviewKeyEvent { e ->
                         if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                         when (e.key) { Key.Enter -> { save(); true }; Key.Escape -> { onDone(); true }; else -> false }
                     })
-            T("An empty name goes back to the shell's title.", type.small, c.muted, modifier = Modifier.padding(top = 6.dp))
-            Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.End) {
+            T("An empty name goes back to the shell's title.", type.small, c.muted, modifier = Modifier.padding(top = metrics.xs))
+            Row(Modifier.fillMaxWidth().padding(top = metrics.m), horizontalArrangement = Arrangement.End) {
                 TextAction("Clear") { value = TextFieldValue("") }
                 TextAction("Cancel") { onDone() }
                 PrimaryButton("Save") { save() }
@@ -317,29 +328,32 @@ private fun SideTab(
 ) {
     val c = LocalYaac.current
     val type = LocalType.current
+    val metrics = LocalMetrics.current
     val tint = if (selected) c.text else c.muted
-    Row(Modifier.padding(end = 4.dp).clip(RoundedCornerShape(6.dp)).background(if (selected) c.selected else Color.Transparent)
+    val min = metrics.dp("pane", "tabMin", 110f)
+    val max = metrics.dp("pane", "tabMax", 200f)
+    Row(Modifier.padding(end = metrics.xs).widthIn(min = min, max = max).heightIn(min = metrics.touch)
+        .clip(RoundedCornerShape(metrics.controlRadius)).background(if (selected) c.canvas else c.panel)
         .tapAndHold(onClick, onHold).semantics { contentDescription = Tabs.describe(info, selected) }
-        .heightIn(min = 36.dp).padding(start = 10.dp, end = if (onClose != null) 2.dp else 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        .padding(start = metrics.s, end = if (onClose != null) 0.dp else metrics.s),
+        horizontalArrangement = Arrangement.spacedBy(metrics.xs), verticalAlignment = Alignment.CenterVertically) {
         when (info.mark) {
-            // Loading replaces the icon; a bell flashes it in the warning colour.
-            TabMark.Loading -> Icon(YIcon.Spinner, c.muted, size = 14.dp, strokeWidth = 1.8f)
-            TabMark.Bell -> PaneIcon(PaneGlyph.Bell, c.warning, size = 14.dp, strokeWidth = 1.8f)
-            else -> if (iconLogo != null) Logo(iconLogo, tabLogoColor(iconColor, tint), size = 14.dp)
-                else PaneIcon(glyphOf(info.icon), if (info.mark == TabMark.Failed) c.failure else tint, size = 14.dp, strokeWidth = 1.8f)
+            TabMark.Loading -> Icon(YIcon.Spinner, c.muted, size = metrics.icon)
+            TabMark.Bell -> PaneIcon(PaneGlyph.Bell, c.warning, size = metrics.icon)
+            else -> if (iconLogo != null) Logo(iconLogo, tabLogoColor(iconColor, tint), size = metrics.icon)
+                else PaneIcon(glyphOf(info.icon), if (info.mark == TabMark.Failed) c.failure else tint, size = metrics.icon)
         }
-        Spacer(Modifier.width(6.dp))
-        T(info.title, type.ui.copy(fontSize = 15.sp), tint, maxLines = 1, modifier = Modifier.widthIn(max = 150.dp))
-        info.agentLogo?.let { logo ->
-            Spacer(Modifier.width(5.dp))
-            Logo(logo, tabLogoColor(info.agentColor, c.accent), size = 14.dp)
-        }
-        info.git?.let { Spacer(Modifier.width(5.dp)); T(it, type.monoSmall, gitColor(it, c)) }
-        if (info.mark == TabMark.Exited) { Spacer(Modifier.width(5.dp)); T("exit ${info.exitCode}", type.monoSmall, if (info.exitCode == 0) c.muted else c.failure) }
-        val mark = dot ?: if (info.mark == TabMark.Unseen) c.accent else null
-        mark?.let { Spacer(Modifier.width(5.dp)); Box(Modifier.size(6.dp).clip(CircleShape).background(it)) }
-        if (onClose != null) Box(Modifier.size(32.dp).clip(RoundedCornerShape(6.dp)).clickable(onClick = onClose).semantics { contentDescription = "Close ${info.title}" },
-            contentAlignment = Alignment.Center) { PaneIcon(PaneGlyph.Close, c.muted, size = 12.dp) }
+        T(info.title, type.ui, tint, maxLines = 1,
+            weight = if (selected) FontWeight.Bold else FontWeight.Normal,
+            modifier = Modifier.weight(1f, fill = false))
+        info.agentLogo?.let { Logo(it, tabLogoColor(info.agentColor, c.accent), size = metrics.icon) }
+        info.git?.let { T(it, type.monoSmall, gitColor(it, c)) }
+        if (info.mark == TabMark.Exited) T("exit ${info.exitCode}", type.monoSmall, if (info.exitCode == 0) c.muted else c.failure)
+        val mark = dot ?: if (info.mark == TabMark.Unseen) c.unread else null
+        mark?.let { Box(Modifier.size(metrics.unreadDot).clip(CircleShape).background(it)) }
+        if (onClose != null) Box(Modifier.size(metrics.touch).clip(RoundedCornerShape(metrics.controlRadius))
+            .clickable(onClick = onClose).semantics { contentDescription = "Close ${info.title}" },
+            contentAlignment = Alignment.Center) { PaneIcon(PaneGlyph.Close, c.muted, size = metrics.actionIcon) }
     }
 }
 
@@ -347,9 +361,9 @@ private fun tabLogoColor(color: String?, fallback: Color): Color =
     color?.let { runCatching { Color(android.graphics.Color.parseColor(it)) }.getOrNull() } ?: fallback
 
 fun gitColor(mark: String, c: YaacColors): Color = when (mark.firstOrNull()) {
-    'A', 'U', '?' -> c.success
-    'M', 'R' -> c.warning
-    'D', '!' -> c.failure
+    'A', 'U', '?' -> c.gitAdded
+    'M', 'R' -> c.gitModified
+    'D', '!' -> c.gitDeleted
     else -> c.muted
 }
 
@@ -357,6 +371,7 @@ fun gitColor(mark: String, c: YaacColors): Color = when (mark.firstOrNull()) {
 @Composable
 fun SideContent(browser: JsonElement?, threadId: String, side: SidePaneState, send: (String, Any?) -> Unit, modifier: Modifier = Modifier) {
     val c = LocalYaac.current
+    val metrics = LocalMetrics.current
     val active = browser["active"].scalarLong()
     val tab = browser["tabs"].objects.firstOrNull { it["id"].scalarLong() == active }
     Box(modifier.fillMaxSize().background(c.canvas)) {
@@ -370,8 +385,8 @@ fun SideContent(browser: JsonElement?, threadId: String, side: SidePaneState, se
         }
         side.notice?.let { n ->
             LaunchedEffect(n) { kotlinx.coroutines.delay(3000); if (side.notice == n) side.notice = null }
-            T(n, LocalType.current.small, c.text, modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp)
-                .clip(RoundedCornerShape(6.dp)).background(c.raised).padding(horizontal = 12.dp, vertical = 6.dp))
+            T(n, LocalType.current.small, c.text, modifier = Modifier.align(Alignment.TopCenter).padding(top = metrics.s)
+                .clip(RoundedCornerShape(metrics.controlRadius)).background(c.raised).padding(horizontal = metrics.m, vertical = metrics.xs))
         }
     }
 }
@@ -381,38 +396,65 @@ fun SideContent(browser: JsonElement?, threadId: String, side: SidePaneState, se
 private fun FilesTree(view: JsonObject?, threadId: String, tab: Long?, send: (String, Any?) -> Unit) {
     val c = LocalYaac.current
     val type = LocalType.current
+    val metrics = LocalMetrics.current
     val folders = view?.get("folders").obj()
     var menu by remember { mutableStateOf<Pair<String, JsonObject>?>(null) }
     fun cmd(name: String, data: Map<String, Any?>) = send("files.$name", mapOf("thread" to threadId, "tab" to tab, "data" to data))
-    // The visible rows in order: each folder's entries, with expanded folders' contents after them.
-    val rows = ArrayList<Triple<String, Int, JsonObject>>()
-    fun walk(path: String, depth: Int) {
-        for (e in folders?.get(path).objects) {
-            val full = if (path.isEmpty()) e["name"].str else "$path/${e["name"].str}"
-            rows += Triple(full, depth, e)
-            if (e["directory"].flag() && e["expanded"].flag()) walk(full, depth + 1)
+    // Parent paths are the keys in the shared tree projection.
+    val rows = remember(folders) {
+        buildList {
+            fun walk(path: String, depth: Int) {
+                for (entry in folders?.get(path).objects) {
+                    val full = entry["path"].text ?: if (path.isEmpty()) entry["name"].str else "$path/${entry["name"].str}"
+                    add(Triple(full, depth, entry))
+                    if (entry["directory"].flag() && entry["expanded"].flag()) walk(full, depth + 1)
+                }
+            }
+            walk("", 0)
         }
     }
-    walk("", 0)
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            TextAction("Refresh", style = type.small) { cmd("refresh", emptyMap()) }
-            TextAction("Collapse all", view?.get("canCollapse").flag(), style = type.small) { cmd("collapse", emptyMap()) }
-            Spacer(Modifier.weight(1f))
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = metrics.s),
+            verticalAlignment = Alignment.CenterVertically) {
+            val tools = view?.get("tools")
+            TextAction(tools["pane.files.refresh"]["label"].text?.removeSuffix(" (F5)") ?: "Refresh", style = type.small) { cmd("refresh", emptyMap()) }
+            TextAction(tools["pane.files.collapse.all"]["label"].text ?: "Collapse all", view?.get("canCollapse").flag(), style = type.small) { cmd("collapse", emptyMap()) }
             val shown = view?.get("showIgnored").flag()
-            TextAction(if (shown) "Hide ignored" else "Show ignored", style = type.small) { cmd("ignored", mapOf("show" to !shown)) }
+            TextAction(tools["pane.files.ignored"]["label"].text ?: if (shown) "Hide ignored" else "Show ignored",
+                style = type.small) { cmd("ignored", mapOf("show" to !shown)) }
         }
-        view?.get("status").text?.let { T(it, type.small, c.muted, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) }
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp)) {
-            items(rows, key = { it.first }) { (path, depth, e) ->
-                val dir = e["directory"].flag()
-                Row(Modifier.fillMaxWidth().tapAndHold({
-                    if (dir) cmd("expand", mapOf("path" to path, "expanded" to !e["expanded"].flag())) else cmd("open", mapOf("path" to path))
-                }, { if (!dir) menu = path to e }).heightIn(min = 40.dp).padding(start = (12 + 16 * depth).dp, end = 12.dp)
-                    .alpha(if (e["ignored"].flag()) 0.5f else 1f), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.width(18.dp)) { if (dir) Icon(if (e["expanded"].flag()) YIcon.CaretDown else YIcon.CaretRight, c.muted, size = 11.dp) }
-                    T(e["name"].str + if (dir) "/" else "", type.mono, if (e["changed"].flag() && dir) c.warning else c.text, maxLines = 1, modifier = Modifier.weight(1f))
-                    e["mark"].text?.let { T(it, type.mono, gitColor(it, c)) }
+        view?.get("status").text?.let { T(it, type.small, c.muted, modifier = Modifier.padding(horizontal = metrics.panelInset, vertical = metrics.xs)) }
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = metrics.xl)) {
+            view?.get("errors").obj()?.forEach { (path, message) ->
+                if (path.isNotEmpty()) message.text?.let { error ->
+                    item("error:$path") { T("$path · $error", type.small, c.muted, modifier = Modifier.padding(horizontal = metrics.panelInset)) }
+                }
+            }
+            items(rows, key = { it.first }) { (path, depth, entry) ->
+                val dir = entry["directory"].flag()
+                val expanded = entry["expanded"].flag()
+                val expandable = entry["expandable"].flag(dir)
+                val press = when {
+                    !dir -> Modifier.tapAndHold({ cmd("open", mapOf("path" to path)) }, { menu = path to entry })
+                    expandable -> Modifier.clickable(onClickLabel = if (expanded) "Collapse" else "Expand") {
+                        cmd("expand", mapOf("path" to path, "expanded" to !expanded))
+                    }
+                    else -> Modifier
+                }
+                val indent = metrics.dp("row", "indent", 16f) * depth
+                Row(Modifier.fillMaxWidth().heightIn(min = maxOf(metrics.touch, metrics.oneLine)).then(press)
+                    .padding(start = metrics.m + indent, end = metrics.m),
+                    horizontalArrangement = Arrangement.spacedBy(metrics.s), verticalAlignment = Alignment.CenterVertically) {
+                    val icon = when { !dir -> "file"; expanded -> "folder-open"; else -> "folder" }
+                    val ink = if (entry["ignored"].flag()) c.muted else c.text
+                    DesignIcon(icon, if (expanded) ink else c.muted)
+                    T(entry["name"].str, type.ui, ink, modifier = Modifier.weight(1f))
+                    entry["mark"].text?.let { mark ->
+                        T(mark, type.small, gitColor(mark, c),
+                            modifier = Modifier.semantics { entry["markTooltip"].text?.let { contentDescription = it } })
+                    }
+                    if (dir && entry["changed"].flag()) DesignIcon("diff", c.gitModified,
+                        modifier = Modifier.semantics { contentDescription = "Contains changed files" })
                 }
             }
         }
@@ -443,6 +485,7 @@ fun SidePaneState.chooseChat(browser: JsonElement?) { chatChosen = true; chatCho
 @Composable
 fun PasteConfirm(p: JsonObject, send: (String, Any?) -> Unit, onDone: () -> Unit) {
     val c = LocalYaac.current
+    val metrics = LocalMetrics.current
     var remember by remember { mutableStateOf(false) }
     fun decide(allow: Boolean) {
         send("terminal.pasteDecision", mapOf("thread" to p["thread"].str, "tab" to p["tab"].scalarLong(), "panel" to p["panel"].flag(),
@@ -450,9 +493,9 @@ fun PasteConfirm(p: JsonObject, send: (String, Any?) -> Unit, onDone: () -> Unit
         onDone()
     }
     androidx.compose.ui.window.Dialog(onDismissRequest = { decide(false) }) {
-        Column(Modifier.clip(RoundedCornerShape(8.dp)).background(c.raised).padding(20.dp)) {
+        Column(Modifier.clip(RoundedCornerShape(metrics.modalRadius)).background(c.raised).padding(metrics.panelInset)) {
             T(TermPaste.question(p["lines"].int ?: 2), LocalType.current.title)
-            T("The shell did not ask for bracketed paste, so each line runs as a command.", LocalType.current.ui, c.muted, modifier = Modifier.padding(top = 6.dp))
+            T("The shell did not ask for bracketed paste, so each line runs as a command.", LocalType.current.ui, c.muted, modifier = Modifier.padding(top = metrics.xs))
             Row(Modifier.padding(top = 10.dp).clickable { remember = !remember }.semantics { contentDescription = "Don't ask again, " + if (remember) "on" else "off" },
                 verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(18.dp).clip(RoundedCornerShape(4.dp)).background(if (remember) c.accent else c.input), contentAlignment = Alignment.Center) {
@@ -460,7 +503,7 @@ fun PasteConfirm(p: JsonObject, send: (String, Any?) -> Unit, onDone: () -> Unit
                 }
                 Spacer(Modifier.width(8.dp)); T("Don't ask again", LocalType.current.ui)
             }
-            Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.End) {
+            Row(Modifier.fillMaxWidth().padding(top = metrics.m), horizontalArrangement = Arrangement.End) {
                 TextAction("Cancel") { decide(false) }
                 PrimaryButton("Paste") { decide(true) }
             }

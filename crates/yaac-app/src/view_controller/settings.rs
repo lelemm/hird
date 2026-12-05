@@ -249,7 +249,7 @@ pub(super) fn view(app: &YaacApp, target: Option<&TargetId>) -> Value {
                     toggle("notifications.enabled",enabled,prefs.enabled,true),
                     toggle("notifications.questions","Include questions",prefs.include_questions,true),
                     toggle("notifications.sound","Play a sound",prefs.sound,true)]}),
-                json!({"id":"sound","label":"Sound","fields":[{"id":"soundChoice","type":"radio","action":"notifications.choice",
+                json!({"id":"sound","fields":[{"id":"soundChoice","label":"Sound","type":"choice","action":"notifications.choice",
                     "value":prefs.sound_choice,"options":[action("reminder","Reminder",true),action("default","Default",true)]}]})
             ]);
             json!({ "sections": [section("notifications", "Notifications", rows)] })
@@ -268,6 +268,7 @@ pub(super) fn view(app: &YaacApp, target: Option<&TargetId>) -> Value {
             "pageSelector": model::PAGE_SELECTOR_LABEL,
             "pages": Page::ALL.map(|page| json!({ "id": page.label().to_ascii_lowercase(), "label": page.label() })),
             "preferences": native_preferences(app, page),
+            "phoneVoiceLanguage": (app.ui.platform == yaac_core::input::Platform::Android).then(phone_voice_language),
         }),
     )
 }
@@ -441,7 +442,7 @@ fn targets(app: &YaacApp) -> Value {
             Some(d) => format!("{} · {d}", yaac_core::settings::HUB_HERE),
             None => yaac_core::settings::HUB_HERE.to_owned(),
         };
-        local.push(json!({ "id": id, "label": label, "status": status, "detail": detail,
+        local.push(json!({ "id": id, "label": label, "status": status, "detail": detail, "bold": true,
             "actions": [args(toggle("target.enabled", "Enabled", *on, true), json!({ "target": id }))] }));
     }
     sections.push(section("local", yaac_core::settings::HUB_HEADING, local));
@@ -462,7 +463,7 @@ fn targets(app: &YaacApp) -> Value {
                 )
             }));
             let detail = row.daemon.iter().cloned().chain(std::iter::once(row.exe.clone())).collect::<Vec<_>>().join(" · ");
-            json!({ "id": format!("windows:{}", row.id), "label": row.name, "status": row.line, "detail": detail,
+            json!({ "id": format!("windows:{}", row.id), "label": row.name, "status": row.line, "detail": detail, "bold": true,
                 "tone": tone(row.mark), "actions": actions })
         }).collect();
         sections.push(section("windows", model::WINDOWS_HEADING, rows));
@@ -497,7 +498,7 @@ fn targets(app: &YaacApp) -> Value {
             )
         }));
         ssh.push(
-            json!({ "id": format!("ssh:{}", row.id), "label": row.name, "status": row.line,
+            json!({ "id": format!("ssh:{}", row.id), "label": row.name, "status": row.line, "bold": true,
             "detail": row.address, "tone": tone(row.mark), "actions": actions }),
         );
         if app.ui.set.remove_confirm.as_ref() == Some(&row.id) {
@@ -1074,8 +1075,8 @@ fn appearance(app: &YaacApp) -> Value {
         if app.fonts.choices.iter().any(|choice| choice.id == current) { current } else { "default" }
     };
     json!({ "sections": [
-        { "id": "theme", "title": "Theme", "rows": [
-            { "id": "theme", "fields": [{ "id": "theme", "type": "radio", "value": theme, "action": "appearance.theme",
+        { "id": "theme", "rows": [
+            { "id": "theme", "fields": [{ "id": "theme", "label": "Theme", "type": "choice", "value": theme, "action": "appearance.theme",
                 "options": [action("system", "Follow the system", true), action("dark", "Dark", true), action("light", "Light", true), action("custom", "Custom", true)] }] }
         ] },
         { "id": "font", "title": "Font size", "detail": "Scales the whole window; agent prose stays the largest text.", "rows": [
@@ -1162,6 +1163,18 @@ fn window(app: &YaacApp) -> Value {
 /// The option id for "Same as this device" (an empty id would read as no value).
 const SAME_AS_DEVICE_ID: &str = "device";
 
+/// The phone keeps the choice and the device locale locally; both clients use the same labels.
+fn phone_voice_language() -> Value {
+    use yaac_core::voice_language::{CHOICES, SAME_AS_DEVICE};
+    json!({
+        "label": VOICE_LANGUAGE_LABEL,
+        "deviceDefault": SAME_AS_DEVICE,
+        "options": CHOICES.iter().map(|(tag, _)| action(tag, model::preferences::voice_language_label(tag), true)).collect::<Vec<_>>(),
+    })
+}
+
+const VOICE_LANGUAGE_LABEL: &str = "Voice call language";
+
 /// Settings → Window → Voice call language (docs/plan/voice-call.md § Language). The phone keeps
 /// its own choice (ui/Settings.kt), so only the desktop shows this row.
 fn voice_language_row(app: &YaacApp) -> Value {
@@ -1181,7 +1194,7 @@ fn voice_language_row(app: &YaacApp) -> Value {
     json!({
         "id": "voiceLanguage",
         "detail": "The language voice calls speak and dictation listens for. Code identifiers stay as they are.",
-        "fields": [choice("voiceLanguage", "Voice call language", Some(value), "window.voiceLanguage", options)]
+        "fields": [choice("voiceLanguage", VOICE_LANGUAGE_LABEL, Some(value), "window.voiceLanguage", options)]
     })
 }
 
@@ -1317,8 +1330,8 @@ fn advanced(app: &YaacApp) -> Value {
         vec![json!({ "id": "empty", "detail": "No targets." })]
     };
     json!({ "sections": [
-        section("send", "Send key", vec![json!({ "id": "send", "fields": [{
-            "id": "sendKey", "type": "radio", "action": "advanced.sendKey",
+        section("send", "", vec![json!({ "id": "send", "fields": [{
+            "id": "sendKey", "label": "Send key", "type": "choice", "action": "advanced.sendKey",
             "value": if app.ui.send_key == SendKey::Enter { "enter" } else { "ctrlEnter" },
             "options": [action("enter", "Enter sends · Shift+Enter is a new line", true),
                 action("ctrlEnter", "Ctrl+Enter sends · Enter is a new line", true)]
